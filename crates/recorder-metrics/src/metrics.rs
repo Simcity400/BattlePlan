@@ -1,13 +1,12 @@
 
-use engine_allocation as allocation;
-use replay::campaign::Replay;
+use replay::campaign::recorded::Recorded as Recording;
 use replay_recording::control::ControlRecord;
 use replay_data::{BranchId, Hour, cadence::refresh_text, codec::invalid, rows::TableId};
 use replay_frame::frame::TableView;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, ffi::OsString, io, path::Path};
 
-pub const USAGE: &str = "recorder metrics <campaign.battleplan> <branch> <first-hour> <last-hour>\nrecorder <campaign.battleplan> <branch> <first-hour> <last-hour>";
+pub const USAGE: &str = "battleplan-cli dev metrics <campaign.battleplan> <branch> <first-hour> <last-hour>\nbattleplan-cli dev <campaign.battleplan> <branch> <first-hour> <last-hour>";
 
 fn number<T: std::str::FromStr>(value: &OsString) -> Result<T, String> {
     value
@@ -24,7 +23,7 @@ pub fn command(args: Vec<OsString>) -> Result<(), String> {
     let branch = number::<BranchId>(branch)?;
     let first = number::<Hour>(first)?;
     let last = number::<Hour>(last)?;
-    let replay = Replay::open_path(Path::new(path)).map_err(|error| error.to_string())?;
+    let replay = Recording::open_path_cli(Path::new(path)).map_err(|error| error.to_string())?;
     let report = report(&replay, branch, first, last).map_err(|error| error.to_string())?;
     println!("{report}");
     if report["failures"]
@@ -52,6 +51,8 @@ pub fn percentiles_ns(values: &mut [u64]) -> Option<[u64; 3]> {
     ])
 }
 
+const NOT_RECORDED: &str = "not recorded: the recording keeps no per-hour collector timings, pool sizes or dropped-frame counters";
+
 fn capture_counted(table: TableId) -> bool {
     !table.is_derived()
         && replay_data::format::FormatVersion::CURRENT
@@ -59,7 +60,7 @@ fn capture_counted(table: TableId) -> bool {
             .is_none()
 }
 
-fn report(replay: &Replay, branch: BranchId, first: Hour, last: Hour) -> io::Result<Value> {
+fn report(replay: &Recording, branch: BranchId, first: Hour, last: Hour) -> io::Result<Value> {
     if first > last {
         return Err(invalid("metrics range must be nonempty and increasing"));
     }
@@ -101,19 +102,17 @@ fn report(replay: &Replay, branch: BranchId, first: Hour, last: Hour) -> io::Res
 
     let mut next = i64::from(first);
     let end = i64::from(last) + 1;
-    let mut samples = Vec::new();
-    let mut total = 0u128;
-    let mut pool_bytes_max = 0;
+    let mut hours = 0_u64;
     let mut failures = BTreeMap::<String, u64>::new();
-    let blocks: Vec<_> = replay
+    let spans: Vec<_> = replay
         .index
         .iter()
         .filter(|index| index.branch == branch && index.first_hour <= last && index.last_hour >= first)
         .collect();
-    replay.visit_blocks(
-        &blocks,
+    replay.visit(
+        &spans,
         &TableId::ALL,
-        |_, _, frame| {
+        |_, frame| {
             if !(first..=last).contains(&frame.hour) {
                 return Ok(true);
             }
@@ -124,15 +123,7 @@ fn report(replay: &Replay, branch: BranchId, first: Hour, last: Hour) -> io::Res
                 )));
             }
             next += 1;
-            allocation::reserve(&mut samples, 1)?;
-            samples.push(frame.metrics.total_ns);
-            total += u128::from(frame.metrics.total_ns);
-            pool_bytes_max = pool_bytes_max.max(frame.metrics.pool_bytes);
-            if frame.metrics.dropped_frames != 0 {
-                *failures
-                    .entry("recorded dropped_frames is nonzero (cumulative counter)".into())
-                    .or_default() += 1;
-            }
+            hours += 1;
             for table in TableId::ALL {
                 if !capture_counted(table) {
                     continue;
@@ -154,22 +145,16 @@ fn report(replay: &Replay, branch: BranchId, first: Hour, last: Hour) -> io::Res
     if next != end {
         return Err(invalid(format!("metrics missing requested hour {next}")));
     }
-    let [p50, p95, max] = percentiles_ns(&mut samples)
-        .ok_or_else(|| invalid("metrics interval has no recorded timing samples"))?;
     Ok(json!({
         "reader_format": replay_data::FORMAT_VERSION,
         "recorded_format": replay.format.version(),
         "branch": branch,
-        "hours": samples.len(),
+        "hours": hours,
         "observed_first": first,
         "observed_last": last,
-        "callback": {
-            "samples": samples.len(), "mean_ns": total as f64 / samples.len() as f64,
-            "p50_ns": p50, "p95_ns": p95, "max_ns": max,
-            "total_ns": total.to_string(),
-        },
-        "callback_scope": "recorded per-hour callback acquisition wall time; excludes the original native tick",
-        "pool_bytes_max": pool_bytes_max,
+        "callback": NOT_RECORDED,
+        "pool_bytes_max": NOT_RECORDED,
+        "dropped_frames": NOT_RECORDED,
         "failures": failures,
     }))
 }
@@ -209,20 +194,14 @@ mod tests {
         assert_eq!(output["hours"], 2);
         assert_eq!(output["observed_first"], 3);
         assert_eq!(output["observed_last"], 4);
-        assert_eq!(
-            output["callback"],
-            json!({
-                "samples": 2, "mean_ns": 20.0, "p50_ns": 10, "p95_ns": 30,
-                "max_ns": 30, "total_ns": "40",
-            })
-        );
-        assert_eq!(output["pool_bytes_max"], 70);
+        assert_eq!(output["callback"], NOT_RECORDED);
+        assert_eq!(output["pool_bytes_max"], NOT_RECORDED);
         assert_eq!(output["failures"], json!({}));
     }
 
     #[test]
     fn a_recording_read_through_its_file_reports_as_one_held_whole() {
-        let held = replay(records());
+        let held = crate::test_support::written(records());
         let path = std::env::temp_dir().join(format!(
             "hoi4-metrics-file-{}-{}.battleplan",
             std::process::id(),
@@ -232,7 +211,7 @@ mod tests {
                 .as_nanos()
         ));
         held.write_atomic(&path).unwrap();
-        let read = Replay::open_path(&path).unwrap();
+        let read = Recording::open_path(&path).unwrap();
         assert_eq!(
             report(&read, 9, 2, 4).unwrap(),
             report(&held, 9, 2, 4).unwrap()
@@ -291,16 +270,12 @@ mod tests {
         assert!(report(&good, 8, 2, 4).is_err());
         assert!(report(&good, 9, 2, 5).is_err());
         let mut duplicate = replay(records());
-        duplicate.index.insert(1, duplicate.index[0].clone());
+        duplicate.index.insert(1, duplicate.index[0]);
         assert!(report(&duplicate, 9, 2, 4).is_err());
-        let mut bytes = good.bytes().to_vec();
-        bytes[4..6].copy_from_slice(&(replay_data::FORMAT_VERSION + 1).to_le_bytes());
-        assert!(Replay::open(bytes).is_err());
-        let mut bytes = good.bytes().to_vec();
-        let run = good.recording().run(good.index[0].run).unwrap();
-        let page = run.directory().open[good.index[0].page as usize];
-        bytes[(page.offset + page.stored / 2) as usize] ^= 1;
-        assert!(report(&Replay::open(bytes).unwrap(), 9, 2, 4).is_err());
+        let written = crate::test_support::written(records());
+        let mut bytes = written.bytes().to_vec();
+        bytes[recording_format::header::MAGIC.len()..recording_format::header::HEADER_BYTES].copy_from_slice(&(recording_format::header::FORMAT + 1).to_le_bytes());
+        assert!(Recording::from_bytes(bytes, crate::test_support::ALLOCATION_CAMPAIGN.to_vec()).is_err());
     }
 
     #[test]
@@ -331,7 +306,7 @@ mod tests {
                 .keys()
                 .any(|key| key.contains("Countries") && key.contains("2 rows missing"))
         );
-        assert!(failures.keys().any(|key| key.contains("dropped_frames")));
-        assert_eq!(output["callback"]["samples"], 1);
+        assert_eq!(output["dropped_frames"], NOT_RECORDED);
+        assert_eq!(output["hours"], 1);
     }
 }

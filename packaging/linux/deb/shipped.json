@@ -1,0 +1,44 @@
+{
+  "package": "battleplan",
+  "architecture": "amd64",
+  "section": "games",
+  "priority": "optional",
+  "depends": [
+    "libvulkan1",
+    "libasound2t64",
+    "libwayland-client0",
+    "libwayland-cursor0",
+    "libxkbcommon0",
+    "libxkbcommon-x11-0",
+    "libx11-6",
+    "libx11-xcb1",
+    "libxcursor1",
+    "libxi6",
+    "libxrandr2",
+    "libdbus-1-3",
+    "xdg-desktop-portal"
+  ],
+  "recommends": [
+    "mesa-vulkan-drivers | vulkan-icd",
+    "xdg-desktop-portal-gtk | xdg-desktop-portal-backend",
+    "fonts-dejavu-core | fonts-noto-core",
+    "dbus-bin",
+    "xdg-utils"
+  ],
+  "suggests": ["zenity", "ffmpeg"],
+  "entries": [
+    {"id": "L1", "path": "usr/lib/battleplan/battleplan", "type": "file", "mode": "0755", "from": "app"},
+    {"id": "L2", "path": "usr/bin/battleplan", "type": "symlink", "target": "../lib/battleplan/battleplan"},
+    {"id": "L3", "path": "usr/lib/battleplan/libdxcompiler.so", "type": "file", "mode": "0644", "from": "dxc",
+     "size": 315184552, "sha256": "be01593d3ff635fca6f20b044aa49c777f6409e50a28fb0242a0c87272620b62"},
+    {"id": "L4", "path": "usr/share/applications/battleplan.desktop", "type": "file", "mode": "0644", "from": "desktop"},
+    {"id": "L5", "path": "usr/share/mime/packages/battleplan.xml", "type": "file", "mode": "0644", "from": "mime"},
+    {"id": "L6", "path": "usr/share/icons/hicolor/512x512/apps/battleplan.png", "type": "file", "mode": "0644", "from": "icon",
+     "size": 258492, "sha256": "951699bea84897eba4b1f47df6495044a5fc4c03b3450c5b3c471fc6a15b1243"},
+    {"id": "L7", "path": "usr/share/doc/battleplan/copyright", "type": "file", "mode": "0644", "from": "copyright"},
+    {"id": "L8", "path": "usr/share/doc/battleplan/THIRD-PARTY-NOTICES.txt", "type": "file", "mode": "0644", "from": "notices"},
+    {"id": "L9", "path": "usr/share/doc/battleplan/changelog.gz", "type": "file", "mode": "0644", "from": "changelog"},
+    {"id": "L10", "path": "usr/bin/battleplan-cli", "type": "symlink", "target": "../lib/battleplan/battleplan"}
+  ],
+  "control": ["control", "md5sums"]
+}

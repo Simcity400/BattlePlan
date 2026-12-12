@@ -165,11 +165,13 @@ pub struct Preparation {
     commanders: Map<usize, u64>,
     provinces: Map<usize, Option<(u32, usize)>>,
     route_provinces: Map<u32, usize>,
+    route_key: (usize, usize, usize, u32),
     last_country: Option<(u32, Result<engine_native_memory::country_identity::Country, &'static str>)>,
     last_province: Option<(usize, bool, Option<(u32, usize)>)>,
     roster: Option<engine_native_memory::cpdx_array::Array>,
     reads: NativeReads,
     local_province_refusal: bool,
+    store_checked: Option<(usize, bool, Option<bool>)>,
 }
 impl Default for Preparation {
     fn default() -> Self {
@@ -180,11 +182,13 @@ impl Default for Preparation {
             commanders: Map::default(),
             provinces: Map::default(),
             route_provinces: Map::default(),
+            route_key: (0, 0, 0, 0),
             last_country: None,
             last_province: None,
             roster: None,
             reads: NativeReads::default(),
             local_province_refusal: false,
+            store_checked: None,
         }
     }
 }
@@ -214,7 +218,16 @@ impl Preparation {
         self.begin_part(divisions, true)
     }
     pub fn begin_part(&mut self, divisions: usize, read_dirty: bool) -> bool {
+        self.begin_sharded(divisions, read_dirty, (0, 1, 1))
+    }
+    pub fn begin_sharded(
+        &mut self,
+        divisions: usize,
+        read_dirty: bool,
+        dirty_range: (usize, usize, usize),
+    ) -> bool {
         self.local_province_refusal = false;
+        self.store_checked = None;
         self.last_country = None;
         self.last_province = None;
         if !self.countries.is_empty() {
@@ -226,8 +239,10 @@ impl Preparation {
         if !self.provinces.is_empty() {
             self.provinces.clear();
         }
+        #[cfg(test)]
         if !self.route_provinces.is_empty() {
             self.route_provinces.clear();
+            self.route_key = (0, 0, 0, 0);
         }
         self.roster = None;
         if std::mem::take(&mut self.memo_used) {
@@ -235,7 +250,7 @@ impl Preparation {
         }
         engine_allocation::advisory(|| {
             engine_allocation::reserve_map(&mut self.countries, divisions.min(8))?;
-            self.reads.begin_part(divisions, read_dirty)
+            self.reads.begin_sharded(divisions, read_dirty, dirty_range)
         })
         .is_ok()
     }
@@ -254,7 +269,23 @@ impl Preparation {
         if countries.is_none() {
             self.reads.incomplete();
         }
-        let held = store.admitted().unwrap_or(store);
+        let store_ptr = std::ptr::from_ref::<Store>(store) as usize;
+        let (can_settle, admitted) = match self.store_checked {
+            Some((ptr, settle, admitted)) if ptr == store_ptr => (settle, admitted),
+            _ => {
+                let settle = store.can_settle_owned();
+                let admitted = store
+                    .admitted()
+                    .map(|admitted| std::ptr::eq(admitted, store));
+                self.store_checked = Some((store_ptr, settle, admitted));
+                (settle, admitted)
+            }
+        };
+        let held = match admitted {
+            Some(true) => store,
+            Some(false) => &FORGOTTEN,
+            None => store,
+        };
         let country = source_owner(seed).ok().and_then(|owner| {
             countries.map(|countries| {
                 let country = if let Some((last_owner, last_country)) = self.last_country
@@ -325,6 +356,21 @@ impl Preparation {
                     (receiver, handle)
                 }),
         };
+        #[cfg(not(test))]
+        {
+            if self.roster.is_none()
+                && let Some(roster) = state
+                    .checked_add(engine_native::cgame_state::PROVINCES)
+                    .and_then(|at| engine_native_memory::cpdx_array::Array::read(memory, at, 8))
+            {
+                let next_key = (base, state, roster.data, roster.count);
+                if self.route_key != next_key {
+                    self.route_provinces.clear();
+                    self.route_key = next_key;
+                }
+                self.roster = Some(roster);
+            }
+        }
         let province = engine_native_land::division_panel_operands::selected_province_cached(
             memory,
             &mut self.roster,
@@ -425,11 +471,14 @@ impl Preparation {
         {
             self.reads.incomplete();
         }
-        self.reads.capture(
+        self.reads.capture_checked(
             memory,
             base,
             state,
-            store,
+            held,
+            &store.boundary,
+            can_settle,
+            admitted.is_some(),
             seed,
             selection,
             block,
@@ -833,7 +882,11 @@ impl Store {
         let availability = boundary.availability.unwrap_or(0);
         let world_epoch = boundary.world_epoch;
         if self.world_epoch != world_epoch {
+            let settling_owned = self.settling_owned;
+            let settling_availability = self.settling_availability;
             self.forget();
+            self.settling_owned = settling_owned;
+            self.settling_availability = settling_availability;
             self.world_epoch = world_epoch;
         }
         self.turn = self.turn.wrapping_add(1);
@@ -1212,13 +1265,13 @@ impl Store {
         kind: u8,
         owner: u64,
         ordinal: u32,
-        values: Vec<game_model::modifier_breakdown::SourceValue>,
+        values: Vec<game_base::modifier_breakdown::SourceValue>,
     ) -> Result<(), &'static str> {
         self.rows.insert(Arc::new(DivisionPanelSourceRow {
             kind,
             owner,
             ordinal,
-            node: Some(game_model::modifier_breakdown::SourceNode {
+            node: Some(game_base::modifier_breakdown::SourceNode {
                 children: 0,
                 name: Vec::new(),
                 values,
@@ -1227,7 +1280,7 @@ impl Store {
         }))
     }
     fn terrain_operand(&mut self, owner: u64, ordinal: u32, raw: i64) -> Result<(), &'static str> {
-        let value = game_model::modifier_breakdown::SourceValue { key: 0, raw };
+        let value = game_base::modifier_breakdown::SourceValue { key: 0, raw };
         if self.rows.get(key(3, owner, ordinal)).is_some_and(|row| {
             row.reason.is_empty()
                 && row.node.as_ref().is_some_and(|node| {
@@ -1541,7 +1594,7 @@ impl Store {
                             5,
                             seed.division,
                             ordinal,
-                            vec![game_model::modifier_breakdown::SourceValue {
+                            vec![game_base::modifier_breakdown::SourceValue {
                                 key: 0,
                                 raw: *handle as i64,
                             }],
@@ -1666,7 +1719,7 @@ impl Store {
                 }?;
                 engine_allocation::reserve(&mut values, 1)
                     .map_err(|_| "state attrition allocation failed")?;
-                values.push(game_model::modifier_breakdown::SourceValue { key, raw });
+                values.push(game_base::modifier_breakdown::SourceValue { key, raw });
             }
             self.operand(4, owner, 0, values)
         })();

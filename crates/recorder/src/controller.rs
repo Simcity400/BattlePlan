@@ -19,7 +19,6 @@ pub struct Recording<'a> {
     pub output: &'a Path,
     pub target: &'a Path,
     pub user: &'a Path,
-    pub capture_mode: CaptureMode,
     pub admit: &'a dyn Fn(&str, bool) -> Result<(), Refusal>,
     pub loaded: &'a dyn Fn() -> Option<(String, i64)>,
     pub opening: Option<(&'a str, i64)>,
@@ -47,7 +46,7 @@ pub fn record(
         game_score: true,
         operation_outcomes: true,
         politics_capture: true,
-        capture_mode: recording.capture_mode,
+        capture_mode: CaptureMode::Full,
         nothing_recorded_is_ok: true,
         live_status: true,
         admit: Some(recording.admit),
@@ -55,7 +54,6 @@ pub fn record(
         opening: recording.opening,
         auto_save: Some(recording.auto_save),
         names_wanted: Some(recording.names_wanted),
-        #[cfg(feature = "alloc-fault-injection")]
         alloc_fault: None,
     };
     recording::capture(game.0, &options, control, stage)
@@ -116,6 +114,10 @@ impl Probe {
             self.base,
             presentation,
         )
+    }
+
+    pub fn state_transfer_done(&self) -> Result<bool, &'static str> {
+        engine_native::cgame_state::state_transfer_done(&ProcessMemory(&self.process.handle), self.base)
     }
 
     pub fn loaded(&self) -> Option<LoadedCampaign> {
@@ -183,27 +185,37 @@ pub fn resolve_user_directory() -> Result<PathBuf, String> {
     crate::directories::resolve_user_directory()
 }
 
-const PROBE_WITHHELD: &str = "the loaded campaign is withheld on this unrecognised game build";
+const PROBE_WITHHELD: &str = "the loaded campaign is withheld";
 
 pub fn probe_withheld(error: &str) -> bool {
     error.starts_with(PROBE_WITHHELD)
 }
 
-pub fn problem_text(error: &str, started: bool) -> &'static str {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    UnknownBuild,
+    AnotherRecorder,
+    Unfinished,
+    UserFolder,
+    Stopped,
+    NotStarted,
+}
+
+pub fn trouble(error: &str, started: bool) -> Trouble {
     if error.contains("withheld: the game build is unrecognised") {
-        "This game build isn’t recognised. Nothing it holds could be checked, so nothing was recorded."
+        Trouble::UnknownBuild
     } else if error == COLLECTOR_LOADED || error == GAME_CLAIMED {
-        "Another recorder is connected to this game. Close the other recorder to record here."
+        Trouble::AnotherRecorder
     } else if error.starts_with("recording completion is partial")
         || error.contains("spool retained")
     {
-        "Recording couldn’t be finished. The captured data was kept."
+        Trouble::Unfinished
     } else if error.contains("Paradox user folder") || error.contains("Paradox user directory") {
-        "The Paradox user folder wasn’t found. Choose it in Settings."
+        Trouble::UserFolder
     } else if started {
-        "Recording stopped because of an error."
+        Trouble::Stopped
     } else {
-        "Recording couldn’t start."
+        Trouble::NotStarted
     }
 }
 

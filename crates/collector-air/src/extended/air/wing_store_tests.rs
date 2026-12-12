@@ -144,6 +144,7 @@ fn settle_selected(
             row: &row,
         };
         let start = rows.len();
+        let mut variants = VariantMemo::new();
         let (outcome, _) = read_equipment_carried(
             &memory,
             0,
@@ -151,6 +152,7 @@ fn settle_selected(
             engine_native_memory::walk::Buffer::Growing(&mut rows),
             start,
             Some(&mut reuse),
+            &mut variants,
         );
         complete &= matches!(outcome, Outcome::Rows { .. });
         rows.truncate(start + outcome.len());

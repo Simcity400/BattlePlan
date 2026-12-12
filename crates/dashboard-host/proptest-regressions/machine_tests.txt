@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 72627b4deb3724b4a3e078c9fcafb01e2d98613cd5640194177500dba837203a # shrinks to case = Case { start: 970, fine: 999, coarse: 1000, then: false, fail: false, fades: false, floor: 0, late: 0, pace: 1, pacing: Sixty, from: 1000, seed: 0 }, ops = [Rate { thirty: true }, Seek { to: 1703, playing: false }, Play { advance: 0.0, speed: 1, playing: true }]
+cc e38db8897461476e45dc3004d159805e5c98bef3d0306254ef2911c015145936 # shrinks to case = Case { start: 970, fine: 999, coarse: 1000, then: false, fail: false, fades: false, floor: 0, late: 0, pace: 1, pacing: Sixty, from: 1000, seed: 0 }, ops = [Fail { pick: 0 }]

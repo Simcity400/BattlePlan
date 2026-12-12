@@ -1,6 +1,5 @@
 
-use crate::{document::Document, playback_cost::distribution, playhead_host::{Entry, Head, MapSide, Opening, OrdersPolicy}};
-use viewer_layer_core::playhead_host;
+use crate::{document::Document, playback_cost::distribution, playhead_host::{MapClock, Head, Opening, OrdersPolicy}};
 use viewer_playback::side::SideThread;
 use replay_data::Hour;
 use serde_json::{Value, json};
@@ -15,7 +14,7 @@ fn number(name: &str) -> io::Result<Option<u64>> {
 }
 
 pub(super) fn as_dashboard_map() -> bool {
-    std::env::var("BATTLEPLAN_AS_DASHBOARD_MAP").or_else(|_| std::env::var("HOI4_AS_DASHBOARD_MAP")).is_ok_and(|value| value == "1")
+    std::env::var("BATTLEPLAN_AS_DASHBOARD_MAP").is_ok_and(|value| value == "1")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,7 +28,6 @@ struct Shown {
     at: Option<u64>,
     arrived: Option<u64>,
     pictured: Option<u64>,
-    hidden: Vec<(usize, usize, usize, usize)>,
     lag: Vec<f64>,
 }
 
@@ -51,7 +49,7 @@ pub(super) struct Extras {
     wanted: usize,
     churn: Option<u64>,
     hide: Option<(Hidden, u64, u64)>,
-    entry: Option<Arc<Entry>>,
+    clock: Option<Arc<dyn MapClock>>,
     sides: Vec<Drawn>,
     pending: Vec<Pending>,
     other: Option<SideThread>,
@@ -68,10 +66,10 @@ pub(super) struct Extras {
 }
 
 impl Extras {
-    pub(super) fn open(document: &Document, main: Option<&SideThread>, speed: f64, orders_policy: OrdersPolicy) -> io::Result<Self> {
+    pub(super) fn open(document: &Document, main: Option<&SideThread>, speed: f64, orders_policy: OrdersPolicy, viewer: &super::super::Viewer) -> io::Result<Self> {
         let wanted = number("BATTLEPLAN_EXTRA_MAPS")?.unwrap_or(0) as usize;
         let churn = number("BATTLEPLAN_MAP_CHURN")?.filter(|&frames| frames > 0);
-        let hide = match std::env::var("BATTLEPLAN_HIDE").or_else(|_| std::env::var("HOI4_HIDE")) {
+        let hide = match std::env::var("BATTLEPLAN_HIDE") {
             Ok(text) if !text.trim().is_empty() => {
                 let parts: Vec<&str> = text.trim().split(':').collect();
                 let which = match parts.first() {
@@ -90,17 +88,15 @@ impl Extras {
         if hide.is_some_and(|(which, _, _)| which == Hidden::Extra) && wanted == 0 {
             return Err(io::Error::other("BATTLEPLAN_HIDE=extra needs an extra map: set BATTLEPLAN_EXTRA_MAPS"));
         }
-        let mut extras = Self { orders_policy, wanted, churn, hide, entry: main.map(|side| Arc::clone(side.entry())), ..Self::default() };
+        let mut extras = Self { orders_policy, wanted, churn, hide, clock: main.map(|side| Arc::clone(side.clock())), ..Self::default() };
         extras.start(document, 0, false);
-        if let Ok(path) = std::env::var("BATTLEPLAN_EXTRA_RECORDING").or_else(|_| std::env::var("HOI4_EXTRA_RECORDING"))
+        if let Ok(path) = std::env::var("BATTLEPLAN_EXTRA_RECORDING")
             && !path.trim().is_empty()
         {
-            let (units, _) = playhead_host::units::at_path(std::path::Path::new(path.trim()), None)?;
-            let first = units.timeline.first();
-            let entry = playhead_host::open(units, playhead_host::settings())?;
-            entry.set_capture(document.capture_mode());
-            let side = SideThread::new(MapSide::with_orders_policy(Arc::clone(&entry), Self::layers(document), main.map(|side| side.view().clone()).unwrap_or_default(), orders_policy)?, Arc::new(|| {}))?;
-            entry.anchor(first, true, speed, true);
+            let other = Document::load(std::path::Path::new(path.trim()), &viewer.config.resolve_options()?,
+                viewer.options.allow_unverified, &crate::document::InitialHour { branch: None, hour: None, hour_fraction: 0.0 }, None, viewer.graphics.texture_quality)?;
+            let at = crate::playhead_host::At { branch: other.playback.branch(), hour: other.playback.hour(), fraction: 0.0, playing: true, speed };
+            let side = SideThread::new(viewer_playback::map_open::for_document_at(&other, Some(at), orders_policy)?, Arc::new(|| {}))?;
             extras.other = Some(side);
         }
         Ok(extras)
@@ -110,19 +106,9 @@ impl Extras {
         self.wanted > 0 || self.other.is_some() || self.hide.is_some()
     }
 
-    fn layers(document: &Document) -> Vec<Box<dyn viewer_layer_core::layers::Layer>> {
-        let content = Arc::new(viewer_layers_political::political::Content::new(Arc::clone(&document.content.map), Arc::clone(&document.border_meshes)));
-        let place_in = Arc::clone(&document.content);
-        vec![
-            Box::new(viewer_layers_political::political::Political::new(content)),
-            Box::new(viewer_layers_infrastructure::sounds::SoundsFed::new(viewer_layers_infrastructure::sounds::Sounds::new(document.content.audio.as_ref().map(|source| Arc::clone(&source.content))))),
-            Box::new(viewer_layers_infrastructure::strikes::Strikes::new(Arc::new(move |province| place_in.products.impact_place(province)))),
-        ]
-    }
-
     fn start(&mut self, document: &Document, index: u64, shown: bool) {
         while self.sides.len() + self.pending.len() < self.wanted {
-            match crate::playhead_host::open_document(document, None, false, self.orders_policy, || {}) {
+            match crate::playhead_host::open_document(document, None, self.orders_policy, || {}) {
                 Ok(opening) => self.pending.push(Pending { opening, started: index, shown }),
                 Err(error) => {
                     eprintln!("An extra map's playhead is refused: {error}");
@@ -137,7 +123,7 @@ impl Extras {
     }
 
     pub(super) fn head(&self, now: Instant) -> Option<Hour> {
-        self.entry.as_ref().map(|entry| entry.playhead().head(now))
+        self.clock.as_ref().map(|clock| clock.head(now))
     }
 
     pub(super) fn frame(&mut self, document: &Document, main: Option<&SideThread>, index: u64, head: Head) -> Value {
@@ -247,22 +233,14 @@ impl Extras {
             let lag = frame.drawn.map(|drawn| f64::from(frame.head) - f64::from(drawn));
             self.map.push((index, lag, frame.resets, frame.steps));
         }
-        if index.is_multiple_of(60)
-            && let Some(entry) = &self.entry
-        {
-            self.held.push(self.held_now(entry, main));
+        if index.is_multiple_of(60) {
+            self.held.push(self.held_now(main));
         }
         json!({"extra_draw_ms": draw, "extra_draw_cpu_ms": draw_cpu, "other_ms": other, "event": event, "main_drawn": main.is_some()})
     }
 
     fn track_hidden(&mut self, main: Option<&SideThread>, index: u64) {
         let Some((which, from, frames)) = self.hide else { return };
-        if (from..from + frames).contains(&index)
-            && let Some(entry) = &self.entry
-        {
-            let (now, _, _) = entry.playhead().held();
-            self.shown.hidden.push((now.total, now.ring_steps, now.ring_bytes, now.lanes));
-        }
         if which == Hidden::Map && index >= from + frames {
             self.shown.at.get_or_insert(from + frames);
             if let Some(side) = main {
@@ -278,8 +256,7 @@ impl Extras {
         }
     }
 
-    fn held_now(&self, entry: &Entry, main: Option<&SideThread>) -> Value {
-        let (now, _, _) = entry.playhead().held();
+    fn held_now(&self, main: Option<&SideThread>) -> Value {
         let side = |thread: &SideThread| {
             thread.with_side(|side| json!({
                 "mirrors": side.held().mirrors.iter().map(|(_, bytes)| bytes).sum::<usize>(), "layers": side.held().layers.iter().map(|(_, bytes)| bytes).sum::<usize>(),
@@ -288,9 +265,7 @@ impl Extras {
             }))
         };
         json!({
-            "playhead": now.total, "playhead_lanes": now.lanes, "ring_steps": now.ring_steps, "ring_bytes": now.ring_bytes,
             "map": main.map(side), "extras": self.sides.iter().map(|drawn| side(&drawn.side)).collect::<Vec<_>>(),
-            "other_playhead": self.other.as_ref().map(|other| other.entry().playhead().held().0.total),
             "other": self.other.as_ref().map(side),
         })
     }
@@ -301,11 +276,6 @@ impl Extras {
         }
         let near = |index: u64| self.events.iter().any(|&(at, _, _)| index >= at && index < at + 10);
         let lag = |inside: bool| distribution(self.map.iter().filter(|(index, ..)| near(*index) == inside).filter_map(|(_, lag, ..)| *lag).collect());
-        let (peak, counters) = self.entry.as_ref().map(|entry| {
-            let (_, peak, counters) = entry.playhead().held();
-            (peak.total, counters.stalls)
-        }).unzip();
-        let hidden = &self.shown.hidden;
         json!({
             "maps_of_the_playhead": 1 + self.wanted, "churn_frames": self.churn, "other_timeline": self.other.is_some(),
             "extra_draw_ms": distribution(self.draw_ms.clone()),
@@ -329,13 +299,9 @@ impl Extras {
                 "frames_to_reader": self.shown.arrived.zip(self.shown.at).map(|(arrived, at)| arrived - at),
                 "frames_to_picture": self.shown.pictured.zip(self.shown.at).map(|(pictured, at)| pictured - at),
                 "lag_hours_after": distribution(self.shown.lag.clone()),
-                "hidden_playhead_bytes": distribution(hidden.iter().map(|held| held.0 as f64).collect()),
-                "hidden_ring_steps": distribution(hidden.iter().map(|held| held.1 as f64).collect()),
-                "hidden_ring_bytes": distribution(hidden.iter().map(|held| held.2 as f64).collect()),
-                "hidden_lanes": distribution(hidden.iter().map(|held| held.3 as f64).collect()),
             })),
-            "held": self.held, "playhead_peak": peak, "stalls": counters,
-            "scope": "extra_draw_ms: every extra map's frame (mirror apply, layers' apply and settle) on the window thread, after the map's own; no extra map uploads (it has no scene). opening_work: the frame thread's time starting, polling and installing readers made on workers, in frames where one was. step_most_ms: the stepper's wall time for the longest step the map took each frame. held: bytes every 60 frames; hidden_*: every frame a map was hidden (the playhead's report is refreshed at its own interval).",
+            "held": self.held,
+            "scope": "extra_draw_ms: every extra map's frame (mirror apply, layers' apply and settle) on the window thread, after the map's own; no extra map uploads (it has no scene). opening_work: the frame thread's time starting, polling and installing readers made on workers, in frames where one was. step_most_ms: the stepper's wall time for the longest step the map took each frame. held: map memory every 60 frames.",
         })
     }
 }

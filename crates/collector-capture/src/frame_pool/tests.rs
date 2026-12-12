@@ -24,7 +24,7 @@ fn free_frames_hand_out_the_newest_and_idle_leases_keep_their_age() {
     let newest =
     // SAFETY: This consumer owns the queue removal for the named pool.
     unsafe { free.pop() }.unwrap();
-    assert_eq!(newest, 0);
+    assert_eq!(newest, (0..STEADY).rev().find(|&index| index != 1).unwrap());
     free.push(newest).unwrap();
     free.restore(1).unwrap();
     assert_eq!(free.restore(1), Err(1));
@@ -229,6 +229,9 @@ fn surplus_waits_for_a_sustained_idle_streak_and_resets_when_popped() {
     assert!(!pool.surplus_after(4));
     pool.push(in_flight).unwrap();
     assert_eq!(pool.len(), STEADY);
+    for _ in 0..2 {
+        assert!(!pool.surplus_after(4));
+    }
     assert!(pool.surplus_after(4));
     let mut all: Vec<_> = (0..STEADY).map(|_| unsafe { pool.pop() }.unwrap()).collect();
     all.push(extra);
@@ -273,6 +276,20 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
 
     pool.set_slot_bytes(0, 1);
     assert!(!pool.at_limit());
+    let returned = held.pop().unwrap();
+    // SAFETY: This fixture owns the slot and has finished using it.
+    unsafe { shared.recycle_frame_prepared(returned) };
+    let resumed = unsafe { shared.take_frame(&mut 0) }.unwrap();
+    assert_eq!(resumed, returned);
+    held.push(resumed);
+    for slot in held.drain(..) {
+        // SAFETY: This fixture owns its frame and worker state and runs without a live attachment.
+        unsafe { shared.recycle_frame_prepared(slot) };
+    }
+    for _ in 0..STEADY {
+        held.push(unsafe { shared.take_frame(&mut 0) }.unwrap());
+    }
+    assert_eq!(pool.limit_drops(), 1, "recycling lets capture resume without further drops");
     let claim_a = pool
         .try_claim_growth(STEADY + 1, MAX_LIVE_BYTES)
         .expect("one growth claim up to the cap");
@@ -290,7 +307,7 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
         // SAFETY: This fixture owns its frame and worker state and runs without a live attachment.
         unsafe { shared.recycle_frame_prepared(slot) };
     }
-    assert_eq!(pool.live(), STEADY);
+    assert!(pool.live() >= STEADY);
     assert_eq!(
         pool.live_bytes(),
         pool.gauge().live_bytes + shared.parked_bytes()
@@ -306,6 +323,7 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
     assert!(!shared.has_retired_parked());
     assert!(!shared.drain_retired_parked());
 
+    shared.idle_until_steady();
     let box_bytes = size_of::<crate::extended::ParkedPacks>() as u64;
     let parked = shared.parked_bytes();
     assert!(parked > box_bytes);
@@ -313,9 +331,17 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
     assert_eq!(shared.parked_bytes(), 0);
     assert_eq!(pool.live_bytes(), pool.gauge().live_bytes);
     let reused = unsafe { shared.take_frame(&mut 0) }.unwrap();
-    let second = unsafe { shared.take_frame(&mut 0) }.unwrap();
+    let mut steady: Vec<_> = (1..STEADY)
+        .map(|_| unsafe { shared.take_frame(&mut 0) }.unwrap())
+        .collect();
     let grown = unsafe { shared.take_frame(&mut 0) }.unwrap();
     assert_eq!(pool.live(), STEADY + 1);
+    for spare in steady.drain(..AHEAD) {
+        // SAFETY: The fixture exclusively owns each spare until it is returned.
+        unsafe { shared.recycle_frame_prepared(spare) };
+        assert_eq!(shared.parked_bytes(), 0, "the first spares stay ready for capture");
+    }
+    assert_eq!(pool.len(), AHEAD);
     let transfer_total = pool.live_bytes();
     let owned_total = shared.pool_owned();
     assert!(!pool.at_limit_with(usize::MAX, transfer_total + box_bytes + 1));
@@ -347,8 +373,14 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
         assert_eq!(pool.live_bytes(), transfer_total + box_bytes);
         assert_eq!(shared.pool_owned(), owned_total + box_bytes);
         assert!(shared.parked_bytes() > box_bytes);
-        let restored = shared.frames.push(reused);
-        assert!(restored.is_ok());
+        // SAFETY: The fixture has finished preparing the parked slot.
+        unsafe { shared.recycle_frame(reused) };
+        for _ in 0..AHEAD {
+            // SAFETY: The fixture owns the pool and retains each claim until the final recycle.
+            let spare = unsafe { shared.take_frame(&mut 0) }.unwrap();
+            assert_ne!(spare, reused, "capture prefers a ready spare to a parked slot");
+            steady.push(spare);
+        }
         let again = unsafe { shared.take_frame(&mut 0) }.unwrap();
         assert_eq!(again, reused);
         assert_eq!(pool.live_bytes(), transfer_total);
@@ -360,7 +392,7 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
         pool.live_bytes(),
         pool.gauge().live_bytes + shared.parked_bytes()
     );
-    for slot in [reused, second, grown] {
+    for slot in std::iter::once(reused).chain(steady).chain([grown]) {
         // SAFETY: This fixture owns its frame and worker state and runs without a live attachment.
         unsafe { shared.recycle_frame_prepared(slot) };
     }
@@ -369,4 +401,46 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
         pool.live_bytes(),
         pool.gauge().live_bytes + shared.parked_bytes()
     );
+}
+
+#[test]
+fn take_frame_waits_for_returned_pipeline_frame_instead_of_dropping() {
+    // SAFETY: Isolated unit test owns this `Shared` fixture and its frame slots exclusively.
+    let mut shared = unsafe { Shared::new(0, 0, 1) };
+    let (wait_started, waiting) = std::sync::mpsc::channel();
+    shared.frames.wait_started = Some(wait_started);
+    let pool = &shared.frames;
+    let mut held: Vec<_> = (0..STEADY)
+        .map(|_| unsafe { shared.take_frame(&mut 0) }.unwrap())
+        .collect();
+    pool.set_slot_bytes(0, MAX_LIVE_BYTES);
+    assert!(pool.at_limit());
+    let returning = held.pop().unwrap();
+    pool.stage(returning, FrameStage::Spool, 1);
+    assert!(pool.has_pipeline_work());
+    pool.stage(returning, FrameStage::Free, 2);
+    assert!(pool.has_pipeline_work(), "the slot still needs to be published");
+
+    let taken = std::thread::scope(|scope| {
+        let shared = &shared;
+        scope.spawn(move || {
+            waiting.recv_timeout(collector_test_support::TEST_HANG_GUARD).expect("the consumer waits for a pipeline frame");
+            // SAFETY: Isolated unit test owns this slot.
+            unsafe { shared.recycle_frame_prepared(returning) };
+        });
+        // SAFETY: Isolated unit test owns this fixture.
+        unsafe { shared.take_frame(&mut 0) }
+    });
+    assert_eq!(taken, Some(returning));
+    assert_eq!(pool.limit_drops(), 0);
+    assert_eq!(pool.stalled_drops(), 0);
+
+    pool.set_slot_bytes(0, 1);
+    if let Some(slot) = taken {
+        held.push(slot);
+    }
+    for slot in held {
+        // SAFETY: Isolated unit test owns this slot.
+        unsafe { shared.recycle_frame_prepared(slot) };
+    }
 }

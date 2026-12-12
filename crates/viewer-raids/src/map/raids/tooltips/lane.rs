@@ -1,5 +1,5 @@
 use super::{Content, Key, Tooltip};
-use eframe::egui;
+use egui;
 use replay_data::rows::TableId;
 use replay_frame::frame::DecodedFrame;
 use std::sync::{Arc, Condvar, Mutex};

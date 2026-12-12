@@ -7,6 +7,22 @@ use std::cell::Cell;
 use engine_native_memory::memory::SliceMemory;
 
 #[cfg(test)]
+pub(super) fn minimal_capacities() -> Capacities {
+    Capacities {
+        rows: [16; N],
+        bytes: [4096; N],
+    }
+}
+
+#[cfg(test)]
+fn small_bindings() -> CharacterSourceBindings {
+    let mut value = CharacterSourceBindings::new();
+    value.sources = Vec::with_capacity(16);
+    value.update_charge();
+    value
+}
+
+#[cfg(test)]
 pub(super) fn fixture_capacities() -> Capacities {
     Capacities {
         rows: [16_384, 4096, 4096, 2048, 4096, 0],
@@ -230,9 +246,9 @@ fn a_changed_advisor_suffix_grows_in_the_pass_without_repeating_its_prefix() {
 
 #[cfg(test)]
 fn section_job() -> CharactersJob {
-    let mut job = CharactersJob::with_storage(2, 2048, 32768, false);
+    let mut job = CharactersJob::with_storage(2, 256, 8192, false);
     job.advisor_roots = collector_raw::raw::RawLog::new(4, 48);
-    job.advisor_dynamic = Some(Box::new(CharactersJob::with_storage(2, 2048, 32768, false)));
+    job.advisor_dynamic = Some(Box::new(CharactersJob::with_storage(2, 256, 8192, false)));
     job
 }
 
@@ -267,7 +283,7 @@ pub(super) fn section_fixture() -> Vec<u8> {
 
 #[cfg(test)]
 fn direct_advisors(memory: &impl Memory) -> Captured {
-    let mut captured = Captured::with_capacities(&split_capacities());
+    let mut captured = Captured::with_capacities(&minimal_capacities());
     let result = walk_family(
         memory,
         IMAGE,
@@ -281,10 +297,24 @@ fn direct_advisors(memory: &impl Memory) -> Captured {
 }
 
 #[cfg(test)]
-fn assert_advisors_match(job: &CharactersJob, memory: &impl Memory) {
-    let mut captured = Captured::with_capacities(&split_capacities());
+fn assert_advisors_match_into(
+    captured: &mut Captured,
+    direct: &mut Captured,
+    job: &CharactersJob,
+    memory: &impl Memory,
+) {
+    captured.reset();
+    direct.reset();
     captured.decode_characters_payload(IMAGE, job, &mut [0; N]);
-    let direct = direct_advisors(memory);
+    let result = walk_family(
+        memory,
+        IMAGE,
+        ADDRESS,
+        direct.family().select(PART_MASKS[2]),
+        None,
+        None,
+    );
+    direct.advisors.primary(result[2]);
     assert_eq!(captured.advisors.rows.outcome, direct.advisors.rows.outcome);
     let len = direct.advisors.rows.outcome.len();
     assert_eq!(
@@ -299,6 +329,13 @@ fn assert_advisors_match(job: &CharactersJob, memory: &impl Memory) {
         captured.advisors.bytes.required,
         direct.advisors.bytes.required
     );
+}
+
+#[cfg(test)]
+fn assert_advisors_match(job: &CharactersJob, memory: &impl Memory) {
+    let mut captured = Captured::with_capacities(&minimal_capacities());
+    let mut direct = Captured::with_capacities(&minimal_capacities());
+    assert_advisors_match_into(&mut captured, &mut direct, job, memory);
 }
 
 #[test]
@@ -510,6 +547,8 @@ fn advisor_sections_preserve_alias_occurrences_and_first_fault_without_live_retr
             faults.extend([address, address + width - 1]);
         }
     }
+    let mut captured = Captured::with_capacities(&minimal_capacities());
+    let mut direct_buf = Captured::with_capacities(&minimal_capacities());
     for fault in faults.into_iter().map(Some).chain([None]) {
         for warm in [false, true] {
             let mut job = section_job();
@@ -528,10 +567,9 @@ fn advisor_sections_preserve_alias_occurrences_and_first_fault_without_live_retr
             }
             let source = WaveMemory::new(&bytes, fault);
             assert!(copy_characters(&source, section_context(), &mut job, Roles::Independent).raw_ok);
-            assert_advisors_match(&job, &WaveMemory::new(&bytes, fault));
+            let reference = WaveMemory::new(&bytes, fault);
+            assert_advisors_match_into(&mut captured, &mut direct_buf, &job, &reference);
             if let Some(fault) = fault {
-                let reference = WaveMemory::new(&bytes, Some(fault));
-                direct_advisors(&reference);
                 assert_eq!(
                     source
                         .reads
@@ -869,13 +907,14 @@ fn hourly_plan_reads_fresh_values_and_preserves_every_fault_without_retry() {
         }
     }
     fn job() -> CharactersJob {
-        let mut log = collector_raw::raw::RawLog::new(8192, 65536);
-        log.initialize_scattered_read_plan(8192, 8192, 65536);
+        let mut log = collector_raw::raw::RawLog::new(256, 8192);
+        log.initialize_scattered_read_plan(256, 256, 8192);
         CharactersJob {
             log,
             ..Default::default()
         }
     }
+    let capacities = minimal_capacities();
     let ctx = CharactersCopyContext {
         force_full: false,
         base: kit::BASE,
@@ -902,7 +941,7 @@ fn hourly_plan_reads_fresh_values_and_preserves_every_fault_without_retry() {
     assert!(copy_characters(&kit::memory(&fresh), ctx, &mut canonical, Roles::Independent).raw_ok);
     assert!(first.log.logs_equal(&canonical.log));
     let captured = |payload: &CharactersJob| {
-        let mut result = Captured::with_capacities(&split_capacities());
+        let mut result = Captured::with_capacities(&capacities);
         result.decode_characters_payload(kit::BASE, payload, &mut [0; N]);
         result
     };
@@ -1295,13 +1334,13 @@ fn complete_family_plan_refreshes_roles_and_traits_without_retry() {
         }
     }
     fn job() -> CharactersJob {
-        let mut log = collector_raw::raw::RawLog::new(8192, 65536);
-        log.initialize_scattered_read_plan(8192, 8192, 65536);
+        let mut log = collector_raw::raw::RawLog::new(256, 8192);
+        log.initialize_scattered_read_plan(256, 256, 8192);
         CharactersJob {
             log,
-            traits: TraitCapture::with_test_capacities(4096, 4096, 4096, 1 << 20),
-            appended_roles: Vec::with_capacity(1024),
-            source_bindings: Some(fixture_bindings()),
+            traits: TraitCapture::with_test_capacities(16, 16, 16, 2048),
+            appended_roles: Vec::with_capacity(16),
+            source_bindings: Some(small_bindings()),
             ..Default::default()
         }
     }
@@ -1319,7 +1358,7 @@ fn complete_family_plan_refreshes_roles_and_traits_without_retry() {
         captured
     }
     for active in [[true; N], PART_MASKS[1], PART_MASKS[2], PART_MASKS[3]] {
-        let capacities = split_capacities();
+        let capacities = minimal_capacities();
         let context = CharactersCopyContext {
             force_full: false,
             base: kit::BASE,
@@ -1440,7 +1479,7 @@ fn complete_family_plan_refreshes_roles_and_traits_without_retry() {
             );
             prepared.log.prepare_read_plan();
             for bytes_limit in [false, true] {
-                let mut limited = split_capacities();
+                let mut limited = minimal_capacities();
                 if bytes_limit {
                     limited.bytes[4] = limit;
                 } else {

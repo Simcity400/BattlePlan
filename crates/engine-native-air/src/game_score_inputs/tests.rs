@@ -606,6 +606,7 @@ fn game_score_wing_uses_stored_mission_one_record_and_shared_plane_read() {
     let row = cair_wing::ScoreLeaf {
         id: 69,
         planes: Ok(-4),
+        score_stat: None,
     };
     let read = |bytes: &[u8]| read_wing(&SliceMemory { base: 0, bytes }, wing, &row);
     assert_eq!(

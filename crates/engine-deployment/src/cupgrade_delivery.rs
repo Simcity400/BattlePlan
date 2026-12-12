@@ -9,7 +9,7 @@ pub const PRODUCED_EQUIPMENT_POOL: usize = 0x20;
 pub const FIXED_POINT_SCALE: i64 = 100_000;
 
 use engine_native_memory::{Memory, cpdx_array::Array, read};
-use engine_native::cequipment_variant::{self, pool as cequipment_variant_pool};
+use engine_native::cequipment_variant::pool as cequipment_variant_pool;
 use engine_native_parts::equipment_entry;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

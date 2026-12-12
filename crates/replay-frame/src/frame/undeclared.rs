@@ -113,6 +113,7 @@ pub fn discovering_projections<T>(read: impl FnOnce() -> T) -> (T, Projections) 
     (value, found)
 }
 
+#[derive(Clone, Copy)]
 pub struct Discovery(bool);
 
 impl Discovery {

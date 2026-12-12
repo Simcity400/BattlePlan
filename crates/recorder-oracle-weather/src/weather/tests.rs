@@ -108,7 +108,7 @@ regions={0={region=0 temperature=-90071992547.40993
             .any(|field| field == "WeatherProvinces.daylight: runtime only")
     );
     assert!(report.limitations.contains_key(
-        "the weather manager writer omits the stored day/night array; held clocks require a matched native read witness, and updated clocks are the hour's derivation from content (`recorder derived` compares it with recorded clocks)"
+        "the weather manager writer omits the stored day/night array; held clocks require a matched native read witness, and updated clocks are the hour's derivation from content (`battleplan-cli dev derived` compares it with recorded clocks)"
     ));
     if let TableView::Complete(TableRows::WeatherProvinces(rows)) =
         &mut *frame.tables[TableId::WeatherProvinces.index()]

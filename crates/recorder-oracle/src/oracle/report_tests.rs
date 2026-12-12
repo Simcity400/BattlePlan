@@ -7,30 +7,30 @@ fn oracle_output_keeps_the_latest_uncovered_content_note() {
         std::process::id(),
         std::thread::current().id()
     ));
-    fs::create_dir_all(root.join("events")).unwrap();
-    fs::create_dir_all(root.join("gfx/leaders")).unwrap();
-    fs::write(root.join("events/a.txt"), b"synthetic event").unwrap();
-    fs::write(root.join("gfx/leaders/a.tga"), b"synthetic portrait").unwrap();
+    fs::create_dir_all(root.join("music")).unwrap();
+    fs::create_dir_all(root.join("sound")).unwrap();
+    fs::write(root.join("music/a.txt"), b"synthetic music").unwrap();
+    fs::write(root.join("sound/a.wav"), b"synthetic sound").unwrap();
     let layers =
-        content_reader_layers::ResolvedLayers::from_folders_with_coverage_policy(&[(&root, &[])], 2)
+        content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[])])
             .unwrap();
     let report = Report {
         content_reads: Some(layers.report_uncovered_reads()),
         ..Default::default()
     };
     assert_eq!(report.content_warning(), None);
-    layers.read("events/a.txt").unwrap();
+    layers.read("music/a.txt").unwrap();
     assert!(
         report
             .content_warning()
             .unwrap()
             .starts_with("Content: 1 file(s)")
     );
-    layers.read("gfx/leaders/a.tga").unwrap();
+    layers.read("sound/a.wav").unwrap();
     let note = report.content_warning().unwrap();
     assert!(note.starts_with("Content: 2 file(s)"));
     assert!(note.contains(
-        "coverage policy 2; these bytes are not hash-verified: events/a.txt, gfx/leaders/a.tga"
+        "coverage policy 1; these bytes are not hash-verified: music/a.txt, sound/a.wav"
     ));
     fs::remove_dir_all(root).unwrap();
 }

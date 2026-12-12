@@ -476,7 +476,7 @@ impl Folder {
             let (send, made) = viewer_runtime::landed::channel();
             let (content, due) = (Arc::clone(&self.content), self.fed.due());
             if std::thread::Builder::new().name("vision fold".into()).spawn(move || {
-                viewer_runtime::worker_priority::background_priority();
+                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
                 run(content, receive, send, due)
             }).is_ok() {
                 (self.jobs, self.made) = (Some(jobs), Some(made));

@@ -313,7 +313,7 @@ impl Renderer<'_, '_, '_> {
             return Ok(String::new());
         };
         let hour = self.tables().hour();
-        let day = hour.wrapping_sub(hour.wrapping_sub(game_model::calendar::HOUR_EPOCH) % 24);
+        let day = hour.wrapping_sub(hour.wrapping_sub(game_base::calendar::HOUR_EPOCH) % 24);
         let days = crate::triggers::fixed_round(self.numeric_field(item, "days", scopes)?) as i32;
         let (year, month, date) = numeric_date_parts(day.wrapping_add(days.wrapping_mul(24)));
         let month = self.char_native_text(month.as_bytes(), &[], scopes, false)?;
@@ -381,13 +381,13 @@ impl Renderer<'_, '_, '_> {
             } else {
                 value.to_owned()
             };
-            let stored = content_reader_save::SavedDate::parse(value.as_bytes()).map_err(|why| {
+            let stored = content_reader_save_core::SavedDate::parse(value.as_bytes()).map_err(|why| {
                 format!("create_import date requires the game-date parser: {why}")
             })?;
-            if stored != content_reader_save::SavedDate::Invalid {
+            if stored != content_reader_save_core::SavedDate::Invalid {
                 let (year, _, day) =
                     numeric_date_parts(stored.engine_hour().map_err(|why| why.to_string())?);
-                let content_reader_save::SavedDate::Calendar(calendar) = stored else {
+                let content_reader_save_core::SavedDate::Calendar(calendar) = stored else {
                     unreachable!()
                 };
                 date = format!("{year}.{}.{day}", calendar.month);
@@ -440,11 +440,11 @@ impl Renderer<'_, '_, '_> {
 }
 
 pub(super) fn numeric_date_parts(hour: i32) -> (i32, &'static str, i32) {
-    let hours = hour.wrapping_sub(game_model::calendar::HOUR_EPOCH);
+    let hours = hour.wrapping_sub(game_base::calendar::HOUR_EPOCH);
     let mut day = hours / 24 % 365;
     let mut month = 0;
-    while month < 12 && day >= game_model::calendar::MONTH_LENGTHS[month] {
-        day -= game_model::calendar::MONTH_LENGTHS[month];
+    while month < 12 && day >= game_base::calendar::MONTH_LENGTHS[month] {
+        day -= game_base::calendar::MONTH_LENGTHS[month];
         month += 1;
     }
     let name = [

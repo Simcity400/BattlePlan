@@ -8,6 +8,7 @@ const ROWS_ALLOCATION: &str = "country leader row allocation failed";
 struct Certificate {
     epoch: u64,
     sequence: u64,
+    ideology: (u64, u64),
     pointer: usize,
     id: u32,
     leaders: [u8; 16],
@@ -35,6 +36,15 @@ impl Held {
         self.entries
             .binary_search_by_key(&pointer, |entry| entry.certificate.pointer)
             .ok()
+    }
+
+    fn position_at(&self, hint: usize, pointer: usize) -> Option<usize> {
+        if let Some(entry) = self.entries.get(hint)
+            && entry.certificate.pointer == pointer
+        {
+            return Some(hint);
+        }
+        self.position(pointer)
     }
 
     fn hold(&mut self, certificate: Certificate, rows: &[ccountry_leader::Row]) -> bool {
@@ -69,7 +79,8 @@ pub struct LeaderCache {
     pub(super) outcome: Outcome,
     scope: (usize, usize),
     finished: bool,
-    quiet: Option<((u64, u64), u64)>,
+    quiet: Option<(((u64, u64), (u64, u64)), u64)>,
+    last_quiet: Option<(u64, u64)>,
     pub(super) counts: Counts,
 }
 
@@ -83,6 +94,7 @@ impl Default for LeaderCache {
             scope: (0, 0),
             finished: false,
             quiet: None,
+            last_quiet: None,
             counts: Counts::default(),
         }
     }
@@ -115,6 +127,7 @@ impl LeaderCache {
     pub(super) fn forget(&mut self) {
         self.finished = false;
         self.quiet = None;
+        self.last_quiet = None;
     }
 
     pub(super) fn allocated_bytes(&self) -> u64 {
@@ -172,18 +185,49 @@ impl LeaderCache {
         .unwrap_or_else(|reason| Outcome::Unavailable { reason }))
     }
 
-    fn plan(&self, changes: &dyn Changes, occurrence: &census::Occurrence) -> Plan {
+    fn plan(
+        &self,
+        changes: &dyn Changes,
+        occurrence: &census::Occurrence,
+        hint: usize,
+        quiet_unchanged: bool,
+        ideology_token: Option<(u64, u64)>,
+    ) -> Plan {
+        let empty_leaders =
+            census::map_head(occurrence.leaders()).is_some_and(|(_, count)| count == 0);
+        let ideology = if empty_leaders {
+            Some((0, 0))
+        } else {
+            ideology_token
+        };
+        if quiet_unchanged
+            && let Some(ideology) = ideology
+            && let Some(index) = self.previous.position_at(hint, occurrence.pointer)
+        {
+            let prev = self.previous.entries[index].certificate;
+            if prev.ideology == ideology
+                && prev.id == occurrence.id()
+                && prev.leaders == occurrence.leaders()
+            {
+                return Plan {
+                    certificate: Some(prev),
+                    held: Some(index),
+                };
+            }
+        }
         let certificate = changes
             .sequence(occurrence.pointer)
-            .map(|(epoch, sequence)| Certificate {
+            .zip(ideology)
+            .map(|((epoch, sequence), ideology)| Certificate {
                 epoch,
                 sequence,
+                ideology,
                 pointer: occurrence.pointer,
                 id: occurrence.id(),
                 leaders: occurrence.leaders(),
             });
         let held = certificate.and_then(|certificate| {
-            let index = self.previous.position(certificate.pointer)?;
+            let index = self.previous.position_at(hint, certificate.pointer)?;
             (self.previous.entries[index].certificate == certificate).then_some(index)
         });
         Plan { certificate, held }
@@ -199,7 +243,9 @@ impl LeaderCache {
     ) {
         use census::{SENTINEL, SENTINEL_BATCH};
         let scope = (base, game_state);
-        let token = changes.quiet();
+        let changes_quiet = changes.quiet();
+        let ideology_token = changes.ideology_quiet();
+        let token = changes_quiet.zip(ideology_token);
         if self.finished
             && self.scope == scope
             && census.generation != 0
@@ -214,10 +260,14 @@ impl LeaderCache {
             return;
         }
         self.quiet = None;
-        if !self.finished || self.scope != scope {
+        let same_scope = self.finished && self.scope == scope;
+        if !same_scope {
             self.current.clear();
             self.previous.clear();
+            self.last_quiet = None;
         }
+        let quiet_unchanged =
+            same_scope && changes_quiet.is_some() && changes_quiet == self.last_quiet;
         std::mem::swap(&mut self.current, &mut self.previous);
         self.current.clear();
         self.rows.clear();
@@ -237,7 +287,7 @@ impl LeaderCache {
             let mut staged = 0;
             for index in next..end {
                 let occurrence = census.occurrence(index);
-                let plan = self.plan(changes, &occurrence);
+                let plan = self.plan(changes, &occurrence, index, quiet_unchanged, ideology_token);
                 slots[index - next] = usize::MAX;
                 if plan.held.is_none()
                     && let Some((head, _)) = census::map_head(occurrence.leaders())
@@ -319,6 +369,9 @@ impl LeaderCache {
             }
             next = end;
         }
+        if quiet_unchanged && changes_quiet != changes.quiet() {
+            failure.get_or_insert("character mutated during acquisition");
+        }
         let len = self.rows.len();
         self.outcome = match failure {
             Some(reason) => Outcome::Unavailable { reason },
@@ -334,17 +387,22 @@ impl LeaderCache {
                 |entry| entry.certificate.pointer,
             );
             self.finished = true;
+            let quiet_valid = changes_quiet.is_some() && changes_quiet == changes.quiet();
+            self.last_quiet = if quiet_valid { changes_quiet } else { None };
             self.quiet = token
                 .filter(|_| {
                     held_all
+                        && quiet_valid
+                        && ideology_token == changes.ideology_quiet()
                         && census.generation != 0
                         && self.current.entries.len() == census.len()
                 })
                 .map(|token| (token, census.generation));
         } else {
             self.current.clear();
+            self.last_quiet = None;
         }
-        self.previous = Held::default();
+        self.previous.clear();
         collector_observers::character_changes::record(Table::CountryLeaderRoles, &self.counts);
     }
 

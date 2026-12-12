@@ -5,6 +5,8 @@ pub const NULL_VTABLE_RVA: Rva = Rva(0x029b_5f70);
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00ce_f030);
 pub const TOKEN: usize = 0x08;
 pub const STATS_BASE: usize = 0x148;
+pub const MAX_STRENGTH_FACTOR: usize = STATS_BASE
+    + engine_executable::native_values::equipment_variant::MAX_STRENGTH_FACTOR_NATIVE * 8;
 pub const BUILD_COST_IC: usize = 0x3b0;
 pub const MODULE_ADD_MULTIPLIERS: usize = 0x3c0;
 pub const MODULE_MULT_MULTIPLIERS: usize = 0x3e0;
@@ -16,6 +18,7 @@ pub const NAME: usize = 0x18;
 pub const HULL_SPRITE: usize = 0x118;
 pub const SLOTS: usize = 0x70;
 pub const SLOTS_COUNT: usize = 0x7c;
+pub const FILL_WEIGHT: usize = 0x3b0;
 pub const ARCHETYPE_ID: usize = 0x478;
 pub const ARCHETYPE: usize = 0x538;
 pub const PARENT: usize = 0x540;

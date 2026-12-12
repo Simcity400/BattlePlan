@@ -319,6 +319,7 @@ fn game_score_disable_performs_no_operand_reads_and_survives_country_loan() {
         &cair_wing::ScoreLeaf {
             id: 0,
             planes: Ok(0),
+            score_stat: None,
         },
     );
     capture.air.finish(Outcome::Rows { len: 1 });

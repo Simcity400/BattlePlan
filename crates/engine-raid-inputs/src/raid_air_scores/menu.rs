@@ -1,5 +1,5 @@
 use super::{BATCH, FULL_ENTRY, Memory, RecordField, RecordLayout, field};
-pub use game_model::air_power::{Contribution, Menu};
+pub use game_base::air_power::{Contribution, Menu};
 use engine_allocation as allocation;
 use engine_native_memory::{
     memory::gather_records,

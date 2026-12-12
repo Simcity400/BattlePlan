@@ -1,10 +1,10 @@
 use crate::{map_open::{Combat, MapSide}, overlay};
-use viewer_layer_core::playhead_host::{Doing, Entry, Frame, Head, LayerParts, OnScreen, OrdersPolicy, Overlaying, Waited, lock, views, whole_picture_drawn};
+use viewer_layer_core::playhead_host::{Doing, Entry, Frame, Head, LayerParts, MapClock, OnScreen, OrdersPolicy, Overlaying, Waited, lock, views, whole_picture_drawn};
 use viewer_layer_core::layers::{Gpu, Installs, Layer, Retirement, View, drawn_layer as drawn};
 use replay_data::Hour;
 use std::{
     io,
-    sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError, atomic::{AtomicBool, Ordering}},
+    sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError, atomic::{AtomicBool, AtomicU64, Ordering}},
     time::{Duration, Instant},
 };
 use viewer_runtime::landed::Landed;
@@ -71,10 +71,11 @@ impl Ready {
 
     fn answers(&self, hour: Hour, ask: &Ask, side: &MapSide) -> bool {
         whole_picture_drawn(true, Some(self.hour), hour..=hour)
+            && !side.inputs_changed()
             && self.view == ask.view
             && self.combat == ask.combat.as_ref().map(viewer_combat::Asking::key)
             && (!side.orders_policy().may_lag()
-                || (self.epoch == Some(side.entry().playhead().epoch()) && side.exact_for_request(hour) && side.overlay_answers_request()))
+                || (self.epoch == Some(side.clock().epoch()) && side.exact_for_request(hour) && side.overlay_answers_request()))
             && match (&self.placed, &ask.overlay) {
                 (Some((camera, target, pixels, scale, view)), Some(overlay)) => {
                     (*camera, *target, *pixels, *scale) == (overlay.camera, overlay.target, overlay.pixels, overlay.ui_scale) && *view == overlay.view
@@ -103,7 +104,11 @@ struct Shared {
     held: Mutex<Turn>,
     orders_policy: OrdersPolicy,
     first_picture_shown: AtomicBool,
+    want_frame: AtomicU64,
+    ui_waiting: AtomicBool,
     ask: Mutex<Option<Ask>>,
+    done: Mutex<Option<u64>>,
+    done_signal: Condvar,
     signal: Condvar,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -120,7 +125,8 @@ impl Shared {
 
 pub struct SideThread {
     shared: Arc<Shared>,
-    entry: Arc<Entry>,
+    clock: Arc<dyn MapClock>,
+    entry: Option<Arc<Entry>>,
     sight: Option<Arc<crate::document::Content>>,
     views: views::Views,
     buildings: Option<viewer_layers_infrastructure::buildings::Placement>,
@@ -139,7 +145,7 @@ pub struct SideThread {
 
 impl SideThread {
     pub fn new(mut side: MapSide, wake: Arc<dyn Fn() + Send + Sync>) -> io::Result<Self> {
-        let (entry, sight, views) = (Arc::clone(side.entry()), side.sight().cloned(), side.views().handle());
+        let (clock, entry, sight, views) = (Arc::clone(side.clock()), side.playhead_entry().cloned(), side.sight().cloned(), side.views().handle());
         let doing = Arc::clone(side.doing());
         let composed = Arc::clone(side.composed());
         let retirements = side.layer_retirements();
@@ -157,10 +163,22 @@ impl SideThread {
         let shared = Arc::new(Shared {
             orders_policy: side.orders_policy(),
             first_picture_shown: AtomicBool::new(false),
+            want_frame: AtomicU64::new(0),
+            ui_waiting: AtomicBool::new(false),
             held: Mutex::new(Turn { side, framed: true, answered: None, ready: None, published: None, reached: None, looks: 0, stop: false, refused: None }),
             ask: Mutex::new(None),
+            done: Mutex::new(None),
+            done_signal: Condvar::new(),
             signal: Condvar::new(),
             wake,
+        });
+        views.set_side_wake({
+            let shared = Arc::downgrade(&shared);
+            Arc::new(move || {
+                if let Some(shared) = shared.upgrade() {
+                    shared.signal.notify_all();
+                }
+            })
         });
         let thread = std::thread::Builder::new().name(THREAD.into()).spawn({
             let shared = Arc::clone(&shared);
@@ -172,19 +190,26 @@ impl SideThread {
                 advance(&shared);
             }
         })?;
-        Ok(Self { shared, entry, sight, views, buildings, require_lagging_buildings: false, campaign_scripts, require_lagging_scripts: false, products, installs, install_failure: None, doing, composed, thread: Some(thread), retirements, refused: None })
+        Ok(Self { shared, clock, entry, sight, views, buildings, require_lagging_buildings: false, campaign_scripts, require_lagging_scripts: false, products, installs, install_failure: None, doing, composed, thread: Some(thread), retirements, refused: None })
     }
 
     pub fn ask(&self, view: View, at: Head, overlay: Option<overlay::Ask>, combat: Option<viewer_combat::Asking>) {
+        let _ = self.ask_serial(view, at, overlay, combat);
+    }
+
+    pub fn ask_serial(&self, view: View, at: Head, overlay: Option<overlay::Ask>, combat: Option<viewer_combat::Asking>) -> u64 {
         let mut ask = lock(&self.shared.ask);
         let next = Ask { view, at, overlay, combat, serial: 0 };
-        if !matches!(next.at, Head::Stepped(_)) && ask.as_ref().is_some_and(|held| held.same(&next)) {
-            return;
+        if !matches!(next.at, Head::Stepped(_))
+            && let Some(held) = ask.as_ref().filter(|held| held.same(&next))
+        {
+            return held.serial;
         }
         let serial = ask.as_ref().map_or(0, |held| held.serial + 1);
         *ask = Some(Ask { serial, ..next });
         drop(ask);
         self.shared.signal.notify_all();
+        serial
     }
 
     pub fn installed_through(&self) -> Option<Hour> {
@@ -237,6 +262,31 @@ impl SideThread {
 
     pub fn installed(&self) -> impl Iterator<Item = (&'static str, Option<Hour>, viewer_layer_core::layers::Wrote)> {
         self.installs.iter().map(|installs| (installs.name(), installs.shown(), installs.wrote()))
+    }
+
+    pub fn window_for(&mut self, serial: u64, wait: Duration) -> Option<Window<'_>> {
+        if wait.is_zero() {
+            return self.window();
+        }
+        if !lock(&self.shared.done).is_some_and(|done| done >= serial) {
+            self.shared.ui_waiting.store(true, Ordering::Release);
+            self.shared.want_frame.fetch_max(serial + 1, Ordering::Release);
+            self.shared.signal.notify_all();
+            let deadline = Instant::now() + wait;
+            let mut done = lock(&self.shared.done);
+            while !done.is_some_and(|seen| seen >= serial) {
+                let Some(left) = deadline.checked_duration_since(Instant::now()) else { break };
+                let (next, timed) = self.shared.done_signal.wait_timeout(done, left).unwrap_or_else(std::sync::PoisonError::into_inner);
+                done = next;
+                if timed.timed_out() {
+                    break;
+                }
+            }
+        }
+        let shared = Arc::clone(&self.shared);
+        let window = self.window();
+        shared.ui_waiting.store(false, Ordering::Release);
+        window
     }
 
     pub fn window(&mut self) -> Option<Window<'_>> {
@@ -292,6 +342,34 @@ impl SideThread {
 
     pub fn take_refusal(&mut self) -> Option<String> {
         self.refused.take()
+    }
+
+    pub fn wait_overlay(&mut self, max: Duration) -> Option<Landed<overlay::Made>> {
+        if let Some(made) = self.products.overlay.take() {
+            return Some(made);
+        }
+        let deadline = Instant::now() + max;
+        let mut turn = lock(&self.shared.held);
+        loop {
+            if let Some(made) = turn.side.take_overlay() {
+                if self.shared.orders_policy.may_lag() {
+                    self.products.drawn_raid_source = Some(made.raid_source());
+                }
+                return Some(made);
+            }
+            if turn.side.failure().is_some()
+                || turn.side.vision_refused().is_some()
+                || turn.side.overlay().is_some_and(Overlaying::refused)
+            {
+                return None;
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return None;
+            };
+            let (next, _) = self.shared.signal.wait_timeout(turn, left.min(Duration::from_millis(1)))
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            turn = next;
+        }
     }
 
     pub fn lay_overlay_again(&mut self) -> Result<Landed<overlay::Made>, String> {
@@ -361,7 +439,7 @@ impl SideThread {
     }
 
     pub fn answers_picture(&self) -> bool {
-        self.products.on_screen.is_some_and(|on| on.epoch == self.entry.playhead().epoch())
+        self.products.on_screen.is_some_and(|on| on.epoch == self.clock.epoch())
             && lock(&self.shared.ask).as_ref().is_none_or(|ask| {
                 ask.view.orders_request() == self.products.view.orders_request() && self.buildings_view_matches(&ask.view)
                     && self.scripts_view_matches(&ask.view)
@@ -390,7 +468,7 @@ impl SideThread {
 
     pub fn buildings_view_matches(&self, asked: &View) -> bool {
         !self.has_lagging_buildings()
-            || self.products.on_screen.is_some_and(|on| on.epoch == self.entry.playhead().epoch())
+            || self.products.on_screen.is_some_and(|on| on.epoch == self.clock.epoch())
                 && self.same_buildings_request(&self.products.view, asked)
     }
 
@@ -408,7 +486,7 @@ impl SideThread {
 
     pub fn scripts_view_matches(&self, asked: &View) -> bool {
         !self.campaign_scripts || (!self.require_lagging_scripts || self.products.lagging_scripts)
-            && self.drawn_epoch() == Some(self.entry.playhead().epoch())
+            && self.drawn_epoch() == Some(self.clock.epoch())
             && Scripts::same_request(&self.products.view, asked)
             && self.scripts_schema().is_none_or(scripts::Schema::current)
     }
@@ -431,7 +509,7 @@ impl SideThread {
 
     pub fn raids_drawable(&self, perspective: &Choice, raids: bool, sound: bool) -> bool {
         !self.has_lagging_scripts() || self.products.drawn_raid_source.as_ref().is_some_and(|drawn| {
-            drawn.branch == self.products.branch && drawn.seek == self.entry.playhead().epoch()
+            drawn.branch == self.products.branch && drawn.seek == self.clock.epoch()
                 && drawn.viewer.is_some() && drawn.viewer == self.products.ours
                 && Scripts::matches_request(&self.products.view, perspective, raids, sound) && drawn.matches_schema(self.scripts_schema())
         })
@@ -465,7 +543,7 @@ impl SideThread {
     pub fn orders_plan(&self, through: Hour) -> Option<&Arc<viewer_gpu::ribbon_content::OrderField>> {
         let (hour, plan) = self.products.plan.as_deref()?;
         (*hour <= through && self.orders_schema_current()
-            && self.products.on_screen.is_some_and(|on| !on.composing && on.epoch == self.entry.playhead().epoch()))
+            && self.products.on_screen.is_some_and(|on| !on.composing && on.epoch == self.clock.epoch()))
             .then_some(plan)
     }
 
@@ -493,6 +571,14 @@ impl SideThread {
         self.products.mode.as_ref()
     }
 
+    pub fn quiet_on_screen(&self) -> Option<&(viewer_map_modes::map_mode::MapMode, map_display_data::landscape::Quiet, String, Hour)> {
+        self.products.quiet.as_ref()
+    }
+
+    pub fn raids_on_screen(&self) -> Option<(&viewer_raids::map::raids::RaidIcons, Hour)> {
+        self.products.exact_raids.as_deref().zip(self.products.scripts_exact_at)
+    }
+
     pub fn last_frame(&self) -> &Frame {
         &self.products.frame
     }
@@ -503,6 +589,23 @@ impl SideThread {
 
     pub fn names(&self) -> &[&'static str] {
         &self.products.names
+    }
+
+    pub fn pick_divisions(&mut self) -> &std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>> {
+        let made = self.products.frame.made;
+        if self.products.pick_divisions_of != Some(made) {
+            self.products.pick_divisions_of = Some(made);
+            self.products.pick_divisions = self.with_side(|side| {
+                if side.draws("units")
+                    && let Some(units) = viewer_layers_forces::units::of(side)
+                {
+                    units.pick_divisions()
+                } else {
+                    std::collections::HashMap::new()
+                }
+            });
+        }
+        &self.products.pick_divisions
     }
 
     pub fn with_side<T>(&self, read: impl FnOnce(&MapSide) -> T) -> T {
@@ -517,6 +620,10 @@ impl SideThread {
         }
     }
 
+    pub fn export(&self, ask: viewer_layer_core::playhead_host::fixed_turn::ExportAsk) -> viewer_layer_core::playhead_host::fixed_turn::Exported {
+        lock(&self.shared.held).side.export(ask)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_side_mut<T>(&self, change: impl FnOnce(&mut MapSide) -> T) -> T {
         change(&mut lock(&self.shared.held).side)
@@ -526,17 +633,30 @@ impl SideThread {
         &self.views
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn entry(&self) -> &Arc<Entry> {
-        &self.entry
+        self.entry.as_ref().expect("a map side over the older format's playhead")
+    }
+
+    pub fn playhead_entry(&self) -> Option<&Arc<Entry>> {
+        self.entry.as_ref()
+    }
+
+    pub fn older_playhead(&self) -> io::Result<&Arc<Entry>> {
+        self.entry.as_ref().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, viewer_layer_core::playhead_host::NO_PLAYHEAD))
+    }
+
+    pub fn clock(&self) -> &Arc<dyn MapClock> {
+        &self.clock
     }
 
 
     pub fn head(&self, now: Instant) -> Hour {
-        self.entry.playhead().head(now)
+        self.clock.head(now)
     }
 
     pub fn anchor(&self, hour: Hour, playing: bool, speed: f64, sought: bool) {
-        self.entry.anchor(hour, playing, speed, sought);
+        self.clock.anchor(hour, playing, speed, sought);
     }
 
     pub fn made_over(&self, content: *const crate::document::Content) -> bool {
@@ -551,6 +671,7 @@ impl Drop for SideThread {
         }
         lock(&self.shared.held).stop = true;
         self.shared.signal.notify_all();
+        self.shared.done_signal.notify_all();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -583,6 +704,7 @@ impl Window<'_> {
 
     pub fn side_mut(&mut self) -> &mut MapSide {
         self.products.movement_of = None;
+        self.products.pick_divisions_of = None;
         &mut self.turn.side
     }
 
@@ -667,7 +789,10 @@ fn advance(shared: &Shared) {
                 }
                 shared.signal.notify_all();
             }
-            _ if !turn.framed => {
+            _ if !turn.framed
+                && !(turn.side.on_screen().is_none_or(|on| on.drawn.is_none())
+                    || shared.first_picture_shown.load(Ordering::Acquire))
+                && (turn.answered.is_some_and(|(s, _)| s >= ask.serial) || shared.want_frame.load(Ordering::Acquire) <= ask.serial) => {
                 let since = Instant::now();
                 let due = pace.late(since).is_some();
                 turn = wait(shared, turn);
@@ -678,16 +803,25 @@ fn advance(shared: &Shared) {
             at => {
                 let (now, interval) = (Instant::now(), rate::interval());
                 let viewpoint = ask.view.perspective != turn.side.view().perspective;
-                let asked = match at {
-                    Head::Clock => turn.side.head(now),
-                    Head::Paced(hour) | Head::Still(hour) | Head::Stepped(hour) => hour,
-                };
                 let ahead = reach.ahead(interval) + interval;
-                let fixed = matches!(at, Head::Still(_));
-                let moving = (!fixed).then(|| turn.side.head_from(asked, ahead)).flatten();
-                let head = moving.unwrap_or(asked);
+                let (head, moving) = composed_head(at, || turn.side.head(now), |asked| turn.side.head_from(asked, ahead));
+                let fixed = matches!(at, Head::Still(_) | Head::Sample(..));
                 if rests(&turn, &ask, head, moving.is_some(), viewpoint) {
                     turn = waiting(shared, turn, REST);
+                    continue;
+                }
+                if !viewpoint && !turn.side.hurrying() && turn.answered == Some((ask.serial, head))
+                    && !turn.side.clock().playing() && turn.side.waits_only_for_seek()
+                {
+                    turn = wait(shared, turn);
+                    continue;
+                }
+                if turn.side.composing()
+                    && !viewpoint
+                    && turn.answered == Some((ask.serial, head))
+                    && !turn.side.compose_ready()
+                {
+                    turn = waiting(shared, turn, Duration::from_millis(2));
                     continue;
                 }
                 let urgent = viewpoint || turn.side.hurrying() || turn.answered != Some((ask.serial, head)) || turn.side.answers_waiting();
@@ -710,23 +844,33 @@ fn advance(shared: &Shared) {
                 turn.framed = false;
                 turn.ready = None;
                 turn.published = Some(now);
-                let made = if fixed {
+                let made = if matches!(at, Head::Sample(_, true)) {
+                    Made::SamplePlaying
+                } else if fixed {
                     Made::Still
                 } else if moving.is_some() || viewpoint || turn.side.hurrying() {
                     Made::Playing
-                } else if shared.orders_policy.may_lag() && turn.side.entry().playhead().playing() {
+                } else if shared.orders_policy.may_lag() && turn.side.clock().playing() {
                     Made::AtPlayingEnd
                 } else {
                     Made::Still
                 };
+                let _first_stage = turn.answered.is_none().then(|| viewer_runtime::load_record::stage("side.first_turn"));
                 if let Err(error) = toward(shared, &mut turn.side, &ask, head, made) {
                     turn.side.fail(format!("The map's playhead stopped: {error}"));
                 }
+                drop(_first_stage);
                 turn.answered = Some((ask.serial, head));
                 drop(turn);
+                *lock(&shared.done) = Some(ask.serial);
+                shared.done_signal.notify_all();
                 (shared.wake)();
                 shared.signal.notify_all();
                 turn = lock(&shared.held);
+                if !turn.framed && shared.ui_waiting.load(Ordering::Acquire) {
+                    let (next, _) = shared.signal.wait_timeout(turn, Duration::from_millis(2)).unwrap_or_else(std::sync::PoisonError::into_inner);
+                    turn = next;
+                }
             }
         }
     }
@@ -736,6 +880,15 @@ fn wait<'a>(shared: &'a Shared, turn: MutexGuard<'a, Turn>) -> MutexGuard<'a, Tu
     waiting(shared, turn, IDLE)
 }
 
+pub fn composed_head(at: Head, clock: impl FnOnce() -> Hour, ahead: impl FnOnce(Hour) -> Option<Hour>) -> (Hour, Option<Hour>) {
+    let asked = match at {
+        Head::Clock => clock(),
+        Head::Paced(hour) | Head::Still(hour) | Head::Stepped(hour) | Head::Sample(hour, _) => hour,
+    };
+    let moving = (!matches!(at, Head::Still(_) | Head::Sample(..))).then(|| ahead(asked)).flatten();
+    (moving.unwrap_or(asked), moving)
+}
+
 fn waiting<'a>(shared: &'a Shared, turn: MutexGuard<'a, Turn>, most: Duration) -> MutexGuard<'a, Turn> {
     shared.signal.wait_timeout(turn, most).unwrap_or_else(std::sync::PoisonError::into_inner).0
 }
@@ -743,13 +896,14 @@ fn waiting<'a>(shared: &'a Shared, turn: MutexGuard<'a, Turn>, most: Duration) -
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Made {
     Playing,
+    SamplePlaying,
     Still,
     AtPlayingEnd,
     Stepped,
 }
 
 fn toward(shared: &Shared, side: &mut MapSide, ask: &Ask, head: Hour, made: Made) -> io::Result<()> {
-    if let Some(error) = side.entry().playhead().error() {
+    if let Some(error) = side.clock().error() {
         return Err(io::Error::other(format!("The playhead stopped: {error}")));
     }
     if side.view() != &ask.view {
@@ -764,6 +918,7 @@ fn toward(shared: &Shared, side: &mut MapSide, ask: &Ask, head: Hour, made: Made
     side.ask_combat(ask.combat.clone().map(Combat));
     match made {
         Made::Playing => side.frame(head).map(drop),
+        Made::SamplePlaying => side.frame_playing(head).map(drop),
         Made::Still => side.frame_still(head).map(drop),
         Made::AtPlayingEnd => side.frame_at_playing_end(head).map(drop),
         Made::Stepped => side.catch_up(head),
@@ -867,6 +1022,7 @@ pub struct Products {
     pub composing: bool,
     pub applied: Option<Hour>,
     pub mode: Option<viewer_map_modes::map_mode::MapMode>,
+    pub quiet: Option<(viewer_map_modes::map_mode::MapMode, map_display_data::landscape::Quiet, String, Hour)>,
     pub frame: Frame,
     pub branch: Option<replay_data::BranchId>,
     pub battles: Option<Landed<Option<Arc<viewer_audio::battle::Battles>>>>,
@@ -889,8 +1045,10 @@ pub struct Products {
     pub counters: viewer_counters::counters::layered::Layered,
     pub counter_kinds: viewer_counter_kit::Kinds,
     pub units: Option<Landed<Arc<viewer_unit_models::unit_models::PreparedModels>>>,
-    pub movement: Vec<(viewer_runtime::unit_handle::Unit, viewer_unit_reads::counter_move::Position, f32, f32)>,
+    pub movement: Arc<Vec<(viewer_runtime::unit_handle::Unit, viewer_unit_reads::counter_move::Position, f32, f32)>>,
     movement_of: Option<u64>,
+    pub has_pick_divisions: bool,
+    pick_divisions_of: Option<u64>,
     pub pick_divisions: std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>>,
     pub ours: Option<u32>,
     pub engaged: Option<Arc<viewer_engagements::engagement_history::History>>,
@@ -928,6 +1086,7 @@ impl Default for Products {
             composing: false,
             applied: None,
             mode: None,
+            quiet: None,
             frame: Frame::default(),
             branch: None,
             battles: None,
@@ -950,8 +1109,10 @@ impl Default for Products {
             counters: Default::default(),
             counter_kinds: Default::default(),
             units: None,
-            movement: Vec::new(),
+            movement: Arc::new(Vec::new()),
             movement_of: None,
+            has_pick_divisions: false,
+            pick_divisions_of: None,
             pictures: std::collections::VecDeque::new(),
             pick_divisions: Default::default(),
             highlight_hour: None,
@@ -1021,7 +1182,7 @@ impl Products {
         if side.orders_policy().may_lag() {
             let layers = side.layer_parts();
             let scripts = layers.registered::<Scripts>();
-            let source = overlay::RaidOverlaySource::current(layers, side.branch(), side.entry().playhead().epoch());
+            let source = overlay::RaidOverlaySource::current(layers, side.branch(), side.clock().epoch());
             self.lagging_scripts = source.is_some();
             self.scripts_playing = side.playing_frame();
             self.scripts_schema = scripts.and_then(Scripts::schema);
@@ -1101,6 +1262,7 @@ impl Products {
         if self.mode.as_ref() != side.mode_on_screen() {
             self.mode = side.mode_on_screen().cloned();
         }
+        self.quiet = drawn::<viewer_layers_political::mode_fills::ModeFills>(side, "mode_fills").and_then(viewer_layers_political::mode_fills::quiet);
         self.frame.clone_from(side.last_frame());
         self.branch = side.branch();
         self.battles = viewer_layers_infrastructure::sounds::drawn(side);
@@ -1115,11 +1277,15 @@ impl Products {
         let made = side.last_frame().made;
         if self.movement_of != Some(made) {
             self.movement_of = Some(made);
-            self.movement.clear();
-            self.pick_divisions.clear();
-            if let Some(units) = viewer_layers_forces::units::of(side) {
-                self.movement.extend(units.movement_positions().map(|(unit, place, scale, fade)| (unit, place.clone(), scale, fade)));
-                self.pick_divisions = units.pick_divisions();
+            self.pick_divisions_of = None;
+            if side.draws("units")
+                && let Some(units) = viewer_layers_forces::units::of(side)
+            {
+                self.movement = units.movement_snapshot();
+                self.has_pick_divisions = units.has_figures();
+            } else {
+                self.movement = Arc::new(Vec::new());
+                self.has_pick_divisions = false;
             }
         }
         self.ours = viewer_layer_core::vision::drawn(side.layer_parts()).and_then(viewer_layer_core::vision::Vision::ours);

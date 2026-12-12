@@ -250,7 +250,7 @@ fn row_changes_rebuild_every_later_version() {
             }
         }
         let changes = later.changes_since(&previous).unwrap().unwrap();
-        assert_eq!(previous.clone().apply_changes(changes).unwrap(), later);
+        assert_eq!(previous.apply_changes(changes).unwrap(), later);
         let unchanged = later.changes_since(&later).unwrap().unwrap();
         assert_eq!(unchanged.heap_bytes(), 0);
         assert_eq!(later.clone().apply_changes(unchanged).unwrap(), later);

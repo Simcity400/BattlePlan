@@ -1,24 +1,27 @@
 use crate::{
     clock::qpc,
     table_capture::{Arena, CaptureRows, grow_capacity},
-    table_conversion::{table, unavailable},
+    table_conversion::{table, table_iter, unavailable},
 };
 use engine_allocation::{copy_vec, map_slice, owned_vec};
-use engine_deployment::{cdeployment_status, unit_bonuses};
+use engine_deployment::{cdeployment_status, subunit_designs, unit_bonuses};
 use engine_native_memory::{Memory, walk::Outcome};
 use engine_native::{cproduction_status, creferenced_division_template::Span};
+use replay_data::scope::{self, CaptureMode};
 use replay_data::{
     cadence::SKIPPED_REASON, cadence::should_walk, rows::AvailableEquipmentVariantRow,
     rows::CountryLocalSubunitRow, rows::CountryUnitBonusRow, rows::LocalSubunitRequirement,
-    rows::TableId, rows::UnitBonusGrant, rows::UnitBonusStat, rows::UnitBonusTarget, rows::tables,
+    rows::ArchetypeWeight, rows::SubunitDesign, rows::SubunitDesignRow, rows::TableId, rows::UnitBonusGrant,
+    rows::UnitBonusStat, rows::UnitBonusTarget, rows::tables,
 };
 use replay_frame::frame::TableView;
 
-pub const N: usize = 3;
+pub const N: usize = 4;
 pub const TABLES: [TableId; N] = [
     TableId::CountryLocalSubunits,
     TableId::AvailableEquipmentVariants,
     TableId::CountryUnitBonuses,
+    TableId::SubunitDesigns,
 ];
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +30,7 @@ pub struct Capacities {
     requirements: usize,
     rosters: usize,
     bonuses: unit_bonuses::Counts,
+    designs: subunit_designs::Counts,
 }
 
 collector_primitives::capacity_max!(Capacities {
@@ -34,6 +38,7 @@ collector_primitives::capacity_max!(Capacities {
     requirements,
     rosters,
     bonuses { rows, targets, grants, stats, label_bytes },
+    designs { rows, values, requirements, tokens, grants, grant_stats },
 });
 
 impl Capacities {
@@ -68,6 +73,17 @@ impl Capacities {
         held.grants = held.grants.max(required.grants);
         held.stats = held.stats.max(required.stats);
         held.label_bytes = held.label_bytes.max(required.label_bytes);
+        let designs = subunit_designs::walk(memory, base, state, subunit_designs::Buffers::demand());
+        if let Outcome::Unavailable { reason } = designs.outcome {
+            return Err(reason);
+        }
+        let (held, required) = (&mut self.designs, designs.required);
+        held.rows = held.rows.max(required.rows);
+        held.values = held.values.max(required.values);
+        held.requirements = held.requirements.max(required.requirements);
+        held.tokens = held.tokens.max(required.tokens);
+        held.grants = held.grants.max(required.grants);
+        held.grant_stats = held.grant_stats.max(required.grant_stats);
         Ok(())
     }
 }
@@ -83,6 +99,14 @@ pub struct Captured {
     bonus_stats: Arena<unit_bonuses::Stat>,
     bonus_labels: Arena<u8>,
     required_bonus_rows: usize,
+    designs: CaptureRows<subunit_designs::Row>,
+    design_groups: Option<local_store::DesignGroups>,
+    design_values: Arena<i64>,
+    design_requirements: Arena<cdeployment_status::LocalRequirement>,
+    design_tokens: Arena<u32>,
+    design_grants: Arena<unit_bonuses::Grant>,
+    design_grant_stats: Arena<unit_bonuses::Stat>,
+    required_design_rows: usize,
 }
 
 impl Captured {
@@ -93,6 +117,8 @@ impl Captured {
             .fail(super::failed_capture(TABLES[1], hour, force_full, reason));
         self.bonuses
             .fail(super::failed_capture(TABLES[2], hour, force_full, reason));
+        self.designs
+            .fail(super::failed_capture(TABLES[3], hour, force_full, reason));
     }
     pub fn vacant() -> Self {
         Self::with_capacities(&Capacities::default())
@@ -109,6 +135,14 @@ impl Captured {
             bonus_stats: Arena::new(capacity.bonuses.stats),
             bonus_labels: Arena::new(capacity.bonuses.label_bytes),
             required_bonus_rows: 0,
+            designs: CaptureRows::new(capacity.designs.rows),
+            design_groups: None,
+            design_values: Arena::new(capacity.designs.values),
+            design_requirements: Arena::new(capacity.designs.requirements),
+            design_tokens: Arena::new(capacity.designs.tokens),
+            design_grants: Arena::new(capacity.designs.grants),
+            design_grant_stats: Arena::new(capacity.designs.grant_stats),
+            required_design_rows: 0,
         }
     }
     pub fn reset(&mut self) {
@@ -122,6 +156,14 @@ impl Captured {
         self.bonus_stats.reset();
         self.bonus_labels.reset();
         self.required_bonus_rows = 0;
+        self.designs.reset();
+        self.design_groups = None;
+        self.design_values.reset();
+        self.design_requirements.reset();
+        self.design_tokens.reset();
+        self.design_grants.reset();
+        self.design_grant_stats.reset();
+        self.required_design_rows = 0;
     }
     pub fn allocated_bytes(&self) -> usize {
         self.local.allocated_bytes()
@@ -132,6 +174,12 @@ impl Captured {
             + self.bonus_grants.allocated_bytes()
             + self.bonus_stats.allocated_bytes()
             + self.bonus_labels.allocated_bytes()
+            + self.designs.allocated_bytes()
+            + self.design_values.allocated_bytes()
+            + self.design_requirements.allocated_bytes()
+            + self.design_tokens.allocated_bytes()
+            + self.design_grants.allocated_bytes()
+            + self.design_grant_stats.allocated_bytes()
     }
     pub fn grow(&mut self, capacity: &mut Capacities) {
         grow_capacity(&mut capacity.local_rows, self.required_local_rows);
@@ -145,6 +193,14 @@ impl Captured {
         self.bonus_grants.grow(&mut bonuses.grants);
         self.bonus_stats.grow(&mut bonuses.stats);
         self.bonus_labels.grow(&mut bonuses.label_bytes);
+        let designs = &mut capacity.designs;
+        grow_capacity(&mut designs.rows, self.required_design_rows);
+        self.designs.grow(&mut designs.rows);
+        self.design_values.grow(&mut designs.values);
+        self.design_requirements.grow(&mut designs.requirements);
+        self.design_tokens.grow(&mut designs.tokens);
+        self.design_grants.grow(&mut designs.grants);
+        self.design_grant_stats.grow(&mut designs.grant_stats);
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn capture(
@@ -155,9 +211,13 @@ impl Captured {
         hour: i32,
         force_full: bool,
     ) -> [u64; N] {
-        self.capture_carried(memory, base, game_state, hour, force_full, None)
+        self.capture_carried(memory, base, game_state, hour, force_full, CaptureMode::Full, None)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the slow lanes supply the capture scope independently of cadence and store availability"
+    )]
     pub fn capture_carried(
         &mut self,
         memory: &impl Memory,
@@ -165,7 +225,8 @@ impl Captured {
         game_state: usize,
         hour: i32,
         force_full: bool,
-        store: Option<&mut LocalStore>,
+        mode: CaptureMode,
+        mut store: Option<&mut LocalStore>,
     ) -> [u64; N] {
         self.reset();
         let skipped = Outcome::Unavailable {
@@ -175,7 +236,7 @@ impl Captured {
         if should_walk(TABLES[0], hour, force_full) {
             let _reads = crate::read_accounting::table(TABLES[0]);
             let started = qpc();
-            let walk = match store {
+            let walk = match store.as_deref_mut() {
                 Some(store) if crate::local_subunit_changes::CARRY => local_store::capture(
                     memory,
                     base,
@@ -214,7 +275,12 @@ impl Captured {
         } else {
             self.rosters.outcome = skipped;
         }
-        if should_walk(TABLES[2], hour, force_full) {
+        let excluded = Outcome::Unavailable {
+            reason: collector_extended_support::outcomes::NOT_RECORDED,
+        };
+        if !scope::records(mode, TABLES[2]) {
+            self.bonuses.outcome = excluded;
+        } else if should_walk(TABLES[2], hour, force_full) {
             let _reads = crate::read_accounting::table(TABLES[2]);
             let started = qpc();
             let walk = unit_bonuses::walk(
@@ -242,6 +308,40 @@ impl Captured {
         } else {
             self.bonuses.outcome = skipped;
         }
+        if !scope::records(mode, TABLES[3]) {
+            self.designs.outcome = excluded;
+            if let Some(store) = store {
+                store.forget_designs();
+            }
+        } else if should_walk(TABLES[3], hour, force_full) {
+            let _reads = crate::read_accounting::table(TABLES[3]);
+            let started = qpc();
+            let walk = match store {
+                Some(store) if crate::local_subunit_changes::CARRY => local_store::capture_designs(
+                    memory,
+                    base,
+                    game_state,
+                    force_full,
+                    store,
+                    &crate::local_subunit_changes::Observer,
+                    self,
+                ),
+                _ => subunit_designs::walk(memory, base, game_state, self.design_buffers()),
+            };
+            let (written, required) = (walk.written, walk.required);
+            self.designs.outcome = walk.outcome;
+            self.required_design_rows = required.rows;
+            (self.design_values.len, self.design_values.required) = (written.values, required.values);
+            (self.design_requirements.len, self.design_requirements.required) =
+                (written.requirements, required.requirements);
+            (self.design_tokens.len, self.design_tokens.required) = (written.tokens, required.tokens);
+            (self.design_grants.len, self.design_grants.required) = (written.grants, required.grants);
+            (self.design_grant_stats.len, self.design_grant_stats.required) =
+                (written.grant_stats, required.grant_stats);
+            ticks[3] = qpc().saturating_sub(started).max(0) as u64;
+        } else {
+            self.designs.outcome = skipped;
+        }
         ticks
     }
     pub fn outcomes(&self) -> [Outcome; N] {
@@ -249,10 +349,94 @@ impl Captured {
             self.local.outcome,
             self.rosters.outcome,
             self.bonuses.outcome,
+            self.designs.outcome,
         ]
     }
     pub fn tables(&self) -> [TableView; N] {
-        [self.local_table(), self.roster_table(), self.bonus_table()]
+        [self.local_table(), self.roster_table(), self.bonus_table(), self.design_table()]
+    }
+    fn design_buffers(&mut self) -> subunit_designs::Buffers<'_> {
+        subunit_designs::Buffers::growing(
+            &mut self.designs.rows,
+            &mut self.design_values.first,
+            &mut self.design_requirements.first,
+            &mut self.design_tokens.first,
+            &mut self.design_grants.first,
+            &mut self.design_grant_stats.first,
+        )
+    }
+
+    fn design_table(&self) -> TableView {
+        if let Some(groups) = &self.design_groups {
+            return self.design_rows(groups.iter().map(|group| group.view()));
+        }
+        let (Some(values), Some(requirements), Some(tokens), Some(grants), Some(grant_stats)) = (
+            self.design_values.first.get(..self.design_values.len),
+            self.design_requirements.first.get(..self.design_requirements.len),
+            self.design_tokens.first.get(..self.design_tokens.len),
+            self.design_grants.first.get(..self.design_grants.len),
+            self.design_grant_stats.first.get(..self.design_grant_stats.len),
+        ) else {
+            return unavailable("sub-unit design arena invalid");
+        };
+        let Some(rows) = self.designs.rows.get(..self.designs.outcome.len()) else {
+            return unavailable("sub-unit design row count invalid");
+        };
+        self.design_rows(std::iter::once(subunit_designs::HeldDesigns {
+            rows, values, requirements, tokens, grants, grant_stats,
+        }))
+    }
+
+    fn design_rows<'a>(&self, groups: impl Iterator<Item = subunit_designs::HeldDesigns<'a>> + Clone) -> TableView {
+        let rows = groups.flat_map(|group| group.rows.iter().map(move |row| (group, row)));
+        let inside = |(group, row): (subunit_designs::HeldDesigns<'_>, &subunit_designs::Row)| {
+            let subunit_designs::HeldDesigns { values, requirements, tokens, grants, grant_stats, .. } = group;
+            span(values, row.stats).is_some()
+                && span(requirements, row.requirements).is_some()
+                && span(tokens, row.essentials).is_some()
+                && span(tokens, row.categories).is_some()
+                && span(requirements, row.weights).is_some()
+                && span(grants, row.battalion_mults)
+                    .is_some_and(|grants| grants.iter().all(|grant| span(grant_stats, grant.stats).is_some()))
+        };
+        if !rows.clone().all(inside) {
+            return unavailable("sub-unit design spans outside captured arenas");
+        }
+        let stat = |stat: &unit_bonuses::Stat| UnitBonusStat {
+            selector: stat.selector,
+            value_raw: stat.value_raw,
+        };
+        table_iter::<tables::SubunitDesigns, _>(self.designs.outcome, rows, |(group, row)| SubunitDesignRow {
+            scope: row.scope,
+            token: row.token,
+            design: SubunitDesign {
+                stats: owned_vec(copy_vec(span(group.values, row.stats).unwrap())),
+                transport: row.transport,
+                fuel_factor: row.fuel_factor,
+                combat_width: row.combat_width,
+                group: row.group,
+                types: row.types,
+                affects_speed: row.affects_speed,
+                requirements: owned_vec(map_slice(span(group.requirements, row.requirements).unwrap(), |requirement| {
+                    LocalSubunitRequirement {
+                        archetype_token: requirement.archetype_token,
+                        amount_raw: requirement.amount_raw,
+                    }
+                })),
+                essentials: owned_vec(copy_vec(span(group.tokens, row.essentials).unwrap())),
+                categories: owned_vec(copy_vec(span(group.tokens, row.categories).unwrap())),
+                battalion_mults: owned_vec(map_slice(span(group.grants, row.battalion_mults).unwrap(), |grant| UnitBonusGrant {
+                    category_token: grant.category_token,
+                    add: grant.add,
+                    display_as_percentage: grant.display_as_percentage,
+                    stats: owned_vec(map_slice(span(group.grant_stats, grant.stats).unwrap(), stat)),
+                })),
+                fill_weights: owned_vec(map_slice(span(group.requirements, row.weights).unwrap(), |weight| ArchetypeWeight {
+                    archetype_token: weight.archetype_token,
+                    weight_raw: weight.amount_raw,
+                })),
+            },
+        })
     }
     fn local_table(&self) -> TableView {
         let Some(requirements) = self.requirements.first.get(..self.requirements.len) else {

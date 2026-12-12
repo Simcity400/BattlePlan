@@ -48,51 +48,6 @@ impl Selection {
     }
 }
 
-pub fn fleet_choices(frame: &DecodedFrame, viewer: u32) -> io::Result<Vec<(u64, String)>> {
-    let links = frame
-        .complete::<tables::CountryLinks>()
-        .map_err(|e| io::Error::other(e.to_string()))?;
-    let scores = frame
-        .complete::<tables::CountryGameScoreInputs>()
-        .map_err(|e| io::Error::other(e.to_string()))?;
-    let fleets = frame
-        .complete::<tables::Fleets>()
-        .map_err(|e| io::Error::other(e.to_string()))?;
-    let country = scores
-        .iter()
-        .find(|row| {
-            links
-                .binary_search_by_key(&row.country, |link| link.id)
-                .ok()
-                .is_some_and(|at| links[at].canonical_slot == viewer)
-        })
-        .ok_or_else(|| io::Error::other("viewing navy's fleet roster is absent"))?;
-    if !country.navy_error.is_empty() {
-        return Err(io::Error::other(
-            "viewing navy's fleet roster is unreadable",
-        ));
-    }
-    let mut result = Vec::new();
-    for occurrence in &country.fleets {
-        let fleet = fleets
-            .binary_search_by_key(&occurrence.fleet, |row| row.id)
-            .ok()
-            .map(|at| &fleets[at])
-            .ok_or_else(|| {
-                io::Error::other("viewing navy's fleet roster has an unresolved handle")
-            })?;
-        let name = match &fleet.name {
-            replay_data::rows::Recorded::Value(Some(name)) => String::from_utf8(name.clone())
-                .map_err(|_| {
-                    io::Error::other("fleet name is not text in the recording language")
-                })?,
-            _ => return Err(io::Error::other("fleet name is unavailable")),
-        };
-        result.push((fleet.id, name));
-    }
-    Ok(result)
-}
-
 pub fn base_members(frame: &DecodedFrame, viewer: u32, province: u32) -> io::Result<Vec<u64>> {
     let links = frame
         .complete::<tables::CountryLinks>()
@@ -464,62 +419,6 @@ mod tests {
         assert_eq!(base_members(&frame, 3, 5).unwrap(), [2, 3, 1]);
         assert_eq!(base_members(&frame, 4, 5).unwrap(), [5]);
         assert!(base_members(&frame, 3, 7).unwrap().is_empty());
-    }
-
-    #[test]
-    fn fleet_choices_use_country_roster_order_including_empty_fleets() {
-        use replay_data::{
-            rows::CountryGameScoreInputRow, rows::FleetRow, rows::GameScoreFleetCount,
-            rows::Recorded,
-        };
-        let mut frame = test_frame(1);
-        put(
-            &mut frame,
-            TableRows::CountryLinks(vec![CountryLinkRow {
-                id: 7,
-                canonical_slot: 3,
-            }]),
-        );
-        put(
-            &mut frame,
-            TableRows::Fleets(vec![
-                FleetRow {
-                    id: 1,
-                    owner: 7,
-                    name: Recorded::Value(Some(b"First".to_vec())),
-                    ..Default::default()
-                },
-                FleetRow {
-                    id: 2,
-                    owner: 7,
-                    name: Recorded::Value(Some(b"Empty".to_vec())),
-                    ..Default::default()
-                },
-            ]),
-        );
-        put(
-            &mut frame,
-            TableRows::CountryGameScoreInputs(vec![CountryGameScoreInputRow {
-                country: 7,
-                fleets: vec![
-                    GameScoreFleetCount {
-                        fleet: 2,
-                        task_forces: Some(0),
-                        ..Default::default()
-                    },
-                    GameScoreFleetCount {
-                        fleet: 1,
-                        task_forces: Some(2),
-                        ..Default::default()
-                    },
-                ],
-                ..Default::default()
-            }]),
-        );
-        assert_eq!(
-            fleet_choices(&frame, 3).unwrap(),
-            [(2, "Empty".into()), (1, "First".into())]
-        );
     }
 
     #[test]

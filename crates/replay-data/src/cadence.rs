@@ -108,6 +108,7 @@ pub const fn cadence(table: TableId) -> Cadence {
         | TableId::IndustrialOrganisationDetails
         | TableId::IndustrialOrganisationPolicies
         | TableId::ProductionLineOutput
+        | TableId::ProductionLineConversions
         | TableId::RocketProductionOutput
         | TableId::Stockpiles
         | TableId::ProductionLicenses
@@ -160,7 +161,8 @@ pub const fn cadence(table: TableId) -> Cadence {
         | TableId::VariantStats
         | TableId::VariantUpgrades
         | TableId::AvailableEquipmentVariants
-        | TableId::CountryUnitBonuses => Daily(22),
+        | TableId::CountryUnitBonuses
+        | TableId::SubunitDesigns => Daily(22),
         TableId::SunkConvoys | TableId::LendLeaseEquipment => Daily(23),
         TableId::Operations | TableId::OperationAssignments => Hourly,
         TableId::SimulationFeatures => Cadence::Hourly,
@@ -208,45 +210,6 @@ pub fn is_refresh(table: TableId, hour: crate::Hour) -> bool {
     cadence(table).is_refresh(hour)
 }
 
-pub const EARLIER_CADENCES: [(TableId, u16, Cadence); 25] = {
-    use crate::rows::compatibility::CADENCE_FORMAT as F;
-    use Cadence::{Daily, Hourly, Sliced};
-    [
-        (TableId::AceRangeInputs, F, Sliced),
-        (TableId::AirRegionDamage, F, Daily(7)),
-        (TableId::AirRegionHistory, F, Daily(7)),
-        (TableId::AvailableAdvisors, F, Hourly),
-        (TableId::CompletedFocuses, F, Daily(19)),
-        (TableId::CountryLocalSubunits, F, Daily(2)),
-        (TableId::DivisionRetreatBans, F, Sliced),
-        (TableId::DivisionTemplates, F, Daily(9)),
-        (TableId::DynamicModifiers, F, Daily(15)),
-        (TableId::Focus, F, Daily(19)),
-        (TableId::HiredAdvisors, F, Daily(21)),
-        (TableId::NavalRegionAccess, F, Daily(11)),
-        (TableId::NavalSupremacy, F, Daily(23)),
-        (TableId::ProjectHistory, F, Daily(4)),
-        (TableId::Projects, F, Daily(4)),
-        (TableId::ProvinceNames, F, Daily(1)),
-        (TableId::RaidCountryInputs, F, Sliced),
-        (TableId::ResourceDefinitions, F, Daily(10)),
-        (TableId::StockpileArchetypes, F, Sliced),
-        (TableId::SupplyNodes, F, Hourly),
-        (TableId::TheatreAreas, F, Daily(18)),
-        (TableId::ThreatCountryAggregates, F, Daily(18)),
-        (TableId::ThreatSources, F, Daily(18)),
-        (TableId::TrainInventory, F, Hourly),
-        (TableId::WorldTension, F, Daily(18)),
-    ]
-};
-
-pub fn cadence_in(table: TableId, format: crate::format::FormatVersion) -> Cadence {
-    EARLIER_CADENCES
-        .iter()
-        .find(|(changed, until, _)| *changed == table && format.version() < *until)
-        .map_or_else(|| cadence(table), |(_, _, earlier)| *earlier)
-}
-
 impl Cadence {
     pub fn is_refresh(self, hour: crate::Hour) -> bool {
         match self {
@@ -258,9 +221,7 @@ impl Cadence {
 }
 
 pub fn should_walk(table: TableId, hour: crate::Hour, force_full: bool) -> bool {
-    table
-        .last_change()
-        .present(crate::format::FormatVersion::CURRENT.version())
+    !table.retired()
         && (force_full || is_refresh(table, hour))
 }
 
@@ -361,38 +322,5 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_recording_reads_each_table_at_the_cadence_of_its_format() {
-        use crate::format::FormatVersion;
-        let previous = FormatVersion::read(crate::rows::compatibility::CADENCE_FORMAT - 1).unwrap();
-        assert_eq!(
-            cadence_in(TableId::WorldTension, previous),
-            Cadence::Daily(18)
-        );
-        assert_eq!(cadence_in(TableId::Projects, previous), Cadence::Daily(4));
-        assert_eq!(
-            cadence_in(TableId::NavalSupremacy, previous),
-            Cadence::Daily(23)
-        );
-        assert_eq!(
-            cadence_in(TableId::Countries, previous),
-            cadence(TableId::Countries)
-        );
-        for table in TableId::ALL {
-            assert_eq!(
-                cadence_in(table, FormatVersion::CURRENT),
-                cadence(table),
-                "{table:?}"
-            );
-        }
-        for (index, &(table, until, earlier)) in EARLIER_CADENCES.iter().enumerate() {
-            let next = EARLIER_CADENCES[index + 1..]
-                .iter()
-                .find(|(other, _, _)| *other == table);
-            assert!(next.is_none_or(|&(_, later, _)| later > until), "{table:?}");
-            let after = next.map_or_else(|| cadence(table), |&(_, _, cadence)| cadence);
-            assert_ne!(earlier, after, "{table:?}");
-        }
-    }
 
 }

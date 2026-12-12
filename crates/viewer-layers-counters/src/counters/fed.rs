@@ -425,6 +425,10 @@ impl Layer for Fed {
         self.spec.moved_at(step, mirrors, into);
     }
 
+    fn moving(&self) -> Option<viewer_layer_core::layers::Moving> {
+        self.spec.moving()
+    }
+
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         if self.jobs.is_none() {
             let (jobs, receive) = mpsc::channel();
@@ -432,7 +436,7 @@ impl Layer for Fed {
             #[cfg(any(test, feature = "test-support"))]
             let gate = Arc::clone(&self.gate);
             thread::Builder::new().name("counters fold".into()).spawn(move || {
-                viewer_runtime::worker_priority::background_priority();
+                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
                 run(
                     receive,
                     send,
@@ -485,8 +489,7 @@ impl Layer for Fed {
         self.waiting.retain(|step| kept.is_some_and(|kept| step.last() <= kept));
     }
 
-    fn settle_with(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
-        let whole = settling.waits();
+    fn ask(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<bool> {
         self.exchange(false);
         let applied = self.products.applied_hour();
         let mut steps = Vec::new();
@@ -510,8 +513,17 @@ impl Layer for Fed {
         if !steps.is_empty() || sight.is_some() || relating.is_some() || viewing.is_some() || given.is_some() {
             self.send(Job::Frame { epoch: self.epoch, changes: Changes { stamp: applied, steps, sight, relating, viewing, given } });
         }
-        self.exchange(whole);
+        Ok(!self.products.arrived())
+    }
+
+    fn join(&mut self, _mirrors: &Mirrors, _upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
+        self.exchange(settling.waits());
         Ok(())
+    }
+
+    fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
+        self.ask(mirrors, upstream)?;
+        self.join(mirrors, upstream, settling)
     }
 
     fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {

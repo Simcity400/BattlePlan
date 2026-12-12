@@ -115,6 +115,80 @@ fn bindings() -> std::sync::MutexGuard<'static, HashMap<u64, Binding>> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
+#[derive(Default)]
+struct ReverseIndex {
+    direct: HashMap<usize, Vec<u64>>,
+    provider: HashMap<usize, Vec<u64>>,
+    author: HashMap<u64, Vec<u64>>,
+    ready: bool,
+}
+impl ReverseIndex {
+    fn clear(&mut self) {
+        self.direct.clear();
+        self.provider.clear();
+        self.author.clear();
+        self.ready = false;
+    }
+    fn ensure(&mut self, held: &HashMap<u64, Binding>) -> bool {
+        if !REVERSE_DIRTY.load(Ordering::Acquire) && self.ready {
+            return true;
+        }
+        self.clear();
+        let ok = engine_allocation::advisory(|| {
+            for (&id, binding) in held {
+                for &pointer in &binding.direct {
+                    if !self.direct.contains_key(&pointer)
+                        && self.direct.len() == self.direct.capacity()
+                    {
+                        engine_allocation::reserve_map(&mut self.direct, 1)?;
+                    }
+                    let list = self.direct.entry(pointer).or_default();
+                    if !list.contains(&id) {
+                        engine_allocation::reserve(list, 1)?;
+                        list.push(id);
+                    }
+                }
+                if let Some((_, pointer)) = binding.provider {
+                    if !self.provider.contains_key(&pointer)
+                        && self.provider.len() == self.provider.capacity()
+                    {
+                        engine_allocation::reserve_map(&mut self.provider, 1)?;
+                    }
+                    let list = self.provider.entry(pointer).or_default();
+                    engine_allocation::reserve(list, 1)?;
+                    list.push(id);
+                }
+                if binding.author != 0 {
+                    if !self.author.contains_key(&binding.author)
+                        && self.author.len() == self.author.capacity()
+                    {
+                        engine_allocation::reserve_map(&mut self.author, 1)?;
+                    }
+                    let list = self.author.entry(binding.author).or_default();
+                    engine_allocation::reserve(list, 1)?;
+                    list.push(id);
+                }
+            }
+            Ok::<_, std::io::Error>(())
+        })
+        .is_ok();
+        if ok {
+            self.ready = true;
+            REVERSE_DIRTY.store(false, Ordering::Release);
+        } else {
+            self.clear();
+        }
+        ok
+    }
+}
+static REVERSE_DIRTY: AtomicBool = AtomicBool::new(true);
+static REVERSE: OnceLock<Mutex<ReverseIndex>> = OnceLock::new();
+fn reverse_index() -> std::sync::MutexGuard<'static, ReverseIndex> {
+    REVERSE
+        .get_or_init(|| Mutex::new(ReverseIndex::default()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 pub(super) struct CertifiedBindings(std::sync::MutexGuard<'static, HashMap<u64, Binding>>);
 impl CertifiedBindings {
     pub(super) fn unchanged(&self, id: u64, interests: &Interests) -> bool {
@@ -175,6 +249,7 @@ pub(super) fn seed(variants: &Variants, interests: &mut Interests) -> Result<(),
             interests.insert(Key::Provider(provider), owner)?;
         }
     }
+    REVERSE_DIRTY.store(true, Ordering::Release);
     Ok(())
 }
 fn track_in(
@@ -208,6 +283,7 @@ fn bind(
         engine_allocation::reserve_map(held, 1)
             .map_err(|_| "design source binding allocation failed")?;
         held.insert(row.identity.id, binding);
+        REVERSE_DIRTY.store(true, Ordering::Release);
     }
     let Some(links) = &row.source_links else {
         return held
@@ -227,7 +303,17 @@ fn bind(
         return Ok(false);
     }
     let mut vacant = Binding::default();
-    let binding = held.get_mut(&row.identity.id).unwrap_or(&mut vacant);
+    let (had_existing, binding) = match held.get_mut(&row.identity.id) {
+        Some(binding) => (true, binding),
+        None => (false, &mut vacant),
+    };
+    let lost_interest = had_existing
+        && ((binding.author != 0 && binding.author != state.design_team)
+            || (binding.provider.is_some() && binding.provider != links.provider)
+            || binding
+                .direct
+                .iter()
+                .any(|old| !links.direct.contains(old)));
     fn prepare<T>(target: &mut Vec<T>, source: &[T]) -> Result<(), &'static str> {
         engine_allocation::reserve(target, source.len().saturating_sub(target.len()))
             .map_err(|_| "design source binding allocation failed")
@@ -252,8 +338,11 @@ fn bind(
         .references
         .named
         .extend_from_slice(&state.named_sources);
-    held.entry(row.identity.id).or_insert(vacant);
-    Ok(true)
+    if !had_existing {
+        held.insert(row.identity.id, vacant);
+    }
+    REVERSE_DIRTY.store(true, Ordering::Release);
+    Ok(lost_interest)
 }
 pub(super) fn track(
     row: &native::DefinitionRow<std::sync::Arc<rows::VariantDesignState>>,
@@ -336,6 +425,14 @@ pub(super) fn prune_interests() -> Result<(), &'static str> {
 }
 pub(super) fn author_designs(handle: u64) -> Result<Vec<u64>, &'static str> {
     let held = bindings();
+    let mut reverse = reverse_index();
+    if reverse.ensure(&held) {
+        let Some(ids) = reverse.author.get(&handle) else {
+            return Ok(Vec::new());
+        };
+        return engine_allocation::copy_vec(ids)
+            .map_err(|_| "variant author dependency allocation failed");
+    }
     let mut designs = engine_allocation::vec(held.len())
         .map_err(|_| "variant author dependency allocation failed")?;
     designs.extend(
@@ -347,6 +444,7 @@ pub(super) fn author_designs(handle: u64) -> Result<Vec<u64>, &'static str> {
 }
 pub(super) fn remove(variant: u64) {
     if bindings().remove(&variant).is_some() {
+        REVERSE_DIRTY.store(true, Ordering::Release);
         TRIM.store(true, Ordering::Release);
     }
 }
@@ -373,6 +471,7 @@ pub(super) fn suspend_ids(
         .map_err(|_| "design source binding allocation failed")?;
     for id in ids {
         if let Some(binding) = held.remove(&id) {
+            REVERSE_DIRTY.store(true, Ordering::Release);
             suspended.insert(id, binding);
         }
     }
@@ -394,6 +493,7 @@ pub(super) fn resume_all(ids: impl Iterator<Item = u64>) -> Result<(), &'static 
         engine_allocation::reserve_map(&mut held, 1)
             .map_err(|_| "design source binding allocation failed")?;
         held.insert(variant, binding);
+        REVERSE_DIRTY.store(true, Ordering::Release);
     }
     Ok(())
 }
@@ -408,6 +508,8 @@ pub(super) fn drop_suspended() {
 pub(super) fn release() {
     drop(suspended().take());
     bindings().clear();
+    reverse_index().clear();
+    REVERSE_DIRTY.store(true, Ordering::Release);
 }
 
 pub(super) fn decode(
@@ -416,10 +518,24 @@ pub(super) fn decode(
     base: usize,
     output: &mut Vec<rows::VariantChangeRow>,
 ) -> Result<(), &'static str> {
-    decode_in(&mut bindings(), event, memory, base, output)
+    let mut held = bindings();
+    let mut reverse = reverse_index();
+    let index = reverse.ensure(&held).then_some(&*reverse);
+    decode_in_indexed(&mut held, index, event, memory, base, output)
 }
+#[cfg(test)]
 fn decode_in(
     held: &mut HashMap<u64, Binding>,
+    event: &Event,
+    memory: &impl Memory,
+    base: usize,
+    output: &mut Vec<rows::VariantChangeRow>,
+) -> Result<(), &'static str> {
+    decode_in_indexed(held, None, event, memory, base, output)
+}
+fn decode_in_indexed(
+    held: &mut HashMap<u64, Binding>,
+    index: Option<&ReverseIndex>,
     event: &Event,
     memory: &impl Memory,
     base: usize,
@@ -430,7 +546,7 @@ fn decode_in(
         Kind::Source => {
             let source = native::read_bonus_source(memory, base, event.pointer)?;
             let snapshot = super::super::bonus_snapshots::intern_source(&source)?;
-            for (id, binding) in held.iter_mut() {
+            let mut apply = |id: u64, binding: &mut Binding| -> Result<(), &'static str> {
                 let mut changed = false;
                 for (pointer, reference) in
                     binding.direct.iter().zip(&mut binding.references.direct)
@@ -443,15 +559,32 @@ fn decode_in(
                 if changed {
                     engine_allocation::reserve(&mut affected, 1)
                         .map_err(|_| "design source change allocation failed")?;
-                    affected.push(*id);
+                    affected.push(id);
+                }
+                Ok(())
+            };
+            if let Some(index) = index {
+                if let Some(ids) = index.direct.get(&event.pointer) {
+                    for &id in ids {
+                        if let Some(binding) = held.get_mut(&id) {
+                            apply(id, binding)?;
+                        }
+                    }
+                }
+            } else {
+                for (&id, binding) in held.iter_mut() {
+                    apply(id, binding)?;
                 }
             }
         }
         Kind::SourceRemoved => {
-            if held
-                .values()
-                .any(|binding| binding.direct.contains(&event.pointer))
-            {
+            let still_referenced = if let Some(index) = index {
+                index.direct.get(&event.pointer).is_some_and(|ids| !ids.is_empty())
+            } else {
+                held.values()
+                    .any(|binding| binding.direct.contains(&event.pointer))
+            };
+            if still_referenced {
                 return Err("applied design source destroyed while still referenced");
             }
         }
@@ -481,11 +614,13 @@ fn decode_in(
                     sources.insert(handle, source);
                 }
             }
-            for (id, binding) in held.iter_mut().filter(|(_, binding)| {
-                binding
+            let mut apply = |id: u64, binding: &mut Binding| -> Result<(), &'static str> {
+                if !binding
                     .provider
                     .is_some_and(|(_, pointer)| pointer == event.pointer)
-            }) {
+                {
+                    return Ok(());
+                }
                 let mut named = engine_allocation::vec(binding.handles.len())
                     .map_err(|_| "design source reference allocation failed")?;
                 for handle in &binding.handles {
@@ -502,7 +637,21 @@ fn decode_in(
                     binding.references.named = named;
                     engine_allocation::reserve(&mut affected, 1)
                         .map_err(|_| "design source change allocation failed")?;
-                    affected.push(*id);
+                    affected.push(id);
+                }
+                Ok(())
+            };
+            if let Some(index) = index {
+                if let Some(ids) = index.provider.get(&event.pointer) {
+                    for &id in ids {
+                        if let Some(binding) = held.get_mut(&id) {
+                            apply(id, binding)?;
+                        }
+                    }
+                }
+            } else {
+                for (&id, binding) in held.iter_mut() {
+                    apply(id, binding)?;
                 }
             }
         }

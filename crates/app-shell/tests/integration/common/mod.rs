@@ -1,0 +1,106 @@
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::UNIX_EPOCH;
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub fn recording_readers() -> MutexGuard<'static, ()> {
+    static READERS: Mutex<()> = Mutex::new(());
+    app_shell::install();
+    READERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn battleplan() -> String {
+    std::env::var_os("NEXTEST_BIN_EXE_battleplan")
+        .or_else(|| std::env::var_os("CARGO_BIN_EXE_battleplan"))
+        .map_or_else(|| env!("CARGO_BIN_EXE_battleplan").to_owned(), |path| path.to_string_lossy().into_owned())
+}
+
+pub fn player_campaign(path: &Path, campaign: &[u8], date: &str, country: u32) -> i32 {
+    use replay_data::rows::{LocalPlayerRow, Recorded, ReservedCountryNamingRow, TableId, TableRows};
+    use replay_frame::frame::TableView;
+
+    let first = dataset::definitions::game_start_hour(date).unwrap();
+    let files = [
+        ("common/defines/00_defines.lua", r#"NDefines = { NGame = { START_DATE = "1936.1.1.1" } }"#),
+        ("localisation/english/zz_l_english.yml", if country == 801 {
+            "\u{feff}l_english:\n ZZA:0 \"Alpha\"\n ZZB:0 \"Bravo\"\n ZZC:0 \"Charlie\"\n"
+        } else {
+            "\u{feff}l_english:\n ZZA:0 \"Zedland\"\n ZZB:0 \"Bexmark\"\n"
+        }),
+    ];
+    dashboard_base::test_fixtures::fixture_loads_with_files(path, campaign, &[(first..first + 5, 0)], &files, &|hour, frame| {
+        frame.tables[TableId::LocalPlayer.index()] = TableView::Complete(TableRows::LocalPlayer(vec![LocalPlayerRow { country, observer_country: 0 }])).into();
+        if country == 801 {
+            let boundary = ReservedCountryNamingRow { dynamic_tag_boundary: Recorded::Value(Some(8)), ..Default::default() };
+            frame.tables[TableId::ReservedCountryNaming.index()] = TableView::Complete(TableRows::ReservedCountryNaming(vec![boundary])).into();
+            let TableView::Complete(TableRows::CountryAppearance(rows)) = &*frame.tables[TableId::CountryAppearance.index()] else { unreachable!() };
+            let mut rows = rows.clone();
+            rows.iter_mut().find(|row| row.country == 801).unwrap().original_tag_reference = Recorded::Value(Some(if hour == first + 4 { 0 } else { 1 }));
+            if hour == first + 3 {
+                rows.iter_mut().find(|row| row.country == 701).unwrap().name_tag = b"ZZA".to_vec();
+            }
+            frame.tables[TableId::CountryAppearance.index()] = TableView::Complete(TableRows::CountryAppearance(rows)).into();
+        }
+        if country == 801 && hour >= first + 2 {
+            let TableView::Complete(TableRows::Countries(rows)) = &*frame.tables[TableId::Countries.index()] else { unreachable!() };
+            let mut rows = rows.clone();
+            rows.iter_mut().find(|row| row.id == 701).unwrap().tag = if hour == first + 3 { b"ZZB" } else { b"ZZC" }.to_vec();
+            frame.tables[TableId::Countries.index()] = TableView::Complete(TableRows::Countries(rows)).into();
+        }
+    });
+    first
+}
+
+pub fn one_hour_owner_campaign(path: &Path, campaign: &[u8]) {
+    use replay_data::rows::{LocalPlayerRow, ProvinceRow, StateRow, TableId, TableRows};
+    use replay_frame::frame::TableView;
+
+    dashboard_base::test_fixtures::fixture_loads_with(path, campaign, &[(0..3, 0)], &|hour, frame| {
+        let owner = if hour == 1 { 701 } else { 0 };
+        let state = StateRow { id: 1, owner, controller: 801, ..Default::default() };
+        let province = ProvinceRow { id: 1, state: 1, owner, controller: 801, ..Default::default() };
+        frame.tables[TableId::States.index()] = TableView::Complete(TableRows::States(vec![state])).into();
+        frame.tables[TableId::Provinces.index()] = TableView::Complete(TableRows::Provinces(vec![province])).into();
+        frame.tables[TableId::LocalPlayer.index()] = TableView::Complete(TableRows::LocalPlayer(vec![LocalPlayerRow { country: 701, observer_country: 0 }])).into();
+    });
+}
+
+pub fn cached_fixture_recording(path: &Path, campaign: &[u8], hours: i32) {
+    let Some(exe) = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()) else {
+        dashboard_base::test_fixtures::fixture_recording(path, campaign, hours);
+        return;
+    };
+    let Ok(mtime) = exe.modified().and_then(|t| t.duration_since(UNIX_EPOCH).map_err(std::io::Error::other)) else {
+        dashboard_base::test_fixtures::fixture_recording(path, campaign, hours);
+        return;
+    };
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"battleplan-test-fixtures-v1");
+    hasher.update(&exe.len().to_le_bytes());
+    hasher.update(&mtime.as_nanos().to_le_bytes());
+    hasher.update(&hours.to_le_bytes());
+    hasher.update(&(campaign.len() as u64).to_le_bytes());
+    hasher.update(campaign);
+    let key = hasher.finalize().to_hex();
+
+    let cache_dir = std::env::temp_dir().join("battleplan-test-fixtures-v1");
+    let cached = cache_dir.join(format!("{key}.battleplan"));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if cached.is_file() && std::fs::copy(&cached, path).is_ok() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = cache_dir.join(format!("{key}.{}.{seq}.tmp", std::process::id()));
+    dashboard_base::test_fixtures::fixture_recording(&tmp, campaign, hours);
+    if std::fs::rename(&tmp, &cached).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    if !cached.is_file() || std::fs::copy(&cached, path).is_err() {
+        dashboard_base::test_fixtures::fixture_recording(path, campaign, hours);
+    }
+}

@@ -311,6 +311,7 @@ fn carrier_capacity_acquires_primary_ship_formation_and_reached_module_paths() {
             self.0.copy(address, output) || self.1.copy(address, output)
         }
     }
+    let mut registry = engine_native_parts::creference_registry::HeaderResolver::default();
     for (formation, cached, module, expected) in [
         (0x80, 0, 0, 128),
         (0, 1, 0, 64),
@@ -321,13 +322,13 @@ fn carrier_capacity_acquires_primary_ship_formation_and_reached_module_paths() {
         memory.put(SHIP + 0x802, &[cached]);
         memory.put(SHIP + 0x801, &[module]);
         assert_eq!(
-            super::air::capacity(&Joined(&memory, &refs), 0, WING),
+            super::air::capacity(&Joined(&memory, &refs), 0, WING, &mut registry),
             Ok(expected)
         );
     }
     memory.put(DEFINITION + 0x5a8, &(1_u64 << 33).to_le_bytes());
     assert_eq!(
-        super::air::capacity(&Joined(&memory, &refs), 0, WING),
+        super::air::capacity(&Joined(&memory, &refs), 0, WING, &mut registry),
         Ok(-7)
     );
 }

@@ -1,10 +1,8 @@
 use super::*;
 use replay::campaign::{
-    Replay,
     live::{Admit, Asked, Host, LiveWriter, Progress},
+    recorded::{Recorded as Recording, Span},
 };
-use replay_settings::compression::Settings;
-use replay_recording::columnar_frames::{Recording, Segment};
 use replay_journal::columnar_journal::{Journal, Record as Journaled, Source};
 use replay_journal::native_frame::{OneThread, RowFrame};
 use std::fs;
@@ -41,14 +39,41 @@ impl Host for Every {
 
 struct Recorded {
     controls: Vec<Vec<u8>>,
-    replay: Replay,
+    replay: Recording,
 }
 
-impl std::ops::Deref for Recorded {
-    type Target = Recording;
+#[derive(Debug, PartialEq, Eq)]
+struct Run {
+    branch: u64,
+    epoch: u8,
+    first_hour: i32,
+    ordinals: u64,
+}
 
-    fn deref(&self) -> &Recording {
-        self.replay.recording()
+impl Recorded {
+    fn damage(&self) -> &[String] {
+        &self.replay.warnings
+    }
+
+    fn hours(&self) -> u64 {
+        self.replay.hours()
+    }
+
+    fn run_count(&self) -> usize {
+        self.replay.index.len()
+    }
+
+    fn run(&self, run: u32) -> Option<Run> {
+        self.replay.index.iter().find(|span| span.run.0 == run).map(|span| Run {
+            branch: span.branch,
+            epoch: span.epoch,
+            first_hour: span.first_hour,
+            ordinals: span.hours(),
+        })
+    }
+
+    fn segments(&self) -> Vec<(u64, u32, i32, i32)> {
+        self.replay.index.iter().map(|span: &Span| (span.branch, span.run.0, span.first_hour, span.last_hour)).collect()
     }
 }
 
@@ -65,30 +90,23 @@ fn journaled_controls(folder: &Path, capture: u32) -> Vec<Vec<u8>> {
     controls
 }
 
-fn recorded_capture(folder: &Path, capture: u32) -> Recorded {
-    let controls = journaled_controls(folder, capture);
-    let path = folder.join(format!("recorded.{capture}.battleplan"));
-    let state = folder.join(format!("recorded.{capture}.state"));
-    let mut writer = LiveWriter::open_with(
-        &path,
-        &state,
-        "session",
-        capture,
-        Settings::LOW,
-        Vec::new(),
-        recorder_derive::writers(),
-    )
-    .unwrap();
+fn record_into(folder: &Path, capture: u32, path: &Path) {
+    let mut writer = LiveWriter::open_with(path, "session", capture, recorder_derive::writers()).unwrap();
     let mut journal = Journal::open(folder, capture);
     journal.start(writer.segments()).unwrap();
     assert_eq!(
         writer.advance(&mut journal, &mut Every, &|| false).unwrap(),
         Progress::Finished
     );
-    drop(writer);
+}
+
+fn recorded_capture(folder: &Path, capture: u32) -> Recorded {
+    let controls = journaled_controls(folder, capture);
+    let path = folder.join(format!("recorded.{capture}.battleplan"));
+    record_into(folder, capture, &path);
     Recorded {
         controls,
-        replay: Replay::open_path(&path).unwrap(),
+        replay: Recording::open_path(&path).unwrap(),
     }
 }
 
@@ -225,29 +243,9 @@ fn hours_across_a_gap_and_a_branch_change_finish_as_runs_of_one_file() {
     assert_eq!(recording.replay.campaign_id, b"campaign");
     assert_eq!(recording.replay.sessions, [session()]);
     assert!(recording.replay.stops.is_empty());
-    let branch = |run: u32| recording.run(run).unwrap().branch;
     assert_eq!(
         recording.segments(),
-        [
-            Segment {
-                branch: branch(0),
-                run: 0,
-                first: 0,
-                last: first as u32 - 1
-            },
-            Segment {
-                branch: branch(1),
-                run: 1,
-                first: 0,
-                last: 1
-            },
-            Segment {
-                branch: branch(2),
-                run: 2,
-                first: 0,
-                last: 0
-            },
-        ]
+        [(1, 0, 1, first), (1, 1, first + 5, first + 6), (2, 2, first + 7, first + 7)]
     );
     let epochs: Vec<u8> = (0..3)
         .map(|run| recording.run(run).unwrap().epoch)
@@ -260,16 +258,15 @@ fn hours_across_a_gap_and_a_branch_change_finish_as_runs_of_one_file() {
             envelope::epoch::BRANCH
         ]
     );
-    let mut frames =
-        replay_recording::columnar_frames::Frames::new(&*recording, &[TableId::Countries]).unwrap();
+    let spans: Vec<&Span> = recording.replay.index.iter().collect();
     let mut read = 0;
-    for run in 0..recording.run_count() {
-        for ordinal in 0..recording.run(run).unwrap().ordinals {
-            frames.go_to(run, ordinal).unwrap();
-            frames.frame(branch(run)).unwrap();
+    recording
+        .replay
+        .visit(&spans, &[TableId::Countries], |_, _| {
             read += 1;
-        }
-    }
+            Ok(true)
+        }, || Ok(()))
+        .unwrap();
     assert_eq!(read, first as usize + 3);
 }
 
@@ -696,7 +693,7 @@ fn a_held_journal_never_holds_the_spool_and_stays_a_whole_record_prefix() {
 }
 
 #[test]
-fn a_stop_the_journal_queue_refused_still_ends_the_capture_and_the_next_one_records() {
+fn recorder_oracle_recovery_after_a_refused_stop_and_retired_capture_keeps_the_next_hours() {
     let folder = Folder::new("refused-end");
     let thread = journal_thread();
     let mut columnar = Columnar::open(&folder.0, "campaign", &session(), &thread);
@@ -707,6 +704,10 @@ fn a_stop_the_journal_queue_refused_still_ends_the_capture_and_the_next_one_reco
     write(&mut columnar, 1, 4..=4);
     assert!(columnar.prepare(&frame(1, 5), row(), &OneThread).is_err());
     assert_eq!(columnar.status().unwrap()["lost_hours"], 1);
+    let path = folder.0.join("recorded.battleplan");
+    assert_eq!(journaled_hours(&folder.0, 0), [1, 2, 3]);
+    record_into(&folder.0, 0, &path);
+    assert!(Journal::captures(&folder.0).unwrap().is_empty());
     let mut given = Vec::new();
     for hour in 6..=12 {
         if columnar.halted().is_none() {
@@ -728,7 +729,12 @@ fn a_stop_the_journal_queue_refused_still_ends_the_capture_and_the_next_one_reco
         1,
         "no later hour is refused"
     );
-    assert_eq!(journaled_hours(&folder.0, 0), [1, 2, 3]);
-    assert_eq!(journaled_hours(&folder.0, 1), given);
     columnar.finish();
+    let captures = Journal::captures(&folder.0).unwrap();
+    assert_eq!(captures.len(), 1);
+    assert_eq!(journaled_hours(&folder.0, captures[0]), given);
+    record_into(&folder.0, captures[0], &path);
+    let replay = Recording::open_path(&path).unwrap();
+    let expected: Vec<_> = (1..=3).chain(given).collect();
+    assert_eq!(replay.recorded_hours(1).unwrap(), expected);
 }

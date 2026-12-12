@@ -14,7 +14,11 @@ impl Place {
     }
 
     fn local(self, origin: [f32; 2]) -> Self {
-        let shift = |p: [f32; 2]| [p[0] - origin[0], p[1] - origin[1]];
+        self.local_at(origin, 1.0)
+    }
+
+    fn local_at(self, origin: [f32; 2], scale: f32) -> Self {
+        let shift = |p: [f32; 2]| [(p[0] - origin[0]) / scale, (p[1] - origin[1]) / scale];
         Self {
             at: shift(self.at),
             clip: shift(self.clip),
@@ -66,6 +70,17 @@ impl Input {
 
     pub fn local(&self, origin: [f32; 2]) -> Self {
         self.map(|place| Some(place.local(origin)))
+    }
+
+    pub fn local_at(&self, origin: [f32; 2], scale: f32) -> Self {
+        self.map(|place| Some(place.local_at(origin, scale)))
+    }
+
+    pub fn unzoomed(&self, zoom: Option<crate::sprites::Zoom>) -> Self {
+        let Some(zoom) = zoom else {
+            return self.clone();
+        };
+        self.map(|place| Some(Place { at: zoom.unpoint(place.at), clip: zoom.unpoint(place.clip) }))
     }
 
     pub fn item(&self, holder: &Holder, place: [i32; 2]) -> Self {

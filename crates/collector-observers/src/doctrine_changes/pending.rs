@@ -142,7 +142,7 @@ impl Pending {
             slot.value.store(value as u64, Ordering::Relaxed);
         } else if slot
             .value
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
                 count.checked_add(1)
             })
             .is_err()

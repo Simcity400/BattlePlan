@@ -142,6 +142,51 @@ impl Buildings {
         self.capture_carried(memory, base, game_state, hour, force_full, None)
     }
 
+    pub fn capture_carried_parallel(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        game_state: usize,
+        hour: i32,
+        force_full: bool,
+        store: Option<&mut BuildingStore>,
+        lanes: usize,
+        run_shards: &mut dyn FnMut(
+            Vec<BuildingRefreshShard>,
+            &mut dyn FnMut(),
+        ) -> Option<Vec<BuildingRefreshShard>>,
+    ) -> u64 {
+        if !replay_data::cadence::should_walk(TableId::StateBuildings, hour, force_full) {
+            self.fail(replay_data::cadence::SKIPPED_REASON);
+            return 0;
+        }
+        let _reads = read_accounting::table(TABLES[0]);
+        let begin = qpc();
+        let buildings = match store {
+            Some(store) => building_store::capture_parallel(
+                memory,
+                base,
+                game_state,
+                &mut self.state_buildings.rows,
+                &mut self.province_buildings.rows,
+                store,
+                &crate::building_changes::Observer,
+                lanes,
+                run_shards,
+            ),
+            None => cbuilding_status::walk(
+                memory,
+                base,
+                game_state,
+                &mut self.state_buildings.rows,
+                &mut self.province_buildings.rows,
+            ),
+        };
+        self.state_buildings.outcome = buildings.states;
+        self.province_buildings.outcome = buildings.provinces;
+        elapsed(begin)
+    }
+
     pub fn capture_carried(
         &mut self,
         memory: &impl Memory,
@@ -845,12 +890,12 @@ fn elapsed(begin: i64) -> u64 {
 }
 
 mod building_store;
-pub use building_store::BuildingStore;
+pub use building_store::{BuildingRefreshShard, BuildingStore};
 mod owned;
 
 pub use owned::{
     ConstructionRestCopyContext, ConstructionRestCopyReport, ConstructionRestJob,
-    copy_construction_rest_refresh,
+    ConstructionRestPart, copy_construction_rest_parallel, copy_construction_rest_refresh,
 };
 #[cfg(test)]
 use owned::{M_C_OCC, copy_construction_string};

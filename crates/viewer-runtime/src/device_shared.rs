@@ -1,5 +1,5 @@
 
-use eframe::wgpu;
+use wgpu;
 use std::any::Any;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -31,4 +31,18 @@ where
     let held: Arc<dyn Any + Send + Sync> = made.clone();
     entries.push((device.clone(), Box::new(key), Arc::downgrade(&held)));
     made
+}
+
+pub fn prune() {
+    let mut retired = shader_pipeline::gpu::Retired(Vec::new());
+    let mut entries = SHARED.lock().unwrap_or_else(|error| error.into_inner());
+    retired.0.extend(entries.extract_if(.., |(_, _, held)| held.strong_count() == 0));
+    entries.shrink_to_fit();
+}
+
+pub fn drop_device(device: &wgpu::Device) {
+    let mut retired = shader_pipeline::gpu::Retired(Vec::new());
+    let mut entries = SHARED.lock().unwrap_or_else(|error| error.into_inner());
+    retired.0.extend(entries.extract_if(.., |(owner, _, held)| owner == device || held.strong_count() == 0));
+    entries.shrink_to_fit();
 }

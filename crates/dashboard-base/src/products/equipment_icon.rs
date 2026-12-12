@@ -2,6 +2,8 @@ use content_reader_key_names::key_name_products::KeyNamesExt as _;
 
 use crate::catalogue::Catalogue;
 use content_reader_key_names::equipment::Database;
+use dataset::definitions::{Continent, ContinentFact, IconPlace, RecordedIcon, VariantIconQuery};
+use dataset::variant_icons::{IconFacts, Original, Variant};
 use content_reader_military::technology::Enablers;
 use content_reader_equipment_graphics::{
     equipment_graphics, equipment_graphics::Context, equipment_graphics::context::Prepared,
@@ -324,21 +326,30 @@ impl IconContent {
         let defines = crate::catalogue::defines_for_layers(&layers)?;
         let mut warnings = Vec::new();
         let names = equipment_graphics::Names::read(&layers, &default_map, &mut warnings)?;
-        let enablers = content_reader_military::technology::read_enablers(&layers, |limit| {
-            scripted
-                .as_ref()
-                .map_err(Clone::clone)?
-                .unrecorded_trigger_world()?
-                .evaluate(limit, crate::triggers::Scopes::empty())
-                .decided()
-        })?;
-        let pools = equipment_graphics::Content::load(&layers, &names)?;
-        let geography = equipment_graphics::context::Content::load(
-            &layers,
-            &default_map,
-            &provinces,
-            &defines,
-        )?;
+        let (enablers, pools, geography) = std::thread::scope(|scope| {
+            use content_reader_layers::parallel::{join, spawn};
+            let t_pools = spawn(scope, || equipment_graphics::Content::load(&layers, &names));
+            let t_geo = spawn(scope, || {
+                equipment_graphics::context::Content::load(
+                    &layers,
+                    &default_map,
+                    &provinces,
+                    &defines,
+                )
+            });
+            let enablers = content_reader_military::technology::read_enablers(&layers, |limit| {
+                scripted
+                    .as_ref()
+                    .map_err(Clone::clone)?
+                    .unrecorded_trigger_world()?
+                    .evaluate(limit, crate::triggers::Scopes::empty())
+                    .decided()
+            });
+            (enablers, join(t_pools), join(t_geo))
+        });
+        let enablers = enablers?;
+        let pools = pools?;
+        let geography = geography?;
         let dlc = layers.dlc_names()?;
         let sprites = registry.visible_sprites()
             .keys()
@@ -835,78 +846,88 @@ impl IconHour {
             culture_2d,
         })
     }
+}
 
-    fn is_dynamic_slot(&self, slot: u32) -> Result<bool, String> {
-        self.dynamic_tag_boundary
-            .as_ref()
-            .map(|&boundary| i64::from(slot) >= i64::from(boundary))
-            .map_err(Clone::clone)
+impl IconFacts for IconHour {
+    fn link(&self, raw: u32) -> Option<u32> {
+        self.links.get(&raw).copied()
     }
 
-    fn witnessed_tag(&self, raw: u32) -> Result<&str, String> {
-        self.handle_tags
-            .get(&raw)
-            .map(String::as_str)
-            .ok_or_else(|| format!("country reference {raw} has no witnessed tag spelling"))
-    }
-
-    fn original_reference_of(&self, slot: u32) -> Result<Option<u32>, String> {
-        let refs = self.original_refs.as_ref().map_err(Clone::clone)?;
-        let (reference, _) = refs
-            .get(&slot)
-            .ok_or_else(|| format!("country slot {slot} has no recorded appearance"))?;
-        let raw = reference
-            .require("original tag reference of country appearance")?
-            .ok_or_else(|| {
-                "original tag reference of country appearance capture refused".to_owned()
-            })?;
-        Ok((raw > 0).then_some(raw as u32))
-    }
-
-    fn dynamic_technology_tag_of(&self, slot: u32, own_handle: u32) -> Result<String, String> {
-        let refs = self.original_refs.as_ref().map_err(Clone::clone)?;
-        let (reference, original_tag) = refs.get(&slot).ok_or_else(|| {
-            format!(
-                "{} has no recorded appearance, so its original tag is unknown",
-                self.handle_tags
-                    .get(&own_handle)
-                    .map_or("the country", String::as_str)
+    fn ruling_and_culture(&self, slot: u32) -> Option<(Option<Option<&str>>, Option<&str>)> {
+        self.countries.get(&slot).map(|model| {
+            (
+                model.ruling_ideology.as_ref().map(Option::as_deref),
+                model.graphical_culture.as_deref(),
             )
-        })?;
-        let raw = reference
-            .require("original tag reference of country appearance")?
-            .ok_or_else(|| {
-                "original tag reference of country appearance capture refused".to_owned()
-            })?;
-        if raw > 0 {
-            if let Recorded::Value(Some(bytes)) = original_tag {
-                return std::str::from_utf8(bytes)
-                    .map(str::to_owned)
-                    .map_err(|_| format!("original tag of country slot {slot} is not UTF-8"));
-            }
-            return self.witnessed_tag(raw as u32).map(str::to_owned);
-        }
-        self.witnessed_tag(own_handle).map(str::to_owned)
+        })
     }
 
-    fn technology_tag_of(&self, slot: u32, own_handle: u32) -> Result<String, String> {
-        let static_tag = || self.witnessed_tag(own_handle).map(str::to_owned);
-        match self.is_dynamic_slot(slot) {
-            Ok(false) => static_tag(),
-            Ok(true) => self.dynamic_technology_tag_of(slot, own_handle),
-            Err(boundary_err) => match (static_tag(), self.dynamic_technology_tag_of(slot, own_handle)) {
-                (Ok(static_tag), Ok(dynamic_tag)) if static_tag == dynamic_tag => Ok(static_tag),
-                _ => Err(boundary_err),
+    fn own_handle(&self, slot: u32) -> Option<u32> {
+        self.slot_own_handles.get(&slot).copied()
+    }
+
+    fn witnessed(&self, raw: u32) -> Option<&str> {
+        self.handle_tags.get(&raw).map(String::as_str)
+    }
+
+    fn dynamic_tag_boundary(&self) -> Result<i32, String> {
+        self.dynamic_tag_boundary.clone()
+    }
+
+    fn original(&self, slot: u32) -> Result<Option<Original<'_>>, String> {
+        let refs = self.original_refs.as_ref().map_err(Clone::clone)?;
+        Ok(refs.get(&slot).map(|(reference, tag)| Original {
+            reference: *reference,
+            tag: match tag {
+                Recorded::Value(Some(bytes)) => Some(bytes.as_slice()),
+                _ => None,
             },
-        }
+        }))
+    }
+
+    fn culture_2d(&self, slot: u32) -> Result<Option<&str>, String> {
+        let cultures = self.culture_2d.as_ref().map_err(Clone::clone)?;
+        Ok(cultures.get(&slot).map(String::as_str))
+    }
+
+    fn place(&self, raw: u32) -> Result<Option<IconPlace>, String> {
+        let prepared = self.prepared.as_ref().map_err(Clone::clone)?;
+        let Some(place) = prepared.context(raw)? else {
+            return Ok(None);
+        };
+        let continent_fact = prepared
+            .capital_continent_token(raw)
+            .map(ContinentFact::Token)
+            .or_else(|| prepared.capital_state(raw).map(ContinentFact::State))
+            .or_else(|| prepared.slot(raw).map(ContinentFact::Slot));
+        Ok(Some(IconPlace {
+            tag: self
+                .witnessed(raw)
+                .ok_or_else(|| format!("country reference {raw} has no witnessed tag spelling"))?
+                .to_owned(),
+            faction_tags: place.faction_tags.clone(),
+            capital_continent: match &place.capital_continent {
+                Ok(continent) => Continent::Known(continent.clone()),
+                Err(why) => Continent::Unknown(why.clone()),
+            },
+            continent_fact,
+        }))
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum ContinentFact {
-    Token(u32),
-    State(u32),
-    Slot(u32),
+impl IconHour {
+    pub fn query(&self, variant: &VariantDefinitionRow, spelling: &str) -> VariantIconQuery {
+        let facts = Variant {
+            id: variant.id,
+            creator: variant.creator_link,
+            origin: variant.origin_link,
+            active: variant.icon_active,
+            kind: variant.icon_kind,
+            icon: &variant.icon,
+            flags: variant.classifier_flags,
+        };
+        dataset::variant_icons::query(self, &facts, spelling)
+    }
 }
 
 enum PoolMode<'a> {
@@ -936,7 +957,11 @@ pub fn variant_icon(
     variant: &VariantDefinitionRow,
     spelling: &str,
 ) -> Result<Option<Icon>, String> {
-    icon_choice(content, hour, variant, spelling).walk(|probe| content.answer(probe))
+    query_icon(content, &hour.query(variant, spelling))
+}
+
+pub fn query_icon(content: &IconContent, query: &VariantIconQuery) -> Result<Option<Icon>, String> {
+    query_choice(content, query).walk(|probe| content.answer(probe))
 }
 
 pub fn icon_choice(
@@ -945,13 +970,15 @@ pub fn icon_choice(
     variant: &VariantDefinitionRow,
     spelling: &str,
 ) -> IconChoice {
+    query_choice(content, &hour.query(variant, spelling))
+}
+
+pub fn query_choice(content: &IconContent, query: &VariantIconQuery) -> IconChoice {
     let mut unknowns = Vec::new();
     let mut probes = Vec::new();
     let otherwise = rule(
         content,
-        hour,
-        variant,
-        spelling,
+        query,
         &mut PoolMode::Discover {
             unknowns: &mut unknowns,
             probes: &mut probes,
@@ -993,9 +1020,7 @@ pub fn icon_choice(
         let mut branch_probes = Vec::new();
         let branch_otherwise = rule(
             content,
-            hour,
-            variant,
-            spelling,
+            query,
             &mut PoolMode::Assume {
                 continents: &continents,
                 probes: &mut branch_probes,
@@ -1024,153 +1049,47 @@ pub fn icon_choice(
     IconChoice { branches, reasons }
 }
 
-fn rule(
-    content: &IconContent,
-    hour: &IconHour,
-    variant: &VariantDefinitionRow,
-    spelling: &str,
-    mode: &mut PoolMode<'_>,
-) -> Result<(), String> {
+type Place = Result<Option<IconPlace>, String>;
+
+fn rule(content: &IconContent, query: &VariantIconQuery, mode: &mut PoolMode<'_>) -> Result<(), String> {
     let key = content
         .units
-        .named(spelling)
-        .ok_or_else(|| missing_type(&content.units, spelling))?
+        .named(&query.equipment)
+        .ok_or_else(|| missing_type(&content.units, &query.equipment))?
         .name_str()
         .map_err(|error| error.to_string())?;
-    let entry = String::from_utf8_lossy(&variant.icon);
-    if variant.icon_kind == 1 && entry == "." {
-        let creator = variant.creator_link;
-        let (country, ideology, culture) = if (creator as i32) <= 0 {
-            (None, None, None)
-        } else {
-            let slot = hour
-                .links
-                .get(&creator)
-                .ok_or_else(|| format!("variant creator {creator} has no country link"))?;
-            let model = hour.countries.get(slot).ok_or_else(|| {
-                format!("variant creator {creator} has no recorded appearance")
-            })?;
-            let ideology = model
-                .ruling_ideology
-                .clone()
-                .ok_or("the creator's ruling party is unknown at this hour: not recorded, or its token is not text")?;
-            let culture = model
-                .graphical_culture
-                .clone()
-                .ok_or("the creator's graphical culture is not recorded")?;
-            (
-                Some(creator),
-                ideology.filter(|token| !token.is_empty()),
-                Some(culture),
-            )
-        };
-        pool(
-            content,
-            hour,
-            key,
-            country,
-            ideology.as_deref(),
-            culture.as_deref(),
-            mode,
-        )?;
-    } else if variant.icon_active != 0 {
-        if variant.icon_kind > 1 {
-            return Err(format!(
-                "variant {} has an icon entry of unknown kind {}",
-                variant.id, variant.icon_kind
-            ));
-        }
-        let probe = if variant.icon_kind == 0 {
-            Probe::Sprite(entry.clone().into_owned())
-        } else {
-            Probe::File(entry.clone().into_owned())
-        };
-        mode.push(probe);
-    }
-    let (l_link, l_slot) = if (variant.origin_link as i32) > 0 {
-        let slot = *hour.links.get(&variant.origin_link).ok_or_else(|| {
-            format!("variant origin {} has no country link", variant.origin_link)
-        })?;
-        (Some(variant.origin_link), Some(slot))
-    } else if (variant.creator_link as i32) > 0 {
-        let creator_slot = *hour.links.get(&variant.creator_link).ok_or_else(|| {
-            format!(
-                "variant creator {} has no country link",
-                variant.creator_link
-            )
-        })?;
-        let static_creator = (Some(variant.creator_link), Some(creator_slot));
-        let dynamic_creator = || -> Result<(Option<u32>, Option<u32>), String> {
-            match hour.original_reference_of(creator_slot)? {
-                Some(original) => {
-                    let slot = *hour.links.get(&original).ok_or_else(|| {
-                        format!("original country reference {original} has no country link")
-                    })?;
-                    Ok((Some(original), Some(slot)))
-                }
-                None => {
-                    let own = *hour.slot_own_handles.get(&creator_slot).ok_or_else(|| {
-                        format!("country slot {creator_slot} has no Countries row")
-                    })?;
-                    Ok((Some(own), Some(creator_slot)))
-                }
-            }
-        };
-        match hour.is_dynamic_slot(creator_slot) {
-            Ok(false) => static_creator,
-            Ok(true) => dynamic_creator()?,
-            Err(boundary_err) => match dynamic_creator() {
-                Ok(dynamic) if dynamic == static_creator => dynamic,
-                _ => return Err(boundary_err),
-            },
-        }
-    } else {
-        (None, None)
-    };
-    let tag: Result<Option<&str>, String> = match l_link {
-        Some(raw) => hour.witnessed_tag(raw).map(Some),
-        None => Ok(None),
-    };
-    let culture_2d: Result<Option<String>, String> = match l_slot {
-        None => Ok(None),
-        Some(slot) => match &hour.culture_2d {
-            Err(reason) => Err(reason.clone()),
-            Ok(cultures) => cultures
-                .get(&slot)
-                .map(|culture| (!culture.is_empty()).then(|| culture.clone()))
-                .ok_or_else(|| {
-                    format!(
-                        "{} has no recorded appearance, so its 2D culture is unknown",
-                        tag.as_ref()
-                            .ok()
-                            .and_then(|tag| *tag)
-                            .unwrap_or("the country")
-                    )
-                }),
+    match &query.entry {
+        RecordedIcon::Pool => match query.designer.as_ref().map_err(Clone::clone)? {
+            None => pool(content, key, None, None, None, mode)?,
+            Some(designer) => pool(
+                content,
+                key,
+                Some(&designer.place),
+                designer.ideology.as_deref(),
+                Some(&designer.culture),
+                mode,
+            )?,
         },
+        RecordedIcon::Sprite(name) => mode.push(Probe::Sprite(name.clone())),
+        RecordedIcon::Path(path) => mode.push(Probe::File(path.clone())),
+        RecordedIcon::Inactive => {}
+        RecordedIcon::Refused(why) => return Err(why.clone()),
+    }
+    let owner = query.owner.as_ref().map_err(Clone::clone)?.as_ref();
+    let names = match owner {
+        Some(owner) => Names {
+            tag: owner.tag.as_deref().map(Some).map_err(Clone::clone),
+            technology_tag: owner.technology_tag.as_deref().map(Some).map_err(Clone::clone),
+            culture_2d: owner.culture_2d.as_ref().map(Option::as_deref).map_err(Clone::clone),
+        },
+        None => Names { tag: Ok(None), technology_tag: Ok(None), culture_2d: Ok(None) },
     };
-    let technology_tag: Result<Option<String>, String> = match (l_slot, l_link) {
-        (Some(slot), Some(raw)) => hour.technology_tag_of(slot, raw).map(Some),
-        _ => Ok(None),
-    };
-    let capital = variant.classifier_flags & (1 << 6) != 0;
     fallback(
         content,
-        hour,
         key,
-        Names {
-            tag,
-            technology_tag: technology_tag
-                .as_ref()
-                .map(Option::as_deref)
-                .map_err(Clone::clone),
-            culture_2d: culture_2d
-                .as_ref()
-                .map(Option::as_deref)
-                .map_err(Clone::clone),
-        },
-        capital,
-        l_link,
+        names,
+        query.capital,
+        owner.map(|owner| &owner.place),
         &mut BTreeSet::new(),
         mode,
     )
@@ -1185,11 +1104,10 @@ struct Names<'a> {
 
 fn fallback(
     content: &IconContent,
-    hour: &IconHour,
     key: &str,
     names: Names,
     capital: bool,
-    country: Option<u32>,
+    place: Option<&Place>,
     visited: &mut BTreeSet<String>,
     mode: &mut PoolMode<'_>,
 ) -> Result<(), String> {
@@ -1229,25 +1147,15 @@ fn fallback(
         }
     }
     if let Some(family) = model.family {
-        fallback(
-            content,
-            hour,
-            family,
-            names.clone(),
-            capital,
-            country,
-            visited,
-            mode,
-        )?;
+        fallback(content, family, names.clone(), capital, place, visited, mode)?;
     }
-    pool(content, hour, key, country, None, None, mode)
+    pool(content, key, place, None, None, mode)
 }
 
 fn pool(
     content: &IconContent,
-    hour: &IconHour,
     key: &str,
-    country: Option<u32>,
+    place: Option<&Place>,
     ideology: Option<&str>,
     culture: Option<&str>,
     mode: &mut PoolMode<'_>,
@@ -1257,32 +1165,18 @@ fn pool(
         .family
         .map(|name| type_model(&content.units, name).map(|family| (name, family.archetype)))
         .transpose()?;
-    let (place, continent_fact, country_tag, capital_continent) = match country {
-        Some(raw) => {
-            let prepared = hour.prepared.as_ref().map_err(Clone::clone)?;
-            let place = prepared.context(raw)?;
-            let continent_fact = prepared
-                .capital_continent_token(raw)
-                .map(ContinentFact::Token)
-                .or_else(|| prepared.capital_state(raw).map(ContinentFact::State))
-                .or_else(|| prepared.slot(raw).map(ContinentFact::Slot));
-            let country_tag = if place.is_some() {
-                Some(hour.witnessed_tag(raw)?)
-            } else {
-                None
-            };
-            let capital_continent = match place {
-                Some(place) => place
-                    .capital_continent
-                    .as_ref()
-                    .map(Option::as_deref)
-                    .map_err(String::as_str),
-                None => Ok(None),
-            };
-            (place, continent_fact, country_tag, capital_continent)
-        }
-        None => (None, None, None, Ok(None)),
+    let place = match place {
+        Some(place) => place.as_ref().map_err(Clone::clone)?.as_ref(),
+        None => None,
     };
+    let continent = match place.map(|place| &place.capital_continent) {
+        None => Ok(None),
+        Some(Continent::Known(continent)) => Ok(continent.clone()),
+        Some(Continent::OfState(state)) => content.geography.state_continent(*state),
+        Some(Continent::Unknown(why)) => Err(why.clone()),
+    };
+    let continent_fact = place.and_then(|place| place.continent_fact);
+    let capital_continent = continent.as_ref().map(Option::as_deref).map_err(String::as_str);
     let context = Context {
         equipment: key,
         archetype: model.archetype,
@@ -1290,7 +1184,7 @@ fn pool(
         subunit: None,
         ideology,
         culture,
-        country: country_tag,
+        country: place.map(|place| place.tag.as_str()),
         faction_tags: place.map_or(&[], |place| place.faction_tags.as_slice()),
         capital_continent,
     };
@@ -1333,6 +1227,93 @@ fn pool(
         }
     }
     Ok(())
+}
+
+
+impl From<Icon> for dataset::definitions::Picture {
+    fn from(icon: Icon) -> Self {
+        match icon {
+            Icon::Sprite(name) => Self::Sprite(name),
+            Icon::Path(path) => Self::Path(path),
+        }
+    }
+}
+
+const MAX_CHOSEN_PICTURES: usize = 1_024;
+
+fn recorded_content(stack: &recording_facts::RecordedStack) -> Result<IconContent, String> {
+    recording_facts::definitions::registries()?;
+    let layers = &stack.content.layers;
+    let (units, scripted, registry) = std::thread::scope(|scope| {
+        use content_reader_layers::parallel::{join, spawn};
+        let t_units = spawn(scope, || {
+            Database::shared_complete(layers)
+                .map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))
+        });
+        let t_registry = spawn(scope, || {
+            content_reader_gui::gui::native::resources::Registry::load_layers_kept(layers.presentation())
+                .map_err(|error| format!("The recording's interface sprites are unreadable: {error}"))
+        });
+        let scripted = dashboard_text::scripted_text::ScriptedContent::read_triggers_only(
+            Arc::clone(&stack.content),
+            stack.language.clone(),
+        );
+        (join(t_units), scripted, join(t_registry))
+    });
+    let units = units?;
+    let registry = registry?;
+    let built = IconContent::native(Arc::new(layers.clone()), units, &scripted, &registry).map_err(|error| format!("The recording's equipment graphics are unreadable: {error}"));
+    drop(scripted);
+    drop(registry);
+    if !layers.is_loading() {
+        layers.release_caches();
+    }
+    built
+}
+
+pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
+    use dataset::definitions::{Picture, VariantIconQuery};
+    if !facts.definitions.has_source() {
+        return facts;
+    }
+    type HeldIcons = Option<Result<(Arc<recording_facts::RecordedStack>, IconContent), String>>;
+    let base = Arc::clone(&facts.definitions);
+    let icons = Arc::new(std::sync::RwLock::new(Arc::new(std::sync::OnceLock::<HeldIcons>::new())));
+    let chosen = Arc::new(std::sync::Mutex::new(std::collections::HashMap::<VariantIconQuery, Result<Option<Picture>, String>>::new()));
+    let icons_for_choose = Arc::clone(&icons);
+    let chosen_for_choose = Arc::clone(&chosen);
+    let choose = move |query: &VariantIconQuery| {
+        if let Some(known) = chosen_for_choose.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(query) {
+            return known.clone();
+        }
+        let slot = Arc::clone(&icons_for_choose.read().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let resolved = slot.get_or_init(|| {
+            let stack = recording_facts::RecordedStack::of(&base)?;
+            Some(
+                engine_executable::executable_tables::scope(stack.tables, || recorded_content(&stack))
+                    .map(|content| (stack, content)),
+            )
+        });
+        let shown = match resolved {
+            None => base.variant_icon(query),
+            Some(Err(why)) => Err(why.clone()),
+            Some(Ok((stack, content))) => engine_executable::executable_tables::scope(stack.tables, || {
+                query_icon(content, query).map(|icon| icon.map(Picture::from))
+            }),
+        };
+        let mut cache = chosen_for_choose.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() >= MAX_CHOSEN_PICTURES {
+            cache.clear();
+        }
+        cache.insert(query.clone(), shown.clone());
+        shown
+    };
+    let icons_for_has = Arc::clone(&icons);
+    let has_caches = move || icons_for_has.read().unwrap_or_else(std::sync::PoisonError::into_inner).get().is_some();
+    let release = move || {
+        *icons.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(std::sync::OnceLock::new());
+    };
+    dataset::Facts { definitions: Arc::new(facts.definitions.choosing_pictures_with_release(Arc::new(choose), Arc::new(has_caches), Arc::new(release))), ..facts }
 }
 
 #[cfg(test)]

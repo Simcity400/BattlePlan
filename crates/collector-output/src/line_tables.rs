@@ -6,16 +6,18 @@ use crate::table_conversion::unavailable;
 use engine_allocation::{owned_vec, reserve, reserve_exact, reserve_map};
 use engine_native::cproduction_status::equipment_line::KIND_SHIP_REFIT;
 use replay_data::{
-    BranchId, rows::OutputPurpose, rows::ProductionLineOutputRow, rows::ProductionLineRow,
-    rows::Recorded, rows::TableId, rows::TableRows,
+    BranchId, rows::ConversionSource, rows::OutputPurpose, rows::ProductionLineConversionRow,
+    rows::ProductionLineOutputRow, rows::ProductionLineRow, rows::Recorded, rows::TableId,
+    rows::TableRows,
 };
 use replay_frame::{frame::TableInput, frame::TableView};
 use std::io;
 
-pub const N: usize = 2;
+pub const N: usize = 3;
 pub const TABLES: [TableId; N] = [
     TableId::ProductionLineOutput,
     TableId::RocketProductionOutput,
+    TableId::ProductionLineConversions,
 ];
 
 pub const ASSEMBLED_BY_SPOOL: &str =
@@ -42,6 +44,8 @@ struct Output {
     variant: u64,
     mio: u64,
     purpose: OutputPurpose,
+    conversion: Option<(ConversionSource, u64)>,
+    latest_hour: i32,
     units: i64,
     spent: Option<i64>,
     exact: bool,
@@ -76,9 +80,10 @@ impl Totals {
         if observed.is_err() {
             return;
         }
-        let published = self.publish(hour, &tables[TableId::ProductionLines.index()]);
+        let (published, conversions) = self.publish(hour, &tables[TableId::ProductionLines.index()]);
         self.shared.carry(&published, carried);
         tables[TableId::ProductionLineOutput.index()] = TableInput::Sampled(published);
+        tables[TableId::ProductionLineConversions.index()] = TableInput::Sampled(conversions);
         let rockets = match self
             .rocket
             .publication(&tables[TableId::ProductionLines.index()])
@@ -162,30 +167,36 @@ impl Totals {
         Ok(())
     }
 
-    fn publish(&mut self, hour: i32, lines: &TableInput) -> TableView {
+    fn publish(&mut self, hour: i32, lines: &TableInput) -> (TableView, TableView) {
+        let both = |reason: &str| (unavailable(reason), unavailable(reason));
         let since_hour = match &self.shared.state {
             State::Observing { since_hour, .. } => *since_hour,
-            State::Withheld(reason) => return unavailable(reason),
+            State::Withheld(reason) => return both(reason),
         };
         let census = match lines {
             TableInput::Sampled(TableView::Complete(TableRows::ProductionLines(rows))) => rows,
             TableInput::SharedComplete(rows) => match &**rows {
                 TableRows::ProductionLines(rows) => rows,
-                _ => return unavailable("ProductionLines holds another table"),
+                _ => return both("ProductionLines holds another table"),
             },
             TableInput::Sampled(TableView::Unavailable { reason })
                 if reason == replay_data::cadence::SKIPPED_REASON =>
             {
-                return unavailable(replay_data::cadence::SKIPPED_REASON);
+                return both(replay_data::cadence::SKIPPED_REASON);
             }
-            _ => return unavailable("ProductionLines is incomplete at this hour"),
+            _ => return both("ProductionLines is incomplete at this hour"),
         };
         if !self.shared.complete {
-            return unavailable("production ticks before this hour's sample are still in the log");
+            return both("production ticks before this hour's sample are still in the log");
         }
-        TableView::Complete(TableRows::ProductionLineOutput(owned_vec(
-            self.rows(hour, since_hour, census),
-        )))
+        let (outputs, conversions) = match self.rows(hour, since_hour, census) {
+            Ok(rows) => rows,
+            Err(error) => (owned_vec(Err(error)), Vec::new()),
+        };
+        (
+            TableView::Complete(TableRows::ProductionLineOutput(outputs)),
+            TableView::Complete(TableRows::ProductionLineConversions(conversions)),
+        )
     }
 
     fn rows(
@@ -193,7 +204,7 @@ impl Totals {
         hour: i32,
         since_hour: i32,
         census: &[ProductionLineRow],
-    ) -> io::Result<Vec<ProductionLineOutputRow>> {
+    ) -> io::Result<(Vec<ProductionLineOutputRow>, Vec<ProductionLineConversionRow>)> {
         let live = |handle: u64| {
             census
                 .binary_search_by_key(&handle, |row| row.handle)
@@ -222,6 +233,8 @@ impl Totals {
                     } else {
                         OutputPurpose::New
                     },
+                    conversion: None,
+                    latest_hour: hour,
                     units: 0,
                     spent: Some(0),
                     exact: true,
@@ -233,6 +246,12 @@ impl Totals {
         })?;
         let mut rows = Vec::new();
         reserve_exact(&mut rows, count)?;
+        let converting = self.shared.lines.values().try_fold(0usize, |count, line| {
+            let converting = line.outputs.iter().filter(|output| output.conversion.is_some()).count();
+            engine_allocation::add(count, converting)
+        })?;
+        let mut conversions = Vec::new();
+        reserve_exact(&mut conversions, converting)?;
         let delivery_exact = !self.unknown_delivery;
         for (&handle, line) in &mut self.shared.lines {
             line.ended = if live(handle) {
@@ -241,6 +260,16 @@ impl Totals {
                 line.ended.or(Some(publication))
             };
             let observed_since_creation = baseline.observed_since_creation(handle, line.first_hour);
+            conversions.extend(line.outputs.iter().enumerate().filter_map(|(ordinal, output)| {
+                let (state, source) = output.conversion?;
+                Some(ProductionLineConversionRow {
+                    line: handle,
+                    ordinal: ordinal as u32,
+                    source,
+                    state: state.raw(),
+                    latest_hour: output.latest_hour,
+                })
+            }));
             rows.extend(line.outputs.iter().enumerate().map(|(ordinal, output)| {
                 ProductionLineOutputRow {
                     line: handle,
@@ -261,8 +290,9 @@ impl Totals {
             }));
         }
         rows.sort_unstable_by_key(|row| (row.line, row.ordinal));
+        conversions.sort_unstable_by_key(|row| (row.line, row.ordinal));
         self.shared.published(publication);
-        Ok(rows)
+        Ok((rows, conversions))
     }
 }
 
@@ -270,12 +300,12 @@ fn add(lines: &mut OutputMap<Line>, entry: &Entry, hour: i32) {
     let line = lines
         .get_mut(&entry.line)
         .expect("batch admitted every output line");
-    let _ = hour;
     let index = match line.outputs.iter().position(|output| {
         output.country == entry.country
             && output.variant == entry.variant
             && output.mio == entry.mio
             && output.purpose == entry.purpose
+            && output.conversion == entry.conversion
     }) {
         Some(index) => index,
         None => {
@@ -284,6 +314,8 @@ fn add(lines: &mut OutputMap<Line>, entry: &Entry, hour: i32) {
                 variant: entry.variant,
                 mio: entry.mio,
                 purpose: entry.purpose,
+                conversion: entry.conversion,
+                latest_hour: hour,
                 units: 0,
                 spent: Some(0),
                 exact: true,
@@ -292,6 +324,7 @@ fn add(lines: &mut OutputMap<Line>, entry: &Entry, hour: i32) {
         }
     };
     let output = &mut line.outputs[index];
+    output.latest_hour = hour;
     if let Some(next) = output.units.checked_add(i64::from(entry.units)) {
         output.units = next;
     } else {
@@ -360,6 +393,7 @@ mod tests {
             spending: Some((0, 0)),
             exact: true,
             purpose: OutputPurpose::New,
+            conversion: None,
         }
     }
 
@@ -494,6 +528,78 @@ mod tests {
                 (2, OutputPurpose::Unknown, 1, Recorded::Value(Some(11))),
             ]
         );
+    }
+
+    fn conversions(totals: &mut Totals, hour: i32, captured: &Captured, lines: TableInput) -> TableInput {
+        let mut tables: Vec<TableInput> = (0..TABLE_COUNT)
+            .map(|_| TableInput::Sampled(unavailable("absent")))
+            .collect();
+        tables[TableId::ProductionLines.index()] = lines;
+        totals.assemble(7, hour, captured, &mut tables);
+        totals.written(totals.receipt(&tables[TableId::ProductionLineOutput.index()]));
+        tables.swap_remove(TableId::ProductionLineConversions.index())
+    }
+
+    #[test]
+    fn each_design_converted_from_opens_its_own_row_and_names_its_source() {
+        let mut totals = Totals::default();
+        let lines = || census(&[(LINE_A, TANK_2, 0), (LINE_B, TANK, 0)]);
+        let seeded = conversions(&mut totals, 100, &frame(1, 0, &[]), lines());
+        assert_eq!(
+            seeded,
+            TableInput::Sampled(TableView::Complete(TableRows::ProductionLineConversions(Vec::new())))
+        );
+        let converting = |conversion, spent| Entry {
+            purpose: OutputPurpose::Converted,
+            conversion: Some(conversion),
+            spending: Some((spent, 0)),
+            ..entry(LINE_A, TANK_2, 0, 1, 1)
+        };
+        let day = [
+            converting((ConversionSource::Design, TANK), 5),
+            converting((ConversionSource::Design, TANK), 6),
+            converting((ConversionSource::NoStock, 0), 7),
+            converting((ConversionSource::Design, SHIP), 8),
+            converting((ConversionSource::Unreadable, 0), 9),
+            entry(LINE_B, TANK, 0, 1, 1),
+        ];
+        let published = conversions(&mut totals, 124, &frame(1, 0, &day), lines());
+        let TableInput::Sampled(TableView::Complete(TableRows::ProductionLineConversions(rows))) = published else {
+            panic!("not published: {published:?}");
+        };
+        let row = |ordinal, source, state: ConversionSource| ProductionLineConversionRow { line: LINE_A, ordinal, source, state: state.raw(), latest_hour: 124 };
+        assert_eq!(
+            rows,
+            [
+                row(1, TANK, ConversionSource::Design),
+                row(2, 0, ConversionSource::NoStock),
+                row(3, SHIP, ConversionSource::Design),
+                row(4, 0, ConversionSource::Unreadable),
+            ]
+        );
+        let output = rows_at(&mut totals, 148, lines());
+        assert_eq!(
+            output
+                .iter()
+                .filter(|row| row.line == LINE_A)
+                .map(|row| (row.ordinal, row.purpose(), row.units, row.spent_raw))
+                .collect::<Vec<_>>(),
+            [
+                (0, OutputPurpose::New, 0, Recorded::Value(Some(0))),
+                (1, OutputPurpose::Converted, 2, Recorded::Value(Some(11))),
+                (2, OutputPurpose::Converted, 1, Recorded::Value(Some(7))),
+                (3, OutputPurpose::Converted, 1, Recorded::Value(Some(8))),
+                (4, OutputPurpose::Converted, 1, Recorded::Value(Some(9))),
+            ]
+        );
+        assert_eq!(
+            reason(conversions(&mut totals, 172, &frame(1, 6, &[]), skipped())),
+            replay_data::cadence::SKIPPED_REASON
+        );
+    }
+
+    fn rows_at(totals: &mut Totals, hour: i32, lines: TableInput) -> Vec<ProductionLineOutputRow> {
+        rows(assemble(totals, 7, hour, &frame(1, 6, &[]), lines))
     }
 
     #[test]

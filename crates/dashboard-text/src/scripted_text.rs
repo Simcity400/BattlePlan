@@ -108,6 +108,7 @@ pub use entries::{
 mod properties;
 pub mod random;
 pub mod recorded_names;
+pub mod scoped;
 mod state_properties;
 
 const MAX_SCRIPTED_NESTING: usize = 10_000;
@@ -215,6 +216,7 @@ pub struct EventScopes {
     pub tooltip_targets: std::collections::BTreeMap<usize, Vec<(Vec<u8>, EventObject)>>,
     pub saved_targets: std::collections::BTreeMap<usize, Vec<(Vec<u8>, EventObject)>>,
     pub global_tooltip_targets: Vec<(Vec<u8>, EventObject)>,
+    pub occurrence: Option<Vec<ScopeName>>,
 }
 
 pub const SCRIPTED_GAP: char = '\u{FFFC}';
@@ -323,7 +325,12 @@ impl EventScopes {
             tooltip_targets: Default::default(),
             saved_targets: Default::default(),
             global_tooltip_targets: Vec::new(),
+            occurrence: None,
         }
+    }
+
+    pub fn occurrence(scopes: Vec<EventScope>, names: Vec<ScopeName>) -> Self {
+        Self { occurrence: Some(names), ..Self::new(scopes) }
     }
 
     pub fn empty() -> Self {
@@ -505,6 +512,14 @@ impl<'e, 'a> ExpansionScopes<'e, 'a> {
         })
     }
 
+    fn occurrence(&self) -> bool {
+        self.targets.borrow().occurrence.is_some()
+    }
+
+    fn occurrence_name(&self, at: usize) -> Option<ScopeName> {
+        self.targets.borrow().occurrence.as_ref()?.get(at).cloned()
+    }
+
     fn linked(&self, at: usize, link: Link, name: &str) -> Result<usize, String> {
         linked_scope(self.scopes.borrow().len(), at, link, name)
     }
@@ -575,8 +590,70 @@ pub trait EffectDescriber: std::any::Any + Send + Sync {
 
 pub type EffectDescriberFactory = fn() -> Box<dyn EffectDescriber>;
 
+type ScriptedInit = Box<dyn FnOnce() -> Result<ScriptedContent, String> + Send>;
+
+pub struct LazyScripted {
+    value: std::sync::OnceLock<Result<ScriptedContent, String>>,
+    init: std::sync::Mutex<Option<ScriptedInit>>,
+}
+
+impl LazyScripted {
+    pub fn ready(value: Result<ScriptedContent, String>) -> Self {
+        let cell = std::sync::OnceLock::new();
+        let _ = cell.set(value);
+        Self {
+            value: cell,
+            init: std::sync::Mutex::new(None),
+        }
+    }
+
+    pub fn deferred(init: impl FnOnce() -> Result<ScriptedContent, String> + Send + 'static) -> Self {
+        Self {
+            value: std::sync::OnceLock::new(),
+            init: std::sync::Mutex::new(Some(Box::new(init))),
+        }
+    }
+
+    pub fn get(&self) -> &Result<ScriptedContent, String> {
+        if let Some(value) = self.value.get() {
+            return value;
+        }
+        let mut guard = self
+            .init
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(value) = self.value.get() {
+            return value;
+        }
+        if let Some(init) = guard.take() {
+            let _ = self.value.set(init());
+        }
+        self.value
+            .get()
+            .expect("LazyScripted initialized before access")
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.value.get().is_some()
+    }
+}
+
+impl From<Result<ScriptedContent, String>> for LazyScripted {
+    fn from(value: Result<ScriptedContent, String>) -> Self {
+        Self::ready(value)
+    }
+}
+
+impl std::ops::Deref for LazyScripted {
+    type Target = Result<ScriptedContent, String>;
+
+    fn deref(&self) -> &Self::Target {
+        self.get()
+    }
+}
+
 pub struct ScriptedContent {
-    pub names: content_reader_scripted_localisation::scripted_localisation::Names,
+    names: std::sync::OnceLock<Result<content_reader_scripted_localisation::scripted_localisation::LazyNames, String>>,
     pub recursion: i32,
     pub tag_aliases: std::sync::Arc<content_reader_key_names::tag_aliases::TagAliases>,
     pub recorded_language: String,
@@ -599,23 +676,68 @@ impl ScriptedContent {
         content: std::sync::Arc<content_reader_layers::content::ResolvedContent>,
         recorded_language: String,
     ) -> Result<Self, String> {
+        Self::read_inner(content, recorded_language, true)
+    }
+
+    pub fn read_triggers_only(
+        content: std::sync::Arc<content_reader_layers::content::ResolvedContent>,
+        recorded_language: String,
+    ) -> Result<Self, String> {
+        Self::read_inner(content, recorded_language, false)
+    }
+
+    pub fn names(
+        &self,
+    ) -> Result<&content_reader_scripted_localisation::scripted_localisation::LazyNames, &str> {
+        self.names
+            .get_or_init(|| {
+                content_reader_scripted_localisation::scripted_localisation::lazy_names(
+                    &self.layers.layers,
+                )
+                .map_err(|error| format!("common/scripted_localisation is unreadable: {error}"))
+            })
+            .as_ref()
+            .map_err(String::as_str)
+    }
+
+    pub fn loaded_names(
+        &self,
+    ) -> Option<&content_reader_scripted_localisation::scripted_localisation::LazyNames> {
+        self.names.get().and_then(|res| res.as_ref().ok())
+    }
+
+    fn read_inner(
+        content: std::sync::Arc<content_reader_layers::content::ResolvedContent>,
+        recorded_language: String,
+        allow_names: bool,
+    ) -> Result<Self, String> {
         let layers = &content.layers;
-        let names = content_reader_scripted_localisation::scripted_localisation::names(layers)
-            .map_err(|error| format!("common/scripted_localisation is unreadable: {error}"))?;
+        let (env_res, tag_aliases) = std::thread::scope(|scope| {
+            use content_reader_layers::parallel::{join, spawn};
+            let t_aliases = spawn(scope, || {
+                content_reader_key_names::tag_aliases::read(layers)
+                    .map_err(|error| format!("common/country_tag_aliases is unreadable: {error}"))
+            });
+            let env_res = Environment::read(layers).map_err(|error| {
+                format!("NGame.MAX_SCRIPTED_LOC_RECURSION is unavailable: {error}")
+            });
+            (env_res, join(t_aliases))
+        });
+        let names = std::sync::OnceLock::new();
+        if !allow_names {
+            let _ = names.set(Ok(
+                content_reader_scripted_localisation::scripted_localisation::LazyNames::default(),
+            ));
+        }
         let environment = content_reader_layers::content::diagnostics::Once::new();
         let recursion = environment
-            .get_or_init(|| {
-                Environment::read(layers).map_err(|error| {
-                    format!("NGame.MAX_SCRIPTED_LOC_RECURSION is unavailable: {error}")
-                })
-            })
+            .get_or_init(|| env_res)
             .as_ref()
             .map_err(Clone::clone)?
             .defines()
             .int32("NGame", "MAX_SCRIPTED_LOC_RECURSION")
             .map_err(|error| format!("NGame.MAX_SCRIPTED_LOC_RECURSION is unavailable: {error}"))?;
-        let tag_aliases = content_reader_key_names::tag_aliases::read(layers)
-            .map_err(|error| format!("common/country_tag_aliases is unreadable: {error}"))?;
+        let tag_aliases = tag_aliases?;
         Ok(Self {
             names,
             recursion,
@@ -723,8 +845,10 @@ pub struct ScriptedText<'a> {
     root: u32,
     viewer: Option<u32>,
     pub(crate) nato_counters: bool,
-    world: std::sync::OnceLock<Result<crate::triggers::World<'a>, String>>,
+    world: std::sync::Arc<std::sync::OnceLock<Result<crate::triggers::World<'a>, String>>>,
     accepted_projects: Option<crate::triggers::ProjectReads<'a>>,
+    #[cfg(test)]
+    checked: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(&'static str, String)>>>,
 }
 
 fn named(segment: &str, name: &str) -> bool {
@@ -948,8 +1072,10 @@ impl<'a> ScriptedText<'a> {
             root,
             viewer: None,
             nato_counters: content_reader_settings::settings::MapOptions::DEFAULT.nato_counters,
-            world: std::sync::OnceLock::new(),
+            world: std::sync::Arc::default(),
             accepted_projects: None,
+            #[cfg(test)]
+            checked: std::sync::Arc::default(),
         };
         if crate::triggers::inputs::recording() {
             text.names
@@ -988,13 +1114,16 @@ impl<'a> ScriptedText<'a> {
             root,
             viewer: self.viewer,
             nato_counters: self.nato_counters,
-            world: std::sync::OnceLock::new(),
+            world: std::sync::Arc::clone(&self.world),
             accepted_projects: self.accepted_projects,
+            #[cfg(test)]
+            checked: std::sync::Arc::clone(&self.checked),
         }
     }
 
     pub fn with_accepted_projects(mut self, accepted: crate::triggers::ProjectReads<'a>) -> Self {
         self.accepted_projects = Some(accepted);
+        self.world = std::sync::Arc::default();
         self
     }
 
@@ -1019,6 +1148,8 @@ impl<'a> ScriptedText<'a> {
     }
 
     pub fn expand_faction(&self, text: &str, faction: u64) -> Result<String, String> {
+        #[cfg(test)]
+        self.differential("faction", text, |fresh| fresh.expand_faction(text, faction));
         let scopes = EventScopes::new(vec![EventScope::of(EventObject::Country(self.root))]);
         self.expand_in_description(text, &scopes, 0, None, None, Some(Some(faction)))
             .0
@@ -1074,6 +1205,8 @@ impl<'a> ScriptedText<'a> {
         if at >= scopes.scopes.len() {
             return Err(format!("scripted text event scope {at} is not given"));
         }
+        #[cfg(test)]
+        self.differential("event", text, |fresh| fresh.expand_in_at(text, scopes, at));
         let expanded = ExpansionScopes::new(scopes);
         self.process(text, 0, &expanded, at, Object::Event)
     }
@@ -1161,6 +1294,23 @@ impl<'a> ScriptedText<'a> {
             _ => self.country_property(slot, property, scopes),
         }?
         .ok_or_else(refused)
+    }
+
+    fn occurrence_names(
+        &self,
+        object: Object,
+        property: &str,
+        promotions: &[&str],
+        scopes: &ExpansionScopes<'_, 'a>,
+        active: usize,
+    ) -> Result<Option<String>, String> {
+        let linked = promotions.last().is_some_and(|last| SCOPE_LINKS.iter().any(|link| named(last, link)));
+        match (linked, object, scopes.occurrence_name(active)) {
+            (true, Object::Country(slot), Some(ScopeName::Recorded(recorded))) => {
+                self.recorded_country_property(slot, property, &recorded)
+            }
+            _ => Ok(None),
+        }
     }
 
     fn recorded_country_property(
@@ -1256,6 +1406,28 @@ impl<'a> ScriptedText<'a> {
         (result, session)
     }
 
+    #[cfg(test)]
+    fn differential(&self, entry: &'static str, text: &str, run: impl Fn(&ScriptedText<'_>) -> Result<String, String>) {
+        if crate::triggers::inputs::recording()
+            || !self
+                .checked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert((entry, text.to_owned()))
+        {
+            return;
+        }
+        let Some(decoded) = self.frame.decoded() else { return };
+        let (localisation, content, root) = (self.localisation, self.content, self.root);
+        let (viewer, nato, accepted) = (self.viewer, self.nato_counters, self.accepted_projects);
+        crate::triggers::footprint_property::sufficient(decoded.decoded_frame(), |frame| {
+            let mut text = ScriptedText::new(frame, localisation, content, root).with_nato_counters(nato);
+            text.viewer = viewer;
+            text.accepted_projects = accepted;
+            run(&text)
+        });
+    }
+
     pub fn recorded(&self) -> &RecordedScopes<'a> {
         &self.scopes
     }
@@ -1278,7 +1450,7 @@ impl<'a> ScriptedText<'a> {
     pub fn reread(&self, key: &crate::triggers::inputs::Key) -> Option<u64> {
         use crate::triggers::inputs::Key;
         match key {
-            Key::Table(_) | Key::Fields(..) | Key::FocusTag(_) => None,
+            Key::Table(_) | Key::Fields(..) | Key::Rows(_) | Key::FocusTag(_) => None,
             Key::ClockSeed => Some(crate::triggers::inputs::digest(&clock_seed_in(self.frame))),
             Key::World(query) => self.trigger_world().ok().map(|world| world.reread(query)),
             Key::Scopes(query) => Some(self.scopes.reread(query)),
@@ -1517,12 +1689,21 @@ impl<'a> ScriptedText<'a> {
                 return Err(refusal);
             }
             if let Some(variable) = inner.strip_prefix('?') {
-                let value = self.numeric_value(variable, scopes, start);
+                if scopes.occurrence() {
+                    let reason = format!("[{inner}]: {OCCURRENCE_VARIABLES}");
+                    scopes.note(inner, || operands::Value::Refused(reason.clone()));
+                    return Err(reason);
+                }
+                let value = self.numeric(variable, scopes, start);
                 scopes.note(inner, || match &value {
-                    Ok(value) => operands::Value::Number(*value),
+                    Ok(numeric::Numeric::Number(value)) => operands::Value::Number(*value),
+                    Ok(numeric::Numeric::Text(text)) => operands::Value::Text(text.clone()),
                     Err(reason) => operands::Value::Refused(reason.clone()),
                 });
-                out.push_str(&numeric::format_variable(variable, value?));
+                match value? {
+                    numeric::Numeric::Number(value) => out.push_str(&numeric::format_variable(variable, value)),
+                    numeric::Numeric::Text(text) => out.push_str(&text),
+                }
                 rest = &rest[open + 1 + length + 1..];
                 continue;
             }
@@ -1550,6 +1731,10 @@ impl<'a> ScriptedText<'a> {
                 .map_err(|reason| scopes.refuse(inner, format!("[{inner}]: {reason}")))?;
         }
         let within = |reason: String| format!("[{inner}]: {reason}");
+        if let Some(text) = self.occurrence_names(object, property, promotions, scopes, active).map_err(within)? {
+            scopes.note(inner, || operands::Value::of_property(object, property, &text, false));
+            return Ok(text);
+        }
         let reread = scopes
             .recording()
             .then(|| self.rereads(object, property, scopes))
@@ -1572,6 +1757,13 @@ impl<'a> ScriptedText<'a> {
                 Ok(text)
             }
             Ok(None) => {
+                if promotions.is_empty()
+                    && let Some(ScopeName::Unproven(why)) = scopes.occurrence_name(active)
+                {
+                    let reason = within(format!("event scope {active}: {why}"));
+                    scopes.note(inner, || operands::Value::Refused(reason.clone()));
+                    return Err(reason);
+                }
                 let outer = scopes.begin_entry();
                 let value = self
                     .entry(object, property, scopes, active, event_active)
@@ -1689,6 +1881,9 @@ impl<'a> ScriptedText<'a> {
                     ));
                 }
                 let chosen = scopes.linked(*active, link, name)?;
+                if let Some(ScopeName::Unproven(why)) = scopes.occurrence_name(chosen) {
+                    return Err(format!("{segment}: event scope {chosen}: {why}"));
+                }
                 *active = chosen;
                 *event_active = true;
                 return self.event_object(scopes.scope(chosen).this, name);
@@ -1748,6 +1943,9 @@ impl<'a> ScriptedText<'a> {
             return Err(format!("state {segment} is unknown: states: {gap}"));
         }
         if object == Object::Event {
+            if scopes.occurrence() {
+                return Err(format!("{segment}: {OCCURRENCE_TARGETS}"));
+            }
             return self.saved_promotion(segment, scopes, *active);
         }
         if named(segment, "Country") && matches!(object, Object::Country(_)) {
@@ -2455,6 +2653,13 @@ pub fn probe_unselected_tables(
     frame: &DecodedFrame,
     run: impl FnOnce(),
 ) -> Vec<replay_data::rows::TableId> {
+    probe_unselected_tables_with_inputs(frame, run).0
+}
+
+pub fn probe_unselected_tables_with_inputs(
+    frame: &DecodedFrame,
+    run: impl FnOnce(),
+) -> (Vec<replay_data::rows::TableId>, crate::triggers::inputs::Inputs) {
     let ((_, failures), inputs) = crate::triggers::inputs::capture(frame, || {
         crate::triggers::refusal::capture(run)
     });
@@ -2468,6 +2673,7 @@ pub fn probe_unselected_tables(
         match key {
             crate::triggers::inputs::Key::Table(table)
             | crate::triggers::inputs::Key::Fields(table, _) => keep(*table),
+            crate::triggers::inputs::Key::Rows(read) => keep(read.table),
             crate::triggers::inputs::Key::ClockSeed => keep(replay_data::rows::TableId::Clock),
             crate::triggers::inputs::Key::FocusTag(_) => {
                 keep(replay_data::rows::TableId::Countries);
@@ -2506,12 +2712,14 @@ pub fn probe_unselected_tables(
             keep(table);
         }
     }
-    tables.into_iter().collect()
+    (tables.into_iter().collect(), inputs)
 }
 
 const NO_FACTION: &str = "NO_FACTION";
 
 const SCOPE_LINKS: [&str; 4] = ["THIS", "Root", "From", "Prev"];
+const OCCURRENCE_VARIABLES: &str = "the variables an event read when it fired are not recorded";
+const OCCURRENCE_TARGETS: &str = "an event's saved and tooltip targets are not recorded";
 const DATES: [&str; 4] = ["GetDateText", "GetDate", "GetYear", "GetMonth"];
 const COUNTRY_NAMES: [&str; 8] = [
     "GetName",

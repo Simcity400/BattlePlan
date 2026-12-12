@@ -1148,13 +1148,11 @@ impl Value for EventFeedHistoryRow {
         row.events = columns::decode(&row, input)?;
         row.script_tokens = Vec::decode(input)?;
         row.script_scopes = Vec::decode(input)?;
-        if input.format >= replay_rows::rows::compatibility::EVENT_WINDOWS_FORMAT {
-            row.windows = match input.u8()? {
-                0 => Recorded::NotRecorded,
-                1 => Recorded::Value(EventWindows::decode(input)?),
-                _ => return Err(invalid("Event feed windows tag differs")),
-            };
-        }
+        row.windows = match input.u8()? {
+            0 => Recorded::NotRecorded,
+            1 => Recorded::Value(EventWindows::decode(input)?),
+            _ => return Err(invalid("Event feed windows tag differs")),
+        };
         row.validate()?;
         Ok(row)
     }

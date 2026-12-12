@@ -7,6 +7,52 @@ use std::{
 
 pub const BOUND: u32 = 3;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TurnAllowance {
+    pub replay_advances: u32,
+    pub compose_steps: u32,
+    pub layer_builds: u32,
+    pub layer_installs: u32,
+    pub overlay_builds: u32,
+    pub overlay_installs: u32,
+    pub actor_candidate_visits: usize,
+    pub layer_entity_limit: Option<usize>,
+}
+
+impl TurnAllowance {
+    pub const DEFAULT_SHORT_FIXTURE: Self = Self {
+        replay_advances: 1,
+        compose_steps: 1,
+        layer_builds: 1,
+        layer_installs: 1,
+        overlay_builds: 1,
+        overlay_installs: 1,
+        actor_candidate_visits: 32,
+        layer_entity_limit: None,
+    };
+}
+
+impl Default for TurnAllowance {
+    fn default() -> Self {
+        Self::DEFAULT_SHORT_FIXTURE
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActorsAdmission {
+    Deadline(Instant),
+    Fixed { limit: usize },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ActorTurnStats {
+    pub allowance: usize,
+    pub admitted: usize,
+    pub completed: usize,
+    pub carried: usize,
+    pub exhausted: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mark {
     Actors,
@@ -31,9 +77,15 @@ struct Frame {
     reached: [Option<Duration>; Mark::ALL.len()],
 }
 
+struct FixedState {
+    allowance: TurnAllowance,
+    actors: Option<ActorTurnStats>,
+}
+
 thread_local! {
     static LEARNED: RefCell<Learned> = const { RefCell::new(Learned { rest: [0.0; Mark::ALL.len()] }) };
     static FRAME: RefCell<Option<Frame>> = const { RefCell::new(None) };
+    static FIXED: RefCell<Option<FixedState>> = const { RefCell::new(None) };
 }
 
 const FOLLOW: f64 = 0.1;
@@ -50,6 +102,70 @@ impl Drop for Budgeted {
     fn drop(&mut self) {
         finish();
     }
+}
+
+#[must_use = "the fixed turn stands while this is held"]
+pub struct FixedTurn {
+    previous: Option<FixedState>,
+    finished: bool,
+}
+
+pub fn begin_fixed(allowance: TurnAllowance) -> FixedTurn {
+    let previous = FIXED.with_borrow_mut(|slot| {
+        slot.replace(FixedState { allowance, actors: None })
+    });
+    FixedTurn { previous, finished: false }
+}
+
+impl FixedTurn {
+    pub fn actor_stats(&self) -> Option<ActorTurnStats> {
+        FIXED.with_borrow(|slot| slot.as_ref().and_then(|state| state.actors))
+    }
+
+    pub fn finish(mut self) -> Option<ActorTurnStats> {
+        self.finished = true;
+        FIXED.with_borrow_mut(|slot| {
+            let ended = std::mem::replace(slot, self.previous.take());
+            ended.and_then(|state| state.actors)
+        })
+    }
+}
+
+impl Drop for FixedTurn {
+    fn drop(&mut self) {
+        if !self.finished {
+            FIXED.with_borrow_mut(|slot| {
+                *slot = self.previous.take();
+            });
+        }
+    }
+}
+
+pub fn fixed_allowance() -> Option<TurnAllowance> {
+    FIXED.with_borrow(|slot| slot.as_ref().map(|state| state.allowance))
+}
+
+pub fn layer_entity_limit() -> Option<usize> {
+    FIXED.with_borrow(|slot| slot.as_ref().and_then(|state| state.allowance.layer_entity_limit))
+}
+
+pub fn actors_admission() -> Option<ActorsAdmission> {
+    if let Some(limit) = FIXED.with_borrow(|slot| slot.as_ref().map(|state| state.allowance.actor_candidate_visits)) {
+        return Some(ActorsAdmission::Fixed { limit });
+    }
+    deadline(Mark::Actors).map(ActorsAdmission::Deadline)
+}
+
+pub fn record_actor_turn(stats: ActorTurnStats) {
+    FIXED.with_borrow_mut(|slot| {
+        if let Some(state) = slot.as_mut() {
+            state.actors = Some(stats);
+        }
+    });
+}
+
+pub fn take_actor_turn() -> Option<ActorTurnStats> {
+    FIXED.with_borrow_mut(|slot| slot.as_mut().and_then(|state| state.actors.take()))
 }
 
 fn begin_at(began: Instant, keep: bool) {
@@ -84,6 +200,9 @@ pub fn room(mark: Mark) -> Option<Duration> {
 }
 
 fn room_at(mark: Mark, now: Instant) -> Option<Duration> {
+    if FIXED.with_borrow(Option::is_some) {
+        return None;
+    }
     FRAME.with_borrow_mut(|frame| {
         let frame = frame.as_mut()?;
         let spent = now.saturating_duration_since(frame.began);
@@ -116,7 +235,7 @@ pub mod check {
     pub fn on() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ON.get_or_init(|| {
-            std::env::var_os("BATTLEPLAN_VIEWER_CHECK_BUDGET").or_else(|| std::env::var_os("HOI4_VIEWER_CHECK_BUDGET")).is_some_and(|value| !value.is_empty() && value != "0")
+            std::env::var_os("BATTLEPLAN_VIEWER_CHECK_BUDGET").is_some_and(|value| !value.is_empty() && value != "0")
         })
     }
 
@@ -203,4 +322,33 @@ mod tests {
         finish();
     }
 
+    #[test]
+    fn fixed_turn_overrides_wall_clock_deadline_and_restores_on_finish() {
+        let _wall = begin(true);
+        assert!(matches!(actors_admission(), Some(ActorsAdmission::Deadline(_))));
+        let allowance = TurnAllowance {
+            actor_candidate_visits: 32,
+            layer_entity_limit: Some(16),
+            ..TurnAllowance::DEFAULT_SHORT_FIXTURE
+        };
+        let turn = begin_fixed(allowance);
+        assert_eq!(room(Mark::Actors), None);
+        assert_eq!(deadline(Mark::Actors), None);
+        assert_eq!(actors_admission(), Some(ActorsAdmission::Fixed { limit: 32 }));
+        assert_eq!(layer_entity_limit(), Some(16));
+        assert_eq!(fixed_allowance(), Some(allowance));
+        let recorded = ActorTurnStats {
+            allowance: 32,
+            admitted: 32,
+            completed: 32,
+            carried: 12,
+            exhausted: true,
+        };
+        record_actor_turn(recorded);
+        assert_eq!(turn.actor_stats(), Some(recorded));
+        assert_eq!(turn.finish(), Some(recorded));
+        assert_eq!(fixed_allowance(), None);
+        assert_eq!(layer_entity_limit(), None);
+        assert!(matches!(actors_admission(), Some(ActorsAdmission::Deadline(_))));
+    }
 }

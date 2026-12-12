@@ -1,7 +1,7 @@
 use super::*;
 use engine_native::cname_group_member as member;
 use engine_native_memory::msvc_string;
-use engine_sites::Rva;
+use engine_sites::{Rva, after_strength};
 
 pub struct StoredString {
     pub len: usize,
@@ -68,6 +68,14 @@ impl StoredString {
             inline,
             whole: false,
         })
+    }
+
+    pub(crate) fn source(&self) -> usize {
+        self.source
+    }
+
+    pub(crate) fn inline_bytes(&self) -> Option<&[u8; 16]> {
+        self.inline.as_ref()
     }
 
     pub fn copy(&self, memory: &impl Memory, output: &mut [u8]) -> Result<(), NameReadError> {
@@ -192,7 +200,7 @@ pub(super) fn capture(
     let reference = if let Some(p) = army {
         field(m, p, 0x32c)?
     } else if let Some(p) = wing {
-        field(m, p, 0xa2c)?
+        field(m, p, after_strength(crate::cair_wing::transport_operands::RAID_REFERENCE))?
     } else {
         return Ok(());
     };
@@ -203,7 +211,7 @@ pub(super) fn capture(
         i64::from(creference_registry::resolve(m, base, reference)?.is_some()),
     )?;
     let Some(army) = army else {
-        return independent_string(m, wing.unwrap() + 0x998, WING_NAME, sink);
+        return independent_string(m, wing.unwrap() + after_strength(crate::cair_wing::NAME), WING_NAME, sink);
     };
     let p = field::<u64>(m, army, 0x340)? as usize;
     member(m, base, p, NAME, NAME_GROUP, CUSTOM_NAME, None, sink)
@@ -299,7 +307,8 @@ fn member(
                 return Ok(());
             }
             context::authenticate(m, base, variant, engine_native_parts::equipment_variant_identity::VTABLE_RVA)?;
-            field::<u64>(m, variant, 0x480)? as usize
+            let names = after_strength(engine_native::cequipment_variant::DIVISION_NAMES_GROUP);
+            field::<u64>(m, variant, names)? as usize
         }
         _ => return Ok(()),
     };
@@ -329,7 +338,7 @@ pub(super) fn source(
         member(
             m,
             base,
-            field::<u64>(m, ship, 0x818)? as usize,
+            field::<u64>(m, ship, after_strength(engine_native::cship::NAME_MEMBER))? as usize,
             SOURCE_NAME,
             SOURCE_NAME_GROUP,
             SOURCE_CUSTOM_NAME,

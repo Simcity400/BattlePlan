@@ -1,0 +1,1178 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::document::Document;
+use crate::machine::Refusal;
+use crate::session::Role;
+use crate::widget_defaults::{bound, Key};
+
+pub use crate::share::Share;
+
+const V1_COLUMNS: u32 = 12;
+pub const ZOOMS: std::ops::RangeInclusive<u16> = 50..=200;
+pub const COUNTRY_OPTION: &str = "country";
+pub const FOLLOW_OPTION: &str = "follow";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BoundCountry {
+    Unset,
+    Every,
+    Following(String),
+    Pinned(String),
+    Gone(String),
+}
+
+impl BoundCountry {
+    pub fn tag(&self) -> Option<&str> {
+        match self {
+            BoundCountry::Following(tag) | BoundCountry::Pinned(tag) => Some(tag),
+            BoundCountry::Unset | BoundCountry::Every | BoundCountry::Gone(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedCountry {
+    pub option: String,
+    pub bound: BoundCountry,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct PageId(pub String);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct LayoutId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct PlacementId(pub u32);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ViewRef {
+    pub kind: String,
+    pub view: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OptionValue {
+    Choice(String),
+    Toggle(bool),
+    Count(Option<u32>),
+    Number(Option<i64>),
+    Country(Option<String>),
+    NoCountry,
+    Countries(Vec<String>),
+    Row(Option<String>),
+    Rows(Vec<String>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unset {
+    Follow,
+    Choose,
+    Every,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowChoice {
+    Unset(Unset),
+    Chosen { held: Vec<String>, gone: Vec<String> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cell {
+    pub x: Share,
+    pub y: u16,
+    pub w: Share,
+    pub h: u16,
+}
+
+impl Cell {
+    pub fn right(self) -> Share {
+        self.x.plus(self.w)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Size {
+    pub w: Share,
+    pub h: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Group {
+    Humans,
+    Faction(String),
+    War(String),
+    Top(u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Countries {
+    Follow,
+    All,
+    Group(Group),
+    Ever(Group),
+}
+
+impl Countries {
+    pub fn group(&self) -> Option<&Group> {
+        match self {
+            Countries::Group(group) | Countries::Ever(group) => Some(group),
+            Countries::Follow | Countries::All => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TimeMode {
+    Follow,
+    Campaign,
+    Pin(i32),
+    Range { from: i32, to: i32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeKind {
+    Follow,
+    Campaign,
+    Pin,
+    Range,
+}
+
+impl TimeMode {
+    pub fn kind(self) -> TimeKind {
+        match self {
+            TimeMode::Follow => TimeKind::Follow,
+            TimeMode::Campaign => TimeKind::Campaign,
+            TimeMode::Pin(_) => TimeKind::Pin,
+            TimeMode::Range { .. } => TimeKind::Range,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reads {
+    Shown,
+    Role(Role),
+}
+
+impl Reads {
+    pub fn other_role(self, shown: Option<Role>) -> Option<Role> {
+        match self {
+            Reads::Role(role) if Some(role) != shown => Some(role),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placement {
+    pub id: PlacementId,
+    pub view: ViewRef,
+    pub options: BTreeMap<String, OptionValue>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub aside: BTreeMap<String, OptionValue>,
+    pub cell: Cell,
+    pub title: Option<String>,
+    pub zoom: u16,
+    pub countries: Countries,
+    pub time: TimeMode,
+    pub reads: Reads,
+    #[serde(default, skip_serializing_if = "crate::table::TableChoices::is_empty")]
+    pub table: Box<crate::table::TableChoices>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub root: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Layout {
+    pub id: LayoutId,
+    pub name: String,
+    pub placements: Vec<Placement>,
+    #[serde(default, skip_serializing_if = "crate::compare::Alignment::is_calendar")]
+    pub alignment: crate::compare::Alignment,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Page {
+    pub id: PageId,
+    pub label: String,
+    pub layouts: Vec<Layout>,
+    pub current: LayoutId,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PagesDocument {
+    pub pages: Vec<Page>,
+    pub shown: PageId,
+}
+
+impl Eq for PagesDocument {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OptionKind {
+    Choice { choices: Vec<String>, default: String },
+    Toggle { default: bool },
+    Count { min: u32, max: u32, default: Option<u32> },
+    Number { min: i64, max: i64 },
+    Country,
+    Countries,
+    Row { unset: Unset },
+    Rows { unset: Unset },
+    Keys,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OptionEntry {
+    pub name: String,
+    pub label: String,
+    pub kind: OptionKind,
+    pub single_country: bool,
+    pub when: Option<When>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct When {
+    pub option: String,
+    pub is: Is,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Is {
+    Choices(Vec<String>),
+    Toggle(bool),
+    OffOrHidden,
+}
+
+impl When {
+    fn holds(&self, value: &OptionValue) -> bool {
+        match (&self.is, value) {
+            (Is::Choices(wanted), OptionValue::Choice(chosen)) => wanted.contains(chosen),
+            (Is::Toggle(wanted), OptionValue::Toggle(on)) => wanted == on,
+            (Is::OffOrHidden, OptionValue::Toggle(on)) => !on,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewEntry {
+    pub view: ViewRef,
+    pub title: String,
+    pub category: String,
+    pub least_rows: u16,
+    pub size: Size,
+    pub options: Vec<OptionEntry>,
+    pub times: Vec<TimeKind>,
+    pub totals: Option<String>,
+    pub map: bool,
+}
+
+const TIME_ORDER: [TimeKind; 4] = [TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range];
+
+impl ViewEntry {
+    pub fn times_for(&self, options: &BTreeMap<String, OptionValue>) -> Vec<TimeKind> {
+        let totals = self.totals.as_ref().is_some_and(|name| Catalogue::shown(self, options).iter().any(|option| option.name == *name));
+        if !totals {
+            return self.times.clone();
+        }
+        TIME_ORDER.into_iter().filter(|kind| self.times.contains(kind) || matches!(kind, TimeKind::Campaign | TimeKind::Range)).collect()
+    }
+}
+
+pub fn kept_time(time: TimeMode, times: &[TimeKind]) -> TimeMode {
+    if times.contains(&time.kind()) {
+        return time;
+    }
+    match time {
+        TimeMode::Range { to, .. } if times.contains(&TimeKind::Pin) => TimeMode::Pin(to),
+        _ if times.contains(&TimeKind::Follow) => TimeMode::Follow,
+        _ => TimeMode::Campaign,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct PresetId(pub String);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresetEntry {
+    pub id: PresetId,
+    pub view: ViewRef,
+    pub title: String,
+    pub category: String,
+    pub options: BTreeMap<String, OptionValue>,
+}
+
+impl PresetEntry {
+    pub fn matches(&self, placement: &Placement) -> bool {
+        placement.view == self.view && self.options.iter().all(|(name, value)| placement.options.get(name) == Some(value))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefaultPage {
+    pub id: PageId,
+    pub label: String,
+    pub views: Vec<(ViewRef, Cell)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Catalogue {
+    pub views: Vec<ViewEntry>,
+    pub presets: Vec<PresetEntry>,
+    pub pages: Vec<DefaultPage>,
+    pub widgets: crate::widget_defaults::WidgetDefaults,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Change {
+    View(ViewRef),
+    Option(String, OptionValue),
+    Countries(Countries),
+    Time(TimeMode),
+    Title(Option<String>),
+    Zoom(u16),
+    Reads(Reads),
+    Table(crate::table::TableChoices),
+    Folded(Vec<String>),
+    Settings(Box<Placement>),
+    UseDefault(String),
+}
+
+pub const NEW_PAGE: &str = "New Page";
+pub const DEFAULT_LAYOUT: &str = "Default";
+pub const UNSUPPORTED_TIME: &str = "This widget doesn’t offer that time mode. Choose one from its time menu.";
+pub const UNOFFERED: &str = "That value isn’t one this widget offers.";
+pub const GROUP_UNAVAILABLE: &str = "This widget was saved showing only a group of countries, which this view can’t choose, so it shows nothing rather than every country. Its saved settings are retained.";
+
+pub const OFF_THE_GRID: &str = "A widget must sit inside the page, with some width and at least one row.";
+pub const ZOOM_RANGE: &str = "Zoom runs from 50% to 200%.";
+pub const RANGE_ORDER: &str = "A date range ends after it starts.";
+
+impl Placement {
+    pub fn check(&self) -> Result<(), Refusal> {
+        let cell = self.cell;
+        if cell.w.is_zero() || cell.h == 0 || cell.right() > Share::WHOLE {
+            return Err(Refusal::new(OFF_THE_GRID));
+        }
+        if !ZOOMS.contains(&self.zoom) {
+            return Err(Refusal::new(ZOOM_RANGE));
+        }
+        if matches!(self.time, TimeMode::Range { from, to } if from > to) {
+            return Err(Refusal::new(RANGE_ORDER));
+        }
+        Ok(())
+    }
+}
+
+pub fn not_installed(kind: &str) -> String {
+    format!("Widget type “{kind}” is not installed. Its saved settings are retained.")
+}
+
+pub fn unknown_preset(id: &PresetId) -> String {
+    format!("Widget preset “{}” is not available.", id.0)
+}
+
+pub fn retired(label: &str) -> String {
+    format!("This widget was saved showing {label}, which is no longer offered. Its saved settings are retained.")
+}
+
+impl OptionKind {
+    pub fn default_value(&self) -> OptionValue {
+        match self {
+            OptionKind::Choice { default, .. } => OptionValue::Choice(default.clone()),
+            OptionKind::Toggle { default } => OptionValue::Toggle(*default),
+            OptionKind::Count { default, .. } => OptionValue::Count(*default),
+            OptionKind::Number { .. } => OptionValue::Number(None),
+            OptionKind::Country => OptionValue::Country(None),
+            OptionKind::Countries => OptionValue::Countries(Vec::new()),
+            OptionKind::Row { .. } => OptionValue::Row(None),
+            OptionKind::Rows { .. } | OptionKind::Keys => OptionValue::Rows(Vec::new()),
+        }
+    }
+
+    pub fn holds(&self, value: &OptionValue) -> bool {
+        let tag = |tag: &String| !tag.trim().is_empty();
+        match (self, value) {
+            (OptionKind::Choice { choices, .. }, OptionValue::Choice(chosen)) => choices.contains(chosen),
+            (OptionKind::Toggle { .. }, OptionValue::Toggle(_)) => true,
+            (OptionKind::Count { min, max, .. }, OptionValue::Count(count)) => count.is_none_or(|n| (*min..=*max).contains(&n)),
+            (OptionKind::Number { min, max }, OptionValue::Number(number)) => number.is_none_or(|n| (*min..=*max).contains(&n)),
+            (OptionKind::Country, OptionValue::Country(country)) => country.as_ref().is_none_or(tag),
+            (OptionKind::Country, OptionValue::NoCountry) => true,
+            (OptionKind::Countries, OptionValue::Countries(countries)) => countries.iter().all(tag),
+            (OptionKind::Row { .. }, OptionValue::Row(key)) => key.as_ref().is_none_or(tag),
+            (OptionKind::Rows { .. } | OptionKind::Keys, OptionValue::Rows(keys)) => keys.iter().all(tag),
+            _ => false,
+        }
+    }
+}
+
+fn following(header: crate::country::Followed<'_>, player: Option<&str>) -> BoundCountry {
+    match header {
+        crate::country::Followed::Country { tag, .. } => BoundCountry::Following(tag.to_owned()),
+        crate::country::Followed::Gone { tag, .. } => BoundCountry::Gone(tag.to_owned()),
+        crate::country::Followed::Player => player.map_or(BoundCountry::Unset, |tag| BoundCountry::Following(tag.to_owned())),
+    }
+}
+
+impl Catalogue {
+    pub fn view(&self, view: &ViewRef) -> Option<&ViewEntry> {
+        self.views.iter().find(|entry| entry.view == *view)
+    }
+
+    pub fn preset(&self, id: &PresetId) -> Option<&PresetEntry> {
+        self.presets.iter().find(|entry| entry.id == *id)
+    }
+
+    pub fn place_preset(&self, preset: &PresetEntry, id: PlacementId, cell: Option<Cell>) -> Option<Placement> {
+        let entry = self.view(&preset.view)?;
+        for (name, value) in &preset.options {
+            let option = entry.options.iter().find(|option| option.name == *name)?;
+            if !option.kind.holds(value) {
+                return None;
+            }
+        }
+        let mut placement = self.placement(&preset.view, id, cell)?;
+        for (name, value) in &preset.options {
+            placement.options.insert(name.clone(), value.clone());
+        }
+        let title = preset.title.trim();
+        if !title.is_empty() {
+            placement.title = Some(title.to_owned());
+        }
+        Some(placement)
+    }
+
+    pub fn preset_placement(&self, id: &PresetId, placement_id: PlacementId, cell: Option<Cell>) -> Option<Placement> {
+        self.place_preset(self.preset(id)?, placement_id, cell)
+    }
+
+    pub fn default_cell(&self, view: &ViewRef) -> Option<Cell> {
+        let size = self.view(view)?.size;
+        Some(Cell { x: Share::ZERO, y: 0, w: whole_width(size.w), h: size.h.max(1) })
+    }
+
+    pub fn placement(&self, view: &ViewRef, id: PlacementId, cell: Option<Cell>) -> Option<Placement> {
+        let entry = self.view(view)?;
+        Some(Placement {
+            id,
+            view: view.clone(),
+            options: entry.options.iter().filter(|option| bound(option).is_none()).map(|option| (option.name.clone(), option.kind.default_value())).collect(),
+            aside: BTreeMap::new(),
+            root: Vec::new(),
+            cell: cell.or_else(|| self.default_cell(view))?,
+            title: None,
+            zoom: 100,
+            countries: Countries::Follow,
+            time: match entry.times.first() {
+                Some(TimeKind::Campaign) => TimeMode::Campaign,
+                _ => TimeMode::Follow,
+            },
+            reads: Reads::Shown,
+            table: Box::default(),
+            folded: Vec::new(),
+        })
+    }
+
+    pub fn defaults(&self, page: &PageId) -> Vec<Placement> {
+        let Some(defaults) = self.pages.iter().find(|default| default.id == *page) else { return Vec::new() };
+        let placements = defaults.views.iter().enumerate().filter_map(|(at, (view, cell))| self.placement(view, PlacementId(at as u32 + 1), Some(*cell))).map(|placement| self.fitted(placement)).collect();
+        compact(placements)
+    }
+
+    pub fn document(&self) -> PagesDocument {
+        let pages: Vec<Page> = if self.pages.is_empty() {
+            vec![blank(PageId("page-1".into()), NEW_PAGE.into())]
+        } else {
+            self.pages.iter().map(|default| blank(default.id.clone(), default.label.clone()).with(self.defaults(&default.id))).collect()
+        };
+        PagesDocument { shown: pages[0].id.clone(), pages }
+    }
+
+    pub fn unavailable(&self, placement: &Placement) -> Option<String> {
+        let Some(entry) = self.view(&placement.view) else { return Some(not_installed(&placement.view.kind)) };
+        if placement.countries.group().is_some() && Self::countries_option(entry).is_none() {
+            return Some(GROUP_UNAVAILABLE.into());
+        }
+        if !entry.times_for(&placement.options).contains(&placement.time.kind()) {
+            return Some(UNSUPPORTED_TIME.into());
+        }
+
+        entry.options.iter().find(|option| placement.options.get(&option.name).is_some_and(|value| !option.kind.holds(value))).map(|option| retired(&option.label))
+    }
+
+    pub fn shown<'e>(entry: &'e ViewEntry, options: &BTreeMap<String, OptionValue>) -> Vec<&'e OptionEntry> {
+        let mut values: Vec<(bool, OptionValue)> = Vec::with_capacity(entry.options.len());
+        for option in &entry.options {
+            let stored = || options.get(&option.name).filter(|value| option.kind.holds(value)).cloned().unwrap_or_else(|| option.kind.default_value());
+            let shown = option.when.as_ref().is_none_or(|when| {
+                entry.options.iter().zip(&values).find(|(by, _)| by.name == when.option).is_some_and(|(_, (by_shown, value))| (!by_shown && when.is == Is::OffOrHidden) || when.holds(value))
+            });
+            values.push((shown, if shown { stored() } else { option.kind.default_value() }));
+        }
+        entry.options.iter().zip(values).filter_map(|(option, (shown, _))| shown.then_some(option)).collect()
+    }
+
+    pub fn countries_option(entry: &ViewEntry) -> Option<&OptionEntry> {
+        entry.options.iter().find(|option| option.kind == OptionKind::Countries)
+    }
+
+    pub fn single_choice(&self, placement: &Placement, change: &Change) -> bool {
+        let Some(entry) = self.view(&placement.view) else { return false };
+        match change {
+            Change::Option(name, OptionValue::Country(Some(_))) => entry.options.iter().any(|option| option.name == *name && option.single_country),
+            Change::Option(name, OptionValue::Row(Some(_))) => entry.options.iter().any(|option| option.name == *name && matches!(option.kind, OptionKind::Row { .. })),
+            _ => false,
+        }
+    }
+
+    pub fn row_choice(&self, placement: &Placement, option: &str, present: Option<&dyn Fn(&str) -> bool>) -> Option<RowChoice> {
+        let entry = self.view(&placement.view)?.options.iter().find(|entry| entry.name == option)?;
+        let saved: Vec<String> = match (&entry.kind, placement.options.get(option)) {
+            (OptionKind::Row { .. }, Some(OptionValue::Row(Some(key)))) => vec![key.clone()],
+            (OptionKind::Rows { .. }, Some(OptionValue::Rows(keys))) => keys.clone(),
+            (OptionKind::Row { .. } | OptionKind::Rows { .. }, _) => Vec::new(),
+            _ => return None,
+        };
+        if saved.is_empty() {
+            let (OptionKind::Row { unset } | OptionKind::Rows { unset }) = entry.kind else { return None };
+            return Some(RowChoice::Unset(unset));
+        }
+        let (held, gone) = saved.into_iter().partition(|key| present.is_none_or(|present| present(key.as_str())));
+        Some(RowChoice::Chosen { held, gone })
+    }
+
+    pub fn resolve_country(&self, placement: &Placement, header: crate::country::Followed<'_>, player: Option<&str>) -> Option<ResolvedCountry> {
+        let entry = self.view(&placement.view)?;
+        let option = entry.options.iter().find(|option| option.name == COUNTRY_OPTION && option.kind == OptionKind::Country)?;
+        if option.when.is_some() && !Self::shown(entry, &placement.options).contains(&option) {
+            return None;
+        }
+        let bound = match placement.options.get(&option.name) {
+            Some(OptionValue::Country(Some(tag))) => BoundCountry::Pinned(tag.clone()),
+            Some(OptionValue::NoCountry) => BoundCountry::Every,
+            _ => following(header, player),
+        };
+        Some(ResolvedCountry { option: option.name.clone(), bound })
+    }
+
+    pub fn followed_default(&self, option: &OptionEntry) -> OptionValue {
+        bound(option).and_then(|key| self.widgets.get(key).and_then(|token| key.value(option, token))).unwrap_or_else(|| option.kind.default_value())
+    }
+
+    pub fn overridden(placement: &Placement, option: &OptionEntry) -> bool {
+        bound(option).is_some() && placement.options.contains_key(&option.name)
+    }
+
+    pub fn resolved(&self, placement: &Placement) -> BTreeMap<String, OptionValue> {
+        let mut options = placement.options.clone();
+        if let Some(entry) = self.view(&placement.view) {
+            for option in entry.options.iter().filter(|option| bound(option).is_some()) {
+                if !options.contains_key(&option.name) {
+                    options.insert(option.name.clone(), self.followed_default(option));
+                }
+            }
+        }
+        options
+    }
+
+    pub fn follows_header(&self, placement: &Placement) -> bool {
+        if self.resolve_country(placement, crate::country::Followed::Player, None).is_some_and(|resolved| !matches!(resolved.bound, BoundCountry::Pinned(_))) {
+            return true;
+        }
+        let Some(entry) = self.view(&placement.view) else { return false };
+        if !entry.options.iter().any(|option| option.name == FOLLOW_OPTION && option.kind == OptionKind::Country) {
+            return false;
+        }
+        let ranked = Self::countries_option(entry).is_none_or(|option| !matches!(placement.options.get(&option.name), Some(OptionValue::Countries(chosen)) if !chosen.is_empty()))
+            && matches!(placement.countries.group(), None | Some(Group::Top(_)));
+        let options = self.resolved(placement);
+        ranked && !matches!(options.get(FOLLOW_OPTION), Some(OptionValue::Country(Some(_)) | OptionValue::NoCountry))
+    }
+
+    pub fn effective_options(&self, placement: &Placement, header: crate::country::Followed<'_>, player: Option<&str>) -> BTreeMap<String, OptionValue> {
+        let mut options = self.resolved(placement);
+        if let Some(resolved) = self.resolve_country(placement, header, player) {
+            options.insert(resolved.option, OptionValue::Country(resolved.bound.tag().map(str::to_owned)));
+        }
+        if let Some(entry) = self.view(&placement.view)
+            && entry.options.iter().any(|option| option.name == FOLLOW_OPTION && option.kind == OptionKind::Country)
+        {
+            let ranked = Self::countries_option(entry).is_none_or(|option| !matches!(placement.options.get(&option.name), Some(OptionValue::Countries(chosen)) if !chosen.is_empty()))
+                && matches!(placement.countries.group(), None | Some(Group::Top(_)));
+            let shown = match options.get(FOLLOW_OPTION) {
+                Some(OptionValue::Country(Some(tag))) => Some(tag.clone()),
+                Some(OptionValue::NoCountry) => None,
+                _ if ranked => following(header, player).tag().map(str::to_owned),
+                _ => None,
+            };
+            options.insert(FOLLOW_OPTION.to_owned(), OptionValue::Country(shown));
+        }
+        options
+    }
+
+    pub fn least_rows(&self, view: &ViewRef) -> u16 {
+        self.view(view).map_or(1, |entry| entry.least_rows.max(1))
+    }
+
+    fn fitted(&self, mut placement: Placement) -> Placement {
+        let rows = self.least_rows(&placement.view);
+        let cell = &mut placement.cell;
+        cell.w = whole_width(cell.w);
+        cell.h = cell.h.max(rows);
+        cell.x = cell.x.min(Share::WHOLE.minus(cell.w));
+        placement
+    }
+
+    pub fn changed(&self, placement: &Placement, change: Change) -> Result<Placement, Refusal> {
+        let next = self.one_change(placement, change)?;
+        next.check()?;
+        Ok(next)
+    }
+
+    fn one_change(&self, placement: &Placement, change: Change) -> Result<Placement, Refusal> {
+        let mut next = placement.clone();
+        match change {
+            Change::View(view) => {
+                let entry = self.view(&view).ok_or_else(|| Refusal(not_installed(&view.kind)))?;
+                let names: BTreeSet<&String> = placement.options.keys().chain(placement.aside.keys()).collect();
+                next.options = BTreeMap::new();
+                next.aside = BTreeMap::new();
+                for name in names {
+                    let held = [placement.options.get(name), placement.aside.get(name)];
+                    let offered = entry.options.iter().find(|option| option.name == *name);
+                    let shown = offered.and_then(|option| held.iter().position(|value| value.is_some_and(|value| option.kind.holds(value))));
+                    if let Some(value) = held.iter().enumerate().filter(|(at, _)| Some(*at) != shown).find_map(|(_, value)| *value) {
+                        next.aside.insert(name.clone(), value.clone());
+                    }
+                    if let Some(at) = shown {
+                        next.options.insert(name.clone(), held[at].cloned().expect("a shown value is held"));
+                    }
+                }
+                for option in entry.options.iter().filter(|option| bound(option).is_none()) {
+                    next.options.entry(option.name.clone()).or_insert_with(|| option.kind.default_value());
+                }
+                next.time = kept_time(next.time, &entry.times_for(&next.options));
+                next.view = view;
+                return Ok(self.fitted(next));
+            }
+            Change::Option(name, value) => {
+                let entry = self.view(&placement.view).ok_or_else(|| Refusal(not_installed(&placement.view.kind)))?;
+                let option = entry.options.iter().find(|option| option.name == name).ok_or_else(|| Refusal::new(UNOFFERED))?;
+                if !option.kind.holds(&value) {
+                    return Err(Refusal::new(UNOFFERED));
+                }
+                if bound(option).is_some() && value == self.followed_default(option) {
+                    next.options.remove(&name);
+                } else {
+                    next.options.insert(name, value);
+                }
+                next.time = kept_time(next.time, &entry.times_for(&next.options));
+            }
+            Change::UseDefault(name) => {
+                let entry = self.view(&placement.view).ok_or_else(|| Refusal(not_installed(&placement.view.kind)))?;
+                if !entry.options.iter().any(|option| option.name == name) {
+                    return Err(Refusal::new(UNOFFERED));
+                }
+                next.options.remove(&name);
+                next.time = kept_time(next.time, &entry.times_for(&next.options));
+            }
+            Change::Countries(countries) => next.countries = countries,
+            Change::Time(time) => {
+                if self.view(&placement.view).is_some_and(|entry| !entry.times_for(&placement.options).contains(&time.kind())) {
+                    return Err(Refusal::new(UNSUPPORTED_TIME));
+                }
+                next.time = time;
+            }
+            Change::Title(title) => next.title = title.map(|title| title.trim().to_owned()).filter(|title| !title.is_empty()),
+            Change::Zoom(zoom) => next.zoom = zoom,
+            Change::Reads(reads) => next.reads = reads,
+            Change::Table(table) => {
+                if !table.widths_fit() {
+                    return Err(Refusal::new(crate::table::COLUMN_WIDTH));
+                }
+                next.table = Box::new(table);
+            }
+            Change::Folded(folded) => next.folded = folded,
+            Change::Settings(settings) => {
+                let settings = *settings;
+                if settings.view != next.view {
+                    next = self.one_change(&next, Change::View(settings.view.clone()))?;
+                }
+                let followed: Vec<String> = self.view(&next.view).map(|entry| entry.options.iter().filter(|option| bound(option).is_some() && !settings.options.contains_key(&option.name)).map(|option| option.name.clone()).collect()).unwrap_or_default();
+                let options = settings.options.into_iter().map(|(name, value)| Change::Option(name, value)).chain(followed.into_iter().map(Change::UseDefault));
+                let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Table(*settings.table), Change::Folded(settings.folded)];
+                for change in options.chain(fields) {
+                    let changed = self.one_change(&next, change)?;
+                    if changed != next {
+                        next = changed;
+                    }
+                }
+                next.aside = settings.aside;
+            }
+        }
+        Ok(next)
+    }
+}
+
+fn blank(id: PageId, label: String) -> Page {
+    Page { id, label, layouts: vec![Layout { id: LayoutId(1), name: DEFAULT_LAYOUT.into(), placements: Vec::new(), alignment: crate::compare::Alignment::Calendar }], current: LayoutId(1) }
+}
+
+impl Page {
+    pub fn layout(&self) -> &Layout {
+        self.layouts.iter().find(|layout| layout.id == self.current).expect("a checked page holds its current layout")
+    }
+
+    pub fn layout_mut(&mut self) -> &mut Layout {
+        let current = self.current;
+        self.layouts.iter_mut().find(|layout| layout.id == current).expect("a checked page holds its current layout")
+    }
+
+    fn with(mut self, placements: Vec<Placement>) -> Page {
+        self.layout_mut().placements = placements;
+        self
+    }
+}
+
+impl PagesDocument {
+    pub fn page(&self, id: &PageId) -> Option<&Page> {
+        self.pages.iter().find(|page| page.id == *id)
+    }
+
+    pub fn page_mut(&mut self, id: &PageId) -> Option<&mut Page> {
+        self.pages.iter_mut().find(|page| page.id == *id)
+    }
+
+    pub fn shown(&self) -> &Page {
+        self.page(&self.shown).expect("a checked document shows one of its pages")
+    }
+
+    pub fn fresh_page(&self) -> PageId {
+        let taken: BTreeSet<&str> = self.pages.iter().map(|page| page.id.0.as_str()).collect();
+        (1..).map(|n| format!("page-{n}")).find(|id| !taken.contains(id.as_str())).map(PageId).expect("some page number is free")
+    }
+
+    pub fn add_page(&mut self, label: &str) -> PageId {
+        let id = self.fresh_page();
+        self.pages.push(blank(id.clone(), label.into()));
+        id
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overriding {
+    pub page: PageId,
+    pub layout: LayoutId,
+    pub placement: PlacementId,
+    pub option: Option<String>,
+}
+
+impl Catalogue {
+    pub fn overriding(&self, doc: &PagesDocument, key: Key) -> Vec<Overriding> {
+        let mut out = Vec::new();
+        for page in &doc.pages {
+            for layout in &page.layouts {
+                for placement in &layout.placements {
+                    let option = self.view(&placement.view).and_then(|entry| entry.options.iter().find(|option| bound(option) == Some(key) && placement.options.contains_key(&option.name)));
+                    if option.is_some() || crate::widget_defaults::table_overrides(key, &placement.table) {
+                        out.push(Overriding { page: page.id.clone(), layout: layout.id, placement: placement.id, option: option.map(|option| option.name.clone()) });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn without_overrides(&self, placement: &Placement, key: Key) -> Placement {
+        let mut next = placement.clone();
+        if let Some(entry) = self.view(&placement.view) {
+            for option in entry.options.iter().filter(|option| bound(option) == Some(key)) {
+                next.options.remove(&option.name);
+            }
+        }
+        next.table = Box::new(crate::widget_defaults::without_table(key, &placement.table));
+        next
+    }
+}
+
+impl Document for PagesDocument {
+    const NAME: &'static str = "pages and layouts";
+    const VERSION: u32 = 2;
+    const CONVERTS: &'static [u32] = &[1];
+
+    fn converted(mut document: serde_json::Value, from: u32) -> serde_json::Value {
+        if from != 1 {
+            return document;
+        }
+        let pages = document.get_mut("pages").and_then(serde_json::Value::as_array_mut).into_iter().flatten();
+        let layouts = pages.filter_map(|page| page.get_mut("layouts").and_then(serde_json::Value::as_array_mut)).flatten();
+        let placements = layouts.filter_map(|layout| layout.get_mut("placements").and_then(serde_json::Value::as_array_mut)).flatten();
+        for cell in placements.filter_map(|placement| placement.get_mut("cell").and_then(serde_json::Value::as_object_mut)) {
+            for key in ["x", "w"] {
+                if let Some(twelfths) = cell.get(key).and_then(serde_json::Value::as_u64).and_then(|n| u32::try_from(n).ok()) {
+                    cell.insert(key.to_owned(), serde_json::Value::String(Share::new(twelfths, V1_COLUMNS).to_string()));
+                }
+            }
+        }
+        document
+    }
+
+    fn check(&self) -> Result<(), Refusal> {
+        let broken = |what: &str| Err(Refusal(format!("The pages and layouts document is inconsistent: {what}.")));
+        let mut pages = BTreeSet::new();
+        if self.pages.is_empty() {
+            return broken("it holds no page");
+        }
+        for page in &self.pages {
+            if !pages.insert(&page.id) {
+                return broken("two pages share an id");
+            }
+            if !page.layouts.iter().any(|layout| layout.id == page.current) {
+                return broken("a page's current layout is missing");
+            }
+            let mut layouts = BTreeSet::new();
+            let mut names = BTreeSet::new();
+            for layout in &page.layouts {
+                if !layouts.insert(layout.id) || !names.insert(layout.name.to_lowercase()) {
+                    return broken("two layouts on a page share an id or a name");
+                }
+                let mut placements = BTreeSet::new();
+                for placement in &layout.placements {
+                    if !placements.insert(placement.id) {
+                        return broken("two widgets on a layout share an id");
+                    }
+                    if let Err(refusal) = placement.check() {
+                        return broken(refusal.0.trim_end_matches('.'));
+                    }
+                }
+            }
+        }
+        if !pages.contains(&self.shown) {
+            return broken("the shown page is missing");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GridMetrics {
+    pub row: f32,
+    pub gap: f32,
+    pub least: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+pub const ROWS: u16 = u16::MAX / 2;
+
+fn whole_width(w: Share) -> Share {
+    if w.is_zero() { Share::WHOLE } else { w.min(Share::WHOLE) }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    pub width: f32,
+    pub metrics: GridMetrics,
+}
+
+impl Room {
+    pub fn new(width: f32, metrics: GridMetrics) -> Room {
+        Room { width: if width.is_finite() { width.max(0.0) } else { 0.0 }, metrics }
+    }
+
+    fn span(self) -> f32 {
+        self.width + self.metrics.gap
+    }
+
+    fn edge(self, at: Share) -> f32 {
+        at.of(self.span())
+    }
+
+    pub fn points(self, w: Share) -> f32 {
+        self.edge(w) - self.metrics.gap
+    }
+
+    pub fn holds(self, w: Share) -> bool {
+        self.points(w) + 0.5 >= self.metrics.least
+    }
+
+    pub fn across(self) -> u32 {
+        let fit = self.span() / (self.metrics.least.max(1.0) + self.metrics.gap);
+        if fit.is_finite() && fit >= 1.0 { fit.min(self.span().max(1.0)) as u32 } else { 1 }
+    }
+
+    pub fn rect(self, cell: Cell) -> Rect {
+        let GridMetrics { row, gap, .. } = self.metrics;
+        let x = self.edge(cell.x);
+        Rect {
+            x: x.round(),
+            y: ((row + gap) * f32::from(cell.y)).round(),
+            w: (self.edge(cell.right()) - x - gap).round(),
+            h: (row * f32::from(cell.h) + gap * f32::from(cell.h.saturating_sub(1))).round(),
+        }
+    }
+
+    pub fn share_at(self, x: f32) -> f32 {
+        let share = x / self.span();
+        if share.is_finite() { share } else { 0.0 }
+    }
+
+    pub fn row_at(self, y: f32) -> u16 {
+        let down = self.metrics.row + self.metrics.gap;
+        if !(y > 0.0) || !(down > 0.0) || !down.is_finite() {
+            return 0;
+        }
+        let origin = |index: u16| (down * f32::from(index)).round();
+        let last = ROWS - 1;
+        let mut index = (y / down).min(f32::from(last)) as u16;
+        while index < last && origin(index + 1) <= y {
+            index += 1;
+        }
+        while index > 0 && origin(index) > y {
+            index -= 1;
+        }
+        index
+    }
+
+    pub fn rows_in(self, h: f32) -> u16 {
+        let down = self.metrics.row + self.metrics.gap;
+        let rows = ((h + self.metrics.gap) / down).round();
+        if !(rows >= 1.0) { 1 } else if rows >= f32::from(ROWS) { ROWS } else { rows as u16 }
+    }
+
+    pub fn stops(self, others: &[Cell]) -> Vec<Share> {
+        let across = self.across();
+        let divisions = (1..=across).flat_map(|n| (0..=n).map(move |k| Share::new(k, n)));
+        let mut all: Vec<Share> = divisions.chain(others.iter().flat_map(|cell| [cell.x, cell.right()])).filter(|at| *at <= Share::WHOLE).collect();
+        all.sort();
+        all.dedup();
+        let mut kept: Vec<Share> = Vec::with_capacity(all.len());
+        for at in all {
+            match kept.last_mut() {
+                Some(last) if self.edge(at) - self.edge(*last) < self.metrics.gap => {
+                    if at.denominator() < last.denominator() {
+                        *last = at;
+                    }
+                }
+                _ => kept.push(at),
+            }
+        }
+        kept
+    }
+
+    pub fn landing(self, others: &[Cell], w: Share, at: f32) -> Share {
+        let last = Share::WHOLE.minus(w);
+        let stops = self.stops(others).into_iter().filter(|x| *x <= last).chain([last]);
+        nearest(stops, at).unwrap_or(Share::ZERO)
+    }
+
+    pub fn reach(self, others: &[Cell], x: Share, at: f32) -> Share {
+        let widths = self.stops(others).into_iter().filter(|right| *right > x).map(|right| right.minus(x)).filter(|w| self.holds(*w));
+        nearest(widths.map(|w| (w, x.plus(w))), at).map_or_else(|| self.least(), |(w, _)| w)
+    }
+
+    pub fn least(self) -> Share {
+        Share::new(1, self.across())
+    }
+}
+
+trait Near {
+    fn at(&self) -> Share;
+}
+
+impl Near for Share {
+    fn at(&self) -> Share {
+        *self
+    }
+}
+
+impl Near for (Share, Share) {
+    fn at(&self) -> Share {
+        self.1
+    }
+}
+
+fn nearest<T: Near>(candidates: impl Iterator<Item = T>, at: f32) -> Option<T> {
+    let at = if at.is_finite() { at } else { 0.0 };
+    candidates.min_by(|a, b| (a.at().to_f32() - at).abs().total_cmp(&(b.at().to_f32() - at).abs()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Arranged {
+    pub id: PlacementId,
+    pub cell: Cell,
+    pub rect: Rect,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Arrangement {
+    pub derived: bool,
+    pub widgets: Vec<Arranged>,
+    pub height: f32,
+}
+
+pub fn drawn(placements: &[Placement], width: u32, metrics: GridMetrics) -> Arrangement {
+    laid(placements.iter().map(|placement| (placement.id, placement.cell)).collect(), false, Room::new(width as f32, metrics))
+}
+
+pub fn arranged(placements: &[Placement], width: u32, metrics: GridMetrics, least: impl Fn(&Placement) -> u16) -> Arrangement {
+    let page = Room::new(width as f32, metrics);
+    let tall = |placement: &Placement| placement.cell.h.max(least(placement));
+    if placements.iter().all(|placement| page.holds(placement.cell.w)) {
+        if placements.iter().all(|placement| placement.cell.h >= tall(placement)) {
+            return drawn(placements, width, metrics);
+        }
+        let lifted = placements.iter().map(|placement| Placement { cell: Cell { h: tall(placement), ..placement.cell }, ..placement.clone() }).collect();
+        return laid(pushed(lifted).into_iter().map(|placement| (placement.id, placement.cell)).collect(), true, page);
+    }
+    let across = page.across();
+    let mut order: Vec<&Placement> = placements.iter().collect();
+    order.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
+    let (mut x, mut top, mut floor) = (0u32, 0u16, 0u16);
+    let wrapped: Vec<Placement> = order
+        .into_iter()
+        .map(|placement| {
+            let units = placement.cell.w.ceil_times(across).clamp(1, across);
+            if x + units > across {
+                (x, top) = (0, floor);
+            }
+            let h = tall(placement);
+            let cell = Cell { x: Share::new(x, across), y: placed_at(top, h), w: Share::new(units, across), h };
+            floor = floor.max(bottom(cell));
+            x += units;
+            Placement { cell, ..placement.clone() }
+        })
+        .collect();
+    laid(compact(wrapped).into_iter().map(|placement| (placement.id, placement.cell)).collect(), true, page)
+}
+
+fn laid(cells: Vec<(PlacementId, Cell)>, derived: bool, page: Room) -> Arrangement {
+    let rows = cells.iter().map(|(_, cell)| bottom(*cell)).max().unwrap_or(0);
+    let height = if rows == 0 { 0.0 } else { page.rect(Cell { x: Share::ZERO, y: 0, w: Share::WHOLE, h: rows }).h };
+    let widgets = cells.into_iter().map(|(id, cell)| Arranged { id, cell, rect: page.rect(cell) }).collect();
+    Arrangement { derived, widgets, height }
+}
+
+pub fn fresh_placement(placements: &[Placement]) -> PlacementId {
+    PlacementId(placements.iter().map(|placement| placement.id.0).max().unwrap_or(0) + 1)
+}
+
+fn overlaps(a: Cell, b: Cell) -> bool {
+    columns_meet(a, b) && a.y < bottom(b) && b.y < bottom(a)
+}
+
+fn columns_meet(a: Cell, b: Cell) -> bool {
+    a.x < b.right() && b.x < a.right()
+}
+
+fn bottom(cell: Cell) -> u16 {
+    cell.y.saturating_add(cell.h)
+}
+
+fn placed_at(y: u16, h: u16) -> u16 {
+    y.min(u16::MAX - h)
+}
+
+pub fn compact(mut placements: Vec<Placement>) -> Vec<Placement> {
+    placements.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
+    let mut placed: Vec<Placement> = Vec::with_capacity(placements.len());
+    for mut placement in placements {
+        placement.cell.y = placed_at(placed.iter().filter(|above| columns_meet(above.cell, placement.cell)).map(|above| bottom(above.cell)).max().unwrap_or(0), placement.cell.h);
+        placed.push(placement);
+    }
+    placed
+}
+
+fn pushed(mut placements: Vec<Placement>) -> Vec<Placement> {
+    placements.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
+    let mut placed: Vec<Placement> = Vec::with_capacity(placements.len());
+    for mut placement in placements {
+        while let Some(below) = placed.iter().filter(|above| overlaps(above.cell, placement.cell)).map(|above| bottom(above.cell)).max() {
+            let next = placed_at(below, placement.cell.h);
+            if next == placement.cell.y {
+                break;
+            }
+            placement.cell.y = next;
+        }
+        placed.push(placement);
+    }
+    placed
+}
+
+pub fn settle(placements: Vec<Placement>, moved: PlacementId) -> Vec<Placement> {
+    let (mut fixed, mut others): (Vec<_>, Vec<_>) = placements.into_iter().partition(|placement| placement.id == moved);
+    others.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
+    for mut placement in others {
+        while let Some(below) = fixed.iter().filter(|placed| overlaps(placed.cell, placement.cell)).map(|placed| bottom(placed.cell)).max() {
+            let next = placed_at(below, placement.cell.h);
+            if next == placement.cell.y {
+                break;
+            }
+            placement.cell.y = next;
+        }
+        fixed.push(placement);
+    }
+    compact(fixed)
+}
+
+pub fn first_free(placements: &[Placement], w: Share, h: u16) -> Cell {
+    let (w, h) = (whole_width(w), h.max(1));
+    let last = Share::WHOLE.minus(w);
+    let mut rows: Vec<u16> = placements.iter().map(|placed| bottom(placed.cell)).collect();
+    rows.push(0);
+    rows.sort_unstable();
+    rows.dedup();
+    let mut lefts: Vec<Share> = placements.iter().map(|placed| placed.cell.right()).chain([Share::ZERO]).filter(|x| *x <= last).collect();
+    lefts.sort();
+    lefts.dedup();
+    let free = |cell: Cell| placements.iter().all(|placed| !overlaps(placed.cell, cell));
+    rows.iter()
+        .filter(|&&y| y.checked_add(h).is_some())
+        .find_map(|&y| lefts.iter().map(|&x| Cell { x, y, w, h }).find(|&cell| free(cell)))
+        .unwrap_or(Cell { x: Share::ZERO, y: placed_at(rows.last().copied().unwrap_or(0), h), w, h })
+}
+
+pub fn add(mut placements: Vec<Placement>, mut placement: Placement) -> Vec<Placement> {
+    placement.cell = first_free(&placements, placement.cell.w, placement.cell.h);
+    placements.push(placement);
+    placements
+}
+
+pub fn beside(placements: &[Placement], source: Cell, w: Share, h: u16) -> Cell {
+    let (w, h) = (whole_width(w), h.max(1));
+    let free = |cell: Cell| cell.right() <= Share::WHOLE && placements.iter().all(|placed| !overlaps(placed.cell, cell));
+    let right = Cell { x: source.right(), y: source.y, w, h };
+    let below = Cell { x: source.x.min(Share::WHOLE.minus(w)), y: bottom(source), w, h };
+    [right, below].into_iter().find(|&cell| free(cell)).unwrap_or_else(|| first_free(placements, w, h))
+}
+
+pub fn add_beside(mut placements: Vec<Placement>, mut placement: Placement, source: Cell) -> Vec<Placement> {
+    placement.cell = beside(&placements, source, placement.cell.w, placement.cell.h);
+    placements.push(placement);
+    placements
+}
+
+pub fn arrange(placements: Vec<Placement>, id: PlacementId, cell: Cell, least_rows: u16) -> Option<Vec<Placement>> {
+    let mut placements = placements;
+    let placement = placements.iter_mut().find(|placement| placement.id == id)?;
+    let w = whole_width(cell.w);
+    placement.cell = Cell { x: cell.x.min(Share::WHOLE.minus(w)), y: cell.y, w, h: cell.h.max(least_rows.max(1)) };
+    Some(settle(placements, id))
+}
+
+pub fn remove(placements: Vec<Placement>, id: PlacementId) -> Option<Vec<Placement>> {
+    let before = placements.len();
+    let kept: Vec<_> = placements.into_iter().filter(|placement| placement.id != id).collect();
+    (kept.len() < before).then(|| compact(kept))
+}

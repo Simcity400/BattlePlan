@@ -16,7 +16,7 @@ mod open;
 mod tests;
 
 use inputs::{ChargeKey, Counted, Names, OWNED, Pack, RELATION, SLOT};
-use open::{Links, Open};
+use open::{DecisionIndex, Links, Open};
 
 fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
@@ -77,6 +77,7 @@ pub struct Feed {
     counted: Option<i32>,
     counters_whole: bool,
     relations_whole: bool,
+    open_index: Option<DecisionIndex>,
 }
 
 fn token<'a>(pack: &'a EventFeedHistoryRow, event: &EventFeedEvent) -> Option<&'a [u8]> {
@@ -501,7 +502,7 @@ impl Writer for Feed {
     }
 
     fn version(&self) -> u32 {
-        5
+        2
     }
 
     fn tables(&self) -> &'static [Output] {
@@ -531,9 +532,9 @@ impl Writer for Feed {
             self.counted = Some(hour.hour);
         }
         if let Some(pack) = inputs::pack(hour)? {
-            let mut open = Open::default();
+            let mut open = Open::with_index(self.open_index.take());
             self.occurrences(hour, &pack, &mut open, &mut ordinal, out)?;
-            open.flush(out);
+            self.open_index = open.flush(out);
         }
         if !(hour.fresh || self.counters_whole || self.relations_whole || inputs::derived_inputs_moved(hour)) {
             return Ok(());
@@ -544,6 +545,7 @@ impl Writer for Feed {
     }
 
     fn prime(&mut self, hour: &Hour<'_>) {
+        self.open_index = None;
         let events = hour.table(TableId::FeedEvents);
         self.living = events.rows().filter_map(|slot| events.key(slot)).collect();
     }

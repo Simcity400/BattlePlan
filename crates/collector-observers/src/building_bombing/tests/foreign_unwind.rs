@@ -119,7 +119,7 @@ fn building_bombing_foreign_unwind_retains_stranded_observation_and_restores_cal
             building_damage_native_return as *const () as usize
         );
         assert_eq!(call.rsp & 15, 8);
-        assert_eq!(call.rsp, call.caller_rsp - 0x138 - 16);
+        assert_eq!(call.rsp, call.caller_rsp - STACK - 16);
         assert_eq!(
             (call.entered, call.returned, call.continued, call.result),
             (1, 1, 1, world.at(OUTPUT))
@@ -160,7 +160,7 @@ fn building_bombing_foreign_unwind_retains_stranded_observation_and_restores_cal
             building_damage_native_return as *const () as usize
         );
         assert_eq!(call.rsp & 15, 8);
-        assert_eq!(call.rsp, call.caller_rsp - 0x138 - 16);
+        assert_eq!(call.rsp, call.caller_rsp - STACK - 16);
         assert_eq!((call.entered, call.returned, call.continued), (3, 2, 2));
         assert_eq!(
             active(),

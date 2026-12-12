@@ -71,7 +71,7 @@ impl CategoryCache {
             return Err("equipment category identity mismatch");
         }
         let archetype = pointer
-            .checked_add(equipment::ARCHETYPE)
+            .checked_add(engine_sites::after_strength(equipment::ARCHETYPE))
             .and_then(|at| read::<u64>(memory, at))
             .and_then(|p| usize::try_from(p).ok())
             .ok_or("equipment category archetype unreadable")?;
@@ -83,13 +83,13 @@ impl CategoryCache {
                 true
             } else {
                 let flags = pointer
-                    .checked_add(equipment::PRIMARY_CATEGORY_FLAGS)
+                    .checked_add(engine_sites::after_strength(equipment::PRIMARY_CATEGORY_FLAGS))
                     .and_then(|at| read::<[u8; 16]>(memory, at))
                     .ok_or("equipment category flags unreadable")?;
                 let mut primary = u64::from_le_bytes(flags[..8].try_into().unwrap());
                 if primary == 0 {
                     primary = archetype
-                        .checked_add(equipment::PRIMARY_CATEGORY_FLAGS)
+                        .checked_add(engine_sites::after_strength(equipment::PRIMARY_CATEGORY_FLAGS))
                         .and_then(|at| read(memory, at))
                         .ok_or("equipment archetype category unreadable")?;
                 }

@@ -149,19 +149,23 @@ impl Drop for Anchor {
 }
 pub(super) fn forwarded_pass(country: usize, run: impl FnOnce() -> usize) -> usize {
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
-    let mut flight = Flight::enter();
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+    let count = field::<i32>(
+        &memory,
+        country,
+        engine_native::ccountry::DELAYED_EVENTS_COUNT,
+    );
+    if matches!(count, Ok(0)) {
+        return timing.original(run);
+    }
+    let mut flight = Flight::enter();
     let previous = PASS.get();
     let mut anchor = Anchor {
         previous,
         opened: false,
         completed: false,
     };
-    match field::<i32>(
-        &memory,
-        country,
-        engine_native::ccountry::DELAYED_EVENTS_COUNT,
-    ) {
+    match count {
         Ok(count) if count > 0 => {
             if previous.owner != 0 {
                 feed::refuse("delayed-event native pass reentered before its anchor closed");

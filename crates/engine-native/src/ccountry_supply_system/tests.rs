@@ -1439,6 +1439,21 @@ fn allocated_trains_authenticate_full_variants_and_keep_duplicate_entry_order() 
         entries.iter().map(|e| (e.variant, e.count)).collect::<Vec<_>>(),
         [(handle, i32::MIN), (handle, i32::MAX)]
     );
+    let mut shifted = bytes.clone();
+    put(&mut shifted, 0x14000 + variant::DEFINITION + 8, &0x15000_u64.to_le_bytes());
+    put(&mut shifted, 0x14000 + variant::DEFINITION, &[0; 8]);
+    engine_sites::with_postern_1_20_2(|| {
+        let report = walk_trains(
+            &TrainMemory::new(&shifted),
+            0,
+            GAME,
+            &mut rows,
+            &mut entries,
+            &mut access,
+            &mut runs,
+        );
+        assert_eq!(report.outcome, Outcome::Rows { len: 2 });
+    });
     put(&mut bytes, 0x14008, &(handle + (1_u64 << 32)).to_le_bytes());
     assert!(matches!(
         walk_trains(

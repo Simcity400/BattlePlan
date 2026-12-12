@@ -28,7 +28,7 @@ fn map_battle_windows_read_only_recorded_tables() {
     let (root, assets, lazy) = assets::tests::synthetic_assets("capture_scope", "", |_| {});
     let layers = Arc::new(ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap());
     let flags = flag_set(&layers, FlagSet::Normal, [1, 1], |_| {}, &lazy).unwrap();
-    let content = StaticContent {
+    let mut content = StaticContent {
         air_context: None,
         attrition: Default::default(),
         medals: Default::default(),
@@ -38,7 +38,7 @@ fn map_battle_windows_read_only_recorded_tables() {
         recorded_labels: Arc::new(naval_labels::RecordedLabels::from_localisation(
             &Default::default(),
         )),
-        scripted: Arc::new(Err("synthetic content has no scripted text".into())),
+        scripted: Arc::new(Err("synthetic content has no scripted text".into()).into()),
         map: Arc::new(MapData {
             width: 4,
             height: 1,
@@ -73,6 +73,7 @@ fn map_battle_windows_read_only_recorded_tables() {
             viewer_unit_reads::movement_reads::test_support::unnamed_assets().trigger_content,
         ),
         occupation: Arc::new(Err("not loaded".into())),
+        naval_battle_names: Arc::new(Err("not loaded".into())),
     };
     let mut frame = complete_frame(11, |table| {
         replay_data::rows::sample_extended_table(table, 0)
@@ -102,6 +103,15 @@ fn map_battle_windows_read_only_recorded_tables() {
     }
     test_put(&mut frame, TableRows::LandCombatDivisions(divisions));
     test_put(&mut frame, TableRows::LandCombatDetails(details));
+    let mut participants = frame.complete::<tables::NavalCombatParticipants>().unwrap().to_vec();
+    participants.push(replay_data::rows::NavalCombatParticipantRow { combat: 200, side: 1, battle_slot: 99, ship: 0xdead_beef, owner: participants.first().map_or(0, |row| row.owner), state: 4 });
+    participants.sort_by_key(|row| (row.combat, row.side, row.battle_slot));
+    test_put(&mut frame, TableRows::NavalCombatParticipants(participants));
+    let sea = frame.complete::<tables::NavalCombats>().unwrap().iter().find(|row| row.id == 200).unwrap().province;
+    content.region_of = Arc::new(BTreeMap::from([(sea, 18)]));
+    content.strategic_regions = Arc::new(BTreeMap::from([(18, content_reader_regions::regions::StrategicRegion { id: 18, name_key: "STRATEGICREGION_18".into(), provinces: vec![sea], ..Default::default() })]));
+    content.localisation = Arc::new([("NAVAL_BATTLE_TITLE", "Battle of $NAME$"), ("STRATEGICREGION_18", "English Channel")].into_iter().map(|(key, value)| (key.to_owned(), value.to_owned())).collect());
+    content.naval_battle_names = Arc::new(Ok(battle_name::NavalBattleNames { candidates: BTreeMap::new(), geometry: Arc::default(), factor: 10_000_000, cutoff: 100_000 }));
     let frame = map_scoped(frame);
     let links: BTreeMap<u32, u32> = frame
         .complete::<tables::CountryLinks>()
@@ -130,6 +140,18 @@ fn map_battle_windows_read_only_recorded_tables() {
             Bindings::read(&content, &frame, selection, &vision, &engaged, true, false, &Err("no dominance sources in this test".into()), None)
                 .unwrap_or_else(|error| panic!("{selection:?}: {error}"))
         });
+        if let Selection::Naval(_) = selection {
+            assert_eq!(
+                bindings.values["header_container/naval_battle_title"].text.as_deref(),
+                Some("Battle of English Channel"),
+                "with no victory point near enough, the game names a naval battle after its sea region"
+            );
+            assert!(
+                bindings.refused().keys().all(|refusal| !refusal.contains("ship icon") && !refusal.contains("hull category")),
+                "NavalCombatShips draws the combat, so the participants fallback refuses nothing: {:?}",
+                bindings.refused()
+            );
+        }
         if let Selection::Land(_) = selection {
             assert!(
                 bindings.entries[..2].iter().all(|side| !side.is_empty()),

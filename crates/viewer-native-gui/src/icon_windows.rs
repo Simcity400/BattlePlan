@@ -707,6 +707,33 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
         self.bypassed = false;
     }
 
+    pub fn stands_empty(&self, windows: &NativeWindows, viewport: [i32; 2]) -> bool {
+        !self.cleaning
+            && !self.quiet
+            && self.built_build.is_none()
+            && self.owners.is_empty()
+            && self
+                .built
+                .as_ref()
+                .is_some_and(|(built, at)| built.same(windows) && *at == viewport)
+            && self
+                .kept
+                .as_ref()
+                .is_some_and(|kept| kept.keep && kept.whole && kept.windows.is_empty())
+            && self.pool.as_ref().is_some_and(|pool| {
+                !pool.requests_pending() && pool.retry().is_none() && !pool.active()
+            })
+    }
+
+    pub fn stand_empty(&mut self, name: &str, windows: &NativeWindows, viewport: [i32; 2]) -> bool {
+        if !self.stands_empty(windows, viewport) {
+            return false;
+        }
+        self.stood_still(name);
+        viewer_runtime::redraws::note("pool.nothing_due", 1);
+        true
+    }
+
     pub fn drawn(&self) -> impl Iterator<Item = &Drawn<K>> + '_ {
         self.kept
             .iter()
@@ -1970,6 +1997,7 @@ mod tests {
                         exact: None,
                         anchor: None,
                         present: None,
+                        zoom: None,
                     });
                 }
                 Ok::<_, ()>(())

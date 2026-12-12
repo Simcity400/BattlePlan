@@ -2232,13 +2232,11 @@ fn stability_shared_static_faults_match_the_old_walk_and_are_never_retried() {
     assert!(retained != 0, "a shared failure was retained");
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 struct Counted<'a> {
     source: &'a World,
     calls: std::cell::Cell<usize>,
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 impl Memory for Counted<'_> {
     fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
         self.calls.set(self.calls.get() + 1);
@@ -2246,7 +2244,6 @@ impl Memory for Counted<'_> {
     }
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 #[test]
 #[ignore = "run alone: allocation hooks are process-global"]
 fn stability_observation_retention_failure_keeps_the_acquired_read() {
@@ -2270,7 +2267,6 @@ fn stability_observation_retention_failure_keeps_the_acquired_read() {
     assert_eq!(counted.calls.get(), 2);
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 #[test]
 #[ignore = "run alone: allocation hooks are process-global"]
 fn stability_batched_retention_failure_reads_nothing_before_the_serial_reader() {
@@ -2294,10 +2290,33 @@ fn stability_batched_retention_failure_reads_nothing_before_the_serial_reader() 
     });
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 #[test]
 #[ignore = "run alone: allocation hooks are process-global"]
 fn stability_denied_candidate_preparation_matches_serial_acquisitions() {
+    struct Spans<'a> {
+        source: &'a World,
+        reads: std::cell::RefCell<Vec<(usize, usize)>>,
+        spilled: std::cell::Cell<bool>,
+    }
+    impl Memory for Spans<'_> {
+        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+            let mut reads = self.reads.borrow_mut();
+            if reads.len() < reads.capacity() {
+                reads.push((address, destination.len()));
+            } else {
+                self.spilled.set(true);
+            }
+            self.source.copy(address, destination)
+        }
+    }
+    impl Spans<'_> {
+        fn counts(&self) -> Vec<((usize, usize), usize)> {
+            assert!(!self.spilled.get(), "the span log is pre-sized for the walk");
+            let mut reads = self.reads.borrow().clone();
+            reads.sort_unstable();
+            reads.chunk_by(|a, b| a == b).map(|run| (run[0], run.len())).collect()
+        }
+    }
     let w = scaled_world();
     let countries = ccountry::Reader::new(&w, BASE, GS).unwrap();
     let country = countries.at(1).unwrap().unwrap();
@@ -2310,25 +2329,24 @@ fn stability_denied_candidate_preparation_matches_serial_acquisitions() {
     };
     let mut old_scratch = Scratch::with_demand(demand).unwrap();
     let mut new_scratch = Scratch::with_demand(demand).unwrap();
-    let serial = Counted {
+    let spans = || Spans {
         source: &w,
-        calls: std::cell::Cell::new(0),
+        reads: std::cell::RefCell::new(Vec::with_capacity(1024)),
+        spilled: std::cell::Cell::new(false),
     };
-    let counted = Counted {
-        source: &w,
-        calls: std::cell::Cell::new(0),
-    };
+    let serial = spans();
+    let prepared = spans();
     let old_countries = ccountry::Reader::new(&serial, BASE, GS).unwrap();
-    let new_countries = ccountry::Reader::new(&counted, BASE, GS).unwrap();
-    serial.calls.set(0);
-    counted.calls.set(0);
+    let new_countries = ccountry::Reader::new(&prepared, BASE, GS).unwrap();
+    serial.reads.borrow_mut().clear();
+    prepared.reads.borrow_mut().clear();
     let mut old_input = InputRow::default();
     let mut new_input = InputRow::default();
-    let mut old_lines = [LineRow::default(); 16];
-    let mut new_lines = old_lines;
-    let mut old_bytes = [0; 256];
-    let mut new_bytes = old_bytes;
-    crate::allocation::test_support::with_allocations_denied(|| {
+    let mut old_lines = vec![LineRow::default(); 16];
+    let mut new_lines = old_lines.clone();
+    let mut old_bytes = vec![0; 256];
+    let mut new_bytes = old_bytes.clone();
+    let (old, new) = crate::allocation::test_support::with_allocations_denied(|| {
         let old = reference::walk_country(
             &serial,
             BASE,
@@ -2341,7 +2359,7 @@ fn stability_denied_candidate_preparation_matches_serial_acquisitions() {
             &mut old_bytes,
         );
         let new = walk_country(
-            &counted,
+            &prepared,
             BASE,
             &new_countries,
             country,
@@ -2353,14 +2371,23 @@ fn stability_denied_candidate_preparation_matches_serial_acquisitions() {
             0,
             0,
         );
-        assert_eq!(new, old);
-        assert!(new.is_ok());
-        assert_eq!(new_input, old_input);
-        assert_eq!(new_lines, old_lines);
-        assert_eq!(new_bytes, old_bytes);
-        assert_eq!(counted.calls.get(), serial.calls.get());
-        assert_eq!(new_scratch.batch_fallbacks(), 0);
+        (old, new)
     });
+    assert!(new.is_ok());
+    assert_eq!(new, old);
+    assert_eq!(new_input, old_input);
+    assert_eq!(new_lines, old_lines);
+    assert_eq!(new_bytes, old_bytes);
+    assert_eq!(new_scratch.batch_fallbacks(), 0);
+    let (old_reads, new_reads) = (serial.counts(), prepared.counts());
+    assert_eq!(
+        new_reads.iter().map(|&(span, _)| span).collect::<Vec<_>>(),
+        old_reads.iter().map(|&(span, _)| span).collect::<Vec<_>>(),
+        "denied preparation acquires exactly the serial walk's spans"
+    );
+    for (&(span, new), &(_, old)) in new_reads.iter().zip(&old_reads) {
+        assert!(new <= old, "{span:x?} read {new} times, the serial walk {old}");
+    }
 }
 
 #[test]

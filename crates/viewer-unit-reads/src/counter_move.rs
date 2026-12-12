@@ -1358,6 +1358,7 @@ pub struct MovementHistory {
     delta: f32,
     frames: u64,
     in_view: viewer_gpu::province_schedule::ProvinceSet,
+    in_view_version: Option<u64>,
     units: BTreeMap<Unit, Moving>,
     placed: BTreeMap<Unit, Placements>,
     layouts: std::collections::HashMap<u64, HandedLayout>,
@@ -1588,6 +1589,28 @@ impl MovementHistory {
     }
 
     pub fn begin_frame(&mut self, frame: MovementFrame, in_view: impl IntoIterator<Item = u32>) {
+        self.in_view_version = None;
+        self.in_view.clear();
+        for province in in_view {
+            self.in_view.insert(province);
+        }
+        self.begin_frame_body(frame);
+    }
+
+    pub fn begin_frame_from_set(
+        &mut self,
+        frame: MovementFrame,
+        in_view: &viewer_gpu::province_schedule::ProvinceSet,
+        version: u64,
+    ) {
+        if self.in_view_version != Some(version) {
+            self.in_view.clone_from(in_view);
+            self.in_view_version = Some(version);
+        }
+        self.begin_frame_body(frame);
+    }
+
+    fn begin_frame_body(&mut self, frame: MovementFrame) {
         let frame_time_now = frame.time;
         let frame_hour = frame.hour;
         let steady = frame.steady;
@@ -1598,10 +1621,6 @@ impl MovementHistory {
         };
         self.prune_layouts();
         self.frames += 1;
-        self.in_view.clear();
-        for province in in_view {
-            self.in_view.insert(province);
-        }
         self.largest_glide = 0.0;
         let frame_time = previous_time.map_or(0.0, |previous| (frame_time_now - previous).max(0.0));
         self.delta = self.render.step(frame_time);
@@ -2010,7 +2029,7 @@ pub struct AtHead {
 fn judging() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var_os("BATTLEPLAN_VIEWER_CHECK_ACTORS").or_else(|| std::env::var_os("HOI4_VIEWER_CHECK_ACTORS"))
+        std::env::var_os("BATTLEPLAN_VIEWER_CHECK_ACTORS")
             .and_then(|value| value.to_str().map(|value| value.trim().to_owned()))
             .is_some_and(|value| !value.is_empty() && value != "0")
     })

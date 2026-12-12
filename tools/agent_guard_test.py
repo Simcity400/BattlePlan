@@ -1,0 +1,122 @@
+"""Tests for tools/agent_guard.py: python tools/agent_guard_test.py"""
+
+import io
+import json
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import agent_guard
+
+
+def rules(command):
+    return [rule for rule, _ in agent_guard.check(command)]
+
+
+class Refusals(unittest.TestCase):
+    def test_killing_by_name_is_refused_and_by_captured_pid_is_not(self):
+        self.assertEqual(rules("Stop-Process -Name hoi4"), ["kill-by-name"])
+        self.assertEqual(rules("Get-Process recorder | Stop-Process -Force"), ["kill-by-name"])
+        self.assertEqual(rules("taskkill /F /IM battleplan-cli.exe"), ["kill-by-name"])
+        self.assertEqual(rules("pkill -f battleplan"), ["kill-by-name"])
+        self.assertEqual(rules("Stop-Process -Id $pid"), [])
+        self.assertEqual(rules("kill 4242"), [])
+        self.assertEqual(rules("taskkill /PID 4242"), [])
+
+    def test_only_tagged_or_addressed_stash_use_passes(self):
+        self.assertEqual(rules("git stash"), ["git-stash"])
+        self.assertEqual(rules("git stash pop"), ["git-stash"])
+        self.assertEqual(rules("git stash push -u"), ["git-stash"])
+        self.assertEqual(rules("git stash push -u -m audit-1"), [])
+        self.assertEqual(rules("git stash list --format='%H %gs'"), [])
+        self.assertEqual(rules("git stash apply 1a2b3c"), [])
+
+    def test_the_shared_cargo_cache_is_left_alone(self):
+        self.assertEqual(rules("python tools/cargo.py build --target-dir C:/t -p recorder"), ["cargo-target-dir"])
+        self.assertEqual(rules("CARGO_TARGET_DIR=x python tools/cargo.py build"), ["cargo-target-dir"])
+        self.assertEqual(rules("$env:CARGO_TARGET_DIR = 'x'; python tools/cargo.py build"), ["cargo-target-dir"])
+        self.assertEqual(rules("python tools/cargo.py clippy -j 4 -p a"), ["cargo-jobs"])
+        self.assertEqual(rules("python tools/cargo.py build --jobs=2"), ["cargo-jobs"])
+        self.assertEqual(rules("echo $CARGO_TARGET_DIR"), [])
+        self.assertEqual(rules("python tools/cargo.py build --release -p app-shell"), [])
+
+    def test_bare_build_commands_name_the_entry_point(self):
+        for command in ("build", "clippy", "test -p replay -- spool", "run", "rustc", "+nightly --locked build"):
+            refusal = dict(agent_guard.check("cargo " + command))
+            self.assertIn("python tools/cargo.py", refusal["cargo-entry"])
+        self.assertEqual(rules("cargo test -p replay"), ["cargo-entry", "test-suite"])
+        self.assertEqual(rules("cargo build --jobs=2"), ["cargo-entry", "cargo-jobs"])
+        self.assertEqual(rules("cargo build --target-dir scratch"), ["cargo-entry", "cargo-target-dir"])
+        self.assertEqual(rules("python tools/cargo.py --local run -- cargo"), [])
+        self.assertEqual(rules("python tools/cargo.py --portable test -p replay"), ["test-suite"])
+
+    def test_cargo_check_points_at_clippy(self):
+        self.assertEqual(rules("cargo check -p replay"), ["cargo-check"])
+        self.assertEqual(rules("cargo +nightly check"), ["cargo-check"])
+        self.assertEqual(rules("python tools/cargo.py clippy -p replay --all-targets --no-deps"), [])
+
+    def test_a_test_run_names_its_crate_and_its_test(self):
+        self.assertEqual(rules("python tools/cargo.py test"), ["test-suite"])
+        self.assertEqual(rules("python tools/cargo.py test -p replay"), ["test-suite"])
+        self.assertEqual(rules("python tools/cargo.py test --workspace -- spool"), ["test-suite"])
+        self.assertEqual(rules("python tools/cargo.py nextest run -p replay"), ["test-suite"])
+        self.assertEqual(rules("python tools/cargo.py test -p replay --test format"), ["test-suite"])
+        self.assertEqual(rules("python tools/cargo.py test -p replay -- spool_recovers"), [])
+        self.assertEqual(rules("python tools/cargo.py test -p replay spool_recovers"), [])
+        self.assertEqual(rules("python tools/cargo.py nextest run -p replay spool_recovers"), [])
+        self.assertEqual(rules("python tools/cargo.py test -p replay --features test-support -- spool"), [])
+        self.assertEqual(rules("python tools/boat.py test -p replay"), ["test-suite"])
+        self.assertEqual(rules("python tools/boat.py test -p replay -- spool_recovers"), [])
+        self.assertEqual(rules("python tools/boat.py clippy -p replay --all-targets --no-deps"), [])
+        self.assertEqual(rules("python tools/boat.py build --release -p app-shell"), [])
+
+    def test_the_recorder_cli_needs_its_own_out(self):
+        self.assertEqual(rules("target/release/battleplan-cli.exe dev record --once --confirm"), ["recorder-out"])
+        self.assertEqual(rules(r"& .\target\release\battleplan-cli.exe dev record --once --user-dir D:/u"), ["recorder-out"])
+        self.assertEqual(rules("battleplan-recorder-cli inspect a.battleplan"), ["recorder-cli-gone"])
+        self.assertEqual(rules("recorder.exe record --out D:/scratch/cap"), ["recorder-cli-gone"])
+        self.assertEqual(rules("target/release/recorder.exe record --once"), ["recorder-cli-gone"])
+        self.assertEqual(rules("recorder --once"), ["recorder-cli-gone"])
+        self.assertEqual(rules("battleplan-recorder.exe record"), ["recorder-out"])
+        self.assertEqual(rules("battleplan-cli.exe dev record --once --out D:/scratch/cap --confirm"), [])
+        self.assertEqual(rules("battleplan-cli.exe dev record --help"), [])
+        self.assertEqual(rules("battleplan-cli.exe record start --confirm"), [], "the tray app's recording is the user's own")
+        self.assertEqual(rules("battleplan-cli.exe dev inspect D:/scratch/cap/a.battleplan"), [])
+        self.assertEqual(rules("battleplan-recorder.exe"), [])
+
+    def test_user_data_is_read_but_never_written(self):
+        self.assertEqual(rules(r"Remove-Item -Recurse $env:LOCALAPPDATA\BattlePlan\captures\x"), ["user-data"])
+        self.assertEqual(rules(r"rm -rf ~/AppData/Local/BattlePlan/cache"), ["user-data"])
+        self.assertEqual(rules(r"cp a.battleplan %LOCALAPPDATA%\BattlePlan\captures"), ["user-data"])
+        self.assertEqual(rules(r"cp %LOCALAPPDATA%\BattlePlan\captures\a.battleplan D:\scratch"), [])
+        self.assertEqual(rules(r"Get-ChildItem $env:LOCALAPPDATA\BattlePlan"), [])
+
+    def test_the_game_launches_only_under_the_lock(self):
+        self.assertEqual(rules(r"powershell -File tools\smoke.ps1 -Action Launch -ContinueLastSave"), ["game-lock"])
+        self.assertEqual(rules(r"python tools/dev.py run --game --label l -- powershell -File tools/smoke.ps1 -Action Launch -ContinueLastSave"), [])
+        self.assertEqual(rules(r"powershell -File tools\smoke.ps1 -Action Smoke"), [])
+
+    def test_each_segment_of_a_chain_is_checked(self):
+        self.assertEqual(rules("git status && git stash; cargo check"), ["git-stash", "cargo-check"])
+        self.assertEqual(rules('git commit -m "no git stash here; cargo check"'), [])
+
+
+class Hook(unittest.TestCase):
+    def run_hook(self, command):
+        stdin, stderr = sys.stdin, sys.stderr
+        sys.stdin, sys.stderr = io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})), io.StringIO()
+        try:
+            return agent_guard.main(["--hook"]), sys.stderr.getvalue()
+        finally:
+            sys.stdin, sys.stderr = stdin, stderr
+
+    def test_a_refusal_blocks_the_call_and_says_why(self):
+        code, said = self.run_hook("git stash")
+        self.assertEqual(code, 2)
+        self.assertIn("agent-guard git-stash:", said)
+        self.assertEqual(self.run_hook("git status"), (0, ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

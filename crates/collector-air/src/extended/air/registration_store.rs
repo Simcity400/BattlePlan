@@ -220,8 +220,87 @@ impl RegistrationStore {
             .map(|held| held.segment)
     }
 
+    pub fn segment_with_raw(&self, handle: u64) -> Option<(u64, Arc<CarriedRaw>)> {
+        self.held
+            .get(&handle)
+            .filter(|held| held.pass == self.pass)
+            .map(|held| (held.segment, Arc::clone(&held.raw)))
+    }
+
     pub fn carried(&mut self) {
         self.counts.carried += 1;
+    }
+
+    pub fn build_carried_raw(
+        pointer: usize,
+        certificate: Option<(u64, u64)>,
+        fresh: &Fresh<'_>,
+    ) -> Option<(Arc<CarriedRaw>, Vec<(u32, u32)>, (u64, u64))> {
+        let certificate =
+            certificate.filter(|_| fresh.spans.iter().all(|span| span.ok || span.mask == 0))?;
+        let mut spans = Vec::new();
+        let mut bytes = Vec::new();
+        let mut links = Vec::new();
+        let span_count = fresh.held().count();
+        let byte_count = fresh.held().map(|span| span.len as usize).sum::<usize>();
+        let stored = engine_allocation::advisory(|| {
+            engine_allocation::reserve(&mut spans, span_count)?;
+            engine_allocation::reserve(&mut bytes, byte_count)?;
+            engine_allocation::reserve(&mut links, fresh.links.len())
+        });
+        if stored.is_err() {
+            return None;
+        }
+        for span in fresh.held() {
+            spans.push(Span {
+                start: bytes.len() as u32,
+                ..*span
+            });
+            fresh.consumed(span, &mut bytes);
+        }
+        let dense_count = dense_count_from_spans(pointer, &spans, &bytes);
+        links.extend_from_slice(fresh.links);
+        Some((
+            Arc::new(CarriedRaw {
+                spans,
+                bytes,
+                dense_count,
+            }),
+            links,
+            certificate,
+        ))
+    }
+
+    pub fn install_held(
+        &mut self,
+        handle: u64,
+        pointer: usize,
+        planned: bool,
+        demand: [usize; 2],
+        built: Option<(Arc<CarriedRaw>, Vec<(u32, u32)>, (u64, u64))>,
+    ) -> Option<(u64, Arc<CarriedRaw>)> {
+        self.counts.read += 1;
+        self.held.remove(&handle);
+        let (raw, links, certificate) = built?;
+        if engine_allocation::advisory(|| engine_allocation::reserve_map(&mut self.held, 1))
+            .is_err()
+        {
+            return None;
+        }
+        let segment = NEXT_SEGMENT.fetch_add(1, Ordering::Relaxed);
+        let returned = Arc::clone(&raw);
+        let held = Held {
+            pointer,
+            certificate,
+            planned,
+            raw,
+            links,
+            demand,
+            pass: self.pass,
+            segment,
+        };
+        self.held.insert(handle, held);
+        Some((segment, returned))
     }
 
     pub fn hold(

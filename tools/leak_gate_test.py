@@ -2,11 +2,13 @@
 
 import base64
 import importlib.util
+import io
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -86,7 +88,10 @@ class Planted(unittest.TestCase):
                     expected[f"outer.zip/in/{name}"] = {kind}
                 archive.write(inner, "inner.zip")
                 archive.writestr("in/clean.txt", "nothing to see " * 100)
-            (scratch / "plain" / "noreply.txt").write_text(at("1+me", NOREPLY) + " " + at("noreply", "github.com"))
+            (scratch / "plain" / "noreply.txt").write_text(
+                at("1+me", NOREPLY) + " " + at("noreply", "github.com")
+                + " CRYPTOGAMS by <" + at("appro", "openssl.org") + ">"
+            )
             (scratch / "plain" / "LICENSE").write_text("Copyright someone " + SAMPLES["email"])
             inner.unlink()
             result, found = run_gate(self, scratch, "plain", "outer.zip")
@@ -102,6 +107,58 @@ class Planted(unittest.TestCase):
             _, found = run_gate(self, scratch, "LICENSE", "notes.txt")
         self.assertEqual(found, {"LICENSE": {"aws-key"}, "notes.txt": {"term", "user-path"}})
 
+    def test_a_debian_packages_data_and_control_members_are_opened(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = Path(scratch)
+
+            def tar_xz(name, members):
+                path = scratch / name
+                with tarfile.open(path, "w:xz") as tar:
+                    for member, data in members.items():
+                        info = tarfile.TarInfo(member)
+                        if isinstance(data, str):
+                            info.type, info.linkname = tarfile.SYMTYPE, data
+                            tar.addfile(info)
+                        else:
+                            info.size = len(data)
+                            tar.addfile(info, io.BytesIO(data))
+                return path
+
+            parts = [("debian-binary", b"2.0\n"),
+                     ("control.tar.xz", tar_xz("control.tar.xz", {"./control": f"Maintainer: {SAMPLES['term']}\n".encode()}).read_bytes()),
+                     ("data.tar.xz", tar_xz("data.tar.xz", {"./usr/lib/battleplan/battleplan": SAMPLES["user-path"].encode("utf-16-le"),
+                                                            "./usr/bin/battleplan": "../lib/battleplan/battleplan",
+                                                            "./usr/share/doc/battleplan/THIRD-PARTY-NOTICES.txt": SAMPLES["email"].encode(),
+                                                            "./usr/share/battleplan/leak": SAMPLES["user-path"]}).read_bytes())]
+            body = b"!<arch>\n"
+            for name, data in parts:
+                body += f"{name:<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(data):<10}`\n".encode() + data + (b"\n" if len(data) % 2 else b"")
+            (scratch / "battleplan_0.2.0_amd64.deb").write_bytes(body)
+            result, found = run_gate(self, scratch, "battleplan_0.2.0_amd64.deb")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(found, {"battleplan_0.2.0_amd64.deb/control.tar.xz/control.tar/control": {"term"},
+                                 "battleplan_0.2.0_amd64.deb/data.tar.xz/data.tar/usr/lib/battleplan/battleplan": {"user-path"},
+                                 "battleplan_0.2.0_amd64.deb/data.tar.xz/data.tar/usr/share/battleplan/leak": {"user-path"}})
+
+    def test_an_appimages_squashfs_starts_where_its_runtime_elf_ends_or_it_is_refused(self):
+        def elf(sections_at, count, tail):
+            header = bytearray(64)
+            header[:6] = b"\x7fELF\x02\x01"
+            header[0x28:0x30] = sections_at.to_bytes(8, "little")
+            header[0x3A:0x3C] = (64).to_bytes(2, "little")
+            header[0x3C:0x3E] = count.to_bytes(2, "little")
+            return bytes(header) + bytes(sections_at + 64 * count - 64) + tail
+
+        with tempfile.TemporaryDirectory() as scratch:
+            image = Path(scratch, "battleplan-0.2.0-x86_64.AppImage")
+            image.write_bytes(elf(200, 3, b"hsqs" + bytes(60)))
+            self.assertEqual(gate.squashfs_offset(image, image.name), 392)
+            image.write_bytes(elf(200, 3, b"junk" + bytes(60)))
+            with self.assertRaisesRegex(SystemExit, "holds no SquashFS after its runtime"):
+                gate.squashfs_offset(image, image.name)
+            image.write_bytes(b"#!/bin/sh\n" + bytes(100))
+            with self.assertRaisesRegex(SystemExit, "is not a 64-bit little-endian ELF AppImage"):
+                gate.squashfs_offset(image, image.name)
 
 
 class Addresses(unittest.TestCase):
@@ -119,6 +176,17 @@ class Addresses(unittest.TestCase):
         matcher = gate.Matcher([TERM], [], [("note.txt", "steam-path")])
         data = ("Steam" + "Library" + at("", NOREPLY) + at("", "example.org")).encode()
         self.assertEqual(matcher.scan_bytes("note.txt", data), [("email", 1)])
+
+
+class Strings(unittest.TestCase):
+    def test_words_a_binary_packs_side_by_side_are_not_read_as_a_path_or_a_key(self):
+        matcher = gate.Matcher([TERM], [], [])
+        packed = ("auto locate scan steam" + "library replays" + "Slov" + "akia" + "Slovenian" + "Slovenia").encode()
+        for form in FORMS.values():
+            self.assertEqual(matcher.scan_bytes("battleplan", form(packed.decode())), [], "a settings keyword list and a locale table")
+        for kind in ("steam-path", "aws-key"):
+            for form in FORMS.values():
+                self.assertEqual(matcher.scan_bytes("battleplan", b"x " + form(SAMPLES[kind]) + b" x"), [(kind, 1)], kind)
 
 
 class Terms(unittest.TestCase):

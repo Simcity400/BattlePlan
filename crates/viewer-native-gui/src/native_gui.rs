@@ -3550,8 +3550,12 @@ impl<'a> Walk<'a> {
         let mut flushed = false;
         for piece in pieces {
             let (source, rect, uv) = match piece {
-                Piece::Glyph { ch, at, color } => {
-                    let glyph = drawn_glyph(&mut self.diagnostics, path, font, ch, at, color);
+                Piece::Glyph { .. } | Piece::Plate { .. } => {
+                    let glyph = match piece {
+                        Piece::Plate { at, size, color } => plate_glyph(at, size, color),
+                        Piece::Glyph { ch, at, color } => drawn_glyph(&mut self.diagnostics, path, font, ch, at, color),
+                        _ => unreachable!(),
+                    };
                     glyphs.push(glyph);
                     if glyphs.len() == GLYPHS_PER_FLUSH {
                         flushed = true;
@@ -3790,6 +3794,17 @@ fn drawn_glyph(
         texture: quad.page.texture,
         size: quad.size,
         uv: quad.uv,
+    }
+}
+
+fn plate_glyph(at: [i32; 2], size: [i32; 2], color: [f32; 4]) -> DrawnGlyph {
+    DrawnGlyph {
+        ch: ' ',
+        at: at.map(|value| value as f32),
+        color,
+        texture: super::sprites::SOLID_TEXTURE,
+        size,
+        uv: [0.0, 0.0, 1.0, 1.0],
     }
 }
 
@@ -4144,9 +4159,15 @@ pub struct Assets {
 impl Assets {
     pub fn from_localisation(localisation: &Localisation) -> Self {
         let mut assets = Self::default();
-        for (key, _) in localisation.iter() {
-            assets.add_localised(localisation, key.as_bytes());
-        }
+        localisation.for_each_uncached(|key, value| {
+            if value.contains('$') {
+                assets.add_localised(localisation, key.as_bytes());
+            } else if value.contains(native_text::ICON)
+                && let Some(chars) = native_text::decode(value.as_bytes())
+            {
+                assets.add_chars(&chars);
+            }
+        });
         assets
     }
 
@@ -4456,6 +4477,50 @@ pub fn finalize_grid(
         Some((*item, slot))
     });
     finalize_grid_positions(element, parent, viewport, positions, set)
+}
+
+pub fn overlap_trait_row(
+    element: &Element,
+    parent: [i32; 2],
+    layout: &mut GridLayout,
+    shown: i32,
+) -> Result<(), String> {
+    let grid = element
+        .grid()
+        .ok_or_else(|| format!("{} is not a gridBoxType", element.path))?;
+    let count = layout.items.len();
+    if grid.max_slots[0] >= 0 || i32::try_from(count).is_ok_and(|count| count <= shown) {
+        return Ok(());
+    }
+    let (_, size, cell) = grid_geometry(element, grid, parent)?;
+    let width = cell[0] as f32;
+    let step = (shown as f32 * width - width) / count as f32;
+    let mirrored = matches!(
+        GridFormat::from_value(grid.format),
+        GridFormat::Right | GridFormat::UpperRight
+    );
+    let shifted = layout.relaid[0].wrapping_sub(layout.origin[0]);
+    let extent = layout.extent[0] as f32;
+    let mut last = None;
+    for (index, item) in layout.items.iter_mut().enumerate() {
+        let Some(slot) = next_slot(grid, last) else {
+            break;
+        };
+        last = Some(slot);
+        let mut offset = item[0].wrapping_sub(slot_place(grid, size, cell, slot)[0]);
+        let mut x = index as f32 * step;
+        if mirrored {
+            x = extent - (x - width + step) - width;
+            offset = offset.wrapping_add(shifted);
+        }
+        let rounded = if x.fract() == 0.0 {
+            x
+        } else {
+            x.trunc() + x.signum()
+        };
+        item[0] = offset.wrapping_add(rounded as i32);
+    }
+    Ok(())
 }
 
 pub fn finalize_grid_positions<'a>(
@@ -5031,6 +5096,7 @@ fn draw_fixture_part(
         exact: Some(exact),
         anchor: None,
         present: None,
+        zoom: None,
     };
     let missing = |what: String| Refusal::new(&part.path, RefusalKind::MissingResource, what);
     match &part.kind {

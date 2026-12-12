@@ -66,6 +66,7 @@ pub fn unnamed_assets() -> MovementFixture {
             triggers: Default::default(),
             character_traits: None,
             tag_aliases: Default::default(),
+            country_tags: Err("the test declares no country tags".into()),
             buildings: content_reader_key_names::buildings::Buildings {
                 types: BTreeMap::from([(
                     "dam".into(),

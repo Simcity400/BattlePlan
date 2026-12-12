@@ -58,12 +58,12 @@ fn a_writer_setting_equal_rows_writes_nothing() {
     store.begin_hour(1, &[]).unwrap();
     writers.hour(1, 1, false, &mut store).unwrap();
     let log = &store.log().tables[campaign];
-    assert!(log.inserted.is_empty() && log.deleted.is_empty() && log.written.is_empty(), "{log:?}");
+    assert!(log.inserted.is_empty() && log.deleted.is_empty() && !log.has_written(), "{log:?}");
     let mut writers = Writers::new(vec![Box::new(Setting { rows: vec![(1, Value::Bytes(1)), (2, Value::Unrecorded)] })]);
     store.begin_hour(2, &[]).unwrap();
     writers.hour(1, 2, false, &mut store).unwrap();
     let log = &store.log().tables[campaign];
-    assert_eq!(log.written.len(), 2);
+    assert_eq!(log.written_len(), 2);
     let table = store.view(campaign);
     let slot = table.slot(2).unwrap();
     assert!(!table.recorded(0, slot));
@@ -439,7 +439,7 @@ fn a_writer_setting_every_row_it_holds_again_holds_no_copy_of_them() {
     store.begin_hour(1, &[]).unwrap();
     let peak = counting::peak(|| writers.hour(1, 1, false, &mut store).unwrap());
     let log = &store.log().tables[campaign];
-    assert!(log.inserted.is_empty() && log.written.is_empty(), "every row set equal: {log:?}");
+    assert!(log.inserted.is_empty() && !log.has_written(), "every row set equal: {log:?}");
     assert!(peak < ROWS * 4, "{peak} bytes held at once to set {ROWS} rows equal");
 }
 
@@ -509,7 +509,7 @@ fn a_writer_failing_after_it_set_rows_leaves_its_table_as_it_was_and_unavailable
     assert_eq!(before, [(1, Some(b"a".to_vec())), (3, Some(b"a".to_vec()))]);
     assert_eq!(store.view(campaign).state().slots(), slots);
     let log = &store.log().tables[campaign];
-    assert!(log.inserted.is_empty() && log.deleted.is_empty() && log.written.is_empty(), "{log:?}");
+    assert!(log.inserted.is_empty() && log.deleted.is_empty() && !log.has_written(), "{log:?}");
     assert!(writers.save().unwrap().windows(7).all(|text| text != b"made up"), "the failed hour's text is not named");
 }
 
@@ -1134,7 +1134,7 @@ impl Writer for Toy {
                 },
             ]
             .map(|cell| format!("{cell:?}"));
-            let cells = vec![Value::U64(seed), text, out.opaque(opaque.clone()), optional];
+            let cells = vec![Value::U64(seed), text, out.opaque(opaque), optional];
             let key = u128::from(at as u32) << 32 | u128::from(index as u32);
             let ordinal = out.append(TOY, key, cells).expect("the toy's append");
             toyed.appended.push((at, ordinal, key, shown.to_vec()));

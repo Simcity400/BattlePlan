@@ -109,7 +109,7 @@ fn coverage(store: &Store) -> Vec<(u32, i32)> {
 const HOLDER: u32 = ResearchCoverageRow::HOLDER;
 
 #[test]
-fn an_assignment_ends_switched_awaits_its_completion_in_a_lane_of_its_own_and_a_late_read_breaks_continuity() {
+fn an_assignment_ends_switched_awaits_its_completion_in_a_lane_of_its_own_and_a_read_carried_unchanged_keeps_its_cover() {
     let (mut store, mut writers) = (testing::store(), writers());
     let (mut seen, mut covered) = (Vec::new(), Vec::new());
     for at in 0..=46 {
@@ -117,7 +117,7 @@ fn an_assignment_ends_switched_awaits_its_completion_in_a_lane_of_its_own_and_a_
         seen.push(assignments(&store));
         covered.push(coverage(&store));
     }
-    let (active, completed, switched, unknown) = (ResearchAssignmentRow::ACTIVE, ResearchAssignmentRow::COMPLETED, ResearchAssignmentRow::SWITCHED, ResearchAssignmentRow::UNKNOWN);
+    let (active, completed, switched) = (ResearchAssignmentRow::ACTIVE, ResearchAssignmentRow::COMPLETED, ResearchAssignmentRow::SWITCHED);
     assert_eq!(seen[0], [(0, 0, 7, 0, 0, None, None, None, active, None, 0)], "the run's first read starts an assignment after nothing");
     assert_eq!(seen[9], seen[0], "hours between reads change nothing");
     assert_eq!(
@@ -131,17 +131,13 @@ fn an_assignment_ends_switched_awaits_its_completion_in_a_lane_of_its_own_and_a_
         "the inventory's risen level proves it completed at the next read"
     );
     assert_eq!(seen[16], [(0, 0, 8, 0, 10, Some(0), None, None, active, None, 0)], "a wait ended in another lane goes the hour after");
-    assert_eq!(
-        seen[45],
-        [(0, 0, 8, 45, 45, None, None, None, active, None, 0), (0, 1, 8, 0, 10, Some(0), Some(15), Some(45), unknown, None, 0)],
-        "a read more than a period after the cover ended is not continuous: the active assignment ends unknown, and the slot's starts afresh"
-    );
-    assert_eq!(seen[46], [(0, 0, 8, 45, 45, None, None, None, active, None, 0)]);
+    assert_eq!(seen[45], seen[16], "a read after the collector carried the last one unchanged for more than a period continues the assignment");
+    assert_eq!(seen[46], seen[16]);
     let read_at = |since: i32| vec![(0, since), (1, since), (HOLDER, since)];
     assert_eq!(covered[0], read_at(0));
-    assert_eq!(covered[38], read_at(0), "a read covers through the hours before the next is due, and continuous reads extend it");
-    assert_eq!(covered[39], Vec::<(u32, i32)>::new(), "no read due within a period: the cover ends");
-    assert_eq!(covered[45], read_at(45));
+    assert_eq!(covered[38], read_at(0), "a read covers until the next, and continuous reads extend it");
+    assert_eq!(covered[39], read_at(0), "the collector re-reads only what changed: a read it still names covers the hours after, however many");
+    assert_eq!(covered[45], read_at(0));
 }
 
 #[test]

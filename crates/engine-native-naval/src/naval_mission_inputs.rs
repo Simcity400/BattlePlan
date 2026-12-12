@@ -87,7 +87,7 @@ pub const MISSION_RANGE_FLEET: usize = 0xf0;
 pub const MISSION_RANGE: usize = 0xf8;
 
 pub const PRESENCE: usize = 0x148;
-const PRESENCE_ENTRIES: usize = PRESENCE + 0x08;
+pub const PRESENCE_ENTRIES: usize = PRESENCE + 0x08;
 const PRESENCE_MASK: usize = PRESENCE + 0x14;
 const PRESENCE_PROBE: usize = PRESENCE + 0x18;
 const PRESENCE_STRIDE: usize = 0x28;
@@ -559,9 +559,17 @@ pub fn count_navy_hubs(memory: &impl Memory, navy: usize) -> Result<usize, &'sta
 pub fn navy_hubs_buffer(
     memory: &impl Memory,
     navy: usize,
-    mut out: engine_native_memory::walk::Buffer<'_, u32>,
+    out: engine_native_memory::walk::Buffer<'_, u32>,
 ) -> Result<usize, &'static str> {
     let array = Array::read(memory, at(navy, HUBS)?, 4).ok_or("navy supply hubs invalid")?;
+    navy_hubs_array_buffer(memory, array, out)
+}
+
+pub fn navy_hubs_array_buffer(
+    memory: &impl Memory,
+    array: Array,
+    mut out: engine_native_memory::walk::Buffer<'_, u32>,
+) -> Result<usize, &'static str> {
     let count = array.count as usize;
     out.ensure(count)?;
     if count != 0 && count <= out.len() {
@@ -731,6 +739,20 @@ const PRESENCE_ENTRY_LAYOUT: RecordLayout<'static> =
     RecordLayout::new(&PRESENCE_ENTRY_FIELDS, PRESENCE_STRIDE).expect("presence entry layout");
 
 impl PresenceMap {
+    pub fn from_bytes(raw: [u8; 17]) -> Result<Self, &'static str> {
+        let entries = u64::from_le_bytes(raw[0..8].try_into().unwrap()) as usize;
+        if entries == 0 {
+            return Err("presence map has no entries");
+        }
+        let mask = u32::try_from(i32::from_le_bytes(raw[12..16].try_into().unwrap()))
+            .map_err(|_| "presence map mask invalid")?;
+        let end = u32::from(raw[16])
+            .checked_add(1)
+            .and_then(|end| end.checked_add(mask))
+            .ok_or("presence map end overflow")?;
+        Ok(Self { entries, mask, end })
+    }
+
     pub fn read(memory: &impl Memory, navy: usize) -> Result<Self, &'static str> {
         let mut entries = [0; 8];
         let mut mask = [0; 4];

@@ -5,7 +5,7 @@ use content_reader_parser::{coverage::{Coverage, Gap}, parser::{Item, Unheld}, t
 use content_reader_script::{key_names::KeyNames, modifiers::{self, EquipmentBonus, Modifier, Modifiers, TargetedModifier}, native::{self, Shape}};
 use std::{collections::BTreeMap, io};
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LeaderTrait {
     pub token: String,
     pub modifiers: Modifiers,
@@ -207,7 +207,7 @@ fn read_trait(entry: &Item, fields: &[Item]) -> Result<LeaderTrait, String> {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LeaderTraits {
     definitions: Vec<(Token, LeaderTrait)>,
     files: Vec<usize>,
@@ -261,45 +261,54 @@ fn token_key(token: &Token) -> String {
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<(LeaderTraits, Vec<content_reader_parser::Diagnostic>)> {
-    let mut warnings = Vec::new();
-    let mut result = LeaderTraits::default();
-    let names = layers.key_names()?;
-    for path in script_files::paths(layers, "common/country_leader/", Some(".txt"))? {
-        result.coverage.next_file();
-        result.tokens.next_file();
-        let file = parse(&path.read(layers)?, &names);
-        warnings.extend(file.notes.iter().map(|note| {
-            (
-                content_reader_parser::DiagnosticKind::Misread,
-                format!("Leader traits in {path}: {note}."),
-            )
-        }));
-        for found in file.traits {
-            let token = Token::c_str(found.token.as_bytes());
-            let name = found.token.to_ascii_lowercase();
-            result.coverage.add(&name);
-            result.tokens.add(&token_key(&token));
-            result
-                .traits
-                .entry(name)
-                .or_insert(result.definitions.len());
-            result.definitions.push((token, found));
-            result.files.push(result.coverage.file());
-        }
-        if let Some(reason) = file.refused {
-            result.coverage.gap(&path.text(), reason.clone());
-            result.tokens.gap(&path.text(), reason.clone());
-            warnings.push((content_reader_parser::DiagnosticKind::Unsettled, format!(
-                "Leader traits unavailable in {path}: {reason}, so the rest of the file cannot be determined; refused traits: {}",
-                if file.refused_tokens.is_empty() {
-                    "none".to_owned()
-                } else {
-                    file.refused_tokens.join(", ")
+    let cached = layers.retained_product("leader-traits-v1", 1, &[], |layers| {
+        layers.cached_content("combat", "leader_traits", 1, |layers| {
+            let mut warnings = Vec::new();
+            let mut result = LeaderTraits::default();
+            let names = layers.key_names()?;
+            let paths = script_files::paths(layers, "common/country_leader/", Some(".txt"))?;
+            let parsed: Vec<io::Result<_>> = content_reader_layers::parallel::map(&paths, |path| {
+                Ok(parse(&path.read(layers)?, &names))
+            });
+            for (path, file) in paths.iter().zip(parsed) {
+                result.coverage.next_file();
+                result.tokens.next_file();
+                let file = file?;
+                warnings.extend(file.notes.iter().map(|note| {
+                    (
+                        content_reader_parser::DiagnosticKind::Misread,
+                        format!("Leader traits in {path}: {note}."),
+                    )
+                }));
+                for found in file.traits {
+                    let token = Token::c_str(found.token.as_bytes());
+                    let name = found.token.to_ascii_lowercase();
+                    result.coverage.add(&name);
+                    result.tokens.add(&token_key(&token));
+                    result
+                        .traits
+                        .entry(name)
+                        .or_insert(result.definitions.len());
+                    result.definitions.push((token, found));
+                    result.files.push(result.coverage.file());
                 }
-            )));
-        }
-    }
-    Ok((result, warnings))
+                if let Some(reason) = file.refused {
+                    result.coverage.gap(&path.text(), reason.clone());
+                    result.tokens.gap(&path.text(), reason.clone());
+                    warnings.push((content_reader_parser::DiagnosticKind::Unsettled, format!(
+                        "Leader traits unavailable in {path}: {reason}, so the rest of the file cannot be determined; refused traits: {}",
+                        if file.refused_tokens.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            file.refused_tokens.join(", ")
+                        }
+                    )));
+                }
+            }
+            Ok((result, warnings))
+        })
+    })?;
+    Ok(cached.as_ref().clone())
 }
 
 #[cfg(test)]

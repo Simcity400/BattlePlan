@@ -4,7 +4,7 @@ use engine_sites::Rva;
 const DISRUPTION: usize = 0xa8;
 const ATTACK_STAT: usize = 0x30;
 const DEFENCE_STAT: usize = 0x2f;
-const DEFAULT_SPEED: usize = 0x580;
+const DEFAULT_SPEED: usize = cair_wing::MAXIMUM_SPEED;
 const COMBAT_ATTACK: u32 = 0x6f;
 const COMBAT_DEFENCE: u32 = 0x70;
 
@@ -167,7 +167,7 @@ pub(super) fn read(
         .and_then(|at| at.checked_add(DEFENCE_STAT * 8))
         .and_then(|at| engine_native_memory::read(memory, at));
     inputs.speed = wing
-        .checked_add(DEFAULT_SPEED)
+        .checked_add(engine_sites::after_strength(DEFAULT_SPEED))
         .and_then(|at| engine_native_memory::read(memory, at));
     let accumulator = wing
         .checked_add(cair_wing::MODIFIERS)

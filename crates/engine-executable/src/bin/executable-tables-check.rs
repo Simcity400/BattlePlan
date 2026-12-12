@@ -1,13 +1,16 @@
 
-use engine_executable::{build::ExecutableIdentity, executable_tables};
+use engine_executable::{
+    build::{ExecutableIdentity, PINNED_BUILD},
+    executable_tables,
+};
 use std::{path::PathBuf, time::Instant};
 
 fn main() -> std::io::Result<()> {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     if arguments.first().is_some_and(|flag| flag == "--pin") && arguments.len() == 2 {
         let bytes = std::fs::read(PathBuf::from(&arguments[1]).join("hoi4.exe"))?;
-        if !ExecutableIdentity::of(&bytes).recognised() {
-            eprintln!("--pin needs the recognised build");
+        if !PINNED_BUILD.matches(&ExecutableIdentity::of(&bytes)) {
+            eprintln!("--pin needs the reference build {}", PINNED_BUILD.version);
             std::process::exit(2);
         }
         print!("{}", executable_tables::registry_identities_source(bytes)?);

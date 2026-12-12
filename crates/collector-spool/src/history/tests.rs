@@ -104,7 +104,7 @@ fn event_feed_history_seeds_sequence_generation_and_counts_from_retained_rows() 
             records.push(Record::Frame(frame));
         }
     }
-    let replay = Replay::from_records(recorder_derive::writers(), id.to_vec(), &[records]).unwrap();
+    let replay = replay::campaign::fixtures::written(recorder_derive::writers(), id.to_vec(), &[records]).unwrap();
     let expected = (
         Some(99),
         Some(2),
@@ -115,7 +115,7 @@ fn event_feed_history_seeds_sequence_generation_and_counts_from_retained_rows() 
         },
     );
     assert_eq!(event_feed_history(&replay).unwrap(), expected);
-    let reopened = Replay::open(replay.bytes().to_vec()).unwrap();
+    let reopened = Recorded::from_bytes(replay.bytes().to_vec(), id.to_vec()).unwrap();
     assert_eq!(event_feed_history(&reopened).unwrap(), expected);
 }
 
@@ -127,7 +127,7 @@ fn an_older_layout_recording_is_left_as_it_is_and_the_campaign_records_anew() {
     fs::create_dir_all(&root).unwrap();
     let session = session();
     let replay =
-        Replay::from_records(recorder_derive::writers(), id.into(), &[vec![Record::SessionStart(session.clone())]]).unwrap();
+        replay::campaign::fixtures::written(recorder_derive::writers(), id.into(), &[opened(session.clone())]).unwrap();
     let session = SessionStart { id: 2, ..session };
     let path = root.join(format!("{id}.battleplan"));
     let older = [b"H4RP".as_slice(), &94_u16.to_le_bytes(), id.as_bytes()].concat();
@@ -143,7 +143,7 @@ fn an_older_layout_recording_is_left_as_it_is_and_the_campaign_records_anew() {
     let mut prepared = PreparedCampaigns::load(&root, &session, |_| Ok(())).unwrap();
     assert!(prepared.take(id, &session).unwrap().1.is_some());
     drop(prepared);
-    let header = &replay.bytes()[..14 + id.len()];
+    let header = &replay.bytes()[..recording_format::header::HEADER_BYTES];
     fs::write(&path, [header, b"not a recording"].concat()).unwrap();
     let mut prepared = PreparedCampaigns::load(&root, &session, |_| Ok(())).unwrap();
     prepared.without_history(id);
@@ -161,7 +161,7 @@ fn a_campaigns_recording_is_found_by_its_header_whatever_its_name() {
     fs::create_dir_all(&root).unwrap();
     let session = session();
     let replay =
-        Replay::from_records(recorder_derive::writers(), id.into(), &[vec![Record::SessionStart(session.clone())]]).unwrap();
+        replay::campaign::fixtures::written(recorder_derive::writers(), id.into(), &[opened(session.clone())]).unwrap();
     let session = SessionStart { id: 2, ..session };
     let mut prepared = PreparedCampaigns::load(&root, &session, |_| Ok(())).unwrap();
     fs::write(root.join("Germany 1936.battleplan"), replay.bytes()).unwrap();
@@ -194,10 +194,10 @@ fn only_a_campaigns_own_unambiguous_unsaved_recording_stands_in_for_its_saved_on
     fs::create_dir_all(&root).unwrap();
     let session = session();
     let recording = |campaign: &str| {
-        Replay::from_records(
+        replay::campaign::fixtures::written(
             recorder_derive::writers(),
             campaign.into(),
-            &[vec![Record::SessionStart(session.clone())]],
+            &[opened(session.clone())],
         )
         .unwrap()
     };
@@ -240,7 +240,7 @@ fn only_a_campaigns_own_unambiguous_unsaved_recording_stands_in_for_its_saved_on
     let bytes = recording(other).bytes().to_vec();
     fs::write(
         &fresh,
-        &bytes[..bytes.len() - replay_columnar::envelope::FOOTER_BYTES],
+        &bytes[..recording_format::header::HEADER_BYTES],
     )
     .unwrap();
     let mut prepared = PreparedCampaigns::load(&root, &session, |_| Ok(())).unwrap();
@@ -248,6 +248,19 @@ fn only_a_campaigns_own_unambiguous_unsaved_recording_stands_in_for_its_saved_on
     let error = prepared.take(other, &session).err().unwrap().to_string();
     assert!(error.contains(&fresh.display().to_string()), "{error}");
     fs::remove_dir_all(&root).unwrap();
+}
+
+fn opened(session: SessionStart) -> Vec<Record> {
+    use replay_frame::branches::{BranchReason, BranchStart, Parentage};
+    let branch = BranchStart {
+        id: 1,
+        session: session.id,
+        loaded_hour: None,
+        first_hour: 100,
+        parent: Parentage::Unknown,
+        reason: BranchReason::SessionStart,
+    };
+    vec![Record::SessionStart(session), Record::BranchStart(branch)]
 }
 
 fn session() -> SessionStart {
@@ -326,7 +339,7 @@ fn completion_sequence_seed_keeps_finalized_keys_across_reattach_and_branches() 
     };
     let mut first = FrameEncoder::new();
     let mut second = FrameEncoder::new();
-    let replay = Replay::from_records(
+    let replay = replay::campaign::fixtures::written(
         recorder_derive::writers(),
         id.to_vec(),
         &[
@@ -344,7 +357,7 @@ fn completion_sequence_seed_keeps_finalized_keys_across_reattach_and_branches() 
     )
     .unwrap();
     assert_eq!(completion_sequence(&replay).unwrap(), 99);
-    let reopened = Replay::open(replay.bytes().to_vec()).unwrap();
+    let reopened = Recorded::from_bytes(replay.bytes().to_vec(), id.to_vec()).unwrap();
     assert_eq!(completion_sequence(&reopened).unwrap(), 99);
 }
 
@@ -392,7 +405,7 @@ fn resumed_politics_epoch_includes_observed_rows_when_coverage_is_unavailable() 
             true,
         )
         .unwrap();
-    let replay = Replay::from_records(
+    let replay = replay::campaign::fixtures::written(
         recorder_derive::writers(),
         b"politics-history".to_vec(),
         &[vec![
@@ -491,7 +504,7 @@ fn naval_sequence_prepares_every_retained_branch_before_resuming_same_process() 
                 }));
             }
         }
-        Replay::from_records(recorder_derive::writers(), campaign.as_bytes().to_vec(), &[records]).unwrap()
+        replay::campaign::fixtures::written(recorder_derive::writers(), campaign.as_bytes().to_vec(), &[records]).unwrap()
     };
     let retained = replay(id, &[(1, 10, &[3, 80]), (2, 5, &[7])]);
     assert_eq!(naval_result_sequence(&retained).unwrap(), 80);
@@ -646,7 +659,7 @@ fn market_and_other_event_ledger_sequences_restore_all_retained_prefixes_before_
                 },
             )
             .collect();
-        Replay::from_records(recorder_derive::writers(), campaign.as_bytes().to_vec(), &segments).unwrap()
+        replay::campaign::fixtures::written(recorder_derive::writers(), campaign.as_bytes().to_vec(), &segments).unwrap()
     };
     let retained = replay(id, &[(1, 10, 0, 5, 3, false), (2, 5, 80, 9, 0, true)]);
     assert!(retained.index.len() >= 2);
@@ -828,7 +841,7 @@ fn the_history_load_leaves_no_thread_it_started_running() {
         tables: tables.map(Into::into),
         metrics: Metrics::default(),
     };
-    let replay = Replay::from_records(
+    let replay = replay::campaign::fixtures::written(
         recorder_derive::writers(),
         campaign.into(),
         &[vec![

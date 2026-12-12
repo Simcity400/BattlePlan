@@ -213,6 +213,63 @@ impl WindowSurface {
     }
 }
 
+pub(crate) enum Acquire {
+    Frame(Acquired),
+    Skipped,
+    Occluded,
+    Lost,
+}
+
+pub(crate) struct Acquired {
+    texture: Option<wgpu::SurfaceTexture>,
+    pub(crate) view: wgpu::TextureView,
+    acquire: f32,
+}
+
+impl Acquired {
+    pub(crate) fn present(self, queue: &wgpu::Queue) -> Painted {
+        match self.texture {
+            Some(texture) => {
+                queue.present(texture);
+                crate::screen_count::readout::presented();
+                Painted { acquire: self.acquire, presented: true }
+            }
+            None => Painted { acquire: wait_for_display(), presented: false },
+        }
+    }
+}
+
+impl WindowSurface {
+    pub(crate) fn acquire(
+        &mut self,
+        state: &egui_wgpu::RenderState,
+        config: egui_wgpu::SurfaceConfig,
+        size: [u32; 2],
+    ) -> Result<Acquire, String> {
+        if skip_present() {
+            return Ok(unpresented_view(state, size).map_or(Acquire::Skipped, |view| Acquire::Frame(Acquired { texture: None, view, acquire: 0.0 })));
+        }
+        if self.configured != Some((size, config)) {
+            self.configure(state, size, config)?;
+        }
+        let waiting = std::time::Instant::now();
+        match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(texture) | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
+                let acquire = waiting.elapsed().as_secs_f32();
+                let view = texture.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                Ok(Acquire::Frame(Acquired { texture: Some(texture), view, acquire }))
+            }
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                self.configured = None;
+                Ok(Acquire::Skipped)
+            }
+            wgpu::CurrentSurfaceTexture::Lost => Ok(Acquire::Lost),
+            wgpu::CurrentSurfaceTexture::Occluded => Ok(Acquire::Occluded),
+            _ => Ok(Acquire::Skipped),
+        }
+    }
+}
+
 fn update_textures(state: &egui_wgpu::RenderState, textures_delta: &mut egui::TexturesDelta) {
     let mut renderer = state.renderer.write();
     for (id, deltas) in textures_delta.set.drain() {
@@ -285,7 +342,7 @@ fn encode(
 
 fn skip_present() -> bool {
     static SKIP: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| std::env::var_os("BATTLEPLAN_PERF_SKIP_MAP_PRESENT").or_else(|| std::env::var_os("HOI4_PERF_SKIP_MAP_PRESENT")).is_some());
+        std::sync::LazyLock::new(|| std::env::var_os("BATTLEPLAN_PERF_SKIP_MAP_PRESENT").is_some());
     *SKIP
 }
 
@@ -294,16 +351,9 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-fn paint_unpresented(
-    state: &egui_wgpu::RenderState,
-    size: [u32; 2],
-    pixels_per_point: f32,
-    clear_color: [f32; 4],
-    clipped_primitives: &[egui::ClippedPrimitive],
-    textures_delta: &mut egui::TexturesDelta,
-) -> f32 {
+fn unpresented_view(state: &egui_wgpu::RenderState, size: [u32; 2]) -> Option<wgpu::TextureView> {
     let size = [size[0].max(1), size[1].max(1)];
-    let view = UNPRESENTED.with_borrow_mut(|held| {
+    UNPRESENTED.with_borrow_mut(|held| {
         if !held.as_ref().is_some_and(|(_, at, format)| *at == size && *format == state.target_format) {
             let texture = state.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("unpresented map frame"),
@@ -318,9 +368,23 @@ fn paint_unpresented(
             *held = Some((texture.create_view(&wgpu::TextureViewDescriptor::default()), size, state.target_format));
         }
         held.as_ref().map(|(view, _, _)| view.clone())
-    });
-    let Some(view) = view else { return 0.0 };
-    draw(state, &view, size, pixels_per_point, clear_color, clipped_primitives, textures_delta);
+    })
+}
+
+fn paint_unpresented(
+    state: &egui_wgpu::RenderState,
+    size: [u32; 2],
+    pixels_per_point: f32,
+    clear_color: [f32; 4],
+    clipped_primitives: &[egui::ClippedPrimitive],
+    textures_delta: &mut egui::TexturesDelta,
+) -> f32 {
+    let Some(view) = unpresented_view(state, size) else { return 0.0 };
+    draw(state, &view, [size[0].max(1), size[1].max(1)], pixels_per_point, clear_color, clipped_primitives, textures_delta);
+    wait_for_display()
+}
+
+fn wait_for_display() -> f32 {
     let started = std::time::Instant::now();
     #[cfg(windows)]
     {
@@ -328,6 +392,7 @@ fn paint_unpresented(
         unsafe extern "system" {
             fn DwmFlush() -> i32;
         }
+        // SAFETY: DwmFlush takes no arguments and only blocks until the compositor's next frame.
         unsafe {
             DwmFlush();
         }

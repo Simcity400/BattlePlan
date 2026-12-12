@@ -2,7 +2,7 @@ use super::*;
 use engine_native_memory::country_identity::Country;
 use replay_data::event_feed_rows::decisions::{DecisionChange, Operation};
 
-pub(crate) struct PreparedOwner {
+pub struct PreparedOwner {
     source: Store,
     country: Country,
     identity: Option<native::CountryIdentity>,
@@ -27,10 +27,14 @@ impl PreparedOwner {
             source.generation = Some(generation);
             source.observing = true;
             source.registry_state = Some(state);
-            source.prepare_decisions(1).map_err(|_| OWNER_STORAGE)?;
-            source.prepare_delayed(1).map_err(|_| OWNER_STORAGE)?;
-            source.seed_prepared_decisions(generation);
-            source.seed_prepared_delayed(generation);
+            if work[OwnerRegistry::Decisions as usize] {
+                source.prepare_decisions(64).map_err(|_| OWNER_STORAGE)?;
+                source.seed_prepared_decisions(generation);
+            }
+            if work[OwnerRegistry::Delayed as usize] {
+                source.prepare_delayed(16).map_err(|_| OWNER_STORAGE)?;
+                source.seed_prepared_delayed(generation);
+            }
             let mut cuts = [None; 2];
             if work[OwnerRegistry::Decisions as usize] {
                 cuts[OwnerRegistry::Decisions as usize] = Cut::take();
@@ -240,6 +244,37 @@ impl Store {
     }
     pub(crate) fn prepare_owner_demand(&mut self, plan: &PreparedOwner) -> [usize; 3] {
         self.prepare_owner_budget(plan, self.owner_control_demand(plan.country))
+    }
+    pub(crate) fn prepare_owner_demand_fits(&mut self, plan: &PreparedOwner) -> bool {
+        let demand = self.prepare_owner_demand(plan);
+        let space = demand[0] <= self.capacity()
+            && demand[1] <= self.script_tokens.len()
+            && demand[2] <= self.script_scopes.len();
+        if !space {
+            return false;
+        }
+        if plan.work[OwnerRegistry::Delayed as usize]
+            && self.prepared_delayed_demand(
+                &plan.source,
+                plan.country,
+                plan.completed(OwnerRegistry::Delayed as usize),
+            ) > self.delayed.capacity()
+        {
+            return false;
+        }
+        if plan.work[OwnerRegistry::Decisions as usize] {
+            let decisions = self.prepared_decision_demand(
+                &plan.source,
+                plan.completed(OwnerRegistry::Decisions as usize),
+            );
+            let decision_owners = self.decisions.owner_demand_for(plan.country.pointer);
+            if decisions > self.decisions.capacity()
+                || decision_owners > self.decisions.owner_capacity()
+            {
+                return false;
+            }
+        }
+        true
     }
     fn prepare_owner_budget(&mut self, plan: &PreparedOwner, controls: usize) -> [usize; 3] {
         let mut entries = 0_usize;

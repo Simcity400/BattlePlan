@@ -67,7 +67,7 @@ fn a_helper_thread_credits_its_reads_to_the_recording_caller() {
     assert!(inputs.keys().any(|key| *key == Key::ClockSeed));
     assert_eq!(inputs.tables().collect::<Vec<_>>(), [TableId::Countries]);
     let ((), carried) = handoff().run(|| read(Key::ClockSeed, &7_u64));
-    assert!(carried.inputs.is_none() && carried.views.is_empty());
+    assert!(carried.inputs.is_none() && carried.reads.views.is_empty());
 }
 
 #[derive(Clone, Copy)]
@@ -316,9 +316,11 @@ fn has_war_records_clock_only_when_scanning_relations() {
             "hour {hour}, relation scan {scans}"
         );
         assert_eq!(
-            inputs
-                .keys()
-                .any(|key| matches!(key, Key::Table(TableId::WarRelations))),
+            inputs.keys().any(|key| match key {
+                Key::Table(table) | Key::Fields(table, _) => *table == TableId::WarRelations,
+                Key::Rows(read) => read.table == TableId::WarRelations,
+                _ => false,
+            }),
             scans,
             "hour {hour}, relation scan {scans}"
         );
@@ -418,7 +420,7 @@ fn ruling_party_invalidates_only_when_its_canonical_slots_answer_changes() {
             inputs.keys().collect::<Vec<_>>(),
             [&Key::World(Query::RulingParty(1))]
         );
-        let mut second = first.clone();
+        let mut second = first;
         second.hour += 1;
         set::<tables::Politics>(
             &mut second,
@@ -704,127 +706,6 @@ fn check_mode_reports_a_dependence_that_misses_a_read() {
         confirm(&mut inputs.clone(), &second, Some(&since))
     }));
     assert!(failed.is_err());
-}
-
-#[test]
-fn a_block_read_by_its_changes_confirms_through_changed_and_quiet_hours() {
-    use replay::campaign::BlockChange;
-    let state = |hour: Hour| State {
-        power: i64::from(hour),
-        flag: if hour < 10 { 1 } else { 2 },
-        war_end: 0,
-        ..BASE
-    };
-    let replay =
-        crate::test_fixtures::replay((1..=30).map(|hour| frame(hour, state(hour))).collect());
-    let index = &replay.index[0];
-    let watched = [
-        TableFields::named(TableId::Countries, &["canonical_slot", "tag"]).unwrap(),
-        TableFields::named(TableId::CountryLinks, &["canonical_slot"]).unwrap(),
-        TableFields::named(TableId::LexicalTokens, &["literal"]).unwrap(),
-        TableFields::named(TableId::ScriptFlags, &["value"]).unwrap(),
-        TableFields::named(TableId::PoliticalParties, &["is_ruling", "token"]).unwrap(),
-        TableFields::named(TableId::CompletedFocuses, &["token"]).unwrap(),
-        TableFields::named(TableId::WarRelations, &["start_hour", "end_hour"]).unwrap(),
-        TableFields::keys(TableId::Provinces),
-        TableFields::keys(TableId::States),
-    ];
-    let tables: Vec<TableId> = watched.iter().map(|watch| watch.table).collect();
-    let mut alone = std::collections::BTreeMap::new();
-    replay
-        .read_block_alone(
-            index,
-            &tables,
-            |_, frame| {
-                alone.insert(frame.hour, evaluate(frame).0);
-                Ok(())
-            },
-            || Ok(()),
-        )
-        .unwrap();
-    for checking in [false, true] {
-        let run = || {
-            let mut held: Option<(String, Inputs)> = None;
-            let (mut visited, mut evaluated, mut rereads) = (Vec::new(), 0, 0);
-            let mut last = None;
-            let mut held_frame: Option<DecodedFrame> = None;
-            replay
-                .read_block_changes(
-                    index,
-                    &watched,
-                    |change| {
-                        match change {
-                            BlockChange::Changed {
-                                frame,
-                                tables: changed,
-                                rebuilt,
-                            } => {
-                                visited.push(frame.hour);
-                                let block = BlockTables::new(&watched, changed, rebuilt);
-                                let since = Since::hour_before(frame, &block);
-                                let reused = held.as_mut().is_some_and(|(_, inputs)| {
-                                    let (confirmed, read) = confirm(inputs, frame, since.as_ref());
-                                    rereads += read;
-                                    confirmed
-                                });
-                                if !reused {
-                                    evaluated += 1;
-                                    held = Some(evaluate(frame));
-                                }
-                                assert_eq!(held.as_ref().unwrap().0, alone[&frame.hour]);
-                                last = Some(frame.hour);
-                                held_frame = Some(frame.clone());
-                            }
-                            BlockChange::Quiet(quiet) => {
-                                let quiet_tables =
-                                    QuietTables::new(&watched, quiet, quiet.hours().len());
-                                let since = Since::span(
-                                    1,
-                                    last.unwrap(),
-                                    quiet.last(),
-                                    held_frame.as_ref(),
-                                    &quiet_tables,
-                                );
-                                let (value, inputs) = held.as_mut().unwrap();
-                                assert!(inputs.advance(&since), "quiet {:?}", quiet.hours());
-                                for hour in quiet.hours() {
-                                    assert_eq!(*value, alone[hour]);
-                                }
-                                last = Some(quiet.last());
-                            }
-                        }
-                        Ok(())
-                    },
-                    || Ok(()),
-                )
-                .unwrap();
-            (visited, evaluated, rereads)
-        };
-        let (visited, evaluated, rereads) = if checking { run() } else { reusing(run) };
-        assert_eq!(visited, [1, 10]);
-        assert_eq!(evaluated, 2, "the first hour, and the flag's change");
-        if !checking {
-            assert_eq!(rereads, 1, "the flag alone is read again");
-        }
-    }
-}
-
-#[test]
-fn block_changes_name_what_may_have_changed() {
-    let watched = [TableFields::named(TableId::Countries, &["tag"]).unwrap()];
-    let tag = TableRead::fields(TableId::Countries, &["tag"]);
-    let power = TableRead::fields(TableId::Countries, &["political_power_raw"]);
-    let flags = TableRead::keys(TableId::ScriptFlags);
-    let frame = crate::test_fixtures::source(1, 10, None);
-    let changed = |changed: &[TableId], rebuilt: &[TableId], read: &TableRead| {
-        let block = BlockTables::new(&watched, changed, rebuilt);
-        Since::hour_before(&frame, &block).unwrap().changed(read)
-    };
-    assert!(!changed(&[], &[TableId::Countries], &tag));
-    assert!(changed(&[], &[TableId::Countries], &power));
-    assert!(changed(&[TableId::Countries], &[TableId::Countries], &tag));
-    assert!(changed(&[], &[TableId::ScriptFlags], &flags));
-    assert!(!changed(&[], &[], &flags));
 }
 
 fn rich_frame() -> DecodedFrame {

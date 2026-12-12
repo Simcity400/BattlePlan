@@ -4,7 +4,7 @@ use serde_json::json;
 use std::{ffi::OsString, path::Path};
 
 pub(crate) const USAGE: &str =
-    "recorder commands <recording.battleplan|recording.h4col> [--branch <id>] [--events]";
+    "battleplan-cli dev commands <recording.battleplan> [--branch <id>] [--events]";
 
 pub(crate) fn command(args: Vec<OsString>) -> Result<(), String> {
     let Some(path) = args.first() else {
@@ -28,7 +28,7 @@ pub(crate) fn command(args: Vec<OsString>) -> Result<(), String> {
         }
     }
     let replay =
-        replay::campaign::commands::open_path(Path::new(path)).map_err(|error| error.to_string())?;
+        replay::campaign::recorded::Recorded::open_path_cli(Path::new(path)).map_err(|error| error.to_string())?;
     let branches: Vec<_> = replay
         .branches
         .iter()
@@ -46,7 +46,7 @@ pub(crate) fn command(args: Vec<OsString>) -> Result<(), String> {
             json!({ "branch": branch, "metric": "player-issued synchronized gameplay orders per observed unpaused real minute", "analysis": analysis, "origin_scope": "APM counts player-issued gameplay orders during unpaused play. Paused orders are separate counts and paused time is excluded. AI-country orders and automatic maintenance are excluded. Autonomous execution of a battle plan adds no player orders. Exact APM requires complete provenance; confirmed_orders_per_minute remains available with ambiguous kinds listed separately. Missing capture coverage withholds both rates. Local camera and keyboard activity are not replicated." })
         );
         if events {
-            for control in &replay.controls {
+            for control in replay.controls.iter() {
                 if let ControlRecord::PlayerCommands { session, packet } = control {
                     if packet.branch != branch {
                         continue;
@@ -54,7 +54,7 @@ pub(crate) fn command(args: Vec<OsString>) -> Result<(), String> {
                     let batch = packet.unpack().map_err(|error| error.to_string())?;
                     println!(
                         "{}",
-                        json!({ "session": session, "branch": branch, "world": packet.world, "capture": packet.capture, "packet": packet.ordinal, "lost": packet.lost, "kinds": batch.kinds, "actors": batch.actors, "departures": batch.departures, "events": batch.events, "coverage": batch.spans })
+                        json!({ "session": session, "branch": branch, "world": packet.world, "capture": packet.capture, "packet": packet.ordinal, "lost": packet.lost, "kinds": batch.kinds, "actors": batch.actors, "departures": batch.departures, "events": batch.events, "coverage": batch.spans, "clock": batch.clock })
                     );
                 }
             }

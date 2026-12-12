@@ -1,0 +1,27 @@
+# 0307. Flag artwork and names
+
+Flag and shield artwork chosen from the recording's atlases, and the content names and presentation bound to the observation.
+
+## Keep flag choices with the recorded content
+
+During preparation, independently choose the first decodable candidate in each of the recorded content's normal, medium and small flag atlases. Missing or engine-rejected files fall through, including an unknown candidate tail when an earlier known candidate works. A name the reader cannot safely resolve under its flag folder stops the search. Retain the authored key's spelling and allow relative folders within the atlas. Distinguish truncated files the app refuses from headers the game's decoder also refuses. A read error refuses the artwork by name without withholding a recording hour. Preparation workers share the claimed result of each candidate chain and retain file decodability without pixels.
+
+Draw the recorded choice through the request's admitted visual mods, using the flag dimensions from that presentation's graphics defines. Each atlas retains its own chosen key. The medium product can fall through to the normal atlas when medium artwork is missing. A broken replacement or one that hides otherwise drawable recorded art restarts the affected search through the recording's layers and cell dimensions. Attribute the refusal to the visual mod on each affected reply. Engine-skipped files and an ordinary size substitution remain corpus findings. Deduplicate decoder findings within a search and preserve other choices' refusal reasons even if a shared file was already decoded.
+
+A shield comes from the content declaration of the top bar's flag button. Its descriptor determines the flag set. Try the visual mods' whole shield choice, including a draw to catch effects that load without rendering. If that fails, reselect from the recording's own top bar and draw the recorded shield with its own layers, flags and dimensions. Avoid retaining diagnostics from an abandoned attempt except for the named fallback. The panel's app styling scales the overlay coverage to its center, using a window a quarter of its shorter side to remove broad edge shading while preserving the fine texture and original color. The shield variant keeps the authored overlay.
+
+Bind caches to one presentation and catalogue, including shield refusals. Resolve the cancellable mount and do decoding and rendering outside the state lock so concurrent calls can use held contexts. Read each file once per combination of effective layer stack, atlas set, path and decode cell. Draw a batch when possible and try its flags individually if the renderer refuses the batch, so one failure does not suppress other artwork. Keep the single flag's refusal, and report an empty batch's refusal unchanged. Image cache identities include the asset name and decoded pixel digest so different visual modifications to the same asset stay distinct.
+
+[Flag products and fixtures](../../crates/dashboard-base/src/world/country_flags.rs)
+
+## Bind dashboard names and presentation to the observation
+
+Use the recording's content definitions and dated naming operands. A resource declaration keeps its identity by recorded index, even if a mod repeats its token. Keep named parts of an artwork reply when its description or thumbnail is missing. Modifier formats and localisation carry the viewer's language when available. Production names and art come from the variant and organisation at the reply's hour. A shared image can appear once while several variants point to it. Naval yards use the recorded ship name first, then a name rebuilt from recorded operands and content, then its design or class when no name resolves.
+
+Flag sizes select their own authored atlas. The full, medium and small atlases search the corresponding normal, medium and small paths. The shield follows the game's authored top-bar treatment. The panel style keeps the shield's texture while evening the broad edge shading. Aircraft catalogue entries distinguish named aircraft candidates, bare meshes with no attached states or animation, and references whose descriptors were never registered. An unrestricted catalogue includes each of those entries with its provenance. Views that look up recorded art keep distinct designs that happen to share a name.
+
+The map stores scoped overrides and resolves omitted choices through parent settings. Audio retains fractional volume values and only the focused map plays them. Hidden counters remain available to hover and selection. The recording's mod list retains both recorded identity and display name. Auxiliary style runs carry the country's flag and style across observed hours so a replay position can look them up directly.
+
+Leader history follows the recorded holder and dates command, training and the start evidence of each combat. The selector's last reply can carry its last observed name and owner. Dated expenditure and political names use the naming operands at the relevant payment or observation. Law, subject and idea labels resolve through content and keep known identity separate from unknown entitlement or missing metadata.
+
+[Resource identities](../../crates/dashboard-base/src/products/resources.rs) · [Map settings types](../../crates/dashboard-core/src/map_display.rs) · [Flag choices](../../crates/dashboard-base/src/world/country_flags.rs) · [Leader career](../../crates/native-land/src/leader_career.rs)

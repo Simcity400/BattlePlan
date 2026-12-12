@@ -561,7 +561,25 @@ fn walk_available_equipment_buffer(
                     .checked_add(roster.count - kept as u32)
                     .ok_or("equipment roster count overflow")?;
                 const SPAN: usize = 64;
+                const IDENTITY_FIELDS: [engine_native_memory::memory::RecordField; 1] =
+                    [engine_native_memory::memory::RecordField {
+                        source_offset: 0,
+                        destination_offset: 0,
+                        len: 16,
+                    }];
+                const IDENTITY_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
+                    match engine_native_memory::memory::RecordLayout::new(&IDENTITY_FIELDS, 16) {
+                        Some(layout) => layout,
+                        None => unreachable!(),
+                    };
+                let expected_vtable = engine_sites::at(
+                    base,
+                    engine_native_parts::equipment_variant_identity::VTABLE_RVA,
+                )
+                .ok_or("variant module address overflow")?;
                 let mut pointers = [0_u8; SPAN * 8];
+                let mut ptrs = [0_usize; SPAN];
+                let mut headers = [0_u8; SPAN * 16];
                 for first in (0..kept).step_by(SPAN) {
                     let count = (kept - first).min(SPAN);
                     let at = roster
@@ -576,11 +594,26 @@ fn walk_available_equipment_buffer(
                                 .ok()
                                 .filter(|pointer| *pointer != 0)
                                 .ok_or("equipment roster pointer null")?;
+                        ptrs[index] = pointer;
+                    }
+                    let copied = memory.copy_records(
+                        engine_native_memory::memory::RecordSources::Pointers(&ptrs[..count]),
+                        &IDENTITY_LAYOUT,
+                        &mut headers[..count * 16],
+                    );
+                    if copied < count {
+                        return Err("variant identity unreadable");
+                    }
+                    for (index, raw) in headers[..count * 16].chunks_exact(16).enumerate() {
+                        let header: [u8; 16] = raw.try_into().unwrap();
                         output[len] = AvailableEquipmentRow {
                             country: country.id,
                             roster_kind,
                             ordinal: (first + index) as u32,
-                            variant: engine_native_parts::equipment_variant_identity::identity(memory, base, pointer)?,
+                            variant: engine_native_parts::equipment_variant_identity::identity_from_header(
+                                expected_vtable,
+                                header,
+                            )?,
                         };
                         len += 1;
                     }
@@ -1123,6 +1156,22 @@ mod tests {
         assert_eq!(walk_first(&bytes, None).unwrap().max_factories, 150);
         clear_type_maximum(&mut bytes, engine_native_parts::cequipment_type::MAX_MIL_FACTORIES);
         assert_eq!(walk_first(&bytes, None).unwrap().max_factories, 99);
+        engine_sites::with_postern_1_20_2(|| {
+            use engine_native_parts::cequipment_type as ty;
+            let mut shifted = bytes.clone();
+            shifted.resize(shifted.len() + 8, 0);
+            put(&mut shifted, VARIANT + cequipment_variant::DEFINITION, &[0; 8]);
+            put(
+                &mut shifted,
+                VARIANT + cequipment_variant::DEFINITION + 8,
+                &(EQUIPMENT as u64).to_le_bytes(),
+            );
+            let start = EQUIPMENT + ty::ARCHETYPE - BASE;
+            let end = EQUIPMENT + ty::MAX_NAV_FACTORIES + 8 - BASE;
+            shifted.copy_within(start..end, start + 8);
+            put(&mut shifted, archetype + ty::MAX_MIL_FACTORIES + 8, &[67, 0, 0, 0, 1]);
+            assert_eq!(walk_first(&shifted, None).unwrap().max_factories, 67);
+        });
         put(
             &mut bytes,
             archetype + engine_native_parts::cequipment_type::MAX_MIL_FACTORIES + 4,

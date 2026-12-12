@@ -25,9 +25,12 @@ mod packs;
 use packs::ORDINARY_TABLES;
 pub(crate) use packs::{
     CharacterInputRoles, CharacterInputsRequest, FinalInputsReport, FinalInputsRequest, GatedPacks,
-    LatePacks, NavalMissionLoan, NaviesBegin, ORDINARY_PARTS, OrdinaryPacks, OrdinaryPart,
+    LatePacks, NavalMissionLoan, NaviesBegin, ORDINARY_PARTS, OrdinaryMapAux, OrdinaryMapExtra,
+    OrdinaryPacks,
+    OrdinaryPart,
     ProductionDailyPacks, RaidLaunchPacks, RaidStatePacks, RaidStateStores, RaidTargetPacks,
-    ScoresRailsParts, SlowPacks, SlowStores, StabilityPacks, WarOverviewPacks,
+    ScoresRailsParts, SlowLaneA, SlowLaneB, SlowLaneC, SlowPacks, SlowStores, StabilityPacks,
+    WarOverviewPacks,
 };
 pub(crate) use production::registry::Registry;
 
@@ -54,7 +57,7 @@ macro_rules! spool_inputs {
         $captured.table_inputs($conversion.projection.as_deref_mut())
     };
     (combat_log, $captured:expr, $conversion:expr) => {
-        $captured.table_inputs()
+        $captured.table_inputs($conversion.projection.as_deref_mut())
     };
     (group_counters, $captured:expr, $conversion:expr, $owner:expr, $hour:expr) => {
         $captured.table_inputs($conversion.projection.as_deref_mut())
@@ -637,6 +640,14 @@ impl ParkedPacks {
     }
 }
 
+/// # Safety
+/// `slot` must be valid for writes of `T` and hold no value that needs dropping.
+#[inline(never)]
+unsafe fn park_pack<T>(slot: *mut T, field: &mut T, vacant: impl FnOnce() -> T) {
+    // SAFETY: as this function's own contract.
+    unsafe { slot.write(std::mem::replace(field, vacant())) };
+}
+
 impl Captured {
             #[cfg(any(test, feature = "test-support"))]
             pub fn set_intel_shadow_fixture(&mut self, value: i64) {
@@ -836,6 +847,7 @@ impl Captured {
             }
             pub fn release_transient(&mut self) {
                 self.air_histories.release_transient();
+                self.combat_log.release_transient();
                 self.economy.release_daily();
                 self.governance.release_transient();
                 self.industrial_organisations.release_daily();
@@ -861,8 +873,11 @@ impl Captured {
                         // SAFETY: `ptr` points to uniquely owned writable `ParkedPacks` storage,
                         // and each field is written exactly once before `assume_init`.
                         unsafe {
-                            std::ptr::addr_of_mut!((*ptr).$field)
-                                .write(std::mem::replace(&mut self.$field, $vacant));
+                            park_pack(
+                                std::ptr::addr_of_mut!((*ptr).$field),
+                                &mut self.$field,
+                                || $vacant,
+                            );
                         }
                     };
                 }
@@ -1365,36 +1380,36 @@ use collector_weather::weather;
 
 packs!(
     pub air @helper,
-    pub air_relations,
-    pub air_histories,
+    pub air_relations @helper,
+    pub air_histories @helper,
     pub(crate) army_icon_inputs @helper,
     pub(crate) naval_counters @helper,
-    pub railway_guns,
-    pub(crate) active_abilities,
-    pub country_counters,
-    pub game_score,
+    pub railway_guns @helper,
+    pub(crate) active_abilities @helper,
+    pub country_counters @helper,
+    pub game_score @helper,
     pub(crate) group_counters,
-    pub saved_event_targets,
+    pub saved_event_targets @helper,
     pub(crate) battle_sounds,
     pub equipment_destruction,
-    pub naval_result_sources,
+    pub naval_result_sources @helper,
     pub experience_gains,
     pub event_feed,
     pub air_losses,
-    pub air_records,
+    pub air_records @helper,
     pub building_bombing,
     pub combat_engagement_refreshes,
     pub nuclear_strikes,
-    pub market,
+    pub market @helper,
     pub leader_paths,
     pub country_appearance @helper_appearance,
     pub ship_models,
     pub province_unit_order @helper,
     pub(crate) naval_bases @helper,
-    pub(crate) map_facilities,
+    pub(crate) map_facilities @helper,
     pub naval_combat_sources @helper,
     pub character_portraits @helper_cached,
-    pub leader_portraits,
+    pub leader_portraits @helper,
     pub(crate) supply_trains @helper,
     pub characters @helper_cached,
     pub combat_progress @helper,
@@ -1403,8 +1418,8 @@ packs!(
     pub(crate) naval_result_details @helper,
     pub construction @helper,
     pub division_presentation @helper_exclusive,
-    pub(crate) division_model_inputs,
-    pub(crate) division_templates,
+    pub(crate) division_model_inputs @helper,
+    pub(crate) division_templates @helper,
     pub(crate) economy @helper,
     pub fog @helper,
     pub governance @helper,
@@ -1415,37 +1430,37 @@ packs!(
     pub map_names,
     pub naval_history @helper,
     pub production @helper,
-    pub projects,
+    pub projects @helper,
     pub(crate) plans,
     pub session,
-    pub state_flags,
+    pub state_flags @helper,
     pub visibility @helper,
     pub(crate) raid_target_statuses @helper,
-    pub(crate) raid_state_inputs,
-    pub(crate) resource_map,
-    pub(crate) raid_launch_inputs,
+    pub(crate) raid_state_inputs @helper,
+    pub(crate) resource_map @helper,
+    pub(crate) raid_launch_inputs @helper,
     pub(crate) slice_reads,
-    pub(crate) faction_theatres,
-    pub model_inputs,
+    pub(crate) faction_theatres @helper,
+    pub model_inputs @helper,
     pub(crate) modifier_definitions,
     pub hired_advisors @helper,
     pub character_inputs @helper,
-    pub logistics,
-    pub(crate) combat_log,
-    pub(crate) division_counts,
-    pub(crate) country_factories,
-    pub(crate) state_building_inputs,
-    pub war_overview,
+    pub logistics @helper,
+    pub(crate) combat_log @helper,
+    pub(crate) division_counts @helper,
+    pub(crate) country_factories @helper,
+    pub(crate) state_building_inputs @helper,
+    pub war_overview @helper,
     pub(crate) industrial_organisations @helper,
     pub(crate) production_modifiers @helper,
     pub line_output,
-    pub politics,
+    pub politics @helper,
     pub peace_settlements,
     pub peace_bids,
     pub land_events,
     pub construction_ic,
-    pub country_stability,
-    pub(crate) new_divisions,
+    pub country_stability @helper,
+    pub(crate) new_divisions @helper,
     pub(crate) country_tactic_unlocks @helper,
     pub weather @helper,
     pub(crate) naval_mission_inputs @helper
@@ -1797,6 +1812,14 @@ impl Captured {
         &self,
     ) -> Option<Result<replay_data::rows::ReservedCountryIntelSample, &'static str>> {
         self.intel.country_intel_sample()
+    }
+
+    pub fn intel_retry_blocked(&self, table: TableId) -> bool {
+        match table {
+            TableId::OperativeMemberships => !self.intel.operative_storage_truncated(),
+            TableId::AgencyUpgradeLevels => !self.intel.agency_upgrade_storage_truncated(),
+            _ => false,
+        }
     }
 
     pub(crate) fn take_combat_progress(&mut self) -> combat_progress::Captured {
@@ -2177,6 +2200,7 @@ impl Captured {
         fingerprints: Box<collector_certificates::slicing::SliceFingerprints>,
     ) -> crate::acquisition_jobs::ResearchRequest {
         crate::acquisition_jobs::ResearchRequest {
+            workers: Default::default(),
             fingerprints,
             countries: engine_allocation::SharedBox::clone(countries),
             context: governance::CaptureContext {
@@ -2476,6 +2500,7 @@ impl Captured {
             self.supply_trains_report = None;
         }
         crate::acquisition_jobs::SupplyTrainsRequest {
+            workers: Default::default(),
             countries: engine_allocation::SharedBox::clone(countries),
             context: supply_trains::CaptureContext {
                 base,
@@ -2485,6 +2510,8 @@ impl Captured {
             },
             part,
             nodes: self.supply_trains.take_part(part),
+            nodes_aux: (part == 0 && supply_trains::NODE_PARTS > 1)
+                .then(|| self.supply_trains.take_part(1)),
             trains: (part == 0).then(|| self.supply_trains.take_trains()),
             slice: (part == 0).then(|| supply_trains::Slice {
                 selection: self.supply_trains.take_selection(),
@@ -2517,6 +2544,9 @@ impl Captured {
             *total = total.saturating_add(cost);
         }
         self.supply_trains.restore_part(request.part, request.nodes);
+        if let Some(aux) = request.nodes_aux.take() {
+            self.supply_trains.restore_part(1, aux);
+        }
         if let Some(trains) = request.trains.take() {
             self.supply_trains.restore_trains(trains);
         }
@@ -3039,6 +3069,7 @@ impl Captured {
         let part = captured.take_variables();
         (
             crate::acquisition_jobs::IntelResidualRequest {
+                workers: Default::default(),
                 countries: engine_allocation::SharedBox::clone(countries),
                 context,
                 captured,
@@ -3046,6 +3077,7 @@ impl Captured {
                 aux_lent: false,
             },
             crate::acquisition_jobs::ScriptVariablesRequest {
+                workers: Default::default(),
                 countries: engine_allocation::SharedBox::clone(countries),
                 context,
                 part,
@@ -3209,6 +3241,39 @@ impl Captured {
         &mut self.economy
     }
 
+    pub(crate) fn take_fuel_demand_request(
+        &mut self,
+        countries: &engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+        base: usize,
+        state: usize,
+        hour: i32,
+    ) -> crate::acquisition_jobs::FuelDemandRequest {
+        self.economy.demand_pre_captured = true;
+        crate::acquisition_jobs::FuelDemandRequest {
+            workers: Default::default(),
+            countries: engine_allocation::SharedBox::clone(countries),
+            base,
+            game_state: state,
+            hour,
+            demand: self.economy.take_demand(),
+        }
+    }
+
+    pub(crate) fn restore_fuel_demand_request(
+        &mut self,
+        mut request: crate::acquisition_jobs::FuelDemandRequest,
+        ticks: u64,
+        failure: Option<&'static str>,
+    ) {
+        if let Some(reason) = failure {
+            request.demand.fail_capture(request.hour, reason);
+        }
+        self.economy.restore_demand(request.demand);
+        self.economy.demand_pre_captured = false;
+        self.overhead[TableId::CountryFuel.index()] =
+            self.overhead[TableId::CountryFuel.index()].saturating_add(ticks);
+    }
+
     pub(crate) fn capitulation_pilot(&mut self) -> &mut intel::Captured {
         &mut self.intel
     }
@@ -3339,7 +3404,7 @@ impl Captured {
     #[cfg(test)]
     pub(crate) fn capture_tables_all(
         &mut self,
-        memory: &impl Memory,
+        memory: &engine_native_memory::test_memory::TestMemory<'_>,
         base: usize,
         game_state: usize,
         current_hour: i32,
@@ -3434,7 +3499,7 @@ impl Captured {
     #[cfg(test)]
     pub(crate) fn capture(
         &mut self,
-        memory: &impl Memory,
+        memory: &engine_native_memory::test_memory::TestMemory<'_>,
         base: usize,
         game_state: usize,
         current_hour: i32,

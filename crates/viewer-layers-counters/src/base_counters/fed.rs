@@ -1,6 +1,6 @@
 
 use super::{BaseCounters, TABLES};
-use viewer_layer_core::{layers::{Carried, Settling, Fed as Products, Inputs, Layer, Published, View}, playhead_host::mirror::{Mirror, Mirrors}};
+use viewer_layer_core::{layers::{Carried, Settling, Fed as Products, Inputs, Layer, Published, Upstream, View}, playhead_host::mirror::{Mirror, Mirrors}};
 use playhead::Step;
 use replay_data::{Hour, rows::TableId};
 use std::{
@@ -229,7 +229,7 @@ impl Layer for BaseCountersFed {
             let (jobs, receive) = mpsc::channel();
             let (send, made) = viewer_runtime::landed::channel();
             thread::Builder::new().name("base counters".into()).spawn(move || {
-                viewer_runtime::worker_priority::background_priority();
+                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
                 run(receive, send)
             })?;
             (self.jobs, self.made) = (Some(jobs), Some(made));
@@ -267,8 +267,7 @@ impl Layer for BaseCountersFed {
         self.waiting.retain(|step| kept.is_some_and(|kept| step.last() <= kept));
     }
 
-    fn settle(&mut self, _mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        let whole = settling.waits();
+    fn ask(&mut self, _mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<bool> {
         self.exchange(false);
         let applied = self.products.applied_hour();
         let mut steps = Vec::new();
@@ -279,8 +278,18 @@ impl Layer for BaseCountersFed {
         if !steps.is_empty() || given.is_some() {
             self.send(Job::Frame { epoch: self.epoch, stamp: applied, steps, given });
         }
-        self.exchange(whole);
+        Ok(!self.products.arrived())
+    }
+
+    fn join(&mut self, _mirrors: &Mirrors, _upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
+        self.exchange(settling.waits());
         Ok(())
+    }
+
+    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
+        let upstream = Upstream::new(&[]);
+        self.ask(mirrors, &upstream)?;
+        self.join(mirrors, &upstream, settling)
     }
 
 

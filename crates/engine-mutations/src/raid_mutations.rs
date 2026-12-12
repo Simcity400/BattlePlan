@@ -314,6 +314,16 @@ pub fn daily_unchanged(
     air: usize,
     pairs: usize,
 ) -> Option<u64> {
+    daily_certify(memory, module, air, pairs, |_, _| false)
+}
+
+pub fn daily_certify(
+    memory: &impl engine_native_memory::Memory,
+    module: usize,
+    air: usize,
+    pairs: usize,
+    mut on_change: impl FnMut(usize, u32) -> bool,
+) -> Option<u64> {
     use engine_native_memory::{
         cpdx_array::Array,
         memory::{RecordField, RecordLayout, RecordSources},
@@ -414,25 +424,31 @@ pub fn daily_unchanged(
     let mut base_records = [0_u8; BATCH * 24];
 
     let mut pair_ptrs = [0_usize; PENDING];
+    let mut pair_bases = [0_usize; PENDING];
     let mut pair_containers = [Array { data: 0, count: 0 }; PENDING];
     let mut pair_bytes = [0_u8; PENDING * 16];
     let mut pair_len = 0_usize;
 
     let mut elem_ptrs = [0_usize; PENDING];
+    let mut elem_bases = [0_usize; PENDING];
+    let mut elem_raw = [0_u32; PENDING];
     let mut expected = [0_i64; PENDING];
     let mut is_own = [false; PENDING];
     let mut container_bytes = [0_u8; PENDING * 8];
-    let mut container_ptrs = [0_usize; PENDING];
+    let mut container_ptrs = [usize::default(); PENDING];
     let mut cap_bytes = [0_u8; PENDING * 8];
     let mut check_len = 0_usize;
 
     let flush_checks = |check_len: &mut usize,
                         elem_ptrs: &[usize; PENDING],
+                        elem_bases: &[usize; PENDING],
+                        elem_raw: &[u32; PENDING],
                         expected: &[i64; PENDING],
                         is_own: &[bool; PENDING],
                         container_bytes: &mut [u8; PENDING * 8],
                         container_ptrs: &mut [usize; PENDING],
-                        cap_bytes: &mut [u8; PENDING * 8]|
+                        cap_bytes: &mut [u8; PENDING * 8],
+                        on_change: &mut dyn FnMut(usize, u32) -> bool|
      -> bool {
         let total = *check_len;
         if total == 0 {
@@ -464,11 +480,12 @@ pub fn daily_unchanged(
         }
         for j in 0..total {
             let actual = i64::from_le_bytes(cap_bytes[j * 8..(j + 1) * 8].try_into().unwrap());
-            if is_own[j] {
-                if actual < 1 {
-                    return false;
-                }
-            } else if actual != expected[j] {
+            let changed = if is_own[j] {
+                actual < 1
+            } else {
+                actual != expected[j]
+            };
+            if changed && !on_change(elem_bases[j], elem_raw[j]) {
                 return false;
             }
         }
@@ -477,15 +494,19 @@ pub fn daily_unchanged(
 
     let flush_pairs = |pair_len: &mut usize,
                        pair_ptrs: &[usize; PENDING],
+                       pair_bases: &[usize; PENDING],
                        pair_containers: &[Array; PENDING],
                        pair_bytes: &mut [u8; PENDING * 16],
                        check_len: &mut usize,
                        elem_ptrs: &mut [usize; PENDING],
+                       elem_bases: &mut [usize; PENDING],
+                       elem_raw: &mut [u32; PENDING],
                        expected: &mut [i64; PENDING],
                        is_own: &mut [bool; PENDING],
                        container_bytes: &mut [u8; PENDING * 8],
                        container_ptrs: &mut [usize; PENDING],
-                       cap_bytes: &mut [u8; PENDING * 8]|
+                       cap_bytes: &mut [u8; PENDING * 8],
+                       on_change: &mut dyn FnMut(usize, u32) -> bool|
      -> bool {
         let total = *pair_len;
         if total == 0 {
@@ -510,6 +531,8 @@ pub fn daily_unchanged(
                 return false;
             };
             elem_ptrs[*check_len] = elem;
+            elem_bases[*check_len] = pair_bases[j];
+            elem_raw[*check_len] = raw;
             expected[*check_len] = want;
             is_own[*check_len] = false;
             *check_len += 1;
@@ -517,11 +540,14 @@ pub fn daily_unchanged(
                 && !flush_checks(
                     check_len,
                     elem_ptrs,
+                    elem_bases,
+                    elem_raw,
                     expected,
                     is_own,
                     container_bytes,
                     container_ptrs,
                     cap_bytes,
+                    on_change,
                 )
             {
                 return false;
@@ -575,21 +601,26 @@ pub fn daily_unchanged(
             .ok()?;
             for entry in 0..entries {
                 pair_ptrs[pair_len] = data.checked_add(entry.checked_mul(16)?)?;
+                pair_bases[pair_len] = base_ptrs[i];
                 pair_containers[pair_len] = containers;
                 pair_len += 1;
                 if pair_len == PENDING
                     && !flush_pairs(
                         &mut pair_len,
                         &pair_ptrs,
+                        &pair_bases,
                         &pair_containers,
                         &mut pair_bytes,
                         &mut check_len,
                         &mut elem_ptrs,
+                        &mut elem_bases,
+                        &mut elem_raw,
                         &mut expected,
                         &mut is_own,
                         &mut container_bytes,
                         &mut container_ptrs,
                         &mut cap_bytes,
+                        &mut on_change,
                     )
                 {
                     return None;
@@ -598,6 +629,8 @@ pub fn daily_unchanged(
             stores += entries as u64;
             if state != 0 {
                 elem_ptrs[check_len] = containers.element(own_slot?, 8)?;
+                elem_bases[check_len] = base_ptrs[i];
+                elem_raw[check_len] = own;
                 expected[check_len] = 0;
                 is_own[check_len] = true;
                 check_len += 1;
@@ -605,11 +638,14 @@ pub fn daily_unchanged(
                     && !flush_checks(
                         &mut check_len,
                         &elem_ptrs,
+                        &elem_bases,
+                        &elem_raw,
                         &expected,
                         &is_own,
                         &mut container_bytes,
                         &mut container_ptrs,
                         &mut cap_bytes,
+                        &mut on_change,
                     )
                 {
                     return None;
@@ -621,23 +657,30 @@ pub fn daily_unchanged(
     if !flush_pairs(
         &mut pair_len,
         &pair_ptrs,
+        &pair_bases,
         &pair_containers,
         &mut pair_bytes,
         &mut check_len,
         &mut elem_ptrs,
+        &mut elem_bases,
+        &mut elem_raw,
         &mut expected,
         &mut is_own,
         &mut container_bytes,
         &mut container_ptrs,
         &mut cap_bytes,
+        &mut on_change,
     ) || !flush_checks(
         &mut check_len,
         &elem_ptrs,
+        &elem_bases,
+        &elem_raw,
         &expected,
         &is_own,
         &mut container_bytes,
         &mut container_ptrs,
         &mut cap_bytes,
+        &mut on_change,
     ) {
         return None;
     }
@@ -744,21 +787,32 @@ pub fn pool_capacity(
     }
     let raw = u32::from_le_bytes(raw_bytes);
     let containers = engine_native_memory::cpdx_array::Array::from_header(containers_bytes, 8)?;
+    let links = if raw == 0 || copied < 3 {
+        None
+    } else {
+        let game = usize::try_from(u64::from_le_bytes(game_bytes)).ok()?;
+        if game == 0 {
+            return None;
+        }
+        engine_native_memory::cpdx_array::Array::read(
+            memory,
+            game.checked_add(engine_native::cgame_state::COUNTRY_LINKS)?,
+            4,
+        )
+    };
+    pool_capacity_in(memory, containers, links, raw)
+}
+
+pub fn pool_capacity_in(
+    memory: &impl engine_native_memory::Memory,
+    containers: engine_native_memory::cpdx_array::Array,
+    links: Option<engine_native_memory::cpdx_array::Array>,
+    raw: u32,
+) -> Option<i64> {
     let slot = if raw == 0 {
         0
     } else {
-        if copied < 3 {
-            return None;
-        }
-        let game = u64::from_le_bytes(game_bytes);
-        let links = engine_native_memory::cpdx_array::Array::read(
-            memory,
-            usize::try_from(game)
-                .ok()?
-                .checked_add(engine_native::cgame_state::COUNTRY_LINKS)?,
-            4,
-        )?;
-        engine_native_memory::read::<u32>(memory, links.element(raw, 4)?)?
+        engine_native_memory::read::<u32>(memory, links?.element(raw, 4)?)?
     };
     let container = engine_native_memory::read::<u64>(memory, containers.element(slot, 8)?)?;
     if container == 0 {
@@ -1096,5 +1150,15 @@ mod tests {
         assert_eq!(capacity(base + 0x1800), Some(50_000));
         assert_eq!(capacity(base + 0x1804), None);
         assert_eq!(capacity(0x10), None);
+
+        let links = engine_native_memory::cpdx_array::Array::from_header(array(0x800, 8), 4);
+        let containers =
+            engine_native_memory::cpdx_array::Array::from_header(array(0x1100, 4), 8).unwrap();
+        assert_eq!(pool_capacity_in(&memory, containers, links, 7), Some(50_000));
+        let without_container = SliceMemory {
+            base,
+            bytes: &bytes[..0x1200],
+        };
+        assert_eq!(pool_capacity_in(&without_container, containers, links, 7), None);
     }
 }

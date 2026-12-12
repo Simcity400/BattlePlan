@@ -130,17 +130,38 @@ fn walk_buffer(
             );
         }
         output.ensure(required.rows)?;
+        let expected_vtable =
+            engine_sites::at(base, VTABLE_RVA).ok_or("saved event target vtable overflow")? as u64;
+        let mut resolver = creference_registry::ScopedResolver::new(base);
+        const CHUNK: usize = 64;
+        let mut chunk_buf = [0_u8; CHUNK * STRIDE];
+        let mut chunk_start = u32::MAX;
+        let mut chunk_len = 0_u32;
         for i in 0..registry.count {
-            let at = registry
-                .element(i, STRIDE)
-                .ok_or("saved event target record overflow")?;
-            let raw =
-                read::<[u8; 0x6a]>(memory, at).ok_or("saved event target record unreadable")?;
+            if chunk_start == u32::MAX || i >= chunk_start + chunk_len {
+                let take = ((registry.count - i) as usize).min(CHUNK);
+                let addr = registry
+                    .element(i, STRIDE)
+                    .ok_or("saved event target record overflow")?;
+                if read_slice(memory, addr, &mut chunk_buf[..take * STRIDE]) {
+                    chunk_start = i;
+                    chunk_len = take as u32;
+                } else {
+                    chunk_start = u32::MAX;
+                    chunk_len = 0;
+                }
+            }
+            let raw: [u8; 0x6a] = if chunk_start != u32::MAX && i < chunk_start + chunk_len {
+                let off = (i - chunk_start) as usize * STRIDE;
+                chunk_buf[off..off + 0x6a].try_into().unwrap()
+            } else {
+                let at = registry
+                    .element(i, STRIDE)
+                    .ok_or("saved event target record overflow")?;
+                read::<[u8; 0x6a]>(memory, at).ok_or("saved event target record unreadable")?
+            };
             let qword = |offset| u64::from_le_bytes(raw[offset..offset + 8].try_into().unwrap());
-            if qword(0)
-                != engine_sites::at(base, VTABLE_RVA).ok_or("saved event target vtable overflow")?
-                    as u64
-            {
+            if qword(0) != expected_vtable {
                 return Err("saved event target vtable mismatch");
             }
             let id = u16::from_le_bytes(raw[0x68..0x6a].try_into().unwrap());
@@ -192,7 +213,7 @@ fn walk_buffer(
             let mut character_leader = None;
             if target_state == 0 && country <= 0 {
                 for (bit, handle) in REFERENCES.map(qword).into_iter().enumerate() {
-                    if let Some(object) = creference_registry::resolve(memory, base, handle)? {
+                    if let Some(object) = resolver.resolve(memory, handle)? {
                         if bit == 3 && object == 0x10 {
                             continue;
                         }
@@ -212,7 +233,7 @@ fn walk_buffer(
                                     object.checked_add(0xc8).ok_or("saved character overflow")?,
                                 )
                                 .ok_or("saved character operative unreadable")?;
-                                creference_registry::resolve(memory, base, operative)?
+                                resolver.resolve(memory, operative)?
                             };
                             if let Some(leader) = leader {
                                 character_leader = Some(

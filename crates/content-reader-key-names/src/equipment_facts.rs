@@ -86,7 +86,7 @@ mod tests {
     use super::*;
     use content_reader_layers::content::facts::{
         EQUIPMENT_VERSION, MAGIC_FOR_FIXTURES as MAGIC, Pack, Source,
-        UNEQUIPPED_FOR_FIXTURES as UNEQUIPPED, VERSION_FOR_FIXTURES as VERSION, write,
+        VERSION_FOR_FIXTURES as VERSION, write,
     };
     use replay_identity::Identity;
     use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
@@ -205,12 +205,6 @@ mod tests {
             "the equipment database needs the executable's tables: no executable here"
         );
         let cut = 1 + 4 + why.len();
-        let older = opened(reworked(&first, cut, &[], UNEQUIPPED));
-        assert!(
-            sub_unit_needs(&older)
-                .unwrap_err()
-                .contains("packed before they carried equipment facts")
-        );
         let mut other = vec![0];
         for word in [99_u32, 0] {
             other.extend_from_slice(&word.to_le_bytes());

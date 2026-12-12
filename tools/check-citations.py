@@ -2,7 +2,7 @@
 
 usage: python tools/check-citations.py [--summary] [--code] [--revision REV] [paths...]
 
-Default paths: crates, tools, docs, ui/src, fuzz and the top-level Markdown files.
+Default paths: crates, tools, docs and the top-level Markdown files.
 
 - `address`: an executable address (`0x14xxxxxxx`, a bare `14xxxxxxx`, `Name@14xxxxxxx`) in a
   comment, string literal or doc. One used as a code value is counted (`code-address`) and
@@ -45,9 +45,17 @@ Exits 1 when anything is reported.
 """
 import argparse
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
+
+_TOOLS = str(Path(__file__).resolve().parent)
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+import check_support
+
+SCRIPT_DIGEST = check_support.script_digest(__file__)
 
 ADDRESS = re.compile(r'(?<![0-9A-Za-z_])(?:0x)?14[0-9A-Fa-f]{7}(?![0-9A-Za-z_])')
 CONST_DEF = re.compile(r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+[A-Z][A-Z0-9_]*\s*:')
@@ -92,12 +100,12 @@ ASSEMBLY_MACRO = re.compile(r'\b(?:asm|global_asm|naked_asm)!\s*[(\[{]')
 OFFSET_HEADER = re.compile(r'^\s*`?offsets?`?\s*$', re.IGNORECASE)
 TABLE_HEX = re.compile(r'0x' + HEX + r'+|(?=' + HEX + r'*[A-Fa-f])' + HEX + r'*[0-9]' + HEX + r'*')
 
-EXTENSIONS = {'.rs', '.c', '.h', '.cpp', '.md', '.py', '.ts', '.tsx', '.mjs', '.js',
+EXTENSIONS = {'.rs', '.c', '.h', '.cpp', '.md', '.py', '.mjs', '.js',
               '.ps1', '.toml', '.json', '.wgsl', '.hlsl', '.txt', '.tsv'}
 DOC_EXTENSIONS = {'.md', '.txt'}
 HASH_COMMENTS = {'.py', '.ps1', '.toml'}
-CODE_EXTENSIONS = {'.rs', '.c', '.h', '.cpp', '.ts', '.tsx', '.mjs', '.js', '.wgsl', '.hlsl'}
-DEFAULT_PATHS = ['crates', 'tools', 'docs', 'ui/src', 'fuzz']
+CODE_EXTENSIONS = {'.rs', '.c', '.h', '.cpp', '.mjs', '.js', '.wgsl', '.hlsl'}
+DEFAULT_PATHS = ['crates', 'tools', 'docs']
 SELF = 'tools/check-citations.py'
 
 PREFILTER = (r'14[0-9A-Fa-f]{7}|_[0-9A-Fa-f]{3}|C[A-Z][A-Za-z0-9]+::|\bvf[0-9]'
@@ -146,12 +154,40 @@ def read_files(revision, names):
         at = end + 1 + size + 1
 
 
-CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f]+\}|.)|[^\\'\n])'")
+CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\}|.)|[^\\'\n])'")
 RAW_STRING = re.compile(r'b?r(#*)"')
 OPENERS, CLOSERS = '([{', ')]}'
+RUST_CODE_SCAN = re.compile(r'//|/\*|"|\'|\b(?:asm|global_asm|naked_asm)!\s*[(\[{]')
+RUST_NOASM_SCAN = re.compile(r'//|/\*|"|\'')
+RUST_ASM_SCAN = re.compile(r'//|/\*|"|\'|[(\[{)\]}]')
+WGSL_CODE_SCAN = re.compile(r'//|/\*|"')
+JS_CODE_SCAN = re.compile(r'//|/\*|["\'`]')
+STR_SCAN = {q: re.compile(rf'[\\{re.escape(q)}]') for q in '"\'`'}
+LINE_PREFILTER = re.compile(PREFILTER, re.IGNORECASE)
+TABLE_PREFIX = re.compile(r'^\s*(?://[/!]?|#|\*)?\s*')
+TABLE_SEP = re.compile(r':?-+:?')
+UPPER_NAME = re.compile(r'[0-9A-Z_]+')
 
 
-def text_spans(lines, extension):
+def _rust_raw_open(line, quote_pos, bound):
+    """If `line[quote_pos]` closes the opening delimiter of `b?r(#*)"` starting at or after
+    `bound`, return `(start_pos, hashes)`; else None."""
+    pos = quote_pos - 1
+    while pos >= bound and line[pos] == '#':
+        pos -= 1
+    if pos < bound or line[pos] != 'r':
+        return None
+    start = pos
+    if start > bound and line[start - 1] == 'b':
+        prev = start - 2
+        if prev < bound or not (line[prev].isalnum() or line[prev] == '_'):
+            start -= 1
+    if start > bound and (line[start - 1].isalnum() or line[start - 1] == '_'):
+        return None
+    return start, line[pos + 1:quote_pos]
+
+
+def text_spans(lines, extension, *, has_asm=None):
     """Per line, the (start, end, kind) parts that are comments (and docs), string literals or
     assembly templates (`asm`), tracking block comments, multi-line strings and assembly macro
     invocations across lines."""
@@ -162,13 +198,17 @@ def text_spans(lines, extension):
         kind = 'comment' if extension in DOC_EXTENSIONS else 'string'
         return [[(0, len(line), kind)] for line in lines]
     rust = extension == '.rs'
-    quotes = '"' if extension in ('.rs', '.wgsl', '.hlsl') else '"\'`'
+    if rust and has_asm is None:
+        has_asm = any('asm!' in line for line in lines)
+    rust_base_scan = RUST_CODE_SCAN if has_asm else RUST_NOASM_SCAN
+    non_rust_scan = WGSL_CODE_SCAN if extension in ('.wgsl', '.hlsl') else JS_CODE_SCAN
     result = []
     state, depth, closing, string_kind = 'code', 0, '', 'string'
     assembly = 0
     for line in lines:
         spans, index, start = [], 0, 0
-        while index < len(line):
+        line_len = len(line)
+        while index < line_len:
             if state == 'block':
                 end = line.find('*/', index)
                 nested = line.find('/*', index) if rust else -1
@@ -183,14 +223,16 @@ def text_spans(lines, extension):
                     state = 'code'
                 continue
             if state == 'string':
-                char = line[index]
-                if char == '\\':
-                    index += 2
+                m = STR_SCAN[closing].search(line, index)
+                if m is None:
+                    index = line_len
+                    break
+                if m.group() == '\\':
+                    index = m.start() + 2
                     continue
-                index += 1
-                if char == closing:
-                    spans.append((start, index, string_kind))
-                    state = 'code'
+                index = m.end()
+                spans.append((start, index, string_kind))
+                state = 'code'
                 continue
             if state == 'raw':
                 end = line.find(closing, index)
@@ -200,42 +242,47 @@ def text_spans(lines, extension):
                 spans.append((start, index, string_kind))
                 state = 'code'
                 continue
-            if line.startswith('//', index):
-                spans.append((index, len(line), 'comment'))
-                index = len(line)
+            scanner = (RUST_ASM_SCAN if assembly else rust_base_scan) if rust else non_rust_scan
+            m = scanner.search(line, index)
+            if m is None:
                 break
-            if line.startswith('/*', index):
-                state, depth, start, index = 'block', 1, index, index + 2
+            pos = m.start()
+            tok = m.group()
+            if tok == '//':
+                spans.append((pos, line_len, 'comment'))
+                index = line_len
+                break
+            if tok == '/*':
+                state, depth, start, index = 'block', 1, pos, pos + 2
                 continue
-            char = line[index]
-            previous = line[index - 1] if index else ' '
-            if rust and not assembly:
-                macro = ASSEMBLY_MACRO.match(line, index)
-                if macro and not (previous.isalnum() or previous == '_'):
-                    assembly, index = 1, macro.end()
+            if rust:
+                if tok == "'":
+                    literal = CHAR_LITERAL.match(line, pos)
+                    index = literal.end() if literal else pos + 1
                     continue
-            if assembly and char in OPENERS:
-                assembly += 1
-            elif assembly and char in CLOSERS:
-                assembly -= 1
-            kind = 'asm' if assembly else 'string'
-            if rust and char in 'br' and not (previous.isalnum() or previous == '_'):
-                raw = RAW_STRING.match(line, index)
-                if raw:
-                    state, closing, start, string_kind = 'raw', '"' + raw.group(1), index, kind
-                    index = raw.end()
+                if tok == '"':
+                    kind = 'asm' if assembly else 'string'
+                    raw_open = _rust_raw_open(line, pos, index)
+                    if raw_open is not None:
+                        state, closing, start, string_kind = 'raw', '"' + raw_open[1], raw_open[0], kind
+                        index = pos + 1
+                    else:
+                        state, closing, start, string_kind = 'string', '"', pos, kind
+                        index = pos + 1
                     continue
-            if rust and char == "'":
-                literal = CHAR_LITERAL.match(line, index)
-                index = literal.end() if literal else index + 1
+                if assembly:
+                    if tok in OPENERS:
+                        assembly += 1
+                    elif tok in CLOSERS:
+                        assembly -= 1
+                    index = pos + 1
+                    continue
+                assembly, index = 1, m.end()
                 continue
-            if char in quotes:
-                state, closing, start, string_kind = 'string', char, index, kind
-                index += 1
-                continue
-            index += 1
+            state, closing, start, string_kind = 'string', tok, pos, 'string'
+            index = pos + 1
         if state != 'code':
-            spans.append((start, len(line), 'comment' if state == 'block' else string_kind))
+            spans.append((start, line_len, 'comment' if state == 'block' else string_kind))
         result.append(spans)
     return result
 
@@ -263,7 +310,7 @@ def offsets(text, kind='comment'):
                 found.append(match.group(0))
         for match in ATTACHED.finditer(text):
             name = match.group(0)[:-len(match.group(1)) - 1]
-            if (match.group(1) in ARITHMETIC_VALUES or re.fullmatch(r'[0-9A-Z_]+', name)
+            if (match.group(1) in ARITHMETIC_VALUES or UPPER_NAME.fullmatch(name)
                     or ARITHMETIC_RIGHT.match(text[match.end():])):
                 continue
             found.append(match.group(0))
@@ -272,7 +319,9 @@ def offsets(text, kind='comment'):
 
 def table_cells(text):
     """The cells of a Markdown table row (`| a | b |`) in a doc line or comment, else None."""
-    body = re.sub(r'^\s*(?://[/!]?|#|\*)?\s*', '', text).strip()
+    if '|' not in text:
+        return None
+    body = TABLE_PREFIX.sub('', text).strip()
     if not body.startswith('|'):
         return None
     return [cell.strip() for cell in body.strip('|').split('|')]
@@ -282,6 +331,9 @@ def scan_line(line, spans, table):
     """(kind, text) findings: `text` findings sit in comments, strings or docs; `code`
     addresses are values the code uses. `table` carries the offset columns of the table the
     previous lines opened."""
+    if '|' not in line and LINE_PREFILTER.search(line) is None:
+        table.clear()
+        return []
     in_text = lambda position: any(a <= position < b for a, b, _ in spans)
     found = []
     for match in ADDRESS.finditer(line):
@@ -304,7 +356,7 @@ def scan_line(line, spans, table):
         found += [('offset', m) for m in offsets(text, kind)]
     if cells is None:
         table.clear()
-    elif all(re.fullmatch(r':?-+:?', cell) for cell in cells if cell):
+    elif all(TABLE_SEP.fullmatch(cell) for cell in cells if cell):
         pass
     elif not table.get('open'):
         table['open'] = True
@@ -314,6 +366,38 @@ def scan_line(line, spans, table):
             if n < len(cells) and TABLE_HEX.fullmatch(cells[n].strip('`')):
                 found.append(('offset', cells[n]))
     return found
+
+
+def _scan_file_bytes(raw, ext):
+    text = raw.decode('utf-8', 'replace')
+    lines = text.split('\n')
+    table = {}
+    hits = []
+    has_asm = 'asm!' in text if ext == '.rs' else False
+    for number, (line, spans) in enumerate(zip(lines, text_spans(lines, ext, has_asm=has_asm)), 1):
+        for kind, found_text in scan_line(line, spans, table):
+            hits.append([number, kind, found_text])
+    return hits
+
+
+def _read_raw_files(revision, names):
+    if not revision:
+        for name in names:
+            with open(name, 'rb') as handle:
+                yield name, handle.read()
+        return
+    request = ''.join(f'{revision}:{name}\n' for name in names).encode()
+    result = subprocess.run(['git', 'cat-file', '--batch'], input=request, capture_output=True)
+    if result.returncode:
+        raise SystemExit(f'git cat-file failed ({result.returncode}): '
+                         + result.stderr.decode('utf-8', 'replace').strip())
+    out = result.stdout
+    at = 0
+    for name in names:
+        end = out.index(b'\n', at)
+        size = int(out[at:end].split()[2])
+        yield name, out[end + 1:end + 1 + size]
+        at = end + 1 + size + 1
 
 
 def main():
@@ -327,18 +411,41 @@ def main():
     total = 0
     kinds = {}
     per_file = {}
-    for name, lines in read_files(args.revision, list(candidate_files(args.revision, args.paths))):
-        table = {}
-        for number, (line, spans) in enumerate(
-                zip(lines, text_spans(lines, os.path.splitext(name)[1])), 1):
-            for kind, text in scan_line(line, spans, table):
-                kinds[kind] = kinds.get(kind, 0) + 1
-                if kind == 'code-address' and not args.code:
-                    continue
-                total += 1
-                per_file[name] = per_file.get(name, 0) + 1
-                if not args.summary:
-                    print(f'{name}:{number}: {kind} {text}')
+    candidates = list(candidate_files(args.revision, args.paths))
+    raw_items = list(_read_raw_files(args.revision, candidates))
+    by_ext = {}
+    digests = []
+    for name, raw in raw_items:
+        ext = os.path.splitext(name)[1]
+        digest = check_support.content_digest(raw)
+        digests.append((name, ext, raw, digest))
+        by_ext.setdefault(ext, []).append((digest, raw))
+    results_by_key = {}
+    with check_support.CheckCache(Path.cwd()) as cache_store:
+        for ext, group in by_ext.items():
+            ns = f'citations:{SCRIPT_DIGEST}:{ext}'
+            cached = cache_store.get_many(ns, [d for d, _ in group])
+            new_entries = {}
+            for digest, raw in group:
+                if digest in cached:
+                    results_by_key[(ext, digest)] = cached[digest]
+                elif digest in new_entries:
+                    results_by_key[(ext, digest)] = new_entries[digest]
+                else:
+                    hits = _scan_file_bytes(raw, ext)
+                    new_entries[digest] = hits
+                    results_by_key[(ext, digest)] = hits
+            if new_entries:
+                cache_store.put_many(ns, new_entries)
+    for name, ext, _, digest in digests:
+        for number, kind, text in results_by_key[(ext, digest)]:
+            kinds[kind] = kinds.get(kind, 0) + 1
+            if kind == 'code-address' and not args.code:
+                continue
+            total += 1
+            per_file[name] = per_file.get(name, 0) + 1
+            if not args.summary:
+                print(f'{name}:{number}: {kind} {text}')
     if args.summary:
         for name, count in sorted(per_file.items()):
             print(f'{count:5} {name}')

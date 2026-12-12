@@ -1,11 +1,11 @@
 use collector_capture::sampling::HourPhases;
 
 const HISTOGRAM_FLOOR_MS: [u64; 12] = [0, 2, 4, 8, 16, 32, 50, 64, 100, 128, 256, 1000];
-const BUDGET_NS: u64 = 50_000_000;
+const BUDGET_NS: u64 = 16_000_000;
 const TOP_TABLES: usize = 4;
 
 pub(crate) fn over_budget(callback_ns: u64, phases: &HourPhases) -> bool {
-    callback_ns.saturating_add(phases.entry_ns) > BUDGET_NS
+    callback_ns.saturating_add(phases.entry_ns) >= BUDGET_NS
 }
 
 pub(crate) fn top_tables(
@@ -113,11 +113,26 @@ impl SpoolFrame {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct SlotStats {
+    count: u64,
+    sum_ns: u64,
+    max_ns: u64,
+    over_8ms: u64,
+    over_16ms: u64,
+}
+
+const MAX_OVER_BUDGET: usize = 256;
+const KEEP_FIRST_OVER_BUDGET: usize = 64;
+
 #[derive(Default)]
 pub struct Recorder {
     histogram: [u64; HISTOGRAM_FLOOR_MS.len()],
+    slots: [SlotStats; 24],
     slow: Vec<Slow>,
+    slow_total: u64,
     spool: Vec<SpoolFrame>,
+    spool_total: u64,
     variants: [u64; 5],
 }
 
@@ -133,6 +148,20 @@ impl Recorder {
         let bucket =
             HISTOGRAM_FLOOR_MS.partition_point(|&floor| callback_ns >= floor * 1_000_000) - 1;
         self.histogram[bucket] = self.histogram[bucket].saturating_add(1);
+        if !phases.force_full
+            && let Some(hour) = hour
+        {
+            let slot = &mut self.slots[hour.rem_euclid(24) as usize];
+            slot.count = slot.count.saturating_add(1);
+            slot.sum_ns = slot.sum_ns.saturating_add(callback_ns);
+            slot.max_ns = slot.max_ns.max(callback_ns);
+            if callback_ns >= 8_000_000 {
+                slot.over_8ms = slot.over_8ms.saturating_add(1);
+            }
+            if callback_ns >= BUDGET_NS {
+                slot.over_16ms = slot.over_16ms.saturating_add(1);
+            }
+        }
         let variant = &phases.variant;
         for (total, value) in self.variants.iter_mut().zip([
             phases.variant_drain_ns,
@@ -147,28 +176,60 @@ impl Recorder {
         if over_budget(callback_ns, phases)
             && let Some(hour) = hour
         {
-            engine_allocation::reserve(&mut self.slow, 1)?;
-            self.slow.push(Slow {
+            self.slow_total = self.slow_total.saturating_add(1);
+            let entry = Slow {
                 hour,
                 seq,
                 held_ns,
                 phases: *phases,
                 tables: tables.unwrap_or([(replay_data::rows::TableId::Clock, 0); TOP_TABLES]),
-            });
+            };
+            if self.slow.len() < MAX_OVER_BUDGET {
+                engine_allocation::reserve(&mut self.slow, 1)?;
+                self.slow.push(entry);
+            } else if let Some((idx, worst)) = self.slow[KEEP_FIRST_OVER_BUDGET..]
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, item)| item.held_ns)
+                && entry.held_ns > worst.held_ns
+            {
+                self.slow[KEEP_FIRST_OVER_BUDGET + idx] = entry;
+            }
         }
         Ok(())
     }
 
     pub(crate) fn record_spool(&mut self, frame: SpoolFrame) -> std::io::Result<()> {
-        engine_allocation::reserve(&mut self.spool, 1)?;
-        self.spool.push(frame);
+        self.spool_total = self.spool_total.saturating_add(1);
+        if self.spool.len() < MAX_OVER_BUDGET {
+            engine_allocation::reserve(&mut self.spool, 1)?;
+            self.spool.push(frame);
+        } else if let Some((idx, worst)) = self.spool[KEEP_FIRST_OVER_BUDGET..]
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, item)| item.wall_ns)
+            && frame.wall_ns > worst.wall_ns
+        {
+            self.spool[KEEP_FIRST_OVER_BUDGET + idx] = frame;
+        }
         Ok(())
     }
 
     pub fn status(&self) -> impl serde::Serialize + '_ {
         collector_status::status::status!({
             "histogram": self.histogram.as_slice(),
+            "by_slot": collector_status::status::sequence(self.slots.iter().enumerate().map(|(slot, s)| {
+                collector_status::status::status!({
+                    "slot": slot,
+                    "count": s.count,
+                    "sum_ns": s.sum_ns,
+                    "max_ns": s.max_ns,
+                    "over_8ms": s.over_8ms,
+                    "over_16ms": s.over_16ms,
+                })
+            })),
             "budget_ns": BUDGET_NS,
+            "over_budget_total": self.slow_total,
             "over_budget": collector_status::status::sequence(self.slow.iter().map(Slow::status)),
             "variant_totals": collector_status::status::status!({
                 "drain_ns": self.variants[0],
@@ -178,6 +239,7 @@ impl Recorder {
                 "source_notes": self.variants[4],
             }),
             "spool_budget_ns": SPOOL_BUDGET_NS,
+            "spool_over_budget_total": self.spool_total,
             "spool_over_budget": collector_status::status::sequence(self.spool.iter().map(SpoolFrame::status)),
         })
     }
@@ -369,16 +431,16 @@ mod tests {
             ..HourPhases::default()
         };
         recorder
-            .record(49_000_000, Some(7), 3, &entry, None)
+            .record(14_000_000, Some(7), 3, &entry, None)
             .unwrap();
         recorder
-            .record(49_000_000, Some(8), 4, &HourPhases::default(), None)
+            .record(15_999_999, Some(8), 4, &HourPhases::default(), None)
             .unwrap();
         let status = serde_json::to_value(recorder.status()).unwrap();
         let slow = status["over_budget"].as_array().unwrap();
         assert_eq!(slow.len(), 1);
         assert_eq!(slow[0]["hour"], 7);
         assert_eq!(slow[0]["seq"], 3);
-        assert_eq!(slow[0]["held_ns"], 51_000_000);
+        assert_eq!(slow[0]["held_ns"], 16_000_000);
     }
 }

@@ -13,8 +13,8 @@ use viewer_native_gui::{
     native_resources::GuiResources,
     native_windows::NativeWindows,
     sprites::{Batch, CHILD_SLOTS, Interface, NO_TEXTURE},
-    tooltip_painter,
 };
+use viewer_tooltip as tooltip_painter;
 use viewer_runtime::test_support::image::tga;
 use {viewer_combat::Assets, viewer_combat::Window, viewer_combat::window_layer};
 use {
@@ -26,6 +26,7 @@ use {
 
 #[test]
 fn combat_inline_air_and_close_tooltips_use_the_runtime_resources() {
+    crate::install_test_painters();
     viewer_foundation::test_support::enter_fixed_modifier_tables();
     let root = std::env::temp_dir().join(format!(
         "hoi4_combat_inline_sprite_{}_{:?}",
@@ -272,6 +273,7 @@ fn combat_inline_air_and_close_tooltips_use_the_runtime_resources() {
             1,
             Selection::Naval(7),
             [0.0; 2],
+            None,
             false,
             &mut None,
             [640.0, 480.0],
@@ -307,7 +309,7 @@ fn combat_inline_air_and_close_tooltips_use_the_runtime_resources() {
         .expect("the close button shows its shortcut after the normal delay");
     assert_eq!(text, "Shortcut: \u{13}ESCAPE");
     let mut batch = Batch::default();
-    let refused = tooltip_painter::draw(
+    let refused = viewer_native_gui::tooltip_state::draw_registered(
         &map_resources,
         &mut batch,
         text,

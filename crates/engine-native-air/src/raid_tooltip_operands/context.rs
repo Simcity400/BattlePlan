@@ -88,7 +88,7 @@ pub(super) fn source(
             None => 0,
             Some(ship) => {
                 authenticate(m, base, ship, engine_native::cship::VTABLE_RVA)?;
-                pointer(m, ship, 0x730)?
+                pointer(m, ship, engine_sites::after_strength(engine_native::cship::CARRIER_AIR_BASE))?
             }
         },
         _ => return Ok(()),
@@ -464,7 +464,7 @@ pub(super) fn wing(
         }
         if let Some(ship) = creference_registry::resolve(m, base, host)? {
             authenticate(m, base, ship, engine_native::cship::VTABLE_RVA)?;
-            let task = pointer(m, ship, 0x728)?;
+            let task = pointer(m, ship, engine_sites::after_strength(engine_native::cship::TASK_FORCE))?;
             authenticate(m, base, task, engine_native::ctask_force::VTABLE_RVA)?;
             sink.push(
                 CONTEXT,

@@ -19,10 +19,6 @@ function machineReasons(run) {
   const least = run.memory?.least_free_mb;
   return Number.isFinite(least) && least < PAGING_FREE_MB ? [`the machine was paging: ${least} MB of memory free at the least, under ${PAGING_FREE_MB}`] : [];
 }
-export const DASHBOARD = { intervalP99: 1.1, intervalWorst: 2, tileBins: 256 };
-export const ANCHOR_SETTLE_MS = 300;
-const TIMED = new Set(['tick', 'frame', 'q', 'loaf', 'longtask', 'shown', 'picture']);
-export const FOLLOW_PRODUCTS = new Set(['follow', 'unfollow', 'follow-clock', 'follow-close']);
 
 export const TODAY = {
   thread: '9.0 median, 14.6 worst when an hour installs',
@@ -32,8 +28,6 @@ export const TODAY = {
   step: '7.5 ms median, 128 worst (move and frame of rows)',
   seek: '102–313 ms before the map\'s 0.3 s',
   memory: 'cursor 1,228 MB; process 4.7 GB',
-  webview: 'not measured',
-  requests: '26 a second for seven widgets',
 };
 
 export function rank(values, p) {
@@ -103,28 +97,6 @@ export function wholeHarness(run, report, frames, { acceptReconciliation = false
   return { whole: reasons.length === 0, reasons, accepted: reasons.length === 0 && acceptReconciliation && reconciliation ? `judged with exit 1 from the harness's CPU reconciliation only (${off}): not a result under the rule` : null };
 }
 
-export function wholeProof(run, summary, frames) {
-  const reasons = machineReasons(run);
-  if (run.stopped) reasons.push(`stopped by the runner: ${run.stopped}`);
-  if (run.exit !== 0) reasons.push(`exit ${run.exit ?? 'not recorded'}`);
-  if (!summary) reasons.push('no summary.json');
-  if (!frames) reasons.push('no frames.jsonl');
-  else if (frames.cut) reasons.push('frames.jsonl ends in a cut line');
-  if (!summary) return { whole: false, reasons };
-  const reached = summary.flat?.last ?? null;
-  if (reached === null || reached < summary.last) reasons.push(`flat play reached ${reached} of ${summary.last}`);
-  const seekTo = arg(run.args, '--seek-to');
-  const seeks = seekTo === null ? num(run.args, '--seeks') ?? 20 : seekTo.split(',').length;
-  if ((summary.resets ?? []).length < seeks) reasons.push(`${(summary.resets ?? []).length} of ${seeks} seeks`);
-  if (!summary.frames?.count) reasons.push('no frames recorded');
-  if (!summary.timing) {
-    const samples = (summary.compared ?? []).map(entry => entry.samples);
-    if (!samples.length || Math.min(...samples) === 0) reasons.push(`samples compared ${JSON.stringify(samples)}`);
-    if (summary.skipped_samples) reasons.push(`${summary.skipped_samples} samples skipped`);
-  }
-  return { whole: reasons.length === 0, reasons };
-}
-
 const row = (fields) => ({ worst: null, today: '', note: '', values: {}, ...fields });
 
 function partialRows(page, label, bars, reasons) {
@@ -132,7 +104,7 @@ function partialRows(page, label, bars, reasons) {
 }
 
 const PACED_BARS = ['window-thread CPU a frame', 'presented frame interval', 'late frames against the floor', 'content lag', 'new pictures a second',
-  'each layer: apply, settle and upload', 'playhead step time', 'playhead stalls', 'playhead held()', 'process peak memory'];
+  'each layer: apply, settle and upload', 'playhead step time', 'map memory', 'process peak memory'];
 
 const presented = frame => frame.start_us + frame.wall_us;
 
@@ -229,27 +201,25 @@ export function pacedRows({ page = 'map', label, run, report, frames, floor = nu
       note: 'the frame without vision\'s apply, settle and upload, whose expensive part is moving to a worker: what the CPU row becomes when it lands', values: { p99, worst: ms(most.us) } }));
   }
 
-  const stepper = report.stepper;
   const stepMs = report.layers?.step_ms;
-  if (stepper && stepMs) {
+  if (stepMs) {
     const perStep = measured.filter(frame => frame.layers?.steps > 0).map(frame => ({ frame, ms: frame.layers.step_ms / frame.layers.steps }));
     const p99 = rank(perStep.map(entry => entry.ms), 0.99), most = worstOf(perStep, entry => entry.ms);
     rows.push(row({ page, run: label, bar: 'playhead step time', measured: `p50 ${fixed(rank(perStep.map(entry => entry.ms), 0.5), 2)} / p99 ${fixed(p99, 2)} / worst ${fixed(most?.ms, 2)} ms a step over ${perStep.length} frames that stepped`,
       limit: 'p99 5 / worst 10 ms, at most three threads', verdict: most && p99 <= 5 && most.ms <= 10 ? PASS : FAIL, worst: at(most?.frame), today: TODAY.step,
-      note: `${stepper.steps} steps, ${stepper.catch_ups ?? 0} catch-ups, ${stepper.split_steps ?? 0} split; the threads it ran on are not reported`, values: { p99, worst: most?.ms ?? null } }));
-    rows.push(row({ page, run: label, bar: 'playhead stalls', measured: `${stepper.stalls} stalls, ${stepper.stalled_steps} steps holding one, ${stepper.piece_waits ?? 0} piece waits`,
-      limit: 'none', verdict: stepper.stalls === 0 && stepper.stalled_steps === 0 ? PASS : FAIL, today: TODAY.step, values: { stalls: stepper.stalls } }));
-    const bytes = stepper.playhead_bytes ?? {};
-    rows.push(row({ page, run: label, bar: 'playhead held()', measured: `peak ${fixed(bytes.peak / 1e6, 1)} MB (ring ${fixed(bytes.ring_peak / 1e6, 1)}, states ${fixed(bytes.states_peak / 1e6, 1)}); the map's side ${fixed(stepper.host_bytes?.total / 1e6, 1)} MB at the end`,
-      limit: `at most ${MAP.heldPeakBytes / 1e6} MB (section 6)`, verdict: bytes.peak <= MAP.heldPeakBytes ? PASS : FAIL, today: TODAY.memory, values: { peakMb: bytes.peak / 1e6 } }));
+      values: { p99, worst: most?.ms ?? null } }));
   } else {
     rows.push(row({ page, run: label, bar: 'playhead step time', measured: '–', limit: 'p99 5 / worst 10 ms, at most three threads; no stall', verdict: UNMEASURABLE,
-      today: TODAY.step, note: 'this viewer\'s report carries no stepper section' }));
+      today: TODAY.step, note: 'the run contains no step timings' }));
   }
+
+  const held = report.map_host?.bytes;
+  rows.push(row({ page, run: label, bar: 'map memory', measured: `${fixed(held / 1e6, 1)} MB`,
+    limit: 'reported at the end of playback', verdict: Number.isFinite(held) ? REPORTED : UNMEASURABLE, values: { bytes: held } }));
 
   const memory = report.memory ?? {};
   rows.push(row({ page, run: label, bar: 'process peak memory', measured: `working set ${fixed(memory.working_set_peak_bytes / 2 ** 20, 0)} MB, private ${fixed(memory.private_peak_bytes / 2 ** 20, 0)} MB`,
-    limit: 'reported beside the playhead\'s held()', verdict: REPORTED, today: TODAY.memory, note: memory.scope ?? '',
+    limit: 'reported beside map memory', verdict: REPORTED, today: TODAY.memory, note: memory.scope ?? '',
     values: { workingSetMb: memory.working_set_peak_bytes / 2 ** 20 } }));
 
   if (num(run.args, '--seeks')) {
@@ -288,28 +258,6 @@ export function floorRows({ page = 'map', label, floor, run }) {
     note: `${floor.accepted ? `${floor.accepted}; ` : ''}paced at the held hour, ${arg(run.args, '--pan')} map units a frame`, values: { per1000: floor.rate * 1000 } })];
 }
 
-export function proofRows({ page = 'map', label, run, summary, frames }) {
-  const whole = wholeProof(run, summary, frames);
-  const bars = ['playhead stalls', 'playhead held()', 'seek: sought hour composed (proof, flat play)'];
-  if (!whole.whole) return partialRows(page, label, bars, whole.reasons);
-  const rows = [];
-  rows.push(row({ page, run: label, bar: 'playhead stalls', measured: `${summary.stalls} over ${summary.steps} steps`, limit: 'none', verdict: summary.stalls === 0 ? PASS : FAIL,
-    today: TODAY.step, values: { stalls: summary.stalls } }));
-  const series = summary.held_series ?? [];
-  const peakAt = worstOf(series, entry => entry.playhead);
-  const half = series.slice(0, Math.max(1, series.length >> 1)), later = series.slice(series.length >> 1);
-  const grew = later.length && half.length ? Math.max(...later.map(entry => entry.playhead)) / Math.max(...half.map(entry => entry.playhead)) : null;
-  rows.push(row({ page, run: label, bar: 'playhead held()', measured: `peak ${fixed(summary.playhead_held_peak / 1e6, 1)} MB; second half's peak ${fixed(grew, 2)}× the first's`,
-    limit: `at most ${MAP.heldPeakBytes / 1e6} MB (section 6)`, verdict: summary.playhead_held_peak <= MAP.heldPeakBytes ? PASS : FAIL,
-    worst: peakAt ? { frame: null, hour: peakAt.hour } : null, today: TODAY.memory, values: { peakMb: summary.playhead_held_peak / 1e6 } }));
-  const shown = (summary.seeks ?? []).map(seek => seek.shown_ms);
-  const slowest = worstOf(summary.seeks ?? [], seek => seek.shown_ms);
-  rows.push(row({ page, run: label, bar: 'seek: sought hour composed (proof, flat play)', measured: `median ${fixed(rank(shown, 0.5), 0)} / worst ${fixed(slowest?.shown_ms, 0)} ms over ${shown.length}`,
-    limit: `median ${MAP.seekMedianMs} / worst ${MAP.seekWorstMs} ms (judged on the paced run)`, verdict: REPORTED, worst: slowest ? { frame: null, hour: slowest.target } : null,
-    today: TODAY.seek, note: 'the proof plays flat, without the window: beside the paced seek row', values: { median: rank(shown, 0.5), worst: slowest?.shown_ms ?? null } }));
-  return rows;
-}
-
 export function spread(rows) {
   const groups = new Map();
   for (const entry of rows.filter(entry => entry.verdict !== PARTIAL && entry.repeat != null)) {
@@ -326,189 +274,6 @@ export function spread(rows) {
     }
     return { page, run, bar, runs: list.length, values, verdicts: list.map(entry => entry.verdict) };
   });
-}
-
-
-export function anchors(ticks) {
-  const found = [];
-  for (let index = 0; index < ticks.length; index++) {
-    const tick = ticks[index], before = ticks[index - 1];
-    if (!before || tick.playing !== before.playing || tick.speed !== before.speed || tick.seek !== before.seek) found.push(tick.at);
-  }
-  return found;
-}
-
-function latest(sorted, time) {
-  let low = 0, high = sorted.length - 1, found = null;
-  while (low <= high) {
-    const mid = (low + high) >> 1;
-    if (sorted[mid].at <= time) { found = sorted[mid]; low = mid + 1; } else high = mid - 1;
-  }
-  return found;
-}
-
-export function wholeLog(log, records, { playingSeconds = null, seeks = null } = {}) {
-  const reasons = [];
-  if (log.cut) reasons.push('the log ends in a cut line');
-  const lost = records.filter(record => record.t === 'lost').reduce((sum, record) => sum + (record.count ?? 0), 0);
-  if (lost) reasons.push(`${lost} records lost`);
-  const ticks = records.filter(record => record.t === 'tick').sort((a, b) => a.at - b.at);
-  const playing = stretches(ticks);
-  const played = playing.reduce((sum, stretch) => sum + (stretch.to - stretch.from) / 1000, 0);
-  if (!playing.length) reasons.push('the clock never played');
-  if (!records.some(record => record.t === 'frame' && record.playing)) reasons.push('no playing frames');
-  if (playingSeconds !== null && played < playingSeconds) reasons.push(`played ${played.toFixed(1)} s, asked ${playingSeconds}`);
-  if (seeks !== null) {
-    const made = new Set(ticks.map(tick => tick.seek)).size - 1;
-    if (made < seeks) reasons.push(`${made} of ${seeks} seeks`);
-  }
-  return { whole: reasons.length === 0, reasons, played };
-}
-
-export function stretches(ticks) {
-  const found = [];
-  let open = null;
-  for (const tick of ticks) {
-    if (tick.playing && !open) open = { from: tick.at, to: tick.at, speed: tick.speed };
-    else if (tick.playing) open.to = tick.at;
-    else if (open) { open.to = tick.at; found.push(open); open = null; }
-  }
-  if (open) found.push(open);
-  return found;
-}
-
-export function dashboardRows(log, { page = 'page', refreshHz = null, expect = {}, window = null } = {}) {
-  const overlapsWindow = (record, w) => (record.from ?? record.at) <= w.to && (record.to ?? record.at) >= w.from;
-  const records = window ? log.records.filter(record => record.t === 'lost' ? overlapsWindow(record, window)
-    : !TIMED.has(record.t) || (record.at >= window.from && record.at <= window.to)) : log.records;
-  const whole = wholeLog(log, records, expect);
-  const bars = ['webview frame interval', 'long animation frames', 'requests for values at the head',
-    'list requests ahead of the head', 'chart tile requests'];
-  const ticks = records.filter(record => record.t === 'tick').sort((a, b) => a.at - b.at);
-  const titles = new Map(records.filter(record => record.t === 'widget').map(record => [record.id, record.title]));
-  const follow = followAccount(records, titles);
-  if (!whole.whole) return { whole, rows: partialRows(page, 'perf log', bars, whole.reasons), follow };
-  const playing = stretches(ticks);
-  const marks = anchors(ticks);
-  const inStretch = time => playing.some(stretch => time >= stretch.from && time <= stretch.to);
-  const settling = time => marks.some(mark => time >= mark && time < mark + ANCHOR_SETTLE_MS);
-  const frames = records.filter(record => record.t === 'frame').sort((a, b) => a.at - b.at).map((record, index) => ({ ...record, index }));
-  const played = frames.filter(frame => frame.playing);
-  const median = rank(played.map(frame => frame.dt), 0.5);
-  const hz = refreshHz ?? 1000 / median;
-  const interval = 1000 / hz;
-  const hourAt = time => latest(ticks, time)?.hour ?? null;
-  const at = frame => (frame ? { frame: frame.index, hour: hourAt(frame.at) } : null);
-  const rows = [];
-  const hzNote = refreshHz ? `${hz} Hz` : `${fixed(hz, 1)} Hz taken from the median playing frame interval (no refresh rate given)`;
-
-  const p99 = rank(played.map(frame => frame.dt), 0.99) / interval;
-  const longest = worstOf(played, frame => frame.dt);
-  const over = played.filter(frame => frame.dt > DASHBOARD.intervalWorst * interval);
-  rows.push(row({ page, run: 'perf log', bar: 'webview frame interval', measured: `p99 ${fixed(p99, 2)} / worst ${fixed(longest.dt / interval, 2)} intervals over ${played.length} frames; ${over.length} over ${DASHBOARD.intervalWorst}`,
-    limit: `p99 ${DASHBOARD.intervalP99} / none over ${DASHBOARD.intervalWorst} intervals (${fixed(interval, 2)} ms)`, verdict: p99 <= DASHBOARD.intervalP99 && !over.length ? PASS : FAIL,
-    worst: at(longest), today: TODAY.webview, note: `${hzNote}${over.length ? `; over: frames ${over.slice(0, 5).map(frame => frame.index).join(', ')}` : ''}`,
-    values: { p99, worst: longest.dt / interval, over: over.length } }));
-
-  const page0 = records.find(record => record.t === 'page');
-  const loafs = records.filter(record => record.t === 'loaf' && inStretch(record.at));
-  const longestLoaf = worstOf(loafs, record => record.dur);
-  rows.push(row({ page, run: 'perf log', bar: 'long animation frames', measured: page0?.loaf === false ? '–' : `${loafs.length} while playing${longestLoaf ? `, longest ${fixed(longestLoaf.dur, 0)} ms (${longestLoaf.top ?? 'no script named'})` : ''}`,
-    limit: 'none', verdict: page0?.loaf === false ? UNMEASURABLE : loafs.length ? FAIL : PASS,
-    worst: longestLoaf ? { frame: null, hour: hourAt(longestLoaf.at) } : null, today: TODAY.webview,
-    note: page0?.loaf === false ? 'this webview does not report long animation frames' : '', values: { count: loafs.length } }));
-
-  const requests = records.filter(record => record.t === 'q' && !record.cache && record.cmd !== undefined && !FOLLOW_PRODUCTS.has(record.product)
-    && !(record.product === 'sprite-artwork' && record.hour === null) && inStretch(record.at) && !settling(record.at));
-  const lists = requests.filter(record => record.product !== 'series-tiles');
-  const ahead = lists.filter(aheadOfHead);
-  const values = lists.filter(record => !aheadOfHead(record));
-  const byProduct = new Map();
-  for (const record of values) byProduct.set(record.product, (byProduct.get(record.product) ?? 0) + 1);
-  const reads = new Map();
-  for (const frame of played.filter(frame => !settling(frame.at))) for (const [widget, work] of Object.entries(frame.work ?? {})) if (work.read) reads.set(widget, (reads.get(widget) ?? 0) + work.read);
-  rows.push(row({ page, run: 'perf log', bar: 'requests for values at the head', measured: values.length ? [...byProduct].map(([product, count]) => `${product} ${count}`).join(', ') : 'none',
-    limit: 'none while playing', verdict: values.length ? FAIL : PASS, worst: values.length ? { frame: null, hour: hourAt(values[0].at) } : null, today: TODAY.requests,
-    note: reads.size && values.length ? `widgets with reads: ${[...reads].map(([widget, count]) => `${titles.get(widget) ?? widget} ${count}`).join(', ')}` : '', values: { count: values.length } }));
-  rows.push(aheadRow(page, ahead, playing, ticks, hourAt));
-  rows.push(tileRow(page, requests.filter(record => record.product === 'series-tiles'), playing, ticks, hourAt));
-  return { whole, rows, follow };
-}
-
-export const aheadOfHead = record => typeof record.from === 'number' && typeof record.head === 'number' && record.from > record.head;
-
-function aheadRow(page, ahead, playing, ticks, hourAt) {
-  const base = { page, run: 'perf log', bar: 'list requests ahead of the head', limit: 'each block once, at most the blocks the head crossed and two ahead', today: TODAY.requests };
-  const reasons = [];
-  let worst = null;
-  for (const stretch of playing) {
-    const end = latest(ticks, stretch.to)?.hour ?? -Infinity;
-    const lanes = new Map();
-    for (const record of ahead.filter(record => record.at >= stretch.from && record.at <= stretch.to)) {
-      const lane = record.lane ?? record.product;
-      if (!lanes.has(lane)) lanes.set(lane, []);
-      lanes.get(lane).push(record);
-    }
-    for (const list of lanes.values()) {
-      const blocks = new Set(list.map(record => record.from));
-      const crossed = [...blocks].filter(from => from <= end).length;
-      const twice = list.length - blocks.size;
-      if (list.length > crossed + 2 || twice) {
-        reasons.push(`${list[0].product}: ${list.length} asked, ${crossed + 2} allowed (${crossed} crossed)${twice ? `, ${twice} asked twice` : ''}`);
-        worst ??= list.at(-1);
-      }
-    }
-  }
-  return row({ ...base, measured: `${ahead.length} asked while playing`, verdict: reasons.length ? FAIL : PASS, worst: worst ? { frame: null, hour: hourAt(worst.at) } : null,
-    note: reasons.slice(0, 4).join('; '), values: { count: ahead.length } });
-}
-
-function tileRow(page, tiles, playing, ticks, hourAt) {
-  const base = { page, run: 'perf log', bar: 'chart tile requests', limit: `one per chart per ${DASHBOARD.tileBins} bins of the head's travel`, today: TODAY.requests };
-  if (tiles.some(record => !record.tile)) return row({ ...base, measured: `${tiles.length} asked`, verdict: UNMEASURABLE, note: 'the perf log names no tile (bins, index, chart) on its requests' });
-  const reasons = [];
-  let worst = null;
-  for (const stretch of playing) {
-    const within = tiles.filter(record => record.at >= stretch.from && record.at <= stretch.to);
-    const travel = Math.abs((latest(ticks, stretch.to)?.hour ?? 0) - (latest(ticks, stretch.from)?.hour ?? 0));
-    const charts = new Map();
-    for (const record of within) {
-      const key = `${record.tile.key}\u0000${record.tile.bins}`;
-      if (!charts.has(key)) charts.set(key, []);
-      charts.get(key).push(record);
-    }
-    for (const list of charts.values()) {
-      const { bins } = list[0].tile;
-      const allowed = Math.floor(travel / (bins * DASHBOARD.tileBins)) + 2;
-      const twice = list.length - new Set(list.map(record => record.tile.index)).size;
-      if (list.length > allowed || twice) { reasons.push(`${list.length} tiles of ${bins} h bins, ${allowed} allowed over ${travel} h${twice ? `, ${twice} asked twice` : ''}`); worst ??= list.at(-1); }
-    }
-  }
-  return row({ ...base, measured: `${tiles.length} asked while playing`, verdict: reasons.length ? FAIL : PASS, worst: worst ? { frame: null, hour: hourAt(worst.at) } : null,
-    note: reasons.slice(0, 4).join('; '), values: { count: tiles.length } });
-}
-
-export function followAccount(records, titles) {
-  const queries = new Map();
-  for (const record of records.filter(record => record.t === 'follow')) {
-    const entry = queries.get(record.id) ?? { id: record.id, product: record.product ?? null, status: null, reason: null, widgets: new Set() };
-    if (record.product) entry.product = record.product;
-    if (record.status !== 'released') { entry.status = record.status; entry.reason = record.reason ?? null; }
-    queries.set(record.id, entry);
-  }
-  for (const record of records.filter(record => record.t === 'follow_widget')) {
-    const entry = queries.get(record.id) ?? { id: record.id, product: null, status: 'pending', reason: null, widgets: new Set() };
-    entry.widgets.add(record.widget);
-    queries.set(record.id, entry);
-  }
-  const widgets = new Map();
-  for (const entry of queries.values()) for (const widget of entry.widgets) {
-    const held = widgets.get(widget) ?? { widget, title: titles.get(widget) ?? widget, followed: [], fellBack: [] };
-    (entry.status === 'followed' ? held.followed : held.fellBack).push(entry.status === 'followed' ? entry.product : `${entry.product ?? 'a query'}: ${entry.reason ?? entry.status ?? 'never answered'}`);
-    widgets.set(widget, held);
-  }
-  for (const [widget, title] of titles) if (!widgets.has(widget)) widgets.set(widget, { widget, title, followed: [], fellBack: [], none: true });
-  return { queries: [...queries.values()], widgets: [...widgets.values()] };
 }
 
 

@@ -43,8 +43,6 @@ fn fixture() -> (Fixture, Folder) {
                 " synthetic_default:0 \"Default\"\n SYN_MIO:0 \"base MIO\"\n BBB_SYN_MIO:0 \"MIO[FROM.GetTag]\"\n",
                 " EFFECT_CONTEXT_SPECIAL_PROJECT:0 \"$SPECIAL_PROJECT$ $FLAG$\"\n",
                 " EFFECT_ADD_ARMY_EXPERIENCE:0 \"XP$VAL|0$\"\n",
-                " raid_type_synthetic_raid:0 \"Strike\"\n TARGET:0 \"Hit $LOCATION$\"\n",
-                " raid_inst_item_desc:0 \"$TYPE$/$TARGET$\"\n RAID_TARGET_NAME:0 \"$WHAT$ in $LOCATION$\"\n",
             ),
         ),
     ]);
@@ -62,10 +60,6 @@ fn fixture() -> (Fixture, Folder) {
             LexicalTokenRow {
                 token: 11,
                 literal: b"synthetic_default".to_vec(),
-            },
-            LexicalTokenRow {
-                token: 12,
-                literal: b"synthetic_raid".to_vec(),
             },
             LexicalTokenRow {
                 token: 13,
@@ -92,17 +86,6 @@ fn fixture() -> (Fixture, Folder) {
             id: 7,
             ..Default::default()
         }]));
-    *f.frame.tables[TableId::RaidTargets.index()] =
-        TableView::Complete(TableRows::RaidTargets(vec![RaidTargetRow {
-            reference_type: 84,
-            id: 7,
-            raid_type: 12,
-            scope: RaidScope {
-                state: 2,
-                ..Default::default()
-            },
-            ..Default::default()
-        }]));
     *f.frame.tables[TableId::Divisions.index()] =
         TableView::Complete(TableRows::Divisions(vec![DivisionRow {
             id: UNIT,
@@ -119,23 +102,6 @@ fn fixture() -> (Fixture, Folder) {
                 ..Default::default()
             },
         ]));
-    let mut raids = content_reader_raids::raids::Catalog::default();
-    let mut kind = content_reader_raids::raids::RaidType {
-        name: "synthetic_raid".into(),
-        ..Default::default()
-    };
-    kind.tooltip.target_loc_key = "TARGET".into();
-    raids.types.push(kind);
-    assert!(
-        f.catalogue
-            .scripted_content()
-            .unwrap()
-            .effects()
-            .unwrap()
-            .raids
-            .set(Ok(raids))
-            .is_ok()
-    );
     (f, folder)
 }
 
@@ -174,12 +140,10 @@ fn project_and_mio_names_use_keys_and_fresh_environments() {
 }
 
 #[test]
-fn raid_name_joins_instance_target_type_and_content_and_refuses_unknown_identity() {
+fn unit_name_refuses_unrecorded_names_and_unknown_units() {
     game::enter();
-    let (mut f, _folder) = fixture();
+    let (f, _folder) = fixture();
     f.with_renderer(&mut fresh(), Content::default(), |renderer| {
-        assert_eq!(renderer.raid_name(RAID).as_deref(), Ok("Strike/Hit Two"));
-        assert_missing_reference(TableId::Raids, || renderer.raid_name(999));
         assert!(
             renderer
                 .unit_name(UNIT)
@@ -191,25 +155,6 @@ fn raid_name_joins_instance_target_type_and_content_and_refuses_unknown_identity
                 .unit_name(999)
                 .unwrap_err()
                 .contains("Divisions lacks")
-        );
-    });
-    if let TableView::Complete(TableRows::RaidTargets(rows)) =
-        &mut *f.frame.tables[TableId::RaidTargets.index()]
-    {
-        rows[0].raid_type = 0;
-    }
-    f.with_renderer(&mut fresh(), Content::default(), |renderer| {
-        assert_eq!(renderer.raid_name(RAID).as_deref(), Ok("/Two"));
-    });
-    *f.frame.tables[TableId::RaidTargets.index()] = TableView::Unavailable {
-        reason: "synthetic target fault".into(),
-    };
-    f.with_renderer(&mut fresh(), Content::default(), |renderer| {
-        assert!(
-            renderer
-                .raid_name(RAID)
-                .unwrap_err()
-                .contains("synthetic target fault")
         );
     });
 }

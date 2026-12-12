@@ -668,7 +668,7 @@ impl Assembled {
     /// session releases the observer lanes retained by this publication.
     pub unsafe fn commit(self) {
         if self.admitted.swap(false, Ordering::AcqRel) {
-            let _ = ADMITTED.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            let _ = ADMITTED.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 count.checked_sub(1)
             });
         }

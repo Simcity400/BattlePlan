@@ -58,7 +58,7 @@ pub fn blocks(camera: Camera, viewport: [u32; 2]) -> Vec<Block> {
     }
     let copies = wrap_copies(camera, viewport);
     let planes = camera.frustum_planes(viewport);
-    let steps = steps([columns, rows], camera.eye(), &copies);
+    let steps = steps_for_viewport([columns, rows], camera.eye(), &copies, viewport, map);
     let level = |row: usize, column: usize| steps[row * columns + column];
     let mut out = Vec::new();
     for offset in copies {
@@ -91,7 +91,36 @@ pub fn blocks(camera: Camera, viewport: [u32; 2]) -> Vec<Block> {
     out
 }
 
+fn steps_for_viewport(
+    blocks: [usize; 2],
+    eye: [f32; 3],
+    copies: &[f32],
+    viewport: [u32; 2],
+    map: [u32; 2],
+) -> Vec<u8> {
+    if viewport[1] >= 720 {
+        return steps(blocks, eye, copies);
+    }
+    let scale = (viewport[1].max(1) as f32 / 900.0).clamp(0.125, 1.0);
+    let extra = ((900.0 / viewport[1].max(1) as f32).log2().floor() as usize).min(2);
+    let mut distances = Vec::with_capacity(LOD_DISTANCES.len() + extra);
+    distances.extend(LOD_DISTANCES.iter().map(|d| d * scale));
+    for level in 0..extra {
+        let step = 1u32 << (LOD_DISTANCES.len() + 1 + level);
+        if map.iter().all(|n| n.is_multiple_of(step)) {
+            distances.push(LOD_DISTANCES[LOD_DISTANCES.len() - 1] * (1u32 << (level + 1)) as f32 * scale);
+        } else {
+            break;
+        }
+    }
+    steps_with_distances(blocks, eye, copies, &distances)
+}
+
 fn steps(blocks: [usize; 2], eye: [f32; 3], copies: &[f32]) -> Vec<u8> {
+    steps_with_distances(blocks, eye, copies, &LOD_DISTANCES)
+}
+
+fn steps_with_distances(blocks: [usize; 2], eye: [f32; 3], copies: &[f32], distances: &[f32]) -> Vec<u8> {
     let [columns, rows] = blocks;
     let side = SIDE as f32;
     let high = TERRAIN_TOP - eye[1];
@@ -121,7 +150,7 @@ fn steps(blocks: [usize; 2], eye: [f32; 3], copies: &[f32]) -> Vec<u8> {
         nearest.extend(across.iter().map(|across| across + row + high * high));
     }
     let mut pyramid: Vec<(usize, Vec<f32>)> = vec![(columns, nearest)];
-    for level in 1..=LOD_DISTANCES.len() {
+    for level in 1..=distances.len() {
         let (below_columns, below) = &pyramid[level - 1];
         let below_rows = below.len() / below_columns;
         let (wide, tall) = (below_columns.div_ceil(2), below_rows.div_ceil(2));
@@ -137,7 +166,7 @@ fn steps(blocks: [usize; 2], eye: [f32; 3], copies: &[f32]) -> Vec<u8> {
     (0..rows * columns)
         .map(|at| {
             let (row, column) = (at / columns, at % columns);
-            for (level, distance) in LOD_DISTANCES.iter().enumerate().rev() {
+            for (level, distance) in distances.iter().enumerate().rev() {
                 let (wide, least) = &pyramid[level + 1];
                 if least[(row >> (level + 1)) * wide + (column >> (level + 1))]
                     > distance * distance
@@ -401,5 +430,20 @@ mod tests {
         };
         assert_eq!(cover_for(camera, VIEWPORT), Cover::Refused(UNTILED_MAP));
         assert_eq!(Cover::Refused(UNTILED_MAP).quads(), 0);
+    }
+
+    #[test]
+    fn steps_for_viewport_coarsens_embedded_viewports_and_preserves_full_height() {
+        let blocks = [88, 32];
+        let eye = [2816.0, 3000.0, 1024.0];
+        let copies = [0.0];
+        let map = [5632, 2048];
+        let full = steps(blocks, eye, &copies);
+        assert_eq!(steps_for_viewport(blocks, eye, &copies, [1920, 1080], map), full);
+        assert_eq!(steps_for_viewport(blocks, eye, &copies, [1280, 720], map), full);
+        let embedded = steps_for_viewport(blocks, eye, &copies, [415, 214], map);
+        assert_eq!(embedded.len(), full.len());
+        assert!(embedded.iter().copied().max().unwrap_or(0) > full.iter().copied().max().unwrap_or(0));
+        assert!(embedded.iter().zip(&full).all(|(&e, &f)| e >= f));
     }
 }

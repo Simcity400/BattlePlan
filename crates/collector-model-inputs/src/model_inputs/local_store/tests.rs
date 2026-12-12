@@ -162,3 +162,50 @@ fn a_failed_walk_forgets_the_store() {
     assert!(failed.rows.is_empty());
     assert!(store.quiet.is_none() && store.countries.is_empty());
 }
+
+#[test]
+fn recorder_oracle_quiet_design_capture_skips_when_not_forced_and_replays_when_forced() {
+    crate::local_subunit_changes::enable_equipment_for_tests();
+    let mut world = world();
+    let watches = Watches::enabled(16);
+    let mut store = LocalStore::default();
+    let run = |world: &World, store: &mut LocalStore, force_full: bool| {
+        let mut frame = super::super::Captured::vacant();
+        let walk = capture_designs(world, 0, STATE, force_full, store, &watches, &mut frame);
+        frame.designs.outcome = walk.outcome;
+        (walk, frame)
+    };
+    let amounts = |frame: &super::super::Captured| {
+        let replay_frame::frame::TableView::Complete(replay_data::rows::TableRows::SubunitDesigns(rows)) = frame.design_table() else {
+            panic!("expected complete design snapshot");
+        };
+        rows.iter().map(|row| (row.scope, row.design.requirements[0].amount_raw)).collect::<Vec<_>>()
+    };
+    let (first_walk, first) = run(&world, &mut store, true);
+    assert_eq!(first_walk.outcome, Outcome::Rows { len: 3 });
+    assert_eq!(amounts(&first), [(0, 100_000), (1, 200_001), (2, 200_002)]);
+    assert_eq!(
+        run(&world, &mut store, false).0.outcome,
+        Outcome::Unavailable {
+            reason: replay_data::cadence::SKIPPED_REASON,
+        }
+    );
+    let (forced_walk, forced) = run(&world, &mut store, true);
+    assert_eq!(forced_walk.outcome, first_walk.outcome);
+    assert_eq!(amounts(&forced), amounts(&first));
+    world.subunit(World::clone_of(2), 350_000);
+    drop(watches.notify(Some(World::status(2)), 1));
+    let (dirty_walk, dirty) = run(&world, &mut store, false);
+    assert_eq!(dirty_walk.outcome, first_walk.outcome);
+    assert_eq!(dirty_walk.written.rows, 2, "only write globals and the changed country");
+    assert_eq!(amounts(&dirty), [(0, 100_000), (1, 200_001), (2, 350_000)]);
+
+    world.subunit(GLOBAL, 450_000);
+    drop(watches.notify(None, 4));
+    let (walk, refreshed) = run(&world, &mut store, true);
+    assert_eq!(walk.outcome, first_walk.outcome);
+    assert_eq!(amounts(&refreshed), [(0, 450_000), (1, 200_001), (2, 350_000)]);
+    store.forget();
+    assert_eq!(amounts(&first), [(0, 100_000), (1, 200_001), (2, 200_002)]);
+    assert_eq!(amounts(&dirty), [(0, 100_000), (1, 200_001), (2, 350_000)]);
+}

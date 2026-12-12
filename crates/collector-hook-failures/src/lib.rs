@@ -189,7 +189,7 @@ impl Family {
                 WarNameRules,
             ],
             Self::Construction => &[ConstructionLineOutput],
-            Self::LineOutput => &[ProductionLineOutput, RocketProductionOutput],
+            Self::LineOutput => &[ProductionLineOutput, RocketProductionOutput, ProductionLineConversions],
             Self::CombatLogPrune => &[
                 CombatLogEquipment,
                 CombatLogState,
@@ -406,6 +406,9 @@ impl Family {
     }
     fn depends_on(self, source: Self) -> bool {
         use Family::*;
+        if self == Buildings && source == BuildingBombing {
+            return engine_sites::postern_1_20_2();
+        }
         matches!(
             (self, source),
             (

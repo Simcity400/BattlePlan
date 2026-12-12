@@ -79,6 +79,8 @@ pub struct NamingPart {
     cached: Arena<u8>,
     groups: GroupKeys,
     keeps: Vec<Keep>,
+    template_cache: Vec<(u64, u32, Option<Span>)>,
+    template_cache_gen: u32,
     lookups: usize,
     failed: bool,
 }
@@ -99,6 +101,8 @@ impl NamingPart {
             cached: Arena::new(0),
             groups,
             keeps: Vec::new(),
+            template_cache: Vec::new(),
+            template_cache_gen: 0,
             lookups: 0,
             failed: true,
         }
@@ -118,6 +122,7 @@ impl NamingPart {
             + self.cached.allocated_bytes()
             + self.groups.allocated_bytes()
             + self.keeps.capacity() * size_of::<Keep>()
+            + self.template_cache.capacity() * size_of::<(u64, u32, Option<Span>)>()
     }
 
     pub(super) fn arm(&mut self, range: std::ops::Range<usize>) {
@@ -175,8 +180,12 @@ impl NamingPart {
             }
         };
         let target_groups = [group_target(carry.groups[0]), group_target(carry.groups[1])];
-        if self.groups.capacities() != target_groups
-            && let Ok(groups) = GroupKeys::try_with_capacity(target_groups[0], target_groups[1])
+        let current_groups = self.groups.capacities();
+        if (current_groups[0] < target_groups[0] || current_groups[1] < target_groups[1])
+            && let Ok(groups) = GroupKeys::try_with_capacity(
+                current_groups[0].max(target_groups[0]),
+                current_groups[1].max(target_groups[1]),
+            )
                 .map_err(collector_memory::terminal::io)
         {
             self.groups = groups;
@@ -195,6 +204,21 @@ impl NamingPart {
         let mut shift = 0_isize;
         let mut batch = cname_group_member::MemberBatch::default();
         let mut held_indices = [None; 64];
+        if self.template_cache.is_empty()
+            && engine_allocation::advisory(|| {
+                engine_allocation::reserve_exact(&mut self.template_cache, 256)
+            })
+            .is_ok()
+        {
+            self.template_cache.resize(256, (0, 0, None));
+        }
+        self.template_cache_gen = self.template_cache_gen.wrapping_add(1);
+        if self.template_cache_gen == 0 {
+            self.template_cache.fill((0, 0, None));
+            self.template_cache_gen = 1;
+        }
+        let cache_gen = self.template_cache_gen;
+        let cache_ready = self.template_cache.len() == 256;
         for (local, (seed, row)) in seeds.iter().zip(&mut self.rows).enumerate() {
             let index = first + local;
             if local.is_multiple_of(64) {
@@ -212,7 +236,8 @@ impl NamingPart {
                                 .find_held_name(&mut shift, index + slot, pending.division)
                                 .filter(|&at| {
                                     store.held_name_record(at).member == pointer
-                                        && carry.touched.binary_search(&pointer).is_err()
+                                        && (carry.touched.is_empty()
+                                            || carry.touched.binary_search(&pointer).is_err())
                                 })
                         }
                         _ => None,
@@ -284,49 +309,66 @@ impl NamingPart {
                         group_unchanged = true;
                         fast_hit = true;
                     }
-                } else if let Ok(Some(resolved)) = cname_group_member::template_group_growing(
-                    memory,
-                    base,
-                    cached_inputs.template,
-                    &mut self.groups,
-                    &mut self.names.first,
-                    &mut self.names.len,
-                    &mut self.names.required,
-                ) {
-                    match resolved {
-                        Some(span)
-                            if !held.group_null
+                } else {
+                    let tpl = cached_inputs.template;
+                    let cache_slot = (((tpl >> 4) ^ (tpl >> 13)) as usize) & 255;
+                    let resolved = if cache_ready
+                        && tpl != 0
+                        && self.template_cache[cache_slot].1 == cache_gen
+                        && self.template_cache[cache_slot].0 == tpl
+                    {
+                        Ok(Some(self.template_cache[cache_slot].2))
+                    } else {
+                        let res = cname_group_member::template_group_growing(
+                            memory,
+                            base,
+                            tpl,
+                            &mut self.groups,
+                            &mut self.names.first,
+                            &mut self.names.len,
+                            &mut self.names.required,
+                        );
+                        if cache_ready && let Ok(Some(span)) = res && tpl != 0 {
+                            self.template_cache[cache_slot] = (tpl, cache_gen, span);
+                        }
+                        res
+                    };
+                    if let Ok(Some(resolved)) = resolved {
+                        match resolved {
+                            Some(span)
+                                if !held.group_null
+                                    && cached_inputs.custom.1 == 0
+                                    && &self.names.first[span.0..span.0 + span.1]
+                                        == store.held_name_group(held) =>
+                            {
+                                row.inputs = Some(cname_group_member::Inputs {
+                                    custom: (0, 0),
+                                    group: span,
+                                    ..cached_inputs
+                                });
+                                group_unchanged = true;
+                                fast_hit = true;
+                            }
+                            None if held.group_null
                                 && cached_inputs.custom.1 == 0
-                                && &self.names.first[span.0..span.0 + span.1]
-                                    == store.held_name_group(held) =>
-                        {
-                            row.inputs = Some(cname_group_member::Inputs {
-                                custom: (0, 0),
-                                group: span,
-                                ..cached_inputs
-                            });
-                            group_unchanged = true;
-                            fast_hit = true;
+                                && u64::from_le_bytes(
+                                    held.span[cname_group_member::OVERRIDE_NAME_LENGTH
+                                        ..cname_group_member::OVERRIDE_NAME_LENGTH + 8]
+                                        .try_into()
+                                        .unwrap(),
+                                ) == 0 =>
+                            {
+                                row.inputs = Some(cname_group_member::Inputs {
+                                    custom: (0, 0),
+                                    group: (0, 0),
+                                    ..cached_inputs
+                                });
+                                group_unchanged = true;
+                                group_null = true;
+                                fast_hit = true;
+                            }
+                            _ => {}
                         }
-                        None if held.group_null
-                            && cached_inputs.custom.1 == 0
-                            && u64::from_le_bytes(
-                                held.span[cname_group_member::OVERRIDE_NAME_LENGTH
-                                    ..cname_group_member::OVERRIDE_NAME_LENGTH + 8]
-                                    .try_into()
-                                    .unwrap(),
-                            ) == 0 =>
-                        {
-                            row.inputs = Some(cname_group_member::Inputs {
-                                custom: (0, 0),
-                                group: (0, 0),
-                                ..cached_inputs
-                            });
-                            group_unchanged = true;
-                            group_null = true;
-                            fast_hit = true;
-                        }
-                        _ => {}
                     }
                 }
             }

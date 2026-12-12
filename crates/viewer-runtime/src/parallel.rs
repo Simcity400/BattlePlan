@@ -2,22 +2,21 @@
 mod turn_profile;
 
 pub fn name_shared_pool() {
+    let threads = usable_processors().saturating_sub(1).clamp(1, 4);
     let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
         .thread_name(|at| format!("shared rayon {at}"))
         .build_global();
 }
 
-use job_priority::SpawnCarried as _;
 use std::sync::MutexGuard;
 use std::{
     any::Any,
-    num::NonZeroUsize,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    thread,
 };
 use turn_profile::{Batch, Counts};
 
@@ -27,49 +26,19 @@ where
     R: Send,
     F: Fn(&T) -> R + Sync,
 {
-    let workers = thread::available_parallelism()
-        .map_or(4, NonZeroUsize::get)
-        .min(items.len());
-    if workers <= 1 {
+    use rayon::prelude::*;
+    if items.len() <= 1 || usable_processors() <= 1 {
         return items.iter().map(&work).collect();
     }
-    let run = items.len().div_ceil(workers);
-    let work = &work;
-    thread::scope(|scope| {
-        let handles: Vec<_> = items
-            .chunks(run)
-            .map(|chunk| {
-                let spawned = thread::Builder::new()
-                    .spawn_scoped_carried(scope, move || chunk.iter().map(work).collect::<Vec<R>>());
-                (chunk, spawned.ok())
-            })
-            .collect();
-        let mut out = Vec::with_capacity(items.len());
-        for (chunk, handle) in handles {
-            match handle {
-                Some(handle) => match handle.join() {
-                    Ok(results) => out.extend(results),
-                    Err(panic) => std::panic::resume_unwind(panic),
-                },
-                None => out.extend(chunk.iter().map(work)),
-            }
-        }
-        out
-    })
+    let context = job_priority::context();
+    items
+        .par_iter()
+        .map(|item| job_priority::with_context(context, || work(item)))
+        .collect()
 }
 
 pub fn usable_processors() -> usize {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask};
-        let (mut process, mut system) = (0usize, 0usize);
-        let read =
-            unsafe { GetProcessAffinityMask(GetCurrentProcess(), &raw mut process, &raw mut system) };
-        if read != 0 && process != 0 {
-            return process.count_ones() as usize;
-        }
-    }
-    thread::available_parallelism().map_or(1, NonZeroUsize::get)
+    job_priority::usable_processors()
 }
 
 pub type Beside<'a> = dyn Fn(&dyn Fn() -> bool) + Sync + 'a;
@@ -545,7 +514,7 @@ pub(crate) mod tests {
             ) -> Result<(), Box<dyn FnOnce() + Send>> {
                 if self
                     .remaining
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                         left.checked_sub(1)
                     })
                     .is_err()

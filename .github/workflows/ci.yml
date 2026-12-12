@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -28,6 +29,7 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       any: ${{ steps.plan.outputs.any }}
+      held: ${{ steps.plan.outputs.held }}
       base: ${{ steps.plan.outputs.base }}
       tier: ${{ steps.tier.outputs.tier }}
       exact: ${{ steps.tier.outputs.exact }}
@@ -36,6 +38,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
@@ -77,19 +80,28 @@ jobs:
           BASE: ${{ steps.tier.outputs.base }}
           EXACT: ${{ steps.tier.outputs.exact }}
           EVERYTHING: ${{ steps.tier.outputs.everything }}
-        run: python tools/ci.py changes --tier "$TIER" --base "$BASE" $EXACT $EVERYTHING --github-output "$GITHUB_OUTPUT"
+          DRAFT: ${{ github.event.pull_request.draft && '--draft' || '' }}
+        run: python tools/ci.py changes --tier "$TIER" --base "$BASE" $EXACT $EVERYTHING $DRAFT --github-output "$GITHUB_OUTPUT"
 
   run:
     needs: changes
     if: needs.changes.outputs.any == 'true'
     name: ${{ matrix.name }}
-    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","windows":"windows-latest","rust":"windows-latest"}')[matrix.group] }}
-    timeout-minutes: ${{ fromJSON('{"linux":30,"windows":60,"rust":90}')[matrix.group] }}
+    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","windows":"windows-latest","rust":"windows-latest","rust-linux":"ubuntu-24.04","rust-linux-build":"ubuntu-24.04"}')[matrix.group] }}
+    timeout-minutes: ${{ fromJSON('{"linux":30,"windows":60,"rust":90,"rust-linux":90,"rust-linux-build":90}')[matrix.group] }}
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.matrix) }}
     steps:
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", $env:RUNNER_TEMP
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -105,14 +117,16 @@ jobs:
           python-version: '3.11'
       - if: matrix.needs_python
         run: 'python -m pip install --only-binary=:all: -r tools/python-requirements.txt'
-      - if: matrix.needs_node
-        uses: actions/setup-node@v7
-        with:
-          node-version: '22'
-          cache: npm
-      - if: matrix.needs_node
-        run: npm ci --no-audit --no-fund
-      - if: matrix.needs_rust || matrix.needs_toolchain
+      - if: matrix.needs_apt || matrix.needs_apt_build
+        shell: bash
+        env:
+          SETUP_FLAG: ${{ matrix.needs_apt && '--packages' || '--build' }}
+        run: |
+          rustup toolchain install &
+          pid_rust=$!
+          tools/linux-setup.sh "$SETUP_FLAG"
+          wait "$pid_rust"
+      - if: (matrix.needs_rust || matrix.needs_toolchain) && !(matrix.needs_apt || matrix.needs_apt_build)
         run: rustup toolchain install
       - if: matrix.needs_rust
         uses: actions/cache/restore@v6
@@ -128,7 +142,7 @@ jobs:
             rust-${{ matrix.cache }}-
       - if: matrix.needs_rust
         run: python tools/ci.py times --target target
-      - if: matrix.needs_rust
+      - if: matrix.needs_nextest
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest
@@ -160,9 +174,11 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           RUN: ${{ needs.run.result }}
           ANY: ${{ needs.changes.outputs.any }}
+          HELD: ${{ needs.changes.outputs.held }}
         run: |
-          echo "changes: $CHANGES; jobs: $RUN; any gated in: $ANY"
+          echo "changes: $CHANGES; jobs: $RUN; any gated in: $ANY; suites held for a draft: $HELD"
           [ "$CHANGES" = success ] || { echo "The changes job did not succeed"; exit 1; }
+          [ "$HELD" != true ] || { echo "The test suites have not run on this draft; mark the pull request ready for review to run them"; exit 1; }
           case "$ANY" in
             true) [ "$RUN" = success ] || { echo "A gated job did not pass"; exit 1; } ;;
             false) [ "$RUN" = skipped ] || { echo "Jobs ran although no gate was needed"; exit 1; } ;;

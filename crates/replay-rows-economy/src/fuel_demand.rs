@@ -1,5 +1,5 @@
 use super::*;
-use game_model::fuel_demand::AirInputs;
+use game_base::fuel_demand::AirInputs;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -112,10 +112,9 @@ impl Value for FuelDemandHour {
     }
     const MINIMUM_ENCODED_BYTES: usize = 1;
     fn encoded_bytes(&self) -> io::Result<usize> {
-        Ok(match (replay_rows::rows::historical_stamp(), self) {
-            (Some(_), _) => size_of::<i32>(),
-            (None, Self::Host) => 1,
-            (None, Self::Stamped(_) | Self::Historical(_)) => 1 + size_of::<i32>(),
+        Ok(match self {
+            Self::Host => 1,
+            Self::Stamped(_) | Self::Historical(_) => 1 + size_of::<i32>(),
         })
     }
     fn recorded_bytes(&self) -> io::Result<usize> {
@@ -129,12 +128,9 @@ impl Value for FuelDemandHour {
         Ok(*self)
     }
     fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
-        match (replay_rows::rows::historical_stamp(), *self) {
-            (Some(hour), Self::Host) | (Some(_), Self::Stamped(hour) | Self::Historical(hour)) => {
-                output.extend_from_slice(&hour.to_le_bytes())
-            }
-            (None, Self::Host) => output.push(0),
-            (None, Self::Stamped(hour) | Self::Historical(hour)) => {
+        match *self {
+            Self::Host => output.push(0),
+            Self::Stamped(hour) | Self::Historical(hour) => {
                 output.push(1);
                 output.extend_from_slice(&hour.to_le_bytes());
             }
@@ -142,9 +138,6 @@ impl Value for FuelDemandHour {
         Ok(())
     }
     fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-        if input.format < replay_rows::rows::compatibility::FUEL_DEMAND_PARTS_FORMAT {
-            return input.i32().map(Self::Historical);
-        }
         match input.u8()? {
             0 => Ok(Self::Host),
             1 => input.i32().map(Self::Stamped),
@@ -437,7 +430,7 @@ impl FuelDemandRead {
             }
             None => None,
         };
-        game_model::fuel_demand::wing_rate_with_context(inputs, sums)
+        game_base::fuel_demand::wing_rate_with_context(inputs, sums)
     }
 
     pub fn native_rates(&self) -> [Result<i64, &'static str>; 3] {

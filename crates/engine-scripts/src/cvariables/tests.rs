@@ -640,8 +640,8 @@ fn scope_words_and_character_identity_share_one_read_with_sequential_verdicts() 
     let (outcome, _, memory) = walk(None);
     assert_eq!(outcome, Outcome::Rows { len: 5 });
     assert_eq!(memory.within(0x9000, 0x1000), 1);
-    assert_eq!(memory.within(0x8000, 0x1000), 3);
-    assert_eq!(memory.within(0xb000, 0x1000), 3);
+    assert_eq!(memory.within(0x8000, 0x1000), 2);
+    assert_eq!(memory.within(0xb000, 0x1000), 2);
     let character = 0x9000 + ccharacter::VARIABLES;
     for (denied, reason) in [
         (0x9000, "character identity unreadable"),

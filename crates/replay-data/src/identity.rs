@@ -2,7 +2,6 @@
 use std::io;
 
 use crate::codec::{Decoder, invalid_static as invalid, put_string};
-use crate::rows::compatibility::CAPTURE_MODE_FORMAT;
 use engine_allocation as allocation;
 pub use replay_identity::*;
 
@@ -182,11 +181,7 @@ impl IdentityCodec for SessionStart {
             process_start_time: decoder.u64()?,
             qpc_frequency: decoder.u64()?,
             sample_boundary: SampleBoundary::from_byte(decoder.u8()?)?,
-            capture_mode: if decoder.format < CAPTURE_MODE_FORMAT {
-                CaptureMode::Full
-            } else {
-                CaptureMode::from_byte(decoder.u8()?)?
-            },
+            capture_mode: CaptureMode::from_byte(decoder.u8()?)?,
             identity: Identity::decode(decoder)?,
         };
         session.validate()?;
@@ -198,23 +193,6 @@ impl IdentityCodec for SessionStart {
 mod tests {
     use super::*;
     use replay_identity::test_fixtures::identity as fixture;
-
-    #[test]
-    fn coverage_policy_five_and_old_policies_four_to_two_round_trip_without_translation() {
-        assert_eq!(COVERAGE_POLICY_VERSION, 5);
-        let mut lengths = Vec::new();
-        for policy in [COVERAGE_POLICY_VERSION, 4, 3, 2] {
-            let mut identity = fixture();
-            identity.coverage_policy = policy;
-            let mut bytes = Vec::new();
-            identity.encode(&mut bytes).unwrap();
-            let mut decoder = Decoder::new(&bytes);
-            assert_eq!(Identity::decode(&mut decoder).unwrap(), identity);
-            decoder.finish().unwrap();
-            lengths.push(bytes.len());
-        }
-        assert!(lengths.iter().all(|length| *length == lengths[0]));
-    }
 
     #[test]
     fn session_fields_keep_all_bits_and_hash_bytes() {
@@ -322,13 +300,6 @@ mod tests {
         unknown[29] = 2;
         assert!(SessionStart::decode(&mut Decoder::new(&unknown)).is_err());
         session.capture_mode = CaptureMode::Full;
-        let mut earlier = Vec::new();
-        session.encode(&mut earlier).unwrap();
-        earlier.remove(29);
-        let mut decoder = Decoder::new(&earlier);
-        decoder.format = CAPTURE_MODE_FORMAT - 1;
-        assert_eq!(SessionStart::decode(&mut decoder).unwrap(), session);
-        decoder.finish().unwrap();
         for mode in CaptureMode::ALL {
             assert_eq!(CaptureMode::from_name(mode.name()), Some(mode));
             assert_eq!(CaptureMode::from_byte(mode.byte()).unwrap(), mode);

@@ -1,5 +1,5 @@
 
-use eframe::wgpu;
+use wgpu;
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicU8, Ordering},
@@ -17,8 +17,11 @@ pub type FrameTime = (u64, Result<f64, String>);
 static REQUESTED: OnceLock<bool> = OnceLock::new();
 
 pub fn requested() -> bool {
-    *REQUESTED
-        .get_or_init(|| std::env::var_os("BATTLEPLAN_PERF_MAP_LOG").or_else(|| std::env::var_os("HOI4_PERF_MAP_LOG")).is_some_and(|path| !path.is_empty()))
+    *REQUESTED.get_or_init(|| {
+        std::env::var_os("BATTLEPLAN_PERF_MAP_LOG")
+            .is_some_and(|path| !path.is_empty())
+            || std::env::var_os("BATTLEPLAN_GPU_TIMESTAMPS").is_some_and(|value| !value.is_empty() && value != "0")
+    })
 }
 
 pub fn request() {

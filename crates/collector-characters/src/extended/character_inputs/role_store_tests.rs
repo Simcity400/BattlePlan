@@ -294,7 +294,7 @@ fn quiet_hours_look_up_no_character_and_read_only_scientists() {
     let character = world.characters[6] + ccharacter::COUNTRY;
     world.memory.data[character..character + 4].copy_from_slice(&77_u32.to_le_bytes());
     let (rows, counts, _) = world.hour(&mut store, &domain);
-    assert_eq!(domain.lookups(), CHARACTERS);
+    assert_eq!(domain.lookups(), 0);
     assert_eq!((counts.read, counts.reused), (0, CHARACTERS));
     assert_eq!(rows, current);
     domain.watches.boundary(true);

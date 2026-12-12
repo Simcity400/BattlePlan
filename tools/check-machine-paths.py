@@ -18,6 +18,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+_TOOLS = str(Path(__file__).resolve().parent)
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+import check_support
+
 ROOT = Path(__file__).resolve().parents[1]
 ALLOW = ROOT / "tools" / "machine-paths.allow"
 DRIVE = r"(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]+|(?<![A-Za-z0-9_.])/[a-z]/)"
@@ -26,8 +31,9 @@ HOME = re.compile(
     DRIVE + r"Users[\\/]+(?!(?:Player|User|UserName|Public|Default|Name|You|Example)\b)[A-Za-z0-9][A-Za-z0-9._-]*",
     re.IGNORECASE,
 )
+FAST_BYTES = re.compile(rb"hoi4_(?:mp_stats|build)\b|users[\\/]", re.IGNORECASE)
 KINDS = (("checkout", CHECKOUT), ("home", HOME))
-SKIPPED = ("Cargo.lock", "package-lock.json")
+SKIPPED = ("Cargo.lock",)
 
 
 def allowed(text):
@@ -53,6 +59,9 @@ def scan(name, text, rules):
 
 
 def tracked():
+    snapshot = check_support.load_ci_snapshot(ROOT)
+    if snapshot and "tracked" in snapshot:
+        return [n for n in snapshot["tracked"] if Path(n).name not in SKIPPED]
     listed = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True)
     return [n for n in listed.stdout.decode("utf-8").split("\0") if n and Path(n).name not in SKIPPED]
 
@@ -60,12 +69,14 @@ def tracked():
 def main():
     rules = allowed(ALLOW.read_text(encoding="utf-8")) if ALLOW.exists() else []
     failures = []
+    fast_search = FAST_BYTES.search
     for name in tracked():
         path = ROOT / name
-        if not path.is_file():
+        try:
+            data = path.read_bytes()
+        except OSError:
             continue
-        data = path.read_bytes()
-        if b"\0" in data:
+        if b"\0" in data or fast_search(data) is None:
             continue
         for number, kind in scan(name, data.decode("utf-8", errors="replace"), rules):
             failures.append(f"{name}:{number}: {kind}")

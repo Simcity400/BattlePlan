@@ -23,7 +23,11 @@ pub(crate) fn decode(memory: &impl Memory, base: usize, bytes: &[u8]) -> Result<
         if engine_native_parts::equipment_variant_identity::identity(memory, base, pointer)? != variant {
             return Err("allocated train variant identity mismatch");
         }
-        if read::<u64>(memory, pointer + cequipment_variant::DEFINITION).is_none_or(|p| p == 0) {
+        if pointer
+            .checked_add(engine_sites::after_strength(cequipment_variant::DEFINITION))
+            .and_then(|at| read::<u64>(memory, at))
+            .is_none_or(|p| p == 0)
+        {
             return Err("allocated train variant definition unreadable or null");
         }
     }

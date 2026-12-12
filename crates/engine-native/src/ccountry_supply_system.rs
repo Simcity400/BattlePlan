@@ -1,7 +1,13 @@
 pub mod train_entry;
 pub mod world;
 
-use engine_native_memory::{Memory, cpdx_array::Array, memory::Raw, read, walk::Outcome};
+use engine_native_memory::{
+    Memory,
+    cpdx_array::Array,
+    memory::{Raw, RecordField, RecordLayout, RecordSources},
+    read,
+    walk::Outcome,
+};
 use crate::ccountry_supply_system::world as csupply_system;
 use engine_native_parts::{hub_motorization_entry, supply_node_record};
 use engine_sites::Rva;
@@ -286,6 +292,70 @@ const FIXED_SCALE: i64 = 100_000;
 const FULL_FULFILLMENT_RATIO: i64 = 100_000;
 const FULFILLMENT_SCALE: i64 = 10_000_000_000;
 
+const WITNESS_NODE_BATCH: usize = 64;
+const WITNESS_NODE_FIELDS: [RecordField; 2] = [
+    RecordField {
+        source_offset: engine_native_parts::supply_node_layout::PROVINCE,
+        destination_offset: 0,
+        len: 8,
+    },
+    RecordField {
+        source_offset: engine_native_parts::supply_node_layout::MOTORIZATION_OVERRIDES,
+        destination_offset: 8,
+        len: 16,
+    },
+];
+const WITNESS_NODE_LAYOUT: RecordLayout<'static> =
+    match RecordLayout::new(&WITNESS_NODE_FIELDS, 24) {
+        Some(layout) => layout,
+        None => unreachable!(),
+    };
+const WITNESS_PTR_FIELDS: [RecordField; 1] = [RecordField {
+    source_offset: 0,
+    destination_offset: 0,
+    len: 8,
+}];
+const WITNESS_PTR_LAYOUT: RecordLayout<'static> = match RecordLayout::new(&WITNESS_PTR_FIELDS, 8) {
+    Some(layout) => layout,
+    None => unreachable!(),
+};
+const WITNESS_PROVINCE_FIELDS: [RecordField; 3] = [
+    RecordField {
+        source_offset: 0,
+        destination_offset: 0,
+        len: 8,
+    },
+    RecordField {
+        source_offset: crate::cprovince::ID,
+        destination_offset: 8,
+        len: 4,
+    },
+    RecordField {
+        source_offset: crate::cprovince::CONTROLLER,
+        destination_offset: 12,
+        len: 4,
+    },
+];
+const WITNESS_PROVINCE_LAYOUT: RecordLayout<'static> =
+    match RecordLayout::new(&WITNESS_PROVINCE_FIELDS, 16) {
+        Some(layout) => layout,
+        None => unreachable!(),
+    };
+
+#[derive(Clone, Copy)]
+struct CachedRelNode {
+    province: i32,
+    kind: i32,
+    node_addr: usize,
+    overrides: Option<Array>,
+}
+
+struct CachedRelSupply {
+    nodes: Vec<CachedRelNode>,
+    settings_array: Array,
+    settings_bytes: Option<Vec<u8>>,
+}
+
 struct TruckDemandWitness<'a, M: Memory> {
     memory: &'a M,
     base: usize,
@@ -293,6 +363,7 @@ struct TruckDemandWitness<'a, M: Memory> {
     systems: &'a csupply_system::Reader<'a, M>,
     init: Option<Result<TruckWitnessContext, &'static str>>,
     province_controllers: Vec<Option<u32>>,
+    rel_cache: std::collections::HashMap<(u32, u32), CachedRelSupply>,
 }
 
 struct TruckWitnessContext {
@@ -316,6 +387,7 @@ impl<'a, M: Memory> TruckDemandWitness<'a, M> {
             systems,
             init: None,
             province_controllers: Vec::new(),
+            rel_cache: std::collections::HashMap::new(),
         }
     }
 
@@ -518,6 +590,338 @@ impl<'a, M: Memory> TruckDemandWitness<'a, M> {
         Ok(default_level)
     }
 
+    fn prefetch_province_controllers(&mut self, provinces_to_load: &[i32]) {
+        let Ok(ctx) = self.context() else {
+            return;
+        };
+        let provinces = ctx.provinces;
+        let expected_vtable = ctx.province_vtable as u64;
+        let mut indices = [0_usize; WITNESS_NODE_BATCH];
+        let mut slot_addrs = [0_usize; WITNESS_NODE_BATCH];
+        let mut ptr_bytes = [0_u8; WITNESS_NODE_BATCH * 8];
+        let mut ptrs = [0_usize; WITNESS_NODE_BATCH];
+        let mut prov_bytes = [0_u8; WITNESS_NODE_BATCH * 16];
+        let mut count = 0_usize;
+        let mut max_index = 0_usize;
+        for &province in provinces_to_load {
+            let Ok(index) = usize::try_from(province) else {
+                continue;
+            };
+            if index >= provinces.count as usize {
+                continue;
+            }
+            if index < self.province_controllers.len() && self.province_controllers[index].is_some()
+            {
+                continue;
+            }
+            if indices[..count].contains(&index) {
+                continue;
+            }
+            let Some(addr) = provinces.element(index as u32, 8) else {
+                continue;
+            };
+            indices[count] = index;
+            slot_addrs[count] = addr;
+            max_index = max_index.max(index);
+            count += 1;
+            if count == WITNESS_NODE_BATCH {
+                break;
+            }
+        }
+        if count == 0 {
+            return;
+        }
+        if self.memory.copy_records(
+            RecordSources::Pointers(&slot_addrs[..count]),
+            &WITNESS_PTR_LAYOUT,
+            &mut ptr_bytes[..count * 8],
+        ) != count
+        {
+            return;
+        }
+        for i in 0..count {
+            let Ok(pointer) = usize::try_from(u64::from_le_bytes(
+                ptr_bytes[i * 8..(i + 1) * 8].try_into().unwrap(),
+            )) else {
+                return;
+            };
+            if pointer == 0 {
+                return;
+            }
+            ptrs[i] = pointer;
+        }
+        if self.memory.copy_records(
+            RecordSources::Pointers(&ptrs[..count]),
+            &WITNESS_PROVINCE_LAYOUT,
+            &mut prov_bytes[..count * 16],
+        ) != count * WITNESS_PROVINCE_LAYOUT.field_count()
+        {
+            return;
+        }
+        if max_index >= self.province_controllers.len() {
+            let grow = max_index + 1 - self.province_controllers.len();
+            if engine_allocation::reserve(&mut self.province_controllers, grow).is_err() {
+                return;
+            }
+            self.province_controllers.resize(max_index + 1, None);
+        }
+        for i in 0..count {
+            let rec = &prov_bytes[i * 16..(i + 1) * 16];
+            let vtable = u64::from_le_bytes(rec[0..8].try_into().unwrap());
+            let id = u32::from_le_bytes(rec[8..12].try_into().unwrap());
+            let controller = u32::from_le_bytes(rec[12..16].try_into().unwrap());
+            if vtable == expected_vtable && id == indices[i] as u32 {
+                self.province_controllers[indices[i]] = Some(controller);
+            }
+        }
+    }
+
+    fn hub_default_level_cached(
+        &self,
+        settings: Array,
+        settings_bytes: Option<&[u8]>,
+        province: i32,
+        kind: i32,
+        my_slot: u32,
+    ) -> Result<u8, &'static str> {
+        let Some(bytes) = settings_bytes else {
+            return self.hub_default_level(settings, province, kind, my_slot);
+        };
+        let stride = supply_node_record::STRIDE;
+        let count = settings.count as usize;
+        let mut lo = 0_usize;
+        let mut hi = count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let rec = &bytes[mid * stride..(mid + 1) * stride];
+            let rec_province = i32::from_le_bytes(rec[..4].try_into().unwrap());
+            let rec_kind = i32::from_le_bytes(rec[4..8].try_into().unwrap());
+            if (rec_province, rec_kind) < (province, kind) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo == count {
+            return Ok(0);
+        }
+        let rec = &bytes[lo * stride..(lo + 1) * stride];
+        let rec_province = i32::from_le_bytes(rec[..4].try_into().unwrap());
+        let rec_kind = i32::from_le_bytes(rec[4..8].try_into().unwrap());
+        if (rec_province, rec_kind) != (province, kind) {
+            return Ok(0);
+        }
+        let header: [u8; 16] = rec
+            [supply_node_record::MOTORIZATION_DATA..supply_node_record::MOTORIZATION_DATA + 16]
+            .try_into()
+            .unwrap();
+        let actors = Array::from_header(header, hub_motorization_entry::STRIDE)
+            .ok_or("supply hub motorization array unreadable")?;
+        if actors.count == 0 {
+            return Ok(0);
+        }
+        const MAX_STACK_ACTORS: usize = 64;
+        if (actors.count as usize) <= MAX_STACK_ACTORS {
+            let total = actors.count as usize * hub_motorization_entry::STRIDE;
+            let mut buf = [0_u8; MAX_STACK_ACTORS * hub_motorization_entry::STRIDE];
+            if self.memory.copy(actors.data, &mut buf[..total]) {
+                let mut a_lo = 0_usize;
+                let mut a_hi = actors.count as usize;
+                while a_lo < a_hi {
+                    let mid = a_lo + (a_hi - a_lo) / 2;
+                    let off = mid * hub_motorization_entry::STRIDE;
+                    let actor = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
+                    let actor_slot = self
+                        .systems
+                        .canonical_slot(actor)?
+                        .ok_or("supply hub motorization actor unresolved")?;
+                    if actor_slot < my_slot {
+                        a_lo = mid + 1;
+                    } else {
+                        a_hi = mid;
+                    }
+                }
+                if a_lo == actors.count as usize {
+                    return Ok(0);
+                }
+                let off = a_lo * hub_motorization_entry::STRIDE;
+                let actor = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
+                let actor_slot = self
+                    .systems
+                    .canonical_slot(actor)?
+                    .ok_or("supply hub motorization actor unresolved")?;
+                return if actor_slot == my_slot {
+                    Ok(buf[off + hub_motorization_entry::LEVEL])
+                } else {
+                    Ok(0)
+                };
+            }
+        }
+        self.hub_default_level(settings, province, kind, my_slot)
+    }
+
+    fn node_motorization_level_cached(
+        &self,
+        node: CachedRelNode,
+        my_slot: u32,
+        default_level: u8,
+    ) -> Result<u8, &'static str> {
+        let Some(overrides) = node.overrides else {
+            return self.node_motorization_level(node.node_addr, my_slot, default_level);
+        };
+        if overrides.count == 0 {
+            return Ok(default_level);
+        }
+        const MAX_STACK_OVERRIDES: usize = 32;
+        if (overrides.count as usize) <= MAX_STACK_OVERRIDES {
+            let total = overrides.count as usize * 8;
+            let mut buf = [0_u8; MAX_STACK_OVERRIDES * 8];
+            if self.memory.copy(overrides.data, &mut buf[..total]) {
+                for entry in buf[..total].chunks_exact(8) {
+                    let actor_slot = i32::from_le_bytes(entry[..4].try_into().unwrap());
+                    if actor_slot == my_slot as i32 {
+                        return Ok(entry[4]);
+                    }
+                }
+                return Ok(default_level);
+            }
+        }
+        self.node_motorization_level(node.node_addr, my_slot, default_level)
+    }
+
+    fn load_rel_supply(
+        &mut self,
+        rel_slot: u32,
+        rel_id: u32,
+    ) -> Result<CachedRelSupply, &'static str> {
+        let rel_system = self
+            .systems
+            .at(rel_slot)
+            .map_err(|_| "supply truck witness related supply system unreadable")?
+            .ok_or("supply truck witness related supply system absent")?;
+        let rel_nodes = array(
+            self.memory,
+            rel_system.companion,
+            engine_native_parts::supply_companion::NODES,
+            engine_native_parts::supply_node_layout::STRIDE,
+        )
+        .map_err(|_| "supply truck witness related nodes unreadable")?;
+        let rel_settings = array(
+            self.memory,
+            rel_system.pointer,
+            HUB_SETTINGS_DATA,
+            supply_node_record::STRIDE,
+        )
+        .map_err(|_| "supply truck witness related hub settings unreadable")?;
+        let settings_bytes = if rel_settings.count == 0 {
+            Some(Vec::new())
+        } else if rel_settings.count <= 16_384 {
+            let total = rel_settings.count as usize * supply_node_record::STRIDE;
+            if let Ok(mut bytes) = engine_allocation::default_vec::<u8>(total) {
+                if self.memory.copy(rel_settings.data, &mut bytes) {
+                    Some(bytes)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut nodes = Vec::new();
+        let mut batch_buf = [0_u8; WITNESS_NODE_BATCH * 24];
+        let mut batch_provs = [0_i32; WITNESS_NODE_BATCH];
+        let mut start = 0_u32;
+        while start < rel_nodes.count {
+            let chunk = (WITNESS_NODE_BATCH as u32).min(rel_nodes.count - start) as usize;
+            let chunk_base = rel_nodes
+                .element(start, engine_native_parts::supply_node_layout::STRIDE)
+                .ok_or("supply truck witness node overflow")?;
+            let batched = self.memory.copy_records(
+                RecordSources::Strided {
+                    base: chunk_base,
+                    stride: engine_native_parts::supply_node_layout::STRIDE,
+                    count: chunk,
+                },
+                &WITNESS_NODE_LAYOUT,
+                &mut batch_buf[..chunk * 24],
+            ) == chunk * WITNESS_NODE_LAYOUT.field_count();
+            if batched {
+                let mut prov_count = 0_usize;
+                for i in 0..chunk {
+                    let rec = &batch_buf[i * 24..(i + 1) * 24];
+                    let kind = u32::from_le_bytes(rec[4..8].try_into().unwrap());
+                    if kind == engine_native_parts::supply_node_layout::KIND_SUPPLY_HUB
+                        || kind == engine_native_parts::supply_node_layout::KIND_NAVAL_BASE
+                    {
+                        batch_provs[prov_count] = i32::from_le_bytes(rec[0..4].try_into().unwrap());
+                        prov_count += 1;
+                    }
+                }
+                if prov_count > 0 {
+                    self.prefetch_province_controllers(&batch_provs[..prov_count]);
+                }
+                for i in 0..chunk {
+                    let rec = &batch_buf[i * 24..(i + 1) * 24];
+                    let province = i32::from_le_bytes(rec[0..4].try_into().unwrap());
+                    let kind = u32::from_le_bytes(rec[4..8].try_into().unwrap());
+                    if kind != engine_native_parts::supply_node_layout::KIND_SUPPLY_HUB
+                        && kind != engine_native_parts::supply_node_layout::KIND_NAVAL_BASE
+                    {
+                        continue;
+                    }
+                    let controller = self.province_controller(province)?;
+                    if !self.systems.same_country(controller, rel_id)? {
+                        continue;
+                    }
+                    let ov_header: [u8; 16] = rec[8..24].try_into().unwrap();
+                    let overrides = Array::from_header(ov_header, 8);
+                    let node_addr = chunk_base + i * engine_native_parts::supply_node_layout::STRIDE;
+                    nodes.push(CachedRelNode {
+                        province,
+                        kind: kind as i32,
+                        node_addr,
+                        overrides,
+                    });
+                }
+            } else {
+                for i in 0..chunk {
+                    let node = rel_nodes
+                        .element(start + i as u32, engine_native_parts::supply_node_layout::STRIDE)
+                        .ok_or("supply truck witness node overflow")?;
+                    let header_bytes = node
+                        .checked_add(engine_native_parts::supply_node_layout::PROVINCE)
+                        .and_then(|at| read::<[u8; 8]>(self.memory, at))
+                        .ok_or("supply truck witness node header unreadable")?;
+                    let province = i32::from_le_bytes(header_bytes[..4].try_into().unwrap());
+                    let kind = u32::from_le_bytes(header_bytes[4..].try_into().unwrap());
+                    if kind != engine_native_parts::supply_node_layout::KIND_SUPPLY_HUB
+                        && kind != engine_native_parts::supply_node_layout::KIND_NAVAL_BASE
+                    {
+                        continue;
+                    }
+                    let controller = self.province_controller(province)?;
+                    if !self.systems.same_country(controller, rel_id)? {
+                        continue;
+                    }
+                    nodes.push(CachedRelNode {
+                        province,
+                        kind: kind as i32,
+                        node_addr: node,
+                        overrides: None,
+                    });
+                }
+            }
+            start += chunk as u32;
+        }
+        Ok(CachedRelSupply {
+            nodes,
+            settings_array: rel_settings,
+            settings_bytes,
+        })
+    }
+
     fn verify(
         &mut self,
         slot: u32,
@@ -546,12 +950,23 @@ impl<'a, M: Memory> TruckDemandWitness<'a, M> {
             4,
         )
         .map_err(|_| "supply truck witness related countries unreadable")?;
+        let mut related_tags = [0_u8; 256 * 4];
+        let bulk_related = related.count > 0
+            && (related.count as usize) <= 256
+            && self
+                .memory
+                .copy(related.data, &mut related_tags[..related.count as usize * 4]);
         let mut expected_required = 0_i64;
         for rel_index in 0..related.count {
-            let rel_tag = related
-                .element(rel_index, 4)
-                .and_then(|at| read::<u32>(self.memory, at))
-                .ok_or("supply truck witness related country unreadable")?;
+            let rel_tag = if bulk_related {
+                let off = rel_index as usize * 4;
+                u32::from_le_bytes(related_tags[off..off + 4].try_into().unwrap())
+            } else {
+                related
+                    .element(rel_index, 4)
+                    .and_then(|at| read::<u32>(self.memory, at))
+                    .ok_or("supply truck witness related country unreadable")?
+            };
             if rel_tag == 0 {
                 return Err("supply truck witness encountered null related country");
             }
@@ -559,45 +974,21 @@ impl<'a, M: Memory> TruckDemandWitness<'a, M> {
                 .systems
                 .resolve_country(rel_tag)
                 .map_err(|_| "supply truck witness related country unresolved")?;
-            let rel_system = self
-                .systems
-                .at(rel_country.canonical_slot)
-                .map_err(|_| "supply truck witness related supply system unreadable")?
-                .ok_or("supply truck witness related supply system absent")?;
-            let rel_nodes = array(
-                self.memory,
-                rel_system.companion,
-                engine_native_parts::supply_companion::NODES,
-                engine_native_parts::supply_node_layout::STRIDE,
-            )
-            .map_err(|_| "supply truck witness related nodes unreadable")?;
-            let rel_settings = array(
-                self.memory,
-                rel_system.pointer,
-                HUB_SETTINGS_DATA,
-                supply_node_record::STRIDE,
-            )
-            .map_err(|_| "supply truck witness related hub settings unreadable")?;
-            for node_index in 0..rel_nodes.count {
-                let node = rel_nodes
-                    .element(node_index, engine_native_parts::supply_node_layout::STRIDE)
-                    .ok_or("supply truck witness node overflow")?;
-                let header_bytes = node
-                    .checked_add(engine_native_parts::supply_node_layout::PROVINCE)
-                    .and_then(|at| read::<[u8; 8]>(self.memory, at))
-                    .ok_or("supply truck witness node header unreadable")?;
-                let province = i32::from_le_bytes(header_bytes[..4].try_into().unwrap());
-                let kind = u32::from_le_bytes(header_bytes[4..].try_into().unwrap());
-                if kind != engine_native_parts::supply_node_layout::KIND_SUPPLY_HUB && kind != engine_native_parts::supply_node_layout::KIND_NAVAL_BASE {
-                    continue;
-                }
-                let controller = self.province_controller(province)?;
-                if !self.systems.same_country(controller, rel_country.id)? {
-                    continue;
-                }
-                let default_level =
-                    self.hub_default_level(rel_settings, province, kind as i32, slot)?;
-                let level = self.node_motorization_level(node, slot, default_level)?;
+            let key = (rel_country.canonical_slot, rel_country.id);
+            if !self.rel_cache.contains_key(&key) {
+                let loaded = self.load_rel_supply(rel_country.canonical_slot, rel_country.id)?;
+                self.rel_cache.insert(key, loaded);
+            }
+            let cached = &self.rel_cache[&key];
+            for &node in &cached.nodes {
+                let default_level = self.hub_default_level_cached(
+                    cached.settings_array,
+                    cached.settings_bytes.as_deref(),
+                    node.province,
+                    node.kind,
+                    slot,
+                )?;
+                let level = self.node_motorization_level_cached(node, slot, default_level)?;
                 let factor = match level {
                     0 => 0,
                     1 => MOTORIZATION_FACTOR_LEVEL_1,

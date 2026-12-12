@@ -437,7 +437,7 @@ fn root(
     )
     .ok_or("market clock unreadable")?;
     let occurrence = OCCURRENCE
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_add(1))
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_add(1))
         .map_err(|_| "market occurrence identity exhausted")?;
     Ok(MarketEventRow {
         occurrence,
@@ -753,7 +753,7 @@ pub fn publish(events: &mut Vec<MarketEventRow>) -> Result<(), &'static str> {
     for event in events {
         OUTPUT_SEQUENCE.fetch_max(event.occurrence, Ordering::AcqRel);
         event.id = OUTPUT_SEQUENCE
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
             .map_err(|_| "market output identity exhausted")?;
     }
     Ok(())
@@ -1807,6 +1807,8 @@ mod tests {
         VARIABLES_FORWARDED.store(true, Ordering::SeqCst);
         refresh_coverage();
         LEDGER.reset();
+        // SAFETY: Isolated serial unit test; no hook or capture runs, so the registry an earlier test left draining is freed whole.
+        unsafe { VARIABLES_WATCH.release() };
         let base_cap = VARIABLES_WATCH.capacity().max(8);
         // SAFETY: Isolated serial unit test owns market observer sizing state.
         unsafe { presize(8, base_cap) };

@@ -2,8 +2,6 @@ use super::*;
 
 pub const EQUIPMENT_DESTRUCTION_PARTIAL_REASON: &str =
     "equipment destruction first/branch interval is partial";
-pub const EQUIPMENT_DESTRUCTION_LEGACY_PARTIAL_REASON: &str =
-    "equipment destruction first/branch interval is partial";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]

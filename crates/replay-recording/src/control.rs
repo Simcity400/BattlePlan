@@ -1,5 +1,10 @@
-use replay_data::{BranchId, codec::{Decoder, invalid, invalid_static, put_string}, format::FormatVersion, rows::compatibility::RecordKind};
+use replay_data::{BranchId, codec::{Decoder, invalid, invalid_static, put_string}};
 use std::io;
+
+use crate::command_packet::Layout;
+
+pub const PLAYER_COMMANDS: u8 = 10;
+pub const EARLIER_PLAYER_COMMANDS: u8 = 9;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ControlRecord {
@@ -68,17 +73,6 @@ impl ControlRecord {
         )
     }
 
-    pub const fn kind(&self) -> RecordKind {
-        match self {
-            Self::PlayerCommands { .. } => RecordKind::PlayerCommands,
-            Self::Detach { .. } => RecordKind::Detach,
-            Self::ClockWitness { .. } => RecordKind::ClockWitness,
-            Self::GapSummary { .. } => RecordKind::GapSummary,
-            Self::Partial { .. } => RecordKind::Partial,
-            Self::EventLoss { .. } => RecordKind::EventLoss,
-        }
-    }
-
     pub const fn session(&self) -> u64 {
         match self {
             Self::PlayerCommands { session, .. } => *session,
@@ -91,13 +85,18 @@ impl ControlRecord {
     }
 
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        if let Self::PlayerCommands { session, packet } = self {
+            engine_allocation::reserve(out, size_of::<u8>() + size_of::<u64>())?;
+            out.push(match packet.layout() {
+                Layout::Earlier => EARLIER_PLAYER_COMMANDS,
+                Layout::Clock => PLAYER_COMMANDS,
+            });
+            out.extend_from_slice(&session.to_le_bytes());
+            return packet.encode(out);
+        }
         engine_allocation::reserve(out, self.encoded_bytes()?)?;
         match self {
-            Self::PlayerCommands { session, packet } => {
-                out.push(9);
-                out.extend_from_slice(&session.to_le_bytes());
-                packet.encode(out)?;
-            }
+            Self::PlayerCommands { .. } => unreachable!("handled above"),
             Self::EventLoss {
                 session,
                 branch,
@@ -170,32 +169,20 @@ impl ControlRecord {
     }
 
     pub fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-        Self::decode_version(input, FormatVersion::CURRENT)
+        Self::decode_tag(input.u8()?, input)
     }
 
-    pub fn decode_version(
-        input: &mut Decoder<'_>,
-        format: FormatVersion,
-    ) -> io::Result<Self> {
-        Self::decode_tag(input.u8()?, input, format)
-    }
-
-    pub fn decode_tag(tag: u8, input: &mut Decoder<'_>, format: FormatVersion) -> io::Result<Self> {
-        if tag == 9 {
-            format.require(RecordKind::PlayerCommands)?;
+    pub fn decode_tag(tag: u8, input: &mut Decoder<'_>) -> io::Result<Self> {
+        if let Some(layout) = match tag {
+            EARLIER_PLAYER_COMMANDS => Some(Layout::Earlier),
+            PLAYER_COMMANDS => Some(Layout::Clock),
+            _ => None,
+        } {
             return Ok(Self::PlayerCommands {
                 session: input.u64()?,
-                packet: engine_allocation::boxed(crate::command_packet::Packet::decode(input)?)?,
+                packet: engine_allocation::boxed(crate::command_packet::Packet::decode(input, layout)?)?,
             });
         }
-        format.require(match tag {
-            4 => RecordKind::Detach,
-            5 => RecordKind::ClockWitness,
-            6 => RecordKind::GapSummary,
-            7 => RecordKind::Partial,
-            8 => RecordKind::EventLoss,
-            _ => return Err(invalid("unknown control record tag")),
-        })?;
         Ok(match tag {
             8 => {
                 let (session, branch) = (input.u64()?, input.u64()?);

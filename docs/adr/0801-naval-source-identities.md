@@ -4,4 +4,4 @@ The recording identifies a naval modifier source by owner kind, owner identity, 
 
 Source order stays the same as the reader's own visit. The opposing commander source uses that commander instead of the own commander. No primary country means there is no side source, and a commander source needs the commander it reads. A source without a retained tree contributes no identity. Carried trees rely on coverage of every writer and a valid receiver certificate.
 
-[Naval modifier source model](../../crates/game-model/src/naval_modifier_trees.rs)
+[Naval modifier source model](../../crates/game-base/src/naval_modifier_trees.rs)

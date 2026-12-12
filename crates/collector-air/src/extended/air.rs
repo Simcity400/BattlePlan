@@ -1128,7 +1128,9 @@ fn joins<'a>(
     match (identity_outcome, registrations.outcome) {
         (Outcome::Rows { len: wings }, Outcome::Rows { len }) => {
             let identities = &mut identities.first[..wings];
-            identities.sort_unstable_by_key(|wing| wing.wing);
+            if !identities.is_sorted_by_key(|wing| wing.wing) {
+                identities.sort_unstable_by_key(|wing| wing.wing);
+            }
             (&*identities, Some(&registrations.rows[..len]))
         }
         _ => (&[][..], None),
@@ -1478,6 +1480,38 @@ fn append(first: Outcome, next: Outcome) -> Outcome {
     result.unwrap_or_else(|reason| Outcome::Unavailable { reason })
 }
 
+pub(super) struct VariantMemo {
+    slots: [(usize, u64); 64],
+}
+
+impl VariantMemo {
+    pub(super) fn new() -> Self {
+        Self { slots: [(0, 0); 64] }
+    }
+
+    #[inline]
+    fn identity(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        pointer: usize,
+    ) -> Result<u64, &'static str> {
+        if pointer != 0 {
+            let slot = ((pointer >> 4).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58) as usize;
+            let (cached_ptr, cached_handle) = self.slots[slot];
+            if cached_ptr == pointer {
+                return Ok(cached_handle);
+            }
+            let handle = engine_native_parts::equipment_variant_identity::identity(
+                memory, base, pointer,
+            )?;
+            self.slots[slot] = (pointer, handle);
+            return Ok(handle);
+        }
+        engine_native_parts::equipment_variant_identity::identity(memory, base, pointer)
+    }
+}
+
 fn read_equipment_carried(
     memory: &impl Memory,
     base: usize,
@@ -1485,9 +1519,10 @@ fn read_equipment_carried(
     mut output: engine_native_memory::walk::Buffer<'_, rows::WingEquipmentRow>,
     start: usize,
     reuse: Option<&mut WingReuse<'_>>,
+    variants: &mut VariantMemo,
 ) -> (Outcome, usize) {
     let Some(reuse) = reuse else {
-        return read_equipment_buffer(memory, base, source, output, start);
+        return read_equipment_buffer(memory, base, source, output, start, variants);
     };
     let plan = reuse.plan(source.pointer, source.row.id);
     if let Some(rows) = plan.carry_rows()
@@ -1498,7 +1533,8 @@ fn read_equipment_carried(
         output[start..end].clone_from_slice(carried);
         return (Outcome::Rows { len: rows }, rows);
     }
-    let (outcome, required) = read_equipment_buffer(memory, base, source, output.suffix(0), start);
+    let (outcome, required) =
+        read_equipment_buffer(memory, base, source, output.suffix(0), start, variants);
     let read = output.get(start..start + outcome.len()).unwrap_or_default();
     reuse.read(&plan, outcome, read);
     (outcome, required)
@@ -1510,6 +1546,7 @@ fn read_equipment_buffer(
     source: &WingSource<'_>,
     mut output: engine_native_memory::walk::Buffer<'_, rows::WingEquipmentRow>,
     start: usize,
+    variants: &mut VariantMemo,
 ) -> (Outcome, usize) {
     let mut required = 0;
     let result = (|| {
@@ -1520,17 +1557,44 @@ fn read_equipment_buffer(
             .ok_or("air equipment demand overflow")?;
         output.ensure(end)?;
         let len = output.len().saturating_sub(start).min(required);
+        let mut stack_buf = [0_u8; 32 * equipment_entry::STRIDE];
+        let bulk = len > 0
+            && len <= 32
+            && memory.copy(entries.data, &mut stack_buf[..len * equipment_entry::STRIDE]);
         for (ordinal, destination) in output[start..start + len].iter_mut().enumerate() {
-            let address = entries
-                .element(ordinal as u32, equipment_entry::STRIDE)
-                .ok_or("air equipment entry address overflow")?;
-            let entry = equipment_entry::read(memory, base, address, ordinal as u32)?;
-            *destination = rows::WingEquipmentRow {
-                wing: source.row.id,
-                ordinal: entry.source_ordinal,
-                variant: entry.variant_handle,
-                amount_raw: entry.amount_raw,
-            };
+            if bulk {
+                let rec =
+                    &stack_buf[ordinal * equipment_entry::STRIDE..(ordinal + 1) * equipment_entry::STRIDE];
+                let variant_pointer = usize::try_from(u64::from_le_bytes(
+                    rec[equipment_entry::VARIANT..equipment_entry::AMOUNT]
+                        .try_into()
+                        .unwrap(),
+                ))
+                .map_err(|_| "equipment variant pointer overflow")?;
+                let amount_raw = i64::from_le_bytes(
+                    rec[equipment_entry::AMOUNT..equipment_entry::STRIDE]
+                        .try_into()
+                        .unwrap(),
+                );
+                let variant_handle = variants.identity(memory, base, variant_pointer)?;
+                *destination = rows::WingEquipmentRow {
+                    wing: source.row.id,
+                    ordinal: ordinal as u32,
+                    variant: variant_handle,
+                    amount_raw,
+                };
+            } else {
+                let address = entries
+                    .element(ordinal as u32, equipment_entry::STRIDE)
+                    .ok_or("air equipment entry address overflow")?;
+                let entry = equipment_entry::read(memory, base, address, ordinal as u32)?;
+                *destination = rows::WingEquipmentRow {
+                    wing: source.row.id,
+                    ordinal: entry.source_ordinal,
+                    variant: entry.variant_handle,
+                    amount_raw: entry.amount_raw,
+                };
+            }
         }
         Ok(if len == entries.count as usize {
             Outcome::Rows { len }
@@ -1615,8 +1679,9 @@ pub use registration_store::RegistrationStore;
 use wing::WING_PACK_N;
 pub use wing::{
     AirWingCopyContext, AirWingCopyReport, AirWingJob, WING_PARTS, copy_air_refresh,
-    decode_air_payload, part_starts, retained_store_bytes,
+    decode_air_payload, decode_air_payload_owned, part_starts, retained_store_bytes,
 };
+pub use wing_map_flags::Store as WingMapFlagsStore;
 pub use wing_store::{WingReuse, WingStore};
 
 mod stats;
@@ -1635,8 +1700,8 @@ mod state_fuel_inputs;
 use super::fog;
 pub use bases::{
     AIR_BASES_N, AirBasesCopyContext, AirBasesCopyReport, AirBasesJob, AirBasesMemo,
-    AirBasesMemoContext, AirBasesMemoReport, HeldSegment,
-    copy_air_bases_refresh,
+    AirBasesMemoContext, AirBasesMemoReport, AirBasesShard, HeldSegment,
+    copy_air_bases_parallel, copy_air_bases_refresh,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use bases::copy_air_bases_fixture;

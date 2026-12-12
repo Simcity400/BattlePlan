@@ -1,12 +1,8 @@
 /target/
-/.pnpm-store/
+/tools/release-signer/target/
 /build_slots/
 /build_slots_check/
 node_modules/
-/ui/dist/
-/crates/desktop/gen/
-/crates/desktop/stage/
-/crates/recorder-app/gen/
 *.pdb
 *.obj
 *.exe
@@ -19,20 +15,19 @@ node_modules/
 
 /collector.json
 /viewer.json
-/ui/.env.local
 .env
 .env.*
 !.env.example
 !.env.*.example
 /.mcp.json
-/.claude/
+/.claude/*
+!/.claude/settings.json
 /.codex/
 /.aws/
 /.ssh/
 /captures/
 /builds/
 /.t3/
-/ui/_harness*
 *.bak
 *.bak-*
 *.sqlite

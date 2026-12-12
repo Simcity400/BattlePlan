@@ -23,9 +23,9 @@ impl LawInputs<'_> {
 }
 
 pub fn law_for(input: LawInputs<'_>, valid: impl FnOnce(&str) -> Result<bool, String>) -> Result<String, String> {
-    let token = |bytes: &[u8]| std::str::from_utf8(bytes).map(str::to_owned).map_err(|_| "The recorded occupation-law key is not UTF-8".to_owned());
+    let token = |bytes: &[u8]| std::str::from_utf8(bytes).map(str::to_owned).map_err(|_| "This occupation law's name could not be read from the recording".to_owned());
     if !input.key_resolved {
-        return Err("The controller or occupied-country link is unresolved; the state's occupation-law key cannot be established".into());
+        return Err("This state's occupation law is not known because its controller or occupied country is not known".into());
     }
     if matches!(input.group, GroupLaw::Missing) {
         return token(input.fallback?);
@@ -91,7 +91,7 @@ mod tests {
     #[test]
     fn a_law_not_established_says_why_and_is_never_a_guess() {
         let unresolved = LawInputs { key_resolved: false, ..inputs(Some("state".as_bytes()), GroupLaw::Law(None), None) };
-        assert!(law_for(unresolved, never).unwrap_err().contains("unresolved"));
+        assert!(law_for(unresolved, never).unwrap_err().contains("its controller or occupied country is not known"));
         let incomplete = LawInputs { overrides_missing: Some("state occupation laws: not available (read failed)".into()), ..inputs(None, GroupLaw::Law(Some("group".as_bytes())), None) };
         let error = law_for(incomplete, never).unwrap_err();
         assert!(error.contains("overrides are incomplete") && error.contains("read failed"), "{error}");

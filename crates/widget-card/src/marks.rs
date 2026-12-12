@@ -1,0 +1,135 @@
+use scene_marks::{AreaPaint, ClipId, Color, Key, Node, Point, Rect, RectStyle, Role};
+use widget_core::art::art;
+use widget_core::ctx::Ctx;
+use widget_core::out::{Eased, Exit, Leave, Moving, Out, Slide, UNSCALED};
+use widget_core::paint::{band, focus_ring};
+
+use crate::draw::Mark;
+use crate::layout::{CardLayout, CardState, CardTarget, Ids, flag_group, head_slot, profile_group};
+use crate::model::{CardModel, RowKind};
+
+pub const OPEN: &str = "Open";
+pub const FOLDED: &str = "Folded";
+
+pub fn list_key() -> Key {
+    Key::of(("card", "list"))
+}
+
+fn flag_node() -> Key {
+    Key::of(("card", "flag node"))
+}
+
+fn flag_marks() -> Key {
+    Key::of(("card", "flag marks"))
+}
+
+fn profile_node() -> Key {
+    Key::of(("card", "profile node"))
+}
+
+fn profile_marks() -> Key {
+    Key::of(("card", "profile marks"))
+}
+
+pub fn emit(out: &mut Out<CardTarget>, key: Key, marks: &[Mark], within: Key, cx: &Ctx<'_>) {
+    for (n, m) in marks.iter().enumerate() {
+        let k = key.child(n);
+        match m {
+            Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
+            Mark::Fill { rect, radius, ink } => out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius)),
+            Mark::Ring { rect, width, ink } => out.b.rect(k, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(f32::midpoint(rect.width(), 0.0)).stroke(*width, *ink)),
+            Mark::Line { from, to, width, ink } => out.b.line(k, (*from, *to), *width, *ink),
+            Mark::Art { rect, art: a, radius } => art(out, k, *rect, a, *radius, cx),
+            Mark::Emblem { rect, art: a } => widget_core::art::emblem(out, k, *rect, a, cx),
+            Mark::Icon { rect, icon, ink } => widget_core::icons::draw(out, k, *rect, *icon, *ink),
+            Mark::Wedge { area, ink } => out.b.area(k, *area, &AreaPaint::Solid(*ink)),
+            Mark::Flip(Some((about, vertical))) => {
+                out.eased(Eased::flip(key.child("flip"), within, *about, *vertical));
+            }
+            Mark::Flip(None) => {
+                out.b.select_slot(within);
+            }
+            Mark::Meter(row) => crate::meter::row::draw(out, k, row, Some(within), cx),
+            Mark::Shown { .. } => {}
+        }
+    }
+}
+
+pub(crate) fn says_nothing(model: &CardModel, l: &CardLayout) -> bool {
+    model.rows.is_empty() && model.spec.0.heroes.is_empty() && l.head.profile.is_none()
+}
+
+pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>, out: &mut Out<CardTarget>) {
+    let body = l.body;
+    if says_nothing(model, l) {
+        let said = widget_core::states::Nothing::of(model.spec.0.empty.as_ref(), false);
+        widget_core::states::nothing("card", model.hour, &said, body, cx, out);
+        return;
+    }
+    let clip = out.b.clip(Rect::new(body.x0, body.y0, body.x1, body.y0 + l.window));
+    out.b.set_clip(clip);
+    out.clock(model.hour);
+    let st = &cx.styles.card;
+    out.glide(cx.tokens.motion.get(if l.folding { st.fold_motion } else { st.slide_motion }).seconds());
+    out.node(Node::new(list_key(), Role::List, body).clocked());
+    let offset = l.content_top();
+    let head = &l.head;
+    if head.height > 0.0 {
+        let _ = out.moving(Moving { key: head_slot(), x: 0.0, y: l.head_top, offset, glide: false, axis: None, opacity: 1.0 });
+        if let Some((rect, a)) = &head.flag {
+            out.group(flag_group(), head.flag_stamp, |out| {
+                emit(out, flag_marks(), &head.flag_marks, head_slot(), cx);
+                out.b.node_in(Node::new(flag_node(), Role::Image, *rect).name(a.short.to_string()), list_key());
+            });
+        }
+        if let Some((rect, drawn)) = &head.profile {
+            out.group(profile_group(), head.profile_stamp, |out| {
+                emit(out, profile_marks(), &drawn.marks, head_slot(), cx);
+                let s = &drawn.spoken;
+                out.b.node_in(Node::new(profile_node(), Role::Label, *rect).name(s.spoken.clone()), list_key());
+            });
+        }
+        for h in &head.heroes {
+            out.group(h.ids.group, h.stamp, |out| {
+                if h.hovered && !h.focused {
+                    band(out, h.ids.marks.child("hover"), h.rect, cx.styles.card.hover_band, cx);
+                }
+                if h.focused {
+                    focus_ring(out, h.ids.marks.child("focus"), h.rect, cx);
+                }
+                emit(out, h.ids.marks, &h.drawn.marks, head_slot(), cx);
+                out.area(CardTarget::Hero(h.key.clone()), h.rect);
+                let s = &h.drawn.spoken;
+                out.b.node_in(Node::new(h.ids.node, Role::ListItem, h.rect).name(s.name.clone()).value(s.printed.clone(), s.spoken.clone()), list_key());
+            });
+        }
+    }
+    let inset = cx.hairline();
+    out.members(model.rows.rows().iter().map(|r| Ids::row(&r.key).slot));
+    for p in &l.visible {
+        let enter = l.arrived.contains(&p.ids.slot).then(|| (Point::new(0.0, p.slot.top - p.slot.height), UNSCALED));
+        let leave = Some(Leave { x: None, y: Some(Exit { member: p.ids.slot, to: l.extent, along: None }), fit: None });
+        let _ = out.slide(Slide { key: p.ids.slot, at: Point::new(0.0, p.slot.top), offset: Point::new(0.0, offset), enter, leave, opacity: 1.0 });
+        out.group(p.ids.group, p.stamp, |out| {
+            let row = Rect::new(p.slot.x0, 0.0, p.slot.x1, p.slot.height);
+            if p.hovered && !p.focused {
+                let fill = if p.slot.height > inset + inset { Rect::new(row.x0, inset, row.x1, p.slot.height - inset) } else { row };
+                band(out, p.ids.marks.child("hover"), fill, cx.styles.card.hover_band, cx);
+            }
+            if p.focused {
+                focus_ring(out, p.ids.marks.child("focus"), row, cx);
+            }
+            emit(out, p.ids.marks, &p.marks, p.ids.slot, cx);
+            let s = &p.spoken;
+            out.area(CardTarget::Row(p.key.clone()), row);
+            let node = if p.kind == RowKind::Section {
+                Node::new(p.ids.node, Role::Button, row).name(s.spoken.clone()).value(String::new(), if p.folded { FOLDED } else { OPEN })
+            } else {
+                Node::new(p.ids.node, Role::ListItem, row).name(s.name.clone()).value(s.printed.clone(), s.spoken.clone())
+            };
+            out.b.node_in(node, list_key());
+        });
+    }
+    out.still();
+    out.b.set_clip(ClipId::WIDGET);
+}

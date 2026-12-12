@@ -2050,7 +2050,6 @@ fn unavailable_sources_and_failed_groups_do_not_hide_later_independent_mismatche
         TableView::Complete(TableRows::Players(vec![replay_data::rows::PlayerRow {
             id: 1,
             country: 101,
-            user: b"later-player".to_vec(),
             ..Default::default()
         }]));
     let weather = content_reader_parser::parser::parse(
@@ -2074,7 +2073,7 @@ fn unavailable_sources_and_failed_groups_do_not_hide_later_independent_mismatche
         report
             .differences
             .iter()
-            .any(|difference| difference.contains("later-player"))
+            .any(|difference| difference.contains("player 1.saved entries"))
     );
     compare_extended(
         &frame,
@@ -2519,6 +2518,15 @@ fn incomplete_or_wrong_relation_and_faction_tables_never_pass() {
 fn game_score_extended_oracle_compares_every_country_and_records_empty_wings() {
     let (mut frame, mut saved, membership, _) = fixture();
     add_country(&mut frame, &mut saved, 201, 8, b"BBB");
+    let defines = content_reader_defines::defines::Defines::new().unwrap();
+    defines
+        .load(
+            "common/defines/00_defines.lua",
+            b"NDefines = { NCountry = { COUNTRY_SCORE_MULTIPLIER = 0, ARMY_SCORE_MULTIPLIER = 0, \
+              NAVY_SCORE_MULTIPLIER = 0, AIR_SCORE_MULTIPLIER = 0, INDUSTRY_SCORE_MULTIPLIER = 0, \
+              PROVINCE_SCORE_MULTIPLIER = 0 } }",
+        )
+        .unwrap();
     let run = |frame: &DecodedFrame| {
         let mut report = Report::default();
         report.record_tables(frame);
@@ -2530,7 +2538,7 @@ fn game_score_extended_oracle_compares_every_country_and_records_empty_wings() {
                 base_resources: Err("unused".into()),
                 railway_adjacency: Err("unused".into()),
                 buildings: Err("unused".into()),
-                defines: Err("unused".into()),
+                defines: Ok(&defines),
                 raid_graph: Err("unused".into()),
                 equipment: Err("unused".into()),
                 leader_traits: Err("unused".into()),
@@ -3128,20 +3136,18 @@ fn player_oracle_compares_refreshed_fields_and_reports_header_limits() {
             id: i32::MIN,
             country: 102,
             flags: 0x81,
-            user: b"user".to_vec(),
+            user: Default::default(),
             name: b"different display".to_vec(),
         }]));
     saved.players = vec![
         save::Player {
             id: i32::MIN,
             country: b"GER".to_vec(),
-            user: b"user".to_vec(),
             country_leader: true,
         },
         save::Player {
             id: 20,
             country: b"GER".to_vec(),
-            user: b"retained".to_vec(),
             country_leader: false,
         },
     ];
@@ -3152,10 +3158,10 @@ fn player_oracle_compares_refreshed_fields_and_reports_header_limits() {
         report
             .limitations
             .keys()
-            .any(|key| key.contains("retains users"))
+            .any(|key| key.contains("retains players"))
     );
-    saved.players[0].id += 1;
     saved.players[0].country_leader = false;
+    saved.players[0].country = b"---".to_vec();
     assert_eq!(
         compare(&frame, &saved, &membership, &equipment)
             .unwrap()
@@ -3163,44 +3169,44 @@ fn player_oracle_compares_refreshed_fields_and_reports_header_limits() {
             .len(),
         2
     );
-    saved.players[0].user = b"renamed".to_vec();
+    saved.players[0].id += 1;
     let report = compare(&frame, &saved, &membership, &equipment).unwrap();
     assert_eq!(report.players, 0);
     assert_eq!(report.differences.len(), 1);
 }
 
 #[test]
-fn player_duplicate_user_collapse_never_certifies_every_current_player() {
+fn a_save_collapsing_players_onto_one_account_never_certifies_every_current_player() {
     let (mut frame, mut saved, membership, equipment) = fixture();
     *frame.tables[TableId::Players.index()] = TableView::Complete(TableRows::Players(vec![
         replay_data::rows::PlayerRow {
             id: 1,
             country: 101,
-            user: Vec::new(),
             ..Default::default()
         },
         replay_data::rows::PlayerRow {
             id: 2,
             country: 0,
-            user: Vec::new(),
             ..Default::default()
         },
     ]));
     saved.players = vec![save::Player {
         id: 2,
         country: b"---".to_vec(),
-        user: Vec::new(),
         country_leader: false,
     }];
     let report = compare(&frame, &saved, &membership, &equipment).unwrap();
     assert!(report.differences.is_empty());
-    assert_eq!(report.players, 0);
+    assert_eq!(report.players, 1);
     assert!(
         report
             .limitations
             .keys()
-            .any(|key| key.contains("collapses equal"))
+            .any(|key| key.contains("share its account"))
     );
+    if let TableView::Complete(TableRows::Players(rows)) = &mut *frame.tables[TableId::Players.index()] {
+        rows.remove(0);
+    }
     saved.players[0].id = 3;
     assert_eq!(
         compare(&frame, &saved, &membership, &equipment)

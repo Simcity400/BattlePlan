@@ -8,9 +8,14 @@ use replay_columnar::{
 };
 use replay_data::{
     codec::invalid_static,
-    rows::{Field, List, Opaque, RowCodec},
+    rows::{
+        Field, List, Opaque,
+        capture::{CaptureRows, Picks},
+    },
 };
 use std::io;
+
+pub use replay_data::rows::capture::Pair;
 
 #[cfg(test)]
 use replay_recording::column_kind::columns;
@@ -46,6 +51,7 @@ pub enum Staging {
 pub struct RowCells {
     staging: Staging,
     batch: Batch,
+    keys: Vec<u128>,
     entries: Vec<Entry>,
     bytes: Vec<u8>,
     u32s: Vec<u32>,
@@ -67,6 +73,10 @@ impl RowCells {
     pub fn release_scratch(&mut self) {
         const LIMIT: usize = 4 * 1024 * 1024;
         self.batch.release_scratch();
+        self.keys.clear();
+        if self.keys.capacity().saturating_mul(size_of::<u128>()) > LIMIT {
+            self.keys = Vec::new();
+        }
         self.entries.clear();
         if self.entries.capacity().saturating_mul(size_of::<Entry>()) > LIMIT {
             self.entries = Vec::new();
@@ -85,13 +95,13 @@ impl RowCells {
         }
     }
 
-    fn batch_row<R: RowCodec>(&mut self, row: &R, kept: u64) -> io::Result<()> {
+    fn batch_row(&mut self, rows: &dyn CaptureRows, at: usize, key: u128, kept: u64) -> io::Result<()> {
         let batch = &mut self.batch;
-        batch.key(row.key())?;
+        batch.key(key)?;
         if kept == 0 {
-            return row.visit_wire(&mut |column, field| put(batch, column, field));
+            return rows.wire(at, &mut |column, field| put(batch, column, field));
         }
-        row.visit_wire(&mut |column, field| {
+        rows.wire(at, &mut |column, field| {
             if column < MAX_FIELDS && kept >> column & 1 != 0 {
                 batch.kept(column)
             } else {
@@ -173,12 +183,19 @@ impl RowCells {
         })
     }
 
-    pub fn row<R: RowCodec>(&mut self, hour: &mut Hour<'_>, row: &R, kept: u64) -> io::Result<()> {
+    pub fn row(
+        &mut self,
+        hour: &mut Hour<'_>,
+        rows: &dyn CaptureRows,
+        row: usize,
+        key: u128,
+        kept: u64,
+    ) -> io::Result<()> {
         self.entries.clear();
         self.bytes.clear();
         self.u32s.clear();
         self.u64s.clear();
-        row.visit_wire(&mut |index, field| {
+        rows.wire(row, &mut |index, field| {
             if index != self.entries.len() || index >= MAX_FIELDS {
                 return Err(invalid_static(
                     "Row fields are not visited once each in schema order",
@@ -211,21 +228,22 @@ impl RowCells {
                 *input = Input::Kept;
             }
         }
-        hour.row(row.key(), &inputs[..self.entries.len()])
+        hour.row(key, &inputs[..self.entries.len()])
     }
 
-    fn row_masked<R: RowCodec>(
+    fn row_masked(
         &mut self,
         hour: &mut Hour<'_>,
-        row: &R,
+        rows: &dyn CaptureRows,
+        row: usize,
         kept: u64,
         columns: usize,
     ) -> io::Result<()> {
         if kept == 0 {
-            return self.row(hour, row, 0);
+            return self.row(hour, rows, row, rows.key(row), 0);
         }
         if columns > MAX_FIELDS {
-            return self.row(hour, row, kept);
+            return self.row(hour, rows, row, rows.key(row), kept);
         }
         self.entries.clear();
         self.bytes.clear();
@@ -235,7 +253,7 @@ impl RowCells {
         let mut present = [false; MAX_FIELDS];
         let diff = !kept & if columns == MAX_FIELDS { u64::MAX } else { (1_u64 << columns) - 1 };
         if diff != 0 {
-            row.visit_wire_masked(diff, &mut |index, field| {
+            rows.wire_masked(row, diff, &mut |index, field| {
                 if index >= columns || present[index] {
                     return Err(invalid_static(
                         "Row fields are not visited once each in schema order",
@@ -269,7 +287,7 @@ impl RowCells {
                 next += 1;
             }
         }
-        hour.row(row.key(), &inputs[..columns])
+        hour.row(rows.key(row), &inputs[..columns])
     }
 }
 
@@ -318,48 +336,30 @@ fn put(batch: &mut Batch, column: usize, field: Field<'_>) -> io::Result<()> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Pair {
-    pub row: u32,
-    pub previous: Option<u32>,
-    pub diff: u64,
-}
-
-impl Pair {
-    pub const fn new(row: u32, previous: Option<u32>) -> Self {
-        Self {
-            row,
-            previous,
-            diff: u64::MAX,
-        }
-    }
-}
-
-pub enum TableInput<'a, R> {
+pub enum TableInput<'a> {
     Same { read: bool, sample: Sample },
     Changes {
-        rows: &'a [R],
+        rows: &'a dyn CaptureRows,
         removed: &'a [u128],
         read: bool,
         sample: Sample,
     },
     ChangesMasked {
-        rows: &'a [R],
+        rows: &'a dyn CaptureRows,
         kept_masks: &'a [u64],
         removed: &'a [u128],
         read: bool,
         sample: Sample,
     },
     Keyed {
-        rows: &'a [R],
+        rows: &'a dyn CaptureRows,
         keys: &'a [u128],
         removed: &'a [u128],
         read: bool,
         sample: Sample,
     },
     Paired {
-        rows: &'a [R],
-        previous: &'a [R],
+        rows: &'a dyn CaptureRows,
         pairs: &'a [Pair],
         removed: &'a [u128],
         uniform_optional_i32: Option<(usize, Option<i32>)>,
@@ -367,13 +367,12 @@ pub enum TableInput<'a, R> {
         sample: Sample,
     },
     Aligned {
-        rows: &'a [R],
-        previous: &'a [R],
+        rows: &'a dyn CaptureRows,
         read: bool,
         sample: Sample,
     },
     Snapshot {
-        rows: &'a [R],
+        rows: &'a dyn CaptureRows,
         partial: Option<u32>,
         read: bool,
         sample: Sample,
@@ -387,43 +386,56 @@ pub struct TableHour {
     pub evidence: Evidence,
 }
 
-fn visit<R: RowCodec>(
+fn visit(
     writer: &mut TableWriter,
     dictionary: Strings<'_>,
     cells: &mut RowCells,
     coverage: Coverage<'_>,
-    rows: &[R],
+    rows: &dyn CaptureRows,
 ) -> io::Result<Prepared> {
+    if cells.staging == Staging::Columns {
+        cells.keys.clear();
+        rows.keys(&mut cells.keys)?;
+        cells.batch.begin(writer.kinds(), rows.len())?;
+        let (batch, keys) = (&mut cells.batch, &cells.keys);
+        for (at, &key) in keys.iter().enumerate() {
+            batch.key(key)?;
+            rows.wire(at, &mut |column, field| put(batch, column, field))?;
+        }
+        return writer.prepare(dictionary, coverage, &cells.batch);
+    }
     stage(
         writer,
         dictionary,
         cells,
         coverage,
+        rows,
         rows.len(),
         false,
         None,
-        rows.iter().map(|row| Ok((row, None, u64::MAX))),
+        (0..rows.len()).map(|at| Ok((at, None, u64::MAX, rows.key(at)))),
     )
 }
 
-fn visit_keyed<R: RowCodec>(
+fn visit_keyed(
     writer: &mut TableWriter,
     dictionary: Strings<'_>,
     cells: &mut RowCells,
-    rows: &[R],
+    rows: &dyn CaptureRows,
     keys: &[u128],
     removed: &[u128],
 ) -> io::Result<Prepared> {
     let changed = keys.iter().map(|&key| {
-        rows.binary_search_by_key(&key, R::key)
-            .map(|at| (&rows[at], None, u64::MAX))
-            .map_err(|_| invalid_static("A changed key names no row"))
+        rows.find(key)
+            .map(|at| (at, None, u64::MAX, key))
+            .ok_or_else(|| invalid_static("A changed key names no row"))
     });
     stage(
         writer,
         dictionary,
         cells,
         Coverage::Changes { removed },
+        rows,
         keys.len(),
         false,
         None,
@@ -431,11 +443,11 @@ fn visit_keyed<R: RowCodec>(
     )
 }
 
-fn stage_masked<R: RowCodec>(
+fn stage_masked(
     writer: &mut TableWriter,
     dictionary: Strings<'_>,
     cells: &mut RowCells,
-    rows: &[R],
+    rows: &dyn CaptureRows,
     kept_masks: &[u64],
     removed: &[u128],
 ) -> io::Result<Prepared> {
@@ -453,14 +465,14 @@ fn stage_masked<R: RowCodec>(
                 (1_u64 << kinds.len()) - 1
             };
             cells.batch.begin_sparse(kinds, rows.len())?;
-            for (row, &kept) in rows.iter().zip(kept_masks) {
-                cells.batch.key(row.key())?;
+            for (at, &kept) in kept_masks.iter().enumerate() {
+                cells.batch.key(rows.key(at))?;
                 if kept == 0 {
-                    row.visit_wire(&mut |column, field| put(&mut cells.batch, column, field))?;
+                    rows.wire(at, &mut |column, field| put(&mut cells.batch, column, field))?;
                 } else {
                     let diff = !kept & full_mask;
                     if diff != 0 || wide {
-                        row.visit_wire_masked(diff, &mut |column, field| {
+                        rows.wire_masked(at, diff, &mut |column, field| {
                             put(&mut cells.batch, column, field)
                         })?;
                     }
@@ -471,39 +483,41 @@ fn stage_masked<R: RowCodec>(
         Staging::Rows => {
             let columns = kinds.len();
             let mut hour = writer.begin(dictionary, coverage)?;
-            for (row, &kept) in rows.iter().zip(kept_masks) {
-                cells.row_masked(&mut hour, row, kept, columns)?;
+            for (at, &kept) in kept_masks.iter().enumerate() {
+                cells.row_masked(&mut hour, rows, at, kept, columns)?;
             }
             hour.finish()
         }
     }
 }
 
-fn stage<'r, R: RowCodec + 'r>(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "staging takes the writer, its strings and cells, what the hour covers, the rows and which of them it writes"
+)]
+fn stage(
     writer: &mut TableWriter,
     dictionary: Strings<'_>,
     cells: &mut RowCells,
     coverage: Coverage<'_>,
+    rows: &dyn CaptureRows,
     count: usize,
     sparse: bool,
     uniform_optional_i32: Option<(usize, Option<i32>)>,
-    rows: impl Iterator<Item = io::Result<(&'r R, Option<&'r R>, u64)>>,
+    picks: impl Iterator<Item = io::Result<(usize, Option<usize>, u64, u128)>>,
 ) -> io::Result<Prepared> {
     let heavy = heavy(writer.kinds());
-    let kept = |row: &R, previous: Option<&R>, precomputed: u64| -> io::Result<u64> {
+    let kept = |at: usize, previous: Option<usize>, precomputed: u64| -> u64 {
         match previous {
-            Some(previous) if previous.key() != row.key() => {
-                Err(invalid_static("A row's previous row has another key"))
-            }
-            Some(previous) if heavy != 0 => {
+            Some(before) if heavy != 0 => {
                 let diff = if precomputed != u64::MAX {
                     precomputed
                 } else {
-                    row.differing_fields(previous)
+                    rows.differing(at, before)
                 };
-                Ok(!diff & heavy)
+                !diff & heavy
             }
-            _ => Ok(0),
+            _ => 0,
         }
     };
     if (cells.staging == Staging::Columns && sparse) || uniform_optional_i32.is_some() {
@@ -516,22 +530,19 @@ fn stage<'r, R: RowCodec + 'r>(
         let uniform_mask = uniform_optional_i32
             .filter(|&(col, _)| col < MAX_FIELDS)
             .map_or(0, |(col, _)| 1_u64 << col);
-        for row in rows {
-            let (row, previous, precomputed) = row?;
-            cells.batch.key(row.key())?;
+        for pick in picks {
+            let (at, previous, precomputed, key) = pick?;
+            cells.batch.key(key)?;
             match previous {
-                Some(previous) => {
-                    if previous.key() != row.key() {
-                        return Err(invalid_static("A row's previous row has another key"));
-                    }
+                Some(before) => {
                     let mut diff = if precomputed != u64::MAX {
                         precomputed
                     } else {
-                        row.differing_fields(previous)
+                        rows.differing(at, before)
                     };
                     diff &= !uniform_mask;
                     if diff != 0 || wide {
-                        row.visit_wire_masked(diff, &mut |column, field| {
+                        rows.wire_masked(at, diff, &mut |column, field| {
                             if uniform_optional_i32.is_some_and(|(col, _)| col == column) {
                                 return Ok(());
                             }
@@ -540,7 +551,7 @@ fn stage<'r, R: RowCodec + 'r>(
                     }
                 }
                 None => {
-                    row.visit_wire(&mut |column, field| put(&mut cells.batch, column, field))?;
+                    rows.wire(at, &mut |column, field| put(&mut cells.batch, column, field))?;
                 }
             }
         }
@@ -549,21 +560,28 @@ fn stage<'r, R: RowCodec + 'r>(
     match cells.staging {
         Staging::Columns => {
             cells.batch.begin(writer.kinds(), count)?;
-            for row in rows {
-                let (row, previous, precomputed) = row?;
-                cells.batch_row(row, kept(row, previous, precomputed)?)?;
+            for pick in picks {
+                let (at, previous, precomputed, key) = pick?;
+                cells.batch_row(rows, at, key, kept(at, previous, precomputed))?;
             }
             writer.prepare(dictionary, coverage, &cells.batch)
         }
         Staging::Rows => {
             let mut hour = writer.begin(dictionary, coverage)?;
-            for row in rows {
-                let (row, previous, precomputed) = row?;
-                cells.row(&mut hour, row, kept(row, previous, precomputed)?)?;
+            for pick in picks {
+                let (at, previous, precomputed, key) = pick?;
+                cells.row(&mut hour, rows, at, key, kept(at, previous, precomputed))?;
             }
             hour.finish()
         }
     }
+}
+
+fn picked_keys(rows: &dyn CaptureRows, picks: Picks<'_>, cells: &mut RowCells) -> io::Result<Vec<u128>> {
+    let mut keys = std::mem::take(&mut cells.keys);
+    keys.clear();
+    rows.picked_keys(picks, &mut keys)?;
+    Ok(keys)
 }
 
 fn heavy(kinds: &[Column]) -> u64 {
@@ -577,11 +595,11 @@ fn heavy(kinds: &[Column]) -> u64 {
         .fold(0, |mask, (column, _)| mask | 1 << column)
 }
 
-pub fn table_hour<'d, R: RowCodec>(
+pub fn table_hour<'d>(
     writer: &mut TableWriter,
     dictionary: impl Into<Strings<'d>>,
     cells: &mut RowCells,
-    input: TableInput<'_, R>,
+    input: TableInput<'_>,
 ) -> io::Result<TableHour> {
     let mut dictionary = dictionary.into();
     let evidence = |status, read, sample| Evidence {
@@ -664,67 +682,55 @@ pub fn table_hour<'d, R: RowCodec>(
         },
         TableInput::Paired {
             rows,
-            previous,
             pairs,
             removed,
             uniform_optional_i32,
             read,
             sample,
         } => {
-            let changed = pairs.iter().map(|&pair| {
-                let row = rows
-                    .get(pair.row as usize)
-                    .ok_or_else(|| invalid_static("A changed row is past the table"))?;
-                let previous = match pair.previous {
-                    Some(before) => Some(
-                        previous
-                            .get(before as usize)
-                            .ok_or_else(|| invalid_static("A previous row is past the table"))?,
-                    ),
-                    None => None,
-                };
-                Ok((row, previous, pair.diff))
+            let keys = picked_keys(rows, Picks::Pairs(pairs), cells)?;
+            let changed = pairs.iter().zip(&keys).map(|(&pair, &key)| {
+                Ok((pair.row as usize, pair.previous.map(|before| before as usize), pair.diff, key))
             });
+            let prepared = stage(
+                writer,
+                dictionary,
+                cells,
+                Coverage::Changes { removed },
+                rows,
+                pairs.len(),
+                true,
+                uniform_optional_i32,
+                changed,
+            );
+            cells.keys = keys;
             TableHour {
-                prepared: Some(stage(
-                    writer,
-                    dictionary,
-                    cells,
-                    Coverage::Changes { removed },
-                    pairs.len(),
-                    true,
-                    uniform_optional_i32,
-                    changed,
-                )?),
+                prepared: Some(prepared?),
                 evidence: evidence(Status::Complete, read, sample),
             }
         }
-        TableInput::Aligned {
-            rows,
-            previous,
-            read,
-            sample,
-        } => {
-            if rows.len() != previous.len() {
+        TableInput::Aligned { rows, read, sample } => {
+            if rows.len() != rows.previous_len() {
                 return Err(invalid_static(
                     "Aligned rows differ in count from their previous rows",
                 ));
             }
-            let aligned = rows
-                .iter()
-                .zip(previous)
-                .map(|(row, previous)| Ok((row, Some(previous), u64::MAX)));
+            let keys = picked_keys(rows, Picks::Aligned, cells)?;
+            let aligned = keys.iter().enumerate().map(|(at, &key)| Ok((at, Some(at), u64::MAX, key)));
+            let prepared = stage(
+                writer,
+                dictionary,
+                cells,
+                Coverage::Complete,
+                rows,
+                rows.len(),
+                true,
+                None,
+                aligned,
+            );
+            cells.keys = keys;
             TableHour {
-                prepared: Some(stage(
-                    writer,
-                    dictionary,
-                    cells,
-                    Coverage::Complete,
-                    rows.len(),
-                    true,
-                    None,
-                    aligned,
-                )?),
+                prepared: Some(prepared?),
                 evidence: evidence(Status::Complete, read, sample),
             }
         }

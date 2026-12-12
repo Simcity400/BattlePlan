@@ -174,12 +174,10 @@ impl LandCombatSideDetails {
 
 const MARKED_COMMITTED: u32 = u32::MAX / 2;
 
-fn encode_committed(divisions: &[u64], marked: bool, output: &mut Vec<u8>) -> io::Result<()> {
+fn encode_committed(divisions: &[u64], output: &mut Vec<u8>) -> io::Result<()> {
     let count = u32::try_from(divisions.len())
         .map_err(|_| invalid("nested collection count exceeds u32"))?;
-    if !marked {
-        output.extend_from_slice(&count.to_le_bytes());
-    } else if count <= MARKED_COMMITTED {
+    if count <= MARKED_COMMITTED {
         output.extend_from_slice(&(!count).to_le_bytes());
     } else {
         return Err(invalid("committed division count exceeds the marked range"));
@@ -187,17 +185,12 @@ fn encode_committed(divisions: &[u64], marked: bool, output: &mut Vec<u8>) -> io
     <u64 as Value>::encode_many(divisions, output)
 }
 
-fn decode_committed(input: &mut Decoder<'_>) -> io::Result<(Vec<u64>, bool)> {
-    if input.format < replay_rows::rows::compatibility::LOSS_SUM_FORMAT {
-        return Ok((Value::decode(input)?, false));
-    }
+fn decode_committed(input: &mut Decoder<'_>) -> io::Result<Vec<u64>> {
     let stored = input.u32()?;
-    let (count, marked) = if stored > MARKED_COMMITTED {
-        (!stored, true)
-    } else {
-        (stored, false)
-    };
-    Ok((<u64 as Value>::decode_many(count as usize, input)?, marked))
+    if stored <= MARKED_COMMITTED {
+        return Err(invalid("committed divisions are not marked"));
+    }
+    <u64 as Value>::decode_many(!stored as usize, input)
 }
 
 macro_rules! side_value {
@@ -248,25 +241,16 @@ macro_rules! side_value {
                 })
             }
             fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
-                let marked = historical_stamp().is_none();
-                encode_committed(&self.committed, marked, output)?;
+                encode_committed(&self.committed, output)?;
                 $(self.$before.encode_reserved(output)?;)*
-                if marked {
-                    self.organisation_loss_sum.encode_reserved(output)?;
-                } else {
-                    historical_samples(self.organisation_loss_sum).encode_reserved(output)?;
-                }
+                self.organisation_loss_sum.encode_reserved(output)?;
                 $(self.$after.encode_reserved(output)?;)*
                 Ok(())
             }
             fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-                let (committed, marked) = decode_committed(input)?;
+                let committed = decode_committed(input)?;
                 $(let $before = <$before_ty as Value>::decode(input)?;)*
-                let organisation_loss_sum = if marked {
-                    <i64 as Value>::decode(input)?
-                } else {
-                    LandCombatSideDetails::loss_sum(&<[i64; 24] as Value>::decode(input)?)
-                };
+                let organisation_loss_sum = <i64 as Value>::decode(input)?;
                 $(let $after = <$after_ty as Value>::decode(input)?;)*
                 Ok(Self {
                     committed,
@@ -284,17 +268,7 @@ macro_rules! side_value {
 }
 
 fn loss_bytes() -> usize {
-    if historical_stamp().is_none() {
-        size_of::<i64>()
-    } else {
-        24 * size_of::<i64>()
-    }
-}
-
-fn historical_samples(sum: i64) -> [i64; 24] {
-    let mut samples = [0; 24];
-    samples[0] = sum;
-    samples
+    size_of::<i64>()
 }
 
 side_value!(
@@ -830,13 +804,7 @@ impl LandCombatDetailsRow {
             Recorded::Value(inputs) => {
                 Some((inputs[side].anti_air_attack, inputs[side].prevented_damage))
             }
-            Recorded::NotRecorded => {
-                let side = &self.sides[side];
-                Some((
-                    *side.anti_air_attack.older()?,
-                    *side.prevented_damage.older()?,
-                ))
-            }
+            Recorded::NotRecorded => None,
         }
     }
 }

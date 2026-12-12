@@ -18,7 +18,7 @@ use crate::windows::{self, Process, ProcessMemory};
 use recorder_platform::games::{Discovery, choose_game};
 
 pub const USAGE: &str =
-    "recorder movement-oracle [--user-dir <directory>] [--report <file.json>] [--show <n>]";
+    "battleplan-cli dev movement-oracle [--user-dir <directory>] [--report <file.json>] [--show <n>]";
 
 pub fn command(args: Vec<OsString>) -> Result<(), String> {
     let started = Instant::now();

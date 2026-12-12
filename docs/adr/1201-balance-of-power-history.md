@@ -8,4 +8,4 @@ The recording supplies the names, the bounds and the range and trending runs. Mi
 
 The detail query is uncached and uses the recording, revision, branch, content binding and hour as its identity. An open drill pins its detail hour. The membership detail for the live view waits for a settled hour. The drill reports member contributions and derived drift sources as signed fixed-five amounts with separate totals. An unrecorded operand leaves its total unknown. The two totals remain independently sourced. The header rounds the displayed balance to two decimals.
 
-[Balance history](../../ui/src/widgets/balance-of-power/balanceOfPowerData.ts) · [Widget](../../ui/src/widgets/balance-of-power/BalanceOfPowerWidget.tsx) · [Detail reads](../../ui/src/widgets/balance-of-power/useBalanceDetails.ts)
+Widget · Detail reads

@@ -1,7 +1,7 @@
 
 use content_reader_country_names::country_names::{self, CountryNames, Operands};
 use content_reader_localisation::localisation::Localisation;
-use replay::campaign::{Replay, SeekResult};
+use replay::campaign::{SeekResult, recorded::{Recorded, Span}};
 use replay_files::recording_files;
 use replay_data::{Hour, rows::TableId, rows::tables};
 use replay_frame::frame::{DecodedFrame, TableView};
@@ -15,6 +15,8 @@ pub struct RecordingName {
     pub by_tag: Option<String>,
 }
 
+pub const RECORDING_MARK: &str = " (Recording)";
+
 impl RecordingName {
     pub fn stem(&self) -> String {
         let mut tail = String::new();
@@ -26,12 +28,21 @@ impl RecordingName {
         if self.multiplayer {
             tail.push_str(" (Multiplayer)");
         }
+        self.with_tail(&tail)
+    }
+
+    pub fn temporary_stem(&self) -> String {
+        let first = self.years.map(|(first, _)| format!(" {first}")).unwrap_or_default();
+        self.with_tail(&format!("{first}{RECORDING_MARK}"))
+    }
+
+    fn with_tail(&self, tail: &str) -> String {
         let head = self
             .country
             .as_deref()
             .and_then(recording_files::file_stem)
             .unwrap_or_else(|| "Campaign".into());
-        let room = recording_files::MAX_STEM - recording_files::utf16_len(&tail);
+        let room = recording_files::MAX_STEM - recording_files::name_units(tail);
         let head = recording_files::truncate(&head, room).trim_end();
         recording_files::file_stem(&format!("{head}{tail}"))
             .expect("a recording name is never empty")
@@ -193,14 +204,14 @@ fn more_than_one_player(frame: &DecodedFrame) -> bool {
     roster(frame) == Some(true)
 }
 
-pub fn known_multiplayer(replay: &Replay, blocks: usize) -> io::Result<Option<bool>> {
+pub fn known_multiplayer(replay: &Recorded, spans: usize) -> io::Result<Option<bool>> {
     let mut known = true;
     let mut multiplayer = false;
-    let chosen: Vec<_> = replay.index.iter().take(blocks).collect();
-    replay.visit_blocks(
+    let chosen: Vec<_> = replay.index.iter().take(spans).collect();
+    replay.visit(
         &chosen,
         &[TableId::Players],
-        |_, _, frame| {
+        |_, frame| {
             match roster(frame) {
                 Some(true) => multiplayer = true,
                 Some(false) => {}
@@ -216,20 +227,33 @@ pub fn known_multiplayer(replay: &Replay, blocks: usize) -> io::Result<Option<bo
     Ok(known.then_some(false))
 }
 
-pub fn multiplayer(replay: &Replay, blocks: usize) -> io::Result<bool> {
-    multiplayer_among(replay, replay.index.iter().take(blocks).collect())
+pub fn multiplayer(replay: &Recorded, spans: usize) -> io::Result<bool> {
+    multiplayer_among(replay, replay.index.iter().take(spans).collect())
 }
 
-pub fn multiplayer_after(replay: &Replay, read: usize) -> io::Result<bool> {
-    multiplayer_among(replay, replay.index.iter().skip(read).collect())
+pub fn multiplayer_after(replay: &Recorded, read: &[Span]) -> io::Result<bool> {
+    let unread: Vec<Span> = replay
+        .index
+        .iter()
+        .filter_map(|span| {
+            let first = read
+                .iter()
+                .filter(|held| held.run == span.run)
+                .map(|held| held.last_hour + 1)
+                .max()
+                .map_or(span.first_hour, |after| span.first_hour.max(after));
+            (first <= span.last_hour).then_some(Span { first_hour: first, ..*span })
+        })
+        .collect();
+    multiplayer_among(replay, unread.iter().collect())
 }
 
-fn multiplayer_among(replay: &Replay, chosen: Vec<&replay::campaign::BlockIndex>) -> io::Result<bool> {
+fn multiplayer_among(replay: &Recorded, chosen: Vec<&Span>) -> io::Result<bool> {
     let mut multiplayer = false;
-    replay.visit_blocks(
+    replay.visit(
         &chosen,
         &[TableId::Players],
-        |_, _, frame| {
+        |_, frame| {
             multiplayer = more_than_one_player(frame);
             Ok(!multiplayer)
         },
@@ -247,7 +271,7 @@ pub struct Contents {
 }
 
 impl Contents {
-    pub fn of(replay: &Replay, multiplayer: bool) -> io::Result<Self> {
+    pub fn of(replay: &Recorded, multiplayer: bool) -> io::Result<Self> {
         let span = replay
             .index
             .iter()
@@ -314,7 +338,12 @@ impl Contents {
         }
     }
 
-    pub fn for_prediction(replay: &Replay) -> io::Result<Self> {
+    pub fn through(mut self, hour: Hour) -> Self {
+        self.span = self.span.map(|(first, last)| (first, last.min(hour).max(first)));
+        self
+    }
+
+    pub fn for_prediction(replay: &Recorded) -> io::Result<Self> {
         let multiplayer = known_multiplayer(replay, replay.index.len())?;
         let mut contents = Self::of(replay, multiplayer == Some(true))?;
         contents.multiplayer = multiplayer;
@@ -342,7 +371,7 @@ impl Contents {
 }
 
 pub fn recording_name(
-    replay: &Replay,
+    replay: &Recorded,
     localisation: Option<&Localisation>,
     multiplayer: bool,
 ) -> io::Result<RecordingName> {

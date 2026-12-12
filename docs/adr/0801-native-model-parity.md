@@ -14,4 +14,4 @@ Modifier breakdowns retain preorder children and aliased occurrences, then resol
 
 War scores retain the runtime unknown-casualty component independently of the integer casualty counter. The save writer omits that score. Native side aggregation takes the largest unknown-casualty component, sums ordinary terms, and excludes both casualty components when projecting the casualty-free score. Membership of captured provinces is separate from that projection. Bilateral fuel stays in fixed5 until after selecting and summing the displayed side.
 
-[Model crate](../../crates/game-model/src/lib.rs) · [Arithmetic](../../crates/game-model/src/fixed5.rs) · [Movement](../../crates/game-model/src/movement.rs) · [Fuel demand](../../crates/game-model/src/fuel_demand.rs) · [War participation](../../crates/game-model/src/war_participation.rs)
+[Model crate](../../crates/game-base/src/lib.rs) · [Arithmetic](../../crates/game-base/src/fixed5.rs) · [Movement](../../crates/game-base/src/movement.rs) · [Fuel demand](../../crates/game-base/src/fuel_demand.rs) · [War participation](../../crates/game-base/src/war_participation.rs)

@@ -247,7 +247,52 @@ pub fn parse_weather_positions(input: &[u8]) -> (Vec<WeatherPosition>, Vec<(usiz
 }
 
 pub fn read_unit_stacks(layers: &content_reader_layers::ResolvedLayers) -> io::Result<Vec<UnitStack>> {
-    parse_unit_stacks(&layers.read("map/unitstacks.txt")?)
+    layers
+        .recorded_product("unit stack positions", 1, &[], |layers| {
+            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+            hasher.update_str("unit_stacks/v1");
+            hasher.update_fixed(&layers.context_digest());
+            let key = hasher.finish();
+            layers.cached_bytes(
+                "positions",
+                "unit_stacks",
+                1,
+                key,
+                |layers| parse_unit_stacks(&layers.read("map/unitstacks.txt")?),
+                |stacks| {
+                    let mut out = Vec::with_capacity(stacks.len() * 28);
+                    for s in stacks {
+                        out.extend_from_slice(&s.province.to_le_bytes());
+                        out.extend_from_slice(&s.kind.to_le_bytes());
+                        out.extend_from_slice(&s.x.to_le_bytes());
+                        out.extend_from_slice(&s.y.to_le_bytes());
+                        out.extend_from_slice(&s.z.to_le_bytes());
+                        out.extend_from_slice(&s.rotation.to_le_bytes());
+                        out.extend_from_slice(&s.scale.to_le_bytes());
+                    }
+                    Some(out)
+                },
+                |bytes| {
+                    if !bytes.len().is_multiple_of(28) {
+                        return None;
+                    }
+                    let mut stacks = Vec::with_capacity(bytes.len() / 28);
+                    for c in bytes.chunks_exact(28) {
+                        stacks.push(UnitStack {
+                            province: u32::from_le_bytes(c[0..4].try_into().ok()?),
+                            kind: u32::from_le_bytes(c[4..8].try_into().ok()?),
+                            x: f32::from_le_bytes(c[8..12].try_into().ok()?),
+                            y: f32::from_le_bytes(c[12..16].try_into().ok()?),
+                            z: f32::from_le_bytes(c[16..20].try_into().ok()?),
+                            rotation: f32::from_le_bytes(c[20..24].try_into().ok()?),
+                            scale: f32::from_le_bytes(c[24..28].try_into().ok()?),
+                        });
+                    }
+                    Some(stacks)
+                },
+            )
+        })
+        .map(|value| value.as_ref().clone())
 }
 
 pub fn read_buildings(layers: &content_reader_layers::ResolvedLayers) -> io::Result<Vec<BuildingPosition>> {

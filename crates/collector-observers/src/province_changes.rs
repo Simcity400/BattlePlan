@@ -67,7 +67,13 @@ pub fn take(changes: &dyn Changes, capture: &mut Capture) -> Option<[u64; 2]> {
             Err(_) => overflow.set(true),
         },
     );
+    let building_overflow = Cell::new(false);
+    let building_epoch = changes.take_building_provinces(&mut |id| match u32::try_from(id) {
+        Ok(id) => push(&mut provinces, id, &building_overflow),
+        Err(_) => building_overflow.set(true),
+    });
     if let Some(store) = province_store.as_deref_mut() {
+        store.set_building_take(building_epoch.filter(|_| !building_overflow.get()));
         let (marks, modifiers) = store.modifier_marks_mut();
         marks.clear();
         let refused = Cell::new(false);

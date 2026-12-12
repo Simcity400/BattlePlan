@@ -23,7 +23,7 @@ fn a_written_font_viewport_is_the_compiled_projection() {
         textures: Vec::new(),
         extra_constants: Vec::new(),
         font_viewport,
-        topology: eframe::wgpu::PrimitiveTopology::TriangleList,
+        topology: wgpu::PrimitiveTopology::TriangleList,
         default_blend: false,
         bake: None,
     };

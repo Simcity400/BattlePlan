@@ -136,9 +136,6 @@ impl Records {
     }
 
     pub fn encode(&self, format: FormatVersion) -> io::Result<Vec<u8>> {
-        for control in &self.controls {
-            format.require(control.kind())?;
-        }
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&format.version().to_le_bytes());
@@ -173,14 +170,14 @@ impl Records {
     pub fn decode_into(&mut self, bytes: &[u8]) -> io::Result<()> {
         let format = Self::format_of(bytes)
             .ok_or_else(|| invalid("A campaign records extent holds no campaign records"))?;
-        let version = FormatVersion::read(format)?;
+        FormatVersion::read(format)?;
         let mut input = Decoder::new(&bytes[MAGIC.len() + 2..]);
         input.format = format;
         read_list(&mut input, format, &mut self.sessions, SessionStart::decode)?;
         read_list(&mut input, format, &mut self.branches, BranchStart::decode)?;
         read_list(&mut input, format, &mut self.gaps, Gap::decode)?;
         read_list(&mut input, format, &mut self.controls, |input| {
-            ControlRecord::decode_version(input, version)
+            ControlRecord::decode(input)
         })?;
         read_list(&mut input, format, &mut self.notes, RecoveryNote::decode)?;
         read_list(&mut input, format, &mut self.cursors, |input| {

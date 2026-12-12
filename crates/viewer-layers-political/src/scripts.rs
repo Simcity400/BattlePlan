@@ -61,12 +61,6 @@ impl Clock {
     }
 }
 
-static PRIMED: std::sync::OnceLock<Vec<Need>> = std::sync::OnceLock::new();
-
-pub fn prime(needs: Vec<Need>) {
-    let _ = PRIMED.set(needs);
-}
-
 fn joined(needs: &mut Vec<Need>, missed: impl IntoIterator<Item = (TableId, u64)>) {
     for (table, fields) in missed {
         match needs.iter_mut().find(|need| need.table == table) {
@@ -82,12 +76,27 @@ pub struct Held {
     raids: Arc<RaidAssets>,
     triggers: Arc<TriggerContent>,
     audio: Option<Arc<viewer_audio::Content>>,
+    deferred_audio: Option<Arc<std::sync::OnceLock<Option<Arc<viewer_audio::Content>>>>>,
     tables: Option<engine_executable::executable_tables::Tables>,
 }
 
 impl Held {
     pub fn new(raids: Arc<RaidAssets>, triggers: Arc<TriggerContent>, audio: Option<Arc<viewer_audio::Content>>, tables: Option<engine_executable::executable_tables::Tables>) -> Self {
-        Self { raids, triggers, audio, tables }
+        Self { raids, triggers, audio, deferred_audio: None, tables }
+    }
+
+    pub fn with_deferred_audio(
+        mut self,
+        deferred: Arc<std::sync::OnceLock<Option<Arc<viewer_audio::Content>>>>,
+    ) -> Self {
+        self.deferred_audio = Some(deferred);
+        self
+    }
+
+    fn audio_content(&self) -> Option<&Arc<viewer_audio::Content>> {
+        self.audio
+            .as_ref()
+            .or_else(|| self.deferred_audio.as_ref()?.get()?.as_ref())
     }
 }
 
@@ -287,7 +296,7 @@ impl Evaluating {
 
     fn music(&mut self, job: &Job, ours: Result<u32, String>, missed: &mut Missed) -> Option<(Hour, Arc<viewer_audio::Chances>)> {
         let frame: &DecodedFrame = &job.frame;
-        let audio = job.content.audio.as_ref().filter(|audio| !audio.music.songs.is_empty());
+        let audio = job.content.audio_content().filter(|audio| !audio.music.songs.is_empty());
         let (Some(audio), Ok(ours)) = (audio, ours) else {
             self.kept = None;
             return None;
@@ -350,13 +359,10 @@ impl Evaluating {
                 cycle = Cycle::restarted(frame.branch, ours, reason);
                 let _ = cycle.begin(assets, &layer.sweep);
             }
-            cycle.step(&layer.sweep);
-            while job.whole && !cycle.complete() {
-                let before = cycle.progress();
+            if job.whole {
+                cycle.step_all(&layer.sweep);
+            } else {
                 cycle.step(&layer.sweep);
-                if cycle.progress() == before {
-                    break;
-                }
             }
             layer.icons(&cycle, &mut chain.icons)
         });
@@ -508,9 +514,53 @@ impl Scripts {
     }
 
     pub fn new(held: Held) -> Self {
-        use replay_data::rows::{BuildingRow, CountryBuildingResourceRow, DivisionEquipmentRow, ProjectRow, StateBaseResourceRow, mask};
-        let mut needs = PRIMED.get().cloned().unwrap_or_default();
+        use replay_data::rows::{
+            BuildingRow, CountryBuildingResourceRow, DivisionEquipmentRow, ProjectRow,
+            ResearchTechnologyRow, StateBaseResourceRow, TechnologyDefinitionRow, mask,
+        };
+        let mut needs = Vec::new();
         joined(&mut needs, [
+            (TableId::Countries, u64::MAX),
+            (TableId::CountryLinks, u64::MAX),
+            (TableId::Provinces, u64::MAX),
+            (TableId::States, u64::MAX),
+            (TableId::LocalPlayer, u64::MAX),
+            (TableId::RaidPathDistances, u64::MAX),
+            (TableId::RaidCountries, u64::MAX),
+            (TableId::RaidCountryInputs, u64::MAX),
+            (TableId::RaidTargetStatuses, u64::MAX),
+            (TableId::Raids, u64::MAX),
+            (TableId::RaidPlayerAllowedTypes, u64::MAX),
+            (TableId::RaidTargets, u64::MAX),
+            (TableId::RaidAirSites, u64::MAX),
+            (TableId::ScriptVariables, u64::MAX),
+            (TableId::ScriptVariableNames, u64::MAX),
+            (TableId::ScriptFlags, u64::MAX),
+            (TableId::Politics, u64::MAX),
+            (TableId::PoliticalParties, u64::MAX),
+            (TableId::CountryAppearance, u64::MAX),
+            (TableId::CountryCommandPower, u64::MAX),
+            (TableId::CountryCounterInputs, u64::MAX),
+            (TableId::CountryStabilityInputs, u64::MAX),
+            (TableId::FactionMembers, u64::MAX),
+            (TableId::GlobalSavedEventTargets, u64::MAX),
+            (TableId::CountryWars, u64::MAX),
+            (TableId::CountryCivilWars, u64::MAX),
+            (TableId::WarRelations, u64::MAX),
+            (TableId::Subjects, u64::MAX),
+            (TableId::LexicalTokens, u64::MAX),
+            (TableId::UnitLeaders, u64::MAX),
+            (TableId::CompletedFocuses, u64::MAX),
+            (TableId::ModifierDefinitions, u64::MAX),
+            (TableId::AdvisorTokens, u64::MAX),
+            (TableId::ReservedCountryNaming, u64::MAX),
+            (TableId::ActiveIdeas, u64::MAX),
+            (TableId::ResourceDefinitions, u64::MAX),
+            (TableId::StateDynamicModifiers, u64::MAX),
+            (TableId::ProvinceBuildings, u64::MAX),
+            (TableId::StateResourceInputs, u64::MAX),
+            (TableId::StateResources, u64::MAX),
+            (TableId::SliceReads, u64::MAX),
             (TableId::StateBuildings, mask::<BuildingRow>(&["level", "healthy_level"])),
             (TableId::StateBaseResources, mask::<StateBaseResourceRow>(&["amount"])),
             (TableId::CountryBuildingResources, mask::<CountryBuildingResourceRow>(&["building", "count", "resource", "amount"])),
@@ -519,6 +569,12 @@ impl Scripts {
             (TableId::Projects, mask::<ProjectRow>(&["definition_id", "completed"])),
             (TableId::Nukes, u64::MAX),
             (TableId::RaidCooldowns, u64::MAX),
+            (TableId::Divisions, u64::MAX),
+            (TableId::AirBases, u64::MAX),
+            (TableId::AirWings, u64::MAX),
+            (TableId::VariantDefinitions, u64::MAX),
+            (TableId::TechnologyDefinitions, mask::<TechnologyDefinitionRow>(&["id"])),
+            (TableId::ResearchTechnologies, mask::<ResearchTechnologyRow>(&["classifier"])),
         ]);
         Self::with(held, needs)
     }
@@ -835,14 +891,24 @@ impl Layer for Scripts {
         Some(0)
     }
 
+    fn inputs_changed(&self) -> bool {
+        self.content.deferred_audio.as_ref().is_some_and(|slot| slot.get().is_some())
+    }
+
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
         let shown = Self::shown_in(view);
         let campaign = self.campaign();
-        if (shown != (false, false) && view.perspective != self.choice) || (campaign && shown != self.shown) {
+        let audio_arrived = self.inputs_changed();
+        if audio_arrived {
+            self.content.audio = self.content.audio_content().cloned();
+            self.content.deferred_audio = None;
+        }
+        let music_arrived = audio_arrived && shown.1 && self.content.audio.as_ref().is_some_and(|audio| !audio.music.songs.is_empty());
+        if music_arrived || (shown != (false, false) && view.perspective != self.choice) || (campaign && shown != self.shown) {
             self.choice = view.perspective.clone();
             self.show(None);
             self.epoch += 1;
-            if campaign {
+            if campaign || music_arrived {
                 self.asked_at = None;
             }
             if let Some(open) = &mut self.open {
@@ -919,7 +985,7 @@ impl Layer for Scripts {
         self.ensure_open();
         self.resolve_viewer(upstream);
         self.receive();
-        self.offer(false);
+        self.offer(!self.policy.may_lag() && self.product.is_none());
         self.ask_rows();
         Ok(true)
     }

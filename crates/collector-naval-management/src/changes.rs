@@ -204,18 +204,13 @@ unsafe extern "system-unwind" fn changed(registers: &Registers, tag: usize) {
         REFUSED.fetch_add(1, Ordering::Relaxed);
         return;
     };
-    let registry = if site.base { &BASES } else { &FORCES };
-    let target = receiver | usize::from(site.retire);
-    let marked = registry.touch_if(target, || {
-        let Some(write) = &site.write else {
-            return true;
+    if let Some(write) = &site.write {
+        let Some(address) = receiver.checked_add(write.offset) else {
+            return;
         };
         let value = write
             .value
             .map_or(write.literal, |value| register(registers, value) as u64);
-        let Some(address) = receiver.checked_add(write.offset) else {
-            return false;
-        };
         // SAFETY: the pinned native store is about to access this live object. Copies remain
         // guarded; an unreadable comparison invalidates the hold rather than hiding the write.
         let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
@@ -225,8 +220,13 @@ unsafe extern "system-unwind" fn changed(registers: &Registers, tag: usize) {
             8 => engine_native_memory::read::<u64>(&memory, address).map(|old| old == value),
             _ => None,
         };
-        same != Some(true)
-    });
+        if same == Some(true) {
+            return;
+        }
+    }
+    let registry = if site.base { &BASES } else { &FORCES };
+    let target = receiver | usize::from(site.retire);
+    let marked = registry.touch_if(target, || true);
     if marked {
         CALLS.increment(0);
     }
@@ -238,18 +238,17 @@ unsafe extern "system-unwind" fn method<const INDEX: usize>(
     third: usize,
     fourth: usize,
 ) -> usize {
-    let timing = hook_timing::enter(Family::NavalManagementChanges);
     let site = &METHODS[INDEX];
+    let original: unsafe extern "system-unwind" fn(usize, usize, usize, usize) -> usize =
+        unsafe { std::mem::transmute(ORIGINALS[INDEX].load(Ordering::Acquire)) };
+    if site.rva == sites::REFIT_RECALCULATE.rva && second as u8 == 0 {
+        return unsafe { original(first, second, third, fourth) };
+    }
+    let timing = hook_timing::enter(Family::NavalManagementChanges);
     let receiver =
         [first, second, third, fourth][site.argument].checked_add_signed(site.adjustment);
     let registry = if site.base { &BASES } else { &FORCES };
-    let observes = site.rva != sites::REFIT_RECALCULATE.rva || second as u8 != 0;
-    let notification = receiver
-        .filter(|_| observes)
-        .map(|pointer| registry.notify(pointer | usize::from(site.retire)));
-    CALLS.increment(0);
-    let original: unsafe extern "system-unwind" fn(usize, usize, usize, usize) -> usize =
-        unsafe { std::mem::transmute(ORIGINALS[INDEX].load(Ordering::Acquire)) };
+    let notification = receiver.map(|pointer| registry.notify(pointer | usize::from(site.retire)));
     let value = timing.original(|| unsafe { original(first, second, third, fourth) });
     drop(notification);
     value

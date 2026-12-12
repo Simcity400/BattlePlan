@@ -20,3 +20,6 @@ pub mod unit_leader;
 
 #[cfg(test)]
 mod effect_template_tests;
+
+#[cfg(test)]
+mod mod_layers_tests;

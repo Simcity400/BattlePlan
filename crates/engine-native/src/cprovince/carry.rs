@@ -4,6 +4,7 @@ use crate::cprovince::controller_areas::Pointers;
 #[derive(Clone, Copy, Debug, Default)]
 struct Held {
     pointer: usize,
+    state_ptr: Option<usize>,
     row: Row,
     areas: Pointers,
 }
@@ -20,6 +21,7 @@ pub struct Counts {
 #[derive(Debug, Default)]
 pub struct RowStore {
     epochs: Option<[u64; 2]>,
+    building_epoch: Option<u64>,
     header: Array,
     held: Vec<Held>,
     marks: Vec<u32>,
@@ -30,6 +32,7 @@ pub struct RowStore {
     countries: Vec<u8>,
     fresh_countries: Vec<u8>,
     carried: Vec<u32>,
+    bunker_cache: std::collections::HashMap<(usize, u32), Option<i64>>,
     counts: Counts,
     bytes: usize,
     pub force_full: bool,
@@ -48,8 +51,16 @@ impl RowStore {
         (&mut self.modifier_marks, &mut self.modifier_take)
     }
 
+    pub fn set_building_take(&mut self, epoch: Option<u64>) {
+        if epoch.is_none() || self.building_epoch != epoch {
+            self.epochs = None;
+        }
+        self.building_epoch = epoch;
+    }
+
     pub fn forget(&mut self) {
         self.epochs = None;
+        self.building_epoch = None;
         self.bunkers = None;
         self.marks.clear();
         self.state_marks.clear();
@@ -79,6 +90,7 @@ impl RowStore {
                 * size_of::<u32>()
             + self.countries.capacity()
             + self.fresh_countries.capacity()
+            + self.bunker_cache.capacity() * size_of::<((usize, u32), Option<i64>)>()
     }
 
     pub(super) fn refresh_areas(
@@ -267,6 +279,7 @@ fn hold(store: &mut RowStore, array: Array, rows: &[Row], areas: &[Pointers]) ->
         };
         *held = Held {
             pointer: areas.province,
+            state_ptr: None,
             row: Row {
                 controller_area: None,
                 owner_area: None,
@@ -305,10 +318,12 @@ fn carry(
     bunkers: bool,
 ) -> Outcome {
     store.counts.quiet = store.marks.is_empty() && store.state_marks.is_empty();
+    store.bunker_cache.clear();
     let mut batch = ProvinceBatch::new();
     let mut movement = MovementBatch::new();
     let mut countries = None;
     let mut bodies = [0_usize; BATCH_ROWS];
+    let mut state_ptrs = [0_usize; BATCH_ROWS];
     let mut ids = [0_u32; BATCH_ROWS];
     let mut fields = [MovementFields::default(); BATCH_ROWS];
     let mut kinds = [Kind::Carried; BATCH_ROWS];
@@ -356,6 +371,7 @@ fn carry(
                     match batch.row_body(memory, base, id, bodies[body], body, states) {
                         Ok(row) => {
                             ids[body] = row.id;
+                            state_ptrs[body] = batch.state_ptr(body);
                             row
                         }
                         Err(reason) => return Outcome::Unavailable { reason },
@@ -384,14 +400,25 @@ fn carry(
                         && (row.state == 0
                             || store.modifier_marks.binary_search(&row.state).is_err());
                     if row.fort_positive != 0 && (row.controller as i32) > 0 && !kept {
-                        row.fort_bunker = fort_bunker(
-                            memory,
-                            base,
-                            game_state,
-                            held.pointer,
-                            row.controller,
-                            &mut countries,
-                        );
+                        if held.state_ptr.is_none() {
+                            held.state_ptr = held
+                                .pointer
+                                .checked_add(STATE)
+                                .and_then(|address| engine_native_memory::read::<u64>(memory, address))
+                                .and_then(|state| usize::try_from(state).ok());
+                        }
+                        row.fort_bunker = held.state_ptr.and_then(|state_ptr| {
+                            fort_bunker(
+                                memory,
+                                base,
+                                game_state,
+                                held.pointer,
+                                Some(state_ptr),
+                                row.controller,
+                                &mut countries,
+                                &mut store.bunker_cache,
+                            )
+                        });
                         held.row.fort_bunker = row.fort_bunker;
                         store.counts.refreshed += 1;
                     }
@@ -401,6 +428,7 @@ fn carry(
                 }
                 Kind::Read { body } => {
                     let (fields, pointer) = (fields[body], bodies[body]);
+                    let state_ptr = state_ptrs[body];
                     row.fort_positive = u8::from(fields.fort_sum > 0);
                     row.fort_bunker = if fields.fort_sum > 0 && (row.controller as i32) > 0 {
                         fort_bunker(
@@ -408,8 +436,10 @@ fn carry(
                             base,
                             game_state,
                             pointer,
+                            Some(state_ptr),
                             row.controller,
                             &mut countries,
+                            &mut store.bunker_cache,
                         )
                     } else {
                         None
@@ -428,6 +458,7 @@ fn carry(
                     }
                     *held = Held {
                         pointer,
+                        state_ptr: Some(state_ptr),
                         row: *row,
                         areas: fresh,
                     };

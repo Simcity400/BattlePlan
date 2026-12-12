@@ -90,7 +90,7 @@ impl Writer for LeaderTraits {
     }
 
     fn version(&self) -> u32 {
-        3
+        1
     }
 
     fn tables(&self) -> &'static [Output] {

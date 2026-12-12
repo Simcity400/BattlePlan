@@ -280,53 +280,6 @@ fn malformed_clocks_and_an_updated_slot_zero_are_refused() {
     assert!(partial.state(1).is_err());
 }
 
-#[test]
-fn format_101_clocks_decode_as_held_recorded_values() {
-    let table = TableId::WeatherProvinces;
-    let historical =
-        crate::format::FormatVersion::read(crate::rows::compatibility::POLITICAL_FORMAT).unwrap();
-    assert_eq!(historical.fields(table), 9);
-    assert_eq!(crate::format::FormatVersion::CURRENT.fields(table), 17);
-    let row = WeatherProvinceRow {
-        id: 9,
-        clock: DayNightClock::held(crate::day_night::Clock {
-            local_hour: 17,
-            night_factor: 61_234,
-        }),
-        display: Recorded::Value(None),
-        ..Default::default()
-    };
-    let mut bytes = Vec::new();
-    row.encode_fields(&mut bytes).unwrap();
-    let mut scan = Decoder::new(&bytes);
-    for kind in &WeatherProvinceRow::SCHEMA[..9] {
-        kind.decode(&mut scan).unwrap();
-    }
-    let mut input = Decoder::new(&bytes[..bytes.len() - scan.remaining()]);
-    input.format = crate::rows::compatibility::POLITICAL_FORMAT;
-    input.recorded_fields = 9;
-    let decoded = WeatherProvinceRow::decode_fields(row.key(), &mut input).unwrap();
-    input.finish().unwrap();
-    assert_eq!(decoded.not_recorded_fields(), 0b11111111 << 9);
-    assert_eq!(
-        decoded.temperature.record(),
-        Ok(TemperatureRecord::AtHour(0))
-    );
-    assert_eq!(
-        decoded.clock.state(9),
-        Ok(ClockState::Held(crate::day_night::Clock {
-            local_hour: 17,
-            night_factor: 61_234
-        }))
-    );
-    assert_eq!(
-        decoded.clock,
-        DayNightClock::historical(crate::day_night::Clock {
-            local_hour: 17,
-            night_factor: 61_234
-        })
-    );
-}
 
 #[test]
 fn naval_result_source_codec_keeps_full_references_hours_and_transient_witnesses() {
@@ -405,26 +358,6 @@ fn naval_result_sources_roundtrip_independent_sources_exactly() {
     assert_eq!(decoded, expected);
 }
 
-#[test]
-fn historical_naval_prefixes_remain_readable_without_result_sources() {
-    let old = crate::format::FormatVersion::read(99).unwrap();
-    assert!(old.table_refusal(TableId::NavalResultSources).is_some());
-    for table in [
-        TableId::NavalResults,
-        TableId::NavalResultMembers,
-        TableId::NavalResultCountries,
-        TableId::NavalCombatResultDetails,
-        TableId::SunkShips,
-        TableId::SunkConvoys,
-    ] {
-        assert!(old.table_refusal(table).is_none(), "{table:?}");
-    }
-    assert!(
-        crate::format::FormatVersion::CURRENT
-            .table_refusal(TableId::NavalResultSources)
-            .is_none()
-    );
-}
 
 #[test]
 fn temperature_words_store_staged_offsets_and_refuse_partial_records() {
@@ -469,89 +402,6 @@ fn temperature_words_store_staged_offsets_and_refuse_partial_records() {
     );
 }
 
-#[test]
-fn the_temperature_pass_rides_slot_zero_with_its_witness_last_before_the_modifiers() {
-    let pass = TemperaturePass {
-        anchor: 43_808_760,
-        cursor: 583,
-        anchor_seed: Some(9),
-        hours: vec![Some(u32::MAX), None],
-        witness: TemperatureWitness::new(0x0123_4567_89ab_cdef),
-    };
-    let row = WeatherProvinceRow {
-        temperature_pass: Recorded::Value(Some(pass.clone())),
-        ..Default::default()
-    };
-    let mut fields = Vec::new();
-    row.encode_fields(&mut fields).unwrap();
-    let mut tail = Vec::new();
-    crate::rows::NativeValue::field(&row.modifiers)
-        .encode(&mut tail)
-        .unwrap();
-    crate::rows::NativeValue::field(&row.daylight)
-        .encode(&mut tail)
-        .unwrap();
-    crate::rows::NativeValue::field(&row.static_modifiers)
-        .encode(&mut tail)
-        .unwrap();
-    let pass_end = fields.len() - tail.len();
-    assert!(fields[..pass_end].ends_with(&0x0123_4567_89ab_cdef_u64.to_le_bytes()));
-    assert_eq!(&fields[pass_end..], tail.as_slice());
-    let decoded = WeatherProvinceRow::decode_fields(row.key(), &mut Decoder::new(&fields)).unwrap();
-    assert_eq!(
-        decoded.temperature_pass,
-        Recorded::Value(Some(pass.clone()))
-    );
-    let mut older = Decoder::new(&fields);
-    older.format = crate::rows::compatibility::PROVINCE_WITNESS_FORMAT - 1;
-    let decoded = WeatherProvinceRow::decode_fields(row.key(), &mut older).unwrap();
-    assert_eq!(
-        decoded.temperature_pass,
-        Recorded::Value(Some(TemperaturePass {
-            witness: TemperatureWitness::default(),
-            ..pass
-        }))
-    );
-    assert_eq!(decoded.modifiers, row.modifiers);
-    let unwitnessed = WeatherProvinceRow {
-        temperature_pass: Recorded::Value(Some(TemperaturePass::default())),
-        ..Default::default()
-    };
-    assert!(unwitnessed.encode_fields(&mut Vec::new()).is_err());
-}
-
-#[test]
-fn checkpoints_keep_an_older_pass_without_its_witness() {
-    use crate::checkpoint::values::CheckpointValue;
-    let witnessed = TemperaturePass {
-        anchor: 7,
-        cursor: 2,
-        anchor_seed: Some(3),
-        hours: vec![],
-        witness: TemperatureWitness::new(u64::MAX),
-    };
-    let older = TemperaturePass {
-        witness: TemperatureWitness::default(),
-        ..witnessed.clone()
-    };
-    for pass in [witnessed, older.clone()] {
-        let mut bytes = Vec::new();
-        CheckpointValue::encode(&Some(pass.clone()), &mut bytes).unwrap();
-        let mut input = Decoder::new(&bytes);
-        let restored = <Option<TemperaturePass> as CheckpointValue>::decode(&mut input).unwrap();
-        input.finish().unwrap();
-        assert_eq!(restored, Some(pass));
-    }
-    let rows = [WeatherProvinceRow {
-        temperature: ProvinceTemperature::anchored(crate::temperature::State::default()),
-        temperature_pass: Recorded::Value(Some(older)),
-        ..Default::default()
-    }];
-    let reason = crate::temperature::Memo::default()
-        .states(1, 7, &rows, Err("no content"))
-        .unwrap_err();
-    assert!(reason.contains("predates the province temperature witness"), "{reason}");
-}
 
 #[test]
 fn a_province_accumulator_keeps_every_entry() {
@@ -613,7 +463,7 @@ fn a_province_static_modifier_list_keeps_order_days_and_refusal() {
         row.encode_fields(&mut fields).unwrap();
         let decoded =
             WeatherProvinceRow::decode_fields(row.key(), &mut Decoder::new(&fields)).unwrap();
-        assert_eq!(decoded.static_modifiers, Recorded::Value(value.clone()));
+        assert_eq!(decoded.static_modifiers, Recorded::Value(value));
         let delta = row.delta(None).unwrap().unwrap();
         assert_eq!(delta.apply::<WeatherProvinceRow>(None).unwrap(), decoded);
     }

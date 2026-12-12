@@ -44,6 +44,18 @@ impl Work {
         self.spliced[1] += bytes as u64;
     }
 
+    pub fn merge(&mut self, other: &Self) {
+        for (dst, src) in self.bases.iter_mut().zip(other.bases) {
+            *dst += src;
+        }
+        for (dst, src) in self.ticks.iter_mut().zip(other.ticks) {
+            *dst += src;
+        }
+        for (dst, src) in self.spliced.iter_mut().zip(other.spliced) {
+            *dst += src;
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn bases(&self) -> [u64; 3] {
         self.bases
@@ -167,10 +179,17 @@ impl Watches {
 
 #[inline]
 fn handle(offset: usize, first: usize) -> Option<u64> {
+    use engine_native_memory::Memory;
+    if first == 0 {
+        return None;
+    }
+    let address = first.checked_add(offset)?;
+    // SAFETY: `LiveMemory` reads the current process via SEH-guarded probe.
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
-    first
-        .checked_add(offset)
-        .and_then(|address| engine_native_memory::read::<u64>(&memory, address))
+    let mut bytes = [0_u8; 8];
+    memory
+        .copy(address, &mut bytes)
+        .then(|| u64::from_le_bytes(bytes))
 }
 
 pub trait Changes: Sync {
@@ -221,6 +240,10 @@ pub fn active() -> usize {
 
 pub fn boundary(invalidate: bool) {
     WATCHES.registry.boundary(invalidate);
+}
+
+pub fn demand(bases: usize) {
+    BASES.fetch_max(bases, Ordering::Relaxed);
 }
 
 pub fn presize() {

@@ -59,7 +59,11 @@ macro_rules! keyed_pair {
             ResearchSlots, DecisionCounts, Decisions, DynamicModifiers, PreferredTactics,
             NavalCombatShips, OrdersGroupCounterInputs, CountryAppearance,
             TaskForceCounterInputs, ProvinceBuildings, StateBuildings, BuildingConstruction,
-            StateResistance, CharacterPortraits)
+            StateResistance, CharacterPortraits,
+            CombatLogGroups, CombatLogMonths, CombatLogManpower, CombatLogTemplates,
+            CombatLogReferences, CombatLogBattles, CombatLogEnemyEquipment,
+            CombatLogBattleSides, CombatLogBattleEquipment, CombatLogBattleModifiers,
+            CombatLogBattleCountries)
     };
 }
 
@@ -127,6 +131,17 @@ pub fn takes_keyed_updates(table: TableId) -> bool {
             | TableId::BuildingConstruction
             | TableId::StateResistance
             | TableId::CharacterPortraits
+            | TableId::CombatLogGroups
+            | TableId::CombatLogMonths
+            | TableId::CombatLogManpower
+            | TableId::CombatLogTemplates
+            | TableId::CombatLogReferences
+            | TableId::CombatLogBattles
+            | TableId::CombatLogEnemyEquipment
+            | TableId::CombatLogBattleSides
+            | TableId::CombatLogBattleEquipment
+            | TableId::CombatLogBattleModifiers
+            | TableId::CombatLogBattleCountries
     )
 }
 

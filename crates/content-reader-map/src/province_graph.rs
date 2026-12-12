@@ -22,7 +22,7 @@ pub struct ProvinceGraph {
     pub rules: Vec<AdjacencyRule>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Crossing {
     pub kind: u8,
     pub through: i32,
@@ -35,26 +35,59 @@ impl ProvinceGraph {
     }
 
     pub fn read_shared(layers: &ResolvedLayers) -> io::Result<(Self, Arc<ProvinceGeometry>)> {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("province_graph/v1");
+        hasher.update_fixed(&layers.context_digest());
+        let key = hasher.finish();
         let files = content_reader_key_names::terrain::read_default_map(layers)?;
-        let map = engine_map(
-            &layers.read(&files.file("definitions")?)?,
-            &layers.read(&files.file("provinces")?)?,
-        )?;
-        let path = crate::adjacency_rules::map_file(&files, "adjacencies")?;
-        let rows = adjacencies::parse(
-            &layers
-                .read(&path)
-                .map_err(|error| io::Error::new(error.kind(), format!("{path}: {error}")))?,
-        )
-        .map_err(|error| invalid(format!("{path}: {error}")))?;
-        let geometry = ProvinceGeometry::keep(layers, || Ok(ProvinceGeometry::from_map(&map)))?;
-        let terrain = TerrainCosts::read(layers, &files)?;
         let rules = crate::adjacency_rules::read_map(layers, &files)?;
-        let mut graph = derive(&map, &geometry, &rows, &terrain)?;
-        graph.crossings = authored_crossings(&rows, &rules)
-            .map_err(|error| invalid(format!("{path}: {error}")))?;
-        graph.rules = rules;
-        Ok((graph, geometry))
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct CachedGraph {
+            edges: BTreeMap<u32, Vec<(u32, Option<i64>)>>,
+            unavailable: BTreeMap<(u32, u32), String>,
+            crossings: BTreeMap<(u32, u32), Crossing>,
+            geometry: ProvinceGeometry,
+        }
+        let cached: CachedGraph = layers.cached_serde(
+            "map",
+            "province_graph",
+            1,
+            key,
+            |layers| {
+                let map = engine_map(
+                    &layers.read(&files.file("definitions")?)?,
+                    &layers.read(&files.file("provinces")?)?,
+                )?;
+                let path = crate::adjacency_rules::map_file(&files, "adjacencies")?;
+                let rows = adjacencies::parse(
+                    &layers
+                        .read(&path)
+                        .map_err(|error| io::Error::new(error.kind(), format!("{path}: {error}")))?,
+                )
+                .map_err(|error| invalid(format!("{path}: {error}")))?;
+                let geometry = ProvinceGeometry::from_map(&map);
+                let terrain = TerrainCosts::read(layers, &files)?;
+                let mut graph = derive(&map, &geometry, &rows, &terrain)?;
+                graph.crossings = authored_crossings(&rows, &rules)
+                    .map_err(|error| invalid(format!("{path}: {error}")))?;
+                Ok(CachedGraph {
+                    edges: graph.edges,
+                    unavailable: graph.unavailable,
+                    crossings: graph.crossings,
+                    geometry,
+                })
+            },
+        )?;
+        let geometry = ProvinceGeometry::keep(layers, || Ok(cached.geometry))?;
+        Ok((
+            Self {
+                edges: cached.edges,
+                unavailable: cached.unavailable,
+                crossings: cached.crossings,
+                rules,
+            },
+            geometry,
+        ))
     }
 
     pub fn crossing(&self, from: u32, to: u32) -> Option<&Crossing> {

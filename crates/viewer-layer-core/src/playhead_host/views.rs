@@ -16,6 +16,7 @@ use replay_columnar::state::Kind;
 use replay_data::{
     BranchId, Hour,
     rows::{TABLE_COUNT, TableId},
+    scope::CaptureMode,
 };
 use replay_frame::frame::{DecodedFrame, Metrics, SharedView, Stamp, TableView, not_declared};
 use std::{
@@ -199,7 +200,7 @@ pub struct Columns {
     pub touched: Result<Touched, Whole>,
     pub bound: usize,
     pub whole_read: bool,
-    pub spare: Option<(SharedView, Vec<(u128, u64)>)>,
+    pub spares: Vec<(SharedView, Vec<(u128, u64)>)>,
     pub costs: Costs,
     pub untold: bool,
     pub told: bool,
@@ -215,12 +216,12 @@ pub type Source<'a> = (&'a Mirror, &'a [Kind], bool);
 
 impl Columns {
     pub fn new() -> Self {
-        Self { stamp: 0, built: None, built_failure: None, rows: 0, touched: Err(Whole::First), bound: 0, whole_read: false, spare: None, costs: Costs::default(), untold: false, told: false, last_ns: 0 }
+        Self { stamp: 0, built: None, built_failure: None, rows: 0, touched: Err(Whole::First), bound: 0, whole_read: false, spares: Vec::new(), costs: Costs::default(), untold: false, told: false, last_ns: 0 }
     }
 
     pub fn arriving(&mut self) {
         (self.built, self.built_failure, self.touched) = (None, None, Err(Whole::First));
-        self.spare = None;
+        self.spares.clear();
         self.stamp += 1;
     }
 
@@ -240,7 +241,7 @@ impl Columns {
             && touched.is_empty()
             && holds_rows(previous)
         {
-            self.spare = None;
+            self.spares.clear();
             self.built = Some((self.stamp, previous.clone()));
             return previous.clone();
         }
@@ -279,7 +280,7 @@ impl Columns {
             reason: failure.format(),
         });
         (self.touched, self.untold) = (Err(Whole::First), false);
-        self.spare = None;
+        self.spares.clear();
         self.built_failure = Some(failure);
         self.built = Some((self.stamp, view.clone()));
         view
@@ -328,7 +329,7 @@ impl Columns {
         let (previous, touched) = match (previous, since) {
             (Some(previous), Ok(touched)) if holds_rows(&previous) => (previous, touched),
             (previous, since) => {
-                self.spare = None;
+                self.spares.clear();
                 let why = match (previous, since) {
                     (_, Err(why)) => why,
                     (None, _) => Whole::First,
@@ -341,19 +342,33 @@ impl Columns {
         let shared = previous.is_shared();
         let on_newest = self.costs.patching(touched.len(), if shared { rows } else { 0 });
         let mut made = view::Made::default();
-        if let Some((spare, since)) = self.spare.take().filter(|(spare, _)| !spare.is_shared()) {
+        let mut spares = std::mem::take(&mut self.spares);
+        let mut chosen: Option<(usize, f64)> = None;
+        let mut kept_spares: Vec<(SharedView, Vec<(u128, u64)>)> = Vec::with_capacity(spares.len());
+        for (spare, since) in spares.drain(..) {
             let anew = touched::merge(since.into_iter().chain(touched.iter().copied()).collect());
             let on_spare = self.costs.patching(anew.len(), 0);
-            if on_spare < on_newest && on_spare < rows as f64 {
-                let started = Instant::now();
-                let patched = spare.try_unwrap().map_err(|_| io::Error::other(format!("{table:?}'s spare is held"))).and_then(|held| self.patch(table, columns, held, &anew, from, &mut made));
-                if let Ok(view) = patched {
-                    Costs::learn(&mut self.costs.patch, started.elapsed(), made.rows);
-                    self.keep(previous, touched);
-                    return (view, made, Make::InPlace);
-                }
-                made = view::Made::default();
+            if on_spare >= rows as f64 {
+                continue;
             }
+            if !spare.is_shared() && on_spare < on_newest && chosen.is_none_or(|(_, best)| on_spare < best) {
+                chosen = Some((kept_spares.len(), on_spare));
+            }
+            kept_spares.push((spare, anew));
+        }
+        if let Some((at, _)) = chosen {
+            let (spare, anew) = kept_spares.remove(at);
+            self.spares = kept_spares;
+            let started = Instant::now();
+            let patched = spare.try_unwrap().map_err(|_| io::Error::other(format!("{table:?}'s spare is held"))).and_then(|held| self.patch(table, columns, held, &anew, from, &mut made));
+            if let Ok(view) = patched {
+                Costs::learn(&mut self.costs.patch, started.elapsed(), made.rows);
+                self.keep(previous, touched);
+                return (view, made, Make::InPlace);
+            }
+            made = view::Made::default();
+        } else {
+            self.spares = kept_spares;
         }
         if on_newest >= rows as f64 {
             self.keep(previous, touched);
@@ -392,7 +407,10 @@ impl Columns {
 
     pub fn keep(&mut self, view: SharedView, since: &[(u128, u64)]) {
         if view.is_shared() && self.costs.patching(since.len(), 0) < self.rows as f64 {
-            self.spare = Some((view, since.to_vec()));
+            if self.spares.len() >= FRAMES_KEPT {
+                self.spares.remove(0);
+            }
+            self.spares.push((view, since.to_vec()));
         }
     }
 }
@@ -498,7 +516,10 @@ pub fn over(mask: u64, columns: usize) -> u64 {
 }
 
 
-const MAKE_THREADS: usize = 4;
+fn make_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(4, |n| n.get().clamp(4, 12))
+}
 
 const MAKE_THREAD: &str = "map views: making";
 
@@ -610,7 +631,7 @@ impl Kept {
                 let from = (mirror, self.kinds.as_slice(), self.gap || mirror.in_gap());
                 if let (Some(source), Some(hour), false) = (&self.exact, mirror.head(), from.2) {
                     held.make_from(table, set.columns, from, order, made, |held, previous, since, order| {
-                        held.spare = None;
+                        held.spares.clear();
                         let why = since.err().unwrap_or(if previous.is_some() { Whole::Cost } else { Whole::First });
                         drop(previous);
                         let (view, built) = source.decoded(hour, set.columns, None, order);
@@ -683,6 +704,7 @@ struct Reading {
     pace: Pace,
     due_at: Option<Instant>,
     ready: bool,
+    lagging: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -785,7 +807,8 @@ struct Shared {
     kinds: Vec<Vec<Kind>>,
     written: Vec<playhead::pages::TableWritten>,
     unwritten: Vec<std::sync::OnceLock<SharedView>>,
-    entry: Arc<Entry>,
+    origin: Origin,
+    wide: Mutex<BTreeSet<usize>>,
     script_values: Arc<ScriptValues>,
     required_script_values: Arc<RequiredScriptValues>,
     exact_columns: Mutex<BTreeMap<usize, Arc<ExactColumns>>>,
@@ -796,13 +819,42 @@ struct Shared {
     wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     on_publish: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
     whole_progress: Arc<std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>>,
+    side_progress: Arc<std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(test)]
     chosen: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
     worker_built: Mutex<Option<(bool, Box<dyn FnOnce() + Send>)>>,
 }
 
+enum Origin {
+    Playhead(Arc<Entry>),
+    Reader(super::at_hour::Reading),
+}
+
+impl Origin {
+    fn capture(&self) -> Option<CaptureMode> {
+        match self {
+            Self::Playhead(entry) => entry.capture.get().copied(),
+            Self::Reader(reading) => reading.capture(),
+        }
+    }
+
+    fn entry(&self) -> Option<&Arc<Entry>> {
+        match self {
+            Self::Playhead(entry) => Some(entry),
+            Self::Reader(_) => None,
+        }
+    }
+}
+
 impl Shared {
+    fn source_seek(&self) -> u64 {
+        match &self.origin {
+            Origin::Playhead(entry) => entry.playhead().epoch(),
+            Origin::Reader(_) => self.epoch.load(Ordering::Acquire),
+        }
+    }
+
     fn values_at(&self, at: (Hour, BranchId, u64)) -> SharedView {
         let mut view = lock(&self.script_values_view);
         if let Some((_, view)) = view.as_ref().filter(|(held, _)| *held == at) {
@@ -819,7 +871,7 @@ impl Shared {
     fn held(&self) -> Vec<(TableId, usize)> {
         let script = SCRIPT_VALUES.index();
         let mut held: Vec<_> = reading(self).iter().enumerate().filter(|(table, _)| *table != script).filter_map(|(table, held)| held.as_ref().map(|held| (TableId::ALL[table], held.bytes()))).collect();
-        let mut bytes = self.script_values.columns.bytes();
+        let mut bytes = self.script_values.bytes();
         let mut seen = BTreeSet::new();
         let mut count = |view: &SharedView| {
             if seen.insert(view.as_ptr()) {
@@ -845,6 +897,9 @@ impl Shared {
         if let Some(wake) = self.whole_progress.get() {
             wake();
         }
+        if let Some(wake) = self.side_progress.get() {
+            wake();
+        }
         let wake = lock(&self.wake).clone();
         if let Some(wake) = wake {
             wake();
@@ -853,6 +908,9 @@ impl Shared {
 
     fn notify_progress(&self) {
         if let Some(wake) = self.whole_progress.get() {
+            wake();
+        }
+        if let Some(wake) = self.side_progress.get() {
             wake();
         }
         let wake = lock(&self.on_publish).clone();
@@ -898,6 +956,17 @@ impl Store {
     pub fn new(entry: &Arc<Entry>) -> Self {
         let written = entry.pages.written_tables(&crate::playhead_host::timeline_runs(entry), TABLE_COUNT);
         let script_values = Arc::new(ScriptValues::new(entry, written[SCRIPT_VALUES.index()].clone()));
+        Self::with_origin(Origin::Playhead(Arc::clone(entry)), entry.kinds().to_vec(), written, script_values)
+    }
+
+    pub fn reading(reading: super::at_hour::Reading) -> Self {
+        let values = reading.secondary_tables();
+        let kinds = values.kinds().to_vec();
+        let written = (0..TABLE_COUNT).map(|table| if kinds.get(table).is_none_or(Vec::is_empty) || !reading.holds(TableId::ALL[table]) { playhead::pages::TableWritten::Unwritten } else { playhead::pages::TableWritten::Written }).collect();
+        Self::with_origin(Origin::Reader(reading), kinds, written, Arc::new(ScriptValues::reading(values)))
+    }
+
+    fn with_origin(origin: Origin, kinds: Vec<Vec<Kind>>, written: Vec<playhead::pages::TableWritten>, script_values: Arc<ScriptValues>) -> Self {
         let shared = Shared {
             kept: RwLock::new((0..TABLE_COUNT).map(|_| None).collect()),
             jobs: Mutex::default(),
@@ -908,10 +977,11 @@ impl Store {
             epoch: AtomicU64::new(0),
             display: std::sync::atomic::AtomicI64::new(NOT_SHOWN),
             next: AtomicU64::new(0),
-            kinds: entry.kinds().to_vec(),
+            kinds,
             written,
             unwritten: (0..TABLE_COUNT).map(|_| std::sync::OnceLock::new()).collect(),
-            entry: Arc::clone(entry),
+            origin,
+            wide: Mutex::default(),
             required_script_values: Arc::new(RequiredScriptValues(Arc::clone(&script_values))),
             script_values,
             exact_columns: Mutex::default(),
@@ -922,6 +992,7 @@ impl Store {
             wake: Mutex::default(),
             on_publish: Arc::default(),
             whole_progress: Arc::default(),
+            side_progress: Arc::default(),
             #[cfg(test)]
             chosen: Mutex::default(),
             #[cfg(test)]
@@ -940,10 +1011,16 @@ impl Store {
 
     pub fn use_columns(&self, table: TableId) {
         let at = table.index();
+        let Origin::Playhead(entry) = &self.shared.origin else {
+            if lock(&self.shared.wide).insert(at) {
+                self.shared.note_demand();
+            }
+            return;
+        };
         let mut kept = writing(&self.shared);
         let mut columns = lock(&self.shared.exact_columns);
         let std::collections::btree_map::Entry::Vacant(slot) = columns.entry(at) else { return };
-        let source = slot.insert(Arc::new(ExactColumns::new(&self.shared.entry, table, self.shared.written[at].clone())));
+        let source = slot.insert(Arc::new(ExactColumns::new(entry, table, self.shared.written[at].clone())));
         if let Some(held) = &mut kept[at] {
             held.exact = Some(Arc::clone(source));
             held.arriving();
@@ -975,6 +1052,16 @@ impl Store {
             if let Asked::Open { needs, .. } | Asked::Declare { needs, .. } = asked {
                 for need in needs {
                     *wanted.entry(need.table.index()).or_default() |= need.columns;
+                }
+            }
+        }
+        for &table in lock(&self.shared.wide).iter() {
+            match self.shared.origin {
+                Origin::Playhead(_) => *wanted.entry(table).or_default() |= u64::MAX,
+                Origin::Reader(_) => {
+                    if let Some(mask) = wanted.get_mut(&table) {
+                        *mask = u64::MAX;
+                    }
                 }
             }
         }
@@ -1016,6 +1103,65 @@ impl Store {
         }
     }
 
+    pub(super) fn reader_count(&self) -> usize {
+        lock(&self.shared.readers).len()
+    }
+
+    pub(super) fn mark_lagging_since(&self, start: usize) {
+        let mut readers = lock(&self.shared.readers);
+        for reading in readers.iter_mut().skip(start) {
+            reading.lagging = true;
+        }
+    }
+
+    pub(super) fn tables_by_urgency(&self, now: Instant, epoch: u64, whole: bool) -> (BTreeSet<usize>, BTreeSet<usize>) {
+        let (mut essential, mut deferred) = (BTreeSet::new(), BTreeSet::new());
+        let readers = lock(&self.shared.readers);
+        for reading in readers.iter() {
+            if !reading.open || (!whole && !reading.due(now, epoch)) {
+                continue;
+            }
+            let target = if matches!(reading.pace, Pace::Step) && !reading.lagging { &mut essential } else { &mut deferred };
+            for &(table, _) in &reading.tables {
+                if table != SCRIPT_VALUES.index() && matches!(self.shared.written.get(table), Some(playhead::pages::TableWritten::Written)) {
+                    target.insert(table);
+                }
+            }
+            for keyed in &reading.keyed {
+                if keyed.table != SCRIPT_VALUES.index() && matches!(self.shared.written.get(keyed.table), Some(playhead::pages::TableWritten::Written)) {
+                    target.insert(keyed.table);
+                }
+            }
+        }
+        drop(readers);
+        for asked in lock(&self.shared.asked).iter() {
+            match asked {
+                Asked::Open { needs, pace, .. } => {
+                    let target = if matches!(pace, Pace::Step) { &mut essential } else { &mut deferred };
+                    for need in needs {
+                        let table = need.table.index();
+                        if table != SCRIPT_VALUES.index() && matches!(self.shared.written.get(table), Some(playhead::pages::TableWritten::Written)) {
+                            target.insert(table);
+                        }
+                    }
+                }
+                Asked::Declare { needs, .. } => {
+                    for need in needs {
+                        let table = need.table.index();
+                        if table != SCRIPT_VALUES.index() && matches!(self.shared.written.get(table), Some(playhead::pages::TableWritten::Written)) {
+                            deferred.insert(table);
+                        }
+                    }
+                }
+                Asked::Close { .. } => {}
+            }
+        }
+        for table in &essential {
+            deferred.remove(table);
+        }
+        (essential, deferred)
+    }
+
     pub fn post(&mut self, mirrors: &Arc<Mirrors>, hour: Hour, branch: BranchId, epoch: u64, whole: bool) {
         self.settled();
         {
@@ -1035,8 +1181,22 @@ impl Store {
         for reading in readers.iter_mut() {
             (reading.posted, reading.published_at, reading.costed) = (None, None, false);
         }
-        let mut places: Vec<usize> =
-            (0..readers.len()).filter(|&at| readers[at].open && (!readers[at].tables.is_empty() || readers[at].declared.is_empty()) && (whole || readers[at].due(now, epoch))).collect();
+        let check_head = matches!(self.shared.origin, Origin::Reader(_));
+        let table_ready = |table: usize| -> bool {
+            !check_head
+                || table == SCRIPT_VALUES.index()
+                || !matches!(self.shared.written.get(table), Some(playhead::pages::TableWritten::Written))
+                || mirrors.get(TableId::ALL[table]).is_some_and(|mirror| mirror.head() == Some(hour))
+        };
+        let mut places: Vec<usize> = (0..readers.len())
+            .filter(|&at| {
+                readers[at].open
+                    && (!readers[at].tables.is_empty() || readers[at].declared.is_empty())
+                    && (whole || readers[at].due(now, epoch))
+                    && readers[at].tables.iter().all(|&(table, _)| table_ready(table))
+                    && readers[at].keyed.iter().all(|keyed| table_ready(keyed.table))
+            })
+            .collect();
         places.sort_by_key(|&at| (std::cmp::Reverse(readers[at].cost_ns), at));
         let mut wanted: Vec<(usize, usize, u64, u64)> = Vec::new();
         for (order, &place) in places.iter().enumerate() {
@@ -1100,6 +1260,16 @@ impl Store {
         self.wait_made(true);
     }
 
+    pub(super) fn read_anew(&self) {
+        anew(&mut writing(&self.shared), |_| true);
+    }
+
+    pub(super) fn read_anew_of(&self, tables: &BTreeSet<usize>) {
+        if !tables.is_empty() {
+            anew(&mut writing(&self.shared), |table| tables.contains(&table));
+        }
+    }
+
     pub fn made(&mut self) {
         self.wait_made(false);
     }
@@ -1135,7 +1305,7 @@ impl Store {
         if !self.threads.is_empty() {
             return;
         }
-        for _ in 0..MAKE_THREADS {
+        for _ in 0..make_threads() {
             let shared = Arc::clone(&self.shared);
             if let Ok(thread) = std::thread::Builder::new().name(MAKE_THREAD.to_owned()).spawn(move || make_views(&shared)) {
                 self.threads.push(thread);
@@ -1235,8 +1405,19 @@ impl Views {
         self.shared.epoch.load(Ordering::Acquire)
     }
 
-    pub fn entry(&self) -> &Arc<Entry> {
-        &self.shared.entry
+    pub fn entry(&self) -> Option<&Arc<Entry>> {
+        self.shared.origin.entry()
+    }
+
+    pub fn source_seek(&self) -> u64 {
+        self.shared.source_seek()
+    }
+
+    pub fn rows_from(&self) -> RowsFrom {
+        match &self.shared.origin {
+            Origin::Playhead(entry) => RowsFrom::Playhead(Arc::clone(entry)),
+            Origin::Reader(reading) => RowsFrom::Reader(reading.clone()),
+        }
     }
 
     pub fn reader(&self, name: &'static str, needs: &[Need]) -> Reader {
@@ -1271,15 +1452,23 @@ impl Views {
         *lock(&self.shared.on_publish) = Some(wake);
     }
 
+    pub fn set_side_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.shared.side_progress.set(wake);
+    }
+
     pub fn notify_progress(&self) {
         self.shared.notify_progress();
     }
 
     pub fn progress_notifier(&self) -> Arc<dyn Fn() + Send + Sync> {
         let progress = Arc::clone(&self.shared.whole_progress);
+        let side = Arc::clone(&self.shared.side_progress);
         let on_publish = Arc::clone(&self.shared.on_publish);
         Arc::new(move || {
             if let Some(wake) = progress.get() {
+                wake();
+            }
+            if let Some(wake) = side.get() {
                 wake();
             }
             let wake = lock(&on_publish).clone();
@@ -1332,6 +1521,7 @@ fn register(shared: &Shared, id: u64, name: &'static str, told: bool, pace: Pace
         pace,
         due_at: None,
         ready: true,
+        lagging: false,
     });
 }
 
@@ -1348,7 +1538,7 @@ impl Drop for Store {
         }
         writing(&self.shared).iter_mut().for_each(|kept| *kept = None);
         lock(&self.shared.readers).clear();
-        self.shared.script_values.columns.release();
+        self.shared.script_values.release();
     }
 }
 
@@ -1368,6 +1558,18 @@ impl super::mirror::Notes for Noting<'_> {
 
     fn applied(&mut self, table: usize, changes: &Changes, moved: bool) {
         noted_apply(&mut self.kept, table, changes, moved);
+    }
+}
+
+fn anew(kept: &mut [Option<Kept>], of: impl Fn(usize) -> bool) {
+    for (table, kept) in kept.iter_mut().enumerate() {
+        let Some(kept) = kept.as_mut().filter(|_| of(table)) else { continue };
+        kept.gap = false;
+        for held in &mut kept.views {
+            let held = mine(&mut held.made);
+            held.stamp += 1;
+            held.touched = Err(Whole::Reset);
+        }
     }
 }
 
@@ -1406,7 +1608,7 @@ fn noted_apply(kept: &mut [Option<Kept>], table: usize, changes: &Changes, moved
     }
 }
 
-pub struct Stepped {
+pub struct PlayheadStepped {
     entry: Arc<Entry>,
     reader: playhead::Reader,
     consumer: playhead::Consumer,
@@ -1419,8 +1621,8 @@ pub struct Stepped {
     steps: Vec<Arc<playhead::Step>>,
 }
 
-impl Stepped {
-    pub fn new(entry: &Arc<Entry>, tables: &[TableId]) -> io::Result<Self> {
+impl PlayheadStepped {
+    fn new(entry: &Arc<Entry>, tables: &[TableId]) -> io::Result<Self> {
         let (held, missing): (Vec<TableId>, Vec<TableId>) = tables.iter().partition(|&&table| super::details::held_at_all(entry, table));
         let absent = if missing.is_empty() {
             Vec::new()
@@ -1439,7 +1641,8 @@ impl Stepped {
         }
         let playhead = entry.playhead();
         let reader = playhead.declare(declared, Some(super::mirror::rebuild(Arc::clone(&entry.pages))))?;
-        let consumer = playhead.consumer(reader);
+        let mut consumer = playhead.consumer(reader);
+        consumer.set_blocking(true);
         Ok(Self {
             entry: Arc::clone(entry),
             reader,
@@ -1454,11 +1657,11 @@ impl Stepped {
         })
     }
 
-    pub fn epoch(&self) -> u64 {
+    fn epoch(&self) -> u64 {
         self.entry.playhead().epoch()
     }
 
-    pub fn take_through(&mut self, hour: Hour, epoch: u64) -> Option<Hour> {
+    fn take_through(&mut self, hour: Hour, epoch: u64) -> Option<Hour> {
         if epoch < self.epoch() {
             return None;
         }
@@ -1468,29 +1671,25 @@ impl Stepped {
         let capture = self.entry.capture.get().copied();
         let mut tables = Vec::new();
         let steps: Vec<Arc<playhead::Step>> = self.steps.drain(..ready).collect();
+        let mut unmoved = Vec::new();
         for step in &steps {
             self.hour = Some((step.last(), epoch));
+            unmoved.clear();
             for changes in step.tables() {
                 if changes.reset()
                     && let Some(state) = self.consumer.state(step, changes.table())
                     && let Ok(mut rebuilt) = state.downcast::<Mirror>()
                 {
                     rebuilt.set_capture(capture);
-                    self.mirrors.insert(rebuilt);
+                    if !self.mirrors.reseat(rebuilt).0 {
+                        unmoved.push(changes.table());
+                    }
                 }
             }
             let mut notes = SteppedNotes { kept: &mut self.kept };
-            self.mirrors.apply_timed(step, &mut tables, &mut Default::default(), &mut notes);
+            self.mirrors.apply_timed(step, &unmoved, &mut tables, &mut Default::default(), &mut notes);
         }
         self.hour.filter(|&(_, of)| of == epoch).map(|(hour, _)| hour)
-    }
-
-    pub fn frame(&mut self, branch: BranchId, hour: Hour) -> Option<DecodedFrame> {
-        self.frame_with(branch, hour, false)
-    }
-
-    pub fn frame_past(&mut self, branch: BranchId, hour: Hour) -> Option<DecodedFrame> {
-        self.frame_with(branch, hour, true)
     }
 
     fn frame_with(&mut self, branch: BranchId, hour: Hour, past: bool) -> Option<DecodedFrame> {
@@ -1522,9 +1721,174 @@ impl Stepped {
     }
 }
 
-impl Drop for Stepped {
+impl Drop for PlayheadStepped {
     fn drop(&mut self) {
         self.entry.playhead().retire(self.reader);
+    }
+}
+
+pub struct ReaderStepped {
+    tables: super::at_hour::HourTables,
+    wanted: Vec<TableId>,
+    kept: Vec<Option<Kept>>,
+    order: Vec<(u128, u32)>,
+    epoch: u64,
+    hour: Option<Hour>,
+}
+
+impl ReaderStepped {
+    fn new(mut tables: super::at_hour::HourTables, wanted: &[TableId]) -> Self {
+        let reads: BTreeMap<usize, crate::layers::Read> = wanted
+            .iter()
+            .filter_map(|table| {
+                let width = tables.kinds().get(table.index()).map_or(0, Vec::len);
+                (width > 0).then(|| (table.index(), crate::layers::Read { columns: (0..width).collect(), watched: Vec::new(), keyed: true, hourly: false }))
+            })
+            .collect();
+        tables.declare(&reads);
+        tables.declare_interest();
+        let mut kept: Vec<Option<Kept>> = (0..TABLE_COUNT).map(|_| None).collect();
+        for &table in reads.keys() {
+            let mut set = Kept::new(tables.kinds()[table].clone());
+            set.at(u64::MAX);
+            kept[table] = Some(set);
+        }
+        let wanted = reads.keys().map(|&table| TableId::ALL[table]).collect();
+        Self { tables, wanted, kept, order: Vec::new(), epoch: 0, hour: None }
+    }
+
+    fn take_through(&mut self, hour: Hour, epoch: u64) -> Option<Hour> {
+        if epoch < self.epoch {
+            return None;
+        }
+        self.epoch = epoch;
+        let moved = self.tables.advance(hour, &recording::Generation::new(0), None, &mut SteppedNotes { kept: &mut self.kept });
+        self.hour = match moved {
+            Ok(super::at_hour::Moved::Whole { .. }) => {
+                anew(&mut self.kept, |_| true);
+                Some(hour)
+            }
+            Ok(super::at_hour::Moved::Step { reset, widened, .. }) => {
+                anew(&mut self.kept, |table| reset.contains(&table) || widened.contains(&table));
+                Some(hour)
+            }
+            Ok(super::at_hour::Moved::Same) => Some(hour),
+            Err(_) => None,
+        };
+        self.hour
+    }
+
+    fn frame_with(&mut self, branch: BranchId, hour: Hour, past: bool) -> Option<DecodedFrame> {
+        let held = self.hour?;
+        if held != hour && !(past && held < hour) {
+            return None;
+        }
+        let mut frame = DecodedFrame { branch, hour, tables: std::array::from_fn(|index| not_declared(TableId::ALL[index])), metrics: Metrics::default() };
+        let mut made = Made::default();
+        let Self { tables, wanted, kept, order, .. } = self;
+        let mirrors = tables.mirrors();
+        for &table in wanted.iter() {
+            let mirror = mirrors.get(table)?;
+            let set = kept[table.index()].as_ref()?;
+            frame.tables[table.index()] = set.view(table.index(), u64::MAX, Some(mirror), order, &mut made);
+        }
+        Some(frame)
+    }
+}
+
+pub enum Stepped {
+    Playhead(Box<PlayheadStepped>),
+    Reader(Box<ReaderStepped>),
+}
+
+impl Stepped {
+    pub fn new(entry: &Arc<Entry>, tables: &[TableId]) -> io::Result<Self> {
+        PlayheadStepped::new(entry, tables).map(|stepped| Self::Playhead(Box::new(stepped)))
+    }
+
+    pub fn reading(tables: super::at_hour::HourTables, wanted: &[TableId]) -> Self {
+        Self::Reader(Box::new(ReaderStepped::new(tables, wanted)))
+    }
+
+    pub fn epoch(&self) -> u64 {
+        match self {
+            Self::Playhead(stepped) => stepped.epoch(),
+            Self::Reader(stepped) => stepped.epoch,
+        }
+    }
+
+    pub fn drains_playhead(&self) -> bool {
+        matches!(self, Self::Playhead(_))
+    }
+
+    pub fn take_through(&mut self, hour: Hour, epoch: u64) -> Option<Hour> {
+        match self {
+            Self::Playhead(stepped) => stepped.take_through(hour, epoch),
+            Self::Reader(stepped) => stepped.take_through(hour, epoch),
+        }
+    }
+
+    pub fn frame(&mut self, branch: BranchId, hour: Hour) -> Option<DecodedFrame> {
+        match self {
+            Self::Playhead(stepped) => stepped.frame_with(branch, hour, false),
+            Self::Reader(stepped) => stepped.frame_with(branch, hour, false),
+        }
+    }
+
+    pub fn frame_past(&mut self, branch: BranchId, hour: Hour) -> Option<DecodedFrame> {
+        match self {
+            Self::Playhead(stepped) => stepped.frame_with(branch, hour, true),
+            Self::Reader(stepped) => stepped.frame_with(branch, hour, true),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum RowsFrom {
+    Playhead(Arc<Entry>),
+    Reader(super::at_hour::Reading),
+}
+
+impl From<Arc<Entry>> for RowsFrom {
+    fn from(entry: Arc<Entry>) -> Self {
+        Self::Playhead(entry)
+    }
+}
+
+impl From<super::at_hour::Reading> for RowsFrom {
+    fn from(reading: super::at_hour::Reading) -> Self {
+        Self::Reader(reading)
+    }
+}
+
+impl RowsFrom {
+    pub fn entry(&self) -> Option<&Arc<Entry>> {
+        match self {
+            Self::Playhead(entry) => Some(entry),
+            Self::Reader(_) => None,
+        }
+    }
+
+    pub fn holds(&self, table: TableId) -> bool {
+        match self {
+            Self::Playhead(entry) => super::details::held_at_all(entry, table),
+            Self::Reader(reading) => reading.holds(table),
+        }
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Playhead(mine), Self::Playhead(theirs)) => Arc::ptr_eq(mine, theirs),
+            (Self::Reader(mine), Self::Reader(theirs)) => mine.same(theirs),
+            _ => false,
+        }
+    }
+
+    pub fn stepped(&self, tables: &[TableId]) -> io::Result<Stepped> {
+        match self {
+            Self::Playhead(entry) => Stepped::new(entry, tables),
+            Self::Reader(reading) => Ok(Stepped::reading(reading.secondary_tables(), tables)),
+        }
     }
 }
 
@@ -1634,7 +1998,7 @@ impl RowsAt<'_> {
         match (self, keys) {
             (Self::Mirror(mirror), Some(keys)) => kept.keyed(table, mirror, keys, order, made),
             (Self::Mirror(mirror), None) => kept.view_with_failure(table, columns, mirror, order, made),
-            (Self::Exact(source, hour, _), keys) => source.columns.snapshot(hour, columns, keys, order),
+            (Self::Exact(source, hour, _), keys) => source.snapshot(hour, columns, keys, order),
         }
     }
 }
@@ -1687,8 +2051,8 @@ fn publish(shared: &Shared, kept: &[Option<Kept>], mirrors: &Mirrors, places: &[
                 playhead::pages::TableWritten::Unwritten | playhead::pages::TableWritten::Written => {
                     let view = shared.unwritten[table]
                         .get_or_init(|| {
-                            match shared.entry.capture.get() {
-                                Some(&mode) => TableView::NotRecorded { mode },
+                            match shared.origin.capture() {
+                                Some(mode) => TableView::NotRecorded { mode },
                                 None => TableView::Unavailable { reason: format!("{:?} is not recorded here, in a recording whose capture mode the playhead was not given", TableId::ALL[table]) },
                             }
                             .into()
@@ -1780,7 +2144,9 @@ fn publish(shared: &Shared, kept: &[Option<Kept>], mirrors: &Mirrors, places: &[
     drop(readers);
     shared.made.notify_all();
     if published {
-        shared.entry.playhead().wake_waiters();
+        if let Some(entry) = shared.origin.entry() {
+            entry.playhead().wake_waiters();
+        }
         shared.notify_progress();
     }
 }
@@ -1995,7 +2361,7 @@ impl Reader {
     }
 
     pub fn source_seek(&self) -> u64 {
-        self.shared.entry.playhead().epoch()
+        self.shared.source_seek()
     }
 
     pub fn through_seek(&self, frame: *const DecodedFrame) -> Option<(Hour, u64)> {
@@ -2052,6 +2418,13 @@ impl Reader {
                 return published;
             }
             readers = self.shared.made.wait_timeout(readers, until - now).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
+    }
+
+    pub fn set_lagging(&self, lagging: bool) {
+        let mut readers = lock(&self.shared.readers);
+        if let Some(at) = Self::place(&readers, self.id) {
+            readers[at].lagging = lagging;
         }
     }
 
@@ -2249,6 +2622,7 @@ pub struct AtHead {
     pace: Pace,
     asked: bool,
     now: bool,
+    lagging: bool,
 }
 
 impl std::fmt::Debug for AtHead {
@@ -2263,11 +2637,16 @@ impl AtHead {
     }
 
     pub fn with(name: &'static str, needs: &[Need], pace: Pace) -> Self {
-        Self { name, open: None, needs: needs.to_vec(), pace, asked: false, now: false }
+        Self { name, open: None, needs: needs.to_vec(), pace, asked: false, now: false, lagging: false }
     }
 
     pub fn keeps_its_answer(mut self) -> Self {
         self.now = true;
+        self
+    }
+
+    pub fn lagging(mut self) -> Self {
+        self.lagging = true;
         self
     }
 
@@ -2302,10 +2681,16 @@ impl AtHead {
         self.asked = true;
         let reader = match self.open.take() {
             Some(reader) if views.holds(&reader) => reader,
-            _ => match self.now {
-                true => views.reader_later(self.name, &self.needs, self.pace),
-                false => views.reader_through(self.name, &self.needs, self.pace),
-            },
+            _ => {
+                let reader = match self.now {
+                    true => views.reader_later(self.name, &self.needs, self.pace),
+                    false => views.reader_through(self.name, &self.needs, self.pace),
+                };
+                if self.lagging {
+                    reader.set_lagging(true);
+                }
+                reader
+            }
         };
         self.open.insert(reader)
     }

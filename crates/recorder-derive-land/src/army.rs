@@ -283,7 +283,9 @@ impl Army {
         let Some(templates) = &self.templates else { return Ok(()) };
         let changes = hour.changes(TableId::DivisionTemplateIcons);
         let view = hour.table(TableId::DivisionTemplateIcons);
-        let mut slots: Vec<u32> = changes.written.iter().filter(|&&(_, column)| usize::from(column) == fields.subunits || usize::from(column) == fields.unreadable).map(|&(slot, _)| slot).collect();
+        let mut slots: Vec<u32> = Vec::new();
+        slots.extend_from_slice(changes.written_col(fields.subunits));
+        slots.extend_from_slice(changes.written_col(fields.unreadable));
         slots.extend_from_slice(&changes.inserted);
         slots.sort_unstable();
         slots.dedup();
@@ -354,13 +356,9 @@ impl Army {
         if self.manpower.is_some() {
             amounts.extend(hour.deleted_keys(TableId::DivisionLandInputs).map(|key| (key as u64, None)));
             let land = hour.changes(TableId::DivisionLandInputs);
-            let mut slots: Vec<u32> = land
-                .written
-                .iter()
-                .filter(|&&(_, column)| usize::from(column) == fields.manpower)
-                .map(|&(slot, _)| slot)
-                .chain(land.inserted.iter().copied())
-                .collect();
+            let mut slots: Vec<u32> = Vec::with_capacity(land.written_col(fields.manpower).len() + land.inserted.len());
+            slots.extend_from_slice(land.written_col(fields.manpower));
+            slots.extend_from_slice(&land.inserted);
             slots.sort_unstable();
             slots.dedup();
             for slot in slots {

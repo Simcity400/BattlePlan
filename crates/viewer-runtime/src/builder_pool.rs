@@ -3,12 +3,10 @@ pub use capacity::CapacityListener;
 use job_priority::SpawnCarried as _;
 use capacity::Capacity;
 
-use crate::{parallel::Spawn, worker_priority::background_priority};
-#[cfg(any(test, feature = "test-support"))]
-use crate::{parallel::Workers, retirement::builder_count};
+use crate::{parallel::{Spawn, Workers}, retirement::builder_count, worker_priority::background_priority};
 use std::{
     io,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
 };
 type Job = Box<dyn FnOnce() + Send>;
@@ -42,17 +40,29 @@ impl Pool {
                     .spawn_carried(move || {
                         let _cost = replay_frame::cpu::scope("jobs.dispatch", Some("other"));
                         background_priority();
+                        let mut dirty = false;
                         loop {
-                            let job = match inbox.lock() {
-                                Ok(inbox) => inbox.recv(),
+                            let received = match inbox.lock() {
+                                Ok(inbox) => {
+                                    if dirty {
+                                        inbox.recv_timeout(std::time::Duration::from_millis(500))
+                                    } else {
+                                        inbox.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                                    }
+                                }
                                 Err(_) => return,
                             };
-                            match job {
+                            match received {
                                 Ok(job) => {
                                     capacity.dequeued();
                                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                                    dirty = true;
                                 }
-                                Err(_) => return,
+                                Err(mpsc::RecvTimeoutError::Timeout) => {
+                                    engine_allocation::collect();
+                                    dirty = false;
+                                }
+                                Err(mpsc::RecvTimeoutError::Disconnected) => return,
                             }
                         }
                     })
@@ -110,6 +120,17 @@ impl Drop for Pool {
             let _ = thread.join();
         }
     }
+}
+
+pub fn shared_workers() -> Workers {
+    static WORKERS: OnceLock<Workers> = OnceLock::new();
+    WORKERS
+        .get_or_init(|| {
+            Pool::new(builder_count())
+                .map(|pool| Workers::new(Arc::new(pool)))
+                .unwrap_or_default()
+        })
+        .clone()
 }
 
 #[cfg(any(test, feature = "test-support"))]

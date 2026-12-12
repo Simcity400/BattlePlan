@@ -1757,6 +1757,11 @@ fn grid_slots_follow_the_formats_and_limits() {
         Ok(2)
     );
     assert_eq!(slots("", 2), Ok(vec![[40, 0], [60, 0]]));
+    assert_eq!(
+        slots("format = UPPER_LEFT max_slots_vertical = 1", 7),
+        Ok((0..7).map(|column| [20 * column, 0]).collect()),
+        "only max_slots stops a grid: items run past its size"
+    );
     assert_eq!(slots("format = DOWN", 1), Ok(vec![[40, 41]]));
     assert_eq!(slots("format = LEFT", 1), Ok(vec![[0, 20]]));
     assert_eq!(slots("format = RIGHT", 1), Ok(vec![[81, 20]]));
@@ -1769,6 +1774,68 @@ fn grid_slots_follow_the_formats_and_limits() {
     assert_eq!(
         slots("format = UPPER_LEFT orientation = center_left", 1),
         Ok(vec![[0, 0]])
+    );
+}
+
+#[test]
+fn a_trait_row_overlaps_entries_beyond_its_shown_slots() {
+    content_reader_script::test_game::enter();
+    let gui = read(
+        b"guiTypes = { containerWindowType = { name = \"w\" size = { width = 800 height = 300 } \
+          gridBoxType = { name = \"left\" position = { x = 100 y = 130 } \
+          size = { width = 150 height = 50 } slotsize = { width = 24 height = 32 } \
+          max_slots_vertical = 1 format = UPPER_LEFT } \
+          gridBoxType = { name = \"right\" position = { x = 555 y = 130 } \
+          size = { width = 150 height = 50 } slotsize = { width = 24 height = 32 } \
+          max_slots_vertical = 1 format = UPPER_RIGHT } \
+          gridBoxType = { name = \"capped\" size = { width = 150 height = 50 } \
+          slotsize = { width = 24 height = 32 } max_slots_horizontal = 4 format = UPPER_LEFT } } \
+          containerWindowType = { name = \"item\" position = { x = 0 y = -5 } \
+          size = { width = 24 height = 32 } } }
+",
+    );
+    let item = gui.template("item").unwrap();
+    let row = |name: &str, count: usize, shown: i32| {
+        let grid = gui.template("w").unwrap().find(Kind::Grid, name).unwrap();
+        let mut layout =
+            finalize_grid(grid, [800, 300], [800, 600], &vec![item; count], None).unwrap();
+        overlap_trait_row(grid, [800, 300], &mut layout, shown).unwrap();
+        layout.items
+    };
+    assert_eq!(
+        row("left", 5, 5),
+        (0..5).map(|i| [24 * i, -5]).collect::<Vec<_>>(),
+        "a row within its shown slots keeps the grid's own slots"
+    );
+    assert_eq!(
+        row("left", 8, 5),
+        (0..8).map(|i| [12 * i, -5]).collect::<Vec<_>>(),
+        "eight traits share the width of four slots: a step of 4 * 24 / 8"
+    );
+    assert_eq!(
+        row("left", 7, 5),
+        [0, 14, 28, 42, 55, 69, 83].map(|x| [x, -5]),
+        "fractional steps round away from zero"
+    );
+    assert_eq!(
+        row("right", 8, 5),
+        (0..8).map(|i| [150 - 12 * (i + 1), -5]).collect::<Vec<_>>(),
+        "a right-formatted row steps leftward from the grid's right edge"
+    );
+    let bar = 227..578;
+    for count in [3, 5, 6, 9] {
+        let left = row("left", count, 5);
+        let right = row("right", count, 5);
+        let left_end = left.iter().map(|item| 100 + item[0] + 24).max().unwrap();
+        let right_start = right.iter().map(|item| 555 + item[0]).min().unwrap();
+        assert!(left_end <= bar.start, "{count} attacker traits end at {left_end}, clear of the bar from {}", bar.start);
+        assert!(right_start >= bar.end, "{count} defender traits start at {right_start}, clear of the bar to {}", bar.end);
+        assert!(right_start >= 555 + 150 - 5 * 24, "{count} defender traits keep within five slots of the right edge");
+    }
+    assert_eq!(
+        row("capped", 8, 5),
+        [[0, -5], [24, -5], [48, -5], [72, -5], [0, 27], [24, 27], [48, 27], [72, 27]],
+        "a grid with its own horizontal maximum keeps its slots"
     );
 }
 
@@ -2855,11 +2922,11 @@ fn compiled_gui_past_the_dynamic_offset_limit_is_refused_and_counted() {
     let _serial = serial();
     let instance = shader_pipeline::gpu::instance();
     let adapter = pollster::block_on(
-        instance.request_adapter(&eframe::wgpu::RequestAdapterOptions::default()),
+        instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
     )
     .unwrap();
     let mut descriptor = device_descriptor(&adapter);
-    let limit = eframe::wgpu::Limits::default().max_dynamic_uniform_buffers_per_pipeline_layout;
+    let limit = wgpu::Limits::default().max_dynamic_uniform_buffers_per_pipeline_layout;
     descriptor
         .required_limits
         .max_dynamic_uniform_buffers_per_pipeline_layout = limit;
@@ -3191,7 +3258,7 @@ Effect Up { VertexShader = V PixelShader = P }
     assert_eq!(native.vertices.len() / native.stride, 4);
     assert_eq!(
         native.topology,
-        eframe::wgpu::PrimitiveTopology::TriangleStrip
+        wgpu::PrimitiveTopology::TriangleStrip
     );
     let (_serial, device, queue) = viewer_gpu::test_support::gpu::device();
     let (pixels, refused, _) = crate::sprites::oracle::render_batch(&device, &queue, &batch);
@@ -7167,6 +7234,11 @@ fn adjacency_rule_pool_admits_64_icons_before_first_growth() {
     let window = gui.template("w").unwrap();
     assert_eq!(MapIconPool::AdjacencyRule.initial(), 64);
     for build in [
+        "Operation Postern v1.20.2.0.25c1",
+        "Operation Postern v1.20.1.0.0fd1",
+        "Operation Postern v1.19.5.0.7c6c",
+        "Operation Postern v1.19.4.2.2da5",
+        "Operation Postern v1.19.4.1.99a5",
         "1.19.5.0.c184",
         "1.19.4.2.0bdb",
         "1.19.4.1.f584",
@@ -7184,7 +7256,7 @@ fn adjacency_rule_pool_admits_64_icons_before_first_growth() {
         window,
         [800, 600],
         MapIconPool::AdjacencyRule,
-        Some("Countenance v1.19.5.0.c184"),
+        Some("Operation Postern v1.20.2.0.25c1"),
         Box::new(|_, _| Ok(())),
         &resources,
     )
@@ -7215,6 +7287,10 @@ fn unknown_build_refuses_map_icon_pool_capacity_by_name() {
         None,
         Some(""),
         Some("   "),
+        Some("Operation Postern v1.20.2.0.1ca0"),
+        Some("Operation Postern v1.20.2.0.0fd1"),
+        Some("Operation Postern v1.20.1.0.25c1"),
+        Some("Operation Postern v1.20.2.0.25c1.extra"),
         Some("1.19.5.0"),
         Some("Countenance v1.19.5.0.dead"),
         Some("1.19.4.2.c184"),

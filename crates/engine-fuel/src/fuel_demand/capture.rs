@@ -118,14 +118,14 @@ pub(super) fn identity(
     vtable: Rva,
     offset: usize,
     displacement: usize,
+    registry: &mut creference_registry::HeaderResolver,
 ) -> Result<u64, &'static str> {
     if pointer == 0 || field::<u64>(memory, pointer, 0)? != module_at(base, vtable)? as u64 {
         return Err("fuel demand object identity mismatch");
     }
     let reference = field::<u64>(memory, pointer, offset)?;
     if reference == 0
-        || creference_registry::resolve(memory, base, reference)?
-            != Some(at(pointer, displacement)?)
+        || registry.resolve(memory, base, reference)? != Some(at(pointer, displacement)?)
     {
         return Err("fuel demand registry identity mismatch");
     }
@@ -144,12 +144,12 @@ fn divisions(
     memory: &impl Memory,
     base: usize,
     country: engine_native_memory::country_identity::Country,
+    registry: &mut creference_registry::HeaderResolver,
     out: &mut Buffers<'_>,
 ) -> Result<(), &'static str> {
     let array = Array::read(memory, at(country.pointer, ccountry::DIVISIONS)?, 8)
         .ok_or("fuel demand division roster unreadable or invalid")?;
     out.divisions.demand(array.count)?;
-    let mut registry = creference_registry::HeaderResolver::default();
     cpdx_array::pointers(
         memory,
         array,
@@ -158,7 +158,7 @@ fn divisions(
             if pointer == 0 {
                 return Err("fuel demand native division contributor is null");
             }
-            let (reference, class) = cunit::counter_identity(memory, base, pointer, &mut registry)?;
+            let (reference, class) = cunit::counter_identity(memory, base, pointer, registry)?;
             if class != 0 {
                 return Err("fuel demand division roster contains another unit class");
             }
@@ -178,7 +178,7 @@ fn divisions(
                     if table != module_at(base, expected)? as u64 {
                         return Err("fuel demand orders-group vtable mismatch");
                     }
-                    identity(memory, base, group, expected, corders_group::HANDLE, 0)
+                    identity(memory, base, group, expected, corders_group::HANDLE, 0, registry)
                 }
             })();
             let stored = field::<u64>(memory, pointer, 0x340).and_then(|member| {
@@ -265,6 +265,98 @@ fn topology<M: Memory>(
     }
 }
 
+pub fn capture_countries(
+    memory: &impl Memory,
+    base: usize,
+    state: usize,
+    slots: &[u32],
+    slot_indices: &mut Vec<u32>,
+    out: &mut Buffers<'_>,
+) -> Result<(), &'static str> {
+    let countries = ccountry::Reader::new(memory, base, state)?;
+    out.countries.demand(slots.len() as u32)?;
+    let mut registry = creference_registry::HeaderResolver::default();
+    for &slot in slots {
+        let Some(country) = countries.at(slot)? else {
+            continue;
+        };
+        let begin = out.divisions.len;
+        let army_reason = divisions(memory, base, country, &mut registry, out).err();
+        let divisions = out.divisions.span(begin);
+        let begin = out.sites.len;
+        let air_reason =
+            super::air::country(memory, base, state, &countries, country, &mut registry, out).err();
+        let sites = out.sites.span(begin);
+        crate::allocation::reserve(slot_indices, 1)
+            .map_err(|_| "fuel demand country slot allocation failed")?;
+        slot_indices.push(slot);
+        out.countries.push(Country {
+            country: country.id,
+            instance: read(memory, at(country.pointer, ccountry::SURRENDER_TARGET)?),
+            divisions,
+            army_reason,
+            sites,
+            air_reason,
+        })?;
+    }
+    Ok(())
+}
+
+pub fn capture_navy(
+    memory: &impl Memory,
+    base: usize,
+    state: usize,
+    out: &mut Buffers<'_>,
+) -> Result<(), &'static str> {
+    let countries = ccountry::Reader::new(memory, base, state)?;
+    out.navy_reason = cfleet::visit_fuel_task_forces(memory, base, &countries, |visit| match visit {
+        cfleet::Visit::Fleet {
+            country,
+            fleet,
+            handle,
+            tasks,
+            ..
+        } => {
+            out.fleets.demand(1)?;
+            out.tasks.demand(tasks.count)?;
+            let stored = name(memory, at(fleet, cfleet::NAME), out);
+            out.fleets.push(Fleet {
+                country: country.id,
+                reference: handle,
+                name: stored,
+            })
+        }
+        cfleet::Visit::TaskForce(task, ordinal) => {
+            let rate = field(memory, task.task, 0x500);
+            let stored = name(memory, at(task.task, 0x258), out);
+            out.tasks.push(CachedUnit {
+                country: task.country.id,
+                reference: task.id,
+                parent: task.fleet_handle,
+                ordinal,
+                owners: owners(memory, at(task.task, cunit::ROSTER_OWNER)?),
+                rate: rate.as_ref().ok().copied(),
+                reason: rate.err(),
+                name: stored,
+                ..Default::default()
+            })
+        }
+    })
+    .err();
+    Ok(())
+}
+
+pub fn capture_topology(
+    memory: &impl Memory,
+    base: usize,
+    state: usize,
+    out: &mut Buffers<'_>,
+) -> Result<(), &'static str> {
+    let countries = ccountry::Reader::new(memory, base, state)?;
+    topology(memory, base, &countries, out);
+    Ok(())
+}
+
 pub fn capture(
     memory: &impl Memory,
     base: usize,
@@ -273,15 +365,17 @@ pub fn capture(
 ) -> Result<(), &'static str> {
     let countries = ccountry::Reader::new(memory, base, state)?;
     out.countries.demand(countries.count().saturating_sub(1))?;
+    let mut registry = creference_registry::HeaderResolver::default();
     for slot in 1..countries.count() {
         let Some(country) = countries.at(slot)? else {
             continue;
         };
         let begin = out.divisions.len;
-        let army_reason = divisions(memory, base, country, out).err();
+        let army_reason = divisions(memory, base, country, &mut registry, out).err();
         let divisions = out.divisions.span(begin);
         let begin = out.sites.len;
-        let air_reason = super::air::country(memory, base, state, &countries, country, out).err();
+        let air_reason =
+            super::air::country(memory, base, state, &countries, country, &mut registry, out).err();
         let sites = out.sites.span(begin);
         out.countries.push(Country {
             country: country.id,
@@ -292,41 +386,7 @@ pub fn capture(
             air_reason,
         })?;
     }
-    out.navy_reason = cfleet::visit_fuel_task_forces(memory, base, &countries, |visit| {
-        match visit {
-            cfleet::Visit::Fleet {
-                country,
-                fleet,
-                handle,
-                tasks,
-            } => {
-                out.fleets.demand(1)?;
-                out.tasks.demand(tasks.count)?;
-                let stored = name(memory, at(fleet, cfleet::NAME), out);
-                out.fleets.push(Fleet {
-                    country: country.id,
-                    reference: handle,
-                    name: stored,
-                })
-            }
-            cfleet::Visit::TaskForce(task, ordinal) => {
-                let rate = field(memory, task.task, 0x500);
-                let stored = name(memory, at(task.task, 0x258), out);
-                out.tasks.push(CachedUnit {
-                    country: task.country.id,
-                    reference: task.id,
-                    parent: task.fleet_handle,
-                    ordinal,
-                    owners: owners(memory, at(task.task, cunit::ROSTER_OWNER)?),
-                    rate: rate.as_ref().ok().copied(),
-                    reason: rate.err(),
-                    name: stored,
-                    ..Default::default()
-                })
-            }
-        }
-    })
-    .err();
+    capture_navy(memory, base, state, out)?;
     topology(memory, base, &countries, out);
     Ok(())
 }

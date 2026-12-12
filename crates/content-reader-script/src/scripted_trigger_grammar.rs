@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 use crate::{trigger_grammar::Node, key_names::KeyNames, native::{self, Shape}};
 use content_reader_parser::parser::{Item, Value, c_string};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Template {
     pub name: Vec<u8>,
     pub body: Result<Vec<Item>, String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptedTriggers {
     pub templates: BTreeMap<Vec<u8>, Template>,
     pub logged: Vec<String>,
@@ -30,15 +30,18 @@ impl ScriptedTriggers {
         }
     }
 
-    pub fn read_names(&mut self, bytes: &[u8], path: &str) {
-        let read = native::read(
+    pub fn parse_names(bytes: &[u8]) -> native::Read {
+        native::read(
             bytes,
             native::Mode::KeepMark,
             native::Top::File(()),
             None,
             &mut |(), _| Shape::SkipIfOpen,
-        );
-        self.note(path, &read);
+        )
+    }
+
+    pub fn apply_names(&mut self, path: &str, read: &native::Read) {
+        self.note(path, read);
         for item in &read.items {
             let key = c_string(item.key.as_deref().unwrap_or_default()).to_vec();
             self.templates
@@ -50,10 +53,15 @@ impl ScriptedTriggers {
         }
     }
 
-    pub fn read_bodies(&mut self, bytes: &[u8], path: &str, names: &KeyNames, tooltip_bindings: bool) {
+    pub fn read_names(&mut self, bytes: &[u8], path: &str) {
+        let read = Self::parse_names(bytes);
+        self.apply_names(path, &read);
+    }
+
+    pub fn parse_bodies(&self, bytes: &[u8], names: &KeyNames) -> native::Read {
         let templates = &self.templates;
         let mut shaper = crate::trigger_grammar::Shaper::new(Some(names));
-        let read = native::read(
+        native::read(
             bytes,
             native::Mode::KeepMark,
             native::Top::File(Node::Top),
@@ -67,7 +75,10 @@ impl ScriptedTriggers {
                 Node::Top => Shape::One,
                 node => shaper.shape(node, field),
             },
-        );
+        )
+    }
+
+    pub fn apply_bodies(&mut self, path: &str, read: native::Read, tooltip_bindings: bool) {
         self.note(path, &read);
         for item in read.items {
             let key = c_string(&item.key.unwrap_or_default()).to_vec();
@@ -112,6 +123,11 @@ impl ScriptedTriggers {
             }
             self.logged.push(reason);
         }
+    }
+
+    pub fn read_bodies(&mut self, bytes: &[u8], path: &str, names: &KeyNames, tooltip_bindings: bool) {
+        let read = self.parse_bodies(bytes, names);
+        self.apply_bodies(path, read, tooltip_bindings);
     }
 
     fn note(&mut self, path: &str, read: &native::Read) {

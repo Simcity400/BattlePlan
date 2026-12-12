@@ -458,14 +458,14 @@ fn copy_max_factories(
     let definition = pspan(
         log,
         memory,
-        variant.checked_add(cequipment_variant::DEFINITION),
+        variant.checked_add(engine_sites::after_strength(cequipment_variant::DEFINITION)),
         8,
         M_P_LINES,
     )?;
     let flags = pspan(
         log,
         memory,
-        variant.checked_add(cequipment_variant::CLASSIFIER_FLAGS),
+        variant.checked_add(engine_sites::after_strength(cequipment_variant::CLASSIFIER_FLAGS)),
         8,
         M_P_LINES,
     )?;
@@ -479,7 +479,7 @@ fn copy_max_factories(
         let maximum = pspan(
             log,
             memory,
-            equipment.checked_add(cequipment_type::MAX_MIL_FACTORIES),
+            equipment.checked_add(engine_sites::after_strength(cequipment_type::MAX_MIL_FACTORIES)),
             16,
             M_P_LINES,
         )?;
@@ -489,7 +489,7 @@ fn copy_max_factories(
             Some(pspan(
                 log,
                 memory,
-                equipment.checked_add(cequipment_type::ARCHETYPE),
+                equipment.checked_add(engine_sites::after_strength(cequipment_type::ARCHETYPE)),
                 8,
                 M_P_LINES,
             )?)
@@ -1008,6 +1008,144 @@ fn copy_deployment_object(
                 let _ = pspan(log, memory, addr, manpower_value_entry::STRIDE, M_P_DEPLOY);
             }
         }
+    }
+}
+
+pub struct ProductionRestChunk {
+    ordinal: usize,
+    base: usize,
+    census: Vec<ProductionRestCountry>,
+    log: RawLog<8>,
+}
+
+impl ProductionRestChunk {
+    pub fn capture(&mut self, memory: &impl Memory) {
+        let _reads = read_accounting::table(TABLES[0]);
+        self.log.has_bulk = true;
+        let mut defines = None;
+        for country in &self.census {
+            if let Some(manager) = copy_production_manager(&mut self.log, memory, self.base, country)
+            {
+                copy_production_lines(&mut self.log, memory, self.base, manager, &mut defines);
+                if self.log.overflowed {
+                    return;
+                }
+                copy_production_stockpiles(&mut self.log, memory, manager);
+                if self.log.overflowed {
+                    return;
+                }
+                copy_production_licenses(&mut self.log, memory, manager);
+                if self.log.overflowed {
+                    return;
+                }
+                copy_production_records(&mut self.log, memory, manager);
+                if self.log.overflowed {
+                    return;
+                }
+            }
+            if let Some(manager) = copy_deployment_manager(&mut self.log, memory, self.base, country)
+            {
+                copy_deployment_queue(&mut self.log, memory, self.base, manager);
+                if self.log.overflowed {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+pub fn copy_production_rest_parallel(
+    memory: &impl Memory,
+    ctx: ProductionRestCopyContext,
+    job: &mut ProductionRestJob,
+    lanes: usize,
+    mut run: impl FnMut(Vec<ProductionRestChunk>) -> Result<Vec<ProductionRestChunk>, &'static str>,
+) -> ProductionRestCopyReport {
+    if lanes <= 1 {
+        return copy_production_rest(memory, ctx, job);
+    }
+    let started = qpc();
+    job.clear();
+    job.log.has_bulk = true;
+    job.game_state = ctx.game_state;
+    let _reads = read_accounting::table(TABLES[0]);
+    if copy_production_census(&mut job.log, memory, ctx.base, ctx.game_state, &mut job.census) {
+        let count = job.census.len();
+        let chunk_count = lanes.min(8).min(count / 2);
+        let prepared = if chunk_count >= 2 {
+            engine_allocation::advisory(|| {
+                let mut chunks = engine_allocation::vec(chunk_count).ok()?;
+                let width = count.div_ceil(chunk_count);
+                for ordinal in 0..chunk_count {
+                    let mut census = engine_allocation::vec(width).ok()?;
+                    for (i, &country) in job.census.iter().enumerate() {
+                        if i % chunk_count == ordinal {
+                            census.push(country);
+                        }
+                    }
+                    chunks.push(ProductionRestChunk {
+                        ordinal,
+                        base: ctx.base,
+                        census,
+                        log: RawLog::new(1024, 65536),
+                    });
+                }
+                Some(chunks)
+            })
+        } else {
+            None
+        };
+        if let Some(chunks) = prepared
+            && let Ok(mut returned) = run(chunks)
+        {
+            returned.sort_unstable_by_key(|c| c.ordinal);
+            for chunk in &returned {
+                if !job.log.append_log(&chunk.log) {
+                    break;
+                }
+            }
+        } else {
+            let mut defines = None;
+            for index in 0..job.census.len() {
+                let country = job.census[index];
+                if let Some(manager) =
+                    copy_production_manager(&mut job.log, memory, ctx.base, &country)
+                {
+                    copy_production_lines(&mut job.log, memory, ctx.base, manager, &mut defines);
+                    if job.log.overflowed {
+                        break;
+                    }
+                    copy_production_stockpiles(&mut job.log, memory, manager);
+                    if job.log.overflowed {
+                        break;
+                    }
+                    copy_production_licenses(&mut job.log, memory, manager);
+                    if job.log.overflowed {
+                        break;
+                    }
+                    copy_production_records(&mut job.log, memory, manager);
+                    if job.log.overflowed {
+                        break;
+                    }
+                }
+                if let Some(manager) =
+                    copy_deployment_manager(&mut job.log, memory, ctx.base, &country)
+                {
+                    copy_deployment_queue(&mut job.log, memory, ctx.base, manager);
+                    if job.log.overflowed {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let mut ticks = [0; 8];
+    ticks[0] = elapsed(started);
+    ProductionRestCopyReport {
+        raw_ok: !job.log.overflowed,
+        plan_failed: false,
+        copy_ticks: ticks,
+        raw_bytes: job.log.raw_bytes,
     }
 }
 

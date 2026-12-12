@@ -471,41 +471,46 @@ fn every_refused_page_call_returns_null_and_keeps_what_it_had() {
     let layout = |size| Layout::from_size_align(size, 16).unwrap();
     let refuse = |ahead| heap.page_refusal.store(ahead, Ordering::Relaxed);
     let refused = || heap.page_refusal.load(Ordering::Relaxed) == 0;
+    refuse(1);
+    assert!(unsafe { heap.alloc(layout(70_000)) }.is_null());
+    assert!(refused());
+    assert!(heap.pages.made.load(Ordering::Relaxed).is_null());
+    assert_eq!(heap.pages.kept.load(Ordering::Relaxed), 0);
     for ahead in [1, 2] {
         refuse(ahead);
-        assert!(unsafe { heap.alloc(layout(70_000)) }.is_null());
+        assert!(unsafe { heap.alloc(layout(9 * 1024 * 1024)) }.is_null());
         assert!(refused());
         assert!(heap.pages.made.load(Ordering::Relaxed).is_null());
         assert_eq!(heap.pages.kept.load(Ordering::Relaxed), 0);
     }
-    let pointer = unsafe { heap.alloc(layout(70_000)) };
+    let pointer = unsafe { heap.alloc(layout(9 * 1024 * 1024)) };
     assert!(!pointer.is_null());
-    unsafe { pointer.write_bytes(0x6d, 70_000) };
+    unsafe { pointer.write_bytes(0x6d, 9 * 1024 * 1024) };
     let record = PrivateHeap::record(pointer);
     let committed = unsafe { (*record).committed.load(Ordering::Relaxed) };
     refuse(1);
-    assert!(unsafe { heap.realloc(pointer, layout(70_000), 120_000) }.is_null());
+    assert!(unsafe { heap.realloc(pointer, layout(9 * 1024 * 1024), 12 * 1024 * 1024) }.is_null());
     assert!(refused());
     assert_eq!(
         unsafe { (*record).committed.load(Ordering::Relaxed) },
         committed
     );
     assert!(
-        unsafe { std::slice::from_raw_parts(pointer, 70_000) }
+        unsafe { std::slice::from_raw_parts(pointer, 9 * 1024 * 1024) }
             .iter()
             .all(|&byte| byte == 0x6d)
     );
-    unsafe { heap.dealloc(pointer, layout(70_000)) };
+    unsafe { heap.dealloc(pointer, layout(9 * 1024 * 1024)) };
     let kept = heap.pages.kept.load(Ordering::Relaxed);
     assert_ne!(kept, 0);
     refuse(1);
-    assert!(unsafe { heap.alloc(layout(120_000)) }.is_null());
+    assert!(unsafe { heap.alloc(layout(12 * 1024 * 1024)) }.is_null());
     assert!(refused());
     assert_eq!(heap.pages.kept.load(Ordering::Relaxed), kept);
-    let reused = unsafe { heap.alloc(layout(120_000)) };
+    let reused = unsafe { heap.alloc(layout(12 * 1024 * 1024)) };
     assert_eq!(reused, pointer);
     assert_eq!(heap.pages.kept.load(Ordering::Relaxed), 0);
-    unsafe { heap.dealloc(reused, layout(120_000)) };
+    unsafe { heap.dealloc(reused, layout(12 * 1024 * 1024)) };
     assert!(!collector_memory::terminal::failed());
 }
 
@@ -726,8 +731,8 @@ fn detach_forgets_cached_blocks_and_releases_every_reservation() {
 fn reusing_a_large_reservation_off_hold_trims_excess_committed_tail() {
     let heap = Heap::new();
     let heap = &heap.0;
-    let big = Layout::from_size_align(900 * 1024, 16).unwrap();
-    let small = Layout::from_size_align(600 * 1024, 16).unwrap();
+    let big = Layout::from_size_align(12 * 1024 * 1024, 16).unwrap();
+    let small = Layout::from_size_align(9 * 1024 * 1024, 16).unwrap();
     std::thread::scope(|scope| {
         scope.spawn(move || {
             off_hold_path();
@@ -755,7 +760,7 @@ fn reclaim_empty_slabs_decommits_idle_slabs_and_reuses_reservations() {
     std::thread::scope(|scope| {
         scope.spawn(move || {
             off_hold_path();
-            let blocks: Vec<*mut u8> = (0..128)
+            let blocks: Vec<*mut u8> = (0..(WARM_PAGE_BLOCKS + (WARM_EMPTY_SLABS + 16) * 4))
                 .map(|_| {
                     let block = unsafe { heap.alloc(layout) };
                     assert!(!block.is_null());
@@ -797,7 +802,7 @@ fn reclaim_empty_slabs_decommits_free_page_blocks_in_partially_live_slabs() {
     for size in [4096, SMALL_LIMIT] {
         let layout = Layout::from_size_align(size, 16).unwrap();
         let per_slab = slab_count(super::class(size).unwrap());
-        let total = per_slab * 6;
+        let total = WARM_PAGE_BLOCKS * 2 + per_slab * 6;
         std::thread::scope(|scope| {
             scope.spawn(move || {
                 off_hold_path();
@@ -894,7 +899,7 @@ fn reclaim_empty_slabs_decommits_subpage_4k_pages_and_zeroes_reused_allocations(
     for size in [32, 48, 2048] {
         let layout = Layout::from_size_align(size, 16).unwrap();
         let per_slab = slab_count(super::class(size).unwrap());
-        let total = per_slab * 3;
+        let total = per_slab * (WARM_SUBPAGE_PAGES / 15 + 4);
         std::thread::scope(|scope| {
             scope.spawn(move || {
                 off_hold_path();
@@ -960,5 +965,26 @@ fn reclaim_empty_slabs_decommits_subpage_4k_pages_and_zeroes_reused_allocations(
                 unsafe { heap.thread_exit() };
             });
         });
+    }
+}
+
+#[test]
+fn dealloc_and_alloc_after_detach_do_not_touch_freed_memory() {
+    let heap = PrivateHeap::new();
+    let small = Layout::from_size_align(64, 16).unwrap();
+    let large = Layout::from_size_align(32 * 1024, 16).unwrap();
+    let overaligned = Layout::from_size_align(64, 64).unwrap();
+    let p_small = unsafe { heap.alloc(small) };
+    let p_large = unsafe { heap.alloc(large) };
+    let p_over = unsafe { heap.alloc(overaligned) };
+    assert!(!p_small.is_null() && !p_large.is_null() && !p_over.is_null());
+    assert!(unsafe { heap.detach(DLL_PROCESS_DETACH, ptr::null_mut()) });
+    unsafe {
+        heap.dealloc(p_small, small);
+        heap.dealloc(p_large, large);
+        heap.dealloc(p_over, overaligned);
+        assert!(heap.alloc(small).is_null());
+        assert!(heap.alloc_zeroed(small).is_null());
+        assert!(heap.realloc(p_small, small, 128).is_null());
     }
 }

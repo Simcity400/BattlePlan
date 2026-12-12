@@ -1,4 +1,4 @@
-use eframe::wgpu;
+use wgpu;
 use shader_pipeline::gpu::stats::CountedPasses as _;
 use viewer_gpu::gpu_contract::Targets;
 use shader_pipeline::{gpu, stream, vertices::NativeBuffer};
@@ -437,11 +437,32 @@ pub fn surface_pass<'a>(
     label: &str,
     motion: viewer_gpu::surface_motion::Motion,
 ) -> SurfacePass<'a> {
+    surface_pass_with_load(encoder, targets, label, motion, false)
+}
+
+pub fn surface_pass_with_load<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    targets: &Targets,
+    label: &str,
+    motion: viewer_gpu::surface_motion::Motion,
+    clear: bool,
+) -> SurfacePass<'a> {
     let query = targets.surface_motion.query(motion);
-    SurfacePass::new(
-        world_pass_with_query(encoder, targets, label, query.map(|(set, _)| set)),
-        query.map(|(_, index)| index),
-    )
+    let pass = if clear {
+        encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(
+                targets.scene_attachment(wgpu::LoadOp::Clear(wgpu::Color::BLACK)),
+            )],
+            depth_stencil_attachment: Some(targets.depth_attachment(wgpu::LoadOp::Clear(1.))),
+            timestamp_writes: None,
+            occlusion_query_set: query.map(|(set, _)| set),
+            multiview_mask: None,
+        })
+    } else {
+        world_pass_with_query(encoder, targets, label, query.map(|(set, _)| set))
+    };
+    SurfacePass::new(pass, query.map(|(_, index)| index))
 }
 
 pub struct SurfacePass<'a> {

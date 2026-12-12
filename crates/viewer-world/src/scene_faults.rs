@@ -1,6 +1,6 @@
 use shader_pipeline::gpu::stats::CountedPasses as _;
 use super::scene::passes;
-use eframe::wgpu;
+use wgpu;
 use std::{
     cell::{Cell, RefCell},
     io,

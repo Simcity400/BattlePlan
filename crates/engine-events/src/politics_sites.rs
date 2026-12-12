@@ -227,15 +227,47 @@ pub fn status_owner(
     base: usize,
     status: usize,
 ) -> Result<Owner, &'static str> {
-    let pointer = status
+    let status_country_addr = status
         .checked_add(engine_native_parts::cpolitical_status_layout::COUNTRY)
-        .and_then(|p| read::<u64>(memory, p))
+        .filter(|_| status != 0)
+        .ok_or("politics owner pointer unreadable or null")?;
+    let mut status_vtable_bytes = [0_u8; 8];
+    let mut owner_bytes = [0_u8; 8];
+    if memory.copy_scattered(
+        [status, status_country_addr],
+        &mut [&mut status_vtable_bytes, &mut owner_bytes],
+    ) != 2
+    {
+        return Err("politics owner pointer unreadable or null");
+    }
+    let pointer = usize::try_from(u64::from_le_bytes(owner_bytes))
+        .ok()
         .filter(|p| *p != 0)
-        .ok_or("politics owner pointer unreadable or null")? as usize;
-    let owner = country_owner(memory, base, pointer)?;
-    if owner.politics != Some(status) {
+        .ok_or("politics owner pointer unreadable or null")?;
+    let country_status_addr = pointer
+        .checked_add(ccountry::POLITICAL_STATUS)
+        .ok_or("politics country address overflow")?;
+    let mut identity = [0_u8; 16];
+    let mut backlink_bytes = [0_u8; 8];
+    if memory.copy_scattered(
+        [pointer, country_status_addr],
+        &mut [&mut identity, &mut backlink_bytes],
+    ) != 2
+    {
+        return Err("politics country identity unreadable");
+    }
+    let mut owner = owner_identity(base, pointer, identity)?;
+    let backlink = usize::try_from(u64::from_le_bytes(backlink_bytes))
+        .map_err(|_| "politics status pointer overflow")?;
+    if backlink != status {
         return Err("politics country backlink mismatch");
     }
+    let vtable = engine_sites::at(base, engine_native_parts::cpolitical_status_layout::VTABLE_RVA)
+        .ok_or("politics status vtable mismatch")?;
+    if u64::from_le_bytes(status_vtable_bytes) != vtable as u64 {
+        return Err("politics status vtable mismatch");
+    }
+    owner.politics = Some(status);
     Ok(owner)
 }
 
@@ -1032,7 +1064,9 @@ mod capture_tests {
     }
 }
 
+#[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
 pub struct NativeOperands(engine_native_memory::memory::LiveMemory);
+#[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
 impl NativeOperands {
     /// # Safety
     /// As `LiveMemory::new`: the reads are of foreign game memory under the caller's consistency
@@ -1042,6 +1076,7 @@ impl NativeOperands {
         Self(unsafe { engine_native_memory::memory::LiveMemory::new() })
     }
 }
+#[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
 impl Memory for NativeOperands {
     #[inline(always)]
     fn copy(&self, address: usize, output: &mut [u8]) -> bool {
@@ -1053,7 +1088,7 @@ impl Memory for NativeOperands {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows, target_env = "msvc", target_arch = "x86_64"))]
 mod operand_guard_tests {
     use super::*;
     #[test]

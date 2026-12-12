@@ -3,7 +3,8 @@ use crate::combat_sources::{Run, Sources, share};
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Buffer};
 use engine_native::{carmy, ccountry, cgame_state, cprovince, cunit};
 use engine_executable::modifier_keys as keys;
-use engine_sites::Rva;
+use engine_native_parts::csub_unit_definition as subunit;
+use engine_sites::{Rva, after_strength};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ModifierTerm {
@@ -527,11 +528,11 @@ fn supply_entries(
     let read = (0..count).try_for_each(|index| {
         let entry = element(entries, index as u32, 16)?;
         let unit = pointer(memory, entry, 0)?;
-        auth(memory, base, unit, engine_native_parts::csub_unit_definition::VTABLE_RVA)?;
+        auth(memory, base, unit, subunit::VTABLE_RVA)?;
         arena.push(SupplyTerm {
             subunit: field(memory, unit, 8)?,
             count: field(memory, entry, 8)?,
-            special: field(memory, unit, 0x5b7)?,
+            special: field(memory, unit, after_strength(subunit::SPECIAL_FORCES))?,
         });
         Ok(())
     });
@@ -569,8 +570,8 @@ fn priority(
 ) -> Result<Priority, &'static str> {
     let selected = carmy::movement_priority_unit(memory, base, template)?;
     let id = field(memory, selected, 8)?;
-    let token = field::<u32>(memory, selected, 0x5d8)?;
-    let categories = array(memory, selected, 0x508, 8).map(|categories| {
+    let token = field::<u32>(memory, selected, after_strength(subunit::SPEED_MODIFIER_KEY))?;
+    let categories = array(memory, selected, after_strength(subunit::CATEGORIES), 8).map(|categories| {
         let start = arena.len();
         let failure = engine_allocation::reserve_push_batch(arena, categories.count as usize)
             .map_err(|_| "reinforcement category allocation failed")

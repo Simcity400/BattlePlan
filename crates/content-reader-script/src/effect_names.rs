@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EffectNames {
     pub terrains: BTreeSet<Vec<u8>>,
     pub terrains_gap: Option<String>,

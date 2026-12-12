@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use replay_data::{BranchId, Hour, codec::{Decoder, invalid, invalid_static}, format::FormatVersion, identity::SessionStart, rows::{TABLE_COUNT, TableId, compatibility::RecordKind}};
+use replay_data::{BranchId, Hour, codec::{Decoder, invalid, invalid_static}, format::FormatVersion, identity::SessionStart, rows::{TABLE_COUNT, TableId}};
 use replay_frame::{branches::{BranchStart, Gap}, frame::{Frame, Metrics, TableUpdate}};
 #[cfg(any(test, feature = "journal"))]
 use engine_allocation::allocation_error;
@@ -71,7 +71,7 @@ impl Record {
             1 => Self::BranchStart(BranchStart::decode(input)?),
             2 => Self::Frame(Frame::decode_version(input, None, format)?),
             3 => Self::Gap(Gap::decode(input)?),
-            tag @ 4..=9 => Self::Control(ControlRecord::decode_tag(tag, input, format)?),
+            tag @ 4..=10 => Self::Control(ControlRecord::decode_tag(tag, input)?),
             _ => return Err(invalid("unknown spool record tag")),
         })
     }
@@ -791,7 +791,6 @@ impl<R: Read> Envelopes<R> {
             )));
         }
         let format = FormatVersion::read(u16::from_le_bytes(header[4..6].try_into().unwrap()))?;
-        format.require(RecordKind::SpoolEnvelope)?;
         if self.format.is_some_and(|first| first != format) {
             return Err(invalid("SpoolEnvelope format changed inside a segment"));
         }

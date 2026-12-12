@@ -22,7 +22,7 @@ pub struct Content {
     pub flags: Arc<LazyFlags>,
     pub localisation: Arc<content_reader_localisation::localisation::Localisation>,
     pub recorded_language: String,
-    pub scripted: Arc<Result<dashboard_text::scripted_text::ScriptedContent, String>>,
+    pub scripted: Arc<dashboard_text::scripted_text::LazyScripted>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -2,7 +2,7 @@
 use super::Viewer;
 use crate::controls::flight::{self, Airframe, Flight, View};
 use crate::controls::walker::{FALLBACK_FIGURE, FLY_PACE, VIEW_PITCH_START, Walker, World, free_speed_limits};
-use crate::controls::{Frame, Pad};
+use crate::controls::Frame;
 use crate::document::Document;
 use viewer_gpu::camera::{Camera, WATER_HEIGHT};
 use viewer_gpu::province_map::HeightField;
@@ -23,14 +23,9 @@ pub(crate) struct Scripted {
 
 impl Scripted {
     pub(crate) fn frame(&self, dt: f32) -> Frame {
-        let [turn, climb, throttle] = self.steer;
         Frame {
             dt,
-            pad: Pad {
-                left: [turn, climb],
-                triggers: [(-throttle).max(0.0), throttle.max(0.0)],
-                ..Pad::default()
-            },
+            steer: self.steer,
             ..Frame::default()
         }
     }
@@ -57,8 +52,10 @@ pub(super) fn default_free_speed(height: f32, ground: f32, ceiling: f32) -> f32 
 }
 
 fn airframe(document: &Document, aircraft: Option<usize>) -> Airframe {
-    let ground = document
-        .aircraft
+    let Ok(assets) = document.aircraft.try_load() else {
+        return Airframe::NONE;
+    };
+    let ground = assets
         .ground_contact()
         .unwrap_or(Airframe::NONE.ground);
     let Some(slot) = aircraft else {
@@ -67,7 +64,7 @@ fn airframe(document: &Document, aircraft: Option<usize>) -> Airframe {
             ..Airframe::NONE
         };
     };
-    let library = document.aircraft.library();
+    let library = assets.library();
     Airframe {
         size: library
             .meshes
@@ -82,7 +79,8 @@ fn airframe(document: &Document, aircraft: Option<usize>) -> Airframe {
 
 impl Viewer {
     pub(crate) fn fly_aircraft(&self, document: &Document) -> Option<&PlayerAircraft> {
-        self.fly_aircraft.ready(&document.aircraft)
+        let assets = document.aircraft.try_load().ok()?;
+        self.fly_aircraft.ready(assets)
     }
 
     pub(super) fn fly_refusals(&self, document: &Document) -> Vec<String> {
@@ -101,11 +99,15 @@ impl Viewer {
                     .to_owned(),
             );
         }
-        if let Err(reason) = document.aircraft.ground_contact() {
-            refusals.push(format!(
-                "The flying mode's aircraft meets the drawn ground itself and goes at once when it \
-                 crashes: {reason}"
-            ));
+        if self.camera_mode == super::CameraMode::Fly || document.aircraft.is_ready() {
+            if let Ok(assets) = document.aircraft.try_load()
+                && let Err(reason) = assets.ground_contact()
+            {
+                refusals.push(format!(
+                    "The flying mode's aircraft meets the drawn ground itself and goes at once when it \
+                     crashes: {reason}"
+                ));
+            }
         }
         refusals
     }
@@ -264,122 +266,5 @@ impl Viewer {
             flight.phase,
             flight.crashes,
         ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[ignore = "verified replay/content and GPU; requires BATTLEPLAN_SCENE_FAILURE_INPUT"]
-    fn the_host_s_controller_flies_the_aircraft_while_the_map_lacks_keyboard_focus()
-    -> std::io::Result<()> {
-        use crate::map::scene_failure_tests::Fixture;
-        use dashboard_core::protocol::{GamepadButton, GamepadMessage, GamepadOwner, GamepadState};
-        use eframe::egui;
-        use std::sync::{Arc, Mutex};
-        use std::time::{Duration, Instant};
-
-        let fixture = Fixture::load("fly-controller")?;
-        let document = Document::from_shared_content(
-            fixture.document.content.clone(),
-            fixture.document.playback.replay_handle(),
-            &crate::document::InitialHour {
-                map_seed: false,
-                branch: Some(fixture.input.branch),
-                hour: Some(fixture.input.hour),
-                hour_fraction: 0.,
-            },
-        )?;
-        let mut viewer = Viewer::create(
-            Default::default(),
-            Default::default(),
-            None,
-            Arc::new(Mutex::new(None)),
-            None,
-            Some((fixture.state.device.clone(), fixture.state.queue.clone())),
-        );
-        viewer.dashboard_map = true;
-        viewer.diagnostics = false;
-        viewer.graphics.samples = 1;
-        viewer.install_map(document, fixture.scene()?, "fixture".into());
-        let ctx = egui::Context::default();
-        let mut frame = eframe::Frame::_new_kittest();
-        frame.wgpu_render_state = Some(fixture.state.clone());
-        let target = super::super::render_failure_tests::target(&fixture);
-        let draw = |viewer: &mut Viewer| {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(256., 144.),
-                    )),
-                    focused: false,
-                    ..Default::default()
-                },
-                |ui| viewer.map_ui(ui, &frame, &target),
-            );
-            output.textures_delta.clear();
-        };
-        let deadline = Instant::now() + Duration::from_secs(120);
-        while viewer.rendered.is_none() {
-            assert!(
-                viewer.error.is_none() && viewer.map_error.is_none(),
-                "{:?}",
-                viewer.map_state(&target)
-            );
-            assert!(Instant::now() < deadline, "{:?}", viewer.map_state(&target));
-            draw(&mut viewer);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        viewer.set_camera_mode(dashboard_core::protocol::CameraMode::Fly, false, &ctx);
-        let owner = GamepadOwner {
-            viewer: 1,
-            handoff: 1,
-        };
-        let mut state = GamepadState {
-            sticks: [[0.0; 2], [0.0; 2]],
-            triggers: [0.0; 2],
-            buttons: 0,
-        };
-        viewer.input.gamepad(GamepadMessage::Take { owner, state });
-        draw(&mut viewer);
-        assert!(viewer.start_pick.choosing(), "{:?}", viewer.start_pick);
-        state.buttons = GamepadButton::South.bit();
-        viewer.input.gamepad(GamepadMessage::State {
-            owner,
-            state,
-            pressed: 0,
-        });
-        draw(&mut viewer);
-        assert!(viewer.flight.is_none(), "the flight waits for its start");
-        assert!(viewer.start_pick.at().is_some(), "{:?}", viewer.start_pick);
-        state = GamepadState {
-            sticks: [[0.0, 1.0], [1.0, 0.0]],
-            triggers: [0.0, 1.0],
-            buttons: 0,
-        };
-        viewer.input.gamepad(GamepadMessage::State {
-            owner,
-            state,
-            pressed: 0,
-        });
-        draw(&mut viewer);
-        let start = viewer.free_cam.expect("the flying mode starts in the free camera");
-        let begun = Instant::now();
-        for _ in 0..10 {
-            draw(&mut viewer);
-        }
-        while begun.elapsed() < Duration::from_millis(600) {
-            draw(&mut viewer);
-        }
-        let flown = viewer.free_cam.expect("still flying in the free camera");
-        let turned = (flown.view_yaw - start.view_yaw + std::f32::consts::PI)
-            .rem_euclid(std::f32::consts::TAU)
-            - std::f32::consts::PI;
-        assert!(turned > 0.05, "{} -> {}", start.view_yaw, flown.view_yaw);
-        assert!(flown.feet[1] > start.feet[1], "{} -> {}", start.feet[1], flown.feet[1]);
-        Ok(())
     }
 }

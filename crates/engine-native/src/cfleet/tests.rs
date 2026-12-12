@@ -166,7 +166,7 @@ fn fleet_observer_token_precedes_the_original_region_header_without_extra_reads(
         (&mut tasks, None, None, None),
         (|_: usize| (), |_: usize, _: u64| {}),
         |_, _, _| {},
-        |_, _| memory.sequence.get(),
+        |_| memory.sequence.get(),
         |pointer, id, header, before| {
             observed.push((pointer, id, header.count, before, memory.sequence.get()))
         },

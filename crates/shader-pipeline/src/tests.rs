@@ -8,22 +8,38 @@ pub(crate) fn initialize_runtime_tables() {
 pub(crate) static GPU_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
-fn the_compiler_is_the_named_dll_and_nothing_else() {
+fn the_compiler_is_the_named_library_and_nothing_else() {
     let scratch = Scratch::new().unwrap();
-    let library = scratch.0.join("dxcompiler.dll");
+    let library = scratch.0.join(dxc::LIBRARY);
     assert_eq!(Compiler::at(&library).err().as_deref(), Some(MISSING_COMPILER));
     std::fs::write(&library, b"not a library").unwrap();
-    assert_eq!(Compiler::at(&library).err().as_deref(), Some("dxcompiler.dll carries no product version"));
-    if let Some(root) = std::env::var_os("SystemRoot") {
-        let system_dll = std::path::PathBuf::from(root).join("System32").join("kernel32.dll");
-        if system_dll.is_file() {
-            let version = dxc::product_version(&system_dll).unwrap();
-            assert!(!version.is_empty());
-            assert_eq!(
-                Compiler::at(&system_dll).err().as_deref(),
-                Some(format!("dxcompiler.dll is {version:?}, not the pinned {DXC_VERSION}").as_str())
-            );
-        }
+    let refused = Compiler::at(&library).err().unwrap();
+    assert!(refused.starts_with(&format!("{} did not load: ", dxc::LIBRARY)), "{refused}");
+    let system = if cfg!(windows) {
+        std::env::var_os("SystemRoot").map(|root| std::path::PathBuf::from(root).join("System32").join("kernel32.dll"))
+    } else {
+        Some(std::path::PathBuf::from("/lib/x86_64-linux-gnu/libc.so.6"))
+    };
+    if let Some(system) = system.filter(|path| path.is_file()) {
+        assert_eq!(
+            Compiler::at(&system).err().as_deref(),
+            Some(format!("{} has no DxcCreateInstance", dxc::LIBRARY).as_str())
+        );
+    }
+    let staged = Compiler::discover_path().unwrap();
+    let loaded = || {
+        #[cfg(windows)]
+        let held = libloading::os::windows::Library::open_already_loaded(&staged).is_ok();
+        #[cfg(unix)]
+        // SAFETY: RTLD_NOLOAD only looks the library up; it runs no initialiser.
+        let held = unsafe { libloading::os::unix::Library::open(Some(&staged), libc::RTLD_NOLOAD | libc::RTLD_LAZY) }.is_ok();
+        held
+    };
+    let unloaded_before = !loaded();
+    if let Ok(compiler) = Compiler::discover() {
+        assert_eq!(compiler.library.version().unwrap(), DXC_VERSION);
+        drop(compiler);
+        assert!(!unloaded_before || !loaded(), "a compiler library nothing holds is unloaded");
     }
 }
 

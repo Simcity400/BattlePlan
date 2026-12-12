@@ -10,7 +10,7 @@ pub mod parse_counts;
 pub mod parser;
 pub mod tokens;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum DiagnosticKind {
     ParseFailure,
     Misread,

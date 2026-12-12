@@ -199,7 +199,7 @@ pub(crate) fn route_points(
     Ok(points)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Crossing {
     pub point: [i32; 2],
     pub no_midpoint: bool,

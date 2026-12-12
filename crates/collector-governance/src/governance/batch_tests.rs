@@ -556,7 +556,7 @@ fn governance_batch_carried_research_aliased_technologies_do_not_reread_complete
         engine_native_memory::walk::Buffer::Growing(&mut bonuses),
         engine_native_memory::walk::Buffer::Growing(&mut modifiers),
     );
-    assert_eq!(engine_allocation::growths() - growths, 2);
+    assert_eq!(engine_allocation::growths() - growths, 0);
     assert!(matches!(outcome, drift::Carried::Rows([3, 2, _])));
     assert_eq!(inputs[0].progress_raw, 777_001);
     assert_eq!(inputs[1].progress_raw, 888_002);

@@ -11,7 +11,7 @@ use engine_native::{
     cstate,
 };
 use engine_native_parts::equipment_entry;
-pub const VARIANT_TERRAIN_ATTRITION: usize = 0x3a0;
+pub const VARIANT_TERRAIN_ATTRITION: usize = engine_native::cequipment_variant::TERRAIN_ATTRITION;
 const VARIANT_HEADER_FIELDS: [RecordField; 1] = [RecordField {
     source_offset: 0,
     destination_offset: 0,
@@ -122,7 +122,7 @@ pub fn terrain(
     let array = Array::read(
         memory,
         pointer
-            .checked_add(VARIANT_TERRAIN_ATTRITION)
+            .checked_add(engine_sites::after_strength(VARIANT_TERRAIN_ATTRITION))
             .ok_or("attrition variant terrain overflow")?,
         8,
     )
@@ -320,6 +320,17 @@ mod tests {
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].source_ordinal, 1);
         assert_eq!(seen[0].amount_raw, -2);
+        put(&mut bytes, variant + 0x3a8, 0x1800);
+        put(&mut bytes, variant + 0x3b0, (1_u64 << 32) | 1);
+        put(&mut bytes, 0x1800, 42);
+        engine_sites::with_postern_1_20_2(|| {
+            let memory = SliceMemory { base: 0, bytes: &bytes };
+            let count = terrain(&memory, 0, variant, seen[0].variant_handle, |index, value| {
+                assert_eq!((index, value), (0, 42));
+                Ok(())
+            });
+            assert_eq!(count, Ok(1));
+        });
     }
 
     #[test]

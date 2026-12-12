@@ -18,7 +18,7 @@ fn before_the_head_reaches_an_hour_the_lines_are_the_maps_whole_list() {
         store.status(TableId::NuclearStrikes.index(), status, true, Some(at as i32), true).unwrap();
     });
     let side = MapSide::with_products(open(units, hourly_steps()).unwrap(), vec![Box::new(Strikes::new(Arc::new(|_| None)))], View::default()).unwrap();
-    let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None, None);
+    let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None);
     let mut side = viewer_playback::side::SideThread::new(side, Arc::new(|| {})).unwrap();
     side.driven(|_| ());
     viewer.playhead_map = Some(side);
@@ -49,7 +49,7 @@ fn a_refused_vision_is_named_on_the_map_without_diagnostics() {
     let units = record("refused vision", 4, |_, _| {});
     let vision = Vision::new(Arc::new(Content::new(Err("no fog content".into()))));
     let side = MapSide::with_products(open(units, hourly_steps()).unwrap(), vec![Box::new(vision)], View::default()).unwrap();
-    let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None, None);
+    let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None);
     assert!(!viewer.diagnostics, "the diagnostics are off");
     let mut side = viewer_playback::side::SideThread::new(side, Arc::new(|| {})).unwrap();
     side.anchor(2, false, 0.0, true);

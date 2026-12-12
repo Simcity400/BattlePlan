@@ -50,6 +50,78 @@ fn module_slot_rules_follow_skipped_duplicates_aliases_inheritance_and_generated
 }
 
 #[test]
+fn equipment_types_keep_the_types_they_convert_from_in_written_order() {
+    let database = read(&[(
+        "conversion.txt",
+        "equipments={hull_heavy={} hull_cruiser={} carrier={can_convert_from={hull_heavy hull_cruiser} } plain={}}",
+    )]);
+    assert!(database.lost.is_none(), "{:?}", database.lost);
+    assert_eq!(
+        database.named("carrier").unwrap().can_convert_from,
+        [b"hull_heavy".to_vec(), b"hull_cruiser".to_vec()]
+    );
+    assert!(database.named("plain").unwrap().can_convert_from.is_empty());
+}
+
+#[test]
+fn only_the_target_receives_its_listed_or_compatible_conversion_sources() {
+    use game_base::equipment::ReworkTarget::{Archetype, Design};
+    let database = read(&[("reworks.txt", "equipments = {
+        zq_hull = { is_archetype = yes type = capital_ship module_slots = { bow = { required = yes } } }
+        zq_hull_1 = { archetype = zq_hull }
+        zq_carrier = { is_archetype = yes type = carrier }
+        zq_carrier_1 = { archetype = zq_carrier can_convert_from = { zq_hull_1 } }
+        zq_unbuilt = { type = carrier is_buildable = no can_convert_from = { zq_hull_1 } }
+        zq_rifle = { is_archetype = yes is_convertable = yes }
+        zq_rifle_1 = { archetype = zq_rifle }
+        zq_gun = { can_convert_from = { zq_rifle_1 } }
+        zq_unknown_source = { can_convert_from = { zq_absent } }
+        zq_frame = { is_archetype = yes }
+        zq_frame_1 = { archetype = zq_frame }
+    } duplicate_archetypes = { zq_clone = { archetype = zq_frame } }")]);
+    let root = Design { parent: Some(false), shared_ship_root: Some(false), domestic: Some(true) };
+    let derived = Design { parent: Some(true), shared_ship_root: Some(true), domestic: Some(true) };
+    let unshared = Design { parent: Some(true), shared_ship_root: Some(false), domestic: Some(true) };
+    let licensed = Design { parent: Some(true), shared_ship_root: None, domestic: Some(false) };
+    let allows = |name, target| database.reworkable(name, target).unwrap();
+    assert_eq!(allows("zq_rifle_1", root), Some(false), "being listed as a source and is_convertable do not admit a target");
+    assert_eq!(allows("zq_gun", licensed), Some(true), "a resolved source list suffices for military conversion");
+    assert_eq!(allows("zq_unknown_source", root), Some(false));
+    assert_eq!(allows("zq_rifle_1", derived), Some(true));
+    assert_eq!(allows("zq_rifle_1", licensed), Some(false));
+    assert_eq!(allows("zq_rifle", Archetype), None, "with no recorded designs its ancestry cannot be inferred");
+    assert_eq!(allows("zq_carrier", Archetype), Some(true), "a slotless carrier can receive a refit from the hull its member lists");
+    assert_eq!(allows("zq_hull_1", root), Some(false), "slots and appearing in a carrier's source list do not admit a root hull");
+    assert_eq!(allows("zq_hull_1", derived), Some(true));
+    assert_eq!(allows("zq_hull_1", unshared), Some(false));
+    assert_eq!(allows("zq_unbuilt", derived), Some(false));
+    assert_eq!(allows("zq_frame_1", root), Some(true), "generated counterparts are implicit sources");
+    assert_eq!(allows("zq_clone_1", root), Some(true));
+    assert!(database.reworkable("zq_absent", Archetype).is_err_and(|why| why.contains("zq_absent")));
+}
+
+#[test]
+fn conversion_sources_are_copied_when_the_archetype_is_read() {
+    let database = read(&[("copy.txt", "equipments = {
+        gun = { is_archetype = yes can_convert_from = { old } }
+        next = { can_convert_from = { discarded } archetype = gun can_convert_from = { extra } }
+    }")]);
+    assert_eq!(database.named("next").unwrap().can_convert_from, [b"old".to_vec(), b"extra".to_vec()]);
+}
+
+#[test]
+fn equipment_types_keep_their_production_interface_category() {
+    let database = read(&[(
+        "categories.txt",
+        "equipments={chassis={is_archetype=yes interface_category=interface_category_armor} chassis_1={archetype=chassis} gun={interface_category=interface_category_land}}",
+    )]);
+    assert!(database.lost.is_none(), "{:?}", database.lost);
+    assert_eq!(database.named("chassis").unwrap().interface_category, b"interface_category_armor");
+    assert_eq!(database.named("gun").unwrap().interface_category, b"interface_category_land");
+    assert!(database.named("chassis_1").unwrap().interface_category.is_empty(), "a type keeps only its own category; the game's archetype fallback is applied when it is asked");
+}
+
+#[test]
 fn category_names_invert_the_table_and_refuse_unknown_bits() {
     content_reader_script::test_game::enter();
     for &(name, bit) in engine_executable::executable_tables::get()
@@ -327,6 +399,31 @@ fn every_top_level_reader_consumes_its_own_block() {
     }
     assert_eq!(c.module_category, cat("convoy"));
     assert_eq!(database.category(c), cat("convoy") | cat("armor"));
+}
+
+#[test]
+fn the_strength_factor_is_a_subunit_bonus_only() {
+    use content_reader_script::test_game;
+    test_game::with(test_game::with_strength_factor);
+    let mut snapshot = StatComponents::default();
+    snapshot.applied(true, 78, 0).unwrap();
+    assert!(snapshot.applied(false, 78, 10_000).unwrap_err().contains("max_strength_factor"));
+    let mut database = Database::default();
+    database.read_file(
+        b"equipments = { base = { is_archetype = yes build_cost_ic = 3 max_strength_factor = 0.1 } child = { archetype = base } }
+          equipment_modules = { shell = { add_stats = { max_strength_factor = 0.025 build_cost_ic = 1 } } }",
+        "stats.txt",
+        &KeyNames::default(),
+    );
+    assert!(database.lost.is_none(), "{:?}", database.lost);
+    let child = named(&database, "child");
+    let mut components = StatComponents::base(&child.stats);
+    components.apply_module(database.module_stats("shell").unwrap(), child).unwrap();
+    let values = components.finish_for(child).unwrap();
+    assert_eq!(values[BUILD_COST_IC_STAT], 400_000);
+    assert!(stat_index(b"max_strength_factor").is_none());
+    test_game::enter();
+    assert!(snapshot.applied(true, 78, 0).is_err());
 }
 
 #[cfg(feature = "test-support")]
@@ -1359,4 +1456,51 @@ fn module_slots_and_module_designs_preserve_gfx_and_gui_category() {
     assert_eq!(module.category, b"dp_light_battery");
     assert_eq!(module.gui_category, b"ship_light_battery");
     assert_eq!(module.gfx, b"dp_secondary_battery_1");
+}
+
+#[test]
+fn redeclared_slot_variable_retry_preserves_later_new_slot_body() {
+    let database = read(&[(
+        "hull.txt",
+        "@p = parent_a
+        equipments = {
+            parent_a = {
+                is_archetype = yes
+                type = screen_ship
+                module_slots = {
+                    gun = { required = no }
+                }
+            }
+            parent_b = {
+                is_archetype = yes
+                type = screen_ship
+                module_slots = {
+                    bomb = { required = no }
+                }
+            }
+            child_a = {
+                archetype = parent_a
+                parent = parent_a
+                module_slots = {
+                    gun = {
+                        @p = parent_b
+                    }
+                }
+            }
+            later_hull = {
+                archetype = parent_a
+                parent = @p
+                module_slots = {
+                    bomb = {
+                        required = yes
+                        gfx = bomb_gfx
+                    }
+                }
+            }
+        }",
+    )]);
+    assert!(database.lost.is_none(), "{:?}", database.lost);
+    let later = named(&database, "later_hull");
+    let bomb = later.module_slot_rules.iter().find(|r| r.gfx == b"bomb_gfx").expect("bomb slot kept");
+    assert!(bomb.required, "bomb slot must remain required after skipping duplicate gun removes @p");
 }

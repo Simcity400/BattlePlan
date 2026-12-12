@@ -3,7 +3,7 @@ use engine_native_memory::{Memory, memory::{RecordField, RecordLayout, RecordSou
 use engine_native::ccharacter::{self, manager::PortraitIdentity};
 
 pub const ROW: usize = 64;
-const ROLE_SPAN: usize = ccharacter::OPERATIVE + 8 - ccharacter::LEADER_MAP_HEAD;
+pub const ROLE_SPAN: usize = ccharacter::OPERATIVE + 8 - ccharacter::LEADER_MAP_HEAD;
 const _: () = assert!(
     ccharacter::LEADER_MAP_SIZE == ccharacter::LEADER_MAP_HEAD + 8
         && ccharacter::UNIT_LEADER == ccharacter::LEADER_MAP_HEAD + 16
@@ -251,6 +251,149 @@ impl RoleCensus {
         self.complete
     }
 
+    pub fn begin_fused(&mut self, scope: (usize, usize), expected: usize, historical: usize) -> bool {
+        LIVE_LEN.store(expected, std::sync::atomic::Ordering::Relaxed);
+        self.scope = scope;
+        self.complete = false;
+        self.generation = 0;
+        self.required = expected;
+        self.historical = historical;
+        self.grow();
+        if expected > self.fits() || historical > expected {
+            return false;
+        }
+        self.pointers.clear();
+        true
+    }
+
+    #[inline]
+    pub fn push_fused(&mut self, pointer: usize, id: u32, country: [u8; 4], roles: &[u8; ROLE_SPAN]) {
+        let index = self.pointers.len();
+        debug_assert!(index * ROW + ROW <= self.rows.len());
+        self.pointers.push(pointer);
+        let row = &mut self.rows[index * ROW..index * ROW + ROW];
+        row[..4].copy_from_slice(&id.to_le_bytes());
+        row[4..8].copy_from_slice(&country);
+        row[8..ROW].copy_from_slice(roles);
+    }
+
+    pub fn finish_fused(&mut self, expected: usize) -> bool {
+        if self.pointers.len() != expected || self.historical > expected {
+            self.complete = false;
+            return false;
+        }
+        let rows = &self.rows[..expected * ROW];
+        self.complete = true;
+        self.generation = generation_of(self.scope, self.historical, &self.pointers, rows);
+        true
+    }
+
+    pub fn len(&self) -> usize {
+        self.pointers.len()
+    }
+
+    pub fn historical(&self) -> usize {
+        self.historical
+    }
+
+    pub fn gather_parallel(
+        &mut self,
+        memory: &impl Memory,
+        scope: (usize, usize),
+        census: &[PortraitIdentity],
+        historical: usize,
+        lanes: usize,
+        run_shards: &mut dyn FnMut(Vec<RoleCensusShard>, &mut dyn FnMut()) -> Option<Vec<RoleCensusShard>>,
+    ) -> bool {
+        const MIN_SHARD: usize = 2048;
+        let workers = lanes.min(4);
+        if workers <= 1 || census.len() < MIN_SHARD * 2 {
+            return self.gather(memory, scope, census, historical);
+        }
+        LIVE_LEN.store(census.len(), std::sync::atomic::Ordering::Relaxed);
+        self.scope = scope;
+        self.complete = false;
+        self.generation = 0;
+        self.required = census.len();
+        self.historical = historical;
+        self.grow();
+        if census.len() > self.fits() || historical > census.len() {
+            return false;
+        }
+        self.pointers.clear();
+        self.pointers.extend(census.iter().map(|row| row.pointer));
+        let rows = &mut self.rows[..census.len() * ROW];
+        for (row, identity) in rows.chunks_exact_mut(ROW).zip(census) {
+            row[..4].copy_from_slice(&identity.character.to_le_bytes());
+        }
+        let shard_count = workers.min(census.len() / MIN_SHARD).max(1);
+        let chunk = census.len().div_ceil(shard_count);
+        let mut shards = Vec::new();
+        let mut local_end = chunk.min(census.len());
+        let mut start = local_end;
+        let alloc_ok = engine_allocation::advisory(|| {
+            reserve_exact(&mut shards, shard_count.saturating_sub(1))?;
+            while start < census.len() {
+                let end = (start + chunk).min(census.len());
+                let count = end - start;
+                let mut pointers = Vec::new();
+                reserve_exact(&mut pointers, count)?;
+                pointers.extend_from_slice(&self.pointers[start..end]);
+                let mut shard_rows = Vec::new();
+                reserve_exact(&mut shard_rows, count * ROW)?;
+                shard_rows.resize(count * ROW, 0);
+                shards.push(RoleCensusShard {
+                    start,
+                    pointers,
+                    rows: shard_rows,
+                    completed: 0,
+                });
+                start = end;
+            }
+            std::io::Result::Ok(())
+        });
+        if alloc_ok.is_err() || shards.is_empty() {
+            local_end = census.len();
+            let completed = memory.copy_records(
+                RecordSources::Pointers(&self.pointers[..local_end]),
+                &LAYOUT,
+                rows,
+            );
+            self.complete = completed == census.len() * FIELDS.len();
+            if self.complete {
+                self.generation = generation_of(scope, historical, &self.pointers, rows);
+            }
+            return self.complete;
+        }
+        let local_ptrs = &self.pointers[..local_end];
+        let local_rows = &mut rows[..local_end * ROW];
+        let mut local_completed = 0usize;
+        let completed_shards = run_shards(shards, &mut || {
+            local_completed = memory.copy_records(
+                RecordSources::Pointers(local_ptrs),
+                &LAYOUT,
+                local_rows,
+            );
+        });
+        let Some(completed_shards) = completed_shards else {
+            return false;
+        };
+        let mut total_completed = local_completed;
+        for shard in completed_shards {
+            total_completed += shard.completed;
+            let count = shard.pointers.len();
+            let dst = &mut rows[shard.start * ROW..(shard.start + count) * ROW];
+            for (dst_row, src_row) in dst.chunks_exact_mut(ROW).zip(shard.rows.chunks_exact(ROW)) {
+                dst_row[4..ROW].copy_from_slice(&src_row[4..ROW]);
+            }
+        }
+        self.complete = total_completed == census.len() * FIELDS.len();
+        if self.complete {
+            self.generation = generation_of(scope, historical, &self.pointers, rows);
+        }
+        self.complete
+    }
+
     fn holds(&self, scope: (usize, usize), census: &[PortraitIdentity], historical: usize) -> bool {
         self.complete
             && self.scope == scope
@@ -490,6 +633,24 @@ pub fn gather_sentinels(
     )
 }
 
+#[derive(Debug)]
+pub struct RoleCensusShard {
+    start: usize,
+    pointers: Vec<usize>,
+    rows: Vec<u8>,
+    completed: usize,
+}
+
+impl RoleCensusShard {
+    pub fn capture(&mut self, memory: &impl Memory) {
+        self.completed = memory.copy_records(
+            RecordSources::Pointers(&self.pointers),
+            &LAYOUT,
+            &mut self.rows,
+        );
+    }
+}
+
 pub struct CensusCarry {
     changes: &'static dyn collector_observers::census_changes::Changes,
     token: Option<(u64, u64)>,
@@ -520,6 +681,27 @@ impl CensusCarry {
         }
     }
 
+    pub fn quiet_token(&self) -> Option<(u64, u64)> {
+        self.changes.quiet()
+    }
+
+    pub fn matches_token(&self, token: Option<(u64, u64)>, roles: &RoleCensus, scope: (usize, usize)) -> bool {
+        token.is_some() && token == self.token && roles.complete && roles.scope == scope
+    }
+
+    pub fn accept_fused(
+        &mut self,
+        token: Option<(u64, u64)>,
+        stamp: u64,
+        admitted: bool,
+    ) -> collector_observers::census_changes::Counts {
+        let mut counts = collector_observers::census_changes::Counts::default();
+        counts.gathered = true;
+        self.token = token.filter(|_| admitted);
+        self.stamp = admitted.then_some(stamp);
+        counts
+    }
+
     pub fn acquire(
         &mut self,
         memory: &impl Memory,
@@ -544,6 +726,37 @@ impl CensusCarry {
         }
         counts.gathered = true;
         let admitted = roles.gather(memory, scope, census, historical);
+        self.token = token.filter(|_| admitted);
+        self.stamp = admitted.then_some(stamp);
+        (admitted, counts)
+    }
+
+    pub fn acquire_parallel(
+        &mut self,
+        memory: &impl Memory,
+        roles: &mut RoleCensus,
+        scope: (usize, usize),
+        census: &[PortraitIdentity],
+        stamp: u64,
+        historical: usize,
+        lanes: usize,
+        run_shards: &mut dyn FnMut(Vec<RoleCensusShard>, &mut dyn FnMut()) -> Option<Vec<RoleCensusShard>>,
+    ) -> (bool, collector_observers::census_changes::Counts) {
+        let mut counts = collector_observers::census_changes::Counts::default();
+        let token = self.changes.quiet();
+        let same_occurrences = || {
+            if self.stamp == Some(stamp) {
+                roles.complete && roles.scope == scope && roles.historical == historical
+            } else {
+                roles.holds(scope, census, historical)
+            }
+        };
+        if token.is_some() && token == self.token && same_occurrences() {
+            counts.carried = true;
+            return (true, counts);
+        }
+        counts.gathered = true;
+        let admitted = roles.gather_parallel(memory, scope, census, historical, lanes, run_shards);
         self.token = token.filter(|_| admitted);
         self.stamp = admitted.then_some(stamp);
         (admitted, counts)

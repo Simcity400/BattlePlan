@@ -12,7 +12,7 @@ pub enum SubUnit<'a> {
     Uncertain(&'a str),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SubUnits {
     indices: BTreeMap<Vec<u8>, (Vec<u8>, u32)>,
     categories: BTreeSet<Vec<u8>>,
@@ -28,7 +28,7 @@ pub struct SubUnits {
     warnings: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AirWing {
     pub sizes: [i32; 4],
     pub first_requirement: Option<Vec<u8>>,

@@ -226,7 +226,7 @@ fn follows_the_rule(done: &Done, did: &BTreeMap<i32, Vec<Did>>) {
 #[test]
 fn a_log_lane_steps_equal_the_logs_span_and_state() {
     let (recording, done) = recording(Settings { cap: 48, ..Settings::at(3) }, 4 * BLOCK);
-    let entries = recording.runs[0].held_pages().unwrap();
+    let entries = recording.runs[0].held_pages();
     assert!(entries.iter().all(|page| page.tables[0].log));
     assert!(entries[0].tables[0].parts.len() > 3, "several parts a block");
     let (did, ends) = read_directly(&*recording, 0, 0);

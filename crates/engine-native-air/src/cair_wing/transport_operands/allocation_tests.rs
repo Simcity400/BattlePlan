@@ -45,7 +45,7 @@ impl Drop for Hooks {
 }
 
 #[test]
-#[ignore = "run alone with alloc-fault-injection: allocation hooks are process-global"]
+#[ignore = "run alone: allocation hooks are process-global"]
 fn terminal_constructor_and_partial_growth_keep_scratch_ownership() {
     let hooks = Hooks::install();
     hooks.arm(2);

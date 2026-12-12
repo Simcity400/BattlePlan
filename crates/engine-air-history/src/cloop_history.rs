@@ -291,8 +291,7 @@ fn array(
 
 pub mod air_stats {
     pub use engine_executable::native_values::air_history::FIELD_COUNT;
-    pub const DISPLAY_DIVISOR: i64 = 100_000;
-    pub const BUILDINGS_BOMBED_DISPLAY_DIVISOR: i64 = 1_000;
+    pub use game_base::air_statistics::{BUILDINGS_BOMBED_DISPLAY_DIVISOR, DISPLAY_DIVISOR};
 
     pub const OUR_BUILDINGS_BOMBED: usize = 0;
     pub const OUR_TROOPS_BOMBED: usize = 1;

@@ -18,6 +18,8 @@ pub struct Store {
     previous: Vec<Entry>,
     current: Vec<Entry>,
     cursor: usize,
+    previous_quiet: Option<(u64, u64)>,
+    current_quiet: Option<(u64, u64)>,
     training_groups: std::collections::HashSet<(u32, u64, u64)>,
     raid: super::wing_raid_flags::Store,
 }
@@ -33,7 +35,11 @@ impl Store {
         self.raid.begin(wings, invalidate);
         if invalidate {
             self.current.clear();
+            self.previous_quiet = None;
+        } else {
+            self.previous_quiet = self.current_quiet.take();
         }
+        self.current_quiet = collector_observers::wing_changes::map_quiet();
         std::mem::swap(&mut self.current, &mut self.previous);
         self.current.clear();
         self.cursor = 0;
@@ -102,6 +108,16 @@ impl Store {
                     self.previous[index]
                 })
         };
+        if self.current_quiet.is_some()
+            && self.current_quiet == self.previous_quiet
+            && let Some(entry) = found
+            && entry.wing == wing
+        {
+            if self.current.len() < self.current.capacity() {
+                self.current.push(entry);
+            }
+            return entry.value.map(|value| value != 0);
+        }
         let held_slot = found.map_or(usize::MAX, |entry| entry.slot);
         let Some((before, slot)) = certificate(address, held_slot) else {
             let token = quiet()?;
@@ -136,6 +152,7 @@ impl Store {
         base: usize,
         pointer: usize,
         row: &engine_native_air::cair_wing::Row,
+        observed_raid_raw: Option<u64>,
         observed_raid_pointer: Option<usize>,
         observed_raid_token: Option<(u64, u64)>,
     ) -> u32 {
@@ -160,6 +177,7 @@ impl Store {
             base,
             pointer,
             row,
+            observed_raid_raw,
             observed_raid_pointer,
             observed_raid_token,
         ) {
@@ -219,7 +237,7 @@ impl Store {
         let mut packed = 0;
         for (demand, offset, bit) in [
             (mask & 0x800 != 0, TRAINING_STOP, 0),
-            (attached, ATTACHMENT_COVERAGE, 2),
+            (attached, engine_sites::after_strength(ATTACHMENT_COVERAGE), 2),
         ] {
             if !demand {
                 continue;
@@ -235,19 +253,25 @@ impl Store {
     }
     pub fn finish(&mut self) {
         self.raid.finish();
-        self.current.sort_unstable_by_key(|entry| entry.address);
-        let mut index = 0;
-        while index < self.current.len() {
-            let mut end = index + 1;
-            while end < self.current.len()
-                && self.current[end].address == self.current[index].address
-            {
-                end += 1;
-            }
-            if end - index > 1 {
-                self.current.drain(index..end);
-            } else {
-                index = end;
+        if self.current_quiet.is_some() && collector_observers::wing_changes::map_quiet() != self.current_quiet {
+            self.current_quiet = None;
+        }
+        let sorted = self.current.windows(2).all(|w| w[0].address < w[1].address);
+        if !sorted {
+            self.current.sort_unstable_by_key(|entry| entry.address);
+            let mut index = 0;
+            while index < self.current.len() {
+                let mut end = index + 1;
+                while end < self.current.len()
+                    && self.current[end].address == self.current[index].address
+                {
+                    end += 1;
+                }
+                if end - index > 1 {
+                    self.current.drain(index..end);
+                } else {
+                    index = end;
+                }
             }
         }
         self.previous.clear();

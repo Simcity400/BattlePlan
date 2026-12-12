@@ -1,0 +1,6985 @@
+{
+  "$defs": {
+    "Cell": {
+      "anyOf": [
+        {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        {
+          "properties": {
+            "partial": {
+              "type": [
+                "number",
+                "string"
+              ]
+            },
+            "reason": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "partial",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "atLeast": {
+              "type": [
+                "number",
+                "string"
+              ]
+            },
+            "reason": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "atLeast",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "notRecorded": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "notRecorded"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "notApplicable": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "notApplicable"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "pending": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pending"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Envelope": {
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "error": {
+          "$ref": "#/$defs/Error"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "result": {},
+        "schemaVersion": {
+          "type": "integer"
+        },
+        "session": {
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "ok",
+        "command"
+      ],
+      "type": "object"
+    },
+    "Error": {
+      "properties": {
+        "class": {
+          "enum": [
+            "failed",
+            "usage",
+            "refused",
+            "unavailable",
+            "busy",
+            "timeout"
+          ]
+        },
+        "code": {
+          "type": "string"
+        },
+        "details": {},
+        "hint": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "class",
+        "message"
+      ],
+      "type": "object"
+    },
+    "Node": {
+      "properties": {
+        "actions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "box": {
+          "items": {
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "depth": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "state": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "role",
+        "name",
+        "box",
+        "depth"
+      ],
+      "type": "object"
+    },
+    "Shot": {
+      "properties": {
+        "bytes": {
+          "type": "integer"
+        },
+        "generation": {
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "png": {
+          "type": "string"
+        },
+        "size": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "path",
+        "size",
+        "bytes",
+        "generation"
+      ],
+      "type": "object"
+    },
+    "State": {
+      "properties": {
+        "agent": {
+          "properties": {
+            "lease": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "lease"
+          ],
+          "type": "object"
+        },
+        "details": {
+          "items": {
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "subject": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "subject",
+              "title"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "dialog": {
+          "anyOf": [
+            {},
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expanded": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "loading": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "location": {
+          "type": "string"
+        },
+        "map": {
+          "anyOf": [
+            {
+              "properties": {
+                "camera": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "height": {
+                          "type": "number"
+                        },
+                        "x": {
+                          "type": "number"
+                        },
+                        "z": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "z",
+                        "height"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "failed": {
+                  "type": "string"
+                },
+                "open": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "open",
+                "camera"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "menu": {
+          "anyOf": [
+            {
+              "properties": {
+                "menu": {
+                  "type": "string"
+                },
+                "widget": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "widget",
+                "menu"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "notices": {
+          "items": {
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "page": {
+          "anyOf": [
+            {
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "widgets": {
+                  "items": {
+                    "properties": {
+                      "body": {
+                        "type": "string"
+                      },
+                      "control": {
+                        "type": "string"
+                      },
+                      "n": {
+                        "type": "integer"
+                      },
+                      "reason": {
+                        "type": "string"
+                      },
+                      "says": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "n",
+                      "title",
+                      "body"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "id",
+                "title",
+                "widgets"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pages": {
+          "items": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "path": {
+          "type": "string"
+        },
+        "playhead": {
+          "anyOf": [
+            {
+              "properties": {
+                "date": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "hour": {
+                  "type": "integer"
+                },
+                "shownDate": {}
+              },
+              "required": [
+                "hour",
+                "date"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "playing": {
+          "type": "boolean"
+        },
+        "recording": {
+          "anyOf": [
+            {
+              "properties": {
+                "branch": {
+                  "type": "integer"
+                },
+                "first": {
+                  "$ref": "#/$defs/Time"
+                },
+                "last": {
+                  "$ref": "#/$defs/Time"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "name",
+                "branch",
+                "first",
+                "last"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session": {
+          "type": "string"
+        },
+        "settingsSection": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "speed": {
+          "properties": {
+            "hoursPerSecond": {
+              "type": "number"
+            },
+            "level": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "level",
+            "hoursPerSecond"
+          ],
+          "type": "object"
+        },
+        "unstable": {
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "Time": {
+      "properties": {
+        "date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hour": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "hour",
+        "date"
+      ],
+      "type": "object"
+    },
+    "Ui": {
+      "properties": {
+        "generation": {
+          "type": "integer"
+        },
+        "next": {
+          "type": "string"
+        },
+        "nodes": {
+          "items": {
+            "$ref": "#/$defs/Node"
+          },
+          "type": "array"
+        },
+        "size": {
+          "items": {
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "generation",
+        "size",
+        "nodes",
+        "truncated"
+      ],
+      "type": "object"
+    }
+  },
+  "build": "",
+  "cellStates": [
+    "partial",
+    "atLeast",
+    "notRecorded",
+    "notApplicable",
+    "pending"
+  ],
+  "commands": [
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "description": "only these commands, e.g. `data read` (each as one argument or its words)",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "command.unknown",
+          "meaning": "no command has that name"
+        }
+      ],
+      "example": [
+        "schema",
+        "data",
+        "read"
+      ],
+      "name": "schema",
+      "positional": [
+        "command"
+      ],
+      "result": {
+        "properties": {
+          "build": {
+            "type": "string"
+          },
+          "commands": {
+            "items": {},
+            "type": "array"
+          },
+          "schemaVersion": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "build",
+          "commands"
+        ],
+        "type": "object"
+      },
+      "summary": "Prints the machine-readable contract: every command, its arguments, result schema, errors and exit codes.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "description": "the next cursor of a cut reply, for the following page",
+            "type": "string"
+          },
+          "folder": {
+            "description": "list this folder (default the folder the app's library lists)",
+            "type": "string"
+          },
+          "limit": {
+            "description": "at most this many entries in the reply (0 = all)",
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "unavailable",
+          "code": "library.noFolder",
+          "meaning": "no library folder is set and none was given"
+        },
+        {
+          "class": "failed",
+          "code": "library.unreadable",
+          "meaning": "the folder could not be listed"
+        }
+      ],
+      "example": [
+        "library",
+        "list",
+        "--limit",
+        "20"
+      ],
+      "name": "library list",
+      "positional": [],
+      "result": {
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "next": {
+            "type": "string"
+          },
+          "recordings": {
+            "items": {
+              "properties": {
+                "bytes": {
+                  "type": "integer"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "modified": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "unread": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "name",
+                "id",
+                "bytes",
+                "modified"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "folder",
+          "recordings",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "summary": "Lists the recordings in the library folder (names and headers only).",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "description": "only these top-level fields",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "recording": {
+            "description": "a .battleplan recording",
+            "type": "string"
+          },
+          "session": {
+            "description": "run inside this running session, where readers and the GPU are warm",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recording"
+        ],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "recording.notFound",
+          "meaning": "no file is at that path"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notARecording",
+          "meaning": "the file is not a .battleplan recording"
+        },
+        {
+          "class": "failed",
+          "code": "recording.olderFormat",
+          "meaning": "the recording was made by a development build of BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.newerFormat",
+          "meaning": "the recording was written by a newer BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.unreadable",
+          "meaning": "the recording could not be read"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        }
+      ],
+      "example": [
+        "recording",
+        "info",
+        "spain.battleplan"
+      ],
+      "name": "recording info",
+      "positional": [
+        "recording"
+      ],
+      "result": {
+        "properties": {
+          "analytics": {
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "staleGroups": {
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "current",
+                  "updating",
+                  "stale",
+                  "thisSessionOnly",
+                  "stillRecording",
+                  "notUpdated"
+                ]
+              },
+              "totalGroups": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "branches": {
+            "type": "integer"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "campaign": {
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "captureMode": {
+            "type": "string"
+          },
+          "contentVerified": {
+            "type": "boolean"
+          },
+          "dlc": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "format": {
+            "type": "integer"
+          },
+          "game": {
+            "properties": {
+              "build": {
+                "type": "string"
+              },
+              "language": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "build",
+              "language"
+            ],
+            "type": "object"
+          },
+          "mainBranch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "modStack": {
+            "items": {
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "version"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "path": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "sessions": {
+            "items": {
+              "properties": {
+                "build": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "build"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "span": {
+            "anyOf": [
+              {
+                "properties": {
+                  "first": {
+                    "$ref": "#/$defs/Time"
+                  },
+                  "last": {
+                    "$ref": "#/$defs/Time"
+                  }
+                },
+                "required": [
+                  "first",
+                  "last"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "bytes",
+          "format",
+          "revision",
+          "campaign",
+          "game",
+          "modStack",
+          "dlc",
+          "captureMode",
+          "sessions",
+          "span",
+          "branches",
+          "mainBranch",
+          "contentVerified",
+          "analytics"
+        ],
+        "type": "object"
+      },
+      "summary": "Describes one recording: format, campaign, game build, mod stack, DLC, sessions, recorded span and whether its analytics are up to date.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "join": {
+            "description": "CHILD:PARENT history numbers: where a history goes on from",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "recording": {
+            "description": "a .battleplan recording",
+            "type": "string"
+          },
+          "session": {
+            "description": "run inside this running session, where readers and the GPU are warm",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recording"
+        ],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "recording.notFound",
+          "meaning": "no file is at that path"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notARecording",
+          "meaning": "the file is not a .battleplan recording"
+        },
+        {
+          "class": "failed",
+          "code": "recording.olderFormat",
+          "meaning": "the recording was made by a development build of BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.newerFormat",
+          "meaning": "the recording was written by a newer BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.unreadable",
+          "meaning": "the recording could not be read"
+        },
+        {
+          "class": "usage",
+          "code": "join.invalid",
+          "meaning": "--join takes CHILD:PARENT history numbers"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        }
+      ],
+      "example": [
+        "recording",
+        "branches",
+        "spain.battleplan"
+      ],
+      "name": "recording branches",
+      "positional": [
+        "recording"
+      ],
+      "result": {
+        "properties": {
+          "branches": {
+            "items": {
+              "properties": {
+                "end": {
+                  "$ref": "#/$defs/Time"
+                },
+                "gaps": {
+                  "items": {
+                    "properties": {
+                      "first": {
+                        "$ref": "#/$defs/Time"
+                      },
+                      "last": {
+                        "$ref": "#/$defs/Time"
+                      },
+                      "reason": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "first",
+                      "last",
+                      "reason"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "joins": {
+                  "items": {
+                    "properties": {
+                      "at": {
+                        "$ref": "#/$defs/Time"
+                      },
+                      "candidates": {
+                        "items": {
+                          "properties": {
+                            "run": {
+                              "type": "integer"
+                            },
+                            "span": {
+                              "properties": {
+                                "first": {
+                                  "$ref": "#/$defs/Time"
+                                },
+                                "last": {
+                                  "$ref": "#/$defs/Time"
+                                }
+                              },
+                              "required": [
+                                "first",
+                                "last"
+                              ],
+                              "type": "object"
+                            }
+                          },
+                          "required": [
+                            "run",
+                            "span"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "child": {
+                        "type": "integer"
+                      },
+                      "evidence": {
+                        "type": "string"
+                      },
+                      "parent": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "child",
+                      "parent",
+                      "at",
+                      "evidence",
+                      "candidates"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "main": {
+                  "type": "boolean"
+                },
+                "number": {
+                  "type": "integer"
+                },
+                "recordedHours": {
+                  "type": "integer"
+                },
+                "start": {
+                  "$ref": "#/$defs/Time"
+                }
+              },
+              "required": [
+                "number",
+                "main",
+                "start",
+                "end",
+                "recordedHours",
+                "joins",
+                "gaps"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "main": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "main",
+          "branches",
+          "reasons"
+        ],
+        "type": "object"
+      },
+      "summary": "Lists a recording's histories (branches) with their spans, parents, candidate parents and unrecorded gaps.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "only this kind",
+            "enum": [
+              "table",
+              "series",
+              "history",
+              "log"
+            ],
+            "type": "string"
+          },
+          "match": {
+            "description": "only names or titles containing this",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [],
+      "example": [
+        "data",
+        "datasets",
+        "--match",
+        "manpower"
+      ],
+      "name": "data datasets",
+      "positional": [],
+      "result": {
+        "properties": {
+          "datasets": {
+            "items": {
+              "properties": {
+                "cadence": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "parameters": {
+                  "type": "integer"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "name",
+                "title",
+                "kind",
+                "version",
+                "cadence",
+                "parameters"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "datasets"
+        ],
+        "type": "object"
+      },
+      "summary": "Lists the datasets a recording can be read through.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "dataset": {
+            "description": "a dataset name from `data datasets`",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset"
+        ],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "dataset.unknown",
+          "meaning": "no dataset has that name; the nearest are in details"
+        }
+      ],
+      "example": [
+        "data",
+        "describe",
+        "world.countries"
+      ],
+      "name": "data describe",
+      "positional": [
+        "dataset"
+      ],
+      "result": {
+        "properties": {
+          "cadence": {
+            "type": "string"
+          },
+          "columns": {
+            "items": {
+              "properties": {
+                "decimals": {
+                  "type": "integer"
+                },
+                "family": {
+                  "type": "boolean"
+                },
+                "indexed": {
+                  "type": "boolean"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "meaning": {
+                  "type": "string"
+                },
+                "unit": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "key",
+                "label",
+                "kind",
+                "unit",
+                "decimals",
+                "family",
+                "indexed",
+                "meaning"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "content": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "missing": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parameters": {
+            "items": {
+              "properties": {
+                "choices": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "default": {
+                  "type": "string"
+                },
+                "meaning": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "default",
+                "choices",
+                "meaning"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "kind",
+          "version",
+          "cadence",
+          "content",
+          "key",
+          "missing",
+          "parameters",
+          "columns"
+        ],
+        "type": "object"
+      },
+      "summary": "Describes one dataset: its key, parameters with their choices, and columns with kind, unit and decimals.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "description": "the next cursor of a cut reply, for the following page",
+            "type": "string"
+          },
+          "branch": {
+            "description": "a history number from `recording branches` (default the main history)",
+            "type": "integer"
+          },
+          "columns": {
+            "description": "only these columns, comma separated (default all)",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dataset": {
+            "description": "a dataset name from `data datasets`",
+            "type": "string"
+          },
+          "desc": {
+            "description": "with --sort, highest first",
+            "type": "boolean"
+          },
+          "every": {
+            "description": "in a range, one reading every this many hours (24 = daily); --to is always read",
+            "type": "integer"
+          },
+          "format": {
+            "description": "csv returns the reading as CSV text in result.csv (default json)",
+            "enum": [
+              "json",
+              "csv"
+            ],
+            "type": "string"
+          },
+          "from": {
+            "description": "with --to, read every hour from this one",
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "hour": {
+            "description": "read at this game hour or date (YEAR.MONTH.DAY[.HOUR])",
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "join": {
+            "description": "CHILD:PARENT history numbers: where a history goes on from",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "keys": {
+            "description": "filter tables, series and histories by row key, e.g. country tags (default all)",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "description": "at most this many entries in the reply (0 = all)",
+            "type": "integer"
+          },
+          "param": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "NAME=VALUE dataset parameter; `data describe` lists them",
+            "type": "object"
+          },
+          "recording": {
+            "description": "a .battleplan recording",
+            "type": "string"
+          },
+          "session": {
+            "description": "run inside this running session, where readers and the GPU are warm",
+            "type": "string"
+          },
+          "showHidden": {
+            "description": "include content the game never shows a player, by raw key",
+            "type": "boolean"
+          },
+          "sort": {
+            "description": "order table or series rows by this value column, with unrecorded values last",
+            "type": "string"
+          },
+          "to": {
+            "description": "with --from, the last hour read",
+            "type": [
+              "string",
+              "integer"
+            ]
+          }
+        },
+        "required": [
+          "recording",
+          "dataset"
+        ],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "dataset.unknown",
+          "meaning": "no dataset has that name; the nearest are in details"
+        },
+        {
+          "class": "usage",
+          "code": "param.unknown",
+          "meaning": "the dataset has no such parameter"
+        },
+        {
+          "class": "usage",
+          "code": "param.choice",
+          "meaning": "the parameter can't take that value"
+        },
+        {
+          "class": "usage",
+          "code": "column.unknown",
+          "meaning": "the dataset has no such column"
+        },
+        {
+          "class": "usage",
+          "code": "hour.outside",
+          "meaning": "the hour is outside the history read"
+        },
+        {
+          "class": "usage",
+          "code": "branch.unknown",
+          "meaning": "the recording holds no such history"
+        },
+        {
+          "class": "usage",
+          "code": "join.invalid",
+          "meaning": "--join takes CHILD:PARENT history numbers"
+        },
+        {
+          "class": "failed",
+          "code": "facts.notGiven",
+          "meaning": "the recording was written without a fact this read needs"
+        },
+        {
+          "class": "failed",
+          "code": "session.replyTooLarge",
+          "meaning": "the session reply exceeds 256 MiB; use smaller pages or data export"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notFound",
+          "meaning": "no file is at that path"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notARecording",
+          "meaning": "the file is not a .battleplan recording"
+        },
+        {
+          "class": "failed",
+          "code": "recording.olderFormat",
+          "meaning": "the recording was made by a development build of BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.newerFormat",
+          "meaning": "the recording was written by a newer BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.unreadable",
+          "meaning": "the recording could not be read"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        }
+      ],
+      "example": [
+        "data",
+        "read",
+        "spain.battleplan",
+        "land.army",
+        "--hour",
+        "1939.9.1",
+        "--columns",
+        "manpower",
+        "--sort",
+        "manpower",
+        "--desc",
+        "--limit",
+        "10"
+      ],
+      "name": "data read",
+      "positional": [
+        "recording",
+        "dataset"
+      ],
+      "result": {
+        "anyOf": [
+          {
+            "properties": {
+              "asOf": {
+                "$ref": "#/$defs/Time"
+              },
+              "branch": {
+                "type": "integer"
+              },
+              "columns": {
+                "items": {
+                  "properties": {
+                    "decimals": {
+                      "type": "integer"
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "unit": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "label",
+                    "kind",
+                    "unit",
+                    "decimals"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "count": {},
+              "dataset": {
+                "type": "string"
+              },
+              "from": {
+                "$ref": "#/$defs/Time"
+              },
+              "gaps": {
+                "items": {},
+                "type": "array"
+              },
+              "instance": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "next": {
+                "type": "string"
+              },
+              "occurrences": {
+                "items": {},
+                "type": "array"
+              },
+              "readings": {
+                "items": {},
+                "type": "array"
+              },
+              "reasons": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "recording": {
+                "type": "string"
+              },
+              "runDates": {
+                "items": {},
+                "type": "array"
+              },
+              "runs": {
+                "items": {},
+                "type": "array"
+              },
+              "to": {
+                "$ref": "#/$defs/Time"
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "version": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "recording",
+              "branch",
+              "dataset",
+              "instance",
+              "kind",
+              "version",
+              "from",
+              "to",
+              "reasons",
+              "truncated"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "csv": {
+                "type": "string"
+              },
+              "format": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "format",
+              "csv"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "summary": "Reads one dataset from a recording, at one game hour or over a range.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "description": "a history number from `recording branches` (default the main history)",
+            "type": "integer"
+          },
+          "columns": {
+            "description": "only these columns, comma separated (default all)",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "dataset": {
+            "description": "a dataset name from `data datasets`",
+            "type": "string"
+          },
+          "desc": {
+            "description": "with --sort, highest first",
+            "type": "boolean"
+          },
+          "every": {
+            "description": "in a range, one reading every this many hours (24 = daily); --to is always read",
+            "type": "integer"
+          },
+          "from": {
+            "description": "with --to, read every hour from this one",
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "hour": {
+            "description": "read at this game hour or date (YEAR.MONTH.DAY[.HOUR])",
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "join": {
+            "description": "CHILD:PARENT history numbers: where a history goes on from",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "keys": {
+            "description": "filter tables, series and histories by row key, e.g. country tags (default all)",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "out": {
+            "description": "the .json or .csv file to write",
+            "type": "string"
+          },
+          "overwrite": {
+            "description": "replace --out if it exists (otherwise an existing file is refused)",
+            "type": "boolean"
+          },
+          "param": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "NAME=VALUE dataset parameter; `data describe` lists them",
+            "type": "object"
+          },
+          "recording": {
+            "description": "a .battleplan recording",
+            "type": "string"
+          },
+          "session": {
+            "description": "run inside this running session, where readers and the GPU are warm",
+            "type": "string"
+          },
+          "showHidden": {
+            "description": "include content the game never shows a player, by raw key",
+            "type": "boolean"
+          },
+          "sort": {
+            "description": "order table or series rows by this value column, with unrecorded values last",
+            "type": "string"
+          },
+          "to": {
+            "description": "with --from, the last hour read",
+            "type": [
+              "string",
+              "integer"
+            ]
+          }
+        },
+        "required": [
+          "recording",
+          "dataset",
+          "out"
+        ],
+        "type": "object"
+      },
+      "confirm": "always",
+      "effect": "writes-file",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "dataset.unknown",
+          "meaning": "no dataset has that name; the nearest are in details"
+        },
+        {
+          "class": "usage",
+          "code": "param.unknown",
+          "meaning": "the dataset has no such parameter"
+        },
+        {
+          "class": "usage",
+          "code": "param.choice",
+          "meaning": "the parameter can't take that value"
+        },
+        {
+          "class": "usage",
+          "code": "column.unknown",
+          "meaning": "the dataset has no such column"
+        },
+        {
+          "class": "usage",
+          "code": "hour.outside",
+          "meaning": "the hour is outside the history read"
+        },
+        {
+          "class": "usage",
+          "code": "branch.unknown",
+          "meaning": "the recording holds no such history"
+        },
+        {
+          "class": "usage",
+          "code": "join.invalid",
+          "meaning": "--join takes CHILD:PARENT history numbers"
+        },
+        {
+          "class": "failed",
+          "code": "facts.notGiven",
+          "meaning": "the recording was written without a fact this read needs"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "writing --out needs --confirm; ask the user first"
+        },
+        {
+          "class": "refused",
+          "code": "path.exists",
+          "meaning": "--out exists; add --overwrite to replace it"
+        },
+        {
+          "class": "refused",
+          "code": "path.protected",
+          "meaning": "--out is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"
+        },
+        {
+          "class": "refused",
+          "code": "path.extension",
+          "meaning": "--out has the wrong extension for this command"
+        },
+        {
+          "class": "refused",
+          "code": "path.isRecording",
+          "meaning": "--out is a recording; BattlePlan never writes into one"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "the file could not be written"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notFound",
+          "meaning": "no file is at that path"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notARecording",
+          "meaning": "the file is not a .battleplan recording"
+        },
+        {
+          "class": "failed",
+          "code": "recording.olderFormat",
+          "meaning": "the recording was made by a development build of BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.newerFormat",
+          "meaning": "the recording was written by a newer BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.unreadable",
+          "meaning": "the recording could not be read"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        }
+      ],
+      "example": [
+        "data",
+        "export",
+        "spain.battleplan",
+        "world.countries",
+        "--from",
+        "1936.1.1.12",
+        "--to",
+        "1937.1.1",
+        "--every",
+        "24",
+        "--out",
+        "countries.csv",
+        "--confirm"
+      ],
+      "name": "data export",
+      "positional": [
+        "recording",
+        "dataset"
+      ],
+      "result": {
+        "properties": {
+          "bytes": {
+            "type": "integer"
+          },
+          "format": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "readings": {
+            "type": "integer"
+          },
+          "rows": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "bytes",
+          "readings",
+          "rows",
+          "format"
+        ],
+        "type": "object"
+      },
+      "summary": "Writes one dataset's whole reading (no paging) to a .json or .csv file.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "description": "a history number from `recording branches` (default the main history)",
+            "type": "integer"
+          },
+          "camera": {
+            "description": "map only: X,Z,HEIGHT camera",
+            "type": "string"
+          },
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "crop": {
+            "description": "map only: X,Y,W,H as fractions of that view",
+            "type": "string"
+          },
+          "dateStamp": {
+            "description": "the corner date stamp (default on)",
+            "enum": [
+              "on",
+              "off"
+            ],
+            "type": "string"
+          },
+          "followPinned": {
+            "description": "make time-pinned widgets follow the export hour",
+            "type": "boolean"
+          },
+          "framing": {
+            "description": "for a page: the whole page or the viewport",
+            "enum": [
+              "full",
+              "viewport"
+            ],
+            "type": "string"
+          },
+          "hour": {
+            "description": "the game hour or date drawn; a fractional hour draws in-between map motion",
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "interfaceScale": {
+            "description": "auto, or 75, 125, 150 or 200 percent of Auto",
+            "type": "string"
+          },
+          "join": {
+            "description": "CHILD:PARENT history numbers: where a history goes on from",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "out": {
+            "description": "the .png file to write",
+            "type": "string"
+          },
+          "overwrite": {
+            "description": "replace --out if it exists (otherwise an existing file is refused)",
+            "type": "boolean"
+          },
+          "preset": {
+            "description": "the output shape",
+            "enum": [
+              "view",
+              "16:9",
+              "9:16",
+              "1:1"
+            ],
+            "type": "string"
+          },
+          "recording": {
+            "description": "a .battleplan recording",
+            "type": "string"
+          },
+          "session": {
+            "description": "run inside this running session, where readers and the GPU are warm",
+            "type": "string"
+          },
+          "size": {
+            "description": "WxH output size, up to 3840x2160 (default 1920x1080)",
+            "type": "string"
+          },
+          "target": {
+            "description": "map, page:PAGE or widget:PAGE/N",
+            "type": "string"
+          },
+          "viewport": {
+            "description": "map only: WxH view the crop is drawn on",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recording",
+          "target",
+          "hour",
+          "out"
+        ],
+        "type": "object"
+      },
+      "confirm": "always",
+      "effect": "writes-file",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "target.invalid",
+          "meaning": "--target takes map, page:PAGE or widget:PAGE/N"
+        },
+        {
+          "class": "usage",
+          "code": "options.invalid",
+          "meaning": "an option has a value it can't take, or two options conflict"
+        },
+        {
+          "class": "usage",
+          "code": "hour.outside",
+          "meaning": "the hour is outside the history read"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "no graphics adapter can draw the map"
+        },
+        {
+          "class": "failed",
+          "code": "encoder.unavailable",
+          "meaning": "the video encoder is missing (Windows N needs the Media Feature Pack)"
+        },
+        {
+          "class": "failed",
+          "code": "export.failed",
+          "meaning": "the export stopped; the message says why"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "writing --out needs --confirm; ask the user first"
+        },
+        {
+          "class": "refused",
+          "code": "path.exists",
+          "meaning": "--out exists; add --overwrite to replace it"
+        },
+        {
+          "class": "refused",
+          "code": "path.protected",
+          "meaning": "--out is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"
+        },
+        {
+          "class": "refused",
+          "code": "path.extension",
+          "meaning": "--out has the wrong extension for this command"
+        },
+        {
+          "class": "refused",
+          "code": "path.isRecording",
+          "meaning": "--out is a recording; BattlePlan never writes into one"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "the file could not be written"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notFound",
+          "meaning": "no file is at that path"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notARecording",
+          "meaning": "the file is not a .battleplan recording"
+        },
+        {
+          "class": "failed",
+          "code": "recording.olderFormat",
+          "meaning": "the recording was made by a development build of BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.newerFormat",
+          "meaning": "the recording was written by a newer BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.unreadable",
+          "meaning": "the recording could not be read"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        }
+      ],
+      "example": [
+        "render",
+        "spain.battleplan",
+        "--target",
+        "map",
+        "--hour",
+        "1939.9.1",
+        "--out",
+        "map.png",
+        "--confirm"
+      ],
+      "name": "render",
+      "positional": [
+        "recording"
+      ],
+      "result": {
+        "properties": {
+          "at": {
+            "$ref": "#/$defs/Time"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "bytes",
+          "size",
+          "at",
+          "target"
+        ],
+        "type": "object"
+      },
+      "summary": "Renders a map frame, a page or a widget of a recording at one hour to a PNG.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "audio": {
+            "description": "include the map's sound",
+            "type": "boolean"
+          },
+          "branch": {
+            "description": "a history number from `recording branches` (default the main history)",
+            "type": "integer"
+          },
+          "camera": {
+            "description": "map only: X,Z,HEIGHT camera",
+            "type": "string"
+          },
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "country": {
+            "description": "the country --follow follows",
+            "type": "string"
+          },
+          "crop": {
+            "description": "map only: X,Y,W,H as fractions of that view",
+            "type": "string"
+          },
+          "cutSeconds": {
+            "description": "seconds each recording-gap card shows",
+            "type": "number"
+          },
+          "dateStamp": {
+            "description": "the corner date stamp (default on)",
+            "enum": [
+              "on",
+              "off"
+            ],
+            "type": "string"
+          },
+          "follow": {
+            "description": "front, territory, unit:ID or unit:army:ID; needs --country",
+            "type": "string"
+          },
+          "followPinned": {
+            "description": "make time-pinned widgets follow the export hour",
+            "type": "boolean"
+          },
+          "followZoom": {
+            "description": "zoom factor while following",
+            "type": "number"
+          },
+          "fps": {
+            "description": "frames a second: 24, 30, 60 or 120 for video; 10, 15, 20 or 25 for a loop",
+            "type": "integer"
+          },
+          "framing": {
+            "description": "full or viewport for a page; HOUR:X,Z,HEIGHT for the map, repeated for a Scripted Move",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "from": {
+            "description": "the first game hour or date",
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "interfaceScale": {
+            "description": "auto, or 75, 125, 150 or 200 percent of Auto",
+            "type": "string"
+          },
+          "join": {
+            "description": "CHILD:PARENT history numbers: where a history goes on from",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "linear": {
+            "description": "play at a constant speed",
+            "type": "boolean"
+          },
+          "out": {
+            "description": "the .mp4, .gif or .webp file to write; the extension picks the format",
+            "type": "string"
+          },
+          "overwrite": {
+            "description": "replace --out if it exists (otherwise an existing file is refused)",
+            "type": "boolean"
+          },
+          "preset": {
+            "description": "the output shape",
+            "enum": [
+              "view",
+              "16:9",
+              "9:16",
+              "1:1"
+            ],
+            "type": "string"
+          },
+          "quality": {
+            "description": "video quality (default high)",
+            "enum": [
+              "standard",
+              "high",
+              "max"
+            ],
+            "type": "string"
+          },
+          "recording": {
+            "description": "a .battleplan recording",
+            "type": "string"
+          },
+          "seam": {
+            "description": "a loop's seam (default end)",
+            "enum": [
+              "end",
+              "pingpong"
+            ],
+            "type": "string"
+          },
+          "session": {
+            "description": "run inside this running session, where readers and the GPU are warm",
+            "type": "string"
+          },
+          "size": {
+            "description": "WxH output size, up to 3840x2160 (default 1920x1080)",
+            "type": "string"
+          },
+          "sizeLimit": {
+            "description": "megabytes the file must fit in",
+            "type": "number"
+          },
+          "speed": {
+            "description": "game hours a second",
+            "type": "number"
+          },
+          "target": {
+            "description": "map, page:PAGE or widget:PAGE/N",
+            "type": "string"
+          },
+          "to": {
+            "description": "the last game hour or date",
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "viewport": {
+            "description": "map only: WxH view the crop is drawn on",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recording",
+          "target",
+          "from",
+          "to",
+          "out"
+        ],
+        "type": "object"
+      },
+      "confirm": "always",
+      "effect": "writes-file",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "target.invalid",
+          "meaning": "--target takes map, page:PAGE or widget:PAGE/N"
+        },
+        {
+          "class": "usage",
+          "code": "options.invalid",
+          "meaning": "an option has a value it can't take, or two options conflict"
+        },
+        {
+          "class": "usage",
+          "code": "hour.outside",
+          "meaning": "the hour is outside the history read"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "no graphics adapter can draw the map"
+        },
+        {
+          "class": "failed",
+          "code": "encoder.unavailable",
+          "meaning": "the video encoder is missing (Windows N needs the Media Feature Pack)"
+        },
+        {
+          "class": "failed",
+          "code": "export.failed",
+          "meaning": "the export stopped; the message says why"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "writing --out needs --confirm; ask the user first"
+        },
+        {
+          "class": "refused",
+          "code": "path.exists",
+          "meaning": "--out exists; add --overwrite to replace it"
+        },
+        {
+          "class": "refused",
+          "code": "path.protected",
+          "meaning": "--out is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"
+        },
+        {
+          "class": "refused",
+          "code": "path.extension",
+          "meaning": "--out has the wrong extension for this command"
+        },
+        {
+          "class": "refused",
+          "code": "path.isRecording",
+          "meaning": "--out is a recording; BattlePlan never writes into one"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "the file could not be written"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notFound",
+          "meaning": "no file is at that path"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notARecording",
+          "meaning": "the file is not a .battleplan recording"
+        },
+        {
+          "class": "failed",
+          "code": "recording.olderFormat",
+          "meaning": "the recording was made by a development build of BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.newerFormat",
+          "meaning": "the recording was written by a newer BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.unreadable",
+          "meaning": "the recording could not be read"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        }
+      ],
+      "example": [
+        "export",
+        "spain.battleplan",
+        "--target",
+        "map",
+        "--from",
+        "1936.1.1.12",
+        "--to",
+        "1939.9.1",
+        "--out",
+        "campaign.mp4",
+        "--confirm"
+      ],
+      "name": "export",
+      "positional": [
+        "recording"
+      ],
+      "result": {
+        "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "format": {
+            "type": "string"
+          },
+          "fps": {
+            "type": "integer"
+          },
+          "frames": {
+            "type": "integer"
+          },
+          "from": {
+            "$ref": "#/$defs/Time"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "to": {
+            "$ref": "#/$defs/Time"
+          }
+        },
+        "required": [
+          "path",
+          "bytes",
+          "format",
+          "frames",
+          "fps",
+          "size",
+          "from",
+          "to"
+        ],
+        "type": "object"
+      },
+      "summary": "Exports a recording's map, page or widget over a range as an MP4 video, or a GIF or WebP loop.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "fromProfile": {
+            "description": "copy --data's settings, pages and notes into the session once; nothing is copied back",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "the session id, [a-z0-9-] up to 32 (default `default`)",
+            "type": "string"
+          },
+          "idle": {
+            "description": "minutes without a request before it exits (default 15; 0 never)",
+            "type": "integer"
+          },
+          "keep": {
+            "description": "keep the session folder after it stops",
+            "type": "boolean"
+          },
+          "scale": {
+            "description": "pixels per point (default 1)",
+            "type": "number"
+          },
+          "scheme": {
+            "description": "colour scheme",
+            "enum": [
+              "light",
+              "dark"
+            ],
+            "type": "string"
+          },
+          "size": {
+            "description": "WxH frame size (default 1500x950)",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "sessions",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "session.exists",
+          "meaning": "a session with that id is already running"
+        },
+        {
+          "class": "usage",
+          "code": "session.idInvalid",
+          "meaning": "ids are [a-z0-9-], up to 32, and not `window`"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "no graphics adapter could be used"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the session process stopped before it was ready; details name its log"
+        }
+      ],
+      "example": [
+        "session",
+        "start",
+        "--from-profile"
+      ],
+      "name": "session start",
+      "positional": [
+        "id"
+      ],
+      "result": {
+        "properties": {
+          "build": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "gpu": {
+            "properties": {
+              "adapter": {
+                "type": "string"
+              },
+              "backend": {
+                "type": "string"
+              },
+              "software": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "adapter",
+              "backend",
+              "software"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "idleMinutes": {
+            "type": "integer"
+          },
+          "out": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "scale": {
+            "type": "number"
+          },
+          "size": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "started": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "pid",
+          "folder",
+          "out",
+          "size",
+          "scale",
+          "idleMinutes",
+          "gpu",
+          "build",
+          "started"
+        ],
+        "type": "object"
+      },
+      "summary": "Starts a headless session process and waits until its app is ready.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "only this session",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [],
+      "example": [
+        "session",
+        "list"
+      ],
+      "name": "session list",
+      "positional": [
+        "id"
+      ],
+      "result": {
+        "properties": {
+          "sessions": {
+            "items": {
+              "properties": {
+                "build": {
+                  "type": "string"
+                },
+                "folder": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "idleMinutes": {
+                  "type": "integer"
+                },
+                "log": {
+                  "type": "string"
+                },
+                "pid": {
+                  "type": "integer"
+                },
+                "state": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "pid",
+                "state",
+                "idleMinutes",
+                "build",
+                "folder"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "window": {
+            "properties": {
+              "lease": {},
+              "open": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "open"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "sessions",
+          "window"
+        ],
+        "type": "object"
+      },
+      "summary": "Lists running and crashed headless sessions, and whether the user's window is open.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "all": {
+            "description": "stop every session",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "the sessions to stop",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "keep": {
+            "description": "keep their folders",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "sessions",
+      "errors": [
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id"
+        }
+      ],
+      "example": [
+        "session",
+        "stop",
+        "--all"
+      ],
+      "name": "session stop",
+      "positional": [
+        "id"
+      ],
+      "result": {
+        "properties": {
+          "cleaned": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "kept": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "stopped": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "stopped",
+          "kept",
+          "cleaned"
+        ],
+        "type": "object"
+      },
+      "summary": "Stops headless sessions and cleans up their folders (crashed ones too).",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "description": "a history number from `recording branches` (default the main history)",
+            "type": "integer"
+          },
+          "camera": {
+            "description": "X,Z,HEIGHT map camera",
+            "type": "string"
+          },
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "hour": {
+            "description": "open at this game hour or date",
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "join": {
+            "description": "CHILD:PARENT history numbers: where a history goes on from",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "launch": {
+            "description": "with --session window: start battleplan.exe when no window is open",
+            "type": "boolean"
+          },
+          "noSettle": {
+            "description": "reply at once, without waiting for the change to be pictured",
+            "type": "boolean"
+          },
+          "recording": {
+            "description": "a .battleplan recording",
+            "type": "string"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          },
+          "shot": {
+            "description": "add a screenshot path to the reply",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "add the app's compact state to the reply",
+            "type": "boolean"
+          },
+          "timeout": {
+            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "type": "number"
+          },
+          "ui": {
+            "description": "add the UI tree (as `app ui`) to the reply",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "recording"
+        ],
+        "type": "object"
+      },
+      "confirm": "when --session is window",
+      "effect": "drives-app",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "recording.notFound",
+          "meaning": "no file is at that path"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notARecording",
+          "meaning": "the file is not a .battleplan recording"
+        },
+        {
+          "class": "failed",
+          "code": "recording.olderFormat",
+          "meaning": "the recording was made by a development build of BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.newerFormat",
+          "meaning": "the recording was written by a newer BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.unreadable",
+          "meaning": "the recording could not be read"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "usage",
+          "code": "join.invalid",
+          "meaning": "--join requires a valid CHILD:PARENT history choice"
+        },
+        {
+          "class": "usage",
+          "code": "branch.unknown",
+          "meaning": "no such history"
+        },
+        {
+          "class": "usage",
+          "code": "hour.outside",
+          "meaning": "the hour is outside the history"
+        }
+      ],
+      "example": [
+        "app",
+        "open",
+        "spain.battleplan",
+        "--hour",
+        "1939.9.1"
+      ],
+      "name": "app open",
+      "positional": [
+        "recording"
+      ],
+      "result": {
+        "properties": {
+          "pictured": {
+            "type": "boolean"
+          },
+          "playhead": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recording": {
+            "properties": {
+              "branch": {
+                "type": "integer"
+              },
+              "first": {
+                "$ref": "#/$defs/Time"
+              },
+              "last": {
+                "$ref": "#/$defs/Time"
+              },
+              "name": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "name",
+              "branch",
+              "first",
+              "last"
+            ],
+            "type": "object"
+          },
+          "settled": {
+            "type": "boolean"
+          },
+          "shot": {
+            "$ref": "#/$defs/Shot"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "ui": {
+            "$ref": "#/$defs/Ui"
+          },
+          "waiting": {
+            "items": {
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "widget": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "widget",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "recording",
+          "playhead",
+          "settled",
+          "pictured"
+        ],
+        "type": "object"
+      },
+      "summary": "Opens a recording in the app, at a history, hour and camera.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "hoursPerSecond": {
+            "description": "a custom speed in game hours a second",
+            "type": "number"
+          },
+          "noSettle": {
+            "description": "reply at once, without waiting for the change to be pictured",
+            "type": "boolean"
+          },
+          "pause": {
+            "description": "pause",
+            "type": "boolean"
+          },
+          "play": {
+            "description": "start playing",
+            "type": "boolean"
+          },
+          "seek": {
+            "description": "go to this game hour or date",
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          },
+          "shot": {
+            "description": "add a screenshot path to the reply",
+            "type": "boolean"
+          },
+          "speed": {
+            "description": "a speed level from 1 to 5, as the app's speed buttons number them",
+            "type": "integer"
+          },
+          "state": {
+            "description": "add the app's compact state to the reply",
+            "type": "boolean"
+          },
+          "step": {
+            "description": "step this many game hours forward (negative: back)",
+            "type": "integer"
+          },
+          "timeout": {
+            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "type": "number"
+          },
+          "ui": {
+            "description": "add the UI tree (as `app ui`) to the reply",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "when an action flag is given and --session is window",
+      "effect": "drives-app",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "usage",
+          "code": "app.noRecording",
+          "meaning": "no recording is open; `app open` one"
+        },
+        {
+          "class": "usage",
+          "code": "hour.outside",
+          "meaning": "the hour is outside the history"
+        },
+        {
+          "class": "usage",
+          "code": "speed.invalid",
+          "meaning": "the app has no such speed"
+        }
+      ],
+      "example": [
+        "app",
+        "playback",
+        "--seek",
+        "1939.9.1",
+        "--play",
+        "--speed",
+        "3"
+      ],
+      "name": "app playback",
+      "positional": [],
+      "result": {
+        "properties": {
+          "branch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pictured": {
+            "type": "boolean"
+          },
+          "playhead": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "playing": {
+            "type": "boolean"
+          },
+          "settled": {
+            "type": "boolean"
+          },
+          "shot": {
+            "$ref": "#/$defs/Shot"
+          },
+          "span": {
+            "anyOf": [
+              {
+                "properties": {
+                  "first": {
+                    "$ref": "#/$defs/Time"
+                  },
+                  "last": {
+                    "$ref": "#/$defs/Time"
+                  }
+                },
+                "required": [
+                  "first",
+                  "last"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "speed": {
+            "properties": {
+              "hoursPerSecond": {
+                "type": "number"
+              },
+              "level": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "level",
+              "hoursPerSecond"
+            ],
+            "type": "object"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "ui": {
+            "$ref": "#/$defs/Ui"
+          },
+          "waiting": {
+            "items": {
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "widget": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "widget",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "playhead",
+          "playing",
+          "speed",
+          "branch",
+          "span",
+          "settled",
+          "pictured"
+        ],
+        "type": "object"
+      },
+      "summary": "Moves through time: seek, step, play or pause, and set the speed. With no action, reads the playhead.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "noSettle": {
+            "description": "reply at once, without waiting for the change to be pictured",
+            "type": "boolean"
+          },
+          "place": {
+            "description": "map, analytics, page:PAGE or settings[:SECTION]",
+            "type": "string"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          },
+          "shot": {
+            "description": "add a screenshot path to the reply",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "add the app's compact state to the reply",
+            "type": "boolean"
+          },
+          "timeout": {
+            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "type": "number"
+          },
+          "ui": {
+            "description": "add the UI tree (as `app ui`) to the reply",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "place"
+        ],
+        "type": "object"
+      },
+      "confirm": "when --session is window",
+      "effect": "drives-app",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "usage",
+          "code": "page.unknown",
+          "meaning": "no page has that id or title"
+        },
+        {
+          "class": "usage",
+          "code": "section.unknown",
+          "meaning": "Settings has no such section"
+        }
+      ],
+      "example": [
+        "app",
+        "show",
+        "page:economy"
+      ],
+      "name": "app show",
+      "positional": [
+        "place"
+      ],
+      "result": {
+        "properties": {
+          "location": {
+            "type": "string"
+          },
+          "page": {},
+          "pictured": {
+            "type": "boolean"
+          },
+          "settled": {
+            "type": "boolean"
+          },
+          "shot": {
+            "$ref": "#/$defs/Shot"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "ui": {
+            "$ref": "#/$defs/Ui"
+          },
+          "waiting": {
+            "items": {
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "widget": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "widget",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "location",
+          "settled",
+          "pictured"
+        ],
+        "type": "object"
+      },
+      "summary": "Shows the map, the analytics pages, one page, or Settings.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "expand": {
+            "description": "expand the widget",
+            "type": "boolean"
+          },
+          "menu": {
+            "description": "open one of the widget's menus, or close it",
+            "enum": [
+              "settings",
+              "countries",
+              "time",
+              "view",
+              "measure",
+              "close"
+            ],
+            "type": "string"
+          },
+          "noSettle": {
+            "description": "reply at once, without waiting for the change to be pictured",
+            "type": "boolean"
+          },
+          "noTitle": {
+            "description": "go back to the widget's own title",
+            "type": "boolean"
+          },
+          "option": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "NAME=VALUE: set a widget option to one of its choices",
+            "type": "object"
+          },
+          "reset": {
+            "description": "reset the widget to its defaults",
+            "type": "boolean"
+          },
+          "restore": {
+            "description": "restore an expanded widget",
+            "type": "boolean"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          },
+          "shot": {
+            "description": "add a screenshot path to the reply",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "add the app's compact state to the reply",
+            "type": "boolean"
+          },
+          "timeout": {
+            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "type": "number"
+          },
+          "title": {
+            "description": "rename the widget",
+            "type": "string"
+          },
+          "ui": {
+            "description": "add the UI tree (as `app ui`) to the reply",
+            "type": "boolean"
+          },
+          "undo": {
+            "description": "undo the last widget change",
+            "type": "boolean"
+          },
+          "values": {
+            "description": "add what the widget shows, as its semantic nodes say it",
+            "type": "boolean"
+          },
+          "widget": {
+            "description": "a placement number, PAGE/N, or an exact title. Window reads require the page to be showing",
+            "type": "string"
+          },
+          "zoom": {
+            "description": "zoom level",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "widget"
+        ],
+        "type": "object"
+      },
+      "confirm": "when an action flag is given and --session is window",
+      "effect": "drives-app",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "usage",
+          "code": "widget.unknown",
+          "meaning": "no widget matches"
+        },
+        {
+          "class": "usage",
+          "code": "widget.ambiguous",
+          "meaning": "several widgets have that title"
+        },
+        {
+          "class": "usage",
+          "code": "widget.option",
+          "meaning": "the widget has no such option or choice"
+        }
+      ],
+      "example": [
+        "app",
+        "widget",
+        "3",
+        "--option",
+        "metric=manpower"
+      ],
+      "name": "app widget",
+      "positional": [
+        "widget"
+      ],
+      "result": {
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "control": {
+            "type": "string"
+          },
+          "expanded": {
+            "type": "boolean"
+          },
+          "menu": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "n": {
+            "type": "integer"
+          },
+          "options": {
+            "items": {
+              "properties": {
+                "choices": {
+                  "items": {},
+                  "type": "array"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "value": {}
+              },
+              "required": [
+                "name",
+                "value",
+                "choices"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "page": {
+            "type": "string"
+          },
+          "pictured": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "says": {
+            "type": "string"
+          },
+          "settled": {
+            "type": "boolean"
+          },
+          "shot": {
+            "$ref": "#/$defs/Shot"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "title": {
+            "type": "string"
+          },
+          "ui": {
+            "$ref": "#/$defs/Ui"
+          },
+          "values": {
+            "items": {
+              "properties": {
+                "hour": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "value": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "role",
+                "name",
+                "hour",
+                "value"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "view": {
+            "type": "string"
+          },
+          "waiting": {
+            "items": {
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "widget": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "widget",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "page",
+          "n",
+          "title",
+          "view",
+          "body",
+          "expanded",
+          "menu",
+          "options",
+          "settled",
+          "pictured"
+        ],
+        "type": "object"
+      },
+      "summary": "Reads or changes one widget: its view, options, menus, expansion and drill-down. With no action, lists its settings and choices.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "frame": {
+            "description": "province:ID",
+            "type": "string"
+          },
+          "move": {
+            "description": "X,Z,HEIGHT camera",
+            "type": "string"
+          },
+          "noSettle": {
+            "description": "reply at once, without waiting for the change to be pictured",
+            "type": "boolean"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          },
+          "shot": {
+            "description": "add a screenshot path to the reply",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "add the app's compact state to the reply",
+            "type": "boolean"
+          },
+          "timeout": {
+            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "type": "number"
+          },
+          "ui": {
+            "description": "add the UI tree (as `app ui`) to the reply",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "when an action flag is given and --session is window",
+      "effect": "drives-app",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "usage",
+          "code": "map.notOpen",
+          "meaning": "the map isn't showing; `app show map`"
+        },
+        {
+          "class": "usage",
+          "code": "map.frameUnsupported",
+          "meaning": "only province:ID can be framed; fronts, territory and units come with the export Follow camera"
+        }
+      ],
+      "example": [
+        "app",
+        "map",
+        "--frame",
+        "province:3035"
+      ],
+      "name": "app map",
+      "positional": [],
+      "result": {
+        "properties": {
+          "camera": {
+            "anyOf": [
+              {
+                "properties": {
+                  "height": {
+                    "type": "number"
+                  },
+                  "x": {
+                    "type": "number"
+                  },
+                  "z": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "x",
+                  "z",
+                  "height"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "framed": {
+            "type": "string"
+          },
+          "open": {
+            "type": "boolean"
+          },
+          "pictured": {
+            "type": "boolean"
+          },
+          "settled": {
+            "type": "boolean"
+          },
+          "shot": {
+            "$ref": "#/$defs/Shot"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "ui": {
+            "$ref": "#/$defs/Ui"
+          },
+          "waiting": {
+            "items": {
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "widget": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "widget",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "open",
+          "camera",
+          "settled",
+          "pictured"
+        ],
+        "type": "object"
+      },
+      "summary": "Moves the map camera or frames a province. With no action, reads the camera.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "noSettle": {
+            "description": "reply at once, without waiting for the change to be pictured",
+            "type": "boolean"
+          },
+          "role": {
+            "description": "narrow a name to nodes of this role",
+            "type": "string"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          },
+          "shot": {
+            "description": "add a screenshot path to the reply",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "add the app's compact state to the reply",
+            "type": "boolean"
+          },
+          "target": {
+            "description": "an exact accessible name, ref:eN (from `app ui`), at:X,Y or map:X,Z",
+            "type": "string"
+          },
+          "timeout": {
+            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "type": "number"
+          },
+          "ui": {
+            "description": "add the UI tree (as `app ui`) to the reply",
+            "type": "boolean"
+          },
+          "within": {
+            "description": "narrow a name to nodes inside the node with this name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "confirm": "when --session is window",
+      "effect": "drives-app",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "ui.notFound",
+          "meaning": "nothing has that accessible name; the nearest names are in details"
+        },
+        {
+          "class": "usage",
+          "code": "ui.ambiguous",
+          "meaning": "several nodes have that name; narrow with --role or --within, or use a ref"
+        },
+        {
+          "class": "usage",
+          "code": "ui.stale",
+          "meaning": "the ref is from an older UI generation; run `app ui` again"
+        },
+        {
+          "class": "busy",
+          "code": "window.userActive",
+          "meaning": "the user used the window in the last 2 seconds"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        }
+      ],
+      "example": [
+        "app",
+        "hover",
+        "\"Manpower\"",
+        "--role",
+        "chart"
+      ],
+      "name": "app hover",
+      "positional": [
+        "target"
+      ],
+      "result": {
+        "properties": {
+          "pictured": {
+            "type": "boolean"
+          },
+          "settled": {
+            "type": "boolean"
+          },
+          "shot": {
+            "$ref": "#/$defs/Shot"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "target": {},
+          "tooltip": {
+            "anyOf": [
+              {
+                "properties": {
+                  "rows": {
+                    "items": {
+                      "properties": {
+                        "label": {
+                          "type": "string"
+                        },
+                        "value": {}
+                      },
+                      "required": [
+                        "label",
+                        "value"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "title",
+                  "rows"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ui": {
+            "$ref": "#/$defs/Ui"
+          },
+          "waiting": {
+            "items": {
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "widget": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "widget",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "target",
+          "tooltip",
+          "settled",
+          "pictured"
+        ],
+        "type": "object"
+      },
+      "summary": "Hovers a UI node or map point and replies with the tooltip it shows.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "button": {
+            "description": "which button (default primary)",
+            "enum": [
+              "primary",
+              "secondary"
+            ],
+            "type": "string"
+          },
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "double": {
+            "description": "double-click",
+            "type": "boolean"
+          },
+          "noSettle": {
+            "description": "reply at once, without waiting for the change to be pictured",
+            "type": "boolean"
+          },
+          "role": {
+            "description": "narrow a name to nodes of this role",
+            "type": "string"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          },
+          "shot": {
+            "description": "add a screenshot path to the reply",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "add the app's compact state to the reply",
+            "type": "boolean"
+          },
+          "target": {
+            "description": "an exact accessible name, ref:eN (from `app ui`), at:X,Y or map:X,Z",
+            "type": "string"
+          },
+          "timeout": {
+            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "type": "number"
+          },
+          "ui": {
+            "description": "add the UI tree (as `app ui`) to the reply",
+            "type": "boolean"
+          },
+          "within": {
+            "description": "narrow a name to nodes inside the node with this name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "confirm": "when --session is window",
+      "effect": "drives-app",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "ui.notFound",
+          "meaning": "nothing has that accessible name; the nearest names are in details"
+        },
+        {
+          "class": "usage",
+          "code": "ui.ambiguous",
+          "meaning": "several nodes have that name; narrow with --role or --within, or use a ref"
+        },
+        {
+          "class": "usage",
+          "code": "ui.stale",
+          "meaning": "the ref is from an older UI generation; run `app ui` again"
+        },
+        {
+          "class": "busy",
+          "code": "window.userActive",
+          "meaning": "the user used the window in the last 2 seconds"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "usage",
+          "code": "ui.notActionable",
+          "meaning": "the node takes no click"
+        }
+      ],
+      "example": [
+        "app",
+        "click",
+        "\"Play\""
+      ],
+      "name": "app click",
+      "positional": [
+        "target"
+      ],
+      "result": {
+        "properties": {
+          "pictured": {
+            "type": "boolean"
+          },
+          "settled": {
+            "type": "boolean"
+          },
+          "shot": {
+            "$ref": "#/$defs/Shot"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "target": {},
+          "ui": {
+            "$ref": "#/$defs/Ui"
+          },
+          "waiting": {
+            "items": {
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "widget": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "widget",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "target",
+          "settled",
+          "pictured"
+        ],
+        "type": "object"
+      },
+      "summary": "Clicks a UI node or point: presses buttons, opens menus, drills into rows.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "combo": {
+            "description": "a key or combination; several are pressed in turn",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "noSettle": {
+            "description": "reply at once, without waiting for the change to be pictured",
+            "type": "boolean"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          },
+          "shot": {
+            "description": "add a screenshot path to the reply",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "add the app's compact state to the reply",
+            "type": "boolean"
+          },
+          "timeout": {
+            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "type": "number"
+          },
+          "ui": {
+            "description": "add the UI tree (as `app ui`) to the reply",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "combo"
+        ],
+        "type": "object"
+      },
+      "confirm": "when --session is window",
+      "effect": "drives-app",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "usage",
+          "code": "key.unknown",
+          "meaning": "no key has that name"
+        },
+        {
+          "class": "busy",
+          "code": "window.userActive",
+          "meaning": "the user used the window in the last 2 seconds"
+        }
+      ],
+      "example": [
+        "app",
+        "key",
+        "Escape"
+      ],
+      "name": "app key",
+      "positional": [
+        "combo"
+      ],
+      "result": {
+        "properties": {
+          "pictured": {
+            "type": "boolean"
+          },
+          "settled": {
+            "type": "boolean"
+          },
+          "shot": {
+            "$ref": "#/$defs/Shot"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "ui": {
+            "$ref": "#/$defs/Ui"
+          },
+          "waiting": {
+            "items": {
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "widget": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "widget",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "settled",
+          "pictured"
+        ],
+        "type": "object"
+      },
+      "summary": "Presses keys or key combinations, e.g. ctrl+z, Escape, shift+Tab.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "noSettle": {
+            "description": "reply at once, without waiting for the change to be pictured",
+            "type": "boolean"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          },
+          "shot": {
+            "description": "add a screenshot path to the reply",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "add the app's compact state to the reply",
+            "type": "boolean"
+          },
+          "text": {
+            "description": "the text",
+            "type": "string"
+          },
+          "timeout": {
+            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "type": "number"
+          },
+          "ui": {
+            "description": "add the UI tree (as `app ui`) to the reply",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "confirm": "when --session is window",
+      "effect": "drives-app",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "busy",
+          "code": "window.userActive",
+          "meaning": "the user used the window in the last 2 seconds"
+        }
+      ],
+      "example": [
+        "app",
+        "type",
+        "\"Spain\""
+      ],
+      "name": "app type",
+      "positional": [
+        "text"
+      ],
+      "result": {
+        "properties": {
+          "pictured": {
+            "type": "boolean"
+          },
+          "settled": {
+            "type": "boolean"
+          },
+          "shot": {
+            "$ref": "#/$defs/Shot"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "ui": {
+            "$ref": "#/$defs/Ui"
+          },
+          "waiting": {
+            "items": {
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "widget": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "widget",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "settled",
+          "pictured"
+        ],
+        "type": "object"
+      },
+      "summary": "Types text into the focused field.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "by": {
+            "description": "vertical amount (negative scrolls down)",
+            "type": "number"
+          },
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "dx": {
+            "description": "horizontal amount",
+            "type": "number"
+          },
+          "noSettle": {
+            "description": "reply at once, without waiting for the change to be pictured",
+            "type": "boolean"
+          },
+          "role": {
+            "description": "narrow a name to nodes of this role",
+            "type": "string"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          },
+          "shot": {
+            "description": "add a screenshot path to the reply",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "add the app's compact state to the reply",
+            "type": "boolean"
+          },
+          "target": {
+            "description": "an exact accessible name, ref:eN (from `app ui`), at:X,Y or map:X,Z",
+            "type": "string"
+          },
+          "timeout": {
+            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "type": "number"
+          },
+          "ui": {
+            "description": "add the UI tree (as `app ui`) to the reply",
+            "type": "boolean"
+          },
+          "unit": {
+            "description": "the amount's unit (default line)",
+            "enum": [
+              "point",
+              "line",
+              "page"
+            ],
+            "type": "string"
+          },
+          "within": {
+            "description": "narrow a name to nodes inside the node with this name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "by"
+        ],
+        "type": "object"
+      },
+      "confirm": "when --session is window",
+      "effect": "drives-app",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "ui.notFound",
+          "meaning": "nothing has that accessible name; the nearest names are in details"
+        },
+        {
+          "class": "usage",
+          "code": "ui.ambiguous",
+          "meaning": "several nodes have that name; narrow with --role or --within, or use a ref"
+        },
+        {
+          "class": "usage",
+          "code": "ui.stale",
+          "meaning": "the ref is from an older UI generation; run `app ui` again"
+        },
+        {
+          "class": "busy",
+          "code": "window.userActive",
+          "meaning": "the user used the window in the last 2 seconds"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        }
+      ],
+      "example": [
+        "app",
+        "scroll",
+        "map:2800,1200",
+        "--by",
+        "-3"
+      ],
+      "name": "app scroll",
+      "positional": [
+        "target"
+      ],
+      "result": {
+        "properties": {
+          "pictured": {
+            "type": "boolean"
+          },
+          "settled": {
+            "type": "boolean"
+          },
+          "shot": {
+            "$ref": "#/$defs/Shot"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "ui": {
+            "$ref": "#/$defs/Ui"
+          },
+          "waiting": {
+            "items": {
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "widget": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "widget",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "settled",
+          "pictured"
+        ],
+        "type": "object"
+      },
+      "summary": "Scrolls the wheel over a UI node or point.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "by": {
+            "description": "DX,DY offset in logical pixels",
+            "type": "string"
+          },
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "noSettle": {
+            "description": "reply at once, without waiting for the change to be pictured",
+            "type": "boolean"
+          },
+          "role": {
+            "description": "narrow a name to nodes of this role",
+            "type": "string"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          },
+          "shot": {
+            "description": "add a screenshot path to the reply",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "add the app's compact state to the reply",
+            "type": "boolean"
+          },
+          "target": {
+            "description": "an exact accessible name, ref:eN (from `app ui`), at:X,Y or map:X,Z",
+            "type": "string"
+          },
+          "timeout": {
+            "description": "seconds to wait for the change to settle and be pictured (default 10)",
+            "type": "number"
+          },
+          "to": {
+            "description": "where to drop: a target as for TARGET",
+            "type": "string"
+          },
+          "ui": {
+            "description": "add the UI tree (as `app ui`) to the reply",
+            "type": "boolean"
+          },
+          "within": {
+            "description": "narrow a name to nodes inside the node with this name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "confirm": "when --session is window",
+      "effect": "drives-app",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "ui.notFound",
+          "meaning": "nothing has that accessible name; the nearest names are in details"
+        },
+        {
+          "class": "usage",
+          "code": "ui.ambiguous",
+          "meaning": "several nodes have that name; narrow with --role or --within, or use a ref"
+        },
+        {
+          "class": "usage",
+          "code": "ui.stale",
+          "meaning": "the ref is from an older UI generation; run `app ui` again"
+        },
+        {
+          "class": "busy",
+          "code": "window.userActive",
+          "meaning": "the user used the window in the last 2 seconds"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        }
+      ],
+      "example": [
+        "app",
+        "drag",
+        "\"Timeline\"",
+        "--by",
+        "200,0"
+      ],
+      "name": "app drag",
+      "positional": [
+        "target"
+      ],
+      "result": {
+        "properties": {
+          "pictured": {
+            "type": "boolean"
+          },
+          "settled": {
+            "type": "boolean"
+          },
+          "shot": {
+            "$ref": "#/$defs/Shot"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "ui": {
+            "$ref": "#/$defs/Ui"
+          },
+          "waiting": {
+            "items": {
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "widget": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "widget",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "settled",
+          "pictured"
+        ],
+        "type": "object"
+      },
+      "summary": "Drags from a UI node or point to another, or by an offset.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "gone": {
+            "description": "until no node has this name",
+            "type": "string"
+          },
+          "pictured": {
+            "description": "until visible widgets and the map picture the playhead",
+            "type": "boolean"
+          },
+          "seconds": {
+            "description": "this many seconds; in a headless session, app time runs for them",
+            "type": "number"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          },
+          "shown": {
+            "description": "until a node with this name shows",
+            "type": "string"
+          },
+          "timeout": {
+            "description": "give up after this many seconds (default 30)",
+            "type": "number"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the condition wasn't met in time"
+        }
+      ],
+      "example": [
+        "app",
+        "wait",
+        "--shown",
+        "\"Economy\""
+      ],
+      "name": "app wait",
+      "positional": [],
+      "result": {
+        "properties": {
+          "met": {
+            "type": "boolean"
+          },
+          "waitedSeconds": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "met",
+          "waitedSeconds"
+        ],
+        "type": "object"
+      },
+      "summary": "Waits until a name shows or goes, the playhead is pictured, or some seconds pass.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "scale": {
+            "description": "pixels per point",
+            "type": "number"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          },
+          "size": {
+            "description": "WxH",
+            "type": "string"
+          }
+        },
+        "required": [
+          "size"
+        ],
+        "type": "object"
+      },
+      "confirm": "when --session is window",
+      "effect": "drives-app",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "refused",
+          "code": "window.resizeRefused",
+          "meaning": "the user owns the window's size"
+        }
+      ],
+      "example": [
+        "app",
+        "resize",
+        "1920x1080"
+      ],
+      "name": "app resize",
+      "positional": [
+        "size"
+      ],
+      "result": {
+        "properties": {
+          "scale": {
+            "type": "number"
+          },
+          "size": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "size",
+          "scale"
+        ],
+        "type": "object"
+      },
+      "summary": "Resizes a headless session's frame.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "debug": {
+            "description": "write the full, unstable debug snapshot to the session folder and reply with its path",
+            "type": "boolean"
+          },
+          "fields": {
+            "description": "only these top-level fields",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        }
+      ],
+      "example": [
+        "app",
+        "state",
+        "--fields",
+        "playhead,page"
+      ],
+      "name": "app state",
+      "positional": [],
+      "result": {
+        "$ref": "#/$defs/State"
+      },
+      "summary": "Reads the app's compact state: location, recording, playhead, page and widgets, menus, map camera, notices.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "description": "the next cursor of a cut reply, for the following page",
+            "type": "string"
+          },
+          "all": {
+            "description": "include nodes off screen",
+            "type": "boolean"
+          },
+          "depth": {
+            "description": "only nodes this deep or shallower",
+            "type": "integer"
+          },
+          "limit": {
+            "description": "at most this many entries in the reply (0 = all)",
+            "type": "integer"
+          },
+          "match": {
+            "description": "only names or values containing this",
+            "type": "string"
+          },
+          "role": {
+            "description": "narrow a name to nodes of this role",
+            "type": "string"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          },
+          "within": {
+            "description": "only nodes inside this one",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "usage",
+          "code": "ui.notFound",
+          "meaning": "nothing has the --within name"
+        }
+      ],
+      "example": [
+        "app",
+        "ui",
+        "--match",
+        "Play"
+      ],
+      "name": "app ui",
+      "positional": [],
+      "result": {
+        "$ref": "#/$defs/Ui"
+      },
+      "summary": "Lists what is on screen as accessible nodes with refs, roles, names, values, boxes and actions.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "inline": {
+            "description": "add the PNG as base64 (for MCP, which shows it as an image)",
+            "type": "boolean"
+          },
+          "maxEdge": {
+            "description": "scale down so the longer edge is at most this many pixels",
+            "type": "integer"
+          },
+          "popout": {
+            "description": "the popped-out map in a headless session",
+            "type": "boolean"
+          },
+          "region": {
+            "description": "only X,Y,W,H in logical pixels",
+            "type": "string"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          },
+          "target": {
+            "description": "only this node",
+            "type": "string"
+          },
+          "widget": {
+            "description": "only this widget",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "usage",
+          "code": "ui.notFound",
+          "meaning": "nothing has that name"
+        },
+        {
+          "class": "usage",
+          "code": "ui.stale",
+          "meaning": "the ref is from an older UI generation; run `app ui` again"
+        },
+        {
+          "class": "usage",
+          "code": "widget.unknown",
+          "meaning": "no widget matches"
+        },
+        {
+          "class": "usage",
+          "code": "region.invalid",
+          "meaning": "the region isn't inside the frame"
+        },
+        {
+          "class": "usage",
+          "code": "popout.none",
+          "meaning": "no pop-out map is open"
+        },
+        {
+          "class": "refused",
+          "code": "window.popoutUnsupported",
+          "meaning": "only headless sessions can capture a pop-out"
+        }
+      ],
+      "example": [
+        "app",
+        "shot",
+        "--max-edge",
+        "1024"
+      ],
+      "name": "app shot",
+      "positional": [],
+      "result": {
+        "$ref": "#/$defs/Shot"
+      },
+      "summary": "Draws the app's frame (or one widget, node or region) to a PNG in the session folder and replies with its path.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [],
+      "example": [
+        "record",
+        "status"
+      ],
+      "name": "record status",
+      "positional": [],
+      "result": {
+        "properties": {
+          "recorder": {
+            "type": "string"
+          },
+          "recording": {},
+          "settings": {},
+          "waiting": {
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "recorder"
+        ],
+        "type": "object"
+      },
+      "summary": "Reads the tray app's recorder: whether it runs, the game, the current recording and its live size, set-aside sessions and settings.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "timeout": {
+            "description": "seconds to wait for recording to begin (default 120)",
+            "type": "number"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "always",
+      "effect": "records",
+      "errors": [
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "recording needs --confirm; ask the user first"
+        },
+        {
+          "class": "failed",
+          "code": "recorder.refused",
+          "meaning": "the tray app refused; the message gives its words"
+        },
+        {
+          "class": "unavailable",
+          "code": "recorder.unreachable",
+          "meaning": "the tray app didn't answer"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "recording didn't begin in time"
+        }
+      ],
+      "example": [
+        "record",
+        "start",
+        "--confirm"
+      ],
+      "name": "record start",
+      "positional": [],
+      "result": {
+        "properties": {
+          "recorder": {
+            "type": "string"
+          },
+          "recording": {}
+        },
+        "required": [
+          "recorder"
+        ],
+        "type": "object"
+      },
+      "summary": "Asks the tray app to record the loaded campaign (starting the tray app if needed) and waits until it records.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "discard": {
+            "description": "throw the unsaved recording away (also needs --confirm)",
+            "type": "boolean"
+          },
+          "timeout": {
+            "description": "seconds to wait for the stop (default 60)",
+            "type": "number"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "always",
+      "effect": "records",
+      "errors": [
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "stopping needs --confirm; ask the user first"
+        },
+        {
+          "class": "unavailable",
+          "code": "recorder.notRunning",
+          "meaning": "the tray app isn't running"
+        },
+        {
+          "class": "unavailable",
+          "code": "recorder.notRecording",
+          "meaning": "nothing is being recorded"
+        },
+        {
+          "class": "failed",
+          "code": "recorder.refused",
+          "meaning": "the tray app refused; the message gives its words"
+        }
+      ],
+      "example": [
+        "record",
+        "stop",
+        "--confirm"
+      ],
+      "name": "record stop",
+      "positional": [],
+      "result": {
+        "properties": {
+          "discarded": {
+            "type": "boolean"
+          },
+          "recorder": {
+            "type": "string"
+          },
+          "recording": {}
+        },
+        "required": [
+          "recorder",
+          "discarded"
+        ],
+        "type": "object"
+      },
+      "summary": "Stops the tray app's current recording; it saves by the tray app's rules, or --discard throws it away.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "description": "the tool's own arguments, passed through unchanged",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "always",
+      "effect": "records",
+      "errors": [
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "standalone recording needs --confirm; ask the user first"
+        },
+        {
+          "class": "usage",
+          "code": "dev.outRequired",
+          "meaning": "standalone recording writes only into --out, so --out is required"
+        },
+        {
+          "class": "busy",
+          "code": "recorder.trayRecording",
+          "meaning": "the tray app is recording; standalone recording would fight the user's live session"
+        },
+        {
+          "class": "failed",
+          "code": "dev.failed",
+          "meaning": "the recorder failed; the message gives its words"
+        }
+      ],
+      "example": [
+        "dev",
+        "record",
+        "--out",
+        "C:\\captures\\run1",
+        "--once",
+        "--confirm"
+      ],
+      "name": "dev record",
+      "positional": [
+        "args"
+      ],
+      "result": {
+        "properties": {
+          "exitCode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "exitCode"
+        ],
+        "type": "object"
+      },
+      "summary": "Records the running game standalone into --out only (for development, smoke tests, benchmarks and oracle cases).",
+      "unstable": true
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "description": "the tool's own arguments, passed through unchanged",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "dev.failed",
+          "meaning": "the tool failed; the message gives its words"
+        }
+      ],
+      "example": [
+        "dev",
+        "detach",
+        "--out",
+        "C:\\captures\\run1"
+      ],
+      "name": "dev detach",
+      "positional": [
+        "args"
+      ],
+      "result": {
+        "properties": {
+          "exitCode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "exitCode"
+        ],
+        "type": "object"
+      },
+      "summary": "Asks a standalone recorder writing into --out to stop and save.",
+      "unstable": true
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "description": "the tool's own arguments, passed through unchanged",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "dev.failed",
+          "meaning": "the tool failed; the message gives its words"
+        }
+      ],
+      "example": [
+        "dev",
+        "refresh",
+        "--out",
+        "C:\\captures\\run1"
+      ],
+      "name": "dev refresh",
+      "positional": [
+        "args"
+      ],
+      "result": {
+        "properties": {
+          "exitCode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "exitCode"
+        ],
+        "type": "object"
+      },
+      "summary": "Asks a standalone recorder writing into --out to refresh its content.",
+      "unstable": true
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "description": "the tool's own arguments, passed through unchanged",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "dev.failed",
+          "meaning": "the tool failed; the message gives its words"
+        }
+      ],
+      "example": [
+        "dev",
+        "finalize",
+        "C:\\captures\\run1\\session-7",
+        "--out",
+        "C:\\captures\\run1"
+      ],
+      "name": "dev finalize",
+      "positional": [
+        "args"
+      ],
+      "result": {
+        "properties": {
+          "exitCode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "exitCode"
+        ],
+        "type": "object"
+      },
+      "summary": "Finalizes a standalone session's spool into recordings in --out.",
+      "unstable": true
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "description": "the tool's own arguments, passed through unchanged",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "dev.failed",
+          "meaning": "the tool failed; the message gives its words"
+        }
+      ],
+      "example": [
+        "dev",
+        "inspect",
+        "spain.battleplan"
+      ],
+      "name": "dev inspect",
+      "positional": [
+        "args"
+      ],
+      "result": {
+        "properties": {
+          "exitCode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "exitCode"
+        ],
+        "type": "object"
+      },
+      "summary": "Prints a recording's raw header, identity, sessions and runs (or characters with --characters --hour --branch).",
+      "unstable": true
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "description": "the tool's own arguments, passed through unchanged",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "dev.failed",
+          "meaning": "the tool failed; the message gives its words"
+        }
+      ],
+      "example": [
+        "dev",
+        "commands",
+        "spain.battleplan"
+      ],
+      "name": "dev commands",
+      "positional": [
+        "args"
+      ],
+      "result": {
+        "properties": {
+          "exitCode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "exitCode"
+        ],
+        "type": "object"
+      },
+      "summary": "Prints the player commands a recording holds.",
+      "unstable": true
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "description": "the tool's own arguments, passed through unchanged",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "dev.failed",
+          "meaning": "the tool failed; the message gives its words"
+        }
+      ],
+      "example": [
+        "dev",
+        "features"
+      ],
+      "name": "dev features",
+      "positional": [
+        "args"
+      ],
+      "result": {
+        "properties": {
+          "exitCode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "exitCode"
+        ],
+        "type": "object"
+      },
+      "summary": "Prints the spool journal features this build writes.",
+      "unstable": true
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "description": "the tool's own arguments, passed through unchanged",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "dev.failed",
+          "meaning": "the tool failed; the message gives its words"
+        }
+      ],
+      "example": [
+        "dev",
+        "clock",
+        "--pid",
+        "1234"
+      ],
+      "name": "dev clock",
+      "positional": [
+        "args"
+      ],
+      "result": {
+        "properties": {
+          "exitCode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "exitCode"
+        ],
+        "type": "object"
+      },
+      "summary": "Reads the game's clock read-only as JSON lines, one per line read on stdin.",
+      "unstable": true
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "description": "the tool's own arguments, passed through unchanged",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "dev.failed",
+          "meaning": "the tool failed; the message gives its words"
+        }
+      ],
+      "example": [
+        "dev",
+        "derived",
+        "spain.battleplan"
+      ],
+      "name": "dev derived",
+      "positional": [
+        "args"
+      ],
+      "result": {
+        "properties": {
+          "exitCode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "exitCode"
+        ],
+        "type": "object"
+      },
+      "summary": "Rebuilds and checks a recording's derived forms.",
+      "unstable": true
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "description": "the tool's own arguments, passed through unchanged",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "dev.failed",
+          "meaning": "the tool failed; the message gives its words"
+        }
+      ],
+      "example": [
+        "dev",
+        "sizes",
+        "spain.battleplan"
+      ],
+      "name": "dev sizes",
+      "positional": [
+        "args"
+      ],
+      "result": {
+        "properties": {
+          "exitCode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "exitCode"
+        ],
+        "type": "object"
+      },
+      "summary": "Reports what each part of a recording costs on disk.",
+      "unstable": true
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "description": "the tool's own arguments, passed through unchanged",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "dev.failed",
+          "meaning": "the tool failed; the message gives its words"
+        }
+      ],
+      "example": [
+        "dev",
+        "metrics",
+        "spain.battleplan"
+      ],
+      "name": "dev metrics",
+      "positional": [
+        "args"
+      ],
+      "result": {
+        "properties": {
+          "exitCode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "exitCode"
+        ],
+        "type": "object"
+      },
+      "summary": "Reports a recording's capture metrics.",
+      "unstable": true
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "description": "the tool's own arguments, passed through unchanged",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "dev.failed",
+          "meaning": "the tool failed; the message gives its words"
+        }
+      ],
+      "example": [
+        "dev",
+        "oracle",
+        "spain.battleplan",
+        "spain.hoi4",
+        "--hour",
+        "1000"
+      ],
+      "name": "dev oracle",
+      "positional": [
+        "args"
+      ],
+      "result": {
+        "properties": {
+          "exitCode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "exitCode"
+        ],
+        "type": "object"
+      },
+      "summary": "Runs recorder oracle cases.",
+      "unstable": true
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "description": "the tool's own arguments, passed through unchanged",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "dev.failed",
+          "meaning": "the tool failed; the message gives its words"
+        }
+      ],
+      "example": [
+        "dev",
+        "movement-oracle",
+        "--report",
+        "movement.json"
+      ],
+      "name": "dev movement-oracle",
+      "positional": [
+        "args"
+      ],
+      "result": {
+        "properties": {
+          "exitCode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "exitCode"
+        ],
+        "type": "object"
+      },
+      "summary": "Runs the movement oracle.",
+      "unstable": true
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "description": "the tool's own arguments, passed through unchanged",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "confirm": "never",
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "dev.failed",
+          "meaning": "the tool failed; the message gives its words"
+        }
+      ],
+      "example": [
+        "dev",
+        "ship-name-witness",
+        "--paused",
+        "--hour",
+        "1000",
+        "--branch",
+        "0"
+      ],
+      "name": "dev ship-name-witness",
+      "positional": [
+        "args"
+      ],
+      "result": {
+        "properties": {
+          "exitCode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "exitCode"
+        ],
+        "type": "object"
+      },
+      "summary": "Runs the ship-name witness.",
+      "unstable": true
+    }
+  ],
+  "effects": {
+    "drives-app": "changes what the app shows; on the user's window it needs --confirm",
+    "read": "reads only; writes nothing outside BattlePlan's own caches and agent folder",
+    "records": "starts or stops recording the game through the tray app",
+    "sessions": "starts or stops headless session processes in the agent folder",
+    "writes-file": "writes the file named by --out"
+  },
+  "exitCodes": {
+    "0": "done, perhaps with warnings",
+    "1": "failed: could not complete: an unreadable recording, I/O, no usable GPU, the encoder failed",
+    "2": "usage: the request is malformed or names something that doesn't exist",
+    "3": "refused: refused for safety: --confirm, --overwrite or --discard missing, a protected path, or the user pressed Stop",
+    "4": "unavailable: the target isn't there: no window, session, tray app or game",
+    "5": "busy: the target is held: another agent, the user's own input, a full session queue, another recorder",
+    "6": "timeout: a wait didn't finish in time"
+  },
+  "globalArgs": {
+    "data": {
+      "description": "the BattlePlan data folder treated as the user's (default the user's own); read, never written",
+      "type": "string"
+    },
+    "help": {
+      "description": "help for the command; with --json, its schema entry",
+      "type": "boolean"
+    },
+    "json": {
+      "description": "with --help, print the command's schema entry",
+      "type": "boolean"
+    },
+    "pretty": {
+      "description": "indent the JSON reply",
+      "type": "boolean"
+    },
+    "progress": {
+      "description": "write JSON progress lines to stderr for long commands",
+      "type": "boolean"
+    },
+    "schemaVersion": {
+      "description": "the schema version the caller expects; another is refused by name",
+      "type": "integer"
+    }
+  },
+  "schemaVersion": 1
+}

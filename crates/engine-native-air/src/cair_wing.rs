@@ -10,11 +10,13 @@ use engine_native_memory::{
     Memory,
     cpdx_array::Array,
     memory::{
+        PosternLayout,
         RecordField,
         RecordLayout,
         RecordSources,
         packed_fields,
         packed_stride,
+        postern_fields,
     },
     msvc_string,
     read,
@@ -23,7 +25,7 @@ use engine_native_memory::{
 use crate::{air_mission, cstrategic_air, cstrategic_air_manager};
 use engine_native_parts::{cair_wing_pool, creference_registry, cstrategic_region};
 use engine_native::{ccountry, cgame_state, corders_group};
-use engine_sites::Rva;
+use engine_sites::{Rva, after_strength};
 
 pub mod fuel_inputs;
 pub mod replacement;
@@ -50,6 +52,7 @@ pub const ELIGIBILITY_LIMIT: usize = 0x64;
 pub const ELIGIBILITY_VETO: usize = 0x79;
 pub const ACE_REFERENCE: usize = 0x2e8;
 pub const BASE_RANGE: usize = 0x500;
+pub const MAXIMUM_SPEED: usize = 0x580;
 pub const BASE_FUEL: usize = 0x5b8;
 pub const COUNTRY_OVERRIDE: usize = 0x9c4;
 pub const EXILE_COUNTRY: usize = 0x9c8;
@@ -62,10 +65,15 @@ pub const MISSION_STATS: usize = 0x968;
 pub const MISSION_STAT_INDEXES: usize = 0x18;
 pub const MISSION_STAT_STRIDE: usize = 0x270;
 
+pub fn mission_stat_stride() -> usize {
+    engine_sites::stat_count() * size_of::<i64>()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScoreLeaf {
     pub id: u64,
     pub planes: Result<i32, &'static str>,
+    pub score_stat: Option<(i8, [u8; 16], i64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,7 +120,7 @@ pub fn mission_stat_index(
     if !mission.is_power_of_two() {
         return Err(MissionStatError::MultipleMissionBits);
     }
-    wing.checked_add(MISSION_STATS + MISSION_STAT_INDEXES)
+    wing.checked_add(after_strength(MISSION_STATS) + MISSION_STAT_INDEXES)
         .and_then(|at| at.checked_add(mission.trailing_zeros() as usize))
         .and_then(|at| read(memory, at))
         .ok_or(MissionStatError::IndexUnreadable)
@@ -129,12 +137,12 @@ pub fn mission_stat_record(
             .ok_or(MissionStatError::AddressOverflow);
     }
     let roster = wing
-        .checked_add(MISSION_STATS)
-        .and_then(|at| Array::read(memory, at, MISSION_STAT_STRIDE))
+        .checked_add(after_strength(MISSION_STATS))
+        .and_then(|at| Array::read(memory, at, mission_stat_stride()))
         .ok_or(MissionStatError::HeaderInvalid)?;
     let index = u32::try_from(index).map_err(|_| MissionStatError::IndexNegative)?;
     roster
-        .element(index, MISSION_STAT_STRIDE)
+        .element(index, mission_stat_stride())
         .ok_or(MissionStatError::IndexOutsideArray)
 }
 
@@ -236,6 +244,161 @@ impl NameArena<'_> {
     }
 }
 
+pub struct PendingHeapName {
+    pub row_index: usize,
+    pub source: usize,
+    pub start: usize,
+    pub len: usize,
+}
+
+pub fn queue_name_growing(
+    memory: &impl Memory,
+    pointer: usize,
+    header: Option<[u8; msvc_string::STRIDE]>,
+    row_index: usize,
+    bytes: &mut Vec<u8>,
+    used: &mut usize,
+    required: &mut usize,
+    pending: &mut Vec<PendingHeapName>,
+) -> Result<(usize, usize), NameFailure> {
+    use crate::raid_tooltip_operands::{NameReadError, StoredString};
+    let at = pointer.checked_add(after_strength(NAME)).ok_or(NameFailure::Overflow)?;
+    let name = match header {
+        Some(header) => StoredString::from_whole_header(memory, at, header),
+        None => StoredString::read_whole(memory, at),
+    }
+    .map_err(NameFailure::Native)?;
+    *required = required
+        .checked_add(name.len)
+        .ok_or(NameFailure::Overflow)?;
+    let start = *used;
+    let end = start.checked_add(name.len).ok_or(NameFailure::Overflow)?;
+    let mut buf = Buffer::Growing(bytes);
+    buf.ensure(end).map_err(|_| NameFailure::Allocation)?;
+    if let Some(inline) = name.inline_bytes() {
+        if inline[name.len] != 0 {
+            return Err(NameFailure::Native(NameReadError::Terminator));
+        }
+        let output = buf.get_mut(start..end).ok_or(NameFailure::Capacity)?;
+        output.copy_from_slice(&inline[..name.len]);
+        *used = end;
+        return Ok((start, name.len));
+    }
+    if engine_allocation::advisory(|| engine_allocation::reserve(pending, 1)).is_ok() {
+        *used = end;
+        pending.push(PendingHeapName {
+            row_index,
+            source: name.source(),
+            start,
+            len: name.len,
+        });
+        return Ok((start, name.len));
+    }
+    let output = buf.get_mut(start..end).ok_or(NameFailure::Capacity)?;
+    name.copy(memory, output).map_err(NameFailure::Native)?;
+    *used = end;
+    Ok((start, name.len))
+}
+
+pub fn resolve_pending_names(
+    memory: &impl Memory,
+    pending: &[PendingHeapName],
+    names: &mut [u8],
+    rows: &mut [Row],
+    name_failures: &mut usize,
+    name_failure_reasons: &mut [usize],
+) {
+    use crate::raid_tooltip_operands::NameReadError;
+    const CHUNK: usize = 16;
+    for chunk in pending.chunks(CHUNK) {
+        let count = chunk.len();
+        let mut addrs = [0_usize; CHUNK * 2];
+        let mut terms = [[0_u8; 1]; CHUNK];
+        let mut slices: [&mut [u8]; CHUNK * 2] = std::array::from_fn(|_| &mut [][..]);
+        let names_len = names.len();
+        let mut rest = &mut *names;
+        let mut offset = 0usize;
+        let mut term_rest = &mut terms[..];
+        let mut valid_layout = true;
+        for (i, item) in chunk.iter().enumerate() {
+            if item.start < offset || item.start.saturating_add(item.len) > names_len {
+                valid_layout = false;
+                break;
+            }
+            let (_, after_skip) = rest.split_at_mut(item.start - offset);
+            let (dest, next_rest) = after_skip.split_at_mut(item.len);
+            rest = next_rest;
+            offset = item.start + item.len;
+            let (term_slot, next_terms) = term_rest.split_first_mut().unwrap();
+            term_rest = next_terms;
+            addrs[i * 2] = item.source;
+            addrs[i * 2 + 1] = item.source + item.len;
+            slices[i * 2] = dest;
+            slices[i * 2 + 1] = &mut term_slot[..];
+        }
+        let needed = count * 2;
+        if valid_layout && count == CHUNK {
+            let copied = memory.copy_scattered(addrs, &mut slices);
+            if copied == needed {
+                for (i, item) in chunk.iter().enumerate() {
+                    if terms[i][0] != 0 {
+                        if let Some(row) = rows.get_mut(item.row_index) {
+                            row.name = None;
+                        }
+                        let failure = NameFailure::Native(NameReadError::Terminator);
+                        *name_failures = name_failures.saturating_add(1);
+                        name_failure_reasons[failure.index()] += 1;
+                    }
+                }
+                continue;
+            }
+        } else if valid_layout {
+            let anchor = chunk[0].source;
+            for addr in &mut addrs[needed..] {
+                *addr = anchor;
+            }
+            let copied = memory.copy_scattered(addrs, &mut slices);
+            if copied == CHUNK * 2 {
+                for (i, item) in chunk.iter().enumerate() {
+                    if terms[i][0] != 0 {
+                        if let Some(row) = rows.get_mut(item.row_index) {
+                            row.name = None;
+                        }
+                        let failure = NameFailure::Native(NameReadError::Terminator);
+                        *name_failures = name_failures.saturating_add(1);
+                        name_failure_reasons[failure.index()] += 1;
+                    }
+                }
+                continue;
+            }
+        }
+        for item in chunk {
+            let mut terminator = [0_u8; 1];
+            let dest = &mut names[item.start..item.start + item.len];
+            let copied = memory.copy_scattered(
+                [item.source, item.source + item.len],
+                &mut [&mut *dest, &mut terminator],
+            );
+            let err = match copied {
+                2 if terminator[0] == 0 => None,
+                2 => Some(NameFailure::Native(NameReadError::Terminator)),
+                0 => match engine_native_memory::read::<u8>(memory, item.source + item.len) {
+                    Some(0) | None => Some(NameFailure::Native(NameReadError::Unreadable)),
+                    Some(_) => Some(NameFailure::Native(NameReadError::Terminator)),
+                },
+                _ => Some(NameFailure::Native(NameReadError::Unreadable)),
+            };
+            if let Some(failure) = err {
+                if let Some(row) = rows.get_mut(item.row_index) {
+                    row.name = None;
+                }
+                *name_failures = name_failures.saturating_add(1);
+                name_failure_reasons[failure.index()] += 1;
+            }
+        }
+    }
+}
+
 pub fn capture_name_growing(
     memory: &impl Memory,
     pointer: usize,
@@ -263,7 +426,7 @@ fn capture_name(
     required: &mut usize,
 ) -> Result<(usize, usize), NameFailure> {
     use crate::raid_tooltip_operands::StoredString;
-    let at = pointer.checked_add(NAME).ok_or(NameFailure::Overflow)?;
+    let at = pointer.checked_add(after_strength(NAME)).ok_or(NameFailure::Overflow)?;
     let name = match header {
         Some(header) => StoredString::from_whole_header(memory, at, header),
         None => StoredString::read_whole(memory, at),
@@ -294,7 +457,7 @@ pub fn name_demand(memory: &impl Memory, base: usize, state: usize) -> Result<us
                 required = (|| {
                     use crate::raid_tooltip_operands::{NameReadError, StoredString};
                     let at = pointer
-                        .checked_add(NAME)
+                        .checked_add(after_strength(NAME))
                         .ok_or("air wing name address overflow")?;
                     let name = match admitted.name_header {
                         Some(header) => StoredString::from_whole_header(memory, at, header),
@@ -340,6 +503,8 @@ pub struct Admitted {
     pub cumulative: Option<(i32, i64)>,
     pub group_handle: Option<u64>,
     pub replacement_setting: Option<u8>,
+    pub pool_definition: Option<usize>,
+    pub raid_reference_raw: Option<u64>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -695,9 +860,15 @@ const _: () = {
     assert!(air_mission::REGION == 0x30);
     assert!(EXILE_COUNTRY == COUNTRY_OVERRIDE + 4);
     assert!(replacement::SETTING == COUNTRY_OVERRIDE + 8);
+    assert!(BASE_OVERRIDE == GROUP_HANDLE + 8);
+    assert!(AIR_ACCIDENTS == PLANE_COUNT + 8);
+    assert!(DEFAULT_STATS + 0x32 * 8 == BASE_RANGE + 32);
+    assert!(DEFAULT_STATS + 0x33 * 8 == BASE_RANGE + 40);
+    assert!(MISSION_STATS == 0x968);
+    assert!(MISSION_STAT_INDEXES == 24);
 };
 
-const ROW_SPANS: [(usize, usize); 15] = [
+const ROW_SPANS: [(usize, usize); 17] = [
     (0, 8),
     (SECONDARY, 16),
     (POOL, 8),
@@ -708,17 +879,53 @@ const ROW_SPANS: [(usize, usize); 15] = [
     (ELIGIBILITY_VETO, 1),
     (ELIGIBILITY_COUNTER, 8),
     (ACE_REFERENCE, 8),
-    (BASE_RANGE, 8),
+    (BASE_RANGE, 40),
     (BASE_FUEL, 8),
+    (MISSION_STATS, 28),
     (NAME, msvc_string::STRIDE),
     (ATTACHED_ORDERS_GROUP, 8),
     (COUNTRY_OVERRIDE, 9),
+    (transport_operands::RAID_REFERENCE, 8),
 ];
-const ROW_FIELDS: [RecordField; 15] = packed_fields(ROW_SPANS);
+const ROW_SCORE_SPANS: [(usize, usize); 17] = [
+    (0, 8),
+    (SECONDARY, 16),
+    (POOL, 8),
+    (BASE_OVERRIDE, 8),
+    (PLANE_COUNT, 8),
+    (MISSION, 56),
+    (MISSION + air_mission::EFFECTIVE_AIRCRAFTS, 4),
+    (ELIGIBILITY_VETO, 1),
+    (ELIGIBILITY_COUNTER, 8),
+    (ACE_REFERENCE, 8),
+    (BASE_RANGE, 48),
+    (BASE_FUEL, 8),
+    (MISSION_STATS, 28),
+    (NAME, msvc_string::STRIDE),
+    (ATTACHED_ORDERS_GROUP, 8),
+    (COUNTRY_OVERRIDE, 9),
+    (transport_operands::RAID_REFERENCE, 8),
+];
+const ROW_FIELDS: [RecordField; 17] = packed_fields(ROW_SPANS);
 const ROW_STRIDE: usize = packed_stride(ROW_SPANS);
-const ROW_LAYOUT: RecordLayout<'static> = match RecordLayout::new(&ROW_FIELDS, ROW_STRIDE) {
+const ROW_LAYOUT: PosternLayout = PosternLayout::new(
+    &ROW_FIELDS,
+    &postern_fields(ROW_FIELDS, MAXIMUM_SPEED),
+    ROW_STRIDE,
+);
+const ROW_SCORE_FIELDS: [RecordField; 17] = packed_fields(ROW_SCORE_SPANS);
+const ROW_SCORE_STRIDE: usize = packed_stride(ROW_SCORE_SPANS);
+const ROW_SCORE_LAYOUT: PosternLayout = PosternLayout::new(
+    &ROW_SCORE_FIELDS,
+    &postern_fields(ROW_SCORE_FIELDS, MAXIMUM_SPEED),
+    ROW_SCORE_STRIDE,
+);
+const POOL_SPANS: [(usize, usize); 1] = [(0, cair_wing_pool::SIZE)];
+const POOL_FIELDS: [RecordField; 1] = packed_fields(POOL_SPANS);
+const POOL_LAYOUT: RecordLayout<'static> = match RecordLayout::new(&POOL_FIELDS, cair_wing_pool::SIZE)
+{
     Some(layout) => layout,
-    None => panic!("air wing row layout"),
+    None => panic!("air wing pool layout"),
 };
 
 #[cfg(test)]
@@ -739,6 +946,7 @@ enum Step {
     Wing {
         wing: usize,
         pool: usize,
+        pool_definition: Option<usize>,
         owner: u32,
         owner_pointer: usize,
         owner_slot: u32,
@@ -814,7 +1022,11 @@ fn walk_projected(
     let reader = Reader {
         memory,
         base,
+        expected_primary: engine_sites::at(base, VTABLE_RVA),
+        expected_secondary: engine_sites::at(base, SECONDARY_VTABLE_RVA),
         regions: RegionMemo::new(),
+        groups: GroupMemo::new(),
+        resolver: std::cell::RefCell::new(creference_registry::ScopedResolver::new(base)),
     };
     let mut queue = Queue {
         steps: [Step::Owner {
@@ -834,66 +1046,68 @@ fn walk_projected(
                     wings += 1;
                 }
             }
-            let mut records = [0_u8; ROW_BATCH * ROW_STRIDE];
-            let mut gathered: Option<(usize, usize)> = None;
+            let mut records = [0_u8; ROW_BATCH * ROW_SCORE_STRIDE];
+            let mut gathered: Option<(usize, usize, bool)> = None;
             let mut index = 0;
             for step in steps {
-                let (wing, pool, owner, owner_pointer, owner_slot, ordinal, air_base) = match *step
-                {
-                    Step::Owner { slot, entry } => {
-                        owner_visit(slot, entry);
-                        continue;
-                    }
-                    Step::Pool {
-                        wings: count,
-                        air_base,
-                    } => {
-                        let required = map
-                            .len
-                            .checked_add(count as usize)
-                            .ok_or("air wing roster demand overflow")?;
-                        output.ensure(required)?;
-                        map.capacity = output.len();
-                        if let (Some(source), Some(sources)) = (&mut source, &mut sources) {
-                            let required = source
+                let (wing, pool, pool_definition, owner, owner_pointer, owner_slot, ordinal, air_base) =
+                    match *step {
+                        Step::Owner { slot, entry } => {
+                            owner_visit(slot, entry);
+                            continue;
+                        }
+                        Step::Pool {
+                            wings: count,
+                            air_base,
+                        } => {
+                            let required = map
                                 .len
                                 .checked_add(count as usize)
-                                .ok_or("air wing source demand overflow")?;
-                            sources.ensure(required)?;
-                            source.capacity = sources.len();
+                                .ok_or("air wing roster demand overflow")?;
+                            output.ensure(required)?;
+                            map.capacity = output.len();
+                            if let (Some(source), Some(sources)) = (&mut source, &mut sources) {
+                                let required = source
+                                    .len
+                                    .checked_add(count as usize)
+                                    .ok_or("air wing source demand overflow")?;
+                                sources.ensure(required)?;
+                                source.capacity = sources.len();
+                            }
+                            if let Err(reason) = air_base {
+                                map.fail(reason);
+                                if let Some(source) = &mut source {
+                                    source.fail(reason);
+                                }
+                                if let Some(naval) = &mut naval {
+                                    naval.fail(reason);
+                                }
+                                if score.is_none() {
+                                    return Err(reason);
+                                }
+                            }
+                            continue;
                         }
-                        if let Err(reason) = air_base {
-                            map.fail(reason);
-                            if let Some(source) = &mut source {
-                                source.fail(reason);
-                            }
-                            if let Some(naval) = &mut naval {
-                                naval.fail(reason);
-                            }
-                            if score.is_none() {
-                                return Err(reason);
-                            }
-                        }
-                        continue;
-                    }
-                    Step::Wing {
-                        wing,
-                        pool,
-                        owner,
-                        owner_pointer,
-                        owner_slot,
-                        ordinal,
-                        air_base,
-                    } => (
-                        wing,
-                        pool,
-                        owner,
-                        owner_pointer,
-                        owner_slot,
-                        ordinal,
-                        air_base,
-                    ),
-                };
+                        Step::Wing {
+                            wing,
+                            pool,
+                            pool_definition,
+                            owner,
+                            owner_pointer,
+                            owner_slot,
+                            ordinal,
+                            air_base,
+                        } => (
+                            wing,
+                            pool,
+                            pool_definition,
+                            owner,
+                            owner_pointer,
+                            owner_slot,
+                            ordinal,
+                            air_base,
+                        ),
+                    };
                 let queued = index;
                 index += 1;
                 let map_needs = map.needs_row();
@@ -920,22 +1134,33 @@ fn walk_projected(
                 }
                 let details = map_needs || source_needs || naval_needs;
                 if details || score_needs {
-                    let (first, rows) = *gathered.get_or_insert_with(|| {
+                    let (first, rows, with_score) = *gathered.get_or_insert_with(|| {
                         let wanted = wings - queued;
+                        let with_score = score.is_some();
+                        let (layout, fields_len, stride) = if with_score {
+                            (ROW_SCORE_LAYOUT.current(), ROW_SCORE_FIELDS.len(), ROW_SCORE_STRIDE)
+                        } else {
+                            (ROW_LAYOUT.current(), ROW_FIELDS.len(), ROW_STRIDE)
+                        };
                         let completed = memory.copy_records(
                             RecordSources::Pointers(&pointers[queued..wings]),
-                            &ROW_LAYOUT,
-                            &mut records[..wanted * ROW_STRIDE],
+                            layout,
+                            &mut records[..wanted * stride],
                         );
-                        let rows = completed / ROW_FIELDS.len();
+                        let rows = completed / fields_len;
                         if rows < wanted {
                             fallback();
                         }
-                        (queued, rows)
+                        (queued, rows, with_score)
                     });
                     let fields = if queued - first < rows {
-                        let at = (queued - first) * ROW_STRIDE;
-                        RowFields::gathered(&records[at..at + ROW_STRIDE])
+                        let stride = if with_score {
+                            ROW_SCORE_STRIDE
+                        } else {
+                            ROW_STRIDE
+                        };
+                        let at = (queued - first) * stride;
+                        RowFields::gathered(&records[at..at + stride], with_score)
                     } else {
                         hint_wing(memory, wing);
                         reader.row_fields(wing, details)
@@ -977,6 +1202,8 @@ fn walk_projected(
                                     cumulative: fields.cumulative,
                                     group_handle: fields.group_handle,
                                     replacement_setting: fields.replacement_setting,
+                                    pool_definition,
+                                    raid_reference_raw: fields.raid_reference_raw,
                                 },
                             );
                             if map_needs {
@@ -1065,18 +1292,153 @@ fn walk_projected(
                 }
                 return Err("strategic air manager has no country slots");
             }
-            for slot in slots.start..slots.end.min(owners.count) {
-                let owner_pointer = reader.element(owners, slot)?;
+            let pool_vtable =
+                engine_sites::at(base, cair_wing_pool::VTABLE_RVA).map(|at| at as u64);
+            let air_vtable =
+                engine_sites::at(base, cstrategic_air::VTABLE_RVA).map(|at| at as u64);
+            let mut pool_buf = [0_u8; cair_wing_pool::SIZE];
+            let mut pool_ptrs = [0_u8; ROW_BATCH * 8];
+            let mut pool_addrs = [0_usize; ROW_BATCH];
+            let mut pool_batch_buf = [0_u8; ROW_BATCH * cair_wing_pool::SIZE];
+            let mut words = [0_u8; ROW_BATCH * 8];
+            const AIR_HEADER_STRIDE: usize = 28;
+            const AIR_HEADER_FIELDS: [RecordField; 3] = [
+                RecordField {
+                    source_offset: 0,
+                    destination_offset: 0,
+                    len: 8,
+                },
+                RecordField {
+                    source_offset: cstrategic_air::COUNTRY,
+                    destination_offset: 8,
+                    len: 4,
+                },
+                RecordField {
+                    source_offset: cstrategic_air::POOLS,
+                    destination_offset: 12,
+                    len: 16,
+                },
+            ];
+            const AIR_HEADER_LAYOUT: RecordLayout<'static> =
+                RecordLayout::new(&AIR_HEADER_FIELDS, AIR_HEADER_STRIDE)
+                    .expect("valid strategic air header layout");
+            let mut owner_ptrs_raw = [0_u8; ROW_BATCH * 8];
+            let mut owner_addrs = [0_usize; ROW_BATCH];
+            let mut owner_hdr_idx = [usize::MAX; ROW_BATCH];
+            let mut owner_hdr_buf = [0_u8; ROW_BATCH * AIR_HEADER_STRIDE];
+            let mut owner_hdr_copied = 0_usize;
+            let mut owner_batch_start = u32::MAX;
+            let mut owner_batch_len = 0_u32;
+            let end_slot = slots.end.min(owners.count);
+            for slot in slots.start..end_slot {
+                if slot < owner_batch_start
+                    || slot >= owner_batch_start.saturating_add(owner_batch_len)
+                {
+                    let run = (end_slot - slot).min(ROW_BATCH as u32);
+                    if owners
+                        .element(slot, 8)
+                        .is_some_and(|at| memory.copy(at, &mut owner_ptrs_raw[..run as usize * 8]))
+                    {
+                        owner_batch_start = slot;
+                        owner_batch_len = run;
+                        owner_hdr_copied = 0;
+                        if air_vtable.is_some() {
+                            let mut non_null = 0usize;
+                            for i in 0..run as usize {
+                                let ptr = usize::try_from(u64::from_le_bytes(
+                                    owner_ptrs_raw[i * 8..i * 8 + 8].try_into().unwrap(),
+                                ))
+                                .unwrap_or(0);
+                                if ptr != 0 {
+                                    owner_hdr_idx[i] = non_null;
+                                    owner_addrs[non_null] = ptr;
+                                    non_null += 1;
+                                } else {
+                                    owner_hdr_idx[i] = usize::MAX;
+                                }
+                            }
+                            if non_null > 0 {
+                                owner_hdr_copied = memory.copy_records(
+                                    RecordSources::Pointers(&owner_addrs[..non_null]),
+                                    &AIR_HEADER_LAYOUT,
+                                    &mut owner_hdr_buf[..non_null * AIR_HEADER_STRIDE],
+                                ) / AIR_HEADER_FIELDS.len();
+                            }
+                        }
+                    } else {
+                        owner_batch_start = u32::MAX;
+                        owner_batch_len = 0;
+                        owner_hdr_copied = 0;
+                    }
+                }
+                let owner_pointer = if owner_batch_len != 0 {
+                    let off = (slot - owner_batch_start) as usize * 8;
+                    usize::try_from(u64::from_le_bytes(
+                        owner_ptrs_raw[off..off + 8].try_into().unwrap(),
+                    ))
+                    .map_err(|_| "air wing roster pointer unreadable or address overflow")?
+                } else {
+                    reader.element(owners, slot)?
+                };
                 if owner_pointer == 0 {
                     queue!(Step::Owner { slot, entry: None });
                     continue;
                 }
-                reader.vtable(
-                    owner_pointer,
-                    cstrategic_air::VTABLE_RVA,
-                    "strategic air country vtable mismatch",
-                )?;
-                let owner = reader.field::<u32>(owner_pointer, cstrategic_air::COUNTRY)?;
+                let batched_hdr = (owner_batch_len != 0)
+                    .then(|| owner_hdr_idx[(slot - owner_batch_start) as usize])
+                    .filter(|&idx| idx < owner_hdr_copied);
+                let (owner, pools) = if let (Some(expected_air), Some(hdr_idx)) =
+                    (air_vtable, batched_hdr)
+                {
+                    let rec = &owner_hdr_buf
+                        [hdr_idx * AIR_HEADER_STRIDE..(hdr_idx + 1) * AIR_HEADER_STRIDE];
+                    if u64::from_le_bytes(rec[0..8].try_into().unwrap()) != expected_air {
+                        return Err("strategic air country vtable mismatch");
+                    }
+                    let owner = u32::from_le_bytes(rec[8..12].try_into().unwrap());
+                    let pools = Array::from_header(rec[12..28].try_into().unwrap(), 8)
+                        .ok_or("air wing roster unreadable or invalid")?;
+                    (owner, pools)
+                } else if let (Some(expected_air), Some(country_at), Some(pools_at)) = (
+                    air_vtable,
+                    owner_pointer.checked_add(cstrategic_air::COUNTRY),
+                    owner_pointer.checked_add(cstrategic_air::POOLS),
+                ) {
+                    let mut vt_bytes = [0_u8; 8];
+                    let mut owner_bytes = [0_u8; 4];
+                    let mut pools_bytes = [0_u8; 16];
+                    if memory.copy_scattered(
+                        [owner_pointer, country_at, pools_at],
+                        &mut [&mut vt_bytes[..], &mut owner_bytes[..], &mut pools_bytes[..]],
+                    ) == 3
+                    {
+                        if u64::from_le_bytes(vt_bytes) != expected_air {
+                            return Err("strategic air country vtable mismatch");
+                        }
+                        let owner = u32::from_le_bytes(owner_bytes);
+                        let pools = Array::from_header(pools_bytes, 8)
+                            .ok_or("air wing roster unreadable or invalid")?;
+                        (owner, pools)
+                    } else {
+                        reader.vtable(
+                            owner_pointer,
+                            cstrategic_air::VTABLE_RVA,
+                            "strategic air country vtable mismatch",
+                        )?;
+                        let owner = reader.field::<u32>(owner_pointer, cstrategic_air::COUNTRY)?;
+                        let pools = reader.array(owner_pointer, cstrategic_air::POOLS)?;
+                        (owner, pools)
+                    }
+                } else {
+                    reader.vtable(
+                        owner_pointer,
+                        cstrategic_air::VTABLE_RVA,
+                        "strategic air country vtable mismatch",
+                    )?;
+                    let owner = reader.field::<u32>(owner_pointer, cstrategic_air::COUNTRY)?;
+                    let pools = reader.array(owner_pointer, cstrategic_air::POOLS)?;
+                    (owner, pools)
+                };
                 let owner_country = if slot == 0 && scored {
                     let country = crate::game_score_inputs::read_slot_zero(
                         memory,
@@ -1099,20 +1461,122 @@ fn walk_projected(
                     slot,
                     entry: Some(owner_pointer),
                 });
-                let pools = reader.array(owner_pointer, cstrategic_air::POOLS)?;
                 let mut pool_ordinal = 0_u32;
+                let mut pool_batch_start = u32::MAX;
+                let mut pool_batch_len = 0_u32;
+                let mut pool_batch_copied = 0_usize;
                 for pool_index in 0..pools.count {
-                    let pool = reader.element(pools, pool_index)?;
-                    reader.vtable(
-                        pool,
-                        cair_wing_pool::VTABLE_RVA,
-                        "air wing pool vtable mismatch",
-                    )?;
-                    if reader.pointer(pool, cair_wing_pool::OWNER)? != owner_pointer {
-                        return Err("air wing pool owner differs from roster");
+                    if pool_index < pool_batch_start
+                        || pool_index >= pool_batch_start.saturating_add(pool_batch_len)
+                    {
+                        let run = (pools.count - pool_index).min(ROW_BATCH as u32);
+                        let slice = &mut pool_ptrs[..run as usize * 8];
+                        if pools
+                            .element(pool_index, 8)
+                            .is_some_and(|at| memory.copy(at, slice))
+                        {
+                            pool_batch_start = pool_index;
+                            pool_batch_len = run;
+                            let mut all_valid = true;
+                            for i in 0..run as usize {
+                                let raw = u64::from_le_bytes(
+                                    pool_ptrs[i * 8..i * 8 + 8].try_into().unwrap(),
+                                );
+                                match usize::try_from(raw) {
+                                    Ok(addr) if addr != 0 => pool_addrs[i] = addr,
+                                    _ => {
+                                        all_valid = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            pool_batch_copied = if all_valid && pool_vtable.is_some() {
+                                memory.copy_records(
+                                    RecordSources::Pointers(&pool_addrs[..run as usize]),
+                                    &POOL_LAYOUT,
+                                    &mut pool_batch_buf[..run as usize * cair_wing_pool::SIZE],
+                                )
+                            } else {
+                                0
+                            };
+                        } else {
+                            pool_batch_start = u32::MAX;
+                            pool_batch_len = 0;
+                            pool_batch_copied = 0;
+                        }
                     }
-                    let wings = reader.array(pool, cair_wing_pool::WINGS)?;
-                    let air_base = reader.field::<u64>(pool, cair_wing_pool::AIR_BASE_REFERENCE);
+                    let batch_idx = if pool_index >= pool_batch_start
+                        && pool_index < pool_batch_start.saturating_add(pool_batch_len)
+                    {
+                        Some((pool_index - pool_batch_start) as usize)
+                    } else {
+                        None
+                    };
+                    let pool = if let Some(idx) = batch_idx {
+                        usize::try_from(u64::from_le_bytes(
+                            pool_ptrs[idx * 8..idx * 8 + 8].try_into().unwrap(),
+                        ))
+                        .map_err(|_| "air wing pointer address overflow")?
+                    } else {
+                        reader.element(pools, pool_index)?
+                    };
+                    let pooled_slice = batch_idx
+                        .filter(|&idx| idx < pool_batch_copied)
+                        .map(|idx| {
+                            &pool_batch_buf
+                                [idx * cair_wing_pool::SIZE..(idx + 1) * cair_wing_pool::SIZE]
+                        });
+                    let (wings, air_base, pool_definition) = if let Some(expected_vtable) = pool_vtable
+                        && let Some(bytes) = pooled_slice.or_else(|| {
+                            memory.copy(pool, &mut pool_buf).then_some(&pool_buf[..])
+                        })
+                    {
+                        let vtable = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
+                        if vtable != expected_vtable {
+                            return Err("air wing pool vtable mismatch");
+                        }
+                        let owner_word = u64::from_le_bytes(
+                            bytes[cair_wing_pool::OWNER..cair_wing_pool::OWNER + 8]
+                                .try_into()
+                                .unwrap(),
+                        );
+                        let pool_owner = usize::try_from(owner_word)
+                            .map_err(|_| "air wing pointer address overflow")?;
+                        if pool_owner != owner_pointer {
+                            return Err("air wing pool owner differs from roster");
+                        }
+                        let header: [u8; 16] = bytes
+                            [cair_wing_pool::WINGS..cair_wing_pool::WINGS + 16]
+                            .try_into()
+                            .unwrap();
+                        let wings = Array::from_header(header, 8)
+                            .ok_or("air wing roster unreadable or invalid")?;
+                        let air_base = Ok(u64::from_le_bytes(
+                            bytes[cair_wing_pool::AIR_BASE_REFERENCE
+                                ..cair_wing_pool::AIR_BASE_REFERENCE + 8]
+                                .try_into()
+                                .unwrap(),
+                        ));
+                        let def_word = u64::from_le_bytes(
+                            bytes[cair_wing_pool::DEFINITION..cair_wing_pool::DEFINITION + 8]
+                                .try_into()
+                                .unwrap(),
+                        );
+                        (wings, air_base, usize::try_from(def_word).ok())
+                    } else {
+                        reader.vtable(
+                            pool,
+                            cair_wing_pool::VTABLE_RVA,
+                            "air wing pool vtable mismatch",
+                        )?;
+                        if reader.pointer(pool, cair_wing_pool::OWNER)? != owner_pointer {
+                            return Err("air wing pool owner differs from roster");
+                        }
+                        let wings = reader.array(pool, cair_wing_pool::WINGS)?;
+                        let air_base =
+                            reader.field::<u64>(pool, cair_wing_pool::AIR_BASE_REFERENCE);
+                        (wings, air_base, None)
+                    };
                     queue!(Step::Pool {
                         wings: wings.count,
                         air_base,
@@ -1125,7 +1589,6 @@ fn walk_projected(
                     let mut next = 0_u32;
                     while next < wings.count {
                         let run = (wings.count - next).min(ROW_BATCH as u32);
-                        let mut words = [0_u8; ROW_BATCH * 8];
                         let words = &mut words[..run as usize * 8];
                         let copied = wings
                             .element(next, 8)
@@ -1155,6 +1618,7 @@ fn walk_projected(
                             queue!(Step::Wing {
                                 wing,
                                 pool,
+                                pool_definition,
                                 owner,
                                 owner_pointer: owner_country.pointer,
                                 owner_slot,
@@ -1210,8 +1674,8 @@ fn hint_wing(memory: &impl Memory, wing: usize) {
         (0, MISSION + air_mission::REGION + 8),
         (ACE_REFERENCE, 8),
         (BASE_RANGE, 8),
-        (BASE_FUEL, 8),
-        (NAME, replacement::SETTING + 1 - NAME),
+        (after_strength(BASE_FUEL), 8),
+        (after_strength(NAME), replacement::SETTING + 1 - NAME),
     ] {
         memory.prefetch(wing.wrapping_add(offset), len);
     }
@@ -1240,45 +1704,56 @@ struct RowFields {
     cumulative: Option<(i32, i64)>,
     group_handle: Option<u64>,
     replacement_setting: Option<u8>,
+    score_stat: Option<(i8, [u8; 16], i64)>,
+    strategic_bombing: Option<(i8, [u8; 16], i64)>,
+    raid_reference_raw: Option<u64>,
 }
 
 impl RowFields {
-    fn gathered(record: &[u8]) -> Self {
-        fn take<const N: usize>(record: &[u8], field: usize) -> [u8; N] {
-            let at = ROW_FIELDS[field].destination_offset;
-            record[at..at + N].try_into().unwrap()
-        }
-        let planes_block: [u8; 8] = take(record, 4);
-        let mission_block: [u8; 56] = take(record, 5);
-        let effective_aircraft: [u8; 4] = take(record, 6);
-        let base_fuel: [u8; 8] = take(record, 11);
-        let country_block: [u8; 9] = take(record, 14);
+    fn gathered(record: &[u8], with_score: bool) -> Self {
+        let fields = if with_score {
+            &ROW_SCORE_FIELDS
+        } else {
+            &ROW_FIELDS
+        };
+        let take = |field: usize| {
+            let at = fields[field].destination_offset;
+            let len = fields[field].len;
+            &record[at..at + len]
+        };
+        let planes_block = take(4);
+        let mission_block = take(5);
+        let effective_aircraft = take(6);
+        let range_and_default = take(10);
+        let base_fuel = take(11);
+        let mission_stats = take(12);
+        let country_block = take(15);
         Self {
             completed: MANDATORY_FIELDS,
-            primary: take(record, 0),
-            secondary_and_handle: take(record, 1),
-            pool: take(record, 2),
+            primary: take(0).try_into().unwrap(),
+            secondary_and_handle: take(1).try_into().unwrap(),
+            pool: take(2).try_into().unwrap(),
             planes: planes_block[..4].try_into().unwrap(),
-            base_override: take(record, 3),
+            base_override: take(3).try_into().unwrap(),
             mask: mission_block[16..20].try_into().unwrap(),
             region: mission_block[48..56].try_into().unwrap(),
             active: [mission_block[32]],
-            veto: take(record, 7),
-            eligibility: take(record, 8),
+            veto: take(7).try_into().unwrap(),
+            eligibility: take(8).try_into().unwrap(),
             country_override: country_block[..4].try_into().unwrap(),
-            base_range: take(record, 10),
-            ace: take(record, 9),
-            group: take(record, 13),
-            name: Some(take(record, 12)),
+            base_range: range_and_default[..8].try_into().unwrap(),
+            ace: take(9).try_into().unwrap(),
+            group: take(14).try_into().unwrap(),
+            name: Some(take(13).try_into().unwrap()),
             crew: Some([
                 i32::from_le_bytes(planes_block[4..8].try_into().unwrap()),
                 i32::from_le_bytes(country_block[4..8].try_into().unwrap()),
             ]),
             fuel: Some(fuel_inputs::Gathered {
-                base_fuel: i64::from_le_bytes(base_fuel),
+                base_fuel: i64::from_le_bytes(base_fuel.try_into().unwrap()),
                 mission_vtable: u64::from_le_bytes(mission_block[..8].try_into().unwrap()),
                 current_type: i32::from_le_bytes(mission_block[20..24].try_into().unwrap()),
-                effective_aircraft: i32::from_le_bytes(effective_aircraft),
+                effective_aircraft: i32::from_le_bytes(effective_aircraft.try_into().unwrap()),
                 context_mode: mission_block[24],
                 wing_backlink: u64::from_le_bytes(mission_block[40..48].try_into().unwrap()),
                 capacity_class: i32::from_le_bytes(mission_block[28..32].try_into().unwrap()),
@@ -1286,6 +1761,19 @@ impl RowFields {
             cumulative: None,
             group_handle: None,
             replacement_setting: Some(country_block[8]),
+            score_stat: with_score.then(|| {
+                (
+                    mission_stats[24] as i8,
+                    mission_stats[..16].try_into().unwrap(),
+                    i64::from_le_bytes(range_and_default[40..48].try_into().unwrap()),
+                )
+            }),
+            strategic_bombing: Some((
+                mission_stats[27] as i8,
+                mission_stats[..16].try_into().unwrap(),
+                i64::from_le_bytes(range_and_default[32..40].try_into().unwrap()),
+            )),
+            raid_reference_raw: Some(u64::from_le_bytes(take(16).try_into().unwrap())),
         }
     }
 }
@@ -1293,7 +1781,38 @@ impl RowFields {
 struct Reader<'a, M> {
     memory: &'a M,
     base: usize,
+    expected_primary: Option<usize>,
+    expected_secondary: Option<usize>,
     regions: RegionMemo,
+    groups: GroupMemo,
+    resolver: std::cell::RefCell<creference_registry::ScopedResolver>,
+}
+
+struct GroupMemo {
+    cells: [std::cell::Cell<(usize, Option<u64>)>; GroupMemo::CELLS],
+}
+
+impl GroupMemo {
+    const CELLS: usize = 256;
+
+    fn new() -> Self {
+        Self {
+            cells: std::array::from_fn(|_| std::cell::Cell::new((0, None))),
+        }
+    }
+
+    fn slot(pointer: usize) -> usize {
+        ((pointer >> 4) ^ (pointer >> 12)) & (Self::CELLS - 1)
+    }
+
+    fn get(&self, pointer: usize) -> Option<Option<u64>> {
+        let (cached, value) = self.cells[Self::slot(pointer)].get();
+        (cached == pointer).then_some(value)
+    }
+
+    fn set(&self, pointer: usize, value: Option<u64>) {
+        self.cells[Self::slot(pointer)].set((pointer, value));
+    }
 }
 
 struct RegionMemo {
@@ -1379,10 +1898,10 @@ impl<M: Memory> Reader<'_, M> {
                 MISSION + air_mission::ACTIVE,
                 ELIGIBILITY_VETO,
                 ELIGIBILITY_COUNTER,
-                COUNTRY_OVERRIDE,
+                after_strength(COUNTRY_OVERRIDE),
                 BASE_RANGE,
                 ACE_REFERENCE,
-                ATTACHED_ORDERS_GROUP,
+                after_strength(ATTACHED_ORDERS_GROUP),
             ]
             .map(|offset| pointer.checked_add(offset).unwrap_or(0)),
             &mut [
@@ -1442,12 +1961,13 @@ impl<M: Memory> Reader<'_, M> {
             cumulative: _,
             group_handle: _,
             replacement_setting: _,
+            score_stat,
+            strategic_bombing,
+            raid_reference_raw: _,
         } = *fields;
         let leaf = (|| {
-            let expected_primary =
-                engine_sites::at(self.base, VTABLE_RVA).ok_or("module address overflow")?;
-            let expected_secondary = engine_sites::at(self.base, SECONDARY_VTABLE_RVA)
-                .ok_or("module address overflow")?;
+            let expected_primary = self.expected_primary.ok_or("module address overflow")?;
+            let expected_secondary = self.expected_secondary.ok_or("module address overflow")?;
             if completed == 0 || u64::from_le_bytes(primary) != expected_primary as u64 {
                 return Err("air wing primary vtable mismatch");
             }
@@ -1474,6 +1994,7 @@ impl<M: Memory> Reader<'_, M> {
                 } else {
                     Err("game score air-wing plane count unreadable")
                 },
+                score_stat,
             })
         })();
         score_visit(leaf);
@@ -1513,12 +2034,24 @@ impl<M: Memory> Reader<'_, M> {
         } else {
             match usize::try_from(u64::from_le_bytes(group)) {
                 Ok(0) => Some(0),
-                Ok(group) => corders_group::plan_pointer_handle(self.memory, self.base, group)
-                    .ok()
-                    .filter(|&handle| {
-                        creference_registry::resolve(self.memory, self.base, handle)
-                            == Ok(Some(group))
-                    }),
+                Ok(group) => {
+                    if let Some(cached) = self.groups.get(group) {
+                        cached
+                    } else {
+                        let resolved = corders_group::plan_pointer_handle(
+                            self.memory,
+                            self.base,
+                            group,
+                        )
+                        .ok()
+                        .filter(|&handle| {
+                            self.resolver.borrow_mut().resolve(self.memory, handle)
+                                == Ok(Some(group))
+                        });
+                        self.groups.set(group, resolved);
+                        resolved
+                    }
+                }
                 Err(_) => None,
             }
         };
@@ -1552,7 +2085,22 @@ impl<M: Memory> Reader<'_, M> {
             map_flags: None,
             fuel_inputs: None,
             strategic_bombing_raw: (mission_mask & 8 != 0 && mission_mask & 0x202 == 0)
-                .then(|| strategic_bombing_stat(self.memory, pointer))
+                .then(|| match strategic_bombing {
+                    Some((-1, _, default)) => Ok(default),
+                    Some((index, raw_header, _)) => {
+                        let header = Array::from_header(raw_header, mission_stat_stride())
+                            .ok_or("strategic bombing mission-stat vector invalid")?;
+                        if index < 0 || index as u32 >= header.count {
+                            return Err("strategic bombing mission index outside vector");
+                        }
+                        let at = header
+                            .element(index as u32, mission_stat_stride())
+                            .and_then(|at| at.checked_add(0x32 * 8))
+                            .ok_or("strategic bombing selected stat address overflow")?;
+                        read(self.memory, at).ok_or("strategic bombing selected stat unreadable")
+                    }
+                    None => strategic_bombing_stat(self.memory, pointer),
+                })
                 .and_then(Result::ok),
         }))
     }
@@ -1560,7 +2108,7 @@ impl<M: Memory> Reader<'_, M> {
 
 pub fn strategic_bombing_stat(memory: &impl Memory, wing: usize) -> Result<i64, &'static str> {
     let collection = wing
-        .checked_add(0x968)
+        .checked_add(after_strength(MISSION_STATS))
         .ok_or("strategic bombing stat address overflow")?;
     let index: i8 = collection
         .checked_add(0x18 + 3)
@@ -1569,13 +2117,13 @@ pub fn strategic_bombing_stat(memory: &impl Memory, wing: usize) -> Result<i64, 
     let at = if index == -1 {
         wing.checked_add(0x390 + 0x32 * 8)
     } else {
-        let header = Array::read(memory, collection, 0x270)
+        let header = Array::read(memory, collection, mission_stat_stride())
             .ok_or("strategic bombing mission-stat vector invalid")?;
         if index < 0 || index as u32 >= header.count {
             return Err("strategic bombing mission index outside vector");
         }
         header
-            .element(index as u32, 0x270)
+            .element(index as u32, mission_stat_stride())
             .and_then(|at| at.checked_add(0x32 * 8))
     }
     .ok_or("strategic bombing selected stat address overflow")?;

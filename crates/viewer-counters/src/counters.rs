@@ -55,6 +55,7 @@ use viewer_counter_kit::Movements;
 use viewer_counter_kit::UiColors;
 use viewer_counter_kit::assign_union;
 use viewer_counter_kit::blend_flag_overlay;
+#[cfg(any(test, feature = "test-support"))]
 use viewer_counter_kit::combat_markers::Gaps;
 use viewer_counter_kit::combat_markers::LandCombatDefines;
 use viewer_counter_kit::combat_markers::LandMarkers;
@@ -158,7 +159,6 @@ use viewer_native_gui::native_windows::NativeWindows as SharedNativeWindows;
 use viewer_native_gui::native_windows::WindowCache;
 use viewer_native_gui::sprites::Batch;
 use viewer_native_gui::sprites::SpriteSheet;
-use viewer_native_gui::sprites::load_sheet;
 use viewer_runtime::memo::Recent;
 use viewer_runtime::unit_handle::Unit;
 use viewer_unit_reads::counter_action;
@@ -201,24 +201,202 @@ impl CounterAssets {
         images: &mut Vec<viewer_gpu::textures::GuiSource>,
         lazy: &Arc<LazyTextures>,
     ) -> io::Result<Self> {
+        Self::load_alongside(
+            shared,
+            (layouts, windows, window_cache),
+            defines,
+            (sprites, registry),
+            (language, map_size, decode),
+            images,
+            lazy,
+            |_, _| Ok(()),
+        )
+        .map(|(counters, ())| counters)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "The content stack, textures, and concurrent image-producing task.")]
+    pub fn load_alongside<R: Send>(
+        shared: &Arc<ResolvedLayers>,
+        (layouts, windows, window_cache): (Layouts, SharedNativeWindows, Arc<WindowCache>),
+        defines: &Defines,
+        (sprites, registry): (&SpriteSet, &Arc<native::resources::Registry>),
+        (language, map_size, decode): (&str, [u32; 2], content_reader_image::native::Decode),
+        images: &mut Vec<viewer_gpu::textures::GuiSource>,
+        lazy: &Arc<LazyTextures>,
+        alongside: impl FnOnce(
+            &mut Vec<viewer_gpu::textures::GuiSource>,
+            std::sync::mpsc::Receiver<Arc<viewer_native_gui::lazy_icons::LazyFlags>>,
+        ) -> io::Result<R> + Send,
+    ) -> io::Result<(Self, R)> {
         let layers: &ResolvedLayers = shared;
         let sheet_names: Vec<&str> = layouts.sprite_names();
-        let decoded: Vec<io::Result<(viewer_gpu::textures::GuiSource, u32, [u32; 2])>> =
-            std::thread::scope(|scope| {
-                sheet_names
-                    .iter()
-                    .map(|name| {
-                        job_priority::spawn_in(scope, || {
-                            viewer_native_gui::sprites::load_deferred_sheet(
-                                shared, sprites, name, decode,
-                            )
-                        })
-                    })
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .map(|handle| handle.join().expect("sheet decoder panicked"))
-                    .collect()
+        let sheet_name_set: BTreeSet<&str> = sheet_names.iter().copied().collect();
+        let format24: Vec<&str> = layouts
+            .land
+            .iter()
+            .flat_map(|land| [&land.group_marker, &land.leader_enroute])
+            .chain(layouts.gun.iter().map(|gun| &gun.group_marker))
+            .map(|child| child.sprite.as_str())
+            .filter(|name| !name.is_empty())
+            .collect();
+        let has_abilities = layouts.abilities.is_some();
+        let (
+            side_result,
+            decoded,
+            (flags, medium_flags, large_flags, overlay_missing),
+            (mut types, type_recipe, type_warnings),
+            (portraits, portrait_warnings),
+            ability_sprites,
+            ability_warnings,
+            early_extra_loaded,
+            (mut gui, gui_images),
+        ) = std::thread::scope(|scope| -> io::Result<_> {
+            let (large_flags_tx, large_flags_rx) = std::sync::mpsc::sync_channel(1);
+            let images_ref = &mut *images;
+            let h_side = content_reader_layers::parallel::spawn(scope, move || {
+                alongside(images_ref, large_flags_rx)
             });
+            let h_sheets = content_reader_layers::parallel::spawn(scope, || {
+                let _s = viewer_runtime::load_record::stage("counters.sheets");
+                content_reader_layers::parallel::map(&sheet_names, |name| {
+                    viewer_native_gui::sprites::load_deferred_sheet(shared, sprites, name, decode)
+                })
+            });
+            let h_flags = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
+                let _s = viewer_runtime::load_record::stage("counters.flags");
+                let small_cell = FlagSet::Small.cell(defines)?;
+                let medium_cell = FlagSet::Medium.cell(defines)?;
+                let normal_cell = FlagSet::Normal.cell(defines)?;
+                let overlay_of = |stack: &ResolvedLayers| {
+                    stack
+                        .read(MEDIUM_FLAG_OVERLAY)
+                        .ok()
+                        .and_then(|bytes| flags::decode(&bytes, medium_cell))
+                };
+                let overlay = overlay_of(layers).or_else(|| {
+                    let overlay = overlay_of(&layers.without_overlays()?)?;
+                    layers.note_overlay_refusal(format!(
+                        "{MEDIUM_FLAG_OVERLAY} (not a {} x {} Targa)",
+                        medium_cell[0], medium_cell[1]
+                    ));
+                    Some(overlay)
+                });
+                let overlay_missing = overlay.is_none().then(|| {
+                    format!(
+                        "{MEDIUM_FLAG_OVERLAY} is missing or not a {} x {} Targa; medium counter flags are drawn without it.",
+                        medium_cell[0], medium_cell[1]
+                    )
+                });
+                let (flags, medium_flags, large_flags) = std::thread::scope(|s| -> io::Result<_> {
+                    let h_small = content_reader_layers::parallel::spawn(s, move || {
+                        flag_set(shared, FlagSet::Small, small_cell, |_| {}, lazy)
+                    });
+                    let h_large = content_reader_layers::parallel::spawn(s, move || -> io::Result<_> {
+                        let large = flag_set(shared, FlagSet::Normal, normal_cell, |_| {}, lazy)?;
+                        let _ = large_flags_tx.send(Arc::clone(&large));
+                        Ok(large)
+                    });
+                    let medium_flags = flag_set(
+                        shared,
+                        FlagSet::Medium,
+                        medium_cell,
+                        move |image| {
+                            if let Some(overlay) = &overlay {
+                                blend_flag_overlay(&mut image.pixels, &overlay.pixels);
+                            }
+                        },
+                        lazy,
+                    )?;
+                    Ok((
+                        content_reader_layers::parallel::join(h_small)?,
+                        medium_flags,
+                        content_reader_layers::parallel::join(h_large)?,
+                    ))
+                })?;
+                Ok((flags, medium_flags, large_flags, overlay_missing))
+            });
+            let h_types = content_reader_layers::parallel::spawn(scope, move || {
+                let _s = viewer_runtime::load_record::stage("counters.types");
+                templates::TypeAtlas::load_deferred(shared, sprites, decode)
+            });
+            let h_portraits = content_reader_layers::parallel::spawn(scope, move || {
+                let _s = viewer_runtime::load_record::stage("counters.portraits");
+                counter_portraits::load(shared, sprites, decode, lazy)
+            });
+            let h_gui_prefetch = {
+                let windows_ref = &windows;
+                content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
+                    let _s = viewer_runtime::load_record::stage("counters.gui_load");
+                    let map_assets = windows_ref.assets(&Default::default());
+                    let mut gui = GuiResources::new(Arc::clone(registry), language.as_bytes(), map_size, decode);
+                    let mut gui_images = Vec::new();
+                    gui.load(layers, &map_assets, &mut gui_images)?;
+                    Ok((gui, gui_images))
+                })
+            };
+            let mut ability_warnings = Vec::new();
+            let ability_sprites = if has_abilities {
+                let _s = viewer_runtime::load_record::stage("counters.abilities");
+                content_reader_abilities::abilities::read(layers).unwrap_or_else(|error| {
+                    ability_warnings.push(format!(
+                        "common/abilities cannot be read ({error}); the counter ability grid is not drawn"
+                    ));
+                    Default::default()
+                })
+            } else {
+                Default::default()
+            };
+            let mut early_extra: Vec<(String, bool)> = Vec::new();
+            let mut seen_extra: BTreeSet<&str> = BTreeSet::new();
+            for name in [
+                counter_order::UNKNOWN_LEADER_PORTRAIT,
+                counter_order::ROCKET_SITE_ICON,
+            ]
+            .into_iter()
+            .chain(format24.iter().copied())
+            {
+                if !sheet_name_set.contains(name) && seen_extra.insert(name) {
+                    early_extra.push((name.to_owned(), false));
+                }
+            }
+            for name in ability_sprites.by_token.values().collect::<BTreeSet<_>>() {
+                if !sheet_name_set.contains(name.as_str()) && seen_extra.insert(name.as_str()) {
+                    early_extra.push((name.clone(), true));
+                }
+            }
+            let early_extra_loaded: Vec<_> = {
+                let _s = viewer_runtime::load_record::stage("counters.extra");
+                content_reader_layers::parallel::map(&early_extra, |(name, is_ability)| {
+                    let res = if name == counter_order::UNKNOWN_LEADER_PORTRAIT {
+                        let mut tmp = Vec::new();
+                        counter_portraits::load_sprite(shared, sprites, name, decode, &mut tmp)
+                            .map(|sheet| (tmp.pop().expect("sprite pushed"), sheet.frames, sheet.size))
+                    } else {
+                        viewer_native_gui::sprites::load_deferred_sheet(
+                            shared, sprites, name, decode,
+                        )
+                    };
+                    (name.clone(), *is_ability, res)
+                })
+            };
+            let side_result = content_reader_layers::parallel::join(h_side)?;
+            let decoded = content_reader_layers::parallel::join(h_sheets);
+            let built_flags = content_reader_layers::parallel::join(h_flags)?;
+            let type_bundle = content_reader_layers::parallel::join(h_types)?;
+            let portrait_bundle = content_reader_layers::parallel::join(h_portraits)?;
+            let gui_bundle = content_reader_layers::parallel::join(h_gui_prefetch)?;
+            Ok((
+                side_result,
+                decoded,
+                built_flags,
+                type_bundle,
+                portrait_bundle,
+                ability_sprites,
+                ability_warnings,
+                early_extra_loaded,
+                gui_bundle,
+            ))
+        })?;
         let mut sheets = BTreeMap::new();
         let mut warnings: Vec<String> = layouts
             .missing
@@ -251,49 +429,6 @@ impl CounterAssets {
                 },
             );
         }
-        let small_cell = FlagSet::Small.cell(defines)?;
-        let medium_cell = FlagSet::Medium.cell(defines)?;
-        let overlay_of = |stack: &ResolvedLayers| {
-            stack
-                .read(MEDIUM_FLAG_OVERLAY)
-                .ok()
-                .and_then(|bytes| flags::decode(&bytes, medium_cell))
-        };
-        let overlay = overlay_of(layers).or_else(|| {
-            let overlay = overlay_of(&layers.without_overlays()?)?;
-            layers.note_overlay_refusal(format!(
-                "{MEDIUM_FLAG_OVERLAY} (not a {} x {} Targa)",
-                medium_cell[0], medium_cell[1]
-            ));
-            Some(overlay)
-        });
-        let overlay_missing = overlay.is_none().then(|| {
-            format!(
-                "{MEDIUM_FLAG_OVERLAY} is missing or not a {} x {} Targa; medium counter flags are drawn without it.",
-                medium_cell[0], medium_cell[1]
-            )
-        });
-        let flags = flag_set(shared, FlagSet::Small, small_cell, |_| {}, lazy)?;
-        let medium_flags = flag_set(
-            shared,
-            FlagSet::Medium,
-            medium_cell,
-            move |image| {
-                if let Some(overlay) = &overlay {
-                    blend_flag_overlay(&mut image.pixels, &overlay.pixels);
-                }
-            },
-            lazy,
-        )?;
-        let large_flags = flag_set(
-            shared,
-            FlagSet::Normal,
-            FlagSet::Normal.cell(defines)?,
-            |_| {},
-            lazy,
-        )?;
-        let (mut types, type_recipe, type_warnings) =
-            templates::TypeAtlas::load_deferred(shared, sprites, decode)?;
         types.texture = images.len();
         let meta = viewer_gpu::textures::GuiMeta {
             width: type_recipe.size[0],
@@ -315,18 +450,17 @@ impl CounterAssets {
         ));
         warnings.extend(type_warnings);
         warnings.extend(overlay_missing);
-        let (portraits, portrait_warnings) =
-            counter_portraits::load(shared, sprites, decode, lazy)?;
         warnings.extend(portrait_warnings);
+        warnings.extend(ability_warnings);
+        warnings.extend(
+            ability_sprites
+                .warnings
+                .iter()
+                .map(|(_, message)| message.clone()),
+        );
         let mut recorded_sheets = BTreeMap::new();
-        let format24 = layouts
-            .land
-            .iter()
-            .flat_map(|land| [&land.group_marker, &land.leader_enroute])
-            .chain(layouts.gun.iter().map(|gun| &gun.group_marker))
-            .map(|child| child.sprite.as_str())
-            .filter(|name| !name.is_empty())
-            .collect::<Vec<_>>();
+        let mut fallback_extra: Vec<(String, bool)> = Vec::new();
+        let mut seen_fallback: BTreeSet<&str> = BTreeSet::new();
         for name in [
             counter_order::UNKNOWN_LEADER_PORTRAIT,
             counter_order::ROCKET_SITE_ICON,
@@ -334,53 +468,72 @@ impl CounterAssets {
         .into_iter()
         .chain(format24)
         {
-            if sheets.contains_key(name) || recorded_sheets.contains_key(name) {
-                continue;
+            if sheet_name_set.contains(name)
+                && !sheets.contains_key(name)
+                && seen_fallback.insert(name)
+            {
+                fallback_extra.push((name.to_owned(), false));
             }
-            let loaded = if name == counter_order::UNKNOWN_LEADER_PORTRAIT {
-                counter_portraits::load_sprite(shared, sprites, name, decode, images)
-            } else {
-                load_sheet(shared, sprites, name, decode, images)
-            };
+        }
+        for name in ability_sprites.by_token.values().collect::<BTreeSet<_>>() {
+            if sheet_name_set.contains(name.as_str())
+                && !sheets.contains_key(name.as_str())
+                && seen_fallback.insert(name.as_str())
+            {
+                fallback_extra.push((name.clone(), true));
+            }
+        }
+        let mut extra_loaded = early_extra_loaded;
+        if !fallback_extra.is_empty() {
+            extra_loaded.extend(content_reader_layers::parallel::map(
+                &fallback_extra,
+                |(name, is_ability)| {
+                    let res = if name == counter_order::UNKNOWN_LEADER_PORTRAIT {
+                        let mut tmp = Vec::new();
+                        counter_portraits::load_sprite(shared, sprites, name, decode, &mut tmp)
+                            .map(|sheet| (tmp.pop().expect("sprite pushed"), sheet.frames, sheet.size))
+                    } else {
+                        viewer_native_gui::sprites::load_deferred_sheet(
+                            shared, sprites, name, decode,
+                        )
+                    };
+                    (name.clone(), *is_ability, res)
+                },
+            ));
+        }
+        for (name, is_ability, loaded) in extra_loaded {
             match loaded {
-                Ok(sheet) => {
-                    recorded_sheets.insert(name.to_owned(), sheet);
+                Ok((texture, frames, size)) => {
+                    let id = images.len();
+                    images.push(texture);
+                    recorded_sheets.insert(
+                        name.clone(),
+                        SpriteSheet {
+                            name,
+                            texture: id,
+                            frames,
+                            size,
+                        },
+                    );
                 }
                 Err(error) => {
-                    warnings.push(format!("{name} is not drawn on recorded counters: {error}"))
+                    if is_ability {
+                        warnings.push(format!(
+                            "ability sprite {name} is not drawn on counters: {error}"
+                        ));
+                    } else {
+                        warnings.push(format!(
+                            "{name} is not drawn on recorded counters: {error}"
+                        ));
+                    }
                 }
             }
         }
-        let ability_sprites = if layouts.abilities.is_some() {
-            content_reader_abilities::abilities::read(layers).unwrap_or_else(|error| {
-                warnings.push(format!(
-                    "common/abilities cannot be read ({error}); the counter ability grid is not drawn"
-                ));
-                Default::default()
-            })
-        } else {
-            Default::default()
-        };
-        warnings.extend(
-            ability_sprites
-                .warnings
-                .iter()
-                .map(|(_, message)| message.clone()),
-        );
-        for name in ability_sprites.by_token.values().collect::<BTreeSet<_>>() {
-            if sheets.contains_key(name) || recorded_sheets.contains_key(name) {
-                continue;
-            }
-            match load_sheet(shared, sprites, name, decode, images) {
-                Ok(sheet) => {
-                    recorded_sheets.insert(name.to_owned(), sheet);
-                }
-                Err(error) => warnings.push(format!(
-                    "ability sprite {name} is not drawn on counters: {error}"
-                )),
-            }
+        {
+            let gui_offset = images.len();
+            images.extend(gui_images);
+            gui.shift_texture_ids(gui_offset);
         }
-        let gui = GuiResources::new(Arc::clone(registry), language.as_bytes(), map_size, decode);
         let land_action = layouts.land.as_ref().ok().map(|layout| {
             ActionContent::load(
                 &layout.action,
@@ -395,26 +548,29 @@ impl CounterAssets {
                 sheets.get(&layout.action.sprite),
             )
         });
-        Ok(Self(CounterArt {
-            layouts,
-            air_sortie_defines: viewer_unit_reads::air_sortie_defines::load_defines(defines)
-                .map_err(|e| e.to_string()),
-            windows,
-            sheets,
-            land_action,
-            gun_action,
-            gui,
-            gui_assets: Default::default(),
-            flags,
-            medium_flags,
-            large_flags,
-            window_cache,
-            types,
-            portraits,
-            recorded_sheets,
-            ability_sprites: Arc::new(ability_sprites),
-            warnings,
-        }))
+        Ok((
+            Self(CounterArt {
+                layouts,
+                air_sortie_defines: viewer_unit_reads::air_sortie_defines::load_defines(defines)
+                    .map_err(|e| e.to_string()),
+                windows,
+                sheets,
+                land_action,
+                gun_action,
+                gui,
+                gui_assets: Default::default(),
+                flags,
+                medium_flags,
+                large_flags,
+                window_cache,
+                types,
+                portraits,
+                recorded_sheets,
+                ability_sprites: Arc::new(ability_sprites),
+                warnings,
+            }),
+            side_result,
+        ))
     }
 }
 
@@ -460,94 +616,116 @@ impl CounterContent {
         defines: &content_reader_defines::defines::Defines,
         regions: &BTreeMap<u32, regions::StrategicRegion>,
     ) -> io::Result<Self> {
-        let stacks = match products {
-            Some(products) => products.anchors(layers)?,
-            None => StackAnchors::read(layers)?,
-        };
-        let anchors = stacks.positions;
-        let stack_scales = stacks.scales;
-        let mut ports = BTreeMap::new();
-        let definitions = content_reader_key_names::buildings::read(layers)?;
-        let port_slots = port_slot_names(&definitions);
         let provinces = ProvinceMap {
             width: map.width,
             height: map.height,
             ids: &map.province_ids,
         };
-        let building_slots = positions::read_buildings(layers)?;
-        let (states, _) = content_reader_states::states::read(layers, defines, &map.definitions)?;
-        let roster = artwork.descriptor_roster()?;
-        let admit = |spawn: &content_reader_key_names::buildings::SpawnPoint,
-                     slot: &content_reader_map::positions::BuildingPosition,
-                     province: Option<u32>| {
-            viewer_foundation::building_facts::admit_slot(
-                spawn,
-                slot,
-                province,
-                map,
-                states.definitions(),
-                &roster,
-            )
-        };
-        let sites = SiteSlots::build(
-            &building_slots,
-            &definitions,
-            |x, z| provinces.at(x, z),
-            |spawn, slot, province| admit(spawn, slot, province) == SlotAdmission::Admitted,
-        );
-        let site_icons = Arc::new(
-            [
-                building_facts::AIR_BASE,
-                building_facts::ROCKET_SITE,
-                building_facts::GUN_EMPLACEMENT,
-                building_facts::RADAR,
-            ]
-            .map(|kind| sites.site_icons(kind).clone()),
-        );
-        let air_base_first_provinces = Arc::new(sites.first_provinces().clone());
-        let building_icons = BuildingIconContent::load(
-            &definitions,
-            &building_slots,
-            &provinces,
-            admit,
-            BuildingIconContent::offsets(defines)?,
-        );
-        for building in building_slots {
-            if let Some(Slot::Bucket(slot)) = definitions.slot(&building.kind)
-                && port_slots.contains(slot.name.as_str())
-                && let Some(province) = provinces.at(building.x, building.z)
-            {
-                ports
-                    .entry(province)
-                    .or_insert([building.x, building.y, building.z]);
-            }
-        }
-        let mut region_of = BTreeMap::new();
-        let mut region_provinces = BTreeMap::new();
-        for (&id, region) in regions {
-            let mut members: Vec<u32> = Vec::with_capacity(region.provinces.len());
-            for &province in &region.provinces {
-                region_of.insert(province, id);
-                if map.definitions.contains_key(&province) && !members.contains(&province) {
-                    members.push(province);
+        let offsets = BuildingIconContent::offsets(defines)?;
+        let geo_key = counter_geo_cache_key(layers, artwork, [map.width, map.height], offsets);
+        let (
+            geo,
+            (region_of, region_provinces),
+            (terrain_content, wing_types, attrition, mission_content),
+            (fog, subunit_tokens),
+        ) = std::thread::scope(|scope| -> io::Result<_> {
+            let h_geo = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
+                let _s = viewer_runtime::load_record::stage("counters.geo");
+                layers.retained_product("counter-geo-v3", 1, &geo_key.0, |layers| {
+                    let wire = layers.cached_serde(
+                        "counters",
+                        "geo",
+                        COUNTER_GEO_CACHE_VERSION,
+                        geo_key,
+                        |layers| {
+                            let built = build_counter_geo(
+                                products, layers, artwork, map, defines, &provinces, offsets,
+                            )?;
+                            Ok(CounterGeoWire::from_cache(&built))
+                        },
+                    )?;
+                    Ok(wire.into_cache())
+                })
+            });
+            let h_regions = content_reader_layers::parallel::spawn(scope, move || {
+                let mut region_of = BTreeMap::new();
+                let mut region_provinces = BTreeMap::new();
+                for (&id, region) in regions {
+                    let mut members: Vec<u32> = Vec::with_capacity(region.provinces.len());
+                    for &province in &region.provinces {
+                        region_of.insert(province, id);
+                        if map.definitions.contains_key(&province) && !members.contains(&province) {
+                            members.push(province);
+                        }
+                    }
+                    region_provinces.insert(id, members);
                 }
-            }
-            region_provinces.insert(id, members);
-        }
-        let (terrain, default_map) = content_reader_key_names::terrain::read(layers)?;
-        let wing_types = content_reader_key_names::unit_leader::sub_units(layers)
-            .map(Arc::new)
-            .map_err(|error| error.to_string());
-        let attrition = viewer_unit_reads::counter_attrition::Content::read(
-            defines,
-            &terrain,
-            wing_types.clone(),
-        )
-        .map(Arc::new)
-        .map_err(|error| error.to_string());
-        let mission_content =
-            naval_mission_inputs::Content::read(terrain.clone(), layers, regions, defines)
+                (region_of, region_provinces)
+            });
+            let h_terrain = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
+                let _s = viewer_runtime::load_record::stage("counters.terrain");
+                let (terrain, default_map) = content_reader_key_names::terrain::read(layers)?;
+                let wing_types = content_reader_key_names::unit_leader::sub_units(layers)
+                    .map(Arc::new)
+                    .map_err(|error| error.to_string());
+                let attrition = viewer_unit_reads::counter_attrition::Content::read(
+                    defines,
+                    &terrain,
+                    wing_types.clone(),
+                )
+                .map(Arc::new)
                 .map_err(|error| error.to_string());
+                let mission_content =
+                    naval_mission_inputs::Content::read(terrain.clone(), layers, regions, defines)
+                        .map_err(|error| error.to_string());
+                let terrain_content = Arc::new(TerrainContent {
+                    combat_terrain: combat_terrains(
+                        &layers.read(&default_map.file("definitions")?)?,
+                    )?,
+                    terrain_widths: terrain
+                        .categories
+                        .into_iter()
+                        .map(|category| {
+                            (
+                                category.name,
+                                [category.combat_width, category.combat_support_width],
+                            )
+                        })
+                        .collect(),
+                });
+                Ok((terrain_content, wing_types, attrition, mission_content))
+            });
+            let h_fog = content_reader_layers::parallel::spawn(scope, move || {
+                let _s = viewer_runtime::load_record::stage("counters.fog");
+                let fog = match products {
+                    Some(products) => products.fog(layers, map, defines),
+                    None => Arc::new(
+                        FogContent::load(layers, map, defines).map_err(|error| error.to_string()),
+                    ),
+                };
+                let subunit_tokens = dashboard_text::subunit_files::subunit_keys(layers)
+                    .map(|keys| TokenKeys::new(&keys))
+                    .map_err(|error| error.to_string());
+                (fog, subunit_tokens)
+            });
+            let geo = content_reader_layers::parallel::join(h_geo)?;
+            let regions_out = content_reader_layers::parallel::join(h_regions);
+            let terrain = content_reader_layers::parallel::join(h_terrain)?;
+            let fog = content_reader_layers::parallel::join(h_fog);
+            Ok((geo, regions_out, terrain, fog))
+        })?;
+        let definitions = content_reader_key_names::buildings::read(layers)?;
+        let building_icons = BuildingIconContent::from_records(
+            &definitions,
+            offsets,
+            geo.building_records.clone(),
+        );
+        let anchors = Arc::clone(&geo.anchors);
+        let stack_scales = geo.stack_scales.clone();
+        let site_icons = Arc::clone(&geo.site_icons);
+        let air_base_first_provinces = Arc::clone(&geo.air_base_first_provinces);
+        let ports = geo.ports.clone();
+        let bounds = Arc::clone(&geo.bounds);
         let naval_mission_allegiance_group_cutoff = mission_content
             .as_ref()
             .map(|content| content.allegiance_group_cutoff)
@@ -566,22 +744,8 @@ impl CounterContent {
                 port_mission_defines: viewer_unit_reads::port_mission_defines::Defines::read(
                     defines,
                 ),
-                terrain: Arc::new(TerrainContent {
-                    combat_terrain: combat_terrains(
-                        &layers.read(&default_map.file("definitions")?)?,
-                    )?,
-                    terrain_widths: terrain
-                        .categories
-                        .into_iter()
-                        .map(|category| {
-                            (
-                                category.name,
-                                [category.combat_width, category.combat_support_width],
-                            )
-                        })
-                        .collect(),
-                }),
-                anchors: Arc::new(anchors),
+                terrain: terrain_content,
+                anchors,
                 stack_scales,
                 default_anchors: Arc::new(BTreeMap::new()),
                 site_icons,
@@ -593,7 +757,7 @@ impl CounterContent {
                         .map(|(&id, definition)| (id, definition.kind))
                         .collect(),
                 ),
-                bounds: Arc::new(province_boxes(&provinces)),
+                bounds,
                 routes: Default::default(),
                 region_of: Arc::new(region_of),
                 region_provinces,
@@ -633,15 +797,8 @@ impl CounterContent {
                 ability_no_hq_scaling: defines
                     .fixed5("NMilitary", "ABILITY_NO_HQ_SCALING")
                     .map_err(|error| error.to_string()),
-                fog: match products {
-                    Some(products) => products.fog(layers, map, defines),
-                    None => Arc::new(
-                        FogContent::load(layers, map, defines).map_err(|error| error.to_string()),
-                    ),
-                },
-                subunit_tokens: dashboard_text::subunit_files::subunit_keys(layers)
-                    .map(|keys| TokenKeys::new(&keys))
-                    .map_err(|error| error.to_string()),
+                fog,
+                subunit_tokens,
                 ideologies: content_reader_key_names::ideologies::Ideologies::default(),
             },
         })
@@ -896,6 +1053,12 @@ impl HourTables {
         }))
     }
 
+    pub fn prepared_naval_dominance_sources(
+        &self,
+    ) -> Option<Arc<viewer_unit_reads::naval_dominance_sources::RegionalDominanceSourcesMap>> {
+        self.missions.naval_dominance_sources.clone()
+    }
+
     pub fn naval_dominance_sources(
         &self,
     ) -> Arc<viewer_unit_reads::naval_dominance_sources::RegionalDominanceSourcesMap> {
@@ -1145,6 +1308,12 @@ impl AirMissions {
     }
 }
 
+pub enum Routes {
+    Hidden,
+    ByKey,
+    Whole,
+}
+
 impl Need {
     pub const WHOLE: Self = Self {
         air_missions: true,
@@ -1152,8 +1321,15 @@ impl Need {
         shown: Shown::EVERY,
     };
 
-    pub fn routes_by_key(&self, left_out: Kinds) -> bool {
-        self.by_key && left_out.has(Kinds::LAND) && left_out.has(Kinds::LAND_MARKERS)
+    pub fn routes(&self, left_out: Kinds) -> Routes {
+        let markers = self.shown.land_combats && !left_out.has(Kinds::LAND_MARKERS);
+        if !self.shown.units && !markers {
+            Routes::Hidden
+        } else if self.by_key && left_out.has(Kinds::LAND) && left_out.has(Kinds::LAND_MARKERS) {
+            Routes::ByKey
+        } else {
+            Routes::Whole
+        }
     }
 }
 
@@ -1314,14 +1490,10 @@ pub fn hour_tables_profiled(
                 }
             })?;
             let movement =
-                spans.measure("overlay.tables.counters.movement_actions.routes", |_| {
-                    if need.routes_by_key(left_out)
-                        || !(need.shown.units || need.shown.land_combats)
-                    {
-                        Movements::read_by_key(&shared, lookups.clone())
-                    } else {
-                        Movements::read(frame, etas, movement_content, content)
-                    }
+                spans.measure("overlay.tables.counters.movement_actions.routes", |_| match need.routes(left_out) {
+                    Routes::Hidden => Ok(Movements::default()),
+                    Routes::ByKey => Movements::read_by_key(&shared, lookups.clone()),
+                    Routes::Whole => Movements::read(frame, etas, movement_content, content),
                 })?;
             let actions = if divisions {
                 spans.measure("overlay.tables.counters.movement_actions.actions", |_| {
@@ -1352,7 +1524,11 @@ pub fn hour_tables_profiled(
         spans.measure("overlay.tables.counters.native_base_icons", |spans| {
             let native = spans
                 .measure("overlay.tables.counters.native_base_icons.native", |_| {
-                    NativeInputs::read(frame)
+                    if need.shown.units || need.shown.bases || need.shown.naval_missions {
+                        NativeInputs::read(frame)
+                    } else {
+                        Ok(NativeInputs::default())
+                    }
                 })?;
             let order = spans.measure("overlay.tables.counters.native_base_icons.order", |_| {
                 counter_order::RecordedOrder::read(frame)
@@ -1387,57 +1563,67 @@ pub fn hour_tables_profiled(
                 spans.measure("overlay.tables.counters.missions.build", |spans| {
                     let (forces, mut icons) =
                         spans.measure("overlay.tables.counters.missions.build.read", |_| {
+                            if !icons_shown {
+                                return Ok::<_, io::Error>((std::collections::HashMap::new(), MissionIcons::default()));
+                            }
                             let forces = table_access_rows::<tables::TaskForces>(frame)?
                                 .rows()
                                 .iter()
                                 .map(|row| (row.id, row))
                                 .collect();
-                            let icons = if icons_shown {
-                                MissionIcons::read(
-                                    frame,
-                                    &vision,
-                                    links,
-                                    country_ids,
-                                    &native,
-                                    &forces,
-                                )?
-                            } else {
-                                MissionIcons::default()
-                            };
+                            let icons = MissionIcons::read(
+                                frame,
+                                &vision,
+                                links,
+                                country_ids,
+                                &native,
+                                &forces,
+                            )?;
                             Ok::<_, io::Error>((forces, icons))
                         })?;
-                    icons.naval_dominance_sources = Some(Arc::new(Ok(BTreeMap::new())));
-                    if frame
-                        .complete::<tables::NavalMissionLedgers>()
-                        .map_or(true, |rows| !rows.is_empty())
-                    {
-                        let world =
-                            spans.measure("overlay.tables.counters.missions.build.world", |_| {
-                                dashboard_text::triggers::World::new(
+                    if icons_shown {
+                        icons.naval_dominance_sources = Some(Arc::new(Ok(BTreeMap::new())));
+                        if frame
+                            .complete::<tables::NavalMissionLedgers>()
+                            .map_or(true, |rows| !rows.is_empty())
+                        {
+                            let world = spans.measure(
+                                "overlay.tables.counters.missions.build.world",
+                                |_| {
+                                    dashboard_text::triggers::World::new(
+                                        frame,
+                                        reads.trigger_content.facts(),
+                                    )
+                                    .map_err(|error| error.to_string())
+                                },
+                            );
+                            let cells = viewer_unit_reads::movement_reads::Cells::default();
+                            let moves = world
+                                .as_ref()
+                                .map(|world| {
+                                    viewer_unit_reads::movement_reads::Moves::new(
+                                        world, reads, &cells,
+                                    )
+                                })
+                                .map_err(Clone::clone);
+                            naval_mission_inputs::decorate_profiled(&mut icons, spans, || {
+                                naval_mission_inputs::Hour::read(
                                     frame,
-                                    reads.trigger_content.facts(),
+                                    content,
+                                    &content.mission_content,
+                                    &native,
+                                    (links, country_ids),
+                                    forces,
+                                    (mission_topology, moves),
+                                    vision.ours(),
                                 )
-                                .map_err(|error| error.to_string())
                             });
-                        let cells = viewer_unit_reads::movement_reads::Cells::default();
-                        let moves = world
-                            .as_ref()
-                            .map(|world| {
-                                viewer_unit_reads::movement_reads::Moves::new(world, reads, &cells)
-                            })
-                            .map_err(Clone::clone);
-                        naval_mission_inputs::decorate_profiled(&mut icons, spans, || {
-                            naval_mission_inputs::Hour::read(
-                                frame,
-                                content,
-                                &content.mission_content,
-                                &native,
-                                (links, country_ids),
-                                forces,
-                                (mission_topology, moves),
-                                vision.ours(),
-                            )
-                        });
+                        }
+                    } else if matches!(
+                        &*frame.tables[replay_data::rows::TableId::NavalMissionLedgers.index()],
+                        replay_frame::frame::TableView::Complete(rows) if rows.is_empty()
+                    ) {
+                        icons.naval_dominance_sources = Some(Arc::new(Ok(BTreeMap::new())));
                     }
                     Ok::<_, io::Error>(Arc::new(icons))
                 })
@@ -1462,25 +1648,33 @@ pub fn hour_tables_profiled(
         let ideologies = spans.measure(
             "overlay.tables.counters.remaining_hour_base.ideologies",
             |_| {
+                if !(need.shown.units || need.shown.bases) {
+                    return Ok::<_, io::Error>(BTreeMap::new());
+                }
+                let slots: BTreeSet<u32> = rows::<tables::TaskForces>(frame)?
+                    .rows()
+                    .iter()
+                    .filter_map(|force| country_index.links().get(&force.logical_owner).copied())
+                    .collect();
+                if slots.is_empty() {
+                    return Ok::<_, io::Error>(BTreeMap::new());
+                }
+                let wars = dashboard_text::identity::CivilWars::new(frame);
                 Ok::<_, io::Error>(
-                    rows::<tables::TaskForces>(frame)?
-                        .rows()
-                        .iter()
-                        .filter_map(|force| {
-                            country_index.links().get(&force.logical_owner).copied()
-                        })
-                        .collect::<BTreeSet<_>>()
+                    slots
                         .into_iter()
                         .map(|slot| {
-                            (
-                                slot,
-                                naval::ideology_frame(
+                            let value = match &wars {
+                                Ok(wars) => naval::ideology_frame_with(
                                     frame,
+                                    wars,
                                     &content.ideologies,
                                     country_index.ids(),
                                     slot,
                                 ),
-                            )
+                                Err(error) => Err(error.clone()),
+                            };
+                            (slot, value)
                         })
                         .collect(),
                 )
@@ -1506,7 +1700,11 @@ pub fn hour_tables_profiled(
             divisions: BTreeMap::new(),
             ports: PortTables::default(),
             naval: spans.measure("overlay.tables.counters.remaining_hour_base.naval", |_| {
-                NavalTables::read(frame, &vision)
+                if need.shown.units || need.shown.bases {
+                    NavalTables::read(frame, &vision)
+                } else {
+                    Ok(NavalTables::default())
+                }
             })?,
             ideologies,
             bases: spans.measure(
@@ -1744,7 +1942,7 @@ fn prepare_with(
         });
     }
     drop(span);
-    let ideology = |slot: u32| tables.ideologies[&slot].clone();
+    let ideology = |slot: u32| tables.ideologies.get(&slot).cloned().unwrap_or(Ok(None));
     let sources = NavalSources {
         type_tints: &tables.type_tints,
         equipment: inputs.equipment,
@@ -1755,8 +1953,12 @@ fn prepare_with(
         ideology: &ideology,
     };
     let span = viewer_runtime::profiling::span("pc_naval_context");
-    let context = NavalContext::cached(frame, sources, &tables.naval)?;
-    let naval = units_shown(inputs, tables.peace_conference).then_some(&context);
+    let context = if units_shown(inputs, tables.peace_conference) {
+        Some(NavalContext::cached(frame, sources, &tables.naval)?)
+    } else {
+        None
+    };
+    let naval = context.as_ref();
     drop(span);
     if let Some(naval) = &naval {
         out.naval.forces = Some(naval_windows::Forces {
@@ -1845,13 +2047,17 @@ fn prepare_with(
         .as_deref()
         .map(|values| NavalMarkerTables::of_values(values, frame))
         .transpose()?;
+    let naval_arg = match &context {
+        Some(context) => Ok(context),
+        None => Err(sources),
+    };
     naval_markers::naval_markers(
         inputs,
         frame,
         &MarkerContext {
             vision: &tables.vision,
             owner: &owner,
-            naval: Ok(&context),
+            naval: naval_arg,
             countries: &tables.countries,
             flags: &tables.0.engaged,
         },
@@ -1864,7 +2070,7 @@ fn prepare_with(
         frame,
         &tables.vision,
         &owner,
-        Ok(&context),
+        naval_arg,
         &tables.countries,
         &mut out,
     )?;
@@ -1934,7 +2140,7 @@ pub struct PreparedCounters {
 struct DrawnCounters {
     batch: Batch,
     combats: Batch,
-    report: CounterReport,
+    report: Arc<CounterReport>,
     missing_owners: Vec<u32>,
     land_report: CounterReport,
     at_sea: Vec<AtSeaPlate>,
@@ -2036,6 +2242,7 @@ impl PreparedCounters {
             missing_owners,
             ..
         } = drawn;
+        let report = Arc::make_mut(report);
         fixed.pings.clear();
         fixed.bases.clear();
         fixed.combats.clear();
@@ -2189,6 +2396,7 @@ impl PreparedCounters {
             at_sea: drawn_at_sea,
             columns: drawn_columns,
         } = drawn;
+        let report = Arc::make_mut(report);
         fixed.pings.clear();
         fixed.bases.clear();
         fixed.combats.clear();
@@ -2413,6 +2621,10 @@ impl PreparedCounters {
     }
 
     pub fn drawn(&self) -> (&Batch, &CounterReport) {
+        (&self.drawn.batch, &self.drawn.report)
+    }
+
+    pub fn drawn_arc(&self) -> (&Batch, &Arc<CounterReport>) {
         (&self.drawn.batch, &self.drawn.report)
     }
 
@@ -2647,5 +2859,235 @@ impl CounterAssets {
         self.gui.missing_textures().into_iter().map(|(texture, why)| {
             format!("{texture} does not load for the map-icon windows ({why}); what shows it draws nothing, as the game draws nothing.")
         }).chain(self.gui.uncovered_note("Map-icon windows")).collect()
+    }
+}
+
+const COUNTER_GEO_CACHE_VERSION: u32 = 3;
+
+struct CounterGeoCache {
+    anchors: Arc<BTreeMap<(u32, u32), [f32; 3]>>,
+    stack_scales: BTreeMap<(u32, u32), f32>,
+    site_icons: Arc<[BTreeMap<u32, building_facts::SiteIcon>; 4]>,
+    air_base_first_provinces: Arc<building_facts::FirstProvinces>,
+    building_records: BTreeMap<(u32, String), [f32; 3]>,
+    ports: BTreeMap<u32, [f32; 3]>,
+    bounds: Arc<BTreeMap<u32, [f32; 4]>>,
+}
+
+fn counter_geo_cache_key(
+    layers: &ResolvedLayers,
+    artwork: &ResolvedLayers,
+    map_size: [u32; 2],
+    offsets: [[f32; 3]; 2],
+) -> content_reader_layers::disk_cache::Digest {
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("counter_geo/v1");
+    hasher.update_fixed(&layers.context_digest());
+    hasher.update_fixed(&artwork.art_stack_key());
+    hasher.update_u32(map_size[0]);
+    hasher.update_u32(map_size[1]);
+    for v in offsets.iter().flatten() {
+        hasher.update_u32(v.to_bits());
+    }
+    hasher.finish()
+}
+
+fn build_counter_geo(
+    products: Option<&map_content::loader::Loader>,
+    layers: &ResolvedLayers,
+    artwork: &ResolvedLayers,
+    map: &MapData,
+    defines: &content_reader_defines::defines::Defines,
+    provinces: &ProvinceMap<'_>,
+    offsets: [[f32; 3]; 2],
+) -> io::Result<CounterGeoCache> {
+    let (stacks, bounds, (site_icons, air_base_first_provinces, building_icons, ports)) =
+        std::thread::scope(|scope| -> io::Result<_> {
+            let h_anchors = content_reader_layers::parallel::spawn(scope, move || {
+                let _s = viewer_runtime::load_record::stage("counters.anchors");
+                match products {
+                    Some(products) => products.anchors(layers),
+                    None => StackAnchors::read(layers),
+                }
+            });
+            let h_boxes = content_reader_layers::parallel::spawn(scope, move || {
+                let _s = viewer_runtime::load_record::stage("counters.boxes");
+                province_boxes(provinces)
+            });
+            let h_roster = content_reader_layers::parallel::spawn(scope, move || {
+                let _s = viewer_runtime::load_record::stage("counters.roster");
+                artwork.descriptor_roster()
+            });
+            let h_building_slots = content_reader_layers::parallel::spawn(scope, move || {
+                let _s = viewer_runtime::load_record::stage("counters.buildings_pos");
+                positions::read_buildings(layers)
+            });
+            let h_states = content_reader_layers::parallel::spawn(scope, move || {
+                let _s = viewer_runtime::load_record::stage("counters.states");
+                content_reader_states::states::read(layers, defines, &map.definitions)
+            });
+            let definitions = content_reader_key_names::buildings::read(layers)?;
+            let port_slots = port_slot_names(&definitions);
+            let building_slots = content_reader_layers::parallel::join(h_building_slots)?;
+            let (states, _) = content_reader_layers::parallel::join(h_states)?;
+            let roster = content_reader_layers::parallel::join(h_roster)?;
+            let sites_out = {
+                let _s = viewer_runtime::load_record::stage("counters.sites");
+                let admit = |spawn: &content_reader_key_names::buildings::SpawnPoint,
+                             slot: &content_reader_map::positions::BuildingPosition,
+                             province: Option<u32>| {
+                    viewer_foundation::building_facts::admit_slot(
+                        spawn,
+                        slot,
+                        province,
+                        map,
+                        states.definitions(),
+                        &roster,
+                    )
+                };
+                std::thread::scope(|inner| {
+                    let h_icons = content_reader_layers::parallel::spawn(inner, || {
+                        BuildingIconContent::load(
+                            &definitions,
+                            &building_slots,
+                            provinces,
+                            admit,
+                            offsets,
+                        )
+                    });
+                    let sites = SiteSlots::build(
+                        &building_slots,
+                        &definitions,
+                        |x, z| provinces.at(x, z),
+                        |spawn, slot, province| {
+                            admit(spawn, slot, province) == SlotAdmission::Admitted
+                        },
+                    );
+                    let site_icons = Arc::new(
+                        [
+                            building_facts::AIR_BASE,
+                            building_facts::ROCKET_SITE,
+                            building_facts::GUN_EMPLACEMENT,
+                            building_facts::RADAR,
+                        ]
+                        .map(|kind| sites.site_icons(kind).clone()),
+                    );
+                    let air_base_first_provinces = Arc::new(sites.first_provinces().clone());
+                    let mut ports = BTreeMap::new();
+                    for building in &building_slots {
+                        if let Some(Slot::Bucket(slot)) = definitions.slot(&building.kind)
+                            && port_slots.contains(slot.name.as_str())
+                            && let Some(province) = provinces.at(building.x, building.z)
+                        {
+                            ports
+                                .entry(province)
+                                .or_insert([building.x, building.y, building.z]);
+                        }
+                    }
+                    let building_icons = content_reader_layers::parallel::join(h_icons);
+                    (site_icons, air_base_first_provinces, building_icons, ports)
+                })
+            };
+            let stacks = content_reader_layers::parallel::join(h_anchors)?;
+            let bounds = content_reader_layers::parallel::join(h_boxes);
+            Ok((stacks, bounds, sites_out))
+        })?;
+    Ok(CounterGeoCache {
+        anchors: Arc::new(stacks.positions),
+        stack_scales: stacks.scales,
+        site_icons,
+        air_base_first_provinces,
+        building_records: building_icons.records().clone(),
+        ports,
+        bounds: Arc::new(bounds),
+    })
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum WireAnchor {
+    Record([f32; 3]),
+    Province,
+    Err(String),
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CounterGeoWire {
+    anchors: Vec<((u32, u32), [f32; 3])>,
+    stack_scales: Vec<((u32, u32), f32)>,
+    site_icons: [Vec<(u32, u32, WireAnchor)>; 4],
+    air_base_first_provinces: Vec<((u32, usize), Option<u32>)>,
+    building_records: Vec<((u32, String), [f32; 3])>,
+    ports: Vec<(u32, [f32; 3])>,
+    bounds: Vec<(u32, [f32; 4])>,
+}
+
+impl CounterGeoWire {
+    fn from_cache(geo: &CounterGeoCache) -> Self {
+        Self {
+            anchors: geo.anchors.iter().map(|(&k, &v)| (k, v)).collect(),
+            stack_scales: geo.stack_scales.iter().map(|(&k, &v)| (k, v)).collect(),
+            site_icons: std::array::from_fn(|i| {
+                geo.site_icons[i]
+                    .iter()
+                    .map(|(&k, icon)| {
+                        let anchor = match &icon.anchor {
+                            Ok(building_facts::IconAnchor::Record(p)) => WireAnchor::Record(*p),
+                            Ok(building_facts::IconAnchor::Province) => WireAnchor::Province,
+                            Err(why) => WireAnchor::Err(why.clone()),
+                        };
+                        (k, icon.state, anchor)
+                    })
+                    .collect()
+            }),
+            air_base_first_provinces: geo
+                .air_base_first_provinces
+                .iter()
+                .map(|(&k, res)| (k, res.ok()))
+                .collect(),
+            building_records: geo
+                .building_records
+                .iter()
+                .map(|(k, &v)| (k.clone(), v))
+                .collect(),
+            ports: geo.ports.iter().map(|(&k, &v)| (k, v)).collect(),
+            bounds: geo.bounds.iter().map(|(&k, &v)| (k, v)).collect(),
+        }
+    }
+
+    fn into_cache(self) -> CounterGeoCache {
+        let site_icons = self.site_icons.map(|entries| {
+            entries
+                .into_iter()
+                .map(|(k, state, anchor)| {
+                    let anchor = match anchor {
+                        WireAnchor::Record(p) => Ok(building_facts::IconAnchor::Record(p)),
+                        WireAnchor::Province => Ok(building_facts::IconAnchor::Province),
+                        WireAnchor::Err(why) => Err(why),
+                    };
+                    (k, building_facts::SiteIcon { state, anchor })
+                })
+                .collect()
+        });
+        let air_base_first_provinces = self
+            .air_base_first_provinces
+            .into_iter()
+            .map(|(k, province)| {
+                (
+                    k,
+                    province.ok_or(
+                        "a site slot of its state names a building declared more than once differently",
+                    ),
+                )
+            })
+            .collect();
+        CounterGeoCache {
+            anchors: Arc::new(self.anchors.into_iter().collect()),
+            stack_scales: self.stack_scales.into_iter().collect(),
+            site_icons: Arc::new(site_icons),
+            air_base_first_provinces: Arc::new(air_base_first_provinces),
+            building_records: self.building_records.into_iter().collect(),
+            ports: self.ports.into_iter().collect(),
+            bounds: Arc::new(self.bounds.into_iter().collect()),
+        }
     }
 }

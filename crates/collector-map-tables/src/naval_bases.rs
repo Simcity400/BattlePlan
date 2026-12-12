@@ -44,7 +44,7 @@ pub struct Captured {
     owned: Option<collector_naval_management::bases::Owned>,
     rows: CaptureRows<cnaval_base::Row>,
     countries: Arena<u32>,
-    country_tags: Vec<Option<Vec<u8>>>,
+    country_tags: std::collections::HashMap<u32, Option<Vec<u8>>>,
 }
 
 impl Captured {
@@ -58,7 +58,7 @@ impl Captured {
             owned: None,
             rows: CaptureRows::new(c.rows),
             countries: Arena::new(c.countries),
-            country_tags: Vec::new(),
+            country_tags: std::collections::HashMap::new(),
         }
     }
 
@@ -79,10 +79,11 @@ impl Captured {
             .sum::<usize>()
             + self.rows.allocated_bytes()
             + self.countries.allocated_bytes()
-            + self.country_tags.capacity() * std::mem::size_of::<Option<Vec<u8>>>()
+            + self.country_tags.capacity()
+                * std::mem::size_of::<(u32, Option<Vec<u8>>)>()
             + self
                 .country_tags
-                .iter()
+                .values()
                 .flatten()
                 .map(Vec::capacity)
                 .sum::<usize>()
@@ -156,11 +157,12 @@ impl Captured {
         self.rows.outcome = walked.outcome;
         self.countries.len = walked.countries;
         self.countries.required = walked.required_countries;
-        self.country_tags = owned_vec(collect_vec(
-            self.countries.first[..walked.countries]
-                .iter()
-                .map(|&country| cnaval_base::country_text(memory, base, state, country).ok()),
-        ));
+        self.country_tags.clear();
+        for &country in &self.countries.first[..walked.countries] {
+            self.country_tags
+                .entry(country)
+                .or_insert_with(|| cnaval_base::country_text(memory, base, state, country).ok());
+        }
         [qpc().saturating_sub(begin).max(0) as u64, 0, 0]
     }
 
@@ -187,9 +189,6 @@ impl Captured {
         let Some(rows) = self.rows.rows.get(..outcome.len()) else {
             return unavailable("walker row count exceeds allocated buffer");
         };
-        if self.country_tags.len() != countries.len() {
-            return unavailable("naval base country tag arena length invalid");
-        }
         if rows.iter().any(|r| {
             r.countries_start
                 .checked_add(r.countries_len as usize)
@@ -208,10 +207,14 @@ impl Captured {
             countries_unreadable: r.countries_unreadable,
             country_tags: replay_data::rows::Recorded::Value(
                 owned_vec(collect_vec(
-                    self.country_tags
-                        [r.countries_start..r.countries_start + r.countries_len as usize]
+                    countries[r.countries_start..r.countries_start + r.countries_len as usize]
                         .iter()
-                        .map(|tag| tag.as_ref().map(|tag| owned_vec(copy_vec(tag)))),
+                        .map(|country| {
+                            self.country_tags
+                                .get(country)
+                                .and_then(Option::as_ref)
+                                .map(|tag| owned_vec(copy_vec(tag)))
+                        }),
                 ))
                 .into_iter()
                 .collect(),

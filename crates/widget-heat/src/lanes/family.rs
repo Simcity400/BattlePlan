@@ -1,0 +1,306 @@
+use std::sync::Arc;
+
+use scene_marks::Rect;
+use widget_core::date::{format_day, format_hour_span};
+use widget_core::list::{ListEvent, ListRules};
+use widget_core::model::{Cell, RowKey};
+use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::value::Reason;
+use widget_core::{Button, Ctx, Drawn, Family, FrameControl, Input, Intent, Out, Previous, Rows, Shown, TextValue};
+
+use crate::lanes::facts;
+use crate::lanes::layout::{self, Drag, LaneTarget, LanesLayout, LanesState};
+use crate::lanes::marks;
+use crate::lanes::model::{LanesModel, Run, col};
+
+pub struct HeatLanes;
+
+pub const VALUE: &str = "Value";
+pub const PICKS: &str = "regions";
+pub const ORDER: &str = "laneOrder";
+const LEGEND: &str = "legend";
+
+fn lane_keys(model: &LanesModel, layout: &LanesLayout) -> Vec<RowKey> {
+    layout.shown_keys(model).cloned().collect()
+}
+
+fn arcs(keys: impl IntoIterator<Item = RowKey>) -> Vec<Arc<str>> {
+    keys.into_iter().map(|k| Arc::from(k.as_str())).collect()
+}
+
+fn pressed_lane(input: &Input<LaneTarget>, model: &LanesModel, layout: &LanesLayout) -> Option<Drag> {
+    let Input::Press { at, over: Some(hit), button: Button::Primary } = input else { return None };
+    let LaneTarget::Lane(key) = &hit.target else { return None };
+    if layout.shown_keys(model).nth(1).is_none() {
+        return None;
+    }
+    let rect = layout.lane_rect(model, key)?;
+    Some(Drag { key: key.clone(), from: *at, at: *at, grab: at.y - rect.y0, moved: false })
+}
+
+impl Family for HeatLanes {
+    type Model = LanesModel;
+    type State = LanesState;
+    type Layout = LanesLayout;
+    type Target = LaneTarget;
+    type Hover = Option<LaneTarget>;
+
+    fn layout(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState, body: Rect, cx: &Ctx<'_>) -> LanesLayout {
+        layout::layout(model, next, state, body, cx)
+    }
+
+    fn relayout(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, HeatLanes>) -> LanesLayout {
+        layout::relayout(model, next, state, body, cx, previous)
+    }
+
+    fn marks(model: &LanesModel, layout: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
+        marks::marks(model, layout, state, cx, out);
+    }
+
+    fn reduce(model: &LanesModel, layout: &LanesLayout, state: &LanesState, input: &Input<LaneTarget>, cx: &Ctx<'_>) -> (LanesState, Vec<Intent>) {
+        let rules = ListRules::of(cx);
+        let mut s = state.clone();
+        let mut intents = Vec::new();
+        match input {
+            Input::Move { at, .. } => {
+                s.at = Some(*at);
+                if let Some(d) = &mut s.drag {
+                    d.at = *at;
+                    d.moved |= (at.y - d.from.y).abs() > rules.click_slop;
+                }
+            }
+            Input::Leave => {
+                s.at = None;
+                s.drag = None;
+            }
+            Input::Press { .. } => s.drag = pressed_lane(input, model, layout),
+            Input::Release { .. } => {
+                if let Some(d) = s.drag.take().filter(|d| d.moved) {
+                    let dropped = layout::layout(model, None, &LanesState { drag: Some(d), ..state.clone() }, layout.geo.body, cx);
+                    let order = layout::dropped_order(model, &dropped);
+                    intents.push(Intent::Rows { option: ORDER.into(), keys: arcs(order.iter().cloned()) });
+                    s.order = Some(order);
+                }
+            }
+            _ => {}
+        }
+        let (list, events) = s.list.reduce(input, &layout.rows(model), &rules);
+        s.list = list;
+        for e in events {
+            match e {
+                ListEvent::Menu { target, at } => intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.and_then(|t| t.lane().map(|k| k.0.clone())), hour: None }),
+                ListEvent::Activate(LaneTarget::Remove(key)) => {
+                    let keys = lane_keys(model, layout).into_iter().filter(|k| *k != key);
+                    intents.push(Intent::Rows { option: PICKS.into(), keys: arcs(keys) });
+                }
+                ListEvent::Activate(LaneTarget::Add) => intents.push(Intent::Control(FrameControl::Measure)),
+                ListEvent::Activate(LaneTarget::Legend(id)) if widget_core::legend_toggle::is_more(&id) => s.legend_open = !s.legend_open,
+                ListEvent::Activate(LaneTarget::Legend(id)) => {
+                    let ids: Vec<Arc<str>> = model.spec.0.categories.iter().map(|c| c.key.clone()).collect();
+                    intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, &id));
+                }
+                ListEvent::Activate(target) if drill_of(model, &target).is_some() => {
+                    if let Some(into) = drill_of(model, &target) {
+                        intents.push(Intent::Drill(into.clone()));
+                    }
+                }
+                ListEvent::Activate(LaneTarget::Run(_, start) | LaneTarget::Hole(_, start)) => intents.push(Intent::Seek { hour: start }),
+                ListEvent::Activate(_) => {}
+            }
+        }
+        if matches!(input, Input::Press { button: Button::Primary, over: Some(hit), .. } if hit.target == LaneTarget::Add) {
+            s.drag = None;
+        }
+        (s, intents)
+    }
+
+    fn drillable(model: &LanesModel) -> Option<&widget_core::Drillable> {
+        model.spec.0.drill.as_ref()
+    }
+
+    fn hover(state: &LanesState) -> Option<LaneTarget> {
+        state.list.hover.clone()
+    }
+
+    fn hovered(state: &LanesState, hover: Option<LaneTarget>) -> LanesState {
+        let mut state = state.clone();
+        state.list.hover = hover;
+        state
+    }
+
+    fn rest(_: &LanesModel, _: &LanesLayout, _: &Option<LaneTarget>, rest: &widget_core::Rest<LaneTarget>) -> Option<LaneTarget> {
+        rest.over.as_ref().map(|h| h.target.clone())
+    }
+
+    fn pointed(model: &LanesModel, state: &LanesState, layout: &LanesLayout) -> Option<LaneTarget> {
+        if state.drag.as_ref().is_some_and(|d| d.moved) {
+            return None;
+        }
+        state.list.pointed(&layout.rows(model))
+    }
+
+    fn scroll(state: &mut LanesState) -> Option<&mut widget_core::Scroll> {
+        Some(&mut state.list.scroll)
+    }
+
+    fn settle(model: &LanesModel, layout: &LanesLayout, state: &LanesState) -> LanesState {
+        let order = state.order.clone().filter(|keys| {
+            let now: Vec<&RowKey> = model.lanes.rows().iter().map(|r| &r.key).collect();
+            keys.len() == now.len() && keys.iter().zip(&now).any(|(a, b)| a != *b) && keys.iter().all(|k| model.lanes.position(k).is_some())
+        });
+        LanesState { list: state.list.settled(&layout.rows(model)), order, ..state.clone() }
+    }
+
+    fn pinned(state: &LanesState, target: &LaneTarget) -> bool {
+        state.list.pinned.as_ref() == Some(target)
+    }
+
+    fn natural(model: &LanesModel, layout: &LanesLayout, _: &LanesState) -> Option<widget_core::natural::Natural> {
+        (!crate::lanes::marks::says_nothing(model, layout)).then_some(layout.geo.natural)
+    }
+
+    fn drawn(model: &LanesModel, layout: &LanesLayout) -> Vec<Drawn> {
+        let _ = model;
+        let mut out = Vec::new();
+        for p in layout.visible.iter().filter(|p| p.section.is_none()) {
+            let subject: Arc<str> = p.key.0.clone();
+            out.push(Drawn { subject: subject.clone(), fact: "name".into(), shown: p.name_shown });
+            if p.art_unshown.is_some() {
+                out.push(Drawn { subject: subject.clone(), fact: "art".into(), shown: Shown::Missing });
+            }
+            for t in p.done.iter().chain(&p.live).filter(|t| t.part == 0) {
+                let fact = match &t.target {
+                    LaneTarget::Run(_, s) => format!("run {s}"),
+                    LaneTarget::Hole(_, s) => format!("hole {s}"),
+                    _ => continue,
+                };
+                out.push(Drawn { subject: subject.clone(), fact, shown: t.shown });
+            }
+            if let Some(r) = &p.readout {
+                out.push(Drawn { subject: subject, fact: "readout".into(), shown: r.shown });
+            }
+        }
+        if let Some(d) = &layout.detail {
+            let subject: Arc<str> = d.lane.0.clone();
+            out.push(Drawn { subject: subject.clone(), fact: "peak".into(), shown: d.peak_shown });
+            if let Some((_, _, shown, _)) = &d.ships {
+                out.push(Drawn { subject, fact: "ships".into(), shown: *shown });
+            }
+        }
+        if layout.legend_marks.ramp {
+            out.extend(layout.legend.drawn().into_iter().map(|(fact, shown)| Drawn { subject: Arc::from(LEGEND), fact: fact.into(), shown }));
+        }
+        out
+    }
+
+    fn stops(_: &LanesModel, layout: &LanesLayout) -> Vec<(LaneTarget, Rect)> {
+        layout.legend_marks.hits.iter().map(|(rect, id, _)| (LaneTarget::Legend(id.clone()), *rect)).collect()
+    }
+
+    fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget, _: Option<Rect>) -> Option<Tooltip> {
+        tooltip(model, layout, target)
+    }
+}
+
+fn value_at(model: &LanesModel, series: &widget_core::series::Dealt<Arc<str>>, runs: &[&Run], hour: i32, label: &str) -> TipValue {
+    if let Some(g) = facts::gap_at(model, hour) {
+        return if g.kind.gives_reason() { TipValue::Text(format!("{}. {}", g.kind.label(), g.reason.as_str())) } else { TipValue::NotRecorded(g.reason.clone()) };
+    }
+    match runs.iter().rev().find(|r| r.start <= hour && r.last(model.hour) >= hour) {
+        Some(run) => {
+            let t = facts::tile(model, &run.tile);
+            match &t.said {
+                facts::Said::Figure(f) if facts::idle(f.value()) => TipValue::Text(facts::IDLE.to_owned()),
+                _ => t.tips(label, series).into_iter().next().map_or(TipValue::Text(t.printed()), |row| row.value),
+            }
+        }
+        None => TipValue::Text(facts::IDLE.to_owned()),
+    }
+}
+
+fn drill_of<'m>(model: &'m LanesModel, target: &LaneTarget) -> Option<&'m widget_core::drill::Into> {
+    let lane = match target {
+        LaneTarget::Lane(k) | LaneTarget::Readout(k) | LaneTarget::Run(k, _) | LaneTarget::Hole(k, _) => k,
+        LaneTarget::Remove(_) | LaneTarget::Add | LaneTarget::Legend(_) => return None,
+    };
+    model.spec.0.drill.as_ref()?.part(lane.as_str())
+}
+
+fn scored(value: TipValue, score: Option<&crate::lanes::model::Score>) -> TipValue {
+    let Some(score) = score else { return value };
+    let pair = crate::lanes::scores::pair(score);
+    let sep = crate::lanes::scores::SEPARATOR;
+    match value {
+        TipValue::Figure(f) => TipValue::Text(format!("{f}{sep}{pair}")),
+        TipValue::Text(t) => TipValue::Text(format!("{t}{sep}{pair}")),
+        TipValue::Partial { figure, reason } => TipValue::Partial { figure: format!("{figure}{sep}{pair}"), reason },
+        other => other,
+    }
+}
+
+fn crosshair(model: &LanesModel, layout: &LanesLayout, pointed: Option<&RowKey>, hour: i32, x: f32) -> Tooltip {
+    let label = VALUE;
+    let rows: Vec<TipRow> = layout
+        .visible
+        .iter()
+        .filter(|p| p.section.is_none())
+        .map(|p| {
+            let (i, key) = (p.index, &p.key);
+            let runs: Vec<&Run> = layout.index.runs(model, key).collect();
+            let value = value_at(model, &layout.series, &runs, hour, label);
+            let active = !matches!(&value, TipValue::Text(t) if t == facts::IDLE) && facts::gap_at(model, hour).is_none();
+            let value = scored(value, layout.scores.score_at(model, key, hour).filter(|_| active));
+            let row = TipRow::new(facts::lane_name(model, i).drawn, value);
+            if pointed == Some(key) { row.strong() } else { row }
+        })
+        .collect();
+    let g = &layout.geo;
+    Tooltip::new(format_day(hour), Some(hour), rows, Rect::new(x, g.rows_top, x + 1.0, g.axis.y0))
+}
+
+pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) -> Option<Tooltip> {
+    if let LaneTarget::Remove(key) = target {
+        let i = model.lanes.position(key)?;
+        let rect = layout.lane_rect(model, key)?;
+        return Some(Tooltip::new(format!("{} {}", marks::REMOVE, facts::lane_name(model, i).drawn), None, Vec::new(), rect));
+    }
+    if let LaneTarget::Legend(id) = target {
+        return layout.legend_marks.more_tip().filter(|_| widget_core::legend_toggle::is_more(id));
+    }
+    if matches!(target, LaneTarget::Add) {
+        return None;
+    }
+    if let (Some((hour, x)), LaneTarget::Run(..) | LaneTarget::Hole(..) | LaneTarget::Lane(_)) = (layout.hover, target) {
+        return Some(crosshair(model, layout, target.lane(), hour, x));
+    }
+    let i = layout.rows(model).position(target)?;
+    let lane = target.lane()?;
+    let name = facts::lane_name(model, i);
+    let label = VALUE;
+    let runs: Vec<&Run> = layout.index.runs(model, lane).collect();
+    let mut rows = match target {
+        LaneTarget::Run(_, start) => {
+            let run = runs.iter().find(|r| r.start == *start)?;
+            let mut rows = facts::tile(model, &run.tile).tips(label, &layout.series);
+            rows.push(facts::when(run.start, run.last(model.hour)));
+            rows
+        }
+        LaneTarget::Hole(_, start) => {
+            let (a, b, why) = facts::uncovered(model, &runs).into_iter().find(|(a, ..)| a == start)?;
+            match why {
+                Some(g) => vec![TipRow::new(g.kind.label(), TipValue::Text(facts::gap_said(g, format_hour_span(a, b))))],
+                None => vec![TipRow::new(label, TipValue::Text(facts::IDLE.to_owned())), facts::when(a, b)],
+            }
+        }
+        LaneTarget::Lane(_) | LaneTarget::Readout(_) => vec![TipRow::new(label, value_at(model, &layout.series, &runs, model.hour, label))],
+        LaneTarget::Remove(_) | LaneTarget::Add | LaneTarget::Legend(_) => return None,
+    };
+    if let Some(TextValue::Pending(reason)) = model.lanes.column(col::NAME).and_then(|c| model.lanes.get(i, c)).and_then(Cell::text) {
+        rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
+    }
+    if let Some(TextValue::Partial { reason, .. }) = model.lanes.column(col::NAME).and_then(|c| model.lanes.get(i, c)).and_then(Cell::text) {
+        rows.insert(0, TipRow::new("Name", TipValue::NotRecorded(Reason::from(reason.as_str()))));
+    }
+    let anchor = layout.lane_rect(model, lane).unwrap_or(layout.geo.body);
+    Some(Tooltip::new(name.drawn, Some(model.hour), rows, anchor))
+}

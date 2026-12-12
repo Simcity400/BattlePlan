@@ -96,6 +96,25 @@ impl DivisionsJob {
         }
         captured.install_division_sources(&mut self.source_packet, outcome);
     }
+
+    pub(super) fn take_details_work(
+        &mut self,
+    ) -> (
+        std::sync::Arc<[engine_native::cequipment_variant::pool::DivisionSource]>,
+        Outcome,
+        crate::division_detail::OwnedDetails,
+    ) {
+        let (sources, outcome) = self.census.sources();
+        (
+            std::sync::Arc::from(sources),
+            outcome,
+            std::mem::take(&mut self.details),
+        )
+    }
+
+    pub(super) fn restore_details(&mut self, details: crate::division_detail::OwnedDetails) {
+        self.details = details;
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -161,6 +180,7 @@ fn copy_divisions_core_pass(
     job: &mut DivisionsJob,
     memory: &impl engine_native_memory::Memory,
     context: DivisionsCopyContext,
+    capture_details: bool,
 ) {
     let _reads = collector_memory::read_accounting::table(replay_data::rows::TableId::Divisions);
     if !job.inputs_captured || job.context != context {
@@ -189,7 +209,7 @@ fn copy_divisions_core_pass(
     }
     job.source_packet[..sources.len()].copy_from_slice(sources);
 
-    if !context.details_active {
+    if !capture_details || !context.details_active {
         return;
     }
     let detail_ticks = job.details.capture(
@@ -211,12 +231,22 @@ fn divisions_copy_report(payload: &DivisionsJob) -> DivisionsCopyReport {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn copy_divisions_core_refresh(
     memory: &impl engine_native_memory::Memory,
     ctx: DivisionsCopyContext,
     payload: &mut DivisionsJob,
 ) -> DivisionsCopyReport {
-    copy_divisions_core_pass(payload, memory, ctx);
+    copy_divisions_core_pass(payload, memory, ctx, true);
+    divisions_copy_report(payload)
+}
+
+pub(crate) fn copy_divisions_core_without_details(
+    memory: &impl engine_native_memory::Memory,
+    ctx: DivisionsCopyContext,
+    payload: &mut DivisionsJob,
+) -> DivisionsCopyReport {
+    copy_divisions_core_pass(payload, memory, ctx, false);
     divisions_copy_report(payload)
 }
 
@@ -230,7 +260,7 @@ pub unsafe fn copy_divisions_refresh(
     payload: &mut DivisionsJob,
 ) -> DivisionsCopyReport {
     copy_divisions_inputs_pass(payload, memory, ctx);
-    copy_divisions_core_pass(payload, memory, ctx);
+    copy_divisions_core_pass(payload, memory, ctx, true);
     divisions_copy_report(payload)
 }
 

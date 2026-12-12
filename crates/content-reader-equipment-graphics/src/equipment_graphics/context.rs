@@ -44,6 +44,13 @@ pub fn state_continent(
 }
 
 impl Content {
+    pub fn state_continent(&self, state: u32) -> Result<Option<String>, String> {
+        self.continent_by_state
+            .get(&state)
+            .cloned()
+            .ok_or_else(|| format!("capital state {state} is absent from content"))
+    }
+
     pub fn load(
         layers: &ResolvedLayers,
         default_map: &DefaultMap,
@@ -282,11 +289,7 @@ impl Prepared {
                     Recorded::Value(None) => Err(format!(
                         "capital state {capital} continent capture unavailable"
                     )),
-                    Recorded::NotRecorded => content
-                        .continent_by_state
-                        .get(&(capital as u32))
-                        .cloned()
-                        .ok_or_else(|| format!("capital state {capital} is absent from content")),
+                    Recorded::NotRecorded => content.state_continent(capital as u32),
                 }
             } else {
                 Ok(None)

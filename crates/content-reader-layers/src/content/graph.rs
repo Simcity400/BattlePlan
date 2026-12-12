@@ -417,10 +417,44 @@ impl Graph {
         state.by_id.retain(|id, _| keep.contains(id));
     }
 
+    pub(super) fn is_loading(&self) -> bool {
+        self.loading.load(Ordering::Acquire)
+    }
+
     fn finish(&self) {
         if !self.loading.swap(false, Ordering::AcqRel) {
             return;
         }
+        self.snapshots
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+        let entries: Vec<_> = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .nodes
+            .values()
+            .filter_map(|node| {
+                node.result
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone()
+            })
+            .collect();
+        for entry in entries {
+            entry.release();
+        }
+        self.prune();
+    }
+
+    pub(super) fn release_all(&self) {
+        self.scoped.store(true, Ordering::Release);
+        let users = self.users.lock().unwrap_or_else(|error| error.into_inner());
+        if *users != 0 {
+            return;
+        }
+        self.loading.store(false, Ordering::Release);
         self.snapshots
             .lock()
             .unwrap_or_else(|error| error.into_inner())

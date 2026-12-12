@@ -48,6 +48,12 @@ fn dispatched(mut event: EventFeedEvent, option: Option<i32>) -> EventFeedEvent 
     event
 }
 
+fn news(event: EventFeedEvent) -> EventFeedEvent {
+    let mut event = dispatched(event, None);
+    event.script = event.script.map(|script| EventFeedScript { native_event: Some(EventFeedEventIdentity { kind: 3, id: 45 }), instance: Some(6), ..script });
+    event
+}
+
 fn pack(generation: u64, read_hour: i32, coverage: EventFeedCoverage, events: Vec<EventFeedEvent>, tokens: &[u8], scopes: Vec<EventFeedScope>) -> EventFeedHistoryRow {
     let n = events.len() as u64;
     EventFeedHistoryRow {
@@ -78,7 +84,7 @@ fn read_at(hour: i32) -> EventFeedHistoryRow {
             pack(9, 0, complete, vec![war, sent], b"", vec![scope])
         }
         1 => {
-            let chosen = dispatched(occurrence(9, 3, 1, Source::EventOption, pol, country(0)), Some(0));
+            let chosen = dispatched(occurrence(9, 3, 1, Source::EventOption, pol, pol), Some(0));
             let selected = decision(occurrence(9, 4, 1, Source::DecisionSelected, ger, country(0)));
             let mut registry = occurrence(9, 5, 1, Source::ScriptState, country(0), country(0));
             registry.script = Some(EventFeedScript { change: Some(EventFeedScriptChange::PendingBaseline), ..EventFeedScript::default() });
@@ -91,7 +97,12 @@ fn read_at(hour: i32) -> EventFeedHistoryRow {
         }
         3 => pack(9, 3, EventFeedCoverage::Partial, vec![decision(occurrence(9, 8, 3, Source::DecisionSelected, ger, country(0)))], b"dec_a", Vec::new()),
         4 => pack(9, 4, complete, vec![decision(occurrence(9, 9, 4, Source::DecisionCompleted, ger, country(0)))], b"dec_a", Vec::new()),
-        _ => pack(10, hour, complete, vec![dispatched(occurrence(10, 1, hour, Source::EventOption, pol, country(0)), Some(0))], b"", Vec::new()),
+        _ => {
+            let mut answered = news(occurrence(10, 3, hour, Source::EventOption, ger, pol));
+            answered.script = answered.script.map(|script| EventFeedScript { option: Some(1), ..script });
+            let events = vec![dispatched(occurrence(10, 1, hour, Source::EventOption, pol, pol), Some(0)), news(occurrence(10, 2, hour, Source::NewsEvent, ger, pol)), answered];
+            pack(10, hour, complete, events, b"", Vec::new())
+        }
     }
 }
 
@@ -176,9 +187,9 @@ fn each_occurrence_is_a_row_of_its_read_hour_keyed_by_the_collectors_identity_an
                 (FeedEventRow::CEASED_TO_EXIST, FeedEventRow::DERIVED, derived(3, 1), value(20), None),
             ],
             vec![(completed, 9, 9, value(10), None)],
-            vec![(option, 10, 1, value(20), None)],
+            vec![(option, 10, 1, value(20), None), (Source::NewsEvent as u8, 10, 2, value(10), None), (option, 10, 3, value(10), Some(2))],
         ],
-        "rows live their read's hour; a choice continues its dispatch and a completion its selection; \
+        "rows live their read's hour; a choice continues its dispatch, even a news event's whose option names its sender, and a completion its selection; \
          a partial read opens no decision and is a row of its own; a new generation closes every opening; an id the link's holder \
          does not have resolves no slot; the guarantee held at the run's first hour and its second listing are none"
     );
@@ -261,7 +272,7 @@ fn the_open_tables_hold_open_cards_only_and_a_guarantee_is_held_once() {
         let keys = |table| testing::rows(&store, table).into_iter().map(|(key, _)| key).collect::<Vec<_>>();
         seen.push((keys(TableId::FeedOpenEvents), keys(TableId::FeedOpenDecisions), keys(TableId::FeedGuarantees)));
     }
-    let dispatch = 3_u128 << 96 | 44 << 64 | 5 << 32 | 2;
+    let dispatch = 3_u128 << 96 | 44 << 64 | 5 << 32;
     let selection = 9_u128 << 64 | 4;
     let guarantee = 2_u128 << 64 | 1 << 32 | 2;
     assert_eq!(

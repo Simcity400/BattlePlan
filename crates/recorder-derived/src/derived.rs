@@ -7,14 +7,14 @@ use std::{
 };
 
 use content_reader_layers::ResolveOptions;
-use replay::campaign::Replay;
+use replay::campaign::recorded::{Changed, Recorded as Recording};
 use replay_data::rows::TABLE_COUNT;
 use replay_data::{
     day_night, day_night::Clock, day_night::HourOperands, day_night::ProvinceClock,
     identity::Identity, identity::SessionStart, identity::Verification, rows::ClockState,
     rows::Recorded, rows::TableId, rows::tables,
 };
-use replay_frame::{frame::DecodedFrame, frame::TableUpdate, frame::TableView};
+use replay_frame::{frame::DecodedFrame, frame::TableView};
 
 mod attack;
 mod movement;
@@ -22,7 +22,7 @@ mod naval_trees;
 mod power_balance;
 mod temperature;
 
-pub const USAGE: &str = "recorder derived <campaign.battleplan> [--game-dir <directory>] [--user-dir <directory>] [--census]";
+pub const USAGE: &str = "battleplan-cli dev derived <campaign.battleplan> [--game-dir <directory>] [--user-dir <directory>] [--census]";
 
 const LISTED: usize = 40;
 
@@ -84,7 +84,7 @@ fn recorded_stack(sessions: &[SessionStart]) -> io::Result<&Identity> {
 }
 
 fn content(
-    replay: &Replay,
+    replay: &Recording,
     game_dir: Option<PathBuf>,
     user_dir: Option<PathBuf>,
 ) -> io::Result<Content> {
@@ -165,6 +165,7 @@ struct Census {
     hours: u64,
     rows: Vec<u64>,
     fields: Vec<[u64; 64]>,
+    unmeasured: u64,
 }
 
 impl Census {
@@ -173,19 +174,32 @@ impl Census {
             hours: 0,
             rows: vec![0; TABLE_COUNT],
             fields: vec![[0; 64]; TABLE_COUNT],
+            unmeasured: 0,
         }
     }
 
-    fn observe(&mut self, frame: &replay_frame::frame::RecordedFrame) {
+    fn observe(&mut self, changes: &[Option<Changed>]) {
         self.hours += 1;
-        for index in 0..TABLE_COUNT {
-            if let TableUpdate::Delta { changed, .. } = &frame.tables[index] {
-                self.rows[index] += changed.len() as u64;
-                for row in changed {
-                    for (bit, count) in self.fields[index].iter_mut().enumerate() {
-                        *count += (row.mask >> bit) & 1;
+        for (index, changed) in changes.iter().enumerate() {
+            match changed {
+                Some(Changed::Keys { born, revived, cells, .. }) => {
+                    let mut rows: std::collections::BTreeSet<u128> = born.iter().chain(revived).copied().collect();
+                    let whole = born.len() as u64 + revived.len() as u64;
+                    for count in self.fields[index].iter_mut().take(TableId::ALL[index].schema().len()) {
+                        *count += whole;
                     }
+                    for (column, keys) in cells {
+                        if let replay::campaign::recorded::Field::Value(field) = column.field
+                            && let Some(count) = self.fields[index].get_mut(usize::from(field))
+                        {
+                            *count += keys.len() as u64;
+                        }
+                        rows.extend(keys.iter().copied());
+                    }
+                    self.rows[index] += rows.len() as u64;
                 }
+                Some(Changed::Whole(_)) => self.unmeasured += 1,
+                None => {}
             }
         }
     }
@@ -197,8 +211,8 @@ impl Census {
             .collect();
         tables.sort_by_key(|table| std::cmp::Reverse(self.rows[table.index()]));
         println!(
-            "census: changed rows per hour and changed fields per hour (field index=count/h), {} hours",
-            self.hours
+            "census: changed rows per hour and changed fields per hour (field index=count/h), {} hours; {} table hours not counted (the reader rebuilds them whole)",
+            self.hours, self.unmeasured
         );
         for table in tables.into_iter().take(40) {
             let index = table.index();
@@ -320,9 +334,9 @@ fn run(
     user_dir: Option<PathBuf>,
     census: bool,
 ) -> io::Result<()> {
-    let replay = Replay::open_path(path)?;
+    let replay = Recording::open_path_cli(path)?;
     println!(
-        "recording: format {}, {} blocks",
+        "recording: format {}, {} runs",
         replay.format.version(),
         replay.index.len()
     );
@@ -354,15 +368,15 @@ fn run(
     );
     let mut counts = Census::new();
     let mut hours = 0_u64;
-    let blocks: Vec<_> = replay.index.iter().collect();
+    let spans: Vec<_> = replay.index.iter().collect();
     let read = if census { &TableId::ALL[..] } else { &selected[..] };
-    replay.visit_blocks(
-        &blocks,
+    replay.visit(
+        &spans,
         read,
-        |_, recorded, decoded| {
+        |span, decoded| {
             hours += 1;
             if census {
-                counts.observe(recorded);
+                counts.observe(&replay.changed(span, decoded.hour, &TableId::ALL)?);
             }
             check_clocks(decoded, &content, &mut clocks);
             temperatures.observe(decoded);

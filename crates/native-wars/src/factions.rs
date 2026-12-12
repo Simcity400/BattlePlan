@@ -1,0 +1,486 @@
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
+use dataset::definitions::{self, Definitions, Lexicon};
+use dataset::handover::{self, Kept};
+use dataset::keyed::{Keyed, NameKey, Named};
+use dataset::Facts;
+use dataset::rows::{Population, reason};
+use dataset::{Descriptor, NAME, Shown, State};
+use replay_data::rows::TableId;
+use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Table, Writer};
+use widget_data::{Fixed, Format, Text, TextValue, Value};
+
+pub use dataset::factions::{FACTION, FACTION_NAME, FACTION_NAMES, FACTIONS, SINCE, key};
+
+
+pub static DATASET: Dataset = Dataset {
+    descriptor: &FACTIONS,
+    inputs: &[
+        HOLDER_TABLES[0],
+        HOLDER_TABLES[1],
+        Input { table: TableId::FactionMembers, columns: &["faction"], keyed: false },
+        Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
+        Input { table: TableId::Factions, columns: &["name", "template_token"], keyed: true },
+        definitions::LEXICON,
+    ],
+    stored: Stored::Chain,
+    seed: Seed::HourBefore,
+    series: false,
+    open: |_, facts| fold::lent(Factions::with(Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+};
+
+const MEMBERS_AT: usize = 2;
+const LINKS_AT: usize = 3;
+const FACTIONS_AT: usize = 4;
+const LEXICON_AT: usize = 5;
+const NO_ROW: &str = "This faction's name was not recorded at this hour, so it is shown by number";
+
+pub fn faction_name(faction: u64, stored: Option<&[u8]>, template: Option<Result<Option<String>, String>>) -> TextValue {
+    dataset::faction_names::name(faction, stored, template)
+}
+
+pub fn text(key: &str) -> Cell {
+    Text::new(key).map_or(Cell::Empty, |text| Cell::Text(TextValue::Known(text)))
+}
+
+pub fn unplaced(count: usize) -> Population {
+    let refused = match count {
+        0 => None,
+        1 => Some(reason("1 faction member is not shown: the recording gives no country link or holder for it at this hour")),
+        n => Some(reason(&format!("{n} faction members are not shown: the recording gives no country link or holder for them at this hour"))),
+    };
+    Population { refused, unplaced: 0, breakdown: None }
+}
+
+pub fn columns(descriptor: &Descriptor) -> Vec<Column> {
+    descriptor.columns.iter().map(|c| Column::new(c.key, c.label)).collect()
+}
+
+pub fn link(links: &In<'_>, canonical: usize, raw: u32) -> Option<u32> {
+    let row = links.find(u128::from(raw)).filter(|_| raw != 0)?;
+    links.number(canonical, row).and_then(|slot| u32::try_from(slot).ok())
+}
+
+pub struct Factions {
+    shown: Shown<u32>,
+    definitions: Arc<Definitions>,
+    lexicon: Lexicon,
+    named: HashMap<u64, TextValue>,
+    faction: usize,
+    canonical: usize,
+    name: usize,
+    template: usize,
+    refused: bool,
+}
+
+impl Factions {
+    pub fn with(definitions: Arc<Definitions>) -> Self {
+        Self {
+            shown: Shown::new(columns(&FACTIONS)),
+            definitions,
+            lexicon: Lexicon::default(),
+            named: HashMap::new(),
+            faction: fold::column(TableId::FactionMembers, "faction"),
+            canonical: fold::column(TableId::CountryLinks, "canonical_slot"),
+            name: fold::column(TableId::Factions, "name"),
+            template: fold::column(TableId::Factions, "template_token"),
+            refused: false,
+        }
+    }
+
+    fn named(&mut self, factions: &In<'_>, tokens: &In<'_>, faction: u64) -> TextValue {
+        if let Some(name) = self.named.get(&faction) {
+            return name.clone();
+        }
+        let row = factions.find(u128::from(faction));
+        let stored = row.and_then(|at| factions.text(self.name, at));
+        let template = row.map(|at| match factions.number(self.template, at).and_then(|token| u32::try_from(token).ok()) {
+            None => Ok(None),
+            Some(token) => match self.lexicon.spelling(tokens, token) {
+                Ok(Some(spelling)) => match self.definitions.faction_template(spelling, &mut self.lexicon, tokens) {
+                    Ok(Some(name)) => Ok(Some(name)),
+                    Ok(None) => Err(dataset::faction_names::UNDEFINED_WHY.to_owned()),
+                    Err(why) => Err(why),
+                },
+                Ok(None) => Err(dataset::faction_names::UNSPELLED_WHY.to_owned()),
+                Err(why) => Err(why),
+            },
+        });
+        let name = faction_name(faction, stored, template);
+        self.named.insert(faction, name.clone());
+        name
+    }
+
+    fn refuse(&mut self, why: &str) {
+        self.shown.clear();
+        self.shown.populate(Population::default());
+        self.shown.refuse(Some(Arc::from(why)));
+        self.refused = true;
+    }
+}
+
+impl Fold for Factions {
+    fn hour(&mut self, at: &Hour<'_>) {
+        let held = at.holders();
+        let (members, links, factions, tokens) = (at.input(MEMBERS_AT), at.input(LINKS_AT), at.input(FACTIONS_AT), at.input(LEXICON_AT));
+        self.lexicon.hour(&tokens);
+        if !factions.quiet() || factions.moved || !tokens.quiet() || tokens.moved {
+            self.named.clear();
+        }
+        let inputs = [&members, &links, &factions];
+        if let Some(table) = inputs.iter().find(|table| !table.complete()) {
+            if !self.refused || inputs.iter().any(|table| table.moved) {
+                self.refuse(&table.refused("Faction memberships are"));
+            }
+            return;
+        }
+        if let Some(_) = held.holding().refused() {
+            let why = "Faction memberships are not known at this hour".to_owned();
+            if self.shown.missing() != Some(why.as_str()) {
+                self.refuse(&why);
+            }
+            return;
+        }
+        let quiet = inputs.iter().all(|table| table.quiet() && !table.moved) && tokens.quiet() && !tokens.moved && !held.whole() && !held.renamed() && held.changed().is_empty();
+        if quiet && !self.refused {
+            return;
+        }
+        if self.refused {
+            self.shown.refuse(None);
+            self.refused = false;
+        }
+        let mut rows: BTreeMap<u32, (RowKey, Vec<Cell>)> = BTreeMap::new();
+        let mut lost = 0usize;
+        for (row, raw) in members.rows() {
+            let Some(faction) = members.number(self.faction, row).map(|id| id as u64).filter(|&id| id != 0) else { continue };
+            let Some(country) = link(&links, self.canonical, raw as u32).and_then(|slot| Some((slot, held.country(slot)?))) else {
+                lost += 1;
+                continue;
+            };
+            let (slot, country) = country;
+            let name = self.named(&factions, &tokens, faction);
+            let mut cells: Vec<Cell> = country.cells.to_vec();
+            cells.extend([text(&key(faction)), Cell::Text(name)]);
+            rows.insert(slot, (country.key.clone(), cells));
+        }
+        let gone: Vec<u32> = self.shown.ids().filter(|slot| !rows.contains_key(slot)).collect();
+        for slot in gone {
+            self.shown.remove(slot);
+        }
+        for (slot, (key, cells)) in rows {
+            self.shown.set(slot, key, cells);
+        }
+        self.shown.populate(unplaced(lost));
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.lexicon.forget();
+        self.named.clear();
+        self.refuse(why);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
+
+    fn settle(&mut self) -> bool {
+
+        self.shown.settle()
+
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
+}
+
+pub struct Membership<'s> {
+    pub faction: String,
+    pub name: TextValue,
+    state: &'s State,
+}
+
+impl Membership<'_> {
+    pub fn rows(&self) -> impl Iterator<Item = usize> + '_ {
+        let t = &self.state.table;
+        let column = t.column(FACTION.key);
+        (0..t.len()).filter(move |&row| matches!(column.map(|c| t.cell(row, c)), Some(Cell::Text(TextValue::Known(k))) if k.as_str() == self.faction))
+    }
+}
+
+pub fn of_country<'s>(members: &'s State, tag: &str) -> Result<Option<Membership<'s>>, String> {
+    if let Some(why) = &members.missing {
+        return Err(why.to_string());
+    }
+    let t = &members.table;
+    let Some(row) = dataset::rows::holder(t, tag)? else {
+        return match &members.population.refused {
+            Some(_) => Err("Whether this country is in a faction is not known at this hour".to_owned()),
+            None => Ok(None),
+        };
+    };
+    let cell = |key: &str| t.column(key).map(|c| t.cell(row, c));
+    let Some(Cell::Text(TextValue::Known(faction))) = cell(FACTION.key) else {
+        return Err("This country's faction was not recorded".to_owned());
+    };
+    let name = match cell(FACTION_NAME.key) {
+        Some(Cell::Text(name)) => name.clone(),
+        _ => TextValue::NotRecorded(reason(NO_ROW)),
+    };
+    Ok(Some(Membership { faction: faction.as_str().to_owned(), name, state: members }))
+}
+
+pub fn labels(members: &State) -> Arc<State> {
+    let t = &members.table;
+    let mut out = Table::new(vec![Column::new(NAME.key, NAME.label)]);
+    if let Some(why) = &members.missing {
+        return Arc::new(State::with_missing(out, Arc::clone(why)));
+    }
+    let (faction, name) = (t.column(FACTION.key), t.column(FACTION_NAME.key));
+    let mut seen: BTreeMap<String, Cell> = BTreeMap::new();
+    for row in 0..t.len() {
+        if let (Some(Cell::Text(TextValue::Known(key))), Some(name)) = (faction.map(|c| t.cell(row, c)), name.map(|c| t.cell(row, c))) {
+            seen.entry(key.as_str().to_owned()).or_insert_with(|| name.clone());
+        }
+    }
+    for (key, name) in seen {
+        let _ = out.push(RowKey::new(key), vec![name]);
+    }
+    Arc::new(State::new(out))
+}
+
+
+pub static NAMES_DATASET: Dataset = Dataset {
+    descriptor: &FACTION_NAMES,
+    inputs: &[
+        Input { table: TableId::Factions, columns: &["name", "template_token"], keyed: true },
+        definitions::LEXICON,
+    ],
+    stored: Stored::Chain,
+    seed: Seed::BranchStart,
+    series: false,
+    open: |_, facts| Box::new(FactionNames::with(Arc::clone(&facts.definitions))),
+};
+
+fn names_columns() -> Vec<Column> {
+    FACTION_NAMES
+        .columns
+        .iter()
+        .map(|c| match c.key {
+            k if k == SINCE.key => Column::new(c.key, c.label).format(Format::Integer),
+            _ => Column::new(c.key, c.label),
+        })
+        .collect()
+}
+
+pub struct FactionNames {
+    shown: Shown<(u64, u32)>,
+    definitions: Arc<Definitions>,
+    lexicon: Lexicon,
+    runs: Kept<u64, Vec<(i32, TextValue)>>,
+    name_col: usize,
+    template_col: usize,
+    keyed: Keyed,
+}
+
+const RUNS: u8 = handover::OWN;
+
+fn put_runs(runs: &Vec<(i32, TextValue)>, w: &mut Writer) {
+    w.list(runs, |w, (since, name)| {
+        w.i64(i64::from(*since));
+        name.encode(w);
+    });
+}
+
+fn runs_of(r: &mut Reader<'_>) -> Result<Vec<(i32, TextValue)>, CodecError> {
+    r.list(|r| Ok((i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?, TextValue::decode(r)?)))
+}
+
+impl FactionNames {
+    pub fn with(definitions: Arc<Definitions>) -> Self {
+        Self {
+            shown: Shown::new(names_columns()),
+            definitions,
+            lexicon: Lexicon::default(),
+            runs: Kept::new(),
+            name_col: fold::column(TableId::Factions, "name"),
+            template_col: fold::column(TableId::Factions, "template_token"),
+            keyed: Keyed::default(),
+        }
+    }
+
+    fn resolve(&mut self, factions: &In<'_>, tokens: &In<'_>, faction: u64, row: u32) -> (TextValue, NameKey) {
+        let stored = factions.text(self.name_col, row);
+        let template = factions.number(self.template_col, row).and_then(|token| u32::try_from(token).ok());
+        let (found, key) = dataset::faction_names::keyed(&self.definitions, &mut self.lexicon, tokens, stored, template);
+        (faction_name(faction, stored, Some(found)), key)
+    }
+}
+
+pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let faction: u64 = row.strip_prefix("faction#")?.split('/').next()?.parse().ok()?;
+    Some(Named::Cells(vec![Cell::Text(dataset::faction_names::of_key(&facts.definitions, faction, key?)?)]))
+}
+
+impl Fold for FactionNames {
+    fn hour(&mut self, at: &Hour<'_>) {
+        let (factions, tokens) = (at.input(0), at.input(1));
+        self.lexicon.hour(&tokens);
+        if !factions.complete() {
+            return;
+        }
+        if !at.fresh && factions.quiet() && !factions.moved && tokens.quiet() && !tokens.moved {
+            return;
+        }
+        for (row, raw_id) in factions.rows() {
+            let faction = raw_id as u64;
+            if faction == 0 {
+                continue;
+            }
+            let stored = factions.text(self.name_col, row);
+            if stored.is_none_or(|b| b.is_empty()) && !tokens.complete() && self.runs.contains_key(&faction) {
+                continue;
+            }
+            let (name, name_key) = self.resolve(&factions, &tokens, faction, row);
+            if self.runs.get(&faction).and_then(|history| history.last()).map(|(_, prev)| prev) == Some(&name) {
+                continue;
+            }
+            let history = self.runs.get_or_insert_with(faction, Vec::new);
+            let ordinal = u32::try_from(history.len()).unwrap_or(u32::MAX);
+            history.push((at.hour, name.clone()));
+            let fk = key(faction);
+            let (latest, run) = (RowKey::new(fk.clone()), RowKey::new(format!("{fk}/at/{ordinal}")));
+            self.keyed.set(&latest, name_key.clone());
+            self.keyed.set(&run, name_key);
+            self.shown.set((faction, 0), latest, vec![Cell::Text(name.clone()), text(&fk), Cell::Empty]);
+            self.shown.set((faction, ordinal.saturating_add(1)), run, vec![Cell::Text(name), text(&fk), Cell::Value(Value::known(Fixed::from(at.hour)))]);
+        }
+    }
+
+    fn gap(&mut self, _why: &str) {
+        self.lexicon.forget();
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.runs.settle();
+        self.keyed.settle();
+        self.shown.take(out)
+    }
+
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.runs.settle();
+        self.keyed.settle();
+        self.shown.take_changed(out)
+    }
+
+
+    fn settle(&mut self) -> bool {
+
+        self.runs.settle();
+        self.keyed.settle();
+        self.shown.settle()
+
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.shown.export(handover::SHOWN, out) && self.runs.export(RUNS, out, put_runs) && self.keyed.export(out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SHOWN, RUNS, handover::KEYS])?;
+        self.shown.import(handover::SHOWN, records)?;
+        self.runs.import(RUNS, records, runs_of)?;
+        self.keyed.import(records)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let runs = self.runs.changed(RUNS, out, put_runs);
+        let keyed = self.keyed.changed(out);
+        shown && runs && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
+    }
+}
+
+pub fn name_runs(names: &State) -> BTreeMap<u64, Vec<(i32, TextValue)>> {
+    let mut raw: BTreeMap<u64, Vec<(i32, u32, TextValue)>> = BTreeMap::new();
+    if names.missing.is_some() {
+        return BTreeMap::new();
+    }
+    let t = &names.table;
+    let (Some(name_col), Some(since_col)) = (t.column(NAME.key), t.column(SINCE.key)) else {
+        return BTreeMap::new();
+    };
+    for row in t.rows() {
+        let Some((prefix, ord_str)) = row.key.as_str().split_once("/at/") else { continue };
+        let Some(id) = prefix.strip_prefix("faction#").and_then(|s| s.parse::<u64>().ok()) else { continue };
+        let Some(ordinal) = ord_str.parse::<u32>().ok() else { continue };
+        let Some(since) = row.cells[since_col].value().and_then(Value::measured).and_then(|f| i32::try_from(f.trunc()).ok()) else { continue };
+        let Some(name) = row.cells[name_col].text().cloned() else { continue };
+        raw.entry(id).or_default().push((since, ordinal, name));
+    }
+    raw.into_iter()
+        .map(|(id, mut list)| {
+            list.sort_by_key(|(since, ord, _)| (*since, *ord));
+            (id, list.into_iter().map(|(since, _, name)| (since, name)).collect())
+        })
+        .collect()
+}

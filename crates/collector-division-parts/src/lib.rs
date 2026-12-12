@@ -11,6 +11,9 @@ use collector_status::status;
 use collector_test_support as _;
 use collector_timing::hook_timing;
 
+#[cfg(all(debug_assertions, windows, target_env = "msvc", target_arch = "x86_64"))]
+#[doc(hidden)]
+pub mod instances;
 pub mod army_stat_changes;
 pub mod attack_stats;
 pub mod dig_in;

@@ -232,7 +232,7 @@ pub fn compare_bids(
 }
 
 pub fn compare_recorded_settlements(
-    replay: &Replay,
+    replay: &Recording,
     frame: &DecodedFrame,
     save: &Save,
     report: &mut Report,

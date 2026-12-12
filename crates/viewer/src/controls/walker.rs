@@ -1,6 +1,5 @@
 
 use super::{Frame, approach};
-use dashboard_core::protocol::GamepadButton;
 use eframe::egui::Key;
 use std::f32::consts::{PI, TAU};
 use viewer_gpu::camera::{Camera, FOV_Y, Free, Lens, Pose, WATER_HEIGHT};
@@ -21,7 +20,6 @@ pub const TURN: f32 = 0.1;
 pub const STANDING: f32 = 0.2;
 pub const DOUBLING: f32 = 1.0;
 pub const MOUSE_LOOK: f32 = 0.0022;
-pub const STICK_LOOK: [f32; 2] = [2.2, 1.5];
 pub const VIEW_PITCH: [f32; 2] = [-1.45, 0.6];
 pub const FIRST_PITCH: [f32; 2] = [-1.4835298, 1.4835298];
 pub const VIEW_PITCH_START: f32 = -0.25;
@@ -29,7 +27,6 @@ pub const VIEW_DISTANCE: [f32; 2] = [1.5, 12.0];
 pub const VIEW_DISTANCE_START: f32 = 4.0;
 pub const WHEEL_ZOOM: f32 = 0.002;
 pub const WHEEL_SPEED: f32 = 0.002;
-pub const BUMPER_ZOOM: f32 = 0.7;
 pub const LOOK_AT: f32 = 0.75;
 pub const EYE_HEIGHT: f32 = 0.92;
 pub const NEAR_SHARE: f32 = 0.25;
@@ -102,7 +99,6 @@ pub struct Walker {
     pub free_camera: bool,
     velocity: [f32; 2],
     climb: f32,
-    turn: [f32; 2],
 }
 
 impl Walker {
@@ -120,7 +116,6 @@ impl Walker {
             free_camera: false,
             velocity: [0.0; 2],
             climb: 0.0,
-            turn: [0.0; 2],
         }
     }
 
@@ -153,7 +148,6 @@ impl Walker {
             free_camera: true,
             velocity: [0.0; 2],
             climb: 0.0,
-            turn: [0.0; 2],
         }
     }
 
@@ -211,9 +205,8 @@ impl Walker {
 
     pub fn update(&mut self, frame: &Frame, wheel: f32, figure: f32, world: &World<'_>) {
         let dt = frame.dt;
-        let pad = &frame.pad;
         if !self.free_camera {
-            if frame.pressed(Key::V) || pad.pressed(GamepadButton::North) {
+            if frame.pressed_action(crate::keys::WALK_PERSON) {
                 let next = match self.view {
                     View::First => View::Third,
                     View::Third => View::First,
@@ -225,7 +218,7 @@ impl Walker {
                 };
                 self.view_pitch = self.view_pitch.clamp(limits[0], limits[1]);
             }
-            if frame.double_tapped(Key::Space) || pad.double_tapped(GamepadButton::South) {
+            if frame.double_tapped_action(crate::keys::WALK_JUMP) {
                 self.gait = match self.gait {
                     Gait::Ground | Gait::Falling => Gait::Flying,
                     Gait::Flying => Gait::Falling,
@@ -234,10 +227,8 @@ impl Walker {
             }
         }
         let grow = f32::from(
-            i8::from(frame.held(Key::Plus) || frame.held(Key::Equals))
-                - i8::from(frame.held(Key::Minus)),
-        ) + f32::from(
-            i8::from(pad.held(GamepadButton::DpadUp)) - i8::from(pad.held(GamepadButton::DpadDown)),
+            i8::from(frame.held_action(crate::keys::WALK_GROW))
+                - i8::from(frame.held_action(crate::keys::WALK_SHRINK)),
         );
         let floor_here = world.floor(self.feet[0], self.feet[2]);
         let [smallest, largest] = if self.free_camera {
@@ -245,7 +236,7 @@ impl Walker {
         } else {
             scale_limits(figure, floor_here, world.ceiling)
         };
-        if frame.pressed(Key::Num0) || pad.pressed(GamepadButton::West) {
+        if frame.pressed_action(crate::keys::WALK_RESET_SIZE) {
             self.scale = self.base_scale.clamp(smallest, largest);
         } else {
             let wheel_factor = if self.free_camera {
@@ -258,43 +249,22 @@ impl Walker {
                 * wheel_factor)
                 .clamp(smallest, largest);
         }
-        self.turn = [0, 1].map(|axis| {
-            let rate = approach(
-                self.turn[axis],
-                pad.right[axis] * STICK_LOOK[axis],
-                EASE,
-                dt,
-            );
-            if rate.abs() < 1e-4 { 0.0 } else { rate }
-        });
         let pitch_limits = if self.free_camera || self.view == View::First {
             FIRST_PITCH
         } else {
             VIEW_PITCH
         };
-        self.view_yaw = wrap_angle(self.view_yaw + frame.look[0] * MOUSE_LOOK + self.turn[0] * dt);
-        self.view_pitch = (self.view_pitch - frame.look[1] * MOUSE_LOOK + self.turn[1] * dt)
+        self.view_yaw = wrap_angle(self.view_yaw + frame.look[0] * MOUSE_LOOK);
+        self.view_pitch = (self.view_pitch - frame.look[1] * MOUSE_LOOK)
             .clamp(pitch_limits[0], pitch_limits[1]);
-        if pad.pressed & GamepadButton::RightStick.bit() != 0 {
-            if self.free_camera || self.view == View::First {
-                self.view_pitch = 0.0;
-            } else {
-                self.view_yaw = self.facing;
-                self.view_pitch = VIEW_PITCH_START;
-            }
-        }
         if !self.free_camera && self.view == View::Third {
-            let bumpers = f32::from(
-                i8::from(pad.held(GamepadButton::RightBumper))
-                    - i8::from(pad.held(GamepadButton::LeftBumper)),
-            );
             self.distance = (self.distance
-                * (bumpers * BUMPER_ZOOM * dt - wheel * WHEEL_ZOOM).exp())
+                * (-wheel * WHEEL_ZOOM).exp())
             .clamp(VIEW_DISTANCE[0], VIEW_DISTANCE[1]);
         }
         let height = self.height(figure);
-        let across = (frame.axis(Key::A, Key::D) + pad.left[0]).clamp(-1.0, 1.0);
-        let ahead = (frame.axis(Key::S, Key::W) + pad.left[1]).clamp(-1.0, 1.0);
+        let across = frame.axis_action(crate::keys::WALK_LEFT, crate::keys::WALK_RIGHT);
+        let ahead = frame.axis_action(crate::keys::WALK_BACK, crate::keys::WALK_FORWARD);
         let mut pace = if self.free_camera {
             FLY_PACE * self.scale
         } else {
@@ -304,7 +274,7 @@ impl Walker {
             };
             base * height
         };
-        if frame.modifiers.ctrl || pad.held(GamepadButton::LeftStick) {
+        if frame.modifiers.ctrl {
             pace *= BOOST;
         }
         let ease = if self.gait == Gait::Flying {
@@ -343,11 +313,7 @@ impl Walker {
         let height = self.height(figure);
         match self.gait {
             Gait::Ground => {
-                if frame.held(Key::Space)
-                    || frame.pressed(Key::Space)
-                    || pad.held(GamepadButton::South)
-                    || pad.pressed(GamepadButton::South)
-                {
+                if frame.held_action(crate::keys::WALK_JUMP) || frame.pressed_action(crate::keys::WALK_JUMP) {
                     self.climb = height * (2.0 * GRAVITY * JUMP_HEIGHT).sqrt();
                     self.gait = Gait::Falling;
                     self.feet[1] = (floor + self.climb * dt).max(floor);
@@ -357,12 +323,10 @@ impl Walker {
                 }
             }
             Gait::Flying => {
-                let up = (f32::from(
-                    i8::from(frame.held(Key::Space) || pad.held(GamepadButton::South))
-                        - i8::from(frame.modifiers.shift || pad.held(GamepadButton::East)),
-                ) + pad.triggers[1]
-                    - pad.triggers[0])
-                    .clamp(-1.0, 1.0);
+                let up = f32::from(
+                    i8::from(frame.held_action(crate::keys::WALK_JUMP))
+                        - i8::from(frame.modifiers.shift),
+                );
                 self.climb = approach(self.climb, up * pace, FLY_EASE, dt);
                 if up == 0.0 && self.climb.abs() < 1e-3 * stop_scale {
                     self.climb = 0.0;

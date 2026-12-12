@@ -1,9 +1,7 @@
 use crate::protocol::{
     CampaignMapSettings, MapAudio, MapGraphics, MapGraphicsOverrides, ResolvedMapSettings,
 };
-use serde::Serialize;
-use std::{collections::BTreeMap, fs, io, path::PathBuf, sync::atomic::AtomicBool};
-use ts_rs::TS;
+use std::{collections::BTreeMap, fs, io, path::PathBuf};
 
 static SAMPLE_COUNTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -25,15 +23,15 @@ pub fn sample_counts() -> Option<Vec<u32>> {
     })
 }
 
-pub fn campaign_key(replay: &replay::campaign::Replay) -> String {
-    try_campaign_key(replay).expect("campaign key allocation failed")
+pub fn campaign_key(campaign_id: &[u8]) -> String {
+    try_campaign_key(campaign_id).expect("campaign key allocation failed")
 }
 
-pub fn try_campaign_key(replay: &replay::campaign::Replay) -> io::Result<String> {
+pub fn try_campaign_key(campaign_id: &[u8]) -> io::Result<String> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let length = engine_allocation::mul(replay.campaign_id.len(), 2)?;
+    let length = engine_allocation::mul(campaign_id.len(), 2)?;
     let mut key = engine_allocation::vec(length)?;
-    for byte in &replay.campaign_id {
+    for byte in campaign_id {
         key.push(HEX[(byte >> 4) as usize]);
         key.push(HEX[(byte & 15) as usize]);
     }
@@ -42,6 +40,7 @@ pub fn try_campaign_key(replay: &replay::campaign::Replay) -> io::Result<String>
 
 #[derive(Default)]
 pub struct Store {
+    path: Option<PathBuf>,
     entries: BTreeMap<String, CampaignMapSettings>,
     error: Option<String>,
     game: Game,
@@ -91,30 +90,33 @@ impl<'de> serde::Deserialize<'de> for Scopes {
 }
 
 fn path() -> io::Result<PathBuf> {
-    Ok(PathBuf::from(
-        std::env::var_os("LOCALAPPDATA")
-            .ok_or_else(|| crate::invalid("LOCALAPPDATA is not set"))?,
-    )
-    .join("BattlePlan")
-    .join("map-settings.json"))
+    Ok(platform::data_dir()?.join("map-settings.json"))
 }
 
 impl Store {
     pub fn open() -> Self {
-        Self::load().unwrap_or_else(|error| Self {
-            entries: BTreeMap::new(),
-            error: Some(error.to_string()),
-            ..Self::default()
-        })
+        Self::open_at(path())
+    }
+    pub fn open_in(folders: &platform::Folders) -> Self {
+        Self::open_at(folders.data().map(|data| data.join("map-settings.json")))
+    }
+    fn open_at(path: io::Result<PathBuf>) -> Self {
+        match path {
+            Ok(path) => match Self::load_from(&path) {
+                Ok(loaded) => Self { path: Some(path), ..loaded },
+                Err(error) => Self { path: Some(path), error: Some(error.to_string()), ..Self::default() },
+            },
+            Err(error) => Self { error: Some(error.to_string()), ..Self::default() },
+        }
+    }
+    fn held_path(&self) -> io::Result<PathBuf> {
+        self.path.clone().ok_or_else(|| crate::invalid(self.error.clone().unwrap_or_else(|| "the map settings have no folder".to_owned())))
     }
     pub fn check(&self) -> Result<(), String> {
         self.error.clone().map_or(Ok(()), Err)
     }
-    fn load() -> io::Result<Self> {
-        Self::load_from(&path()?)
-    }
     pub fn reload(&mut self) {
-        self.reload_from(path());
+        self.reload_from(self.held_path());
     }
     fn reload_from(&mut self, path: io::Result<PathBuf>) {
         self.generation += 1;
@@ -232,7 +234,8 @@ impl Store {
         choose: impl FnOnce(&Self, &str) -> io::Result<CampaignMapSettings>,
     ) -> io::Result<Option<String>> {
         self.check().map_err(crate::invalid)?;
-        self.update_at(&replay_settings::exit::EXIT, &path()?, key, choose)
+        let path = self.held_path()?;
+        self.update_at(&replay_settings::exit::EXIT, &path, key, choose)
     }
 
     fn update_at(
@@ -262,57 +265,6 @@ impl Store {
         self.generation += 1;
         Ok(applied.warning)
     }
-}
-
-#[derive(Clone, Debug, Serialize, TS, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct RecordedMod {
-    pub recorded_id: String,
-    pub name: String,
-}
-
-#[derive(Serialize, TS, PartialEq)]
-#[serde(rename_all = "camelCase")]
-#[ts(rename = "MapSettingsReply")]
-pub struct Reply {
-    pub source_id: String,
-    pub revision: String,
-    #[doc = " The choices this scope stores; everything else inherits."]
-    pub settings: CampaignMapSettings,
-    #[doc = " What this scope's unset choices take."]
-    pub inherited_settings: ResolvedMapSettings,
-    #[doc = " Every installed mod; any can be shown. `problem` says why one cannot be mounted."]
-    #[ts(
-        type = "{ id: string, name: string, recordedId: string, source: string, problem: string | null }[]"
-    )]
-    pub mods: Vec<content_reader_layers::content::visual::InstalledMod>,
-    #[doc = " The mods the recording was made with, which every scope shows beneath visual mods."]
-    pub recorded_mods: Vec<RecordedMod>,
-    #[doc = " The resolved selection's mods in the engine's mount order, lowest precedence first."]
-    #[ts(type = "{ id: string, name: string }[]")]
-    pub applied_mods: Vec<content_reader_layers::content::visual::Choice>,
-    #[doc = " Selected mods that are not shown, and why."]
-    pub applied_notes: Vec<String>,
-    #[doc = " The map renderer's anti-aliasing sample counts; `None` until a renderer has said, when"]
-    #[doc = " every count is a choice and the renderer refuses one its adapter lacks."]
-    pub sample_counts: Option<Vec<u32>>,
-    #[doc = r#" The game's own graphics choices, which a scope's "use the game's settings" reverts to."#]
-    pub game_graphics: Option<MapGraphics>,
-    #[doc = " Why the game's settings (graphics and volumes) could not be read."]
-    pub game_settings_error: Option<String>,
-    #[doc = " Why this save, which BattlePlan applied, may not have reached the disk."]
-    pub save_warning: Option<String>,
-    #[doc = " The service's presentation generation once this job checked every open source's visual"]
-    #[doc = " mods: a later one than a client has seen means widget artwork changed."]
-    #[ts(type = "number")]
-    pub presentation_generation: u64,
-}
-
-pub fn catalogue(
-    options: &content_reader_layers::ResolveOptions,
-    cancel: &AtomicBool,
-) -> io::Result<Vec<content_reader_layers::content::visual::InstalledMod>> {
-    content_reader_layers::content::visual::installed(options, cancel)
 }
 
 pub fn game_audio(keys: &content_reader_settings::settings::SettingsKeys) -> MapAudio {
@@ -411,7 +363,7 @@ fn parse_game_keys(keys: &content_reader_settings::settings::SettingsKeys) -> io
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{CounterFilter, MapAudioOverrides};
+    use crate::protocol::MapAudioOverrides;
 
     fn parse_game(bytes: &[u8]) -> io::Result<Game> {
         use engine_executable::executable_tables::{self, Tables};
@@ -608,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn nato_and_counter_filters_inherit_per_scope() {
+    fn nato_counters_and_volumes_inherit_per_scope() {
         let mut store = Store::default();
         store.game.graphics.nato_counters = Some(true);
         store.entries.insert(
@@ -637,7 +589,6 @@ mod tests {
                     nato_counters: Some(true),
                     ..Default::default()
                 },
-                counters: Some(CounterFilter::Players),
                 audio: MapAudioOverrides {
                     voice: Some(0.0),
                     ..Default::default()
@@ -647,11 +598,9 @@ mod tests {
         );
         let widget = restored.get("campaign/widget/map-a");
         assert_eq!(widget.graphics.nato_counters, Some(true));
-        assert_eq!(widget.counters, CounterFilter::Players);
         assert_eq!(widget.audio.voice, 0.0);
         let sibling = restored.get("campaign/widget/map-b");
         assert_eq!(sibling.graphics.nato_counters, Some(false));
-        assert_eq!(sibling.counters, CounterFilter::All);
         assert_eq!(sibling.audio.voice, 100.0);
     }
 

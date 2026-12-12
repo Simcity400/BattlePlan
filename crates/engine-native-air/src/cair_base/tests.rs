@@ -1928,9 +1928,8 @@ fn growing_air_bases_follow_mod_stateless_rosters_before_first_publication() {
     }
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 #[test]
-#[ignore = "run alone with alloc-fault-injection: allocation hooks are process-global"]
+#[ignore = "run alone: allocation hooks are process-global"]
 fn carrier_advisory_denial_keeps_capture_active_and_original_rows_readable() {
     use engine_allocation as allocation;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

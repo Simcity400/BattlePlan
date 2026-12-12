@@ -61,6 +61,44 @@ impl OutputPurpose {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum ConversionSource {
+    #[default]
+    Design = 0,
+    NoStock = 1,
+    Unverified = 2,
+    Unreadable = 3,
+}
+
+impl ConversionSource {
+    pub const NO_STOCK: &'static str = "No equipment in stock to convert from";
+    pub const UNVERIFIED: &'static str = "The conversion source's layout is not verified on this game build";
+    pub const UNREADABLE: &'static str = "The line's conversion source could not be read";
+
+    pub const fn raw(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_raw(raw: u8) -> Option<Self> {
+        Some(match raw {
+            0 => Self::Design,
+            1 => Self::NoStock,
+            2 => Self::Unverified,
+            3 => Self::Unreadable,
+            _ => return None,
+        })
+    }
+
+    pub fn refusal(self) -> Option<&'static str> {
+        match self {
+            Self::Design | Self::NoStock => None,
+            Self::Unverified => Some(Self::UNVERIFIED),
+            Self::Unreadable => Some(Self::UNREADABLE),
+        }
+    }
+}
+
 #[path = "extended_rows/packet_hour.rs"]
 mod packet_hour;
 pub use packet_hour::*;

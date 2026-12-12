@@ -1,0 +1,58 @@
+use dataset::State;
+use views::common::COUNTRY;
+use views::table::{Link, Shown, Subject, TableLook, linked};
+use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
+use widget_data::Direction;
+use widget_data::model::Valid;
+use widget_models::table::TableModel;
+
+use crate::organisations::{COOLDOWN, FUNDS, ORGANISATIONS, POINTS, POLICY, SIZE, TRAITS, filter_country_rows};
+
+const OPTIONS: &[OptionSpec] = &[COUNTRY];
+const READS: &[Read] = &[Read { dataset: &ORGANISATIONS, params: &[] }];
+const CHOOSE: &str = "Choose a country to see its organisations.";
+
+pub const DETAIL: &str = "game:industrial-organisation";
+pub const SUBJECT: &str = "mio:";
+pub const LINK: Link = Link { detail: DETAIL, subject: Subject::Key(|key| crate::organisations::id_after_slot(key).map(|id| format!("{SUBJECT}{id}"))) };
+
+const LOOK: TableLook = TableLook {
+    who: "Organisation",
+    countries: false,
+    shown: &[
+        Shown::Figure(SIZE.key),
+        Shown::Figure(FUNDS.key),
+        Shown::Figure(TRAITS.key),
+        Shown::Text(POLICY.key),
+        Shown::Figure(POINTS.key),
+        Shown::Figure(COOLDOWN.key),
+    ],
+    sort: Some((SIZE.key, Direction::Descending)),
+    ranked: false,
+    absent: "The recording holds no reading for this organisation at this hour.",
+    missing: "The dataset holds no industrial organisation readings",
+    empty: "No Industrial Organisations",
+    hints: &[],
+    noun: Some(("Organisation", "Organisations")),
+    words: &[],
+    why: None,
+};
+
+fn organisations_table(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
+    let filtered = filter_country_rows(state, tag)?;
+    linked(&LOOK, &LINK, options, &filtered, &Population::default(), beside, hour)
+}
+
+pub static DEFAULT: View = View {
+    kind: "industrial-organisations",
+    view: "default",
+    title: "Industrial Organisations",
+    group: "Economy",
+    label: "Table",
+    family: Family::Table,
+    reads: READS,
+    options: OPTIONS,
+    choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
+    program: Program::Stamped(views::Stamped::Table(organisations_table)),
+};

@@ -40,7 +40,7 @@ impl Cache {
         engine_allocation::reserve_map(&mut self.values, 1).ok()?;
         engine_allocation::reserve_map(&mut self.identities, 1).ok()?;
         let setting = pointer
-            .checked_add(SETTING)
+            .checked_add(engine_sites::after_strength(SETTING))
             .and_then(|address| engine_native_memory::read(memory, address));
         self.retire(pointer);
         if let Some(previous) = self.identities.get(&id).copied() {
@@ -421,7 +421,15 @@ mod tests {
             assert!(!cache.values.contains_key(&0x1000));
             assert!(!cache.identities.contains_key(&70));
         });
-        assert_eq!(cache.read(&Byte(1), 0x1000, 70, 2), Some(1));
+        let wing_fields = engine_native_memory::memory::SliceMemory {
+            base: 0x1000 + wing::COUNTRY_OVERRIDE,
+            bytes: &[42, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 3],
+        };
+        assert_eq!(cache.read(&wing_fields, 0x1000, 70, 2), Some(1));
+        engine_sites::with_postern_1_20_2(|| {
+            assert_eq!(cache.read(&wing_fields, 0x1000, 70, 3), Some(3));
+            assert_eq!(cache.read(&Quiet, 0x1000, 70, 3), Some(3));
+        });
         struct Refused;
         impl Memory for Refused {
             fn copy(&self, _: usize, _: &mut [u8]) -> bool {

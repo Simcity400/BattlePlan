@@ -282,7 +282,8 @@ struct Witness {
     predecessors: Array,
 }
 #[derive(Default)]
-pub(super) struct Witnesses {
+pub struct Witnesses {
+    members: std::collections::HashMap<u32, (u32, usize, Array)>,
     entries: std::collections::HashMap<(u32, usize), Witness>,
 }
 impl Default for Witness {
@@ -313,14 +314,29 @@ impl Witnesses {
         let witness = if let Some(w) = hit {
             w
         } else {
-            let country = countries.resolve(raw)?;
-            let owner = crate::ctechnology_status::copy_status(memory, country.pointer)?;
-            let status = crate::ctechnology_status::decode_status(base, country.pointer, &owner)?;
-            let technologies = array_at(
-                memory,
-                at(status, crate::ctechnology_status::TECHNOLOGIES_DATA)?,
-                8,
-            )?;
+            let (country_id, status, technologies) =
+                if let Some(&member) = self.members.get(&raw) {
+                    member
+                } else {
+                    let country = countries.resolve(raw)?;
+                    let owner = crate::ctechnology_status::copy_status(memory, country.pointer)?;
+                    let status =
+                        crate::ctechnology_status::decode_status(base, country.pointer, &owner)?;
+                    let technologies = array_at(
+                        memory,
+                        at(status, crate::ctechnology_status::TECHNOLOGIES_DATA)?,
+                        8,
+                    )?;
+                    let member = (country.id, status, technologies);
+                    if crate::allocation::advisory(|| {
+                        crate::allocation::reserve_map(&mut self.members, 1).ok()
+                    })
+                    .is_some()
+                    {
+                        self.members.insert(raw, member);
+                    }
+                    member
+                };
             let index = input
                 .template_index
                 .checked_sub(1)
@@ -345,7 +361,7 @@ impl Witnesses {
                         return Err("research sharing technology unreadable");
                     }
                     let instance =
-                        crate::ctechnology::decode_one(base, status, country.id, &bytes)?;
+                        crate::ctechnology::decode_one(base, status, country_id, &bytes)?;
                     if instance.template != input.template_pointer
                         || instance.row.technology_handle != input.slot.technology_handle
                     {

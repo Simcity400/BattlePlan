@@ -45,7 +45,7 @@ impl NavalPowerCache {
                     .and_then(|ship| {
                         if ship {
                             definition
-                                .checked_add(DOMINANCE_WEIGHT)
+                                .checked_add(engine_sites::after_strength(DOMINANCE_WEIGHT))
                                 .and_then(|at| read(memory, at))
                         } else {
                             Some(0)
@@ -74,10 +74,10 @@ pub fn read_naval_power(
     let speed = i64::from_le_bytes(pair[..8].try_into().unwrap());
     let range = i64::from_le_bytes(pair[8..].try_into().unwrap());
     let attack: i64 = read(memory, at(HEAVY_ATTACK)?)?;
-    let flags: u64 = read(memory, at(cequipment_variant::CLASSIFIER_FLAGS)?)?;
+    let flags: u64 = read(memory, at(engine_sites::after_strength(cequipment_variant::CLASSIFIER_FLAGS))?)?;
     let carrier: i64 = read(
         memory,
-        at(CARRIER_SIZE + usize::from(flags & CARRIER_SIZE_SELECTOR != 0) * 8)?,
+        at(engine_sites::after_strength(CARRIER_SIZE) + usize::from(flags & CARRIER_SIZE_SELECTOR != 0) * 8)?,
     )?;
     Some([weight, range, speed, carrier, attack])
 }

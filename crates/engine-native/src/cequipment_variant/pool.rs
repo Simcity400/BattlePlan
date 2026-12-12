@@ -147,7 +147,7 @@ fn transport_variant_flags(
         identity,
     )?;
     let at = variant
-        .checked_add(cequipment_variant::CLASSIFIER_FLAGS)
+        .checked_add(engine_sites::after_strength(cequipment_variant::CLASSIFIER_FLAGS))
         .ok_or("ship equipment flag address overflow")?;
     read(memory, at).ok_or("ship equipment flags unreadable")
 }
@@ -166,7 +166,7 @@ fn hint_model_variant(entry: &[u8], mut hint: impl FnMut(usize, usize)) -> bool 
     }
     hint(variant, 16);
     let Some(flags) = variant
-        .checked_add(cequipment_variant::CLASSIFIER_FLAGS)
+        .checked_add(engine_sites::after_strength(cequipment_variant::CLASSIFIER_FLAGS))
         .filter(|&address| {
             address.checked_add(8).is_some() && engine_native_memory::memory::is_canonical_range(address, 8)
         })

@@ -436,3 +436,24 @@ fn resolved_flags_are_scoped_and_keep_the_full_atlas_key() {
             .all(|piece| !matches!(piece, Piece::Flag { .. }))
     );
 }
+
+#[test]
+fn a_part_not_recorded_is_one_box_that_wraps_and_truncates_whole_and_draws_its_word() {
+    let pill = 4 * 7 + 4;
+    let token = "\u{2039}text\u{203a}";
+    assert_eq!(laid(&format!("ab {token} cd"), limits(i32::MAX)).1, vec![14 + 4 + pill + 4 + 14], "the box is the kind's word in the font, padded by a space");
+    assert_eq!(laid(&format!("ab {token} cd"), limits(40)), (format!("ab \n{token} \ncd"), vec![14, pill, 14]), "the window's wrapping moves the box whole");
+    let truncated = Limits { newlines: false, multiline: false, ellipsis: true, ..limits(40) };
+    assert_eq!(laid(&format!("{token}cd"), truncated).0, "...", "the ellipsis leaves the box out whole, never a piece of it");
+    let chars: Vec<char> = format!("a{token}").chars().collect();
+    let laid = lay_out(&Mono, &|_| None, &chars, limits(i32::MAX)).unwrap();
+    let colors = Colors { own: [1.; 4], font: &BTreeMap::new(), global: &BTreeMap::new() };
+    let pieces = draw(&Mono, &|_| None, &laid, true, &Placement { top: 0, start: &|_, _| 0 }, &colors).unwrap();
+    let drawn: String = pieces.iter().filter_map(|piece| match piece {
+        Piece::Glyph { ch, .. } => Some(*ch),
+        _ => None,
+    }).collect();
+    assert_eq!(drawn, "aText", "the box draws its kind's word, not the token");
+    assert_eq!(pieces[1], Piece::Plate { at: [7, 0], size: [pill, 14], color: [1., 1., 1., PILL_PLATE_ALPHA] }, "the plate spans the box over the line, before the word");
+    assert_eq!(pieces[2], Piece::Glyph { ch: 'T', at: [7 + 2, 1], color: [1., 1., 1., PILL_INK_ALPHA] }, "the word sits half a space in, in the text's colour made quiet");
+}

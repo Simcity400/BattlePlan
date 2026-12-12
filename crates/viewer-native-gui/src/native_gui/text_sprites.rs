@@ -355,6 +355,7 @@ impl Walk<'_> {
                             color,
                         ));
                     }
+                    Piece::Plate { at, size, color } => glyphs.push(plate_glyph(at, size, color)),
                     Piece::Icon {
                         sprite,
                         at,

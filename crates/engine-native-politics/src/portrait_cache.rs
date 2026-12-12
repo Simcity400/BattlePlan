@@ -191,6 +191,7 @@ pub(crate) struct Key {
     pub character: u32,
     pub header: [u8; 16],
     pub start: usize,
+    pub count: usize,
     pub revision: Option<(u64, u64)>,
 }
 
@@ -258,12 +259,63 @@ impl Cache {
     }
 
     pub fn matches_census(&self, rows: &[engine_native::ccharacter::manager::PortraitIdentity]) -> bool {
+        self.matches_census_strided(rows, 0, 1)
+    }
+
+    pub fn matches_census_strided(
+        &self,
+        rows: &[engine_native::ccharacter::manager::PortraitIdentity],
+        part: usize,
+        parts: usize,
+    ) -> bool {
+        let expected = if part < rows.len() {
+            (rows.len() - part).div_ceil(parts)
+        } else {
+            0
+        };
         self.valid
-            && self.used == rows.len()
+            && self.used == expected
             && self.keys[..self.used]
                 .iter()
-                .zip(rows)
+                .zip(rows.iter().skip(part).step_by(parts))
                 .all(|(key, row)| key.pointer == row.pointer && key.character == row.character)
+    }
+
+    pub(crate) fn prefix_match(
+        &self,
+        scope: (usize, usize, usize, usize),
+        rows: &[engine_native::ccharacter::manager::PortraitIdentity],
+        part: usize,
+        parts: usize,
+    ) -> Option<(usize, usize)> {
+        if !self.valid || self.scope != scope || self.used == 0 {
+            return None;
+        }
+        let expected = if part < rows.len() {
+            (rows.len() - part).div_ceil(parts)
+        } else {
+            0
+        };
+        if self.used > expected {
+            return None;
+        }
+        let matches = self.keys[..self.used]
+            .iter()
+            .zip(rows.iter().skip(part).step_by(parts))
+            .all(|(key, row)| {
+                key.revision.is_some()
+                    && key.pointer == row.pointer
+                    && key.character == row.character
+            });
+        if !matches {
+            return None;
+        }
+        let last = self.keys[self.used - 1];
+        Some((self.used, last.start.checked_add(last.count)?))
+    }
+
+    pub(crate) fn keys(&self) -> &[Key] {
+        &self.keys[..self.used]
     }
 
     pub(crate) fn begin(&mut self, scope: (usize, usize, usize, usize)) {
@@ -308,6 +360,7 @@ mod tests {
             character: 7,
             header: [3; 16],
             start: 4,
+            count: 2,
             revision: Some((2, 9)),
         };
         cache.begin(scope);
@@ -347,6 +400,7 @@ mod tests {
             character: 7,
             header: [3; 16],
             start: 4,
+            count: 2,
             revision: Some((2, 9)),
         };
         cache.begin(scope);

@@ -1,4 +1,4 @@
-use super::{CAPTURES, SEED_CACHE, copy_tree, hash, invalid, lock};
+use super::{CAPTURES, SEED_CACHE, commit, copy_tree, hash, invalid, lock};
 use crate::Options;
 use content_reader_layers::content::visual::{Choice, InstalledMod};
 use serde_json::json;
@@ -112,14 +112,15 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     fs::create_dir(output)?;
     let output = fs::canonicalize(output)?;
     let _locks = lock(&output)?;
-    let mut config = dashboard_core::config::Config::load()?;
+    let user = platform::Folders::from_env();
+    let mut config = dashboard_core::config::Config::load_in(&user)?;
     if let Some(path) = &options.game_dir {
         config.game_dir = path.clone();
     }
     if let Some(path) = &options.user_dir {
         config.user_dir = path.clone();
     }
-    let resolve = config.resolve_options()?;
+    let resolve = config.resolve_options_in(&user)?;
     let installed = content_reader_layers::content::visual::installed(&resolve, &AtomicBool::new(false))?;
     let sets = [
         wanted[0].iter().map(|name| choose(&installed, name)).collect::<io::Result<Vec<_>>>()?,
@@ -133,10 +134,8 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
         Some(seed) => Some(copy_tree(Path::new(&seed), &output.join("cache"))?),
         None => None,
     };
-    unsafe {
-        std::env::set_var("LOCALAPPDATA", local);
-        std::env::set_var("APPDATA", roaming);
-    }
+    platform::enter(platform::Folders::under(&roaming, &local))?;
+    shader_pipeline::cache::persist_in(platform::process());
     replay_frame::cpu::enable();
     let run = crate::app::playback_cost::toggle::Toggle {
         sets,
@@ -154,7 +153,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
         return Err(invalid("Recording changed during the run"));
     }
     report["recording"] = json!({"path": recording, "sha256": hash(&recording)?});
-    report["commit"] = json!(option_env!("BATTLEPLAN_PLAYBACK_COST_COMMIT"));
+    report["commit"] = json!(commit());
     let exe = std::env::current_exe()?;
     report["executable"] = json!({"path": exe, "sha256": hash(&exe)?});
     report["command"] = json!(

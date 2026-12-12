@@ -55,6 +55,12 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
         Self::read_files(self.files.clone(), terrain, registry, self.names.clone())
     }
 
+    pub fn detach_sources(&mut self) {
+        self.files = Vec::new();
+        self.names = Arc::default();
+        self.misreads = Vec::new();
+    }
+
     pub fn conditional(&self) -> bool {
         !self.skills.conditions.is_empty()
             || !self.skills.component_conditions.is_empty()
@@ -459,7 +465,7 @@ fn leader_category(keyword: Option<&[u8]>) -> Option<i32> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Conditional {
     pub modifier: String,
     pub place: String,
@@ -475,7 +481,7 @@ impl std::fmt::Display for Conditional {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TraitReference {
     Name(String),
     Null(String),
@@ -496,7 +502,7 @@ impl TraitReference {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Adjuster {
     pub key: String,
     pub attack: i64,
@@ -504,16 +510,17 @@ pub struct Adjuster {
     pub movement: i64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SubUnitModifiers {
     pub adjuster: Adjuster,
     pub block: Modifiers,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TraitEffects {
     pub name: String,
     pub army_only: bool,
+    pub trait_type: Option<String>,
     pub override_tooltips: Vec<String>,
     pub custom_tooltips: Vec<String>,
     pub blocks: [Modifiers; 4],
@@ -539,7 +546,7 @@ impl TraitEffects {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Traits {
     traits: BTreeMap<Vec<u8>, TraitEffects>,
     order: Vec<Vec<u8>>,
@@ -638,13 +645,22 @@ impl Traits {
     }
 
     pub fn registered(layers: &ResolvedLayers) -> io::Result<Self> {
-        layers.recorded_product("registered unit leader traits", 1, &[], |layers| {
-            let mut traits = Self::default();
-            for (path, bytes) in files(layers)? {
-                traits.register(&bytes, &path);
-            }
-            Ok(traits)
-        }).map(|traits| traits.as_ref().clone())
+        layers
+            .retained_product("registered unit leader traits", 1, &[], |layers| {
+                layers.cached_content(
+                    "combat",
+                    "unit_leader_traits",
+                    1,
+                    |layers| {
+                        let mut traits = Self::default();
+                        for (path, bytes) in files(layers)? {
+                            traits.register(&bytes, &path);
+                        }
+                        Ok(traits)
+                    },
+                )
+            })
+            .map(|traits| traits.as_ref().clone())
     }
 
     pub fn contains(&self, name: &[u8]) -> bool {
@@ -720,10 +736,10 @@ impl Traits {
                     self.unsupported.push(reason.clone());
                     unsupported.push(reason.clone());
                 }
-                self.names.insert(identity.clone(), spelling.clone());
+                self.names.insert(identity.clone(), spelling);
                 self.order.push(identity.clone());
                 self.traits.insert(
-                    identity.clone(),
+                    identity,
                     TraitEffects {
                         name: String::from_utf8_lossy(&name).into_owned(),
                         unsupported,
@@ -880,6 +896,13 @@ impl TraitEffects {
                         self.experience_factors.push((named, read));
                     }
                 }
+                b"trait_type" => match field.value_keyword() {
+                    Some(kind) => self.trait_type = Some(kind),
+                    None => self.ignored.push(format!(
+                        "trait_type value {} is not a keyword",
+                        String::from_utf8_lossy(scalar(field))
+                    )),
+                },
                 b"slot" => match c_string(&name_text, field) {
                     Ok(slot) => self.advisor_slot = Some(slot.to_owned()).filter(|s| !s.is_empty()),
                     Err(reason) => self.unsupported.push(reason),
@@ -989,7 +1012,7 @@ impl TraitEffects {
             let label = format!("sub_unit_modifiers {unit}");
             let mut entry = SubUnitModifiers {
                 adjuster: Adjuster {
-                    key: unit.clone(),
+                    key: unit,
                     ..Adjuster::default()
                 },
                 block: Modifiers::default(),

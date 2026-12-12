@@ -11,7 +11,7 @@ fn invalid(message: &'static str) -> io::Error {
     }
 }
 
-pub const COVERAGE_POLICY_VERSION: u32 = 5;
+pub const COVERAGE_POLICY_VERSION: u32 = 1;
 
 pub fn is_campaign_uuid(bytes: &[u8]) -> bool {
     bytes.len() == 36
@@ -187,11 +187,28 @@ fn logical_id(value: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn validate_ids<'a>(ids: impl ExactSizeIterator<Item = &'a str>) -> io::Result<()> {
+pub fn mod_id_key(id: &str) -> &str {
+    if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) {
+        let trimmed = id.trim_start_matches('0');
+        if trimmed.is_empty() { "0" } else { trimmed }
+    } else {
+        id
+    }
+}
+
+pub fn exact_id(id: &str) -> &str {
+    id
+}
+
+pub fn same_mod_id(left: &str, right: &str) -> bool {
+    mod_id_key(left) == mod_id_key(right)
+}
+
+fn validate_ids<'a>(ids: impl ExactSizeIterator<Item = &'a str>, key: fn(&str) -> &str) -> io::Result<()> {
     let mut seen = allocation::vec(ids.len())?;
     for id in ids {
         logical_id(id)?;
-        seen.push(id);
+        seen.push(key(id));
     }
     seen.sort_unstable();
     if seen.windows(2).any(|pair| pair[0] == pair[1]) {
@@ -225,8 +242,8 @@ impl Roster {
             .try_fold(8, |size, id| allocation::add(size, string_bytes(id)?))
     }
     pub fn validate(&self) -> io::Result<()> {
-        validate_ids(self.dlc.iter().map(String::as_str))?;
-        validate_ids(self.mods.iter().map(String::as_str))
+        validate_ids(self.dlc.iter().map(String::as_str), exact_id)?;
+        validate_ids(self.mods.iter().map(String::as_str), mod_id_key)
     }
 }
 
@@ -347,8 +364,8 @@ impl Identity {
         if self.exe_size == 0 {
             return Err(invalid("game executable size is zero"));
         }
-        validate_ids(self.dlc.iter().map(|layer| layer.id.as_str()))?;
-        validate_ids(self.mods.iter().map(|layer| layer.id.as_str()))?;
+        validate_ids(self.dlc.iter().map(|layer| layer.id.as_str()), exact_id)?;
+        validate_ids(self.mods.iter().map(|layer| layer.id.as_str()), mod_id_key)?;
         for layer in &self.mods {
             nonempty(&layer.display_name, "mod display name")?;
         }
@@ -495,6 +512,15 @@ mod tests {
         ] {
             assert_eq!(is_campaign_uuid(id), accepted, "{id:?}");
         }
+    }
+
+    #[test]
+    fn a_mod_id_is_a_number_so_two_spellings_of_one_are_one_layer() {
+        let mut identity = fixture();
+        identity.mods[1].id = "02819901234".into();
+        assert!(identity.validate().is_err());
+        assert!(Roster { dlc: Vec::new(), mods: vec!["99".into(), "0099".into()] }.validate().is_err());
+        assert!(Roster { dlc: Vec::new(), mods: vec!["99".into(), "098".into()] }.validate().is_ok());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 
 use super::*;
-use content_reader_script::equipment_stats::{STAT_COUNT, stat_metadata};
+use content_reader_script::equipment_stats::{MAX_STAT_COUNT, stat_metadata, unit_bonus_stat_index};
+use engine_executable::native_values::equipment_variant::MAX_STRENGTH_FACTOR_NATIVE;
 use content_reader_parser::tokens::Token;
 use content_reader_key_names::unit_leader::Adjuster;
 
@@ -10,16 +11,19 @@ fn newline(text: &mut String) {
     }
 }
 
-fn stats(items: &[Item]) -> [i64; STAT_COUNT] {
-    let mut values = [0; STAT_COUNT];
+fn stats(items: &[Item]) -> Vec<(usize, i64)> {
+    let mut values: Vec<_> = (0..stat_metadata().len()).map(|index| (index, 0)).collect();
     for item in items {
         if let Some(index) = item
             .keyword()
-            .and_then(|key| content_reader_script::equipment_stats::stat_index(&key.folded()))
+            .and_then(|key| unit_bonus_stat_index(&key.folded()))
             && let Some(value) = content_reader_script::modifiers::read_fixed5(item)
         {
-            values[index] = value;
+            values[index].1 = value;
         }
+    }
+    if values.len() == MAX_STAT_COUNT {
+        values[MAX_STRENGTH_FACTOR_NATIVE..].rotate_right(1);
     }
     values
 }
@@ -183,7 +187,6 @@ impl Renderer<'_, '_, '_> {
         }
         for (index, value) in stats(items)
             .into_iter()
-            .enumerate()
             .filter(|(_, value)| *value != 0)
         {
             text.push_str(if category { "  " } else { "   " });

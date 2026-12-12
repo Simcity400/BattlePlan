@@ -848,6 +848,44 @@ mod tests {
     }
 
     #[test]
+    fn a_mod_upgrade_set_keeps_every_branch_upgrade_and_level() {
+        content_reader_script::test_game::enter();
+        const MILLENNIUM_DAWN: [(&str, &[(&str, usize)]); 6] = [
+            ("branch_intelligence", &[("upgrade_economy_civilian", 5), ("upgrade_army_department", 5), ("upgrade_computer_servers", 3)]),
+            ("branch_defense", &[("upgrade_passive_defense", 4), ("upgrade_anti_partisan", 5), ("upgrade_counter_terror_operations", 4)]),
+            ("branch_operation", &[("upgrade_blueprint_stealing", 3), ("upgrade_portable_radios", 3), ("upgrade_invisible_ink", 3), ("upgrade_plastic_explosives", 4), ("upgrade_suicide_pills", 5)]),
+            ("branch_operative", &[("upgrade_training_centers", 5), ("upgrade_commando_training", 3), ("upgrade_interrogation_techniques", 5), ("upgrade_diplo_training", 5), ("upgrade_psycho_warfare", 5)]),
+            ("branch_crypto", &[("upgrade_form_department", 1), ("upgrade_decryption_boost", 4), ("upgrade_crypto_strength", 5), ("upgrade_crypto_strength_2", 3)]),
+            ("branch_cyber", &[("upgrade_establish_cyber_operations_division", 1), ("upgrade_offensive_cyber_operations", 5), ("upgrade_cyber_warfare_operational_planning", 4), ("upgrade_defensive_cyber_operations", 5), ("upgrade_cyber_elite", 3)]),
+        ];
+        let file = || {
+            let mut text = String::new();
+            for (branch, upgrades) in MILLENNIUM_DAWN {
+                text += &format!("{branch} = {{\n");
+                for (upgrade, levels) in upgrades {
+                    text += &format!("{upgrade} = {{ picture = GFX_{upgrade} frame = GFX_upgrade_frame sound = Spy_Agency_Intel_Upgrades_Confirm ai_will_do = {{ base = 5 modifier = {{ factor = 2 always = yes }} }}\n");
+                    for _ in 0..*levels {
+                        text += "level = { modifier = { political_power_factor = 0.05 } complete_effect = { log = done } }\n";
+                    }
+                    text += "}\n";
+                }
+                text += "}\n";
+            }
+            text
+        };
+        let (branches, warnings) = parse_agency_upgrades(file().as_bytes(), &KeyNames::default()).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let read: Vec<(&str, Vec<(&str, usize)>)> = branches
+            .iter()
+            .map(|(branch, upgrades)| (branch.as_str(), upgrades.iter().map(|upgrade| (upgrade.token.as_str(), upgrade.levels)).collect()))
+            .collect();
+        let expected: Vec<(&str, Vec<(&str, usize)>)> = MILLENNIUM_DAWN.iter().map(|(branch, upgrades)| (*branch, upgrades.to_vec())).collect();
+        assert_eq!(read, expected, "every branch, upgrade and level of the mod, in its order");
+        assert_eq!(read.iter().map(|(_, upgrades)| upgrades.len()).sum::<usize>(), 25);
+        assert_eq!(read.iter().flat_map(|(_, upgrades)| upgrades).map(|(_, levels)| levels).sum::<usize>(), 98);
+    }
+
+    #[test]
     fn intelligence_token_upgrade_layers_first_global_pointer_and_replace_path() {
         content_reader_script::test_game::enter();
         let root = std::env::temp_dir().join(format!(

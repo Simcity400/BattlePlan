@@ -10,7 +10,7 @@ use content_reader_parser::{crt, parser};
 
 use super::{Material, SubMesh, Transform, invalid, parse};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MeshSetting {
     pub name: String,
     pub index: i32,
@@ -45,7 +45,7 @@ impl MeshSetting {
 
 pub const DEFAULT_CULL_DISTANCE_SQUARED: f32 = 430.0 * 430.0;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MeshDefinition {
     pub name: String,
     pub file: String,
@@ -409,7 +409,7 @@ fn number(items: &[parser::Item], key: &[u8], fallback: f32) -> f32 {
         .unwrap_or(fallback)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AnimationDefinition {
     pub name: String,
     pub file: String,
@@ -1197,6 +1197,61 @@ impl Roster {
     }
 
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("mesh_roster/v1");
+        hasher.update_fixed(&layers.context_digest());
+        hasher.update_fixed(&layers.art_stack_key());
+        let key = hasher.finish();
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct WireRoster {
+            meshes: BTreeMap<String, MeshDefinition>,
+            animations: BTreeMap<String, AnimationDefinition>,
+            entities: Option<Vec<u8>>,
+            attachments: BTreeMap<String, Box<[String]>>,
+            lights: BTreeMap<String, Vec<parser::Item>>,
+            logged: Vec<String>,
+            unreadable: Vec<String>,
+            unreadable_names: BTreeMap<String, String>,
+            clones: BTreeMap<String, String>,
+        }
+        let wire: WireRoster = layers.cached_serde(
+            "mesh",
+            "roster",
+            1,
+            key,
+            |layers| {
+                let built = Self::read_uncached(layers)?;
+                Ok(WireRoster {
+                    meshes: built.descriptors.meshes,
+                    animations: built.descriptors.animations,
+                    entities: built.descriptors.entities.raw_bytes().map(|b| b.to_vec()),
+                    attachments: built.descriptors.attachments,
+                    lights: built.lights,
+                    logged: built.logged,
+                    unreadable: built.unreadable,
+                    unreadable_names: built.unreadable_names,
+                    clones: built.clones,
+                })
+            },
+        )?;
+        let entities = frozen_entities::Entities::from_raw_bytes(wire.entities)
+            .ok_or_else(|| invalid("corrupt cached mesh roster entities"))?;
+        Ok(Self {
+            descriptors: RosterDescriptors {
+                meshes: wire.meshes,
+                animations: wire.animations,
+                entities,
+                attachments: wire.attachments,
+            },
+            lights: wire.lights,
+            logged: wire.logged,
+            unreadable: wire.unreadable,
+            unreadable_names: wire.unreadable_names,
+            clones: wire.clones,
+        })
+    }
+
+    fn read_uncached(layers: &ResolvedLayers) -> io::Result<Self> {
         let mut roster = Self::default();
         let interface = layers.descriptor_paths("interface", &[".gfx"])?;
         let gfx = layers.descriptor_paths("gfx", &[".gfx", ".asset"])?;

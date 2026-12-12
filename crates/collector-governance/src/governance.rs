@@ -27,7 +27,9 @@ use replay_frame::{frame::TableInput, frame::TableView};
 use std::{mem::size_of, sync::OnceLock};
 
 mod technology_parts;
-pub use technology_parts::{TechnologyDispatch, TechnologyPart};
+pub use technology_parts::{
+    DelayedCensusPart, FocusPart, ResearchChunk, TechnologyDispatch, TechnologyPart,
+};
 mod demand;
 use crate::drift;
 mod leader_store;
@@ -294,11 +296,31 @@ impl ResearchPart {
         context: CaptureContext,
         fingerprints: &mut SliceFingerprints,
     ) -> [u64; 3] {
-        self.capture_changed(
+        self.capture_changed_partitioned(
             memory,
             context,
             fingerprints,
             &crate::country_input_changes::Observer,
+            1,
+            &mut |parts| Ok(parts),
+        )
+    }
+
+    pub fn capture_partitioned(
+        &mut self,
+        memory: &impl Memory,
+        context: CaptureContext,
+        fingerprints: &mut SliceFingerprints,
+        lanes: usize,
+        acquire: &mut dyn FnMut(Vec<ResearchChunk>) -> Result<Vec<ResearchChunk>, &'static str>,
+    ) -> [u64; 3] {
+        self.capture_changed_partitioned(
+            memory,
+            context,
+            fingerprints,
+            &crate::country_input_changes::Observer,
+            lanes,
+            acquire,
         )
     }
 
@@ -308,6 +330,20 @@ impl ResearchPart {
         context: CaptureContext,
         fingerprints: &mut SliceFingerprints,
         changes: &dyn crate::country_input_changes::Changes,
+    ) -> [u64; 3] {
+        self.capture_changed_partitioned(memory, context, fingerprints, changes, 1, &mut |parts| {
+            Ok(parts)
+        })
+    }
+
+    fn capture_changed_partitioned(
+        &mut self,
+        memory: &impl Memory,
+        context: CaptureContext,
+        fingerprints: &mut SliceFingerprints,
+        changes: &dyn crate::country_input_changes::Changes,
+        lanes: usize,
+        acquire: &mut dyn FnMut(Vec<ResearchChunk>) -> Result<Vec<ResearchChunk>, &'static str>,
     ) -> [u64; 3] {
         use crate::country_input_changes::{self as changes_family, Table};
         self.selection.reset(context.hour, context.force_full);
@@ -382,6 +418,24 @@ impl ResearchPart {
                         research_digest_context(&research_context, &modifier_context),
                     );
                     self.selection.scan_ticks = elapsed(scan);
+                    let mut prepared_research = technology_parts::prepare_research(
+                        &countries,
+                        context.game_state,
+                        enabled[2],
+                        take_available,
+                        context.force_full,
+                        research_context,
+                        modifier_context,
+                        lanes,
+                        acquire,
+                        |country| {
+                            self.selection.contains(country.id)
+                                && !(enabled[2]
+                                    && !self.selection.force_full
+                                    && self.changed.carries(country.id)
+                                    && fingerprints.drift.holds_research(country.id))
+                        },
+                    );
                     for slot in 1..countries.count() {
                         let country = match countries.at(slot) {
                             Ok(Some(country)) => country,
@@ -450,56 +504,92 @@ impl ResearchPart {
                             }
                             drift::Carried::Miss => {}
                         }
-                        let (inputs, bonuses, status_pointer) =
-                            engine_research::research_inputs::walk_country_buffer_with_status(
-                                memory,
-                                context.base,
-                                country.pointer,
-                                country.id,
-                                research_context,
-                                engine_native_memory::walk::Buffer::Growing(&mut self.inputs.rows)
-                                    .suffix(outcomes[0].len()),
-                                engine_native_memory::walk::Buffer::Growing(&mut self.bonuses.rows)
-                                    .suffix(outcomes[1].len()),
-                            );
-                        let mut modifiers = Outcome::Rows { len: 0 };
-                        if enabled[2] {
-                            modifiers = match inputs {
-                                Outcome::Rows { len } if take_available || context.force_full => {
-                                    engine_research::research_modifiers::grants::walk_country_with_applied_certified(
+                        let (inputs, bonuses, modifiers, precomputed_meta) =
+                            if let Some((chunk_outcomes, hold_meta)) =
+                                prepared_research.as_mut().and_then(|prepared| {
+                                    prepared.take(
+                                        country,
+                                        &mut self.inputs.rows,
+                                        outcomes[0].len(),
+                                        &mut self.bonuses.rows,
+                                        outcomes[1].len(),
+                                        &mut self.modifiers.rows,
+                                        outcomes[2].len(),
+                                    )
+                                })
+                            {
+                                if enabled[2] {
+                                    append(&mut outcomes[2], chunk_outcomes[2]);
+                                }
+                                (
+                                    chunk_outcomes[0],
+                                    chunk_outcomes[1],
+                                    chunk_outcomes[2],
+                                    Some(hold_meta),
+                                )
+                            } else {
+                                let (inputs, bonuses, status_pointer) =
+                                    engine_research::research_inputs::walk_country_buffer_with_status(
                                         memory,
                                         context.base,
-                                        &countries,
-                                        country,
-                                        modifier_context,
-                                        &self.inputs.rows[input_start..input_start + len],
-                                        status_pointer,
-                                        &self.bonuses.rows
-                                            [outcomes[1].len()..outcomes[1].len() + bonuses.len()],
-                                        engine_native_memory::walk::Buffer::Growing(&mut self.modifiers.rows)
-                                            .suffix(outcomes[2].len()),
-                                        take_available,
-                                    )
+                                        country.pointer,
+                                        country.id,
+                                        research_context,
+                                        engine_native_memory::walk::Buffer::Growing(
+                                            &mut self.inputs.rows,
+                                        )
+                                        .suffix(outcomes[0].len()),
+                                        engine_native_memory::walk::Buffer::Growing(
+                                            &mut self.bonuses.rows,
+                                        )
+                                        .suffix(outcomes[1].len()),
+                                    );
+                                let mut modifiers = Outcome::Rows { len: 0 };
+                                if enabled[2] {
+                                    modifiers = match inputs {
+                                        Outcome::Rows { len }
+                                            if take_available || context.force_full =>
+                                        {
+                                            engine_research::research_modifiers::grants::walk_country_with_applied_certified(
+                                                memory,
+                                                context.base,
+                                                &countries,
+                                                country,
+                                                modifier_context,
+                                                &self.inputs.rows[input_start..input_start + len],
+                                                status_pointer,
+                                                &self.bonuses.rows[outcomes[1].len()
+                                                    ..outcomes[1].len() + bonuses.len()],
+                                                engine_native_memory::walk::Buffer::Growing(
+                                                    &mut self.modifiers.rows,
+                                                )
+                                                .suffix(outcomes[2].len()),
+                                                take_available,
+                                            )
+                                        }
+                                        Outcome::Rows { len } => {
+                                            engine_research::research_modifiers::walk_country_buffer_certified(
+                                                memory,
+                                                context.base,
+                                                &countries,
+                                                country,
+                                                modifier_context,
+                                                &self.inputs.rows[input_start..input_start + len],
+                                                engine_native_memory::walk::Buffer::Growing(
+                                                    &mut self.modifiers.rows,
+                                                )
+                                                .suffix(outcomes[2].len()),
+                                                take_available,
+                                            )
+                                        }
+                                        _ => Outcome::Unavailable {
+                                            reason: "research modifier assignments incomplete",
+                                        },
+                                    };
+                                    append(&mut outcomes[2], modifiers);
                                 }
-                                Outcome::Rows { len } => {
-                                    engine_research::research_modifiers::walk_country_buffer_certified(
-                                        memory,
-                                        context.base,
-                                        &countries,
-                                        country,
-                                        modifier_context,
-                                        &self.inputs.rows[input_start..input_start + len],
-                                        engine_native_memory::walk::Buffer::Growing(&mut self.modifiers.rows)
-                                            .suffix(outcomes[2].len()),
-                                        take_available,
-                                    )
-                                }
-                                _ => Outcome::Unavailable {
-                                    reason: "research modifier assignments incomplete",
-                                },
+                                (inputs, bonuses, modifiers, None)
                             };
-                            append(&mut outcomes[2], modifiers);
-                        }
                         append(&mut outcomes[0], inputs);
                         append(&mut outcomes[1], bonuses);
                         read += 1;
@@ -515,16 +605,32 @@ impl ResearchPart {
                             written(&self.bonuses.rows, bonus_start, bonuses),
                             written(&self.modifiers.rows, modifier_start, modifiers),
                         );
-                        if enabled[2] && changes_family::drifts(memory, country.pointer) {
-                            fingerprints.drift.hold_research(
-                                memory,
-                                context.base,
-                                country.id,
-                                country.pointer,
-                                rows,
-                            );
-                        } else {
-                            fingerprints.drift.forget(country.id);
+                        match precomputed_meta {
+                            Some(Some(meta)) if enabled[2] => {
+                                fingerprints.drift.hold_research_precomputed(
+                                    country.id,
+                                    country.pointer,
+                                    Some(&meta),
+                                    rows,
+                                );
+                            }
+                            Some(None) => {
+                                fingerprints.drift.forget(country.id);
+                            }
+                            None if enabled[2]
+                                && changes_family::drifts(memory, country.pointer) =>
+                            {
+                                fingerprints.drift.hold_research(
+                                    memory,
+                                    context.base,
+                                    country.id,
+                                    country.pointer,
+                                    rows,
+                                );
+                            }
+                            _ => {
+                                fingerprints.drift.forget(country.id);
+                            }
                         }
                     }
                 }
@@ -1050,7 +1156,7 @@ impl Captured {
                     + [&r.daily, &r.weekly]
                         .into_iter()
                         .map(|nodes| {
-                            nodes.capacity() * size_of::<game_model::modifier_breakdown::Node>()
+                            nodes.capacity() * size_of::<game_base::modifier_breakdown::Node>()
                                 + nodes.iter().map(|n| n.name.capacity()).sum::<usize>()
                         })
                         .sum::<usize>()
@@ -2044,16 +2150,34 @@ fn acquire_partitioned(
         }
         _ => false,
     };
+    let mut dispatch = dispatch;
     let preparation = if enabled[2]
-        && (b.technology_selection.force_full || !b.technology_changed.certified)
-        && dispatch.is_some()
+        && dispatch.as_ref().is_some_and(|dispatch| dispatch.lanes > 1)
     {
         let started = qpc();
+        let selection = &mut *b.technology_selection;
+        let changed = &b.technology_changed;
         let prepared = countries
             .as_ref()
             .and_then(|countries| countries.as_ref().ok())
             .and_then(|countries| {
-                technology_parts::prepare(memory, countries, dispatch, &mut definitions)
+                let d = dispatch.as_mut()?;
+                technology_parts::prepare(
+                    memory,
+                    countries,
+                    d.lanes,
+                    d.acquire,
+                    &mut definitions,
+                    |country| {
+                        selection.scan_lazily(technology_fingerprints, country.id, || {
+                            crate::country_input_changes::drifts(memory, country.pointer)
+                        });
+                        selection.contains(country.id)
+                            && (selection.force_full
+                                || !changed.carries(country.id)
+                                || !technology_fingerprints.drift.holds_technologies(country.id))
+                    },
+                )
             });
         let ticks = elapsed(started);
         o.ticks[2] += ticks;
@@ -2062,10 +2186,60 @@ fn acquire_partitioned(
     } else {
         None
     };
-    let (mut prepared, technology_roster) = preparation.map_or((None, None), |preparation| {
-        o.phases[7] = preparation.definition_ticks;
-        (preparation.prepared, Some(preparation.roster))
-    });
+    let parallel_delayed = delayed_census.is_some()
+        && dispatch
+            .as_ref()
+            .is_some_and(|d| d.lanes > 1 && d.acquire_delayed.is_some());
+    let mut delayed_pending: Vec<(engine_native_memory::country_identity::Country, [bool; 2])> =
+        Vec::new();
+    let (mut prepared, mut technology_roster, technology_scanned) =
+        preparation.map_or((None, None, false), |preparation| {
+            o.phases[7] = preparation.definition_ticks;
+            (
+                preparation.prepared,
+                Some(preparation.roster),
+                preparation.scanned,
+            )
+        });
+    let (mut prepared_focus, focus_scanned) = if enabled[0]
+        && dispatch
+            .as_ref()
+            .is_some_and(|d| d.lanes > 1 && d.acquire_focus.is_some())
+    {
+        let started = qpc();
+        let res = countries
+            .as_ref()
+            .and_then(|countries| countries.as_ref().ok())
+            .and_then(|countries| {
+                let d = dispatch.as_mut()?;
+                let acquire_focus = d.acquire_focus.as_deref_mut()?;
+                technology_parts::prepare_focus(
+                    memory,
+                    countries,
+                    technology_roster.as_deref(),
+                    d.lanes,
+                    acquire_focus,
+                    |country| {
+                        b.focus_selection.scan_lazily(focus_fingerprints, country.id, || {
+                            crate::country_input_changes::drifts(memory, country.pointer)
+                        });
+                        b.focus_selection.contains(country.id)
+                    },
+                )
+            });
+        o.ticks[0] += elapsed(started);
+        match res {
+            Some(prep) => {
+                if technology_roster.is_none() {
+                    technology_roster = prep.roster;
+                }
+                (prep.prepared, prep.scanned)
+            }
+            None => (None, false),
+        }
+    } else {
+        (None, false)
+    };
     let election_cache_observed = hour.as_ref().map_or(
         cfg!(any(test, feature = "test-support")),
         politics_hour::Hour::election_cache_certified,
@@ -2140,7 +2314,7 @@ fn acquire_partitioned(
                             crate::country_input_changes::drifts(memory, country.pointer)
                         })
                     };
-                    if enabled[0] {
+                    if enabled[0] && !focus_scanned {
                         b.focus_selection
                             .scan_lazily(focus_fingerprints, country.id, drifts);
                     }
@@ -2150,35 +2324,56 @@ fn acquire_partitioned(
                         let first = o.outcomes[0].len();
                         let completed = o.outcomes[1].len();
                         let text = o.lens[0];
-                        let result = cnational_focus_progress::walk_buffer(
-                            memory,
-                            base,
-                            country.pointer,
-                            country.id,
-                            engine_native_memory::walk::Buffer::Growing(b.focus).suffix(first),
-                            engine_native_memory::walk::Buffer::Growing(b.completed).suffix(completed),
-                            engine_native_memory::walk::Buffer::Growing(b.focus_text).suffix(text),
-                        );
-                        for row in &mut b.focus[first..first + result.outcome.len()] {
-                            for span in [&mut row.tree, &mut row.current, &mut row.continuous]
-                                .into_iter()
-                                .flatten()
-                            {
-                                span.start += text;
-                            }
-                        }
-                        for row in
-                            &mut b.completed[completed..completed + result.completed_outcome.len()]
+                        if let Some((f_outcome, c_outcome, bytes_len, required_bytes)) =
+                            prepared_focus.as_mut().and_then(|pf| {
+                                pf.copy_country(
+                                    country.id,
+                                    b.focus,
+                                    b.completed,
+                                    b.focus_text,
+                                    first,
+                                    completed,
+                                    text,
+                                )
+                            })
                         {
-                            row.token.start += text;
+                            focus_reads += 1;
+                            append(&mut o.outcomes[0], f_outcome);
+                            append(&mut o.outcomes[1], c_outcome);
+                            o.arena(0, bytes_len, required_bytes);
+                        } else {
+                            let result = cnational_focus_progress::walk_buffer(
+                                memory,
+                                base,
+                                country.pointer,
+                                country.id,
+                                engine_native_memory::walk::Buffer::Growing(b.focus).suffix(first),
+                                engine_native_memory::walk::Buffer::Growing(b.completed)
+                                    .suffix(completed),
+                                engine_native_memory::walk::Buffer::Growing(b.focus_text)
+                                    .suffix(text),
+                            );
+                            for row in &mut b.focus[first..first + result.outcome.len()] {
+                                for span in [&mut row.tree, &mut row.current, &mut row.continuous]
+                                    .into_iter()
+                                    .flatten()
+                                {
+                                    span.start += text;
+                                }
+                            }
+                            for row in
+                                &mut b.completed[completed..completed + result.completed_outcome.len()]
+                            {
+                                row.token.start += text;
+                            }
+                            focus_reads += 1;
+                            append(&mut o.outcomes[0], result.outcome);
+                            append(&mut o.outcomes[1], result.completed_outcome);
+                            o.arena(0, result.bytes_len, result.required_bytes);
                         }
-                        focus_reads += 1;
-                        append(&mut o.outcomes[0], result.outcome);
-                        append(&mut o.outcomes[1], result.completed_outcome);
-                        o.arena(0, result.bytes_len, result.required_bytes);
                         o.ticks[0] += elapsed(started);
                     }
-                    if enabled[2] {
+                    if enabled[2] && !technology_scanned {
                         b.technology_selection.scan_lazily(
                             technology_fingerprints,
                             country.id,
@@ -2235,24 +2430,27 @@ fn acquire_partitioned(
                             }
                             drift::Carried::Miss => {
                                 let native_started = b.profile.then(qpc);
-                                let result = if let Some(prepared) = prepared.as_mut() {
-                                    prepared.copy_country(
-                                        country.id,
-                                        b.technologies,
-                                        b.technology_pointers,
-                                        first,
-                                    )
-                                } else {
-                                    ctechnology_status::walk_technologies(
-                                        memory,
-                                        base,
-                                        country.pointer,
-                                        country.id,
-                                        (&mut *b.technologies, &mut *b.technology_pointers),
-                                        first,
-                                        &mut definitions,
-                                    )
-                                };
+                                let result = prepared
+                                    .as_mut()
+                                    .and_then(|prepared| {
+                                        prepared.copy_country(
+                                            country.id,
+                                            b.technologies,
+                                            b.technology_pointers,
+                                            first,
+                                        )
+                                    })
+                                    .unwrap_or_else(|| {
+                                        ctechnology_status::walk_technologies(
+                                            memory,
+                                            base,
+                                            country.pointer,
+                                            country.id,
+                                            (&mut *b.technologies, &mut *b.technology_pointers),
+                                            first,
+                                            &mut definitions,
+                                        )
+                                    });
                                 if let Some(started) = native_started {
                                     o.phases[0] += elapsed(started);
                                 }
@@ -2301,9 +2499,6 @@ fn acquire_partitioned(
                         }
                         append(&mut o.outcomes[3], result);
                         o.ticks[3] += elapsed(started);
-                    }
-                    if technology_hold.is_some() {
-                        technology_fingerprints.drift.forget(country.id);
                     }
                     if (enabled[5] || enabled[21]) && !quiet {
                         let _reads = read_accounting::table(TABLES[5]);
@@ -2446,9 +2641,29 @@ fn acquire_partitioned(
                         o.ticks[5] += elapsed(started);
                     }
                     if let Some(context) = delayed_census {
-                        collector_observers::event_feed_observer::baseline_delayed_country(
-                            memory, context, country,
-                        );
+                        if parallel_delayed {
+                            if let Some(work) =
+                                collector_observers::event_feed_observer::delayed_country_work(
+                                    memory, context, country,
+                                )
+                            {
+                                if reserve(&mut delayed_pending, 1).is_ok() {
+                                    delayed_pending.push((country, work));
+                                } else {
+                                    let prepared =
+                                        collector_observers::event_feed_observer::read_delayed_country(
+                                            memory, context, country, work,
+                                        );
+                                    collector_observers::event_feed_observer::publish_delayed_country(
+                                        memory, context, country, prepared,
+                                    );
+                                }
+                            }
+                        } else {
+                            collector_observers::event_feed_observer::baseline_delayed_country(
+                                memory, context, country,
+                            );
+                        }
                     }
                     if enabled[8] {
                         let _reads = read_accounting::table(TABLES[8]);
@@ -2603,7 +2818,91 @@ fn acquire_partitioned(
         }
     }
     if let Some(context) = delayed_census {
-        collector_observers::event_feed_observer::finish_delayed_census(context, census);
+        let mut delayed_complete = census;
+        if !delayed_pending.is_empty() {
+            let mut dispatched = false;
+            if delayed_pending.len() >= 4
+                && let Some(d) = dispatch.as_mut()
+                && let Some(acquire_delayed) = d.acquire_delayed.as_deref_mut()
+            {
+                let shards = d.lanes.clamp(1, 6).min(delayed_pending.len());
+                let width = delayed_pending.len().div_ceil(shards);
+                let mut parts = Vec::new();
+                if reserve(&mut parts, shards).is_ok() {
+                    let mut ok = true;
+                    let mut start = 0_usize;
+                    while start < delayed_pending.len() {
+                        let end = (start + width).min(delayed_pending.len());
+                        let mut slice = Vec::new();
+                        if reserve(&mut slice, end - start).is_err() {
+                            ok = false;
+                            break;
+                        }
+                        slice.extend_from_slice(&delayed_pending[start..end]);
+                        parts.push(DelayedCensusPart {
+                            context,
+                            countries: slice,
+                            results: Vec::new(),
+                        });
+                        start = end;
+                    }
+                    if ok {
+                        dispatched = true;
+                        match acquire_delayed(parts) {
+                            Ok(completed) => {
+                                let mut batch = Vec::new();
+                                if reserve(&mut batch, delayed_pending.len()).is_ok() {
+                                    for part in completed {
+                                        let mut results = part.results.into_iter();
+                                        for (country, work) in part.countries {
+                                            let prepared = results.next().unwrap_or_else(|| {
+                                                collector_observers::event_feed_observer::read_delayed_country(
+                                                    memory, context, country, work,
+                                                )
+                                            });
+                                            batch.push((country, prepared));
+                                        }
+                                    }
+                                    collector_observers::event_feed_observer::publish_delayed_batch(
+                                        memory,
+                                        context,
+                                        &mut batch,
+                                    );
+                                } else {
+                                    for part in completed {
+                                        let mut results = part.results.into_iter();
+                                        for (country, work) in part.countries {
+                                            let prepared = results.next().unwrap_or_else(|| {
+                                                collector_observers::event_feed_observer::read_delayed_country(
+                                                    memory, context, country, work,
+                                                )
+                                            });
+                                            collector_observers::event_feed_observer::publish_delayed_country(
+                                                memory, context, country, prepared,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            Err(_) => {
+                                delayed_complete = false;
+                            }
+                        }
+                    }
+                }
+            }
+            if !dispatched {
+                for &(country, work) in &delayed_pending {
+                    let prepared = collector_observers::event_feed_observer::read_delayed_country(
+                        memory, context, country, work,
+                    );
+                    collector_observers::event_feed_observer::publish_delayed_country(
+                        memory, context, country, prepared,
+                    );
+                }
+            }
+        }
+        collector_observers::event_feed_observer::finish_delayed_census(context, delayed_complete);
     }
     if let Some(reason) = demand_failure {
         o.outcomes[9] = Outcome::Unavailable { reason };

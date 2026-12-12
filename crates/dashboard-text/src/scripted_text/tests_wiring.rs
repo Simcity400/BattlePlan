@@ -355,6 +355,12 @@ fn saved_globals_promote_text_and_missing_names_leave_its_context_unchanged() {
             .as_deref(),
         Ok("GER/64/Saved character")
     );
+    let fired = EventScopes::occurrence(vec![EventScope::of(EventObject::Character(7))], vec![ScopeName::Hour]);
+    assert_eq!(
+        text.expand_in("[This.GetName] reports", &fired).as_deref(),
+        Ok("Saved character reports"),
+        "an event scope that holds only a character names that character at the event's hour"
+    );
     assert_eq!(
         text.expand("[missing.GetID]/[Chosen.GetID]").as_deref(),
         Ok("/")
@@ -552,9 +558,17 @@ fn seeded_random_lists_use_canonical_slots_across_five_thousand_countries() {
     );
     let text = ScriptedText::new(&f, &catalogue.localisation, content, 1);
     let mut counts = [0; 3];
+    let before = crate::triggers::footprint_property::decoded_rows();
+    let mut checked = None;
     for slot in 1..=5_000 {
         let scopes = EventScopes::new(vec![EventScope::of(EventObject::Country(slot))]);
         let result = text.expand_in("[Pick]", &scopes).unwrap();
+        let decoded = crate::triggers::footprint_property::decoded_rows() - before;
+        assert_eq!(
+            *checked.get_or_insert(decoded),
+            decoded,
+            "expanding [Pick] again at slot {slot} decoded the frame's rows for the footprint property again"
+        );
         counts[match result.as_str() {
             "A" => 0,
             "B" => 1,
@@ -563,6 +577,10 @@ fn seeded_random_lists_use_canonical_slots_across_five_thousand_countries() {
         }] += 1;
     }
     assert_eq!(counts, [2_494, 802, 1_704]);
+    assert!(
+        checked.is_some_and(|decoded| decoded >= 2 * 5_000),
+        "the footprint property checks [Pick] once, over every country row: {checked:?}"
+    );
 }
 
 #[test]
@@ -909,7 +927,7 @@ fn date_election_and_support_formats_preserve_game_text() {
         ),
     );
     let mut f = frame();
-    f.hour = game_model::calendar::HOUR_EPOCH + 1936 * 8760 + 31 * 24 + 23;
+    f.hour = game_base::calendar::HOUR_EPOCH + 1936 * 8760 + 31 * 24 + 23;
     let last_election = f.hour - 23;
     set::<tables::Politics>(
         &mut f,

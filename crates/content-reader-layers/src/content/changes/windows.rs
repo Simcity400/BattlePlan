@@ -36,7 +36,7 @@ impl Drop for Port {
 
 struct Request {
     file: File,
-    buffer: Box<UnsafeCell<[u32; 16 * 1024]>>,
+    buffer: Box<UnsafeCell<[u32; 1024]>>,
     overlapped: Box<UnsafeCell<OVERLAPPED>>,
     pending: bool,
 }
@@ -52,7 +52,7 @@ impl Request {
             ReadDirectoryChangesW(
                 self.file.as_raw_handle(),
                 self.buffer.get().cast(),
-                std::mem::size_of::<[u32; 16 * 1024]>() as u32,
+                std::mem::size_of::<[u32; 1024]>() as u32,
                 i32::from(subtree),
                 FILE_NOTIFY_CHANGE_FILE_NAME
                     | FILE_NOTIFY_CHANGE_DIR_NAME
@@ -130,7 +130,7 @@ impl Owner {
         let subscription = Box::new(Subscription {
             request: Mutex::new(Request {
                 file,
-                buffer: Box::new(UnsafeCell::new([0; 16 * 1024])),
+                buffer: Box::new(UnsafeCell::new([0; 1024])),
                 overlapped: Box::new(UnsafeCell::new(unsafe { std::mem::zeroed() })),
                 pending: false,
             }),

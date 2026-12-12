@@ -13,7 +13,7 @@ pub const CORE_COMPLIANCE_DEFINITIONS: usize = 0x70;
 pub const DEFINITION_VTABLE_RVA: Rva = Rva(0x02a3_5550);
 pub const DEFINITION_NAME: usize = 0x10;
 
-pub use game_model::occupation_map::Markers;
+pub use game_base::occupation_map::Markers;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Inputs {

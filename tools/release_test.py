@@ -6,6 +6,7 @@ import http.client
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -14,10 +15,15 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import package_release
+import package_release_test
 import release
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+CANDIDATE_PROBLEMS = package_release.candidate_problems
+
 
 def minisign_text(comment, box):
     return base64.b64encode(f"untrusted comment: {comment}\n{base64.b64encode(box).decode()}\n".encode()).decode()
@@ -111,42 +117,67 @@ class Signatures(unittest.TestCase):
         with self.assertRaisesRegex(release.Refused, "does not verify"):
             release.verify_signature(self.installer, signature, "1.4.3", self.public)
 
+    def test_a_genuine_signature_of_the_whole_file_is_refused_as_the_apps_refuse_it(self):
+        trusted = "timestamp:1\tversion:1.4.3"
+        signed = self.private.sign(b"installer bytes")
+        lines = ["untrusted comment: whole file", base64.b64encode(b"Ed" + self.key_id + signed).decode(), f"trusted comment: {trusted}",
+                 base64.b64encode(self.private.sign(signed + trusted.encode())).decode()]
+        signature = self.root / "whole.sig"
+        signature.write_text(base64.b64encode(("\n".join(lines) + "\n").encode()).decode())
+        with self.assertRaisesRegex(release.Refused, "signs the whole file rather than its BLAKE2b-512 hash"):
+            release.verify_signature(self.installer, signature, "1.4.3", self.public)
+        self.assertEqual(release.key_id(self.public), "0706050403020100")
+
+
+FEEDS = ("latest.json", "latest-linux.json")
+
 
 class ReleaseOrder(unittest.TestCase):
-    def order(self, tagged, existing, newest="1.4.2", feed=None):
-        with mock.patch.multiple(release, on_main=mock.DEFAULT, read_feed=mock.Mock(return_value=feed),
+    def order(self, tagged, existing, newest="1.4.2", feed=None, linux=None):
+        feeds = {"latest.json": feed, "latest-linux.json": linux}
+        with mock.patch.multiple(release, on_main=mock.DEFAULT, read_feed=mock.Mock(side_effect=lambda repo, channel, name: feeds[name]),
                                  tag_commit=mock.Mock(return_value=tagged), release_by_tag=mock.Mock(return_value=existing),
                                  newest_release=mock.Mock(return_value=newest)):
-            return release.release_order("owner/repo", "stable", "1.4.3", "b" * 40, "v1.4.3", draft=False)
+            return release.release_order("owner/repo", "stable", "1.4.3", "b" * 40, "v1.4.3", False, FEEDS)
 
-    def test_a_release_whose_feed_failed_is_taken_up_unless_a_newer_one_is_out(self):
+    def test_a_release_whose_feeds_failed_is_taken_up_unless_a_newer_one_is_out(self):
         published = {"tag_name": "v1.4.3"}
-        self.assertEqual(self.order("b" * 40, published, newest="1.4.3"), (None, published, False))
+        self.assertEqual(self.order("b" * 40, published, newest="1.4.3"),
+                         ({"latest.json": None, "latest-linux.json": None}, published, {"latest.json": False, "latest-linux.json": False}))
         with self.assertRaisesRegex(release.Refused, "1.4.3 is not newer than 1.4.4"):
             self.order("b" * 40, published, newest="1.4.4")
+        with self.assertRaisesRegex(release.Refused, "1.4.3 is not newer than 1.4.4"):
+            self.order("b" * 40, published, newest="1.4.4", feed={"commit": "b" * 40, "version": "1.4.3"})
         with self.assertRaisesRegex(release.Refused, "1.4.3 is not newer than 1.4.3"):
             self.order(None, None, newest="1.4.3")
 
-    def test_a_feed_that_already_offers_this_release_is_done_and_another_version_of_it_refused(self):
+    def test_each_feed_that_already_offers_this_release_is_done_and_another_version_of_it_refused(self):
         published = {"tag_name": "v1.4.3"}
         offered = {"commit": "b" * 40, "version": "1.4.3"}
-        self.assertEqual(self.order("b" * 40, published, feed=offered), (offered, published, True))
-        with self.assertRaisesRegex(release.Refused, "already offers bbbbbbbbbbbb, as 1.4.2"):
-            self.order("b" * 40, published, feed={"commit": "b" * 40, "version": "1.4.2"})
+        self.assertEqual(self.order("b" * 40, published, feed=offered)[1:],
+                         (published, {"latest.json": True, "latest-linux.json": False}))
+        self.assertEqual(self.order("b" * 40, published, feed=offered, linux=offered)[2],
+                         {"latest.json": True, "latest-linux.json": True})
+        with self.assertRaisesRegex(release.Refused, "latest-linux.json already offers bbbbbbbbbbbb, as 1.4.2"):
+            self.order("b" * 40, published, feed=offered, linux={"commit": "b" * 40, "version": "1.4.2"})
         with self.assertRaisesRegex(release.Refused, "no longer names bbbbbbbbbbbb"):
             self.order("c" * 40, published, feed=offered)
+        with self.assertRaisesRegex(release.Refused, "has no release v1.4.3"):
+            self.order(None, None, linux=offered)
         with mock.patch.multiple(release, on_main=mock.DEFAULT, read_feed=mock.Mock(return_value=offered)):
-            self.assertEqual(release.release_order("owner/repo", "stable", "1.4.3", "b" * 40, "dry-run", draft=True),
-                             (offered, None, False))
+            self.assertEqual(release.release_order("owner/repo", "stable", "1.4.3", "b" * 40, "dry-run", True, FEEDS),
+                             ({"latest.json": offered, "latest-linux.json": offered}, None, {"latest.json": False, "latest-linux.json": False}))
 
     def test_a_tag_on_another_commit_is_refused(self):
         with self.assertRaisesRegex(release.Refused, "already names aaaaaaaaaaaa"):
             self.order("a" * 40, None)
 
-    def test_an_older_version_than_the_feed_is_refused(self):
+    def test_an_older_version_than_either_feed_is_refused(self):
         with mock.patch.object(release, "run", return_value=mock.Mock(returncode=0)):
-            with self.assertRaisesRegex(release.Refused, "not newer than 1.4.4"):
+            with self.assertRaisesRegex(release.Refused, "not newer than 1.4.4, which the stable feed's latest.json offers"):
                 self.order(None, None, feed={"commit": "a" * 40, "version": "1.4.4"})
+            with self.assertRaisesRegex(release.Refused, "not newer than 1.4.4, which the stable feed's latest-linux.json offers"):
+                self.order(None, None, linux={"commit": "a" * 40, "version": "1.4.4"})
 
     def test_a_feed_emptied_by_a_failed_upload_reads_as_none(self):
         emptied = mock.Mock(returncode=1, stdout="", stderr="no assets to download")
@@ -204,6 +235,8 @@ class MainCi(unittest.TestCase):
             self.assertIn("has expired", release.find_candidate("owner/repo", "candidate-nightly-b")[1])
         with mock.patch.object(release, "run", answers(json.dumps({"artifacts": []}))):
             self.assertIn("no candidate", release.find_candidate("owner/repo", "candidate-nightly-b")[1])
+        with mock.patch.multiple(release, run=answers(listing), produced=mock.Mock(return_value=None)):
+            self.assertEqual(release.find_candidate("owner/repo", "candidate-nightly-b", {"published_at": "2026-11-20"}), (7, None))
 
     def test_only_mains_candidate_workflow_or_the_release_build_job_produces_a_candidate(self):
         def artifact(branch="main", head=1):
@@ -231,8 +264,8 @@ class MainCi(unittest.TestCase):
 
 
 class Resolve(unittest.TestCase):
-    def resolve(self, draft=False, sha="", scheduled=True, **changes):
-        args = argparse.Namespace(channel="nightly", sha=sha, version="", scheduled=scheduled, draft=draft, prepare=False,
+    def resolve(self, draft=False, sha="", scheduled=True, channel="nightly", **changes):
+        args = argparse.Namespace(channel=channel, sha=sha, version="", scheduled=scheduled, draft=draft, prepare=False,
                                   github_output=False)
         settings = dict(repository=mock.Mock(return_value="owner/repo"), git=mock.Mock(return_value=""),
                         on_main=mock.Mock(return_value="b" * 40),
@@ -256,6 +289,13 @@ class Resolve(unittest.TestCase):
         green.assert_called_once_with("owner/repo", "a" * 40)
         kept = self.resolve(find_candidate=mock.Mock(return_value=(9, None)))
         self.assertEqual((kept["due"], kept["candidate_run"], kept["build"], kept["publish"]), ("true", "9", "false", "true"))
+        previous = {"commit": "a" * 40, "version": "1.4.3-nightly.20261121.900"}
+        windows_only = mock.Mock(side_effect=lambda repo, channel, name="latest.json": previous if name == "latest.json" else None)
+        index = package_release.load_index()
+        assets = [{"name": package_release.asset_name(index, platform, previous["version"])} for platform in index["channels"]["nightly"]]
+        after_expiry = self.resolve(read_feed=windows_only, release_by_tag=mock.Mock(return_value={"assets": assets}),
+                                    newest_release=mock.Mock(return_value=previous["version"]))
+        self.assertEqual(after_expiry["commit"], "b" * 40, "a new nightly can advance both feeds after an older candidate expired")
         self.assertEqual(self.resolve(newest_green=mock.Mock(return_value=None))["due"], "false")
         everything = mock.Mock(return_value="b" * 40)
         self.assertEqual(self.resolve(draft=True, newest_green=everything)["due"], "true")
@@ -293,8 +333,9 @@ class Resolve(unittest.TestCase):
 
     def test_a_nightly_whose_whole_workspace_run_failed_during_its_build_is_not_published(self):
         with tempfile.TemporaryDirectory() as folder:
-            Path(folder, "candidate.json").write_text(json.dumps({"commit": "b" * 40, "version": "1.4.4-nightly.20261123.9"}))
-            args = argparse.Namespace(channel="nightly", draft=False, public_key="", candidate=folder, commit="b" * 40, version="")
+            Path(folder, "candidate.json").write_text(json.dumps({"schema": 2, "commit": "b" * 40, "version": "1.4.4-nightly.20261123.9"}))
+            args = argparse.Namespace(channel="nightly", draft=False, public_key="", candidate=folder, commit="b" * 40, version="",
+                                      signer="signer")
             broken = mock.Mock(return_value="main's last whole-workspace CI run, of bbbbbbbbbbbb, ended failure")
             with mock.patch.multiple(release, repository=mock.Mock(return_value="owner/repo"), git=mock.Mock(return_value=""),
                                      same_workflows=mock.Mock(), whole_run_state=broken, preflight=mock.Mock(side_effect=AssertionError)):
@@ -366,6 +407,23 @@ class Resolve(unittest.TestCase):
         with mock.patch.object(release, "git", return_value=""):
             release.same_workflows("b" * 40)
 
+    def test_a_stable_feed_repair_uses_the_published_candidate_even_after_a_rebuild(self):
+        artifacts = [{"expired": False, "created_at": f"2026-11-2{day}", "workflow_run": {"id": run}}
+                     for day, run in ((0, 7), (1, 9))]
+        published = {"body": "Version 1.4.3. Candidate run 7.", "published_at": "2026-11-22"}
+
+        def repair():
+            return self.resolve(channel="stable", scheduled=False, sha="b" * 40,
+                                commit_version=mock.Mock(return_value="1.4.3"), newest_release=mock.Mock(return_value="1.4.3"),
+                                release_by_tag=mock.Mock(return_value=published), find_candidate=release.find_candidate,
+                                produced=mock.Mock(return_value=None), run=answers(json.dumps({"artifacts": artifacts})))
+
+        due = repair()
+        self.assertEqual((due["candidate_run"], due["build"], due["publish"]), ("7", "false", "true"))
+        artifacts[0]["expired"] = True
+        with self.assertRaisesRegex(release.Refused, "original candidate is unavailable"):
+            repair()
+
     def test_only_a_stable_candidate_is_prepared(self):
         for channel in ("nightly", "preview"):
             args = argparse.Namespace(channel=channel, sha="", version="", scheduled=False, draft=False, prepare=True,
@@ -420,6 +478,14 @@ def model_reply(chosen, finished="stop"):
 
 
 class Notes(unittest.TestCase):
+    def test_first_release_explains_the_native_upgrade_to_nightly_users(self):
+        first = release.release_notes("repo", "1.0.0", None, None, "head", "2026-12-12")
+        page = release.render_notes(first)
+        self.assertIn("November nightlies", page)
+        self.assertIn("layouts", page)
+        self.assertIn("recorded again", page)
+        self.assertNotIn("November nightlies", release.render_notes({**first, "since": "1.0.0"}))
+
     def test_a_summary_keeps_highlights_citing_this_releases_pulls_and_counts_the_other_visible_ones(self):
         chosen = {"highlights": [{"label": "Fog of war.", "detail": "The map hides what a country cannot see.", "pulls": [12, 10]}],
                   "others": [11, 12, 13]}
@@ -466,35 +532,321 @@ class Notes(unittest.TestCase):
         self.assertEqual(release.feed_history(entry("1.4.3"), None), [entry("1.4.3")])
 
 
-class TakenUp(unittest.TestCase):
-    def test_a_release_whose_feed_failed_is_taken_up_only_with_the_installer_it_records(self):
-        with tempfile.TemporaryDirectory() as temp:
-            dist = Path(temp)
-            name = "battleplan-1.4.3-x64-setup.exe"
-            served = {name: b"signed", f"{name}.sig": b"sig",
-                      "SHA256SUMS": f"{hashlib.sha256(b'signed').hexdigest()}  {name}".encode()}
+FIXTURE_SIGNER = r'''
+"""A fixture stand-in for the release signer: the same command line, the key and password only
+from the environment, minisign's text form in base64, signed with an unencrypted fixture key."""
+import argparse, base64, hashlib, json, os, sys, time
+from pathlib import Path
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-            def download(repo, tag, wanted, into):
-                (into / wanted).write_bytes(served[wanted])
-                return into / wanted
+parser = argparse.ArgumentParser()
+for name in ("version", "file", "output"):
+    parser.add_argument(f"--{name}", required=True)
+args = parser.parse_args()
+log = os.environ.get("FIXTURE_SIGNER_LOG")
+if log:
+    with open(log, "a", encoding="utf-8") as calls:
+        calls.write(json.dumps(sys.argv[1:]) + "\n")
+if os.environ.get("TAURI_SIGNING_PRIVATE_KEY_PASSWORD") != "fixture password":
+    sys.exit("the updater key's password is wrong")
+lines = base64.b64decode(os.environ["TAURI_SIGNING_PRIVATE_KEY"]).decode().splitlines()
+box = base64.b64decode(lines[1])
+if box[2:4] != bytes(2):
+    sys.exit("the fixture signer takes only unencrypted fixture keys")
+key_id, secret, checksum = box[54:62], box[62:126], box[126:158]
+if hashlib.blake2b(box[:2] + key_id + secret, digest_size=32).digest() != checksum:
+    sys.exit("the updater key's password is wrong")
+private = Ed25519PrivateKey.from_private_bytes(secret[:32])
+data = Path(args.file).read_bytes()
+signature = private.sign(hashlib.blake2b(data, digest_size=64).digest())
+trusted = f"timestamp:{int(time.time())}\tfile:{Path(args.file).name}\tversion:{args.version}"
+text = "\n".join(["untrusted comment: signature from the fixture signer",
+                  base64.b64encode(b"ED" + key_id + signature).decode(),
+                  f"trusted comment: {trusted}", base64.b64encode(private.sign(signature + trusted.encode())).decode()]) + "\n"
+Path(args.output).write_text(base64.b64encode(text.encode()).decode(), encoding="utf-8")
+'''
 
-            chosen = {"installer": {"name": name}}
-            recorded = {"body": f"Notes.\nBuilt from commit {'b' * 40}. Signed installer SHA-256: {hashlib.sha256(b'signed').hexdigest()}.\n"}
-            with mock.patch.object(release, "download", download):
-                with self.assertRaisesRegex(release.Refused, "records no signed installer"):
-                    release.taken_up("owner/repo", "v1.4.3", {"body": "Notes."}, chosen, dist, False)
-                self.assertEqual(release.taken_up("owner/repo", "v1.4.3", recorded, chosen, dist, False)[0].read_bytes(), b"signed")
-                with mock.patch.object(release, "authenticode_valid", return_value=False):
-                    with self.assertRaisesRegex(release.Refused, "no valid Authenticode signature"):
-                        release.taken_up("owner/repo", "v1.4.3", recorded, chosen, dist, True)
-                served[name] = b"swapped"
-                with self.assertRaisesRegex(release.Refused, "not the one its release records"):
-                    release.taken_up("owner/repo", "v1.4.3", recorded, chosen, dist, False)
-                with self.assertRaisesRegex(release.Refused, "has no notes.json"):
-                    release.taken_notes("owner/repo", "v1.4.3", {"assets": [{"name": name}]}, dist)
-                served["notes.json"] = b'{"version": "1.4.3"}'
-                self.assertEqual(release.taken_notes("owner/repo", "v1.4.3", {"assets": [{"name": "notes.json"}]}, dist).read_bytes(),
-                                 served["notes.json"])
+
+def fixture_secret_key(private, key_id):
+    """An unencrypted minisign secret key for `private`, as the updater secret carries it."""
+    from cryptography.hazmat.primitives.serialization import NoEncryption, PrivateFormat
+    seed = private.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+    public = private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    secret = seed + public
+    checksum = hashlib.blake2b(b"Ed" + key_id + secret, digest_size=32).digest()
+    return minisign_text("minisign encrypted secret key", b"Ed" + bytes(2) + b"B2" + bytes(48) + key_id + secret + checksum)
+
+
+class FixtureReleases:
+    """GitHub's releases for one repository, kept in a folder: what publishing creates, uploads,
+    reads and downloads, and an upload that fails once when asked."""
+
+    def __init__(self, folder):
+        self.folder = Path(folder)
+        self.releases = {}
+        self.events = []
+        self.fail_once = set()
+
+    def stored(self, tag, path):
+        target = self.folder / tag / Path(path).name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+        self.releases[tag]["assets"][target.name] = target
+
+    def view(self, found):
+        return {"tag_name": found["tag"], "draft": found["draft"], "body": found["body"], "html_url": f"https://example.invalid/{found['tag']}",
+                "assets": [{"name": name, "digest": f"sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}"}
+                           for name, path in found["assets"].items()]}
+
+    def release_by_tag(self, repo, tag):
+        found = self.releases.get(tag)
+        return self.view(found) if found and not found["draft"] else None
+
+    def released(self, repo, tag):
+        return self.release_by_tag(repo, tag) is not None
+
+    def release_of(self, repo, tag, draft):
+        found = self.releases.get(tag)
+        if found is None or found["draft"] != draft:
+            raise release.Refused(f"no release {tag}")
+        return self.view(found)
+
+    def tag_commit(self, repo, tag):
+        found = self.releases.get(tag)
+        return found["commit"] if found and not found["draft"] else None
+
+    def newest_release(self, repo, channel):
+        versions = [tag[1:] for tag, found in self.releases.items() if tag.startswith("v") and not found["draft"]
+                    and (f"-{channel}." in tag if channel != "stable" else "-" not in tag)]
+        return max(versions, key=release.precedence, default=None)
+
+    def read_feed(self, repo, channel, name="latest.json"):
+        path = self.releases.get(channel, {}).get("assets", {}).get(name)
+        return json.loads(path.read_text(encoding="utf-8")) if path else None
+
+    def download(self, repo, tag, name, into):
+        shutil.copyfile(self.releases[tag]["assets"][name], Path(into) / name)
+        return Path(into) / name
+
+    def create_release(self, repo, tag, commit, title, notes_file, flags, assets):
+        self.events.append(("create", tag, tuple(Path(path).name for path in assets)))
+        self.releases[tag] = {"tag": tag, "commit": commit, "draft": "--draft" in flags, "assets": {},
+                              "body": Path(notes_file).read_text(encoding="utf-8")}
+        for path in assets:
+            self.stored(tag, path)
+
+    def create_feed_release(self, repo, channel, commit):
+        self.events.append(("create", channel, ()))
+        self.releases[channel] = {"tag": channel, "commit": commit, "draft": False, "assets": {}, "body": ""}
+
+    def upload(self, repo, tag, paths):
+        for path in paths:
+            if Path(path).name in self.fail_once:
+                self.fail_once.discard(Path(path).name)
+                raise release.Refused(f"gh release upload failed (exit 1): uploading {Path(path).name} was cut off")
+            self.events.append(("upload", tag, Path(path).name))
+            self.stored(tag, path)
+
+    def patches(self):
+        return {name: getattr(self, name) for name in ("release_by_tag", "released", "release_of", "tag_commit", "newest_release",
+                                                       "read_feed", "download", "create_release", "create_feed_release", "upload")}
+
+
+class Publishing(package_release_test.Fixture):
+    """A nightly published from a fixture candidate, through the fixture releases, with the fixture
+    signer and fixture keys: nothing is sent anywhere."""
+
+    REPO = "owner/repo"
+    FEED = "https://github.com/owner/repo/releases"
+
+    def setUp(self):
+        super().setUp()
+        self.key_id = bytes(range(8, 16))
+        private = Ed25519PrivateKey.generate()
+        public = private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        self.public = minisign_text("minisign public key", b"Ed" + self.key_id + public)
+        self.signer = self.root / "signer.py"
+        self.signer.write_text(FIXTURE_SIGNER, encoding="utf-8")
+        self.calls = self.root / "signer-calls.jsonl"
+        self.store = FixtureReleases(self.root / "github")
+        environment = {"TAURI_SIGNING_PRIVATE_KEY": fixture_secret_key(private, self.key_id),
+                       "TAURI_SIGNING_PRIVATE_KEY_PASSWORD": "fixture password", "FIXTURE_SIGNER_LOG": str(self.calls),
+                       "LEAK_GATE_TERMS": json.dumps(["fixture-private-term"]), "GROQ_API_KEY": "", "GITHUB_STEP_SUMMARY": "",
+                       "RUNNER_TEMP": str(self.root), "GITHUB_RUN_ID": "7"}
+        for name in release.AZURE:
+            environment[name] = ""
+        patches = [mock.patch.dict(os.environ, environment),
+                   mock.patch.multiple(release, repository=mock.Mock(return_value=self.REPO), git=mock.Mock(return_value=""),
+                                       same_workflows=mock.Mock(), whole_run_state=mock.Mock(return_value=None),
+                                       on_main=mock.Mock(side_effect=lambda commit, channel: commit),
+                                       repo_private=mock.Mock(return_value=False), verify_packages=mock.Mock(),
+                                       release_notes=mock.Mock(side_effect=self.notes), **self.store.patches()),
+                   mock.patch.object(release.pr, "candidate_problems",
+                                     side_effect=lambda *args, **kwargs: CANDIDATE_PROBLEMS(*args, **{**kwargs, "root": self.repo})),
+                   mock.patch.object(release.pr, "load_index", return_value=self.index)]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.aggregate(self.packages(feed=self.FEED), feed=self.FEED)
+        candidate = json.loads((self.root / "candidate" / "candidate.json").read_text())
+        candidate["updater_key"] = self.public
+        (self.root / "candidate" / "candidate.json").write_text(json.dumps(candidate))
+
+    def notes(self, repo, version, previous, since, until, date):
+        return {"version": version, "since": previous, "date": date, "changes": 0, "highlights": [], "more": 0, "pulls": []}
+
+    def publish(self, version=""):
+        return release.publish(argparse.Namespace(channel="nightly", candidate=self.root / "candidate", commit=package_release_test.COMMIT,
+                                                  version=version, draft=False, public_key=None, signer=[sys.executable, str(self.signer)]))
+
+    def signer_calls(self):
+        return [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
+
+    def test_every_package_is_signed_published_and_read_back_before_either_feed_moves(self):
+        self.assertEqual(self.publish(), 0)
+        tag = f"v{package_release_test.VERSION}"
+        published = self.store.releases[tag]["assets"]
+        names = [record["asset"]["name"] for record in json.loads((self.root / "candidate" / "candidate.json").read_text())["packages"].values()]
+        self.assertEqual(sorted(published), sorted([*names, *(f"{name}.sig" for name in names), "SHA256SUMS", "notes.json"]))
+        self.assertEqual([event[0] for event in self.store.events], ["create", "create", "upload", "upload"])
+        self.assertEqual([event[2] for event in self.store.events[2:]], ["latest.json", "latest-linux.json"])
+        for name in names:
+            self.assertEqual(release.verify_signature(published[name], published[f"{name}.sig"], package_release_test.VERSION, self.public),
+                             self.key_id[::-1].hex().upper())
+        windows = self.store.read_feed(self.REPO, "nightly", "latest.json")
+        self.assertEqual(set(windows), {"version", "pub_date", "commit", "releases", "platforms"})
+        self.assertEqual(list(windows["platforms"]), ["windows-x86_64"])
+        self.assertEqual(set(windows["platforms"]["windows-x86_64"]), {"signature", "url"})
+        self.assertEqual(windows["platforms"]["windows-x86_64"]["signature"], published[names[0] + ".sig"].read_text())
+        linux = self.store.read_feed(self.REPO, "nightly", "latest-linux.json")
+        self.assertEqual(sorted(linux["platforms"]), ["appimage-x86_64", "deb-amd64"])
+        for key, name in (("deb-amd64", names[1]), ("appimage-x86_64", names[2])):
+            entry = linux["platforms"][key]
+            self.assertEqual((entry["sha256"], entry["bytes"], entry["url"]),
+                             (hashlib.sha256(published[name].read_bytes()).hexdigest(), published[name].stat().st_size,
+                              f"https://github.com/{self.REPO}/releases/download/{tag}/{name}"))
+        sums = published["SHA256SUMS"].read_text().splitlines()
+        self.assertEqual(sorted(line.split("  ")[1] for line in sums), sorted(names))
+        body = self.store.releases[tag]["body"]
+        self.assertIn(f"Signed installer SHA-256: {hashlib.sha256(published[names[0]].read_bytes()).hexdigest()}.", body)
+        self.assertIn(f"minisign -Vm {names[2]} -x {names[2]}.minisig -p battleplan.pub", body)
+        self.assertIn(f"`dpkg-deb -f {names[1]} Version Architecture` must print `0.2.0~nightly.20261202.5` and `amd64`", body)
+        self.assertIn(self.key_id[::-1].hex().upper(), body)
+
+    def test_a_dry_run_drafts_every_asset_and_both_feeds_and_leaves_the_channels_feed_alone(self):
+        dry = argparse.Namespace(channel="nightly", candidate=self.root / "candidate", commit=package_release_test.COMMIT,
+                                 version="", draft=True, public_key=None, signer=[sys.executable, str(self.signer)])
+        self.assertEqual(release.publish(dry), 0)
+        self.assertNotIn("nightly", self.store.releases, "a dry run never moves the channel's feed")
+        [(tag, draft)] = self.store.releases.items()
+        self.assertTrue(draft["draft"] and tag.startswith(f"dry-run-{package_release_test.VERSION}-"), tag)
+        names = [record["asset"]["name"] for record in json.loads((self.root / "candidate" / "candidate.json").read_text())["packages"].values()]
+        self.assertEqual(sorted(draft["assets"]), sorted([*names, *(f"{name}.sig" for name in names), "SHA256SUMS", "notes.json", "latest.json", "latest-linux.json"]))
+        feed = json.loads(draft["assets"]["latest.json"].read_text(encoding="utf-8"))
+        installer = feed["platforms"]["windows-x86_64"]
+        self.assertEqual(installer["signature"], draft["assets"][names[0] + ".sig"].read_text())
+        self.assertEqual(release.verify_signature(draft["assets"][names[0]], draft["assets"][names[0] + ".sig"], feed["version"], self.public),
+                         self.key_id[::-1].hex().upper(), "the drafted feed's installer verifies against the key the apps carry")
+
+    def test_the_signer_takes_the_key_only_from_its_environment(self):
+        self.publish()
+        secret = os.environ["TAURI_SIGNING_PRIVATE_KEY"]
+        calls = self.signer_calls()
+        self.assertEqual(len(calls), 4, "a probe and the three packages")
+        for call in calls:
+            self.assertEqual([call[0], call[2], call[4]], ["--version", "--file", "--output"])
+            self.assertNotIn(secret, " ".join(call))
+            self.assertNotIn("fixture password", " ".join(call))
+
+    def test_a_wrong_password_is_named_before_anything_is_signed_or_published(self):
+        os.environ["TAURI_SIGNING_PRIVATE_KEY_PASSWORD"] = "not it"
+        with self.assertRaisesRegex(release.Refused, "TAURI_SIGNING_PRIVATE_KEY_PASSWORD, is wrong"):
+            self.publish()
+        self.assertEqual(self.store.events, [])
+
+    def test_a_feed_that_failed_is_moved_alone_when_the_release_is_taken_up_again(self):
+        for failed, first_run in (("latest.json", []), ("latest-linux.json", ["latest.json"])):
+            with self.subTest(failed=failed):
+                self.store.releases.clear()
+                self.store.events.clear()
+                self.calls.unlink(missing_ok=True)
+                self.store.fail_once.add(failed)
+                with self.assertRaisesRegex(release.Refused, f"uploading {failed} was cut off"):
+                    self.publish()
+                self.assertEqual([event[2] for event in self.store.events if event[0] == "upload"], first_run)
+                signed = len(self.signer_calls())
+                self.store.events.clear()
+                self.assertEqual(self.publish(), 0)
+                self.assertEqual(self.store.events, [("upload", "nightly", name) for name in ("latest.json", "latest-linux.json")
+                                                     if name not in first_run])
+                self.assertEqual(len(self.signer_calls()), signed + 1, "taken up, only the preflight probe signs")
+                self.store.events.clear()
+                self.assertEqual(self.publish(), 0)
+                self.assertEqual(self.store.events, [], "both feeds offer it, so nothing moves")
+
+    def test_a_fresh_nightly_finishes_a_partial_release_with_the_original_candidate(self):
+        commit, version = package_release_test.COMMIT, package_release_test.VERSION
+        self.store.fail_once.add("latest-linux.json")
+        with self.assertRaisesRegex(release.Refused, "uploading latest-linux.json was cut off"):
+            self.publish()
+        self.store.events.clear()
+        signed = len(self.signer_calls())
+        today = datetime.datetime.now(datetime.UTC).isoformat()
+        artifacts = [{"expired": False, "created_at": f"2026-12-02T{run:02d}:00:00Z", "workflow_run": {"id": run}}
+                     for run in (7, 9)]
+
+        def resolve(sha=""):
+            args = argparse.Namespace(channel="nightly", sha=sha, version="", scheduled=not sha, draft=False,
+                                      prepare=False, github_output=False)
+            with mock.patch.multiple(release, nightly_going=mock.Mock(return_value=None), feed_uploaded=mock.Mock(return_value=today),
+                                     ci_state=mock.Mock(return_value=None), newest_green=mock.Mock(return_value=None),
+                                     run=answers(json.dumps({"artifacts": artifacts})), produced=mock.Mock(return_value=None),
+                                     outputs=mock.Mock()):
+                release.resolve(args)
+                return release.outputs.call_args.args[0]
+
+        due = resolve()
+        self.assertEqual((due["commit"], due["version"], due["candidate_run"], due["build"], due["publish"]),
+                         (commit, version, "7", "false", "true"))
+        self.assertEqual(resolve(commit), due)
+        stale = self.root / "latest-linux.json"
+        stale.write_text(json.dumps({"version": "0.2.0-nightly.20261201.4", "commit": "b" * 40}))
+        with mock.patch.dict(self.store.releases["nightly"]["assets"], {"latest-linux.json": stale}):
+            self.assertEqual(resolve(), due)
+        with self.assertRaisesRegex(release.Refused, "not the .* that was resolved"):
+            self.publish("0.2.0-nightly.20261203.5")
+        self.assertEqual(self.publish(due["version"]), 0)
+        self.assertEqual(self.store.events, [("upload", "nightly", "latest-linux.json")])
+        self.assertEqual(len(self.signer_calls()), signed + 1, "only the preflight probe signs")
+        for name in FEEDS:
+            feed = self.store.read_feed(self.REPO, "nightly", name)
+            self.assertEqual((feed["commit"], feed["version"]), (commit, version))
+        self.assertEqual(resolve()["due"], "false")
+
+    def test_a_published_package_that_changed_is_refused_when_the_release_is_taken_up(self):
+        self.store.fail_once.add("latest-linux.json")
+        with self.assertRaises(release.Refused):
+            self.publish()
+        published = self.store.releases[f"v{package_release_test.VERSION}"]["assets"]
+        image = next(path for name, path in published.items() if name.endswith(".AppImage"))
+        image.write_bytes(image.read_bytes() + b"!")
+        with self.assertRaisesRegex(release.Refused, r"\.AppImage is not the one its release records"):
+            self.publish()
+        self.assertNotIn("latest-linux.json", self.store.releases["nightly"]["assets"])
+
+    def test_a_fixture_or_old_candidate_never_publishes(self):
+        path = self.root / "candidate" / "candidate.json"
+        candidate = json.loads(path.read_text())
+        path.write_text(json.dumps({**candidate, "fixture": True}))
+        with self.assertRaisesRegex(release.Refused, "unpinned fixture inputs, which never publish"):
+            self.publish()
+        release.git.assert_not_called()
+        release.repository.assert_not_called()
+        path.write_text(json.dumps({"channel": "nightly", "version": candidate["version"], "commit": candidate["commit"],
+                                    "installer": {"name": "battleplan-x64-setup.exe"}}))
+        with self.assertRaisesRegex(release.Refused, "old single-installer candidate"):
+            self.publish()
+        self.assertEqual(self.store.events, [])
 
 
 if __name__ == "__main__":

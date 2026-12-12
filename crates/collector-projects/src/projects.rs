@@ -237,6 +237,19 @@ pub const ACQUISITION_PHASE_NAMES: [&str; 5] = [
     "cold_join",
 ];
 
+#[derive(Default)]
+pub struct ProjectRuntimeStore(runtime::Runtime);
+
+impl ProjectRuntimeStore {
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn allocated_bytes(&self) -> usize {
+        self.0.allocated_bytes()
+    }
+}
+
 pub struct Captured {
     profile_acquisition: bool,
     acquisition_phases: [u64; 5],
@@ -280,7 +293,9 @@ pub struct Captured {
     project_links: Vec<u8>,
     project_owners: Vec<(u32, u32)>,
     project_read: Vec<(u32, u32)>,
+    project_countries: Vec<engine_native_memory::country_identity::Country>,
     project_runtime: runtime::Runtime,
+    runtime_snapshots: Vec<runtime::Snapshot>,
     cold_parts: Vec<cold_parts::ProjectPart>,
     scientist_injury_read: bool,
     rest_lent: bool,
@@ -372,7 +387,9 @@ impl Captured {
             project_links: Vec::new(),
             project_owners: Vec::new(),
             project_read: Vec::new(),
+            project_countries: Vec::new(),
             project_runtime: runtime::Runtime::default(),
+            runtime_snapshots: Vec::new(),
             cold_parts: Vec::new(),
             profile_acquisition: false,
             acquisition_phases: [0; 5],
@@ -409,6 +426,7 @@ impl Captured {
         self.tooltip_operands.reset();
         self.counteroperatives.reset();
         self.projects.reset();
+        self.runtime_snapshots.clear();
         self.acquisition_phases = [0; 5];
         self.history.reset();
         self.breakthroughs.reset();
@@ -439,6 +457,7 @@ impl Captured {
 
     pub fn allocated_bytes(&self) -> usize {
         self.project_runtime.allocated_bytes()
+            + self.runtime_snapshots.capacity() * size_of::<runtime::Snapshot>()
             + self.facilities.allocated_bytes()
             + self.raid_intel.allocated_bytes()
             + self.agency_defense.capacity() * size_of::<Option<super::agency_defense::Tree>>()
@@ -478,6 +497,8 @@ impl Captured {
             + self.project_links.capacity()
             + self.project_owners.capacity() * size_of::<(u32, u32)>()
             + self.project_read.capacity() * size_of::<(u32, u32)>()
+            + self.project_countries.capacity()
+                * size_of::<engine_native_memory::country_identity::Country>()
             + self.cold_parts.capacity() * size_of::<cold_parts::ProjectPart>()
             + self
                 .cold_parts
@@ -583,7 +604,7 @@ impl Captured {
         changes: &dyn crate::country_input_changes::Changes,
     ) -> [u64; N] {
         self.capture_selected_impl(
-            memory, roster, base, game_state, hour, force_full, projects, changes, false, None,
+            memory, roster, base, game_state, hour, force_full, projects, changes, false, None, None,
         )
     }
 
@@ -603,7 +624,7 @@ impl Captured {
         changes: &dyn crate::country_input_changes::Changes,
     ) -> [u64; N] {
         self.capture_selected_impl(
-            memory, roster, base, game_state, hour, force_full, projects, changes, true, None,
+            memory, roster, base, game_state, hour, force_full, projects, changes, true, None, None,
         )
     }
 
@@ -630,6 +651,39 @@ impl Captured {
             changes,
             true,
             Some(dispatch),
+            None,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the hourly capture operands travel beside the roster, fingerprints, shared runtime store, change source and dispatch"
+    )]
+    pub fn acquire_selected_partitioned_shared(
+        &mut self,
+        memory: &impl Memory,
+        roster: &impl Memory,
+        base: usize,
+        game_state: usize,
+        hour: i32,
+        force_full: bool,
+        projects: &mut SliceFingerprints,
+        shared_runtime: &mut ProjectRuntimeStore,
+        changes: &dyn crate::country_input_changes::Changes,
+        dispatch: ProjectDispatch<'_>,
+    ) -> [u64; N] {
+        self.capture_selected_impl(
+            memory,
+            roster,
+            base,
+            game_state,
+            hour,
+            force_full,
+            projects,
+            changes,
+            true,
+            Some(dispatch),
+            Some(&mut shared_runtime.0),
         )
     }
 
@@ -653,6 +707,7 @@ impl Captured {
         changes: &dyn crate::country_input_changes::Changes,
         defer_runtime: bool,
         dispatch: Option<ProjectDispatch<'_>>,
+        shared_runtime: Option<&mut runtime::Runtime>,
     ) -> [u64; N] {
         self.reset();
         let mut ticks = [0; N];
@@ -690,6 +745,7 @@ impl Captured {
             changes,
             defer_runtime,
             dispatch,
+            shared_runtime,
         );
         ticks[1] = elapsed(begin);
         if !self.rest_lent {
@@ -796,7 +852,20 @@ impl Captured {
         Ok(owners)
     }
 
-    fn project_row(&self, r: &nproject_cproject::Row, skip_runtime: bool) -> rows::ProjectRow {
+    fn runtime_serial_at(&self, index: usize, r: &nproject_cproject::Row) -> u64 {
+        if let Some(snap) = self.runtime_snapshots.get(index) {
+            snap.runtime_serial
+        } else {
+            self.project_runtime.runtime_serial(r)
+        }
+    }
+
+    fn project_row_at(
+        &self,
+        index: usize,
+        r: &nproject_cproject::Row,
+        skip_runtime: bool,
+    ) -> rows::ProjectRow {
         rows::ProjectRow {
             owner: r.owner,
             local_id: r.local_id,
@@ -815,6 +884,8 @@ impl Captured {
             },
             runtime: if skip_runtime {
                 rows::Recorded::Value(rows::ProjectRuntime::default())
+            } else if let Some(snap) = self.runtime_snapshots.get(index) {
+                snap.value()
             } else {
                 self.project_runtime.value(r)
             },
@@ -919,10 +990,15 @@ impl Captured {
             scratch: Vec<(u32, ProjectFixed)>,
         }
         let full_view = || {
+            let idx = std::cell::Cell::new(0_usize);
             TableInput::Sampled(table::<tables::Projects, _>(
                 outcome,
                 &self.projects.rows,
-                |r| self.project_row(r, false),
+                |r| {
+                    let i = idx.get();
+                    idx.set(i + 1);
+                    self.project_row_at(i, r, false)
+                },
             ))
         };
         let Some(projection) = projection else {
@@ -942,7 +1018,18 @@ impl Captured {
             let key_of = |r: &nproject_cproject::Row| {
                 (u128::from(r.owner) << 32) | u128::from(r.local_id)
             };
-            if selection.force_full {
+            let token = projection.untracked_slice_token(TableId::Projects);
+            let emit_masked = projection.sliced_skip().projects_masked
+                && !projection.has_shared_rows(TableId::Projects)
+                && token.is_some();
+            let ledger_valid = held.as_ref().is_some_and(|ledger| {
+                ledger.encoder == encoder_id
+                    && ledger.expected_revision == revision
+                    && ledger.branch == branch
+                    && ledger.hour.checked_add(1) == Some(hour)
+            });
+            let can_diff_force_full = selection.force_full && ledger_valid && emit_masked;
+            if selection.force_full && !can_diff_force_full {
                 let ordered = fresh
                     .windows(2)
                     .all(|pair| key_of(&pair[0]) < key_of(&pair[1]));
@@ -956,18 +1043,20 @@ impl Captured {
                     };
                     ledger.by_owner.clear();
                     let mut ok = true;
+                    let mut chunk_start = 0_usize;
                     for chunk in fresh.chunk_by(|a, b| a.owner == b.owner) {
                         let owner = chunk[0].owner;
                         let Ok(mut bucket) = engine_allocation::vec(chunk.len()) else {
                             ok = false;
                             break;
                         };
-                        for r in chunk {
+                        for (fi, r) in chunk.iter().enumerate() {
                             bucket.push((
                                 r.local_id,
-                                ProjectFixed::from_row(r, self.project_runtime.runtime_serial(r)),
+                                ProjectFixed::from_row(r, self.runtime_serial_at(chunk_start + fi, r)),
                             ));
                         }
+                        chunk_start += chunk.len();
                         if ledger.by_owner.len() == ledger.by_owner.capacity()
                             && engine_allocation::reserve(&mut ledger.by_owner, 1).is_err()
                         {
@@ -986,30 +1075,41 @@ impl Captured {
                 }
                 return full_view();
             }
-            let Some(mut ledger) = held else {
+            let Some(mut ledger) = held.filter(|_| ledger_valid) else {
                 return full_view();
             };
-            if ledger.encoder != encoder_id
-                || ledger.expected_revision != revision
-                || ledger.branch != branch
-                || ledger.hour.checked_add(1) != Some(hour)
-            {
-                return full_view();
-            }
             let valid_fresh = fresh
                 .windows(2)
                 .all(|pair| key_of(&pair[0]) < key_of(&pair[1]))
-                && fresh.iter().all(|r| selection.contains(r.owner));
+                && (selection.force_full || fresh.iter().all(|r| selection.contains(r.owner)));
             if !valid_fresh {
                 return full_view();
             }
             let Some(next_revision) = revision.checked_add(1) else {
                 return full_view();
             };
-            let token = projection.untracked_slice_token(TableId::Projects);
-            let emit_masked = projection.sliced_skip().projects_masked
-                && !projection.has_shared_rows(TableId::Projects)
-                && token.is_some();
+            if !selection.force_full
+                && fresh.is_empty()
+                && !ledger
+                    .by_owner
+                    .iter()
+                    .any(|&(owner, _)| !selection.live(owner) || selection.contains(owner))
+            {
+                ledger.expected_revision = next_revision;
+                ledger.hour = hour;
+                projection.put_custom(TableId::Projects, ledger);
+                let Some(token) = token.filter(|_| emit_masked) else {
+                    return full_view();
+                };
+                let update = replay_data::sliced::SliceUpdate::keyed(
+                    Vec::new(),
+                    rows::TableRows::Projects(Vec::new()),
+                );
+                return TableInput::SliceUpdate {
+                    token,
+                    update: std::sync::Arc::new(update),
+                };
+            }
             let ProjectLedger {
                 by_owner,
                 next_owners,
@@ -1026,6 +1126,7 @@ impl Captured {
             }
             let mut old_iter = by_owner.drain(..).peekable();
             let mut fresh_iter = fresh.chunk_by(|a, b| a.owner == b.owner).peekable();
+            let mut fresh_offset = 0_usize;
             enum OwnerStep {
                 Both(u32),
                 Old(u32),
@@ -1049,6 +1150,8 @@ impl Captured {
                     OwnerStep::Both(old_owner) => {
                         let (_, mut old_rows) = old_iter.next().unwrap();
                         let chunk = fresh_iter.next().unwrap();
+                        let chunk_start = fresh_offset;
+                        fresh_offset += chunk.len();
                         scratch.clear();
                         if engine_allocation::reserve(scratch, chunk.len()).is_err() {
                             return unavailable("collector allocation failed").into();
@@ -1057,11 +1160,12 @@ impl Captured {
                         while oi < old_rows.len() || fi < chunk.len() {
                             match (old_rows.get(oi).copied(), chunk.get(fi)) {
                                 (Some((ok, of)), Some(r)) if ok == r.local_id => {
+                                    let row_idx = chunk_start + fi;
                                     oi += 1;
                                     fi += 1;
                                     let cf = ProjectFixed::from_row(
                                         r,
-                                        self.project_runtime.runtime_serial(r),
+                                        self.runtime_serial_at(row_idx, r),
                                     );
                                     scratch.push((r.local_id, cf));
                                     if emit_masked && !(of == cf && cf.runtime_serial != 0) {
@@ -1079,15 +1183,20 @@ impl Captured {
                                         }
                                         any_kept |= kept != 0;
                                         keys.push(key_of(r));
-                                        rows.push(self.project_row(r, kept & (1 << 14) != 0));
+                                        rows.push(self.project_row_at(
+                                            row_idx,
+                                            r,
+                                            kept & (1 << 14) != 0,
+                                        ));
                                         kept_masks.push(kept);
                                     }
                                 }
                                 (Some((ok, _)), Some(r)) if r.local_id < ok => {
+                                    let row_idx = chunk_start + fi;
                                     fi += 1;
                                     let cf = ProjectFixed::from_row(
                                         r,
-                                        self.project_runtime.runtime_serial(r),
+                                        self.runtime_serial_at(row_idx, r),
                                     );
                                     scratch.push((r.local_id, cf));
                                     if emit_masked {
@@ -1103,15 +1212,16 @@ impl Captured {
                                                 .into();
                                         }
                                         keys.push(key_of(r));
-                                        rows.push(self.project_row(r, false));
+                                        rows.push(self.project_row_at(row_idx, r, false));
                                         kept_masks.push(0);
                                     }
                                 }
                                 (None, Some(r)) => {
+                                    let row_idx = chunk_start + fi;
                                     fi += 1;
                                     let cf = ProjectFixed::from_row(
                                         r,
-                                        self.project_runtime.runtime_serial(r),
+                                        self.runtime_serial_at(row_idx, r),
                                     );
                                     scratch.push((r.local_id, cf));
                                     if emit_masked {
@@ -1127,7 +1237,7 @@ impl Captured {
                                                 .into();
                                         }
                                         keys.push(key_of(r));
-                                        rows.push(self.project_row(r, false));
+                                        rows.push(self.project_row_at(row_idx, r, false));
                                         kept_masks.push(0);
                                     }
                                 }
@@ -1156,7 +1266,10 @@ impl Captured {
                     }
                     OwnerStep::Old(old_owner) => {
                         let (_, old_rows) = old_iter.next().unwrap();
-                        if !selection.live(old_owner) || selection.contains(old_owner) {
+                        if selection.force_full
+                            || !selection.live(old_owner)
+                            || selection.contains(old_owner)
+                        {
                             if emit_masked && !old_rows.is_empty() {
                                 if engine_allocation::reserve(&mut keys, old_rows.len()).is_err() {
                                     return unavailable("collector allocation failed").into();
@@ -1177,6 +1290,8 @@ impl Captured {
                     }
                     OwnerStep::Fresh(fresh_owner) => {
                         let chunk = fresh_iter.next().unwrap();
+                        let chunk_start = fresh_offset;
+                        fresh_offset += chunk.len();
                         let Ok(mut bucket) = engine_allocation::vec(chunk.len()) else {
                             return unavailable("collector allocation failed").into();
                         };
@@ -1188,15 +1303,16 @@ impl Captured {
                         {
                             return unavailable("collector allocation failed").into();
                         }
-                        for r in chunk {
+                        for (fi, r) in chunk.iter().enumerate() {
+                            let row_idx = chunk_start + fi;
                             let cf = ProjectFixed::from_row(
                                 r,
-                                self.project_runtime.runtime_serial(r),
+                                self.runtime_serial_at(row_idx, r),
                             );
                             bucket.push((r.local_id, cf));
                             if emit_masked {
                                 keys.push(key_of(r));
-                                rows.push(self.project_row(r, false));
+                                rows.push(self.project_row_at(row_idx, r, false));
                                 kept_masks.push(0);
                             }
                         }
@@ -1247,8 +1363,11 @@ impl Captured {
     pub fn tables(&self) -> [TableView; N] {
         let outcomes = self.outcomes();
         let mut views = self.tables_without_projects(outcomes);
+        let idx = std::cell::Cell::new(0_usize);
         views[1] = table::<tables::Projects, _>(outcomes[1], &self.projects.rows, |r| {
-            self.project_row(r, false)
+            let i = idx.get();
+            idx.set(i + 1);
+            self.project_row_at(i, r, false)
         });
         views
     }
@@ -1730,6 +1849,7 @@ impl Captured {
         changes: &dyn crate::country_input_changes::Changes,
         defer_runtime: bool,
         dispatch: Option<ProjectDispatch<'_>>,
+        shared_runtime: Option<&mut runtime::Runtime>,
     ) {
         use crate::country_input_changes::{self as family, Table};
         let _reads = read_accounting::table(TABLES[1]);
@@ -1743,10 +1863,13 @@ impl Captured {
             0,
         );
         self.project_read.clear();
+        self.project_countries.clear();
+        self.runtime_snapshots.clear();
         let fail = |captured: &mut Self, reason| {
             captured.projects.outcome = Outcome::Unavailable { reason };
             captured.history.outcome = Outcome::Unavailable { reason };
         };
+        let is_shared = shared_runtime.is_some();
         let owners = self.select_project_owners(memory, base, game_state, store);
         if let Some(started) = family_started {
             self.acquisition_phases[0] = elapsed(started);
@@ -1758,16 +1881,26 @@ impl Captured {
                     store.finish_scan();
                     self.project_selection.finish_census(store);
                 }
+                let runtime_store = shared_runtime.unwrap_or(&mut self.project_runtime);
                 let selection = &self.project_selection;
                 let native_started = self.profile_acquisition.then(qpc);
                 let mut runtime_acquired = false;
+                let mut census_pruned = false;
+                let mut snapshots_ready = false;
+                let full_census = census
+                    && (force_full
+                        || hour.rem_euclid(replay_data::cadence::STAGGER_PERIOD) == 0);
                 let cold = if (force_full || census) && defer_runtime {
                     cold_parts::capture(
                         memory,
                         base,
                         game_state,
                         &self.project_read,
-                        force_full && self.project_runtime.is_empty(),
+                        census.then_some(self.project_countries.as_slice()),
+                        runtime_store,
+                        force_full,
+                        full_census,
+                        is_shared,
                         dispatch,
                         &mut self.cold_parts,
                     )
@@ -1776,21 +1909,33 @@ impl Captured {
                 };
                 let (projects, histories) = if let Some(cold) = cold {
                     runtime_acquired = cold.runtime_acquired();
+                    census_pruned = cold.census_pruned();
                     let started = self.profile_acquisition.then(qpc);
-                    let outcomes = cold.join(
+                    let (p, h, snaps) = cold.join(
                         &mut self.projects.rows,
                         &mut self.history.rows,
-                        &mut self.project_runtime,
+                        runtime_store,
+                        &mut self.runtime_snapshots,
                         &mut self.cold_parts,
                     );
+                    snapshots_ready = snaps;
                     if let Some(started) = started {
                         self.acquisition_phases[4] = elapsed(started);
                     }
-                    outcomes
+                    (p, h)
                 } else if census && found_country && self.project_read.is_empty() {
                     self.projects.rows.clear();
                     self.history.rows.clear();
                     (Outcome::Rows { len: 0 }, Outcome::Rows { len: 0 })
+                } else if census && found_country {
+                    nproject_cproject::walk_with_history_countries(
+                        memory,
+                        base,
+                        game_state,
+                        &self.project_countries,
+                        engine_native_memory::walk::Buffer::Growing(&mut self.projects.rows),
+                        engine_native_memory::walk::Buffer::Growing(&mut self.history.rows),
+                    )
                 } else {
                     nproject_cproject::walk_with_history_selected(
                         memory,
@@ -1812,24 +1957,35 @@ impl Captured {
                     runtime::Runtime::read
                 };
                 let runtime_started = self.profile_acquisition.then(qpc);
+                let row_len = self.projects.outcome.len();
                 if !runtime_acquired {
                     read(
-                        &mut self.project_runtime,
+                        runtime_store,
                         memory,
                         base,
-                        &self.projects.rows[..self.projects.outcome.len()],
+                        &self.projects.rows[..row_len],
                         force_full,
-                        census
-                            && matches!(self.projects.outcome, Outcome::Rows { .. })
-                            && (force_full
-                                || hour.rem_euclid(replay_data::cadence::STAGGER_PERIOD) == 0),
+                        full_census && matches!(self.projects.outcome, Outcome::Rows { .. }),
                         Some(&self.project_selection),
                     );
-                } else if census && matches!(self.projects.outcome, Outcome::Rows { .. }) {
-                    self.project_runtime.finish_census(
-                        &self.projects.rows[..self.projects.outcome.len()],
-                        Some(&self.project_selection),
-                    );
+                } else if full_census && matches!(self.projects.outcome, Outcome::Rows { .. }) {
+                    if census_pruned {
+                        runtime_store.finish_census_owners(Some(&self.project_selection));
+                    } else {
+                        runtime_store.finish_census(
+                            &self.projects.rows[..row_len],
+                            Some(&self.project_selection),
+                        );
+                    }
+                }
+                if is_shared {
+                    runtime_store.decode();
+                    if !snapshots_ready {
+                        runtime_store.snapshot_into(
+                            &self.projects.rows[..row_len],
+                            &mut self.runtime_snapshots,
+                        );
+                    }
                 }
                 if let Some(started) = runtime_started {
                     self.acquisition_phases[2] = elapsed(started);
@@ -1904,19 +2060,23 @@ impl Captured {
                 .project_owners
                 .partition_point(|&(owner, _)| owner <= slot);
             let raws = &self.project_owners[start..end];
-            let drift = std::cell::OnceCell::new();
-            let drifts = || {
-                *drift.get_or_init(|| crate::country_input_changes::drifts(memory, country.pointer))
+            let exists_cell = std::cell::OnceCell::new();
+            let exists = || {
+                *exists_cell
+                    .get_or_init(|| crate::country_input_changes::drifts(memory, country.pointer))
             };
             let selection = &mut self.project_selection;
-            selection.scan_lazily(store, country.id, drifts);
+            selection.scan_lazily(store, country.id, &exists);
             for &(_, raw) in raws {
-                selection.scan_lazily(store, raw, drifts);
+                selection.scan_lazily(store, raw, &exists);
             }
             if selection.contains(country.id)
                 || raws.iter().any(|&(_, raw)| selection.contains(raw))
             {
                 selection.select(country.id);
+                engine_allocation::reserve(&mut self.project_countries, 1)
+                    .map_err(|_| "project owner allocation failed")?;
+                self.project_countries.push(country);
                 engine_allocation::reserve(&mut self.project_read, raws.len() + 1)
                     .map_err(|_| "project owner allocation failed")?;
                 self.project_read.push((country.id, country.id));

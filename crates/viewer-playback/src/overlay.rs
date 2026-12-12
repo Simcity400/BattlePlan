@@ -20,6 +20,8 @@ use viewer_runtime::landed::{Landed, Published, PublishedKeyed};
 
 const WHOLE: Duration = Duration::from_secs(120);
 
+const STEP_JOIN: Duration = Duration::ZERO;
+
 const LOOK: Duration = Duration::from_millis(2);
 
 const UNIT_COUNTERS: &[TableId] = &[
@@ -33,7 +35,6 @@ const UNIT_COUNTERS: &[TableId] = &[
     TableId::UnitLeaders,
     TableId::LeaderPortraits,
     TableId::LeaderPortraitPaths,
-    TableId::CharacterPortraits,
     TableId::OrdersGroups,
     TableId::OrdersGroupPlans,
     TableId::OrdersGroupCounterInputs,
@@ -63,10 +64,6 @@ const NAVAL_MISSIONS: &[TableId] = &[
 ];
 
 const BASE_ICONS: &[TableId] = &[
-    TableId::AirBases,
-    TableId::AirBaseRegistrations,
-    TableId::AirWings,
-    TableId::AirReferenceWitnesses,
     TableId::AirMissionInputs,
     TableId::AirGroundCrews,
     TableId::AirRegionCombat,
@@ -79,6 +76,10 @@ const BASE_ICONS: &[TableId] = &[
 ];
 
 const OVERLAY: &[TableId] = &[
+    TableId::AirBases,
+    TableId::AirBaseRegistrations,
+    TableId::AirWings,
+    TableId::AirReferenceWitnesses,
     TableId::LandCombats,
     TableId::AceRangeInputs,
     TableId::Ships,
@@ -136,16 +137,6 @@ const OVERLAY: &[TableId] = &[
     TableId::RaidSpeedInputs,
     TableId::AvailableEquipmentVariants,
     TableId::CountryCommandPower,
-    TableId::IntelligenceAgencies,
-    TableId::IntelNetworks,
-    TableId::IntelNetworkAuxiliaries,
-    TableId::Operations,
-    TableId::OperativeMissions,
-    TableId::StrategicOperatives,
-    TableId::CharacterOperatives,
-    TableId::AgencyOperationBuffers,
-    TableId::RaidIntelInputs,
-    TableId::CountryStabilityInputs,
     TableId::Characters,
     TableId::GlobalSavedEventTargets,
     TableId::NavalRepairBases,
@@ -155,8 +146,17 @@ const OVERLAY: &[TableId] = &[
     TableId::TaskForceMapMotion,
 ];
 
-fn overlay_needs() -> Vec<RowNeed> {
-    overlay_tables().into_iter().map(RowNeed::every).collect()
+static OVERLAY_LEARNED: Mutex<Vec<TableId>> = Mutex::new(Vec::new());
+
+fn overlay_learned() -> Vec<TableId> {
+    lock(&OVERLAY_LEARNED).clone()
+}
+
+fn remember_overlay_learned(missed: &[TableId]) {
+    let mut held = lock(&OVERLAY_LEARNED);
+    held.extend(missed.iter().copied());
+    held.sort_unstable_by_key(|table| table.index());
+    held.dedup();
 }
 
 pub fn overlay_tables() -> Vec<TableId> {
@@ -168,6 +168,7 @@ pub fn tables_shown(shown: Shown) -> Vec<TableId> {
     let mut tables: Vec<TableId> = OVERLAY
         .iter()
         .chain(viewer_foundation::perspective::VISION_TABLES)
+        .chain(crate::layer_sources::intel_icons::TABLES)
         .chain(family(shown.units, UNIT_COUNTERS))
         .chain(family(shown.land_combats, LAND_COMBATS))
         .chain(family(shown.naval_missions, NAVAL_MISSIONS))
@@ -178,6 +179,78 @@ pub fn tables_shown(shown: Shown) -> Vec<TableId> {
         .collect();
     tables.sort_unstable_by_key(|table| table.index());
     tables.dedup();
+    tables
+}
+
+const DEFERRED_BY_KEY: &[TableId] = &[
+    TableId::Characters,
+    TableId::ProvinceBuildings,
+    TableId::ScriptVariables,
+    TableId::ScriptVariableNames,
+    TableId::GlobalSavedEventTargets,
+    TableId::AvailableEquipmentVariants,
+    TableId::VariantDefinitions,
+    TableId::CountryCommandPower,
+    TableId::StateCores,
+    TableId::StateFlags,
+    TableId::StateResistance,
+    TableId::RaidAirSites,
+    TableId::RaidAirScores,
+    TableId::RaidEquipment,
+    TableId::RaidSpeedInputs,
+    TableId::WeatherRegions,
+    TableId::Ships,
+    TableId::ShipModels,
+    TableId::TaskForces,
+    TableId::TaskForceMissions,
+    TableId::FleetCounterInputs,
+    TableId::NavalBases,
+    TableId::NavalRepairBases,
+    TableId::AirBases,
+    TableId::AirBaseRegistrations,
+    TableId::AirWings,
+    TableId::AirReferenceWitnesses,
+    TableId::AceRangeInputs,
+    TableId::LexicalTokens,
+];
+
+const BASE_DEFERRED_EXTRAS: &[TableId] = &[
+    TableId::CountryCivilWars,
+    TableId::CountryWars,
+    TableId::RailwayGunCounterInputs,
+    TableId::OrdersGroupCounterInputs,
+    TableId::LeaderPortraitPaths,
+    TableId::ProvinceUnitOrder,
+    TableId::LandCombatSides,
+    TableId::NavalCombatParticipants,
+    TableId::NavalMissionLedgers,
+];
+
+#[cfg(test)]
+fn declared_at(shown: Shown) -> Vec<TableId> {
+    let mut tables = tables_shown(shown);
+    tables.extend(NAVAL_LOOKUPS.iter().chain(AIR_LOOKUPS).copied());
+    tables
+}
+
+fn declared_for(shown: Shown, by_key: bool, left_radar: bool) -> Vec<TableId> {
+    let mut tables = tables_shown(shown);
+    tables.extend(BASE_DEFERRED_EXTRAS.iter().copied());
+    if shown.naval_missions {
+        tables.extend(NAVAL_LOOKUPS.iter().copied());
+    }
+    if shown.bases {
+        tables.extend(AIR_LOOKUPS.iter().copied());
+    }
+    if left_radar {
+        tables.retain(|&table| table != TableId::RadarCoverage);
+    }
+    if by_key && !shown.units && !shown.bases && !shown.naval_missions {
+        tables.retain(|table| !DEFERRED_BY_KEY.contains(table));
+        if !shown.land_combats {
+            tables.retain(|&table| table != TableId::LandCombats);
+        }
+    }
     tables
 }
 
@@ -905,14 +978,23 @@ impl Overlay {
         }
         let tables = self.content.tables;
         store.use_columns(TableId::VariantDefinitions);
-        let rows = Arc::new(store.reader("overlay", &overlay_needs()));
+        let initial_learned = overlay_learned();
+        let mut initial_declared = overlay_tables();
+        initial_declared.extend(BASE_DEFERRED_EXTRAS.iter().copied());
+        initial_declared.extend(initial_learned.iter().copied());
+        initial_declared.sort_unstable_by_key(|table| table.index());
+        initial_declared.dedup();
+        let initial_needs: Vec<RowNeed> = initial_declared.iter().copied().map(RowNeed::every).collect();
+        let rows = Arc::new(store.handle().reader_at("overlay", &initial_needs, views::Pace::Step));
         let maker = Maker {
             content: Arc::clone(&self.content),
             shared: Arc::clone(&self.shared),
             rows: Arc::clone(&rows),
-            declared: overlay_tables(),
-            learned: Vec::new(),
+            declared: initial_declared,
+            learned: initial_learned,
             shown: Shown::EVERY,
+            by_key: false,
+            left_radar: false,
             tables: None,
             tabled: None,
             tabled_count: 0,
@@ -943,7 +1025,7 @@ impl Overlay {
         let Some(Asked { stamp, hour, lay }) = self.asked else { return false };
         let began = Instant::now();
         timeline::mark(self.maker, Mark::JoinBegan);
-        let until = began + WHOLE;
+        let until = began + if settling.strict() { WHOLE } else { STEP_JOIN };
         let shared = Arc::clone(&self.shared);
         let mut held = lock(&shared.held);
         loop {
@@ -955,12 +1037,16 @@ impl Overlay {
             }
             let now = Instant::now();
             let answered = if held.answered_stamp.0 == self.generation { held.answered_stamp.1 } else { 0 };
-            if held.stop || !joins_on(settling.strict(), answered >= stamp, now >= until, || {
-                self.rows.as_ref().is_some_and(|rows| rows.has_rows_at(hour))
-            }) {
+            let wait_step = !settling.strict() && answered < stamp && now < until;
+            if held.stop
+                || (!wait_step
+                    && !joins_on(settling.strict(), answered >= stamp, now >= until, || {
+                        self.rows.as_ref().is_some_and(|rows| rows.has_rows_at(hour))
+                    }))
+            {
                 break;
             }
-            held = shared.signal.wait_timeout(held, until - now).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+            held = shared.signal.wait_timeout(held, until.saturating_duration_since(now)).unwrap_or_else(std::sync::PoisonError::into_inner).0;
         }
         timeline::mark(self.maker, Mark::Waited);
         let answered = if held.answered_stamp.0 == self.generation { held.answered_stamp.1 } else { 0 };
@@ -1113,6 +1199,8 @@ struct Maker {
     declared: Vec<TableId>,
     learned: Vec<TableId>,
     shown: Shown,
+    by_key: bool,
+    left_radar: bool,
     tables: Option<OverlayTables>,
     tabled: Option<Tabled>,
     tabled_count: u64,
@@ -1173,7 +1261,9 @@ impl Maker {
     }
 
     fn make(&mut self, want: &Wanted, loading: &mut Vec<String>) -> Result<(Hour, Option<LayOutcome>), Gave> {
-        self.declare(want.ask.need(&self.content.counters.defines).shown);
+        let _stage = viewer_runtime::load_record::stage("overlay.make");
+        let need = want.ask.need(&self.content.counters.defines);
+        self.declare(need.shown, need.by_key, want.left.radar);
         let (rows, stands, seek, waited_from) = self.rows_at(want, loading)?;
         timeline::mark(self.marks, Mark::Rows);
         note_us("overlay.rows_us", waited_from);
@@ -1275,28 +1365,28 @@ impl Maker {
     }
 
     fn learn(&mut self, missed: &[TableId]) {
+        remember_overlay_learned(missed);
         let before = self.learned.len();
         self.learned.extend(missed.iter().copied());
         self.learned.sort_unstable_by_key(|table| table.index());
         self.learned.dedup();
         if self.learned.len() != before {
-            self.declare_now(self.shown);
+            self.declare_now(self.shown, self.by_key, self.left_radar);
         }
     }
 
-    fn declare(&mut self, shown: Shown) {
-        if self.shown != shown {
-            self.declare_now(shown);
+    fn declare(&mut self, shown: Shown, by_key: bool, left_radar: bool) {
+        if (self.shown, self.by_key, self.left_radar) != (shown, by_key, left_radar) {
+            self.declare_now(shown, by_key, left_radar);
         }
     }
 
-    fn declare_now(&mut self, shown: Shown) {
-        let mut tables = tables_shown(shown);
-        tables.extend(NAVAL_LOOKUPS.iter().chain(AIR_LOOKUPS).copied());
+    fn declare_now(&mut self, shown: Shown, by_key: bool, left_radar: bool) {
+        let mut tables = declared_for(shown, by_key, left_radar);
         tables.extend(self.learned.iter().copied());
         tables.sort_unstable_by_key(|table| table.index());
         tables.dedup();
-        self.shown = shown;
+        (self.shown, self.by_key, self.left_radar) = (shown, by_key, left_radar);
         if self.declared != tables {
             let held = lock(&self.shared.held);
             self.rows.declare_only(&tables);
@@ -1534,6 +1624,10 @@ impl Overlaying<Products> for Overlay {
         at_hour
     }
 
+    fn attach(&mut self, store: &views::Store) {
+        self.start(store);
+    }
+
     fn ask(&mut self, ask: Ask) {
         Overlay::ask(self, ask)
     }
@@ -1690,6 +1784,58 @@ mod tests {
             lay_ins: Default::default(),
             left: LeftToLayers::default(),
             art: 0,
+        }
+    }
+
+    #[test]
+    fn the_parts_the_overlay_builds_whatever_is_shown_read_only_tables_it_declared() {
+        use std::collections::BTreeMap;
+        use viewer_aircraft::{air_orders, air_ranges, radar_symbols};
+        use viewer_gpu::province_map::HeightField;
+        use viewer_raids::map::{intel_icons::{self, IntelAssets, IntelDefines, OperationPriorities}, raids::test_support};
+        let defines = IntelDefines {
+            missions: Err("no mission defines".into()),
+            cutoff: 0,
+            offset: [0, 0],
+            max_stack: 1,
+            priorities: OperationPriorities::default(),
+            counter: Err("no counter defines".into()),
+            activity: Err("no activity defines".into()),
+            root_out: Err("no root-out defines".into()),
+            control_trade_max: Err("no control trade defines".into()),
+            diplomatic_max: Err("no diplomatic defines".into()),
+            propaganda_max: Err("no propaganda defines".into()),
+        };
+        let assets = IntelAssets::test(defines, Vec::new(), Vec::new(), 0);
+        let raids = test_support::assets();
+        let localisation = content_reader_localisation::localisation::Localisation::default();
+        let centers = radar_symbols::Centers::new(&BTreeMap::new(), &BTreeMap::new(), 1);
+        let heights = || HeightField { width: 1, height: 1, values: &[0] };
+        let no_base = |_: &replay_data::rows::AirBaseRow| Ok(None);
+        let no_region = |_: u32| None;
+        let frame_with = |declared: &[TableId]| {
+            let mut frame = test_support::positive_frame();
+            for table in TableId::ALL.iter().copied().filter(|table| !declared.contains(table)) {
+                frame.tables[table.index()] = replay_frame::frame::not_declared(table);
+            }
+            frame
+        };
+        let flags = [false, true];
+        for (units, bases, land_combats, naval_missions) in flags.into_iter().flat_map(|a| flags.into_iter().flat_map(move |b| flags.into_iter().flat_map(move |c| flags.into_iter().map(move |d| (a, b, c, d))))) {
+            let shown = Shown { units, bases, land_combats, naval_missions };
+            let frame = frame_with(&declared_at(shown));
+            let (_, intel) = replay_frame::frame::discovering(|| intel_icons::icons(&assets, &raids, &frame, 2, &localisation, "english"));
+            let (_, orders) = replay_frame::frame::discovering(|| {
+                air_orders::read(&frame, &air_orders::Inputs { arrow: None, colors: Err("no colours"), heights: heights(), viewer: 2, highlighted_bases: &[], base_position: &no_base, region_position: &no_region })
+            });
+            let defines = viewer_unit_reads::air_range::Defines { map_scale: 1, ace_wing_size: 1, ace_wing_size_max_bonus: 0 };
+            let (_, ranges) = replay_frame::frame::discovering(|| air_ranges::read_fields(&frame, 2, &[], defines, &centers, &BTreeMap::new(), heights()));
+            let (_, radar) = replay_frame::frame::discovering(|| radar_symbols::Field::read(&frame, 2, heights(), &centers));
+            let read: Vec<(&str, Vec<TableId>)> = [("intel icons", intel), ("air orders", orders), ("air ranges", ranges), ("radar", radar)].into_iter().filter(|(_, read)| !read.is_empty()).collect();
+            assert!(read.is_empty(), "with {shown:?} the overlay reads tables it did not declare: {read:?}");
+            let keyed = frame_with(&declared_for(shown, true, false));
+            let (_, missed) = replay_frame::frame::discovering(|| intel_icons::icons(&assets, &raids, &keyed, 2, &localisation, "english"));
+            assert!(missed.is_empty(), "with {shown:?} and no independent intel layer, keyed overlays need {missed:?}");
         }
     }
 

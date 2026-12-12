@@ -672,7 +672,8 @@ pub struct PowerLedger {
     links: HashMap<u32, u32>,
     aliases: HashMap<u32, Vec<u32>>,
     live: HashSet<u32>,
-    items: HashMap<(u32, u64), Vec<u32>>,
+    items: HashMap<(u32, u64), Vec<(u32, ItemId)>>,
+    item_meta: HashMap<(u32, u32), (u8, PowerCause, bool)>,
     next: HashMap<u32, u32>,
     change_parts: HashMap<u32, (i32, Vec<u128>)>,
     batches: BTreeMap<BatchKey, CostBatch>,
@@ -770,8 +771,8 @@ impl PowerLedger {
         }
     }
 
-    fn raw_batches(&self, raw: u32) -> Vec<BatchKey> {
-        self.by_raw.get(&raw).cloned().unwrap_or_default()
+    fn raw_batches(&self, raw: u32) -> &[BatchKey] {
+        self.by_raw.get(&raw).map_or(&[][..], Vec::as_slice)
     }
 
     fn holder_batches(&self, holder: u32) -> &[BatchKey] {
@@ -814,9 +815,12 @@ impl PowerLedger {
 
     fn read_tables(&mut self, own: &Rows<'_>) -> io::Result<()> {
         self.items.clear();
+        self.item_meta.clear();
         self.next.clear();
         for row in inputs::every::<Item>(&own.table(TableId::PowerItems))? {
-            self.items.entry((row.holder, ItemId::of(&row).hash())).or_default().push(row.ordinal);
+            let id = ItemId::of(&row);
+            self.item_meta.insert((row.holder, row.ordinal), (row.kind, row.cause, row.charged));
+            self.items.entry((row.holder, id.hash())).or_default().push((row.ordinal, id));
             let next = self.next.entry(row.holder).or_default();
             *next = (*next).max(row.ordinal.saturating_add(1));
         }
@@ -856,47 +860,42 @@ impl PowerLedger {
         pending.change_parts.insert(key, part);
     }
 
-    fn item_row(own: &Rows<'_>, pending: &Pending, holder: u32, ordinal: u32) -> io::Result<Item> {
-        if let Some((item, _)) = pending.items.iter().find(|(item, _)| item.holder == holder && item.ordinal == ordinal) {
-            return Ok(item.clone());
+    fn item_meta(&self, own: &Rows<'_>, pending: &Pending, holder: u32, ordinal: u32) -> io::Result<(u8, PowerCause, bool)> {
+        if let Some(&meta) = self.item_meta.get(&(holder, ordinal)) {
+            return Ok(meta);
         }
-        inputs::keyed::<Item>(&own.table(TableId::PowerItems), item_key(holder, ordinal))?.ok_or_else(|| invalid(format!("PowerItems holds no item {ordinal} of holder {holder} a day part names")))
+        if let Some((item, _)) = pending.items.iter().find(|(item, _)| item.holder == holder && item.ordinal == ordinal) {
+            return Ok((item.kind, item.cause, item.charged));
+        }
+        let item = inputs::keyed::<Item>(&own.table(TableId::PowerItems), item_key(holder, ordinal))?.ok_or_else(|| invalid(format!("PowerItems holds no item {ordinal} of holder {holder} a day part names")))?;
+        Ok((item.kind, item.cause, item.charged))
     }
 
-    fn known_item(&self, own: &Rows<'_>, pending: &Pending, holder: u32, id: &ItemId) -> io::Result<Option<u32>> {
+    fn known_item(&self, _own: &Rows<'_>, pending: &Pending, holder: u32, id: &ItemId) -> io::Result<Option<u32>> {
         let hash = id.hash();
         if let Some(fresh) = pending.fresh.get(&(holder, hash))
             && let Some(&at) = fresh.iter().find(|&&at| pending.items[at].1 == *id)
         {
             return Ok(Some(pending.items[at].0.ordinal));
         }
-        for &ordinal in self.items.get(&(holder, hash)).map_or(&[][..], Vec::as_slice) {
-            if let Some(row) = inputs::keyed::<Item>(&own.table(TableId::PowerItems), item_key(holder, ordinal))?
-                && ItemId::of(&row) == *id
-            {
-                return Ok(Some(ordinal));
+        for (ordinal, held_id) in self.items.get(&(holder, hash)).map_or(&[][..], Vec::as_slice) {
+            if held_id == id {
+                return Ok(Some(*ordinal));
             }
         }
         Ok(None)
     }
 
-    fn item(&mut self, own: &Rows<'_>, pending: &mut Pending, holder: u32, id: ItemId, first: First) -> io::Result<u32> {
+    fn item(&mut self, _own: &Rows<'_>, pending: &mut Pending, holder: u32, id: ItemId, first: First) -> io::Result<u32> {
         let hash = id.hash();
         if let Some(fresh) = pending.fresh.get(&(holder, hash))
             && let Some(&at) = fresh.iter().find(|&&at| pending.items[at].1 == id)
         {
             return Ok(pending.items[at].0.ordinal);
         }
-        let numbered_now = |ordinal: u32| pending.fresh.get(&(holder, hash)).is_some_and(|fresh| fresh.iter().any(|&at| pending.items[at].0.ordinal == ordinal));
-        for &ordinal in self.items.get(&(holder, hash)).map_or(&[][..], Vec::as_slice) {
-            let Some(row) = inputs::keyed::<Item>(&own.table(TableId::PowerItems), item_key(holder, ordinal))? else {
-                if numbered_now(ordinal) {
-                    continue;
-                }
-                return Err(invalid(format!("PowerItems holds no item {ordinal} of holder {holder} the ledger numbered")));
-            };
-            if ItemId::of(&row) == id {
-                return Ok(ordinal);
+        for (ordinal, held_id) in self.items.get(&(holder, hash)).map_or(&[][..], Vec::as_slice) {
+            if *held_id == id {
+                return Ok(*ordinal);
             }
         }
         let next = self.next.entry(holder).or_default();
@@ -905,7 +904,8 @@ impl PowerLedger {
             return Err(invalid(format!("Holder {holder}'s power items pass the ordinals")));
         }
         *next += 1;
-        self.items.entry((holder, hash)).or_default().push(ordinal);
+        self.item_meta.insert((holder, ordinal), (id.kind, id.cause, id.charged));
+        self.items.entry((holder, hash)).or_default().push((ordinal, id.clone()));
         pending.fresh.entry((holder, hash)).or_default().push(pending.items.len());
         pending.items.push((id.row(holder, ordinal, &first), id));
         Ok(ordinal)
@@ -922,8 +922,8 @@ impl PowerLedger {
             return Ok(());
         }
         let Some(sequence) = part.sequence else { return Ok(()) };
-        let item = Self::item_row(own, pending, part.holder, part.ordinal)?;
-        if !item.charged {
+        let (item_kind, item_cause, item_charged) = self.item_meta(own, pending, part.holder, part.ordinal)?;
+        if !item_charged {
             match part.spent {
                 Recorded::Value(_) => {
                     let event = pending.day_events.entry((part.holder, part.currency, part.ordinal, part.day)).or_default();
@@ -940,7 +940,7 @@ impl PowerLedger {
             Recorded::NotRecorded => None,
         };
         let payment = Payment {
-            recurring: recurring(item.kind, item.cause),
+            recurring: recurring(item_kind, item_cause),
             hour: part.day,
             sequence,
             ordinal: part.cost_ordinal.unwrap_or(0),
@@ -1411,7 +1411,7 @@ impl PowerLedger {
                         continue;
                     }
                     if zero.day == today {
-                        let keys: Vec<BatchKey> = self.raw_batches(raw).into_iter().filter(|key| key.day == today).collect();
+                        let keys: Vec<BatchKey> = self.raw_batches(raw).iter().copied().filter(|key| key.day == today).collect();
                         for key in keys {
                             self.remove_batch(key, pending);
                         }
@@ -1481,7 +1481,7 @@ impl PowerLedger {
             .map(|&(epoch, day, sequence)| BatchKey { raw, epoch, day, sequence })
             .collect();
         if !today_keys.is_empty() {
-            let replaced: Vec<BatchKey> = self.raw_batches(raw).into_iter().filter(|key| key.day == today && !today_keys.contains(key)).collect();
+            let replaced: Vec<BatchKey> = self.raw_batches(raw).iter().copied().filter(|key| key.day == today && !today_keys.contains(key)).collect();
             for old in replaced {
                 self.remove_batch(old, pending);
             }
@@ -1588,7 +1588,7 @@ impl PowerLedger {
         let today = midnight(at);
         let daily = inputs::fresh_daily(hour, raw)?.filter(|daily| midnight(daily.day_hour) == today);
         if publication.costs.is_empty() && Self::confirms_empty(witnesses, raw, at, today, run_first, daily.as_ref()) {
-            let keys: Vec<BatchKey> = self.raw_batches(raw).into_iter().filter(|key| key.day == today).collect();
+            let keys: Vec<BatchKey> = self.raw_batches(raw).iter().copied().filter(|key| key.day == today).collect();
             for key in keys {
                 self.remove_batch(key, pending);
             }
@@ -1722,7 +1722,8 @@ impl PowerLedger {
         let to = self.slot(raw);
         let keys: Vec<BatchKey> = self
             .raw_batches(raw)
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|key| {
                 key.day == today
                     && self.batches.get(key).is_some_and(|batch| {
@@ -1757,77 +1758,96 @@ impl PowerLedger {
         Ok(reread)
     }
 
-    fn coverage(&self, hour: &Hour<'_>, witnesses: Option<&replay_columnar::store::TableView<'_>>, adjacent: bool, pending: &Pending, out: &mut Rows) -> io::Result<bool> {
+    fn coverage(&self, hour: &Hour<'_>, witnesses: Option<&replay_columnar::store::TableView<'_>>, adjacent: bool, sweep_deletes: bool, pending: &Pending, out: &mut Rows) -> io::Result<bool> {
         let at = hour.hour;
         let changes_known = inputs::changes_complete(hour);
         let daily_known = inputs::daily_complete(hour);
         let input_reason = inputs::input_reason(hour).unwrap_or_default().into_bytes();
-        for key in recorder_derive_framework::forces::held(out, TableId::PowerSpendCoverage) {
-            if !self.live.contains(&(key as u32)) {
-                out.delete(TableId::PowerSpendCoverage, key);
+        if sweep_deletes {
+            for key in recorder_derive_framework::forces::held(out, TableId::PowerSpendCoverage) {
+                if !self.live.contains(&(key as u32)) {
+                    out.delete(TableId::PowerSpendCoverage, key);
+                }
             }
         }
         let mut current = false;
-        for &holder in &self.live {
-            let witness = self.witness(witnesses, holder);
-            let (streams, gap) = match witness {
-                None => (0, Some(Coverage::NO_CAPTURE)),
-                Some(witness) if witness.through != at => (0, Some(Coverage::STALE)),
-                Some(witness) => (witness.streams, None),
-            };
-            current |= gap.is_none();
-            let raw = witness.map(|witness| witness.country).or_else(|| self.aliases.get(&holder).and_then(|raws| raws.last().copied()));
-            let facts = raw.and_then(|raw| pending.raws.get(&raw));
-            let window = witness.filter(|_| gap.is_none()).map_or(at..=at, |witness| witness.since..=at);
-            let unmatched = facts.is_some_and(|facts| facts.unmatched);
-            let steady = self.holder_steady(holder);
-            let unreconciled = steady || unmatched;
-            let daily_mismatch = u8::from(steady) * Coverage::STEADY_MISMATCH | u8::from(unmatched) * Coverage::GAIN_UNMATCHED;
-            let has_daily = facts.is_some_and(|facts| facts.daily_gains.iter().any(|hour| window.contains(hour)));
-            let unknown = facts.map_or(0, |facts| {
-                facts.unknown_adds.iter().filter(|(epoch, hour, _)| witness.is_some_and(|witness| witness.epoch == *epoch) && window.contains(hour)).fold(0, |bits, &(.., bit)| bits | bit)
-            });
-            let daily_costs = streams & Streams::PP_DAILY_COSTS != 0;
-            let mut political = streams & Streams::PP != 0 && changes_known && daily_known && !unreconciled && (!has_daily || daily_costs) && unknown & Streams::PP == 0;
-            let mut command = streams & Streams::CP != 0 && changes_known && unknown & Streams::CP == 0;
-            let mut reason = if !changes_known {
-                Coverage::CHANGES_UNREAD
-            } else if !daily_known || unreconciled || (has_daily && !daily_costs) {
-                Coverage::DAILY_COSTS_UNREAD
-            } else if unknown == Streams::PP {
-                Coverage::POLITICAL_OPERAND
-            } else if unknown == Streams::CP {
-                Coverage::COMMAND_OPERAND
-            } else if unknown != 0 {
-                Coverage::BOTH_OPERANDS
-            } else if let Some(gap) = gap {
-                gap
-            } else if !political || !command {
-                Coverage::STREAMS
-            } else {
-                Coverage::KNOWN
-            };
-            if let Some(costs) = pending.costs.get(&holder) {
-                if costs.unmatched {
-                    political = false;
-                    reason = Coverage::COST_UNMATCHED;
-                } else if costs.negative {
-                    political = false;
-                    reason = Coverage::NEGATIVE_COST;
+        let mut to_write: Vec<Coverage> = Vec::new();
+        {
+            let cov_table = out.table(TableId::PowerSpendCoverage);
+            for &holder in &self.live {
+                let witness = self.witness(witnesses, holder);
+                let (streams, gap) = match witness {
+                    None => (0, Some(Coverage::NO_CAPTURE)),
+                    Some(witness) if witness.through != at => (0, Some(Coverage::STALE)),
+                    Some(witness) => (witness.streams, None),
+                };
+                current |= gap.is_none();
+                let raw = witness.map(|witness| witness.country).or_else(|| self.aliases.get(&holder).and_then(|raws| raws.last().copied()));
+                let facts = raw.and_then(|raw| pending.raws.get(&raw));
+                let window = witness.filter(|_| gap.is_none()).map_or(at..=at, |witness| witness.since..=at);
+                let unmatched = facts.is_some_and(|facts| facts.unmatched);
+                let steady = self.holder_steady(holder);
+                let unreconciled = steady || unmatched;
+                let daily_mismatch = u8::from(steady) * Coverage::STEADY_MISMATCH | u8::from(unmatched) * Coverage::GAIN_UNMATCHED;
+                let has_daily = facts.is_some_and(|facts| facts.daily_gains.iter().any(|hour| window.contains(hour)));
+                let unknown = facts.map_or(0, |facts| {
+                    facts.unknown_adds.iter().filter(|(epoch, hour, _)| witness.is_some_and(|witness| witness.epoch == *epoch) && window.contains(hour)).fold(0, |bits, &(.., bit)| bits | bit)
+                });
+                let daily_costs = streams & Streams::PP_DAILY_COSTS != 0;
+                let mut political = streams & Streams::PP != 0 && changes_known && daily_known && !unreconciled && (!has_daily || daily_costs) && unknown & Streams::PP == 0;
+                let mut command = streams & Streams::CP != 0 && changes_known && unknown & Streams::CP == 0;
+                let mut reason = if !changes_known {
+                    Coverage::CHANGES_UNREAD
+                } else if !daily_known || unreconciled || (has_daily && !daily_costs) {
+                    Coverage::DAILY_COSTS_UNREAD
+                } else if unknown == Streams::PP {
+                    Coverage::POLITICAL_OPERAND
+                } else if unknown == Streams::CP {
+                    Coverage::COMMAND_OPERAND
+                } else if unknown != 0 {
+                    Coverage::BOTH_OPERANDS
+                } else if let Some(gap) = gap {
+                    gap
+                } else if !political || !command {
+                    Coverage::STREAMS
+                } else {
+                    Coverage::KNOWN
+                };
+                if let Some(costs) = pending.costs.get(&holder) {
+                    if costs.unmatched {
+                        political = false;
+                        reason = Coverage::COST_UNMATCHED;
+                    } else if costs.negative {
+                        political = false;
+                        reason = Coverage::NEGATIVE_COST;
+                    }
                 }
+                if pending.backlog {
+                    (political, command, reason) = (false, false, Coverage::BACKLOG);
+                }
+                let before = inputs::held_coverage(&cov_table, holder);
+                let stretch = |now: bool, was: Option<(bool, Option<i32>)>| match (now, was) {
+                    (false, _) => None,
+                    (true, Some((true, Some(first)))) if adjacent => Some(first),
+                    (true, _) => Some(at),
+                };
+                let political_since = stretch(political, before.as_ref().map(|row| (row.political, row.political_since)));
+                let command_since = stretch(command, before.as_ref().map(|row| (row.command, row.command_since)));
+                if before.as_ref().is_some_and(|b| {
+                    b.political == political
+                        && b.command == command
+                        && b.reason == reason
+                        && b.political_since == political_since
+                        && b.command_since == command_since
+                        && b.daily_mismatch == daily_mismatch
+                        && b.input_reason == input_reason.as_slice()
+                }) {
+                    continue;
+                }
+                to_write.push(Coverage { holder, political, command, reason, political_since, command_since, daily_mismatch, input_reason: input_reason.clone() });
             }
-            if pending.backlog {
-                (political, command, reason) = (false, false, Coverage::BACKLOG);
-            }
-            let before = inputs::held_coverage(&out.table(TableId::PowerSpendCoverage), holder);
-            let stretch = |now: bool, was: Option<(bool, Option<i32>)>| match (now, was) {
-                (false, _) => None,
-                (true, Some((true, Some(first)))) if adjacent => Some(first),
-                (true, _) => Some(at),
-            };
-            let political_since = stretch(political, before.as_ref().map(|row| (row.political, row.political_since)));
-            let command_since = stretch(command, before.as_ref().map(|row| (row.command, row.command_since)));
-            let row = Coverage { holder, political, command, reason, political_since, command_since, daily_mismatch, input_reason: input_reason.clone() };
+        }
+        for row in to_write {
             let cells = cells(&row, out)?;
             out.set(TableId::PowerSpendCoverage, row.key(), cells);
         }
@@ -1846,7 +1866,59 @@ impl PowerLedger {
         holders.sort_unstable();
         holders.dedup();
         for holder in holders {
-            let mut holds = self.holds.remove(&holder).unwrap_or_default();
+            let Some(mut holds) = self.holds.remove(&holder) else {
+                let mut holds = Holds::new();
+                if holder != NONE && self.live.contains(&holder) {
+                    let witness = self.witness(witnesses, holder);
+                    let identity = witness.map(|witness| (witness.country, witness.epoch));
+                    if adjacent
+                        && complete
+                        && witness.is_some_and(|witness| witness.streams & Streams::CP != 0 && (witness.since..=witness.through).contains(&at))
+                        && let Some(identity) = identity.filter(|_| !pending.backlog)
+                        && let Some(rows) = rows.get_mut(&identity)
+                    {
+                        rows.sort_by_key(|held| held.row.sequence);
+                        for held in rows.iter() {
+                            if held.covered {
+                                apply(&mut holds, holder, identity, &held.row)?;
+                            } else {
+                                holds.clear();
+                            }
+                        }
+                        let total = inputs::allocated(hour, holder);
+                        let attributed: i128 = holds.values().map(|hold| i128::from(hold.amount)).sum();
+                        if total.is_none_or(|total| total == 0 || attributed > i128::from(total)) {
+                            holds.clear();
+                        }
+                    }
+                }
+                for row in holds.values() {
+                    let cells = cells(row, out)?;
+                    out.set(TableId::PowerHolds, row.key(), cells);
+                }
+                if !holds.is_empty() {
+                    self.holds.insert(holder, holds);
+                }
+                continue;
+            };
+            if holder != NONE && self.live.contains(&holder) {
+                let witness = self.witness(witnesses, holder);
+                let identity = witness.map(|witness| (witness.country, witness.epoch));
+                let has_rows = identity.is_some_and(|id| !pending.backlog && rows.contains_key(&id));
+                if !has_rows
+                    && adjacent
+                    && complete
+                    && witness.is_some_and(|witness| witness.streams & Streams::CP != 0 && (witness.since..=witness.through).contains(&at))
+                    && holds.values().next().map(|hold| (hold.capture_country, hold.capture_epoch)) == identity
+                {
+                    let total = inputs::allocated(hour, holder);
+                    let attributed: i128 = holds.values().map(|hold| i128::from(hold.amount)).sum();
+                    if !total.is_none_or(|total| total == 0 || attributed > i128::from(total)) {
+                        self.holds.insert(holder, holds);
+                        continue;
+                    }
+                }
+            }
             let before = holds.clone();
             if holder == NONE || !self.live.contains(&holder) {
                 holds.clear();
@@ -2079,7 +2151,7 @@ impl Writer for PowerLedger {
     }
 
     fn version(&self) -> u32 {
-        5
+        1
     }
 
     fn tables(&self) -> &'static [Output] {
@@ -2152,7 +2224,8 @@ impl Writer for PowerLedger {
         } else if hour.fresh {
             self.recover = true;
         }
-        let moves = if whole || inputs::identities_moved(hour) { self.read_identities(hour) } else { Vec::new() };
+        let identities_changed = whole || inputs::identities_moved(hour);
+        let moves = if identities_changed { self.read_identities(hour) } else { Vec::new() };
         if whole {
             self.read_tables(out)?;
         }
@@ -2168,7 +2241,7 @@ impl Writer for PowerLedger {
         self.roll(hour, &mut pending, out)?;
         self.changes(hour, out, witnesses.as_ref(), &mut pending)?;
         self.days(hour, out, witnesses.as_ref(), &mut pending, &moves)?;
-        let current = self.coverage(hour, witnesses.as_ref(), adjacent, &pending, out)?;
+        let current = self.coverage(hour, witnesses.as_ref(), adjacent, identities_changed, &pending, out)?;
         self.holds(hour, witnesses.as_ref(), adjacent, &pending, out)?;
         for (item, _) in &pending.items {
             let cells = cells(item, out)?;

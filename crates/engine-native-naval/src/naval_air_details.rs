@@ -261,7 +261,7 @@ pub(crate) fn read_buffer(
                 field(
                     memory,
                     definition,
-                    engine_native_parts::csub_unit_definition::DATABASE_INDEX,
+                    engine_sites::after_strength(engine_native_parts::csub_unit_definition::DATABASE_INDEX),
                 )?
             }
         };

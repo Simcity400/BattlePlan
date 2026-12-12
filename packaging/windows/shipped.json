@@ -1,0 +1,338 @@
+{
+  "schema_version": 1,
+  "platform": "windows-x86_64",
+  "installer_pattern": "battleplan-{version}-x64-setup.exe",
+  "install_root": "%LOCALAPPDATA%\\Programs\\BattlePlan",
+  "product": {
+    "name": "BattlePlan",
+    "recorder_name": "BattlePlan Recorder",
+    "publisher": "BattlePlan",
+    "description": "Campaign replays and analytics",
+    "identifier": "local.battleplan.replay",
+    "prog_id": "BattlePlan.Recording",
+    "extension": ".battleplan",
+    "file_description": "BattlePlan recording",
+    "uninstall_key": "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BattlePlan",
+    "capabilities_key": "Software\\BattlePlan\\Capabilities",
+    "run_key": "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+    "run_value": "BattlePlan Recorder",
+    "setup_mutex": "Local\\BattlePlan.Setup",
+    "channels": {
+      "stable": "Alpha",
+      "nightly": "Nightly",
+      "preview": "Alpha"
+    },
+    "icons": {
+      "Alpha": "packaging/windows/assets/icon.ico",
+      "Nightly": "packaging/windows/assets/nightly.ico"
+    }
+  },
+  "tools": {
+    "dxc": {
+      "name": "Microsoft DirectX Shader Compiler",
+      "version": "v1.9.2607",
+      "runtime_version": "1.9 0d3ee6b5",
+      "archive_name": "dxc_2026_07_29.zip",
+      "source_url": "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2607/dxc_2026_07_29.zip",
+      "archive_sha256": "a1dfb116ba3eeae6a1582291b53a8e7bf65ad760676bd3194685c8f7367cd241",
+      "members": {
+        "dxcompiler.dll": "bin/x64/dxcompiler.dll",
+        "dxil.dll": "bin/x64/dxil.dll"
+      }
+    },
+    "nsis": {
+      "name": "NSIS",
+      "version": "3.13",
+      "version_output": "v3.13",
+      "binary_name": "makensis.exe",
+      "archive_sha256": "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8",
+      "bin_makensis_sha256": "65343c225ec88393cc4453b0963caf63f763f42f48cb55736d51893ff2e29d4a",
+      "wrapper_makensis_sha256": "4ec390d0f96f9728507fbc2f4e91311dd90bfc6c8ddfe2159357b3651ae151c0"
+    }
+  },
+  "vc_runtime": {
+    "display_name": "Microsoft Visual C++ Redistributable (x64)",
+    "registry_key": "SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64",
+    "registry_value": "Installed",
+    "required_dlls": [
+      "MSVCP140.dll",
+      "VCRUNTIME140.dll",
+      "VCRUNTIME140_1.dll"
+    ]
+  },
+  "forbidden_imports": [
+    "WebView2Loader.dll"
+  ],
+  "nsis_internals": {
+    "allowed_paths": [
+      "$PLUGINSDIR/System.dll",
+      "$PLUGINSDIR/nsDialogs.dll",
+      "$PLUGINSDIR/nsExec.dll",
+      "$PLUGINSDIR/user-path.ps1",
+      "$PLUGINSDIR/modern-wizard.bmp"
+    ]
+  },
+  "entries": [
+    {
+      "id": "W1",
+      "path": "battleplan.exe",
+      "location": "install_dir",
+      "type": "file",
+      "origin": "cargo",
+      "cargo_package": "app-shell",
+      "cargo_target": "battleplan",
+      "cargo_kind": "bin",
+      "startable": true,
+      "pe": true,
+      "expected_machine": "x86_64",
+      "has_embedded_resources": true
+    },
+    {
+      "id": "W2",
+      "path": "battleplan-recorder.exe",
+      "location": "install_dir",
+      "type": "file",
+      "origin": "cargo",
+      "cargo_package": "recorder-app",
+      "cargo_target": "battleplan-recorder",
+      "cargo_kind": "bin",
+      "startable": true,
+      "pe": true,
+      "expected_machine": "x86_64"
+    },
+    {
+      "id": "W3",
+      "path": "collector.dll",
+      "location": "install_dir",
+      "type": "file",
+      "origin": "cargo",
+      "cargo_package": "collector",
+      "cargo_target": "collector",
+      "cargo_kind": "cdylib",
+      "startable": false,
+      "pe": true,
+      "expected_machine": "x86_64"
+    },
+    {
+      "id": "W4",
+      "path": "dxcompiler.dll",
+      "location": "install_dir",
+      "type": "file",
+      "origin": "dxc_archive",
+      "archive_member": "bin/x64/dxcompiler.dll",
+      "startable": false,
+      "pe": true,
+      "expected_machine": "x86_64",
+      "vc_runtime_required": true
+    },
+    {
+      "id": "W5",
+      "path": "dxil.dll",
+      "location": "install_dir",
+      "type": "file",
+      "origin": "dxc_archive",
+      "archive_member": "bin/x64/dxil.dll",
+      "startable": false,
+      "pe": true,
+      "expected_machine": "x86_64",
+      "vc_runtime_required": true
+    },
+    {
+      "id": "W6",
+      "path": "LICENSE",
+      "location": "install_dir",
+      "type": "file",
+      "origin": "repository",
+      "source_path": "LICENSE",
+      "startable": false,
+      "pe": false
+    },
+    {
+      "id": "W7",
+      "path": "THIRD-PARTY-NOTICES.txt",
+      "location": "install_dir",
+      "type": "file",
+      "origin": "generated_notices",
+      "startable": false,
+      "pe": false
+    },
+    {
+      "id": "W8",
+      "path": "uninstall.exe",
+      "location": "install_dir",
+      "type": "file",
+      "origin": "nsis_generated",
+      "startable": true,
+      "pe": true,
+      "expected_machine": "x86"
+    },
+    {
+      "id": "W9",
+      "path": "BattlePlan ({label}).lnk",
+      "location": "start_menu_programs",
+      "type": "shortcut",
+      "origin": "nsis_generated",
+      "target": "battleplan.exe",
+      "startable": false,
+      "pe": false
+    },
+    {
+      "id": "W10",
+      "path": "BattlePlan Recorder ({label}).lnk",
+      "location": "start_menu_programs",
+      "type": "shortcut",
+      "origin": "nsis_generated",
+      "target": "battleplan-recorder.exe",
+      "startable": false,
+      "pe": false
+    },
+    {
+      "id": "W11",
+      "path": "battleplan-cli.exe",
+      "location": "install_dir",
+      "type": "file",
+      "origin": "cargo",
+      "cargo_package": "battleplan-cli",
+      "cargo_target": "battleplan-cli",
+      "cargo_kind": "bin",
+      "startable": true,
+      "pe": true,
+      "expected_machine": "x86_64",
+      "subsystem": "cui"
+    }
+  ],
+  "notices": {
+    "file": "THIRD-PARTY-NOTICES.txt",
+    "components": [
+      {
+        "name": "Microsoft DirectX Shader Compiler",
+        "use": "Compiles the map's shaders. dxcompiler.dll and dxil.dll, shipped unmodified.",
+        "files": [
+          "LICENSES/DirectXShaderCompiler-LICENSE-MS.txt",
+          "LICENSES/DirectXShaderCompiler-LICENSE-MIT.txt",
+          "LICENSES/DirectXShaderCompiler-LICENSE-LLVM.txt"
+        ]
+      },
+      {
+        "name": "Independent JPEG Group's libjpeg 9a",
+        "use": "The JPEG texture reader is a modified Rust adaptation. This software is based in part on the work of the Independent JPEG Group.",
+        "files": [
+          "LICENSES/IJG-libjpeg-README.txt"
+        ]
+      },
+      {
+        "name": "PhysicsFS",
+        "use": "The archive reader is a modified Rust adaptation.",
+        "files": [
+          "LICENSES/PhysFS-LICENSE.txt"
+        ]
+      },
+      {
+        "name": "SDL 2.0.20",
+        "use": "The map audio's sample conversion is altered from SDL's and rewritten in Rust.",
+        "files": [
+          "LICENSES/SDL-LICENSE.txt"
+        ]
+      },
+      {
+        "name": "image (Rust library)",
+        "use": "Decodes BMP, ICO, PNG and fallback Targa textures.",
+        "files": [
+          "LICENSES/image-LICENSE-MIT.txt"
+        ]
+      },
+      {
+        "name": "gif (Rust library)",
+        "use": "Writes exported GIF loops.",
+        "files": [
+          "LICENSES/gif-LICENSE-MIT.txt"
+        ]
+      },
+      {
+        "name": "color_quant",
+        "use": "Chooses each exported GIF frame's palette.",
+        "files": [
+          "LICENSES/color_quant-LICENSE-MIT.txt"
+        ]
+      },
+      {
+        "name": "libwebp",
+        "use": "Encodes exported WebP loops.",
+        "files": [
+          "LICENSES/libwebp-COPYING.txt",
+          "LICENSES/libwebp-PATENTS.txt"
+        ]
+      },
+      {
+        "name": "libwebp-sys2",
+        "use": "Builds and binds libwebp for exported WebP loops.",
+        "files": [
+          "LICENSES/libwebp-sys2-LICENSE.txt"
+        ]
+      },
+      {
+        "name": "webp-animation",
+        "use": "Writes exported WebP loops through libwebp's animation encoder.",
+        "files": [
+          "LICENSES/webp-animation-LICENSE-MIT.txt"
+        ]
+      },
+      {
+        "name": "byteorder-lite",
+        "use": "Byte-order reading, used by the image library.",
+        "files": [
+          "LICENSES/byteorder-lite-LICENSE-MIT.txt"
+        ]
+      },
+      {
+        "name": "moxcms",
+        "use": "Colour management, used by the image library.",
+        "files": [
+          "LICENSES/moxcms-LICENSE-BSD.txt"
+        ]
+      },
+      {
+        "name": "pxfm",
+        "use": "Mathematical functions, used by moxcms.",
+        "files": [
+          "LICENSES/pxfm-LICENSE-BSD.txt"
+        ]
+      },
+      {
+        "name": "eframe 0.36.2",
+        "use": "The map window's framework, included in modified form.",
+        "files": [
+          "LICENSES/eframe-LICENSE-MIT.txt",
+          "LICENSES/eframe-LICENSE-APACHE.txt"
+        ]
+      },
+      {
+        "name": "Inter font",
+        "use": "Embedded native interface typeface.",
+        "files": [
+          "crates/scene-text/fonts/LICENSE-Inter.txt"
+        ]
+      },
+      {
+        "name": "Theme fonts: Fraunces, Source Serif 4, IBM Plex Mono, IBM Plex Sans Condensed, Space Grotesk, Space Mono and Manrope",
+        "use": "Embedded typefaces of the signature themes, subset to Latin, under the SIL Open Font License 1.1.",
+        "files": [
+          "crates/scene-text/fonts/theme/LICENSE-Fraunces.txt",
+          "crates/scene-text/fonts/theme/LICENSE-SourceSerif4.txt",
+          "crates/scene-text/fonts/theme/LICENSE-IBMPlexMono.txt",
+          "crates/scene-text/fonts/theme/LICENSE-IBMPlexSansCondensed.txt",
+          "crates/scene-text/fonts/theme/LICENSE-SpaceGrotesk.txt",
+          "crates/scene-text/fonts/theme/LICENSE-SpaceMono.txt",
+          "crates/scene-text/fonts/theme/LICENSE-Manrope.txt"
+        ]
+      },
+      {
+        "name": "Lucide",
+        "use": "The refresh icon follows Lucide's refresh-cw design.",
+        "files": [
+          "LICENSES/Lucide-LICENSE.txt"
+        ]
+      }
+    ]
+  }
+}

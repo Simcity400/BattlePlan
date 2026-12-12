@@ -1,9 +1,12 @@
 #![recursion_limit = "512"]
 
+#[cfg(all(debug_assertions, windows, target_env = "msvc", target_arch = "x86_64"))]
+#[doc(hidden)]
+pub mod instances;
 pub mod extended;
 
 #[cfg(any(test, feature = "test-support"))]
-#[path = "../../engine/tests/native/support/unit_world.rs"]
+#[path = "../../engine-visibility/tests/native/support/unit_world.rs"]
 pub mod unit_fixture;
 
 #[cfg(test)]

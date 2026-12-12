@@ -48,6 +48,7 @@ pub struct ProductInputs {
 pub struct ProductContent {
     pub reads: ContentReads,
     inputs: ProductInputs,
+    deferred_audio: Option<Arc<std::sync::OnceLock<Option<Arc<viewer_audio::Content>>>>>,
     intel_cells: Arc<textures::IntelCellsCache>,
     visions: visions::Visions,
     weather: std::sync::Mutex<display::WeatherMemo>,
@@ -75,7 +76,18 @@ impl ProductContent {
     }
 
     pub fn from_inputs(reads: ContentReads, inputs: ProductInputs) -> Self {
-        let intel_cells = textures::IntelCellsCache::prewarm(Arc::clone(&inputs.map));
+        Self::from_inputs_with_intel_cells(reads, inputs, None)
+    }
+
+    pub fn from_inputs_with_intel_cells(
+        reads: ContentReads,
+        inputs: ProductInputs,
+        ready_intel: Option<textures::IntelCells>,
+    ) -> Self {
+        let intel_cells = match ready_intel {
+            Some(cells) => textures::IntelCellsCache::ready(Arc::clone(&inputs.map), cells),
+            None => textures::IntelCellsCache::prewarm(Arc::clone(&inputs.map)),
+        };
         let display_binding = reads
             .digest()
             .map_err(|error| error.to_string());
@@ -83,6 +95,7 @@ impl ProductContent {
             reads,
             display_binding,
             inputs,
+            deferred_audio: None,
             intel_cells,
             visions: Default::default(),
             weather: Default::default(),
@@ -91,6 +104,21 @@ impl ProductContent {
             snow_loader: None,
             landscape: Default::default(),
         }
+    }
+
+    pub fn with_deferred_audio(
+        mut self,
+        audio: Arc<std::sync::OnceLock<Option<Arc<viewer_audio::Content>>>>,
+    ) -> Self {
+        self.deferred_audio = Some(audio);
+        self
+    }
+
+    fn audio_content(&self) -> Option<&Arc<viewer_audio::Content>> {
+        self.inputs
+            .audio
+            .as_ref()
+            .or_else(|| self.deferred_audio.as_ref()?.get()?.as_ref())
     }
 
     pub fn seal_bindings(&self) -> io::Result<()> {
@@ -427,7 +455,7 @@ impl<'a> ProductHour<'a> {
         let _cost = replay_frame::cpu::scope("viewer", Some("music/battle/audio descriptors"));
         use replay_data::rows::tables;
         use dashboard_text::table_access::{Available, rows};
-        let audio = self.content.audio.as_ref()?;
+        let audio = self.content.audio_content()?;
         audio.battle.as_ref()?;
         let mut refusals = Vec::new();
         let mut note = |table: &str, available: Result<bool, String>| match available {
@@ -505,7 +533,7 @@ impl<'a> ProductHour<'a> {
         memo: &music_inputs::Memo,
     ) -> Option<viewer_audio::Chances> {
         let _cost = replay_frame::cpu::scope("viewer", Some("music/battle/audio descriptors"));
-        let audio = self.content.audio.as_ref()?;
+        let audio = self.content.audio_content()?;
         if audio.music.songs.is_empty() {
             return None;
         }
@@ -519,7 +547,7 @@ impl<'a> ProductHour<'a> {
         memo: &music_inputs::Memo,
     ) -> Option<(viewer_audio::Chances, music_inputs::Kept)> {
         let _cost = replay_frame::cpu::scope("viewer", Some("music/battle/audio descriptors"));
-        let audio = self.content.audio.as_ref()?;
+        let audio = self.content.audio_content()?;
         if audio.music.songs.is_empty() {
             return None;
         }

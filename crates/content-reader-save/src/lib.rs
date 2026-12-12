@@ -58,7 +58,7 @@ use content_reader_parser::parser::{Item, Value};
 #[cfg(test)]
 use content_reader_parser::parser;
 
-pub(crate) const MONTH_DAYS: [u8; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+pub use content_reader_save_core::{GameDate, SavedDate};
 pub use content_reader_parser::parser::decimal::{Decimal, FIXED_SCALE};
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -67,102 +67,6 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 fn pack_error(pack: &str, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{pack} save tables: {error}"))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GameDate {
-    pub year: i32,
-    pub month: u8,
-    pub day: u8,
-    pub hour: u8,
-}
-
-impl GameDate {
-    pub fn parse(bytes: &[u8]) -> io::Result<Self> {
-        let text = std::str::from_utf8(bytes).map_err(|_| invalid("save date is not ASCII"))?;
-        let components = text.split('.').collect::<Vec<_>>();
-        if components.len() != 4 {
-            return Err(invalid("save date must contain year.month.day.hour"));
-        }
-        let date = Self {
-            year: components[0]
-                .parse()
-                .map_err(|_| invalid("invalid save year"))?,
-            month: components[1]
-                .parse()
-                .map_err(|_| invalid("invalid save month"))?,
-            day: components[2]
-                .parse()
-                .map_err(|_| invalid("invalid save day"))?,
-            hour: components[3]
-                .parse()
-                .map_err(|_| invalid("invalid save hour"))?,
-        };
-        date.engine_hour()?;
-        Ok(date)
-    }
-
-    pub fn engine_hour(self) -> io::Result<i32> {
-        if !(0..99_998).contains(&self.year) {
-            return Err(invalid(
-                "oracle supports save years 0 through 99997; BCE dates are unsupported",
-            ));
-        }
-        let month = usize::from(self.month)
-            .checked_sub(1)
-            .filter(|&month| month < 12)
-            .ok_or_else(|| invalid("save month must be 1 through 12"))?;
-        if self.day == 0 || self.day > MONTH_DAYS[month] {
-            return Err(invalid(
-                "save day is outside the engine's fixed non-leap calendar",
-            ));
-        }
-        if !(1..=24).contains(&self.hour) {
-            return Err(invalid("save hour must be 1 through 24"));
-        }
-        let prior_days: i64 = MONTH_DAYS[..month]
-            .iter()
-            .map(|&days| i64::from(days))
-            .sum();
-        let days = i64::from(self.year) * 365 + prior_days + i64::from(self.day) - 1;
-        i32::try_from(43_800_000 + days * 24 + i64::from(self.hour) - 1)
-            .map_err(|_| invalid("save date exceeds the engine hour representation"))
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SavedDate {
-    Calendar(GameDate),
-    Invalid,
-}
-
-impl SavedDate {
-    pub const INVALID_HOUR: i32 = 43_791_240;
-
-    pub fn parse(bytes: &[u8]) -> io::Result<Self> {
-        if bytes == b"-1.1.1.1" {
-            Ok(Self::Invalid)
-        } else {
-            GameDate::parse(bytes).map(Self::Calendar)
-        }
-    }
-
-    pub fn engine_hour(self) -> io::Result<i32> {
-        match self {
-            Self::Calendar(date) => date.engine_hour(),
-            Self::Invalid => Ok(Self::INVALID_HOUR),
-        }
-    }
-}
-
-impl std::fmt::Display for GameDate {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "{}.{}.{}.{}",
-            self.year, self.month, self.day, self.hour
-        )
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -333,7 +237,6 @@ pub struct FactionTheatre {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Player {
     pub country: Vec<u8>,
-    pub user: Vec<u8>,
     pub country_leader: bool,
     pub id: i32,
 }
@@ -1003,7 +906,6 @@ fn parse_players(items: &[Item]) -> io::Result<Vec<Player>> {
             let entry = block(&item.value)?;
             Ok(Player {
                 country,
-                user: bytes(entry, b"user")?.ok_or_else(|| invalid("saved player lacks user"))?,
                 country_leader: boolean(
                     field(entry, b"country_leader")?
                         .ok_or_else(|| invalid("saved player lacks country_leader"))?,

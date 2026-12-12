@@ -1,4 +1,3 @@
-use content_reader_key_names::key_name_products::KeyNamesExt as _;
 use super::*;
 use crate::{DiagnosticKind, test_support::Stack};
 use std::sync::{

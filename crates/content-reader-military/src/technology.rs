@@ -518,9 +518,19 @@ impl Database {
         let mut inventory_warnings = Vec::new();
         let mut unread = Vec::new();
         let mut placed = true;
-        for path in layers.directory_files("common/technologies", ".txt")? {
+        let paths = layers.directory_files("common/technologies", ".txt")?;
+        let parsed: Vec<io::Result<_>> =
+            content_reader_layers::parallel::map(&paths, |path| {
+                let bytes = path.read(layers)?;
+                let mut file_tokens = Vec::new();
+                let res = parse_with_tokens(&bytes, &registry, &names, &mut file_tokens);
+                Ok((res, file_tokens))
+            });
+        for (path, item) in paths.iter().zip(parsed) {
+            let (res, file_tokens) = item?;
             let before = tokens.len();
-            match parse_with_tokens(&path.read(layers)?, &registry, &names, &mut tokens) {
+            tokens.extend(file_tokens);
+            match res {
                 Ok((read, notes)) => {
                     placed &= read.len() == tokens.len() - before;
                     for mut definition in read {
@@ -581,6 +591,12 @@ impl Database {
 pub struct FolderDefinition {
     pub key: String,
     pub available: Option<Vec<Item>>,
+}
+
+impl FolderDefinition {
+    pub fn shown(&self, dlcs: &std::collections::BTreeSet<String>) -> Option<bool> {
+        self.available.as_deref().map_or(Some(true), |items| content_reader_script::triggers::dlc_decided(items, dlcs))
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1106,26 +1122,27 @@ pub fn read_enablers(
             return Ok(result);
         }
     };
-    for path in paths {
+    let parsed: Vec<io::Result<_>> = content_reader_layers::parallel::map(&paths, |path| {
         let bytes = match path.read(layers) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
-            Err(error) => {
-                result.unverified.push(format!("{path}: {error}"));
-                continue;
-            }
+            Err(error) => return Ok(Err(format!("{path}: {error}"))),
         };
         match parse_with_registry(&bytes, &registry, &names) {
-            Ok((definitions, _)) => {
+            Ok((definitions, _)) => Ok(Ok(definitions)),
+            Err((_, error, _)) => Ok(Err(format!("{path}: {error}"))),
+        }
+    });
+    for (path, item) in paths.iter().zip(parsed) {
+        match item? {
+            Ok(definitions) => {
                 let source = path.to_string();
                 for definition in definitions {
                     let enables = Enables::from_template(definition, &mut evaluate);
                     result.add(&source, enables, &mut evaluate);
                 }
             }
-            Err((_, error, _)) => {
-                result.unverified.push(format!("{path}: {error}"));
-            }
+            Err(why) => result.unverified.push(why),
         }
     }
     Ok(result)
@@ -1242,6 +1259,29 @@ mod tests {
         assert!(folders[2].available.is_some());
         assert!(notes.iter().any(|(kind, note)| *kind == content_reader_parser::DiagnosticKind::Refused
             && note == "research folder infantry_folder is defined again; its first definition is used"));
+    }
+
+    #[test]
+    fn a_folder_shows_by_its_dlc_trigger_and_any_other_condition_stays_undecided() {
+        content_reader_script::test_game::enter();
+        let (folders, _) = parse_folders(
+            b"technology_folders = { plain = { ledger = army } zq_old_folder = { available = { NOT = { has_dlc = \"Zq Tracks\" } } } zq_new_folder = { available = { has_dlc = \"Zq Tracks\" } } zq_either_folder = { available = { OR = { has_dlc = \"Zq Rivets\" has_dlc = \"Zq Lanterns\" } } } fixed = { available = { always = no } } scripted = { available = { has_country_flag = example } } }",
+            &KeyNames::default(),
+        )
+        .unwrap();
+        let dlcs: std::collections::BTreeSet<String> = ["Zq Tracks".to_owned(), "Zq Lanterns".to_owned()].into();
+        let shown: Vec<(&str, Option<bool>)> = folders.iter().map(|f| (f.key.as_str(), f.shown(&dlcs))).collect();
+        assert_eq!(
+            shown,
+            [
+                ("plain", Some(true)),
+                ("zq_old_folder", Some(false)),
+                ("zq_new_folder", Some(true)),
+                ("zq_either_folder", Some(true)),
+                ("fixed", Some(false)),
+                ("scripted", None),
+            ]
+        );
     }
 
     #[test]

@@ -523,15 +523,19 @@ impl<'a> Reader<'a> {
         into.clear();
         match self.u8()? {
             POSITION_BITMAP => {
-                let bits = self.words(of.div_ceil(64))?.chunks_exact(u64::WIDTH);
-                for (index, word) in bits.map(u64::get).enumerate() {
+                let raw = self.words(of.div_ceil(64))?;
+                let set: usize = raw
+                    .chunks_exact(u64::WIDTH)
+                    .map(|chunk| u64::get(chunk).count_ones() as usize)
+                    .sum();
+                engine_allocation::reserve(into, set)?;
+                for (index, word) in raw.chunks_exact(u64::WIDTH).map(u64::get).enumerate() {
                     let mut rest = word;
                     while rest != 0 {
                         let position = index * 64 + rest.trailing_zeros() as usize;
                         if position >= of {
                             return Err(invalid("Position bitmap passes its list"));
                         }
-                        engine_allocation::reserve(into, 1)?;
                         into.push(position as u32);
                         rest &= rest - 1;
                     }

@@ -2,7 +2,7 @@
 use crate::perspective::{Country, Resolution};
 use dashboard_text::table_access::Available;
 use replay_data::rows::{TableSchema, tables};
-use replay_frame::frame::{OperandStatus, Rowset, Tables};
+use replay_frame::frame::{OperandStatus, Tables};
 use std::{collections::BTreeMap, io};
 
 fn invalid(message: String) -> io::Error {
@@ -11,7 +11,7 @@ fn invalid(message: String) -> io::Error {
 
 fn decoded<T: TableSchema, F: Tables + ?Sized>(frame: &F) -> io::Result<&[T::Row]> {
     match frame.rows::<T>(u64::MAX) {
-        Some(Rowset::Decoded(rows)) => Ok(rows),
+        Some(rows) => Ok(rows.as_slice()),
         None => Ok(&[]),
     }
 }

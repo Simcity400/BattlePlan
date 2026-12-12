@@ -1,8 +1,10 @@
 
 use super::engaged::{self, Engaged, Side};
-use replay_data::{BranchId, Hour, rows::tables};
+use replay_data::{BranchId, Hour};
 use replay_frame::frame::DecodedFrame;
 use std::{collections::BTreeMap, io};
+
+pub use engagement_fold::sides::{recorded_bytes, settle};
 
 const NAMED_MISMATCHES: usize = 5;
 
@@ -11,14 +13,6 @@ pub fn recording_player(
     links: &BTreeMap<u32, u32>,
 ) -> io::Result<Option<u32>> {
     viewer_foundation::allegiance::perspective(frame, links)
-}
-
-pub fn recorded_bytes<F: replay_frame::frame::Tables + ?Sized>(frame: &F) -> io::Result<BTreeMap<u64, [u8; 2]>> {
-    Ok(viewer_foundation::fold_tables::available::<tables::NavalCombatDetails, F>(frame)?
-        .rows()
-        .iter()
-        .map(|row| (row.combat, row.sides.each_ref().map(|side| side.engaged)))
-        .collect())
 }
 
 pub fn settle_recorded(
@@ -39,19 +33,6 @@ pub fn settle_recorded(
         *flag = settle(*flag, bytes.get(combat));
     }
     Ok(())
-}
-
-pub fn settle(flag: Engaged, bytes: Option<&[u8; 2]>) -> Engaged {
-    match (flag, bytes) {
-        (Engaged::Ambiguous(_) | Engaged::Unknown, Some(bytes)) => {
-            if bytes.iter().any(|&byte| byte != 0) {
-                Engaged::Yes
-            } else {
-                Engaged::No
-            }
-        }
-        _ => flag,
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

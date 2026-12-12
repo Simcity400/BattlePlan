@@ -183,6 +183,26 @@ impl Evaluator<'_, '_> {
         Ok(Cow::Owned(resolved))
     }
 
+    pub(crate) fn flag_age(&self, name: &[u8], left: bool, scopes: Scopes) -> Result<Option<i64>, Failure> {
+        let here = self.flag_scope(Keyword::This, scopes)?;
+        let (country, state) = self.flag_raw_members(here)?;
+        let (kind, id) = match (country, state) {
+            (Some(raw), _) => (1, raw),
+            (None, state) if state != NULL_STATE => (2, state),
+            _ => (0, 0),
+        };
+        let world = self.world();
+        Ok(world.flag(kind, id, name)?.map(|(_, set_hour, remaining)| {
+            let days = if left {
+                i64::from(remaining)
+            } else {
+                let day = |hour: i32| i64::from(hour.wrapping_sub(game_base::calendar::HOUR_EPOCH) / 24);
+                day(world.clock()) - day(set_hour)
+            };
+            days * 100_000
+        }))
+    }
+
     pub(super) fn flag_raw_members(
         &self,
         object: Option<EventObject>,
@@ -277,7 +297,7 @@ fn date(field: &Item, trigger: &str) -> Result<i32, Failure> {
     let (Some(year), Some(month), Some(day)) = (number(year), number(month), number(day)) else {
         return Err(unported());
     };
-    let lengths = game_model::calendar::MONTH_LENGTHS;
+    let lengths = game_base::calendar::MONTH_LENGTHS;
     let Some(&length) = usize::try_from(month - 1)
         .ok()
         .and_then(|at| lengths.get(at))
@@ -292,10 +312,10 @@ fn date(field: &Item, trigger: &str) -> Result<i32, Failure> {
         .map(|&days| i64::from(days))
         .sum();
     let hour =
-        i64::from(game_model::calendar::HOUR_EPOCH) + year * 365 * 24 + (before + day - 1) * 24;
+        i64::from(game_base::calendar::HOUR_EPOCH) + year * 365 * 24 + (before + day - 1) * 24;
     i32::try_from(hour).map_err(|_| unported())
 }
 
 fn day_start(hour: i32) -> i32 {
-    hour.wrapping_sub(hour.wrapping_sub(game_model::calendar::HOUR_EPOCH) % 24)
+    hour.wrapping_sub(hour.wrapping_sub(game_base::calendar::HOUR_EPOCH) % 24)
 }

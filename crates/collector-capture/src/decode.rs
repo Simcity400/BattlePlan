@@ -804,8 +804,12 @@ fn process_owned_job_with_stage(
         release_capitulation_job(payload);
     }
     {
+        static BYTES_PASS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let pass = BYTES_PASS.fetch_add(1, Ordering::Relaxed);
         let frame = unsafe { &mut *shared.frames[job.index].load(Ordering::Acquire) };
-        shared.set_frame_bytes(job.index, frame.allocated_bytes() as u64);
+        if pass < 8 || pass.is_multiple_of(24) {
+            shared.set_frame_bytes(job.index, frame.allocated_bytes() as u64);
+        }
         frame.pool_bytes = shared.pool_total();
     }
     failure::stage("publish ready", None);
@@ -884,7 +888,7 @@ pub unsafe fn allocation_exercise(shared: &Shared, index: usize, hour: i32) -> b
         })
 }
 
-#[cfg(all(any(test, feature = "test-support"), feature = "alloc-fault-injection"))]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
 pub struct RefusalHour {
     pub terminal: bool,
@@ -893,7 +897,7 @@ pub struct RefusalHour {
     pub capitulation: engine_native_memory::walk::Outcome,
 }
 
-#[cfg(all(any(test, feature = "test-support"), feature = "alloc-fault-injection"))]
+#[cfg(any(test, feature = "test-support"))]
 /// # Safety
 /// Only an isolated collector test may run this fixture. The test must own the global capture,
 /// decode and allocation-failure state and supply the frame claimed by that fixture.
@@ -1233,7 +1237,7 @@ fn process_job(
 
     let index = job.index;
     if job.relations_refresh
-        && let Some(payload) = job.relations_payload.as_ref()
+        && let Some(payload) = job.relations_payload.as_mut()
     {
         stage("relations", None);
         let mut decode_ticks = [0; 2];
@@ -1241,7 +1245,7 @@ fn process_job(
             frame
                 .extended
                 .relations_pilot()
-                .decode_relations_payload(payload, &mut decode_ticks);
+                .decode_relations_payload_owned(payload, &mut decode_ticks);
         });
         account_decode(shared, &RELATIONS, &decode_ticks);
     }
@@ -1319,7 +1323,7 @@ fn process_job(
         stage("air_wing", None);
         let mut decode_ticks = [0; 2];
         decode_contained(shared, index, Family::AirWing, |frame| {
-            collector_air::extended::air::decode_air_payload(
+            collector_air::extended::air::decode_air_payload_owned(
                 frame.extended.air_wing_pilot(),
                 payload,
                 &mut decode_ticks,
@@ -1425,7 +1429,7 @@ fn process_job(
         account_decode(shared, &CONSTRUCTION_REST, &decode_ticks);
     }
     if job.economy_rest_refresh
-        && let Some(payload) = job.economy_rest_payload.as_ref()
+        && let Some(payload) = job.economy_rest_payload.as_mut()
     {
         stage("economy_rest", None);
         let mut decode_ticks = [0; collector_economy::economy::N];
@@ -1433,7 +1437,7 @@ fn process_job(
             frame
                 .extended
                 .economy_rest_pilot()
-                .decode_economy_rest_payload(shared.base, payload, &mut decode_ticks);
+                .decode_economy_rest_payload_owned(shared.base, payload, &mut decode_ticks);
         });
         account_decode(shared, &ECONOMY_REST, &decode_ticks);
     }
@@ -1492,7 +1496,7 @@ fn process_job(
         account_decode(shared, &SUNK, &decode_ticks);
     }
     if job.radar_refresh
-        && let Some(payload) = job.radar_payload.as_ref()
+        && let Some(payload) = job.radar_payload.as_mut()
     {
         stage("radar", None);
         let mut decode_ticks = [0; 1];
@@ -1500,12 +1504,12 @@ fn process_job(
             frame
                 .extended
                 .radar_pilot()
-                .decode_radar_payload(payload, &mut decode_ticks);
+                .decode_radar_payload_owned(payload, &mut decode_ticks);
         });
         account_decode(shared, &RADAR, &decode_ticks);
     }
     if job.intel_refresh
-        && let Some(payload) = job.intel_payload.as_ref()
+        && let Some(payload) = job.intel_payload.as_mut()
     {
         stage("intel", None);
         let mut decode_ticks = [0; 1];
@@ -1513,12 +1517,12 @@ fn process_job(
             frame
                 .extended
                 .intel_pilot()
-                .decode_intel_payload(payload, &mut decode_ticks);
+                .decode_intel_payload_owned(payload, &mut decode_ticks);
         });
         account_decode(shared, &INTEL, &decode_ticks);
     }
     if job.weather_refresh
-        && let Some(payload) = job.weather_payload.as_ref()
+        && let Some(payload) = job.weather_payload.as_mut()
     {
         stage("weather", None);
         let mut decode_ticks = [0; 2];
@@ -1527,7 +1531,7 @@ fn process_job(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let refused = decode_contained(shared, index, Family::Weather, |frame| {
-            frame.extended.weather_pilot().decode_weather_payload(
+            frame.extended.weather_pilot().decode_weather_payload_owned(
                 shared.base,
                 payload,
                 job.hour,

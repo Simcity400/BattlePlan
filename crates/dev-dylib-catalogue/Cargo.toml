@@ -1,0 +1,52 @@
+[package]
+name = "dev-dylib-catalogue"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["dylib"]
+doctest = false
+
+[features]
+link = [
+    "dev-dylib-viewer/link",
+    "dep:app-base",
+    "dep:app-capture",
+    "dep:catalogue",
+    "dep:dashboard-base",
+    "dep:dashboard-live",
+    "dep:recorder-forms",
+    "dep:recording-identities",
+    "dep:replay-files",
+    "dep:video-export",
+    "dep:viewer",
+    "dep:viewer-layers-counters",
+    "dep:viewer-layers-forces",
+    "dep:viewer-layers-infrastructure",
+    "dep:viewer-layers-political",
+    "dep:widget-core",
+]
+
+[dependencies]
+dev-dylib-viewer = { path = "../dev-dylib-viewer", optional = true }
+app-base = { workspace = true, optional = true }
+app-capture = { workspace = true, optional = true }
+catalogue = { workspace = true, optional = true }
+dashboard-base = { workspace = true, optional = true }
+dashboard-live = { workspace = true, optional = true }
+recorder-forms = { workspace = true, optional = true }
+recording-identities = { workspace = true, optional = true }
+replay-files = { workspace = true, optional = true }
+video-export = { workspace = true, optional = true }
+viewer = { path = "../viewer", optional = true }
+viewer-layers-counters = { workspace = true, optional = true }
+viewer-layers-forces = { workspace = true, optional = true }
+viewer-layers-infrastructure = { workspace = true, optional = true }
+viewer-layers-political = { workspace = true, optional = true }
+widget-core = { workspace = true, optional = true }
+
+[lints]
+workspace = true

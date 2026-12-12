@@ -4,7 +4,7 @@ use std::{
     ptr,
     sync::atomic::{
         AtomicBool, AtomicPtr, AtomicU64, AtomicUsize,
-        Ordering::{Relaxed, SeqCst},
+        Ordering::{Acquire, Relaxed, Release, SeqCst},
     },
 };
 
@@ -96,7 +96,7 @@ impl DirtySet {
         // SAFETY: during capture a bitmap is freed only after a boundary replaced it and saw no
         // writer running, and consumers run only after the boundary; teardown (`release`) frees
         // the installed bitmap once callbacks and acquisition readers have quiesced.
-        unsafe { self.bits.load(SeqCst).as_ref() }
+        unsafe { self.bits.load(Acquire).as_ref() }
     }
 
     fn new_epoch(&self) {
@@ -114,8 +114,8 @@ impl DirtySet {
         match self.installed().and_then(|bits| bits.words.get(id / BITS)) {
             Some(word) => {
                 let bit = 1 << (id % BITS);
-                if word.load(SeqCst) & bit == 0 {
-                    word.fetch_or(bit, SeqCst);
+                if word.load(Relaxed) & bit == 0 {
+                    word.fetch_or(bit, Release);
                 }
                 Mark::Word(word, bit)
             }
@@ -151,11 +151,36 @@ impl DirtySet {
         }
     }
 
-    pub fn take(&self, mut visit: impl FnMut(usize)) -> Option<u64> {
+    #[inline]
+    pub fn mark_in_flight(&self, id: usize) -> RawMark<'_> {
+        RawMark {
+            set: self,
+            mark: self.mark(id),
+        }
+    }
+
+    pub fn mark_every_in_flight(&self) -> RawMark<'_> {
+        self.everies.fetch_add(1, Relaxed);
+        self.new_epoch();
+        RawMark {
+            set: self,
+            mark: Mark::Every,
+        }
+    }
+
+    pub fn take(&self, visit: impl FnMut(usize)) -> Option<u64> {
+        self.take_with_flight(None, visit)
+    }
+
+    pub fn take_with_flight(
+        &self,
+        external: Option<&FlightGate>,
+        mut visit: impl FnMut(usize),
+    ) -> Option<u64> {
         if !self.observing() {
             return None;
         }
-        if self.active.any_active() {
+        if self.active.any_active() || external.is_some_and(FlightGate::any_active) {
             self.refused.fetch_add(1, Relaxed);
             return None;
         }
@@ -174,7 +199,10 @@ impl DirtySet {
             }
         }
         self.taken.fetch_add(taken, Relaxed);
-        if self.epoch.load(SeqCst) == epoch && !self.active.any_active() {
+        if self.epoch.load(SeqCst) == epoch
+            && !self.active.any_active()
+            && !external.is_some_and(FlightGate::any_active)
+        {
             Some(epoch)
         } else {
             self.refused.fetch_add(1, Relaxed);
@@ -183,20 +211,25 @@ impl DirtySet {
     }
 
     pub fn boundary(&self, invalidate: bool) -> bool {
+        self.boundary_with_flight(invalidate, false)
+    }
+
+    pub fn boundary_with_flight(&self, invalidate: bool, external_active: bool) -> bool {
         if invalidate {
             self.new_epoch();
         }
+        let any_active = || external_active || self.active.any_active();
         let first = self.bits.load(SeqCst).is_null();
         if !invalidate && !first && !self.outgrown.load(SeqCst) {
             if !self.offered.load(SeqCst).is_null() {
                 self.held.fetch_add(1, Relaxed);
             }
-            if !self.draining.load(SeqCst).is_null() && !self.active.any_active() {
+            if !self.draining.load(SeqCst).is_null() && !any_active() {
                 self.retire_drained();
             }
             return false;
         }
-        if self.active.any_active() {
+        if any_active() {
             if !self.offered.load(SeqCst).is_null() || !self.draining.load(SeqCst).is_null() {
                 self.deferred.fetch_add(1, Relaxed);
             }
@@ -220,7 +253,7 @@ impl DirtySet {
         }
         self.installs.fetch_add(1, Relaxed);
         self.draining.store(previous, SeqCst);
-        if !self.active.any_active() {
+        if !any_active() {
             self.retire_drained();
         }
         true
@@ -316,6 +349,29 @@ enum Mark<'a> {
 }
 
 #[must_use]
+pub struct RawMark<'a> {
+    set: &'a DirtySet,
+    mark: Mark<'a>,
+}
+
+impl Drop for RawMark<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        match self.mark {
+            Mark::Word(word, bit) => {
+                if word.load(Relaxed) & bit == 0 {
+                    word.fetch_or(bit, Release);
+                }
+            }
+            Mark::Overflow(id) => {
+                let _ = self.set.mark(id);
+            }
+            Mark::Every => self.set.new_epoch(),
+        }
+    }
+}
+
+#[must_use]
 pub struct Dirty<'a> {
     set: &'a DirtySet,
     mark: Mark<'a>,
@@ -327,8 +383,8 @@ impl Drop for Dirty<'_> {
     fn drop(&mut self) {
         match self.mark {
             Mark::Word(word, bit) => {
-                if word.load(SeqCst) & bit == 0 {
-                    word.fetch_or(bit, SeqCst);
+                if word.load(Relaxed) & bit == 0 {
+                    word.fetch_or(bit, Release);
                 }
             }
             Mark::Overflow(id) => {

@@ -164,7 +164,9 @@ pub(super) fn take(watches: &[Watch], removed: &[usize]) -> Vec<Option<Witness>>
         let witness = held
             .as_mut()
             .and_then(|held| held.remove(&watch.pointer))
-            .filter(|witness| witness.id == watch.id && !removed.contains(&watch.pointer));
+            .filter(|witness| {
+                witness.id == watch.id && removed.binary_search(&watch.pointer).is_err()
+            });
         if room {
             out.push(witness);
         }

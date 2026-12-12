@@ -6,7 +6,7 @@ use engine_native::{
     cgame_state,
     cstate,
 };
-use std::{cell::UnsafeCell, hint::black_box, sync::Mutex, time::Instant};
+use std::{cell::UnsafeCell, sync::Mutex};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     CONTEXT, RtlLookupFunctionEntry, RtlVirtualUnwind,
 };
@@ -38,6 +38,9 @@ impl Drop for ObservationOwner {
 }
 
 static FORWARDED: Mutex<[usize; 6]> = Mutex::new([0; 6]);
+static CHANGES: crate::watch_registry::WatchRegistry =
+    crate::watch_registry::WatchRegistry::marking().with_synchronous();
+static ACTIVE_CHANGES: AtomicUsize = AtomicUsize::new(0);
 const GAME: usize = 0x100;
 const STATE: usize = 0x1000;
 const PROVINCE: usize = 0x2000;
@@ -310,6 +313,7 @@ unsafe extern "system" fn forwarding(
     f: usize,
 ) -> usize {
     *FORWARDED.lock().unwrap() = [a, b, c, d, e, f];
+    ACTIVE_CHANGES.store(CHANGES.active(), Ordering::Relaxed);
     assert_eq!(active(), 1);
     b
 }
@@ -324,11 +328,36 @@ fn assembly_preserves_six_arguments_return_pointer_and_observer_lifetime() {
     let result = unsafe { entry(11, 22, 33, 44, 55, 66) };
     assert_eq!(result, 22);
     assert_eq!(*FORWARDED.lock().unwrap(), [11, 22, 33, 44, 55, 66]);
+    assert_eq!(ACTIVE_CHANGES.load(Ordering::Relaxed), 0);
+    watch_damage(|building| BuildingChange {
+        status: CHANGES.notify(building),
+        territory: None,
+        rail: None,
+        raid: None,
+    })
+    .unwrap();
+    let site = inlined_damage_test_native as *const () as usize;
+    let sentinel = unsafe { std::ptr::read_unaligned(site as *const [u8; 16]) };
+    let hook =
+        unsafe { Hook::new(site, building_damage_entry as *const () as usize, sentinel) }.unwrap();
+    ORIGINAL.store(hook.trampoline(), Ordering::Release);
+    assert_eq!(unsafe { entry(21, 32, 43, 54, 65, 76) }, 32);
+    ORIGINAL.store(0, Ordering::Release);
+    assert_eq!(*FORWARDED.lock().unwrap(), [21, 32, 43, 54, 65, 76]);
+    assert_eq!(ACTIVE_CHANGES.load(Ordering::Relaxed), 1);
+    assert_eq!(CHANGES.active(), 0);
     assert_eq!(active(), 0);
 }
 
 core::arch::global_asm!(
     ".text",
+    ".globl inlined_damage_test_native",
+    "inlined_damage_test_native:",
+    ".byte 0x48, 0x8b, 0xc4",
+    "mov [rax + 0x20], r9b",
+    "mov [rax + 0x18], r8",
+    "mov [rax + 0x10], rdx",
+    "jmp {forwarding}",
     ".globl building_damage_unwind_test_native",
     ".seh_proc building_damage_unwind_test_native",
     "building_damage_unwind_test_native:",
@@ -354,8 +383,10 @@ core::arch::global_asm!(
     "mov rbx, [rsp + 0x20]",
     "ret",
     ".seh_endproc",
+    forwarding = sym forwarding,
 );
 unsafe extern "system" {
+    fn inlined_damage_test_native();
     fn building_damage_unwind_test_native();
     fn building_damage_unwind_test_body();
 }
@@ -398,8 +429,8 @@ fn assembly_wrapper_has_real_unwind_metadata_for_native_call_stack() {
     assert!(!entry.is_null());
     assert!(unsafe { (*entry).BeginAddress as u64 + base } <= pc);
     assert!(pc < unsafe { (*entry).EndAddress as u64 + base });
-    let mut stack = [0_u64; 48];
-    stack[0x138 / 8] = 0x12345678;
+    let mut stack = [0_u64; STACK / 8 + 1];
+    stack[STACK / 8] = 0x12345678;
     let frame = stack.as_mut_ptr() as u64;
     let mut context: CONTEXT = unsafe { std::mem::zeroed() };
     context.Rsp = frame;
@@ -421,7 +452,7 @@ fn assembly_wrapper_has_real_unwind_metadata_for_native_call_stack() {
             std::ptr::null_mut(),
         );
     }
-    assert_eq!(context.Rsp, frame + 0x140);
+    assert_eq!(context.Rsp, frame + STACK as u64 + 8);
     assert_eq!(context.Rip, 0x12345678);
     assert_eq!(
         (context.Rbx, context.Rsi, context.Rdi),
@@ -438,13 +469,13 @@ fn assembly_wrapper_has_real_unwind_metadata_for_native_call_stack() {
     let pc = building_damage_unwind_test_body as *const () as u64;
     let entry = unsafe { RtlLookupFunctionEntry(pc, &raw mut base, std::ptr::null_mut()) };
     assert!(!entry.is_null());
-    let mut stack = [0_u64; 64];
+    let mut stack = [0_u64; (0x50 + STACK) / 8 + 1];
     stack[0x30 / 8] = 0xf015;
     stack[0x38 / 8] = 0xf003;
     stack[0x40 / 8] = 0xf002;
     stack[0x48 / 8] = building_damage_native_return as *const () as u64;
     stack[0x68 / 8] = 0xf001;
-    stack[(0x50 + 0x138) / 8] = 0x12345678;
+    stack[(0x50 + STACK) / 8] = 0x12345678;
     let native_frame = stack.as_mut_ptr() as u64;
     let wrapper_frame = native_frame + 0x50;
     context.Rsp = native_frame;
@@ -487,7 +518,7 @@ fn assembly_wrapper_has_real_unwind_metadata_for_native_call_stack() {
     }
     assert_eq!(
         (context.Rsp, context.Rip),
-        (wrapper_frame + 0x140, 0x12345678)
+        (wrapper_frame + STACK as u64 + 8, 0x12345678)
     );
 }
 

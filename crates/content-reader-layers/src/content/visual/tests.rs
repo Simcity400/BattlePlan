@@ -915,30 +915,32 @@ fn case_variants_mount_as_the_game_mounts_them() {
 #[test]
 fn one_mod_of_a_display_name_is_shown() {
     let machine = Machine::new("names");
-    for (file, name) in [("a.mod", "Twin"), ("b.mod", "Twin"), ("c.mod", "Played")] {
+    for (file, name) in [("a.mod", "Twin"), ("b.mod", "Twin"), ("c.mod", "Played"), ("d.mod", "Numbered")] {
         let folder = file.trim_end_matches(".mod");
-        machine.local(file, &format!("name=\"{name}\""), folder);
+        let id = if name == "Numbered" { "\nremote_file_id=\"99\"" } else { "" };
+        machine.local(file, &format!("name=\"{name}\"{id}"), folder);
         machine.write(
             &format!("{folder}/map/terrain/atlas0.dds"),
             folder.as_bytes(),
         );
     }
-    let recorded = [RecordedMod {
-        id: "999".into(),
-        name: "Played".into(),
-    }];
+    let recorded = [
+        RecordedMod { id: "999".into(), name: "Played".into() },
+        RecordedMod { id: "0099".into(), name: "Numbered".into() },
+    ];
     let planned = plan(
         &machine.options,
         &[
             pick("mod/b.mod", "Twin"),
             pick("mod/a.mod", "Twin"),
             pick("mod/c.mod", "Played"),
+            pick("mod/d.mod", "Numbered"),
         ],
         &recorded,
         &never(),
     )
     .unwrap();
-    assert_eq!(planned.order, [pick("mod/a.mod", "Twin")]);
+    assert_eq!(planned.order, [pick("mod/a.mod", "Twin"), pick("mod/d.mod", "Numbered")], "{:?}", planned.warnings);
     assert_eq!(planned.warnings.len(), 2, "{:?}", planned.warnings);
     assert!(planned.warnings[0].contains("recording's mod of that name"));
     assert!(planned.warnings[1].contains("(mod/b.mod)"));
@@ -1056,4 +1058,32 @@ fn a_selection_that_shows_nothing_records_its_revision() {
         plan.revision,
         revision(&machine.options, &selected, &[], &never()).unwrap()
     );
+}
+
+#[test]
+fn a_workshop_archive_named_by_a_windows_path_is_the_archive_in_its_item_folder() {
+    let folder = std::env::temp_dir().join(format!("visual-windows-archive-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("pack.zip"), b"synthetic").unwrap();
+    fs::write(
+        folder.join("descriptor.mod"),
+        r#"name="Packed"
+archive="C:\Steam\steamapps\workshop\content\394360\123\pack.zip"
+"#,
+    )
+    .unwrap();
+    let candidate = workshop(folder.clone(), "123".into());
+    assert_eq!(candidate.item.problem, None);
+    let packed = fs::canonicalize(folder.join("pack.zip")).unwrap();
+    assert!(matches!(&candidate.source, Some(LayerSource::Archive(path)) if *path == packed), "{:?}", candidate.source);
+    fs::write(folder.join("descriptor.mod"), "name=\"Packed\"\narchive=\"D:pack.zip\"\n").unwrap();
+    let problem = workshop(folder.clone(), "123".into()).item.problem.expect("a drive-relative archive is refused");
+    assert!(problem.contains("D:pack.zip") && problem.contains("has no file name"), "{problem}");
+    fs::remove_file(folder.join("pack.zip")).unwrap();
+    fs::write(folder.join("Pack.ZIP"), b"synthetic").unwrap();
+    fs::write(folder.join("descriptor.mod"), "name=\"Packed\"\narchive=\"pack.zip\"\n").unwrap();
+    let folded = workshop(folder.clone(), "123".into());
+    assert!(matches!(&folded.source, Some(LayerSource::Archive(path)) if path.ends_with("Pack.ZIP")), "{:?} {:?}", folded.source, folded.item.problem);
+    fs::remove_dir_all(folder).unwrap();
 }

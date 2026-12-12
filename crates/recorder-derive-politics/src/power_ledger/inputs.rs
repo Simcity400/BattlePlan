@@ -24,19 +24,32 @@ pub(super) const COUNTRY_SLOT: [usize; 1] = columns::<CountryRow, 1>(["canonical
 pub(super) const LINK_SLOT: [usize; 1] = columns::<CountryLinkRow, 1>(["canonical_slot"]);
 pub(super) const ALLOCATED: [usize; 1] = columns::<CountryCommandPowerRow, 1>(["allocated_command_power_raw"]);
 const WITNESS: [usize; 4] = columns::<PoliticsCaptureCoverageRow, 4>(["epoch", "since_hour", "through_hour", "streams"]);
-const COVERAGE: [usize; 4] = columns::<PowerSpendCoverageRow, 4>(["political", "command", "political_since", "command_since"]);
+const COVERAGE: [usize; 7] = columns::<PowerSpendCoverageRow, 7>(["political", "command", "reason", "political_since", "command_since", "daily_mismatch", "input_reason"]);
+const COST_CHECK: [usize; 4] = columns::<CountryPowerDailyCostRow, 4>(["epoch", "day_hour", "pp_sequence", "cost_raw"]);
 
-pub(super) struct HeldCoverage {
+pub(super) struct HeldCoverage<'a> {
     pub political: bool,
     pub command: bool,
+    pub reason: u8,
     pub political_since: Option<i32>,
     pub command_since: Option<i32>,
+    pub daily_mismatch: u8,
+    pub input_reason: &'a [u8],
 }
 
-pub(super) fn held_coverage(view: &TableView<'_>, holder: u32) -> Option<HeldCoverage> {
+pub(super) fn held_coverage<'a>(view: &'a TableView<'a>, holder: u32) -> Option<HeldCoverage<'a>> {
     let slot = view.slot(u128::from(holder))?;
     let number = |at: usize| view.number(COVERAGE[at], slot);
-    Some(HeldCoverage { political: number(0)? != 0, command: number(1)? != 0, political_since: number(2).map(|hour| hour as i32), command_since: number(3).map(|hour| hour as i32) })
+    let input_reason = view.text(COVERAGE[6], slot).and_then(|id| view.string(id)).unwrap_or(&[]);
+    Some(HeldCoverage {
+        political: number(0)? != 0,
+        command: number(1)? != 0,
+        reason: number(2)? as u8,
+        political_since: number(3).map(|hour| hour as i32),
+        command_since: number(4).map(|hour| hour as i32),
+        daily_mismatch: number(5)? as u8,
+        input_reason,
+    })
 }
 
 pub(super) fn row<R: RowCodec>(hour: &Hour<'_>, table: TableId, slot: u32) -> io::Result<R> {
@@ -277,9 +290,22 @@ pub(super) fn no_nonzero_costs_for(hour: &Hour<'_>, country: u32, epoch: u64, da
     if !costs_complete(hour) {
         return Ok(false);
     }
-    Ok(costs_of(hour, country)?
-        .into_iter()
-        .all(|cost| cost.epoch == epoch && super::midnight(cost.day_hour) == day && cost.pp_sequence == sequence && cost.cost_raw == 0))
+    let view = hour.table(TableId::CountryPowerDailyCosts);
+    for ordinal in 0..=u32::MAX {
+        let Some(slot) = view.slot(u128::from(country) << 32 | u128::from(ordinal)) else { break };
+        let (Some(e), Some(dh), Some(seq), Some(cost_raw)) = (
+            view.number(COST_CHECK[0], slot),
+            view.number(COST_CHECK[1], slot),
+            view.number(COST_CHECK[2], slot),
+            view.number(COST_CHECK[3], slot),
+        ) else {
+            return Ok(false);
+        };
+        if e as u64 != epoch || super::midnight(dh as i32) != day || seq as u64 != sequence || cost_raw != 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(super) fn written_cost_days(hour: &Hour<'_>) -> io::Result<HashSet<(u32, i32)>> {

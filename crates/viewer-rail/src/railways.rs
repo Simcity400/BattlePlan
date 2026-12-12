@@ -2,7 +2,7 @@ use content_reader_mesh::mesh::MeshProducts as _;
 
 use viewer_gpu::gpu_contract::Targets;
 use bytemuck::{Pod, Zeroable};
-use eframe::wgpu;
+use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_key_names::buildings::Buildings;
 use content_reader_map::{map::MapData, positions::BuildingPosition};

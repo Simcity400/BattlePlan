@@ -187,22 +187,6 @@ mod tests {
                 assert_eq!(delta.apply(Some(baseline.clone())).unwrap(), next);
             }
         }
-        let version = crate::rows::compatibility::EFFECT_INPUTS_FORMAT;
-        let fields = crate::format::FormatVersion::read(version)
-            .unwrap()
-            .fields(TableId::RelationLinks);
-        assert_eq!(fields, 1);
-        let prefix = [baseline.links];
-        let mut input = Decoder::new(&prefix);
-        input.format = version;
-        input.recorded_fields = fields;
-        let historical = RelationLinkRow::decode_fields(baseline.key(), &mut input).unwrap();
-        input.finish().unwrap();
-        assert_eq!(historical.links, baseline.links);
-        assert_eq!(historical.transport_subject, Recorded::NotRecorded);
-        assert_eq!(historical.not_recorded_fields(), 1 << 1);
-        assert_eq!(historical.recorded_fields_bytes().unwrap(), 1);
-        assert!(historical.encode_fields(&mut Vec::new()).is_err());
     }
 
     #[test]

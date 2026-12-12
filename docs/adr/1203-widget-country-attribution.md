@@ -22,4 +22,12 @@ Production licences keep parties' tags and canonical slots distinct. A drill ope
 
 National spirit timelines render new lanes at observed changes and move the cursor with playback. A spirit already held at recording start or after a gap has an unknown acquisition date. At the end of coverage show its last observed day when the actual end is unknown. Unclassified ideas may be spirits, so an incomplete catalogue prevents a result that claims to know the full set. Use the recorded effect from the hovered or last visible acquisition and expose the same holdings to keyboard and screen-reader users.
 
-[Elections](../../ui/src/widgets/next-elections/nextElectionsData.ts) · [Occupation reserve](../../ui/src/widgets/occupation-reserve-manpower/occupationReserveData.ts) · [Occupation trend](../../ui/src/widgets/occupation-trend/OccupationTrendWidget.tsx) · [Occupied states](../../ui/src/widgets/occupied-states/occupiedStatesData.ts) · [Operative roster](../../ui/src/widgets/operatives-roster/rosterData.ts) · [Production licences](../../ui/src/widgets/production-licences/licencesData.ts) · [National spirits](../../ui/src/widgets/spirit-history/SpiritHistoryWidget.tsx)
+## Placeholder slots, re-created countries and the zero country
+
+The game keeps a placeholder country object on every dynamic slot until it creates a dynamic country there. A slot at or past the recorded dynamic-tag boundary whose country has no original tag (reference zero or less) holds no country: its identity is vacant, so it has no row in world.countries, world.holders or any country table, and a dynamic country's stretch starts when the game created it. A reading on such a slot is no reading to place.
+
+A load can make the game re-create a country as a new object; CountryLinks keeps each earlier object linked to its slot. A reading banked under an id that no longer holds a slot follows that link to the country holding the slot, as a raw alias does (ADR 0803). An earlier object that stopped having rows does not make the country's total unrecorded.
+
+The zero country (slot and id 0, ADR 0905) is never a country: its commanders, doctrine folders and threat row are not listed or counted as unplaced. In a series export, slot 0 is the world's line, named by its measure; a slot whose country has left keeps that country's name; a slot no country has held is no line.
+
+Elections · Occupation trend · Operative roster · Production licences · National spirits · Placeholders and re-created countries

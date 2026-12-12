@@ -70,6 +70,8 @@ pub struct RowOps<R: 'static> {
     pub row_eq: fn(&R, &R) -> bool,
     pub debug: fn(&Vec<R>, &mut fmt::Formatter<'_>) -> fmt::Result,
     pub row_debug: fn(&R, &mut fmt::Formatter<'_>) -> fmt::Result,
+    #[cfg(any(test, feature = "capture", feature = "test-support"))]
+    pub capture: fn(&[R], &[R], &mut dyn FnMut(&dyn super::capture::CaptureRows)),
 }
 
 impl<R: TableRow> RowOps<R> {
@@ -116,6 +118,8 @@ impl<R: TableRow> RowOps<R> {
             row_eq: row_eq::<R>,
             debug: debug::<R>,
             row_debug: row_debug::<R>,
+            #[cfg(any(test, feature = "capture", feature = "test-support"))]
+            capture: super::capture::capture::<R>,
         }
     }
 }

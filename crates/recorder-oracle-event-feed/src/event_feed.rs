@@ -1,5 +1,5 @@
 use super::Report;
-use replay::campaign::Replay;
+use replay::campaign::recorded::Recorded as Recording;
 use replay_data::{
     event_feed_rows::EventFeedCounts, event_feed_rows::EventFeedCoverage,
     event_feed_rows::EventFeedHistoryRow, rows::TableId, rows::tables,
@@ -8,7 +8,7 @@ use replay_frame::frame::DecodedFrame;
 use std::io;
 
 pub fn compare(
-    replay: &Replay,
+    replay: &Recording,
     frame: &DecodedFrame,
     document: &content_reader_save::SaveDocument,
     report: &mut Report,
@@ -28,10 +28,10 @@ pub fn compare(
         .collect();
     blocks.sort_by_key(|block| block.first_hour);
     for block in blocks {
-        replay.visit_blocks(
+        replay.visit(
             &[block],
             &selected,
-            |_, _, hour_frame| {
+            |_, hour_frame| {
             if hour_frame.hour > frame.hour {
                 return Ok(false);
             }

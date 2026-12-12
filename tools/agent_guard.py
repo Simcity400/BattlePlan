@@ -1,0 +1,138 @@
+"""Refuse shell commands that hurt this machine or the user (Python 3.11+).
+
+usage: python tools/agent_guard.py -- COMMAND...   print each refusal; exit 2 when there is one
+       python tools/agent_guard.py --hook          read a Claude Code PreToolUse event on stdin
+
+Each rule names what it refuses and what to do instead. Claude Code runs `--hook` before every
+Bash and PowerShell call (.claude/settings.json); any other harness can run the first form.
+"""
+import json
+import re
+import sys
+
+SEGMENT = re.compile(r"""(?:[^;&|\n"']|"(?:[^"\\]|\\.)*"|'[^']*')+""")
+TOKEN = re.compile(r""""((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)""")
+USER_DATA = re.compile(r"(?:LOCALAPPDATA%?|AppData[\\/]+Local)[\\/:}]*[\\/]+BattlePlan(?:[\\/\s\"']|$)", re.IGNORECASE)
+TARGET_DIR_SET = re.compile(r"(?:^|[\s;&|])(?:export\s+|set\s+|\$env:)?CARGO_TARGET_DIR\s*=", re.IGNORECASE)
+WRITERS = {"rm", "rmdir", "del", "erase", "rd", "remove-item", "ri", "clear-content", "set-content", "add-content",
+           "out-file", "new-item", "move-item", "mv", "rename-item", "cp", "copy", "copy-item", "robocopy", "xcopy", "tee"}
+COPIERS = {"cp", "copy", "copy-item", "robocopy", "xcopy"}
+CARGO_VALUE_FLAGS = {"-p", "--package", "-F", "--features", "--target", "--profile", "--cargo-profile", "--manifest-path",
+                     "--color", "-Z", "--config", "--exclude", "-E", "--filterset", "--partition"}
+SELECTED_TARGETS = {"--test", "--bin", "--example", "--bench"}
+
+
+def tokens(segment):
+    return [next(group for group in match.groups() if group is not None) for match in TOKEN.finditer(segment)]
+
+
+def segments(command):
+    return [tokens(part) for part in SEGMENT.findall(command) if part.strip()]
+
+
+def program(word):
+    return re.split(r"[\\/]", word)[-1].lower().removesuffix(".exe")
+
+
+def cargo_subcommand(words):
+    for index, word in enumerate(words):
+        executable = program(word)
+        if executable in {"cargo", "cargo.py"}:
+            rest = words[index + 1:]
+            if executable == "cargo.py" and rest[:1] in (["--portable"], ["--local"]):
+                rest = rest[1:]
+            while rest and (rest[0].startswith(("+", "-")) and rest[0] != "--"):
+                rest = rest[2:] if rest[0] in {"--config", "--color", "-C", "-Z"} else rest[1:]
+            return (executable, rest[0], rest[1:]) if rest else (executable, None, [])
+    if (len(words) >= 3 and program(words[0]) in {"python", "python3", "py"}
+            and program(words[1]) == "boat.py" and words[2] == "test"):
+        return "boat.py", "test", words[3:]
+    return None, None, []
+
+
+def filters(arguments):
+    found, skip = [], False
+    for word in arguments:
+        if skip:
+            skip = False
+        elif word == "--":
+            continue
+        elif word in CARGO_VALUE_FLAGS or word in SELECTED_TARGETS:
+            skip = True
+        elif not word.startswith("-") and word not in ("run",):
+            found.append(word)
+    return found
+
+
+def check_segment(words, text):
+    if not words:
+        return []
+    refusals = []
+    name = program(words[0])
+    lowered = [word.lower() for word in words]
+    positional = [word for word in words[1:] if not word.startswith("-")]
+    if name in ("stop-process", "spps", "kill") and "-id" not in lowered and not (positional and all(word.isdigit() or word.startswith("$") for word in positional)):
+        refusals.append(("kill-by-name", "Stop only a PID you captured when you started the process: Stop-Process -Id <pid>."))
+    if name == "taskkill" and "/im" in lowered:
+        refusals.append(("kill-by-name", "Stop only a PID you captured when you started the process: taskkill /PID <pid>."))
+    if name in ("pkill", "killall"):
+        refusals.append(("kill-by-name", "Stop only a PID you captured when you started the process: kill <pid>."))
+    if name == "git" and "stash" in lowered:
+        verb = lowered[lowered.index("stash") + 1:][:1]
+        safe = verb in (["list"], ["show"], ["apply"], ["drop"]) or (verb == ["push"] and ("-m" in lowered or "--message" in lowered))
+        if not safe:
+            refusals.append(("git-stash", "The stash is shared with every worktree: commit a WIP instead, or `git stash push -u -m <tag>` and apply by SHA."))
+    executable, subcommand, arguments = cargo_subcommand(words)
+    if subcommand in {"build", "b", "test", "t", "clippy", "rustc", "run", "r", "nextest"} and executable == "cargo":
+        refusals.append(("cargo-entry", "Use python tools/cargo.py <cargo args> for a shared local slot. Use --local for work needing local data or environment, and --portable for a source-only named test or Windows binary build."))
+    if subcommand:
+        if any(word == "--target-dir" or word.startswith("--target-dir=") for word in arguments):
+            refusals.append(("cargo-target-dir", "Every worktree shares one Cargo cache (ADR 1001): use python tools/cargo.py."))
+        if any(word in ("-j", "--jobs") or re.fullmatch(r"-j\d+|--jobs=\d+", word) for word in arguments):
+            refusals.append(("cargo-jobs", "Leave Cargo's job count alone so mbx can schedule compilers across worktrees."))
+        if subcommand == "check":
+            refusals.append(("cargo-check", "Use `python tools/cargo.py clippy -p <crate> --all-targets --no-deps`; it type-checks and lints."))
+        named = any(word in ("-p", "--package") or word.startswith("--package=") for word in arguments)
+        if subcommand in ("test", "t", "nextest") and not (named and filters(arguments)):
+            refusals.append(("test-suite", "Run only the test you added or changed: python tools/cargo.py test -p <crate> -- <name>. CI runs suites."))
+    if name in ("battleplan-recorder-cli", "recorder"):
+        refusals.append(("recorder-cli-gone", "battleplan-recorder-cli.exe is gone: the recorder's tools are `battleplan-cli dev …`, and standalone recording is `battleplan-cli dev record --out DIR --confirm`."))
+    standalone = name in ("battleplan-cli", "battleplan") and lowered[1:3] == ["dev", "record"] and not {"--help", "-h"} & set(lowered)
+    if standalone and "--out" not in lowered:
+        refusals.append(("recorder-out", "Pass your own --out: standalone recording writes only into --out, and without one it is refused."))
+    if name == "battleplan-recorder" and lowered[1:2] in (["record"], ["attach"]) and "--out" not in lowered:
+        refusals.append(("recorder-out", "Pass your own --out: the default writes into the user's replay library."))
+    if name in WRITERS and USER_DATA.search(text):
+        target = words[-1] if name in COPIERS else text
+        if USER_DATA.search(target):
+            refusals.append(("user-data", "%LOCALAPPDATA%\\BattlePlan is the user's: read or copy from it, never write there."))
+    return refusals
+
+
+def check(command):
+    refusals = []
+    if TARGET_DIR_SET.search(command):
+        refusals.append(("cargo-target-dir", "Every worktree shares one Cargo cache (ADR 1001): never set CARGO_TARGET_DIR."))
+    if re.search(r"smoke\.ps1\b", command, re.IGNORECASE) and re.search(r"-Action\s+Launch\b", command, re.IGNORECASE) and not re.search(r"dev\.py\s+run\b.*--game\b", command, re.IGNORECASE | re.DOTALL):
+        refusals.append(("game-lock", "Launch through `python tools/dev.py run --game -- powershell -File tools/smoke.ps1 -Action Launch ...`, which holds the game lock."))
+    for part in SEGMENT.findall(command):
+        refusals.extend(check_segment(tokens(part), part))
+    return list(dict.fromkeys(refusals))
+
+
+def main(argv):
+    if argv[:1] == ["--hook"]:
+        event = json.load(sys.stdin)
+        command = (event.get("tool_input") or {}).get("command") or ""
+    elif argv[:1] == ["--"]:
+        command = " ".join(argv[1:])
+    else:
+        sys.exit(__doc__)
+    refusals = check(command)
+    for rule, why in refusals:
+        print(f"agent-guard {rule}: {why}", file=sys.stderr)
+    return 2 if refusals else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

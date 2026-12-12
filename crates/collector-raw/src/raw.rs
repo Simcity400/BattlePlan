@@ -935,6 +935,43 @@ impl<const N: usize> RawLog<N> {
         true
     }
 
+    pub fn append_log(&mut self, other: &Self) -> bool {
+        if other.overflowed {
+            self.overflowed = true;
+            return false;
+        }
+        if self.overflowed || !self.allow_unplanned_operation() {
+            return false;
+        }
+        let base = self.bytes.len();
+        let Some(end) = base.checked_add(other.bytes.len()) else {
+            self.overflowed = true;
+            return false;
+        };
+        if !self.ensure_storage(other.spans.len(), end) {
+            return false;
+        }
+        self.bytes.extend_from_slice(&other.bytes);
+        self.spans.extend(other.spans.iter().map(|span| {
+            self.has_bulk |= span.bulk;
+            if span.ok {
+                Span {
+                    start: (base + span.start as usize) as u32,
+                    ..*span
+                }
+            } else {
+                *span
+            }
+        }));
+        for (dst, src) in self.fault.iter_mut().zip(other.fault) {
+            *dst |= src;
+        }
+        for (dst, src) in self.raw_bytes.iter_mut().zip(other.raw_bytes) {
+            *dst += src;
+        }
+        true
+    }
+
     pub fn clone_with_extra(&self, extra_spans: usize, extra_bytes: usize) -> Option<Self> {
         let total_spans = self.spans.len().checked_add(extra_spans)?;
         let total_bytes = self.bytes.len().checked_add(extra_bytes)?;
@@ -1324,6 +1361,89 @@ impl<const N: usize> RawLog<N> {
         Some((start, completed))
     }
 
+    #[inline]
+    pub fn can_batch_records(&self) -> bool {
+        !self.overflowed && (!self.plan.active || self.plan.prefix_cursor == self.plan.prefix_len)
+    }
+
+    pub fn commit_precopied_records(
+        &mut self,
+        pointers: &[usize],
+        layout: &engine_native_memory::memory::RecordLayout<'_>,
+        field_masks: &[u32],
+        bytes: &[u8],
+    ) -> Option<usize> {
+        let rows = pointers.len();
+        let fields = layout.fields();
+        debug_assert_eq!(fields.len(), field_masks.len());
+        debug_assert_eq!(bytes.len(), rows * layout.stride());
+        if rows == 0 {
+            return Some(self.bytes.len());
+        }
+        let record_plan = self.plan.active
+            && self.plan.scattered
+            && self.plan.prefix_cursor == self.plan.prefix_len;
+        if !record_plan && !self.allow_unplanned_operation() {
+            return None;
+        }
+        if self.overflowed {
+            return None;
+        }
+        let start = self.bytes.len();
+        let end = start.checked_add(bytes.len())?;
+        let spans = rows.saturating_mul(fields.len());
+        if !self.ensure_storage(spans, end) {
+            return None;
+        }
+        self.bytes.storage[start..end].copy_from_slice(bytes);
+        self.bytes.used = end;
+        let mut non_zero_fields = 0usize;
+        for (row, &pointer) in pointers.iter().enumerate() {
+            let base = start + row * layout.stride();
+            for (field, &mask) in fields.iter().zip(field_masks) {
+                if field.len != 0 {
+                    if row == 0 {
+                        non_zero_fields += 1;
+                    }
+                    self.spans.push(Span {
+                        addr: pointer.wrapping_add(field.source_offset),
+                        len: field.len as u32,
+                        ok: true,
+                        mask,
+                        start: (base + field.destination_offset) as u32,
+                        bulk: false,
+                    });
+                    self.raw_bytes[lowest_table(mask)] += field.len as u64;
+                }
+            }
+        }
+        if record_plan {
+            self.plan.canonical_reads += rows;
+            let observations = self.bytes.observations.as_mut().unwrap().get_mut();
+            observations.after_reads += rows * non_zero_fields;
+            'record: for (row, &pointer) in pointers.iter().enumerate() {
+                let base = start + row * layout.stride();
+                for (field, &mask) in fields.iter().zip(field_masks) {
+                    if field.len == 0 {
+                        continue;
+                    }
+                    if self.plan.requests.len() == self.plan.requests.capacity() {
+                        observations.eligible = false;
+                        break 'record;
+                    }
+                    self.plan.requests.push(Request {
+                        address: pointer.wrapping_add(field.source_offset),
+                        len: field.len,
+                        start: base + field.destination_offset,
+                        mask,
+                        bulk: false,
+                    });
+                }
+            }
+        }
+        Some(start)
+    }
+
     fn note_fail(&mut self, addr: usize, len32: u32, mask: u32) {
         if !self.ensure_storage(1, self.bytes.len()) {
             return;
@@ -1337,6 +1457,39 @@ impl<const N: usize> RawLog<N> {
             bulk: false,
         });
         self.mark_fault(mask);
+    }
+
+    pub fn commit_precopied_span(&mut self, addr: usize, bytes: &[u8], mask: u32) -> Option<usize> {
+        if self.overflowed || bytes.len() > u32::MAX as usize {
+            return None;
+        }
+        if !self.allow_unplanned_operation() {
+            return None;
+        }
+        let start = self.bytes.len();
+        let end = start.checked_add(bytes.len())?;
+        if !self.ensure_storage(1, end) {
+            return None;
+        }
+        self.bytes.storage[start..end].copy_from_slice(bytes);
+        self.bytes.used = end;
+        self.spans.push(Span {
+            addr,
+            len: bytes.len() as u32,
+            ok: true,
+            mask,
+            start: start as u32,
+            bulk: false,
+        });
+        self.raw_bytes[lowest_table(mask)] += bytes.len() as u64;
+        Some(start)
+    }
+
+    pub fn record_failed_span(&mut self, addr: usize, len: u32, mask: u32) {
+        if !self.allow_unplanned_operation() {
+            return;
+        }
+        self.note_fail(addr, len, mask);
     }
 
     fn allow_unplanned_operation(&mut self) -> bool {

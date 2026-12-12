@@ -405,7 +405,7 @@ fn single_parse_bakes_keep_fixed_bytes_and_ordered_refusals() {
         "missing",
         "rider",
     ];
-    let layers = ResolvedLayers::from_folders_with_coverage_policy(&[(&root, &[])], 2).unwrap();
+    let layers = ResolvedLayers::from_folders(&[(&root, &[])]).unwrap();
     let report = layers.report_uncovered_reads();
     let mut actual = ModelLibrary::empty(Decode::default());
     let mut expected = ModelLibrary::empty(Decode::default());
@@ -452,7 +452,7 @@ fn single_parse_bakes_keep_fixed_bytes_and_ordered_refusals() {
         assert_eq!(
             report.warning(),
             Some(format!(
-                "Content: {} file(s) read outside the recorded content coverage policy 2; these bytes are not hash-verified: {}.",
+                "Content: {} file(s) read outside the recorded content coverage policy 1; these bytes are not hash-verified: {}.",
                 read_paths.len(),
                 read_paths.iter().cloned().collect::<Vec<_>>().join(", ")
             ))

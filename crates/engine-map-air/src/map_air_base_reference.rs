@@ -441,7 +441,7 @@ impl Pass {
         if field::<u64>(memory, ship, cship::HANDLE)? != handle {
             return Err("carrier host reference handle mismatch");
         }
-        let task_force = pointer(memory, ship, cship::TASK_FORCE)?;
+        let task_force = pointer(memory, ship, engine_sites::after_strength(cship::TASK_FORCE))?;
         if task_force == 0 {
             return Ok(Host::NoTaskForce);
         }

@@ -476,7 +476,7 @@ fn publishing(mut log: &Log) -> Option<Publishing<'_>> {
     loop {
         match log
             .publishers
-            .fetch_update(Ordering::Acquire, Ordering::Relaxed, |count| {
+            .try_update(Ordering::Acquire, Ordering::Relaxed, |count| {
                 count.checked_add(1).filter(|&count| count != usize::MAX)
             }) {
             Ok(_) => return Some(Publishing(log)),
@@ -623,44 +623,62 @@ struct ResolvedSites {
 }
 
 thread_local! {
-    static RESOLVED_SITES: Cell<Option<ResolvedSites>> = const { Cell::new(None) };
+    static RESOLVED_SITES: std::cell::UnsafeCell<Option<ResolvedSites>> =
+        const { std::cell::UnsafeCell::new(None) };
+}
+
+#[inline]
+fn with_cached_sites<R>(base: usize, f: impl FnOnce(Option<&ResolvedSites>) -> R) -> R {
+    let located = engine_sites::located().map_or(0, |l| std::ptr::from_ref(l) as usize);
+    if located == 0 {
+        return f(None);
+    }
+    RESOLVED_SITES.with(|cell| {
+        // SAFETY: Thread-local and never re-entered inside `f`.
+        let slot = unsafe { &mut *cell.get() };
+        let valid = slot
+            .as_ref()
+            .is_some_and(|sites| sites.located == located && sites.base == base);
+        if !valid {
+            *slot = Some(ResolvedSites {
+                located,
+                base,
+                daily_pp: engine_sites::resolve(base, native::DAILY_PP_CALLER).ok(),
+                daily_cp: engine_sites::resolve(base, native::DAILY_CP_CALLER).ok(),
+                timed_pp: engine_sites::resolve(base, native::TIMED_PP_CALLER).ok(),
+                mission_completion: engine_sites::resolve(
+                    base,
+                    engine_decisions::cdecision::MISSION_COMPLETION_RETURN_RVA,
+                )
+                .ok(),
+                election_on_action: engine_sites::resolve(base, ELECTION_ON_ACTION_RETURN).ok(),
+                daily_relation_cost: engine_sites::resolve(base, DAILY_RELATION_COST_RETURN).ok(),
+                mio_research_cost: engine_sites::resolve(base, MIO_RESEARCH_COST_RETURN).ok(),
+                mio_production_cost: engine_sites::resolve(base, MIO_PRODUCTION_COST_RETURN).ok(),
+                ability_activation_cost: engine_sites::resolve(
+                    base,
+                    ABILITY_ACTIVATION_COST_RETURN,
+                )
+                .ok(),
+                daily_cost_return: engine_sites::resolve(base, DAILY_COST_RETURN).ok(),
+                scripted_diplomacy_handler: engine_sites::resolve(
+                    base,
+                    SCRIPTED_DIPLOMACY_HANDLER,
+                )
+                .ok(),
+                game_state: engine_sites::resolve(base, engine_native::cgame_state::SINGLETON_RVA)
+                    .ok(),
+                blockade_cost_define: engine_sites::resolve(base, native::BLOCKADE_COST_DEFINE_RVA)
+                    .ok(),
+            });
+        }
+        f(slot.as_ref())
+    })
 }
 
 #[inline]
 fn cached_sites(base: usize) -> Option<ResolvedSites> {
-    let located = engine_sites::located().map_or(0, |l| std::ptr::from_ref(l) as usize);
-    if located == 0 {
-        return None;
-    }
-    if let Some(sites) = RESOLVED_SITES.get()
-        && sites.located == located
-        && sites.base == base
-    {
-        return Some(sites);
-    }
-    let sites = ResolvedSites {
-        located,
-        base,
-        daily_pp: engine_sites::resolve(base, native::DAILY_PP_CALLER).ok(),
-        daily_cp: engine_sites::resolve(base, native::DAILY_CP_CALLER).ok(),
-        timed_pp: engine_sites::resolve(base, native::TIMED_PP_CALLER).ok(),
-        mission_completion: engine_sites::resolve(
-            base,
-            engine_decisions::cdecision::MISSION_COMPLETION_RETURN_RVA,
-        )
-        .ok(),
-        election_on_action: engine_sites::resolve(base, ELECTION_ON_ACTION_RETURN).ok(),
-        daily_relation_cost: engine_sites::resolve(base, DAILY_RELATION_COST_RETURN).ok(),
-        mio_research_cost: engine_sites::resolve(base, MIO_RESEARCH_COST_RETURN).ok(),
-        mio_production_cost: engine_sites::resolve(base, MIO_PRODUCTION_COST_RETURN).ok(),
-        ability_activation_cost: engine_sites::resolve(base, ABILITY_ACTIVATION_COST_RETURN).ok(),
-        daily_cost_return: engine_sites::resolve(base, DAILY_COST_RETURN).ok(),
-        scripted_diplomacy_handler: engine_sites::resolve(base, SCRIPTED_DIPLOMACY_HANDLER).ok(),
-        game_state: engine_sites::resolve(base, engine_native::cgame_state::SINGLETON_RVA).ok(),
-        blockade_cost_define: engine_sites::resolve(base, native::BLOCKADE_COST_DEFINE_RVA).ok(),
-    };
-    RESOLVED_SITES.set(Some(sites));
-    Some(sites)
+    with_cached_sites(base, |sites| sites.copied())
 }
 
 #[inline]
@@ -1572,6 +1590,18 @@ struct Context {
     identity: Identity,
     government: GovernmentCause,
 }
+struct WriterGuard {
+    completed: bool,
+}
+impl Drop for WriterGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            PENDING.set(None);
+            COUNTERS[9].fetch_add(1, Ordering::Relaxed);
+            invalidate_epoch();
+        }
+    }
+}
 struct ScopeRestore {
     context: Context,
     daily: Option<native::Owner>,
@@ -2427,6 +2457,22 @@ unsafe fn entry_forward(
     _native_rbp: usize,
 ) -> usize {
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::PoliticsCapture);
+    let scope = index.checked_sub(10).map(|scope| SCOPE_ORDER[scope]);
+    let original: NativeFunction =
+        unsafe { std::mem::transmute(ORIGINAL[index].load(Ordering::Acquire)) };
+    if matches!(
+        scope,
+        Some(
+            Scope::ImproveRelationDaily
+                | Scope::BoostPartyDaily
+                | Scope::MioResearchDaily
+                | Scope::MioProductionDaily
+        )
+    ) && DAILY.get().is_none()
+        || scope == Some(Scope::AbilityCost) && PENDING.get().is_none()
+    {
+        return timing.original(|| unsafe { original(a, b, c, d, fifth) });
+    }
     let _active = Call::enter();
     let _status = forwarded_status(index, a);
     if index == RESET_COUNTRY_ENTRY {
@@ -2441,34 +2487,32 @@ unsafe fn entry_forward(
         }
     };
     let _naval = (index == RESET_COUNTRY_ENTRY).then(|| crate::naval_tree_changes::forwarded(1, a));
-    let scope = index.checked_sub(10).map(|scope| SCOPE_ORDER[scope]);
     let _provenance = scope
         .filter(|_| index != TARGETED_DECISION_ENTRY)
         .and_then(Scope::provenance)
         .and_then(|scope| crate::war_provenance::politics(scope, caller));
-    let original: NativeFunction =
-        unsafe { std::mem::transmute(ORIGINAL[index].load(Ordering::Acquire)) };
     if !ENABLED.load(Ordering::Acquire) {
         return timing.original(|| unsafe { original(a, b, c, d, fifth) });
     }
     let current_base = base();
-    let sites = cached_sites(current_base);
-    let mut restore = ScopeRestore::new();
     if index < 10 {
-        let context = restore.context;
-        let resolved_caller = if let Some(sites) = sites {
-            if sites.daily_pp == Some(caller) {
-                Some(native::DAILY_PP_CALLER)
-            } else if sites.daily_cp == Some(caller) {
-                Some(native::DAILY_CP_CALLER)
-            } else if sites.timed_pp == Some(caller) {
-                Some(native::TIMED_PP_CALLER)
+        let mut guard = WriterGuard { completed: false };
+        let context = CONTEXT.get();
+        let resolved_caller = with_cached_sites(current_base, |sites| {
+            if let Some(sites) = sites {
+                if sites.daily_pp == Some(caller) {
+                    Some(native::DAILY_PP_CALLER)
+                } else if sites.daily_cp == Some(caller) {
+                    Some(native::DAILY_CP_CALLER)
+                } else if sites.timed_pp == Some(caller) {
+                    Some(native::TIMED_PP_CALLER)
+                } else {
+                    engine_sites::reference(current_base, caller)
+                }
             } else {
                 engine_sites::reference(current_base, caller)
             }
-        } else {
-            engine_sites::reference(current_base, caller)
-        };
+        });
         let result = unsafe {
             writer(
                 &timing,
@@ -2479,9 +2523,11 @@ unsafe fn entry_forward(
                 context,
             )
         };
-        restore.completed = true;
+        guard.completed = true;
         return result;
     }
+    let sites = cached_sites(current_base);
+    let mut restore = ScopeRestore::new();
     let scope = SCOPE_ORDER[index - 10];
     let previous = restore.context;
     let mut context = context_identity(scope, a, b, c, previous);

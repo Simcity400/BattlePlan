@@ -460,6 +460,19 @@ fn elapsed_ns(begin: std::time::Instant) -> u64 {
 pub fn needs_full() -> bool {
     enabled() && RECOVERY_READ.load(Ordering::Acquire)
 }
+pub fn census_certified(changes: &Captured) -> bool {
+    enabled()
+        && !needs_baseline()
+        && !needs_full()
+        && !pending()
+        && active() == 0
+        && matches!(changes.outcome, Outcome::Rows { .. })
+        && changes.context().is_some()
+        && changes.templates().is_some()
+        && changes.fog().is_some()
+        && changes.liveness.admitted
+        && changes.dictionary().is_some()
+}
 pub(super) fn needs_baseline() -> bool {
     !SAVED_BASELINE.load(Ordering::Acquire)
         || !SOURCE_BASELINE.load(Ordering::Acquire)
@@ -1163,7 +1176,7 @@ fn version_owner(
     let licensed = origin(pointer)? > 0;
     for _ in 0..=population {
         let parent = pointer
-            .checked_add(native::PARENT)
+            .checked_add(engine_sites::after_strength(native::PARENT))
             .and_then(|p| engine_native_memory::read::<u64>(memory, p))
             .ok_or("variant version ancestry unreadable")? as usize;
         if parent == 0 {
@@ -1394,11 +1407,11 @@ unsafe fn around_with_identities<const SITE: usize>(
             retire(&memory, base, binding.pointer);
         }
     }
-    let before = MUTATIONS[SITE]
-        .witness
+    let witness_offset = MUTATIONS[SITE].witness.map(engine_sites::after_strength);
+    let before = witness_offset
         .and_then(|offset| pointer.checked_add(offset))
         .and_then(|p| engine_native_memory::read::<u16>(&memory, p));
-    if MUTATIONS[SITE].witness.is_some() && before.is_none() {
+    if witness_offset.is_some() && before.is_none() {
         unobserved!();
     }
     let forwarded = unsafe { forward::begin(SITE, pointer) };
@@ -1418,7 +1431,7 @@ unsafe fn around_with_identities<const SITE: usize>(
         unsafe { forwarded.finish() };
     }
     let changed = !matches!(MUTATIONS[SITE].receiver, Receiver::Removed)
-        && MUTATIONS[SITE].witness.is_none_or(|offset| {
+        && witness_offset.is_none_or(|offset| {
             let after = pointer
                 .checked_add(offset)
                 .and_then(|p| engine_native_memory::read::<u16>(&memory, p));
@@ -1837,6 +1850,8 @@ fn drain_speculating(
                 .filter(|event| event.removed)
                 .map(|event| event.pointer),
         );
+        removed.sort_unstable();
+        removed.dedup();
         {
             let mut profile = drain_profile_mut();
             profile.designs = repairs.watches.len() as u32;

@@ -187,6 +187,28 @@ fn a_whole_settle_at_each_step_gets_the_icons_of_each_hour_with_no_one_else_mark
 }
 
 #[test]
+fn a_panicking_evaluation_names_its_failure_for_that_hour_and_the_worker_evaluates_the_next() {
+    struct PanicsAtOne;
+    impl Evaluate for PanicsAtOne {
+        fn icons(&self, frame: &DecodedFrame, _choice: &perspective::Choice) -> IntelIcons {
+            assert_ne!(frame.hour, 1, "the content broke");
+            let mut icons = IntelIcons { built_for: Some((frame.branch, frame.hour, 0)), ..IntelIcons::default() };
+            icons.report.reasons.insert("evaluated".to_owned(), 1);
+            icons
+        }
+    }
+    let entry = open(units(record(HOURS, campaign), "intel icons panic"), playhead::Settings { speed: 1.0, ..quick() }).unwrap();
+    let mut side = MapSide::new(entry, vec![Box::new(Icons::new(Arc::new(PanicsAtOne), Pace::Ready))], operatives()).unwrap();
+    side.set_branch(RECORDING.branch);
+    icons_at(&mut side, 1, "the failed hour lands instead of leaving the worker busy");
+    let (icons, _) = layer(&side).icons().unwrap();
+    assert!(icons.states.is_empty());
+    assert_eq!(icons.report.warnings(), ["Operatives map icons: the evaluation at hour 1 panicked: assertion `left != right` failed: the content broke\n  left: 1\n right: 1 (1)"]);
+    icons_at(&mut side, 3, "the worker evaluates again after the panic");
+    assert_eq!(read(&side).unwrap(), ("evaluated".to_owned(), 3));
+}
+
+#[test]
 fn same_hour_republication_retains_installed_icons_failure_provenance() {
     use viewer_layer_core::playhead_host::views::{apart::Apart, tests::{COMBATS, combat, hourly_steps, record_with, write_rows}, view::HeadFailureKind};
     use replay_columnar::manifest::Status;

@@ -234,7 +234,8 @@ impl Store {
         if self.keeps.get(table).copied().unwrap_or(false) {
             return Err(invalid(format!("Table {table} keeps its last complete read: it is never lent")));
         }
-        let state = std::mem::replace(&mut self.tables[table], TableState::new(&kinds));
+        self.tables[table].ensure_thawed();
+        let state = std::mem::replace(&mut self.tables[table], TableState::new(&[]));
         let (slots, empty) = (state.slots, state.live.count() == 0);
         Ok(Lent {
             table,

@@ -13,7 +13,7 @@ pub const DATE_SECONDARY: usize = 0x20;
 pub const VALUE: usize = 0x28;
 pub const REMAINING_DAYS: usize = 0x2a;
 
-pub use game_model::script_flag::Row;
+pub use game_base::script_flag::Row;
 
 const FIELDS: [RecordField; 3] = [
     RecordField {

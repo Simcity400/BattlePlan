@@ -91,9 +91,9 @@ impl TryFrom<u8> for BuildingBombingDamageCause {
     }
 }
 
-impl From<game_model::building_damage::Cause> for BuildingBombingDamageCause {
-    fn from(cause: game_model::building_damage::Cause) -> Self {
-        use game_model::building_damage::Cause;
+impl From<game_base::building_damage::Cause> for BuildingBombingDamageCause {
+    fn from(cause: game_base::building_damage::Cause) -> Self {
+        use game_base::building_damage::Cause;
         match cause {
             Cause::Unknown => Self::Unknown,
             Cause::AirMission => Self::AirMission,

@@ -1,17 +1,48 @@
+#[cfg(windows)]
+#[path = "pages/windows.rs"]
+mod os;
+#[cfg(unix)]
+#[path = "pages/unix.rs"]
+mod os;
 
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_READWRITE,
-    VirtualAlloc, VirtualFree, VirtualQuery,
-};
 
-pub(crate) const LARGE: usize = 64 << 10;
+pub(crate) const LARGE: usize = 8 << 10;
 const PAGE: usize = 4 << 10;
-const GRANULE: usize = 64 << 10;
 
 static COMMITTED: AtomicUsize = AtomicUsize::new(0);
+static KEPT_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+static REFUSED_TRIM: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static REFUSED_UNMAP: AtomicBool = AtomicBool::new(false);
+
+/// # Safety
+/// As [`os::trim`].
+unsafe fn trimmed(base: *mut u8, held: usize, keep: usize) -> bool {
+    #[cfg(test)]
+    if REFUSED_TRIM.load(Relaxed) {
+        return false;
+    }
+    // SAFETY: as this function's own contract.
+    unsafe { os::trim(base, held, keep) }
+}
+
+/// # Safety
+/// As [`os::unmap`].
+unsafe fn unmapped(base: *mut u8, bytes: usize) -> bool {
+    #[cfg(test)]
+    if REFUSED_UNMAP.load(Relaxed) {
+        return false;
+    }
+    // SAFETY: as this function's own contract.
+    unsafe { os::unmap(base, bytes) }
+}
 
 static CALLS: AtomicU64 = AtomicU64::new(0);
 static OVERLAPPED: AtomicU64 = AtomicU64::new(0);
@@ -20,7 +51,7 @@ static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 
 #[inline]
 pub(crate) fn own(size: usize, align: usize) -> bool {
-    size > LARGE && align <= GRANULE
+    size > LARGE && align <= os::ALIGNMENT
 }
 
 pub(crate) fn rounded(size: usize) -> usize {
@@ -29,6 +60,10 @@ pub(crate) fn rounded(size: usize) -> usize {
 
 pub(crate) fn committed() -> usize {
     COMMITTED.load(Relaxed)
+}
+
+pub(crate) fn kept_bytes() -> usize {
+    KEPT_BYTES.load(Relaxed)
 }
 
 pub(crate) fn contention() -> (u64, u64, u64) {
@@ -57,7 +92,8 @@ impl Drop for InFlight {
     }
 }
 
-const DELAY: Duration = Duration::from_millis(crate::PURGE_DELAY_MS as u64);
+const DELAY: Duration = Duration::from_millis(20);
+const MAX_KEPT_BYTES: usize = 2 << 20;
 
 #[repr(C)]
 struct Node {
@@ -89,7 +125,13 @@ fn node(base: usize) -> *mut Node {
 }
 
 impl Kept {
-    fn push(&mut self, base: usize, bytes: usize, freed: Instant) {
+    fn try_push(&mut self, base: usize, bytes: usize, freed: Instant) -> bool {
+        let reserved = KEPT_BYTES.try_update(Relaxed, Relaxed, |kept| {
+            kept.checked_add(bytes).filter(|&total| total <= MAX_KEPT_BYTES)
+        });
+        if reserved.is_err() {
+            return false;
+        }
         // SAFETY: a freed block's committed pages, larger than a header and page aligned.
         unsafe {
             node(base).write(Node {
@@ -103,13 +145,14 @@ impl Kept {
             tail => unsafe { (*node(tail)).next = base },
         }
         self.tail = base;
+        true
     }
 
     fn expire(&mut self, now: Instant) -> usize {
         let first = self.head;
         let mut last = 0;
         let mut at = self.head;
-        // SAFETY: every linked base holds a header [`Self::push`] wrote.
+        // SAFETY: every linked base holds a header [`Self::try_push`] wrote.
         while at != 0 && now.duration_since(unsafe { (*node(at)).freed }) >= DELAY {
             last = at;
             at = unsafe { (*node(at)).next };
@@ -150,6 +193,7 @@ impl Kept {
         if self.tail == best {
             self.tail = best_before;
         }
+        KEPT_BYTES.fetch_sub(best_bytes, Relaxed);
         Some((best, best_bytes))
     }
 
@@ -158,12 +202,13 @@ impl Kept {
             0 => return None,
             base => base,
         };
-        // SAFETY: a linked base holds a header [`Self::push`] wrote.
+        // SAFETY: a linked base holds a header [`Self::try_push`] wrote.
         let Node { next, bytes, .. } = unsafe { node(base).read() };
         self.head = next;
         if next == 0 {
             self.tail = 0;
         }
+        KEPT_BYTES.fetch_sub(bytes, Relaxed);
         Some((base, bytes))
     }
 
@@ -174,8 +219,9 @@ impl Kept {
 
 fn release_chain(mut at: usize) {
     while at != 0 {
-        // SAFETY: a header [`Kept::push`] wrote, read before its block goes.
+        // SAFETY: a header [`Kept::try_push`] wrote, read before its block goes.
         let Node { next, bytes, .. } = unsafe { node(at).read() };
+        KEPT_BYTES.fetch_sub(bytes, Relaxed);
         release(at as *mut u8, bytes);
         at = next;
     }
@@ -245,9 +291,10 @@ fn reuse(bytes: usize, class: usize, now: Instant) -> Option<(usize, usize)> {
 }
 
 fn release(base: *mut u8, bytes: usize) {
-    // SAFETY: the base of a reservation [`alloc`] made.
-    unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) };
-    COMMITTED.fetch_sub(bytes, Relaxed);
+    // SAFETY: a block [`alloc`] made whose current size is `bytes`, which nobody uses again.
+    if unsafe { unmapped(base, bytes) } {
+        COMMITTED.fetch_sub(bytes, Relaxed);
+    }
 }
 
 /// # Safety
@@ -266,27 +313,21 @@ unsafe fn alloc_at(size: usize, zeroed: bool, now: Instant) -> *mut u8 {
     sweep(class, now);
     if let Some((base, held)) = reused {
         let base = base as *mut u8;
-        if held > bytes {
-            // SAFETY: committed pages past the block, in its own reservation.
-            unsafe { VirtualFree(base.add(bytes).cast(), held - bytes, MEM_DECOMMIT) };
+        // SAFETY: a kept block of `held` bytes whose part past `bytes` nobody uses.
+        if held == bytes || unsafe { trimmed(base, held, bytes) } {
             COMMITTED.fetch_sub(held - bytes, Relaxed);
+            if zeroed {
+                unsafe { base.write_bytes(0, size) };
+            }
+            return base;
         }
-        if zeroed {
-            unsafe { base.write_bytes(0, size) };
-        }
-        return base;
+        release(base, held);
     }
-    let reserved = (bytes * 2).next_multiple_of(GRANULE);
-    let base = unsafe { VirtualAlloc(std::ptr::null(), reserved, MEM_RESERVE, PAGE_READWRITE) };
-    if base.is_null() {
-        return std::ptr::null_mut();
+    let base = os::map(bytes);
+    if !base.is_null() {
+        COMMITTED.fetch_add(bytes, Relaxed);
     }
-    if unsafe { VirtualAlloc(base, bytes, MEM_COMMIT, PAGE_READWRITE) }.is_null() {
-        release(base.cast(), 0);
-        return std::ptr::null_mut();
-    }
-    COMMITTED.fetch_add(bytes, Relaxed);
-    base.cast()
+    base
 }
 
 /// # Safety
@@ -301,18 +342,20 @@ pub(crate) unsafe fn free(pointer: *mut u8, size: usize) {
 unsafe fn free_at(pointer: *mut u8, size: usize, now: Instant) {
     let _call = InFlight::enter();
     let bytes = rounded(size);
+    if bytes > MAX_KEPT_BYTES {
+        release(pointer, bytes);
+        return;
+    }
     let class = class_of(bytes);
-    let expired = match kept(class) {
-        Some(mut kept) => {
-            kept.push(pointer as usize, bytes, now);
-            let expired = kept.expire(now);
-            filled(class, &kept);
-            expired
-        }
-        None => {
-            release(pointer, bytes);
-            0
-        }
+    let expired = if let Some(mut kept) = kept(class)
+        && kept.try_push(pointer as usize, bytes, now)
+    {
+        let expired = kept.expire(now);
+        filled(class, &kept);
+        expired
+    } else {
+        release(pointer, bytes);
+        0
     };
     release_chain(expired);
     sweep(class, now);
@@ -326,30 +369,16 @@ pub(crate) unsafe fn resize(pointer: *mut u8, old: usize, new: usize) -> bool {
     let (held, wanted) = (rounded(old), rounded(new));
     if wanted <= held {
         if wanted < held {
-            // SAFETY: committed pages past the shrunk block, in its own reservation.
-            unsafe { VirtualFree(pointer.add(wanted).cast(), held - wanted, MEM_DECOMMIT) };
+            // SAFETY: the live block of `held` bytes, whose part past `wanted` the caller gave up.
+            if !unsafe { trimmed(pointer, held, wanted) } {
+                return false;
+            }
             COMMITTED.fetch_sub(held - wanted, Relaxed);
         }
         return true;
     }
-    let tail = unsafe { pointer.add(held) };
-    let mut region: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-    let read = unsafe {
-        VirtualQuery(
-            tail.cast(),
-            &raw mut region,
-            size_of::<MEMORY_BASIC_INFORMATION>(),
-        )
-    };
-    if read == 0
-        || region.AllocationBase != pointer.cast()
-        || region.State != MEM_RESERVE
-        || region.RegionSize < wanted - held
-    {
-        return false;
-    }
-    // SAFETY: reserved, uncommitted pages of the block's own reservation.
-    if unsafe { VirtualAlloc(tail.cast(), wanted - held, MEM_COMMIT, PAGE_READWRITE) }.is_null() {
+    // SAFETY: the live block [`alloc`] returned, currently `held` bytes.
+    if !unsafe { os::grow(pointer, held, wanted) } {
         return false;
     }
     COMMITTED.fetch_add(wanted - held, Relaxed);
@@ -358,6 +387,32 @@ pub(crate) unsafe fn resize(pointer: *mut u8, old: usize, new: usize) -> bool {
 
 pub(crate) fn release_expired() {
     release_expired_at(Instant::now());
+}
+
+pub(crate) fn release_all() {
+    for class in 0..CLASSES {
+        if FILLED.load(Relaxed) & (1 << class) == 0 {
+            continue;
+        }
+        let chain = match KEPT[class].lock() {
+            Ok(mut kept) => {
+                let head = kept.head;
+                kept.head = 0;
+                kept.tail = 0;
+                filled(class, &kept);
+                head
+            }
+            Err(poisoned) => {
+                let mut kept = poisoned.into_inner();
+                let head = kept.head;
+                kept.head = 0;
+                kept.tail = 0;
+                filled(class, &kept);
+                head
+            }
+        };
+        release_chain(chain);
+    }
 }
 
 fn release_expired_at(now: Instant) {
@@ -378,11 +433,15 @@ fn release_expired_at(now: Instant) {
 }
 
 #[cfg(test)]
+pub(crate) static EXCLUSIVE: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_class_holds_one_octave_and_every_higher_class_fits_a_lower_request() {
+        let _alone = EXCLUSIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(class_of(rounded(LARGE + 1)), 0);
         assert_eq!(class_of(2 * LARGE), 1);
         assert_eq!(class_of(2 * LARGE - PAGE), 0);
@@ -398,30 +457,42 @@ mod tests {
     }
 
     #[test]
+    fn an_unrepresentable_reservation_is_a_refused_allocation() {
+        assert!(os::map(usize::MAX / 2).is_null());
+        assert!(os::map(usize::MAX - PAGE + 1).is_null());
+    }
+
+    #[test]
     fn large_blocks_are_their_own_pages_reused_by_size_and_given_back() {
         use std::collections::BTreeSet;
-        use std::sync::Mutex;
+        let _alone = EXCLUSIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let started = Instant::now();
+        release_expired_at(started + DELAY);
         let before = committed();
-        let size = 500 * LARGE + PAGE;
+        let size = 200 * LARGE + PAGE;
+        assert!(rounded(size) <= MAX_KEPT_BYTES, "the block is small enough to keep");
         unsafe {
             let first = alloc_at(size, false, started);
             let once = committed();
             assert_eq!(once, before + rounded(size));
             free_at(first, size, started);
             assert_eq!(committed(), once, "a kept block stays committed");
+            assert_eq!(kept_bytes(), rounded(size));
             let again = alloc_at(size, false, started);
             assert_eq!(again, first, "the kept block's own pages were reused");
+            assert_eq!(kept_bytes(), 0);
             assert_eq!(committed(), once);
             free_at(again, size, started);
             let smaller = size / 4;
             let shrunk = alloc_at(smaller, false, started);
             assert_eq!(shrunk, first, "a higher class serves a smaller request");
+            assert_eq!(kept_bytes(), 0);
             assert_eq!(committed(), once - (rounded(size) - rounded(smaller)));
             free_at(shrunk, smaller, started);
         }
         release_expired_at(started + DELAY);
         assert_eq!(committed(), before, "the kept block went back past its delay");
+        assert_eq!(kept_bytes(), 0);
 
         let sizes = [
             LARGE + 1,
@@ -462,6 +533,7 @@ mod tests {
                             );
                             live.lock().unwrap().remove(&(base as usize));
                             unsafe { free(base, size) };
+                            assert!(kept_bytes() <= MAX_KEPT_BYTES);
                         }
                     }
                 });
@@ -472,5 +544,45 @@ mod tests {
         assert_eq!(committed(), before, "every block's pages came back");
         let (calls, _, _) = contention();
         assert!(calls >= 2 * 8 * 64 * sizes.len() as u64);
+
+        let started = started + DELAY + DELAY;
+        let before = committed();
+        let size = 8 * LARGE;
+        unsafe {
+            let block = alloc_at(size, false, started);
+            REFUSED_TRIM.store(true, Relaxed);
+            assert!(!resize(block, size, LARGE + PAGE), "a shrink whose trim failed is refused");
+            assert_eq!(committed(), before + size);
+            free_at(block, size, started);
+            let smaller = alloc_at(2 * LARGE, true, started);
+            REFUSED_TRIM.store(false, Relaxed);
+            assert!(!smaller.is_null());
+            assert_eq!(committed(), before + 2 * LARGE, "the kept block went back whole and the request got its own");
+            smaller.write_bytes(7, 2 * LARGE);
+            free_at(smaller, 2 * LARGE, started);
+        }
+        REFUSED_UNMAP.store(true, Relaxed);
+        release_expired_at(started + DELAY);
+        REFUSED_UNMAP.store(false, Relaxed);
+        assert_eq!(committed(), before + 2 * LARGE, "pages the system kept are still counted");
+        assert_eq!(kept_bytes(), 0, "the refused pages cannot be reused");
+
+        let before = committed();
+        let block_size = 1 << 20;
+        let count = (MAX_KEPT_BYTES / block_size) + 3;
+        let mut blocks = Vec::with_capacity(count);
+        for _ in 0..count {
+            let ptr = unsafe { alloc_at(block_size, false, started) };
+            assert!(!ptr.is_null());
+            blocks.push(ptr);
+        }
+        for ptr in blocks {
+            unsafe { free_at(ptr, block_size, started) };
+        }
+        assert_eq!(kept_bytes(), MAX_KEPT_BYTES);
+        assert_eq!(committed(), before + MAX_KEPT_BYTES);
+        release_all();
+        assert_eq!(kept_bytes(), 0);
+        assert_eq!(committed(), before);
     }
 }

@@ -1,6 +1,5 @@
 use crate::spooling::campaign_name;
-use replay::campaign::Replay;
-use replay_recording::columnar_frames::Pool;
+use replay::campaign::recorded::Recorded;
 use replay_files::recording_files;
 use replay_data::rows::TableId;
 use replay_data::{codec::invalid, identity::Identity, identity::SessionStart};
@@ -11,7 +10,6 @@ use std::{
     io,
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    sync::Arc,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -87,20 +85,11 @@ impl PreparedCampaigns {
         let mut event_feed_generation = None;
         let mut event_feed_counts = replay_data::event_feed_rows::EventFeedCounts::default();
         let mut map_events = (0, 0);
-        let pool = if paths.is_empty() {
-            None
-        } else {
-            Some(Arc::new(Pool::new(
-                std::thread::available_parallelism().map_or(1, usize::from),
-                "hoi4-history-load",
-                collector_workers::private_heap::off_hold_path,
-            )?))
-        };
         for (id, path) in paths {
             let deadline = Instant::now() + Duration::from_secs(2);
             let prepared = loop {
                 progress(&id)?;
-                match Self::read(&path, &id, session, pool.clone())
+                match Self::read(&path, &id, session)
                     .map_err(engine_allocation::allocation_error)
                 {
                     Err(error)
@@ -132,7 +121,7 @@ impl PreparedCampaigns {
             }
             match entries.entry(id.to_ascii_lowercase()) {
                 btree_map::Entry::Occupied(mut entry) => {
-                    entry.insert(Err(
+                    let _ = entry.insert(Err(
                         "the replay folder holds more than one recording of this campaign".into(),
                     ));
                 }
@@ -159,17 +148,25 @@ impl PreparedCampaigns {
         path: &Path,
         name: &str,
         session: &SessionStart,
-        pool: Option<Arc<Pool>>,
+    ) -> io::Result<Prepared> {
+        let prepared = Self::read_inline(path, name, session);
+        replay::campaign::recorded::release_scratch();
+        prepared
+    }
+
+    fn read_inline(
+        path: &Path,
+        name: &str,
+        session: &SessionStart,
     ) -> io::Result<Prepared> {
         let lease = lease(path)?;
-        let mut replay = Replay::open_newest(path)?;
-        replay.set_pool(pool);
+        let replay = Recorded::open_newest_with(path, replay::campaign::recorded::Threads::Inline)?;
         let completion_sequence = completion_sequence(&replay)?;
         let naval_result_sequence = naval_result_sequence(&replay)?;
         let event_ledger_sequences = event_ledger_sequences(&replay)?;
         let (event_feed_sequence, mut event_feed_generation, event_feed_counts) =
             event_feed_history(&replay)?;
-        for control in &replay.controls {
+        for control in replay.controls.iter() {
             if let replay_recording::control::ControlRecord::PlayerCommands { packet, .. } = control {
                 event_feed_generation = event_feed_generation.max(Some(packet.world));
             }
@@ -382,15 +379,15 @@ pub fn lease(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-fn completion_sequence(replay: &Replay) -> io::Result<u64> {
+fn completion_sequence(replay: &Recorded) -> io::Result<u64> {
     use replay_data::rows::tables;
     let selected = COMPLETIONS;
     let mut maximum = 0;
-    let blocks: Vec<_> = replay.index.iter().collect();
-    replay.visit_blocks(
-        &blocks,
+    let spans: Vec<_> = replay.index.iter().collect();
+    replay.visit(
+        &spans,
         &selected,
-        |_, _, decoded| {
+        |_, decoded| {
             if let Ok(rows) = decoded.complete::<tables::OperationCompletions>() {
                 maximum = maximum.max(rows.iter().map(|row| row.sequence).max().unwrap_or(0));
             }
@@ -401,15 +398,15 @@ fn completion_sequence(replay: &Replay) -> io::Result<u64> {
     Ok(maximum)
 }
 
-fn map_event_history(replay: &Replay) -> io::Result<(u64, u64)> {
+fn map_event_history(replay: &Recorded) -> io::Result<(u64, u64)> {
     use replay_data::rows::tables;
     let selected = MAP_EVENTS;
     let mut latest = (0, 0);
-    let blocks: Vec<_> = replay.index.iter().collect();
-    replay.visit_blocks(
-        &blocks,
+    let spans: Vec<_> = replay.index.iter().collect();
+    replay.visit(
+        &spans,
         &selected,
-        |_, _, decoded| {
+        |_, decoded| {
             if let Ok([row]) = decoded.complete::<tables::MapEvents>() {
                 latest = (
                     latest.0.max(row.epoch),
@@ -423,14 +420,14 @@ fn map_event_history(replay: &Replay) -> io::Result<(u64, u64)> {
     Ok(latest)
 }
 
-fn politics_epoch(replay: &Replay) -> io::Result<u64> {
+fn politics_epoch(replay: &Recorded) -> io::Result<u64> {
     let selected = collector_politics::politics::TABLES;
     let mut latest = 0;
-    let blocks: Vec<_> = replay.index.iter().collect();
-    replay.visit_blocks(
-        &blocks,
+    let spans: Vec<_> = replay.index.iter().collect();
+    replay.visit(
+        &spans,
         &selected,
-        |_, _, decoded| {
+        |_, decoded| {
             for table in selected {
                 let rows = match &*decoded.tables[table.index()] {
                     replay_frame::frame::TableView::Complete(rows)
@@ -461,16 +458,16 @@ fn politics_epoch(replay: &Replay) -> io::Result<u64> {
     Ok(latest)
 }
 
-fn naval_result_sequence(replay: &Replay) -> io::Result<u64> {
+fn naval_result_sequence(replay: &Recorded) -> io::Result<u64> {
     use replay_data::rows::tables;
     use replay_frame::frame::TableView;
     let selected = NAVAL_RESULTS;
     let mut maximum = 0;
-    let blocks: Vec<_> = replay.index.iter().collect();
-    replay.visit_blocks(
-        &blocks,
+    let spans: Vec<_> = replay.index.iter().collect();
+    replay.visit(
+        &spans,
         &selected,
-        |_, _, decoded| {
+        |_, decoded| {
             if let TableView::Complete(rows) | TableView::Truncated { rows, .. } =
                 &*decoded.tables[TableId::NavalResultSources.index()]
             {
@@ -486,16 +483,16 @@ fn naval_result_sequence(replay: &Replay) -> io::Result<u64> {
     Ok(maximum)
 }
 
-fn event_ledger_sequences(replay: &Replay) -> io::Result<[Option<u64>; 4]> {
+fn event_ledger_sequences(replay: &Recorded) -> io::Result<[Option<u64>; 4]> {
     use replay_data::rows::tables;
     use replay_frame::frame::TableView;
     let selected = EVENT_LEDGERS;
     let mut maximum = [None; 4];
-    let blocks: Vec<_> = replay.index.iter().collect();
-    replay.visit_blocks(
-        &blocks,
+    let spans: Vec<_> = replay.index.iter().collect();
+    replay.visit(
+        &spans,
         &selected,
-        |_, _, decoded| {
+        |_, decoded| {
             for (index, table) in selected.into_iter().enumerate() {
                 let rows = match &*decoded.tables[table.index()] {
                     TableView::Complete(rows) | TableView::Truncated { rows, .. } => rows,
@@ -547,7 +544,7 @@ fn merge_event_counts(
     into.rejected = into.rejected.max(counts.rejected);
 }
 fn event_feed_history(
-    replay: &Replay,
+    replay: &Recorded,
 ) -> io::Result<(
     Option<u64>,
     Option<u64>,
@@ -559,11 +556,11 @@ fn event_feed_history(
     let mut maximum = None;
     let mut generation = None;
     let mut counts = replay_data::event_feed_rows::EventFeedCounts::default();
-    let blocks: Vec<_> = replay.index.iter().collect();
-    replay.visit_blocks(
-        &blocks,
+    let spans: Vec<_> = replay.index.iter().collect();
+    replay.visit(
+        &spans,
         &selected,
-        |_, _, decoded| {
+        |_, decoded| {
             if let TableView::Complete(rows) | TableView::Truncated { rows, .. } =
                 &*decoded.tables[TableId::EventFeedHistory.index()]
             {

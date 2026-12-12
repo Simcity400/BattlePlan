@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 66850f7edd607fb5e151b7cc1b0ea05a3dd8047ee4b1d0d2cebf660fc65f86ce # shrinks to value = Fixed { units: 1701411834604692317316873037158841058, scale: 0 }, format = Number(NumberFormat { decimals: 0, fixed: false, signed: false, percent: Fraction, unit: None })
+cc 5c0fe81bcea88bf941b9557396d133c3f8cbaafa5896dc3919864a6b0045cfda # shrinks to value = Fixed { units: -1, scale: 0 }, format = Amount

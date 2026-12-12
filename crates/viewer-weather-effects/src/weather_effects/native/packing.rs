@@ -1,5 +1,5 @@
 use super::{InstanceRing, PacketUpload, gpu};
-use eframe::wgpu;
+use wgpu;
 use std::{ops::Range, sync::Arc};
 
 struct CopySpan {

@@ -8,7 +8,9 @@ use engine_executable::executable_tables::commands::{self, Target, Token};
 use engine_native_memory::{Memory, cpdx_array::Array, memory::LiveMemory, read};
 use engine_native::cgame_state;
 use engine_native_air::command_inputs as native;
-use replay_recording::command_packet::{Actor, Batch, Category, Event, Kind, Origin, Span};
+use replay_recording::command_packet::{
+    Actor, Batch, Category, ClockAction, Control, Event, Kind, Origin, SPEEDS, Span,
+};
 use std::{
     borrow::Cow,
     cell::UnsafeCell,
@@ -44,6 +46,8 @@ struct Entry {
     origin: u8,
     target_present: bool,
     paused: bool,
+    speed: i32,
+    control: u8,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -55,7 +59,6 @@ struct ActorEntry {
     country: u32,
     since_qpc: u64,
     at_qpc: u64,
-    user_len: usize,
     name_len: usize,
     tag_len: usize,
 }
@@ -109,6 +112,28 @@ struct Descriptor {
     target: Target,
     roster: bool,
     remove_player: bool,
+    clock: Option<Clock>,
+}
+
+#[derive(Clone, Copy)]
+struct Clock {
+    control: Control,
+    step: classes::Step,
+}
+
+#[derive(Clone, Copy)]
+struct Claim {
+    order: u64,
+    actor: u64,
+    player: i32,
+    kind: u32,
+    clock: Clock,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Shift {
+    paused: bool,
+    speed: Option<classes::Step>,
 }
 
 impl Descriptor {
@@ -127,6 +152,8 @@ struct Producer {
     active: bool,
     hour: i32,
     paused: bool,
+    speed: i32,
+    pending: Option<Claim>,
     dirty: bool,
     roster: (usize, u32),
     players: Vec<CachedPlayer>,
@@ -226,6 +253,10 @@ impl Live {
                 target: native.target,
                 roster: classes::ROSTER.contains(&name),
                 remove_player: name == classes::REMOVE_PLAYER,
+                clock: classes::CLOCK
+                    .iter()
+                    .find(|&&(class, ..)| class == name)
+                    .map(|&(_, control, step)| Clock { control, step }),
             });
             let token = match native.token {
                 Token::Constant(value) => value,
@@ -271,10 +302,9 @@ impl Live {
                         .map_err(io::Error::other)?;
                     names = names.max(
                         player
-                            .user
-                            .len
-                            .checked_add(player.name.len)
-                            .and_then(|len| len.checked_add(tag.map_or(0, |tag| tag.len)))
+                            .name
+                            .map_or(0, |name| name.len)
+                            .checked_add(tag.map_or(0, |tag| tag.len))
                             .ok_or_else(engine_allocation::oom)?,
                     );
                 }
@@ -306,6 +336,8 @@ impl Live {
                 active: false,
                 hour: 0,
                 paused: false,
+                speed: 0,
+                pending: None,
                 dirty: true,
                 roster: (0, 0),
                 previous_players: engine_allocation::copy_vec(&players)?,
@@ -502,15 +534,10 @@ impl Live {
                     } else {
                         previous_actor
                     };
-                    let needed = player
-                        .user
-                        .len
-                        .checked_add(player.name.len)
-                        .ok_or("command player text overflow")?;
+                    let text_len = player.name.map_or(0, |name| name.len);
                     let tag =
                         native::country_tag(memory, self.base, producer.state, player.country)?;
-                    let text_len = needed;
-                    let needed = needed
+                    let needed = text_len
                         .checked_add(tag.map_or(0, |tag| tag.len))
                         .ok_or("command country tag length overflow")?;
                     self.name_demand.fetch_max(needed, Ordering::Relaxed);
@@ -520,10 +547,9 @@ impl Live {
                         .ok_or("command player allocation failed")?;
                     let bytes =
                         unsafe { std::slice::from_raw_parts_mut(reservation.bytes(), needed) };
-                    player.user.copy(memory, &mut bytes[..player.user.len])?;
-                    player
-                        .name
-                        .copy(memory, &mut bytes[player.user.len..text_len])?;
+                    if let Some(name) = player.name {
+                        name.copy(memory, &mut bytes[..text_len])?;
+                    }
                     if let Some(tag) = tag {
                         tag.copy(memory, &mut bytes[text_len..])?;
                     }
@@ -535,8 +561,7 @@ impl Live {
                         country: player.country,
                         since_qpc: since,
                         at_qpc: time,
-                        user_len: player.user.len,
-                        name_len: player.name.len,
+                        name_len: text_len,
                         tag_len: tag.map_or(0, |tag| tag.len),
                     }));
                     *slot = CachedPlayer {
@@ -600,7 +625,7 @@ impl Live {
         session: usize,
         time: u64,
         order: u64,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Shift, &'static str> {
         let paused = if world == 0 {
             None
         } else if let Some(paused) = native::paused(memory, self.base)? {
@@ -643,20 +668,31 @@ impl Live {
             if producer.active {
                 let hour = read(memory, producer.state + cgame_state::CURRENT_HOUR)
                     .ok_or("command hour unreadable")?;
-                if hour != producer.hour || paused != producer.paused {
+                let speed = speed(memory, producer.state)?;
+                let shift = Shift {
+                    paused: paused != producer.paused,
+                    speed: (speed != producer.speed).then_some(if speed > producer.speed {
+                        classes::Step::Up
+                    } else {
+                        classes::Step::Down
+                    }),
+                };
+                if hour != producer.hour || shift.paused || shift.speed.is_some() {
                     self.publish(Entry {
                         order,
                         world,
                         qpc: time,
                         hour,
                         paused,
+                        speed,
                         code: 5,
                         ..Entry::default()
                     })?;
                     producer.hour = hour;
                     producer.paused = paused;
+                    producer.speed = speed;
                 }
-                return Ok(());
+                return Ok(shift);
             }
             let state = engine_sites::at(self.base, cgame_state::SINGLETON_RVA)
                 .and_then(|at| read::<u64>(memory, at))
@@ -677,6 +713,7 @@ impl Live {
                     .ok_or("command phase load signal unreadable")?,
                 qpc: time,
             };
+            let speed = speed(memory, state)?;
             let metadata = self.metadata().reserve().ok_or(WORLD_CONTEXT_ALLOCATION)?;
             let event = self.events().reserve().ok_or(EVENT_ALLOCATION)?;
             metadata.publish(Metadata::World {
@@ -691,6 +728,7 @@ impl Live {
                 code: 1,
                 hour: context.hour,
                 paused,
+                speed,
                 ..Entry::default()
             });
             producer.players.fill(CachedPlayer::default());
@@ -701,8 +739,55 @@ impl Live {
             producer.state = state;
             producer.hour = context.hour;
             producer.paused = paused;
+            producer.speed = speed;
+            producer.pending = None;
             producer.active = true;
         }
+        Ok(Shift::default())
+    }
+
+    fn claim(
+        &self,
+        producer: &mut Producer,
+        shift: Shift,
+        command: Option<Claim>,
+        order: u64,
+        time: u64,
+    ) -> Result<(), &'static str> {
+        let pending = producer
+            .pending
+            .take()
+            .filter(|claim| claim.order.checked_add(1) == Some(order));
+        let mut spent = false;
+        for (control, change) in [
+            (Control::Pause, shift.paused.then_some(classes::Step::Any)),
+            (Control::Speed, shift.speed),
+        ] {
+            let Some(change) = change else {
+                continue;
+            };
+            let fits = |claim: Option<Claim>| {
+                claim.filter(|claim| {
+                    claim.clock.control == control && claim.clock.step.fits(change)
+                })
+            };
+            spent |= fits(command).is_some();
+            let ((Some(by), None) | (None, Some(by))) = (fits(pending), fits(command)) else {
+                continue;
+            };
+            self.publish(Entry {
+                order,
+                world: producer.world,
+                qpc: time,
+                actor: by.actor,
+                player: by.player,
+                kind: by.kind,
+                control: control as u8,
+                code: 6,
+                ..Entry::default()
+            })?;
+        }
+        producer.pending = command.filter(|_| !spent);
         Ok(())
     }
 
@@ -744,7 +829,8 @@ impl Live {
             _ if producer.active => producer.session,
             _ => return Ok(()),
         };
-        self.mode(memory, producer, world, session, time, order)?;
+        let shift = self.mode(memory, producer, world, session, time, order)?;
+        let mut clock = None;
         let command = match site {
             1 => Some(
                 read::<u64>(memory, registers.rsi).ok_or("accepted command pointer unreadable")?
@@ -790,6 +876,25 @@ impl Live {
                         }
                     }
                 }
+                if let Some(kind) = kind
+                    && let Some(control) = kind.clock
+                {
+                    let roster_ready = match self.roster(memory, producer, order, time) {
+                        Ok(()) => true,
+                        Err(reason) => {
+                            self.fail(reason);
+                            false
+                        }
+                    };
+                    let found = cached(&producer.players, header.player, roster_ready);
+                    clock = Some(Claim {
+                        order,
+                        actor: found.actor,
+                        player: header.player,
+                        kind: kind.id,
+                        clock: control,
+                    });
+                }
                 if kind.is_none_or(Descriptor::captured) {
                     let roster_ready = match self.roster(memory, producer, order, time) {
                         Ok(()) => true,
@@ -798,21 +903,7 @@ impl Live {
                             false
                         }
                     };
-                    let mut found = CachedPlayer::default();
-                    let mut index = hash(header.player as u32 as u64, producer.players.len());
-                    for _ in 0..producer.players.len() {
-                        let player = producer.players[index];
-                        if player.actor == 0 {
-                            break;
-                        }
-                        if player.key == header.player {
-                            if roster_ready && player.seen {
-                                found = player;
-                            }
-                            break;
-                        }
-                        index = (index + 1) & (producer.players.len() - 1);
-                    }
+                    let found = cached(&producer.players, header.player, roster_ready);
                     let resolution = native::target(
                         memory,
                         self.base,
@@ -871,6 +962,9 @@ impl Live {
                     }
                 }
             }
+            self.claim(producer, shift, clock, order, time)?;
+        } else {
+            producer.pending = None;
         }
         self.closed_qpc.store(time, Ordering::Relaxed);
         self.closed_order.store(order, Ordering::Relaxed);
@@ -884,6 +978,41 @@ impl Live {
 
 fn hash(key: u64, slots: usize) -> usize {
     collector_primitives::table_hash::slot(key, slots)
+}
+
+fn cached(players: &[CachedPlayer], key: i32, roster_ready: bool) -> CachedPlayer {
+    let mut index = hash(key as u32 as u64, players.len());
+    for _ in 0..players.len() {
+        let player = players[index];
+        if player.actor == 0 {
+            break;
+        }
+        if player.key == key {
+            return if roster_ready && player.seen {
+                player
+            } else {
+                CachedPlayer::default()
+            };
+        }
+        index = (index + 1) & (players.len() - 1);
+    }
+    CachedPlayer::default()
+}
+
+fn speed(memory: &impl Memory, state: usize) -> Result<i32, &'static str> {
+    read::<i32>(
+        memory,
+        state
+            .checked_add(cgame_state::SPEED)
+            .ok_or("command game speed unreadable")?,
+    )
+    .ok_or("command game speed unreadable")
+    .and_then(|speed| {
+        SPEEDS
+            .contains(&speed)
+            .then_some(speed)
+            .ok_or("command game speed out of range")
+    })
 }
 
 unsafe extern "system-unwind" fn observe(registers: &Registers, site: usize) {
@@ -986,8 +1115,7 @@ pub struct Drain {
 }
 
 fn copy_actor(entry: ActorEntry, bytes: &[u8]) -> io::Result<Actor> {
-    let user_end = entry.user_len;
-    let name_end = user_end + entry.name_len;
+    let name_end = entry.name_len;
     let tag_end = name_end + entry.tag_len;
     Ok(Actor {
         id: entry.actor,
@@ -995,8 +1123,7 @@ fn copy_actor(entry: ActorEntry, bytes: &[u8]) -> io::Result<Actor> {
         country: entry.country,
         since_qpc: entry.since_qpc,
         at_qpc: entry.at_qpc,
-        user: engine_allocation::copy_vec(&bytes[..user_end])?,
-        name: engine_allocation::copy_vec(&bytes[user_end..name_end])?,
+        name: engine_allocation::copy_vec(&bytes[..name_end])?,
         tag: engine_allocation::copy_vec(&bytes[name_end..tag_end])?,
     })
 }
@@ -1190,11 +1317,8 @@ impl Drain {
                 old.player == entry.player
                     && old.country == entry.country
                     && old.since_qpc == entry.since_qpc
-                    && old.user == bytes[..entry.user_len]
-                    && old.name == bytes[entry.user_len..entry.user_len + entry.name_len]
-                    && old.tag
-                        == bytes[entry.user_len + entry.name_len
-                            ..entry.user_len + entry.name_len + entry.tag_len]
+                    && old.name == bytes[..entry.name_len]
+                    && old.tag == bytes[entry.name_len..entry.name_len + entry.tag_len]
             }) {
                 continue;
             }
@@ -1256,6 +1380,7 @@ impl Drain {
                         complete: true,
                         hour: entry.hour,
                         paused: entry.paused,
+                        speed: Some(entry.speed),
                     });
                     let previous = match staged_windows.get_mut(&entry.world) {
                         Some(slot) => std::mem::replace(slot, next),
@@ -1274,6 +1399,20 @@ impl Drain {
                             ..previous
                         });
                     }
+                }
+                6 => {
+                    engine_allocation::reserve(&mut group.batch.clock, 1)?;
+                    group.batch.clock.push(ClockAction {
+                        qpc: entry.qpc,
+                        control: if entry.control == Control::Speed as u8 {
+                            Control::Speed
+                        } else {
+                            Control::Pause
+                        },
+                        actor: entry.actor,
+                        player: entry.player,
+                        kind: entry.kind,
+                    });
                 }
                 _ => {
                     engine_allocation::reserve(&mut group.batch.events, 1)?;
@@ -1680,7 +1819,6 @@ impl Drop for Hooks {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests {
-    use engine_native_politics::chuman;
     use super::*;
     use std::collections::BTreeMap;
     fn live() -> Live {
@@ -1695,6 +1833,8 @@ pub mod tests {
             metadata: UnsafeCell::new(SharedLane::new(4, 8).unwrap()),
             producer: UnsafeCell::new(Producer {
                 paused: false,
+                speed: 0,
+                pending: None,
                 hour: 0,
                 world: 1,
                 session: 1,
@@ -1783,7 +1923,7 @@ pub mod tests {
         order: u64,
     ) -> Result<(), &'static str> {
         let producer = unsafe { &mut *live.producer.get() };
-        let result = live.mode(memory, producer, world, 0x1000, time, order);
+        let result = live.mode(memory, producer, world, 0x1000, time, order).map(|_| ());
         if let Err(reason) = result {
             live.fail(reason);
         }
@@ -1810,6 +1950,7 @@ pub mod tests {
                 target: Target::Unknown,
                 roster: false,
                 remove_player: false,
+                clock: None,
             });
         }
         let mut memory = Fixture::new();
@@ -2512,6 +2653,7 @@ pub mod tests {
     #[test]
     fn a_roster_past_the_prepared_lanes_and_tables_commits_every_player_whole() {
         use engine_native_memory::msvc_string;
+        use engine_native_politics::chuman;
         let live = live();
         unsafe {
             (*live.producer.get()).active = false;
@@ -2521,22 +2663,25 @@ pub mod tests {
         let count = 12;
         let texts: Vec<(String, String)> = (0..count)
             .map(|index| {
-                if index % 2 == 0 {
+                if index == 0 {
+                    ("same".to_owned(), "same".to_owned())
+                } else if index % 2 == 0 {
                     (format!("u{index}"), format!("p{index}"))
                 } else {
                     (
-                        format!("user-name-{index:02}"),
+                        format!("account-name-{index:02}"),
                         format!("player-{index:02}"),
                     )
                 }
             })
             .collect();
         let mut block = vec![0_u8; count * engine_native_parts::chuman_layout::STRIDE];
-        for (index, (user, name)) in texts.iter().enumerate() {
+        const PLATFORM_USER: usize = 0x20;
+        for (index, (platform_user, name)) in texts.iter().enumerate() {
             let human = &mut block[index * engine_native_parts::chuman_layout::STRIDE..][..engine_native_parts::chuman_layout::STRIDE];
             human[..8].copy_from_slice(&(engine_native_parts::chuman_layout::VTABLE_RVA.0 as u64).to_le_bytes());
             human[chuman::PLAYER_KEY..][..4].copy_from_slice(&(index as i32 + 1).to_le_bytes());
-            for (at, text) in [(chuman::FIRST_STRING, user), (chuman::NAME, name)] {
+            for (at, text) in [(PLATFORM_USER, platform_user), (chuman::NAME, name)] {
                 let string = &mut human[at..][..msvc_string::STRIDE];
                 string[..text.len()].copy_from_slice(text.as_bytes());
                 string[msvc_string::LENGTH..][..8]
@@ -2569,18 +2714,12 @@ pub mod tests {
                 .batch
                 .actors
                 .iter()
-                .map(|actor| (actor.player, actor.user.clone(), actor.name.clone()))
+                .map(|actor| (actor.player, actor.name.clone()))
                 .collect::<Vec<_>>(),
             texts
                 .iter()
                 .enumerate()
-                .map(|(index, (user, name))| {
-                    (
-                        index as i32 + 1,
-                        user.clone().into_bytes(),
-                        name.clone().into_bytes(),
-                    )
-                })
+                .map(|(index, (account, name))| (index as i32 + 1, if account == name { Vec::new() } else { name.clone().into_bytes() }))
                 .collect::<Vec<_>>()
         );
         let producer = unsafe { &mut *live.producer.get() };
@@ -2726,6 +2865,62 @@ pub mod tests {
     }
 
     #[test]
+    fn a_pause_or_speed_change_is_joined_only_to_the_one_fitting_command_beside_it() {
+        use classes::Step;
+        let mut live = live();
+        live.producer.get_mut().active = false;
+        for (vtable, id, control, step) in [
+            (0x8000, 1, Control::Pause, Step::Any),
+            (0x8100, 2, Control::Speed, Step::Up),
+            (0x8200, 3, Control::Speed, Step::Down),
+        ] {
+            live.kinds.push(Descriptor {
+                vtable,
+                id,
+                category: Category::Session,
+                target: Target::Unknown,
+                roster: false,
+                remove_player: false,
+                clock: Some(Clock { control, step }),
+            });
+        }
+        let mut memory = Fixture::new();
+        attempt_mode(&live, &memory, 1, 100, 1).unwrap();
+        let mut at = |site: usize, time: u64, command: Option<u64>, paused: bool, speed: i32| {
+            memory.0.insert(0x5000 + native::IDLER_PAUSED, vec![u8::from(paused)]);
+            let state = memory.0.get_mut(&0x2000).unwrap();
+            state[cgame_state::SPEED..cgame_state::SPEED + 4].copy_from_slice(&speed.to_le_bytes());
+            let mut envelope = [0; 36];
+            envelope[..8].copy_from_slice(&command.unwrap_or(0x8000).to_le_bytes());
+            envelope[12..16].copy_from_slice(&4_i32.to_le_bytes());
+            memory.0.insert(0x7000, envelope.to_vec());
+            attempt_observe(&live, &memory, site, 1, time).unwrap();
+        };
+        at(2, 110, Some(0x8000), false, 0);
+        at(2, 120, Some(0x8100), false, 0);
+        at(4, 130, None, false, 1);
+        at(2, 140, Some(0x8100), false, 1);
+        at(4, 150, None, false, 1);
+        at(4, 160, None, false, 2);
+        at(2, 170, Some(0x8200), false, 3);
+        at(2, 180, Some(0x8000), false, 3);
+        at(2, 190, Some(0x8000), true, 3);
+        live.closed_qpc.store(200, Ordering::Relaxed);
+        let groups = Drain::default().take_live(&live, true).unwrap();
+        let batch = &groups[0].batch;
+        assert!(batch.events.is_empty(), "pause and speed commands never count as orders");
+        assert_eq!(
+            batch.clock.iter().map(|a| (a.qpc, a.control, a.player, a.kind)).collect::<Vec<_>>(),
+            [(110, Control::Pause, 4, 1), (130, Control::Speed, 4, 2)],
+            "joined in the command's own observation and the next; a stale, unfitting or contested command joins none"
+        );
+        assert_eq!(
+            batch.spans.iter().map(|s| (s.from_qpc, s.paused, s.speed)).collect::<Vec<_>>(),
+            [(100, true, Some(0)), (110, false, Some(0)), (130, false, Some(1)), (160, false, Some(2)), (170, false, Some(3)), (190, true, Some(3))]
+        );
+    }
+
+    #[test]
     fn paused_phase_context_and_commands_drain_before_any_hourly_snapshot() {
         let live = live();
         let producer = unsafe { &mut *live.producer.get() };
@@ -2789,7 +2984,8 @@ pub mod tests {
                 hour: 0,
                 from_qpc: 100,
                 to_qpc: 110,
-                complete: true
+                complete: true,
+                speed: Some(0),
             }]
         );
         assert!(live.events().is_drained());
@@ -2845,23 +3041,21 @@ pub mod tests {
     }
 
     #[cfg(test)]
-    fn build_actor_update_burst_live() -> (Live, Vec<(i32, u32, Vec<u8>, Vec<u8>)>, u32) {
+    fn build_actor_update_burst_live() -> (Live, Vec<(i32, u32, Vec<u8>)>, u32) {
         let live = live();
         unsafe {
             (*live.producer.get()).active = false;
         }
         attempt_mode(&live, &Fixture::new(), 1, 100, 1).unwrap();
         let initial_actors = [
-            (1_u64, 1_i32, 1_u32, b"alpha-user".as_slice(), b"alpha-name".as_slice()),
-            (2_u64, 2_i32, 2_u32, b"bravo-user".as_slice(), b"bravo-name".as_slice()),
-            (3_u64, 3_i32, 3_u32, b"charlie-user".as_slice(), b"charlie-name".as_slice()),
+            (1_u64, 1_i32, 1_u32, b"alpha-name".as_slice()),
+            (2_u64, 2_i32, 2_u32, b"bravo-name".as_slice()),
+            (3_u64, 3_i32, 3_u32, b"charlie-name".as_slice()),
         ];
-        let publish_actor = |order: u64, actor: u64, player: i32, country: u32, user: &[u8], name: &[u8]| {
-            let needed = user.len() + name.len();
-            let mut reservation = live.metadata().reserve_bytes(needed).unwrap();
-            let bytes = unsafe { std::slice::from_raw_parts_mut(reservation.bytes(), needed) };
-            bytes[..user.len()].copy_from_slice(user);
-            bytes[user.len()..].copy_from_slice(name);
+        let publish_actor = |order: u64, actor: u64, player: i32, country: u32, name: &[u8]| {
+            let mut reservation = live.metadata().reserve_bytes(name.len()).unwrap();
+            let bytes = unsafe { std::slice::from_raw_parts_mut(reservation.bytes(), name.len()) };
+            bytes.copy_from_slice(name);
             reservation.publish(Metadata::Actor(ActorEntry {
                 order,
                 world: 1,
@@ -2870,13 +3064,12 @@ pub mod tests {
                 country,
                 since_qpc: 101,
                 at_qpc: 100 + order,
-                user_len: user.len(),
                 name_len: name.len(),
                 tag_len: 0,
             }));
         };
-        for &(actor, player, country, user, name) in &initial_actors {
-            publish_actor(2, actor, player, country, user, name);
+        for &(actor, player, country, name) in &initial_actors {
+            publish_actor(2, actor, player, country, name);
         }
         live.publish(Entry {
             order: 2,
@@ -2886,7 +3079,7 @@ pub mod tests {
             ..Entry::default()
         })
         .unwrap();
-        publish_actor(3, 1, 1, 9, b"alpha-user", b"alpha-renamed");
+        publish_actor(3, 1, 1, 9, b"alpha-renamed");
         live.publish(Entry {
             order: 3,
             world: 1,
@@ -2906,10 +3099,10 @@ pub mod tests {
         })
         .unwrap();
         let expected_actors = vec![
-            (1, 1, b"alpha-user".to_vec(), b"alpha-name".to_vec()),
-            (2, 2, b"bravo-user".to_vec(), b"bravo-name".to_vec()),
-            (3, 3, b"charlie-user".to_vec(), b"charlie-name".to_vec()),
-            (1, 9, b"alpha-user".to_vec(), b"alpha-renamed".to_vec()),
+            (1, 1, b"alpha-name".to_vec()),
+            (2, 2, b"bravo-name".to_vec()),
+            (3, 3, b"charlie-name".to_vec()),
+            (1, 9, b"alpha-renamed".to_vec()),
         ];
         let burst = 2 * live.events().len() as u32 + 3;
         for sequence in 0..burst {
@@ -2965,7 +3158,6 @@ pub mod tests {
                     (
                         actor.player,
                         actor.country,
-                        actor.user.clone(),
                         actor.name.clone(),
                     )
                 })

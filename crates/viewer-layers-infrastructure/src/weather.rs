@@ -1,4 +1,4 @@
-use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Layer, Num, View};
+use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Layer, Num, UploadReceipt, View};
 use viewer_layer_core::playhead_host::mirror::{Mirror, Mirrors};
 use playhead::Step;
 use replay_columnar::manifest::Status;
@@ -121,6 +121,9 @@ impl Layer for Weather {
 
     fn viewed(&mut self, view: &View, _mirrors: &Mirrors) {
         self.view = view.camera.map(|camera| (camera, view.viewport));
+        if self.installed.is_some_and(|(_, pushed)| !pushed) {
+            self.kinds_changed = true;
+        }
     }
 
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
@@ -199,12 +202,31 @@ impl Layer for Weather {
             defines: content.map_defines,
             pose: placement.pose,
         };
-        let assets = &content.weather_effects;
+        if camera.height > content.weather_distance_cutoff && !content.weather_effects.is_ready() {
+            (self.installed, self.kinds_changed) = (self.hour.map(|hour| (hour, false)), false);
+            return Ok(());
+        }
+        let assets = content.weather_effects.try_load()?;
         let prepared = viewer_weather_effects::weather_effects::prepare(assets, field, camera, viewport);
-        let continuity = if self.installed.is_some() { viewer_runtime::presentation::Continuity::Continue } else { viewer_runtime::presentation::Continuity::Reset };
+        let continuity = if self.installed.is_some_and(|(_, pushed)| pushed) { viewer_runtime::presentation::Continuity::Continue } else { viewer_runtime::presentation::Continuity::Reset };
         drop(gpu.scene.set_prepared_weather_effects(gpu.device, gpu.queue, Arc::clone(assets), prepared, continuity)?);
         (self.installed, self.kinds_changed) = (self.hour.map(|hour| (hour, true)), false);
         Ok(())
+    }
+
+    fn upload_counted(&mut self) -> io::Result<UploadReceipt> {
+        let Some(_field) = self.staged.take() else {
+            return Ok(UploadReceipt { carried: !self.uploaded(), ..UploadReceipt::default() });
+        };
+        let active = self.kinds.iter().filter(|&&kind| kind != NONE).count() as u64;
+        (self.installed, self.kinds_changed) = (self.hour.map(|hour| (hour, true)), false);
+        Ok(UploadReceipt {
+            uploads: 1,
+            bytes: active * 16,
+            draws: 1,
+            instances: active,
+            carried: !self.uploaded(),
+        })
     }
 
     fn uploaded(&self) -> bool {
@@ -223,3 +245,6 @@ impl Layer for Weather {
         self
     }
 }
+
+#[cfg(test)]
+mod tests;

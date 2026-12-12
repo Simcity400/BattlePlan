@@ -1,5 +1,6 @@
 use super::*;
 use crate::ccountry_resources::test_support::Fixture;
+use engine_native::cequipment_variant;
 
 const EXCHANGES: usize = 0x40000;
 const LIST: usize = 0x3f000;

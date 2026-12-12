@@ -782,7 +782,7 @@ fn nested_scope_parse_replays_country_classification_failure_on_cold_and_warm_re
                 missing: 1,
             };
         }
-        with_world(&f, "", Ok(&roles), |world| {
+        with_world_declaring(&f, Ok(&roles), &["GER", "SOV", "FRA"], |world| {
             let eval = Evaluator::new(world, None);
             let scopes = Scopes::of(Scope::Country(1));
             let callback = items(

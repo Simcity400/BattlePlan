@@ -270,6 +270,24 @@ fn railway_speed_rebuilds_current_graph_first_matches_and_zero_average_presence(
 }
 
 #[test]
+fn postern_railway_speed_uses_the_new_stat_key_and_shifted_variant_bonuses() {
+    let mut fixture = Fixture::new(999_999);
+    fixture.put(VARIANT + 0x3f0, 0_u64.to_le_bytes());
+    fixture.put(VARIANT + 0x3f8, (DEFINITION as u64).to_le_bytes());
+    fixture.put(DEFINITION + TYPE_STATS + 63 * 8, 100_000_i64.to_le_bytes());
+    fixture.vtable(VARIANT + 0x498, MIO_VTABLE_RVA);
+    fixture.values(VARIANT + 0x4a0, &[(MAXIMUM_SPEED_TOKEN, 30_000)]);
+    let bonus = fixture.bonus(900_000);
+    fixture.values(bonus + 0x40, &[(62, 900_000), (63, 20_000)]);
+    fixture.direct(&[bonus]);
+    let module = fixture.module(900_000, None, 0);
+    fixture.values(module + 0x128 + 16, &[(62, 900_000), (63, 10_000)]);
+    engine_sites::with_postern_1_20_2(|| {
+        assert_eq!(speed(&fixture.memory(), Buffer::Count), Ok(165_000));
+    });
+}
+
+#[test]
 fn railway_speed_empty_sources_skip_country_resolution_and_keep_negative_zero() {
     for value in [-123_457_i64, 0, 100_000] {
         let fixture = Fixture::new(value);

@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d22fa5ba7eb395cd0c8de2030b81e51203092f798dfd2ebdae377e35abfb6a9e # shrinks to s = Spec { covered: 1, lines: [[]] }
+cc 73177e2a70cb515b88852075024cbfb974388527d3e276b7e14ae15ff6a03958 # shrinks to s = Spec { covered: 1181, lines: [[(41, Value(0, 0)), (98, Value(0, 0)), (471, Value(0, 0)), (844, Value(0, 0)), (1155, Pending)], [(0, Partial(0))]] }, cut = 0, drop = false
+cc e815acde59e087b88416467cdfcd2e577696b66ce3e236451d2372cbc5e4a8de # shrinks to s = Spec { covered: 2171, lines: [[(0, NotApplicable), (127, Value(0, 0)), (603, Partial(0))], [(0, NotRecorded)]] }, stride = 1
+cc 51cafe260bcc4515198daf152c8ae7f867c8f92eb7e1f131962e8434c9f1a35b # shrinks to s = Spec { covered: 458, lines: [[(36, NotRecorded), (442, NotApplicable)], [(424, Partial(0))]] }, stride = 41
+cc e66164f7f9df3c86a1b45b24069b287b9a54aab3739f54b8575235a81d1ef0a3 # shrinks to s = Spec { covered: 6796, lines: [[]] }, shift = 1, first_pick = 1021865882, edge_pick = 1078903340

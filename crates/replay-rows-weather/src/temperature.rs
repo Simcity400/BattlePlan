@@ -782,10 +782,7 @@ impl Memo {
             _ => return Err("WeatherProvinces temperature pass not recorded".into()),
         };
         let Some(recorded) = pass.witness.get() else {
-            return Err(format!(
-                "this recording predates the province temperature witness (format {}): no derived temperature can be certified",
-                replay_rows::rows::compatibility::PROVINCE_WITNESS_FORMAT
-            ));
+            return Err("the temperature pass carries no witness: no derived temperature can be certified".into());
         };
         if i64::from(hour) - i64::from(pass.anchor) != pass.hours.len() as i64 {
             return Err(format!(

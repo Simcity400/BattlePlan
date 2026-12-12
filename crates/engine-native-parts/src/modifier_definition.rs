@@ -29,22 +29,29 @@ pub const TRADE_FEATURE_FLAGS_RVA: Rva = Rva(0x033d_d698);
 
 #[derive(Default)]
 pub struct DefinitionMemo {
-    entries: std::cell::RefCell<Vec<(u32, Option<u32>)>>,
+    entries: std::sync::RwLock<Vec<(u32, Option<u32>)>>,
 }
 
 impl DefinitionMemo {
     pub fn try_with_capacity(keys: usize) -> std::io::Result<Self> {
         Ok(Self {
-            entries: std::cell::RefCell::new(engine_allocation::vec(keys)?),
+            entries: std::sync::RwLock::new(engine_allocation::vec(keys)?),
         })
     }
 
     pub fn clear(&self) {
-        self.entries.borrow_mut().clear();
+        self.entries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
     }
 
     pub fn allocated_bytes(&self) -> usize {
-        self.entries.borrow().capacity() * size_of::<(u32, Option<u32>)>()
+        self.entries
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .capacity()
+            * size_of::<(u32, Option<u32>)>()
     }
 
     fn flags(
@@ -53,15 +60,20 @@ impl DefinitionMemo {
         base: usize,
         key: u32,
     ) -> Result<Option<u32>, &'static str> {
-        if let Ok(index) = self
-            .entries
-            .borrow()
-            .binary_search_by_key(&key, |&(k, _)| k)
         {
-            return Ok(self.entries.borrow()[index].1);
+            let entries = self
+                .entries
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Ok(index) = entries.binary_search_by_key(&key, |&(k, _)| k) {
+                return Ok(entries[index].1);
+            }
         }
         let flags = read_flags(memory, base, key)?;
-        let mut entries = self.entries.borrow_mut();
+        let mut entries = self
+            .entries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match entries.binary_search_by_key(&key, |&(k, _)| k) {
             Ok(index) => Ok(entries[index].1),
             Err(index) => {

@@ -72,6 +72,7 @@ pub struct AirBasesJob {
     pub(super) reached: Reached,
     pub segments: Vec<HeldSegment>,
     pub registration_work: collector_observers::air_base_carry_changes::Work,
+    pub(super) shards: Vec<AirBasesShard>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,13 +238,15 @@ impl AirBasesJob {
 
     pub(super) fn update_capacity_charge(&mut self) {
         use collector_primitives::raw_memory::{Capacity, vector_bytes};
+        let shard_bytes: u64 = self.shards.iter().map(AirBasesShard::allocated_bytes).sum();
         self.capacity_charge.set(Capacity {
             auxiliary_vectors: vector_bytes(&self.census)
                 + self.roster.allocated_bytes() as u64
                 + vector_bytes(&self.seen_links)
                 + vector_bytes(&self.seen_link_index)
                 + self.carrier.bytes()
-                + self.state_fuel.bytes(),
+                + self.state_fuel.bytes()
+                + shard_bytes,
             ..Default::default()
         });
     }
@@ -1126,6 +1129,8 @@ fn copy_air_aces_roster(
     let Some(expected) = engine_sites::at(base, cace::VTABLE_RVA).map(|v| v as u64) else {
         return false;
     };
+    let mut ace_cache: std::collections::HashMap<(usize, usize), usize> =
+        std::collections::HashMap::new();
     let mut pointers = [0usize; ACE_BATCH];
     let mut first = 0u32;
     while first < roster.count {
@@ -1219,6 +1224,7 @@ fn copy_air_aces_roster(
                     alive,
                     portrait,
                     selected,
+                    &mut ace_cache,
                 ) {
                     return false;
                 }
@@ -1250,6 +1256,7 @@ fn copy_air_ace_tail(
     alive: usize,
     batched_portrait: Option<usize>,
     batched_selected: Option<usize>,
+    ace_cache: &mut std::collections::HashMap<(usize, usize), usize>,
 ) -> bool {
     if log.bytes[alive] == 0
         && bspan(
@@ -1293,15 +1300,17 @@ fn copy_air_ace_tail(
     if let Some(selected) = selected {
         let definition = bases_pool_u64(log, selected) as usize;
         if definition != 0
-            && let Some(head) = bspan(
-                log,
-                memory,
-                definition.checked_add(cace::TYPE_NAME),
-                32,
-                AIR_ACES_MASK,
-            )
+            && let Some(addr) = definition.checked_add(cace::TYPE_NAME)
         {
-            copy_ace_name(log, memory, head);
+            if !ace_cache.contains_key(&(addr, 32))
+                && let Some(head) = bspan(log, memory, Some(addr), 32, AIR_ACES_MASK)
+            {
+                let _ = engine_allocation::advisory(|| {
+                    engine_allocation::reserve_map(ace_cache, 1)
+                })
+                .map(|()| ace_cache.insert((addr, 32), head));
+                copy_ace_name(log, memory, head);
+            }
         }
     }
     if let Some(portrait) = portrait {
@@ -1310,6 +1319,7 @@ fn copy_air_ace_tail(
         let staged = AcePresentationMemory {
             memory,
             log: std::cell::RefCell::new(log),
+            cache: std::cell::RefCell::new(ace_cache),
         };
         if let Ok(names) = cace::portrait_sources(
             &staged,
@@ -1324,8 +1334,18 @@ fn copy_air_ace_tail(
         ) {
             for name in names.into_iter().flatten() {
                 if let Some((address, len)) = name.heap_payload() {
-                    let mut log = staged.log.borrow_mut();
-                    bspan(&mut log, memory, Some(address), len, AIR_ACES_MASK);
+                    let mut cache = staged.cache.borrow_mut();
+                    if !cache.contains_key(&(address, len)) {
+                        let mut log = staged.log.borrow_mut();
+                        if let Some(start) =
+                            bspan(&mut log, memory, Some(address), len, AIR_ACES_MASK)
+                        {
+                            let _ = engine_allocation::advisory(|| {
+                                engine_allocation::reserve_map(&mut cache, 1)
+                            })
+                            .map(|()| cache.insert((address, len), start));
+                        }
+                    }
                 }
             }
         }
@@ -1336,20 +1356,30 @@ fn copy_air_ace_tail(
 struct AcePresentationMemory<'a, M> {
     memory: &'a M,
     log: std::cell::RefCell<&'a mut RawLog<AIR_BASES_N>>,
+    cache: std::cell::RefCell<&'a mut std::collections::HashMap<(usize, usize), usize>>,
 }
 impl<M: Memory> Memory for AcePresentationMemory<'_, M> {
     fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+        let len = destination.len();
+        if let Some(&start) = self.cache.borrow().get(&(address, len)) {
+            let log = self.log.borrow();
+            destination.copy_from_slice(&log.bytes[start..start + len]);
+            return true;
+        }
         let mut log = self.log.borrow_mut();
         let Some(start) = bspan(
             &mut log,
             self.memory,
             Some(address),
-            destination.len(),
+            len,
             AIR_ACES_MASK,
         ) else {
             return false;
         };
-        destination.copy_from_slice(&log.bytes[start..start + destination.len()]);
+        let mut cache = self.cache.borrow_mut();
+        let _ = engine_allocation::advisory(|| engine_allocation::reserve_map(&mut cache, 1))
+            .map(|()| cache.insert((address, len), start));
+        destination.copy_from_slice(&log.bytes[start..start + len]);
         true
     }
 }
@@ -1700,6 +1730,7 @@ fn registrations(
     let started = qpc();
     carry.reached.clear();
     let Some(store) = carry.store.as_deref_mut().filter(|_| !host) else {
+        let mut _pools_name_base = true;
         let read = copy_air_base_registrations(
             log,
             memory,
@@ -1714,6 +1745,8 @@ fn registrations(
             carrier,
             slots,
             carry.reached,
+            None,
+            &mut _pools_name_base,
         );
         carry.work.note(Work::UNCARRIED, started);
         return read;
@@ -1742,6 +1775,7 @@ fn registrations(
     }
     let (spans, bytes, before) = (log.spans.len(), log.bytes.len(), *demand);
     let mut dense_snapshot = DenseSnapshot::default();
+    let mut pools_name_base = true;
     if !copy_air_base_registrations(
         log,
         memory,
@@ -1756,15 +1790,12 @@ fn registrations(
         carrier,
         slots,
         carry.reached,
+        Some(handle),
+        &mut pools_name_base,
     ) {
         carry.work.note(Work::FRESH, started);
         return false;
     }
-    let pools_name_base = carry.reached.pools.iter().all(|&pool| {
-        pool.checked_add(engine_native_parts::cair_wing_pool::AIR_BASE_REFERENCE)
-            .and_then(|at| engine_native_memory::read::<u64>(memory, at))
-            == Some(handle)
-    });
     let certificate = certificate.filter(|_| pools_name_base);
     if certificate.is_some() {
         snapshot_state_countries(log, memory, pointer, &mut dense_snapshot);
@@ -1786,8 +1817,8 @@ fn registrations(
             wings: &carry.reached.wings,
         };
         store.hold(handle, pointer, certificate, planned, &fresh);
-        if let Some(segment) = store.segment(handle) {
-            carry.segment(handle, pointer, segment, None);
+        if let Some((segment, raw)) = store.segment_with_raw(handle) {
+            carry.segment(handle, pointer, segment, Some(raw));
         }
     }
     carry.work.note(Work::FRESH, started);
@@ -1812,6 +1843,8 @@ fn copy_air_base_registrations(
     carrier: &mut Option<cair_base::CarrierCapture<'_, impl Memory>>,
     slots: &mut SlotPass<'_>,
     reached: &mut Reached,
+    expected_base_handle: Option<u64>,
+    pools_name_base: &mut bool,
 ) -> bool {
     let header = match bspan(
         log,
@@ -2018,31 +2051,160 @@ fn copy_air_base_registrations(
                     Some(start) => start,
                     None => return false,
                 };
+                let mut pool_pointers = [0_usize; REG_MIRROR_BATCH];
+                let mut valid_pools = 0_usize;
                 for index in 0..chunk {
-                    let pointer = match block_word(log, block, index) {
-                        Some(pointer) => pointer,
-                        None => return false,
+                    let Some(pointer) = block_word(log, block, index) else {
+                        break;
                     };
                     if pointer == 0 {
-                        return false;
+                        break;
                     }
-                    let pool_vtable =
-                        match bspan(log, memory, Some(pointer), 8, AIR_REGISTRATIONS_MASK) {
-                            Some(start) => start,
-                            None => return false,
-                        };
-                    let wings = match bspan(
-                        log,
+                    pool_pointers[index] = pointer;
+                    valid_pools += 1;
+                }
+                const POOL_REG_FIELDS: [engine_native_memory::memory::RecordField; 2] = [
+                    engine_native_memory::memory::RecordField {
+                        source_offset: 0,
+                        destination_offset: 0,
+                        len: 8,
+                    },
+                    engine_native_memory::memory::RecordField {
+                        source_offset: engine_native_parts::cair_wing_pool::WINGS,
+                        destination_offset: 8,
+                        len: 16,
+                    },
+                ];
+                const POOL_REG_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
+                    match engine_native_memory::memory::RecordLayout::new(&POOL_REG_FIELDS, 24) {
+                        Some(layout) => layout,
+                        None => unreachable!(),
+                    };
+                const POOL_REG_WITH_REF_FIELDS: [engine_native_memory::memory::RecordField; 3] = [
+                    engine_native_memory::memory::RecordField {
+                        source_offset: 0,
+                        destination_offset: 0,
+                        len: 8,
+                    },
+                    engine_native_memory::memory::RecordField {
+                        source_offset: engine_native_parts::cair_wing_pool::WINGS,
+                        destination_offset: 8,
+                        len: 16,
+                    },
+                    engine_native_memory::memory::RecordField {
+                        source_offset: engine_native_parts::cair_wing_pool::AIR_BASE_REFERENCE,
+                        destination_offset: 24,
+                        len: 8,
+                    },
+                ];
+                const POOL_REG_WITH_REF_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
+                    match engine_native_memory::memory::RecordLayout::new(
+                        &POOL_REG_WITH_REF_FIELDS,
+                        32,
+                    ) {
+                        Some(layout) => layout,
+                        None => unreachable!(),
+                    };
+                let mut pool_fields = [(0_usize, 0_usize, None::<usize>); REG_MIRROR_BATCH];
+                let mut complete_pools = 0_usize;
+                if valid_pools > 0 {
+                    if expected_base_handle.is_some() {
+                        if let Some((start, completed)) = log.take_records(
+                            memory,
+                            engine_native_memory::memory::RecordSources::Pointers(
+                                &pool_pointers[..valid_pools],
+                            ),
+                            &POOL_REG_WITH_REF_LAYOUT,
+                            AIR_REGISTRATIONS_MASK,
+                        ) {
+                            let full = completed / 3;
+                            for i in 0..full {
+                                let row_start = start + i * 32;
+                                pool_fields[i] = (row_start, row_start + 8, Some(row_start + 24));
+                            }
+                            complete_pools = full;
+                            if completed % 3 == 2 && full < valid_pools {
+                                let row_start = start + full * 32;
+                                pool_fields[full] = (row_start, row_start + 8, None);
+                                *pools_name_base = false;
+                                complete_pools = full + 1;
+                            }
+                        } else if !log.overflowed {
+                            for (i, &pointer) in pool_pointers[..valid_pools].iter().enumerate() {
+                                let Some(pool_vtable) =
+                                    bspan(log, memory, Some(pointer), 8, AIR_REGISTRATIONS_MASK)
+                                else {
+                                    break;
+                                };
+                                let Some(wings) = bspan(
+                                    log,
+                                    memory,
+                                    pointer.checked_add(engine_native_parts::cair_wing_pool::WINGS),
+                                    16,
+                                    AIR_REGISTRATIONS_MASK,
+                                ) else {
+                                    break;
+                                };
+                                let base_ref = pointer
+                                    .checked_add(
+                                        engine_native_parts::cair_wing_pool::AIR_BASE_REFERENCE,
+                                    )
+                                    .and_then(|at| engine_native_memory::read::<u64>(memory, at));
+                                if base_ref != expected_base_handle {
+                                    *pools_name_base = false;
+                                }
+                                pool_fields[i] = (pool_vtable, wings, None);
+                                complete_pools += 1;
+                            }
+                        }
+                    } else if let Some((start, completed)) = log.take_records(
                         memory,
-                        pointer.checked_add(engine_native_parts::cair_wing_pool::WINGS),
-                        16,
+                        engine_native_memory::memory::RecordSources::Pointers(
+                            &pool_pointers[..valid_pools],
+                        ),
+                        &POOL_REG_LAYOUT,
                         AIR_REGISTRATIONS_MASK,
                     ) {
-                        Some(start) => start,
-                        None => return false,
-                    };
+                        let full = completed / 2;
+                        for i in 0..full {
+                            let row_start = start + i * 24;
+                            pool_fields[i] = (row_start, row_start + 8, None);
+                        }
+                        complete_pools = full;
+                    } else if !log.overflowed {
+                        for (i, &pointer) in pool_pointers[..valid_pools].iter().enumerate() {
+                            let Some(pool_vtable) =
+                                bspan(log, memory, Some(pointer), 8, AIR_REGISTRATIONS_MASK)
+                            else {
+                                break;
+                            };
+                            let Some(wings) = bspan(
+                                log,
+                                memory,
+                                pointer.checked_add(engine_native_parts::cair_wing_pool::WINGS),
+                                16,
+                                AIR_REGISTRATIONS_MASK,
+                            ) else {
+                                break;
+                            };
+                            pool_fields[i] = (pool_vtable, wings, None);
+                            complete_pools += 1;
+                        }
+                    }
+                }
+                if log.overflowed {
+                    return false;
+                }
+                for index in 0..complete_pools {
+                    let pointer = pool_pointers[index];
+                    let (pool_vtable, wings, base_ref_at) = pool_fields[index];
                     if bases_pool_u64(log, pool_vtable) != expected_pool {
                         return false;
+                    }
+                    if let (Some(expected_handle), Some(at)) = (expected_base_handle, base_ref_at)
+                        && bases_pool_u64(log, at) != expected_handle
+                    {
+                        *pools_name_base = false;
                     }
                     reached.pool(pointer);
                     let mut header = [0u8; 16];
@@ -2089,25 +2251,66 @@ fn copy_air_base_registrations(
                         }
                         let mut fields = [(0usize, 0usize); REG_MIRROR_BATCH];
                         let mut complete_wings = 0;
-                        for (wing_index, &wing) in wing_pointers[..wing_chunk].iter().enumerate() {
-                            let identity =
-                                match bspan(log, memory, Some(wing), 32, AIR_REGISTRATIONS_MASK) {
+                        const WING_REG_FIELDS: [engine_native_memory::memory::RecordField; 2] = [
+                            engine_native_memory::memory::RecordField {
+                                source_offset: 0,
+                                destination_offset: 0,
+                                len: 32,
+                            },
+                            engine_native_memory::memory::RecordField {
+                                source_offset: engine_native_parts::cair_wing_layout::POOL,
+                                destination_offset: 32,
+                                len: 8,
+                            },
+                        ];
+                        const WING_REG_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
+                            match engine_native_memory::memory::RecordLayout::new(
+                                &WING_REG_FIELDS,
+                                40,
+                            ) {
+                                Some(layout) => layout,
+                                None => unreachable!(),
+                            };
+                        if let Some((start, completed)) = log.take_records(
+                            memory,
+                            engine_native_memory::memory::RecordSources::Pointers(
+                                &wing_pointers[..wing_chunk],
+                            ),
+                            &WING_REG_LAYOUT,
+                            AIR_REGISTRATIONS_MASK,
+                        ) {
+                            let full = completed / 2;
+                            let partial = completed % 2;
+                            for wing_index in 0..full {
+                                reached.wing(wing_pointers[wing_index]);
+                                let row_start = start + wing_index * 40;
+                                fields[wing_index] = (row_start, row_start + 32);
+                            }
+                            if partial > 0 && full < wing_chunk {
+                                reached.wing(wing_pointers[full]);
+                            }
+                            complete_wings = full;
+                        } else if !log.overflowed {
+                            for (wing_index, &wing) in wing_pointers[..wing_chunk].iter().enumerate() {
+                                let identity =
+                                    match bspan(log, memory, Some(wing), 32, AIR_REGISTRATIONS_MASK) {
+                                        Some(start) => start,
+                                        None => break,
+                                    };
+                                reached.wing(wing);
+                                let backlink = match bspan(
+                                    log,
+                                    memory,
+                                    wing.checked_add(engine_native_parts::cair_wing_layout::POOL),
+                                    8,
+                                    AIR_REGISTRATIONS_MASK,
+                                ) {
                                     Some(start) => start,
                                     None => break,
                                 };
-                            reached.wing(wing);
-                            let backlink = match bspan(
-                                log,
-                                memory,
-                                wing.checked_add(engine_native_parts::cair_wing_layout::POOL),
-                                8,
-                                AIR_REGISTRATIONS_MASK,
-                            ) {
-                                Some(start) => start,
-                                None => break,
-                            };
-                            fields[wing_index] = (identity, backlink);
-                            complete_wings += 1;
+                                fields[wing_index] = (identity, backlink);
+                                complete_wings += 1;
+                            }
                         }
                         if log.overflowed {
                             return false;
@@ -2138,7 +2341,7 @@ fn copy_air_base_registrations(
                         carrier.finish_pool();
                     }
                 }
-                if log.overflowed {
+                if complete_pools != chunk || log.overflowed {
                     return false;
                 }
                 pool_first += chunk as u32;
@@ -2210,6 +2413,15 @@ fn copy_air_bases_pass_with_context(
     if job.log.overflowed || !aces_active {
         return;
     }
+    copy_air_aces_pass(job, memory, base, ticks);
+}
+
+fn copy_air_aces_pass(
+    job: &mut AirBasesJob,
+    memory: &impl engine_native_memory::Memory,
+    base: usize,
+    ticks: &mut [u64; AIR_BASES_N],
+) {
     let _reads = read_accounting::table(TableId::AirAces);
     let aces_started = qpc();
     let mut ace_index = 0;
@@ -2648,6 +2860,1364 @@ fn copy_air_bases_vectors(
     carrier_bases.install(lengths, demand);
     carrier_registrations.install(lengths, demand);
     *staged_demand = demand;
+}
+
+#[derive(Clone, Copy)]
+struct StateWorkItem {
+    array: usize,
+    index: u32,
+    pointer: usize,
+    carried_row: Option<(u64, (u64, u64), cair_base::Row)>,
+}
+
+struct StateOutcome {
+    pointer: usize,
+    slot: (usize, u32),
+    handle: u64,
+    certificate: Option<(u64, u64)>,
+    row: Option<cair_base::Row>,
+    row_spans: std::ops::Range<usize>,
+    row_bytes: std::ops::Range<usize>,
+    reg_demand: [usize; 2],
+    built: Option<(
+        std::sync::Arc<super::registration_store::CarriedRaw>,
+        Vec<(u32, u32)>,
+        (u64, u64),
+    )>,
+    fuel_containers: Option<Result<Vec<super::state_fuel_inputs::Container>, &'static str>>,
+}
+
+#[derive(Default)]
+pub struct AirBasesShard {
+    base: usize,
+    game_state: usize,
+    links: Array,
+    countries_count: u32,
+    slot_run: crate::air_base_changes::SlotRun,
+    carry_run: CarryRun,
+    state_items: Vec<StateWorkItem>,
+    host_items: Vec<usize>,
+    ace_countries: Vec<(usize, u32)>,
+    log: RawLog<AIR_BASES_N>,
+    ace_log: RawLog<AIR_BASES_N>,
+    carrier_log: std::cell::RefCell<RawLog<2>>,
+    carrier_index: Vec<usize>,
+    carrier_bases: carrier::Bases,
+    carrier_registrations: carrier::Registrations,
+    carrier_scratch: carrier::Scratch,
+    seen_links: Vec<(u32, u32)>,
+    seen_link_index: Vec<usize>,
+    reached: Reached,
+    state_outcomes: Vec<StateOutcome>,
+    host_demand: [usize; 2],
+    host_census_spans: usize,
+    carrier_demand: cair_base::CarrierDemand,
+    slot_report: crate::air_base_changes::SlotReport,
+    registration_work: collector_observers::air_base_carry_changes::Work,
+    fuel_resolved: Vec<cair_base::ResolvedLink>,
+    fuel_native_bytes: u64,
+    ok: bool,
+    ace_failed: bool,
+}
+
+impl std::fmt::Debug for AirBasesShard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AirBasesShard")
+            .field("state_items", &self.state_items.len())
+            .field("host_items", &self.host_items.len())
+            .field("ace_countries", &self.ace_countries.len())
+            .field("ok", &self.ok)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AirBasesShard {
+    fn allocated_bytes(&self) -> u64 {
+        use collector_primitives::raw_memory::vector_bytes;
+        vector_bytes(&self.state_items)
+            + vector_bytes(&self.host_items)
+            + vector_bytes(&self.ace_countries)
+            + vector_bytes(&self.carrier_index)
+            + vector_bytes(&self.seen_links)
+            + vector_bytes(&self.seen_link_index)
+            + vector_bytes(&self.state_outcomes)
+    }
+
+    fn reset(
+        &mut self,
+        base: usize,
+        game_state: usize,
+        links: Array,
+        countries_count: u32,
+        slot_run: crate::air_base_changes::SlotRun,
+        carry_run: CarryRun,
+        link_capacity: usize,
+    ) {
+        self.base = base;
+        self.game_state = game_state;
+        self.links = links;
+        self.countries_count = countries_count;
+        self.slot_run = slot_run;
+        self.carry_run = carry_run;
+        self.state_items.clear();
+        self.host_items.clear();
+        self.ace_countries.clear();
+        self.log.clear();
+        self.ace_log.clear();
+        self.carrier_log.get_mut().clear();
+        self.seen_links.clear();
+        if self.seen_link_index.len() < link_capacity
+            && reserve_to(&mut self.seen_link_index, link_capacity).is_ok()
+        {
+            self.seen_link_index.resize(link_capacity, usize::MAX);
+        }
+        self.seen_link_index.fill(usize::MAX);
+        self.reached.clear();
+        self.state_outcomes.clear();
+        self.host_demand = [0; 2];
+        self.host_census_spans = 0;
+        self.carrier_demand = cair_base::CarrierDemand::default();
+        self.slot_report = Default::default();
+        self.registration_work = Default::default();
+        self.carrier_bases.reset();
+        self.carrier_registrations.reset();
+        self.fuel_native_bytes = 0;
+        self.ok = false;
+        self.ace_failed = false;
+    }
+
+    fn presize_carrier(&mut self, demand: cair_base::CarrierDemand) {
+        allocation::advisory(|| {
+            let _ = self.carrier_bases.prepare(demand);
+            let _ = self.carrier_registrations.prepare(demand);
+            let _ = self.carrier_scratch.prepare(demand);
+        });
+    }
+
+    pub fn capture<M: Memory>(&mut self, memory: &M) {
+        self.ok = true;
+        self.ace_failed = false;
+        self.capture_bases(memory);
+        if !self.ace_countries.is_empty() && !self.log.overflowed {
+            self.capture_aces(memory);
+        }
+    }
+
+    fn capture_bases<M: Memory>(&mut self, memory: &M) {
+        use collector_observers::air_base_carry_changes::Work;
+        let base = self.base;
+        let base_vtables = BaseVtables::resolve(base);
+        let changes = self.carry_run.changes;
+        let mut slots_pass = SlotPass {
+            run: self.slot_run,
+            report: &mut self.slot_report,
+        };
+        let mut no_carrier: Option<cair_base::CarrierCapture<'_, M>> = None;
+        let link_table = self.links.data..self.links.data + self.links.count as usize * 4;
+        let mut reg_alive = true;
+        if !self.state_items.is_empty() {
+            let _ = allocation::advisory(|| {
+                allocation::reserve(&mut self.state_outcomes, self.state_items.len())
+            });
+            let fuel_counted = super::state_fuel_inputs::Counted {
+                memory,
+                bytes: std::cell::Cell::new(0),
+            };
+            let fuel_countries =
+                ccountry::Reader::new(&fuel_counted, base, self.game_state).ok();
+            if let Some(countries) = fuel_countries.as_ref() {
+                let link_len = countries.arrays()[1].count as usize;
+                if self.fuel_resolved.len() < link_len {
+                    let missing = link_len - self.fuel_resolved.len();
+                    if allocation::advisory(|| allocation::reserve(&mut self.fuel_resolved, missing))
+                        .is_ok()
+                    {
+                        self.fuel_resolved.resize(link_len, None);
+                    }
+                }
+                self.fuel_resolved.fill(None);
+            }
+            let mut fuel_pool_database = cair_base::PoolDatabase::default();
+            for item in self.state_items.iter().copied() {
+                let row_span_start = self.log.spans.len();
+                let row_byte_start = self.log.bytes.len();
+                let (handle, certificate, fresh_row) = match item.carried_row {
+                    Some((handle, cert, _row)) => (handle, Some(cert), None),
+                    None => {
+                        let _reads = read_accounting::table(TableId::AirBases);
+                        let (identity_ok, handle) =
+                            base_identity(&mut self.log, memory, base_vtables, item.pointer);
+                        if !identity_ok || self.log.overflowed {
+                            self.ok = false;
+                            return;
+                        }
+                        let cert = changes.sequence(handle);
+                        let Some(row) = copy_air_base_row(
+                            &mut self.log,
+                            memory,
+                            base_vtables,
+                            item.pointer,
+                            Some(item.index),
+                            handle,
+                        ) else {
+                            self.ok = false;
+                            return;
+                        };
+                        if self.log.overflowed {
+                            self.ok = false;
+                            return;
+                        }
+                        (handle, cert, Some(row))
+                    }
+                };
+                let row_span_end = self.log.spans.len();
+                let row_byte_end = self.log.bytes.len();
+                if !reg_alive {
+                    continue;
+                }
+                let reg_started = qpc();
+                let reg_span_start = self.log.spans.len();
+                let reg_byte_start = self.log.bytes.len();
+                self.reached.clear();
+                let mut reg_demand = Some([0usize; 2]);
+                let mut dense_snapshot = DenseSnapshot::default();
+                let mut pools_name_base = true;
+                {
+                    let _reads = read_accounting::table(TableId::AirBaseRegistrations);
+                    if !copy_air_base_registrations(
+                        &mut self.log,
+                        memory,
+                        base,
+                        item.pointer,
+                        &mut dense_snapshot,
+                        &self.links,
+                        self.countries_count,
+                        &mut self.seen_links,
+                        &mut self.seen_link_index,
+                        &mut reg_demand,
+                        &mut no_carrier,
+                        &mut slots_pass,
+                        &mut self.reached,
+                        Some(handle),
+                        &mut pools_name_base,
+                    ) {
+                        self.registration_work.note(Work::FRESH, reg_started);
+                        self.ok = false;
+                        reg_alive = false;
+                        if self.log.overflowed {
+                            return;
+                        }
+                        continue;
+                    }
+                    if self.log.overflowed {
+                        self.registration_work.note(Work::FRESH, reg_started);
+                        self.ok = false;
+                        return;
+                    }
+                }
+                let certificate = certificate.filter(|_| pools_name_base);
+                if certificate.is_some() {
+                    let _reads = read_accounting::table(TableId::AirBaseRegistrations);
+                    snapshot_state_countries(
+                        &mut self.log,
+                        memory,
+                        item.pointer,
+                        &mut dense_snapshot,
+                    );
+                    if self.log.overflowed {
+                        self.registration_work.note(Work::FRESH, reg_started);
+                        self.ok = false;
+                        return;
+                    }
+                }
+                let Some(read_demand) = reg_demand else {
+                    self.registration_work.note(Work::FRESH, reg_started);
+                    self.ok = false;
+                    reg_alive = false;
+                    continue;
+                };
+                let built = if !self.reached.lost {
+                    let fresh = super::registration_store::Fresh {
+                        spans: &self.log.spans[reg_span_start..],
+                        bytes: &self.log.bytes[reg_byte_start..],
+                        start: reg_byte_start,
+                        links: &self.reached.links,
+                        demand: read_demand,
+                        link_table: link_table.clone(),
+                        containers: &self.reached.containers,
+                        wings: &self.reached.wings,
+                    };
+                    super::RegistrationStore::build_carried_raw(item.pointer, certificate, &fresh)
+                } else {
+                    None
+                };
+                let fuel_containers = if let (Some((raw, _, _)), Some(countries)) =
+                    (built.as_ref(), fuel_countries.as_ref())
+                {
+                    let link_len = countries.arrays()[1].count as usize;
+                    if self.fuel_resolved.len() >= link_len {
+                        let _reads = read_accounting::table(TableId::AirBaseRegistrations);
+                        let containers = super::state_fuel_inputs::read_carried_membership(
+                            raw,
+                            &fuel_counted,
+                            base,
+                            handle,
+                            item.pointer,
+                            countries,
+                            &mut self.fuel_resolved[..link_len],
+                            &mut fuel_pool_database,
+                        );
+                        Some(containers)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                self.registration_work.note(Work::FRESH, reg_started);
+                if allocation::advisory(|| allocation::reserve(&mut self.state_outcomes, 1)).is_err()
+                {
+                    self.ok = false;
+                    return;
+                }
+                self.state_outcomes.push(StateOutcome {
+                    pointer: item.pointer,
+                    slot: (item.array, item.index),
+                    handle,
+                    certificate,
+                    row: fresh_row,
+                    row_spans: row_span_start..row_span_end,
+                    row_bytes: row_byte_start..row_byte_end,
+                    reg_demand: read_demand,
+                    built,
+                    fuel_containers,
+                });
+            }
+            self.fuel_native_bytes = fuel_counted.bytes.get();
+        }
+        if !self.host_items.is_empty() {
+            let index = std::cell::RefCell::new(super::carrier_memory::ExactIndex::new(
+                &mut self.carrier_index,
+            ));
+            let optional =
+                super::carrier_memory::CaptureMemory::new(&self.carrier_log, memory, &index);
+            let countries = ccountry::Reader::new(&optional, base, self.game_state);
+            let mut observer = match countries.as_ref() {
+                Ok(countries) => Some(cair_base::CarrierCapture::new(
+                    &optional,
+                    base,
+                    self.game_state,
+                    countries,
+                    carrier::buffers(
+                        &mut self.carrier_bases,
+                        &mut self.carrier_registrations,
+                        &mut self.carrier_scratch,
+                    ),
+                )),
+                Err(reason) => {
+                    self.carrier_demand.failure = Some(*reason);
+                    self.ok = false;
+                    return;
+                }
+            };
+            let mut host_demand = Some([0usize; 2]);
+            for &pointer in &self.host_items {
+                let from_spans = self.log.spans.len();
+                let _handle = {
+                    let _reads = read_accounting::table(TableId::AirBases);
+                    let (identity_ok, handle) =
+                        base_identity(&mut self.log, memory, base_vtables, pointer);
+                    if !identity_ok || self.log.overflowed {
+                        self.ok = false;
+                        return;
+                    }
+                    if let Some(carrier) = observer.as_mut() {
+                        carrier.begin_base(pointer, handle, true);
+                    }
+                    optional.set_mask(1);
+                    let Some(source) = copy_air_base_row(
+                        &mut self.log,
+                        memory,
+                        base_vtables,
+                        pointer,
+                        None,
+                        handle,
+                    ) else {
+                        self.ok = false;
+                        return;
+                    };
+                    if let Some(carrier) = observer.as_mut() {
+                        carrier.authenticated_base(source);
+                    }
+                    self.host_census_spans += self.log.spans.len() - from_spans;
+                    handle
+                };
+                if !reg_alive {
+                    if let Some(carrier) = observer.as_mut() {
+                        carrier.finish_base(false);
+                    }
+                    continue;
+                }
+                let reg_started = qpc();
+                self.reached.clear();
+                optional.set_mask(2);
+                let reg_ok = {
+                    let _reads = read_accounting::table(TableId::AirBaseRegistrations);
+                    let mut _pools_name_base = true;
+                    copy_air_base_registrations(
+                        &mut self.log,
+                        memory,
+                        base,
+                        pointer,
+                        &mut DenseSnapshot::default(),
+                        &self.links,
+                        self.countries_count,
+                        &mut self.seen_links,
+                        &mut self.seen_link_index,
+                        &mut host_demand,
+                        &mut observer,
+                        &mut slots_pass,
+                        &mut self.reached,
+                        None,
+                        &mut _pools_name_base,
+                    )
+                };
+                self.registration_work.note(Work::UNCARRIED, reg_started);
+                optional.set_mask(1);
+                if let Some(carrier) = observer.as_mut() {
+                    carrier.finish_base(reg_ok);
+                }
+                if !reg_ok {
+                    self.ok = false;
+                    reg_alive = false;
+                    if self.log.overflowed {
+                        return;
+                    }
+                    continue;
+                }
+                if self.log.overflowed {
+                    self.ok = false;
+                    return;
+                }
+            }
+            if let Some(carrier) = observer.as_mut() {
+                carrier.finish_walk();
+                self.carrier_demand = carrier.demand();
+            }
+            match host_demand {
+                Some(d) => self.host_demand = d,
+                None => {
+                    self.ok = false;
+                    return;
+                }
+            }
+        }
+    }
+
+    fn capture_aces<M: Memory>(&mut self, memory: &M) {
+        let base = self.base;
+        let _reads = read_accounting::table(TableId::AirAces);
+        let mut ace_index = 0;
+        let mut country_ptrs = [0usize; ACE_BATCH];
+        while ace_index < self.ace_countries.len() {
+            let chunk = (self.ace_countries.len() - ace_index).min(ACE_BATCH);
+            for (dst, &(pointer, _)) in country_ptrs[..chunk]
+                .iter_mut()
+                .zip(&self.ace_countries[ace_index..ace_index + chunk])
+            {
+                *dst = pointer;
+            }
+            let Some((hdr_start, completed)) = self.ace_log.take_records(
+                memory,
+                engine_native_memory::memory::RecordSources::Pointers(&country_ptrs[..chunk]),
+                &COUNTRY_ACES_LAYOUT,
+                AIR_ACES_MASK,
+            ) else {
+                self.ace_failed = true;
+                break;
+            };
+            if self.ace_log.overflowed {
+                self.ace_failed = true;
+                break;
+            }
+            let mut failed = completed < chunk;
+            for i in 0..completed {
+                let (pointer, slot) = self.ace_countries[ace_index + i];
+                let mut raw = [0u8; 16];
+                raw.copy_from_slice(
+                    &self.ace_log.bytes[hdr_start + i * 16..hdr_start + i * 16 + 16],
+                );
+                let Some(roster) = Array::from_header(raw, 8) else {
+                    failed = true;
+                    break;
+                };
+                if !copy_air_aces_roster(&mut self.ace_log, memory, base, pointer, slot, &roster)
+                    || self.ace_log.overflowed
+                {
+                    failed = true;
+                    break;
+                }
+            }
+            if failed {
+                self.ace_failed = true;
+                break;
+            }
+            ace_index += chunk;
+        }
+    }
+}
+
+fn merge_carrier_demand(
+    dst: &mut cair_base::CarrierDemand,
+    src: cair_base::CarrierDemand,
+) {
+    dst.bases = dst.bases.saturating_add(src.bases);
+    dst.registrations = dst.registrations.saturating_add(src.registrations);
+    dst.pools = dst.pools.saturating_add(src.pools);
+    dst.countries = dst.countries.saturating_add(src.countries);
+    dst.name_bytes = dst.name_bytes.saturating_add(src.name_bytes);
+    dst.aces = dst.aces.saturating_add(src.aces);
+    dst.forecasts = dst.forecasts.saturating_add(src.forecasts);
+    dst.indexed = dst.indexed.max(src.indexed);
+    dst.resolved = dst.resolved.max(src.resolved);
+    dst.country_terms = dst.country_terms.max(src.country_terms);
+    if dst.failure.is_none() {
+        dst.failure = src.failure;
+    }
+}
+
+fn finish_aborted_parallel_vectors(
+    job: &mut AirBasesJob,
+    memory: &impl Memory,
+    base: usize,
+    aces_active: bool,
+    run_aces: bool,
+    ticks: &mut [u64; AIR_BASES_N],
+    total_started: i64,
+) -> AirBasesCopyReport {
+    if let Some(store) = job.registration_store.as_deref_mut() {
+        store.finish(false);
+    }
+    ticks[0] = elapsed(total_started);
+    if run_aces && aces_active && !job.log.overflowed {
+        copy_air_aces_pass(job, memory, base, ticks);
+    }
+    let state_inputs_started = qpc();
+    super::state_fuel_inputs::capture(job, memory, base);
+    ticks[1] += elapsed(state_inputs_started);
+    AirBasesCopyReport {
+        raw_ok: !job.log.overflowed,
+        copy_ticks: *ticks,
+    }
+}
+
+pub fn copy_air_bases_parallel(
+    memory: &impl Memory,
+    ctx: AirBasesCopyContext,
+    job: &mut AirBasesJob,
+    lanes: usize,
+    run_shards: impl FnOnce(Vec<AirBasesShard>, &mut dyn FnMut()) -> Option<Vec<AirBasesShard>>,
+) -> AirBasesCopyReport {
+    if lanes <= 1 || job.registration_store.is_none() {
+        return copy_air_bases_refresh(memory, ctx, job);
+    }
+    job.slot_run = crate::air_base_changes::SlotRun::current();
+    job.carry = CarryRun::default();
+    let report = copy_air_bases_parallel_inner(memory, ctx, job, lanes, run_shards);
+    crate::air_base_changes::record(&job.slot_report);
+    collector_observers::air_base_carry_changes::record_work(&job.registration_work);
+    if let Some(store) = job.registration_store.as_deref() {
+        collector_observers::air_base_carry_changes::record(
+            &store.counts(),
+            (!job.log.overflowed).then(|| store.bases()),
+        );
+        collector_observers::air_base_carry_changes::record_census(&store.census_counts());
+    }
+    job.update_capacity_charge();
+    report
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "parallel air bases pass coordinates preamble classification, sharded capture, and deterministic merge"
+)]
+pub(super) fn copy_air_bases_parallel_inner(
+    memory: &impl Memory,
+    ctx: AirBasesCopyContext,
+    job: &mut AirBasesJob,
+    lanes: usize,
+    run_shards: impl FnOnce(Vec<AirBasesShard>, &mut dyn FnMut()) -> Option<Vec<AirBasesShard>>,
+) -> AirBasesCopyReport {
+    use collector_observers::air_base_carry_changes::Work;
+    let total_started = qpc();
+    let mut ticks = [0u64; AIR_BASES_N];
+    let aces_active = replay_data::cadence::should_walk(TableId::AirAces, ctx.hour, ctx.force_full);
+    job.clear();
+    job.game_state = ctx.game_state;
+    job.aces_active = aces_active;
+    let census_mask = if aces_active {
+        AIR_BASES_CENSUS_MASK
+    } else {
+        BASE_VECTORS_MASK
+    };
+    let census = read_accounting::with_table(TableId::AirBases, || {
+        copy_air_bases_census(
+            &mut job.log,
+            memory,
+            ctx.base,
+            ctx.game_state,
+            &mut job.census,
+            &mut job.roster,
+            [&mut job.required_census, &mut job.required_links],
+            census_mask,
+        )
+    });
+    if job.log.overflowed {
+        ticks[0] = elapsed(total_started);
+        let state_inputs_started = qpc();
+        super::state_fuel_inputs::capture(job, memory, ctx.base);
+        ticks[1] += elapsed(state_inputs_started);
+        return AirBasesCopyReport {
+            raw_ok: false,
+            copy_ticks: ticks,
+        };
+    }
+    let Some((links, countries)) = census else {
+        ticks[0] = elapsed(total_started);
+        copy_air_bases_vectors(job, memory, ctx.base, None, &mut ticks);
+        let state_inputs_started = qpc();
+        super::state_fuel_inputs::capture(job, memory, ctx.base);
+        ticks[1] += elapsed(state_inputs_started);
+        return AirBasesCopyReport {
+            raw_ok: !job.log.overflowed,
+            copy_ticks: ticks,
+        };
+    };
+    let mut carrier_index = super::carrier_memory::ExactIndex::new(&mut job.carrier.index);
+    job.carrier.seed = super::carrier_memory::seed_census(
+        job.carrier.log.get_mut(),
+        &job.log,
+        &mut carrier_index,
+    );
+    job.carrier.required_index = carrier_index.required_slots();
+    if let Some(store) = job.registration_store.as_deref_mut() {
+        store.begin();
+    }
+    let manager_spans = job.log.spans.len();
+    let Some(manager) = bspan(
+        &mut job.log,
+        memory,
+        ctx.game_state.checked_add(cgame_state::STRATEGIC_AIR_MANAGER),
+        8,
+        BASE_VECTORS_MASK,
+    )
+    .and_then(|start| usize::try_from(bases_pool_u64(&job.log, start)).ok())
+    .filter(|&p| p != 0) else {
+        return finish_aborted_parallel_vectors(
+            job,
+            memory,
+            ctx.base,
+            aces_active,
+            true,
+            &mut ticks,
+            total_started,
+        );
+    };
+    let vtable = bspan(&mut job.log, memory, Some(manager), 8, BASE_VECTORS_MASK);
+    let expected_manager = engine_sites::at(ctx.base, cstrategic_air_manager::VTABLE_RVA);
+    let mut headers_ok = match (vtable, expected_manager) {
+        (Some(start), Some(expected)) => bases_pool_u64(&job.log, start) == expected as u64,
+        _ => false,
+    };
+    let mut headers = [(0usize, 0u32, true); 4];
+    for (slot, (offset, indexed)) in [
+        (cstrategic_air_manager::STATE_AIR_BASES, true),
+        (cstrategic_air_manager::STATE_ROCKET_BASES, true),
+        (cstrategic_air_manager::STATE_GUN_BASES, true),
+        (cstrategic_air_manager::STATELESS_AIR_BASES, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        match bspan(
+            &mut job.log,
+            memory,
+            manager.checked_add(offset),
+            16,
+            BASE_VECTORS_MASK,
+        ) {
+            Some(start) => {
+                let mut raw = [0u8; 16];
+                raw.copy_from_slice(&job.log.bytes[start..start + 16]);
+                match Array::from_header(raw, 8) {
+                    Some(array) => headers[slot] = (start, array.count, indexed),
+                    None => headers_ok = false,
+                }
+            }
+            None => headers_ok = false,
+        }
+        if job.log.overflowed {
+            return finish_aborted_parallel_vectors(
+                job,
+                memory,
+                ctx.base,
+                aces_active,
+                true,
+                &mut ticks,
+                total_started,
+            );
+        }
+    }
+    let changes = job.carry.changes;
+    let membership = changes.membership();
+    if let Some(store) = job.registration_store.as_deref_mut() {
+        store.census.read(job.log.spans.len() - manager_spans);
+    }
+    if !headers_ok {
+        return finish_aborted_parallel_vectors(
+            job,
+            memory,
+            ctx.base,
+            aces_active,
+            true,
+            &mut ticks,
+            total_started,
+        );
+    }
+
+    let mut array_ranges = [(0usize, 0usize, true); 4];
+    let mut vectors_complete = true;
+    for (array, (header_start, _count, indexed)) in headers.into_iter().enumerate() {
+        let mut raw = [0u8; 16];
+        raw.copy_from_slice(&job.log.bytes[header_start..header_start + 16]);
+        let Some(slots) = Array::from_header(raw, 8) else {
+            return finish_aborted_parallel_vectors(
+                job,
+                memory,
+                ctx.base,
+                aces_active,
+                true,
+                &mut ticks,
+                total_started,
+            );
+        };
+        let (first_span, start) = (job.log.spans.len(), job.log.bytes.len());
+        let held = if indexed {
+            job.registration_store
+                .as_deref_mut()
+                .and_then(|store| store.census.slots(array, slots, membership))
+        } else {
+            None
+        };
+        let copied = match held {
+            Some((spans, bytes)) => {
+                if !job.log.splice(spans, bytes) {
+                    return finish_aborted_parallel_vectors(
+                        job,
+                        memory,
+                        ctx.base,
+                        aces_active,
+                        true,
+                        &mut ticks,
+                        total_started,
+                    );
+                }
+                slots.count as usize
+            }
+            None => {
+                let copied = take_slots(&mut job.log, memory, slots);
+                if let Some(store) = job.registration_store.as_deref_mut() {
+                    if indexed {
+                        let fresh = super::census_store::Fresh {
+                            spans: &job.log.spans[first_span..],
+                            bytes: &job.log.bytes[start..],
+                            start,
+                        };
+                        let complete = copied == slots.count as usize && !job.log.overflowed;
+                        store
+                            .census
+                            .hold_slots(array, slots, membership, complete, &fresh);
+                    } else {
+                        store.census.read(job.log.spans.len() - first_span);
+                    }
+                }
+                copied
+            }
+        };
+        array_ranges[array] = (start, copied, indexed);
+        if copied != slots.count as usize || job.log.overflowed {
+            vectors_complete = false;
+            break;
+        }
+    }
+    if job.log.overflowed {
+        return finish_aborted_parallel_vectors(
+            job,
+            memory,
+            ctx.base,
+            aces_active,
+            true,
+            &mut ticks,
+            total_started,
+        );
+    }
+
+    let planned = job.slot_run.dense;
+    enum StateSlot {
+        Carried {
+            handle: u64,
+            pointer: usize,
+            segment: u64,
+            raw: std::sync::Arc<super::registration_store::CarriedRaw>,
+        },
+        Fresh(usize),
+    }
+    let mut state_plan: Vec<StateSlot> = Vec::new();
+    let mut fresh_items: Vec<StateWorkItem> = Vec::new();
+    let mut host_items: Vec<usize> = Vec::new();
+    let mut carried_demand = [0usize; 2];
+
+    let mut plan_ok = true;
+    for (array, (start, copied, indexed)) in array_ranges.into_iter().enumerate() {
+        for index in 0..copied as u32 {
+            let pointer =
+                match usize::try_from(bases_pool_u64(&job.log, start + index as usize * 8))
+                    .ok()
+                    .filter(|&p| p != 0)
+                {
+                    Some(p) => p,
+                    None => {
+                        if indexed {
+                            continue;
+                        }
+                        vectors_complete = false;
+                        break;
+                    }
+                };
+            if !indexed {
+                if allocation::advisory(|| allocation::reserve(&mut host_items, 1)).is_err() {
+                    plan_ok = false;
+                    break;
+                }
+                host_items.push(pointer);
+                continue;
+            }
+            let slot = (array, index);
+            let carried_row = job
+                .registration_store
+                .as_deref_mut()
+                .and_then(|store| store.census.row(pointer, slot, |handle| changes.sequence(handle)))
+                .and_then(|held| {
+                    let out = (held.handle, held.certificate, held.row);
+                    job.log.splice(held.spans, held.bytes).then_some(out)
+                });
+            if job.log.overflowed {
+                plan_ok = false;
+                break;
+            }
+            if let Some((handle, cert, row)) = carried_row {
+                let reg_started = qpc();
+                let carry_hit = job.registration_store.as_deref_mut().and_then(|store| {
+                    store.visit();
+                    store
+                        .carryable(handle, pointer, Some(cert), planned)
+                        .map(|held| (held.demand, held.segment, held.raw, held.links))
+                });
+                if let Some((rows, segment, raw, held_links)) = carry_hit {
+                    let resolved = held_links.iter().all(|&(country, link_slot)| {
+                        resolve_link(
+                            &mut job.log,
+                            memory,
+                            &links,
+                            &mut job.seen_links,
+                            &mut job.seen_link_index,
+                            countries,
+                            country,
+                        ) == Some(link_slot)
+                            && !job.log.overflowed
+                    });
+                    if job.log.overflowed {
+                        plan_ok = false;
+                        break;
+                    }
+                    if resolved {
+                        let (Some(d0), Some(d1)) = (
+                            carried_demand[0].checked_add(rows[0]),
+                            carried_demand[1].checked_add(rows[1]),
+                        ) else {
+                            plan_ok = false;
+                            break;
+                        };
+                        carried_demand = [d0, d1];
+                        if let Some(store) = job.registration_store.as_deref_mut() {
+                            store.carried();
+                        }
+                        job.registration_work.note(Work::CARRIED, reg_started);
+                        if allocation::advisory(|| allocation::reserve(&mut state_plan, 1)).is_err()
+                        {
+                            plan_ok = false;
+                            break;
+                        }
+                        state_plan.push(StateSlot::Carried {
+                            handle,
+                            pointer,
+                            segment,
+                            raw,
+                        });
+                        continue;
+                    }
+                }
+                if allocation::advisory(|| {
+                    allocation::reserve(&mut fresh_items, 1)?;
+                    allocation::reserve(&mut state_plan, 1)
+                })
+                .is_err()
+                {
+                    plan_ok = false;
+                    break;
+                }
+                let fresh_idx = fresh_items.len();
+                fresh_items.push(StateWorkItem {
+                    array,
+                    index,
+                    pointer,
+                    carried_row: Some((handle, cert, row)),
+                });
+                state_plan.push(StateSlot::Fresh(fresh_idx));
+            } else {
+                if allocation::advisory(|| {
+                    allocation::reserve(&mut fresh_items, 1)?;
+                    allocation::reserve(&mut state_plan, 1)
+                })
+                .is_err()
+                {
+                    plan_ok = false;
+                    break;
+                }
+                let fresh_idx = fresh_items.len();
+                fresh_items.push(StateWorkItem {
+                    array,
+                    index,
+                    pointer,
+                    carried_row: None,
+                });
+                state_plan.push(StateSlot::Fresh(fresh_idx));
+            }
+        }
+        if !plan_ok {
+            break;
+        }
+    }
+    if !plan_ok {
+        return finish_aborted_parallel_vectors(
+            job,
+            memory,
+            ctx.base,
+            aces_active,
+            true,
+            &mut ticks,
+            total_started,
+        );
+    }
+
+    let ace_count = if aces_active { job.census.len() } else { 0 };
+    let total_work = fresh_items.len() + host_items.len() + ace_count;
+    if total_work == 0 {
+        for slot in state_plan {
+            if let StateSlot::Carried {
+                handle,
+                pointer,
+                segment,
+                raw,
+            } = slot
+            {
+                if allocation::advisory(|| allocation::reserve(&mut job.segments, 1)).is_ok() {
+                    job.segments.push(HeldSegment {
+                        handle,
+                        pointer,
+                        id: segment,
+                        carried_raw: Some(raw),
+                    });
+                }
+            }
+        }
+        if vectors_complete {
+            job.registration_demand = Some(carried_demand);
+        }
+        job.carrier.required_index = carrier_index.required_slots();
+        job.carrier.demand = cair_base::CarrierDemand::default();
+        job.carrier.bases.install(
+            cair_base::CarrierLengths::default(),
+            cair_base::CarrierDemand::default(),
+        );
+        job.carrier.registrations.install(
+            cair_base::CarrierLengths::default(),
+            cair_base::CarrierDemand::default(),
+        );
+        if let Some(store) = job.registration_store.as_deref_mut() {
+            store.finish(vectors_complete);
+        }
+        ticks[0] = elapsed(total_started);
+        let state_inputs_started = qpc();
+        super::state_fuel_inputs::capture(job, memory, ctx.base);
+        ticks[1] += elapsed(state_inputs_started);
+        return AirBasesCopyReport {
+            raw_ok: !job.log.overflowed,
+            copy_ticks: ticks,
+        };
+    }
+    let shard_count = if total_work < 4 {
+        1
+    } else {
+        lanes.clamp(1, 6).min(total_work)
+    };
+
+    let link_cap = job.seen_link_index.len().max(countries as usize);
+    let mut shard_carrier_demand = crate::sizing::carrier_demand();
+    merge_carrier_demand(&mut shard_carrier_demand, job.carrier.demand);
+    shard_carrier_demand.bases = shard_carrier_demand.bases.max(64);
+    shard_carrier_demand.registrations = shard_carrier_demand.registrations.max(64);
+    shard_carrier_demand.pools = shard_carrier_demand.pools.max(256);
+    shard_carrier_demand.countries = shard_carrier_demand.countries.max(256);
+    shard_carrier_demand.name_bytes = shard_carrier_demand.name_bytes.max(4096);
+    shard_carrier_demand.indexed = shard_carrier_demand.indexed.max(256);
+    shard_carrier_demand.resolved = shard_carrier_demand.resolved.max(256);
+    shard_carrier_demand.country_terms = shard_carrier_demand.country_terms.max(64);
+    shard_carrier_demand.aces = shard_carrier_demand.aces.max(256);
+    shard_carrier_demand.forecasts = shard_carrier_demand.forecasts.max(256);
+    shard_carrier_demand.failure = None;
+    if job.shards.len() < shard_count {
+        let missing = shard_count - job.shards.len();
+        if allocation::advisory(|| allocation::reserve(&mut job.shards, missing)).is_err() {
+            return finish_aborted_parallel_vectors(
+                job,
+                memory,
+                ctx.base,
+                aces_active,
+                true,
+                &mut ticks,
+                total_started,
+            );
+        }
+        job.shards.resize_with(shard_count, AirBasesShard::default);
+    }
+    for shard in &mut job.shards[..shard_count] {
+        shard.reset(
+            ctx.base,
+            ctx.game_state,
+            links,
+            countries,
+            job.slot_run,
+            job.carry,
+            link_cap,
+        );
+    }
+    let state_cap = fresh_items.len().div_ceil(shard_count);
+    let host_cap = host_items.len().div_ceil(shard_count);
+    for shard in &mut job.shards[..shard_count] {
+        if allocation::advisory(|| {
+            allocation::reserve(&mut shard.state_items, state_cap)?;
+            allocation::reserve(&mut shard.host_items, host_cap)
+        })
+        .is_err()
+        {
+            return finish_aborted_parallel_vectors(
+                job,
+                memory,
+                ctx.base,
+                aces_active,
+                true,
+                &mut ticks,
+                total_started,
+            );
+        }
+    }
+    for (i, item) in fresh_items.into_iter().enumerate() {
+        job.shards[i % shard_count].state_items.push(item);
+    }
+    for (i, pointer) in host_items.into_iter().enumerate() {
+        job.shards[i % shard_count].host_items.push(pointer);
+    }
+    for shard in &mut job.shards[..shard_count] {
+        if !shard.host_items.is_empty() {
+            shard.presize_carrier(shard_carrier_demand);
+        }
+    }
+    if aces_active && !job.census.is_empty() {
+        let ace_width = job.census.len().div_ceil(shard_count);
+        for (shard_idx, chunk) in job.census.chunks(ace_width).enumerate() {
+            if allocation::advisory(|| {
+                allocation::reserve(&mut job.shards[shard_idx].ace_countries, chunk.len())
+            })
+            .is_err()
+            {
+                return finish_aborted_parallel_vectors(
+                    job,
+                    memory,
+                    ctx.base,
+                    aces_active,
+                    true,
+                    &mut ticks,
+                    total_started,
+                );
+            }
+            job.shards[shard_idx].ace_countries.extend_from_slice(chunk);
+        }
+    }
+
+    let prepared_vecs = allocation::advisory(|| {
+        let workers: Vec<AirBasesShard> = allocation::vec(shard_count.saturating_sub(1))?;
+        let completed: Vec<AirBasesShard> = allocation::vec(job.shards.len())?;
+        Ok::<_, std::io::Error>((workers, completed))
+    });
+    if let Ok((mut workers, mut completed)) = prepared_vecs {
+        let mut pool = std::mem::take(&mut job.shards);
+        let mut drained = pool.drain(..shard_count);
+        let mut local = drained.next().unwrap();
+        workers.extend(drained);
+        let mut local_ran = false;
+        let returned = if workers.is_empty() {
+            local_ran = true;
+            local.capture(memory);
+            Some(Vec::new())
+        } else {
+            run_shards(workers, &mut || {
+                local_ran = true;
+                local.capture(memory);
+            })
+        };
+        completed.push(local);
+        let Some(worker_shards) = returned else {
+            if local_ran {
+                let local_shard = &completed[0];
+                if local_shard.log.overflowed || local_shard.ace_log.overflowed {
+                    job.log.overflowed = true;
+                }
+                let _ = job.log.append_log(&local_shard.log);
+                if aces_active {
+                    let _ = job.log.append_log(&local_shard.ace_log);
+                }
+                merge_carrier_demand(&mut job.carrier.demand, local_shard.carrier_demand);
+            }
+            completed.extend(pool);
+            job.shards = completed;
+            return finish_aborted_parallel_vectors(
+                job,
+                memory,
+                ctx.base,
+                aces_active,
+                !local_ran,
+                &mut ticks,
+                total_started,
+            );
+        };
+        completed.extend(worker_shards);
+        completed.extend(pool);
+        job.shards = completed;
+    } else {
+        for shard in &mut job.shards[..shard_count] {
+            shard.capture(memory);
+        }
+    }
+
+    let shard_failed = job.shards[..shard_count].iter().any(|shard| {
+        !shard.ok
+            || shard.log.overflowed
+            || shard.ace_log.overflowed
+            || shard.carrier_log.borrow().overflowed
+    });
+    if shard_failed {
+        let mut any_ace_failed = false;
+        for shard in &job.shards[..shard_count] {
+            if shard.log.overflowed || shard.ace_log.overflowed {
+                job.log.overflowed = true;
+            }
+            let _ = job.log.append_log(&shard.log);
+            job.slot_report.merge(&shard.slot_report);
+            job.registration_work.merge(&shard.registration_work);
+            merge_carrier_demand(&mut job.carrier.demand, shard.carrier_demand);
+        }
+        if aces_active {
+            for shard in &job.shards[..shard_count] {
+                if !any_ace_failed {
+                    if !job.log.append_log(&shard.ace_log) {
+                        break;
+                    }
+                    if shard.ace_failed {
+                        any_ace_failed = true;
+                    }
+                }
+            }
+        }
+        return finish_aborted_parallel_vectors(
+            job,
+            memory,
+            ctx.base,
+            aces_active,
+            false,
+            &mut ticks,
+            total_started,
+        );
+    }
+
+    let mut total_demand = carried_demand;
+    let mut merge_ok = true;
+    for slot in state_plan {
+        match slot {
+            StateSlot::Carried {
+                handle,
+                pointer,
+                segment,
+                raw,
+            } => {
+                if allocation::advisory(|| allocation::reserve(&mut job.segments, 1)).is_ok() {
+                    job.segments.push(HeldSegment {
+                        handle,
+                        pointer,
+                        id: segment,
+                        carried_raw: Some(raw),
+                    });
+                }
+            }
+            StateSlot::Fresh(fresh_idx) => {
+                let shard = &mut job.shards[fresh_idx % shard_count];
+                let out = &mut shard.state_outcomes[fresh_idx / shard_count];
+                if let Some(store) = job.registration_store.as_deref_mut() {
+                    if let Some(row) = out.row {
+                        let fresh_row = super::census_store::Fresh {
+                            spans: &shard.log.spans[out.row_spans.clone()],
+                            bytes: &shard.log.bytes[out.row_bytes.clone()],
+                            start: out.row_bytes.start,
+                        };
+                        store.census.hold_row(
+                            out.pointer,
+                            out.slot,
+                            out.handle,
+                            out.certificate,
+                            row,
+                            &fresh_row,
+                        );
+                        store.visit();
+                    }
+                    if let (Some(d0), Some(d1)) = (
+                        total_demand[0].checked_add(out.reg_demand[0]),
+                        total_demand[1].checked_add(out.reg_demand[1]),
+                    ) {
+                        total_demand = [d0, d1];
+                    } else {
+                        merge_ok = false;
+                    }
+                    if let Some((segment, raw)) = store.install_held(
+                        out.handle,
+                        out.pointer,
+                        planned,
+                        out.reg_demand,
+                        out.built.take(),
+                    ) {
+                        if let Some(containers) = out.fuel_containers.take() {
+                            store
+                                .state_inputs
+                                .install_precomputed(out.handle, segment, containers);
+                        }
+                        if allocation::advisory(|| allocation::reserve(&mut job.segments, 1))
+                            .is_ok()
+                        {
+                            job.segments.push(HeldSegment {
+                                handle: out.handle,
+                                pointer: out.pointer,
+                                id: segment,
+                                carried_raw: Some(raw),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut merged_carrier_demand = cair_base::CarrierDemand::default();
+    let mut any_ace_failed = false;
+
+    for shard in &job.shards[..shard_count] {
+        if !job.log.append_log(&shard.log) {
+            merge_ok = false;
+        }
+        job.slot_report.merge(&shard.slot_report);
+        job.registration_work.merge(&shard.registration_work);
+        if let Some(store) = job.registration_store.as_deref_mut() {
+            store.census.read(shard.host_census_spans);
+        }
+        if let (Some(d0), Some(d1)) = (
+            total_demand[0].checked_add(shard.host_demand[0]),
+            total_demand[1].checked_add(shard.host_demand[1]),
+        ) {
+            total_demand = [d0, d1];
+        } else {
+            merge_ok = false;
+        }
+        if !shard.host_items.is_empty() && job.carrier.seed.is_ok() {
+            let src_log = shard.carrier_log.borrow();
+            if allocation::advisory(|| {
+                super::carrier_memory::merge_log(
+                    job.carrier.log.get_mut(),
+                    &src_log,
+                    &mut carrier_index,
+                )
+            })
+            .is_err()
+            {
+                merge_ok = false;
+            }
+            merge_carrier_demand(&mut merged_carrier_demand, shard.carrier_demand);
+        }
+    }
+    if aces_active {
+        for shard in &job.shards[..shard_count] {
+            if !any_ace_failed {
+                if !job.log.append_log(&shard.ace_log) {
+                    merge_ok = false;
+                    break;
+                }
+                if shard.ace_failed {
+                    any_ace_failed = true;
+                }
+            }
+        }
+    }
+
+    job.carrier.required_index = carrier_index.required_slots();
+    job.carrier.demand = merged_carrier_demand;
+    job.carrier
+        .bases
+        .install(cair_base::CarrierLengths::default(), merged_carrier_demand);
+    job.carrier
+        .registrations
+        .install(cair_base::CarrierLengths::default(), merged_carrier_demand);
+    let complete = merge_ok && vectors_complete && !job.log.overflowed;
+    if complete {
+        job.registration_demand = Some(total_demand);
+    }
+    if let Some(store) = job.registration_store.as_deref_mut() {
+        store.finish(complete);
+    }
+
+    let parallel_ticks = elapsed(total_started);
+    ticks[0] = parallel_ticks;
+    let shard_fuel_bytes: u64 = job.shards[..shard_count]
+        .iter()
+        .map(|s| s.fuel_native_bytes)
+        .fold(0u64, u64::saturating_add);
+    let state_inputs_started = qpc();
+    super::state_fuel_inputs::capture(job, memory, ctx.base);
+    job.state_fuel.native_bytes = job
+        .state_fuel
+        .native_bytes
+        .saturating_add(shard_fuel_bytes);
+    ticks[1] += elapsed(state_inputs_started);
+    AirBasesCopyReport {
+        raw_ok: !job.log.overflowed,
+        copy_ticks: ticks,
+    }
 }
 
 pub fn copy_air_bases_refresh(

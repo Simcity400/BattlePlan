@@ -169,3 +169,98 @@ fn a_whole_settle_reads_the_flags_the_fold_covers() {
     assert_eq!(provenance[LAND], Provenance::Indexed);
     assert_eq!(land.get(&100), Some(&Engaged::Yes), "100 is engaged from hour 7");
 }
+
+fn whole(store: &mut replay_columnar::store::Store, table: TableId, slot: u32, key: u128, cells: &[(&str, Cell<'_>)]) {
+    use replay_columnar::state::Kind;
+    let zero = |kind: &Kind| match kind {
+        Kind::U8 => Cell::U8(0),
+        Kind::I8 => Cell::I8(0),
+        Kind::U16 => Cell::U16(0),
+        Kind::I16 => Cell::I16(0),
+        Kind::U32 => Cell::U32(0),
+        Kind::I32 => Cell::I32(0),
+        Kind::U64 => Cell::U64(0),
+        Kind::I64 => Cell::I64(0),
+        Kind::Bool => Cell::Bool(false),
+        Kind::OptionalI32 => Cell::OptionalI32(None),
+        Kind::OptionalU32 => Cell::OptionalU32(None),
+        Kind::OptionalI64 => Cell::OptionalI64(None),
+        Kind::OptionalU64 => Cell::OptionalU64(None),
+        Kind::Bytes => Cell::Bytes(0),
+        Kind::U32List => Cell::U32List(&[]),
+        Kind::U64List => Cell::U64List(&[]),
+        Kind::Opaque => Cell::Opaque(&[]),
+    };
+    {
+        let mut changes = store.table(table.index()).unwrap();
+        changes.insert_at(slot, key).unwrap();
+        for (column, kind) in replay_recording::column_kind::columns(table.schema()).unwrap().iter().enumerate() {
+            changes.write(slot, column, zero(kind)).unwrap();
+        }
+    }
+    put(store, table, slot, None, cells);
+}
+
+fn other_viewers_world(at: u32, store: &mut replay_columnar::store::Store) {
+    complete(store, at, &super::REBUILT_FROM);
+    if at != 0 {
+        return;
+    }
+    for (slot, raw) in [(0, 10u32), (1, 11), (2, 12), (3, 13)] {
+        whole(store, TableId::CountryLinks, slot, u128::from(raw), &[("canonical_slot", Cell::U32(slot + 1))]);
+        whole(store, TableId::Countries, slot, u128::from(raw), &[("canonical_slot", Cell::U32(slot + 1))]);
+    }
+    whole(store, TableId::LocalPlayer, 0, 0, &[("country", Cell::U32(12))]);
+    whole(store, TableId::WarRelations, 0, 10 << 32 | 11, &[]);
+    let flags = {
+        use replay_data::rows::{Field, NativeValue, Opaque};
+        let Field::Opaque(Opaque::Native(value)) = [0u32, 0].field() else { panic!("an opaque value") };
+        let mut bytes = Vec::new();
+        value.encode_value(&mut bytes).unwrap();
+        bytes
+    };
+    for (slot, id, attacker, defender) in [(0, 100u64, 11u32, 10u32), (1, 101, 12, 13)] {
+        whole(store, TableId::LandCombats, slot, u128::from(id), &[("province", Cell::U32(5)), ("attackers", Cell::U64List(&[2])), ("defenders", Cell::U64List(&[1]))]);
+        whole(store, TableId::LandCombatSides, slot, u128::from(id), &[("flags", Cell::Opaque(&flags)), ("attacker_primary", Cell::U32List(&[attacker])), ("defender_primary", Cell::U32List(&[defender]))]);
+    }
+}
+
+fn dump_flags(viewer: u32) -> std::collections::BTreeMap<u64, Engaged> {
+    use replay_data::rows::{CountryLinkRow, CountryRow, LandCombatRow, LandCombatSideRow, TableRows, WarRelationRow};
+    use replay_frame::frame::{DecodedFrame, TableView};
+    let mut frame = DecodedFrame { branch: 0, hour: 4, tables: std::array::from_fn(|_| TableView::Unavailable { reason: "not captured".into() }.into()), metrics: Default::default() };
+    let mut put = |table: TableId, rows: TableRows| *frame.tables[table.index()] = TableView::Complete(rows);
+    let raws = [10u32, 11, 12, 13];
+    put(TableId::CountryLinks, TableRows::CountryLinks(raws.iter().zip(1..).map(|(&id, canonical_slot)| CountryLinkRow { id, canonical_slot, ..Default::default() }).collect()));
+    put(TableId::Countries, TableRows::Countries(raws.iter().zip(1..).map(|(&id, canonical_slot)| CountryRow { id, canonical_slot, ..Default::default() }).collect()));
+    put(TableId::CountryAppearance, TableRows::CountryAppearance(Vec::new()));
+    put(TableId::WarRelations, TableRows::WarRelations(vec![WarRelationRow { first_country: 10, second_country: 11, ..Default::default() }]));
+    put(TableId::FactionMembers, TableRows::FactionMembers(Vec::new()));
+    put(TableId::Subjects, TableRows::Subjects(Vec::new()));
+    let sides = [(100u64, 11u32, 10u32), (101, 12, 13)];
+    put(TableId::LandCombats, TableRows::LandCombats(sides.iter().map(|&(id, _, _)| LandCombatRow { id, province: 5, attackers: vec![2], defenders: vec![1], ..Default::default() }).collect()));
+    put(TableId::LandCombatSides, TableRows::LandCombatSides(sides.iter().map(|&(combat, attacker, defender)| LandCombatSideRow { combat, attacker_primary: vec![attacker], defender_primary: vec![defender], ..Default::default() }).collect()));
+    let index = viewer_foundation::country_index::CountryIndex::read(&frame).unwrap();
+    let relations = viewer_foundation::visibility::Relations::read(&frame, index.links());
+    viewer_engagements::engagement_history::CombatFlags::read(&frame, viewer, index.links(), relations.as_ref().map_err(|reason| *reason), None).unwrap().land
+}
+
+#[test]
+fn a_viewer_the_index_does_not_answer_gets_the_load_rebuilt_flags_a_dump_draws() {
+    let viewer = 1;
+    let mut covered = Covered::new(0);
+    covered.last = 15;
+    covered.viewers.push((0, 3));
+    let history = Arc::new(History::default());
+    history.insert_branch(0, covered);
+    for (index, provenance) in [(Some(Index { history, branch: 0 }), Provenance::OtherViewer), (None, Provenance::Unindexed)] {
+        let entry = open(units(record(16, other_viewers_world), "engagements other viewer"), quick()).unwrap();
+        let mut side = MapSide::new(Arc::clone(&entry), vec![Box::new(Engagements::new(index, Some(viewer)))], View::default()).unwrap();
+        sought(&mut side, 4);
+        side.settle_all().unwrap();
+        let (land, _, provenances) = layer(&side).flags();
+        assert_eq!(provenances[LAND], provenance, "the limitation names why the flags are load-rebuilt");
+        assert_eq!(land, &dump_flags(viewer), "the map draws what a dump of the hour draws");
+        assert_eq!(land.get(&100), Some(&Engaged::Yes), "the viewer defends combat 100");
+    }
+}

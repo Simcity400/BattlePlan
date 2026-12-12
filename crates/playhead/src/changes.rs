@@ -2,6 +2,7 @@
 use crate::{invalid, lane::log::Ordinal};
 use replay_columnar::{
     manifest::Status,
+    state::Kind,
     store::{ColumnState, Flags, TableState, Value},
 };
 use replay_data::Hour;
@@ -37,6 +38,19 @@ pub struct Written {
 }
 
 impl Written {
+    pub fn made(column: usize, kind: Kind) -> Self {
+        let form = match kind {
+            Kind::Bytes => Form::Text,
+            Kind::U32List | Kind::U64List | Kind::Opaque => Form::List,
+            _ => Form::Number,
+        };
+        Self { column, form, width: if form == Form::List { 0 } else { 8 }, ..Self::default() }
+    }
+
+    pub fn put(&mut self, slot: u32, value: Value<'_>) -> io::Result<()> {
+        self.push(slot, value)
+    }
+
     pub fn column(&self) -> usize {
         self.column
     }
@@ -605,6 +619,37 @@ pub struct Changes {
 }
 
 impl Changes {
+    pub fn made(table: usize, head: Hour) -> Self {
+        let mut made = Self::default();
+        made.begin(table, &[], true, false);
+        made.head = Some(head);
+        made
+    }
+
+    pub fn died(&mut self, hour: Hour, slot: u32, key: u128) {
+        self.deleted.push(hour, slot, key);
+    }
+
+    pub fn born(&mut self, hour: Hour, slot: u32, key: u128) {
+        self.inserted.push(hour, slot, key);
+    }
+
+    pub fn written(&mut self, written: Written) {
+        self.columns.push(written);
+    }
+
+    pub fn name(&mut self, id: u32, text: &[u8]) {
+        self.texts.push(id, text);
+    }
+
+    pub fn restate(&mut self, status: Status, sampled: Option<Hour>) {
+        self.status = Some((status, sampled));
+    }
+
+    pub fn mark_undated(&mut self, hour: Hour) {
+        self.status_left = Some(self.status_left.map_or(hour, |held| held.min(hour)));
+    }
+
     pub fn table(&self) -> usize {
         self.table
     }
@@ -623,6 +668,10 @@ impl Changes {
 
     pub fn stalled(&self) -> bool {
         self.stalled
+    }
+
+    pub fn short_of(&self, last: Hour) -> bool {
+        self.short > 0 || self.head.is_some_and(|head| head < last)
     }
 
     pub fn columns(&self) -> &[Written] {

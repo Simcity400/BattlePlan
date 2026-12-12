@@ -6,7 +6,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"H4CP";
-const VERSION: u16 = 5;
+const VERSION: u16 = 1;
 
 impl DecodedFrame {
     pub fn encode_checkpoint(&self, output: &mut Vec<u8>) -> io::Result<()> {

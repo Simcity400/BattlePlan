@@ -12,6 +12,7 @@ use replay_data::{
     scope::{self, CaptureMode},
 };
 use replay_frame::frame::DecodedFrame;
+use replay_recording::command_packet::PlayerName;
 #[cfg(test)]
 use viewer_foundation::color_inheritance::slot_of;
 use viewer_foundation::{color_inheritance::active_subject, tables::{Available, core, rows}};
@@ -163,30 +164,38 @@ impl Stock {
         if let Some(reason) = self.unavailable() {
             return Some(reason.to_owned());
         }
-        let missing = self
-            .tables()
-            .iter()
-            .find(|table| !scope::records(mode, **table))?;
-        Some(format!(
-            "Not in this recording: a {mode} recording leaves out {missing:?}, which this map mode reads."
-        ))
+        let missing: Vec<String> = self.tables().iter().filter(|table| !scope::records(mode, **table)).map(|table| part_name(*table)).collect();
+        (!missing.is_empty()).then(|| not_recorded(&missing.join(", ")))
     }
+}
+
+pub const NOT_IN_THIS_RECORDING: &str = "Not in this recording";
+
+fn not_recorded(parts: &str) -> String {
+    format!("\u{11}R{NOT_IN_THIS_RECORDING}: {parts}\u{11}!")
+}
+
+fn part_name(table: replay_data::rows::TableId) -> String {
+    let mut words = String::new();
+    for (at, letter) in format!("{table:?}").chars().enumerate() {
+        if letter.is_ascii_uppercase() && at > 0 {
+            words.push(' ');
+        }
+        words.push(letter.to_ascii_lowercase());
+    }
+    words
 }
 
 impl MapMode {
     pub fn unavailable_in(&self, mode: CaptureMode) -> Option<String> {
         match self {
             Self::Stock(stock) => stock.unavailable_in(mode),
-            Self::Scripted(_) => (mode != CaptureMode::Full).then(|| {
-                format!(
-                    "Not in this recording: content map modes evaluate scripts over data a {mode} recording leaves out."
-                )
-            }),
+            Self::Scripted(_) => (mode != CaptureMode::Full).then(|| not_recorded("the data its scripts read")),
         }
     }
 }
 
-pub const SUPPLY_UNAVAILABLE: &str = "Not available in replays: the game computes this map mode from the supply network's per-province sources and hourly hub amounts, which recordings do not hold.";
+pub const SUPPLY_UNAVAILABLE: &str = "\u{11}RNot in this recording: supply sources and hub amounts\u{11}!";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MapMode {
@@ -221,7 +230,7 @@ impl MapMode {
     }
 }
 
-use map_display_data::landscape::{Draw, ModeFill, ModeLayer, Source, Style};
+use map_display_data::landscape::{Draw, ModeFill, ModeLayer, Quiet, Source, Style};
 pub const POLITICAL: [Source; 2] = [Source::Strategic, Source::Country];
 
 fn color4(defines: &Defines, section: &str, name: &str) -> io::Result<[f32; 4]> {
@@ -643,10 +652,7 @@ pub fn player_labels(frame: &DecodedFrame) -> Result<GroupLabels, String> {
                     [only] => Ok(*only),
                     _ => first_player(&players),
                 };
-                let name = first.and_then(|first| {
-                    String::from_utf8(first.name.clone())
-                        .map_err(|_| "its player's name is not UTF-8".to_owned())
-                });
+                let name = first.map(|player| PlayerName::of(&player.name).label(player.id));
                 (slot, (u64::from(slot), name))
             })
             .collect(),
@@ -829,6 +835,7 @@ fn refusal(warnings: Vec<String>) -> ModeFill {
         draw: None,
         warnings,
         colour: None,
+        quiet: None,
     }
 }
 
@@ -844,6 +851,7 @@ fn stock_fill(stock: Stock, inputs: &Inputs) -> io::Result<ModeFill> {
     use Source::{Country, Empty, Mode, Strategic};
     let political = inputs.content.defines.country_channel;
     let mut warnings = Vec::new();
+    let mut quiet = None;
     let variant = |variant, warnings: &mut Vec<String>| -> io::Result<Draw> {
         let country = country_variant(variant, inputs, warnings)?;
         Ok(Draw {
@@ -888,9 +896,9 @@ fn stock_fill(stock: Stock, inputs: &Inputs) -> io::Result<ModeFill> {
         Stock::Players => variant(Variant::Players, &mut warnings)?,
         Stock::Ideology => variant(Variant::Ideology, &mut warnings)?,
         Stock::States => over_countries(states(inputs, &mut warnings)?),
-        Stock::Resistance => over_countries(occupation(false, inputs, &mut warnings)?),
-        Stock::Compliance => over_countries(occupation(true, inputs, &mut warnings)?),
-        Stock::Operatives => over_countries(operatives(inputs, &mut warnings)?),
+        Stock::Resistance => over_countries(occupation(false, inputs, &mut warnings, &mut quiet)?),
+        Stock::Compliance => over_countries(occupation(true, inputs, &mut warnings, &mut quiet)?),
+        Stock::Operatives => over_countries(operatives(inputs, &mut warnings, &mut quiet)?),
         Stock::Diplomacy => {
             let layer = diplomacy(inputs, &mut warnings)?;
             Draw {
@@ -959,6 +967,7 @@ fn stock_fill(stock: Stock, inputs: &Inputs) -> io::Result<ModeFill> {
         draw: Some(draw),
         warnings,
         colour: None,
+        quiet,
     })
 }
 
@@ -1256,13 +1265,13 @@ fn network_color(defines: &ModeDefines, strength: i64, quiet: bool) -> [f32; 4] 
     std::array::from_fn(|i| (to[i] - from[i]) * t + from[i])
 }
 
-fn operatives(inputs: &Inputs, warnings: &mut Vec<String>) -> io::Result<Option<ModeLayer>> {
+fn operatives(inputs: &Inputs, warnings: &mut Vec<String>, quiet: &mut Option<Quiet>) -> io::Result<Option<ModeLayer>> {
     let defines = &inputs.content.defines;
     let Some(selected) = inputs.selected else {
         warnings.push("The operatives map mode needs a viewing country".to_owned());
         return Ok(None);
     };
-    let Some(styles) = inputs
+    let Some((styles, none)) = inputs
         .content
         .styles
         .lock()
@@ -1271,6 +1280,7 @@ fn operatives(inputs: &Inputs, warnings: &mut Vec<String>) -> io::Result<Option<
     else {
         return Ok(None);
     };
+    *quiet = none.then_some(Quiet::Networks { country: selected });
     Ok(Some(ModeLayer {
         region_of: membership::plane(inputs, 1, &styles)?,
         styles,
@@ -1284,6 +1294,7 @@ fn occupation(
     compliance: bool,
     inputs: &Inputs,
     warnings: &mut Vec<String>,
+    quiet: &mut Option<Quiet>,
 ) -> io::Result<Option<ModeLayer>> {
     let mode = if compliance {
         "compliance"
@@ -1295,7 +1306,7 @@ fn occupation(
         warnings.push(format!("The {mode} map mode needs a viewing country"));
         return Ok(None);
     };
-    let Some(styles) = inputs
+    let Some((styles, none)) = inputs
         .content
         .styles
         .lock()
@@ -1304,6 +1315,7 @@ fn occupation(
     else {
         return Ok(None);
     };
+    *quiet = none.then_some(Quiet::Occupies { country: selected });
     Ok(Some(ModeLayer {
         region_of: membership::plane(inputs, 1, &styles)?,
         styles,

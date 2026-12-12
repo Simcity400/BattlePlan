@@ -1,7 +1,7 @@
 
 use viewer_layer_core::layers::{Carried, Settling, Changed, Dirty, Gpu, Inputs, Layer, Num, Number, View};
 use viewer_layer_core::playhead_host::mirror::{Mirror, Mirrors};
-use eframe::wgpu;
+use wgpu;
 use playhead::{Step, changes::Changes};
 use replay_columnar::manifest::Status;
 use replay_data::rows::TableId;
@@ -10,6 +10,7 @@ use std::{
     io,
     ops::Range,
     sync::Arc,
+    time::{Duration, Instant},
 };
 use viewer_rail::railways::{Bridge, PreparedRailGeometry, RailNetwork, RailRun};
 
@@ -18,6 +19,7 @@ const VERTEX: u64 = std::mem::size_of::<[f32; 6]>() as u64;
 trait Target {
     fn reserve(&mut self, vertices: u32, kept: u32) -> io::Result<()>;
     fn write(&mut self, at: u32, vertices: &[[f32; 6]]);
+    fn flush(&mut self) {}
     fn publish(&mut self, runs: &[Range<u32>]) -> io::Result<()>;
     fn bridges(&mut self, bridges: &BTreeMap<(u32, u32), Bridge>) -> io::Result<()>;
 }
@@ -226,20 +228,32 @@ impl Target for OnGpu<'_, '_> {
         self.staged.extend_from_slice(vertices);
     }
 
+    fn flush(&mut self) {
+        OnGpu::flush(self);
+    }
+
     fn publish(&mut self, runs: &[Range<u32>]) -> io::Result<()> {
         self.flush();
         if runs.is_empty() {
             *self.buffer = None;
+            if !self.gpu.content.rail_assets.is_ready() {
+                return Ok(());
+            }
         }
+        let rail_assets = self.gpu.content.rail_assets.try_load()?;
         let strips = self.strips.of(self.gpu, runs)?;
         let geometry = PreparedRailGeometry::held(self.buffer.clone(), strips);
-        drop(self.gpu.scene.set_prepared_railways(self.gpu.device, self.gpu.queue, &self.gpu.content.rail_assets, Arc::new(geometry))?);
+        drop(self.gpu.scene.set_prepared_railways(self.gpu.device, self.gpu.queue, rail_assets, Arc::new(geometry))?);
         Ok(())
     }
 
     fn bridges(&mut self, bridges: &BTreeMap<(u32, u32), Bridge>) -> io::Result<()> {
-        let field = self.gpu.content.bridges.field_of(bridges.values());
-        self.gpu.scene.set_bridges(&self.gpu.content.bridges, field)
+        if bridges.is_empty() && !self.gpu.content.bridges.is_ready() {
+            return Ok(());
+        }
+        let bridge_assets = self.gpu.content.bridges.try_load()?;
+        let field = bridge_assets.field_of(bridges.values());
+        self.gpu.scene.set_bridges(bridge_assets, field)
     }
 }
 
@@ -740,12 +754,25 @@ impl Rails {
         }
     }
 
+    #[cfg(test)]
     fn push(&mut self, target: &mut dyn Target) -> io::Result<()> {
+        self.push_budgeted(target, None)
+    }
+
+    fn push_budgeted(&mut self, target: &mut dyn Target, budget: Option<Duration>) -> io::Result<()> {
+        let started = budget.map(|_| Instant::now());
         if self.bridges_stale {
             target.bridges(&self.bridges)?;
             self.bridges_stale = false;
+            if let (Some(limit), Some(began)) = (budget, started)
+                && !self.unsent.is_empty()
+                && began.elapsed() >= limit
+            {
+                return Ok(());
+            }
         }
         let mut moved = std::mem::take(&mut self.unpublished);
+        let mut processed = 0usize;
         while !self.unsent.is_empty() {
             let Some(province) = self.unsent.pop_first() else { break };
             moved = true;
@@ -761,6 +788,16 @@ impl Rails {
                 None => {
                     self.placed.remove(province);
                 }
+            }
+            processed += 1;
+            if let (Some(limit), Some(began)) = (budget, started)
+                && processed % 8 == 0
+                && !self.unsent.is_empty()
+                && began.elapsed() >= limit
+            {
+                target.flush();
+                self.unpublished = moved;
+                return Ok(());
             }
         }
         if self.placed.provinces.is_empty() && self.placed.end > 0 {
@@ -870,9 +907,11 @@ impl Layer for Rails {
         if self.uploaded() {
             return Ok(());
         }
+        let budget = (!gpu.whole && !viewer_runtime::publication_check::on())
+            .then_some(Duration::from_micros(450));
         let mut buffer = self.buffer.take();
         let mut strips = std::mem::take(&mut self.strips_drawn);
-        let pushed = self.push(&mut OnGpu { gpu, buffer: &mut buffer, strips: &mut strips, staged: Vec::new(), at: 0 });
+        let pushed = self.push_budgeted(&mut OnGpu { gpu, buffer: &mut buffer, strips: &mut strips, staged: Vec::new(), at: 0 }, budget);
         (self.buffer, self.strips_drawn) = (buffer, strips);
         pushed
     }

@@ -25,7 +25,7 @@ fn country_core(name: &str) -> Option<&'static [replay_data::rows::TableId]> {
     use replay_data::rows::TableId::{Countries, CountryLinks};
     Some(match name {
         "has_stability" | "has_war_support" | "has_defensive_war" | "surrender_progress"
-        | "num_of_controlled_states" | "exists" | "has_focus_tree" => &[Countries],
+        | "has_capitulated" | "is_major" | "num_of_controlled_states" | "exists" | "has_focus_tree" => &[Countries],
         "is_neighbor_of" | "has_template" | "has_civil_war" | "has_dynamic_modifier"
         | "is_ally_with" => &[Countries, CountryLinks],
         "has_tech" | "has_war" | "is_ai" | "has_idea_with_trait" | "is_in_tech_sharing_group"
@@ -191,6 +191,14 @@ impl Evaluator<'_, '_> {
                 is(row.defensive_war != 0)
             }
             "is_ai" => is(self.country_is_ai(slot)?),
+            "has_capitulated" => is(self.capitulated(slot)?),
+            "is_major" => {
+                let flag = self.major(slot)?;
+                Some(match trigger_boolean(item) {
+                    Ok(expect) => Eval::from_bool(flag == u8::from(expect)),
+                    Err(reason) => Eval::unknown(reason),
+                })
+            }
             "has_idea_with_trait" => Some(Eval::from_bool(
                 self.idea_has_trait(slot, scalar.ok_or("has_idea_with_trait needs a trait")?)?,
             )),
@@ -491,7 +499,7 @@ impl Evaluator<'_, '_> {
         let id = id.ok_or("the flag's scope has no recorded id")?;
         let world = self.world();
         Ok(Eval::from_bool(world.flag(kind, id, &name)?.is_some_and(
-            |(value, set_hour)| test.holds(value, set_hour, || world.clock()),
+            |(value, set_hour, _)| test.holds(value, set_hour, || world.clock()),
         )))
     }
 

@@ -34,7 +34,7 @@ pub fn raid(loc: &Localisation, input: Raid, incoming: bool) -> Tooltip {
         let outcome = match input.outcome {
             OUTCOME_NONE => {
                 out.refuse(TOOLTIP_RAID_RESULT, "raid outcome was not recorded".to_owned());
-                Ok("raid outcome was not recorded".to_owned())
+                Ok("\u{2014}".to_owned())
             }
             code => match known_outcome_key(code) {
                 Some(key) => plain(key),

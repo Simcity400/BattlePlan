@@ -11,12 +11,13 @@ pub struct Coast {
 struct Level {
     columns: u32,
     rows: u32,
-    wet: Vec<bool>,
+    wet: Vec<u64>,
 }
 
 impl Level {
     fn wet(&self, column: u32, row: u32) -> bool {
-        self.wet[(row * self.columns + column) as usize]
+        let bit = (row * self.columns + column) as usize;
+        (self.wet[bit >> 6] >> (bit & 63)) & 1 != 0
     }
 
     fn near(&self, step: u32, x: u32, z: u32) -> bool {
@@ -35,30 +36,78 @@ impl Level {
 impl Coast {
     pub fn new(bytes: &[u8], map: [u32; 2], water: f32, scale: f32, widest: u32) -> Self {
         let below = |byte: u8| f32::from(byte) * scale < water;
-        let cap = (0..=u8::MAX).rev().find(|&byte| below(byte)).unwrap_or(0);
+        let threshold = (0..=u8::MAX).rev().find(|&byte| below(byte));
+        let cap = threshold.unwrap_or(0);
         let mut levels: Vec<Level> = Vec::new();
         let mut step = 2;
         while step <= widest.max(2) {
             let [columns, rows] = map.map(|side| side.div_ceil(step));
-            let mut wet = vec![false; columns as usize * rows as usize];
-            for row in 0..rows {
-                for column in 0..columns {
-                    wet[(row * columns + column) as usize] = match levels.last() {
-                        None => (0..2).any(|dz| {
-                            (0..2).any(|dx| {
-                                let [x, z] = [column * 2 + dx, row * 2 + dz];
-                                x < map[0]
-                                    && z < map[1]
-                                    && below(bytes[((map[1] - 1 - z) * map[0] + x) as usize])
-                            })
-                        }),
-                        Some(finer) => (0..2).any(|dz| {
-                            (0..2).any(|dx| {
-                                let [x, z] = [column * 2 + dx, row * 2 + dz];
-                                x < finer.columns && z < finer.rows && finer.wet(x, z)
-                            })
-                        }),
-                    };
+            let bits = columns as usize * rows as usize;
+            let mut wet = vec![0u64; bits.div_ceil(64)];
+            match levels.last() {
+                None => {
+                    if let Some(max_wet) = threshold {
+                        let map_w = map[0] as usize;
+                        let map_h = map[1] as usize;
+                        let cols = columns as usize;
+                        for row in 0..rows as usize {
+                            let z0 = row * 2;
+                            let z1 = z0 + 1;
+                            let r0 = (z0 < map_h).then(|| (map_h - 1 - z0) * map_w);
+                            let r1 = (z1 < map_h).then(|| (map_h - 1 - z1) * map_w);
+                            let row_bit = row * cols;
+                            for column in 0..cols {
+                                let x0 = column * 2;
+                                let x1 = x0 + 1;
+                                let mut found = false;
+                                if let Some(base) = r0 {
+                                    if x0 < map_w && bytes[base + x0] <= max_wet {
+                                        found = true;
+                                    } else if x1 < map_w && bytes[base + x1] <= max_wet {
+                                        found = true;
+                                    }
+                                }
+                                if !found && let Some(base) = r1 {
+                                    if x0 < map_w && bytes[base + x0] <= max_wet {
+                                        found = true;
+                                    } else if x1 < map_w && bytes[base + x1] <= max_wet {
+                                        found = true;
+                                    }
+                                }
+                                if found {
+                                    let bit = row_bit + column;
+                                    wet[bit >> 6] |= 1u64 << (bit & 63);
+                                }
+                            }
+                        }
+                    }
+                }
+                Some(finer) => {
+                    let fcols = finer.columns;
+                    let frows = finer.rows;
+                    let cols = columns as usize;
+                    for row in 0..rows as usize {
+                        let z0 = (row * 2) as u32;
+                        let z1 = z0 + 1;
+                        let row_bit = row * cols;
+                        for column in 0..cols {
+                            let x0 = (column * 2) as u32;
+                            let x1 = x0 + 1;
+                            let mut found = false;
+                            if z0 < frows {
+                                found = (x0 < fcols && finer.wet(x0, z0))
+                                    || (x1 < fcols && finer.wet(x1, z0));
+                            }
+                            if !found && z1 < frows {
+                                found = (x0 < fcols && finer.wet(x0, z1))
+                                    || (x1 < fcols && finer.wet(x1, z1));
+                            }
+                            if found {
+                                let bit = row_bit + column;
+                                wet[bit >> 6] |= 1u64 << (bit & 63);
+                            }
+                        }
+                    }
                 }
             }
             levels.push(Level { columns, rows, wet });

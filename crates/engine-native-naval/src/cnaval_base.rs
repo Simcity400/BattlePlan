@@ -8,9 +8,44 @@ pub const LEVEL: usize = 0x18;
 
 pub const COUNTRY_LIST: usize = 0x40;
 
-use engine_native_memory::{Memory, cpdx_array::{Array, copy_u32s}, read, walk::Outcome};
+use engine_native_memory::{
+    Memory,
+    cpdx_array::{Array, copy_u32s},
+    memory::{RecordField, RecordLayout, RecordSources},
+    read,
+    walk::Outcome,
+};
 use engine_native::cgame_state;
 use engine_native_parts::rail_anchor_selector as map;
+
+const BASE_BATCH: usize = 64;
+const BASE_RECORD_STRIDE: usize = 44;
+const BASE_FIELDS: [RecordField; 2] = [
+    RecordField {
+        source_offset: 0,
+        destination_offset: 0,
+        len: 28,
+    },
+    RecordField {
+        source_offset: COUNTRY_LIST,
+        destination_offset: 28,
+        len: 16,
+    },
+];
+const BASE_LAYOUT: RecordLayout<'static> = match RecordLayout::new(&BASE_FIELDS, BASE_RECORD_STRIDE)
+{
+    Some(layout) => layout,
+    None => unreachable!(),
+};
+const HOLDER_FIELDS: [RecordField; 1] = [RecordField {
+    source_offset: HOLDER_COUNTRY,
+    destination_offset: 0,
+    len: 4,
+}];
+const HOLDER_LAYOUT: RecordLayout<'static> = match RecordLayout::new(&HOLDER_FIELDS, 4) {
+    Some(layout) => layout,
+    None => unreachable!(),
+};
 
 pub fn country_text(
     memory: &impl Memory,
@@ -162,6 +197,11 @@ fn walk_buffer_observed(
         let expected = engine_sites::at(base, VTABLE_RVA)
             .ok_or("module address overflow")? as u64;
         let mut buffer = [0_u8; CHUNK * ENTRY_STRIDE];
+        let mut batch_ptrs = [0_usize; BASE_BATCH];
+        let mut batch_provinces = [0_u32; BASE_BATCH];
+        let mut batch_records = [0_u8; BASE_BATCH * BASE_RECORD_STRIDE];
+        let mut holder_ptrs = [0_usize; BASE_BATCH];
+        let mut holder_countries = [0_u8; BASE_BATCH * 4];
         let mut len = 0_usize;
         let mut unread = 0_u32;
         let mut first = 0;
@@ -174,60 +214,146 @@ fn walk_buffer_observed(
             if !memory.copy(at, span) {
                 return Err("naval base bucket chunk unreadable");
             }
-            for index in 0..count {
-                let entry = &span[index * ENTRY_STRIDE..(index + 1) * ENTRY_STRIDE];
-                let distance = entry[ENTRY_DISTANCE];
-                if distance == 0 || distance == TERMINAL_DISTANCE {
-                    continue;
-                }
-                let province =
-                    u32::from_le_bytes(entry[ENTRY_KEY..ENTRY_KEY + 4].try_into().unwrap());
-                if province == 0 {
-                    continue;
-                }
-                let pointer = usize::try_from(u64::from_le_bytes(
-                    entry[ENTRY_VALUE..ENTRY_VALUE + 8].try_into().unwrap(),
-                ))
-                .map_err(|_| "naval base address overflow")?;
-                if pointer == 0 {
-                    continue;
-                }
-                if read::<u64>(memory, pointer) != Some(expected) {
-                    return Err("naval base vtable mismatch");
-                }
-                let (mut row, list) = read_row(memory, pointer, province)?;
-                observe(pointer, &row);
-                required = required
-                    .checked_add(list.count as usize)
-                    .ok_or("naval base country demand overflows")?;
-                let end = used
-                    .checked_add(list.count as usize)
-                    .ok_or("naval base country demand overflows")?;
-                rows.ensure(len.checked_add(1).ok_or("naval base row count overflow")?)?;
-                countries.ensure(end)?;
-                if len < rows.len() && end <= countries.len() {
-                    copy_u32s(
-                        memory,
-                        list,
-                        &mut countries[used..end],
-                        "naval base country list data unreadable",
-                    )?;
-                    row.countries_start = used;
-                    row.countries_len = list.count;
-                    used = end;
-                    rows[len] = row;
-                    len += 1;
-                } else {
-                    if let Some(last) = list.count.checked_sub(1)
-                        && list
-                            .element(last, 4)
-                            .and_then(|at| read::<u32>(memory, at))
-                            .is_none()
-                    {
-                        return Err("naval base country list data unreadable");
+            let mut batch_len = 0_usize;
+            for index in 0..=count {
+                if index < count {
+                    let entry = &span[index * ENTRY_STRIDE..(index + 1) * ENTRY_STRIDE];
+                    let distance = entry[ENTRY_DISTANCE];
+                    if distance == 0 || distance == TERMINAL_DISTANCE {
+                        continue;
                     }
-                    unread += 1;
+                    let province =
+                        u32::from_le_bytes(entry[ENTRY_KEY..ENTRY_KEY + 4].try_into().unwrap());
+                    if province == 0 {
+                        continue;
+                    }
+                    let pointer = usize::try_from(u64::from_le_bytes(
+                        entry[ENTRY_VALUE..ENTRY_VALUE + 8].try_into().unwrap(),
+                    ))
+                    .map_err(|_| "naval base address overflow")?;
+                    if pointer == 0 {
+                        continue;
+                    }
+                    batch_ptrs[batch_len] = pointer;
+                    batch_provinces[batch_len] = province;
+                    batch_len += 1;
+                    if batch_len < BASE_BATCH {
+                        continue;
+                    }
+                } else if batch_len == 0 {
+                    break;
                 }
+                let batch_ok = memory.copy_records(
+                    RecordSources::Pointers(&batch_ptrs[..batch_len]),
+                    &BASE_LAYOUT,
+                    &mut batch_records[..batch_len * BASE_RECORD_STRIDE],
+                ) == batch_len * BASE_LAYOUT.field_count();
+                let mut holders_ok = false;
+                if batch_ok {
+                    let mut all_valid = true;
+                    for i in 0..batch_len {
+                        let rec = &batch_records[i * BASE_RECORD_STRIDE..(i + 1) * BASE_RECORD_STRIDE];
+                        let vt = u64::from_le_bytes(rec[0..8].try_into().unwrap());
+                        let holder = usize::try_from(u64::from_le_bytes(
+                            rec[HOLDER..HOLDER + 8].try_into().unwrap(),
+                        ))
+                        .unwrap_or(0);
+                        let prov = u32::from_le_bytes(
+                            rec[PROVINCE_ID..PROVINCE_ID + 4].try_into().unwrap(),
+                        );
+                        if vt != expected || holder == 0 || prov != batch_provinces[i] {
+                            all_valid = false;
+                            break;
+                        }
+                        holder_ptrs[i] = holder;
+                    }
+                    if all_valid {
+                        holders_ok = memory.copy_records(
+                            RecordSources::Pointers(&holder_ptrs[..batch_len]),
+                            &HOLDER_LAYOUT,
+                            &mut holder_countries[..batch_len * 4],
+                        ) == batch_len;
+                    }
+                }
+                for i in 0..batch_len {
+                    let pointer = batch_ptrs[i];
+                    let province = batch_provinces[i];
+                    let (mut row, list) = if holders_ok {
+                        let rec = &batch_records[i * BASE_RECORD_STRIDE..(i + 1) * BASE_RECORD_STRIDE];
+                        let country = u32::from_le_bytes(
+                            holder_countries[i * 4..(i + 1) * 4].try_into().unwrap(),
+                        );
+                        let healthy_level = i32::from_le_bytes(
+                            rec[HEALTHY_LEVEL..HEALTHY_LEVEL + 4].try_into().unwrap(),
+                        );
+                        let level = i32::from_le_bytes(
+                            rec[LEVEL..LEVEL + 4].try_into().unwrap(),
+                        );
+                        let header: [u8; 16] = rec[28..44].try_into().unwrap();
+                        let row = Row {
+                            province,
+                            country,
+                            level,
+                            healthy_level,
+                            ..Row::default()
+                        };
+                        let empty = Array { data: 0, count: 0 };
+                        let list_count = i32::from_le_bytes(header[12..16].try_into().unwrap());
+                        if list_count <= 0 {
+                            (row, empty)
+                        } else if header[..8] == [0; 8] {
+                            (
+                                Row {
+                                    countries_unreadable: true,
+                                    ..row
+                                },
+                                empty,
+                            )
+                        } else {
+                            let list = Array::from_header(header, 4)
+                                .ok_or("naval base country list header is inconsistent")?;
+                            (row, list)
+                        }
+                    } else {
+                        if read::<u64>(memory, pointer) != Some(expected) {
+                            return Err("naval base vtable mismatch");
+                        }
+                        read_row(memory, pointer, province)?
+                    };
+                    observe(pointer, &row);
+                    required = required
+                        .checked_add(list.count as usize)
+                        .ok_or("naval base country demand overflows")?;
+                    let end = used
+                        .checked_add(list.count as usize)
+                        .ok_or("naval base country demand overflows")?;
+                    rows.ensure(len.checked_add(1).ok_or("naval base row count overflow")?)?;
+                    countries.ensure(end)?;
+                    if len < rows.len() && end <= countries.len() {
+                        copy_u32s(
+                            memory,
+                            list,
+                            &mut countries[used..end],
+                            "naval base country list data unreadable",
+                        )?;
+                        row.countries_start = used;
+                        row.countries_len = list.count;
+                        used = end;
+                        rows[len] = row;
+                        len += 1;
+                    } else {
+                        if let Some(last) = list.count.checked_sub(1)
+                            && list
+                                .element(last, 4)
+                                .and_then(|at| read::<u32>(memory, at))
+                                .is_none()
+                        {
+                            return Err("naval base country list data unreadable");
+                        }
+                        unread += 1;
+                    }
+                }
+                batch_len = 0;
             }
             first += count;
         }

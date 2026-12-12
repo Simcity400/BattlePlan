@@ -1,13 +1,13 @@
 use viewer_gpu::gpu_contract::Targets;
-use std::{collections::BTreeSet, io};
+use std::{collections::{BTreeMap, BTreeSet}, io, sync::Arc};
 
-use eframe::wgpu;
+use wgpu;
 use content_reader_map::map::{MapData, ProvinceKind};
 use replay_data::rows::tables;
 
 use super::{
-    border_pass::{BorderAssets, land_class, run_indices},
-    borders::{BorderClass, BorderMeshes, Vertex},
+    border_pass::{BorderAssets, BorderVertices, HIDDEN_SOURCE, draw_indices, joined, land_class},
+    borders::{BorderClass, BorderMeshes},
 };
 use map_display_data::landscape::Regions;
 use viewer_gpu::{gpu_contract::{DEPTH_FORMAT, buffer, invalid}, textures::ColorSpace};
@@ -15,7 +15,6 @@ use viewer_foundation::tables::rows;
 
 pub const TRANSPARENCY: f32 = 1.0;
 
-const VERTEX_STRIDE: u64 = 16;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Zone {
     states: BTreeSet<u32>,
@@ -90,15 +89,10 @@ pub struct ZonePlan {
 #[derive(Clone, Debug, PartialEq)]
 struct PlannedRun {
     class: BorderClass,
-    vertices: Vec<u8>,
-    indices: Vec<u32>,
+    source: usize,
+    chunk: usize,
+    indices: Arc<[u16]>,
     fine: u32,
-}
-
-#[derive(Default)]
-struct Gathered {
-    fine: (Vec<Vertex>, Vec<u32>),
-    coarse: (Vec<Vertex>, Vec<u32>),
 }
 
 impl ZonePlan {
@@ -133,9 +127,11 @@ impl ZonePlan {
     ) -> Self {
         let draws = BorderClass::ALL
             .iter()
-            .map(|&class| (meshes.mesh(class), false))
-            .chain(include_hidden.then_some((&meshes.hidden, true)))
-            .flat_map(|(mesh, hidden)| mesh.draws.iter().map(move |draw| (mesh, hidden, draw)));
+            .map(|&class| (class.bucket(), meshes.mesh(class), false))
+            .chain(include_hidden.then_some((HIDDEN_SOURCE, &meshes.hidden, true)))
+            .flat_map(|(source, mesh, hidden)| {
+                mesh.draws.iter().map(move |draw| (source, mesh, hidden, draw))
+            });
         Self::gather(draws, highlight, |a, b| land_class(regions, a, b))
     }
 
@@ -149,55 +145,46 @@ impl ZonePlan {
         draws.dedup();
         let draws = draws.into_iter().filter_map(|(class, at)| {
             let mesh = meshes.mesh(class);
-            mesh.draws.get(at as usize).map(|draw| (mesh, false, draw))
+            mesh.draws
+                .get(at as usize)
+                .map(|draw| (class.bucket(), mesh, false, draw))
         });
         Self::gather(draws, splits, land)
     }
 
     fn gather<'a>(
-        draws: impl Iterator<Item = (&'a super::borders::BorderMesh, bool, &'a super::borders::BorderDraw)>,
+        draws: impl Iterator<Item = (usize, &'a super::borders::BorderMesh, bool, &'a super::borders::BorderDraw)>,
         highlight: impl Fn(u32, u32) -> bool,
         land: impl Fn(u32, u32) -> BorderClass,
     ) -> Self {
         let mut plan = Self::default();
-        let mut per_class: Vec<Gathered> = BorderClass::ALL.iter().map(|_| Gathered::default()).collect();
-        for (mesh, hidden, draw) in draws {
+        let mut per_key: BTreeMap<(usize, usize, usize), (Vec<u16>, Vec<u16>)> = BTreeMap::new();
+        for (source, mesh, hidden, draw) in draws {
             if !highlight(draw.province_a, draw.province_b) {
                 continue;
             }
-            let strip = |chunks: &'a [Vec<Vertex>], base: u32, count: u32| {
-                chunks.get(draw.chunk as usize)?.get(base as usize..(base + count) as usize)
-            };
-            let (Some(fine), Some(coarse)) = (
-                strip(&mesh.chunks, draw.base_vertex, draw.vertex_count),
-                strip(&mesh.coarse_chunks, draw.coarse_base_vertex, draw.coarse_vertex_count),
-            ) else {
+            let chunk = draw.chunk as usize;
+            if chunk >= mesh.chunk_count() {
                 continue;
-            };
+            }
             let class = match (mesh.class, hidden) {
                 (_, true) => BorderClass::Province,
                 (BorderClass::Province, false) => land(draw.province_a, draw.province_b),
                 (other, false) => other,
             };
-            let gathered = &mut per_class[class.bucket()];
-            for ((vertices, indices), strip) in [(&mut gathered.fine, fine), (&mut gathered.coarse, coarse)] {
-                run_indices(vertices.len() as u32, strip.len() as u32 / 2, indices);
-                vertices.extend_from_slice(strip);
-            }
+            let (fine, coarse) = per_key.entry((class.bucket(), source, chunk)).or_default();
+            draw_indices(draw, fine, coarse);
             plan.edges += 1;
         }
-        for (class, gathered) in BorderClass::ALL.iter().zip(per_class) {
-            let Gathered { fine: (mut vertices, mut indices), coarse } = gathered;
-            if indices.is_empty() {
+        for ((bucket, source, chunk), (fine, coarse)) in per_key {
+            if fine.is_empty() {
                 continue;
             }
-            let fine = indices.len() as u32;
-            let base = vertices.len() as u32;
-            vertices.extend(coarse.0);
-            indices.extend(coarse.1.into_iter().map(|index| index + base));
+            let (fine, indices) = joined(fine, coarse);
             plan.runs.push(PlannedRun {
-                class: *class,
-                vertices: vertex_bytes(&vertices),
+                class: BorderClass::ALL[bucket],
+                source,
+                chunk,
                 indices,
                 fine,
             });
@@ -208,18 +195,25 @@ impl ZonePlan {
 
 #[cfg(test)]
 impl ZonePlan {
-    pub(crate) fn triangles(&self, coarse: bool) -> Vec<[[f32; 3]; 3]> {
+    pub(crate) fn triangles(&self, meshes: &BorderMeshes, coarse: bool) -> Vec<[[f32; 3]; 3]> {
         let mut triangles = Vec::new();
         for run in &self.runs {
-            let position = |index: u32| -> [f32; 3] {
-                let at = index as usize * VERTEX_STRIDE as usize;
-                std::array::from_fn(|axis| {
-                    f32::from_le_bytes(run.vertices[at + axis * 4..][..4].try_into().expect("four bytes"))
-                })
+            let mesh = if run.source == HIDDEN_SOURCE {
+                &meshes.hidden
+            } else {
+                &meshes.meshes[run.source]
             };
             let drawn = viewer_scene_base::line_lod::drawn(run.fine, run.indices.len() as u32 - run.fine, coarse);
             let indices = &run.indices[drawn.start as usize..drawn.end as usize];
-            triangles.extend(indices.chunks(3).map(|triangle| std::array::from_fn(|corner| position(triangle[corner]))));
+            mesh.with_vertices(|v| {
+                let chunks = if coarse { &v.coarse_chunks } else { &v.chunks };
+                let vertices = &chunks[run.chunk];
+                triangles.extend(
+                    indices
+                        .chunks(3)
+                        .map(|triangle| std::array::from_fn(|corner| vertices[triangle[corner] as usize].position)),
+                );
+            });
         }
         triangles
     }
@@ -227,7 +221,8 @@ impl ZonePlan {
 
 struct Run {
     class: BorderClass,
-    vertices: wgpu::Buffer,
+    source: usize,
+    chunk: usize,
     indices: wgpu::Buffer,
     fine: u32,
     coarse: u32,
@@ -273,6 +268,7 @@ impl ZoneEdges {
 pub struct DemilitarizedPass {
     compiled: Result<super::border_shader::Border, String>,
     textures: Vec<wgpu::TextureView>,
+    vertices: Arc<BorderVertices>,
     runs: Vec<Run>,
     edges: usize,
     color: [f32; 4],
@@ -312,6 +308,7 @@ impl DemilitarizedPass {
             )
             .map_err(|error| error.to_string()),
             textures,
+            vertices: Arc::default(),
             runs: Vec::new(),
             edges: 0,
             color: assets.demilitarized_color,
@@ -320,6 +317,10 @@ impl DemilitarizedPass {
             selection: Vec::new(),
             selection_color: None,
         })
+    }
+
+    pub fn set_vertices(&mut self, vertices: Arc<BorderVertices>) {
+        self.vertices = vertices;
     }
 
     pub fn set_zone(
@@ -372,12 +373,8 @@ impl DemilitarizedPass {
         for run in &plan.runs {
             runs.push(Run {
                 class: run.class,
-                vertices: buffer(
-                    device,
-                    &format!("highlighted {} strips", run.class.texture_name()),
-                    wgpu::BufferUsages::VERTEX,
-                    &run.vertices,
-                )?,
+                source: run.source,
+                chunk: run.chunk,
                 fine: run.fine,
                 coarse: run.indices.len() as u32 - run.fine,
                 indices: buffer(
@@ -428,14 +425,18 @@ impl DemilitarizedPass {
         color: [f32; 4],
         coarse: bool,
     ) -> super::border_shader::Batch<'a> {
+        let level = if coarse { &self.vertices.coarse } else { &self.vertices.fine };
         let runs = runs
             .iter()
             .filter(|run| run.class == class)
-            .map(|run| super::border_shader::Run {
-                vertices: &run.vertices,
-                indices: &run.indices,
-                index_format: wgpu::IndexFormat::Uint32,
-                range: viewer_scene_base::line_lod::drawn(run.fine, run.coarse, coarse),
+            .filter_map(|run| {
+                let vertices = level.get(run.source)?.get(run.chunk)?;
+                Some(super::border_shader::Run {
+                    vertices,
+                    indices: &run.indices,
+                    index_format: wgpu::IndexFormat::Uint16,
+                    range: viewer_scene_base::line_lod::drawn(run.fine, run.coarse, coarse),
+                })
             })
             .collect::<Vec<_>>();
         super::border_shader::Batch {
@@ -445,19 +446,6 @@ impl DemilitarizedPass {
             runs,
         }
     }
-}
-
-fn vertex_bytes(vertices: &[Vertex]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(vertices.len() * VERTEX_STRIDE as usize);
-    for vertex in vertices {
-        for value in vertex.position {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-        for value in vertex.uv {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-    }
-    bytes
 }
 
 pub fn parse_states(value: &str) -> io::Result<BTreeSet<u32>> {

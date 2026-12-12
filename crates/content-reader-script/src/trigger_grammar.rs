@@ -17,7 +17,7 @@ pub enum Node {
     BoundLocalization,
     Conditional(usize),
     Limit(usize),
-    Class(u32),
+    Class(u32, KeyReader),
     KeyReader(u64),
     Mtth,
     CollectionOperator,
@@ -52,28 +52,32 @@ impl<'n> Shaper<'n> {
         if self.names.is_some() {
             return false;
         }
-        let keyword = field.keyword();
-        let keyword = keyword.as_deref();
+        match field.keyword_bytes() {
+            Some(bytes) => crate::native::fold_ascii(bytes, |folded| self.needs_names_with(node, field, Some(folded))),
+            None => self.needs_names_with(node, field, None),
+        }
+    }
+
+    fn needs_names_with(&self, node: Node, field: &Field<'_>, keyword: Option<&[u8]>) -> bool {
         match node {
             Node::Limit(_) | Node::Trigger | Node::Modifier => {
-                matches!(key_names::load_key(None, field), Load::Unknown(_))
+                matches!(key_names::load_key_with(None, field, keyword), Load::Unknown(_))
             }
             Node::Conditional(_) if keyword == Some(b"limit") => false,
             Node::Conditional(_) => {
-                matches!(key_names::load_key(None, field), Load::Unknown(_))
+                matches!(key_names::load_key_with(None, field, keyword), Load::Unknown(_))
             }
-            Node::Class(token) => {
-                let reader = trigger_keys::key_reader(token);
+            Node::Class(token, reader) => {
                 if let KeyReader::ThenLoadKey(keys) | KeyReader::Only(keys) = reader
                     && let Some(key) = keys
                         .iter()
                         .find(|key| keyword == Some(key.name().as_bytes()))
                 {
                     return matches!(key, trigger_keys::OwnKey::Value(_))
-                        && Self::body_value_needs_names(token, field);
+                        && Self::body_value_needs_names(token, keyword);
                 }
                 matches!(reader, KeyReader::ThenLoadKey(_))
-                    && matches!(key_names::load_key(None, field), Load::Unknown(_))
+                    && matches!(key_names::load_key_with(None, field, keyword), Load::Unknown(_))
             }
             Node::KeyReader(_)
             | Node::Mtth
@@ -86,13 +90,18 @@ impl<'n> Shaper<'n> {
     }
 
     pub fn shape(&mut self, node: Node, field: &Field<'_>) -> Shape<Node> {
-        let keyword = field.keyword();
-        let keyword = keyword.as_deref();
+        match field.keyword_bytes() {
+            Some(bytes) => crate::native::fold_ascii(bytes, |folded| self.shape_with(node, field, Some(folded))),
+            None => self.shape_with(node, field, None),
+        }
+    }
+
+    fn shape_with(&mut self, node: Node, field: &Field<'_>, keyword: Option<&[u8]>) -> Shape<Node> {
         match node {
-            Node::KeyReader(address) => self.native_key(address, field),
+            Node::KeyReader(address) => self.native_key(address, field, keyword),
             Node::Mtth if keyword == Some(b"modifier") => Shape::Body(Node::Modifier),
             Node::Mtth => Shape::One,
-            Node::CollectionOperator => self.collection_operator(field),
+            Node::CollectionOperator => self.collection_operator(field, keyword),
             Node::ScalarFields => Shape::One,
             Node::Top if c_string(&field.key.text) == b"phases" => Shape::List,
             Node::Top => Shape::Object(Node::Tactic),
@@ -128,19 +137,18 @@ impl<'n> Shaper<'n> {
                 )),
             },
             Node::Limit(index) => {
-                let load = key_names::load_key(self.names, field);
+                let load = key_names::load_key_with(self.names, field, keyword);
                 self.note_child(index, &load);
-                self.trigger_field(field, load)
+                self.trigger_field(field, keyword, load)
             }
-            Node::Class(token) => {
-                let reader = trigger_keys::key_reader(token);
+            Node::Class(token, reader) => {
                 if let KeyReader::ThenLoadKey(keys) | KeyReader::Only(keys) = reader
                     && let Some(key) = keys
                         .iter()
                         .find(|key| keyword == Some(key.name().as_bytes()))
                 {
                     return match key {
-                        trigger_keys::OwnKey::Value(_) => self.body_value(token, field),
+                        trigger_keys::OwnKey::Value(_) => self.body_value(token, field, keyword),
                         trigger_keys::OwnKey::BoundLocalization(_) => {
                             Shape::ObjectIfOpen(Node::BoundLocalization)
                         }
@@ -148,7 +156,7 @@ impl<'n> Shaper<'n> {
                 }
                 match reader {
                     KeyReader::Only(_) => Shape::Skip,
-                    KeyReader::Native(address) => self.shape(Node::KeyReader(address), field),
+                    KeyReader::Native(address) => self.shape_with(Node::KeyReader(address), field, keyword),
                     KeyReader::Refused(address) => Self::refuse_reader(
                         address,
                         trigger_keys::REGISTERED_TRIGGERS
@@ -158,12 +166,12 @@ impl<'n> Shaper<'n> {
                             .1
                             .as_bytes(),
                     ),
-                    KeyReader::ThenLoadKey(_) => self.shape(Node::Trigger, field),
+                    KeyReader::ThenLoadKey(_) => self.shape_with(Node::Trigger, field, keyword),
                 }
             }
             Node::Trigger | Node::Modifier | Node::Conditional(_) => {
-                let load = key_names::load_key(self.names, field);
-                self.trigger_field(field, load)
+                let load = key_names::load_key_with(self.names, field, keyword);
+                self.trigger_field(field, keyword, load)
             }
         }
     }
@@ -193,15 +201,13 @@ impl<'n> Shaper<'n> {
         ))
     }
 
-    fn trigger_field(&mut self, field: &Field<'_>, load: Load) -> Shape<Node> {
-        let keyword = field.keyword();
-        let keyword = keyword.as_deref();
+    fn trigger_field(&mut self, field: &Field<'_>, keyword: Option<&[u8]>, load: Load) -> Shape<Node> {
         match load {
             Load::Conditional => self.conditional(),
             Load::Coded(_, _) if keyword == Some(b"if") => self.conditional(),
             Load::Coded(token, reader) => match reader {
                 Reader::Assign | Reader::Comparison => Shape::One,
-                Reader::Body => Shape::Body(Node::Class(token)),
+                Reader::Body => Shape::Body(Node::Class(token, trigger_keys::key_reader(token))),
                 Reader::Own(address) => self.own_value(token, address, field),
             },
             Load::Scope => Shape::Body(Node::Trigger),

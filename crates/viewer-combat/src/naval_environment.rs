@@ -1521,7 +1521,7 @@ fn convoy_weapon_bound_for_frame(
     database: Option<&content_reader_key_names::equipment::Database>,
     frame: &DecodedFrame,
 ) -> io::Result<Result<[i64; 2], String>> {
-    use content_reader_script::equipment_stats::{STAT_COUNT, stat_index};
+    use content_reader_script::equipment_stats::{MAX_STAT_COUNT, stat_index};
     use content_reader_key_names::equipment::{StatComponents, StatGroup};
     use content_reader_parser::parser::c_string;
 
@@ -1591,11 +1591,11 @@ fn convoy_weapon_bound_for_frame(
             }
         };
         if !state.named_bonuses.is_empty() {
-            let mut cached = [0_i64; STAT_COUNT];
-            let mut seen = [false; STAT_COUNT];
-            for entry in &state.unresolved_stats {
+            let mut cached = [0_i64; MAX_STAT_COUNT];
+            let mut seen = [false; MAX_STAT_COUNT];
+            for entry in &state.stat_cache {
                 let index = entry.index as usize;
-                if index >= STAT_COUNT {
+                if index >= MAX_STAT_COUNT {
                     return Ok(Err(format!(
                         "convoy variant {} named bonus residual index {index} outside native metadata",
                         definition.id

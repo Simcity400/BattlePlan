@@ -147,7 +147,7 @@ fn growing_air_raw_jobs_and_decode_publish_complete_mod_populations_from_cold_st
             &mut stats,
         );
         assert!(report.raw_ok);
-        captured.statistics.rows.truncate(0);
+        captured.statistics.rows.clear();
         decode_air_stats_payload(&mut captured, stats_test_kit::BASE, &stats, &mut [0]);
         assert_eq!(captured.statistics.outcome, Outcome::Rows { len: count });
 
@@ -163,9 +163,9 @@ fn growing_air_raw_jobs_and_decode_publish_complete_mod_populations_from_cold_st
             &mut bases,
         );
         assert!(report.raw_ok);
-        captured.bases.rows.truncate(0);
-        captured.aces.rows.truncate(0);
-        captured.names.first.truncate(0);
+        captured.bases.rows.clear();
+        captured.aces.rows.clear();
+        captured.names.first.clear();
         captured.decode_air_bases_payload(air_bases_test_kit::BASE, &bases, &mut [0; 3]);
         assert_eq!(captured.bases.outcome, Outcome::Rows { len: count + 2 });
         assert_eq!(captured.aces.outcome, Outcome::Rows { len: count });
@@ -510,13 +510,15 @@ fn equipment_capture_preserves_full_handles_order_and_exact_capacity() {
         row: &row,
     };
     let mut output = Vec::new();
+    let mut variants = VariantMemo::new();
     assert_eq!(
         read_equipment_buffer(
             &memory,
             0,
             &source,
             engine_native_memory::walk::Buffer::Growing(&mut output),
-            0
+            0,
+            &mut variants,
         )
         .0,
         Outcome::Rows { len: 2 }
@@ -969,8 +971,8 @@ fn stats_split_copy_matches_direct_walk() {
     let anchor = TableId::AirStatistics;
     let mut expected = read_accounting::ZERO;
     expected[anchor.index()] = ReadCounts {
-        copy_calls: 49,
-        scattered_calls: 2,
+        copy_calls: 21,
+        scattered_calls: 8,
         record_calls: 1,
         plan_calls: 0,
         spans: 69,

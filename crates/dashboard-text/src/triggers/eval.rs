@@ -7,7 +7,7 @@ use std::{
 
 use content_reader_parser::parser::Item;
 use content_reader_script::{scope::{Keyword as ScopeKeyword, Names, Scope as Parsed, ScopeKind, TriggerScopes}, scripted_trigger_grammar::Template, trigger_keys::{CountKind, Dispatch, Dispatched, ScopeStep, cycle, describe, equipment_category_mask, frame, registered_trigger, trigger_class}};
-use replay_data::{rows::BuildingRow, rows::tables};
+use replay_data::rows::tables;
 
 use super::{
     Eval, Scope, Scopes,
@@ -123,6 +123,7 @@ pub(super) enum Child<'t> {
 struct LoadNames<'n> {
     recorded: &'n crate::scope::RecordedScopes<'n>,
     templates: &'n dyn Fn() -> Result<&'n BTreeSet<Vec<u8>>, &'n str>,
+    declared: &'n dyn Fn(&str) -> Result<bool, Failure>,
     asked: RefCell<Vec<Failure>>,
 }
 
@@ -137,7 +138,15 @@ impl Names for LoadNames<'_> {
             )));
             return false;
         }
-        self.recorded.is_country(tag)
+        if self.recorded.is_country(tag) {
+            return true;
+        }
+        (self.declared)(tag).unwrap_or_else(|why| {
+            self.asked.borrow_mut().push(why.context(|why| format!(
+                "whether {tag} names a country tag the game holds no country for at this hour is unknown: {why}"
+            )));
+            false
+        })
     }
 
     fn is_character(&self, token: &str) -> bool {
@@ -510,7 +519,7 @@ impl<'e, 'a> Evaluator<'e, 'a> {
                 return block()
                     .map_or_else(unsupported, |b| self.any_country_state(name, b, scopes));
             }
-            "any_country_with_core" | "any_neighbor_country" | "all_neighbor_country" => {
+            "any_country_with_core" | "any_neighbor_country" | "all_neighbor_country" | "any_enemy_country" | "all_enemy_country" => {
                 return block().map_or_else(unsupported, |b| {
                     self.map_country_iterator(name, b, scopes)
                         .unwrap_or_else(Eval::unknown)
@@ -720,9 +729,11 @@ impl<'e, 'a> Evaluator<'e, 'a> {
     fn dispatched(&self, item: &Item) -> Result<Option<Child<'a>>, Failure> {
         let name = key_text(item);
         let templates = || self.world.character_templates();
+        let declared = |tag: &str| self.world.declares_tag(tag);
         let names = LoadNames {
             recorded: self.world.recorded(),
             templates: &templates,
+            declared: &declared,
             asked: RefCell::default(),
         };
         let scope = |text: &[u8], quoted| match std::str::from_utf8(text) {
@@ -1194,74 +1205,65 @@ impl<'e, 'a> Evaluator<'e, 'a> {
     ) -> Result<i32, Failure> {
         let world = self.world;
         let (in_states, in_provinces) = (provincial != Some(true), provincial != Some(false));
-        let province_rows = || {
-            super::world::province_values(world.tables())
-                .map_err(|error| {
-                    error.context(|error| format!("Provinces is not complete this hour: {error}"))
-                })?
-                .collect::<Result<Vec<_>, Failure>>()
-        };
-        let (states, provinces): (BTreeSet<u32>, BTreeSet<u32>) = match target {
-            Target::Country(slot) => {
-                let mut states = BTreeSet::new();
+        let mut sum = 0_i32;
+        match target {
+            Target::State(id) => {
                 if in_states {
+                    let levels = world.state_building_levels()?;
+                    if let Some(&level) = levels.get(&(id, token)) {
+                        sum = sum.wrapping_add(level);
+                    }
+                }
+                if in_provinces {
+                    let members = world.state_members()?;
+                    let levels = world.province_building_levels()?;
+                    if let Some(provinces) = members.get(&id) {
+                        for &province in provinces {
+                            if let Some(&level) = levels.get(&(province, token)) {
+                                sum = sum.wrapping_add(level);
+                            }
+                        }
+                    }
+                }
+                Ok(sum)
+            }
+            Target::Country(slot) => {
+                if in_states {
+                    let levels = world.state_building_levels()?;
                     for state in counted::<tables::States>(
                         world,
                         replay_data::rows::mask::<replay_data::rows::StateRow>(&["owner"]),
                     )? {
                         if self.owned_by(state.owner, slot).map_err(|why| {
                             why.context(|why| format!("the owner of state {}: {why}", state.id))
-                        })? {
-                            states.insert(state.id);
+                        })? && let Some(&level) = levels.get(&(state.id, token))
+                        {
+                            sum = sum.wrapping_add(level);
                         }
                     }
                 }
-                let mut owned = BTreeSet::new();
                 if in_provinces {
-                    for province in province_rows()? {
+                    let levels = world.province_building_levels()?;
+                    for province in super::world::province_values(world.tables()).map_err(|error| {
+                        error.context(|error| format!("Provinces is not complete this hour: {error}"))
+                    })? {
+                        let province = province?;
                         if self.owned_by(province.owner, slot).map_err(|why| {
                             why.context(|why| {
                                 format!("the owner of province {}: {why}", province.id)
                             })
-                        })? {
-                            owned.insert(province.id);
+                        })? && let Some(&level) = levels.get(&(province.id, token))
+                        {
+                            sum = sum.wrapping_add(level);
                         }
                     }
                 }
-                (states, owned)
+                Ok(sum)
             }
-            Target::State(id) => (
-                BTreeSet::from([id]),
-                if in_provinces {
-                    province_rows()?
-                        .iter()
-                        .filter(|province| province.state == id)
-                        .map(|province| province.id)
-                        .collect()
-                } else {
-                    BTreeSet::new()
-                },
-            ),
             Target::Character(_) => {
-                return Err("reads no character scope (mask 6: state, country)".into());
+                Err("reads no character scope (mask 6: state, country)".into())
             }
-        };
-        const LEVEL: u64 = replay_data::rows::mask::<BuildingRow>(&["level"]);
-        let level = |rows: &[std::borrow::Cow<'_, BuildingRow>], at: &BTreeSet<u32>| {
-            rows.iter()
-                .filter(|row| row.building_type == token && at.contains(&row.location))
-                .fold(0_i32, |sum, row| sum.wrapping_add(i32::from(row.level)))
-        };
-        let mut sum = 0_i32;
-        if in_states {
-            let rows = counted::<tables::StateBuildings>(world, LEVEL)?;
-            sum = sum.wrapping_add(level(&rows, &states));
         }
-        if in_provinces {
-            let rows = counted::<tables::ProvinceBuildings>(world, LEVEL)?;
-            sum = sum.wrapping_add(level(&rows, &provinces));
-        }
-        Ok(sum)
     }
 
     fn resource_amount(&self, index: u32, token: u32, target: Target) -> Result<i64, Failure> {

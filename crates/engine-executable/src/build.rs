@@ -12,6 +12,7 @@ pub struct Build {
 }
 
 pub const PINNED_BUILD: Build = BUILD_1_19_5;
+pub const CURRENT_BUILD: Build = BUILD_1_20_2;
 
 pub const BUILD_1_19_4_2: Build = Build {
     version: "1.19.4.2",
@@ -43,6 +44,16 @@ pub const BUILD_1_20_1: Build = Build {
     ],
 };
 
+pub const BUILD_1_20_2: Build = Build {
+    version: "1.20.2.0",
+    exe_size: 56_600_184,
+    exe_sha256: [
+        0x7c, 0x0b, 0xe4, 0xea, 0xbf, 0x7d, 0xff, 0x4b, 0x9f, 0x01, 0x96, 0x85, 0x05, 0x87, 0x32,
+        0x56, 0x68, 0xf3, 0x83, 0x18, 0x0a, 0xe2, 0x7a, 0x6d, 0x50, 0x62, 0x3c, 0xe3, 0x07, 0x68,
+        0x3e, 0xcf,
+    ],
+};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutableIdentity {
     pub size: u64,
@@ -64,7 +75,7 @@ impl ExecutableIdentity {
     }
 
     pub fn recognised(&self) -> bool {
-        PINNED_BUILD.matches(self)
+        CURRENT_BUILD.matches(self) || PINNED_BUILD.matches(self)
     }
 
     pub fn warning(&self, version: Option<&str>) -> Option<String> {
@@ -78,8 +89,8 @@ impl ExecutableIdentity {
         Some(format!(
             "Unrecognised game build: this release was made for version {} ({}), but the game is {found}. \
              Parts that fail their own checks on this build are withheld.",
-            PINNED_BUILD.version,
-            describe(PINNED_BUILD.exe_size, &PINNED_BUILD.exe_sha256),
+            CURRENT_BUILD.version,
+            describe(CURRENT_BUILD.exe_size, &CURRENT_BUILD.exe_sha256),
         ))
     }
 }
@@ -205,6 +216,27 @@ mod tests {
             size: original.size + 1,
             ..original
         }));
+    }
+
+    #[test]
+    fn current_and_reference_builds_require_the_exact_executable() {
+        for build in [BUILD_1_19_5, BUILD_1_20_2] {
+            let mut identity = ExecutableIdentity {
+                size: build.exe_size,
+                sha256: build.exe_sha256,
+            };
+            assert!(identity.recognised());
+            assert!(identity.warning(None).is_none());
+            assert_eq!(PINNED_BUILD.matches(&identity), build.version == "1.19.5.0");
+            identity.size += 1;
+            assert!(!identity.recognised());
+            identity.size -= 1;
+            identity.sha256[31] ^= 1;
+            assert!(!identity.recognised());
+            let warning = identity.warning(Some(build.version)).unwrap();
+            assert!(warning.contains("made for version 1.20.2.0"));
+            assert!(warning.contains(build.version));
+        }
     }
 
     #[test]

@@ -274,6 +274,7 @@ pub struct Captured {
     selection: SliceSelection,
     witness: Vec<u64>,
     navy_pointers: Vec<usize>,
+    navy_hubs: Vec<Option<engine_native_memory::cpdx_array::Array>>,
     headquarters_cache: Vec<(u64, Option<(usize, [usize; 4])>)>,
     ledger_counts: LedgerCounts,
     sequence: fn(usize) -> Option<(u64, u64)>,
@@ -450,6 +451,7 @@ impl Captured {
             selection: SliceSelection::new(),
             witness: Vec::new(),
             navy_pointers: Vec::new(),
+            navy_hubs: Vec::new(),
             headquarters_cache: Vec::new(),
             ledger_counts: LedgerCounts::default(),
             sequence: collector_observers::naval_tree_changes::sequence,
@@ -500,6 +502,7 @@ impl Captured {
         self.named.len = 0;
         self.named.required = 0;
         self.navy_pointers.clear();
+        self.navy_hubs.clear();
         self.headquarters_cache.clear();
     }
 
@@ -517,6 +520,8 @@ impl Captured {
             + self.leaders.allocated_bytes()
             + self.witness.capacity() * size_of::<u64>()
             + self.navy_pointers.capacity() * size_of::<usize>()
+            + self.navy_hubs.capacity()
+                * size_of::<Option<engine_native_memory::cpdx_array::Array>>()
             + self.headquarters_cache.capacity() * size_of::<(u64, Option<(usize, [usize; 4])>)>()
             + self.mines.capacity() * size_of::<replay_data::rows::NavalRegionalMineRow>()
             + self.accidents.capacity() * size_of::<replay_data::rows::NavalAccidentReportRow>()
@@ -1261,6 +1266,11 @@ impl Captured {
         {
             return Err("naval patrol source census incomplete");
         }
+        if self.entries.len == 0 {
+            self.entries_keys_len = Some(0);
+            self.patrol_headquarters.clear();
+            return Ok(0);
+        }
         self.index_members()?;
         let original = self.task_forces.outcome;
         let original_hq = self.headquarters.len;
@@ -1423,8 +1433,11 @@ impl Captured {
                 }
                 self.patrol.push(packet);
             }
-            self.task_forces.rows[..len].sort_unstable_by_key(|row| (row.slot, row.native_order));
-            self.task_forces.outcome = Outcome::Rows { len };
+            if len > original.len() {
+                self.task_forces.rows[..len]
+                    .sort_unstable_by_key(|row| (row.slot, row.native_order));
+                self.task_forces.outcome = Outcome::Rows { len };
+            }
             self.patrol_headquarters.retain(|(id, _)| {
                 self.patrol
                     .binary_search_by_key(id, |packet| packet.id)
@@ -1450,6 +1463,9 @@ impl Captured {
         base: usize,
         countries: &ccountry::Reader<'_, M>,
     ) -> Result<(), &'static str> {
+        if self.ledgers.outcome.len() == 0 {
+            return Ok(());
+        }
         self.ensure_member_index()?;
         for index in 0..self.ledgers.outcome.len() {
             let ledger = self.ledgers.rows[index];
@@ -1517,12 +1533,16 @@ impl Captured {
         {
             return Err("naval dominance sibling range census incomplete");
         }
+        let entries = self.entries.len;
+        if entries == 0 {
+            self.entries_keys_len = Some(0);
+            return Ok(0);
+        }
         let original_len = original.len();
         let original_hq = self.headquarters.len;
         let original_named = self.named.len;
         let original_named_required = self.named.required;
         let result = (|| {
-            let entries = self.entries.len;
             engine_native_memory::walk::Buffer::Growing(&mut self.keys).ensure(entries)?;
             self.keys[..entries].copy_from_slice(&self.entries.first[..entries]);
             let distinct_entries = distinct(&mut self.keys[..entries], |key| key);
@@ -1538,6 +1558,9 @@ impl Captured {
                         .map_err(|_| "naval dominance fleet demand allocation failed")?;
                     self.dominance_fleets.push(visit.fleet_handle);
                 }
+            }
+            if self.dominance_fleets.is_empty() {
+                return Ok(0);
             }
             self.dominance_fleets.sort_unstable();
             self.dominance_fleets.dedup();
@@ -1640,8 +1663,11 @@ impl Captured {
                 self.headquarters.required = self.headquarters.required.max(self.headquarters.len);
                 len += 1;
             }
-            self.task_forces.rows[..len].sort_unstable_by_key(|row| (row.slot, row.native_order));
-            self.task_forces.outcome = Outcome::Rows { len };
+            if len > original_len {
+                self.task_forces.rows[..len]
+                    .sort_unstable_by_key(|row| (row.slot, row.native_order));
+                self.task_forces.outcome = Outcome::Rows { len };
+            }
             Ok(len - original_len)
         })();
         if result.is_err() {
@@ -1723,6 +1749,10 @@ impl Captured {
         if engine_allocation::advisory(|| reserve(&mut self.navy_pointers, count)).is_ok() {
             self.navy_pointers.resize(count, 0);
         }
+        self.navy_hubs.clear();
+        if engine_allocation::advisory(|| reserve(&mut self.navy_hubs, count)).is_ok() {
+            self.navy_hubs.resize(count, None);
+        }
         let mut len = 0_usize;
         let mut unread = 0_u32;
         for index in 0..count {
@@ -1735,11 +1765,17 @@ impl Captured {
             };
             let navy = holder.borrow_navy(slot)?;
             let pointer = navy.ledger_navy()?;
+            let prefetched_registered = navy.registered_missions();
+            let prefetched_presence = navy.presence_bytes();
+            let prefetched_hubs = navy.hubs_array();
             if pointer == 0 {
                 return Err("country navy absent or unreadable");
             }
             if let Some(entry) = self.navy_pointers.get_mut(index) {
                 *entry = pointer;
+            }
+            if let Some(entry) = self.navy_hubs.get_mut(index) {
+                *entry = prefetched_hubs;
             }
             let begin = qpc();
             if let Some(session) = mine_session.as_mut() {
@@ -1823,7 +1859,10 @@ impl Captured {
                         let map = match presence {
                             Some(map) => map,
                             None => {
-                                let read = inputs::PresenceMap::read(memory, pointer)?;
+                                let read = match prefetched_presence {
+                                    Some(raw) => inputs::PresenceMap::from_bytes(raw)?,
+                                    None => inputs::PresenceMap::read(memory, pointer)?,
+                                };
                                 presence = Some(read);
                                 read
                             }
@@ -1874,7 +1913,12 @@ impl Captured {
                 ..HeldNavy::default()
             };
             let mut holdable = certificate.is_some();
-            if skip.enabled && cstrategic_navy::registered_missions(memory, pointer) == Ok(0) {
+            if skip.enabled
+                && prefetched_registered.map_or_else(
+                    || cstrategic_navy::registered_missions(memory, pointer) == Ok(0),
+                    |n| n == 0,
+                )
+            {
                 self.ledger_counts.skipped += 1;
                 if holdable {
                     hold_navy(hold, fresh);
@@ -1932,7 +1976,10 @@ impl Captured {
                 let map = match presence {
                     Some(map) => map,
                     None => {
-                        let read = inputs::PresenceMap::read(memory, pointer)?;
+                        let read = match prefetched_presence {
+                            Some(raw) => inputs::PresenceMap::from_bytes(raw)?,
+                            None => inputs::PresenceMap::read(memory, pointer)?,
+                        };
                         presence = Some(read);
                         read
                     }
@@ -2067,17 +2114,26 @@ impl Captured {
         let (epoch, sequence) = (self.sequence)(country.pointer)?;
         *receivers += 1;
         push(&[country.pointer as u64, epoch, sequence])?;
-        let navy = match self
-            .navy_pointers
+        let hubs = match self
+            .navy_hubs
             .get(country.canonical_slot as usize)
             .copied()
-            .filter(|&p| p != 0)
+            .flatten()
         {
-            Some(pointer) => pointer,
-            None => cstrategic_navy_manager::navy(memory, base, game_state, country).ok()?,
+            Some(hubs) => hubs,
+            None => {
+                let navy = match self
+                    .navy_pointers
+                    .get(country.canonical_slot as usize)
+                    .copied()
+                    .filter(|&p| p != 0)
+                {
+                    Some(pointer) => pointer,
+                    None => cstrategic_navy_manager::navy(memory, base, game_state, country).ok()?,
+                };
+                engine_native_memory::cpdx_array::Array::read(memory, navy.checked_add(inputs::HUBS)?, 4)?
+            }
         };
-        let hubs =
-            engine_native_memory::cpdx_array::Array::read(memory, navy.checked_add(inputs::HUBS)?, 4)?;
         push(&[u64::from(hubs.count)])?;
         let mut chunk = [0_u8; 256];
         let mut words = [0_u64; 32];
@@ -2218,20 +2274,34 @@ impl Captured {
             *unread = unread.saturating_add(1);
             return Ok(());
         };
-        let navy = match self
-            .navy_pointers
+        let count = match self
+            .navy_hubs
             .get(country.canonical_slot as usize)
             .copied()
-            .filter(|&p| p != 0)
+            .flatten()
         {
-            Some(pointer) => pointer,
-            None => cstrategic_navy_manager::navy(memory, base, game_state, country)?,
+            Some(hubs) => inputs::navy_hubs_array_buffer(
+                memory,
+                hubs,
+                engine_native_memory::walk::Buffer::GrowingFrom(&mut self.hubs.first, self.hubs.len),
+            )?,
+            None => {
+                let navy = match self
+                    .navy_pointers
+                    .get(country.canonical_slot as usize)
+                    .copied()
+                    .filter(|&p| p != 0)
+                {
+                    Some(pointer) => pointer,
+                    None => cstrategic_navy_manager::navy(memory, base, game_state, country)?,
+                };
+                inputs::navy_hubs_buffer(
+                    memory,
+                    navy,
+                    engine_native_memory::walk::Buffer::GrowingFrom(&mut self.hubs.first, self.hubs.len),
+                )?
+            }
         };
-        let count = inputs::navy_hubs_buffer(
-            memory,
-            navy,
-            engine_native_memory::walk::Buffer::GrowingFrom(&mut self.hubs.first, self.hubs.len),
-        )?;
         self.hubs.required = self.hubs.required.saturating_add(count);
         if self.hubs.len + count > self.hubs.first.len() {
             *unread = unread.saturating_add(1);

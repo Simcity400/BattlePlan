@@ -1,4 +1,4 @@
-use super::{MapPresented, Uploaded, Viewer, load_scene};
+use super::{MapPresented, ShownPart, Uploaded, Viewer, load_scene, load_scene_in_order};
 use eframe::{egui, wgpu};
 use job_priority::SpawnCarried as _;
 use std::sync::{
@@ -43,6 +43,7 @@ pub(super) struct PendingScene<C, S> {
     samples: u32,
     result: mpsc::Receiver<Result<S, String>>,
     keep: Arc<AtomicBool>,
+    stop: content_reader_layers::stop::Stop,
     was_hidden: bool,
 }
 
@@ -53,15 +54,48 @@ impl<C, S> PendingScene<C, S> {
             .is_some_and(|built| Arc::ptr_eq(&built, content))
             && self.samples == samples
     }
+
+    pub(super) fn request_stop(&self) {
+        self.keep.store(false, Ordering::Release);
+        self.stop.request();
+    }
 }
 
 impl<C, S> Drop for PendingScene<C, S> {
     fn drop(&mut self) {
         self.keep.store(false, Ordering::Release);
+        self.stop.request();
     }
 }
 
 pub(super) type SceneBuild = PendingScene<crate::document::Content, Scene>;
+
+pub(super) struct LateParts {
+    parts: mpsc::Receiver<ShownPart>,
+    stop: content_reader_layers::stop::Stop,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LateParts {
+    pub(super) fn request_stop(&self) {
+        self.stop.request();
+    }
+
+    pub(super) fn shutdown(mut self) {
+        self.stop.request();
+        let handle = self.handle.take();
+        drop(self);
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for LateParts {
+    fn drop(&mut self) {
+        self.stop.request();
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Wanted {
@@ -209,23 +243,7 @@ fn reconcile<C, S>(
 
 impl Viewer {
     pub(super) fn shown_maps(&self) -> Shown {
-        let host_visible = self
-            .embedded
-            .as_ref()
-            .is_none_or(crate::embedded::Controller::visible);
-        Shown {
-            campaign: !self.dashboard_active && host_visible,
-            widgets: self.dashboard_active
-                && host_visible
-                && self
-                    .dashboard
-                    .as_deref()
-                    .is_some_and(crate::dashboard_maps::DashboardMaps::holds_views),
-            exporting: self
-                .capture
-                .as_ref()
-                .is_some_and(|capture| capture.export.is_some()),
-        }
+        Shown { campaign: true, widgets: false, exporting: false }
     }
 
     pub(super) fn document_fallback_current(&self) -> bool {
@@ -296,6 +314,7 @@ impl Viewer {
                 }
             }
             Action::Fail(error) => {
+                self.scene_parts = None;
                 let fallback = self.source.as_ref().and_then(|_| {
                     self.document
                         .as_ref()
@@ -320,19 +339,12 @@ impl Viewer {
                 }
             }
         }
+        self.install_scene_part();
     }
 
     fn release_scene(&mut self, frame: Option<&eframe::Frame>) {
         if let Some(frame) = frame {
             self.free_scene_target(frame);
-        }
-        if self.dashboard_active
-            && !self.popout_open
-            && self.dashboard.as_deref().is_none_or(|maps| !maps.holds_views())
-            && let Some(document) = &self.document
-            && let Some(display) = document.products.release_display()
-        {
-            self.retire(display);
         }
         let Some(mut scene) = self.scene.take() else {
             return;
@@ -341,6 +353,8 @@ impl Viewer {
             document.content.release_loading();
         }
         crate::perf_log::gpu_times(scene.retire_gpu_frame_times());
+        self.scene_parts = None;
+        self.scene_part_refusals.clear();
         self.close_playhead();
         self.forget_overlay_builds();
         self.rendered = None;
@@ -369,44 +383,111 @@ impl Viewer {
             .map_or_else(Default::default, |pool| pool.workers());
         let keep = Arc::new(AtomicBool::new(true));
         let job_keep = Arc::clone(&keep);
+        let stop = content_reader_layers::stop::Stop::default();
+        let job_stop = stop.clone();
         let (sender, result) = mpsc::sync_channel(1);
+        let (part_sender, parts) = mpsc::channel::<ShownPart>();
+        let parts_stop = content_reader_layers::stop::Stop::default();
+        let job_parts_stop = parts_stop.clone();
+        let whole = self.capture.is_some() || self.options.window_dump;
         let wake = ctx.clone();
         let build = SceneBuild {
             content: Arc::downgrade(&content),
             samples: graphics.samples,
             result,
             keep,
+            stop,
             was_hidden: false,
         };
         let spawned = std::thread::Builder::new()
             .name("native map scene".into())
+            .stack_size(crate::host::STACK_BYTES)
             .spawn_carried(move || {
                 if !job_keep.load(Ordering::Acquire) {
                     return;
                 }
-                let _stage = viewer_runtime::load_record::stage("load.scene");
-                let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    load_scene(&device, &queue, &content, graphics, &workers)
+                let turn = super::content_load::LANE.turn();
+                if !job_stop.requested() {
+                    let entered = job_stop.enter();
+                    let _stage = viewer_runtime::load_record::stage("load.scene");
+                    let shown = std::cell::Cell::new(false);
+                    let show_first = |scene: Scene| {
+                        let refused = if job_keep.load(Ordering::Acquire) {
+                            sender.send(Ok(scene)).err().map(|error| error.0)
+                        } else {
+                            Some(Ok(scene))
+                        };
+                        shown.set(refused.is_none());
+                        if let Some(refused) = refused {
+                            retire_graphics(None, Some(&device), refused);
+                        }
+                        wake.request_repaint();
+                        shown.get()
+                    };
+                    let show = |part: ShownPart| match part_sender.send(part) {
+                        Ok(()) => {
+                            wake.request_repaint();
+                            true
+                        }
+                        Err(refused) => {
+                            retire_graphics(None, Some(&device), refused.0);
+                            false
+                        }
+                    };
+                    let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if whole {
+                            load_scene(&device, &queue, &content, graphics, &workers).map(|scene| {
+                                show_first(scene);
+                            })
+                        } else {
+                            load_scene_in_order(&device, &queue, &content, graphics, &workers, (show_first, show), &job_parts_stop)
+                        }
                         .map_err(|error| error.to_string())
-                }))
-                .unwrap_or_else(|_| Err("Native map scene creation panicked".into()));
-                let abandoned = if job_keep.load(Ordering::Acquire) {
-                    sender.send(built).err().map(|error| error.0)
-                } else {
-                    Some(built)
-                };
-                if let Some(abandoned) = abandoned {
-                    retire_graphics(None, Some(&device), abandoned);
+                    }))
+                    .unwrap_or_else(|_| Err("Native map scene creation panicked".into()));
+                    drop(entered);
+                    if let Err(error) = built
+                        && !shown.get()
+                        && job_keep.load(Ordering::Acquire)
+                    {
+                        let _ = sender.send(Err(error));
+                    }
                 }
+                drop(content);
+                drop(turn);
                 wake.request_repaint();
             });
         match spawned {
-            Ok(_) => self.scene_build = Some(build),
+            Ok(handle) => {
+                self.scene_build = Some(build);
+                self.scene_parts = Some(LateParts { parts, stop: parts_stop, handle: Some(handle) });
+            }
             Err(error) => {
                 let error = error.to_string();
                 self.scene_error = Some(error.clone());
                 self.refuse_capture(&error, ctx);
             }
+        }
+    }
+
+    pub(super) fn install_scene_part(&mut self) {
+        let (Some(scene), Some(parts)) = (self.scene.as_mut(), self.scene_parts.as_ref()) else {
+            return;
+        };
+        match parts.parts.try_recv() {
+            Ok((part, Ok(prepared))) => {
+                scene.install(prepared);
+                if part == super::Part::Orders {
+                    self.uploaded = Uploaded::default();
+                }
+                crate::perf_log::mark("scene_part", serde_json::json!({ "part": part.name() }));
+            }
+            Ok((part, Err(error))) => {
+                scene.refuse(part);
+                self.scene_part_refusals.push(format!("Map {} not drawn: {error}", part.name()));
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => self.scene_parts = None,
         }
     }
 
@@ -441,6 +522,7 @@ mod tests {
                 samples,
                 result,
                 keep: Arc::clone(&keep),
+                stop: content_reader_layers::stop::Stop::default(),
                 was_hidden: false,
             },
             sender,
@@ -527,10 +609,12 @@ mod tests {
         };
 
         let (started, sender, keep) = pending(&content, 4);
+        let stop = started.stop.clone();
         let mut build = Some(started);
         assert_eq!(step(shown(false, true, false), false, &mut build), Action::Idle);
         assert!(build.is_some());
         assert!(!keep.load(Ordering::Acquire));
+        assert!(!stop.requested(), "a hidden build runs on, to be shown again");
         assert_eq!(step(shown(true, false, false), false, &mut build), Action::Idle);
         assert!(build.is_some());
         assert!(keep.load(Ordering::Acquire));
@@ -577,6 +661,7 @@ mod tests {
         let mut retired_scenes = 0usize;
 
         let (started, _sender, keep) = pending(&first, 4);
+        let stop = started.stop.clone();
         let mut build = Some(started);
         assert_eq!(
             reconcile(
@@ -598,6 +683,7 @@ mod tests {
         );
         assert!(build.is_none());
         assert!(!keep.load(Ordering::Acquire));
+        assert!(stop.requested(), "a cancelled build stops at its next step");
         assert_eq!(retired, 1);
 
         let (started, _sender, keep) = pending(&first, 4);
@@ -713,22 +799,18 @@ mod tests {
     }
 
     #[test]
-    fn unloading_clears_scene_build_error_and_playhead_while_seek_errors_do_not_block_scene_builds() {
-        let path = std::path::PathBuf::from("unloaded-during-build.battleplan");
+    fn a_new_graphics_setting_clears_a_scene_build_error() {
         let mut viewer = super::Viewer::create(
             crate::Config::default(),
             crate::Options {
-                replay: Some(path.clone()),
+                replay: Some(std::path::PathBuf::from("unloaded-during-build.battleplan")),
                 ..Default::default()
             },
             None,
             Arc::new(std::sync::Mutex::new(None)),
             None,
-            None,
         );
         assert_eq!(viewer.shown_maps(), shown(true, false, false));
-        viewer.dashboard_active = true;
-        assert_eq!(viewer.shown_maps(), shown(false, false, false));
 
         viewer.error = Some("Hour 99 is outside branch 0".into());
         assert!(viewer.scene_error.is_none());
@@ -743,28 +825,5 @@ mod tests {
         viewer.set_embedded_graphics(&settings);
         assert!(viewer.scene_error.is_none());
         assert_eq!(viewer.reported_error(), None);
-
-        viewer.scene_error = Some("scene build failed".into());
-        viewer.retry_map();
-        assert!(viewer.scene_error.is_none());
-        assert_eq!(viewer.reported_error(), None);
-
-        let (_sender, result) = mpsc::sync_channel(1);
-        let keep = Arc::new(AtomicBool::new(true));
-        viewer.scene_build = Some(super::SceneBuild {
-            content: std::sync::Weak::new(),
-            samples: 4,
-            result,
-            keep: Arc::clone(&keep),
-            was_hidden: false,
-        });
-        viewer.scene_error = Some("stale scene failure".into());
-        viewer.playhead_opened = true;
-        assert!(viewer.building_scene());
-        assert!(viewer.unload_recording(&path));
-        assert!(!viewer.building_scene());
-        assert!(viewer.scene_error.is_none());
-        assert!(!viewer.playhead_opened);
-        assert!(!keep.load(Ordering::Acquire));
     }
 }

@@ -19,7 +19,9 @@ const RADIANS: f32 = 0.017_453_292;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AnimationData {
+    #[serde(with = "super::bytes_serde")]
     pub mask_file: Vec<u8>,
+    #[serde(with = "super::bytes_serde")]
     pub texture_file: Vec<u8>,
     pub rotation: f32,
     pub looping: bool,
@@ -56,13 +58,16 @@ impl Default for AnimationData {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Plain {
+    #[serde(with = "super::bytes_serde")]
     pub texture: Vec<u8>,
     pub frames: i32,
     pub animations: Vec<AnimationData>,
     pub default_animation_time: f32,
+    #[serde(with = "super::bytes_serde")]
     pub effect_file: Vec<u8>,
     pub transparence_check: bool,
     pub transparence_check_set: bool,
+    #[serde(with = "super::bytes_serde")]
     pub click_sound: Vec<u8>,
     pub always_transparent: bool,
     pub can_be_lowres: bool,
@@ -70,6 +75,7 @@ pub struct Plain {
     pub frame_step: [f32; 2],
     pub flip_u: bool,
     pub texture_id: i32,
+    #[serde(with = "super::bytes_serde")]
     pub masking_texture: Vec<u8>,
     pub legacy_lazy_load: bool,
     pub dx_offset: [f32; 2],
@@ -159,8 +165,11 @@ impl Default for FrameAnimation {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MaskedShield {
+    #[serde(with = "super::bytes_serde")]
     pub texture1: Vec<u8>,
+    #[serde(with = "super::bytes_serde")]
     pub texture2: Vec<u8>,
+    #[serde(with = "super::bytes_serde")]
     pub effect_file: Vec<u8>,
     pub small: bool,
 }
@@ -168,9 +177,11 @@ pub struct MaskedShield {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CorneredTile {
     pub frames: u32,
+    #[serde(with = "super::bytes_serde")]
     pub texture: Vec<u8>,
     pub size: [i32; 2],
     pub border: [i32; 2],
+    #[serde(with = "super::bytes_serde")]
     pub effect_file: Vec<u8>,
     pub always_transparent: bool,
     pub tiling_center: bool,
@@ -190,11 +201,14 @@ impl CorneredTile {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Progress {
+    #[serde(with = "super::bytes_serde")]
     pub texture1: Vec<u8>,
+    #[serde(with = "super::bytes_serde")]
     pub texture2: Vec<u8>,
     pub size: [i32; 2],
     pub color: [f32; 4],
     pub color_two: [f32; 4],
+    #[serde(with = "super::bytes_serde")]
     pub effect_file: Vec<u8>,
     pub horizontal: bool,
     pub always_transparent: bool,
@@ -204,22 +218,28 @@ pub struct Progress {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TextSprite {
     pub frames: u32,
+    #[serde(with = "super::bytes_serde")]
     pub texture: Vec<u8>,
     pub default_animation_time: f32,
+    #[serde(with = "super::bytes_serde")]
     pub effect_file: Vec<u8>,
+    #[serde(with = "super::bytes_serde")]
     pub click_sound: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Resizeable {
     pub frames: u32,
+    #[serde(with = "super::bytes_serde")]
     pub texture: Vec<u8>,
     pub size: [i32; 2],
 }
 
 #[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct CircularProgress {
+    #[serde(with = "super::bytes_serde")]
     pub texture1: Vec<u8>,
+    #[serde(with = "super::bytes_serde")]
     pub texture2: Vec<u8>,
     pub size: i32,
     pub rotation: f32,
@@ -235,6 +255,7 @@ pub struct PieChart {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LineChart {
     pub size: [i32; 2],
+    #[serde(with = "super::bytes_serde")]
     pub effect_file: Vec<u8>,
     pub half_width: f32,
 }
@@ -302,7 +323,7 @@ impl SpriteKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ArrowDefinition {
     pub size: f32,
     pub end_at: f32,
@@ -311,10 +332,15 @@ pub struct ArrowDefinition {
     pub height: Option<f32>,
     pub arrow_type: Option<i32>,
     pub heading: f32,
+    #[serde(with = "super::bytes_serde")]
     pub texture: Vec<u8>,
+    #[serde(with = "super::bytes_serde")]
     pub normal: Vec<u8>,
+    #[serde(with = "super::bytes_serde")]
     pub specular: Vec<u8>,
+    #[serde(with = "super::bytes_serde")]
     pub overlay: Vec<u8>,
+    #[serde(with = "super::bytes_serde")]
     pub effect: Vec<u8>,
 }
 
@@ -337,7 +363,7 @@ impl Default for ArrowDefinition {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AnimatedMapTextDefinition {
     pub speed: f32,
     pub text_block: TextBlock,
@@ -356,7 +382,7 @@ impl Default for AnimatedMapTextDefinition {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ObjectKind {
     Arrow(ArrowDefinition),
     AnimatedMapText(AnimatedMapTextDefinition),
@@ -364,8 +390,9 @@ pub enum ObjectKind {
     PdxParticle,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ObjectFacts {
+    #[serde(with = "super::bytes_serde")]
     pub name: Vec<u8>,
     pub scale: f32,
     pub cull_distance_squared: f32,
@@ -375,13 +402,14 @@ pub struct ObjectFacts {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpriteFacts {
+    #[serde(with = "super::bytes_serde")]
     pub name: Vec<u8>,
     pub load_type: u8,
     pub kind: SpriteKind,
     pub refusals: Vec<Refusal>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Sprites {
     pub sprites: Vec<SpriteFacts>,
     pub objects: Vec<ObjectFacts>,
@@ -476,16 +504,23 @@ pub fn object_gfx_order(layers: &ResolvedLayers) -> io::Result<Vec<Vec<u8>>> {
     Ok(order)
 }
 
+pub fn encode_facts(facts: &SpriteFacts) -> Result<Vec<u8>, String> {
+    rmp_serde::to_vec(facts).map_err(|error| error.to_string())
+}
+
+pub fn decode_facts(bytes: &[u8]) -> Result<SpriteFacts, String> {
+    rmp_serde::from_slice(bytes).map_err(|error| error.to_string())
+}
+
 pub fn read_object_layers(layers: &ResolvedLayers) -> io::Result<Vec<SpriteFile>> {
     read_paths(layers, object_gfx_order(layers)?)
 }
 
 fn read_paths(layers: &ResolvedLayers, order: Vec<Vec<u8>>) -> io::Result<Vec<SpriteFile>> {
-    DynamicTokens::read(layers)?;
+    let dynamic = DynamicTokens::read(layers)?;
     let files = content_reader_layers::parallel::map(&order, |bytes| {
         let path = String::from_utf8_lossy(bytes).into_owned();
         let file = layers.product("interface file", 2, bytes, |layers| {
-            let dynamic = DynamicTokens::read(layers)?;
             let mut file = read_sprites_with(&layers.read_path(bytes)?, &dynamic);
             if let Some(refusal) = refusals_of(&file)
                 && layers.supplied_by_visual_mod(bytes)

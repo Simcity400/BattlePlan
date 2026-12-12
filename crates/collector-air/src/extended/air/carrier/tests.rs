@@ -1448,3 +1448,51 @@ fn state_packets_override_only_their_keys_and_refresh_even_after_a_carrier_memo_
         .unwrap();
     assert_eq!(registrations.packet(&source), rows::Recorded::Value(None));
 }
+
+#[test]
+fn air_bases_parallel_succeeds_without_fallback_on_coherent_carrier() {
+    use super::super::air_bases_test_kit as kit;
+    let bytes = coherent_carrier_fixture();
+    let mem = CoherentCarrierMemory::new(&bytes);
+    let mut job = super::super::AirBasesJob::new();
+    job.registration_store = Some(Box::new(super::super::RegistrationStore::default()));
+    let ctx = super::super::AirBasesCopyContext {
+        base: kit::BASE,
+        game_state: kit::GAME_STATE,
+        hour: 0,
+        force_full: true,
+    };
+    let report = super::super::bases::copy_air_bases_parallel_inner(
+        &mem,
+        ctx,
+        &mut job,
+        4,
+        |mut shards, local| {
+            local();
+            for s in &mut shards {
+                s.capture(&mem);
+            }
+            Some(shards)
+        },
+    );
+    assert!(report.raw_ok, "parallel air bases overflowed");
+    let (mut air, mut fog) = coherent_carrier_parts();
+    air.bases_raw_mode = true;
+    fog.registrations_raw_mode = true;
+    let mut memo = super::super::AirBasesMemo::default();
+    let recorded = memo.decode(
+        &mut air,
+        &mut fog,
+        &job,
+        super::super::AirBasesMemoContext {
+            owner: 1,
+            base: kit::BASE,
+            seq: 1,
+            hour: 0,
+            force_full: true,
+        },
+        &mut [0; 3],
+    );
+    assert!(recorded.eligible && recorded.installed);
+    coherent_assert_complete_carrier_packets(&air, &fog);
+}

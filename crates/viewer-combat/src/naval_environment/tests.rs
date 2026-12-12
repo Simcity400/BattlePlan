@@ -1114,13 +1114,13 @@ fn convoy_weapon_bound_accounts_for_reliability_scaling_and_module_multipliers()
 fn convoy_weapon_bound_accounts_for_recorded_variant_bonuses_and_global_upgrades() {
     use replay_data::rows::{
         LexicalTokenRow, Recorded, TableRows, VariantBonusSnapshotRow, VariantBonusSource,
-        VariantDefinitionRow, VariantDesignState, VariantStatEntry, VariantUpgradeRow,
+        VariantDefinitionRow, VariantDesignState, VariantStatEntry, VariantStatsRow, VariantUpgradeRow,
         variant_bonus_snapshot_id,
     };
     use std::fs;
     use viewer_foundation::test_support::{test_frame, test_put as put};
 
-    content_reader_script::test_game::enter();
+    content_reader_script::test_game::with(content_reader_script::test_game::with_strength_factor);
     let lg_attack = content_reader_script::equipment_stats::stat_index(b"lg_attack").unwrap() as u32;
     let root = std::env::temp_dir().join(format!(
         "hoi4_viewer_convoy_variants_{}_{:?}",
@@ -1231,10 +1231,10 @@ fn convoy_weapon_bound_accounts_for_recorded_variant_bonuses_and_global_upgrades
     );
 
     let bonus = VariantBonusSource {
-        stats: vec![VariantStatEntry {
-            index: lg_attack,
-            value: 100_000,
-        }],
+        stats: vec![
+            VariantStatEntry { index: lg_attack, value: 100_000 },
+            VariantStatEntry { index: 78, value: 0 },
+        ],
         ..Default::default()
     };
     let bonus_id = variant_bonus_snapshot_id(&bonus);
@@ -1260,10 +1260,7 @@ fn convoy_weapon_bound_accounts_for_recorded_variant_bonuses_and_global_upgrades
     let unresolved_frame = base_frame(
         Recorded::Value(VariantDesignState {
             named_bonuses: vec![9],
-            unresolved_stats: (0..content_reader_script::equipment_stats::STAT_COUNT as u32)
-                .filter(|index| {
-                    ![0x2e, 0x2f, 0x30, 0x31, 0x3e, 0x41, 0x43, 0x44, 0x45, 0x4d].contains(index)
-                })
+            stat_cache: VariantStatsRow::cache_stats_for(79)
                 .map(|index| VariantStatEntry {
                     index,
                     value: if index == lg_attack { 120_000 } else { 0 },
@@ -1427,11 +1424,7 @@ fn convoy_weapon_bound_accounts_for_recorded_variant_bonuses_and_global_upgrades
             design: Recorded::Value(VariantDesignState {
                 named_bonuses: vec![9],
                 bonus_sources: vec![bonus_id],
-                unresolved_stats: (0..content_reader_script::equipment_stats::STAT_COUNT as u32)
-                    .filter(|index| {
-                        ![0x2e, 0x2f, 0x30, 0x31, 0x3e, 0x41, 0x43, 0x44, 0x45, 0x4d]
-                            .contains(index)
-                    })
+                stat_cache: VariantStatsRow::cache_stats()
                     .map(|index| VariantStatEntry { index, value: 0 })
                     .collect(),
                 ..Default::default()

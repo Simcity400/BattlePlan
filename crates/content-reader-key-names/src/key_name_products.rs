@@ -34,12 +34,45 @@ impl Deref for KeyNameProducts {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedKeyNameProducts {
+    names: KeyNames,
+    buildings: Option<buildings::Buildings>,
+    equipment_database: Option<Database>,
+}
+
 impl KeyNameProducts {
     pub fn equipment_database(&self) -> Option<&Arc<Database>> {
         self.equipment_database.as_ref()
     }
 
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("key_name_products/v1");
+        hasher.update_fixed(&layers.context_digest());
+        let key = hasher.finish();
+        let wire = layers.cached_serde(
+            "key-names",
+            "products",
+            1,
+            key,
+            |layers| {
+                let built = Self::read_uncached(layers)?;
+                Ok(CachedKeyNameProducts {
+                    names: built.names,
+                    buildings: built.buildings.as_deref().cloned(),
+                    equipment_database: built.equipment_database.as_deref().cloned(),
+                })
+            },
+        )?;
+        Ok(Self {
+            names: wire.names,
+            buildings: wire.buildings.map(Arc::new),
+            equipment_database: wire.equipment_database.map(Arc::new),
+        })
+    }
+
+    fn read_uncached(layers: &ResolvedLayers) -> io::Result<Self> {
         use content_reader_layers::parallel::{join, spawn};
         let (
             ideologies,
@@ -54,25 +87,21 @@ impl KeyNameProducts {
         ) = std::thread::scope(|scope| {
             let ideologies = spawn(scope, || crate::ideologies::read(layers));
             let resources = spawn(scope, || resources::read(layers));
-            let scripted = spawn(scope, || {
-                crate::scripted_triggers::names(layers)
-            });
-            let effects = spawn(scope, || crate::scripted_effects::names(layers));
             let countries = spawn(scope, || country_tags(layers));
             let aliases = spawn(scope, || crate::tag_aliases::names(layers));
-            let characters = spawn(scope, || crate::characters::tokens(layers));
-            let sub_units = spawn(scope, || {
-                crate::unit_leader::sub_units(layers)
-            });
+            let sub_units = spawn(scope, || crate::unit_leader::sub_units(layers));
             let columns = spawn(scope, || template_columns(layers));
+            let scripted = crate::scripted_triggers::names(layers);
+            let effects = crate::scripted_effects::names(layers);
+            let characters = crate::characters::tokens(layers);
             (
                 join(ideologies),
                 join(resources),
-                join(scripted),
-                join(effects),
+                scripted,
+                effects,
                 join(countries),
                 join(aliases),
-                join(characters),
+                characters,
                 join(sub_units),
                 join(columns),
             )
@@ -91,10 +120,21 @@ impl KeyNameProducts {
             template_columns: Some(template_columns),
             ..KeyNames::default()
         };
-        let buildings = if layers.paths()?.any(buildings::is_building_file) {
-            let buildings = layers.product("building types", 1, &[], |layers| {
-                buildings::read_with(layers, &names)
-            })?;
+        let has_buildings = layers.paths()?.any(buildings::is_building_file);
+        let names_ref = &names;
+        let (buildings_res, effect_res) = std::thread::scope(|scope| {
+            let buildings_task = has_buildings.then(|| {
+                spawn(scope, || {
+                    layers.product("building types", 1, &[], |layers| {
+                        buildings::read_with(layers, names_ref)
+                    })
+                })
+            });
+            let effects = effect_names::read(layers, names_ref);
+            let buildings = buildings_task.map(join).transpose();
+            (buildings, effects)
+        });
+        let buildings = if let Some(buildings) = buildings_res? {
             names.counts.buildings =
                 count_trigger_names(&buildings, &ideologies, &Default::default()).buildings;
             for (name, building) in &buildings.types {
@@ -116,7 +156,7 @@ impl KeyNameProducts {
         } else {
             None
         };
-        let (effects, equipment_database) = effect_names::read(layers, &names)?;
+        let (effects, equipment_database) = effect_res?;
         names.effects = effects;
         Ok(Self {
             names,
@@ -160,11 +200,15 @@ fn template_columns(layers: &ResolvedLayers) -> Result<[i32; 3], String> {
 }
 
 pub fn country_tags(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
+    let paths =
+        content_reader_layers::script_files::paths(layers, "common/country_tags/", Some(".txt"))?;
+    let per_file: Vec<io::Result<Vec<Vec<u8>>>> =
+        content_reader_layers::parallel::map(&paths, |path| {
+            Ok(file_tags(&path.read(layers)?).into_iter().collect())
+        });
     let mut tags = BTreeSet::new();
-    for path in
-        content_reader_layers::script_files::paths(layers, "common/country_tags/", Some(".txt"))?
-    {
-        tags.extend(file_tags(&path.read(layers)?));
+    for found in per_file {
+        tags.extend(found?);
     }
     Ok(tags)
 }

@@ -134,7 +134,7 @@ fn naval_trees(frame: &DecodedFrame, r: &mut Report) -> io::Result<()> {
         }
     }
     r.limitation(
-        "runtime modifier trees and their stored labels are not serialized in saves; recorder derived compares them with naval_tree_oracle samples",
+        "runtime modifier trees and their stored labels are not serialized in saves; battleplan-cli dev derived compares them with naval_tree_oracle samples",
         "NavalModifierTrees",
     );
     r.compared("NavalModifierTrees", rows.len());

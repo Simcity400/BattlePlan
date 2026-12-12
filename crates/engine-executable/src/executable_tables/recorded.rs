@@ -5,12 +5,12 @@ use crate::availability::{Verified, Withheld};
 use crate::build::ExecutableIdentity;
 
 use super::{
-    CURSORS, ExecutableTables, FOLDING, auxiliary, commands, cursors, folding, keywords,
-    leak_string, numeric, registries, variables,
+    ExecutableTables, auxiliary, commands, cursors, folding, keywords, leak_string, numeric,
+    registries, variables,
 };
 
 const MAGIC: &[u8; 4] = b"H4XT";
-const VERSION: u16 = 4;
+const VERSION: u16 = 1;
 
 pub fn encode(tables: &ExecutableTables) -> Vec<u8> {
     let mut out = Out(Vec::with_capacity(1 << 20));
@@ -62,9 +62,9 @@ pub fn decode(bytes: &[u8]) -> io::Result<ExecutableTables> {
         return Err(invalid("not recorded executable tables"));
     }
     let version = u16::from_le_bytes(input.take(2)?.try_into().unwrap());
-    if !(1..=VERSION).contains(&version) {
+    if version != VERSION {
         return Err(invalid(format!(
-            "recorded executable tables version {version} is not one this build reads (1 to {VERSION})"
+            "recorded executable tables version {version} is not one this build reads ({VERSION})"
         )));
     }
     let identity = ExecutableIdentity {
@@ -76,38 +76,30 @@ pub fn decode(bytes: &[u8]) -> io::Result<ExecutableTables> {
         keywords: input.verified(|input| keywords_in(input, &identity))?,
         identity,
         registries: input.verified(registries_in)?,
-        auxiliary: input.verified(|input| auxiliary_in(input, version))?,
+        auxiliary: input.verified(auxiliary_in)?,
         variables: input.verified(variables_in)?,
         numeric: input.verified(numeric_in)?,
         commands: input.verified(commands_in)?,
-        folding: if version < 2 {
-            Err(Withheld::new(FOLDING, "not recorded in this recording"))
-        } else {
-            input.verified(|input| {
-                folding::FoldingTable::from_pairs(
-                    input
-                        .list(|input| Ok((input.u32()?, u32::from(input.u8()?))))?
-                        .into_iter(),
-                )
-            })?
-        },
-        cursors: if version < 3 {
-            Err(Withheld::new(CURSORS, "not recorded in this recording"))
-        } else {
-            input.verified(|input| {
-                let slots = input.list(|input| match input.u8()? {
-                    0 => Ok(cursors::CursorSlot::validated(input.string()?)),
-                    1 => Ok(cursors::CursorSlot::Unusable(input.string()?)),
-                    _ => Err(invalid("unknown recorded cursor slot tag")),
-                })?;
-                let bindings = input.list(|input| {
-                    let action = cursors::CursorAction::from_u8(input.u8()?)
-                        .ok_or_else(|| invalid("unknown recorded cursor action"))?;
-                    Ok((action, input.u32()?))
-                })?;
-                Ok(cursors::CursorTable::from_slots(slots, bindings))
-            })?
-        },
+        folding: input.verified(|input| {
+            folding::FoldingTable::from_pairs(
+                input
+                    .list(|input| Ok((input.u32()?, u32::from(input.u8()?))))?
+                    .into_iter(),
+            )
+        })?,
+        cursors: input.verified(|input| {
+            let slots = input.list(|input| match input.u8()? {
+                0 => Ok(cursors::CursorSlot::validated(input.string()?)),
+                1 => Ok(cursors::CursorSlot::Unusable(input.string()?)),
+                _ => Err(invalid("unknown recorded cursor slot tag")),
+            })?;
+            let bindings = input.list(|input| {
+                let action = cursors::CursorAction::from_u8(input.u8()?)
+                    .ok_or_else(|| invalid("unknown recorded cursor action"))?;
+                Ok((action, input.u32()?))
+            })?;
+            Ok(cursors::CursorTable::from_slots(slots, bindings))
+        })?,
     };
     if !input.0.is_empty() {
         return Err(invalid("recorded executable tables have trailing bytes"));
@@ -292,7 +284,7 @@ fn auxiliary_out(out: &mut Out, table: &auxiliary::AuxiliaryTables) {
     });
 }
 
-fn auxiliary_in(input: &mut In, version: u16) -> io::Result<auxiliary::AuxiliaryTables> {
+fn auxiliary_in(input: &mut In) -> io::Result<auxiliary::AuxiliaryTables> {
     let named = |input: &mut In| {
         input.verified(|input| input.list(|input| Ok((input.leaked()?, input.u32()?))))
     };
@@ -337,23 +329,16 @@ fn auxiliary_in(input: &mut In, version: u16) -> io::Result<auxiliary::Auxiliary
         })?,
         air_graph_scale: input.verified(|input| Ok(f32::from_bits(input.u32()?)))?,
         air_detection_override_prefix: input.verified(In::leaked)?,
-        category_families: if version < 4 {
-            Err(Withheld::new(
-                auxiliary::CATEGORY_FAMILIES,
-                "not recorded in this recording",
-            ))
-        } else {
-            input.verified(|input| {
-                Ok(auxiliary::CategoryFamilies {
-                    land: input.u64()?,
-                    air: input.u64()?,
-                    naval: input.u64()?,
-                    ship_designer: input.u64()?,
-                    tank_designer: input.u64()?,
-                    plane_designer: input.u64()?,
-                })
-            })?
-        },
+        category_families: input.verified(|input| {
+            Ok(auxiliary::CategoryFamilies {
+                land: input.u64()?,
+                air: input.u64()?,
+                naval: input.u64()?,
+                ship_designer: input.u64()?,
+                tank_designer: input.u64()?,
+                plane_designer: input.u64()?,
+            })
+        })?,
     })
 }
 
@@ -692,6 +677,7 @@ impl<'a> In<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{CURSORS, FOLDING};
     use super::*;
 
     fn tables(
@@ -747,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn the_category_families_round_trip_and_an_earlier_recording_lacks_them_by_name() {
+    fn the_category_families_round_trip() {
         fn withheld<T>(part: &'static str) -> Verified<T> {
             Err(Withheld::new(part, "synthetic"))
         }
@@ -780,28 +766,10 @@ mod tests {
         let encoded = encode(&table);
         let decoded = decode(&encoded).unwrap();
         assert_eq!(decoded.auxiliary.unwrap().category_families, Ok(families));
-
-        let part: Vec<u8> = std::iter::once(0)
-            .chain(
-                [0x3c_u64, 0xfc00, 0x3c1, 0x1c0, 0x4, 0x3c00]
-                    .into_iter()
-                    .flat_map(u64::to_le_bytes),
-            )
-            .collect();
-        let at = encoded
-            .windows(part.len())
-            .position(|window| window == part)
-            .unwrap();
-        let mut version_three = [&encoded[..at], &encoded[at + part.len()..]].concat();
-        version_three[4..6].copy_from_slice(&3_u16.to_le_bytes());
-        let decoded = decode(&version_three).unwrap();
-        let missing = decoded.auxiliary.unwrap().category_families.unwrap_err();
-        assert_eq!(missing.part, auxiliary::CATEGORY_FAMILIES);
-        assert_eq!(missing.reason, "not recorded in this recording");
     }
 
     #[test]
-    fn the_folding_table_round_trips_and_an_earlier_recording_lacks_it_by_name() {
+    fn the_folding_table_and_cursors_round_trip() {
         let table = folding::FoldingTable::from_pairs([(0x100, 0x61), (0x1e9e, 0x53)]).unwrap();
         let cursor_table = cursors::CursorTable::from_raw_paths(
             [
@@ -818,7 +786,7 @@ mod tests {
         );
         let encoded = encode(&tables(Ok(table.clone()), Ok(cursor_table.clone())));
         let decoded = decode(&encoded).unwrap();
-        assert_eq!(decoded.folding, Ok(table.clone()));
+        assert_eq!(decoded.folding, Ok(table));
         assert_eq!(decoded.cursors, Ok(cursor_table));
         let decoded_cursors = decoded.cursors.unwrap();
         assert_eq!(
@@ -846,31 +814,6 @@ mod tests {
         assert_eq!(decoded.folding, Err(withheld_folding));
         assert_eq!(decoded.cursors, Err(withheld_cursors));
         assert_eq!(decoded.identity().sha256, [3; 32]);
-
-        let cursor_tail = 1
-            + 4
-            + (1 + 4 + "gfx/cursors/alpha.cur".len())
-            + (1 + 4 + "empty cursor path".len())
-            + (1 + 4 + "gfx/alt/beta.ani".len())
-            + 4
-            + 3 * (1 + 4);
-        let mut version_two = encoded[..encoded.len() - cursor_tail].to_vec();
-        version_two[4..6].copy_from_slice(&2_u16.to_le_bytes());
-        let decoded_v2 = decode(&version_two).unwrap();
-        assert_eq!(decoded_v2.folding, Ok(table));
-        let cursors_v2 = decoded_v2.cursors.unwrap_err();
-        assert_eq!(cursors_v2.part, CURSORS);
-        assert_eq!(cursors_v2.reason, "not recorded in this recording");
-
-        let mut version_one = version_two[..version_two.len() - (1 + 4 + 2 * 5)].to_vec();
-        version_one[4..6].copy_from_slice(&1_u16.to_le_bytes());
-        let decoded_v1 = decode(&version_one).unwrap();
-        let folding_v1 = decoded_v1.folding.unwrap_err();
-        assert_eq!(folding_v1.part, FOLDING);
-        assert_eq!(folding_v1.reason, "not recorded in this recording");
-        let cursors_v1 = decoded_v1.cursors.unwrap_err();
-        assert_eq!(cursors_v1.part, CURSORS);
-        assert_eq!(cursors_v1.reason, "not recorded in this recording");
 
         let mut later = encoded.clone();
         later[4..6].copy_from_slice(&(VERSION + 1).to_le_bytes());

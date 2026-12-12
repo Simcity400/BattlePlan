@@ -1190,10 +1190,6 @@ impl<'e, 'a> Evaluator<'e, 'a> {
         let tag = if let Some(tag) = self.world().tag(slot) {
             tag
         } else if slot == 0 {
-            super::inputs::table(
-                self.world().tables(),
-                replay_data::rows::TableId::ReservedCountryNaming,
-            );
             const TAG: usize =
                 replay_data::rows::column::<replay_data::rows::ReservedCountryNamingRow>("tag");
             let reserved = super::world::table::<replay_data::rows::tables::ReservedCountryNaming>(

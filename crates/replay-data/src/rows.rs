@@ -18,7 +18,6 @@ pub use replay_rows_derived::*;
 #[doc(hidden)]
 pub mod test_rows {
     pub use replay_rows::rows::test_rows::*;
-    pub use replay_rows_land::test_rows::*;
 }
 use crate::codec::{Decoder, invalid_static as invalid, put_varint};
 use crate::display::Step;
@@ -247,6 +246,31 @@ macro_rules! define_tables {
                 match self { $(Self::$table(fresh) => match previous {
                     Self::$table(old) => (crate::ops::$table.range_apply)(old, fresh, ranges).map(Self::$table),
                     _ => Err(invalid("key range table type mismatch")),
+                }),+ }
+            }
+            #[cfg(any(test, feature = "capture", feature = "test-support"))]
+            pub fn capture<T>(&self, visit: impl FnOnce(&dyn replay_rows::rows::capture::CaptureRows) -> T) -> T {
+                let mut visit = Some(visit);
+                let mut out = None;
+                self.capture_with(None, &mut |rows| out = visit.take().map(|visit| visit(rows)));
+                out.expect("a table's rows are visited once")
+            }
+            #[cfg(any(test, feature = "capture", feature = "test-support"))]
+            pub fn capture_pair<T>(&self, previous: &Self, visit: impl FnOnce(&dyn replay_rows::rows::capture::CaptureRows) -> T) -> Option<T> {
+                let mut visit = Some(visit);
+                let mut out = None;
+                self.capture_with(Some(previous), &mut |rows| out = visit.take().map(|visit| visit(rows)));
+                out
+            }
+            #[cfg(any(test, feature = "capture", feature = "test-support"))]
+            fn capture_with(&self, previous: Option<&Self>, visit: &mut dyn FnMut(&dyn replay_rows::rows::capture::CaptureRows)) {
+                match self { $(Self::$table(rows) => {
+                    let previous = match previous {
+                        None => &[][..],
+                        Some(Self::$table(previous)) => &previous[..],
+                        Some(_) => return,
+                    };
+                    (crate::ops::$table.capture)(rows, previous, visit)
                 }),+ }
             }
             pub fn visit<V: RowsVisit>(&self, visit: V) -> V::Output {
@@ -1006,42 +1030,15 @@ DivisionKills = 526 => DivisionKill(DivisionKillsRow),
 PowerSpendPayments = 527 => PowerSpendPayment(PowerSpendPaymentRow),
 PowerSpendGains = 528 => PowerSpendGain(PowerSpendGainRow),
 }
+recorded {
+ProductionLineConversions = 529 => ProductionLineConversion(ProductionLineConversionRow),
+SubunitDesigns = 530 => SubunitDesign(SubunitDesignRow),
 }
-const VARIANT_STATS_PRE_WITNESS_SCHEMA: [Kind; 13] = [
-    Kind::I64,
-    Kind::I64,
-    Kind::I64,
-    Kind::I64,
-    Kind::I64,
-    Kind::I64,
-    Kind::I64,
-    Kind::I64,
-    Kind::I64,
-    Kind::I64,
-    Kind::U64,
-    Kind::I32,
-    Kind::Opaque,
-];
+}
 
 impl TableId {
-    pub fn schema_at(&self, format: u16) -> &'static [Kind] {
-        if *self == Self::VariantStats
-            && format < compatibility::VARIANT_STAT_WITNESS_FORMAT
-        {
-            &VARIANT_STATS_PRE_WITNESS_SCHEMA
-        } else {
-            self.schema()
-        }
-    }
-
-    pub const fn column_withheld_at(self, column: usize, format: u16) -> bool {
-        matches!(self, Self::TrainInventory)
-            && column == 4
-            && format < compatibility::VARIANT_STAT_WITNESS_FORMAT
-    }
-
     pub fn skip_snapshot(&self, fields: usize, input: &mut Decoder<'_>) -> io::Result<()> {
-        let schema = &self.schema_at(input.format)[..fields];
+        let schema = &self.schema()[..fields];
         let minimum = 1 + schema
             .iter()
             .map(|kind| kind.minimum_row_bytes())
@@ -1065,7 +1062,7 @@ impl TableId {
     }
 
     pub fn skip_delta(&self, fields: usize, input: &mut Decoder<'_>) -> io::Result<()> {
-        let schema = &self.schema_at(input.format)[..fields];
+        let schema = &self.schema()[..fields];
         let width = fields.div_ceil(8);
         let count = input.count(1 + width)?;
         let mut previous = 0;
@@ -1108,13 +1105,13 @@ impl TableId {
 
     pub fn field_span<'a>(self, field: usize, input: &mut Decoder<'a>) -> io::Result<&'a [u8]> {
         let before = input.rest();
-        self.schema_at(input.format)[field].decode(input)?;
+        self.schema()[field].decode(input)?;
         Ok(&before[..before.len() - input.remaining()])
     }
 
     pub fn change_span<'a>(self, field: usize, input: &mut Decoder<'a>) -> io::Result<&'a [u8]> {
         let before = input.rest();
-        self.schema_at(input.format)[field].decode_change(input)?;
+        self.schema()[field].decode_change(input)?;
         Ok(&before[..before.len() - input.remaining()])
     }
 
@@ -1126,7 +1123,7 @@ impl TableId {
     ) -> io::Result<()> {
         let mut input = Decoder::new(bytes);
         input.format = format;
-        let fields = self.last_change().fields(self, format);
+        let fields = self.field_count();
         let (status, token) = span(&mut input, |input| input.u8())?;
         visit(Token::Status, token);
         match status {
@@ -1138,13 +1135,13 @@ impl TableId {
                     }
                     visit(Token::Missing, token);
                 }
-                let minimum = self.minimum_row_bytes_at(format);
+                let minimum = self.minimum_row_bytes();
                 self.walk_rows(fields, WalkRows::Snapshot, minimum, &mut input, visit)?;
             }
             1 => {
                 let (_, token) = span(&mut input, |input| input.i32())?;
                 visit(Token::Baseline, token);
-                let minimum = self.minimum_delta_bytes_at(format);
+                let minimum = self.minimum_delta_bytes();
                 self.walk_rows(fields, WalkRows::Changed, minimum, &mut input, visit)?;
                 self.walk_rows(fields, WalkRows::Deleted, 1, &mut input, visit)?;
             }
@@ -1228,24 +1225,16 @@ impl TableId {
         full_mask(self.field_count())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn minimum_row_bytes(self) -> usize {
-        self.minimum_row_bytes_at(crate::FORMAT_VERSION)
-    }
-    pub fn minimum_row_bytes_at(self, format: u16) -> usize {
-        1 + self.schema()[..self.last_change().fields(self, format)]
+        1 + self.schema()[..self.field_count()]
             .iter()
             .map(|kind| kind.minimum_row_bytes())
             .sum::<usize>()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn minimum_delta_bytes(self) -> usize {
-        self.minimum_delta_bytes_at(crate::FORMAT_VERSION)
-    }
-    pub fn minimum_delta_bytes_at(self, format: u16) -> usize {
-        1 + self.last_change().fields(self, format).div_ceil(8)
-            + self.schema()[..self.last_change().fields(self, format)]
+        1 + self.field_count().div_ceil(8)
+            + self.schema()[..self.field_count()]
                 .iter()
                 .map(|kind| kind.minimum_change_bytes())
                 .min()
@@ -1515,7 +1504,7 @@ fn decode_delta_with<'a>(
 ) -> io::Result<(u128, u64, usize, &'a [u8])> {
     let key = table.decode_key(previous_key, decoder)?;
     let mut mask_bytes = [0; 8];
-    let fields = table.last_change().fields(table, decoder.format);
+    let fields = table.field_count();
     let width = fields.div_ceil(8);
     mask_bytes[..width].copy_from_slice(decoder.take(width)?);
     let mask = u64::from_le_bytes(mask_bytes);
@@ -2559,6 +2548,30 @@ mod tests {
     }
 
     #[test]
+    fn a_players_row_recorded_with_a_platform_account_name_reads_without_it_and_without_a_copied_name() {
+        let older = |account: &'static [u8], name: &'static [u8]| {
+            let fields = [Field::U32(3), Field::U8(1), Field::Bytes(account), Field::Bytes(name), Field::U32(0)];
+            let read = TableId::Players
+                .rows_from_wire_fields(&[7], TableId::Players.full_mask(), &mut |_, column| Ok(fields[column]))
+                .unwrap();
+            let TableRows::Players(mut rows) = read else { panic!("players rows") };
+            let mut wire = Vec::new();
+            for field in fields {
+                field.encode(&mut wire).unwrap();
+            }
+            let mut decoded = PlayerRow::decode_fields(7, &mut Decoder::new(&wire)).unwrap();
+            for row in [&mut rows[0], &mut decoded] {
+                assert!(row.user.take().is_none());
+            }
+            assert_eq!(rows[0].name, decoded.name);
+            decoded.name
+        };
+        assert_eq!(older(b"platform-account", b"Player"), b"Player");
+        assert_eq!(older(b"platform-account", b"platform-account"), b"");
+        assert_eq!(older(b"", b"Player"), b"Player");
+    }
+
+    #[test]
     fn map_rows_preserve_full_native_handles_signed_values_and_ordered_lists() {
         round_trip(
             TableId::Players,
@@ -2567,7 +2580,7 @@ mod tests {
                 id: i32::MIN,
                 country: u32::MAX,
                 flags: u8::MAX,
-                user: vec![0xff, 0],
+                user: RetiredAccount::default(),
                 name: vec![0, 0xfe],
             },
         );
@@ -3058,7 +3071,7 @@ mod tests {
             assert_eq!(delta.mask, mask);
             assert_eq!(delta.apply::<CountryRow>(Some(old.clone())).unwrap(), new);
             let reverse = old.delta(Some(&new)).unwrap().unwrap();
-            assert_eq!(reverse.apply::<CountryRow>(Some(new.clone())).unwrap(), old);
+            assert_eq!(reverse.apply::<CountryRow>(Some(new)).unwrap(), old);
         }
     }
 
@@ -3125,9 +3138,6 @@ mod tests {
             round_trip(TableId::AirWings, next.clone());
             previous = next;
         }
-        let history = TableId::AirWings.last_change();
-        assert_eq!(history.fields(TableId::AirWings, 98), 15);
-        assert_eq!(history.fields(TableId::AirWings, 99), 16);
     }
 
     #[test]
@@ -3257,15 +3267,6 @@ mod tests {
         };
         assert!(!zero.has_values());
         assert_ne!(zero, refused);
-        let table = TableId::AirNavalPatrolHistories;
-        let gap = table
-            .last_change()
-            .table_gap(table, compatibility::WIDGET_CAPTURE_FORMAT)
-            .unwrap();
-        assert!(gap.contains(&format!(
-            "layout or meaning changed at format {}",
-            compatibility::AIR_HISTORY_SLOTS_FORMAT
-        )));
     }
 
     #[test]
@@ -3591,18 +3592,6 @@ mod tests {
     }
 
 }
-
-#[cfg(test)]
-#[path = "rows/format99/tests.rs"]
-pub(crate) mod format99_tests;
-
-#[cfg(test)]
-#[path = "rows/political_runtime/tests.rs"]
-mod political_runtime_tests;
-
-#[cfg(test)]
-#[path = "rows/intel_inputs/tests.rs"]
-pub(crate) mod intel_inputs_tests;
 
 #[test]
 fn raid_memo_table_metadata_uses_the_dispatcher_key() {

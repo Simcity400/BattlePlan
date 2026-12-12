@@ -129,7 +129,7 @@ fn output_frame(
     frame
 }
 
-fn output_replay(frames: Vec<DecodedFrame>) -> Replay {
+fn output_replay(frames: Vec<DecodedFrame>) -> Recording {
     use replay_capture_spool::spool::Record;
     use replay_data::{
         identity::Identity, identity::Roster, identity::SessionStart, identity::Verification,
@@ -191,7 +191,7 @@ fn output_replay(frames: Vec<DecodedFrame>) -> Replay {
             }]));
         records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
     }
-    Replay::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap()
+    Recording::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap()
 }
 
 #[test]
@@ -1779,6 +1779,7 @@ fn variant_version_oracle_matches_raw_byte_zero_omission_and_old_absence() {
                 origin_link: 1,
                 append_variant_name: 1,
                 version,
+                design: cached_design(),
                 ..Default::default()
             }]));
         *frame.tables[TableId::VariantStats.index()] =
@@ -1807,6 +1808,15 @@ fn variant_version_oracle_matches_raw_byte_zero_omission_and_old_absence() {
             .keys()
             .any(|reason| reason == "VariantDefinitions.version not recorded")
     );
+}
+
+fn cached_design() -> Recorded<replay_data::rows::VariantDesignState> {
+    Recorded::Value(replay_data::rows::VariantDesignState {
+        stat_cache: VariantStatsRow::cache_stats()
+            .map(|index| replay_data::rows::VariantStatEntry { index, value: 0 })
+            .collect(),
+        ..Default::default()
+    })
 }
 
 #[test]
@@ -1869,13 +1879,7 @@ fn variant_design_oracle_compares_saved_state_and_reference_admission_without_wa
                     role_icon_index: 8,
                     division_names_group: Some(b"synthetic_group\0trailing".to_vec()),
                     named_bonuses: vec![9],
-                    unresolved_stats: (0..78)
-                        .filter(|index| {
-                            ![0x2e, 0x2f, 0x30, 0x31, 0x3e, 0x41, 0x43, 0x44, 0x45, 0x4d]
-                                .contains(index)
-                        })
-                        .map(|index| replay_data::rows::VariantStatEntry { index, value: 0 })
-                        .collect(),
+                    stat_cache: cached_design().require("design").unwrap().stat_cache.clone(),
                     bonus_sources: vec![bonus_id, bonus_id],
                     design_team: team,
                     design_team_serialized: live,
@@ -1923,6 +1927,28 @@ fn variant_design_oracle_compares_saved_state_and_reference_admission_without_wa
         compare_variants(&frame, &saved, &links, &tokens, &mut report).unwrap();
         assert_eq!(report.differences.len(), 1, "{:?}", report.differences);
         assert!(report.differences[0].contains("can_upgrade_modules"));
+        let TableView::Complete(TableRows::VariantDefinitions(rows)) =
+            &mut *frame.tables[TableId::VariantDefinitions.index()]
+        else {
+            unreachable!()
+        };
+        let design = rows[0].design.require_mut("design").unwrap();
+        design.can_upgrade_modules = 1;
+        design.stat_cache.push(replay_data::rows::VariantStatEntry { index: 78, value: 0 });
+        let mut report = Report::default();
+        compare_variants(&frame, &saved, &links, &tokens, &mut report).unwrap();
+        assert!(report.differences.is_empty(), "{:?}", report.differences);
+        let TableView::Complete(TableRows::VariantDefinitions(rows)) =
+            &mut *frame.tables[TableId::VariantDefinitions.index()]
+        else {
+            unreachable!()
+        };
+        let design = rows[0].design.require_mut("design").unwrap();
+        design.stat_cache.clear();
+        let mut report = Report::default();
+        compare_variants(&frame, &saved, &links, &tokens, &mut report).unwrap();
+        assert_eq!(report.differences.len(), 1, "{:?}", report.differences);
+        assert!(report.differences[0].contains(".stat_cache"));
     }
 }
 
@@ -1954,6 +1980,7 @@ fn typed_variants_keep_independent_checks_when_lexical_tokens_are_unavailable() 
             variant_name: b"II".to_vec(),
             classifier_flags: u64::MAX,
             mission_mask: u32::MAX,
+            design: cached_design(),
             ..Default::default()
         }]));
     *frame.tables[TableId::VariantModules.index()] =
@@ -2549,6 +2576,7 @@ fn variant_stats_oracle_checks_published_invariants_and_reports_withheld_lanes()
             origin_link: 1,
             append_variant_name: 1,
             classifier_flags: 1 << 20,
+            design: cached_design(),
             ..Default::default()
         }]));
     let mut values = [Some(100_000); 10];
@@ -2651,4 +2679,82 @@ fn recorded_category_families_must_be_present_and_match_the_installed_executable
     assert!(withheld.differences.is_empty());
     assert!(!withheld.limitations.is_empty());
     assert!(withheld.compared_tables.is_empty(), "an uncertified recording is not counted as compared");
+}
+
+#[test]
+fn conversion_sources_must_be_designs_the_game_converts_from() {
+    use replay_data::rows::{ConversionSource, OutputPurpose, ProductionLineConversionRow};
+    let saved = production::parse(
+        &parser::parse(
+            br#"equipments={
+        carrier={id={id=9 type=70} creator=MAK origin=MAK is_frame=no max_version=0}
+        hull_heavy={id={id=3 type=70} creator=OTH origin=OTH is_frame=no max_version=0}
+        hull_heavy={id={id=4 type=70} creator=MAK origin=MAK is_frame=no max_version=0}
+        tank={id={id=5 type=70} creator=OTH origin=OTH is_frame=no max_version=0}
+        tank={id={id=10 type=70} creator=MAK origin=MAK obsolete=yes is_frame=no max_version=0}
+        tank={id={id=12 type=70} creator=OTH origin=OTH is_frame=no max_version=0 parent_id={id=10 type=70}}
+        tank={id={id=11 type=70} creator=MAK origin=MAK is_frame=no max_version=0 parent_id={id=10 type=70}}
+    }
+    countries={MAK={production={
+        military_lines={id={id=1 type=56} cost=0 priority=0 amount=1 equipment_variant_index={id=9 type=70} requested_factories=0 is_converting=yes}
+        military_lines={id={id=2 type=56} cost=0 priority=0 amount=1 equipment_variant_index={id=11 type=70} requested_factories=0 is_converting=yes}
+        military_lines={id={id=3 type=56} cost=0 priority=0 amount=1 equipment_variant_index={id=10 type=70} requested_factories=0 is_converting=yes}
+    }}}"#,
+        )
+        .unwrap()
+        .items,
+    )
+    .unwrap();
+    let (equipment, _) = content_reader_key_names::equipment::fixture::load(&[(
+        "common/units/equipment/conversion.txt",
+        "equipments = { hull_heavy = {} carrier = { can_convert_from = { hull_heavy } } tank = {} }",
+    )]);
+    let variant = |id: u64| (id << 32) | 70;
+    let line = |id: u64| (id << 32) | 56;
+    let run = |sources: &[(u64, u64, i32)]| {
+        let mut frame = output_frame(124, true, &[], &[]);
+        *frame.tables[TableId::ProductionLineOutput.index()] =
+            TableView::Complete(TableRows::ProductionLineOutput(
+                sources
+                    .iter()
+                    .enumerate()
+                    .map(|(ordinal, &(handle, _, _))| ProductionLineOutputRow {
+                        line: line(handle),
+                        ordinal: ordinal as u32,
+                        purpose: Recorded::Value(OutputPurpose::Converted.raw()),
+                        ..Default::default()
+                    })
+                    .collect(),
+            ));
+        *frame.tables[TableId::ProductionLineConversions.index()] =
+            TableView::Complete(TableRows::ProductionLineConversions(
+                sources
+                    .iter()
+                    .enumerate()
+                    .map(|(ordinal, &(handle, source, latest_hour))| ProductionLineConversionRow {
+                        line: line(handle),
+                        ordinal: ordinal as u32,
+                        source: variant(source),
+                        state: ConversionSource::Design.raw(),
+                        latest_hour,
+                    })
+                    .collect(),
+            ));
+        let mut report = Report::default();
+        compare_conversions(&frame, &saved, &equipment, &mut report).unwrap();
+        report
+    };
+    let report = run(&[(1, 5, 100), (1, 3, 120), (2, 10, 124)]);
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    assert_eq!(report.compared_tables["ProductionLineConversions"], 2);
+    assert_eq!(run(&[(1, 5, 124)]).differences.len(), 1);
+    assert_eq!(run(&[(1, 4, 124)]).differences.len(), 1, "a current design of the converting country");
+    assert_eq!(run(&[(1, 7, 124)]).differences.len(), 1, "a source the save does not hold");
+    assert_eq!(run(&[(2, 11, 124)]).differences.len(), 2, "a design is never its own source, nor a current design of its maker");
+    let family = run(&[(3, 12, 124)]);
+    assert!(family.differences.is_empty(), "{:?}", family.differences);
+    assert!(family.limitations.keys().any(|why| why.contains("conversion-family flag")));
+    let tied = run(&[(1, 3, 124), (1, 5, 124)]);
+    assert!(tied.differences.is_empty(), "{:?}", tied.differences);
+    assert!(tied.limitations.keys().any(|why| why.contains("same hour")));
 }

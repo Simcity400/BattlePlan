@@ -1,0 +1,24 @@
+[package]
+name = "dev-dylib-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["dylib"]
+doctest = false
+
+[features]
+link = [
+    "dev-dylib-details/link",
+    "dep:app-runtime",
+]
+
+[dependencies]
+dev-dylib-details = { path = "../dev-dylib-details", optional = true }
+app-runtime = { workspace = true, optional = true }
+
+[lints]
+workspace = true

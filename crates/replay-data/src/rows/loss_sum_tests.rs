@@ -1,5 +1,4 @@
 use super::*;
-use crate::rows::compatibility::{LOSS_SUM_FORMAT, POLITICAL_FORMAT};
 use crate::value::Value;
 
 fn samples() -> [i64; 24] {
@@ -38,23 +37,6 @@ fn decoded(bytes: &[u8], format: u16) -> LandCombatSideDetails {
     side
 }
 
-fn find(bytes: &[u8], window: &[u8]) -> usize {
-    let found: Vec<usize> = bytes
-        .windows(window.len())
-        .enumerate()
-        .filter(|(_, candidate)| *candidate == window)
-        .map(|(at, _)| at)
-        .collect();
-    assert_eq!(found.len(), 1, "{window:?} in {bytes:?}");
-    found[0]
-}
-
-fn loss_window(loss: &[i64], count: u32) -> Vec<u8> {
-    let mut window: Vec<u8> = loss.iter().flat_map(|value| value.to_le_bytes()).collect();
-    window.extend(count.to_le_bytes());
-    window
-}
-
 #[test]
 fn the_loss_sum_wraps_as_the_survival_estimate_adds() {
     let expected = (3..24).fold(i64::MAX.wrapping_add(3).wrapping_sub(1), |sum, slot| {
@@ -68,21 +50,6 @@ fn the_loss_sum_wraps_as_the_survival_estimate_adds() {
     assert_eq!(LandCombatSideDetails::loss_sum(&[0; 24]), 0);
 }
 
-#[test]
-fn a_side_stores_one_marked_loss_sum() {
-    let sum = LandCombatSideDetails::loss_sum(&samples());
-    let side = side(sum, 30);
-    let bytes = encoded(&side);
-    assert_eq!(bytes[..4], (!3_u32).to_le_bytes());
-    find(&bytes, &loss_window(&[sum], 30));
-    assert_eq!(decoded(&bytes, crate::FORMAT_VERSION), side);
-    assert_eq!(LOSS_SUM_FORMAT, 102);
-    let older = crate::rows::with_historical_stamp(0, || encoded(&side));
-    assert_eq!(older[..4], 3_u32.to_le_bytes());
-    let mut historical = [0; 24];
-    historical[0] = sum;
-    find(&older, &loss_window(&historical, 30));
-}
 
 #[test]
 fn any_sum_count_and_committed_list_round_trips() {
@@ -103,66 +70,6 @@ fn any_sum_count_and_committed_list_round_trips() {
             }
         }
     }
-}
-
-fn earlier_provisional(side: &LandCombatSideDetails, samples: &[i64; 24]) -> Vec<u8> {
-    let mut bytes = encoded(side);
-    let committed = side.committed.len() as u32;
-    assert_eq!(bytes[..4], (!committed).to_le_bytes());
-    bytes[..4].copy_from_slice(&committed.to_le_bytes());
-    let count = side.organisation_loss_count;
-    let at = find(&bytes, &loss_window(&[side.organisation_loss_sum], count));
-    let mut earlier = bytes[..at].to_vec();
-    earlier.extend(loss_window(samples, count));
-    earlier.extend(&bytes[at + 8 + 4..]);
-    earlier
-}
-
-#[test]
-fn earlier_provisional_captures_decode_their_samples_to_the_sum() {
-    let samples = samples();
-    let side = side(LandCombatSideDetails::loss_sum(&samples), 30);
-    let earlier = earlier_provisional(&side, &samples);
-    assert_eq!(earlier.len(), encoded(&side).len() + 23 * 8);
-    assert_eq!(decoded(&earlier, crate::FORMAT_VERSION), side);
-    let empty = LandCombatSideDetails {
-        committed: Vec::new(),
-        ..side
-    };
-    assert_eq!(encoded(&empty)[..4], u32::MAX.to_le_bytes());
-    assert_eq!(
-        decoded(
-            &earlier_provisional(&empty, &samples),
-            crate::FORMAT_VERSION
-        ),
-        empty
-    );
-}
-
-#[test]
-fn older_recordings_decode_their_samples_to_the_sum() {
-    let samples = samples();
-    let side = side(LandCombatSideDetails::loss_sum(&samples), 30);
-    let mut older = Vec::new();
-    let historical = crate::rows::with_historical_stamp(0, || encoded(&side));
-    let at = find(
-        &historical,
-        &loss_window(
-            &{
-                let mut first = [0; 24];
-                first[0] = side.organisation_loss_sum;
-                first
-            },
-            30,
-        ),
-    );
-    older.extend(&historical[..at]);
-    older.extend(loss_window(&samples, 30));
-    older.extend(&historical[at + 24 * 8 + 4..]);
-    let decoded = decoded(&older, POLITICAL_FORMAT);
-    assert_eq!(decoded.organisation_loss_sum, side.organisation_loss_sum);
-    assert_eq!(decoded.organisation_loss_count, 30);
-    assert_eq!(decoded.committed, side.committed);
 }
 
 #[test]

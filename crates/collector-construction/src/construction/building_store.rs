@@ -372,6 +372,171 @@ impl BuildingStore {
         true
     }
 
+    fn refresh_parallel(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        changes: &dyn Changes,
+        epoch: u64,
+        lanes: usize,
+        run_shards: &mut dyn FnMut(
+            Vec<BuildingRefreshShard>,
+            &mut dyn FnMut(),
+        ) -> Option<Vec<BuildingRefreshShard>>,
+    ) -> bool {
+        let Self {
+            current,
+            marked,
+            held,
+            sequences,
+            fresh,
+            scratch,
+            ..
+        } = self;
+        held.clear();
+        sequences.clear();
+        fresh.clear();
+        let reserved = allocation::advisory(|| {
+            allocation::reserve(held, marked.len())?;
+            allocation::reserve(sequences, marked.len())?;
+            allocation::reserve(fresh, marked.len())
+        });
+        if reserved.is_err() {
+            return false;
+        }
+        for &index in marked.iter() {
+            let location = current.entries[index].certificate.location;
+            match changes.sequence(location.status) {
+                Some((at, sequence)) if at == epoch => sequences.push(sequence),
+                _ => return false,
+            }
+            held.push(location);
+            fresh.push(location);
+        }
+        let shard_count = lanes.clamp(1, 4).min(held.len() / 16);
+        if shard_count < 2 {
+            return cbuilding_status::refresh(memory, base, held, fresh, scratch).is_ok();
+        }
+        let width = held.len().div_ceil(shard_count);
+        let prepared = allocation::advisory(|| {
+            let mut shards = allocation::vec(shard_count).ok()?;
+            for (ordinal, chunk) in held.chunks(width).enumerate() {
+                let mut h = allocation::vec(chunk.len()).ok()?;
+                h.extend_from_slice(chunk);
+                let mut f = allocation::vec(chunk.len()).ok()?;
+                f.extend_from_slice(chunk);
+                shards.push(BuildingRefreshShard {
+                    ordinal,
+                    base,
+                    held: h,
+                    fresh: f,
+                    scratch: Vec::new(),
+                    ok: false,
+                });
+            }
+            Some(shards)
+        });
+        let Some(mut shards) = prepared else {
+            return cbuilding_status::refresh(memory, base, held, fresh, scratch).is_ok();
+        };
+        if shards.len() < 2 {
+            return cbuilding_status::refresh(memory, base, held, fresh, scratch).is_ok();
+        }
+        let mut local = shards.remove(0);
+        let returned = run_shards(shards, &mut || {
+            local.capture(memory);
+        });
+        let Some(mut completed) = returned else {
+            return cbuilding_status::refresh(memory, base, held, fresh, scratch).is_ok();
+        };
+        completed.push(local);
+        completed.sort_unstable_by_key(|s| s.ordinal);
+        if completed.iter().any(|s| !s.ok) {
+            return false;
+        }
+        fresh.clear();
+        scratch.clear();
+        let total_rows: usize = completed.iter().map(|s| s.scratch.len()).sum();
+        if allocation::advisory(|| allocation::reserve(scratch, total_rows)).is_err() {
+            return false;
+        }
+        for shard in &completed {
+            fresh.extend_from_slice(&shard.fresh);
+            scratch.extend_from_slice(&shard.scratch);
+        }
+        true
+    }
+
+    fn settle_parallel(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        changes: &dyn Changes,
+        settled: Settled,
+        states: &mut Vec<cbuilding::Row>,
+        provinces: &mut Vec<cbuilding::Row>,
+        lanes: usize,
+        run_shards: &mut dyn FnMut(
+            Vec<BuildingRefreshShard>,
+            &mut dyn FnMut(),
+        ) -> Option<Vec<BuildingRefreshShard>>,
+    ) -> Option<Walk> {
+        let Self {
+            current,
+            touched,
+            marked,
+            ..
+        } = self;
+        marked.clear();
+        allocation::advisory(|| allocation::reserve(marked, touched.len())).ok()?;
+        marked.extend(touched.iter().filter_map(|&status| current.index(status)));
+        marked.sort_unstable();
+        if !self.refresh_parallel(memory, base, changes, settled.epoch, lanes, run_shards)
+            || !self.hold_refreshed(settled.epoch)
+        {
+            return None;
+        }
+        let held = &self.current;
+        let (state_rows, province_rows) = held.rows.split_at(held.state_rows());
+        if !(publish(states, state_rows) && publish(provinces, province_rows)) {
+            return None;
+        }
+        let walk = Walk {
+            states: Outcome::Rows {
+                len: state_rows.len(),
+            },
+            provinces: Outcome::Rows {
+                len: province_rows.len(),
+            },
+        };
+        let refreshed_rows: usize = self.fresh.iter().map(|location| location.buildings).sum();
+        let with_rows = held
+            .entries
+            .iter()
+            .filter(|entry| !entry.rows.is_empty())
+            .count() as u64;
+        let refreshed_with_rows = self
+            .fresh
+            .iter()
+            .filter(|location| location.buildings != 0)
+            .count() as u64;
+        let read_rows = refreshed_rows as u64;
+        self.counts = Counts {
+            reused: with_rows - refreshed_with_rows,
+            read: self.marked.len() as u64,
+            reused_rows: held.rows.len() as u64 - read_rows,
+            read_rows,
+            empty: held.entries.len() as u64 - with_rows,
+            marked: self.marked.len() as u64,
+            settled: true,
+            quiet: self.marked.is_empty(),
+            ..Counts::default()
+        };
+        self.measure();
+        crate::building_changes::record(&self.counts, None);
+        Some(walk)
+    }
+
     fn settle(
         &mut self,
         memory: &impl Memory,
@@ -447,6 +612,68 @@ fn publish(output: &mut Vec<cbuilding::Row>, rows: &[cbuilding::Row]) -> bool {
     }
     output[..rows.len()].copy_from_slice(rows);
     true
+}
+
+pub struct BuildingRefreshShard {
+    pub ordinal: usize,
+    base: usize,
+    held: Vec<Location>,
+    fresh: Vec<Location>,
+    scratch: Vec<cbuilding::Row>,
+    ok: bool,
+}
+
+impl BuildingRefreshShard {
+    pub fn capture(&mut self, memory: &impl Memory) {
+        self.ok = cbuilding_status::refresh(
+            memory,
+            self.base,
+            &self.held,
+            &mut self.fresh,
+            &mut self.scratch,
+        )
+        .is_ok();
+    }
+}
+
+pub fn capture_parallel(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+    states: &mut Vec<cbuilding::Row>,
+    provinces: &mut Vec<cbuilding::Row>,
+    store: &mut BuildingStore,
+    changes: &dyn Changes,
+    lanes: usize,
+    run_shards: &mut dyn FnMut(
+        Vec<BuildingRefreshShard>,
+        &mut dyn FnMut(),
+    ) -> Option<Vec<BuildingRefreshShard>>,
+) -> Walk {
+    if lanes <= 1 {
+        return capture(memory, base, game_state, states, provinces, store, changes);
+    }
+    let roots = cbuilding_status::roots(memory, game_state);
+    let taken = store.take(changes);
+    if let Some(settled) = store.settled_hour(taken, roots)
+        && let Some(walk) = store.settle_parallel(
+            memory,
+            base,
+            changes,
+            settled,
+            states,
+            provinces,
+            lanes,
+            run_shards,
+        )
+    {
+        return walk;
+    }
+    let mut reuse = BuildingReuse::begin(store, changes);
+    let walk =
+        cbuilding_status::walk_carried(memory, base, game_state, states, provinces, &mut reuse);
+    reuse.store.finish(walk, taken.zip(roots));
+    walk
 }
 
 pub fn capture(

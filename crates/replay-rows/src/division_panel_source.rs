@@ -1,6 +1,6 @@
 use crate::value::value_struct;
 
-pub use game_model::modifier_breakdown::{
+pub use game_base::modifier_breakdown::{
     SourceNode as DivisionPanelSourceNode, SourceValue as DivisionPanelSourceValue,
 };
 value_struct!(DivisionPanelSourceValue { key: u32, raw: i64 });

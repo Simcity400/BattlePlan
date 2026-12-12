@@ -605,7 +605,7 @@ fn note_culled(
     frame: u64,
 ) {
     static LIST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*LIST.get_or_init(|| std::env::var_os("BATTLEPLAN_CULL_LIST").or_else(|| std::env::var_os("HOI4_CULL_LIST")).is_some()) {
+    if !*LIST.get_or_init(|| std::env::var_os("BATTLEPLAN_CULL_LIST").is_some()) {
         return;
     }
     let Some(cull) = cull else {
@@ -668,7 +668,7 @@ fn note_part(
     order: Option<mesh_shader::Order>,
 ) {
     static LIST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*LIST.get_or_init(|| std::env::var_os("BATTLEPLAN_ORDER_LIST").or_else(|| std::env::var_os("HOI4_ORDER_LIST")).is_some()) {
+    if !*LIST.get_or_init(|| std::env::var_os("BATTLEPLAN_ORDER_LIST").is_some()) {
         return;
     }
     let technique = &selection.effect.source.techniques[selection.index].name;
@@ -2282,6 +2282,79 @@ impl ModelPass {
         crate::count(crate::Count::WarmedNodes, added.len() as u64);
         builds.warm_behind(device, added, (forced, samples), self.instanced_masks());
         self.warmed.set(self.meshes.len());
+        Ok(())
+    }
+
+    pub fn warm_geometry(
+        &self,
+        arena: &shader_pipeline::gpu::Arena,
+        map: [u32; 2],
+    ) -> io::Result<()> {
+        let mut renderer = self.native.borrow_mut();
+        if renderer.is_none() {
+            *renderer = Some(self.new_renderer(map)?);
+        }
+        let native = renderer.as_mut().expect("initialized above");
+        for mesh in &self.meshes {
+            for descriptor in &mesh.native {
+                for lod in &descriptor.lods {
+                    let mut decoded = None;
+                    for source in lod {
+                        if native.geometry.contains_key(&source.geometry_key) {
+                            continue;
+                        }
+                        let data = (source.geometry.load)(&mut decoded)
+                            .map_err(|why| io::Error::other(format!("{why:?}")))?;
+                        let stride = if data.uv1 { 56 } else { 48 };
+                        let skin = (!data.skin.is_empty()).then(|| bytemuck::cast_slice(&data.skin));
+                        let packed = data
+                            .packed(data.uv1)
+                            .map_err(|why| io::Error::other(format!("{why:?}")))?;
+                        let vertices = native
+                            .pools
+                            .entry((stride, skin.is_some()))
+                            .or_default()
+                            .place(
+                                arena,
+                                wgpu::BufferUsages::VERTEX,
+                                [stride, 16],
+                                [Some(bytemuck::cast_slice(&packed)), skin],
+                                packed.len() as u64 * 4 / stride,
+                            )?;
+                        let indices = native.indices.place(
+                            arena,
+                            wgpu::BufferUsages::INDEX,
+                            [4, 0],
+                            [Some(bytemuck::cast_slice(&data.indices)), None],
+                            data.indices.len() as u64,
+                        )?;
+                        let geometry = SharedGeometry {
+                            stride,
+                            source: Arc::clone(&source.geometry),
+                            count: u32::try_from(data.indices.len()).map_err(io::Error::other)?,
+                            skin_bones: data
+                                .skin
+                                .iter()
+                                .flat_map(|v| v.indices)
+                                .map(|i| usize::from(i) + 1)
+                                .max()
+                                .unwrap_or(0),
+                            vertices: (
+                                vertices.0,
+                                i32::try_from(vertices.1).map_err(io::Error::other)?,
+                            ),
+                            indices: (
+                                indices.0,
+                                u32::try_from(indices.1).map_err(io::Error::other)?,
+                            ),
+                        };
+                        native
+                            .geometry
+                            .insert(source.geometry_key.clone(), geometry);
+                    }
+                }
+            }
+        }
         Ok(())
     }
 

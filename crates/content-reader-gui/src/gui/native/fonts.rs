@@ -13,11 +13,13 @@ use super::{
 
 pub type TextColors = BTreeMap<u8, [f32; 4]>;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FontFacts {
+    #[serde(with = "super::bytes_serde")]
     pub name: Vec<u8>,
     pub color: u32,
     pub border_color: u32,
+    #[serde(with = "super::bytes_serde::vec")]
     pub files: Vec<Vec<u8>>,
     pub icons_add_height: bool,
     pub icon_scale: f32,
@@ -38,14 +40,17 @@ impl FontFacts {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FontOverride {
+    #[serde(with = "super::bytes_serde")]
     pub name: Vec<u8>,
+    #[serde(with = "super::bytes_serde::vec")]
     pub files: Vec<Vec<u8>>,
+    #[serde(with = "super::bytes_serde::vec")]
     pub languages: Vec<Vec<u8>>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FontEvent {
     Font(FontFacts),
     Override(FontOverride),

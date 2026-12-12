@@ -23,6 +23,13 @@ impl<T, C: PartialEq> Certified<T, C> {
         }
     }
 
+    pub fn current(&self) -> Option<(&T, &C)> {
+        match &self.proof {
+            Proof::Current(current) => Some((&self.value, current)),
+            _ => None,
+        }
+    }
+
     pub fn begin(&mut self, signal: impl FnOnce(&T) -> Option<C>) -> Decision<'_, T> {
         let before = signal(&self.value);
         if let (Proof::Current(current), Some(before)) = (&self.proof, &before)

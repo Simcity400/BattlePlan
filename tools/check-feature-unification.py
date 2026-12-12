@@ -5,27 +5,42 @@ graph and A's own dev-dependencies request; `cargo test --workspace` enables wha
 member requests. A crate resolved with other features is another build: it and every crate
 above it compile from scratch once more for each selection that resolves it differently.
 
-The check resolves `cargo tree` with test targets for the workspace and for each member, and
-reports every crate a member's test build resolves with fewer features than the workspace's
-test build, or builds only for build scripts and proc-macros where the workspace's test build
-also builds it for the target with the same features (see `differences`). `--fix` makes them equal with generated dev-dependencies, which no non-test build
-reads, so `cargo build` and checks without `--all-targets` keep their own features:
+The check resolves the test build of the workspace and of each member, once for each platform in
+`PLATFORMS`, from one `cargo metadata` with Cargo's feature rules (`Model`); `--oracle` asks
+`cargo tree` once per selection instead, and `--prove` fails unless the two agree. It reports
+every crate a member's test build resolves with fewer features than the workspace's test build on
+that platform, or builds only for build scripts and proc-macros where the workspace's test build
+also builds it for the target with the same features (see `differences`). `--fix` makes them equal with generated dev-dependencies, which no non-test
+build reads, so `cargo build` and checks without `--all-targets` keep their own features. Each
+platform's resolution is written under its own `cfg`, spelt with `all(..)` so it never names a
+table a manifest writes by hand, and a platform's tests never build another platform's crates:
 
-- each member's `[target.'cfg(all())'.dev-dependencies]` table names the workspace crates and
-  the narrow third-party crates its tests build, with the workspace test build's features;
-- `crates/test-unify` depends, with those features, on the third-party crates most test
-  builds contain and on every build-script and proc-macro dependency whose features vary;
-- `[workspace.dependencies]` declares `test-unify` and each narrow third-party crate once.
+- each member's `[target.'<platform cfg>'.dev-dependencies]` tables name the workspace crates
+  and the narrow third-party crates its tests build, with the workspace test build's features;
+- `crates/test-unify` depends, per platform, on the third-party crates most test builds contain
+  and on that platform's `host-<os>` proc-macro package, which depends on every build-script and
+  proc-macro dependency whose features vary. Cargo matches a build-dependency's `cfg` against the
+  host, so a `build-dependencies` table under a platform's `cfg` would reach that platform's own
+  builds but never this check, which resolves every platform from one host; a proc-macro reached
+  through the target's `cfg` builds its dependencies for whichever host builds that target.
+  The workspace excludes these packages, or `--workspace` would select every platform's. No code
+  uses its dependencies, so it allows Cargo's `unused_dependencies` lint;
+- `[workspace.dependencies]` declares `test-unify` and, once per distinct feature set, each narrow
+  third-party crate a member table names through the workspace.
 
 This tool owns all three: `--fix` removes and regenerates them, so do not edit them by hand.
-CI runs the check when a manifest changes; when it fails, run `--fix`, which takes a few minutes.
+`--fix` must rewrite the manifests between rounds, because each round's `cargo metadata` reads
+them; a run that fails or is interrupted puts back every file it wrote, byte for byte.
+CI runs the check when a manifest changes; when it fails, run `--fix`.
 """
 
 import argparse
 import concurrent.futures
+import functools
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tomllib
@@ -34,7 +49,30 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 UNIFY = "test-unify"
 UNIFY_DIR = ROOT / "crates" / UNIFY
-TABLE = "[target.'cfg(all())'.dev-dependencies]"
+PLATFORMS = (
+    ("x86_64-pc-windows-msvc", "cfg(all(windows))", ""),
+    ("x86_64-unknown-linux-gnu", 'cfg(all(target_os = "linux"))', "linux"),
+)
+GENERATED_CFGS = frozenset(cfg for _, cfg, _ in PLATFORMS)
+
+
+def host_package(triple):
+    """(package name, folder under test-unify) of a platform's host-side union."""
+    folder = f"host-{triple.split('-')[2]}"
+    return f"{UNIFY}-{folder}", folder
+
+
+def unexcluded_hosts():
+    """Host-side union folders the root manifest's `[workspace] exclude` does not name."""
+    excluded = set(tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"].get("exclude", []))
+    folders = [(UNIFY_DIR / host_package(triple)[1]).relative_to(ROOT).as_posix() for triple, _, _ in PLATFORMS]
+    return [folder for folder in folders if folder not in excluded]
+
+
+def table(cfg, kind="dev-dependencies"):
+    return f"[target.'{cfg}'.{kind}]"
+
+
 TABLE_NOTE = (
     "# Generated by tools/check-feature-unification.py --fix (do not edit): the features\n"
     "# `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`\n"
@@ -46,16 +84,194 @@ WIDE_SHARE = 0.5
 TREE_LINE = re.compile(r"^(?P<prefix>[ |`-]*)(?P<body>.*)$")
 
 
-def cargo(*args):
-    result = subprocess.run(["cargo", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+def cargo(*args, program="cargo"):
+    result = subprocess.run([program, *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     if result.returncode:
-        sys.exit(f"cargo {' '.join(args)} failed:\n{result.stderr}")
+        sys.exit(f"{program} {' '.join(args)} failed:\n{result.stderr}")
     return result.stdout
 
 
+LIBRARY_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
+CFG_TOKEN = re.compile(r'\s*(?:(?P<ident>[A-Za-z_][A-Za-z0-9_]*)|"(?P<string>(?:[^"\\]|\\.)*)"|(?P<punct>[(),=]))')
+
+
+@functools.cache
+def platform(triple):
+    """(triple, cfg atoms) that Cargo matches a dependency's `target` against for that platform."""
+    atoms = set()
+    for line in cargo("--print", "cfg", "--target", triple, program="rustc").splitlines():
+        name, _, value = line.partition("=")
+        atoms.add((name.strip(), value.strip().strip('"')) if value else name.strip())
+    return triple, frozenset(atoms)
+
+
+@functools.cache
 def host_triple():
-    version = subprocess.run(["rustc", "-vV"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
-    return next(line.split(": ", 1)[1] for line in version.splitlines() if line.startswith("host: "))
+    return next(line.split()[1] for line in cargo("-vV", program="rustc").splitlines() if line.startswith("host:"))
+
+
+def platform_matches(spec, triple, atoms):
+    """Whether a dependency's `target` (a triple or `cfg(..)`) holds for a platform, as Cargo decides."""
+    if not spec.startswith("cfg(") or not spec.endswith(")"):
+        return spec == triple
+    tokens = [match.groups() for match in CFG_TOKEN.finditer(spec[4:-1]) if match.group(0).strip()]
+    position = 0
+
+    def take():
+        nonlocal position
+        position += 1
+        return tokens[position - 1]
+
+    def peek():
+        return tokens[position] if position < len(tokens) else (None, None, None)
+
+    def predicate():
+        ident, _, _ = take()
+        if peek()[2] == "(":
+            take()
+            values = []
+            while peek()[2] != ")":
+                values.append(predicate())
+                if peek()[2] == ",":
+                    take()
+            take()
+            return {"all": all, "any": any, "not": lambda v: not v[0]}[ident](values)
+        if peek()[2] == "=":
+            take()
+            return (ident, take()[1]) in atoms
+        return {"true": True, "false": False}.get(ident, ident in atoms)
+
+    return predicate()
+
+
+def feature_value(text):
+    """("feature", name), ("dep", key) or ("dep_feature", key, feature, weak), as Cargo parses a feature."""
+    if text.startswith("dep:"):
+        return ("dep", text[4:])
+    if "/" in text:
+        key, feature = text.split("/", 1)
+        return ("dep_feature", key.removesuffix("?"), feature, key.endswith("?"))
+    return ("feature", text)
+
+
+class Model:
+    """Cargo's feature resolver (resolver 2 and later) over one `cargo metadata` resolution.
+
+    `resolve` reproduces what `cargo tree <selection> --target <triple> -e normal,build,dev` prints
+    with `{p}|{f}`: features are activated as Cargo's FeatureResolver does with dev units, build
+    scripts and proc-macros decoupled from the target, and a dependency's `target` matched against
+    the host for host builds; a printed node is one `cargo tree` reaches from the selection.
+    Dev-dependencies are part of the resolution only for the selected members.
+    """
+
+    def __init__(self, meta, target, host):
+        packages = {p["id"]: p for p in meta["packages"]}
+        self.platforms = {False: target, True: host}
+        self.members = {packages[i]["name"]: i for i in meta["workspace_members"]}
+        self.key = {i: (p["name"], p["version"]) for i, p in packages.items()}
+        self.features = {i: p["features"] for i, p in packages.items()}
+        self.macro = {i for i, p in packages.items() if any("proc-macro" in t["kind"] for t in p["targets"])}
+        library = {i: next((t["name"] for t in p["targets"] if LIBRARY_KINDS & set(t["kind"])), None)
+                   for i, p in packages.items()}
+        self.decls = {}
+        matched = {}
+        for node in meta["resolve"]["nodes"]:
+            decls = []
+            for decl in packages[node["id"]]["dependencies"]:
+                kind = (decl["kind"], decl["target"])
+                found = [dep["pkg"] for dep in node["deps"]
+                         if packages[dep["pkg"]]["name"] == decl["name"]
+                         and kind in {(k["kind"], k["target"]) for k in dep["dep_kinds"]}
+                         and dep["name"] == (decl.get("rename") or library[dep["pkg"]] or dep["name"]).replace("-", "_")]
+                if len(found) > 1:
+                    sys.exit(f"{packages[node['id']]['name']} declares {decl['name']} ambiguously; "
+                             "run with --oracle")
+                if found:
+                    matched[node["id"], found[0], kind] = True
+                    decls.append((found[0], decl.get("rename") or decl["name"], decl["kind"], decl["target"],
+                                  decl["optional"], tuple(map(feature_value, decl["features"])),
+                                  decl["uses_default_features"]))
+            missing = [(dep["pkg"], (k["kind"], k["target"])) for dep in node["deps"] for k in dep["dep_kinds"]
+                       if (node["id"], dep["pkg"], (k["kind"], k["target"])) not in matched]
+            if missing:
+                sys.exit(f"{packages[node['id']]['name']} resolves {self.key[missing[0][0]][0]} through no "
+                         "declaration this tool reads; run with --oracle")
+            self.decls[node["id"]] = decls
+        self.active = {}
+
+    def edges(self, package, host):
+        """[(dependency, key, kind, optional, features, default, dependency built for host)] Cargo
+        follows from a package built for the host or the target, dev-dependencies included."""
+        cached = self.active.get((package, host))
+        if cached is None:
+            cached = []
+            for dep, key, kind, spec, optional, features, default in self.decls[package]:
+                if spec is None or platform_matches(spec, *self.platforms[host or kind == "build"]):
+                    cached.append((dep, key, kind, optional, features, default,
+                                   host or kind == "build" or dep in self.macro))
+            self.active[package, host] = cached
+        return cached
+
+    def requested(self, dep, features, default):
+        return [*features, *([("feature", "default")] if default and "default" in self.features[dep] else [])]
+
+    def resolve(self, members):
+        """{(name, version, side): features} for the test build of `members`; side is host or target."""
+        roots = {self.members[m] for m in members}
+        enabled, deps_on, processed, deferred = {}, {}, set(), {}
+
+        def edges(node):
+            return [e for e in self.edges(*node) if e[2] != "dev" or node[0] in roots]
+
+        work = []
+        for root in sorted(roots):
+            values = self.requested(root, (), True)
+            work += [("pkg", (root, True), values)] if root in self.macro else []
+            work.append(("pkg", (root, root in self.macro), values))
+        while work:
+            task, node, value = work.pop()
+            if task == "pkg":
+                enabled.setdefault(node, set())
+                work += [("fv", node, v) for v in value]
+                if node not in processed:
+                    processed.add(node)
+                    work += [("pkg", (dep, host), self.requested(dep, features, default))
+                             for dep, _, _, optional, features, default, host in edges(node) if not optional]
+            elif value[0] == "feature":
+                if value[1] not in enabled.setdefault(node, set()):
+                    enabled[node].add(value[1])
+                    work += [("fv", node, feature_value(v)) for v in self.features[node[0]].get(value[1], ())]
+            elif value[0] == "dep":
+                deps_on.setdefault(node, set()).add(value[1])
+                later = deferred.pop((node, value[1]), ())
+                for dep, key, _, _, features, default, host in edges(node):
+                    if key == value[1]:
+                        work += [("pkg", (dep, host), [("feature", f) for f in later])]
+                        work.append(("pkg", (dep, host), self.requested(dep, features, default)))
+            else:
+                _, name, feature, weak = value
+                for dep, key, _, optional, _, _, host in edges(node):
+                    if key != name:
+                        continue
+                    if optional:
+                        if weak and name not in deps_on.get(node, ()):
+                            deferred.setdefault((node, name), set()).add(feature)
+                            continue
+                        work.append(("fv", node, ("dep", name)))
+                        if not weak and name in self.features[node[0]]:
+                            work.append(("fv", node, ("feature", name)))
+                    work.append(("pkg", (dep, host), [("feature", feature)]))
+        nodes, seen = {}, set()
+        stack = [(root, root in self.macro) for root in roots]
+        while stack:
+            node = stack.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            nodes.setdefault((*self.key[node[0]], "host" if node[1] else "target"), set()).update(enabled.get(node, ()))
+            stack += [(dep, host) for dep, key, _, optional, _, _, host in edges(node)
+                      if not optional or key in deps_on.get(node, ())]
+        return nodes
 
 
 def resolve(selection, triple):
@@ -93,13 +309,16 @@ def resolve(selection, triple):
     return nodes
 
 
-def metadata():
+def load():
+    return json.loads(cargo("metadata", "--format-version", "1"))
+
+
+def metadata(meta):
     """Members by name and the resolved package graph by (name, version).
 
     Each member gets `direct`: {(package, version): the key its manifests name it by}. Each graph
     entry holds its `features` table and `deps`: {manifest key: ((name, version), built for host)}.
     """
-    meta = json.loads(cargo("metadata", "--format-version", "1"))
     packages = {p["id"]: p for p in meta["packages"]}
     members = {packages[i]["name"]: packages[i] for i in meta["workspace_members"]}
     graph = {}
@@ -119,13 +338,36 @@ def metadata():
     return members, graph
 
 
-def scan():
-    members, graph = metadata()
-    triple = host_triple()
+def scan(triple, meta=None, oracle=False):
+    """Members, graph and the workspace's and each member's resolution; `oracle` asks `cargo tree`
+    once per selection instead of resolving the metadata in `Model`."""
+    meta = meta or load()
+    members, graph = metadata(meta)
+    if not oracle:
+        model = Model(meta, platform(triple), platform(host_triple()))
+        return members, graph, model.resolve(members), {name: model.resolve([name]) for name in members}
     selections = [("--workspace",)] + [("-p", name) for name in members]
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         resolved = dict(zip(selections, pool.map(lambda s: resolve(s, triple), selections)))
     return members, graph, resolved[("--workspace",)], {s[1]: resolved[s] for s in selections[1:]}
+
+
+def prove():
+    """Whether `Model` and `cargo tree` resolve every selection identically on every platform."""
+    agreed = True
+    for triple, _, _ in PLATFORMS:
+        meta = load()
+        _, _, workspace, members = scan(triple, meta)
+        _, _, expected, oracle = scan(triple, meta, oracle=True)
+        for selection, mine, theirs in [("--workspace", workspace, expected),
+                                        *((m, members[m], oracle[m]) for m in sorted(oracle))]:
+            for node in sorted(mine.keys() | theirs.keys()):
+                if mine.get(node) != theirs.get(node):
+                    agreed = False
+                    print(f"{triple} {selection}: {' '.join(node)} resolves {sorted(mine.get(node, ['absent']))}, "
+                          f"cargo tree {sorted(theirs.get(node, ['absent']))}")
+        print(f"{triple}: compared {len(oracle) + 1} selections, {sum(map(len, oracle.values())) + len(expected)} nodes")
+    return agreed
 
 
 def differences(workspace, selections):
@@ -141,6 +383,8 @@ def differences(workspace, selections):
               if side == "host" and workspace.get((n, v, "target")) == workspace[n, v, side]}
     lacking, unknown = {}, {}
     for member, nodes in selections.items():
+        if member == UNIFY:
+            continue
         for node, features in nodes.items():
             if node not in workspace:
                 unknown.setdefault(node, []).append(member)
@@ -192,22 +436,101 @@ def keyed(nodes):
     return keys
 
 
+FOLDER = object()
+UNCHANGED = "--fix changed nothing: every file it wrote is back as it was."
+journal = None
+
+
+def keep(path, created=None):
+    """Records `path` as it is before a `--fix` run first writes it: its bytes, None when it is
+    absent, or `created` for a folder the run makes."""
+    if journal is not None and path not in journal:
+        journal[path] = created if created is not None else path.read_bytes() if path.is_file() else None
+
+
+def write(path, text):
+    if not path.parent.exists():
+        for folder in reversed([path.parent, *path.parent.parents]):
+            if not folder.exists():
+                keep(folder, FOLDER)
+                folder.mkdir()
+    keep(path)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def remove(path):
+    keep(path)
+    path.unlink(missing_ok=True)
+
+
+def rollback():
+    """Puts back every file the run wrote and removes the folders it made, latest first."""
+    for path, kept in reversed(journal.items()):
+        if kept is FOLDER:
+            path.rmdir()
+        elif kept is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(kept)
+
+
+def journalled(run):
+    """Runs `run` and keeps what it wrote only when it returns True. On False, an error or an
+    interrupt (Ctrl+C, SIGTERM, Ctrl+Break), every file is put back byte for byte first."""
+    global journal
+    stops = [s for s in (signal.SIGTERM, getattr(signal, "SIGBREAK", None)) if s is not None]
+    previous = {s: signal.getsignal(s) for s in (signal.SIGINT, *stops)}
+    for s in stops:
+        signal.signal(s, lambda number, _: sys.exit(f"Stopped by signal {number}."))
+    journal, kept, error = {}, False, None
+    try:
+        kept = run()
+    except BaseException as caught:
+        error = caught
+    if not kept:
+        for s in previous:
+            signal.signal(s, signal.SIG_IGN)
+        rollback()
+    journal = None
+    for s, handler in previous.items():
+        signal.signal(s, handler)
+    if error is None:
+        if not kept:
+            print(UNCHANGED)
+        return kept
+    if isinstance(error, SystemExit) and isinstance(error.code, str):
+        raise SystemExit(f"{error.code.rstrip()}\n{UNCHANGED}") from None
+    print(UNCHANGED, file=sys.stderr)
+    raise error
+
+
 def strip_member(path):
     text = path.read_text(encoding="utf-8")
     start = text.find(TABLE_NOTE)
     if start < 0:
         return
-    end = text.find("\n[", start + len(TABLE_NOTE) + len(TABLE))
-    path.write_text(text[:start].rstrip("\n") + "\n" + (text[end:] if end >= 0 else ""), encoding="utf-8", newline="\n")
+    generated = {table(cfg) for cfg in GENERATED_CFGS}
+    lines = text[start + len(TABLE_NOTE):].split("\n")
+    end = 0
+    while end < len(lines) and not (lines[end].startswith("[") and lines[end] not in generated):
+        end += 1
+    rest = "\n".join(lines[end:])
+    write(path, text[:start].rstrip("\n") + "\n" + ("\n" + rest if rest else ""))
 
 
-def write_member(path, entries):
+def write_member(path, tables):
     strip_member(path)
-    if not entries:
+    tables = {cfg: entries for cfg, entries in tables.items() if entries}
+    if not tables:
         return
     text = path.read_text(encoding="utf-8").rstrip("\n")
-    lines = [f"{key} = {spec}" for key, spec in sorted(entries.items())]
-    path.write_text(f"{text}\n\n{TABLE_NOTE}{TABLE}\n" + "\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    blocks = [table(cfg) + "\n" + "\n".join(f"{key} = {spec}" for key, spec in sorted(entries.items()))
+              for cfg, entries in sorted(tables.items(), key=lambda item: platform_order(item[0]))]
+    write(path, f"{text}\n\n{TABLE_NOTE}" + "\n\n".join(blocks) + "\n")
+
+
+def platform_order(cfg):
+    return next(index for index, (_, known, _) in enumerate(PLATFORMS) if known == cfg)
 
 
 def write_workspace(declarations):
@@ -220,44 +543,59 @@ def write_workspace(declarations):
         block = BEGIN + "\n" + "".join(f"{key} = {spec}\n" for key, spec in sorted(declarations.items())) + END + "\n"
         header = text.index("[workspace.dependencies]\n") + len("[workspace.dependencies]\n")
         text = text[:header] + block + text[header:]
-    path.write_text(text, encoding="utf-8", newline="\n")
+    write(path, text)
 
 
-def write_unify(target, host):
-    manifest = [
+PACKAGE_FIELDS = ("version", "edition", "rust-version", "publish", "license")
+
+
+def package_lines(name, note, lib, fields):
+    return [*note, "[package]", f'name = "{name}"', *fields, "", "[lib]", *lib, "test = false", "doctest = false"]
+
+
+def dependency_lines(nodes):
+    keys = keyed(nodes)
+    return [f"{keys[n]} = {third_party_spec(n[0] if keys[n] != n[0] else '', n[1], f)}" for n, f in sorted(nodes.items())]
+
+
+def write_package(folder, lines, source):
+    write(folder / "Cargo.toml", "\n".join(lines) + "\n")
+    write(folder / "src" / "lib.rs", source)
+
+
+def write_unify(platforms):
+    manifest = package_lines(UNIFY, [
         "# Generated by tools/check-feature-unification.py --fix (do not edit). Each member whose",
         "# tests build one of these crates dev-depends on this package, so its test build resolves",
-        "# them with the features `cargo test --workspace` resolves; build-dependencies reach",
-        "# build scripts and proc-macros.",
-        "[package]",
-        f'name = "{UNIFY}"',
-        *(f"{field}.workspace = true" for field in ("version", "edition", "rust-version", "publish", "license")),
-        "",
-        "[lib]",
-        "test = false",
-        "doctest = false",
-    ]
-    keys = keyed(target | host)
-    for table, nodes in (("dependencies", target), ("build-dependencies", host)):
-        manifest += ["", f"[{table}]"]
-        manifest += [f"{keys[n]} = {third_party_spec(n[0] if keys[n] != n[0] else '', n[1], f)}"
-                     for n, f in sorted(nodes.items())]
-    (UNIFY_DIR / "src").mkdir(parents=True, exist_ok=True)
-    (UNIFY_DIR / "Cargo.toml").write_text("\n".join(manifest) + "\n", encoding="utf-8", newline="\n")
-    (UNIFY_DIR / "build.rs").write_text(
-        "// Cargo builds this package's build-dependencies, and so unifies their features with every\n"
-        "// other build script's and proc-macro's, only for a package with a build script.\n"
-        "fn main() {\n    println!(\"cargo:rerun-if-changed=build.rs\");\n}\n", encoding="utf-8", newline="\n")
-    (UNIFY_DIR / "src" / "lib.rs").write_text(
-        "//! Dev-only feature union; see tools/check-feature-unification.py. It has no code.\n",
-        encoding="utf-8", newline="\n")
+        "# them with the features `cargo test --workspace` resolves; each platform's host-<os>",
+        "# proc-macro package reaches build scripts and proc-macros.",
+    ], [], [f"{field}.workspace = true" for field in PACKAGE_FIELDS])
+    shared = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]
+    literal = [f"{field} = {json.dumps(shared[field])}" for field in PACKAGE_FIELDS]
+    keys = keyed({node for target, _ in platforms.values() for node in target})
+    for triple, cfg, _ in PLATFORMS:
+        target, host = platforms.get(cfg, ({}, {}))
+        name, folder = host_package(triple)
+        write_package(UNIFY_DIR / folder, package_lines(name, [
+            f"# Generated by tools/check-feature-unification.py --fix (do not edit). `{UNIFY}` depends on",
+            f"# this package under `{cfg}`, so a test build for that target resolves these build-script",
+            "# and proc-macro dependencies with the features `cargo test --workspace` resolves.",
+        ], ["proc-macro = true"], literal) + (["", "[dependencies]", *dependency_lines(host)] if host else []), "")
+        entries = [f"{keys[n]} = {third_party_spec(n[0] if keys[n] != n[0] else '', n[1], f)}" for n, f in sorted(target.items())]
+        entries += [f'{name} = {{ path = "{folder}" }}'] if host else []
+        if entries:
+            manifest += ["", table(cfg, "dependencies"), *entries]
+    manifest += ["", "[lints.cargo]", 'unused_dependencies = "allow"']
+    write_package(UNIFY_DIR, manifest,
+                  "//! Dev-only feature union; see tools/check-feature-unification.py. It has no code.\n")
+    remove(UNIFY_DIR / "build.rs")
 
 
 def strip():
     for manifest in (ROOT / "crates").glob("*/Cargo.toml"):
         strip_member(manifest)
     write_workspace({})
-    write_unify({}, {})
+    write_unify({})
 
 
 def implied(graph, chosen):
@@ -295,16 +633,78 @@ def member_spec(members, shared, owner, name, features):
     return f"{{ {source}, features = {toml_list(features)} }}"
 
 
-def fix():
+class Platform:
+    def __init__(self):
+        self.crates, self.narrow, self.unify_target, self.unify_host, self.declared = {}, {}, {}, {}, {}
+        self.generated = {}
+
+
+def declaration_keys(platforms):
+    """{(cfg, node): workspace key} for every narrow node; a node another platform declares with
+    other features takes that platform's suffix."""
+    base = keyed({node for state in platforms.values() for node in state.declared})
+    first = {}
+    keys = {}
+    for triple, cfg, suffix in PLATFORMS:
+        for node, features in platforms[cfg].declared.items():
+            seen = first.setdefault(node, sorted(features))
+            keys[cfg, node] = f"unify-{base[node]}" + (f"-{suffix}" if seen != sorted(features) else "")
+    return keys
+
+
+def write_all(platforms, members, shared):
+    keys = declaration_keys(platforms)
+    tables = {member: member_tables(platforms, members, shared, keys, member) for member in members}
+    referenced = {key for by_cfg in tables.values() for entries in by_cfg.values()
+                  for key, spec in entries.items() if spec == "{ workspace = true }"}
+    write_workspace({UNIFY: f'{{ path = "crates/{UNIFY}" }}'} |
+                    {keys[cfg, n]: third_party_spec(n[0], n[1], f)
+                     for cfg, state in platforms.items() for n, f in state.declared.items() if keys[cfg, n] in referenced})
+    write_unify({cfg: (state.unify_target, state.unify_host) for cfg, state in platforms.items()})
+    for member, by_cfg in tables.items():
+        write_member(Path(members[member]["manifest_path"]), by_cfg)
+
+
+def member_tables(platforms, members, shared, keys, member):
+    """{cfg: {key: spec}}: the dev-dependencies `member`'s test build needs per platform. A narrow crate
+    the member already names takes the member's own key with its spec inline."""
+    tables = {}
+    for cfg, state in platforms.items():
+        generated = {members[member]["direct"].get((name, members[name]["version"]), name):
+                     member_spec(members, shared, member, name, f) for name, f in state.crates.get(member, {}).items()}
+        for node in state.narrow.get(member, ()):
+            key = members[member]["direct"].get(node[:2])
+            key = None if key == keys[cfg, node] else key
+            generated[key or keys[cfg, node]] = (
+                third_party_spec(node[0] if key != node[0] else "", node[1], state.declared[node]) if key
+                else "{ workspace = true }")
+        if member in state.generated:
+            generated[UNIFY] = "{ workspace = true }"
+        tables[cfg] = generated
+    return tables
+
+
+def fix(oracle=False):
+    return journalled(lambda: regenerate(oracle))
+
+
+def regenerate(oracle):
     strip()
     shared = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["dependencies"]
-    crates = {}
-    narrow = {}
-    unify_target, unify_host, declared = {}, {}, {}
+    platforms = {cfg: Platform() for _, cfg, _ in PLATFORMS}
+    for triple, cfg, _ in PLATFORMS:
+        if not fix_platform(triple, platforms, platforms[cfg], shared, oracle):
+            return False
+    return True
+
+
+def fix_platform(triple, platforms, platform, shared, oracle):
+    crates, narrow = platform.crates, platform.narrow
+    unify_target, unify_host, declared = platform.unify_target, platform.unify_host, platform.declared
     for round_ in range(1, 30):
-        members, graph, workspace, selections = scan()
+        members, graph, workspace, selections = scan(triple, oracle=oracle)
         lacking, unknown = differences(workspace, selections)
-        print(f"round {round_}: {sum(len(n) for n in lacking.values())} differences in {len(lacking)} member test builds")
+        print(f"{triple} round {round_}: {sum(len(n) for n in lacking.values())} differences in {len(lacking)} member test builds")
         if not lacking:
             report({}, unknown)
             return True
@@ -338,39 +738,38 @@ def fix():
         else:
             report(lacking, unknown)
             return False
-        keys = {node: f"unify-{key}" for node, key in keyed(declared).items()}
-        write_workspace({UNIFY: f'{{ path = "crates/{UNIFY}" }}'} |
-                        {keys[n]: third_party_spec(n[0], n[1], f) for n, f in declared.items()})
-        write_unify(unify_target, unify_host)
         unified = set(unify_target) | set(unify_host)
-        for member, nodes in selections.items():
-            generated = {members[member]["direct"].get((name, members[name]["version"]), name):
-                         member_spec(members, shared, member, name, f) for name, f in crates.get(member, {}).items()}
-            for node in narrow.get(member, ()):
-                key = members[member]["direct"].get(node[:2])
-                key = None if key == keys[node] else key
-                generated[key or keys[node]] = (
-                    third_party_spec(node[0] if key != node[0] else "", node[1], declared[node]) if key
-                    else "{ workspace = true }")
-            if member != UNIFY and unified & (nodes.keys() | lacking.get(member, {}).keys()):
-                generated[UNIFY] = "{ workspace = true }"
-            write_member(Path(members[member]["manifest_path"]), generated)
+        platform.generated = {member for member, nodes in selections.items()
+                              if member != UNIFY and unified &(nodes.keys() | lacking.get(member, {}).keys())}
+        write_all(platforms, members, shared)
     return False
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--fix", action="store_true", help="regenerate the dev-dependencies until none differ")
+    parser.add_argument("--oracle", action="store_true", help="resolve with one `cargo tree` per member (slow)")
+    parser.add_argument("--prove", action="store_true", help="fail unless the resolver and `cargo tree` agree (slow)")
     args = parser.parse_args()
+    if missing := unexcluded_hosts():
+        sys.exit(f"Add {', '.join(missing)} to `[workspace] exclude` in Cargo.toml: a member would put its "
+                 "platform's host-side features in every platform's `--workspace` resolution.")
+    if args.prove:
+        sys.exit(0 if prove() else 1)
     if args.fix:
-        sys.exit(0 if fix() else 1)
-    members, _, workspace, selections = scan()
-    lacking, unknown = differences(workspace, selections)
-    report(lacking, unknown)
-    if lacking:
+        sys.exit(0 if fix(args.oracle) else 1)
+    failed = False
+    meta = load()
+    for triple, _, _ in PLATFORMS:
+        members, _, workspace, selections = scan(triple, meta, args.oracle)
+        lacking, unknown = differences(workspace, selections)
+        report(lacking, unknown)
+        failed |= bool(lacking)
+        if not lacking:
+            print(f"Every member's {triple} test build resolves the workspace's features ({len(members)} members).")
+    if failed:
         print("Run `python tools/check-feature-unification.py --fix`.")
         sys.exit(1)
-    print(f"Every member's test build resolves the workspace's features ({len(members)} members).")
 
 
 if __name__ == "__main__":

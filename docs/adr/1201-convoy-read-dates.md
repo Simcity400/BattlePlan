@@ -4,4 +4,4 @@ Each day reads its final recorded hour and a wholly unrecorded day stays a gap. 
 
 Country names are read at the end of each recorded participant run, leaving the tag for the hover explanation if no name is available. The followed playhead paints between structural renders. A drill shows the row's own efficiency and factors or shipment counts, with read facts following the head or the selected day. Chart end labels are drawn outside the plot's clip.
 
-[Convoy data](../../ui/src/widgets/convoy-health/convoyData.ts) · [Convoy health](../../ui/src/widgets/convoy-health/ConvoyHealthWidget.tsx)
+Convoy data · Convoy health

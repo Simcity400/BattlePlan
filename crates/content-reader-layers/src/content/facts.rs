@@ -3,7 +3,10 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use replay_identity::Identity;
@@ -21,15 +24,23 @@ pub const MAGIC_FOR_FIXTURES: &[u8; 4] = MAGIC;
 const MAGIC: &[u8; 4] = b"H4FP";
 #[cfg(any(test, feature = "layer-fixtures"))]
 pub const VERSION_FOR_FIXTURES: u16 = VERSION;
-const VERSION: u16 = 2;
-#[cfg(any(test, feature = "layer-fixtures"))]
-pub const UNEQUIPPED_FOR_FIXTURES: u16 = UNEQUIPPED;
-const UNEQUIPPED: u16 = 1;
+const VERSION: u16 = 1;
 const ART_POLICY: u32 = 1;
 const CHUNK_BYTES: usize = 2 << 20;
 const LEVEL: i32 = 19;
-const KEPT_CHUNKS: usize = 24;
+pub(crate) const KEPT_CHUNKS: usize = 1;
+pub(crate) const LOADING_KEPT_CHUNKS: usize = 16;
 const MAX_MANIFEST: usize = 1 << 30;
+
+static FACTS_ZSTD: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("fact-pack");
+
+fn decompress_fact(compressed: &[u8], raw_len: usize) -> io::Result<Vec<u8>> {
+    let mut decompressor = engine_allocation::zstd::Decompressor::new(&FACTS_ZSTD)?;
+    let mut out = vec![0u8; raw_len];
+    let len = decompressor.decompress(&mut out, compressed)?;
+    out.truncate(len);
+    Ok(out)
+}
 
 pub fn is_art(path: &[u8]) -> bool {
     is_art_under(ART_POLICY, path)
@@ -78,11 +89,135 @@ fn is_art_under(_policy: u32, path: &[u8]) -> bool {
 }
 
 #[derive(Debug)]
+pub struct CarriedFiles {
+    bytes: Box<[u8]>,
+    entries: Box<[(u32, u32, u32)]>,
+    folded: Box<[u32]>,
+}
+
+fn cmp_ascii_lower(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let ord = x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase());
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+impl CarriedFiles {
+    fn build(raw: Vec<(&[u8], u32)>, archive: bool) -> io::Result<Self> {
+        let mut by_exact: Vec<(usize, &[u8], u32)> = raw
+            .into_iter()
+            .enumerate()
+            .map(|(order, (path, file))| (order, path, file))
+            .collect();
+        by_exact.sort_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(&b.0)));
+        let mut deduped: Vec<(usize, &[u8], u32)> = Vec::with_capacity(by_exact.len());
+        for item in by_exact {
+            if let Some(last) = deduped.last_mut()
+                && last.1 == item.1
+            {
+                *last = item;
+            } else {
+                deduped.push(item);
+            }
+        }
+        let total_bytes: usize = deduped.iter().map(|(_, path, _)| path.len()).sum();
+        let _ = u32::try_from(total_bytes).map_err(|_| invalid("fact pack paths exceed 4 GiB"))?;
+        let mut bytes = Vec::with_capacity(total_bytes);
+        let mut entries = Vec::with_capacity(deduped.len());
+        for &(_, path, file) in &deduped {
+            let start = bytes.len() as u32;
+            bytes.extend_from_slice(path);
+            let len = u32::try_from(path.len()).map_err(|_| invalid("fact pack path too long"))?;
+            entries.push((start, len, file));
+        }
+        let folded = if archive {
+            Vec::new()
+        } else {
+            let mut order_idx: Vec<(usize, u32)> = deduped
+                .iter()
+                .enumerate()
+                .map(|(idx, (order, _, _))| (*order, idx as u32))
+                .collect();
+            order_idx.sort_by(|&(ord_a, idx_a), &(ord_b, idx_b)| {
+                let (sa, la, _) = entries[idx_a as usize];
+                let (sb, lb, _) = entries[idx_b as usize];
+                cmp_ascii_lower(
+                    &bytes[sa as usize..(sa + la) as usize],
+                    &bytes[sb as usize..(sb + lb) as usize],
+                )
+                .then(ord_a.cmp(&ord_b))
+            });
+            let mut folded = Vec::with_capacity(order_idx.len());
+            for (_, idx) in order_idx {
+                if let Some(&last_idx) = folded.last() {
+                    let (sa, la, _) = entries[last_idx as usize];
+                    let (sb, lb, _) = entries[idx as usize];
+                    if cmp_ascii_lower(
+                        &bytes[sa as usize..(sa + la) as usize],
+                        &bytes[sb as usize..(sb + lb) as usize],
+                    ) == std::cmp::Ordering::Equal
+                    {
+                        *folded.last_mut().unwrap() = idx;
+                        continue;
+                    }
+                }
+                folded.push(idx);
+            }
+            folded
+        };
+        Ok(Self {
+            bytes: bytes.into_boxed_slice(),
+            entries: entries.into_boxed_slice(),
+            folded: folded.into_boxed_slice(),
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn path(&self, entry: (u32, u32, u32)) -> &[u8] {
+        let start = entry.0 as usize;
+        &self.bytes[start..start + entry.1 as usize]
+    }
+
+    fn find_exact(&self, target: &[u8]) -> Option<(&[u8], u32)> {
+        let idx = self
+            .entries
+            .binary_search_by(|&entry| self.path(entry).cmp(target))
+            .ok()?;
+        let entry = self.entries[idx];
+        Some((self.path(entry), entry.2))
+    }
+
+    fn find_folded(&self, target: &[u8]) -> Option<(&[u8], u32)> {
+        let pos = self
+            .folded
+            .binary_search_by(|&idx| cmp_ascii_lower(self.path(self.entries[idx as usize]), target))
+            .ok()?;
+        let entry = self.entries[self.folded[pos] as usize];
+        Some((self.path(entry), entry.2))
+    }
+
+    fn paths(&self) -> impl Iterator<Item = &[u8]> {
+        self.entries.iter().map(|&entry| self.path(entry))
+    }
+
+    fn file_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.entries.iter().map(|&(_, _, file)| file)
+    }
+}
+
+#[derive(Debug)]
 pub enum LayerFacts {
-    Carried {
-        files: BTreeMap<LayerPath, u32>,
-        folded: BTreeMap<LayerPath, LayerPath>,
-    },
+    Carried(CarriedFiles),
     Withheld(String),
 }
 
@@ -98,24 +233,21 @@ pub struct PackLayer {
 }
 
 impl PackLayer {
-    pub(super) fn find(&self, path: &[u8]) -> io::Result<Option<(&LayerPath, u32)>> {
+    pub(super) fn find(&self, path: &[u8]) -> io::Result<Option<(&[u8], u32)>> {
         match &self.facts {
             LayerFacts::Withheld(reason) => Err(withheld(&self.id, reason)),
-            LayerFacts::Carried { files, folded } => {
-                let real = if self.archive {
-                    files.get_key_value(path).map(|(path, _)| path)
-                } else {
-                    folded.get(&path.to_ascii_lowercase())
-                };
-                Ok(real.and_then(|real| files.get_key_value(real)).map(|(path, file)| (path, *file)))
-            }
+            LayerFacts::Carried(files) => Ok(if self.archive {
+                files.find_exact(path)
+            } else {
+                files.find_folded(path)
+            }),
         }
     }
 
-    pub(super) fn paths(&self) -> io::Result<impl Iterator<Item = &LayerPath>> {
+    pub(super) fn paths(&self) -> io::Result<impl Iterator<Item = &[u8]>> {
         match &self.facts {
             LayerFacts::Withheld(reason) => Err(withheld(&self.id, reason)),
-            LayerFacts::Carried { files, .. } => Ok(files.keys()),
+            LayerFacts::Carried(files) => Ok(files.paths()),
         }
     }
 
@@ -148,6 +280,7 @@ struct Chunk {
 
 pub trait PackSource: Send + Sync {
     fn read_at(&self, offset: u64, out: &mut [u8]) -> io::Result<()>;
+    fn release(&self) {}
 }
 
 impl PackSource for Vec<u8> {
@@ -167,7 +300,8 @@ pub struct Pack {
     pub exe_hash: [u8; 32],
     pub vanilla_hash: [u8; 32],
     pub layers: Vec<PackLayer>,
-    pub executable: Result<Vec<u8>, String>,
+    executable: Mutex<Result<Option<Vec<u8>>, String>>,
+    fingerprint: [u8; 32],
     equipment: Result<u32, String>,
     pub bytes: u64,
     art_policy: u32,
@@ -175,7 +309,9 @@ pub struct Pack {
     chunks: Vec<Chunk>,
     source: Arc<dyn PackSource>,
     kept: Mutex<Vec<(usize, Arc<Vec<u8>>)>>,
-    keeps: usize,
+    chunk_locks: Vec<Mutex<()>>,
+    keeps: AtomicUsize,
+    loading_holders: AtomicUsize,
     tables: std::sync::OnceLock<Result<engine_executable::executable_tables::Tables, String>>,
 }
 
@@ -192,6 +328,113 @@ impl std::fmt::Debug for Pack {
 }
 
 impl Pack {
+    fn compute_fingerprint(
+        language: &str,
+        exe_hash: [u8; 32],
+        vanilla_hash: [u8; 32],
+        bytes: u64,
+        art_policy: u32,
+        executable: Result<&[u8], &str>,
+        equipment: &Result<u32, String>,
+        layers: &[PackLayer],
+        files: &[FileEntry],
+        chunks: &[Chunk],
+    ) -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        let put_bytes = |hasher: &mut Sha256, bytes: &[u8]| {
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        };
+        put_bytes(&mut hasher, language.as_bytes());
+        hasher.update(exe_hash);
+        hasher.update(vanilla_hash);
+        hasher.update(bytes.to_le_bytes());
+        hasher.update(art_policy.to_le_bytes());
+        match executable {
+            Ok(bytes) => {
+                hasher.update([1]);
+                put_bytes(&mut hasher, bytes);
+            }
+            Err(reason) => {
+                hasher.update([0]);
+                put_bytes(&mut hasher, reason.as_bytes());
+            }
+        }
+        match equipment {
+            Ok(version) => {
+                hasher.update([1]);
+                hasher.update(version.to_le_bytes());
+            }
+            Err(reason) => {
+                hasher.update([0]);
+                put_bytes(&mut hasher, reason.as_bytes());
+            }
+        }
+        hasher.update((layers.len() as u64).to_le_bytes());
+        for layer in layers {
+            hasher.update([layer.role.byte(), u8::from(layer.archive)]);
+            put_bytes(&mut hasher, layer.id.as_bytes());
+            hasher.update(layer.hash);
+            hasher.update((layer.replace_paths.len() as u64).to_le_bytes());
+            for path in &layer.replace_paths {
+                put_bytes(&mut hasher, path);
+            }
+            match &layer.dlc_name {
+                Some(name) => {
+                    hasher.update([1]);
+                    put_bytes(&mut hasher, name.as_bytes());
+                }
+                None => hasher.update([0]),
+            }
+            match &layer.facts {
+                LayerFacts::Carried(files) => {
+                    hasher.update([1]);
+                    hasher.update((files.len() as u64).to_le_bytes());
+                }
+                LayerFacts::Withheld(reason) => {
+                    hasher.update([0]);
+                    put_bytes(&mut hasher, reason.as_bytes());
+                }
+            }
+        }
+        hasher.update((files.len() as u64).to_le_bytes());
+        for entry in files {
+            hasher.update(entry.digest);
+            hasher.update(entry.offset.to_le_bytes());
+            hasher.update(entry.length.to_le_bytes());
+        }
+        hasher.update((chunks.len() as u64).to_le_bytes());
+        hasher.finalize().into()
+    }
+
+    pub fn fingerprint(&self) -> [u8; 32] {
+        self.fingerprint
+    }
+
+    pub fn open_shared(
+        key: (usize, u64, u64),
+        source: Arc<dyn PackSource>,
+        offset: u64,
+        length: u64,
+    ) -> io::Result<Arc<Self>> {
+        static CACHE: OnceLock<Mutex<HashMap<(usize, u64, u64), Weak<Pack>>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(Mutex::default);
+        {
+            let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
+            map.retain(|_, weak| weak.strong_count() > 0);
+            if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+                return Ok(existing);
+            }
+        }
+        let opened = Arc::new(Self::open(source, offset, length)?);
+        let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+            return Ok(existing);
+        }
+        map.insert(key, Arc::downgrade(&opened));
+        Ok(opened)
+    }
+
     pub fn open(source: Arc<dyn PackSource>, offset: u64, length: u64) -> io::Result<Self> {
         let mut prefix = [0; 14];
         source.read_at(offset, &mut prefix)?;
@@ -199,9 +442,9 @@ impl Pack {
             return Err(invalid("not a fact pack"));
         }
         let version = u16::from_le_bytes([prefix[4], prefix[5]]);
-        if version != VERSION && version != UNEQUIPPED {
+        if version != VERSION {
             return Err(invalid(format!(
-                "fact pack version {version} is not one this build reads ({UNEQUIPPED} or {VERSION})"
+                "fact pack version {version} is not one this build reads ({VERSION})"
             )));
         }
         let compressed = u32::from_le_bytes(prefix[6..10].try_into().unwrap()) as usize;
@@ -211,7 +454,7 @@ impl Pack {
         }
         let mut manifest = vec![0; compressed];
         source.read_at(offset + 14, &mut manifest)?;
-        let manifest = zstd::bulk::decompress(&manifest, raw)?;
+        let manifest = decompress_fact(&manifest, raw)?;
         let mut input = Input(&manifest);
         let art_policy = input.u32()?;
         if art_policy != ART_POLICY {
@@ -234,17 +477,14 @@ impl Pack {
             }
             let dlc_name = (input.u8()? != 0).then(|| input.string()).transpose()?;
             let facts = if input.u8()? == 0 {
-                let mut files = BTreeMap::new();
-                let mut folded = BTreeMap::new();
-                for _ in 0..input.u32()? {
-                    let path = input.bytes()?.to_vec();
+                let count = input.u32()? as usize;
+                let mut raw = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let path = input.bytes()?;
                     let file = input.u32()?;
-                    if !archive {
-                        folded.insert(path.to_ascii_lowercase(), path.clone());
-                    }
-                    files.insert(path, file);
+                    raw.push((path, file));
                 }
-                LayerFacts::Carried { files, folded }
+                LayerFacts::Carried(CarriedFiles::build(raw, archive)?)
             } else {
                 LayerFacts::Withheld(input.string()?)
             };
@@ -289,32 +529,29 @@ impl Pack {
             0 => Ok(input.bytes()?.to_vec()),
             _ => Err(input.string()?),
         };
-        let equipment = match version {
-            UNEQUIPPED => Err("the recording's game facts were packed before they carried equipment facts".to_owned()),
-            _ => match input.u8()? {
-                0 => {
-                    let packed = input.u32()?;
-                    let held = input.u32()?;
-                    if held as usize >= files.len() {
-                        return Err(invalid("fact pack names a file it does not hold"));
-                    }
-                    match packed {
-                        EQUIPMENT_VERSION => Ok(held),
-                        _ => Err(format!(
-                            "the recording's game facts carry equipment facts of version {packed}; this build reads version {}",
-                            EQUIPMENT_VERSION
-                        )),
-                    }
+        let equipment = match input.u8()? {
+            0 => {
+                let packed = input.u32()?;
+                let held = input.u32()?;
+                if held as usize >= files.len() {
+                    return Err(invalid("fact pack names a file it does not hold"));
                 }
-                _ => Err(input.string()?),
-            },
+                match packed {
+                    EQUIPMENT_VERSION => Ok(held),
+                    _ => Err(format!(
+                        "the recording's game facts carry equipment facts of version {packed}; this build reads version {}",
+                        EQUIPMENT_VERSION
+                    )),
+                }
+            }
+            _ => Err(input.string()?),
         };
         if !input.0.is_empty() || at != offset + length {
             return Err(invalid("fact pack manifest does not match its length"));
         }
         for layer in &layers {
-            if let LayerFacts::Carried { files: carried, .. } = &layer.facts
-                && carried.values().any(|file| *file as usize >= files.len())
+            if let LayerFacts::Carried(carried) = &layer.facts
+                && carried.file_ids().any(|file| file as usize >= files.len())
             {
                 return Err(invalid("fact pack names a file it does not hold"));
             }
@@ -325,20 +562,35 @@ impl Pack {
         {
             return Err(invalid("fact pack file lies outside its chunks"));
         }
+        let fingerprint = Self::compute_fingerprint(
+            &language,
+            exe_hash,
+            vanilla_hash,
+            length,
+            art_policy,
+            executable.as_deref().map_err(String::as_str),
+            &equipment,
+            &layers,
+            &files,
+            &chunks,
+        );
         Ok(Self {
             language,
             exe_hash,
             vanilla_hash,
             layers,
-            executable,
+            executable: Mutex::new(executable.map(Some)),
+            fingerprint,
             equipment,
             bytes: length,
             art_policy,
             files,
+            chunk_locks: (0..chunks.len()).map(|_| Mutex::new(())).collect(),
             chunks,
             source,
             kept: Mutex::new(Vec::new()),
-            keeps: KEPT_CHUNKS,
+            keeps: AtomicUsize::new(KEPT_CHUNKS),
+            loading_holders: AtomicUsize::new(0),
             tables: Default::default(),
         })
     }
@@ -369,20 +621,36 @@ impl Pack {
         for (role, id) in above {
             layers.push(layer(role, &id, [0; 32]));
         }
+        let equipment = Err(reason.to_owned());
+        let fingerprint = Self::compute_fingerprint(
+            &identity.language,
+            identity.exe_hash,
+            identity.vanilla_hash,
+            0,
+            ART_POLICY,
+            Err(reason),
+            &equipment,
+            &layers,
+            &[],
+            &[],
+        );
         Self {
             language: identity.language.clone(),
             exe_hash: identity.exe_hash,
             vanilla_hash: identity.vanilla_hash,
             layers,
-            executable: Err(reason.to_owned()),
-            equipment: Err(reason.to_owned()),
+            executable: Mutex::new(Err(reason.to_owned())),
+            fingerprint,
+            equipment,
             bytes: 0,
             art_policy: ART_POLICY,
             files: Vec::new(),
             chunks: Vec::new(),
+            chunk_locks: Vec::new(),
             source: Arc::new(Vec::new()),
             kept: Mutex::new(Vec::new()),
-            keeps: KEPT_CHUNKS,
+            keeps: AtomicUsize::new(KEPT_CHUNKS),
+            loading_holders: AtomicUsize::new(0),
             tables: Default::default(),
         }
     }
@@ -404,22 +672,61 @@ impl Pack {
             .iter()
             .filter(|layer| layer.role == LayerRole::Mod)
             .map(|layer| (layer.id.as_str(), layer.hash));
-        if !mods.eq(identity.mods.iter().map(|layer| (layer.id.as_str(), layer.hash))) {
+        if !mods.map(|(id, hash)| (super::mod_id_key(id), hash)).eq(identity.mods.iter().map(|layer| (super::mod_id_key(&layer.id), layer.hash))) {
             return Some("the recording's facts name other mods than it recorded".to_owned());
         }
         None
     }
 
-    pub fn keeping(mut self, chunks: usize) -> Self {
-        self.keeps = chunks;
+    pub fn keeping(self, chunks: usize) -> Self {
+        self.set_keeps(chunks);
         self
+    }
+
+    pub fn set_keeps(&self, chunks: usize) {
+        let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+        self.keeps.store(chunks, Ordering::Release);
+        while kept.len() > chunks {
+            kept.remove(0);
+        }
+    }
+
+    pub(crate) fn acquire_loading(&self) {
+        let kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+        if self.loading_holders.fetch_add(1, Ordering::AcqRel) == 0 {
+            self.keeps.store(LOADING_KEPT_CHUNKS, Ordering::Release);
+        }
+        drop(kept);
+    }
+
+    pub(crate) fn release_loading(&self) {
+        let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+        if self.loading_holders.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.keeps.store(KEPT_CHUNKS, Ordering::Release);
+            while kept.len() > KEPT_CHUNKS {
+                kept.remove(0);
+            }
+        }
+    }
+
+    pub fn clear_kept(&self) {
+        let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+        kept.clear();
+        kept.shrink_to_fit();
+        self.source.release();
     }
 
     pub fn tables(&self) -> Result<engine_executable::executable_tables::Tables, String> {
         self.tables
             .get_or_init(|| {
-                let bytes = self.executable.as_ref().map_err(Clone::clone)?;
-                let tables = engine_executable::executable_tables::initialize_recorded(bytes)
+                let bytes = {
+                    let mut slot = self.executable.lock().unwrap_or_else(|error| error.into_inner());
+                    match slot.as_mut() {
+                        Ok(held) => held.take().ok_or_else(|| "the recorded tables were already consumed".to_owned())?,
+                        Err(why) => return Err(why.clone()),
+                    }
+                };
+                let tables = engine_executable::executable_tables::initialize_recorded(&bytes)
                     .map_err(|error| format!("the recorded tables cannot be read: {error}"))?;
                 if tables.identity().sha256 != self.exe_hash {
                     return Err("the recorded tables are another executable's".to_owned());
@@ -505,7 +812,24 @@ impl Pack {
     }
 
     fn decompressed(&self, index: usize, chunk: Chunk, keep: bool) -> io::Result<Arc<Vec<u8>>> {
-        {
+        let keeps = self.keeps.load(Ordering::Acquire);
+        if keep && keeps > 0 {
+            let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(at) = kept.iter().position(|(kept, _)| *kept == index) {
+                let entry = kept.remove(at);
+                let raw = Arc::clone(&entry.1);
+                kept.push(entry);
+                return Ok(raw);
+            }
+        }
+        let _chunk_guard = if keep && keeps > 0 {
+            self.chunk_locks
+                .get(index)
+                .map(|lock| lock.lock().unwrap_or_else(|error| error.into_inner()))
+        } else {
+            None
+        };
+        if keep && keeps > 0 {
             let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
             if let Some(at) = kept.iter().position(|(kept, _)| *kept == index) {
                 let entry = kept.remove(at);
@@ -516,17 +840,21 @@ impl Pack {
         }
         let mut compressed = vec![0; chunk.compressed as usize];
         self.source.read_at(chunk.at, &mut compressed)?;
-        let raw = zstd::bulk::decompress(&compressed, chunk.raw as usize)?;
+        let raw = decompress_fact(&compressed, chunk.raw as usize)?;
         if raw.len() != chunk.raw as usize {
             return Err(invalid("a fact pack chunk is damaged"));
         }
         let raw = Arc::new(raw);
-        if !keep || self.keeps == 0 {
+        if !keep {
             return Ok(raw);
         }
         let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+        let keeps = self.keeps.load(Ordering::Acquire);
+        if keeps == 0 {
+            return Ok(raw);
+        }
         if !kept.iter().any(|(kept, _)| *kept == index) {
-            while kept.len() >= self.keeps {
+            while kept.len() >= keeps {
                 kept.remove(0);
             }
             kept.push((index, Arc::clone(&raw)));
@@ -561,6 +889,7 @@ pub struct WriteStats {
     pub pack_bytes: u64,
     pub cached_chunks: usize,
     pub chunks: usize,
+    pub withheld_layers: usize,
 }
 
 pub struct Source<'a> {
@@ -902,6 +1231,7 @@ pub fn write(
         pack_bytes: pack.len() as u64,
         cached_chunks,
         chunks: chunks.len(),
+        withheld_layers: layer_files.iter().filter(|layer| layer.is_err()).count(),
     };
     Ok((pack, stats))
 }
@@ -988,7 +1318,7 @@ fn layer_identity_hash(layer: &ResolvedLayer, identity: &Identity) -> io::Result
         LayerRole::Mod => identity
             .mods
             .iter()
-            .find(|layer_mod| layer_mod.id == layer.id)
+            .find(|layer_mod| super::same_mod_id(&layer_mod.id, &layer.id))
             .map(|layer_mod| layer_mod.hash)
             .ok_or_else(|| invalid(format!("Mod {} is not in the recording's identity", layer.id)))?,
         _ => super::layer_hash(&layer.hashes)?,
@@ -997,7 +1327,12 @@ fn layer_identity_hash(layer: &ResolvedLayer, identity: &Identity) -> io::Result
 
 fn read_layer_file(layer: &ResolvedLayer, path: &[u8]) -> io::Result<Vec<u8>> {
     match &layer.source {
-        LayerSource::Folder(root) => std::fs::read(root.join(super::folder_text(path)?)),
+        LayerSource::Folder(root) => {
+            let (mut file, _) = super::folder_file(root, super::folder_text(path)?)?;
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut file, &mut bytes)?;
+            Ok(bytes)
+        }
         LayerSource::Archive(archive_path) => {
             let entry = layer
                 .files
@@ -1167,57 +1502,26 @@ mod tests {
             exe_hash: [0; 32],
             vanilla_hash: [0; 32],
             layers: Vec::new(),
-            executable: Err("none".into()),
+            executable: Mutex::new(Err("none".into())),
+            fingerprint: [0; 32],
             equipment: Err("none".into()),
             bytes: bytes.len() as u64,
             art_policy: ART_POLICY,
             files: vec![FileEntry { digest: digest.unwrap_or(own), offset: from, length: to - from }],
+            chunk_locks: (0..chunks.len()).map(|_| Mutex::new(())).collect(),
             chunks,
             source: Arc::new(bytes),
             kept: Mutex::new(Vec::new()),
-            keeps: KEPT_CHUNKS,
+            keeps: AtomicUsize::new(KEPT_CHUNKS),
+            loading_holders: AtomicUsize::new(0),
             tables: Default::default(),
         }
     }
 
     #[test]
-    fn a_fact_an_older_policy_never_hashed_is_never_read_from_the_installed_game() {
-        let root = std::env::temp_dir().join(format!("hoi4_facts_unhashed_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        for (path, bytes) in [("game/events/installed.txt", b"installed = yes".as_slice()), ("game/gfx/world/art.dds", b"art")] {
-            let path = root.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, bytes).unwrap();
-        }
-        std::fs::create_dir_all(root.join("user")).unwrap();
-        let identity = Identity {
-            game_version: "synthetic".into(),
-            exe_hash: [1; 32],
-            exe_size: 1,
-            vanilla_hash: [2; 32],
-            dlc: Vec::new(),
-            mods: Vec::new(),
-            coverage_policy: 2,
-            language: "l_english".into(),
-            recorder_version: "test".into(),
-            collector_hash: [0; 32],
-            verification: replay_identity::Verification::Unchecked,
-        };
-        let options = ResolveOptions { game_dir: root.join("game"), user_dir: root.join("user"), cache_dir: root.join("cache") };
-        let pack = Pack::withheld(&identity, "none gathered", Vec::new());
-        let content = super::super::playback(&identity, Ok(Arc::new(pack)), &options).unwrap();
-        let read = content.layers.read_uncovered("events/installed.txt").unwrap_err().to_string();
-        assert!(read.contains("never hashed"), "{read}");
-        let probed = content.layers.has_file("events/installed.txt").unwrap_err().to_string();
-        assert!(probed.contains("never hashed"), "{probed}");
-        assert_eq!(content.layers.read_uncovered("gfx/world/art.dds").unwrap(), b"art");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn a_fact_read_in_pieces_is_the_fact_read_whole_and_keeps_no_chunk() {
         let raws: [&[u8]; 3] = [b"0123456789", b"abcdefghij", b"KLMNOPQRST"];
-        let read = pack(&raws, 4, 26, None);
+        let read = pack(&raws, 4, 26, None).keeping(1);
         let mut pieces = Vec::new();
         read.read_pieces(0, &mut |piece| {
             pieces.push(piece.to_vec());
@@ -1227,8 +1531,11 @@ mod tests {
         assert_eq!(pieces, [b"456789".to_vec(), b"abcdefghij".to_vec(), b"KLMNOP".to_vec()]);
         assert!(read.kept.lock().unwrap().is_empty(), "a piecewise read keeps no chunk");
         assert_eq!(read.read_payload(0).unwrap().0, pieces.concat());
-        assert_eq!(read.kept.lock().unwrap().iter().map(|(index, _)| *index).collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(read.kept.lock().unwrap().iter().map(|(index, _)| *index).collect::<Vec<_>>(), [2]);
         assert_eq!(read.read_payload(0).unwrap().0, pieces.concat());
+        let roomy = pack(&raws, 4, 26, None).keeping(3);
+        assert_eq!(roomy.read_payload(0).unwrap().0, pieces.concat());
+        assert_eq!(roomy.kept.lock().unwrap().iter().map(|(index, _)| *index).collect::<Vec<_>>(), [0, 2]);
         let aligned = pack(&raws, 10, 20, None);
         assert_eq!(aligned.read_payload(0).unwrap().0, raws[1]);
         assert!(aligned.kept.lock().unwrap().is_empty());
@@ -1283,7 +1590,7 @@ mod tests {
                 declared_version: "1.0".into(),
                 hash: mod_hash,
             }],
-            coverage_policy: 5,
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
             language: "l_english".into(),
             recorder_version: "test".into(),
             collector_hash: [0; 32],
@@ -1324,7 +1631,7 @@ mod tests {
             layers: &layers,
             withheld: BTreeMap::from([(1, "mod withheld".to_owned())]),
         };
-        let (_, withheld_stats) = write(
+        let (withheld, withheld_stats) = write(
             &withheld_source,
             &identity,
             Err("none".to_owned()),
@@ -1334,6 +1641,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(withheld_stats.files, 3);
+        let withheld = Arc::new(Pack::open(Arc::new(withheld), 0, withheld_stats.pack_bytes).unwrap());
+        let partial = super::super::playback(&identity, Ok(withheld), &options).unwrap();
+        let cached_mod = |layers: &ResolvedLayers| {
+            layers.set_cache_dir(&cache);
+            layers.cached_content("test", "overridden", 1, |layers| {
+                layers.read("common/overridden.txt").map(|bytes| bytes.to_vec())
+            })
+        };
+        assert_eq!(cached_mod(&playback.layers).unwrap(), b"mod override");
+        crate::disk_cache::flush_async();
+        let error = cached_mod(&partial.layers).unwrap_err();
+        assert!(error.to_string().contains("mod withheld"), "{error}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1373,7 +1692,7 @@ mod tests {
                 declared_version: "1.0".into(),
                 hash: mod_hash,
             }],
-            coverage_policy: 5,
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
             language: "l_english".into(),
             recorder_version: "test".into(),
             collector_hash: [0; 32],
@@ -1453,7 +1772,7 @@ mod tests {
                 declared_version: "1.0".into(),
                 hash: mod_hash,
             }],
-            coverage_policy: 5,
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
             language: "l_english".into(),
             recorder_version: "test".into(),
             collector_hash: [0; 32],
@@ -1489,6 +1808,50 @@ mod tests {
         assert_eq!(playback.layers.listed_paths("common"), expected_listed);
         assert_eq!(playback.layers.read("common/foo.txt").unwrap(), b"mod payload");
         assert_eq!(playback.layers.read("common/Foo.txt").unwrap(), b"mod payload");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn open_shared_reuses_live_pack_and_evicts_after_drop() {
+        let root = std::env::temp_dir().join(format!(
+            "facts-open-shared-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let vanilla_dir = root.join("vanilla");
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let mut vanilla = super::super::fixtures::folder_of("vanilla", &vanilla_dir, &[("common/a.txt", b"hello")]);
+        vanilla.role = LayerRole::Vanilla;
+        let vanilla_hash = super::super::layer_hash(&vanilla.hashes).unwrap();
+        let layers = ResolvedLayers::from_test_layers(vec![vanilla]).unwrap();
+        let identity = Identity {
+            game_version: "synthetic".into(),
+            exe_hash: [2; 32],
+            exe_size: 1,
+            vanilla_hash,
+            dlc: Vec::new(),
+            mods: Vec::new(),
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
+            language: "l_english".into(),
+            recorder_version: "test".into(),
+            collector_hash: [0; 32],
+            verification: replay_identity::Verification::Unchecked,
+        };
+        let source = Source { layers: &layers, withheld: BTreeMap::new() };
+        let (bytes, stats) = write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
+        let shared_bytes: Arc<dyn PackSource> = Arc::new(bytes);
+        let key = (0x51A2_ED01usize, 0u64, stats.pack_bytes);
+        let first = Pack::open_shared(key, Arc::clone(&shared_bytes), 0, stats.pack_bytes).unwrap();
+        let second = Pack::open_shared(key, Arc::clone(&shared_bytes), 0, stats.pack_bytes).unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "live Pack::open_shared call must reuse the existing Arc<Pack>");
+        let weak = Arc::downgrade(&first);
+        drop(first);
+        drop(second);
+        assert!(weak.upgrade().is_none(), "Pack::open_shared must hold only a Weak reference");
+        let third = Pack::open_shared(key, shared_bytes, 0, stats.pack_bytes).unwrap();
+        assert_eq!(third.layers.len(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

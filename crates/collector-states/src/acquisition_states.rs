@@ -8,7 +8,7 @@ use engine_railways::crailway_manager::fresh_inputs;
 
 mod occupation;
 mod state_store;
-pub use occupation::Store as OccupationStore;
+pub use occupation::{OccupationShard, Store as OccupationStore};
 pub use state_store::StateStore;
 
 pub struct Request {
@@ -167,11 +167,31 @@ impl Report {
     }
 }
 impl Request {
-    pub fn run(&mut self, memory: &impl Memory) -> Report {
-        self.run_with(memory)
+    pub fn run_parallel(
+        &mut self,
+        memory: &impl Memory,
+        lanes: usize,
+        run_shards: &mut dyn FnMut(
+            Vec<OccupationShard>,
+            &mut dyn FnMut(),
+        ) -> Option<Vec<OccupationShard>>,
+    ) -> Report {
+        self.run_with(memory, lanes, run_shards)
     }
 
-    fn run_with(&mut self, memory: &impl Memory) -> Report {
+    pub fn run(&mut self, memory: &impl Memory) -> Report {
+        self.run_with(memory, 1, &mut |_, _| None)
+    }
+
+    fn run_with(
+        &mut self,
+        memory: &impl Memory,
+        lanes: usize,
+        run_shards: &mut dyn FnMut(
+            Vec<OccupationShard>,
+            &mut dyn FnMut(),
+        ) -> Option<Vec<OccupationShard>>,
+    ) -> Report {
         let _reads = collector_memory::read_accounting::table(replay_data::rows::TableId::States);
         let Self {
             census,
@@ -255,18 +275,29 @@ impl Request {
                 replay_data::rows::TableId::StateResistance,
             );
             if let Some(store) = occupation_store.as_deref_mut() {
-                if let Some(countries) = countries.as_deref() {
+                if let Some(countries) = countries.as_ref() {
                     let cached = countries.view(memory);
-                    store.acquire(
+                    store.acquire_parallel(
                         &cached,
                         base,
                         game_state,
                         sources,
                         source_outcome,
                         Some(countries),
+                        lanes,
+                        run_shards,
                     );
                 } else {
-                    store.acquire(memory, base, game_state, sources, source_outcome, None);
+                    store.acquire_parallel(
+                        memory,
+                        base,
+                        game_state,
+                        sources,
+                        source_outcome,
+                        None,
+                        lanes,
+                        run_shards,
+                    );
                 }
                 inputs.occupation.publish(store);
             } else {

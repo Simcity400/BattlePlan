@@ -1,0 +1,337 @@
+use std::marker::PhantomData;
+use std::ops::Range;
+use std::sync::Arc;
+
+use crate::cache::KeyMap;
+use crate::plane::{ABSENT, Changes, Plane, UNRECORDED, VALUE};
+use crate::{At, Born, Cell, Hour, Key, Kind, RunId, Sampled, Standing};
+
+#[derive(Clone, Debug)]
+pub(crate) enum Filter {
+    All,
+    Chunks(Range<u32>),
+    Owned { plane: Arc<Plane>, country: u64 },
+    Listed(Arc<[u32]>),
+}
+
+impl Filter {
+    pub(crate) fn ordinals(&self, len: u32) -> Box<dyn Iterator<Item = u32> + '_> {
+        match self {
+            Filter::Chunks(chunks) => Box::new(chunks.start.saturating_mul(crate::CHUNK).min(len)..chunks.end.saturating_mul(crate::CHUNK).min(len)),
+            Filter::Listed(listed) => Box::new(listed.iter().copied().filter(move |&ordinal| ordinal < len)),
+            Filter::All => Box::new(0..len),
+            Filter::Owned { plane, country } => Box::new((0..len).filter(move |&at| plane.state(at as usize) == VALUE && plane.word(at as usize) == *country)),
+        }
+    }
+}
+
+fn touched_since<'p>(plane: &'p Plane, filter: &Filter, hour: Hour) -> Option<&'p [u32]> {
+    match filter {
+        Filter::All => plane.touched_since(hour),
+        Filter::Chunks(_) | Filter::Owned { .. } | Filter::Listed(_) => None,
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ColumnRef<'r> {
+    plane: Option<Arc<Plane>>,
+    keys: Arc<KeyMap>,
+    run: RunId,
+    filter: Filter,
+    read: Option<Arc<Plane>>,
+    _reader: PhantomData<&'r ()>,
+}
+
+impl<'r> ColumnRef<'r> {
+    pub(crate) fn new(plane: Arc<Plane>, keys: Arc<KeyMap>, run: RunId, filter: Filter, read: Option<Arc<Plane>>) -> Self {
+        Self { plane: Some(plane), keys, run, filter, read, _reader: PhantomData }
+    }
+
+    pub(crate) fn unrecorded(keys: Arc<KeyMap>, run: RunId) -> Self {
+        Self { plane: None, keys, run, filter: Filter::All, read: None, _reader: PhantomData }
+    }
+
+    pub fn run(&self) -> RunId {
+        self.run
+    }
+
+    pub fn kind(&self) -> Option<Kind> {
+        self.plane.as_ref().map(|plane| plane.kind)
+    }
+
+    pub fn ordinals(&self) -> usize {
+        self.plane.as_ref().map_or(0, |plane| plane.len())
+    }
+
+    pub fn ordinal(&self, key: Key) -> Option<u32> {
+        self.keys.ordinal(key)
+    }
+
+    pub fn key(&self, ordinal: u32) -> Option<Key> {
+        self.keys.key(ordinal as usize)
+    }
+
+    pub fn read(&self, ordinal: u32) -> bool {
+        self.read.as_deref().is_none_or(|read| read.state(ordinal as usize) == VALUE && read.word(ordinal as usize) != 0)
+    }
+
+    pub fn get(&self, key: Key) -> Cell<'_> {
+        match self.keys.ordinal(key) {
+            Some(ordinal) => self.at(ordinal),
+            None if self.plane.is_none() => Cell::Unrecorded,
+            None => Cell::Absent,
+        }
+    }
+
+    #[inline]
+    pub fn at(&self, ordinal: u32) -> Cell<'_> {
+        let Some(plane) = self.plane.as_deref() else { return Cell::Unrecorded };
+        let at = ordinal as usize;
+        if let Some(read) = self.read.as_deref()
+            && plane.state(at) != ABSENT
+            && (read.state(at) != VALUE || read.word(at) == 0)
+        {
+            return Cell::Unrecorded;
+        }
+        plane.cell(at)
+    }
+
+    pub fn touched_since(&self, hour: Hour) -> Option<&[u32]> {
+        if self.read.is_some() {
+            return None;
+        }
+        touched_since(self.plane.as_deref()?, &self.filter, hour)
+    }
+
+    pub fn events_since(&self, hour: Hour) -> Option<ColumnEvents<'_>> {
+        if self.read.is_some() || !matches!(self.filter, Filter::All) {
+            return None;
+        }
+        let plane = self.plane.as_deref()?;
+        let (changes, next) = plane.events_since(hour)?;
+        Some(ColumnEvents { kind: plane.kind, changes, next })
+    }
+
+    pub fn any_unrecorded(&self, alive: &AliveRef<'_>) -> bool {
+        let Some(alive_plane) = alive.plane.as_deref() else { return false };
+        let Some(plane) = self.plane.as_deref() else {
+            return alive_plane.states.contains(&VALUE);
+        };
+        if self.read.is_some() || !matches!(self.filter, Filter::All) || !matches!(alive.filter, Filter::All) {
+            let end = alive_plane.len() as u32;
+            return alive.filter.ordinals(end).any(|ordinal| alive.born(ordinal).is_some() && matches!(self.at(ordinal), Cell::Unrecorded | Cell::Absent));
+        }
+        let both = alive_plane.len().min(plane.len());
+        if alive_plane.states[..both].iter().zip(&plane.states[..both]).any(|(&live, &state)| live == VALUE && (state == UNRECORDED || state == ABSENT)) {
+            return true;
+        }
+        alive_plane.states[both..].contains(&VALUE)
+    }
+
+    pub fn detach(self) -> ColumnRef<'static> {
+        ColumnRef { plane: self.plane, keys: self.keys, run: self.run, filter: self.filter, read: self.read, _reader: PhantomData }
+    }
+
+    pub fn iter(&self) -> Iter<'_, 'r> {
+        let end = self.ordinals() as u32;
+        let (next, end) = match &self.filter {
+            Filter::Chunks(chunks) => (chunks.start.saturating_mul(crate::CHUNK).min(end), chunks.end.saturating_mul(crate::CHUNK).min(end)),
+            Filter::Listed(listed) => (0, listed.len() as u32),
+            Filter::All | Filter::Owned { .. } => (0, end),
+        };
+        Iter { column: self, next, end }
+    }
+
+    fn wanted(&self, ordinal: u32) -> bool {
+        match &self.filter {
+            Filter::Owned { plane, country } => plane.state(ordinal as usize) == VALUE && plane.word(ordinal as usize) == *country,
+            Filter::All | Filter::Chunks(_) | Filter::Listed(_) => true,
+        }
+    }
+}
+
+pub struct Iter<'c, 'r> {
+    column: &'c ColumnRef<'r>,
+    next: u32,
+    end: u32,
+}
+
+impl<'c> Iterator for Iter<'c, '_> {
+    type Item = (Key, Cell<'c>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let plane = self.column.plane.as_deref()?;
+        while self.next < self.end {
+            let at = self.next;
+            self.next += 1;
+            let ordinal = match &self.column.filter {
+                Filter::Listed(listed) => listed[at as usize],
+                _ => at,
+            };
+            if plane.state(ordinal as usize) == ABSENT || !self.column.wanted(ordinal) {
+                continue;
+            }
+            let Some(key) = self.column.keys.key(ordinal as usize) else { continue };
+            return Some((key, self.column.at(ordinal)));
+        }
+        None
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ColumnAt<'r> {
+    pub at: At,
+    pub standing: Standing,
+    pub sampled: Option<Sampled>,
+    pub frontier: Option<Hour>,
+    pub values: ColumnRef<'r>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AliveRef<'r> {
+    plane: Option<Arc<Plane>>,
+    keys: Arc<KeyMap>,
+    opened: Hour,
+    filter: Filter,
+    _reader: PhantomData<&'r ()>,
+}
+
+impl<'r> AliveRef<'r> {
+    pub(crate) fn new(plane: Option<Arc<Plane>>, keys: Arc<KeyMap>, opened: Hour, filter: Filter) -> Self {
+        Self { plane, keys, opened, filter, _reader: PhantomData }
+    }
+
+    pub fn recorded(&self) -> bool {
+        self.plane.is_some()
+    }
+
+    pub fn ordinals(&self) -> usize {
+        self.plane.as_ref().map_or(0, |plane| plane.len())
+    }
+
+    pub fn key(&self, ordinal: u32) -> Option<Key> {
+        self.keys.key(ordinal as usize)
+    }
+
+    pub fn ordinal(&self, key: Key) -> Option<u32> {
+        self.keys.ordinal(key)
+    }
+
+    pub fn get(&self, key: Key) -> Option<Born> {
+        self.born(self.keys.ordinal(key)?)
+    }
+
+    pub fn born(&self, ordinal: u32) -> Option<Born> {
+        let plane = self.plane.as_deref()?;
+        let at = ordinal as usize;
+        if plane.state(at) != VALUE {
+            return None;
+        }
+        let hour = plane.word(at) as u32 as i32;
+        Some(if hour <= self.opened { Born::BeforeStretch } else { Born::At(hour) })
+    }
+
+    pub fn touched_since(&self, hour: Hour) -> Option<&[u32]> {
+        touched_since(self.plane.as_deref()?, &self.filter, hour)
+    }
+
+    pub fn events_since(&self, hour: Hour) -> Option<AliveEvents<'_>> {
+        if !matches!(self.filter, Filter::All) {
+            return None;
+        }
+        let plane = self.plane.as_deref()?;
+        let (changes, next) = plane.events_since(hour)?;
+        Some(AliveEvents { changes, opened: self.opened, next })
+    }
+
+    pub fn detach(self) -> AliveRef<'static> {
+        AliveRef { plane: self.plane, keys: self.keys, opened: self.opened, filter: self.filter, _reader: PhantomData }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (Key, Born)> + '_ {
+        let end = self.plane.as_ref().map_or(0, |plane| plane.len()) as u32;
+        self.filter.ordinals(end).filter_map(move |ordinal| Some((self.keys.key(ordinal as usize)?, self.born(ordinal)?)))
+    }
+
+    pub fn count(&self) -> usize {
+        self.iter().count()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AliveAt<'r> {
+    pub at: At,
+    pub standing: Standing,
+    pub frontier: Option<Hour>,
+    pub keys: AliveRef<'r>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ColumnEvents<'a> {
+    kind: Kind,
+    changes: &'a Changes,
+    next: usize,
+}
+
+impl ColumnEvents<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.next >= self.changes.len()
+    }
+}
+
+impl<'a> Iterator for ColumnEvents<'a> {
+    type Item = (Hour, u32, Cell<'a>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let at = self.next;
+        if at >= self.changes.len() {
+            return None;
+        }
+        self.next += 1;
+        Some((self.changes.hours[at], self.changes.ordinals[at], self.changes.cell(self.kind, at)))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.changes.len().saturating_sub(self.next);
+        (left, Some(left))
+    }
+}
+
+impl ExactSizeIterator for ColumnEvents<'_> {}
+
+#[derive(Clone, Debug)]
+pub struct AliveEvents<'a> {
+    changes: &'a Changes,
+    opened: Hour,
+    next: usize,
+}
+
+impl AliveEvents<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.next >= self.changes.len()
+    }
+}
+
+impl Iterator for AliveEvents<'_> {
+    type Item = (Hour, u32, Option<Born>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let at = self.next;
+        if at >= self.changes.len() {
+            return None;
+        }
+        self.next += 1;
+        let born = (self.changes.states[at] == VALUE).then(|| {
+            let hour = self.changes.words.get(at) as u32 as i32;
+            if hour <= self.opened { Born::BeforeStretch } else { Born::At(hour) }
+        });
+        Some((self.changes.hours[at], self.changes.ordinals[at], born))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.changes.len().saturating_sub(self.next);
+        (left, Some(left))
+    }
+}
+
+impl ExactSizeIterator for AliveEvents<'_> {}

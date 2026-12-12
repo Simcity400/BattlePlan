@@ -1,0 +1,460 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use app_state::app::AppEvent;
+use app_state::layout::{Cell, PlacementId, Rect, ViewRef};
+use app_state::map::AircraftStatus;
+use app_state::session::Role;
+use content_reader_layers::content::visual::InstalledMod;
+use native_air::aircraft_catalogue::{CatalogueIndex, OriginFilter};
+use video_export::schedule::ScheduleSummary;
+
+pub fn app_name() -> &'static str {
+    "BattlePlan"
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UpdatingRecording {
+    pub quantity: String,
+    pub hover: Option<String>,
+    pub progress: Option<f32>,
+    pub waiting: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Folder {
+    Game,
+    User,
+    Recordings,
+}
+
+impl Folder {
+    pub const ALL: &[Folder] = &[Folder::Game, Folder::User, Folder::Recordings];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Folder::Game => "Game Folder",
+            Folder::User => "Paradox User Folder",
+            Folder::Recordings => "Recordings Folder",
+        }
+    }
+
+    pub fn search_id(self) -> &'static str {
+        match self {
+            Folder::Game => "folders.game",
+            Folder::User => "folders.user",
+            Folder::Recordings => "folders.recordings",
+        }
+    }
+
+    pub fn get(self, settings: &app_state::settings::Settings) -> Option<&PathBuf> {
+        let folders = &settings.folders;
+        match self {
+            Folder::Game => folders.game.as_ref(),
+            Folder::User => folders.user.as_ref(),
+            Folder::Recordings => folders.recordings.as_ref(),
+        }
+    }
+
+    pub fn with(self, settings: &app_state::settings::Settings, path: Option<PathBuf>) -> app_state::settings::Settings {
+        let mut next = settings.clone();
+        let folders = &mut next.folders;
+        match self {
+            Folder::Game => folders.game = path,
+            Folder::User => folders.user = path,
+            Folder::Recordings => folders.recordings = path,
+        }
+        next
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DraftRefused {
+    pub dark: Option<String>,
+    pub light: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct IconMenu {
+    pub placement: PlacementId,
+    pub anchor: egui::Pos2,
+    pub title: String,
+    pub view: ViewRef,
+}
+
+pub const MAP_STILL: &str = "Still Picture";
+pub const MAP_LIVE_ON_PAGE: &str = "the map draws live once it is on the page";
+pub const MAP_DRAWING: &str = "Drawing The Map…";
+pub const MAP_NO_STILL: &str = "No Map Picture";
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MapStill {
+    Drawing,
+    Shown { texture: egui::TextureId, size: [u32; 2], hour: i32 },
+    Failed(String),
+}
+
+impl MapStill {
+    pub fn caption(&self) -> String {
+        match self {
+            MapStill::Drawing => MAP_DRAWING.to_owned(),
+            MapStill::Shown { hour, .. } => format!("{MAP_STILL} · {} · {MAP_LIVE_ON_PAGE}", widget_data::date::format_date_time(*hour)),
+            MapStill::Failed(why) => format!("{MAP_NO_STILL}: {why}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preview {
+    pub placement: PlacementId,
+    pub view: ViewRef,
+    pub rect: egui::Rect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid {
+    pub page: app_state::layout::Room,
+    pub origin: egui::Pos2,
+}
+
+impl Grid {
+    pub fn rect(&self, cell: Cell) -> egui::Rect {
+        let r = self.page.rect(cell);
+        egui::Rect::from_min_size(self.origin + egui::Vec2::new(r.x, r.y), egui::Vec2::new(r.w, r.h))
+    }
+
+    pub fn share_at(&self, x: f32) -> f32 {
+        self.page.share_at(x - self.origin.x)
+    }
+
+    pub fn right_share_at(&self, x: f32) -> f32 {
+        self.page.share_at(x - self.origin.x + self.page.metrics.gap)
+    }
+
+    pub fn row_at(&self, y: f32) -> u16 {
+        self.page.row_at(y - self.origin.y + self.page.metrics.row / 2.0)
+    }
+
+    pub fn rows_in(&self, h: f32) -> u16 {
+        self.page.rows_in(h)
+    }
+
+    pub fn content_origin(&self) -> egui::Pos2 {
+        self.origin - egui::Vec2::splat(self.page.metrics.gap)
+    }
+
+    pub fn relative(&self, rect: egui::Rect) -> Rect {
+        Rect { x: rect.min.x - self.origin.x, y: rect.min.y - self.origin.y, w: rect.width(), h: rect.height() }
+    }
+
+    pub fn absolute(&self, rect: Rect) -> egui::Rect {
+        egui::Rect::from_min_size(self.origin + egui::Vec2::new(rect.x, rect.y), egui::Vec2::new(rect.w, rect.h))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lift {
+    pub placement: PlacementId,
+    pub cell: Cell,
+    pub rect: Rect,
+}
+
+pub type Listed = Result<Arc<[views::choices::Listed]>, String>;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CountryChoices {
+    pub list: Arc<[crate::header::Country]>,
+    pub shown: Option<String>,
+    pub pending: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowChoices {
+    pub placement: PlacementId,
+    pub options: BTreeMap<String, Listed>,
+    pub groups: Option<crate::groups::Held>,
+    pub countries: Option<CountryChoices>,
+    pub hour: i32,
+    pub within: BTreeMap<String, BTreeSet<String>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpotControls {
+    pub grip: Option<egui::Rect>,
+    pub menu: Option<egui::Rect>,
+    pub country: Option<egui::Rect>,
+    pub time: Option<egui::Rect>,
+    pub view_menu: Option<egui::Rect>,
+    pub measure: Option<egui::Rect>,
+    pub expand: Option<egui::Rect>,
+    pub icon: Option<egui::Rect>,
+    pub country_label: Option<String>,
+    pub country_shown: Option<String>,
+    pub view_shown: Option<String>,
+    pub time_label: Option<String>,
+    pub view_label: Option<String>,
+    pub measure_label: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Expansion {
+    pub placement: PlacementId,
+    pub grow: f32,
+    pub others: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spot {
+    pub placement: PlacementId,
+    pub title: String,
+    pub rect: egui::Rect,
+    pub controls: SpotControls,
+    pub table: Option<widget_models::table::Menu>,
+    pub drilled: Option<(Vec<String>, String)>,
+    pub held: Vec<widget_data::HeldOption>,
+    pub drawn_view: Option<widget_data::ViewDrawn>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AircraftAction {
+    Toggle,
+    Close,
+    Query(String),
+    Origin(Option<OriginFilter>),
+    Retry,
+    VisibleTags(Vec<String>),
+}
+
+pub struct AircraftView<'a> {
+    pub open: bool,
+    pub query: &'a str,
+    pub origin: Option<&'a OriginFilter>,
+    pub catalogue: Option<&'a CatalogueIndex>,
+    pub loading: bool,
+    pub failed: Option<&'a str>,
+    pub status: Option<&'a AircraftStatus>,
+    pub flags: &'a BTreeMap<String, Result<egui::TextureId, String>>,
+    pub visible_tags: &'a [String],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModFolders {
+    pub game: PathBuf,
+    pub user: PathBuf,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Mods {
+    #[default]
+    Unread,
+    Reading { folders: ModFolders, asked: u64 },
+    Read { folders: ModFolders, mods: Vec<InstalledMod> },
+    Failed { folders: ModFolders, why: String },
+}
+
+impl Mods {
+    pub fn wants(&self, folders: &ModFolders) -> bool {
+        match self {
+            Mods::Unread => true,
+            Mods::Reading { folders: held, .. } | Mods::Read { folders: held, .. } | Mods::Failed { folders: held, .. } => held != folders,
+        }
+    }
+
+    pub fn ask(&mut self, folders: ModFolders, asked: u64) {
+        *self = Mods::Reading { folders, asked };
+    }
+
+    pub fn take(&mut self, folders: ModFolders, asked: u64, result: Result<Vec<InstalledMod>, String>) {
+        if !matches!(self, Mods::Reading { folders: held, asked: waiting } if *held == folders && *waiting == asked) {
+            return;
+        }
+        *self = match result {
+            Ok(mods) => Mods::Read { folders, mods },
+            Err(why) => Mods::Failed { folders, why },
+        };
+    }
+
+    pub fn installed(&self) -> &[InstalledMod] {
+        match self {
+            Mods::Read { mods, .. } => mods,
+            _ => &[],
+        }
+    }
+}
+
+pub struct MapGearInputs<'a> {
+    pub game: &'a crate::map_settings::GameSettings,
+    pub countries: &'a [crate::header::Country],
+    pub mods: &'a Mods,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExportPreview {
+    pub texture: egui::TextureId,
+    pub size: [u32; 2],
+    pub hour: i32,
+}
+
+#[derive(Default)]
+pub struct ExportShown<'a> {
+    pub preview: Option<ExportPreview>,
+    pub counts: Option<(u64, f64)>,
+    pub encoder: Option<&'a str>,
+    pub summary: Option<&'a ScheduleSummary>,
+    pub units: Option<&'a [UnitChoice]>,
+    pub bands: &'a [Band],
+    pub need: Option<&'a Result<crate::export_plan::Need, String>>,
+    pub countries: &'a [crate::header::Country],
+    pub thumbs: &'a [(app_state::export::KeyFraming, egui::TextureId)],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnitChoice {
+    pub unit: app_state::export::UnitRef,
+    pub name: String,
+    pub commander: Option<String>,
+    pub group: bool,
+    pub ended: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BandKind {
+    Front,
+    Held,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Band {
+    pub first: i32,
+    pub last: i32,
+    pub kind: BandKind,
+    pub said: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedWith {
+    pub game_version: String,
+    pub format: Option<u32>,
+    pub recorder: Option<String>,
+    pub mods: Vec<String>,
+    pub dlc: Vec<String>,
+    pub histories: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailureDetail {
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowAsk {
+    Minimise,
+    Maximise,
+    Restore,
+    Drag,
+    Resize(winit::window::ResizeDirection),
+    FullScreen(bool),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PinCalendar {
+    pub id: app_state::details::DetailId,
+    pub chip: egui::Rect,
+    pub window: egui::Rect,
+    pub hour: i32,
+    pub first: i32,
+    pub last: i32,
+    pub gaps: Vec<(i32, i32)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    App(Box<AppEvent>),
+    PinDossier { id: app_state::details::DetailId, hour: Option<i32> },
+    AgentStop,
+    RetryMap,
+    RetryCountries,
+    PickFolder(Folder),
+    PickRecording,
+    DetectFolders,
+    PickTheme,
+    PickImage,
+    PickExport(app_state::settings::Theme),
+    ListFonts,
+    PickEncoder,
+    CopyDiagnostics,
+    CopyText(String),
+    RefreshVisualMods,
+    ShowDetail(FailureDetail),
+    CloseDetail,
+    CloseIconMenu,
+    ActivateWidget { placement: PlacementId, key: scene_marks::Key, stamp: u64 },
+    StaleActivation,
+    FocusWidget { placement: PlacementId },
+    KeysInto { into: app_state::input::Surface, back: bool },
+    MapAccess(egui::accesskit::ActionRequest),
+    ActivateDetail { id: app_state::details::DetailId, key: scene_marks::Key },
+    StepDetail { id: app_state::details::DetailId, key: scene_marks::Key, by: i32 },
+    FocusDetail { id: app_state::details::DetailId },
+    Aircraft(AircraftAction),
+    Lifted(Lift),
+    Announce(String),
+    Window(WindowAsk),
+}
+
+impl Act {
+    pub fn app(event: AppEvent) -> Act {
+        Act::App(Box::new(event))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct HeaderShown {
+    pub role: Role,
+    pub chosen: Option<crate::header::Country>,
+    pub gone: bool,
+    pub pending: bool,
+    pub error: Option<String>,
+    pub flag: Option<Result<egui::TextureId, String>>,
+    pub campaign_flag: Option<egui::TextureId>,
+    pub shield: Option<crate::shield_flag::Shield>,
+    pub list: Arc<[crate::header::Country]>,
+}
+
+pub struct PopOutShown<'a> {
+    pub app: &'a app_state::app::App,
+    pub map: Option<&'a app_state::map::MapView>,
+    pub loading: Option<String>,
+    pub pane_cut: Option<String>,
+    pub access: Option<crate::access::MapTree<'a>>,
+    pub ring: Option<egui::Rect>,
+    pub map_inputs: MapGearInputs<'a>,
+    pub flag: Option<widget_data::art::Art>,
+    pub full_screen: bool,
+    pub maximised: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct A11y {
+    pub id: egui::accesskit::NodeId,
+    pub depth: usize,
+    pub role: String,
+    pub label: Option<String>,
+    pub value: Option<String>,
+    pub bounds: Option<egui::Rect>,
+    pub focused: bool,
+    pub actions: Vec<String>,
+}
+
+pub struct Out {
+    pub acts: Vec<Act>,
+    pub scroll: f32,
+    pub repaint: Option<f64>,
+    pub central: egui::Rect,
+    pub typing: Option<app_state::input::Field>,
+    pub speed_keys: bool,
+    pub platform: egui::PlatformOutput,
+}

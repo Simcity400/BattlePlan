@@ -347,7 +347,7 @@ mod tests {
 
     #[test]
     fn shared_holder_unlinked_relink_and_late_revision_settle_once_in_derived_tables() {
-        use replay::campaign::{Replay, SeekResult};
+        use replay::campaign::{SeekResult, recorded::Recorded as Recording};
         use replay_capture_spool::spool::Record;
         use replay_data::identity::{CaptureMode, Identity, Roster, SampleBoundary, SessionStart, Verification};
         use replay_frame::{
@@ -450,7 +450,7 @@ mod tests {
             let frame = DecodedFrame { branch: 1, hour, metrics: Metrics::default(), tables: tables.map(Into::into) };
             records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
         }
-        let (replay, _) = Replay::from_records_derived(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap();
+        let replay = Recording::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap();
         let at = |hour: i32| match replay.seek(1, hour).unwrap() {
             SeekResult::Frame(frame) => frame,
             other => panic!("expected frame at hour {hour}, got {other:?}"),
@@ -481,9 +481,110 @@ mod tests {
         assert!(f49.complete::<tables::PowerSpendDays>().unwrap().is_empty(), "late revision at hour 49 does not settle again");
     }
 
+    fn derived(last: i32, mut fill: impl FnMut(i32, &mut [replay_frame::frame::TableView; TABLE_COUNT])) -> replay::campaign::recorded::Recorded {
+        use replay::campaign::recorded::Recorded as Recording;
+        use replay_capture_spool::spool::Record;
+        use replay_data::identity::{CaptureMode, Identity, Roster, SampleBoundary, SessionStart, Verification};
+        use replay_frame::{
+            branches::{BranchReason, BranchStart, Parentage},
+            frame::{FrameEncoder, Metrics, TableView},
+        };
+        let session = SessionStart {
+            id: 1,
+            process_id: 1,
+            process_start_time: 1,
+            qpc_frequency: 10_000_000,
+            sample_boundary: SampleBoundary::EndOfHour,
+            capture_mode: CaptureMode::Full,
+            identity: Identity {
+                game_version: "synthetic".into(),
+                exe_hash: [1; 32],
+                exe_size: 1,
+                vanilla_hash: [2; 32],
+                dlc: Vec::new(),
+                mods: Vec::new(),
+                coverage_policy: 1,
+                language: "l_english".into(),
+                recorder_version: "test".into(),
+                collector_hash: [3; 32],
+                verification: Verification::Verified { launcher: Roster::default(), memory: Roster::default() },
+            },
+        };
+        let mut records = vec![
+            Record::SessionStart(session),
+            Record::BranchStart(BranchStart {
+                id: 1,
+                session: 1,
+                loaded_hour: None,
+                first_hour: 0,
+                parent: Parentage::Unknown,
+                reason: BranchReason::SessionStart,
+            }),
+        ];
+        let mut encoder = FrameEncoder::new();
+        for hour in 0..=last {
+            let mut tables: [TableView; TABLE_COUNT] = std::array::from_fn(|_| TableView::Unavailable { reason: "outside oracle fixture".into() });
+            tables[TableId::Campaign.index()] = TableView::Complete(TableRows::Campaign(vec![CampaignRow { id: b"campaign".to_vec() }]));
+            tables[TableId::Clock.index()] = TableView::Complete(TableRows::Clock(vec![ClockRow { hour, seed: 7, ..Default::default() }]));
+            fill(hour, &mut tables);
+            let frame = DecodedFrame { branch: 1, hour, metrics: Metrics::default(), tables: tables.map(Into::into) };
+            records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
+        }
+        Recording::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap()
+    }
+
+    #[test]
+    fn every_country_holding_a_tag_in_a_civil_war_is_recorded_with_its_own_hours() {
+        use replay::campaign::SeekResult;
+        use replay_frame::frame::TableView;
+        const NONE: u32 = TagHolderRow::NONE;
+        let held = |hour: i32| {
+            let mut held: Vec<(u32, u32)> = Vec::new();
+            if hour <= 7 {
+                held.push((101, 7));
+            }
+            if hour >= 3 {
+                held.push((102, 8));
+            }
+            if (5..=6).contains(&hour) {
+                held.push((103, 9));
+            }
+            held
+        };
+        let replay = derived(9, |hour, tables| {
+            let countries = held(hour)
+                .into_iter()
+                .map(|(id, canonical_slot)| CountryRow { id, canonical_slot, tag: b"SPR".to_vec(), border_land_doctrine_level: Recorded::Value(None), ..Default::default() })
+                .collect();
+            let links = held(hour).into_iter().filter(|&(id, _)| id != 103).map(|(id, canonical_slot)| CountryLinkRow { id, canonical_slot }).collect();
+            tables[TableId::Countries.index()] = TableView::Complete(TableRows::Countries(countries));
+            tables[TableId::CountryLinks.index()] = TableView::Complete(TableRows::CountryLinks(links));
+        });
+        let mut spans: BTreeMap<(u32, u32, u32), (i32, i32)> = BTreeMap::new();
+        for hour in 0..=9 {
+            let frame = match replay.seek(1, hour).unwrap() {
+                SeekResult::Frame(frame) => frame,
+                other => panic!("expected frame at hour {hour}, got {other:?}"),
+            };
+            let rows = frame.complete::<tables::TagHolders>().unwrap();
+            assert!(rows.iter().all(|row| row.tag == b"SPR" && row.number == rows[0].number), "one tag at hour {hour}: {rows:?}");
+            let mut now: Vec<(u32, u32)> = rows.iter().map(|row| (row.slot, row.id)).collect();
+            now.sort_unstable();
+            let mut expected: Vec<(u32, u32)> = held(hour).into_iter().map(|(id, slot)| if id == 103 { (NONE, NONE) } else { (slot, id) }).collect();
+            expected.sort_unstable();
+            assert_eq!(now, expected, "every holder of SPR at hour {hour}, the unlinked one with no identity");
+            for row in rows {
+                spans.entry((row.epoch, row.slot, row.id)).and_modify(|span| span.1 = hour).or_insert((hour, hour));
+            }
+        }
+        let mut spans: Vec<(u32, u32, i32, i32)> = spans.into_iter().map(|((_, slot, id), (first, last))| (slot, id, first, last)).collect();
+        spans.sort_unstable();
+        assert_eq!(spans, vec![(7, 101, 0, 7), (8, 102, 3, 9), (NONE, NONE, 5, 6)], "each holder is one row across exactly the hours it held the tag");
+    }
+
     #[test]
     fn summary_logs_match_raw_payments_instant_gains_cap_losses_and_daily_gains() {
-        use replay::campaign::{Replay, SeekResult};
+        use replay::campaign::{SeekResult, recorded::Recorded as Recording};
         use replay_capture_spool::spool::Record;
         use replay_data::identity::{CaptureMode, Identity, Roster, SampleBoundary, SessionStart, Verification};
         use replay_frame::{
@@ -602,7 +703,7 @@ mod tests {
             let frame = DecodedFrame { branch: 1, hour, metrics: Metrics::default(), tables: tables.map(Into::into) };
             records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
         }
-        let (replay, _) = Replay::from_records_derived(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap();
+        let replay = Recording::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap();
         let at = |hour: i32| match replay.seek(1, hour).unwrap() {
             SeekResult::Frame(frame) => frame,
             other => panic!("expected frame at hour {hour}, got {other:?}"),

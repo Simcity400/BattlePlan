@@ -502,27 +502,44 @@ impl<'w, 'a> Launcher<'w, 'a> {
             .map(Prefetch::Reachable)
             .chain(first.into_iter().chain(rest).map(Prefetch::Prepare))
             .collect();
-        let ahead = |done: &dyn Fn() -> bool| moves.run_ahead(&leads, done);
+        let discovery = replay_frame::frame::Discovery::current();
+        let discovered: Vec<OnceLock<_>> = (0..tasks.len()).map(|_| OnceLock::new()).collect();
+        let ahead_discovered: OnceLock<_> = OnceLock::new();
+        let ahead = |done: &dyn Fn() -> bool| {
+            let ((), found) = discovery.run(|| moves.run_ahead(&leads, done));
+            let _ = ahead_discovered.set(found);
+        };
         let ahead: Option<&Beside<'_>> = (!leads.is_empty()).then_some(&ahead);
         workers.run_beside(
             tasks.len(),
-            &|at| match tasks[at] {
-                Prefetch::Reachable(exfiltrates) => moves.reachable(exfiltrates),
-                Prefetch::Prepare(kind) => {
-                    let local = self.local();
-                    let prepared = self.prepare(&local, kind);
-                    if prepared.bypass == Eval::False
-                        && !prepared.shared.pathless
-                        && let Some(Ok(sources)) = prepared.sources.cached()
-                    {
-                        prepared
-                            .recorded
-                            .get_or_init(|| self.recorded(&local, &prepared, sources));
+            &|at| {
+                let ((), found) = discovery.run(|| match tasks[at] {
+                    Prefetch::Reachable(exfiltrates) => moves.reachable(exfiltrates),
+                    Prefetch::Prepare(kind) => {
+                        let local = self.local();
+                        let prepared = self.prepare(&local, kind);
+                        if prepared.bypass == Eval::False
+                            && !prepared.shared.pathless
+                            && let Some(Ok(sources)) = prepared.sources.cached()
+                        {
+                            prepared
+                                .recorded
+                                .get_or_init(|| self.recorded(&local, &prepared, sources));
+                        }
                     }
-                }
+                });
+                let _ = discovered[at].set(found);
             },
             ahead,
         );
+        for slot in discovered {
+            if let Some(found) = slot.into_inner() {
+                replay_frame::frame::Discovery::credit(found);
+            }
+        }
+        if let Some(found) = ahead_discovered.into_inner() {
+            replay_frame::frame::Discovery::credit(found);
+        }
         tasks.len()
     }
 
@@ -2054,7 +2071,7 @@ impl<'w, 'a> Context<'w, 'a> {
                     unknown: None,
                 },
                 Ok(province) => path_source(2, province),
-                Err(reason) => Source::unknown(reason.to_string()),
+                Err(reason) => Source::unknown(reason),
             };
             if !visit(source) {
                 return Ok(false);
@@ -2120,7 +2137,7 @@ impl<'w, 'a> Context<'w, 'a> {
                     Ok(false) => return Ok(false),
                     Ok(true) => {}
                     Err(reason) => {
-                        if !visit(Source::unknown(reason.to_string())) {
+                        if !visit(Source::unknown(reason)) {
                             return Ok(false);
                         }
                     }
@@ -2144,7 +2161,7 @@ impl<'w, 'a> Context<'w, 'a> {
                         }
                     }
                     Err(reason) => {
-                        if !visit(Source::unknown(reason.to_string())) {
+                        if !visit(Source::unknown(reason)) {
                             return Ok(false);
                         }
                     }
@@ -2295,7 +2312,7 @@ impl<'w, 'a> Context<'w, 'a> {
                 Ok(LaunchCountry::Reserved) => match self.reserved_owned_states() {
                     Ok(states) => states,
                     Err(reason) => {
-                        if !visit(Source::unknown(reason.to_string())) {
+                        if !visit(Source::unknown(reason)) {
                             return Ok(false);
                         }
                         continue;
@@ -2304,7 +2321,7 @@ impl<'w, 'a> Context<'w, 'a> {
                 Ok(LaunchCountry::Linked(country)) => match self.owned_states() {
                     Ok(owned) => owned.0.get(country).map_or(&[][..], Vec::as_slice),
                     Err(reason) => {
-                        if !visit(Source::unknown(reason.to_string())) {
+                        if !visit(Source::unknown(reason)) {
                             return Ok(false);
                         }
                         continue;
@@ -2326,7 +2343,7 @@ impl<'w, 'a> Context<'w, 'a> {
             if matches!(country, Ok(LaunchCountry::Reserved))
                 && let Err(reason) = table::<tables::Provinces>(self.world)
             {
-                if !visit(Source::unknown(reason.to_string())) {
+                if !visit(Source::unknown(reason)) {
                     return Ok(false);
                 }
                 continue;
@@ -2371,7 +2388,7 @@ impl<'w, 'a> Context<'w, 'a> {
             for &state in states {
                 if matches!(country, Ok(LaunchCountry::Reserved)) {
                     if let Err(reason) = table::<tables::States>(self.world) {
-                        if !visit(Source::unknown(reason.to_string())) {
+                        if !visit(Source::unknown(reason)) {
                             return Ok(false);
                         }
                         continue;

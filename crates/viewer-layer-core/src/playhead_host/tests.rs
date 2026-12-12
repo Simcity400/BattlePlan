@@ -1,6 +1,7 @@
 use crate::test_support::host_recording::{KINDS, Recording, Sum, busy, quick, record, record_with, sum_of, table, units};
 use super::{MapSide, mirror::Mirror, open};
 use crate::playhead_host::units::Units;
+use recording::{Clock, Wall};
 use crate::layers::{Carried, Settling, Dirty, Inputs, Layer, Num, View};
 use crate::playhead_host::mirror::{Cell as Read, Mirrors};
 use playhead::{
@@ -22,7 +23,7 @@ use std::{
         Arc, Mutex, mpsc,
         atomic::{AtomicU32, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[test]
@@ -103,9 +104,9 @@ fn a_stopped_map_rebuilds_its_rows_when_the_shared_playhead_has_passed_the_hour(
     entry.playhead().wait_newest(4).unwrap();
     assert_eq!(entry.playhead().epoch(), epoch);
     assert!(!side.exact_for_request(2));
-    let was_blocking = side.consumer.set_blocking(true);
+    let was_blocking = side.feed.set_blocking(true);
     let frame = side.frame_still(2).unwrap();
-    side.consumer.set_blocking(was_blocking);
+    side.feed.set_blocking(was_blocking);
     assert!(frame.exact, "the later shared publication cannot supply the rows at hour 2");
     assert_ne!(entry.playhead().epoch(), epoch);
     covered.store(true, Ordering::Release);
@@ -253,48 +254,6 @@ fn a_mirror_from_a_reset_equals_the_lane_and_stays_equal_over_steps() {
     }
 }
 
-fn read_whole(recording: Arc<Recording>) -> super::units::Read {
-    let kinds = Arc::new(recording.kinds.clone());
-    let pages: Arc<dyn Pages> = recording;
-    super::units::Read { pages, kinds, branches: Arc::from(Vec::new()) }
-}
-
-#[test]
-fn callers_asking_for_one_recordings_units_at_once_share_one_build() {
-    use std::sync::{atomic::{AtomicUsize, Ordering}, mpsc};
-    let (recording, _) = record(1, BLOCK, busy);
-    let builds = Arc::new(AtomicUsize::new(0));
-    let (started, building) = mpsc::channel();
-    let (release, released) = mpsc::channel::<()>();
-    let first = {
-        let (recording, builds) = (Arc::clone(&recording), Arc::clone(&builds));
-        std::thread::spawn(move || {
-            super::units::shared("one build", || {
-                builds.fetch_add(1, Ordering::SeqCst);
-                started.send(()).unwrap();
-                released.recv().unwrap();
-                Ok(read_whole(recording))
-            })
-            .unwrap()
-        })
-    };
-    building.recv().unwrap();
-    let second = {
-        let (recording, builds) = (Arc::clone(&recording), Arc::clone(&builds));
-        std::thread::spawn(move || {
-            super::units::shared("one build", || {
-                builds.fetch_add(1, Ordering::SeqCst);
-                Ok(read_whole(recording))
-            })
-            .unwrap()
-        })
-    };
-    release.send(()).unwrap();
-    let (first, second) = (first.join().unwrap(), second.join().unwrap());
-    assert_eq!(builds.load(Ordering::SeqCst), 1, "the map and follow opening one recording build its units once");
-    assert!(Arc::ptr_eq(&first.pages, &second.pages), "and read the same pages");
-}
-
 fn frames_until(side: &mut MapSide, done: impl FnMut(&MapSide, &super::Frame) -> bool) {
     crate::test_support::recorded::frames_until(side, done);
 }
@@ -375,6 +334,32 @@ fn changed_inputs_redeclare_and_reset_only_the_tables_whose_columns_changed() {
 }
 
 #[test]
+fn a_seek_to_the_hour_the_map_shows_composes_nothing_and_keeps_every_mirror() {
+    let (recording, states) = record(1, BLOCK, busy);
+    let entry = open(units(recording, "seek in place"), quick()).unwrap();
+    let composes = Arc::new(Mutex::new(0));
+    let mut side = MapSide::new(Arc::clone(&entry), vec![Box::new(Sum::new(&composes))], View::default()).unwrap();
+    entry.anchor(100, false, 4.0, true);
+    crate::test_support::recorded::frames_at(&mut side, 100, "the first seek's picture", |side, frame| frame.drawn == Some(100) && !side.composing());
+    let kept = std::ptr::from_ref::<Mirror>(side.parts().unwrap().0.get(table(0)).unwrap());
+    let composed = side.composed().load(Ordering::Acquire);
+    entry.playhead().seek(100);
+    let epoch = entry.playhead().epoch();
+    crate::test_support::recorded::frames_at(&mut side, 100, "the second seek's step", |side, frame| {
+        assert!(frame.swapped.is_none() && !side.composing(), "the seek to the hour shown composes nothing");
+        side.parts().is_some_and(|(mirrors, _)| mirrors.epoch() == epoch)
+    });
+    assert_eq!((*composes.lock().unwrap(), side.composed().load(Ordering::Acquire)), (1, composed), "no layer composed for rows that did not change");
+    assert_eq!(entry.playhead().holding(), None, "the seek released the clock");
+    side.settle_all().unwrap();
+    assert_eq!(side.last_frame().drawn, Some(100));
+    let mirror = side.parts().unwrap().0.get(table(0)).unwrap();
+    assert!(std::ptr::eq(mirror, kept), "the mirror of the hour shown is kept");
+    assert_eq!(differ(mirror, &states[0][100], &[0]), None);
+    assert_eq!(sum_layer(&side, 0).total(), sum_of(mirror, Num::of(table(0), 0)));
+}
+
+#[test]
 fn a_column_the_schema_lacks_refuses_the_layer_by_name() {
     let kinds = replay_recording::schema::schema().unwrap();
     let mut inputs = Inputs::new(&kinds, "political");
@@ -445,7 +430,7 @@ fn a_renumber_at_a_packed_block_end_remaps_the_mirror() {
             }
         }
     });
-    assert!(recording.runs[0].held_pages().unwrap()[0].tables[0].packed, "the fixture packs its first block's end");
+    assert!(recording.runs[0].held_pages()[0].tables[0].packed, "the fixture packs its first block's end");
     let pages: Arc<dyn Pages> = recording;
     let columns = [0, 1, 2, 3];
     let mut lane = Lane::new(Arc::clone(&pages), 0, 0, &columns, true).unwrap();
@@ -486,7 +471,7 @@ fn a_renumber_moves_only_the_rows_past_the_first_freed_slot() {
             changes.delete(at - 95).unwrap();
         }
     });
-    assert!(recording.runs[0].held_pages().unwrap()[0].tables[0].packed, "the fixture packs its first block's end");
+    assert!(recording.runs[0].held_pages()[0].tables[0].packed, "the fixture packs its first block's end");
     let pages: Arc<dyn Pages> = recording;
     let columns = [0, 1, 3];
     let mut lane = Lane::new(Arc::clone(&pages), 0, 0, &columns, true).unwrap();
@@ -511,307 +496,6 @@ fn a_renumber_moves_only_the_rows_past_the_first_freed_slot() {
         }
     }
     assert_eq!(renumbered, 1);
-}
-
-#[test]
-fn a_mirror_of_an_earlier_format_reads_the_columns_added_since_not_recorded() {
-    use playhead::pages::{Span, WorldPages};
-    use replay_recording::columnar_frames::Recording;
-    use replay_journal::{fixtures, synthetic::{Input, Sample}};
-    use replay_data::rows::{DivisionRowAt141, compatibility::CAPTURE_ADDITIONS_FORMAT};
-    let table = TableId::Divisions;
-    let divisions = [DivisionRowAt141 { id: (3_u64 << 32) | 1, province: 11, ..Default::default() }, DivisionRowAt141 { id: (4_u64 << 32) | 1, province: 12, ..Default::default() }];
-    let (bytes, _) = fixtures::written_at(recorder_derive::writers_within, CAPTURE_ADDITIONS_FORMAT - 1, b"format 141", &[(1, 0, 1)], &[table], |synthetic, _, ordinal| {
-        let rows = &divisions[..if ordinal < 20 { 1 } else { 2 }];
-        synthetic.table(table, Input::Snapshot { rows, partial: None, read: true, sample: Sample::FromReadBit }).unwrap();
-    });
-    let pages: Arc<dyn Pages> = Arc::new(WorldPages::over(Recording::open(bytes).unwrap(), Span::Whole).unwrap());
-    let every: Vec<usize> = (0..table.field_count()).collect();
-    let [province, theatre] = ["province", "theatre"].map(|name| every.iter().copied().find(|&column| table.field_name(column) == Some(name)).unwrap());
-    let mut lane = Lane::new(Arc::clone(&pages), 0, table.index(), &every, true).unwrap();
-    lane.seek(10).unwrap();
-    let mut mirror = Mirror::rebuild(&lane, &every);
-    assert_eq!((mirror.width(), mirror.holds(province), mirror.holds(theatre)), (table.field_count() - 1, true, false));
-    let read = |mirror: &Mirror| {
-        let mut rows: Vec<(u128, Read<u64>, Read<u64>)> = mirror.rows().map(|slot| (mirror.key(slot).unwrap(), mirror.cell(province, slot), mirror.cell(theatre, slot))).collect();
-        rows.sort_unstable_by_key(|row| row.0);
-        rows
-    };
-    let row = |division: &DivisionRowAt141| (u128::from(division.id), Read::Value(u64::from(division.province)), Read::Unrecorded);
-    assert_eq!(read(&mirror), [row(&divisions[0])], "the reset");
-    let mut changes = Changes::default();
-    lane.fetch_through(i32::MAX).unwrap();
-    for to in [19, 20, 40] {
-        assert_eq!(lane.step(to, &mut changes).unwrap(), to);
-        mirror.apply(&changes);
-        assert_eq!(mirror.refused(), 0, "no change set names theatre");
-    }
-    assert_eq!(read(&mirror), [row(&divisions[0]), row(&divisions[1])], "after the steps");
-}
-
-#[test]
-fn a_map_on_an_earlier_format_plays_with_changed_tables_withheld_and_newer_tables_not_recorded() {
-    use super::{
-        details,
-        shared_maps_tests::Reads,
-        views::{Need, Pace, Stepped},
-    };
-    use playhead::pages::{Span, WorldPages};
-    use replay_data::{
-        rows::{CountryRow, compatibility::CAPTURE_ADDITIONS_FORMAT, tables},
-        scope::CaptureMode,
-    };
-    use replay_frame::frame::TableView;
-    use replay_journal::{
-        fixtures,
-        synthetic::{Input, Sample},
-    };
-    use replay_recording::columnar_frames::{Frames, Recording};
-    use viewer_foundation::tables::Seen;
-
-    let countries = [CountryRow { id: 7, tag: b"TST".to_vec(), stability_raw: 5, ..Default::default() }];
-    let (bytes, _) = fixtures::written_at(recorder_derive::writers_within, CAPTURE_ADDITIONS_FORMAT - 1, b"format 141 map", &[(1, 0, 1)], &[TableId::Countries], |synthetic, _, _| {
-        synthetic.table(TableId::Countries, Input::Snapshot { rows: &countries, partial: None, read: true, sample: Sample::FromReadBit }).unwrap();
-    });
-    let recording = Recording::open(bytes).unwrap();
-    let mut frames = Frames::new(&recording, &TableId::ALL).unwrap();
-    frames.seek(0, 5).unwrap();
-    let today = frames.frame(1).unwrap();
-    drop(frames);
-    let opened = Arc::new(WorldPages::over(recording, Span::Whole).unwrap());
-    assert!(opened.kinds(TableId::VariantStats.index()).is_none(), "VariantStats is withheld on format 141");
-    assert!(opened.table_entry(0, 0, TableId::VariantStats.index()).unwrap().first.is_some(), "format 141 wrote table 44 before its layout changed");
-    let kinds = Arc::new(opened.schema().to_vec());
-    let pages: Arc<dyn Pages> = opened;
-    let timeline = Timeline::whole(&*pages).unwrap();
-    let units = Units { name: "format 141 map".into(), pages, timeline, kinds };
-    let entry = open(units, quick()).unwrap();
-    entry.set_capture(CaptureMode::Full);
-
-    let mut inputs = Inputs::new(entry.kinds(), "test");
-    let refused = inputs.table(TableId::VariantStats, true).unwrap_err().to_string();
-    assert!(refused.contains("test") && refused.contains("VariantStats"), "{refused}");
-
-    let (layer, _) = Reads::new(&[TableId::Countries]);
-    let mut side = MapSide::new(Arc::clone(&entry), vec![layer], View::default()).unwrap();
-    side.set_branch(1);
-    let reader = side.views().handle().reader_at(
-        "older format",
-        &[Need::every(TableId::Countries), Need::every(TableId::VariantStats), Need::every(TableId::ScriptVariableValues)],
-        Pace::Step,
-    );
-    let mut stepped = Stepped::new(&entry, &[TableId::Countries, TableId::VariantStats, TableId::ScriptVariableValues]).unwrap();
-    side.anchor(5, false, 0.0, true);
-    entry.playhead().wait_declarations().unwrap();
-    side.catch_up(5).unwrap();
-    let declared = side.readers();
-    assert_eq!(declared.iter().map(|(table, ..)| *table).collect::<Vec<_>>(), [TableId::Countries]);
-    let (frame, failures) = reader.frame_with_failures().unwrap();
-    assert_eq!(frame.hour, 5);
-    let assert_frame = |frame: &replay_frame::frame::DecodedFrame| {
-        let rows = frame.complete::<tables::Countries>().unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].id, 7);
-        match &*frame.tables[TableId::VariantStats.index()] {
-            TableView::Unavailable { reason } => {
-                assert!(reason.contains("VariantStats") && reason.contains("144") && reason.contains("141"), "{reason}");
-            }
-            other => panic!("changed table must be unavailable with its format reason, got {other:?}"),
-        }
-        assert_eq!(&*frame.tables[TableId::ScriptVariableValues.index()], &TableView::NotRecorded { mode: CaptureMode::Full });
-    };
-    assert_frame(&frame);
-    assert!(failures.is_empty(), "a withheld layout table carries no typed head failure: {failures:?}");
-
-    let epoch = stepped.epoch();
-    while stepped.take_through(5, epoch) != Some(5) {
-        std::thread::yield_now();
-    }
-    assert_frame(&stepped.frame(1, 5).unwrap());
-    assert_frame(&stepped.frame_past(1, 5).unwrap());
-
-    let (entries, differing, first, absent) = details::differ(&side, &today);
-    assert!(entries >= TableId::ALL.len() as u64 - absent.len() as u64);
-    assert!(!absent.contains(&TableId::VariantStats));
-    assert_eq!((differing, first), (0, None));
-
-    match details::seen(&entry, TableId::VariantStats, 5, Duration::ZERO) {
-        Seen::Unavailable(reason) => assert!(reason.contains("VariantStats") && reason.contains("144"), "{reason}"),
-        other => panic!("expected withheld layout reason, got {other:?}"),
-    }
-    assert_eq!(details::seen(&entry, TableId::ScriptVariableValues, 5, Duration::ZERO), Seen::NotRecorded(Some(CaptureMode::Full)));
-    let lines = details::of_map(&side);
-    assert!(lines.iter().any(|line| line.starts_with("VariantStats: unavailable (") && line.contains("144")), "{lines:?}");
-    assert!(lines.iter().any(|line| *line == format!("ScriptVariableValues: not recorded in a {} recording", CaptureMode::Full)));
-}
-
-#[test]
-fn script_values_are_read_from_the_requested_hour_without_building_a_mirror() {
-    use playhead::pages::{Span, WorldPages};
-    use replay_data::{format::FormatVersion, rows::{CountryRow, ScriptVariableValueRow}};
-    use replay_frame::frame::{KeyedNumber, SharedView, view_reads};
-    use replay_journal::{fixtures, synthetic::{Input, Sample}};
-    use replay_recording::columnar_frames::Recording;
-
-    let values = TableId::ScriptVariableValues;
-    let (bytes, _) = fixtures::written_at(recorder_derive::writers_within, FormatVersion::CURRENT.version(), b"script values", &[(1, 0, 3)], &[TableId::Countries, values], |synthetic, _, ordinal| {
-        let countries = [CountryRow { id: 7, tag: b"TST".to_vec(), ..Default::default() }];
-        let rows = [ScriptVariableValueRow { scope_kind: 2, scope_id: 7, var_id: 9, value_raw: -20 + i64::from(ordinal) }];
-        synthetic.table(TableId::Countries, Input::Snapshot { rows: &countries, partial: None, read: true, sample: Sample::FromReadBit }).unwrap();
-        synthetic.table(values, Input::Snapshot { rows: &rows, partial: (ordinal == 2).then_some(1), read: true, sample: Sample::FromReadBit }).unwrap();
-    });
-    let opened = Arc::new(WorldPages::over(Recording::open(bytes).unwrap(), Span::Whole).unwrap());
-    let kinds = Arc::new(opened.schema().to_vec());
-    let pages: Arc<dyn Pages> = opened;
-    let timeline = Timeline::whole(&*pages).unwrap();
-    let hour = timeline.first();
-    let entry = open(Units { name: "script values".into(), pages, timeline, kinds }, quick()).unwrap();
-    let (layer, _) = super::shared_maps_tests::Reads::new(&[TableId::Countries]);
-    let mut side = MapSide::new(Arc::clone(&entry), vec![layer], View::default()).unwrap();
-    side.set_branch(1);
-    let reader = side.views().reader("script values", &[super::views::Need::every(TableId::Countries)]);
-    let key = (2u128 << 64) | (7u128 << 32) | 9;
-    let read = |side: &mut MapSide, hour| {
-        side.anchor(hour, false, 0.0, true);
-        side.catch_up(hour).unwrap();
-        assert!(side.parts().unwrap().0.get(values).is_none());
-        let frame = reader.frame().unwrap();
-        assert_eq!(frame.hour, hour);
-        frame.keyed_i64(values, Some(key)).unwrap()
-    };
-    assert_eq!(read(&mut side, hour), KeyedNumber::Value(Some(-20)));
-    assert_eq!(read(&mut side, hour + 1), KeyedNumber::Value(Some(-19)));
-    assert!(matches!(read(&mut side, hour + 2), KeyedNumber::Unavailable(reason) if reason.contains("truncated") && reason.contains("ScriptVariableValues")));
-    assert_eq!(read(&mut side, hour), KeyedNumber::Value(Some(-20)));
-    let original = reader.frame().unwrap();
-    let (_, reads) = view_reads::record(|| original.keyed_i64(values, Some(key)).unwrap());
-    assert_eq!(reads.len(), 1);
-    assert_eq!(read(&mut side, hour + 1), KeyedNumber::Value(Some(-19)));
-    let next = reader.frame().unwrap();
-    assert!(SharedView::ptr_eq(&original.tables[values.index()], &next.tables[values.index()]), "a keyed source is not a changed row view");
-    assert!(!reads[0].is(&next.tables[values.index()]), "a lookup at a different hour invalidates the recorded dependency");
-
-    let all = side.views().reader("explicit script values", &[super::views::Need::every(values)]);
-    side.catch_up(hour + 1).unwrap();
-    let frame = all.frame().expect("the explicit reader receives the written table");
-    let rows = frame.complete::<replay_data::rows::tables::ScriptVariableValues>().unwrap();
-    assert_eq!(rows[0].value_raw, -19);
-    assert!(side.parts().unwrap().0.get(values).is_none());
-}
-
-#[test]
-fn variant_views_follow_the_recording_without_a_full_map_mirror() {
-    use playhead::pages::{Span, WorldPages};
-    use replay_data::{format::FormatVersion, rows::{CountryRow, VariantDefinitionRow, tables}};
-    use replay_frame::frame::{SharedView, TableView};
-    use replay_journal::{fixtures, synthetic::{Input, Sample}};
-    use replay_recording::columnar_frames::Recording;
-
-    let variants = TableId::VariantDefinitions;
-    let (bytes, _) = fixtures::written_at(recorder_derive::writers_within, FormatVersion::CURRENT.version(), b"variant views", &[(1, 0, 1)], &[TableId::Countries, variants], |synthetic, _, ordinal| {
-        let countries = [CountryRow { id: 7, tag: b"TST".to_vec(), ..Default::default() }];
-        let token = if ordinal < 2 { 9 } else { 10 };
-        let name = if ordinal == 0 { b"before".to_vec() } else { b"after".to_vec() };
-        let rows = [
-            VariantDefinitionRow { id: 41, equipment_token: 8, creator_link: 7, ..Default::default() },
-            VariantDefinitionRow { id: 42, equipment_token: token, creator_link: 7, explicit_entity: name, ..Default::default() },
-        ];
-        synthetic.table(TableId::Countries, Input::Snapshot { rows: &countries, partial: None, read: true, sample: Sample::FromReadBit }).unwrap();
-        let input = match ordinal {
-            2 => Input::Snapshot { rows: &rows[1..], partial: None, read: true, sample: Sample::FromReadBit },
-            4 => Input::Snapshot { rows: &rows[1..], partial: Some(1), read: true, sample: Sample::FromReadBit },
-            5 => Input::Snapshot { rows: &rows[..1], partial: Some(1), read: true, sample: Sample::FromReadBit },
-            6 => Input::Unavailable { reason: "after", read: false, sample: Sample::FromReadBit },
-            _ => Input::Snapshot { rows: &rows, partial: None, read: true, sample: Sample::FromReadBit },
-        };
-        synthetic.table(variants, input).unwrap();
-    });
-    let opened = Arc::new(WorldPages::over(Recording::open(bytes).unwrap(), Span::Whole).unwrap());
-    let kinds = Arc::new(opened.schema().to_vec());
-    let pages: Arc<dyn Pages> = opened;
-    let timeline = Timeline::whole(&*pages).unwrap();
-    let hour = timeline.first();
-    let entry = open(Units { name: "variant views".into(), pages, timeline, kinds }, quick()).unwrap();
-    let (layer, _) = super::shared_maps_tests::Reads::with_column(&[TableId::Countries, variants], Some((variants, 1)));
-    let mut side = MapSide::new(Arc::clone(&entry), vec![layer], View::default()).unwrap();
-    side.set_branch(1);
-    side.views().use_columns(variants);
-    let reader = side.views().handle().telling("variant models", &[super::views::Need::every(variants)]);
-    let mut held = None;
-    for (offset, token) in [(0, 9), (0, 9), (1, 9), (2, 10)] {
-        let at = hour + offset;
-        side.anchor(at, false, 0.0, held.is_none());
-        side.catch_up(at).unwrap();
-        let (frame, changes, _) = reader.take_keyed().unwrap();
-        assert_eq!(frame.hour, at);
-        let rows = frame.complete::<tables::VariantDefinitions>().unwrap();
-        let row = rows.iter().find(|row| row.id == 42).unwrap();
-        assert_eq!(row.equipment_token, token);
-        assert_eq!(&row.explicit_entity[..], if offset == 0 { &b"before"[..] } else { &b"after"[..] });
-        assert_eq!(rows.iter().any(|row| row.id == 41), offset < 2);
-        if offset == 1 {
-            let entity = replay_data::rows::mask::<VariantDefinitionRow>(&["explicit_entity"]);
-            let changes = changes.get(&variants).and_then(Option::as_ref).expect("a rename carries its changed field");
-            assert_eq!(changes.get(&42), Some(&entity));
-        } else if offset == 2 {
-            let changes = changes.get(&variants).expect("changed variant rows carry their invalidation");
-            assert!(changes.as_ref().is_none_or(|rows| rows.contains_key(&41) && rows.contains_key(&42)));
-        }
-        let mirror = side.parts().unwrap().0.get(variants).unwrap();
-        let slot = mirror.slot(42).unwrap();
-        assert_eq!(mirror.cell(0, slot).value(), Some(token as u64));
-        assert_eq!(mirror.cell(1, slot).value(), Some(7));
-        assert!(!(2..variants.field_count()).any(|column| mirror.holds(column)));
-        assert_eq!(mirror.slot(41).is_some(), offset < 2);
-        assert_eq!(mirror.refused(), 0, "intentionally omitted columns do not count as refused writes");
-        let view = frame.tables[variants.index()].clone();
-        if let Some(before) = held.replace(view.clone()) {
-            assert_eq!(SharedView::ptr_eq(&before, &view), offset == 0);
-        }
-    }
-    for (offset, expected) in [(3, None), (4, Some(42)), (5, Some(41)), (6, None)] {
-        let at = hour + offset;
-        side.anchor(at, false, 0.0, false);
-        side.catch_up(at).unwrap();
-        let frame = reader.frame().unwrap();
-        assert_eq!(frame.hour, at);
-        if let Some(key) = expected {
-            let TableView::Truncated { rows, missing: 1 } = frame.tables[variants.index()].held() else { panic!("the hour should be truncated") };
-            assert_eq!(rows.len(), 1);
-            assert!(rows.contains_key(key));
-        }
-    }
-    let frame = reader.frame().unwrap();
-    assert!(matches!(frame.tables[variants.index()].held(), TableView::Unavailable { reason } if reason == "after"));
-    assert_eq!(side.parts().unwrap().0.get(variants).unwrap().reason(), Some("after"));
-}
-
-#[test]
-fn variant_views_keep_recorded_fields_before_design_was_appended() {
-    use super::{script_values::ExactColumns, views::tests::{Put, STRINGS, record_with_kinds, write_rows}};
-    use playhead::pages::TableWritten;
-    use replay_data::rows::{compatibility::DESIGN_STATE_FORMAT, tables};
-
-    let table = TableId::VariantDefinitions;
-    let format = DESIGN_STATE_FORMAT - 1;
-    let mut kinds = replay_recording::schema::schema_at(format).unwrap();
-    kinds[table.index()].truncate(table.last_change().framed_fields(table, format));
-    let units = record_with_kinds("variants before design", 1, Writing::at(3), kinds, |store, _| {
-        let cells = [Cell::U32(9), Cell::U32(0), Cell::U32(0), Cell::U8(0), Cell::U8(0), Cell::U64(0), Cell::U32(0),
-            Cell::Bytes(0), Cell::Bytes(0), Cell::Bytes(1), Cell::U32(0), Cell::U8(0), Cell::U32(0), Cell::Bytes(0), Cell::U8(0)];
-        store.status(table.index(), Status::Complete, true, Some(0), true).unwrap();
-        write_rows(store, table, &[(42, cells.into_iter().map(Put::Cell).collect())]);
-    });
-    let hour = units.timeline.first();
-    let entry = open(units, quick()).unwrap();
-    let columns = ExactColumns::new(&entry, table, TableWritten::Written);
-    let (view, made) = columns.decoded(hour, table.full_mask(), None, &mut Vec::new());
-    assert!(made.failure.is_none(), "{:?}", made.failure);
-    let replay_frame::frame::TableView::Complete(rows) = view else { panic!("the recorded variant must be available") };
-    let [row] = rows.rows::<tables::VariantDefinitions>().unwrap() else { panic!("expected one recorded variant") };
-    assert_eq!(row.equipment_token, 9);
-    assert_eq!(row.explicit_entity, STRINGS[1]);
-    assert!(matches!(row.design, replay_data::rows::Recorded::NotRecorded));
 }
 
 #[test]
@@ -997,31 +681,6 @@ fn a_dependent_layer_follows_its_upstream_and_equals_composed() {
 }
 
 #[test]
-fn a_slower_page_anchor_publishes_fine_steps_from_the_current_head() {
-    use dashboard_follow::registry::Anchor;
-    let (recording, _) = record(1, BLOCK, busy);
-    let entry = open(units(recording, "slow-page"), quick()).unwrap();
-    let (tx, rx) = mpsc::channel();
-    entry.hooks().add(Box::new(move |s, _| { let _ = tx.send((s.reset(), s.last())); }));
-    let anchor = Anchor { hour: 0, position: 0., timestamps: None, playing: true, speed: 1440., frame_rate: 60., seek: 1, sought: true };
-    entry.follow_anchor(anchor);
-    while rx.recv().unwrap().1 < 24 {}
-    let epoch = entry.playhead().epoch();
-    entry.follow_anchor(Anchor { hour: 5, position: 5., speed: 60., sought: false, ..anchor });
-    let slower = entry.playhead().epoch();
-    assert!(slower > epoch, "a slower pace is a seek at the current head");
-    entry.follow_anchor(Anchor { hour: 5, position: 5., speed: 60., sought: false, ..anchor });
-    assert_eq!(entry.playhead().epoch(), slower, "the same pace again seeks nothing");
-    while rx.recv().unwrap() != (true, 5) {}
-    assert_eq!(rx.recv().unwrap(), (false, 6));
-    entry.follow_anchor(Anchor { position: 7., hour: 7, sought: false, ..anchor });
-    entry.follow_anchor(Anchor { position: 8., hour: 8, speed: 60., sought: false, ..anchor });
-    assert!(entry.playhead().epoch() > slower);
-    while rx.recv().unwrap() != (true, 8) {}
-    assert_eq!(rx.recv().unwrap(), (false, 9));
-}
-
-#[test]
 fn two_anchors_of_the_same_hour_make_one_seek() {
     let (recording, _) = record(1, BLOCK, busy);
     let entry = open(units(recording, "anchors"), quick()).unwrap();
@@ -1169,6 +828,86 @@ fn stepped_frames_reach_every_hour_across_a_block_end() {
         assert_eq!(differ(mirror, &states[0][hour as usize], &[0]), None, "at hour {hour}");
         assert_eq!(sum_layer(&side, 0).total(), sum_of(mirror, Num::of(table(0), 0)), "the layer at hour {hour}");
     }
+}
+
+struct Shut {
+    inner: Arc<Recording>,
+    closed: Mutex<Option<(u64, u64)>>,
+    opened: std::sync::Condvar,
+}
+
+impl Shut {
+    fn open(&self) {
+        *self.closed.lock().unwrap() = None;
+        self.opened.notify_all();
+    }
+}
+
+struct OpenOnDrop(Arc<Shut>);
+
+impl Drop for OpenOnDrop {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+impl replay_columnar::unit::reader::Extents for Shut {
+    fn read_at(&self, offset: u64, length: usize, out: &mut Vec<u8>) -> io::Result<()> {
+        let mut closed = self.closed.lock().unwrap();
+        while closed.is_some_and(|(from, to)| offset < to && offset + length as u64 > from) {
+            closed = self.opened.wait(closed).unwrap();
+        }
+        drop(closed);
+        self.inner.extents(0).read_at(offset, length, out)
+    }
+}
+
+impl Pages for Shut {
+    fn extents(&self, _run: usize) -> &dyn replay_columnar::unit::reader::Extents {
+        self
+    }
+
+    fn runs(&self) -> &[playhead::pages::Run] {
+        self.inner.runs()
+    }
+
+    fn kinds(&self, table: usize) -> Option<&[Kind]> {
+        self.inner.kinds(table)
+    }
+}
+
+#[test]
+fn a_table_whose_next_block_is_late_keeps_its_hour_from_being_exact_until_the_playhead_takes_it_up() {
+    let (recording, states) = record(1, 2 * BLOCK, busy);
+    let frames: Vec<_> = recording.runs[0].held_pages()[1].tables[0].parts.iter().flat_map(|part| part.frames.iter().map(|frame| (frame.offset, frame.offset + u64::from(frame.stored)))).collect();
+    let closed = (frames.iter().map(|&(from, _)| from).min().unwrap(), frames.iter().map(|&(_, to)| to).max().unwrap());
+    let shut = Arc::new(Shut { inner: Arc::clone(&recording), closed: Mutex::new(Some(closed)), opened: std::sync::Condvar::new() });
+    let pages: Arc<dyn Pages> = Arc::clone(&shut) as Arc<dyn Pages>;
+    let units = Units { name: "late block".into(), timeline: Timeline::whole(&*pages).unwrap(), kinds: Arc::new(recording.kinds.clone()), pages };
+    let entry = open(units, quick()).unwrap();
+    let composes = Arc::new(Mutex::new(0));
+    let mut side = MapSide::new(Arc::clone(&entry), vec![Box::new(Sum::new(&composes))], View::default()).unwrap();
+    let _open = OpenOnDrop(Arc::clone(&shut));
+    entry.anchor(0, false, 0.0, true);
+    let end = BLOCK as i32 - 1;
+    side.catch_up(end).unwrap();
+    let asked = end + 7;
+    while side.applied() != Some(asked) {
+        let before = side.entry().playhead().step_state();
+        side.frame_synced(asked).unwrap();
+        if side.applied() != Some(asked) {
+            assert!(side.wait_step_after(before, asked).unwrap(), "the playhead never stepped past the block end: applied {:?}", side.applied());
+        }
+    }
+    let mirror = side.parts().unwrap().0.get(table(0)).unwrap();
+    assert_eq!(mirror.head(), Some(end), "the table stands at the block end while its next block is late");
+    assert!(!side.exact_for_request(asked), "hour {asked} is not exact while its table stands at hour {end}");
+    shut.open();
+    side.catch_up(asked).unwrap();
+    let mirror = side.parts().unwrap().0.get(table(0)).unwrap();
+    assert_eq!(mirror.head(), Some(asked), "once its block lands the table is taken up to the asked hour");
+    assert_eq!(differ(mirror, &states[0][asked as usize], &[0]), None);
+    assert_eq!(sum_layer(&side, 0).total(), sum_of(mirror, Num::of(table(0), 0)));
 }
 
 #[test]
@@ -1351,17 +1090,6 @@ fn a_reopened_map_seeks_a_paused_hour_older_than_the_ring() {
     crate::test_support::recorded::frames_at(&mut reopened, paused, "the reopened map's first frame", |_, frame| frame.drawn == Some(paused));
 }
 
-fn real_key_shapes() -> Vec<u128> {
-    let mut keys: Vec<u128> = (1..=13_000).collect();
-    keys.extend((0..1_500u128).flat_map(|country| (0..40u128).map(move |region| country << 32 | region)));
-    keys.extend((0..2_000u128).flat_map(|combat| (0..2u128).flat_map(move |side| (0..24u128).map(move |ordinal| combat << 33 | side << 32 | ordinal))));
-    keys.extend((0..400u128).flat_map(|group| (0..50u128).map(move |wing| (0x0000_7ff6_0000_0000 + group * 0x1000) << 64 | (0x0001_0000_0000 + wing * 0x40))));
-    keys.extend((0..300u128).flat_map(|country| (0..20u128).flat_map(move |region| (0..4u128).map(move |level| country << 72 | region << 40 | level << 32 | 7))));
-    keys.sort_unstable();
-    keys.dedup();
-    keys
-}
-
 fn fixed_state_colliding_keys(count: usize, bucket_mask: u64) -> Vec<u128> {
     use std::hash::BuildHasher;
     let fixed = foldhash::fast::FixedState::default();
@@ -1417,7 +1145,7 @@ fn mirror_key_hasher_randomizes_instances_and_bounds_adversarial_keys() {
             }
         }
     });
-    assert!(recording.runs[0].held_pages().unwrap()[0].tables[0].packed, "the adversarial fixture packs its first block's end");
+    assert!(recording.runs[0].held_pages()[0].tables[0].packed, "the adversarial fixture packs its first block's end");
     let pages: Arc<dyn Pages> = recording;
     let columns = [0];
     let mut lane = Lane::new(Arc::clone(&pages), 0, 0, &columns, true).unwrap();
@@ -1994,7 +1722,7 @@ fn take_reset(entry: &super::Entry, consumer: &mut playhead::Consumer, head: i32
 
 fn runs_from(entry: &super::Entry, hour: i32, held_by: &str) {
     assert_eq!(entry.playhead().holding(), None, "the clock is held at the seek by {held_by}");
-    let later = Instant::now() + Duration::from_secs(10);
+    let later = Wall.now() + Duration::from_secs(10);
     assert!(entry.playhead().head(later) > hour, "the head stays at {hour}, held by {held_by}");
 }
 
@@ -2086,33 +1814,6 @@ fn a_map_composing_slowly_holds_neither_the_clock_nor_another_map_on_its_playhea
     }
     assert!(second.composing(), "the second map still composes, its old picture on screen");
     release.send(()).unwrap();
-}
-
-#[test]
-fn a_follow_host_is_held_neither_by_a_map_beside_it_nor_by_its_frames() {
-    let (recording, states) = record(1, 2 * BLOCK, busy);
-    let settings = Settings { rate: 60.0, ..quick() };
-    let entry = open(units(recording, "follow beside a map"), settings).unwrap();
-    let mut side = MapSide::new(Arc::clone(&entry), vec![Box::new(Sum::new(&Arc::new(Mutex::new(0))))], View::default()).unwrap();
-    let held = dashboard_follow::host::held_tables(&**entry.pages(), entry.kinds().len());
-    let anchored = |entry: &super::Entry, anchor: dashboard_follow::registry::Anchor| entry.anchor(anchor.hour, anchor.playing, anchor.speed, anchor.sought);
-    let host = dashboard_follow::host::PlayheadHost::new(Arc::clone(&entry), super::Entry::playhead, anchored, dashboard_follow::Follow::new(0), held).unwrap();
-    entry.playhead().play(240.0);
-    entry.playhead().seek(100);
-    entry.playhead().wait_for(|| entry.playhead().holding().is_none()).unwrap();
-    runs_from(&entry, 100, "the map beside the follow host");
-    frames_until(&mut side, |side, frame| frame.applied.is_some_and(|hour| hour >= 100) && !side.composing());
-    let last = side.last_frame().head;
-    let past = last + 4 * (settings.ring as i32 + 2);
-    entry.playhead().wait_newest(past).unwrap();
-    frames_until(&mut side, |side, frame| frame.applied.is_some_and(|hour| hour >= past) && !side.composing());
-    side.settle_all().unwrap();
-    let mirror = side.parts().unwrap().0.get(table(0)).unwrap();
-    let hour = mirror.head().unwrap();
-    assert_eq!(differ(mirror, &states[0][hour as usize], &[0]), None, "the map let go, at hour {hour}");
-    assert_eq!(sum_layer(&side, 0).total(), sum_of(mirror, Num::of(table(0), 0)), "the layer's arrays at hour {hour}");
-    drop(host);
-    drop(side);
 }
 
 type Permits = Arc<(Mutex<Option<u32>>, std::sync::Condvar)>;
@@ -2754,3 +2455,51 @@ fn apart_drive_stops_when_a_read_fails() {
     );
 }
 
+
+#[test]
+fn an_exact_rebuild_decided_before_a_newer_seek_leaves_that_seek_in_place() {
+    use crate::{playhead_host::views::tests::hourly_steps, test_support::recorded::record};
+
+    let units = record("an exact rebuild after a newer seek", 12, |at, store| {
+        store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+    });
+    let entry = open(units, hourly_steps()).unwrap();
+    let now = Wall.now();
+    entry.follow(4.75, false, 1.0, now, true);
+    let decided = entry.playhead().epoch();
+    entry.follow(8.0, true, 1.0, now, true);
+    let sought = entry.playhead().epoch();
+    assert!(!entry.exact(4, decided));
+    assert_eq!((entry.playhead().epoch(), entry.playhead().head(now)), (sought, 8), "the rebuild decided at hour 4 came after the seek to 8");
+}
+
+#[test]
+fn a_layer_whose_upload_fails_is_refused_by_name_and_the_others_still_upload() {
+    let (recording, _) = record(2, BLOCK, busy);
+    let entry = open(units(recording, "upload refused"), quick()).unwrap();
+    let mut failing = Sum::new(&Arc::new(Mutex::new(0)));
+    failing.second = true;
+    let mut side = MapSide::new(Arc::clone(&entry), vec![Box::new(failing), Box::new(Sum::new(&Arc::new(Mutex::new(0))))], View::default()).unwrap();
+    entry.playhead().play(4.0);
+    entry.playhead().seek(0);
+    frames_until(&mut side, |side, frame| frame.swapped.is_some() && !side.composing());
+    let mut uploaded = Vec::new();
+    side.upload_each(|layer| {
+        if layer.name() == "second" {
+            return Err(io::Error::other("its art could not be read"));
+        }
+        uploaded.push(layer.name());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(uploaded, ["sum"]);
+    let refused: Vec<String> = side.refusals().map(|(name, why)| format!("{name}: {why}")).collect();
+    assert_eq!(refused, ["second: not drawn: its art could not be read"]);
+    uploaded.clear();
+    side.upload_each(|layer| {
+        uploaded.push(layer.name());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(uploaded, ["sum"], "a refused layer is not asked to upload again");
+}

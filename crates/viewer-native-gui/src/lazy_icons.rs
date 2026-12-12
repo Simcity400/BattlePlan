@@ -2,6 +2,7 @@
 #[cfg(test)]
 use viewer_runtime::test_support::TEST_HANG_GUARD;
 use job_priority::SpawnCarried as _;
+use viewer_runtime::errors::caught;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io,
@@ -202,6 +203,13 @@ impl LazyTextures {
         any
     }
 
+    pub fn settle_all(&self) {
+        if let Err(why) = caught(|| while self.settle() {}) {
+            self.bump();
+            eprintln!("Warning: the lazy icon loader stopped: {why}; what it was loading is asked for again when next drawn.");
+        }
+    }
+
     pub fn set_background(&self, on: bool) {
         self.background.store(on, Ordering::Release);
     }
@@ -216,7 +224,7 @@ impl LazyTextures {
             .spawn_carried(move || {
                 viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Normal);
                 loop {
-                    while textures.settle() {}
+                    textures.settle_all();
                     textures.running.store(false, Ordering::Release);
                     if !textures.has_pending() || textures.running.swap(true, Ordering::AcqRel) {
                         break;
@@ -396,10 +404,10 @@ impl LazyFlags {
                 .into_iter()
                 .collect()
         };
-        let images = viewer_runtime::parallel::map(&keys, |key| (self.read)(key));
+        let images = viewer_runtime::parallel::map(&keys, |key| caught(|| (self.read)(key)).ok());
         let mut state = lock(&self.state);
         for (key, image) in keys.into_iter().zip(images) {
-            if !state.cells.contains_key(&key) {
+            if let Some(image) = image.filter(|_| !state.cells.contains_key(&key)) {
                 state.decoded.insert(key, image);
             }
         }
@@ -456,7 +464,7 @@ impl PendingLoad for LazyFlags {
                     continue;
                 }
                 if let Some(image) = state.decoded.remove(&key) {
-                    images.insert(key, image);
+                    images.insert(key, Ok(image));
                 } else {
                     keys.push(key);
                 }
@@ -466,21 +474,29 @@ impl PendingLoad for LazyFlags {
         if images.is_empty() && keys.is_empty() {
             return false;
         }
-        let decoded = viewer_runtime::parallel::map(&keys, |key| (self.read)(key));
+        let decoded = viewer_runtime::parallel::map(&keys, |key| caught(|| (self.read)(key)));
         images.extend(keys.into_iter().zip(decoded));
         let mut state = lock(&self.state);
         for (key, image) in images {
             state.decoded.remove(&key);
-            let Some(image) = image else {
-                eprintln!(
-                    "Warning: flag {key} (indexed as {}) does not open under that name or is not an uncompressed 24/32-bit {} x {} Targa; the next candidate flag is drawn instead.",
-                    self.file(&key).unwrap_or(key.as_str()),
-                    self.pages.cell[0],
-                    self.pages.cell[1]
-                );
-                state.cells.insert(key, None);
-                state.rejected += 1;
-                continue;
+            let image = match image {
+                Ok(Some(image)) => image,
+                refused => {
+                    let why = match refused {
+                        Err(why) => format!("could not be read because its read panicked: {why}"),
+                        Ok(_) => {
+                            let [width, height] = self.pages.cell;
+                            format!("does not open under that name or is not an uncompressed 24/32-bit {width} x {height} Targa")
+                        }
+                    };
+                    eprintln!(
+                        "Warning: flag {key} (indexed as {}) {why}; the next candidate flag is drawn instead.",
+                        self.file(&key).unwrap_or(key.as_str()),
+                    );
+                    state.cells.insert(key, None);
+                    state.rejected += 1;
+                    continue;
+                }
             };
             let cell = state.keys.len() as u32;
             let (page, at) = self.pages.locate(cell);
@@ -518,14 +534,13 @@ enum ImageSlot {
         size: [u32; 2],
         used: u64,
     },
-    Failed,
+    Failed(String),
 }
 
 #[derive(Default)]
 struct ImageState {
     slots: HashMap<String, ImageSlot>,
     pending: BTreeSet<String>,
-    failures: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -571,7 +586,7 @@ impl LazyImages {
                     size: *size,
                 }
             }
-            Some(ImageSlot::Failed) => Lookup::Failed,
+            Some(ImageSlot::Failed(_)) => Lookup::Failed,
             None => {
                 state.pending.insert(path.to_owned());
                 drop(state);
@@ -587,8 +602,15 @@ impl LazyImages {
                 texture: *id,
                 size: *size,
             },
-            Some(ImageSlot::Failed) => Lookup::Failed,
+            Some(ImageSlot::Failed(_)) => Lookup::Failed,
             None => Lookup::Pending,
+        }
+    }
+
+    pub fn failure(&self, path: &str) -> Option<String> {
+        match lock(&self.state).slots.get(path) {
+            Some(ImageSlot::Failed(why)) => Some(why.clone()),
+            _ => None,
         }
     }
 
@@ -604,7 +626,7 @@ impl LazyImages {
                         size: *size,
                     };
                 }
-                Some(ImageSlot::Failed) => return Lookup::Failed,
+                Some(ImageSlot::Failed(_)) => return Lookup::Failed,
                 None => {
                     state.pending.insert(path.to_owned());
                 }
@@ -635,7 +657,14 @@ impl LazyImages {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn failures(&self) -> Vec<String> {
-        lock(&self.state).failures.clone()
+        lock(&self.state)
+            .slots
+            .iter()
+            .filter_map(|(path, slot)| match slot {
+                ImageSlot::Failed(why) => Some(format!("{path}: {why}")),
+                ImageSlot::Loaded { .. } => None,
+            })
+            .collect()
     }
 }
 
@@ -657,7 +686,9 @@ impl PendingLoad for LazyImages {
         if paths.is_empty() {
             return false;
         }
-        let decoded = viewer_runtime::parallel::map(&paths, |path| (self.read)(path));
+        let decoded = viewer_runtime::parallel::map(&paths, |path| {
+            caught(|| (self.read)(path)).unwrap_or_else(|why| Err(io::Error::other(format!("its read panicked: {why}"))))
+        });
         let frame = self.textures.frame();
         let mut state = lock(&self.state);
         for (path, texture) in paths.into_iter().zip(decoded) {
@@ -672,8 +703,7 @@ impl PendingLoad for LazyImages {
                         "Warning: {} {path} cannot be decoded and is not drawn: {error}",
                         self.what
                     );
-                    state.failures.push(format!("{path}: {error}"));
-                    ImageSlot::Failed
+                    ImageSlot::Failed(error.to_string())
                 }
             };
             state.slots.insert(path, slot);
@@ -684,7 +714,7 @@ impl PendingLoad for LazyImages {
                     path.clone(),
                     (*used).max(self.textures.drawn_at(*id).unwrap_or(0)),
                 )),
-                ImageSlot::Failed => None,
+                ImageSlot::Failed(_) => None,
             }),
             frame,
         );
@@ -785,6 +815,7 @@ mod tests {
             .collect();
         let pages = CellPages::plan(cell, 8192, "flags").unwrap();
         let read: FlagReader = Arc::new(move |key: &str| {
+            assert!(!key.contains("T4999"), "T4999's read panics");
             (!key.contains("T0013")).then(|| cell_image(cell, key.len() as u8))
         });
         LazyFlags::new(index, pages, read, textures)
@@ -965,6 +996,10 @@ mod tests {
         assert_eq!(flags.resolve(&["T0013_fascism", "T0013"]), None);
         assert_eq!(flags.rejected(), 2);
         assert!(!textures.has_pending());
+        assert_eq!(flags.acquire(&["T4999", "T0002"]), flags.get("T0002"));
+        assert!(flags.get("T0002").is_some());
+        assert!(!flags.contains("T4999"));
+        assert_eq!(flags.rejected(), 3);
     }
 
     #[test]
@@ -983,6 +1018,45 @@ mod tests {
             .expect("the loader woke the window");
         assert!(textures.version() > before);
         assert!(flags.get("T0002").is_some());
+    }
+
+    struct PanicsOnce {
+        calls: AtomicU64,
+        pending: AtomicBool,
+    }
+
+    impl PendingLoad for PanicsOnce {
+        fn has_pending(&self) -> bool {
+            self.pending.load(Ordering::Acquire)
+        }
+
+        fn load_pending(&self) -> bool {
+            let had = self.pending.swap(false, Ordering::AcqRel);
+            assert_ne!(self.calls.fetch_add(1, Ordering::AcqRel), 0, "the first load panics");
+            had
+        }
+    }
+
+    #[test]
+    fn a_background_loader_that_panics_wakes_the_window_and_loads_again() {
+        let textures = LazyTextures::new();
+        let (send, woken) = std::sync::mpsc::channel();
+        let send = Mutex::new(send);
+        textures.set_wake(move || {
+            let _ = lock(&send).send(());
+        });
+        let loader = Arc::new(PanicsOnce { calls: AtomicU64::new(0), pending: AtomicBool::new(true) });
+        textures.register(Arc::downgrade(&loader) as Weak<dyn PendingLoad>);
+        let before = textures.version();
+        LazyTextures::schedule(&textures);
+        woken.recv_timeout(TEST_HANG_GUARD).expect("a panicking loader still wakes the window");
+        assert!(textures.version() > before, "the window redraws after the panic");
+        assert!(!textures.busy(), "a panicking loader is not left running");
+        loader.pending.store(true, Ordering::Release);
+        LazyTextures::schedule(&textures);
+        woken.recv_timeout(TEST_HANG_GUARD).expect("the loader runs again");
+        assert!(loader.calls.load(Ordering::Acquire) > 1, "the loader ran after its panic");
+        assert!(!textures.busy());
     }
 
     fn image_set(textures: &Arc<LazyTextures>) -> Arc<LazyImages> {
@@ -1108,6 +1182,7 @@ mod tests {
         let calls = Arc::clone(&reads);
         let read: ImageReader = Arc::new(move |path: &str| {
             calls.fetch_add(1, Ordering::Relaxed);
+            assert!(!path.ends_with("panics.dds"), "this read panics");
             if path.ends_with("broken.dds") {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "broken"));
             }
@@ -1123,7 +1198,12 @@ mod tests {
         assert_eq!(images.acquire("gfx/good.dds"), first);
         assert_eq!(images.acquire("gfx/broken.dds"), Lookup::Failed);
         assert_eq!(images.acquire("gfx/broken.dds"), Lookup::Failed);
-        assert_eq!(reads.load(Ordering::Relaxed), 2);
+        assert_eq!(images.acquire("gfx/panics.dds"), Lookup::Failed);
+        assert_eq!(images.acquire("gfx/panics.dds"), Lookup::Failed);
+        assert_eq!(reads.load(Ordering::Relaxed), 3);
+        assert_eq!(images.failure("gfx/broken.dds").as_deref(), Some("broken"));
+        assert_eq!(images.failure("gfx/panics.dds").as_deref(), Some("its read panicked: this read panics"));
+        assert_eq!(images.failure("gfx/good.dds"), None);
     }
 
     fn tga(cell: [u32; 2], shade: u8) -> Vec<u8> {

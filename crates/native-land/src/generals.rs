@@ -1,0 +1,248 @@
+use std::collections::HashMap;
+
+use dataset::State;
+use views::common::COUNTRIES;
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
+use widget_data::date::format_date_time;
+use widget_data::model::{Cell, RowKey, Table, Valid};
+use widget_data::{Art, Direction, Format, Reason, Text, TextValue, Value};
+use widget_models::table::{Icon, Kind, TableBuilder, TableModel, TipLine, Who};
+
+use crate::leader_career::{FOUGHT, LEADER_CAREER, LOST, WON};
+use crate::leaders::{LEADERS, PARENT, SKILL_PARENT, TRAIT_DATE, TRAIT_GAIN};
+
+pub const DETAIL: &str = crate::detail::leaders::DETAIL;
+
+pub const LEADERS_OPTION: OptionSpec = OptionSpec {
+    name: "leaders",
+    label: "Leaders",
+    kind: OptionKind::Choice { choices: &[("army", "Generals"), ("navy", "Admirals")], default: "army" },
+};
+
+const ABSENT: &str = "Not recorded for this commander at this hour";
+const MISSING: &str = "Commanders were not recorded";
+const NO_TRAITS_NAMED: &str = "The trait has no name in the recording";
+const UNRESOLVED_WHY: &str = "The recorded battles won and lost exceed the battles fought";
+const NO_CAREER: &str = "The commanders' careers, which hold their battle counts, were not read";
+const NOT_IN_CAREER: &str = "This commander's battle counts were not recorded at this hour";
+const FOUGHT_LABEL: &str = "Battles Fought";
+const UNRESOLVED_LABEL: &str = "Unresolved";
+const TRAITS_LABEL: &str = "Traits";
+pub const HELD_BEFORE: &str = "Held before";
+pub const GAINED: &str = "Gained";
+pub const UNDATED: &str = "Date not recorded";
+
+fn unresolved(fought: &Value, won: &Value, lost: &Value) -> Value {
+    let (Some(f), Some(w), Some(l)) = (fought.measured(), won.measured(), lost.measured()) else {
+        return [fought, won, lost].into_iter().find(|v| v.measured().is_none()).cloned().unwrap_or_else(|| Value::NotRecorded(reason(ABSENT)));
+    };
+    match f.checked_sub(w).and_then(|d| d.checked_sub(l)) {
+        Ok(open) if !open.is_negative() => Value::known(open),
+        _ => Value::NotRecorded(reason(UNRESOLVED_WHY)),
+    }
+}
+
+fn reason(text: &str) -> Reason {
+    dataset::rows::reason(text)
+}
+
+fn withheld(population: &Population) -> Option<String> {
+    let why = population.refused.as_ref().map(|r| r.as_str().to_owned());
+    match (why, population.unplaced) {
+        (_, 0) => None,
+        (Some(why), 1) => Some(format!("{why} (1 commander).")),
+        (Some(why), n) => Some(format!("{why} ({n} commanders).")),
+        (None, n) => Some(format!("{n} commanders are not placed.")),
+    }
+}
+
+fn text(t: &Table, row: usize, column: usize) -> TextValue {
+    match t.cell(row, column) {
+        Cell::Text(text) => text.clone(),
+        _ => TextValue::NotRecorded(reason(ABSENT)),
+    }
+}
+
+fn value(t: &Table, row: usize, column: usize) -> Value {
+    t.cell(row, column).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(ABSENT)))
+}
+
+fn tag_of(text: &TextValue) -> Option<&str> {
+    text.text().map(|t| t.as_str().split_once('#').map_or(t.as_str(), |(tag, _)| tag))
+}
+
+fn trait_date(t: &Table, row: usize, date: usize, gain: usize) -> TextValue {
+    let whole = |column: usize| t.cell(row, column).value().and_then(Value::measured).and_then(|f| i32::try_from(f.trunc()).ok());
+    let text = match (whole(date), whole(gain)) {
+        (Some(hour), Some(0)) => format!("{HELD_BEFORE} {}", format_date_time(hour)),
+        (Some(hour), Some(_)) => format!("{GAINED} {}", format_date_time(hour)),
+        _ => UNDATED.to_owned(),
+    };
+    Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(UNDATED)), TextValue::Known)
+}
+
+type Held = (HashMap<String, Vec<Icon>>, HashMap<String, Vec<TipLine>>, HashMap<String, Art>);
+
+fn icons(t: &Table, columns: &[usize; 5]) -> Held {
+    let [parent, name, art, date, gain] = *columns;
+    let mut traits: HashMap<String, Vec<Icon>> = HashMap::new();
+    let mut dated: HashMap<String, Vec<TipLine>> = HashMap::new();
+    let mut skill_sprites: HashMap<String, Art> = HashMap::new();
+    for row in 0..t.len() {
+        let Cell::Text(TextValue::Known(of)) = t.cell(row, parent) else { continue };
+        let Cell::Art(art) = t.cell(row, art) else { continue };
+        if of.as_str() == SKILL_PARENT {
+            if let Cell::Text(TextValue::Known(key)) = t.cell(row, name) {
+                skill_sprites.insert(key.as_str().to_owned(), art.clone());
+            }
+            continue;
+        }
+        let named = match t.cell(row, name) {
+            Cell::Text(text) => text.text().cloned().or_else(|| Text::new(&*art.short).ok()),
+            _ => None,
+        };
+        let name = named.unwrap_or_else(|| Text::new(NO_TRAITS_NAMED).expect("fixed text"));
+        let lines = dated.entry(of.as_str().to_owned()).or_default();
+        let line = TipLine::text(name.as_str(), trait_date(t, row, date, gain)).indent();
+        lines.push(if lines.is_empty() { line.divider() } else { line });
+        traits.entry(of.as_str().to_owned()).or_default().push(Icon { art: art.clone(), name, count: None });
+    }
+    (traits, dated, skill_sprites)
+}
+
+struct Battles<'a> {
+    career: Result<(&'a Table, [usize; 3]), Reason>,
+}
+
+impl<'a> Battles<'a> {
+    fn of(beside: &'a Beside<'_>) -> Self {
+        let career = match beside.of(&LEADER_CAREER) {
+            Some(Side::Read(state)) => match &state.missing {
+                Some(why) => Err(reason(why)),
+                None => {
+                    let t = &state.table;
+                    [FOUGHT.key, WON.key, LOST.key].map(|key| t.column(key)).into_iter().collect::<Option<Vec<usize>>>().map(|at| (t, [at[0], at[1], at[2]])).ok_or_else(|| reason(NO_CAREER))
+                }
+            },
+            Some(Side::Without(why)) => Err(reason(why)),
+            None => Err(reason(NO_CAREER)),
+        };
+        Battles { career }
+    }
+
+    fn counts(&self, key: &str) -> [Value; 3] {
+        match &self.career {
+            Ok((t, columns)) => match t.position(&RowKey::from(key)) {
+                Some(row) => columns.map(|at| value(t, row, at)),
+                None => [(); 3].map(|()| Value::NotRecorded(reason(NOT_IN_CAREER))),
+            },
+            Err(why) => [(); 3].map(|()| Value::NotRecorded(why.clone())),
+        }
+    }
+}
+
+pub fn commanders(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let t = &state.table;
+    let battles = Battles::of(beside);
+    let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
+    let [parent, name, art, rank, country, flag, traits] = [PARENT.key, "name", "art", "rank", "country", "flag", "traits"].map(at);
+    let (parent, name, art, rank, country, flag, traits) = (parent.map_err(views::not_recorded)?, name.map_err(views::not_recorded)?, art.map_err(views::not_recorded)?, rank.map_err(views::not_recorded)?, country.map_err(views::not_recorded)?, flag.map_err(views::not_recorded)?, traits.map_err(views::not_recorded)?);
+    let figures = ["skill", "attack", "defense", "third", "fourth"].map(at);
+    let (date, gain) = (at(TRAIT_DATE.key).map_err(views::not_recorded)?, at(TRAIT_GAIN.key).map_err(views::not_recorded)?);
+    let (mut held, mut dated, skill_sprites) = icons(t, &[parent, name, art, date, gain]);
+    let absent = reason(ABSENT);
+    let mut b = TableBuilder::new(hour);
+    b.media_rows();
+    b.noun("Commander", "Commanders");
+    let who = b.who("commander", "Commander").pinned().id();
+    let flags = b.flags("country", "Country").id();
+    let mut skills = Vec::with_capacity(figures.len());
+    for c in figures {
+        let c = c.map_err(views::not_recorded)?;
+        let spec = &t.columns()[c];
+        let mut col = b.figure_as(&spec.key, &spec.label, Format::Integer, Kind::Skill).absent(absent.clone());
+        if let Some(sprite) = skill_sprites.get(&*spec.key) {
+            col = col.icon(sprite.clone());
+        }
+        skills.push((c, col.id()));
+    }
+    let strip = b.icons("traits", "Traits").unsortable().id();
+    let won_col = b.figure("won", "Battles Won", Format::Integer).unit("Battles").absent(absent.clone()).id();
+    let lost_col = b.figure("lost", "Battles Lost", Format::Integer).unit("Battles").absent(absent.clone()).id();
+    let rate = b.win_rate("win-rate", "Win rate").id();
+    let fought_col = b.figure("fought", FOUGHT_LABEL, Format::Integer).absent(absent.clone()).hidden().id();
+    let unresolved_col = b.figure("unresolved", UNRESOLVED_LABEL, Format::Integer).absent(absent).hidden().id();
+    b.sort(skills[0].1, Direction::Descending);
+    if let Some(why) = withheld(population) {
+        b.warn(&why);
+    }
+    let chosen = options.countries(COUNTRIES.name);
+    for row in 0..t.len() {
+        if !matches!(t.cell(row, parent), Cell::Empty) {
+            continue;
+        }
+        let tag = text(t, row, country);
+        let owner = tag_of(&tag).map(str::to_owned);
+        if !chosen.is_empty() && !owner.as_deref().is_some_and(|owner| chosen.iter().any(|c| &**c == owner)) {
+            continue;
+        }
+        let key = t.rows()[row].key.as_str();
+        let mut commander = Who::new(text(t, row, name));
+        if let Cell::Art(portrait) = t.cell(row, art) {
+            commander = commander.art(portrait.clone());
+        }
+        if let Some(rank) = text(t, row, rank).text() {
+            commander = commander.note(rank.as_str());
+        }
+        let mut flagged = Who::new(tag);
+        if let Cell::Art(a) = t.cell(row, flag) {
+            flagged = flagged.art(a.clone());
+        }
+        let mut r = b.row(key).who(who, commander).flags(flags, vec![flagged]);
+        for &(c, id) in &skills {
+            r = r.value(id, value(t, row, c));
+        }
+        let tips = match t.cell(row, traits) {
+            Cell::Text(TextValue::NotRecorded(why)) => {
+                r = r.icons_missing(strip, why.clone());
+                vec![TipLine::text(TRAITS_LABEL, TextValue::NotRecorded(why.clone())).divider()]
+            }
+            _ => {
+                r = r.icons(strip, held.remove(key).unwrap_or_default());
+                dated.remove(key).unwrap_or_default()
+            }
+        };
+        let [f, w, l] = battles.counts(key);
+        let open = unresolved(&f, &w, &l);
+        let r = r
+            .value(won_col, w.clone())
+            .value(lost_col, l.clone())
+            .win_rate(rate, w, l)
+            .value(fought_col, f)
+            .value(unresolved_col, open)
+            .tips(tips)
+            .detail(DETAIL, key);
+        if let Some(owner) = owner {
+            r.country(&owner);
+        }
+    }
+    b.empty("No Commanders", None);
+    b.build().map_err(views::not_built)
+}
+
+fn generals(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    commanders(options, state, population, beside, hour)
+}
+
+pub static LAND: View = View {
+    kind: "generals",
+    view: "default",
+    title: "Generals",
+    group: "Army",
+    label: "Table",
+    family: Family::Table,
+    reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Option(LEADERS_OPTION.name))] }, Read { dataset: &LEADER_CAREER, params: &[] }],
+    options: &[LEADERS_OPTION, COUNTRIES],
+    choose: None,
+    program: Program::Stamped(views::Stamped::Table(generals)),
+};

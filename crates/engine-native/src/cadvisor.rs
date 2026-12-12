@@ -181,23 +181,35 @@ pub fn visit_tooltip_keys(
             .ok_or("advisor tooltip table span overflow")?,
     )
     .ok_or("advisor tooltip table address overflow")?;
+    const SLOT_SIZE: usize = 0x28;
+    const CHUNK_SLOTS: usize = 16;
+    let mut chunk_buf = [0u8; SLOT_SIZE * CHUNK_SLOTS];
     let mut observed = 0_u32;
-    for index in 0..span {
-        let slot = data + index * 0x28;
-        let value =
-            engine_native_memory::read::<[u8; 0x28]>(memory, slot).ok_or("advisor tooltip slot unreadable")?;
-        match value[4] {
-            0 => continue,
-            255 => return Err("advisor tooltip sentinel inside table"),
-            _ => {}
+    let mut index = 0;
+    while index < span {
+        let take = (span - index).min(CHUNK_SLOTS);
+        let bytes = take * SLOT_SIZE;
+        let base_slot = data + index * SLOT_SIZE;
+        if !memory.copy(base_slot, &mut chunk_buf[..bytes]) {
+            return Err("advisor tooltip slot unreadable");
         }
-        observed = observed
-            .checked_add(1)
-            .ok_or("advisor tooltip count overflow")?;
-        if observed > count {
-            return Err("advisor tooltip slot count differs from header");
+        for i in 0..take {
+            let value = &chunk_buf[i * SLOT_SIZE..(i + 1) * SLOT_SIZE];
+            match value[4] {
+                0 => continue,
+                255 => return Err("advisor tooltip sentinel inside table"),
+                _ => {}
+            }
+            observed = observed
+                .checked_add(1)
+                .ok_or("advisor tooltip count overflow")?;
+            if observed > count {
+                return Err("advisor tooltip slot count differs from header");
+            }
+            let slot = base_slot + i * SLOT_SIZE;
+            visit(slot + 8, value[8..].try_into().unwrap())?;
         }
-        visit(slot + 8, value[8..].try_into().unwrap())?;
+        index += take;
     }
     if observed != count {
         return Err("advisor tooltip slot count differs from header");

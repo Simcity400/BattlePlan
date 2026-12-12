@@ -507,7 +507,7 @@ impl Writer for AirForceComposition {
     }
 
     fn version(&self) -> u32 {
-        2
+        1
     }
 
     fn tables(&self) -> &'static [Output] {

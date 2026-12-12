@@ -1,11 +1,11 @@
 use shader_pipeline::gpu::stats::CountedPasses as _;
 use bytemuck::{Pod, Zeroable};
-use eframe::wgpu;
+use wgpu;
 use std::{cell::RefCell, collections::BTreeMap, io, sync::Arc};
 use viewer_runtime::errors::invalid;
 use viewer_gpu::{
     camera::Camera,
-    gpu_contract::{DEPTH_FORMAT, SCENE_FORMAT, Targets, buffer},
+    gpu_contract::{DEPTH_FORMAT, SCENE_FORMAT, Targets},
     ribbon_content::{ArrowType, Mode, OrderAssets, OrderDraw, OrderField},
     ribbon_native as native,
     textures::ColorSpace,
@@ -115,8 +115,8 @@ fn changed_runs(parts: &[Option<&OrderField>; ORDER_PARTS], placed: &[Part; ORDE
     runs
 }
 
-fn laid_out(parts: &[Option<&OrderField>; ORDER_PARTS]) -> Vec<u8> {
-    let mut bytes = Vec::new();
+fn laid_out(parts: &[Option<&OrderField>; ORDER_PARTS], size: usize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(size);
     for &part in &LAYOUT {
         if let Some(field) = parts[part] {
             bytes.extend_from_slice(bytemuck::cast_slice(&field.native_vertices));
@@ -202,12 +202,67 @@ impl OrderPass {
         assets: &OrderAssets,
         effect: &Arc<shader_pipeline::library::Effect>,
     ) -> io::Result<()> {
-        let mut programs = BTreeMap::new();
+        let mut unique_keys: Vec<(String, Mode)> = Vec::new();
+        let mut seen_keys = std::collections::BTreeSet::new();
+        let mut page_modes = Vec::new();
         for (key, page) in &assets.pages {
             let name = &key.0;
             let Some(arrow) = assets.types.get(name) else {
                 continue;
             };
+            let mut modes = Vec::new();
+            for mode in [Mode::Shadow, Mode::Main, Mode::Seethrough, Mode::Late] {
+                if !mode.admits(arrow.draw_last) || (mode == Mode::Shadow && !arrow.draw_shadows) {
+                    continue;
+                }
+                let tech = if mode == Mode::Seethrough {
+                    format!("{}Seethrough", arrow.shader_technique)
+                } else {
+                    arrow.shader_technique.clone()
+                };
+                if mode == Mode::Seethrough && effect.select(&tech).map_err(invalid)?.is_none() {
+                    continue;
+                }
+                let pkey = (tech, mode);
+                if seen_keys.insert(pkey.clone()) {
+                    unique_keys.push(pkey.clone());
+                }
+                modes.push((mode, pkey));
+            }
+            page_modes.push((key, (page, arrow), modes));
+        }
+        let programs: BTreeMap<(String, Mode), Arc<crate::arrow_shader::Arrow>> =
+            std::thread::scope(|scope| -> io::Result<_> {
+                let handles: Vec<_> = unique_keys
+                    .into_iter()
+                    .map(|(tech, mode)| {
+                        content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
+                            let program = Arc::new(crate::arrow_shader::Arrow::new(
+                                device,
+                                effect,
+                                &tech,
+                                if mode == Mode::Shadow { 1 } else { samples },
+                                if mode == Mode::Shadow {
+                                    viewer_scene_base::shadow::DEPTH_MAP_FORMAT
+                                } else {
+                                    SCENE_FORMAT
+                                },
+                                DEPTH_FORMAT,
+                                mode,
+                            )?);
+                            Ok(((tech, mode), program))
+                        })
+                    })
+                    .collect();
+                let mut built = BTreeMap::new();
+                for handle in handles {
+                    let (pkey, program) = content_reader_layers::parallel::join(handle)?;
+                    built.insert(pkey, program);
+                }
+                Ok(built)
+            })?;
+        for (key, (page, arrow), modes) in page_modes {
+            let name = &key.0;
             let mask = page.mask.upload(
                 device,
                 queue,
@@ -221,39 +276,8 @@ impl OrderPass {
                 ColorSpace::Srgb,
             )?;
             let mut compiled = BTreeMap::new();
-            for mode in [Mode::Shadow, Mode::Main, Mode::Seethrough, Mode::Late] {
-                if !mode.admits(arrow.draw_last) || (mode == Mode::Shadow && !arrow.draw_shadows) {
-                    continue;
-                }
-                let name = if mode == Mode::Seethrough {
-                    format!("{}Seethrough", arrow.shader_technique)
-                } else {
-                    arrow.shader_technique.clone()
-                };
-                if mode == Mode::Seethrough && effect.select(&name).map_err(invalid)?.is_none() {
-                    continue;
-                }
-                let key = (name.clone(), mode);
-                let program = if let Some(program) = programs.get(&key) {
-                    Arc::clone(program)
-                } else {
-                    let program = Arc::new(crate::arrow_shader::Arrow::new(
-                        device,
-                        effect,
-                        &name,
-                        if mode == Mode::Shadow { 1 } else { samples },
-                        if mode == Mode::Shadow {
-                            viewer_scene_base::shadow::DEPTH_MAP_FORMAT
-                        } else {
-                            SCENE_FORMAT
-                        },
-                        DEPTH_FORMAT,
-                        mode,
-                    )?);
-                    programs.insert(key, program.clone());
-                    program
-                };
-                compiled.insert(mode, program);
+            for (mode, pkey) in modes {
+                compiled.insert(mode, Arc::clone(&programs[&pkey]));
             }
             self.types.insert(
                 key.clone(),
@@ -282,7 +306,7 @@ impl OrderPass {
         let runs = changed_runs(&parts, &placed, &self.native_bytes);
         let fits = self.native_vertices.as_ref().is_some_and(|held| held.size() >= size as u64);
         if !runs.is_empty() || size != self.native_bytes.len() || !fits {
-            let bytes = laid_out(&parts);
+            let bytes = laid_out(&parts, size);
             if fits {
                 let held = self.native_vertices.as_ref().expect("fits");
                 for run in &runs {
@@ -291,9 +315,23 @@ impl OrderPass {
                 }
             } else {
                 let grown = (size as u64).max(self.native_vertices.as_ref().map_or(0, |held| held.size() * 2));
-                let mut padded = bytes.clone();
-                padded.resize(grown as usize, 0);
-                self.native_vertices = Some(buffer(device, "native battle-plan ribbon vertices", wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, &padded)?);
+                let alloc_size = grown
+                    .max(wgpu::COPY_BUFFER_ALIGNMENT)
+                    .next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+                if alloc_size > device.limits().max_buffer_size {
+                    return Err(invalid(format!(
+                        "native battle-plan ribbon vertices: {alloc_size}-byte buffer exceeds GPU limit {}",
+                        device.limits().max_buffer_size
+                    )));
+                }
+                let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("native battle-plan ribbon vertices"),
+                    size: alloc_size,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                shader_pipeline::gpu::stats::write_buffer(queue, &buf, 0, &bytes);
+                self.native_vertices = Some(buf);
                 (done.bytes, done.writes) = (size, 1);
             }
             self.native_bytes = bytes.into();
@@ -630,7 +668,7 @@ mod tests {
     #[test]
     fn equal_parts_write_nothing_and_a_changed_plan_writes_its_changed_chunks_alone() {
         let (plan, raids) = (field("plan", 2, false, 1.0, 300), field("raid", 1, false, 2.0, 70));
-        let held = laid_out(&[Some(&plan), Some(&raids), None, None]);
+        let held = laid_out(&[Some(&plan), Some(&raids), None, None], 0);
         let (again, raids_again) = (plan.clone(), raids);
         let parts = [Some(&again), Some(&raids_again), None, None];
         let (placed, _) = places(&parts);

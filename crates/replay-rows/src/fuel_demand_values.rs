@@ -1,5 +1,5 @@
 use crate::value::value_struct;
-use game_model::fuel_demand::{AirInputs, Modifier};
+use game_base::fuel_demand::{AirInputs, Modifier};
 
 value_struct!(Modifier { raw: Option<i64>, present: bool, effective: i64 });
 value_struct!(AirInputs { reached: bool, mission_first: u32, mission_selected: u32,

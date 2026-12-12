@@ -42,12 +42,41 @@ impl Assets {
         decode: Decode,
         files: &[sprites::SpriteFile],
     ) -> Self {
-        let registry = sprites::object_registry(files);
+        let objects: Vec<&sprites::ObjectFacts> = files
+            .iter()
+            .flat_map(|(_, read)| &read.objects)
+            .collect();
         let file_refusals = files
             .iter()
             .flat_map(|(_, read)| &read.refusals)
             .map(ToString::to_string)
             .collect::<Vec<_>>();
+        Self::load_from_objects(layers, (defines, graphics), map, decode, &objects, &file_refusals)
+    }
+
+    pub fn load_from_registry(
+        layers: &ResolvedLayers,
+        (defines, graphics): (&Defines, &Defines),
+        map: [u32; 2],
+        decode: Decode,
+        registry: &content_reader_gui::gui::native::resources::Registry,
+    ) -> Self {
+        let (objects, file_refusals) = registry.objects_and_refusals();
+        Self::load_from_objects(layers, (defines, graphics), map, decode, &objects, &file_refusals)
+    }
+
+    fn load_from_objects(
+        layers: &ResolvedLayers,
+        (defines, graphics): (&Defines, &Defines),
+        map: [u32; 2],
+        decode: Decode,
+        objects: &[&sprites::ObjectFacts],
+        file_refusals: &[String],
+    ) -> Self {
+        let mut registry = BTreeMap::new();
+        for &object in objects {
+            registry.insert(object.name.as_slice(), object);
+        }
         let definitions = [Style::CombatLoss, Style::SiegeInfo]
             .into_iter()
             .map(|style| {
@@ -72,9 +101,9 @@ impl Assets {
                     let ObjectKind::AnimatedMapText(text) = &object.kind else {
                         return Err("latest object declaration is not animatedmaptext".into());
                     };
-                    let order = files
+                    let order = objects
                         .iter()
-                        .flat_map(|(_, read)| &read.objects)
+                        .copied()
                         .filter(|candidate| {
                             matches!(candidate.kind, ObjectKind::AnimatedMapText(_))
                         })

@@ -3,13 +3,6 @@ use engine_air_history::{cloop_history, loop_history_record_fields, loop_history
 use engine_deployment::manpower_value_entry;
 use engine_executable::modifier_keys;
 use engine_allocation as allocation;
-use engine_native::{
-    cequipment_variant::{self, pool as cequipment_variant_pool},
-    cfaction::{self, system as cfaction_system},
-    cprovince::{self, definition as province_definition},
-    crelation::{self, status as crelation_status},
-    cweather_manager::{self, province_weather as sweather_per_province},
-};
 
 pub mod active_ability_record;
 pub mod cability;

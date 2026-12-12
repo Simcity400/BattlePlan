@@ -189,6 +189,13 @@ impl ProvinceSet {
         self.occupied.is_empty()
     }
 
+    pub fn len(&self) -> usize {
+        self.occupied
+            .iter()
+            .map(|&slot| self.slots[slot as usize].bits.count_ones() as usize)
+            .sum()
+    }
+
     pub fn clear(&mut self) {
         if self.occupied.is_empty() {
             return;
@@ -229,6 +236,9 @@ pub struct Schedule {
     phase: u32,
     clean: ProvinceSet,
     in_view: ProvinceSet,
+    in_view_version: u64,
+    in_view_matches_admitted: bool,
+    in_view_matches_present: bool,
     off_screen: ProvinceSet,
     pending: bool,
     presented: Option<f32>,
@@ -236,7 +246,13 @@ pub struct Schedule {
     admitted_against: super::camera::Hold,
     candidates_for: Option<(Camera, [u32; 2], u64, super::camera::Slack)>,
     admitted: ProvinceSet,
+    non_admitted: Vec<u32>,
+    non_admitted_buckets: Vec<Vec<u32>>,
     admitted_for: Option<(Camera, [u32; 2], u64)>,
+    present_admitted: ProvinceSet,
+    present_non_admitted: Vec<u32>,
+    present_buckets: Vec<Vec<u32>>,
+    present_for: Option<(Camera, [u32; 2], u64)>,
     selected: BTreeSet<u32>,
     forced: BTreeMap<u32, u8>,
 }
@@ -245,19 +261,33 @@ pub type Shared = Arc<Mutex<Schedule>>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProvinceFrame {
-    updates: Vec<(u32, Update)>,
+    in_view: ProvinceSet,
+    off_screen: ProvinceSet,
 }
 
 impl ProvinceFrame {
-    pub fn updates(&self) -> &[(u32, Update)] {
-        &self.updates
+    pub fn updates_iter(&self) -> impl Iterator<Item = (u32, Update)> + '_ {
+        self.in_view
+            .iter()
+            .map(|id| (id, Update::InView))
+            .chain(self.off_screen.iter().map(|id| (id, Update::OffScreen)))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn updates(&self) -> Vec<(u32, Update)> {
+        let mut updates: Vec<_> = self.updates_iter().collect();
+        updates.sort_unstable_by_key(|&(id, _)| id);
+        updates
     }
 
     pub fn update(&self, province: u32) -> Option<Update> {
-        self.updates
-            .binary_search_by_key(&province, |&(id, _)| id)
-            .ok()
-            .map(|at| self.updates[at].1)
+        if self.in_view.contains(province) {
+            Some(Update::InView)
+        } else if self.off_screen.contains(province) {
+            Some(Update::OffScreen)
+        } else {
+            None
+        }
     }
 }
 
@@ -298,7 +328,11 @@ impl Schedule {
                 self.forced.insert(id, 2);
                 if self.listed(id) {
                     self.off_screen.remove(id);
-                    self.in_view.insert(id);
+                    if self.in_view.insert(id) {
+                        self.in_view_version = self.in_view_version.wrapping_add(1);
+                        self.in_view_matches_admitted = false;
+                        self.in_view_matches_present = false;
+                    }
                     self.clean.remove(id);
                 }
             }
@@ -357,17 +391,98 @@ impl Schedule {
                     self.admitted.insert(id);
                 }
             }
+            self.non_admitted.clear();
+            self.clear_non_admitted_buckets();
+            for &(id, _) in provinces {
+                if !self.admitted.contains(id) {
+                    self.non_admitted.push(id);
+                    self.non_admitted_buckets[(id % 100) as usize].push(id);
+                }
+            }
             self.admitted_for = Some((camera, viewport, boxes));
+            self.in_view_matches_admitted = false;
         }
-        let admitted = std::mem::take(&mut self.admitted);
-        self.advance_admitted(provinces.iter().map(|&(id, _)| (id, admitted.contains(id))), steady);
-        self.admitted = admitted;
+        self.advance_cached(steady);
+    }
+
+    fn clear_non_admitted_buckets(&mut self) {
+        if self.non_admitted_buckets.is_empty() {
+            self.non_admitted_buckets.resize_with(100, Vec::new);
+        } else {
+            for bucket in &mut self.non_admitted_buckets {
+                bucket.clear();
+            }
+        }
+    }
+
+    fn advance_cached(&mut self, steady: bool) {
+        self.take_pending();
+        self.phase = (self.phase + 1) % 100;
+        if !self.in_view_matches_admitted {
+            self.in_view.clone_from(&self.admitted);
+            self.in_view_version = self.in_view_version.wrapping_add(1);
+            self.in_view_matches_admitted = true;
+            self.in_view_matches_present = false;
+        }
+        if !self.clean.is_empty() {
+            if self.non_admitted.is_empty() {
+                self.clean.clear();
+            } else {
+                self.clean.remove_all(&self.admitted);
+            }
+        }
+        if !self.off_screen.is_empty() {
+            self.off_screen.clear();
+        }
+        for &id in &self.selected {
+            self.forced.insert(id, 2);
+        }
+        if steady {
+            for i in 0..self.non_admitted.len() {
+                let id = self.non_admitted[i];
+                if self.dirty(id) {
+                    if self.forced.contains_key(&id) {
+                        self.in_view.insert(id);
+                        self.in_view_matches_admitted = false;
+                    } else {
+                        self.off_screen.insert(id);
+                        self.clean.insert(id);
+                    }
+                }
+            }
+        } else if !self.non_admitted.is_empty() {
+            if !self.forced.is_empty() {
+                let forced_ids: Vec<u32> = self.forced.keys().copied().collect();
+                for id in forced_ids {
+                    if !self.admitted.contains(id)
+                        && self.dirty(id)
+                        && self.non_admitted_buckets[(id % 100) as usize].contains(&id)
+                    {
+                        self.in_view.insert(id);
+                        self.in_view_matches_admitted = false;
+                    }
+                }
+            }
+            let bucket_index = self.phase as usize;
+            let len = self.non_admitted_buckets[bucket_index].len();
+            for i in 0..len {
+                let id = self.non_admitted_buckets[bucket_index][i];
+                if self.dirty(id) && !self.forced.contains_key(&id) {
+                    self.off_screen.insert(id);
+                    self.clean.insert(id);
+                }
+            }
+        }
+        self.pending = true;
     }
 
     fn advance_admitted(&mut self, provinces: impl IntoIterator<Item = (u32, bool)>, steady: bool) {
         self.take_pending();
         self.phase = (self.phase + 1) % 100;
         self.in_view.clear();
+        self.in_view_version = self.in_view_version.wrapping_add(1);
+        self.in_view_matches_admitted = false;
+        self.in_view_matches_present = false;
         self.off_screen.clear();
         for &id in &self.selected {
             self.forced.insert(id, 2);
@@ -414,13 +529,76 @@ impl Schedule {
         if self.pending || self.presented == Some(time) {
             return;
         }
-        let admission = Admission::new(camera, viewport);
-        self.advance_admitted(
-            bounds
-                .iter()
-                .map(|(&id, &bounds)| (id, admission.admits(bounds))),
-            false,
-        );
+        let key = (std::ptr::from_ref(bounds) as usize as u64)
+            ^ (bounds.len() as u64).rotate_left(32)
+            ^ 0x9e37_79b9_7f4a_7c15;
+        if self.present_for != Some((camera, viewport, key)) {
+            let admission = Admission::new(camera, viewport);
+            self.present_admitted.clear();
+            self.present_non_admitted.clear();
+            if self.present_buckets.is_empty() {
+                self.present_buckets.resize_with(100, Vec::new);
+            } else {
+                for bucket in &mut self.present_buckets {
+                    bucket.clear();
+                }
+            }
+            for (&id, &bounds) in bounds {
+                if admission.admits(bounds) {
+                    self.present_admitted.insert(id);
+                } else {
+                    self.present_non_admitted.push(id);
+                    self.present_buckets[(id % 100) as usize].push(id);
+                }
+            }
+            self.present_for = Some((camera, viewport, key));
+            self.in_view_matches_present = false;
+        }
+        self.take_pending();
+        self.phase = (self.phase + 1) % 100;
+        if !self.in_view_matches_present {
+            self.in_view.clone_from(&self.present_admitted);
+            self.in_view_version = self.in_view_version.wrapping_add(1);
+            self.in_view_matches_present = true;
+            self.in_view_matches_admitted = false;
+        }
+        if !self.clean.is_empty() {
+            if self.present_non_admitted.is_empty() {
+                self.clean.clear();
+            } else {
+                self.clean.remove_all(&self.present_admitted);
+            }
+        }
+        if !self.off_screen.is_empty() {
+            self.off_screen.clear();
+        }
+        for &id in &self.selected {
+            self.forced.insert(id, 2);
+        }
+        if !self.present_non_admitted.is_empty() {
+            if !self.forced.is_empty() {
+                let forced_ids: Vec<u32> = self.forced.keys().copied().collect();
+                for id in forced_ids {
+                    if !self.present_admitted.contains(id)
+                        && self.dirty(id)
+                        && self.present_buckets[(id % 100) as usize].contains(&id)
+                    {
+                        self.in_view.insert(id);
+                        self.in_view_matches_present = false;
+                    }
+                }
+            }
+            let bucket_index = self.phase as usize;
+            let len = self.present_buckets[bucket_index].len();
+            for i in 0..len {
+                let id = self.present_buckets[bucket_index][i];
+                if self.dirty(id) && !self.forced.contains_key(&id) {
+                    self.off_screen.insert(id);
+                    self.clean.insert(id);
+                }
+            }
+        }
+        self.pending = true;
         self.take_pending();
         self.presented = Some(time);
     }
@@ -465,6 +643,33 @@ impl Schedule {
         pending
     }
 
+    pub fn in_view_set(&self) -> &ProvinceSet {
+        &self.in_view
+    }
+
+    pub fn in_view_version(&self) -> u64 {
+        self.in_view_version
+    }
+
+    pub fn all_dirty(&self) -> bool {
+        self.clean.is_empty()
+    }
+
+    pub fn clean_set(&self) -> &ProvinceSet {
+        &self.clean
+    }
+
+    pub fn present_matches_bounds(&self, bounds: &BTreeMap<u32, [f32; 4]>) -> bool {
+        let key = (std::ptr::from_ref(bounds) as usize as u64)
+            ^ (bounds.len() as u64).rotate_left(32)
+            ^ 0x9e37_79b9_7f4a_7c15;
+        if self.present_for.is_some_and(|(_, _, held)| held == key) {
+            return true;
+        }
+        self.in_view_matches_admitted
+            && self.admitted.len() + self.non_admitted.len() == bounds.len()
+    }
+
     pub fn take_frame(&mut self) -> Option<(ProvinceFrame, FrameRestore)> {
         if !self.pending {
             return None;
@@ -477,9 +682,13 @@ impl Schedule {
             })
             .collect();
         self.take_pending();
-        let mut updates: Vec<_> = self.updates().collect();
-        updates.sort_unstable_by_key(|&(id, _)| id);
-        Some((ProvinceFrame { updates }, FrameRestore { spent }))
+        Some((
+            ProvinceFrame {
+                in_view: self.in_view.clone(),
+                off_screen: self.off_screen.clone(),
+            },
+            FrameRestore { spent },
+        ))
     }
 
     pub fn untake_frame(&mut self, restore: FrameRestore) {
@@ -495,6 +704,9 @@ impl Schedule {
         }
         self.clean.remove_all(&self.off_screen);
         self.in_view.clear();
+        self.in_view_version = self.in_view_version.wrapping_add(1);
+        self.in_view_matches_admitted = false;
+        self.in_view_matches_present = false;
         self.off_screen.clear();
         self.presented = None;
     }
@@ -1117,5 +1329,50 @@ mod tests {
             );
         }
         assert!(schedule.storage_slots() <= 18 * ids.len() + 36);
+    }
+
+    #[test]
+    fn interleaved_present_and_advance_frame_boxes_match_uncached_admission() {
+        let mut bounds = BTreeMap::new();
+        let mut boxes = Vec::new();
+        for id in 1..=250u32 {
+            let x = ((id % 25) as f32) * 200.0;
+            let z = ((id / 25) as f32) * 200.0;
+            let b = [x, x + 50.0, z, z + 50.0];
+            bounds.insert(id, b);
+            boxes.push((id, Some(b)));
+        }
+        let camera = Camera {
+            center: [500.0, 500.0],
+            height: 400.0,
+            map: super::super::camera::MapSize::TEST,
+            defines: super::super::camera::MapDefines::test(),
+            pose: super::super::camera::Pose::Map,
+        };
+        let viewport = [800, 600];
+        let mut cached = Schedule::default();
+        let mut oracle = Schedule::default();
+        for step in 0..120u32 {
+            if step % 15 == 0 {
+                let sel = BTreeSet::from([(step * 7) % 250 + 1, (step * 13) % 250 + 1]);
+                cached.set_selected(sel.clone());
+                oracle.set_selected(sel);
+            }
+            if step % 2 == 0 {
+                cached.advance_frame_boxes(&boxes, camera, viewport, false, 42);
+                oracle.advance_view(&bounds, bounds.keys().copied(), camera, viewport, false);
+                assert_eq!(cached.presentation_state(), oracle.presentation_state(), "advance step {step}");
+                cached.take_pending();
+                oracle.take_pending();
+            } else {
+                let time = step as f32;
+                cached.present(&bounds, camera, viewport, time);
+                let admission = Admission::new(camera, viewport);
+                oracle.advance_admitted(bounds.iter().map(|(&id, &b)| (id, admission.admits(b))), false);
+                oracle.take_pending();
+                oracle.presented = Some(time);
+                assert_eq!(cached.presentation_state(), oracle.presentation_state(), "present step {step}");
+            }
+        }
     }
 }

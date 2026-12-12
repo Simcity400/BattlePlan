@@ -8,6 +8,7 @@ use replay_data::rows::tables;
 #[test]
 fn ordinary_strict_missions_grow_on_first_and_later_publications() {
     use crate::extended::{Capacities, Captured, NavalMissionLoan, OrdinaryPart};
+    use engine_native_memory::test_memory::TestMemory;
 
     let mut owner = Captured::with_capacities(&Capacities::default());
     use_fixture_certificates(&mut owner.naval_mission_inputs);
@@ -19,14 +20,14 @@ fn ordinary_strict_missions_grow_on_first_and_later_publications() {
         force_full: true,
         fingerprints: Some(Box::new(SliceFingerprints::new())),
     };
-    for (hour, count) in [5_000, 6_000].into_iter().enumerate() {
+    for (hour, count) in [64, 128].into_iter().enumerate() {
         let world = build_world(count, true);
         let (base, state, hour) = (world.base, world.game_state, hour as i32);
         let mut parts = owner.take_ordinary_parts(&countries, base, state, hour, Ok(()), loan);
         let request = owner.take_ordinary_request(&countries, base, state, hour);
         for part in &mut parts {
             if matches!(part.part, OrdinaryPart::Navies(_)) {
-                part.part.capture(&world.slice(), base, state, hour, Ok(()));
+                part.part.capture(&TestMemory::new(&world.slice()), base, state, hour, Ok(()));
             }
         }
         loan = owner.restore_ordinary_request(request, None, parts.map(|part| (part, None)));

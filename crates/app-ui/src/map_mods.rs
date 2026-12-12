@@ -1,0 +1,96 @@
+
+use app_state::map_settings::VisualMod;
+use content_reader_layers::content::visual::InstalledMod;
+
+use crate::map_rows::Global;
+
+pub const VISUAL_MODS: &str = "Visual Mods";
+pub const SEARCH: &str = "Find A Mod";
+pub const REFRESH: &str = "Refresh";
+pub const READING: &str = "Reading…";
+pub const NO_FOLDERS: &str = "Choose your game and Paradox user folders to see installed visual mods.";
+pub const NONE_FOUND: &str = "No Installed Mods Found.";
+pub const NONE_MATCH: &str = "No Matching Installed Mods.";
+pub const GONE: &str = "No Longer Installed";
+pub const MOD_UNREADABLE: &str = "Mod Unreadable";
+
+pub fn problem_status(problem: &str) -> crate::components::Status<'_> {
+    if problem == GONE { crate::components::Status::new(crate::components::StatusTone::Warning, GONE) } else { crate::components::Status::new(crate::components::StatusTone::Warning, MOD_UNREADABLE).details(problem) }
+}
+pub const SHOW_NONE: &str = "Show No Visual Mods";
+pub const SHOW_NONE_TITLE: &str = "Show No Visual Mods?";
+pub const SHOW_NONE_ACTION: &str = "Show None";
+
+pub use app_base::ui_types::{ModFolders as Folders, Mods};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub id: String,
+    pub name: String,
+    pub problem: Option<String>,
+    pub chosen: bool,
+}
+
+pub fn rows(installed: &[InstalledMod], chosen: &[VisualMod], query: &str) -> Vec<Row> {
+    let query = query.trim().to_lowercase();
+    let is_chosen = |id: &str| chosen.iter().any(|held| held.id == id);
+    let present = installed.iter().map(|found| Row { id: found.id.clone(), name: found.name.clone(), problem: found.problem.clone(), chosen: is_chosen(&found.id) });
+    let gone = chosen.iter().filter(|held| !installed.iter().any(|found| found.id == held.id)).map(|held| Row { id: held.id.clone(), name: held.name.clone(), problem: Some(GONE.to_owned()), chosen: true });
+    present.chain(gone).filter(|row| row.name.to_lowercase().contains(&query)).collect()
+}
+
+pub fn toggled(chosen: &[VisualMod], row: &Row) -> Vec<VisualMod> {
+    if row.chosen {
+        chosen.iter().filter(|held| held.id != row.id).cloned().collect()
+    } else {
+        chosen.iter().cloned().chain(std::iter::once(VisualMod { id: row.id.clone(), name: row.name.clone() })).collect()
+    }
+}
+
+pub fn chosen(global: &Global) -> Vec<VisualMod> {
+    global.own.visual_mods.clone().unwrap_or_else(|| global.parent.visual_mods.as_deref().map(crate::map_settings::chosen_mods).unwrap_or_default())
+}
+
+pub fn count(chosen: usize) -> String {
+    if chosen == 0 { "None Enabled".to_owned() } else { format!("{chosen} Enabled") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(id: &str, name: &str, problem: Option<&str>) -> InstalledMod {
+        InstalledMod { id: id.into(), name: name.into(), recorded_id: String::new(), source: String::new(), problem: problem.map(str::to_owned) }
+    }
+
+    #[test]
+    fn installed_mods_are_searched_chosen_and_a_chosen_mod_no_longer_installed_is_listed_by_its_name() {
+        let installed = [found("mod/a.mod", "Alpha Flags", None), found("mod/b.mod", "Better Portraits", Some("Its folder is missing"))];
+        let chosen = [VisualMod { id: "mod/b.mod".into(), name: "Better Portraits".into() }, VisualMod { id: "mod/gone.mod".into(), name: "Gone Fonts".into() }];
+        let all = rows(&installed, &chosen, "");
+        assert_eq!(all.iter().map(|row| (row.name.as_str(), row.chosen, row.problem.as_deref())).collect::<Vec<_>>(), [
+            ("Alpha Flags", false, None),
+            ("Better Portraits", true, Some("Its folder is missing")),
+            ("Gone Fonts", true, Some(GONE)),
+        ]);
+        assert_eq!(rows(&installed, &chosen, " flags ").len(), 1, "the search matches names, ignoring case and spaces");
+        let on = toggled(&chosen, &all[0]);
+        assert_eq!(on.iter().map(|held| held.id.as_str()).collect::<Vec<_>>(), ["mod/b.mod", "mod/gone.mod", "mod/a.mod"]);
+        let off = toggled(&chosen, &all[2]);
+        assert_eq!(off, vec![VisualMod { id: "mod/b.mod".into(), name: "Better Portraits".into() }]);
+    }
+
+    #[test]
+    fn a_refresh_keeps_only_the_answer_it_asked_for() {
+        let folders = Folders { game: "game".into(), user: "user".into() };
+        let mut mods = Mods::default();
+        assert!(mods.wants(&folders));
+        mods.ask(folders.clone(), 1);
+        mods.ask(folders.clone(), 2);
+        mods.take(folders.clone(), 1, Ok(vec![found("mod/old.mod", "Old", None)]));
+        assert_eq!(mods, Mods::Reading { folders: folders.clone(), asked: 2 }, "an older read does not land");
+        mods.take(folders.clone(), 2, Err("Access is denied.".into()));
+        assert_eq!(mods, Mods::Failed { folders: folders.clone(), why: "Access is denied.".into() });
+        assert!(!mods.wants(&folders) && mods.wants(&Folders { game: "game".into(), user: "other".into() }));
+    }
+}

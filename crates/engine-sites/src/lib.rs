@@ -10,6 +10,7 @@ pub use engine_executable::availability::{Verified, Withheld};
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
+use engine_executable::native_values::equipment_variant::{MAX_STAT_COUNT, MAX_STRENGTH_FACTOR_NATIVE, STAT_COUNT};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Rva(pub usize);
@@ -74,6 +75,40 @@ pub fn install_file(file: &[u8], sha256: &[u8; 32], base: usize) -> Verified<&'s
 pub fn located() -> Option<&'static Located> {
     // SAFETY: only `install` stores, a leaked and never freed table.
     unsafe { LOCATED.load(Ordering::Acquire).as_ref() }
+}
+
+#[inline]
+pub fn postern_1_20_2() -> bool {
+    match located() {
+        Some(game) => game.postern_1_20_2,
+        None => SYNTHETIC_POSTERN.try_with(Cell::get).unwrap_or(false),
+    }
+}
+
+#[inline]
+pub fn after_strength(offset: usize) -> usize {
+    offset + usize::from(postern_1_20_2()) * size_of::<i64>()
+}
+
+#[inline]
+pub fn stat_count() -> usize {
+    if postern_1_20_2() { MAX_STAT_COUNT } else { STAT_COUNT }
+}
+
+#[inline]
+pub fn stat_index(native_index: usize) -> usize {
+    if !postern_1_20_2() || !(MAX_STRENGTH_FACTOR_NATIVE..MAX_STAT_COUNT).contains(&native_index) {
+        return native_index;
+    }
+    if native_index == MAX_STRENGTH_FACTOR_NATIVE { STAT_COUNT } else { native_index - 1 }
+}
+
+#[inline]
+pub fn native_stat_index(index: usize) -> usize {
+    if !postern_1_20_2() || !(MAX_STRENGTH_FACTOR_NATIVE..MAX_STAT_COUNT).contains(&index) {
+        return index;
+    }
+    if index == STAT_COUNT { MAX_STRENGTH_FACTOR_NATIVE } else { index + 1 }
 }
 
 #[inline]
@@ -244,6 +279,18 @@ pub fn name(key: Rva) -> std::borrow::Cow<'static, str> {
 thread_local! {
     static TAINT: Cell<Option<Rva>> = const { Cell::new(None) };
     static SYNTHETIC_WITHHELD: Cell<Option<Rva>> = const { Cell::new(None) };
+    static SYNTHETIC_POSTERN: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn with_postern_1_20_2<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SYNTHETIC_POSTERN.set(self.0);
+        }
+    }
+    let _restore = Restore(SYNTHETIC_POSTERN.replace(true));
+    f()
 }
 
 pub fn with_synthetic_withheld<R>(key: Rva, f: impl FnOnce() -> R) -> R {

@@ -257,7 +257,7 @@ impl Writer for RaidEnds {
     }
 
     fn version(&self) -> u32 {
-        2
+        1
     }
 
     fn tables(&self) -> &'static [Output] {

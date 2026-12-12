@@ -141,10 +141,27 @@ pub fn set_start_with_windows(enabled: bool) -> Result<(), String> {
         return write_run_value(None);
     }
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    write_run_value(Some(&RunValue::command(&run_command(&executable))))
+}
+
+fn run_command(executable: &std::path::Path) -> OsString {
     let mut command = OsString::from("\"");
     command.push(executable.as_os_str());
-    command.push("\"");
-    write_run_value(Some(&RunValue::command(&command)))
+    command.push("\" ");
+    command.push(crate::panel::STARTUP);
+    command
+}
+
+pub fn mark_start_with_windows() {
+    let Ok(executable) = std::env::current_exe() else { return };
+    let mut bare = OsString::from("\"");
+    bare.push(executable.as_os_str());
+    bare.push("\"");
+    if run_value().ok().flatten() == Some(RunValue::command(&bare))
+        && let Err(error) = write_run_value(Some(&RunValue::command(&run_command(&executable))))
+    {
+        eprintln!("Start with Windows still opens the panel at sign-in: {error}");
+    }
 }
 
 pub fn light_taskbar() -> bool {

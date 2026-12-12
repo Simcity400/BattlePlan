@@ -3,6 +3,7 @@ mod presentation_tests;
 mod stitch_barrier;
 
 use super::*;
+use engine_native_memory::{memory::CountedMemory, test_memory::TestMemory};
 
 struct NoDivisionReads;
 impl engine_native_memory::Memory for NoDivisionReads {
@@ -838,12 +839,12 @@ fn missing_and_short_original_unit_packets_refuse_every_dependent_worker() {
         let mut movement = acquisition::Job::PresentationMovement(request.take_movement());
         let mut presentation = acquisition::Job::Presentation(request);
         let acquisition::Report::Presentation(report) =
-            acquisition::run_for_test(&mut presentation, &memory)
+            acquisition::run_for_test(&mut presentation, &TestMemory::new(&memory))
         else {
             panic!("Presentation report type")
         };
         let acquisition::Report::PresentationMovement(movement_ticks) =
-            acquisition::run_for_test(&mut movement, &memory)
+            acquisition::run_for_test(&mut movement, &TestMemory::new(&memory))
         else {
             panic!("PresentationMovement report type")
         };
@@ -874,11 +875,11 @@ fn missing_and_short_original_unit_packets_refuse_every_dependent_worker() {
                 row_limit: 0,
             },
             payload: Default::default(),
-            inputs: inputs.clone(),
+            inputs: inputs,
             input_failure: None,
         });
         assert!(matches!(
-            acquisition::run_for_test(&mut intel, &memory),
+            acquisition::run_for_test(&mut intel, &TestMemory::new(&memory)),
             acquisition::Report::Intel(_)
         ));
         let acquisition::Job::Intel(intel) = intel else {
@@ -937,7 +938,7 @@ fn missing_and_short_owned_division_source_packets_refuse_final_equipment_consum
             hour,
             false,
         );
-        let report = request.capture(&NoRosterRetry(&bytes));
+        let report = request.capture(&TestMemory::new(&NoRosterRetry(&bytes)));
         frame
             .extended
             .restore_final_inputs_request(request, report, None);
@@ -974,7 +975,8 @@ fn rejected_allocating_worker_preserves_payload_without_callback_reads() {
         collector_certificates::slicing::SliceFingerprints::new(),
     ));
     let store = std::ptr::from_ref(payload.fingerprints.as_deref().unwrap());
-    let request = acquisition::Job::Relations(acquisition::RawRequest {
+    let request = acquisition::Job::Relations(acquisition::RelationsRequest {
+        workers: Default::default(),
         countries: engine_allocation::shared(Cache::try_with_capacity(1).unwrap()).unwrap(),
         context: collector_intel::intel::RelationsCopyContext {
             base: 0,
@@ -1271,14 +1273,14 @@ fn a_refused_hand_off_records_its_hour_and_returns_the_frame() {
 
 #[test]
 fn idle_parking_allocates_nothing_and_parked_eviction_keeps_priority_free_count_exact() {
-    use crate::frame_pool::STEADY;
+    use crate::frame_pool::{STEADY, STEADY_IDLE_STREAK};
     let shared =
     // SAFETY: The caller owns the session or isolated fixture state required by this constructor.
     unsafe { Shared::new(0, 0, 1) };
     assert_eq!(shared.frames.len(), STEADY);
     assert_eq!(shared.frame_priority.free_count(), STEADY);
 
-    for _ in 0..4 {
+    for _ in 0..STEADY_IDLE_STREAK {
         let mut grow_ns = u64::MAX;
         // SAFETY: This fixture owns its frame and worker state without a live attachment.
         let index = unsafe { shared.take_frame(&mut grow_ns) }.expect("steady frame");
@@ -1310,8 +1312,17 @@ fn idle_parking_allocates_nothing_and_parked_eviction_keeps_priority_free_count_
         // SAFETY: This fixture exclusively owns each taken slot.
         assert!(unsafe { shared.recycle_frame_unfreed(index) }.is_none());
     }
-    // SAFETY: This fixture exclusively owns the surplus unparked slot.
-    let evicted = unsafe { shared.recycle_frame_unfreed(held[STEADY]) };
+    let mut surplus = held[STEADY];
+    let mut evicted = None;
+    for _ in 0..=crate::frame_pool::SURPLUS_STREAK {
+        // SAFETY: This fixture exclusively owns the surplus unparked slot.
+        evicted = unsafe { shared.recycle_frame_unfreed(surplus) };
+        if evicted.is_some() {
+            break;
+        }
+        // SAFETY: This fixture owns its frame and worker state without a live attachment.
+        surplus = unsafe { shared.take_frame(&mut 0) }.expect("the returned surplus frame");
+    }
     assert!(evicted.is_some_and(|frame| frame.extended.is_parked()));
     assert_eq!(shared.frames.live(), STEADY);
     assert_eq!(shared.frames.len(), STEADY);
@@ -1397,6 +1408,7 @@ fn a_stalled_spool_never_holds_the_game_and_the_pool_returns_to_its_steady_frame
         unsafe { shared.frames.pop_decode() },
         None
     );
+    shared.idle_until_steady();
     let caught_up = shared.frames.gauge();
     assert_eq!(
         (caught_up.live, caught_up.free, caught_up.in_flight),
@@ -1415,7 +1427,7 @@ fn a_stalled_spool_never_holds_the_game_and_the_pool_returns_to_its_steady_frame
 
 #[test]
 fn a_slowed_builder_keeps_a_spare_ahead_so_the_game_thread_never_builds_a_frame() {
-    use crate::frame_pool::{AHEAD, MAX_LIVE_FRAMES, STEADY};
+    use crate::frame_pool::{MAX_LIVE_FRAMES, STEADY};
     use std::sync::mpsc;
     let shared = Arc::new(
         // SAFETY: The caller owns the session or isolated fixture state required by this constructor.
@@ -1492,6 +1504,11 @@ fn a_slowed_builder_keeps_a_spare_ahead_so_the_game_thread_never_builds_a_frame(
             build_started(STEADY);
             builder.release();
             build_finished(STEADY);
+            assert_eq!(
+                shared.unparked_frames.load(Ordering::Acquire),
+                STEADY + 1,
+                "the builder must finish the capture packs before publishing the spare"
+            );
             let ahead_hours = MAX_LIVE_FRAMES - 2;
             for at in STEADY + 1..=ahead_hours {
                 assert_eq!(
@@ -1531,7 +1548,7 @@ fn a_slowed_builder_keeps_a_spare_ahead_so_the_game_thread_never_builds_a_frame(
             let behind = shared.frames.gauge();
             assert_eq!(behind.live, MAX_LIVE_FRAMES, "{behind:?}");
             assert_eq!(behind.in_flight, held.len(), "{behind:?}");
-            assert_eq!(behind.free, AHEAD, "{behind:?}");
+            assert_eq!(behind.free, 1, "the builder released once an hour keeps one spare: {behind:?}");
             assert_eq!(
                 behind.built_ahead,
                 (ahead_hours - STEADY + 1) as u64,
@@ -1551,6 +1568,7 @@ fn a_slowed_builder_keeps_a_spare_ahead_so_the_game_thread_never_builds_a_frame(
                 // attachment.
                 unsafe { shared.recycle_frame(index) };
             }
+            shared.idle_until_steady();
             let caught_up = shared.frames.gauge();
             assert_eq!(
                 (caught_up.live, caught_up.free, caught_up.in_flight),
@@ -1889,9 +1907,7 @@ fn cadence_rotation_walks_recorded_families_once_per_24_hours() {
     use replay_data::rows::TableId;
     use replay_data::{cadence::Cadence, cadence::cadence, cadence::is_refresh};
     let recorded = |table: TableId| {
-        table
-            .last_change()
-            .present(replay_data::format::FormatVersion::CURRENT.version())
+        !table.retired()
     };
     for base in [i32::MIN, -25, -1, 0, 1, 60_820_531, i32::MAX - 23] {
         let mut refreshes = [0; replay_data::rows::TABLE_COUNT];
@@ -2067,7 +2083,6 @@ fn wars_primary_faults_preserve_native_validation_scope() {
     use collector_states::wars_test_kit as kit;
     use engine_native::{ccountry, cgame_state, crelation};
     use engine_native_memory::memory::SliceMemory;
-    use engine_native_politics::cdiplomacy_status;
     struct Fault<'a> {
         memory: SliceMemory<'a>,
         fault: std::ops::Range<usize>,
@@ -2350,7 +2365,7 @@ fn divisions_owned_success_supplies_both_live_companions_before_decode_without_e
     frame.extended.set_divisions_raw_mode(true);
     let ticks = frame
         .extended
-        .capture(&memory, 0, kit::GAME_STATE, 0, false);
+        .capture(&TestMemory::new(&memory), 0, kit::GAME_STATE, 0, false);
     for table in [TableId::DivisionMovement, TableId::DivisionStatus] {
         assert!(ticks[table.index()] > 0);
         assert_eq!(
@@ -3079,6 +3094,7 @@ fn frame_growth_refused_a_slot_segment_gives_up_without_aborting() {
         // SAFETY: This fixture owns its frame and worker state and runs without a live attachment.
         unsafe { shared.recycle_frame(index) };
     }
+    shared.idle_until_steady();
     assert_eq!(
         (shared.frames.made(), shared.frames.live()),
         (BUFFERS + 1, BUFFERS)
@@ -3377,7 +3393,7 @@ fn buffer_return_runs_on_a_small_stack() {
         .unwrap()
         .join()
         .unwrap();
-    assert_eq!(returned, BUFFERS);
+    assert_eq!(returned, BUFFERS + 1, "the surplus frame waits for its idle streak");
 }
 
 #[test]

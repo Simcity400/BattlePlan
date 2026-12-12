@@ -20,7 +20,7 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
-use eframe::wgpu;
+use wgpu;
 
 use map_display_data::landscape::{Draw, ModeLayer, Source, Style};
 use super::map_mode::POLITICAL;
@@ -135,8 +135,8 @@ pub fn check_device(device: &wgpu::Device) -> io::Result<()> {
     Ok(())
 }
 
-#[derive(Default)]
-pub struct Cache(Mutex<Vec<(wgpu::Device, Weak<Static>)>>);
+#[derive(Clone, Default)]
+pub struct Cache(Arc<Mutex<Vec<(wgpu::Device, Weak<Static>)>>>);
 
 pub struct Inputs<'a> {
     pub map: ProvinceMap<'a>,
@@ -647,9 +647,14 @@ impl View {
                     .as_ref()
                     .filter(|state| self.base.claim(state))
                     .cloned();
+                let spare_filled = self
+                    .spare
+                    .as_ref()
+                    .is_some_and(|state| state.lock().gpu.initialized);
                 match own
-                    .or_else(|| self.spare.take())
+                    .or_else(|| spare_filled.then(|| self.spare.take()).flatten())
                     .or_else(|| self.base.recycle())
+                    .or_else(|| self.spare.take())
                 {
                     Some(state) => state,
                     None => self.base.state(device, queue)?,
@@ -675,9 +680,13 @@ impl View {
                 fill.channels = channels;
             }
             let held = holders(channels);
-            let empty = vec![0; fill.mode.mapping.len()];
             let field = self.base.field;
             let blank = |_| [0; 3];
+            let need_empty = (!channels.contains(&Source::Country) && held.contains(&Held::Country))
+                || (regions.mode.as_ref().and_then(|draw| draw.layer.as_ref()).is_none()
+                    || !channels.contains(&Source::Mode))
+                    && (!fill.mode.initialized || held.contains(&Held::Mode));
+            let empty = if need_empty { vec![0; fill.mode.mapping.len()] } else { Vec::new() };
             let empty_layer = Layer::new(gradient::LayerKind::Country, &empty, &blank, &field);
             {
                 let _span = span("political_country");
@@ -704,7 +713,10 @@ impl View {
                     Some(layer) if channels.contains(&Source::Mode) => {
                         fill.mode.update_mode(device, queue, layer)?
                     }
-                    _ => fill.mode.update(device, queue, &empty_layer)?,
+                    _ if !fill.mode.initialized || held.contains(&Held::Mode) => {
+                        fill.mode.update(device, queue, &empty_layer)?
+                    }
+                    _ => {}
                 }
             }
             let naval_span = span("political_naval");
@@ -712,50 +724,60 @@ impl View {
                 .mode
                 .as_ref()
                 .and_then(|draw| draw.strategic.as_ref());
-            let selected_style = |key| {
-                self.strategic_styles
-                    .get(&key)
-                    .or_else(|| mode.and_then(|mode| mode.styles.get(&key)))
-            };
-            let navy = |key| {
-                selected_style(key).map_or(self.base.field.navy_neutral, |s| {
-                    [s.color[0], s.color[1], s.color[2]]
-                })
-            };
-            let attributes = |id| {
-                if mode.is_some_and(|mode| !mode.naval_fx) {
-                    return map_display_data::landscape::Attributes::default();
+            let naval_unchanged = fill.naval.initialized
+                && mode.is_none()
+                && self.strategic_styles.is_empty()
+                && fill.strategic_styles.is_empty()
+                && fill.shown.as_ref().is_some_and(|prev| {
+                    prev.mode.as_ref().and_then(|draw| draw.strategic.as_ref()).is_none()
+                        && prev.strategic_attributes == regions.strategic_attributes
+                });
+            if !naval_unchanged {
+                let selected_style = |key| {
+                    self.strategic_styles
+                        .get(&key)
+                        .or_else(|| mode.and_then(|mode| mode.styles.get(&key)))
+                };
+                let navy = |key| {
+                    selected_style(key).map_or(self.base.field.navy_neutral, |s| {
+                        [s.color[0], s.color[1], s.color[2]]
+                    })
+                };
+                let attributes = |id| {
+                    if mode.is_some_and(|mode| !mode.naval_fx) {
+                        return map_display_data::landscape::Attributes::default();
+                    }
+                    regions
+                        .strategic_attributes
+                        .get(&id)
+                        .copied()
+                        .unwrap_or_default()
+                };
+                let style = |key| {
+                    let value = selected_style(key);
+                    gradient::RegionStyle {
+                        alpha: value.map_or(0, |s| s.color[3]),
+                        pulse: value.is_some_and(|s| s.pulse),
+                        fill: value.map_or(1.0, |s| s.fill),
+                        thickness: None,
+                    }
+                };
+                let mut layer = Layer::new(
+                    gradient::LayerKind::Fixed(self.base.field.strategic_thickness),
+                    mode.map_or(self.base.strategic_keys.as_slice(), |mode| {
+                        mode.region_of.as_slice()
+                    }),
+                    &navy,
+                    &self.base.field,
+                );
+                layer.region_opacity = 0;
+                layer.no_region_color = self.base.field.navy_neutral;
+                layer.region_attributes = Some(&attributes);
+                if mode.is_some() || !self.strategic_styles.is_empty() {
+                    layer.region_style = Some(&style);
                 }
-                regions
-                    .strategic_attributes
-                    .get(&id)
-                    .copied()
-                    .unwrap_or_default()
-            };
-            let style = |key| {
-                let value = selected_style(key);
-                gradient::RegionStyle {
-                    alpha: value.map_or(0, |s| s.color[3]),
-                    pulse: value.is_some_and(|s| s.pulse),
-                    fill: value.map_or(1.0, |s| s.fill),
-                    thickness: None,
-                }
-            };
-            let mut layer = Layer::new(
-                gradient::LayerKind::Fixed(self.base.field.strategic_thickness),
-                mode.map_or(self.base.strategic_keys.as_slice(), |mode| {
-                    mode.region_of.as_slice()
-                }),
-                &navy,
-                &self.base.field,
-            );
-            layer.region_opacity = 0;
-            layer.no_region_color = self.base.field.navy_neutral;
-            layer.region_attributes = Some(&attributes);
-            if mode.is_some() || !self.strategic_styles.is_empty() {
-                layer.region_style = Some(&style);
+                fill.naval.update(device, queue, &layer)?;
             }
-            fill.naval.update(device, queue, &layer)?;
             drop(naval_span);
             fill.strategic_styles = Arc::clone(&self.strategic_styles);
             fill.shown = Some(Arc::clone(regions));
@@ -871,6 +893,7 @@ struct Kernel {
     pipelines: [wgpu::ComputePipeline; 6],
     outputs_layout: wgpu::BindGroupLayout,
     texture_pipelines: [wgpu::ComputePipeline; 3],
+    seeded_texture_pipelines: [wgpu::ComputePipeline; 3],
     restore_seed: wgpu::ComputePipeline,
 }
 
@@ -954,12 +977,15 @@ impl Kernel {
             })
         };
         let texture_pipelines = ["field_top", "field_bottom", "field_both"].map(texture_pipeline);
+        let seeded_texture_pipelines =
+            ["field_top_seeded", "field_bottom_seeded", "field_both_seeded"].map(texture_pipeline);
         let restore_seed = texture_pipeline("restore_seed");
         Self {
             layout,
             pipelines,
             outputs_layout,
             texture_pipelines,
+            seeded_texture_pipelines,
             restore_seed,
         }
     }
@@ -997,6 +1023,8 @@ pub struct PoliticalGpu {
     alpha_slots: usize,
     cells: wgpu::Buffer,
     scratch: Arc<Scratch>,
+    seed_output: Option<wgpu::Buffer>,
+    seeded_fast: bool,
     dirty_buffer: wgpu::Buffer,
     indirect: wgpu::Buffer,
     dirty: Vec<bool>,
@@ -1081,6 +1109,7 @@ impl PoliticalGpu {
             &[0; 12],
             wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
         )?;
+        let seed_output = self.scratch.output.clone();
         let group = bind(
             device,
             &self.kernel.layout,
@@ -1092,7 +1121,7 @@ impl PoliticalGpu {
                 &alpha_buffer,
                 &cells,
                 &scratch.distances,
-                &scratch.output,
+                &seed_output,
                 &dirty_buffer,
             ],
         );
@@ -1122,6 +1151,8 @@ impl PoliticalGpu {
             alpha_slots: self.alpha_slots,
             cells,
             scratch,
+            seed_output: Some(seed_output),
+            seeded_fast: false,
             dirty_buffer,
             indirect,
             dirty: vec![false; self.dirty.len()],
@@ -1340,6 +1371,8 @@ impl PoliticalGpu {
             alpha_slots: 0,
             cells,
             scratch,
+            seed_output: None,
+            seeded_fast: false,
             dirty_buffer,
             indirect,
             dirty: vec![false; cell_count],
@@ -1393,6 +1426,7 @@ impl PoliticalGpu {
 
     pub fn refill(&mut self) {
         self.initialized = false;
+        self.seeded_fast = false;
     }
 
     pub fn update_regions(
@@ -1409,6 +1443,42 @@ impl PoliticalGpu {
             &color,
             &field,
         );
+        if self.initialized
+            && self.field == field
+            && self.kind == gradient::LayerKind::Country
+            && self.params.opacity == u32::from(layer.region_opacity)
+            && self.params.no_color == rgb(layer.no_region_color)
+            && regions.country_of.len() >= self.mapping.len()
+        {
+            let mut changed_provs = Vec::new();
+            let mut too_many = false;
+            for (province, (&old, &new)) in self
+                .source_keys
+                .iter()
+                .zip(regions.country_of.iter())
+                .enumerate()
+            {
+                if old != new {
+                    changed_provs.push(province);
+                    if changed_provs.len() > 512 {
+                        too_many = true;
+                        break;
+                    }
+                }
+            }
+            if !too_many {
+                let mut changed_keys = Vec::new();
+                for (&key, &slot) in &self.keys {
+                    if slot != 0 && rgb(regions.country_color(key)) != self.regions[slot].color {
+                        changed_keys.push(key);
+                    }
+                }
+                if changed_provs.is_empty() && changed_keys.is_empty() {
+                    return Ok(());
+                }
+                return self.update_changed(device, queue, &layer, &changed_provs, &changed_keys);
+            }
+        }
         self.update(device, queue, &layer)
     }
 
@@ -1562,17 +1632,27 @@ impl PoliticalGpu {
             let t = f32::from_bits(bits.0);
             let field = FieldDefines { center: f32::from_bits(bits.1), ..*layer.field };
             let reach = gradient::field_reach(t, &field);
-            for (d2, a) in self.alpha[slot * self.alpha_stride..(slot + 1) * self.alpha_stride]
-                .iter_mut()
-                .enumerate()
-            {
+            let slice = &mut self.alpha[slot * self.alpha_stride..(slot + 1) * self.alpha_stride];
+            let limit = if reach >= 0.0 {
+                ((reach * reach).floor() as usize + 1).min(self.alpha_stride)
+            } else {
+                0
+            };
+            let mut filled_to = limit;
+            for (d2, a) in slice[..limit].iter_mut().enumerate() {
                 let d = (d2 as f32).sqrt();
-                *a = if d <= reach {
+                let val = if d <= reach {
                     gradient::field_alpha(d, t, field.center)
                 } else {
                     0
                 };
+                *a = val;
+                if d > field.center && val == 0 {
+                    filled_to = d2 + 1;
+                    break;
+                }
             }
+            slice[filled_to..].fill(0);
             self.alpha_keys.insert(bits, slot);
             alpha_changes.push(slot);
         }
@@ -1610,13 +1690,15 @@ impl PoliticalGpu {
         for &slot in self.keys.values().filter(|&&slot| slot != 0) {
             *self.alpha_users.entry(self.thickness[slot]).or_default() += 1;
         }
-        let halo = self.halo();
-        for &province in &changed {
-            self.mark(province, halo);
-        }
-        for province in 0..self.mapping.len() {
-            if affected[self.mapping[province] as usize] {
-                self.mark(province, 1);
+        if self.initialized && !self.pending {
+            let halo = self.halo();
+            for &province in &changed {
+                self.mark(province, halo);
+            }
+            for province in 0..self.mapping.len() {
+                if affected[self.mapping[province] as usize] {
+                    self.mark(province, 1);
+                }
             }
         }
         let rw = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
@@ -1671,7 +1753,7 @@ impl PoliticalGpu {
                     &self.alpha_buffer,
                     &self.cells,
                     &self.scratch.distances,
-                    &self.scratch.output,
+                    self.seed_output.as_ref().unwrap_or(&self.scratch.output),
                     &self.dirty_buffer,
                 ],
             );
@@ -1692,6 +1774,14 @@ impl PoliticalGpu {
         self.dispatched_cells = dirty.len();
         self.params.count = dirty.len() as u32;
         self.pending = !dirty.is_empty();
+        self.seeded_fast = self.seed_output.is_some()
+            && self.initialized
+            && same_membership
+            && layer.region_style.is_none()
+            && layer.no_region_color == self.field.navy_neutral
+            && self.regions.iter().skip(1).all(|r| {
+                r.color == self.params.no_color && r.fx == 0 && r.fill == 1.0_f32.to_bits()
+            });
         if self.pending {
             shader_pipeline::gpu::stats::write_buffer(&queue, &self.dirty_buffer, 0, bytemuck::cast_slice(&dirty));
             shader_pipeline::gpu::stats::write_buffer(&queue, &self.uniform, 0, bytemuck::bytes_of(&self.params));
@@ -1738,8 +1828,10 @@ impl PoliticalGpu {
             }
             self.marked.clear();
         }
+        let storage = device.limits().max_storage_buffer_binding_size;
         let mut touched = keys.to_vec();
         let mut changed = Vec::new();
+        let mut grow_regions = false;
         for &province in provinces {
             if province >= self.mapping.len() {
                 continue;
@@ -1757,13 +1849,18 @@ impl PoliticalGpu {
                             self.thickness[slot] = (u32::MAX, u32::MAX);
                             slot
                         }
-                        None if self.regions.len() < self.capacity => {
+                        None => {
+                            if (self.regions.len() as u64 + 1) * REGION_BYTES > storage {
+                                return Err(unsupported("political regions exceed storage limit"));
+                            }
                             self.regions.push(Region::default());
                             self.areas.push(0);
                             self.thickness.push((u32::MAX, u32::MAX));
+                            if self.regions.len() > self.capacity {
+                                grow_regions = true;
+                            }
                             self.regions.len() - 1
                         }
-                        None => return self.refill_update(device, queue, layer),
                     };
                     self.keys.insert(key, slot);
                     slot
@@ -1787,8 +1884,12 @@ impl PoliticalGpu {
         touched.sort_unstable();
         touched.dedup();
         let (mut affected, mut region_changes, mut alpha_changes) = (Vec::new(), Vec::new(), Vec::new());
+        let mut grow_alpha = false;
         for key in touched {
             let Some(&slot) = self.keys.get(&key).filter(|_| key != 0) else { continue };
+            let prev_region = self.regions[slot];
+            let old = self.thickness[slot];
+            let had_prev = old != (u32::MAX, u32::MAX);
             let t = layer.thickness(key, self.areas[slot]);
             let field = FieldDefines { center: layer.center(key), ..*layer.field };
             let shape = (t.to_bits(), field.center.to_bits());
@@ -1797,12 +1898,18 @@ impl PoliticalGpu {
                 None => {
                     let slot = match self.alpha_free.pop() {
                         Some(slot) => slot,
-                        None if ((self.alpha_slots + 1) * self.alpha_stride) as u64 <= self.alpha_buffer.size() => {
+                        None => {
+                            let next_bytes = ((self.alpha_slots + 1) * self.alpha_stride) as u64;
+                            if next_bytes > storage {
+                                return Err(unsupported("political exact alpha exceeds storage limit"));
+                            }
                             self.alpha_slots += 1;
                             self.alpha.resize(self.alpha_slots * self.alpha_stride, 0);
+                            if next_bytes > self.alpha_buffer.size() {
+                                grow_alpha = true;
+                            }
                             self.alpha_slots - 1
                         }
-                        None => return self.refill_update(device, queue, layer),
                     };
                     let reach = gradient::field_reach(t, &field);
                     for (d2, a) in self.alpha[slot * self.alpha_stride..(slot + 1) * self.alpha_stride].iter_mut().enumerate() {
@@ -1824,7 +1931,19 @@ impl PoliticalGpu {
                 fx,
                 fill,
             };
-            let old = self.thickness[slot];
+            let same_output = had_prev
+                && prev_region.color == region.color
+                && prev_region.radius == region.radius
+                && prev_region.attributes == region.attributes
+                && prev_region.fx == region.fx
+                && prev_region.fill == region.fill
+                && prev_region.alpha_count == region.alpha_count
+                && (prev_region.alpha_offset == region.alpha_offset || {
+                    let a = prev_region.alpha_offset as usize * 4;
+                    let b = region.alpha_offset as usize * 4;
+                    let len = region.alpha_count as usize;
+                    self.alpha.get(a..a + len) == self.alpha.get(b..b + len)
+                });
             if old != shape {
                 *self.alpha_users.entry(shape).or_default() += 1;
                 if let Some(users) = self.alpha_users.get_mut(&old) {
@@ -1837,11 +1956,15 @@ impl PoliticalGpu {
                     }
                 }
             }
-            if self.regions[slot] != region || old != shape {
+            if prev_region != region || old != shape {
                 self.regions[slot] = region;
                 self.thickness[slot] = shape;
-                affected.push(slot);
-                region_changes.push(slot);
+                if !same_output {
+                    affected.push(slot);
+                }
+                if prev_region != region {
+                    region_changes.push(slot);
+                }
             }
         }
         let halo = self.halo();
@@ -1854,26 +1977,76 @@ impl PoliticalGpu {
                 self.mark(province, 1);
             }
         }
-        for slot in region_changes {
-            shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, slot as u64 * REGION_BYTES, bytemuck::bytes_of(&self.regions[slot]));
+        let rw = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        let mut rebind = false;
+        if grow_regions {
+            self.capacity = self
+                .regions
+                .len()
+                .max((self.capacity * 2).min((storage / REGION_BYTES) as usize));
+            self.region_buffer = zero_buffer(
+                device,
+                "political regions",
+                self.capacity as u64 * REGION_BYTES,
+                rw,
+            )?;
+            shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
+            rebind = true;
+        } else {
+            for slot in region_changes {
+                shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, slot as u64 * REGION_BYTES, bytemuck::bytes_of(&self.regions[slot]));
+            }
         }
-        for slot in alpha_changes {
-            shader_pipeline::gpu::stats::write_buffer(
-                queue,
-                &self.alpha_buffer,
-                (slot * self.alpha_stride) as u64,
-                &self.alpha[slot * self.alpha_stride..(slot + 1) * self.alpha_stride],
+        if grow_alpha {
+            let stride = self.alpha_stride as u64;
+            let size = (self.alpha.len() as u64)
+                .max((self.alpha_buffer.size() * 2).min(storage / stride * stride));
+            self.alpha_buffer = zero_buffer(device, "political exact alpha", size, rw)?;
+            shader_pipeline::gpu::stats::write_buffer(queue, &self.alpha_buffer, 0, &self.alpha);
+            rebind = true;
+        } else {
+            for slot in alpha_changes {
+                shader_pipeline::gpu::stats::write_buffer(
+                    queue,
+                    &self.alpha_buffer,
+                    (slot * self.alpha_stride) as u64,
+                    &self.alpha[slot * self.alpha_stride..(slot + 1) * self.alpha_stride],
+                );
+            }
+        }
+        if rebind {
+            self.group = bind(
+                device,
+                &self.kernel.layout,
+                [
+                    &self.uniform,
+                    &self.ids,
+                    &self.mapping_buffer,
+                    &self.region_buffer,
+                    &self.alpha_buffer,
+                    &self.cells,
+                    &self.scratch.distances,
+                    self.seed_output.as_ref().unwrap_or(&self.scratch.output),
+                    &self.dirty_buffer,
+                ],
             );
         }
         changed.sort_unstable();
         for range in runs(&changed) {
             shader_pipeline::gpu::stats::write_buffer(queue, &self.mapping_buffer, (range.start * 4) as u64, bytemuck::cast_slice(&self.mapping[range]));
         }
-        let _ = device;
         self.marked.sort_unstable();
         self.dispatched_cells = self.marked.len();
         self.params.count = self.marked.len() as u32;
         self.pending = !self.marked.is_empty();
+        self.seeded_fast = self.seed_output.is_some()
+            && self.initialized
+            && changed.is_empty()
+            && layer.region_style.is_none()
+            && layer.no_region_color == self.field.navy_neutral
+            && self.regions.iter().skip(1).all(|r| {
+                r.color == self.params.no_color && r.fx == 0 && r.fill == 1.0_f32.to_bits()
+            });
         if self.pending {
             shader_pipeline::gpu::stats::write_buffer(queue, &self.dirty_buffer, 0, bytemuck::cast_slice(&self.marked));
             shader_pipeline::gpu::stats::write_buffer(queue, &self.uniform, 0, bytemuck::bytes_of(&self.params));
@@ -1881,14 +2054,6 @@ impl PoliticalGpu {
             shader_pipeline::gpu::stats::write_buffer(queue, &self.indirect, 0, bytemuck::cast_slice(&[x, self.params.count.div_ceil(x), 1]));
         }
         Ok(())
-    }
-
-    fn refill_update(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, layer: &Layer<'_>) -> io::Result<()> {
-        shader_pipeline::gpu::stats::write_buffer(queue, &self.mapping_buffer, 0, bytemuck::cast_slice(&self.mapping));
-        shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
-        shader_pipeline::gpu::stats::write_buffer(queue, &self.alpha_buffer, 0, &self.alpha);
-        self.refill();
-        self.update(device, queue, layer)
     }
 
     #[cfg(test)]
@@ -1997,17 +2162,29 @@ impl PoliticalGpu {
                     );
                 }
             };
-            dispatch(0, true);
-            dispatch(1, false);
-            for step in 0..self.params.distance_cap - 1 {
-                dispatch(if step % 2 == 0 { 2 } else { 3 }, false);
+            let seeded_tex = self.seeded_fast && matches!(output, FieldOutput::Textures(..));
+            let needs_distance = !seeded_tex
+                || self.regions.iter().any(|r| (r.attributes & (1 << 24)) != 0);
+            if !seeded_tex {
+                dispatch(0, true);
+            }
+            if needs_distance {
+                dispatch(1, false);
+                for step in 0..self.params.distance_cap - 1 {
+                    dispatch(if step % 2 == 0 { 2 } else { 3 }, false);
+                }
             }
             match output {
                 FieldOutput::Buffer => dispatch(4, true),
                 FieldOutput::Seed => dispatch(5, true),
                 FieldOutput::Textures(group, layer) => {
                     shader_pipeline::gpu::stats::pipeline();
-                    pass.set_pipeline(&self.kernel.texture_pipelines[layer]);
+                    let pipeline = if seeded_tex {
+                        &self.kernel.seeded_texture_pipelines[layer]
+                    } else {
+                        &self.kernel.texture_pipelines[layer]
+                    };
+                    pass.set_pipeline(pipeline);
                     shader_pipeline::gpu::stats::bind();
                     pass.set_bind_group(1, group, &[]);
                     pass.dispatch_workgroups_indirect(&self.indirect, 0);

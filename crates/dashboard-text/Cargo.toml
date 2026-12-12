@@ -10,10 +10,9 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["replay-frame/test-support", "dashboard-core/test-support", "content-reader-abilities/test-support", "content-reader-image/test-support", "content-reader-layers/test-support", "content-reader-script/test-support", "content-reader-country-names/test-support", "content-reader-division-names/test-support", "content-reader-equipment-graphics/test-support", "content-reader-events/test-support", "content-reader-focus/test-support", "content-reader-gfx/test-support", "content-reader-image/test-support", "content-reader-localisation/test-support", "content-reader-raids/test-support", "content-reader-regions/test-support", "content-reader-scripted-localisation/test-support", "content-reader-settings/test-support", "content-reader-state-categories/test-support", "content-reader-states/test-support", "content-reader-wargoals/test-support"]
+test-support = ["replay-frame/test-support", "dashboard-core/test-support", "content-reader-image/test-support", "content-reader-layers/test-support", "content-reader-script/test-support", "content-reader-division-names/test-support", "content-reader-equipment-graphics/test-support", "content-reader-events/test-support", "content-reader-gfx/test-support", "content-reader-image/test-support", "content-reader-localisation/test-support", "content-reader-regions/test-support", "content-reader-scripted-localisation/test-support", "content-reader-settings/test-support", "content-reader-states/test-support", "content-reader-wargoals/test-support"]
 
 [dependencies]
-dashboard-query.workspace = true
 engine-native-parts.workspace = true
 engine-native-air.workspace = true
 content-reader-defines.workspace = true
@@ -25,29 +24,24 @@ content-reader-military.workspace = true
 content-reader-parser.workspace = true
 content-reader-politics.workspace = true
 content-reader-script.workspace = true
-replay.workspace = true
-replay-recording.workspace = true
-game-model.workspace = true
+platform.workspace = true
+game-base.workspace = true
 engine-allocation.workspace = true
 engine-executable.workspace = true
 engine-native.workspace = true
 engine-power-balance.workspace = true
 engine-projects.workspace = true
 engine-research.workspace = true
-content-reader-abilities.workspace = true
 content-reader-country-names.workspace = true
 content-reader-division-names.workspace = true
 content-reader-equipment-graphics.workspace = true
 content-reader-events.workspace = true
-content-reader-focus.workspace = true
 content-reader-gfx.workspace = true
 content-reader-image.workspace = true
 content-reader-localisation.workspace = true
-content-reader-raids.workspace = true
 content-reader-regions.workspace = true
 content-reader-scripted-localisation.workspace = true
 content-reader-settings.workspace = true
-content-reader-state-categories.workspace = true
 content-reader-states.workspace = true
 content-reader-wargoals.workspace = true
 replay-data.workspace = true
@@ -57,7 +51,6 @@ job-priority.workspace = true
 base64 = "0.22.1"
 blake3.workspace = true
 dashboard-core.workspace = true
-content-reader-save.workspace = true
 png.workspace = true
 replay-spool.workspace = true
 serde = { workspace = true, features = ["derive", "rc"] }
@@ -72,27 +65,20 @@ content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-key-names = { workspace = true, features = ["test-support"] }
 content-reader-layers = { workspace = true, features = ["test-support"] }
 content-reader-script = { workspace = true, features = ["test-support"] }
-replay = { workspace = true, features = ["test-support"] }
-replay-capture-spool.workspace = true
 engine-heap.workspace = true
-content-reader-abilities = { workspace = true, features = ["test-support"] }
-content-reader-country-names = { workspace = true, features = ["test-support"] }
+content-reader-country-names = { workspace = true }
 content-reader-division-names = { workspace = true, features = ["test-support"] }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
 content-reader-events = { workspace = true, features = ["test-support"] }
-content-reader-focus = { workspace = true, features = ["test-support"] }
 content-reader-gfx = { workspace = true, features = ["test-support"] }
 content-reader-image = { workspace = true, features = ["test-support"] }
 content-reader-localisation = { workspace = true, features = ["test-support"] }
-content-reader-raids = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
 content-reader-scripted-localisation = { workspace = true, features = ["test-support"] }
 content-reader-settings = { workspace = true, features = ["test-support"] }
-content-reader-state-categories = { workspace = true, features = ["test-support"] }
 content-reader-states = { workspace = true, features = ["test-support"] }
 content-reader-wargoals = { workspace = true, features = ["test-support"] }
 dashboard-core = { workspace = true, features = ["test-support"] }
-recorder-derive = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true
@@ -100,28 +86,42 @@ workspace = true
 # Generated by tools/check-feature-unification.py --fix (do not edit): the features
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
-[target.'cfg(all())'.dev-dependencies]
+[target.'cfg(all(windows))'.dev-dependencies]
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
-content-reader-province-area = { workspace = true, features = ["test-support"] }
 dashboard-text = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
-replay = { workspace = true, features = ["default", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
-replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-bitflags-2 = { workspace = true }
-unify-indexmap = { workspace = true }
+unify-either = { workspace = true }
+unify-getrandom = { workspace = true }
 unify-log = { workspace = true }
-unify-num-traits = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-smallvec = { workspace = true }
-unify-uuid = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-wgpu = { workspace = true }
-unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
 unify-windows-core = { workspace = true }
+
+[target.'cfg(all(target_os = "linux"))'.dev-dependencies]
+content-reader-map = { workspace = true, features = ["test-support"] }
+content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
+content-reader-politics = { workspace = true, features = ["test-support"] }
+dashboard-text = { workspace = true, features = ["test-support"] }
+engine-native-land = { workspace = true, features = ["test-support"] }
+replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
+replay-derive = { workspace = true, features = ["test-support"] }
+replay-identity = { workspace = true, features = ["test-support"] }
+shader-pipeline = { workspace = true, features = ["test-support"] }
+test-unify = { workspace = true }
+unify-either = { workspace = true }
+unify-getrandom = { workspace = true }
+unify-log = { workspace = true }
+unify-smallvec = { workspace = true }
+unify-thiserror = { workspace = true }
+unify-uuid-linux = { workspace = true }
+unify-wgpu = { workspace = true }

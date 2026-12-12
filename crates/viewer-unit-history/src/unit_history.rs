@@ -215,6 +215,39 @@ struct Frame {
     steady: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct CandidateCap {
+    allowance: usize,
+    remaining: usize,
+    admitted: usize,
+    completed: usize,
+    carried: usize,
+    exhausted: bool,
+}
+
+impl CandidateCap {
+    fn new(allowance: usize) -> Self {
+        Self {
+            allowance,
+            remaining: allowance,
+            admitted: 0,
+            completed: 0,
+            carried: 0,
+            exhausted: false,
+        }
+    }
+
+    fn stats(self) -> viewer_runtime::frame_budget::ActorTurnStats {
+        viewer_runtime::frame_budget::ActorTurnStats {
+            allowance: self.allowance,
+            admitted: self.admitted,
+            completed: self.completed,
+            carried: self.carried,
+            exhausted: self.exhausted,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Province {
     shown: [bool; 2],
@@ -229,6 +262,7 @@ struct Province {
 }
 
 impl Province {
+    #[expect(clippy::too_many_arguments, reason = "province targets, naval formations, frame state, epoch, mesh budget, fixed candidate cap, and land creation queue")]
     fn visit<'a>(
         &mut self,
         targets: Option<&BTreeMap<Slot, Parts>>,
@@ -236,6 +270,7 @@ impl Province {
         frame: Frame,
         epoch: &mut u32,
         budget: &mut Budget,
+        mut cap: Option<&mut CandidateCap>,
         mut queue: impl FnMut(Slot, bool),
     ) {
         let placed = |slot: &Slot| {
@@ -250,9 +285,26 @@ impl Province {
             let allowance = budget.remaining();
             if allowance == 0 && budget.holding() {
                 let owed = self.lands.iter().filter(|(_, slot)| !self.entities.contains_key(slot)).count();
+                if owed > 0 {
+                    whole = false;
+                }
                 budget.hold(owed);
+                if let Some(cap) = cap.as_deref_mut() {
+                    cap.carried += owed;
+                }
             }
-            if allowance != 0 {
+            if allowance != 0 && cap.as_deref().is_some_and(|cap| cap.remaining == 0) {
+                let owed = self.lands.iter().filter(|(_, slot)| !self.entities.contains_key(slot)).count();
+                if owed > 0 {
+                    whole = false;
+                }
+                budget.cut();
+                budget.hold(owed);
+                if let Some(cap) = cap.as_deref_mut() {
+                    cap.exhausted = true;
+                    cap.carried += owed;
+                }
+            } else if allowance != 0 {
                 self.land_passes += 1;
                 let lands = Arc::clone(&self.lands);
                 let mut queued = 0;
@@ -264,6 +316,26 @@ impl Province {
                         whole = false;
                         cut = step;
                         break;
+                    }
+                    if let Some(cap) = cap.as_deref_mut() {
+                        if cap.remaining == 0 {
+                            whole = false;
+                            cut = step;
+                            self.land_cursor = order;
+                            cap.exhausted = true;
+                            budget.cut();
+                            let owed = (step..lands.len())
+                                .filter(|&rest| {
+                                    let (_, slot) = lands[(start + rest) % lands.len()];
+                                    !self.entities.contains_key(&slot)
+                                })
+                                .count();
+                            budget.hold(owed);
+                            cap.carried += owed;
+                            break;
+                        }
+                        cap.remaining -= 1;
+                        cap.admitted += 1;
                     }
                     self.land_cursor = order;
                     let visits = *self.land_visits.entry(slot).or_insert(self.land_passes - 1);
@@ -336,6 +408,18 @@ impl Province {
                     if index != 0 {
                         entity.parts.remove(&index);
                     }
+                    if let Some(cap) = cap.as_deref_mut() {
+                        if cap.remaining == 0 {
+                            cap.exhausted = true;
+                            cap.carried += 1;
+                            budget.cut();
+                            budget.hold(1);
+                            held = true;
+                            continue;
+                        }
+                        cap.remaining -= 1;
+                        cap.admitted += 1;
+                    }
                     if !budget.take() {
                         held = true;
                         continue;
@@ -343,6 +427,9 @@ impl Province {
                     entity
                         .parts
                         .insert(index, Part::new(target, epoch, frame.steady));
+                    if let Some(cap) = cap.as_deref_mut() {
+                        cap.completed += 1;
+                    }
                 } else if let Some(part) = entity.parts.get_mut(&index) {
                     part.target = target;
                 }
@@ -493,7 +580,7 @@ impl Province {
         steady: bool,
         epoch: &mut u32,
         budget: &mut Budget,
-    ) {
+    ) -> bool {
         let changed = self.entities.get(&slot).is_none_or(|entity| {
             entity.parts.len() != parts.len()
                 || parts.iter().any(|(index, target)| {
@@ -504,7 +591,7 @@ impl Province {
                 })
         });
         if !changed {
-            return;
+            return false;
         }
         budget.charge();
         viewer_runtime::view_record::add("unit models", "history_created", 1);
@@ -520,6 +607,7 @@ impl Province {
                     .collect(),
             },
         );
+        true
     }
 
     fn leave(&mut self, steady: bool) {
@@ -552,6 +640,7 @@ fn judge_idle(
                 frame,
                 &mut incarnation,
                 &mut spent,
+                None,
                 |_, _| queued += 1,
             );
             eager.finalize_shown(frame, &spent);
@@ -684,6 +773,8 @@ pub struct History {
     raids: Vec<(usize, ModelInstance)>,
     raid_epoch: u32,
     land_stamp: u64,
+    fixed_province_cursor: u32,
+    any_shown: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -905,8 +996,10 @@ impl History {
     pub fn reset(&mut self, provinces: Option<&BTreeSet<u32>>) {
         self.land_changed();
         (self.held_slots, self.held_walks, self.unbudgeted) = (0, 0, true);
+        self.fixed_province_cursor = 0;
         if provinces.is_none() {
             self.scaling_figures = false;
+            self.any_shown = false;
         }
         self.naval.reset(provinces);
         self.combats.reset(provinces);
@@ -1012,35 +1105,79 @@ impl History {
         frame: Option<&ProvinceFrame>,
     ) -> FrameModels {
         let _update_span = viewer_runtime::profiling::span("step_update_models");
-        let admission = std::cell::LazyCell::new(|| Admission::new(camera, viewport));
+        let province_admission = std::cell::LazyCell::new(|| Admission::new(camera, viewport));
         let bounds = Arc::clone(&self.bounds);
         let building_time = self.building_time.take().unwrap_or(time);
         let mut buildings = buildings.frame(camera, viewport, building_time, buildings_enabled, self.steady);
         use viewer_runtime::frame_budget;
-        let deadline = frame_budget::deadline(frame_budget::Mark::Actors);
-        if let (Some(spent), Some(room)) = (frame_budget::spent(), frame_budget::room(frame_budget::Mark::Actors)) {
+        let admission = frame_budget::actors_admission();
+        if matches!(admission, Some(frame_budget::ActorsAdmission::Deadline(_)))
+            && let (Some(spent), Some(room)) = (frame_budget::spent(), frame_budget::room(frame_budget::Mark::Actors))
+        {
             viewer_runtime::view_record::add("unit models", "budget_spent_us", spent.as_micros() as u64);
             viewer_runtime::view_record::add("unit models", "budget_room_us", room.as_micros() as u64);
         }
         let mut budget = Budget::new(limit, self.steady);
-        let placed = self.step_with_frame(
-            time,
-            gates,
-            [gates.units(camera.height), gates.ships(camera.height)],
-            camera.height < gates.arrows,
-            |id| admission.admits_province(&bounds, id),
-            &mut budget,
-            |id, budget| buildings.through(id, budget),
-            frame,
-            deadline,
-        );
+        let land_shown = gates.units(camera.height);
+        let ship_shown = gates.ships(camera.height);
+        let arrows_shown = camera.height < gates.arrows;
+        let placed = if !self.any_shown
+            && !land_shown
+            && !ship_shown
+            && !arrows_shown
+            && self.provinces.populated.is_empty()
+            && self.combats.is_empty()
+            && self.raids.is_empty()
+            && self.standing.is_empty()
+            && self.was_moving.is_empty()
+            && viewer_scene_base::actor_check::every().is_none()
+        {
+            if self.last.is_some_and(|previous| time < previous) {
+                self.reset(None);
+            }
+            self.last = Some(time);
+            self.scale_delta = None;
+            self.movement_delta = None;
+            self.scaling_figures = false;
+            let standing = std::mem::take(&mut self.standing_owed).then(Vec::new);
+            viewer_models::Moving {
+                standing,
+                moved: Vec::new(),
+            }
+        } else {
+            if land_shown || ship_shown {
+                self.any_shown = true;
+            }
+            let placed = self.step_with_frame(
+                time,
+                gates,
+                [land_shown, ship_shown],
+                arrows_shown,
+                |id| province_admission.admits_province(&bounds, id),
+                &mut budget,
+                |id, budget| buildings.through(id, budget),
+                frame,
+                admission,
+            );
+            if !land_shown
+                && !ship_shown
+                && !arrows_shown
+                && self.provinces.populated.is_empty()
+                && self.combats.is_empty()
+                && self.standing.is_empty()
+                && self.was_moving.is_empty()
+            {
+                self.any_shown = false;
+            }
+            placed
+        };
         let models = FrameModels {
             units: placed,
             buildings: buildings.finish(&mut budget),
         };
         self.carried(budget.held());
         viewer_runtime::view_record::add("unit models", "history_held", self.held_slots as u64);
-        match deadline {
+        match admission {
             None => frame_budget::check::quiet("unit figures", self.held_slots),
             Some(_) => frame_budget::check::carrying("unit figures", self.held_slots, self.held_walks),
         }
@@ -1106,8 +1243,19 @@ impl History {
 
     #[cfg(test)]
     fn step_held(&mut self, time: f32, gates: Gates, shown: [bool; 2], budget: &mut Budget) -> Vec<(usize, ModelInstance)> {
-        let moving = self.step_with_frame(time, gates, shown, true, |_| true, budget, |_, _| {}, None,
-            Some(std::time::Instant::now() - std::time::Duration::from_micros(1)));
+        let moving = self.step_with_frame(
+            time,
+            gates,
+            shown,
+            true,
+            |_| true,
+            budget,
+            |_, _| {},
+            None,
+            Some(viewer_runtime::frame_budget::ActorsAdmission::Deadline(
+                std::time::Instant::now() - std::time::Duration::from_micros(1),
+            )),
+        );
         self.carried(budget.held());
         self.drawn(&moving)
     }
@@ -1124,7 +1272,7 @@ impl History {
         placed
     }
 
-    #[expect(clippy::too_many_arguments, reason = "the time and gates, what is shown and in view, the budget, the building step, the province frame and deadline")]
+    #[expect(clippy::too_many_arguments, reason = "the time and gates, what is shown and in view, the budget, the building step, the province frame and admission")]
     fn step_with_frame(
         &mut self,
         time: f32,
@@ -1135,10 +1283,20 @@ impl History {
         budget: &mut Budget,
         mut buildings: impl FnMut(u32, &mut Budget),
         province_frame: Option<&ProvinceFrame>,
-        deadline: Option<std::time::Instant>,
+        admission: Option<viewer_runtime::frame_budget::ActorsAdmission>,
     ) -> viewer_models::Moving {
         self.land_changed();
-        let deadline = deadline.filter(|_| !std::mem::take(&mut self.unbudgeted));
+        let (deadline, mut fixed_cap) = match admission {
+            Some(viewer_runtime::frame_budget::ActorsAdmission::Deadline(deadline)) => {
+                (Some(deadline).filter(|_| !std::mem::take(&mut self.unbudgeted)), None)
+            }
+            Some(viewer_runtime::frame_budget::ActorsAdmission::Fixed { limit }) => {
+                self.unbudgeted = false;
+                budget.set_floor(0);
+                (None, Some(CandidateCap::new(limit)))
+            }
+            None => (None, None),
+        };
         if deadline.is_some() {
             budget.set_floor(self.floor());
         }
@@ -1168,7 +1326,10 @@ impl History {
         self.queued.clear();
         self.updates.clear();
         match province_frame {
-            Some(taken) => self.updates.extend_from_slice(taken.updates()),
+            Some(taken) => {
+                self.updates.extend(taken.updates_iter());
+                self.updates.sort_unstable_by_key(|&(id, _)| id);
+            }
             None => {
                 let schedule = Arc::clone(&self.schedule);
                 let mut schedule = schedule
@@ -1189,98 +1350,121 @@ impl History {
         let mut judged_before = Vec::new();
         let land_pass = frame.shown[Kind::Land as usize];
         let dense = &mut self.provinces;
-        let mut at = 0;
         let mut scaling_figures = false;
+        let mut next_cursor: Option<u32> = None;
         #[cfg(test)]
         self.left_alone.clear();
-        for &(id, update) in &self.updates {
-            while at < dense.records.len() && dense.records[at].id < id {
-                at += 1;
-            }
-            let Some(record) = dense.records.get_mut(at).filter(|record| record.id == id) else {
-                continue;
-            };
-            counts.updates += 1;
-            let pass = land_pass && budget.remaining() != 0;
-            if record.province.idle(update, frame, pass)
-                && !record.has_candidates
-                && record.applied_hour()
-                && !self.combats.holds(id)
-            {
-                counts.idle += 1;
-                #[cfg(test)]
-                self.left_alone.push(id);
+        let pivot = if fixed_cap.is_some() && self.fixed_province_cursor != 0 {
+            self.updates.partition_point(|&(id, _)| id < self.fixed_province_cursor)
+        } else {
+            0
+        };
+        let slices: [&[(u32, Update)]; 2] = if pivot == 0 {
+            [self.updates.as_slice(), &[]]
+        } else {
+            [&self.updates[pivot..], &self.updates[..pivot]]
+        };
+        for slice in slices {
+            let mut at = 0;
+            for &(id, update) in slice {
+                while at < dense.records.len() && dense.records[at].id < id {
+                    at += 1;
+                }
+                let Some(record) = dense.records.get_mut(at).filter(|record| record.id == id) else {
+                    continue;
+                };
+                counts.updates += 1;
+                let pass = land_pass && budget.remaining() != 0;
+                if record.province.idle(update, frame, pass)
+                    && !record.has_candidates
+                    && record.applied_hour()
+                    && !self.combats.holds(id)
+                {
+                    counts.idle += 1;
+                    #[cfg(test)]
+                    self.left_alone.push(id);
+                    if judged {
+                        judge_idle(record, update, frame, self.epoch, budget, pass);
+                    }
+                    if pass {
+                        record.province.land_passes += 1;
+                        record.province.step_cursor();
+                    }
+                    continue;
+                }
                 if judged {
-                    judge_idle(record, update, frame, self.epoch, budget, pass);
+                    judged_before.push((at, record.province.clone()));
                 }
-                if pass {
-                    record.province.land_passes += 1;
-                    record.province.step_cursor();
-                }
-                continue;
-            }
-            if judged {
-                judged_before.push((at, record.province.clone()));
-            }
-            let province = &mut record.province;
-            buildings(id, budget);
-            match update {
-                Update::InView => {
-                    counts.in_view += 1;
-                    counts.lands += province.lands.len() as u64;
-                    counts.entities += province.entities.len() as u64;
-                    counts.candidates += u64::from(record.has_candidates);
-                    let land_was_shown = province.shown[Kind::Land as usize];
-                    let targets = record.targets.as_ref().map(|p| &p.slots);
-                    counts.visited += 1;
-                    counts.empty += u64::from(
-                        province.entities.is_empty() && targets.is_none_or(BTreeMap::is_empty),
-                    );
-                    let (formations, combat) = self.naval.representatives(id, animators);
-                    let queued_before = self.queued.len();
-                    province.visit(
-                        targets,
-                        formations,
-                        frame,
-                        &mut self.epoch,
-                        budget,
-                        |slot, shown| self.queued.push((id, slot, shown)),
-                    );
-                    self.combats.visit(
-                        id,
-                        self.naval.combat(id, combat),
-                        frame,
-                        land_was_shown,
-                        &mut self.epoch,
-                        budget,
-                    );
-                    province.finalize_shown(frame, budget);
-                    scaling_figures |= province
-                        .entities
-                        .values()
-                        .any(|entity| entity.scaling(frame));
-                    if let Some(deadline) = deadline
-                        && !budget.is_cut()
-                        && self.queued.len() > queued_before
-                        && std::time::Instant::now() >= deadline
-                    {
-                        budget.cut();
+                let province = &mut record.province;
+                buildings(id, budget);
+                match update {
+                    Update::InView => {
+                        counts.in_view += 1;
+                        counts.lands += province.lands.len() as u64;
+                        counts.entities += province.entities.len() as u64;
+                        counts.candidates += u64::from(record.has_candidates);
+                        let land_was_shown = province.shown[Kind::Land as usize];
+                        let targets = record.targets.as_ref().map(|p| &p.slots);
+                        counts.visited += 1;
+                        counts.empty += u64::from(
+                            province.entities.is_empty() && targets.is_none_or(BTreeMap::is_empty),
+                        );
+                        let (formations, combat) = self.naval.representatives(id, animators);
+                        let queued_before = self.queued.len();
+                        let was_exhausted = fixed_cap.as_ref().is_some_and(|cap| cap.exhausted);
+                        province.visit(
+                            targets,
+                            formations,
+                            frame,
+                            &mut self.epoch,
+                            budget,
+                            fixed_cap.as_mut(),
+                            |slot, shown| self.queued.push((id, slot, shown)),
+                        );
+                        if !was_exhausted
+                            && fixed_cap.as_ref().is_some_and(|cap| cap.exhausted)
+                        {
+                            next_cursor.get_or_insert(id);
+                        }
+                        self.combats.visit(
+                            id,
+                            self.naval.combat(id, combat),
+                            frame,
+                            land_was_shown,
+                            &mut self.epoch,
+                            budget,
+                        );
+                        province.finalize_shown(frame, budget);
+                        scaling_figures |= province
+                            .entities
+                            .values()
+                            .any(|entity| entity.scaling(frame));
+                        if let Some(deadline) = deadline
+                            && !budget.is_cut()
+                            && self.queued.len() > queued_before
+                            && std::time::Instant::now() >= deadline
+                        {
+                            budget.cut();
+                        }
+                    }
+                    Update::OffScreen => {
+                        counts.off_screen += 1;
+                        self.combats
+                            .leave(id, province.shown[Kind::Land as usize], self.steady);
+                        province.leave(self.steady);
                     }
                 }
-                Update::OffScreen => {
-                    counts.off_screen += 1;
-                    self.combats
-                        .leave(id, province.shown[Kind::Land as usize], self.steady);
-                    province.leave(self.steady);
+                if province.entities.is_empty() {
+                    dense.populated.remove(&at);
+                } else {
+                    dense.populated.insert(at);
                 }
+                let record = &mut dense.records[at];
+                record.applied.clone_from(&record.targets);
             }
-            if province.entities.is_empty() {
-                dense.populated.remove(&at);
-            } else {
-                dense.populated.insert(at);
-            }
-            let record = &mut dense.records[at];
-            record.applied.clone_from(&record.targets);
+        }
+        if fixed_cap.is_some() {
+            self.fixed_province_cursor = next_cursor.unwrap_or(0);
         }
         drop(provinces_span);
         buildings(u32::MAX, budget);
@@ -1291,7 +1475,7 @@ impl History {
             let dense = &mut self.provinces;
             let at = dense.indices[&id];
             let record = &mut dense.records[at];
-            record.province.create_land(
+            let created = record.province.create_land(
                 slot,
                 &record.targets.as_ref().unwrap().slots[&slot],
                 shown,
@@ -1299,6 +1483,11 @@ impl History {
                 &mut self.epoch,
                 budget,
             );
+            if created
+                && let Some(cap) = fixed_cap.as_mut()
+            {
+                cap.completed += 1;
+            }
             if !record.province.entities.is_empty() {
                 dense.populated.insert(at);
             }
@@ -1314,6 +1503,9 @@ impl History {
                 .any(|entity| entity.scaling(frame));
         }
         drop(deferred_span);
+        if let Some(cap) = fixed_cap {
+            viewer_runtime::frame_budget::record_actor_turn(cap.stats());
+        }
         self.scaling_figures = scaling_figures;
         if judged {
             for (at, before) in &judged_before {
@@ -1835,6 +2027,7 @@ pub mod tests {
                     frame,
                     &mut streamed_epoch,
                     &mut streamed_budget,
+                    None,
                     |slot, shown| streamed_queue.push((id, slot, shown)),
                 );
                 collected_queue.extend(
@@ -1946,6 +2139,7 @@ pub mod tests {
                 frame,
                 &mut eager_epoch,
                 &mut eager_budget,
+                None,
                 |slot, shown| queue.push((slot, shown)),
             );
             eager.finalize_shown(frame, &eager_budget);
@@ -1981,6 +2175,7 @@ pub mod tests {
                     frame,
                     &mut lazy_epoch,
                     &mut lazy_budget,
+                    None,
                     |slot, shown| queue.push((slot, shown)),
                 );
                 lazy.finalize_shown(frame, &lazy_budget);
@@ -2332,6 +2527,76 @@ pub mod tests {
         let sought = h.step_held(0.5, gates, [true; 2], &mut budget);
         assert_eq!(sought.len(), whole.len(), "a seek's first picture is whole");
         assert_eq!(h.held_slots, 0);
+    }
+
+    #[test]
+    fn fixed_turn_cuts_at_actor_candidate_cap_and_carries_deterministically() {
+        use viewer_runtime::frame_budget::{ActorTurnStats, TurnAllowance, begin_fixed};
+
+        let run = || {
+            let targets: Vec<Target> = (1..=16u32)
+                .flat_map(|province| {
+                    (0..4u32).map(move |order| Target {
+                        order,
+                        identity: u64::from(province * 10 + order),
+                        mesh: (province * 10 + order) as usize,
+                        ..target(province, Kind::Land)
+                    })
+                })
+                .collect();
+            let mut h = History::default();
+            let mut buildings = BuildingHistory::default();
+            let bounds: Arc<BTreeMap<u32, [f32; 4]>> = Arc::new(
+                (1..=16u32)
+                    .map(|p| (p, [0.0, 0.0, 10.0, 10.0]))
+                    .collect(),
+            );
+            h.set(targets, bounds, false);
+            let camera = Camera {
+                center: [5.0, 5.0],
+                height: 50.0,
+                map: viewer_gpu::camera::MapSize { width: 64, height: 64 },
+                defines: viewer_gpu::camera::MapDefines::test(),
+                pose: viewer_gpu::camera::Pose::Map,
+            };
+            let mut trace: Vec<(ActorTurnStats, Vec<usize>)> = Vec::new();
+            for turn_index in 0..3u32 {
+                let guard = begin_fixed(TurnAllowance {
+                    actor_candidate_visits: 32,
+                    ..TurnAllowance::DEFAULT_SHORT_FIXTURE
+                });
+                let models = h.update_models(
+                    camera,
+                    [1280, 720],
+                    turn_index as f32 * (1.0 / 60.0),
+                    GATES,
+                    i32::MAX,
+                    &mut buildings,
+                    false,
+                );
+                let stats = guard.finish().expect("fixed actor turn recorded");
+                let placed: Vec<usize> = h.drawn(&models.units).into_iter().map(|(mesh, _)| mesh).collect();
+                trace.push((stats, placed));
+            }
+            trace
+        };
+
+        let first = run();
+        let second = run();
+        assert_eq!(first, second, "fixed-turn actor admission must be bit-for-bit repeatable");
+        assert_eq!(first[0].0.allowance, 32);
+        assert_eq!(first[0].0.admitted, 32);
+        assert_eq!(first[0].0.completed, 32);
+        assert_eq!(first[0].0.carried, 32);
+        assert!(first[0].0.exhausted);
+        assert_eq!(first[0].1.len(), 32);
+        assert_eq!(first[1].0.admitted, 32);
+        assert_eq!(first[1].0.completed, 32);
+        assert_eq!(first[1].0.carried, 0);
+        assert_eq!(first[1].1.len(), 64);
+        assert_eq!(first[2].0.completed, 0);
+        assert_eq!(first[2].0.carried, 0);
+        assert_eq!(first[2].1.len(), 64);
     }
 
     #[test]

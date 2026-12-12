@@ -1,4 +1,4 @@
-use eframe::wgpu;
+use wgpu;
 use std::cell::Cell;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 

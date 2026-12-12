@@ -2,7 +2,7 @@
 use std::io;
 
 pub mod decimal;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Bare,
     Quoted,
@@ -19,7 +19,7 @@ pub enum Kind {
 
 pub const MAX_DEPTH: usize = 128;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Value {
     Scalar(Vec<u8>),
     Block(Vec<Item>),
@@ -79,7 +79,7 @@ impl std::fmt::Display for NotText {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Unheld(Option<String>);
 
 impl Unheld {
@@ -138,7 +138,7 @@ pub fn read_string(text: &[u8]) -> &[u8] {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Item {
     pub key: Option<Vec<u8>>,
     pub key_quoted: bool,
@@ -147,7 +147,7 @@ pub struct Item {
     pub kind: Kind,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Operator {
     #[default]
     Equals,

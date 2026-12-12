@@ -20,6 +20,7 @@ use replay_frame::frame::TableView;
 pub const N: usize = 2;
 pub const TABLES: [TableId; N] = [TableId::SupplyNodes, TableId::TrainInventory];
 pub const PARTS: usize = 1;
+pub const NODE_PARTS: usize = 2;
 const _: () = assert!(supply_node::VERTEX == SupplyNodeRow::VERTEX);
 const _: () = assert!(PARTS == 1);
 
@@ -322,6 +323,16 @@ impl Part {
         part: usize,
         select: Option<&dyn Fn(u32) -> bool>,
     ) -> u64 {
+        self.capture_strided(memory, context, part, PARTS, select)
+    }
+    pub fn capture_strided(
+        &mut self,
+        memory: &impl Memory,
+        context: CaptureContext,
+        part: usize,
+        parts: usize,
+        select: Option<&dyn Fn(u32) -> bool>,
+    ) -> u64 {
         let _reads = crate::read_accounting::table(TableId::SupplyNodes);
         let begin = qpc();
         self.reset();
@@ -332,7 +343,7 @@ impl Part {
             context.base,
             context.game_state,
             part,
-            PARTS,
+            parts,
             Buffer::Growing(&mut self.nodes.rows),
             Buffer::Growing(&mut self.paths.first),
             &mut self.provinces,
@@ -450,7 +461,7 @@ impl Captured {
 
     pub fn with_capacities(c: &Capacities) -> Self {
         Self {
-            parts: owned_vec(collect_vec((0..PARTS).map(|_| Part::new(c)))),
+            parts: owned_vec(collect_vec((0..NODE_PARTS).map(|_| Part::new(c)))),
             trains: Trains::new(c),
             selection: SliceSelection::new(),
             terminal_failure: None,
@@ -516,8 +527,9 @@ impl Captured {
         };
         self.terminal_failure = None;
         let mut ticks = [0; N];
+        let parts = self.parts.len();
         for (part, share) in self.parts.iter_mut().enumerate() {
-            ticks[0] += share.capture(memory, context, part, None);
+            ticks[0] += share.capture_strided(memory, context, part, parts, None);
         }
         ticks[1] = self.trains.capture(memory, context, None);
         ticks
@@ -1218,7 +1230,7 @@ mod tests {
             }
             assert!(owned.terminal_failure.is_none());
             assert_eq!(*owned_memory.0.borrow(), *direct_memory.0.borrow());
-            assert_eq!(owned_memory.0.borrow().len(), 3 * PARTS + 1);
+            assert_eq!(owned_memory.0.borrow().len(), 3 * NODE_PARTS + 1);
             assert_eq!(owned.outcomes(), direct.outcomes());
             assert_eq!(owned.tables(), direct.tables());
             assert!(

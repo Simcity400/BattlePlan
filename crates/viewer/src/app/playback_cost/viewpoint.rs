@@ -1,4 +1,5 @@
 use super::super::{Playhead, Viewer};
+use super::harness_map::HarnessMap;
 use super::toggle;
 use super::{render_state, wait_until};
 use crate::Options;
@@ -83,7 +84,7 @@ struct Run<'a> {
     viewer: &'a mut Viewer,
     ctx: egui::Context,
     state: eframe::egui_wgpu::RenderState,
-    service: Arc<dashboard::Service>,
+    map: Arc<HarnessMap>,
     started: Instant,
     switches: &'a Switches,
     layers: Vec<crate::playhead_host::CaughtUp>,
@@ -99,7 +100,7 @@ impl Run<'_> {
         }
         let seconds = now.duration_since(self.started).as_secs_f64();
         let pixels = self.viewer.options.size;
-        toggle::frame(self.viewer, &self.ctx, &self.state, &self.service, pixels, seconds)?;
+        toggle::frame(self.viewer, &self.ctx, &self.state, &self.map, pixels, seconds)?;
         Ok(now.elapsed().as_secs_f64() * 1e3)
     }
 
@@ -195,16 +196,15 @@ pub(crate) fn measure(config: dashboard_core::config::Config, mut options: Optio
     let info = state.adapter.get_info();
     options.window_dump = false;
     options.headless_dump = false;
-    let service = dashboard::Service::new(Arc::new(|_| true))?;
-    service.configure_content(&config, options.allow_unverified)?;
+    let map = HarnessMap::new();
     let revision = dashboard_core::protocol::replay_revision(&path)?;
-    let source = service.open_map(&path, Some(&revision)).map_err(io::Error::other)?;
-    let mut viewer = toggle::viewer(&config, &options, &state, &service)?;
+    let source = map.open_map(&path, &revision)?;
+    let mut viewer = toggle::viewer(&config, &options, &state, &map)?;
     let ctx = egui::Context::default();
     ctx.set_theme(egui::Theme::Dark);
     let opened = Instant::now();
-    viewer.open(path, &ctx, Some(source.key().revision.clone()), None);
-    let mut run = Run { viewer: &mut viewer, ctx, state, service, started: opened, switches, layers: Vec::new() };
+    viewer.open(path, &ctx, Some(source.key.revision.clone()));
+    let mut run = Run { viewer: &mut viewer, ctx, state, map, started: opened, switches, layers: Vec::new() };
     let open = run.until_settled("open", None, None, false, opened)?;
     println!("open: settled at {:?} ms", open["ms"]["settled"]);
     let head = run.viewer.playhead.expect("an opened map has a playhead");
@@ -239,14 +239,14 @@ pub(crate) fn measure(config: dashboard_core::config::Config, mut options: Optio
         }
         let target = Playhead { hour: at.hour + 1, fraction: 0.0, ..at };
         let (requested, speed) = (Instant::now(), run.viewer.speed);
-        run.viewer.anchor_playback(target, false, speed, false, None, requested, last);
+        run.viewer.anchor_playback(target, false, speed, false, Duration::ZERO, requested, last);
         let record = run.until_settled(&format!("hour-{}", target.hour), None, Some(target), false, requested)?;
         println!("hour step to {}: settled {:?} ms", target.hour, record["ms"]["settled"]);
         steps.push(record);
     }
     if switches.play_switches > 0 {
         let at = run.viewer.playhead.expect("the map has a playhead");
-        run.viewer.anchor_playback(at, true, switches.play_speed, false, None, Instant::now(), last);
+        run.viewer.anchor_playback(at, true, switches.play_speed, false, Duration::ZERO, Instant::now(), last);
         let playing_from = Instant::now();
         while playing_from.elapsed() < Duration::from_secs(1) {
             wait_until(crate::playback_cost::frame_due(Instant::now(), 1.0 / switches.refresh_hz)?);
@@ -289,7 +289,6 @@ mod tests {
             Options::default(),
             None,
             Arc::new(std::sync::Mutex::new(None)),
-            None,
             None,
         );
         let seen = Seen {

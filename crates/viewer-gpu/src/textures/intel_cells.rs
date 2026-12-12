@@ -11,23 +11,36 @@ use std::collections::BTreeMap;
 
 const CELL_PIXELS: usize = FOW_BLOCK as usize * FOW_BLOCK as usize;
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct CellProvince {
     land_index: u32,
     pixels: u8,
 }
 
-pub struct IntelCells(map_display_data::retained::Retained<IntelComposition>);
+#[derive(Clone)]
+pub struct IntelCells(Arc<map_display_data::retained::Retained<IntelComposition>>);
 impl std::ops::Deref for IntelCells {
     type Target = IntelComposition;
     fn deref(&self) -> &IntelComposition {
         &self.0
     }
 }
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct IntelComposition {
     offsets: Vec<usize>,
     entries: Vec<CellProvince>,
     land_provinces: Vec<u32>,
     province_cells: BTreeMap<u32, Vec<usize>>,
+}
+
+impl IntelCells {
+    pub fn from_composition(composition: IntelComposition) -> Self {
+        Self(Arc::new(map_display_data::retained::Retained::new(composition)))
+    }
+
+    pub fn duplicate(&self) -> Self {
+        self.clone()
+    }
 }
 
 pub struct IntelCellsCache {
@@ -43,6 +56,16 @@ impl IntelCellsCache {
             cells: OnceLock::new(),
             building: Mutex::new(()),
         }
+    }
+
+    pub fn ready(map: Arc<MapData>, cells: IntelCells) -> Arc<Self> {
+        let cell = OnceLock::new();
+        let _ = cell.set(Ok(cells));
+        Arc::new(Self {
+            map,
+            cells: cell,
+            building: Mutex::new(()),
+        })
     }
 
     pub fn prewarm(map: Arc<MapData>) -> Arc<Self> {
@@ -160,14 +183,14 @@ impl IntelCells {
                     .push(cell);
             }
         }
-        Ok(Self(map_display_data::retained::Retained::new(
+        Ok(Self(Arc::new(map_display_data::retained::Retained::new(
             IntelComposition {
                 province_cells,
                 offsets,
                 entries,
                 land_provinces,
             },
-        )))
+        ))))
     }
 
     pub fn cells(&self) -> usize {

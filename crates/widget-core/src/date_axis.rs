@@ -1,0 +1,250 @@
+use scene_style::DateAxisStyle;
+
+use crate::date::{DAYS_PER_YEAR, GameDate, HOUR_EPOCH, HOURS_PER_DAY, MONTH_NAMES, day_tick, first_hour_of_month, format_time, game_date, month_tick, short_year, year_tick};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Unit {
+    Hour,
+    Day,
+    Month,
+    Year,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Step {
+    pub unit: Unit,
+    pub every: i32,
+}
+
+const DECADE: u8 = 10;
+
+fn months_per_year() -> i32 {
+    i32::try_from(MONTH_NAMES.len()).unwrap_or(i32::MAX)
+}
+
+fn year_hours() -> f64 {
+    f64::from(DAYS_PER_YEAR * HOURS_PER_DAY)
+}
+
+impl Step {
+    pub const fn new(unit: Unit, every: i32) -> Self {
+        Self { unit, every }
+    }
+
+    pub fn hours(self) -> f64 {
+        let every = f64::from(self.every);
+        match self.unit {
+            Unit::Year => year_hours() * every,
+            Unit::Month => year_hours() / f64::from(months_per_year()) * every,
+            Unit::Day => f64::from(HOURS_PER_DAY) * every,
+            Unit::Hour => every,
+        }
+    }
+
+    pub fn nests_in(self, coarser: Step) -> bool {
+        let per = |unit: Unit| match unit {
+            Unit::Year => None,
+            Unit::Month => Some(months_per_year()),
+            Unit::Day => None,
+            Unit::Hour => Some(HOURS_PER_DAY),
+        };
+        match (self.unit, coarser.unit) {
+            (a, b) if a == b => self.every < coarser.every && coarser.every % self.every == 0,
+            (Unit::Month, Unit::Year) | (Unit::Hour, Unit::Day) => per(self.unit).is_some_and(|n| n % self.every == 0),
+            (Unit::Day, Unit::Month) => self.every == 1,
+            _ => false,
+        }
+    }
+
+    pub fn parent(self, ladder: &[Step]) -> Option<Step> {
+        let up = match self.unit {
+            Unit::Hour => Unit::Day,
+            Unit::Day => Unit::Month,
+            Unit::Month | Unit::Year => Unit::Year,
+        };
+        let decade = i32::from(DECADE);
+        ladder.iter().rev().copied().find(|&s| s.unit == up && self.nests_in(s) && (self.unit != Unit::Year || s.every >= (self.every + self.every).max(decade)))
+    }
+}
+
+pub fn ladder(st: &DateAxisStyle) -> Vec<Step> {
+    let of = |unit: Unit, list: &[f32]| list.iter().map(move |s| Step::new(unit, (s.round() as i32).max(1))).collect::<Vec<_>>();
+    let mut out = Vec::new();
+    for (unit, list) in [(Unit::Year, &st.year_step_ratios[..]), (Unit::Month, &st.month_step_ratios[..]), (Unit::Day, &st.day_step_ratios[..]), (Unit::Hour, &st.hour_step_ratios[..])] {
+        let mut steps = of(unit, list);
+        steps.sort_by_key(|s| std::cmp::Reverse(s.every));
+        out.extend(steps);
+    }
+    out
+}
+
+pub fn label_step(per_hour: f64, finest: Unit, widest: impl Fn(Step) -> f32, ladder: &[Step], gap: f32) -> Step {
+    let coarsest = ladder.first().copied().unwrap_or(Step::new(Unit::Year, 1));
+    ladder.iter().rev().copied().filter(|s| s.unit >= finest).find(|&s| s.hours() * per_hour >= f64::from(widest(s) + gap)).unwrap_or(coarsest)
+}
+
+pub fn mark_step(label: Step, per_hour: f64, ladder: &[Step], spacing: f32) -> Option<Step> {
+    let at = ladder.iter().position(|&s| s == label)?;
+    ladder.get(at + 1).copied().filter(|s| s.nests_in(label) && s.hours() * per_hour >= f64::from(spacing))
+}
+
+pub fn boundaries(step: Step, from: f64, to: f64) -> Vec<f64> {
+    let mut out = Vec::new();
+    let every = step.every.max(1);
+    if matches!(step.unit, Unit::Hour | Unit::Day) {
+        let span = if step.unit == Unit::Day { every * HOURS_PER_DAY } else { every };
+        let epoch = f64::from(HOUR_EPOCH);
+        let mut h = ((from - epoch) / f64::from(span)).ceil() * f64::from(span) + epoch;
+        while h <= to {
+            out.push(h);
+            h += f64::from(span);
+        }
+        return out;
+    }
+    let Some(start) = game_date(from.floor() as i32) else { return out };
+    let per = months_per_year();
+    let mut total = if step.unit == Unit::Year { start.year.div_euclid(every) * every * per } else { (start.year * per + i32::from(start.month) - 1).div_euclid(every) * every };
+    let by = if step.unit == Unit::Year { every * per } else { every };
+    while let Some(h) = u8::try_from(total.rem_euclid(per) + 1).ok().and_then(|m| first_hour_of_month(total.div_euclid(per), m)).map(f64::from) {
+        if h > to {
+            break;
+        }
+        if h >= from {
+            out.push(h);
+        }
+        total += by;
+    }
+    out
+}
+
+pub fn year_start(hour: i32) -> bool {
+    game_date(hour).is_some_and(|d| d.month == 1 && d.day == 1 && d.hour == 1)
+}
+
+pub fn label(step: Step, date: GameDate, with_year: bool, short: bool) -> String {
+    let year = |y: i32| if short { short_year(y) } else { year_tick(y) };
+    match step.unit {
+        Unit::Year => year(date.year),
+        Unit::Month if date.month == 1 => year(date.year),
+        Unit::Month => month_tick(date.month, with_year.then_some(date.year)).unwrap_or_else(|| year(date.year)),
+        Unit::Day if date.month == 1 && date.day == 1 => year(date.year),
+        Unit::Day => day_tick(date, with_year),
+        Unit::Hour => format_time(date.hour.saturating_sub(1)),
+    }
+}
+
+pub fn widest(step: Step, short: bool, measure: impl Fn(&str) -> f32) -> f32 {
+    let sample = GameDate { year: 1940, month: 9, day: 28, hour: 19 };
+    let new_year = GameDate { month: 1, day: 1, hour: 1, ..sample };
+    measure(&label(step, sample, false, short)).max(measure(&label(step, new_year, false, short)))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DateTick {
+    pub hour: i32,
+    pub label: Option<String>,
+    pub major: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Axis<'a> {
+    pub from: i32,
+    pub to: i32,
+    pub width: f32,
+    pub finest: Unit,
+    pub short: bool,
+    pub clear: &'a [(f32, f32)],
+}
+
+pub fn label_step_for(axis: Axis<'_>, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle) -> Step {
+    let per_hour = f64::from(axis.width) / f64::from((axis.to - axis.from).max(1));
+    label_step(per_hour, axis.finest, |s| widest(s, axis.short, measure), &ladder(st), st.tick_gap)
+}
+
+pub fn ticks_at(axis: Axis<'_>, step: Step, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle) -> Vec<DateTick> {
+    if axis.width <= 0.0 || axis.to <= axis.from {
+        return Vec::new();
+    }
+    let per_hour = f64::from(axis.width) / f64::from(axis.to - axis.from);
+    let all = ladder(st);
+    let (from, to) = (f64::from(axis.from), f64::from(axis.to));
+    let labelled = boundaries(step, from, to);
+    let marks = mark_step(step, per_hour, &all, st.min_mark_spacing).map_or_else(Vec::new, |m| boundaries(m, from, to));
+    let mut hours: Vec<i32> = labelled.iter().chain(&marks).map(|h| h.round() as i32).collect();
+    hours.sort_unstable();
+    hours.dedup();
+    let labelled: Vec<i32> = labelled.iter().map(|h| h.round() as i32).collect();
+    let x_of = |hour: i32| ((f64::from(hour) - from) * per_hour) as f32;
+    let mut right = f32::NEG_INFINITY;
+    let mut shown_year = None;
+    hours
+        .into_iter()
+        .map(|hour| {
+            let major = year_start(hour);
+            let text = labelled.contains(&hour).then(|| game_date(hour)).flatten().and_then(|d| {
+                let x = x_of(hour);
+                let fits = |text: &String, limit: f32| {
+                    let end = x + measure(text);
+                    x >= right + st.tick_gap && end <= limit && !axis.clear.iter().any(|&(a, b)| end > a && x < b)
+                };
+                let next = labelled.iter().find(|&&h| h > hour).map_or(axis.width, |&h| (x_of(h) - st.tick_gap).min(axis.width));
+                let dated = (shown_year != Some(d.year)).then(|| label(step, d, true, axis.short)).filter(|text| fits(text, next));
+                let text = dated.or_else(|| Some(label(step, d, false, axis.short)).filter(|text| fits(text, axis.width)))?;
+                right = x + measure(&text);
+                shown_year = Some(d.year);
+                Some(text)
+            });
+            DateTick { hour, label: text, major }
+        })
+        .collect()
+}
+
+pub fn ticks(axis: Axis<'_>, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle) -> Vec<DateTick> {
+    ticks_at(axis, label_step_for(axis, measure, st), measure, st)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn style() -> DateAxisStyle {
+        scene_style::FamilyStyles::at(scene_style::Scale::ONE).date_axis
+    }
+
+    fn hour(year: i32, month: u8, day: u8) -> i32 {
+        crate::date::engine_hour(GameDate { year, month, day, hour: 1 }).expect("a date in the calendar")
+    }
+
+    #[test]
+    fn equal_spans_at_equal_widths_get_the_same_width_aware_ticks_and_labels_start_at_their_tick() {
+        let st = style();
+        let measure = |s: &str| s.chars().count() as f32 * 6.5;
+        let axis = |width: f32| Axis { from: hour(1939, 1, 1), to: hour(1939, 7, 1), width, finest: Unit::Day, short: false, clear: &[] };
+        let wide: Vec<String> = ticks(axis(520.0), &measure, &st).into_iter().filter_map(|t| t.label).collect();
+        assert_eq!(wide, ["1939", "Feb", "Mar", "Apr", "May", "Jun"], "six months at 520 px label every month, the year on January");
+        let narrow: Vec<String> = ticks(axis(200.0), &measure, &st).into_iter().filter_map(|t| t.label).collect();
+        assert_eq!(narrow, ["1939", "Apr"], "a narrow plot steps to quarters");
+        let crowded = Axis { from: hour(1936, 3, 1), to: hour(1940, 12, 1), width: 340.0, finest: Unit::Day, short: false, clear: &[] };
+        let labels: Vec<String> = ticks(crowded, &measure, &st).into_iter().filter_map(|t| t.label).collect();
+        assert!(["1937", "1938", "1939", "1940"].iter().all(|y| labels.iter().any(|l| l == y)), "a first label's year never crowds out the next January: {labels:?}");
+        let late = Axis { from: hour(1939, 2, 10), ..axis(520.0) };
+        let first = ticks_at(late, Step::new(Unit::Month, 1), &measure, &st).into_iter().find_map(|t| t.label);
+        assert_eq!(first.as_deref(), Some("Mar 1939"), "the first label of a year that is not January carries the year");
+        let years = Axis { from: hour(1936, 1, 1), to: hour(1940, 6, 1), width: 520.0, finest: Unit::Day, short: false, clear: &[] };
+        let t = ticks(years, &measure, &st);
+        assert_eq!(t.iter().filter_map(|t| t.label.clone()).collect::<Vec<_>>(), ["1936", "Jul", "1937", "Jul", "1938", "Jul", "1939", "Jul", "1940"], "half years fit at 520 px");
+        assert!(t.iter().any(|t| t.label.is_none() && !t.major), "finer marks sit between the labels");
+        let month = Axis { from: hour(1940, 12, 3), to: hour(1941, 1, 2), width: 195.0, finest: Unit::Day, short: false, clear: &[] };
+        let days: Vec<String> = ticks(month, &measure, &st).into_iter().filter_map(|t| t.label).collect();
+        assert!(days.iter().any(|d| d.contains("Dec")), "a month at 195 px keeps its day labels: {days:?}");
+    }
+
+    #[test]
+    fn the_ladder_nests_each_step_in_its_parent() {
+        let all = ladder(&style());
+        assert_eq!(Step::new(Unit::Month, 3).parent(&all), Some(Step::new(Unit::Year, 1)));
+        assert_eq!(Step::new(Unit::Hour, 6).parent(&all), Some(Step::new(Unit::Day, 1)));
+        assert_eq!(Step::new(Unit::Day, 7).parent(&all), None, "a week does not nest in a month");
+        assert_eq!(boundaries(Step::new(Unit::Month, 3), f64::from(hour(1939, 2, 1)), f64::from(hour(1940, 1, 1))).len(), 4);
+    }
+}

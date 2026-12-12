@@ -69,12 +69,14 @@ pub struct Diagnostics {
     pub warnings: BTreeMap<String, u64>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Entry {
-    abi: String,
-    key: String,
-    checksum: String,
-    program: Compiled,
+const SHADER_CACHE_VERSION: u32 = 3;
+
+fn shader_entry_key(key: &str) -> content_reader_layers::disk_cache::Digest {
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("shader_cache/v3");
+    hasher.update_str(ABI);
+    hasher.update_str(key);
+    hasher.finish()
 }
 
 type Cached = Arc<Once<Result<Arc<Compiled>, String>>>;
@@ -87,6 +89,15 @@ pub fn totals() -> (u64, u64) {
     (COMPILED.load(Relaxed), DISK_HITS.load(Relaxed))
 }
 
+pub(crate) fn persisted_cache_dir() -> Option<PathBuf> {
+    PERSISTED
+        .get()
+        .and_then(|res| res.as_ref().ok())
+        .and_then(|root| root.parent())
+        .and_then(|root| root.parent())
+        .map(PathBuf::from)
+}
+
 pub struct Cache {
     root: Option<PathBuf>,
     compiler: Arc<dyn Compile>,
@@ -95,13 +106,27 @@ pub struct Cache {
     warning: Option<String>,
 }
 
+static PERSISTED: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
+
+pub fn persist_in(folders: &platform::Folders) {
+    PERSISTED.get_or_init(|| {
+        folders.cache().map(|root| root.join("shader-cache").join("v2")).map_err(|error| error.to_string())
+    });
+}
+
+static UNCHOSEN: std::sync::Once = std::sync::Once::new();
+
 impl Default for Cache {
     fn default() -> Self {
-        let root = std::env::var_os("LOCALAPPDATA")
-            .map(|root| PathBuf::from(root).join("BattlePlan/shader-cache/v2"));
-        let mut cache = Self::new(root, Arc::new(Runtime::default()));
-        if cache.root.is_none() {
-            let warning = "LOCALAPPDATA is unset: compiled shaders are not persisted".to_owned();
+        let Some(root) = PERSISTED.get() else {
+            UNCHOSEN.call_once(|| {
+                eprintln!("shader cache: this process chose no folder for compiled shaders, so they are compiled again on every run");
+            });
+            return Self::new(None, Arc::new(Runtime::default()));
+        };
+        let mut cache = Self::new(root.as_ref().ok().cloned(), Arc::new(Runtime::default()));
+        if let Err(unset) = root {
+            let warning = format!("{unset}: compiled shaders are not persisted");
             cache.warn(warning.clone());
             cache.warning = Some(warning);
         }
@@ -197,20 +222,19 @@ impl Cache {
         let path = self
             .root
             .as_ref()
-            .map(|root| root.join(format!("{key}.json")));
+            .map(|root| root.join(format!("{key}.bin")));
+        let entry_key = shader_entry_key(&key);
         if let Some(path) = &path
-            && let Ok(bytes) = std::fs::read(path)
+            && path.exists()
         {
-            if let Ok(entry) = serde_json::from_slice::<Entry>(&bytes) {
-                let bytes = serde_json::to_vec(&entry.program).map_err(|e| e.to_string())?;
-                if entry.abi == ABI
-                    && entry.key == key
-                    && entry.checksum == format!("{:x}", Sha256::digest(bytes))
-                {
-                    self.diagnostics.lock().unwrap().disk_hits += 1;
-                    DISK_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    return Ok(Arc::new(entry.program));
-                }
+            if let Some(program) = content_reader_layers::disk_cache::read_verified_serde::<Compiled>(
+                path,
+                SHADER_CACHE_VERSION,
+                entry_key,
+            ) {
+                self.diagnostics.lock().unwrap().disk_hits += 1;
+                DISK_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return Ok(Arc::new(program));
             }
             self.warn(format!(
                 "invalid shader cache {}: recompiling",
@@ -225,35 +249,15 @@ impl Cache {
             stats.generated_bytes +=
                 (compiled.vertex.wgsl.len() + compiled.pixel.wgsl.len()) as u64;
         }
-        if let Some(path) = path {
-            let write = || -> Result<(), String> {
-                let root = path.parent().unwrap();
-                std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
-                let checksum = format!(
-                    "{:x}",
-                    Sha256::digest(serde_json::to_vec(&compiled).map_err(|e| e.to_string())?)
-                );
-                let entry = Entry {
-                    abi: ABI.into(),
-                    key,
-                    checksum,
-                    program: compiled.clone(),
-                };
-                let temp = root.join(format!("{}.tmp", uuid::Uuid::new_v4()));
-                std::fs::write(
-                    &temp,
-                    serde_json::to_vec(&entry).map_err(|e| e.to_string())?,
-                )
-                .map_err(|e| e.to_string())?;
-                let result = std::fs::rename(&temp, &path);
-                if result.is_err() {
-                    let _ = std::fs::remove_file(&temp);
-                }
-                result.map_err(|e| e.to_string())
-            };
-            if let Err(error) = write() {
-                self.warn(format!("shader cache {}: {error}", path.display()));
-            }
+        if let Some(path) = path
+            && let Err(error) = content_reader_layers::disk_cache::write_verified_serde(
+                &path,
+                SHADER_CACHE_VERSION,
+                entry_key,
+                &compiled,
+            )
+        {
+            self.warn(format!("shader cache {}: {error}", path.display()));
         }
         Ok(Arc::new(compiled))
     }
@@ -291,6 +295,11 @@ pub(crate) mod tests {
             b"gfx/FX/common.fxh" => format!("Code [[ {include} ]]\n").into_bytes(),
             _ => Vec::new(),
         })).unwrap()
+    }
+
+    #[test]
+    fn a_default_cache_persists_nowhere_until_an_application_chooses_the_user_cache() {
+        assert_eq!(Cache::default().root, None);
     }
 
     #[test]
@@ -376,11 +385,10 @@ pub(crate) mod tests {
             "includes and defines invalidate independently"
         );
         let key = Cache::key(&source, &source.techniques[0], &[]).unwrap();
-        let path = scratch.0.join(format!("{key}.json"));
-        let mut entry: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        entry["abi"] = "obsolete compiler ABI".into();
-        std::fs::write(path, serde_json::to_vec(&entry).unwrap()).unwrap();
+        let path = scratch.0.join(format!("{key}.bin"));
+        let mut raw = std::fs::read(&path).unwrap();
+        raw[16] ^= 0xff;
+        std::fs::write(path, raw).unwrap();
         let third = Cache::new(Some(scratch.0.clone()), compiler.clone());
         third.get(&source, &source.techniques[0], &[]).unwrap();
         assert_eq!(compiler.0.load(Ordering::SeqCst), 4);

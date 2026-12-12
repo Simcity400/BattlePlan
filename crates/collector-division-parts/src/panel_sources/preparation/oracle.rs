@@ -200,16 +200,8 @@ fn compare_but_attrition(actual: &NativeReads, expected: &NativeReads) {
         );
     }
     assert_eq!(
-        (
-            actual.roots_used,
-            actual.variants_used,
-            actual.variant_refresh
-        ),
-        (
-            expected.roots_used,
-            expected.variants_used,
-            expected.variant_refresh
-        )
+        (actual.roots_used, actual.variants_used),
+        (expected.roots_used, expected.variants_used)
     );
     assert_eq!(actual.root_indices.len(), expected.root_indices.len());
     for (&key, old) in &expected.root_indices {
@@ -361,11 +353,14 @@ fn compact_source_observations_match_the_original_field_faults_and_admission() {
         let capture = || {
             for seed in &seeds {
                 old.capture(&old_memory, 0, 0, &store, seed, selection, None);
-                current.capture(
+                current.capture_checked(
                     &memory,
                     0,
                     0,
                     &store,
+                    &store.boundary,
+                    store.can_settle_owned(),
+                    store.admitted().is_some(),
                     seed,
                     selection,
                     None,

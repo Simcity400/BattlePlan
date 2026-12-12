@@ -1,7 +1,7 @@
 use super::*;
 use collector_observers::country_input_changes::{self as changes, Changes};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 
@@ -93,9 +93,9 @@ struct Cache {
     upgrade_currencies: HashMap<u32, u32>,
     owners: Owners,
     dirty: HashMap<u32, bool>,
-    values: HashMap<(u32, u32), rows::DesignCountryModifierRow>,
+    values: BTreeMap<(u32, u32), rows::DesignCountryModifierRow>,
     snapshot: Snapshot,
-    template_values: HashMap<u32, rows::DesignCountryTemplatesRow>,
+    template_values: BTreeMap<u32, rows::DesignCountryTemplatesRow>,
     template_dirty: HashMap<u32, bool>,
     template_snapshot: Snapshot,
     template_changed: bool,
@@ -114,6 +114,8 @@ struct Cache {
     spare_keys: Vec<u32>,
     owner_key_bytes: usize,
     published_bytes: usize,
+    definition_memo_base: usize,
+    definition_memo: Arc<engine_native_parts::modifier_definition::DefinitionMemo>,
 }
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 static INVALIDATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -366,7 +368,7 @@ impl Cache {
             &mut self.types,
             token,
             definition.archetype_pointer,
-            engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER,
+            engine_sites::after_strength(engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER),
         )?;
         engine_allocation::reserve(&mut keys, modules.len() + 1)
             .map_err(|_| "design context allocation failed")?;
@@ -392,7 +394,6 @@ impl Cache {
             for value in self.values.values() {
                 output.push(value.clone());
             }
-            output.sort_unstable_by_key(|row| (row.country, row.modifier));
             self.published_bytes = output.capacity() * size_of::<rows::DesignCountryModifierRow>();
             self.snapshot = Some(Arc::new(rows::TableRows::DesignCountryModifiers(output)));
             self.changed = false;
@@ -404,7 +405,12 @@ impl Cache {
             return self.publish();
         }
         let reader = country_reader(memory, base);
-        let memo = engine_native_parts::modifier_definition::DefinitionMemo::default();
+        if self.definition_memo_base != base {
+            self.definition_memo =
+                Arc::new(engine_native_parts::modifier_definition::DefinitionMemo::default());
+            self.definition_memo_base = base;
+        }
+        let memo = Arc::clone(&self.definition_memo);
         let mut accumulator_bytes = Vec::new();
         let mut demanded_keys = Vec::new();
         for (country, all) in self.dirty.drain() {
@@ -448,11 +454,7 @@ impl Cache {
                     .checked_add(engine_native_memory::country_identity::MODIFIER_ACCUMULATOR)
                     .ok_or("design country accumulator address overflow")
             });
-            let mut insert_failure = None;
             let mut record_row = |key: u32, value: Result<i64, &'static str>| {
-                if insert_failure.is_some() {
-                    return;
-                }
                 let row = rows::DesignCountryModifierRow {
                     country,
                     modifier: key,
@@ -467,10 +469,6 @@ impl Cache {
                 };
                 self.failures = self.failures.saturating_add(u64::from(value.is_err()));
                 if self.values.get(&(country, key)) != Some(&row) {
-                    if let Err(reason) = reserve(&mut self.values) {
-                        insert_failure = Some(reason);
-                        return;
-                    }
                     self.values.insert((country, key), row);
                     self.changed = true;
                 }
@@ -492,9 +490,6 @@ impl Cache {
                         record_row(key, Err(reason));
                     }
                 }
-            }
-            if let Some(reason) = insert_failure {
-                return Err(reason);
             }
         }
         if self.template_admitted {
@@ -566,7 +561,6 @@ impl Cache {
                         .map_err(|_| "design template publication allocation failed")?,
                 );
             }
-            rows.sort_unstable_by_key(|row| row.country);
             self.template_published_bytes = rows.capacity()
                 * size_of::<rows::DesignCountryTemplatesRow>()
                 + rows.iter().map(rows::RowCodec::heap_bytes).sum::<usize>();
@@ -631,7 +625,7 @@ fn template_row(
     row
 }
 fn put_template(
-    values: &mut HashMap<u32, rows::DesignCountryTemplatesRow>,
+    values: &mut BTreeMap<u32, rows::DesignCountryTemplatesRow>,
     heap: &mut usize,
     changed: &mut bool,
     failures: &mut u64,
@@ -639,7 +633,6 @@ fn put_template(
 ) -> Result<(), &'static str> {
     *failures = failures.saturating_add(u64::from(row.failure != 0));
     if values.get(&row.country) != Some(&row) {
-        reserve(values)?;
         *heap += rows::RowCodec::heap_bytes(&row);
         if let Some(old) = values.insert(row.country, row) {
             *heap -= rows::RowCodec::heap_bytes(&old);
@@ -767,7 +760,14 @@ pub(super) fn seed_partitioned(
         Cache::admit_templates,
         cold,
         |cache| {
-            if lanes > 1 {
+            let dirty_count = cache.dirty.len()
+                + if cache.template_admitted { cache.template_dirty.len() } else { 0 };
+            if lanes > 1 && dirty_count >= 4 {
+                if cache.definition_memo_base != base {
+                    cache.definition_memo =
+                        Arc::new(engine_native_parts::modifier_definition::DefinitionMemo::default());
+                    cache.definition_memo_base = base;
+                }
                 cache.refresh_partitioned(lanes, acquire)
             } else {
                 cache.refresh(memory, base)
@@ -921,6 +921,7 @@ fn seed_demands(
         cache.remove(id)?;
     }
     if full {
+        cache.epoch = changes::Observer.take(changes::Table::Designs, &mut |_| {});
         let owners = engine_allocation::collect_vec(cache.countries.keys().copied())
             .map_err(|_| "design context allocation failed")?;
         for country in owners {
@@ -1005,7 +1006,14 @@ pub(super) fn capture_partitioned(
 ) -> Result<Snapshots, &'static str> {
     let _reads = read_accounting::table(TableId::DesignCountryModifiers);
     let result = capture_inner(|cache| {
-        if lanes > 1 {
+        let dirty_count = cache.dirty.len()
+            + if cache.template_admitted { cache.template_dirty.len() } else { 0 };
+        if lanes > 1 && dirty_count >= 4 {
+            if cache.definition_memo_base != base {
+                cache.definition_memo =
+                    Arc::new(engine_native_parts::modifier_definition::DefinitionMemo::default());
+                cache.definition_memo_base = base;
+            }
             cache.refresh_partitioned(lanes, acquire)
         } else {
             cache.refresh(memory, base)
@@ -1756,7 +1764,7 @@ fn seed_operands(cache: &mut Cache, parts: &mut [CountryPart], memory: &impl Mem
                         &mut seed.cache.types,
                         input.definition.identity.archetype_token,
                         input.definition.archetype_pointer,
-                        engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER,
+                        engine_sites::after_strength(engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER),
                     )?;
                     for module in &seed.modules[input.modules.clone()] {
                         seed_operand(
@@ -1892,6 +1900,7 @@ fn cold_demands(
                 owners: Vec::new(),
                 modifiers: Vec::new(),
                 templates: Vec::new(),
+                memo: None,
                 failure: None,
                 complete: false,
                 seed: Some(SeedPart {
@@ -1955,6 +1964,7 @@ pub struct CountryPart {
     owners: Vec<(u32, u32)>,
     modifiers: Vec<rows::DesignCountryModifierRow>,
     templates: Vec<rows::DesignCountryTemplatesRow>,
+    memo: Option<(usize, Arc<engine_native_parts::modifier_definition::DefinitionMemo>)>,
     failure: Option<&'static str>,
     complete: bool,
 }
@@ -1987,7 +1997,14 @@ impl CountryPart {
         )
         .map_err(|_| "design context partition allocation failed")?;
         let reader = country_reader(memory, base);
-        let memo = engine_native_parts::modifier_definition::DefinitionMemo::default();
+        let fallback_memo;
+        let memo = match &self.memo {
+            Some((memo_base, shared)) if *memo_base == base => &**shared,
+            _ => {
+                fallback_memo = engine_native_parts::modifier_definition::DefinitionMemo::default();
+                &fallback_memo
+            }
+        };
         let mut accumulator_bytes = Vec::new();
         for demand in &self.demands {
             let owner = reader
@@ -2094,9 +2111,10 @@ impl Cache {
                 }
             }
         }
-        let mut parts = engine_allocation::vec(lanes.min(demands.len()))
+        let width = demands.len().div_ceil(lanes.max(1)).max(8);
+        let part_count = demands.len().div_ceil(width);
+        let mut parts = engine_allocation::vec(part_count)
             .map_err(|_| "design context partition allocation failed")?;
-        let width = demands.len().div_ceil(lanes.max(1)).max(1);
         for (index, demand) in demands.into_iter().enumerate() {
             if index % width == 0 {
                 parts.push(CountryPart {
@@ -2107,6 +2125,7 @@ impl Cache {
                     owners: Vec::new(),
                     modifiers: Vec::new(),
                     templates: Vec::new(),
+                    memo: Some((self.definition_memo_base, Arc::clone(&self.definition_memo))),
                     failure: None,
                     complete: false,
                 });
@@ -2134,7 +2153,6 @@ impl Cache {
             for row in part.modifiers {
                 self.failures = self.failures.saturating_add(u64::from(row.failure != 0));
                 if self.values.get(&(row.country, row.modifier)) != Some(&row) {
-                    reserve(&mut self.values)?;
                     self.values.insert((row.country, row.modifier), row);
                     self.changed = true;
                 }
@@ -2416,6 +2434,20 @@ mod cold_seed_tests {
     #[test]
     fn cold_context_seed_parts_match_serial_for_uneven_and_fifteen_hundred_countries() {
         let bytes = bytes();
+        engine_sites::with_postern_1_20_2(|| {
+            let mut updated = bytes.clone();
+            let key = engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER;
+            updated.copy_within(key..key + 4, key + 8);
+            updated[key..key + 4].fill(0);
+            let memory = engine_native_memory::memory::SliceMemory { base: 0x1000, bytes: &updated };
+            let variants = variants(67);
+            for lanes in [1, 2] {
+                let (cache, result) = run(&memory, &variants, lanes);
+                result.unwrap();
+                assert_eq!(cache.types[&7], 777);
+                assert_eq!(cache.modules[&9], 778);
+            }
+        });
         let memory = engine_native_memory::memory::SliceMemory {
             base: 0x1000,
             bytes: &bytes,

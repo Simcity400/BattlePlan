@@ -1,0 +1,281 @@
+use std::collections::{BTreeMap, HashMap};
+
+use dataset::State;
+use dataset::rows::reason;
+use game_model::war_overview::{self, Candidate};
+use views::common::COUNTRY;
+use views::{Beside, Choices, OptionKind, OptionSpec, Options, Read, Side, Unset};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Art, Bound, Fixed, TextValue, Value};
+
+use crate::contributions::{ACTIVE, AS_OF, ATTACKS, CONTRIBUTIONS, MEASURE_COLUMNS, OUTSIDE, PARTICIPANTS, SIDE, SLOT, WAR};
+use crate::war_history::{DEFENDER, INSTIGATOR, KIND, LABEL, VIEWPOINT, WAR_LABELS, WAR_ROW};
+
+pub static WAR_CHOICES: Choices = Choices {
+    dataset: &WAR_LABELS,
+    key: WAR.key,
+    label: LABEL.key,
+    art: None,
+    group: None,
+    choose: "Choose A War",
+    find: "Find A War",
+    every: None,
+    unset: Unset::Choose,
+};
+
+pub const WAR_OPTION: OptionSpec = OptionSpec { name: "war", label: "War", kind: OptionKind::Row(&WAR_CHOICES) };
+
+pub const NOT_IN_A_LISTED_WAR: &str = "This country has fought in no war the player's war overview lists through this hour.";
+pub const READS: &[Read] = &[Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, views::series::HOLDERS];
+
+#[inline(never)]
+pub fn war_options() -> &'static [OptionSpec] {
+    static ONLY: [OptionSpec; 1] = [WAR_OPTION];
+    &ONLY
+}
+
+#[inline(never)]
+pub fn reads() -> &'static [Read] {
+    static ALL: [Read; 3] = [Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, views::series::HOLDERS];
+    &ALL
+}
+
+pub const NO_WAR: &str = "The player's war overview lists no war at this hour.";
+pub const NO_SHARE: &str = "No part of this measure was recorded for either side";
+pub const UNATTRIBUTED: &str = "Part of these casualties the game attributes to no single enemy";
+pub const UNREAD: &str = "This war's contributions were not read at this hour";
+
+pub struct MemberRow {
+    pub key: RowKey,
+    pub slot: u32,
+    pub tag: Option<String>,
+    pub name: TextValue,
+    pub paint: Option<Paint>,
+    pub art: Option<Art>,
+    pub values: [Result<i64, String>; 12],
+}
+
+#[derive(Default)]
+pub struct SideData {
+    pub attacks: Option<bool>,
+    pub members: Vec<MemberRow>,
+}
+
+pub struct SelectedWar {
+    pub id: String,
+    pub label: Option<TextValue>,
+    pub active: bool,
+    pub as_of: i32,
+    pub sides: [SideData; 2],
+    pub leads: [Option<usize>; 2],
+    pub side_titles: [&'static str; 2],
+    pub partial_group: Option<String>,
+}
+
+struct WarMeta {
+    label: TextValue,
+    viewpoint: Option<u32>,
+    representative: Vec<u32>,
+}
+
+#[derive(Default)]
+struct GroupedWar {
+    active: bool,
+    as_of: i32,
+    participants: usize,
+    outside: usize,
+    sides: [SideData; 2],
+}
+
+pub fn data_paint(paint: Option<Paint>) -> Option<Paint> {
+    match paint {
+        Some(Paint::Role(_)) | None => None,
+        Some(other) => Some(other),
+    }
+}
+
+pub fn as_of_text(as_of: i32, hour: i32) -> Option<String> {
+    (as_of != hour).then(|| format!("As of {}", format_day(as_of)))
+}
+
+pub fn partial_reason(group: Option<&str>, unattributed: bool) -> Option<String> {
+    match (group, unattributed) {
+        (Some(group), true) => Some(format!("{group} {UNATTRIBUTED}")),
+        (Some(group), false) => Some(group.to_owned()),
+        (None, true) => Some(UNATTRIBUTED.to_owned()),
+        (None, false) => None,
+    }
+}
+
+pub fn share_value(permyriad: Option<u32>, raw: i64, partial: Option<&str>, missing: &str) -> Value {
+    let Some(permyriad) = permyriad else { return Value::NotRecorded(reason(missing)) };
+    let Ok(fixed) = Fixed::new(i128::from(permyriad), 4) else { return Value::NotRecorded(reason(missing)) };
+    if let Some(why) = partial {
+        Value::partial(fixed, reason(why), Bound::Partial)
+    } else if raw == 0 {
+        Value::known(Fixed::integer(0))
+    } else {
+        Value::known(fixed)
+    }
+}
+
+fn whole(value: &Value) -> Option<i128> {
+    value.measured().map(Fixed::trunc)
+}
+
+fn raw5(value: &Value) -> Result<i64, String> {
+    if let Value::NotRecorded(why) | Value::NotApplicable(why) | Value::Pending(why) = value {
+        return Err(why.as_str().to_owned());
+    }
+    let fixed = value.measured().ok_or(UNREAD)?;
+    let scale = u32::from(fixed.scale());
+    let units = if scale <= 5 { fixed.units().checked_mul(10_i128.pow(5 - scale)) } else { None };
+    units.and_then(|units| i64::try_from(units).ok()).ok_or_else(|| UNREAD.to_owned())
+}
+
+fn rank(war: &str) -> u64 {
+    let (hour, number) = war.split_once('.').unwrap_or((war, "0"));
+    let hour: i32 = hour.parse().unwrap_or(i32::MAX);
+    let number: u32 = number.parse().unwrap_or(u32::MAX);
+    (u64::from(hour.cast_unsigned() ^ 0x8000_0000) << 32) | u64::from(number)
+}
+
+fn matches_country(member: &MemberRow, wanted: &str) -> bool {
+    if wanted.contains('#') {
+        member.key.as_str().split_once(':').is_some_and(|(_, country)| country == wanted)
+    } else {
+        member.tag.as_deref().is_some_and(|tag| tag.split_once('#').map_or(tag, |(base, _)| base) == wanted)
+    }
+}
+
+fn group_coverage_reason(outside: usize) -> Option<String> {
+    if outside == 0 {
+        return None;
+    }
+    let noun = if outside == 1 { "country on the war roster is" } else { "countries on the war roster are" };
+    Some(format!("Partial. Figures cover only the countries listed in the recorded group. {outside} {noun} outside this group."))
+}
+
+fn read_meta(beside: &Beside<'_>) -> HashMap<String, WarMeta> {
+    let Some(Side::Read(state)) = beside.of(&WAR_LABELS) else { return HashMap::new() };
+    if state.missing.is_some() {
+        return HashMap::new();
+    }
+    let t = &state.table;
+    let [kind, war, label, viewpoint, instigator, defender] = [KIND, WAR, LABEL, VIEWPOINT, INSTIGATOR, DEFENDER].map(|spec| t.column(spec.key));
+    let text = |row: usize, col: Option<usize>| col.and_then(|c| t.cell(row, c).text()).and_then(TextValue::text).map(|s| s.as_str());
+    let slot = |row: usize, col: Option<usize>| col.and_then(|c| t.cell(row, c).value()).and_then(whole).and_then(|v| u32::try_from(v).ok());
+    let mut out = HashMap::new();
+    for row in 0..t.len() {
+        if text(row, kind) != Some(WAR_ROW) {
+            continue;
+        }
+        let Some(id) = text(row, war) else { continue };
+        let Some(Cell::Text(war_label)) = label.map(|c| t.cell(row, c)) else { continue };
+        let representative = [instigator, defender].into_iter().filter_map(|c| slot(row, c)).collect();
+        out.insert(id.to_owned(), WarMeta { label: war_label.clone(), viewpoint: slot(row, viewpoint), representative });
+    }
+    out
+}
+
+pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<views::Followed<SelectedWar>, views::Blocked> {
+    if let Some(why) = &state.missing {
+        return Err(views::not_recorded(why));
+    }
+    let explicit = match options.row(WAR_OPTION.name) {
+        Some(_) => Some(views::choices::one(options, beside, &WAR_OPTION)?),
+        None => None,
+    };
+    let table = &state.table;
+    let column = |key: &str| table.column(key).ok_or_else(|| format!("wars.contributions holds no {key} column"));
+    let (war_at, side_at, attacks_at, participants_at, active_at, as_of_at, outside_at, slot_at) =
+        (column(WAR.key).map_err(views::not_recorded)?, column(SIDE.key).map_err(views::not_recorded)?, column(ATTACKS.key).map_err(views::not_recorded)?, column(PARTICIPANTS.key).map_err(views::not_recorded)?, column(ACTIVE.key).map_err(views::not_recorded)?, column(AS_OF.key).map_err(views::not_recorded)?, column(OUTSIDE.key).map_err(views::not_recorded)?, column(SLOT.key).map_err(views::not_recorded)?);
+    let measure_cols: [usize; 12] = std::array::from_fn(|i| table.column(MEASURE_COLUMNS[i].key).unwrap_or(usize::MAX));
+    if let Some((i, _)) = measure_cols.iter().enumerate().find(|&(_, &c)| c == usize::MAX) {
+        return Err(views::not_recorded(format!("wars.contributions holds no {} column", MEASURE_COLUMNS[i].key)));
+    }
+    let name_at = table.column(dataset::NAME.key);
+    let paint_at = table.column(dataset::PAINT.key);
+    let art_at = table.column(dataset::ART.key);
+    let tag_at = table.column(dataset::TAG.key);
+    let mut wars: BTreeMap<String, GroupedWar> = BTreeMap::new();
+    for row in 0..table.rows().len() {
+        let Some(war) = table.cell(row, war_at).text().and_then(TextValue::text) else { continue };
+        let grouped = wars.entry(war.as_str().to_owned()).or_default();
+        let at = |col: usize| table.cell(row, col).value().and_then(whole);
+        grouped.participants = at(participants_at).and_then(|n| usize::try_from(n).ok()).unwrap_or(grouped.participants);
+        grouped.active = at(active_at).is_some_and(|v| v != 0);
+        grouped.as_of = at(as_of_at).and_then(|n| i32::try_from(n).ok()).unwrap_or(hour);
+        grouped.outside = at(outside_at).and_then(|n| usize::try_from(n).ok()).unwrap_or(grouped.outside);
+        let side = usize::from(at(side_at) == Some(1));
+        grouped.sides[side].attacks = at(attacks_at).map(|attacks| attacks != 0);
+        let slot = at(slot_at).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+        let name = name_at.and_then(|c| table.cell(row, c).text()).cloned().unwrap_or_else(|| TextValue::NotRecorded(reason("This country's name was not read")));
+        let paint = paint_at.and_then(|c| table.cell(row, c).paint());
+        let art = art_at.and_then(|c| table.cell(row, c).art()).cloned();
+        let tag = tag_at.and_then(|c| table.cell(row, c).text()).and_then(TextValue::text).map(|t| t.as_str().to_owned());
+        let values = measure_cols.map(|c| table.cell(row, c).value().map_or_else(|| Err(UNREAD.to_owned()), raw5));
+        grouped.sides[side].members.push(MemberRow { key: table.rows()[row].key.clone(), slot, tag, name, paint, art, values });
+    }
+    let viewpoint_tag = options.country(COUNTRY.name);
+    let (war_id, picked_label) = match explicit {
+        Some(picked) => {
+            let label = picked.label(&WAR_CHOICES);
+            (picked.key, Some(label))
+        }
+        None => {
+            let candidates: Vec<(&String, &GroupedWar)> = match viewpoint_tag {
+                Some(wanted) => wars.iter().filter(|(_, grouped)| grouped.sides.iter().any(|side| side.members.iter().any(|m| matches_country(m, wanted)))).collect(),
+                None => wars.iter().collect(),
+            };
+            if candidates.is_empty() {
+                return Ok(views::Followed::Absent(if viewpoint_tag.is_some() { NOT_IN_A_LISTED_WAR } else { NO_WAR }.to_owned()));
+            }
+            let main = war_overview::main_war(candidates.iter().map(|(id, grouped)| Candidate {
+                active: grouped.active,
+                participants: grouped.participants,
+                last: grouped.as_of,
+                id: rank(id),
+            }))
+            .ok_or_else(|| views::choices::not_here(&WAR_OPTION, NO_WAR))?;
+            let id = candidates.into_iter().find(|(id, _)| rank(id) == main.id).map(|(id, _)| id.clone()).ok_or_else(|| views::choices::not_here(&WAR_OPTION, NO_WAR))?;
+            (id, None)
+        }
+    };
+    let grouped = wars.remove(&war_id).ok_or_else(|| views::choices::chosen_gone(&WAR_OPTION, false))?;
+    let meta = read_meta(beside);
+    let war_meta = meta.get(&war_id);
+    let label = picked_label.or_else(|| war_meta.map(|m| m.label.clone()));
+    let (order, side_titles) = match grouped.sides[0].attacks {
+        Some(true) => ([0, 1], ["Attackers", "Defenders"]),
+        Some(false) => ([1, 0], ["Attackers", "Defenders"]),
+        None => {
+            let flip = viewpoint_tag.is_some_and(|wanted| {
+                grouped.sides[1].members.iter().any(|m| matches_country(m, wanted)) && !grouped.sides[0].members.iter().any(|m| matches_country(m, wanted))
+            });
+            if flip { ([1, 0], ["The viewpoint's side", "The opposing side"]) } else { ([0, 1], ["The viewpoint's side", "The opposing side"]) }
+        }
+    };
+    let [s0, s1] = grouped.sides;
+    let sides = if order == [0, 1] { [s0, s1] } else { [s1, s0] };
+    let viewpoint_slot = viewpoint_tag
+        .and_then(|wanted| sides.iter().flat_map(|s| &s.members).find(|m| matches_country(m, wanted)).map(|m| m.slot))
+        .or_else(|| war_meta.and_then(|m| m.viewpoint));
+    let representative = war_meta.map_or(&[][..], |m| m.representative.as_slice());
+    let leads = [0, 1].map(|pos| {
+        let joined: Vec<(u32, i32)> = sides[pos].members.iter().map(|m| (m.slot, 0)).collect();
+        let lead = war_overview::side_lead(&joined, viewpoint_slot, representative)?;
+        sides[pos].members.iter().position(|m| m.slot == lead)
+    });
+    Ok(views::Followed::Row(SelectedWar {
+        id: war_id,
+        label,
+        active: grouped.active,
+        as_of: grouped.as_of,
+        sides,
+        leads,
+        side_titles,
+        partial_group: group_coverage_reason(grouped.outside),
+    }))
+}

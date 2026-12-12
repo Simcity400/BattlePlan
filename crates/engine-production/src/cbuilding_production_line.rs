@@ -281,6 +281,86 @@ pub fn walk_buffer(
     }
 }
 
+pub const KIND_BUILDING: u8 = 0;
+pub const KIND_RAILWAY: u8 = 1;
+pub const KIND_RAILWAY_GUN_REPAIR: u8 = 2;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FactoryUse {
+    pub kind: u8,
+    pub building_type: u32,
+    pub repairing: bool,
+    pub factories: i32,
+}
+
+pub fn factory_use(
+    memory: &impl Memory,
+    base: usize,
+    manager: usize,
+    output: &mut Vec<FactoryUse>,
+) -> Result<(), &'static str> {
+    output.clear();
+    let candidates = [VTABLE_RVA, crailway_production_line::VTABLE_RVA, RAILWAY_GUN_REPAIR_VTABLE_RVA];
+    let lines = manager
+        .checked_add(cproduction_status::CONSTRUCTION_LINES)
+        .and_then(|p| Array::read(memory, p, 8))
+        .ok_or("construction queue unreadable or invalid")?;
+    for ordinal in 0..lines.count {
+        let pointer = lines
+            .element(ordinal, 8)
+            .and_then(|p| read::<u64>(memory, p))
+            .and_then(|p| usize::try_from(p).ok())
+            .filter(|&p| p != 0)
+            .ok_or("construction line pointer unreadable or null")?;
+        let at = |offset| pointer.checked_add(offset).ok_or("construction line address overflow");
+        let (mut vtable, mut factories, mut owner) = ([0; 8], [0; 8], [0; 8]);
+        if memory.copy_scattered(
+            [pointer, at(cproduction_line::ACTIVE_FACTORIES)?, at(cproduction_line::PRODUCTION_STATUS)?],
+            &mut [&mut vtable, &mut factories, &mut owner],
+        ) != 3
+        {
+            return Err("construction line factories unreadable");
+        }
+        check_status(u64::from_le_bytes(owner), manager)?;
+        let (active, damaged) = (i32::from_le_bytes(factories[..4].try_into().unwrap()), i32::from_le_bytes(factories[4..].try_into().unwrap()));
+        if active < 0 || damaged < 0 {
+            return Err("construction line factory count is negative");
+        }
+        let factories = active.checked_add(damaged).ok_or("construction factory count overflow")?;
+        if factories == 0 {
+            continue;
+        }
+        let vtable = usize::try_from(u64::from_le_bytes(vtable)).map_err(|_| "unsupported construction line vtable")?;
+        let entry = match engine_sites::which(base, vtable, &candidates) {
+            Some(VTABLE_RVA) => {
+                let mut target = [0; 8];
+                let mut repair = [0; 4];
+                if memory.copy_scattered([at(BUILDING)?, at(REPAIR_LEVELS_REMAINING)?], &mut [&mut target, &mut repair]) != 2 {
+                    return Err("construction building target unreadable or null");
+                }
+                let target = usize::try_from(u64::from_le_bytes(target)).ok().filter(|&p| p != 0).ok_or("construction building target unreadable or null")?;
+                let expected = engine_sites::at(base, cbuilding::VTABLE_RVA).ok_or("module address overflow")? as u64;
+                if read::<u64>(memory, target) != Some(expected) {
+                    return Err("construction building target vtable mismatch");
+                }
+                let building_type = target.checked_add(cbuilding::TYPE_ID).and_then(|p| read::<u32>(memory, p)).ok_or("construction building type unreadable")?;
+                FactoryUse { kind: KIND_BUILDING, building_type, repairing: i32::from_le_bytes(repair) > 0, factories }
+            }
+            Some(crailway_production_line::VTABLE_RVA) => FactoryUse { kind: KIND_RAILWAY, factories, ..FactoryUse::default() },
+            Some(RAILWAY_GUN_REPAIR_VTABLE_RVA) => FactoryUse { kind: KIND_RAILWAY_GUN_REPAIR, repairing: true, factories, ..FactoryUse::default() },
+            _ => return Err("unsupported construction line vtable"),
+        };
+        match output.iter_mut().find(|held| (held.kind, held.building_type, held.repairing) == (entry.kind, entry.building_type, entry.repairing)) {
+            Some(held) => held.factories = held.factories.checked_add(factories).ok_or("construction factory count overflow")?,
+            None => {
+                engine_allocation::reserve(output, 1).map_err(|_| "construction factory allocation failed")?;
+                output.push(entry);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Common {
     id: u64,
@@ -725,6 +805,50 @@ mod tests {
         assert_eq!(
             (buildings[0].queue_ordinal, railways[0].queue_ordinal),
             (0, 2)
+        );
+    }
+
+    #[test]
+    fn factory_use_counts_damaged_assignments_and_merges_lines_by_kind_type_and_repair() {
+        let mut bytes = fixture();
+        vector(&mut bytes, 0x2400 + cproduction_status::CONSTRUCTION_LINES, 0x3780, 4);
+        put(&mut bytes, 0x2790, 0x3c00_u64.to_le_bytes());
+        put(&mut bytes, 0x2798, 0x3d00_u64.to_le_bytes());
+        put(&mut bytes, 0x2c00, (0x1000 + RAILWAY_GUN_REPAIR_VTABLE_RVA.0 as u64).to_le_bytes());
+        put(&mut bytes, 0x2c00 + cproduction_line::ACTIVE_FACTORIES, 4_i32.to_le_bytes());
+        put(&mut bytes, 0x2c00 + cproduction_line::DAMAGED_FACTORIES, 1_i32.to_le_bytes());
+        put(&mut bytes, 0x2c00 + cproduction_line::PRODUCTION_STATUS, 0x3400_u64.to_le_bytes());
+        bytes.copy_within(0x2800..0x2900, 0x2d00);
+        put(&mut bytes, 0x2d00 + cproduction_line::ACTIVE_FACTORIES, 3_i32.to_le_bytes());
+        let memory = SliceMemory { base: 0x1000, bytes: &bytes };
+        let mut used = Vec::new();
+        factory_use(&memory, 0x1000, 0x3400, &mut used).unwrap();
+        assert_eq!(
+            used,
+            [
+                FactoryUse { kind: KIND_BUILDING, building_type: 123, repairing: true, factories: 30 },
+                FactoryUse { kind: KIND_RAILWAY, building_type: 0, repairing: false, factories: 27 },
+                FactoryUse { kind: KIND_RAILWAY_GUN_REPAIR, building_type: 0, repairing: true, factories: 5 },
+            ]
+        );
+        put(&mut bytes, 0x2800 + REPAIR_LEVELS_REMAINING, 0_i32.to_le_bytes());
+        put(&mut bytes, 0x2900 + cproduction_line::ACTIVE_FACTORIES, 0_i32.to_le_bytes());
+        put(&mut bytes, 0x2900, 0_u64.to_le_bytes());
+        let memory = SliceMemory { base: 0x1000, bytes: &bytes };
+        factory_use(&memory, 0x1000, 0x3400, &mut used).unwrap();
+        assert_eq!(
+            used,
+            [
+                FactoryUse { kind: KIND_BUILDING, building_type: 123, repairing: false, factories: 27 },
+                FactoryUse { kind: KIND_RAILWAY_GUN_REPAIR, building_type: 0, repairing: true, factories: 5 },
+                FactoryUse { kind: KIND_BUILDING, building_type: 123, repairing: true, factories: 3 },
+            ]
+        );
+        put(&mut bytes, 0x2c00 + cproduction_line::PRODUCTION_STATUS, 0x3500_u64.to_le_bytes());
+        let memory = SliceMemory { base: 0x1000, bytes: &bytes };
+        assert_eq!(
+            factory_use(&memory, 0x1000, 0x3400, &mut used),
+            Err("construction line production status backlink mismatch")
         );
     }
 

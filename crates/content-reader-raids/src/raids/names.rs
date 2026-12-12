@@ -1,7 +1,7 @@
 use crate::{ResolvedLayers, division_names};
 use std::io;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Groups {
     database: division_names::Database,
     pub warnings: Vec<crate::Diagnostic>,
@@ -11,9 +11,16 @@ const REFUSED: &str = "a name file that declares or could declare it was refused
 
 impl Groups {
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
-        let (database, warnings) =
-            division_names::read_directories(layers, &division_names::DIRECTORIES)?;
-        Ok(Self { database, warnings })
+        layers.cached_content(
+            "raids",
+            "unit_name_groups",
+            1,
+            |layers| {
+                let (database, warnings) =
+                    division_names::read_directories(layers, &division_names::DIRECTORIES)?;
+                Ok(Self { database, warnings })
+            },
+        )
     }
 
     pub fn refused(&self) -> impl Iterator<Item = (&str, &str)> {

@@ -2,7 +2,7 @@ use engine_native_parts::equipment_variant_identity::{VTABLE_RVA, identity};
 use engine_native_parts::equipment_variant_identity::identity_header;
 pub mod pool;
 
-use engine_sites::Rva;
+use engine_sites::{Rva, after_strength};
 mod design;
 pub mod mutations;
 pub mod source_mutations;
@@ -12,7 +12,7 @@ use engine_native_memory::{
     Memory,
     cpdx_array::Array,
     cpdx_lexer,
-    memory::{RecordField, RecordLayout, RecordSources},
+    memory::{PosternLayout, RecordField, RecordLayout, RecordSources, postern_fields},
     msvc_string,
     read,
     read_slice,
@@ -54,6 +54,12 @@ pub struct StatLane {
     pub offset: usize,
     pub name: &'static str,
     pub mismatch_reason: &'static str,
+}
+
+impl StatLane {
+    fn native_offset(self, stats_base: usize) -> usize {
+        stats_base + engine_sites::native_stat_index(self.stat_index) * 8
+    }
 }
 
 pub const STAT_LANES: [StatLane; STAT_LANE_COUNT] = [
@@ -404,15 +410,18 @@ pub fn walk_definitions_carried<D: Default>(
             destination_offset: 0,
             len: 12,
         }];
-        const LAYOUT: RecordLayout<'static> =
-            RecordLayout::new(&FIELDS, STRIDE).expect("valid record layout");
-        const PREFIX_LAYOUT: RecordLayout<'static> =
-            RecordLayout::new(&PREFIX_FIELDS, STRIDE).expect("valid prefix layout");
-        const DESIGN_LAYOUT: RecordLayout<'static> =
-            RecordLayout::new(&design::DESIGN_FIELDS, design::DESIGN_WIDTH)
-                .expect("valid design layout");
-        const EQUIPMENT_LAYOUT: RecordLayout<'static> =
-            RecordLayout::new(&EQUIPMENT_FIELDS, 20).expect("valid record layout");
+        const LAYOUT: PosternLayout =
+            PosternLayout::new(&FIELDS, &design::postern_design_fields(FIELDS), STRIDE);
+        const PREFIX_LAYOUT: PosternLayout = PosternLayout::new(
+            &PREFIX_FIELDS,
+            &postern_fields(PREFIX_FIELDS, MAXIMUM_SPEED_STAT),
+            STRIDE,
+        );
+        const EQUIPMENT_LAYOUT: PosternLayout = PosternLayout::new(
+            &EQUIPMENT_FIELDS,
+            &postern_fields(EQUIPMENT_FIELDS, cequipment_type::MAX_STRENGTH_FACTOR),
+            20,
+        );
         const ARCHETYPE_LAYOUT: RecordLayout<'static> =
             RecordLayout::new(&ARCHETYPE_FIELDS, 12).expect("valid record layout");
         let expected = engine_sites::at(base, cequipment_type::VTABLE_RVA)
@@ -445,9 +454,9 @@ pub fn walk_definitions_carried<D: Default>(
                 *pointer = source.pointer();
             }
             let layout = if miss_count == sources.len() {
-                &LAYOUT
+                LAYOUT.current()
             } else {
-                &PREFIX_LAYOUT
+                PREFIX_LAYOUT.current()
             };
             let copied = memory.copy_records(
                 RecordSources::Pointers(&pointers[..sources.len()]),
@@ -470,7 +479,7 @@ pub fn walk_definitions_carried<D: Default>(
                 let mut deep = [0; BATCH * design::DESIGN_WIDTH];
                 let copied = memory.copy_records(
                     RecordSources::Pointers(&demanded[..count]),
-                    &DESIGN_LAYOUT,
+                    design::DESIGN_LAYOUT.current(),
                     &mut deep,
                 );
                 let complete = copied / design::DESIGN_FIELDS.len();
@@ -493,7 +502,7 @@ pub fn walk_definitions_carried<D: Default>(
             }
             let equipment_copied = memory.copy_records(
                 RecordSources::Pointers(&definitions[..ready]),
-                &EQUIPMENT_LAYOUT,
+                EQUIPMENT_LAYOUT.current(),
                 &mut equipment,
             );
             let equipment_ready = equipment_copied / EQUIPMENT_FIELDS.len();
@@ -626,7 +635,7 @@ pub fn walk_definitions_carried<D: Default>(
     result.unwrap_or_else(text_failure)
 }
 
-pub use engine_executable::native_values::equipment_variant::STAT_COUNT;
+pub use engine_executable::native_values::equipment_variant::{MAX_STAT_COUNT, STAT_COUNT};
 pub const STATS: usize = 0x100;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -642,7 +651,7 @@ pub struct Organisation {
     pub trait_count: i32,
     pub bonuses: Vec<OrganisationBonus>,
 }
-pub use game_model::equipment::OrganisationBonus;
+pub use game_base::equipment::OrganisationBonus;
 
 pub const INDUSTRIAL_ORGANISATION: usize = 0x488;
 pub const ORGANISATION_BONUSES: usize = 0x498;
@@ -722,7 +731,7 @@ impl StatAccumulator {
 }
 
 fn lane_for_stat_index(stat_index: i32) -> Option<usize> {
-    match stat_index {
+    match engine_sites::stat_index(stat_index as usize) {
         46 => Some(0),
         47 => Some(1),
         48 => Some(2),
@@ -1053,13 +1062,13 @@ impl VariantStatMeta {
             modules: read::<u32>(memory, pointer.checked_add(MODULES_COUNT)?)?,
             bonus_sources: read::<u32>(memory, pointer.checked_add(BONUS_SOURCES + 0x0c)?)?,
             named_bonuses: read::<u32>(memory, pointer.checked_add(NAMED_BONUSES + 0x0c)?)?,
-            org_bonuses: read::<u32>(memory, pointer.checked_add(ORGANISATION_BONUSES_COUNT)?)?,
+            org_bonuses: read::<u32>(memory, pointer.checked_add(after_strength(ORGANISATION_BONUSES_COUNT))?)?,
             resource_build_cost: pointer
-                .checked_add(BUILD_COST)
+                .checked_add(after_strength(BUILD_COST))
                 .and_then(|addr| read::<i64>(memory, addr)),
-            definition: usize::try_from(read::<u64>(memory, pointer.checked_add(DEFINITION)?)?)
+            definition: usize::try_from(read::<u64>(memory, pointer.checked_add(after_strength(DEFINITION))?)?)
                 .unwrap_or(0),
-            classifier_flags: read::<u64>(memory, pointer.checked_add(CLASSIFIER_FLAGS)?)?,
+            classifier_flags: read::<u64>(memory, pointer.checked_add(after_strength(CLASSIFIER_FLAGS))?)?,
             equipment_token: read::<u32>(memory, pointer.checked_add(EQUIPMENT_TOKEN)?)?,
         })
     }
@@ -1118,12 +1127,12 @@ impl DefinitionStats {
             return Self::default();
         }
         let type_rel_bonuses = definition
-            .checked_add(cequipment_type::RELIABILITY_BONUS_COUNT)
+            .checked_add(after_strength(cequipment_type::RELIABILITY_BONUS_COUNT))
             .and_then(|addr| read::<i32>(memory, addr));
         let mut base_stats = [None; STAT_LANE_COUNT];
         for (dst, stat_lane) in base_stats.iter_mut().zip(STAT_LANES) {
             *dst = definition
-                .checked_add(cequipment_type::STATS_BASE + stat_lane.stat_index * 8)
+                .checked_add(stat_lane.native_offset(cequipment_type::STATS_BASE))
                 .and_then(|addr| read::<i64>(memory, addr));
         }
         Self {
@@ -1175,7 +1184,7 @@ fn compute_modified_lanes(
         let bonuses = stat_pair_array(
             memory,
             variant,
-            ORGANISATION_BONUSES,
+            after_strength(ORGANISATION_BONUSES),
             "variant stat organisation bonus unreadable",
         )?;
         for_each_stat_pair(
@@ -1404,13 +1413,13 @@ fn compute_modified_lanes(
         let mut add_mults = ModuleMultCache::new(stat_pair_array(
             memory,
             meta.definition,
-            cequipment_type::MODULE_ADD_MULTIPLIERS,
+            after_strength(cequipment_type::MODULE_ADD_MULTIPLIERS),
             "variant stat module multiplier array unreadable",
         )?);
         let mut mult_mults = ModuleMultCache::new(stat_pair_array(
             memory,
             meta.definition,
-            cequipment_type::MODULE_MULT_MULTIPLIERS,
+            after_strength(cequipment_type::MODULE_MULT_MULTIPLIERS),
             "variant stat module multiplier array unreadable",
         )?);
         let entries = Array::read(memory, at(variant, MODULES + 8)?, 16)
@@ -1575,7 +1584,7 @@ fn compute_modified_lanes(
         let bonuses = stat_pair_array(
             memory,
             meta.definition,
-            cequipment_type::RELIABILITY_BONUSES,
+            after_strength(cequipment_type::RELIABILITY_BONUSES),
             "variant stat reliability bonus array unreadable",
         )?;
         for_each_stat_pair(
@@ -1772,7 +1781,7 @@ pub fn verified_cached_stat(
     } else {
         compute_modified_lanes(memory, base, variant, meta, &def.base_stats, type_rel_bonuses, &mut sites)?
     };
-    let val = read::<i64>(memory, at(variant, STAT_LANES[lane].offset)?)
+    let val = read::<i64>(memory, at(variant, STAT_LANES[lane].native_offset(STATS))?)
         .ok_or("variant stat lane unreadable")?;
     let no_design_parts = meta.upgrades == 0 && meta.modules == 0 && type_rel_bonuses == 0;
     verify_lane(
@@ -1871,9 +1880,9 @@ fn read_organisation_verified(
     let mut live_header = [0_u8; 16];
     let copied = memory.copy_scattered(
         [
-            at(pointer, INDUSTRIAL_ORGANISATION).map_err(OrganisationReadError::Fault)?,
-            at(pointer, ORGANISATION_TRAIT_COUNT).map_err(OrganisationReadError::Fault)?,
-            at(pointer, ORGANISATION_BONUSES).map_err(OrganisationReadError::Fault)?,
+            at(pointer, after_strength(INDUSTRIAL_ORGANISATION)).map_err(OrganisationReadError::Fault)?,
+            at(pointer, after_strength(ORGANISATION_TRAIT_COUNT)).map_err(OrganisationReadError::Fault)?,
+            at(pointer, after_strength(ORGANISATION_BONUSES)).map_err(OrganisationReadError::Fault)?,
             pointer,
         ],
         &mut [&mut author, &mut marker, &mut header, &mut live_header],
@@ -1910,42 +1919,88 @@ fn read_organisation_verified(
     engine_allocation::resize_default(&mut row.bonuses, array.count as usize)
         .map_err(|_| OrganisationReadError::Fault("design MIO bonus allocation failed"))?;
     if array.count > 0 {
-        for (index, bonus) in row.bonuses.iter_mut().enumerate() {
+        const CHUNK: usize = 64;
+        let mut raw = [0_u8; CHUNK * 16];
+        let mut live_header = [0_u8; 16];
+        let mut done = 0_usize;
+        let total = array.count as usize;
+        let mut header_verified = false;
+        while done < total {
+            let n = (total - done).min(CHUNK);
             let address = array
-                .element(index as u32, 16)
+                .element(done as u32, 16)
                 .ok_or(OrganisationReadError::Fault(
                     "design MIO bonus address overflow",
                 ))?;
-            let Some(key) = read(memory, address) else {
-                verify_live_header(
-                    expected_vtable,
-                    read::<[u8; 16]>(memory, pointer),
-                    expected_id,
-                    "variant identity changed during organisation read",
-                )
-                .map_err(OrganisationReadError::Identity)?;
-                return Err(OrganisationReadError::Fault(
-                    "design MIO bonus key unreadable",
-                ));
+            let bytes = n * 16;
+            let last_chunk = done + n == total;
+            let copied_ok = if last_chunk {
+                if memory.copy_scattered(
+                    [address, pointer],
+                    &mut [&mut raw[..bytes], &mut live_header[..]],
+                ) == 2
+                {
+                    header_verified = true;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                engine_native_memory::read_slice(memory, address, &mut raw[..bytes])
             };
-            let Some(value_raw) = at(address, 8).ok().and_then(|at| read(memory, at)) else {
-                verify_live_header(
-                    expected_vtable,
-                    read::<[u8; 16]>(memory, pointer),
-                    expected_id,
-                    "variant identity changed during organisation read",
-                )
-                .map_err(OrganisationReadError::Identity)?;
-                return Err(OrganisationReadError::Fault(
-                    "design MIO bonus value unreadable",
-                ));
-            };
-            bonus.key = key;
-            bonus.value_raw = value_raw;
+            if copied_ok {
+                for (bonus, rec) in row.bonuses[done..done + n]
+                    .iter_mut()
+                    .zip(raw[..bytes].chunks_exact(16))
+                {
+                    bonus.key = u32::from_le_bytes(rec[..4].try_into().unwrap());
+                    bonus.value_raw = i64::from_le_bytes(rec[8..16].try_into().unwrap());
+                }
+                done += n;
+                continue;
+            }
+            for (offset, bonus) in row.bonuses[done..done + n].iter_mut().enumerate() {
+                let elem = array
+                    .element((done + offset) as u32, 16)
+                    .ok_or(OrganisationReadError::Fault(
+                        "design MIO bonus address overflow",
+                    ))?;
+                let Some(key) = read(memory, elem) else {
+                    verify_live_header(
+                        expected_vtable,
+                        read::<[u8; 16]>(memory, pointer),
+                        expected_id,
+                        "variant identity changed during organisation read",
+                    )
+                    .map_err(OrganisationReadError::Identity)?;
+                    return Err(OrganisationReadError::Fault(
+                        "design MIO bonus key unreadable",
+                    ));
+                };
+                let Some(value_raw) = at(elem, 8).ok().and_then(|at| read(memory, at)) else {
+                    verify_live_header(
+                        expected_vtable,
+                        read::<[u8; 16]>(memory, pointer),
+                        expected_id,
+                        "variant identity changed during organisation read",
+                    )
+                    .map_err(OrganisationReadError::Identity)?;
+                    return Err(OrganisationReadError::Fault(
+                        "design MIO bonus value unreadable",
+                    ));
+                };
+                bonus.key = key;
+                bonus.value_raw = value_raw;
+            }
+            done += n;
         }
         verify_live_header(
             expected_vtable,
-            read::<[u8; 16]>(memory, pointer),
+            if header_verified {
+                Some(live_header)
+            } else {
+                read::<[u8; 16]>(memory, pointer)
+            },
             expected_id,
             "variant identity changed during organisation read",
         )
@@ -2111,10 +2166,13 @@ pub fn walk_stats_carried(
             },
         ];
         const DEF_STRIDE: usize = 96;
-        const LAYOUT: RecordLayout<'static> =
-            RecordLayout::new(&FIELDS, STRIDE).expect("valid record layout");
-        const DEF_LAYOUT: RecordLayout<'static> =
-            RecordLayout::new(&DEF_FIELDS, DEF_STRIDE).expect("valid definition stat layout");
+        const LAYOUT: PosternLayout =
+            PosternLayout::new(&FIELDS, &postern_fields(FIELDS, MAXIMUM_SPEED_STAT), STRIDE);
+        const DEF_LAYOUT: PosternLayout = PosternLayout::new(
+            &DEF_FIELDS,
+            &postern_fields(DEF_FIELDS, cequipment_type::MAX_STRENGTH_FACTOR),
+            DEF_STRIDE,
+        );
         let mut pointers = [0; BATCH];
         let mut fields = [0; BATCH * STRIDE];
         let mut definitions = [0; BATCH];
@@ -2132,7 +2190,7 @@ pub fn walk_stats_carried(
             let before = witness.quiet();
             let copied = memory.copy_records(
                 RecordSources::Pointers(&pointers[..sources.len()]),
-                &LAYOUT,
+                LAYOUT.current(),
                 &mut fields,
             );
             if copied == sources.len() * FIELDS.len() {
@@ -2151,7 +2209,7 @@ pub fn walk_stats_carried(
                     let pointer = source.pointer();
                     for (lane, stat_lane) in STAT_LANES.into_iter().enumerate() {
                         match pointer
-                            .checked_add(stat_lane.offset)
+                            .checked_add(stat_lane.native_offset(STATS))
                             .and_then(|addr| read::<i64>(memory, addr))
                         {
                             Some(value) => {
@@ -2231,7 +2289,7 @@ pub fn walk_stats_carried(
                     if sites.def_vtable.is_some() && sites.null_def_vtable.is_some() {
                         let batch_copied = memory.copy_records(
                             RecordSources::Pointers(&uncarried_defs[..uncarried_count]),
-                            &DEF_LAYOUT,
+                            DEF_LAYOUT.current(),
                             &mut def_bytes,
                         );
                         let ready = batch_copied / DEF_FIELDS.len();
@@ -2260,7 +2318,7 @@ pub fn walk_stats_carried(
                                 &mut def_bytes[idx * DEF_STRIDE..(idx + 1) * DEF_STRIDE];
                             if memory.copy_records(
                                 RecordSources::Pointers(&definitions[slot..slot + 1]),
-                                &DEF_LAYOUT,
+                                DEF_LAYOUT.current(),
                                 slice,
                             ) == DEF_FIELDS.len()
                             {

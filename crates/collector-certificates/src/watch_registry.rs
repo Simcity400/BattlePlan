@@ -5,7 +5,7 @@ use std::{
     ptr,
     sync::atomic::{
         AtomicBool, AtomicPtr, AtomicU64, AtomicUsize,
-        Ordering::{Acquire, Relaxed, SeqCst},
+        Ordering::{Acquire, Relaxed, Release, SeqCst},
     },
 };
 
@@ -58,15 +58,14 @@ static PEAK_LOAD: AtomicU64 = AtomicU64::new(0);
 const SLOTS_PER_WATCH: usize = 4;
 const MIN_SLOTS: usize = 1024;
 
-#[derive(Default)]
-struct Slot {
-    address: AtomicUsize,
-    sequence: AtomicU64,
-}
+static DUMMY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 struct Table {
-    slots: Vec<Slot>,
+    addresses: Vec<AtomicUsize>,
+    sequences: Vec<AtomicU64>,
     marks: Vec<AtomicU64>,
+    min_addr: AtomicUsize,
+    max_addr: AtomicUsize,
 }
 
 enum Lookup<'a> {
@@ -80,20 +79,40 @@ const MARK_BITS: usize = u64::BITS as usize;
 
 #[inline]
 fn mark_slot(word: &AtomicU64, bit: u64) {
-    if word.load(SeqCst) & bit == 0 {
-        word.fetch_or(bit, SeqCst);
+    if word.load(Relaxed) & bit == 0 {
+        word.fetch_or(bit, Release);
     }
 }
 
 impl Table {
+    #[cfg(test)]
     fn new(len: usize, marking: bool) -> Option<Box<Self>> {
+        Self::new_with(len, marking, true)
+    }
+
+    fn new_with(len: usize, marking: bool, with_sequences: bool) -> Option<Box<Self>> {
         debug_assert!(len.is_power_of_two());
-        let mut slots = engine_allocation::vec(len).ok()?;
-        slots.resize_with(len, Slot::default);
+        let mut addresses = engine_allocation::vec(len).ok()?;
+        addresses.resize_with(len, AtomicUsize::default);
+        let seq_len = if with_sequences { len } else { 0 };
+        let mut sequences = engine_allocation::vec(seq_len).ok()?;
+        sequences.resize_with(seq_len, AtomicU64::default);
         let words = if marking { len.div_ceil(MARK_BITS) } else { 0 };
         let mut marks = engine_allocation::vec(words).ok()?;
         marks.resize_with(words, AtomicU64::default);
-        engine_allocation::boxed(Self { slots, marks }).ok()
+        engine_allocation::boxed(Self {
+            addresses,
+            sequences,
+            marks,
+            min_addr: AtomicUsize::new(usize::MAX),
+            max_addr: AtomicUsize::new(0),
+        })
+        .ok()
+    }
+
+    #[inline(always)]
+    fn sequence_at(&self, index: usize) -> &AtomicU64 {
+        self.sequences.get(index).unwrap_or(&DUMMY_SEQUENCE)
     }
 
     #[inline(always)]
@@ -101,21 +120,31 @@ impl Table {
         if address == 0 {
             return Lookup::Unwatched;
         }
-        let mask = self.slots.len() - 1;
-        let first = crate::table_hash::slot(address as u64, self.slots.len());
-        for probe in 0..PROBES.min(self.slots.len()) {
+        if !REGISTER {
+            let lo = self.min_addr.load(Relaxed);
+            let hi = self.max_addr.load(Relaxed);
+            if address < lo || address > hi {
+                return Lookup::Unwatched;
+            }
+        }
+        let len = self.addresses.len();
+        let mask = len - 1;
+        let first = crate::table_hash::slot(address as u64, len);
+        for probe in 0..PROBES.min(len) {
             let index = (first + probe) & mask;
-            // SAFETY: `self.slots.len()` is a non-zero power of two and `mask == len - 1`, so `index < len`.
-            let slot = unsafe { self.slots.get_unchecked(index) };
-            let mut current = slot.address.load(SeqCst);
+            // SAFETY: `self.addresses.len()` is a non-zero power of two and `mask == len - 1`, so `index < len`.
+            let slot_addr = unsafe { self.addresses.get_unchecked(index) };
+            let mut current = slot_addr.load(Relaxed);
             if REGISTER && current == 0 {
-                match slot.address.compare_exchange(0, address, SeqCst, SeqCst) {
-                    Ok(_) => return Lookup::Registered(index, &slot.sequence),
+                self.min_addr.fetch_min(address, Relaxed);
+                self.max_addr.fetch_max(address, Relaxed);
+                match slot_addr.compare_exchange(0, address, SeqCst, SeqCst) {
+                    Ok(_) => return Lookup::Registered(index, self.sequence_at(index)),
                     Err(winner) => current = winner,
                 }
             }
             if current == address {
-                return Lookup::Watched(index, &slot.sequence);
+                return Lookup::Watched(index, self.sequence_at(index));
             }
             if current == 0 {
                 return Lookup::Unwatched;
@@ -155,9 +184,11 @@ impl Table {
     }
 
     fn clear(&self) {
-        for slot in &self.slots {
-            slot.sequence.store(0, Relaxed);
-            slot.address.store(0, Relaxed);
+        for sequence in &self.sequences {
+            sequence.store(0, Relaxed);
+        }
+        for address in &self.addresses {
+            address.store(0, Relaxed);
         }
         for word in &self.marks {
             word.store(0, Relaxed);
@@ -179,7 +210,7 @@ unsafe fn free(table: *mut Table) {
 #[derive(Clone, Copy)]
 enum Admission {
     None,
-    Slot(u8, u8),
+    Slot(u8, u8, core::marker::PhantomData<*mut ()>),
     Slow,
 }
 
@@ -312,13 +343,23 @@ impl WatchRegistry {
         // Worker growth retires the old table at once, which its exclusive lease allows because
         // no notifier runs during the call. A `Notification` keeps its mark until it drops and
         // counts as running until then, so neither path reclaims a table under a live guard.
-        unsafe { self.table.load(SeqCst).as_ref() }
+        unsafe { self.table.load(Acquire).as_ref() }
     }
 
     #[inline]
     fn increment(&self, value: &AtomicU64) {
         if value.fetch_add(1, SeqCst) == u64::MAX {
             self.poison();
+        }
+    }
+
+    #[inline]
+    fn bump_sequence(&self, value: &AtomicU64) {
+        let prev = value.load(Relaxed);
+        if prev == u64::MAX {
+            self.poison();
+        } else {
+            value.store(prev + 1, Release);
         }
     }
 
@@ -340,7 +381,7 @@ impl WatchRegistry {
             if writer && !self.dirty.0.load(Relaxed) {
                 self.dirty.0.store(true, Relaxed);
             }
-            return Admission::Slot(slot_idx, entry_idx);
+            return Admission::Slot(slot_idx, entry_idx, core::marker::PhantomData);
         }
         if self.admit_word(writer) {
             Admission::Slow
@@ -417,7 +458,7 @@ impl WatchRegistry {
     #[inline(always)]
     fn leave(&self, admit: Admission) {
         match admit {
-            Admission::Slot(slot_idx, entry_idx) => asymmetric::leave_slot(slot_idx, entry_idx),
+            Admission::Slot(slot_idx, entry_idx, _) => asymmetric::leave_slot(slot_idx, entry_idx),
             Admission::Slow => {
                 self.state.0.fetch_sub(RUNNING, SeqCst);
             }
@@ -575,7 +616,7 @@ impl WatchRegistry {
             && let Lookup::Watched(index, sequence) = table.find_read(receiver)
         {
             if self.sequences {
-                self.increment(sequence);
+                self.bump_sequence(sequence);
             }
             if let Some((word, bit)) = table.mark_of(index) {
                 mark_slot(word, bit);
@@ -606,7 +647,7 @@ impl WatchRegistry {
                     self.bump_revision_slow();
                 }
                 if self.sequences {
-                    self.increment(sequence);
+                    self.bump_sequence(sequence);
                 }
                 if let Some((word, bit)) = mark {
                     mark_slot(word, bit);
@@ -637,7 +678,7 @@ impl WatchRegistry {
         if self.sequences
             && let Some(sequence) = sequence
         {
-            self.increment(sequence);
+            self.bump_sequence(sequence);
         }
         if let Some((word, bit)) = mark {
             mark_slot(word, bit);
@@ -656,7 +697,7 @@ impl WatchRegistry {
         receiver: usize,
         may_watch: impl FnOnce() -> bool,
     ) -> Notification<'_> {
-        let admit = self.enter();
+        let admit = self.admit(false);
         let (sequence, mark) = match (receiver != 0 && may_watch())
             .then(|| self.table())
             .flatten()
@@ -667,13 +708,22 @@ impl WatchRegistry {
             },
             None => (None, None),
         };
-        if self.sequences
-            && let Some(sequence) = sequence
-        {
-            self.increment(sequence);
-        }
-        if let Some((word, bit)) = mark {
-            mark_slot(word, bit);
+        if sequence.is_some() || mark.is_some() {
+            if !self.synchronous && matches!(admit, Admission::Slot(..)) {
+                if !self.dirty.0.load(Relaxed) {
+                    self.dirty.0.store(true, Relaxed);
+                }
+            } else {
+                self.bump_revision_slow();
+            }
+            if self.sequences
+                && let Some(sequence) = sequence
+            {
+                self.bump_sequence(sequence);
+            }
+            if let Some((word, bit)) = mark {
+                mark_slot(word, bit);
+            }
         }
         Notification {
             registry: self,
@@ -694,7 +744,7 @@ impl WatchRegistry {
                 }
                 if let Lookup::Watched(index, sequence) = table.find_read(receiver) {
                     if self.sequences {
-                        self.increment(sequence);
+                        self.bump_sequence(sequence);
                     }
                     let mark = table.mark_of(index);
                     if let Some((word, bit)) = mark {
@@ -749,7 +799,7 @@ impl WatchRegistry {
             while value != 0 {
                 let slot = index * MARK_BITS + value.trailing_zeros() as usize;
                 value &= value - 1;
-                let address = table.slots[slot].address.load(SeqCst);
+                let address = table.addresses[slot].load(SeqCst);
                 if address != 0 {
                     visit(address);
                     taken += 1;
@@ -763,6 +813,16 @@ impl WatchRegistry {
             self.refused_takes.fetch_add(1, Relaxed);
             None
         }
+    }
+
+    #[inline]
+    pub fn has_refused(&self) -> bool {
+        self.refused.load(Relaxed) != 0
+    }
+
+    #[inline]
+    pub fn has_pending_offer(&self) -> bool {
+        !self.offered.load(SeqCst).is_null()
     }
 
     pub fn takes(&self) -> (u64, u64) {
@@ -832,10 +892,10 @@ impl WatchRegistry {
         let epoch = self.epoch.load(SeqCst);
         let table = self.table()?;
         let lookup = table
-            .slots
+            .addresses
             .get(held_slot)
-            .filter(|slot| receiver != 0 && slot.address.load(SeqCst) == receiver)
-            .map(|slot| Lookup::Watched(held_slot, &slot.sequence))
+            .filter(|addr| receiver != 0 && addr.load(Relaxed) == receiver)
+            .map(|_| Lookup::Watched(held_slot, table.sequence_at(held_slot)))
             .unwrap_or_else(|| table.find_read(receiver));
         let Lookup::Watched(index, sequence) = lookup else {
             return None;
@@ -853,10 +913,10 @@ impl WatchRegistry {
         let epoch = self.epoch.load(SeqCst);
         let table = self.table()?;
         let lookup = table
-            .slots
+            .addresses
             .get(held_slot)
-            .filter(|slot| receiver != 0 && slot.address.load(SeqCst) == receiver)
-            .map(|slot| Lookup::Watched(held_slot, &slot.sequence))
+            .filter(|addr| receiver != 0 && addr.load(Relaxed) == receiver)
+            .map(|_| Lookup::Watched(held_slot, table.sequence_at(held_slot)))
             .unwrap_or_else(|| table.find_or_register(receiver));
         let (index, sequence, fresh) = match lookup {
             Lookup::Watched(index, sequence) => (index, sequence, false),
@@ -966,7 +1026,7 @@ impl WatchRegistry {
         if self.draining.load(SeqCst).is_null() && self.retired.load(SeqCst).is_null() {
             let next = self.offered.swap(ptr::null_mut(), SeqCst);
             // SAFETY: an offered table is owned here once swapped out.
-            if let Some(len) = unsafe { next.as_ref() }.map(|table| table.slots.len()) {
+            if let Some(len) = unsafe { next.as_ref() }.map(|table| table.addresses.len()) {
                 self.new_epoch();
                 let previous = self.table.swap(next, SeqCst);
                 self.new_epoch();
@@ -1039,16 +1099,18 @@ impl WatchRegistry {
             return false;
         };
         let mut copied_count = 0usize;
-        let copied = next.slots.len() > old.slots.len()
-            && old.slots.iter().enumerate().all(|(old_index, slot)| {
-                let receiver = slot.address.load(SeqCst);
+        let copied = next.addresses.len() > old.addresses.len()
+            && old.addresses.iter().enumerate().all(|(old_index, addr)| {
+                let receiver = addr.load(SeqCst);
                 if receiver == 0 {
                     return true;
                 }
                 match next.find_or_register(receiver) {
                     Lookup::Watched(new_index, sequence)
                     | Lookup::Registered(new_index, sequence) => {
-                        sequence.store(slot.sequence.load(SeqCst), SeqCst);
+                        if self.sequences {
+                            sequence.store(old.sequence_at(old_index).load(SeqCst), SeqCst);
+                        }
                         if self.marking
                             && let Some((old_word, old_bit)) = old.mark_of(old_index)
                             && old_word.load(SeqCst) & old_bit != 0
@@ -1068,14 +1130,14 @@ impl WatchRegistry {
             || self.table.load(SeqCst) != previous
         {
             self.requested
-                .compare_exchange(next.slots.len(), old.slots.len(), SeqCst, SeqCst)
+                .compare_exchange(next.addresses.len(), old.addresses.len(), SeqCst, SeqCst)
                 .ok();
             self.failed_offers.fetch_add(1, Relaxed);
             self.retired.store(offered, SeqCst);
             return false;
         }
         self.table.store(offered, SeqCst);
-        self.capacity.store(next.slots.len(), Relaxed);
+        self.capacity.store(next.addresses.len(), Relaxed);
         self.registered.store(copied_count, SeqCst);
         self.installs.fetch_add(1, Relaxed);
         self.refused_at_clear
@@ -1175,7 +1237,7 @@ impl WatchRegistry {
         if len <= self.requested.load(SeqCst) {
             return false;
         }
-        let Some(table) = Table::new(len, self.marking) else {
+        let Some(table) = Table::new_with(len, self.marking, self.sequences) else {
             self.failed_offers.fetch_add(1, Relaxed);
             return false;
         };
@@ -1576,7 +1638,7 @@ mod tests {
         let (held, slot) = registry.sequence_at(8, usize::MAX).unwrap();
         let other = registry.sequence_at(16, usize::MAX).unwrap();
         assert_eq!(
-            registry.table().unwrap().slots[slot].address.load(SeqCst),
+            registry.table().unwrap().addresses[slot].load(SeqCst),
             8
         );
         assert_eq!(registry.sequence(8), Some(held));
@@ -2216,8 +2278,8 @@ mod tests {
         let registry = WatchRegistry::enabled(64);
         let certificate = registry.sequence(0x1000).unwrap();
         let rejected = Table::new(128, false).unwrap();
-        for (index, slot) in rejected.slots.iter().enumerate() {
-            slot.address.store(0x10000 + index * 8, SeqCst);
+        for (index, addr) in rejected.addresses.iter().enumerate() {
+            addr.store(0x10000 + index * 8, SeqCst);
         }
         registry.offered.store(Box::into_raw(rejected), SeqCst);
         registry.requested.store(128, SeqCst);

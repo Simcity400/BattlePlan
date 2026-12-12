@@ -1,0 +1,50 @@
+[package]
+name = "dev-dylib-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["dylib"]
+doctest = false
+
+[features]
+link = [
+    "dev-dylib-base/link",
+    "dep:content-reader-naval-combat-defines",
+    "dep:content-reader-naval-path",
+    "dep:content-reader-sound",
+    "dep:content-reader-unit-path",
+    "dep:content-reader-weather",
+    "dep:content-witness",
+    "dep:dashboard-effects",
+    "dep:egui-wgpu",
+    "dep:egui-winit",
+    "dep:map-snow",
+    "dep:recorder-derive",
+    "dep:replay-journal",
+    "dep:scene-render",
+    "dep:app-update",
+]
+
+[dependencies]
+app-update = { workspace = true, optional = true }
+dev-dylib-base = { path = "../dev-dylib-base", optional = true }
+content-reader-naval-combat-defines = { workspace = true, optional = true }
+content-reader-naval-path = { workspace = true, optional = true }
+content-reader-sound = { workspace = true, optional = true }
+content-reader-unit-path = { workspace = true, optional = true }
+content-reader-weather = { workspace = true, optional = true }
+content-witness = { workspace = true, optional = true }
+dashboard-effects = { workspace = true, optional = true }
+egui-wgpu = { workspace = true, optional = true }
+egui-winit = { version = "0.36.2", default-features = false, optional = true }
+map-snow = { workspace = true, optional = true }
+recorder-derive = { workspace = true, optional = true }
+replay-journal = { workspace = true, optional = true }
+scene-render = { workspace = true, optional = true }
+
+[lints]
+workspace = true

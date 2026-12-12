@@ -1,7 +1,10 @@
-use content_reader_localisation::localisation::Localisation;
+use content_reader_defines::defines::Defines;
+use content_reader_localisation::localisation::{Argument, Localisation};
+use content_reader_map::province_geometry::ProvinceGeometry;
+use dashboard_text::naval_battle_name::Picker;
 use replay_data::rows::tables;
 use replay_frame::frame::DecodedFrame;
-use std::io;
+use std::{collections::BTreeMap, io, sync::Arc};
 use viewer_foundation::tooltip_text::state_name;
 use viewer_foundation::tooltip_text::{TextIcons, token};
 use super::content::Content as StaticContent;
@@ -214,6 +217,52 @@ fn vp_tag(
             .map(str::to_owned)
             .map_err(|reason| format!("{subject}: {reason}")),
     )
+}
+
+pub struct NavalBattleNames {
+    pub(crate) candidates: BTreeMap<u32, Vec<u32>>,
+    pub(crate) geometry: Arc<ProvinceGeometry>,
+    pub(crate) factor: i64,
+    pub(crate) cutoff: i64,
+}
+
+impl NavalBattleNames {
+    pub fn new(candidates: BTreeMap<u32, Vec<u32>>, geometry: Arc<ProvinceGeometry>, defines: &Defines) -> Result<Self, String> {
+        let fixed = |name| defines.fixed5("NNavy", name).map_err(|error| format!("NNavy.{name}: {error}"));
+        Ok(Self { candidates, geometry, factor: fixed("BATTLE_NAME_VP_FACTOR")?, cutoff: fixed("BATTLE_NAME_VP_CUTOFF")? })
+    }
+}
+
+pub(super) fn naval_title(static_content: &StaticContent, frame: &DecodedFrame, province: u32) -> io::Result<Result<String, String>> {
+    let names = match static_content.naval_battle_names.as_ref() {
+        Ok(names) => names,
+        Err(reason) => return Ok(Err(format!("Naval battle title: {reason}"))),
+    };
+    let Some(region) = static_content.region_of.get(&province).and_then(|region| static_content.strategic_regions.get(region)) else {
+        return Ok(Err(format!("Naval battle title: province {province} is in no strategic region of the content")));
+    };
+    let provinces = rows::<tables::Provinces>(frame)?;
+    let complete = provinces.is_complete();
+    let victory_points = |candidate: u32| match provinces.rows().binary_search_by_key(&candidate, |row| row.id) {
+        Ok(at) => Ok(provinces.rows()[at].victory_points),
+        Err(_) if complete => Err(format!("province {candidate} has no Provinces row")),
+        Err(_) => Err(format!("the Provinces table is incomplete this hour, so province {candidate}'s victory points are unknown")),
+    };
+    let position = |candidate: u32| names.geometry.centroids.get(&candidate).copied().unwrap_or_default();
+    let picker = Picker { width: names.geometry.width, factor: names.factor, cutoff: names.cutoff, position: &position, victory_points: &victory_points };
+    let candidates = names.candidates.get(&region.id).map_or(&[][..], Vec::as_slice);
+    let (icons, loc) = (static_content.assets.as_ref(), &static_content.localisation);
+    let name = match picker.pick(province, candidates) {
+        Err(reason) => Err(reason),
+        Ok(Some(picked)) => province_display_name(static_content, frame, picked)?,
+        Ok(None) => token(icons, loc, region.name_key.as_bytes()).map_err(|reason| format!("strategic region {}'s name: {reason}", region.id)),
+    };
+    Ok(name
+        .and_then(|name| {
+            loc.localise_with(b"NAVAL_BATTLE_TITLE", &[("NAME", Argument::Text(&name))])
+                .map_err(|reason| reason.to_string())
+        })
+        .map_err(|reason| format!("Naval battle title: {reason}")))
 }
 
 #[cfg(test)]

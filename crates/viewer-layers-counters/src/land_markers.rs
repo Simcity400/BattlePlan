@@ -19,7 +19,7 @@ use viewer_counter_kit::combat_markers::{CombatFields, Held, LandCombatDefines, 
 use viewer_engagements::{
     engaged::Engaged,
     engagement_history::{LAND, LAND_ICON, Provenance},
-    engagement_progress::{attacker_progress, defending_of},
+    engagement_progress::{defending_of, land_progress},
     icon_frames::Kept,
     land_combat_math::{Condition, ScoreDetail, ScoreJoins, side_scores_of},
 };
@@ -377,8 +377,7 @@ impl MarkerJoins for Joins<'_> {
     }
 
     fn progress(&self, combat: &CombatFields<'_>) -> Result<i64, u64> {
-        let sum = |ids: &[u64]| ids.iter().try_fold(0_i64, |total, &id| Ok(total.wrapping_add(self.organisation(id).ok_or(id)?)));
-        sum(combat.attackers).and_then(|attacker| Ok(attacker_progress(attacker, sum(combat.defenders)?)))
+        land_progress(combat.attackers, combat.defenders, |id| self.organisation(id))
     }
 
     fn missing_division(&self, division: u64) -> String {

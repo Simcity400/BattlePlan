@@ -1,4 +1,5 @@
 use super::*;
+use engine_native_memory::test_memory::TestMemory;
 use replay_data::scope::CaptureMode;
 use std::sync::atomic::AtomicUsize;
 
@@ -134,7 +135,7 @@ pub unsafe fn capture(
             worker_world.roles.lock().unwrap().push(role);
             acquisition::run_for_test(
                 job,
-                &CountedMemory::new(Traced {
+                &TestMemory::counted(&Traced {
                     world: &worker_world,
                     role: Some(role),
                 }),
@@ -155,6 +156,10 @@ pub unsafe fn capture(
         // installed slot.
         unsafe { shared.take_frame(&mut 0) }.unwrap();
         let reads = collector_memory::read_accounting::Capture::new();
+        let traced = Traced {
+            world: &world,
+            role: None,
+        };
         unsafe {
             acquire_with_memory(
                 &shared,
@@ -177,10 +182,7 @@ pub unsafe fn capture(
                     phases: HourPhases::default(),
                     full: false,
                 },
-                CountedMemory::new(Traced {
-                    world: &world,
-                    role: None,
-                }),
+                TestMemory::counted(&traced),
             );
         }
         let _ = reads.finish();

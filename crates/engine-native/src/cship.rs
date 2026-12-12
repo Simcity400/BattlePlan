@@ -1,6 +1,8 @@
 pub mod modifier_sources;
 
-use engine_native_memory::{Memory, msvc_string::Descriptor, read, recent::Recent};
+use engine_native_memory::{
+    Memory, memory::{PosternLayout, postern_fields}, msvc_string::Descriptor, read, recent::Recent,
+};
 use engine_native_parts::cequipment_type;
 use crate::{
     cequipment_variant::{self, pool as cequipment_variant_pool},
@@ -8,7 +10,7 @@ use crate::{
     ctask_force,
     cunit,
 };
-use engine_sites::Rva;
+use engine_sites::{Rva, after_strength};
 
 mod air_capacity;
 mod naming;
@@ -42,6 +44,8 @@ pub const FALLBACK_SPRITE: usize = 0xe8;
 pub const FORMATION_FLAGS: usize = 0x628;
 pub const DEFINITION_VALID: usize = 0x90;
 pub const MAXIMUM_STRENGTH: usize = 0x308;
+pub const MAXIMUM_SPEED: usize =
+    SUBUNIT_DEFINITION + engine_native_parts::csub_unit_definition::MAXIMUM_SPEED;
 pub const BASE_ORGANISATION: usize = 0x300;
 pub const CARRIER_AIR_BASE: usize = 0x730;
 pub const ANTI_AIR_BASE: usize = 0x218;
@@ -75,7 +79,7 @@ fn name_member(
         return Err("ship cached name identity differs from reference");
     }
     pointer
-        .checked_add(NAME_MEMBER)
+        .checked_add(after_strength(NAME_MEMBER))
         .and_then(|address| read::<u64>(memory, address))
         .and_then(|address| usize::try_from(address).ok())
         .filter(|address| *address != 0)
@@ -289,9 +293,9 @@ fn read_model_observed_inner(
     let completed = memory.copy_scattered_prefetched(
         [
             pointer,
-            at(TASK_FORCE)?,
-            at(FORMATION_FLAGS)?,
-            at(MODEL_NUMBER)?,
+            at(after_strength(TASK_FORCE))?,
+            at(after_strength(FORMATION_FLAGS))?,
+            at(after_strength(MODEL_NUMBER))?,
         ],
         &mut [&mut identity, &mut parent, &mut flags, &mut model],
     );
@@ -364,7 +368,7 @@ fn read_model_observed_inner(
             [
                 selected,
                 selected_at(cequipment_variant::EQUIPMENT_TOKEN)?,
-                selected_at(cequipment_variant::DEFINITION)?,
+                selected_at(after_strength(cequipment_variant::DEFINITION))?,
             ],
             &mut [&mut identity, &mut token, &mut definition],
         ) != 3
@@ -446,7 +450,7 @@ pub fn read_model_subunit_index(
         return Err("ship subunit identity differs from census");
     }
     let index = pointer
-        .checked_add(SUBUNIT_INDEX)
+        .checked_add(after_strength(SUBUNIT_INDEX))
         .ok_or("ship subunit index address overflow")?;
     read(memory, index).ok_or("ship subunit index unreadable")
 }
@@ -458,7 +462,7 @@ fn read_model_counters(
     let addresses = [
         DEFINITION_VALID,
         MAXIMUM_STRENGTH,
-        CARRIER_AIR_BASE,
+        after_strength(CARRIER_AIR_BASE),
         ANTI_AIR_BASE,
     ]
     .map(|offset| pointer.checked_add(offset));
@@ -479,7 +483,7 @@ fn read_model_counters(
                 read(memory, at(DEFINITION_VALID)?)
                     .ok_or("ship definition-valid byte unreadable")?,
                 read(memory, at(MAXIMUM_STRENGTH)?).ok_or("ship maximum strength unreadable")?,
-                read(memory, at(CARRIER_AIR_BASE)?).ok_or("ship carrier air base unreadable")?,
+                read(memory, at(after_strength(CARRIER_AIR_BASE))?).ok_or("ship carrier air base unreadable")?,
                 read(memory, at(ANTI_AIR_BASE)?).ok_or("ship anti-air base unreadable")?,
             ))
         })();
@@ -563,11 +567,11 @@ fn transport_carrier_base(
 pub(crate) fn prefetch_row(pointer: usize) {
     for (offset, len) in [
         (0, 16),
-        (STRENGTH, 24),
+        (after_strength(STRENGTH), 24),
         (CATEGORY, 4),
         (SUNK_CONVOYS, 4),
         (CLASS_DATABASE_ID, 4),
-        (TASK_FORCE, 8),
+        (after_strength(TASK_FORCE), 8),
     ] {
         engine_native_memory::prefetch::span(pointer.wrapping_add(offset), len);
     }
@@ -614,8 +618,11 @@ pub(crate) const ROW_FIELDS: [engine_native_memory::memory::RecordField; 7] = {
     ]
 };
 pub(crate) const ROW_STRIDE: usize = 64;
-pub(crate) const ROW_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
-    engine_native_memory::memory::RecordLayout::new(&ROW_FIELDS, ROW_STRIDE).expect("valid ship row layout");
+pub(crate) const ROW_LAYOUT: PosternLayout = PosternLayout::new(
+    &ROW_FIELDS,
+    &postern_fields(ROW_FIELDS, MAXIMUM_SPEED),
+    ROW_STRIDE,
+);
 
 pub(crate) const ROW_EXTENDED_FIELDS: [engine_native_memory::memory::RecordField; 9] = {
     use engine_native_memory::memory::RecordField;
@@ -640,9 +647,11 @@ pub(crate) const ROW_EXTENDED_FIELDS: [engine_native_memory::memory::RecordField
     ]
 };
 pub(crate) const ROW_EXTENDED_STRIDE: usize = 80;
-pub(crate) const ROW_EXTENDED_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
-    engine_native_memory::memory::RecordLayout::new(&ROW_EXTENDED_FIELDS, ROW_EXTENDED_STRIDE)
-        .expect("valid extended ship row layout");
+pub(crate) const ROW_EXTENDED_LAYOUT: PosternLayout = PosternLayout::new(
+    &ROW_EXTENDED_FIELDS,
+    &postern_fields(ROW_EXTENDED_FIELDS, MAXIMUM_SPEED),
+    ROW_EXTENDED_STRIDE,
+);
 
 pub(crate) fn decode_row(
     record: &[u8],
@@ -690,11 +699,11 @@ pub(crate) fn read_row(
     let addresses = [
         0,
         HANDLE,
-        STRENGTH,
+        after_strength(STRENGTH),
         CATEGORY,
         SUNK_CONVOYS,
         CLASS_DATABASE_ID,
-        TASK_FORCE,
+        after_strength(TASK_FORCE),
     ]
     .map(|offset| pointer.checked_add(offset));
     let [
@@ -773,6 +782,25 @@ pub(crate) fn read_row(
 mod tests;
 
 #[derive(Default)]
+struct WeatherCache {
+    manager: Option<(usize, usize, engine_native_memory::cpdx_array::Array)>,
+    provinces: Option<(usize, engine_native_memory::cpdx_array::Array)>,
+    country_penalty: Recent<usize, i64, RECENT>,
+    region: Recent<usize, (usize, [i64; 4]), RECENT>,
+    province: Recent<usize, (usize, [i64; 4]), RECENT>,
+}
+
+impl WeatherCache {
+    fn clear(&mut self) {
+        self.manager = None;
+        self.provinces = None;
+        self.country_penalty = Recent::default();
+        self.region = Recent::default();
+        self.province = Recent::default();
+    }
+}
+
+#[derive(Default)]
 pub struct OrganisationMemo {
     last: Option<(usize, [i64; 4])>,
     owner: Option<(usize, u32, usize)>,
@@ -788,12 +816,13 @@ pub struct OrganisationMemo {
     leader_class: Recent<(usize, u32), [i64; 4], RECENT>,
     doctrine_keys: modifier_sources::DoctrineKeys,
     weather: Option<OrganisationWeather>,
+    weather_cache: WeatherCache,
     definitions: engine_native_parts::modifier_definition::DefinitionMemo,
     own: Option<(usize, OrganisationOperands)>,
     modifier_guards: [Option<u16>; 1 << ORGANISATION_KEYS.len()],
 }
 
-const RECENT: usize = 8;
+const RECENT: usize = 64;
 
 impl OrganisationMemo {
     pub fn reset_hour(&mut self) {
@@ -811,6 +840,7 @@ impl OrganisationMemo {
         self.leader_class = Recent::default();
         self.doctrine_keys = crate::cship::modifier_sources::DoctrineKeys::default();
         self.weather = None;
+        self.weather_cache.clear();
         self.definitions.clear();
         self.own = None;
         self.modifier_guards = [None; 1 << ORGANISATION_KEYS.len()];
@@ -1039,23 +1069,12 @@ impl OrganisationWeather {
     }
 }
 
-fn read_organisation_weather(
-    memory: &impl Memory,
-    base: usize,
-    ship: usize,
-    sources: [usize; 5],
-    definitions: &engine_native_parts::modifier_definition::DefinitionMemo,
-) -> Result<(OrganisationWeather, i64), &'static str> {
-    read_organisation_weather_with(memory, base, sources, definitions, || {
-        crate::cnaval_combatant::field(memory, ship, 0x270)
-    })
-}
-
-fn read_organisation_weather_with(
+fn read_organisation_weather_memo(
     memory: &impl Memory,
     base: usize,
     sources: [usize; 5],
     definitions: &engine_native_parts::modifier_definition::DefinitionMemo,
+    cache: &mut WeatherCache,
     factor: impl FnOnce() -> Result<i64, &'static str>,
 ) -> Result<(OrganisationWeather, i64), &'static str> {
     use crate::cnaval_combatant::field;
@@ -1066,40 +1085,79 @@ fn read_organisation_weather_with(
             .filter(|_| p != 0)
             .ok_or("ship organisation pointer overflow")
     };
-    let values = |address| organisation_modifier_values(memory, base, address, definitions);
-    let weather = field::<u64>(memory, game, crate::cgame_state::WEATHER_MANAGER)? as usize;
-    if field::<u64>(memory, weather, 0)? as usize
-        != organisation_global(base, crate::cweather_manager::VTABLE_RVA)?
-    {
-        return Err("ship organisation source identity mismatch");
-    }
-    let region = field::<u32>(memory, definition, 0x58)?;
-    let regions = Array::read(memory, add(weather, 0x40)?, 0x160)
-        .ok_or("ship organisation weather regions invalid")?;
-    let region = regions
-        .element(region, 0x160)
-        .ok_or("ship organisation weather region missing")?;
-    let region_at = region;
+    let (weather, regions) = match cache.manager {
+        Some((held_game, weather, regions)) if held_game == game => (weather, regions),
+        _ => {
+            let weather = field::<u64>(memory, game, crate::cgame_state::WEATHER_MANAGER)? as usize;
+            if field::<u64>(memory, weather, 0)? as usize
+                != organisation_global(base, crate::cweather_manager::VTABLE_RVA)?
+            {
+                return Err("ship organisation source identity mismatch");
+            }
+            let regions = Array::read(memory, add(weather, 0x40)?, 0x160)
+                .ok_or("ship organisation weather regions invalid")?;
+            cache.manager = Some((game, weather, regions));
+            (weather, regions)
+        }
+    };
+    let cached_region = cache.region.get(&definition);
+    let region_at = match cached_region {
+        Some((region_at, _)) => region_at,
+        None => {
+            let region_id = field::<u32>(memory, definition, 0x58)?;
+            regions
+                .element(region_id, 0x160)
+                .ok_or("ship organisation weather region missing")?
+        }
+    };
     let factor = factor()?;
-    let country_adjustment = effective_scalar(
-        memory,
-        base,
-        add(country, 0x5b8)?,
-        engine_executable::modifier_keys::NAVY_WEATHER_PENALTY,
-        definitions,
-    )?
-    .wrapping_add(100000)
-    .clamp(0, 100000);
-    let region = values(add(region, 0x58)?)?;
-    let provinces = Array::read(memory, add(weather, 0x370)?, 0x330)
-        .ok_or("ship organisation weather provinces invalid")?;
-    let province = provinces
-        .element(field(memory, location, crate::cprovince::ID)?, 0x330)
-        .ok_or("ship organisation weather province missing")?;
-    let province_at = province;
-    let mut location_and_task = values(add(province, 0x280)?)?;
-    for (value, task) in location_and_task.iter_mut().zip(values(add(task, 0x668)?)?) {
-        *value = value.wrapping_add(task);
+    let country_adjustment = match cache.country_penalty.get(&country) {
+        Some(cached) => cached,
+        None => {
+            let val = effective_scalar(
+                memory,
+                base,
+                add(country, 0x5b8)?,
+                engine_executable::modifier_keys::NAVY_WEATHER_PENALTY,
+                definitions,
+            )?
+            .wrapping_add(100000)
+            .clamp(0, 100000);
+            cache.country_penalty.insert(country, val);
+            val
+        }
+    };
+    let values = |address| organisation_modifier_values(memory, base, address, definitions);
+    let region = match cached_region {
+        Some((_, vals)) => vals,
+        None => {
+            let vals = values(add(region_at, 0x58)?)?;
+            cache.region.insert(definition, (region_at, vals));
+            vals
+        }
+    };
+    let provinces = match cache.provinces {
+        Some((held_weather, provinces)) if held_weather == weather => provinces,
+        _ => {
+            let provinces = Array::read(memory, add(weather, 0x370)?, 0x330)
+                .ok_or("ship organisation weather provinces invalid")?;
+            cache.provinces = Some((weather, provinces));
+            provinces
+        }
+    };
+    let (province_at, mut location_and_task) = match cache.province.get(&location) {
+        Some(cached) => cached,
+        None => {
+            let province_at = provinces
+                .element(field(memory, location, crate::cprovince::ID)?, 0x330)
+                .ok_or("ship organisation weather province missing")?;
+            let vals = values(add(province_at, 0x280)?)?;
+            cache.province.insert(location, (province_at, vals));
+            (province_at, vals)
+        }
+    };
+    for (value, task_val) in location_and_task.iter_mut().zip(values(add(task, 0x668)?)?) {
+        *value = value.wrapping_add(task_val);
     }
     Ok((
         OrganisationWeather {
@@ -1153,13 +1211,12 @@ fn doctrine_contribution(
     definitions: &engine_native_parts::modifier_definition::DefinitionMemo,
     keys: &mut modifier_sources::DoctrineKeys,
 ) -> Result<[i64; 4], &'static str> {
-    use crate::{cnaval_combatant::field, cship::modifier_sources as sources};
+    use crate::cship::modifier_sources as sources;
     let add = |p: usize, o: usize| {
         p.checked_add(o)
             .filter(|_| p != 0)
             .ok_or("ship organisation pointer overflow")
     };
-    let ptr = |p, o| field::<u64>(memory, p, o).map(|n| n as usize);
     let scalar = |address, key| effective_scalar(memory, base, address, key, definitions);
     let values = |address| organisation_modifier_values(memory, base, address, definitions);
     let accumulate = |total: &mut [i64; 4], v: [i64; 4]| {
@@ -1168,13 +1225,30 @@ fn doctrine_contribution(
         }
     };
     let mut total = [0_i64; 4];
-    let head = ptr(task, 0x640)?;
-    if field::<u8>(memory, head, 0x19)? != 1 {
+    let tree_hdr = read::<[u8; 16]>(memory, add(task, 0x640)?)
+        .ok_or("ship organisation doctrine header unreadable")?;
+    let head = u64::from_le_bytes(tree_hdr[0..8].try_into().unwrap()) as usize;
+    let count = u64::from_le_bytes(tree_hdr[8..16].try_into().unwrap());
+    if head == 0 {
+        return Err("ship organisation doctrine head invalid");
+    }
+    let mut head_left = [0_u8; 8];
+    let mut head_nil = [0_u8; 1];
+    if memory.copy_scattered(
+        [head, add(head, 0x19)?],
+        &mut [&mut head_left, &mut head_nil],
+    ) != 2
+    {
+        return Err("ship organisation doctrine sentinel unreadable");
+    }
+    if head_nil[0] != 1 {
         return Err("ship organisation doctrine sentinel invalid");
     }
-    let mut node = ptr(head, 0)?;
+    if count == 0 {
+        return Ok(total);
+    }
+    let mut node = u64::from_le_bytes(head_left) as usize;
     let mut previous = None;
-    let count = field::<u64>(memory, task, 0x648)?;
     let mut visited = 0_u64;
     loop {
         if node == head {
@@ -1184,23 +1258,52 @@ fn doctrine_contribution(
             return Err("ship organisation doctrine size mismatch");
         }
         visited += 1;
-        if field::<u8>(memory, node, 0x19)? != 0 {
+        let mut node_parent = [0_u8; 8];
+        let mut node_right = [0_u8; 8];
+        let mut node_nil = [0_u8; 1];
+        let mut node_selector = [0_u8; 4];
+        let mut node_payload = [0_u8; 8];
+        if memory.copy_scattered(
+            [
+                add(node, 0x08)?,
+                add(node, 0x10)?,
+                add(node, 0x19)?,
+                add(node, 0x20)?,
+                add(node, 0x30)?,
+            ],
+            &mut [
+                &mut node_parent,
+                &mut node_right,
+                &mut node_nil,
+                &mut node_selector,
+                &mut node_payload,
+            ],
+        ) != 5
+        {
+            return Err("ship organisation doctrine node unreadable");
+        }
+        if node_nil[0] != 0 {
             return Err("ship organisation doctrine node invalid");
         }
-        let selector = field::<i32>(memory, node, 0x20)?;
+        let selector = i32::from_le_bytes(node_selector);
         if previous.is_some_and(|v| v >= selector) {
             return Err("ship organisation doctrine order invalid");
         }
         previous = Some(selector);
-        let raw = values(add(ptr(node, 0x30)?, 0x10)?)?;
+        let payload = u64::from_le_bytes(node_payload) as usize;
+        let raw = values(add(payload, 0x10)?)?;
         if raw.iter().any(|&v| v != 0) {
             let dynamic = sources::doctrine_keys_kept::<true>(memory, base, selector as u32, keys)?;
+            let ratio_raw = read::<[u8; 8]>(memory, add(node, 0x28)?)
+                .ok_or("ship organisation doctrine node unreadable")?;
+            let denom_raw = i32::from_le_bytes(ratio_raw[0..4].try_into().unwrap());
+            let numer_raw = i32::from_le_bytes(ratio_raw[4..8].try_into().unwrap());
             let numerator = scalar(add(country, 0x5b8)?, dynamic[0])?
                 .wrapping_add(100000)
-                .wrapping_mul(i64::from(field::<i32>(memory, node, 0x2c)?))
+                .wrapping_mul(i64::from(numer_raw))
                 .wrapping_mul(100000)
                 / 100000;
-            let denominator = i64::from(field::<i32>(memory, node, 0x28)?).wrapping_mul(100000);
+            let denominator = i64::from(denom_raw).wrapping_mul(100000);
             let ratio = if denominator == 0
                 || (numerator as u64).wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd
             {
@@ -1218,27 +1321,62 @@ fn doctrine_contribution(
                 raw.map(|v| (v.wrapping_mul(modifier) / 100000).wrapping_mul(ratio) / 100000),
             );
         }
-        let right = ptr(node, 0x10)?;
+        let right = u64::from_le_bytes(node_right) as usize;
         let mut bounded = false;
-        if field::<u8>(memory, right, 0x19)? == 0 {
+        let mut right_left = [0_u8; 8];
+        let mut right_nil = [0_u8; 1];
+        if memory.copy_scattered(
+            [right, add(right, 0x19)?],
+            &mut [&mut right_left, &mut right_nil],
+        ) != 2
+        {
+            return Err("ship organisation doctrine right unreadable");
+        }
+        if right_nil[0] == 0 {
             node = right;
+            let mut cur_left = u64::from_le_bytes(right_left) as usize;
             for _ in 0..count {
-                let left = ptr(node, 0)?;
-                if field::<u8>(memory, left, 0x19)? != 0 {
+                let mut left_left = [0_u8; 8];
+                let mut left_nil = [0_u8; 1];
+                if memory.copy_scattered(
+                    [cur_left, add(cur_left, 0x19)?],
+                    &mut [&mut left_left, &mut left_nil],
+                ) != 2
+                {
+                    return Err("ship organisation doctrine left unreadable");
+                }
+                if left_nil[0] != 0 {
                     bounded = true;
                     break;
                 }
-                node = left;
+                node = cur_left;
+                cur_left = u64::from_le_bytes(left_left) as usize;
             }
         } else {
+            let mut cur_parent = u64::from_le_bytes(node_parent) as usize;
             for _ in 0..count {
-                let parent = ptr(node, 8)?;
-                if field::<u8>(memory, parent, 0x19)? != 0 || ptr(parent, 0x10)? != node {
-                    node = parent;
+                let mut parent_parent = [0_u8; 8];
+                let mut parent_right = [0_u8; 8];
+                let mut parent_nil = [0_u8; 1];
+                if memory.copy_scattered(
+                    [
+                        add(cur_parent, 0x08)?,
+                        add(cur_parent, 0x10)?,
+                        add(cur_parent, 0x19)?,
+                    ],
+                    &mut [&mut parent_parent, &mut parent_right, &mut parent_nil],
+                ) != 3
+                {
+                    return Err("ship organisation doctrine parent unreadable");
+                }
+                let parent_right = u64::from_le_bytes(parent_right) as usize;
+                if parent_nil[0] != 0 || parent_right != node {
+                    node = cur_parent;
                     bounded = true;
                     break;
                 }
-                node = parent;
+                node = cur_parent;
+                cur_parent = u64::from_le_bytes(parent_parent) as usize;
             }
         }
         if !bounded {
@@ -1336,8 +1474,14 @@ pub fn read_task_terms(
             .as_ref()
             .is_none_or(|weather| weather.sources != sources)
         {
-            let (weather, _) =
-                read_organisation_weather_with(memory, base, sources, definitions, || Ok(0))?;
+            let (weather, _) = read_organisation_weather_memo(
+                memory,
+                base,
+                sources,
+                definitions,
+                &mut memo.weather_cache,
+                || Ok(0),
+            )?;
             memo.weather = Some(weather);
         }
     }
@@ -1476,7 +1620,7 @@ fn read_organisation_observation(
         }
     };
     auth(ship, VTABLE_RVA)?;
-    let task = ptr(ship, TASK_FORCE)?;
+    let task = ptr(ship, after_strength(TASK_FORCE))?;
     auth(task, ctask_force::VTABLE_RVA)?;
     let (game, country_id) = organisation_pair::<8, 4>(
         memory,
@@ -1520,8 +1664,8 @@ fn read_organisation_observation(
     } else {
         [0; 4]
     };
-    let own = organisation_modifier_observation(memory, base, add(ship, 0x750)?, definitions)?;
-    let experience = ptr(ship, 0x8f8)?;
+    let own = organisation_modifier_observation(memory, base, add(ship, after_strength(0x750))?, definitions)?;
+    let experience = ptr(ship, after_strength(0x8f8))?;
     let medals =
         organisation_modifier_observation(memory, base, add(experience, 0x1b0)?, definitions)?;
     let doctrine = match memo.last {
@@ -1580,8 +1724,14 @@ fn read_organisation_observation(
         {
             field::<i64>(memory, ship, 0x270)?
         } else {
-            let (weather, factor) =
-                read_organisation_weather(memory, base, ship, sources, definitions)?;
+            let (weather, factor) = read_organisation_weather_memo(
+                memory,
+                base,
+                sources,
+                definitions,
+                &mut memo.weather_cache,
+                || crate::cnaval_combatant::field(memory, ship, 0x270),
+            )?;
             memo.weather = Some(weather);
             factor
         };
@@ -1612,7 +1762,7 @@ fn read_organisation_observation(
     };
     let mut subunit = None;
     let leader_values = if let Some(leader) = leader {
-        let selector = field(memory, ship, 0x60c)?;
+        let selector = field(memory, ship, after_strength(SUBUNIT_INDEX))?;
         subunit = Some(selector);
         match memo.leader_class.get(&(leader, selector)) {
             Some(value) => value,
@@ -1626,7 +1776,7 @@ fn read_organisation_observation(
     } else {
         [0; 4]
     };
-    let criticals = array(ship, 0x918, 16)?;
+    let criticals = array(ship, after_strength(0x918), 16)?;
     let critical = read_organisation_criticals(memory, base, criticals, definitions)?;
     let support = match memo.support {
         Some((memo_task, value)) if memo_task == task => value,

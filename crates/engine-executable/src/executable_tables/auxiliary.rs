@@ -6,6 +6,8 @@ use super::{
     verify_digest,
 };
 use crate::availability::{Verified, Withheld};
+use crate::build::{BUILD_1_20_2, ExecutableIdentity};
+use crate::native_values::equipment_variant::{MAX_STAT_COUNT, MAX_STRENGTH_FACTOR_NATIVE, STAT_COUNT};
 use iced_x86::{
     Code, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic,
     OpAccess, OpKind, Register,
@@ -182,7 +184,11 @@ const CATEGORY_NAMES_DIGEST: &str =
     "eb08b560f635730feefc5db7504ea9a866155d79e83636d3fef519a157b19163";
 const STAT_METADATA_DIGEST: &str =
     "7263a410fefbf89683dc2b99faeebb04939a4f130d27f01dcacb1d0a71b61c96";
+const STAT_METADATA_DIGEST_1_20_2: &str =
+    "d1cecc5ef58dfa6fb56af704fe2f2da7698141a48d6c76576cacab8cebb057a4";
 const AI_STRATEGY_DIGEST: &str = "ad14707d0885d0332f4cfc30095c228175795a7abc1f261b6a43d69d12b71be0";
+const AI_STRATEGY_DIGEST_1_20_2: &str =
+    "21d2e95501f0703b8b36fbd79b97e5b4cd513c86e6be6a91bbb8fa4f30292d0e";
 const EQUIPMENT_MISSION_DIGEST: &str =
     "d0df74fd31ef9b8b87ef863817e8b61d81c8f6cbd34916d47bc3660ae07e03d5";
 const AIR_GRAPH_CHANNEL_DIGEST: &str =
@@ -352,7 +358,12 @@ impl AuxiliaryTables {
         ]
     }
 
-    pub(crate) fn decode(image: &PeImage, keywords: &KeywordTables) -> io::Result<Self> {
+    pub(crate) fn decode(
+        image: &PeImage,
+        keywords: &KeywordTables,
+        identity: &ExecutableIdentity,
+    ) -> io::Result<Self> {
+        let build_1_20_2 = BUILD_1_20_2.matches(identity);
         let anchors = Anchors::find(image);
         let (equipment_categories, category_names) = match part(EQUIPMENT_CATEGORIES, || {
             categories(image, &anchors, keywords)
@@ -370,13 +381,13 @@ impl AuxiliaryTables {
         Ok(Self {
             equipment_categories,
             category_names,
-            stat_metadata: part(STATS, || stats(image, &anchors, keywords)),
+            stat_metadata: part(STATS, || stats(image, &anchors, keywords, build_1_20_2)),
             ai_strategy_types: part(AI_STRATEGY_TYPES, || {
                 let rows = enum_projection(image, keywords, strategy.clone().map_err(invalid)?.0)?;
                 verify_digest(
                     AI_STRATEGY_TYPES,
                     enum_text(&rows).as_bytes(),
-                    AI_STRATEGY_DIGEST,
+                    if build_1_20_2 { AI_STRATEGY_DIGEST_1_20_2 } else { AI_STRATEGY_DIGEST },
                 )?;
                 Ok(rows)
             }),
@@ -800,11 +811,28 @@ fn stats(
     image: &PeImage,
     anchors: &Anchors,
     keywords: &KeywordTables,
+    build_1_20_2: bool,
 ) -> io::Result<Vec<(&'static str, &'static str, bool)>> {
-    let mut dispatch = Dispatch::new(
-        image,
-        first_call(image, anchors.function(STAT_DUPLICATE_ERROR)?)?,
-    )?;
+    let (expected_count, digest) = if build_1_20_2 {
+        (MAX_STAT_COUNT, STAT_METADATA_DIGEST_1_20_2)
+    } else {
+        (STAT_COUNT, STAT_METADATA_DIGEST)
+    };
+    let reader = code(image, anchors.function(STAT_DUPLICATE_ERROR)?)?;
+    let selectors = reader.windows(3).filter_map(|run| {
+        let [call, save, compare] = run else { return None };
+        if save.mnemonic() == Mnemonic::Mov
+            && save.op1_register() == Register::EAX
+            && compare.mnemonic() == Mnemonic::Cmp
+            && compare.op0_register() == Register::EAX
+            && immediate(compare, 1).ok()? == expected_count as u64
+        {
+            call_target(image, call)
+        } else {
+            None
+        }
+    });
+    let mut dispatch = Dispatch::new(image, sole(selectors, "stat index lookup")?)?;
     let count = dispatch.select(Register::ECX, 0, false)?.result;
     let mut indexed = BTreeMap::new();
     for &(token, name) in &keywords.names {
@@ -837,24 +865,37 @@ fn stats(
         }
         rows.push((name, leak_string(label), positive != 0));
     }
-    verify_digest(STATS, stat_text(&rows).as_bytes(), STAT_METADATA_DIGEST)?;
+    verify_digest(STATS, stat_text(&rows).as_bytes(), digest)?;
+    if build_1_20_2 {
+        rows[MAX_STRENGTH_FACTOR_NATIVE..].rotate_left(1);
+    }
     Ok(rows)
 }
 
 fn stat_labels(image: &PeImage, anchors: &Anchors) -> io::Result<u32> {
     let writer = code(image, anchors.function(STAT_MODIFIER_LABEL)?)?;
     let tables: BTreeSet<u32> = writer
-        .windows(2)
-        .filter(|pair| {
-            let [table, load] = pair else { return false };
+        .windows(3)
+        .filter(|run| {
+            let [table, entry, load] = run else { return false };
             table.mnemonic() == Mnemonic::Lea
-                && load.mnemonic() == Mnemonic::Mov
-                && load.op1_kind() == OpKind::Memory
-                && load.memory_base() == table.op0_register()
-                && load.memory_index_scale() == 8
-                && load.memory_size().size() == 8
+                && entry.op1_kind() == OpKind::Memory
+                && entry.memory_base() == table.op0_register()
+                && entry.memory_index_scale() == 8
+                && match entry.mnemonic() {
+                    Mnemonic::Mov => entry.memory_size().size() == 8,
+                    Mnemonic::Lea => {
+                        load.mnemonic() == Mnemonic::Mov
+                            && load.op1_kind() == OpKind::Memory
+                            && load.memory_base() == entry.op0_register()
+                            && load.memory_index() == Register::None
+                            && load.memory_displacement64() == 0
+                            && load.memory_size().size() == 8
+                    }
+                    _ => false,
+                }
         })
-        .filter_map(|pair| rip_target(image, &pair[0]))
+        .filter_map(|run| rip_target(image, &run[0]))
         .collect();
     sole(tables, "stat label table")
 }
@@ -2695,6 +2736,25 @@ mod tests {
         p32(&mut bytes, 0x508, 0x1320);
         bytes[0x200..0x200 + code.len()].copy_from_slice(code);
         PeImage::parse(bytes).unwrap()
+    }
+
+    #[test]
+    fn stat_labels_can_be_loaded_directly_or_through_a_saved_entry_address() {
+        let labels = |access: &[u8]| {
+            let mut code = vec![0x48, 0x8d, 0x0d, 0xf9, 0, 0, 0];
+            code.extend_from_slice(access);
+            code.push(0xc3);
+            let image = image(&code);
+            let anchors = Anchors {
+                image: &image,
+                texts: vec![(STAT_MODIFIER_LABEL, vec![0x1000])],
+                types: Vec::new(),
+            };
+            stat_labels(&image, &anchors)
+        };
+        assert_eq!(labels(&[0x48, 0x8b, 0x14, 0xc1]).unwrap(), 0x1100);
+        assert_eq!(labels(&[0x48, 0x8d, 0x34, 0xc1, 0x48, 0x8b, 0x16]).unwrap(), 0x1100);
+        assert!(labels(&[0x48, 0x8d, 0x34, 0xc1, 0x48, 0x8b, 0x17]).is_err());
     }
 
     #[test]

@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use eframe::wgpu;
+use wgpu;
 use content_reader_gui::pdxshader::{DepthStencilState, program::Stage};
 use shader_pipeline::{
     ScalarKind, VertexInput, binding, gpu,

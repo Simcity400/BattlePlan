@@ -113,6 +113,48 @@ pub const LINE_VARIANT: usize = cequipment_production_line::EQUIPMENT_VARIANT;
 pub const LINE_ORGANISATION: usize = cequipment_production_line::INDUSTRIAL_ORGANISATION_CID;
 pub const VARIANT_HANDLE: usize = cequipment_variant::TYPE;
 pub const LINE_CONVERSION: usize = cequipment_production_line::CONVERSION;
+pub const LINE_CONVERSION_SOURCES: usize = cequipment_production_line::CONVERSION_SOURCES;
+pub const LINE_CONVERSION_SOURCE_COUNT: usize = cequipment_production_line::CONVERSION_SOURCE_COUNT;
+pub use engine_native_parts::sequipment_conversion_source::SOURCE_VARIANT;
+
+pub const CONVERSION_SOURCE_DRAW: Rva = Rva(0x019c_2900);
+
+pub const CONVERSION_SOURCE_RECORD: Rva = Rva(0x01ac_2810);
+
+pub const CONVERSION_SOURCE_LAYOUT: [Rva; 2] = [CONVERSION_SOURCE_DRAW, CONVERSION_SOURCE_RECORD];
+
+pub fn conversion_source(memory: &impl Memory, line: usize) -> Result<Option<u64>, &'static str> {
+    let field = |offset: usize| line.checked_add(offset);
+    let count = field(LINE_CONVERSION_SOURCE_COUNT)
+        .and_then(|address| read::<i32>(memory, address))
+        .ok_or("production line conversion source count unreadable")?;
+    if count < 0 {
+        return Err("production line conversion source count is negative");
+    }
+    if count == 0 {
+        return Ok(None);
+    }
+    let first = field(LINE_CONVERSION_SOURCES)
+        .and_then(|address| read::<u64>(memory, address))
+        .and_then(|array| usize::try_from(array).ok())
+        .and_then(|array| read::<u64>(memory, array))
+        .and_then(|record| usize::try_from(record).ok())
+        .ok_or("production line conversion sources unreadable")?;
+    if first == 0 {
+        return Ok(None);
+    }
+    let source = first
+        .checked_add(SOURCE_VARIANT)
+        .and_then(|address| read::<u64>(memory, address))
+        .ok_or("production line conversion source unreadable")?;
+    if source == 0 {
+        return Ok(None);
+    }
+    if source as u32 != engine_executable::native_values::equipment_variant::REFERENCE_TYPE {
+        return Err("production line conversion source is not an equipment variant");
+    }
+    Ok(Some(source))
+}
 
 pub fn converting(memory: &impl Memory, line: usize) -> Result<bool, &'static str> {
     let control = line

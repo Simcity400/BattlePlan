@@ -4,16 +4,20 @@ use replay_frame::frame::DecodedFrame;
 use viewer_foundation::perspective;
 use viewer_raids::map::intel_icons::{self, IntelIcons};
 
+pub(crate) const TABLES: &[TableId] = {
+    use TableId::*;
+    &[
+        AgencyOperationBuffers, Autonomy, CharacterOperatives, CharacterPortraits,
+        CountryAppearance, CountryStabilityInputs, FactionMembers, IntelligenceAgencies,
+        IntelNetworkAuxiliaries, IntelNetworks, LocalPlayer, ModifierDefinitions,
+        Operations, OperativeMissions, PoliticalParties, Politics, RaidIntelInputs,
+        StrategicOperatives, Subjects,
+    ]
+};
+
 impl Evaluate for crate::document::Content {
     fn row_tables(&self) -> &[TableId] {
-        use TableId::*;
-        &[
-            AgencyOperationBuffers, Autonomy, CharacterOperatives, CharacterPortraits,
-            CountryAppearance, CountryStabilityInputs, FactionMembers, IntelligenceAgencies,
-            IntelNetworkAuxiliaries, IntelNetworks, LocalPlayer, ModifierDefinitions,
-            Operations, OperativeMissions, PoliticalParties, Politics, RaidIntelInputs,
-            StrategicOperatives, Subjects,
-        ]
+        TABLES
     }
 
     fn icons(&self, frame: &DecodedFrame, choice: &perspective::Choice) -> IntelIcons {

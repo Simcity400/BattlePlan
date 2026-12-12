@@ -8,7 +8,7 @@ pub fn ship(
     quiet: impl Fn() -> Option<(u64, u64)>,
 ) -> Option<[i32; 2]> {
     certified(quiet, || {
-        let bytes = read::<[u8; 8]>(memory, ship.checked_add(cship::ACQUIRED_MANPOWER)?)?;
+        let bytes = read::<[u8; 8]>(memory, ship.checked_add(engine_sites::after_strength(cship::ACQUIRED_MANPOWER))?)?;
         let [a, b, c, d, e, f, g, h] = bytes;
         Some([
             i32::from_le_bytes([a, b, c, d]),
@@ -28,7 +28,7 @@ pub fn wing(
         let copied = memory.copy_scattered(
             [
                 wing.checked_add(cair_wing::ACQUIRED_MANPOWER)?,
-                wing.checked_add(cair_wing::EXILE_COUNTRY)?,
+                wing.checked_add(engine_sites::after_strength(cair_wing::EXILE_COUNTRY))?,
             ],
             &mut [&mut manpower, &mut exile],
         );

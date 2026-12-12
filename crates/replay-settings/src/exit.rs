@@ -48,7 +48,7 @@ impl Applied {
     }
 
     pub fn unconfirmed(error: &io::Error) -> Self {
-        Self { value: (), result: (), warning: Some(format!("the change was made, but Windows didn’t confirm it reached the disk: {error}")) }
+        Self { value: (), result: (), warning: Some(unconfirmed(error)) }
     }
 }
 
@@ -242,21 +242,41 @@ impl Receipt<'_> {
 
     pub fn replace(&self, path: &Path, write: impl FnOnce(&mut BufWriter<&File>) -> io::Result<()>) -> io::Result<Applied> {
         let staged = stage_path(path)?;
-        let file = fs::OpenOptions::new().write(true).create_new(true).open(&staged)?;
-        let result = (|| {
-            let mut out = BufWriter::new(&file);
-            write(&mut out)?;
-            out.flush()?;
-            drop(out);
-            file.sync_all()?;
-            drop(file);
-            replace_staged_inner(&staged, path)
-        })();
-        let _ = fs::remove_file(&staged);
-        result
+        #[cfg(target_os = "linux")]
+        {
+            let stage = staged.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{} names no file", path.display())))?;
+            let unsynced = crate::publication::replace_in_folder(path, stage, |file| {
+                let mut out = BufWriter::new(file);
+                write(&mut out)?;
+                out.flush()
+            })?;
+            Ok(unsynced.map_or_else(Applied::confirmed, |error| Applied::unconfirmed(&error)))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let file = fs::OpenOptions::new().write(true).create_new(true).open(&staged)?;
+            let result = (|| {
+                let mut out = BufWriter::new(&file);
+                write(&mut out)?;
+                out.flush()?;
+                drop(out);
+                file.sync_all()?;
+                drop(file);
+                replace_staged_inner(&staged, path)
+            })();
+            if result.is_err() {
+                let _ = fs::remove_file(&staged);
+            }
+            result
+        }
     }
 
     pub fn replace_staged(&self, staged: &Path, path: &Path) -> io::Result<Applied> {
+        let same = std::path::absolute(staged)? == std::path::absolute(path)?
+            || fs::canonicalize(staged).ok().is_some_and(|staged| fs::canonicalize(path).ok() == Some(staged));
+        if same {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is both the staged file and its destination", path.display())));
+        }
         if let Some(folder) = path.parent().filter(|folder| !folder.as_os_str().is_empty()) {
             fs::create_dir_all(folder)?;
         }
@@ -266,7 +286,9 @@ impl Receipt<'_> {
             drop(file);
             replace_staged_inner(staged, path)
         })();
-        let _ = fs::remove_file(staged);
+        if result.is_err() {
+            let _ = fs::remove_file(staged);
+        }
         result
     }
 
@@ -290,22 +312,11 @@ impl Receipt<'_> {
                 };
                 preferred.with_file_name(name)
             };
-            #[cfg(windows)]
-            let moved = crate::publication::rename_new(staged, &candidate);
-            #[cfg(not(windows))]
-            let moved = if candidate.exists() {
-                Err(io::Error::new(io::ErrorKind::AlreadyExists, "destination exists"))
-            } else {
-                fs::rename(staged, &candidate)
-            };
-            match moved {
-                Ok(()) => {
+            match crate::publication::rename_new(staged, &candidate) {
+                Ok(unsynced) => {
                     #[cfg(windows)]
-                    let warning = crate::publication::sync_file(&candidate).err().map(|error| {
-                        format!("the change was made, but Windows didn’t confirm it reached the disk: {error}")
-                    });
-                    #[cfg(not(windows))]
-                    let warning = None;
+                    let unsynced = unsynced.or_else(|| crate::publication::sync_file(&candidate).err());
+                    let warning = unsynced.map(|error| unconfirmed(&error));
                     return Ok(Applied { value: candidate, result: (), warning });
                 }
                 Err(error)
@@ -339,8 +350,16 @@ fn replace_staged_inner(staged: &Path, path: &Path) -> io::Result<Applied> {
         Err(crate::publication::ReplaceError::Unflushed(error)) => Ok(Applied::unconfirmed(&error)),
     };
     #[cfg(not(windows))]
-    let replaced = fs::rename(staged, path).map(|()| Applied::confirmed());
+    let replaced = crate::publication::rename_replacing(staged, path).map(|unsynced| match unsynced {
+        None => Applied::confirmed(),
+        Some(error) => Applied::unconfirmed(&error),
+    });
     replaced
+}
+
+fn unconfirmed(error: &io::Error) -> String {
+    let system = if cfg!(windows) { "Windows" } else { "the system" };
+    format!("the change was made, but {system} didn’t confirm it reached the disk: {error}")
 }
 
 pub static EXIT: Exit = Exit::new();
@@ -464,6 +483,31 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn a_replacement_publishes_in_the_folder_its_stage_was_made_in() {
+        let root = scratch("bound");
+        let (folder, moved) = (root.join("settings"), root.join("moved"));
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("settings.json");
+        fs::write(&path, b"old").unwrap();
+        let exit = Exit::new();
+        let receipt = exit.admit(What::Change).unwrap();
+        let replaced = receipt.replace(&path, |out| {
+            fs::rename(&folder, &moved)?;
+            fs::create_dir(&folder)?;
+            out.write_all(b"new")
+        });
+        let names = |folder: &Path| fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>();
+        let (left, kept, published) = (names(&folder), names(&moved), fs::read(moved.join("settings.json")).ok());
+        drop(receipt);
+        fs::remove_dir_all(&root).unwrap();
+        replaced.unwrap();
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(kept, ["settings.json"]);
+        assert_eq!(published.as_deref(), Some(&b"new"[..]));
+    }
+
+    #[test]
     fn staged_replacement_and_distinct_partial_publication_preserve_existing_files() {
         let folder = scratch("staged");
         let dest = folder.join("campaign.mp4");
@@ -487,6 +531,29 @@ mod tests {
         let _ = receipt.replace_staged(&complete, &dest).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"finished clip");
         assert!(!complete.exists());
+        let refused = receipt.replace_staged(&dest, &dest).expect_err("a stage that is its own destination is refused");
+        assert_eq!(fs::read(&dest).unwrap(), b"finished clip", "{refused}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let linked = folder.join("linked.mp4");
+            std::os::unix::fs::symlink(folder.join("nowhere"), &linked).unwrap();
+            let clip = stage_path(&linked).unwrap();
+            fs::write(&clip, b"clip").unwrap();
+            let published = receipt.publish_distinct(&clip, &linked).unwrap();
+            assert_ne!(published.value, linked, "a dangling link at the name is a taken name, not one to replace");
+            assert!(fs::symlink_metadata(&linked).unwrap().file_type().is_symlink());
+
+            let sealed = folder.join("unlisted");
+            fs::create_dir(&sealed).unwrap();
+            let settings = sealed.join("settings.json");
+            fs::set_permissions(&sealed, fs::Permissions::from_mode(0o300)).unwrap();
+            let replaced = receipt.replace(&settings, |out| out.write_all(b"{}"));
+            fs::set_permissions(&sealed, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(replaced.is_err(), "a folder that cannot be opened to sync is refused before anything is renamed");
+            assert_eq!(fs::read_dir(&sealed).unwrap().count(), 0, "nothing is published and the staged file is gone");
+        }
         drop(receipt);
         fs::remove_dir_all(folder).unwrap();
     }

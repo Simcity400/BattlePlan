@@ -29,7 +29,7 @@ fn document_overlay_tables_withhold_older_raids() {
         &input.replay,
         &content_reader_layers::ResolveOptions { game_dir: input.game, user_dir: input.user, cache_dir: input.cache },
         false,
-        &crate::document::InitialHour { map_seed: false, branch: Some(input.branch), hour: Some(input.hour), hour_fraction: 0.0 },
+        &crate::document::InitialHour { branch: Some(input.branch), hour: Some(input.hour), hour_fraction: 0.0 },
         None,
         0,
     ).unwrap();
@@ -61,7 +61,7 @@ pub(crate) struct Input {
 
 impl Input {
     pub(crate) fn load() -> io::Result<Self> {
-        let path = std::env::var_os("BATTLEPLAN_SCENE_FAILURE_INPUT").or_else(|| std::env::var_os("HOI4_SCENE_FAILURE_INPUT"))
+        let path = std::env::var_os("BATTLEPLAN_SCENE_FAILURE_INPUT")
             .ok_or_else(|| io::Error::other("BATTLEPLAN_SCENE_FAILURE_INPUT is required"))?;
         serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)
     }
@@ -118,7 +118,7 @@ impl Fixture {
             },
             false,
             &crate::document::InitialHour {
-                map_seed: false,
+
                 branch: Some(input.branch),
                 hour: Some(input.hour),
                 hour_fraction: 0.,
@@ -195,17 +195,18 @@ impl Fixture {
         scene.set_map_frame(&d.frame_assets)?;
         let (buildings, _) = d.map_building_field(&perspective)?;
         scene.set_city_damage(&buildings, true);
-        scene.set_map_buildings(&d.map_buildings, buildings, None)?;
+        scene.set_map_buildings(d.map_buildings.try_load()?, buildings, None)?;
         let rails = d.rail_mesh()?;
-        scene.set_railways(device, queue, &d.rail_assets, &rails)?;
-        scene.set_bridges(&d.bridges, d.bridges.field(&rails))?;
+        scene.set_railways(device, queue, d.rail_assets.try_load()?, &rails)?;
+        let bridges = d.bridges.try_load()?;
+        scene.set_bridges(bridges, bridges.field(&rails))?;
         let _ = scene.set_aircraft(
-            d.aircraft.clone(),
+            Arc::clone(d.aircraft.try_load()?),
             d.aircraft_plan(&perspective)?,
             Continuity::Reset,
         )?;
         let _ = scene.set_trains(
-            d.trains.clone(),
+            Arc::clone(d.trains.try_load()?),
             d.train_plan(&perspective)?,
             Continuity::Reset,
         )?;
@@ -220,7 +221,7 @@ impl Fixture {
         scene.set_weather_effects(
             device,
             queue,
-            d.weather_effects.clone(),
+            Arc::clone(d.weather_effects.try_load()?),
             d.hour()?.weather_field()?,
         )?;
         let snow = Arc::new(d.snow_mud()?);

@@ -1,12 +1,12 @@
 use super::*;
 use content_reader_parser::parser::Operator;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CountKey {
     Category(Vec<u8>),
     Module(Vec<u8>),
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModuleCountLimit {
     pub key: CountKey,
     pub operator: Operator,

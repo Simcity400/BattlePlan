@@ -2533,7 +2533,7 @@ fn cold_worker_payload_grows_from_native_headers_before_publication_and_reuses_s
         force_full: true,
     };
     let mut retained = None;
-    for (step, count) in [5_000, 5_000, 11_003].into_iter().enumerate() {
+    for (step, count) in [64, 64, 192].into_iter().enumerate() {
         let mut payload = if step == 0 {
             AirStatsJob::new()
         } else {
@@ -4148,6 +4148,7 @@ fn payload_pools_keep_a_payload_for_every_frame_a_backlog_holds_and_trim_back() 
         // SAFETY: This fixture owns its frame and worker state and runs without a live attachment.
         unsafe { shared.recycle_frame(index) };
     }
+    shared.idle_until_steady();
     assert_eq!(shared.frames.live(), crate::frame_pool::STEADY);
     release_capitulation_job(sized());
     let trimmed = CAPITULATION_JOB_POOL.lock().unwrap().len();

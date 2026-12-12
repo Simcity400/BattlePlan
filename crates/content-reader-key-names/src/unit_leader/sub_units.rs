@@ -4,13 +4,26 @@ use content_reader_layers::{ResolvedLayers, script_files};
 use std::io;
 
 pub fn sub_units(layers: &ResolvedLayers) -> io::Result<SubUnits> {
-    layers.recorded_product("sub-unit database", 1, &[], read_sub_units).map(|units| units.as_ref().clone())
+    layers
+        .retained_product("sub-unit database", 1, &[], |layers| {
+            layers.cached_content(
+                "combat",
+                "sub_units",
+                1,
+                |layers| read_sub_units(layers),
+            )
+        })
+        .map(|units| units.as_ref().clone())
 }
 
 fn read_sub_units(layers: &ResolvedLayers) -> io::Result<SubUnits> {
+    let paths = sub_unit_files(layers)?;
+    let loaded: Vec<io::Result<(String, content_reader_layers::content::Bytes)>> =
+        content_reader_layers::parallel::map(&paths, |path| Ok((path.text().into_owned(), path.read(layers)?)));
     let mut indices = SubUnits::default();
-    for path in sub_unit_files(layers)? {
-        indices.read(&path.read(layers)?, &path.text());
+    for item in loaded {
+        let (text, bytes) = item?;
+        indices.read(&bytes, &text);
     }
     Ok(indices)
 }

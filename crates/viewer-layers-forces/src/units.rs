@@ -301,6 +301,8 @@ pub struct Units {
     path: Vec<u32>,
     alternate: Vec<u32>,
     items: Vec<u64>,
+    movement_snapshot: Arc<Vec<(viewer_runtime::unit_handle::Unit, Position, f32, f32)>>,
+    movement_snapshot_frame: Option<u64>,
     #[cfg(any(test, feature = "test-support"))]
     placed: usize,
     #[cfg(any(test, feature = "test-support"))]
@@ -368,6 +370,8 @@ impl Units {
             path: Vec::new(),
             alternate: Vec::new(),
             items: Vec::new(),
+            movement_snapshot: Arc::new(Vec::new()),
+            movement_snapshot_frame: None,
             #[cfg(any(test, feature = "test-support"))]
             placed: 0,
             #[cfg(any(test, feature = "test-support"))]
@@ -462,6 +466,22 @@ impl Units {
         land.chain(ships)
     }
 
+    pub fn movement_snapshot(&self) -> Arc<Vec<(viewer_runtime::unit_handle::Unit, Position, f32, f32)>> {
+        if self.movement_snapshot_frame == Some(self.frame) {
+            Arc::clone(&self.movement_snapshot)
+        } else {
+            Arc::new(
+                self.movement_positions()
+                    .map(|(unit, place, scale, fade)| (unit, place.clone(), scale, fade))
+                    .collect(),
+            )
+        }
+    }
+
+    pub fn has_figures(&self) -> bool {
+        self.stacks.iter().any(|stack| stack.figure.is_some())
+    }
+
     pub fn figures(&self) -> BTreeMap<StackKey, &Figure> {
         self.stacks.iter().filter_map(|stack| Some((stack.key, stack.figure.as_ref()?))).collect()
     }
@@ -469,6 +489,9 @@ impl Units {
     pub fn pick_divisions(&self) -> HashMap<u32, Vec<PickDivision>> {
         let provinces: std::collections::HashSet<u32> =
             self.stacks.iter().filter(|stack| stack.figure.is_some()).map(|stack| stack.key.0).collect();
+        if provinces.is_empty() {
+            return HashMap::new();
+        }
         let mut slots: Vec<u32> = self
             .stacks
             .iter()
@@ -1674,6 +1697,14 @@ impl Layer for Units {
     }
 
     fn stage(&mut self) -> io::Result<()> {
+        if self.movement_snapshot_frame != Some(self.frame) {
+            let next: Vec<_> = self
+                .movement_positions()
+                .map(|(unit, place, scale, fade)| (unit, place.clone(), scale, fade))
+                .collect();
+            self.movement_snapshot = Arc::new(next);
+            self.movement_snapshot_frame = Some(self.frame);
+        }
         let Some(models) = &self.models else { return Ok(()) };
         let Some((_, prepared)) = models.prepared.as_ref().filter(|_| self.to_upload) else { return Ok(()) };
         let none = HashMap::new();

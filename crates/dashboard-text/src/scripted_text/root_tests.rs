@@ -63,7 +63,7 @@ fn root_views_expand_each_root_with_unchanged_native_names() {
 }
 
 #[test]
-fn root_views_keep_lazy_worlds_and_view_settings_independent() {
+fn root_views_share_the_hours_lazy_world_and_keep_view_settings_independent() {
     let fixture = Fixture::new();
     let first = fixture.text(1).with_nato_counters(false);
     assert!(first.world.get().is_none());
@@ -76,12 +76,12 @@ fn root_views_keep_lazy_worlds_and_view_settings_independent() {
             .set(Err("first root world refusal".into()))
             .is_ok()
     );
-    assert!(second.world.get().is_none());
+    assert!(second.world.get().is_some(), "the world is built from the hour's frame and content, never the root, so every root view reads the one built");
     let second = second.with_nato_counters(true);
     assert!(second.nato_counters);
     assert!(!first.nato_counters);
     let third = first.for_root(3);
-    assert!(third.world.get().is_none());
+    assert!(third.world.get().is_some());
     assert!(!third.nato_counters);
 }
 

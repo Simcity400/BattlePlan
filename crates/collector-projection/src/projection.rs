@@ -6,7 +6,7 @@ use replay_data::{BranchId, Hour, rows::RowCodec, rows::TableRows, rows::TableSc
 use replay_frame::{frame::FrameEncoder, frame::TableInput, frame::TableView};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-pub const WITNESS_WORDS: usize = 9;
+pub const WITNESS_WORDS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Witness([u64; WITNESS_WORDS]);
@@ -449,7 +449,7 @@ impl<'a> Projection<'a> {
         }
         let mut order = self.scratch.table(S::ID);
         let order = &mut *order;
-        let natural = source.windows(2).all(|rows| key(&rows[0]) < key(&rows[1]));
+        let natural = strictly_increasing(source, &key);
         if !natural {
             if order.indices.len() != source.len() {
                 order.indices.clear();
@@ -458,22 +458,14 @@ impl<'a> Projection<'a> {
                 }
                 order.indices.extend(0..source.len());
             }
-            if !order
-                .indices
-                .windows(2)
-                .all(|pair| key(&source[pair[0]]) < key(&source[pair[1]]))
-            {
+            if !indices_strictly_increasing(&order.indices, source, &key) {
                 order
                     .indices
                     .sort_unstable_by_key(|index| key(&source[*index]));
                 order.sorted = order.sorted.saturating_add(1);
-            }
-            if order
-                .indices
-                .windows(2)
-                .any(|pair| key(&source[pair[0]]) == key(&source[pair[1]]))
-            {
-                return unavailable("walker produced duplicate engine ids").into();
+                if indices_has_duplicates(&order.indices, source, &key) {
+                    return unavailable("walker produced duplicate engine ids").into();
+                }
             }
         }
         let at = |index| &source[if natural { index } else { order.indices[index] }];
@@ -553,6 +545,65 @@ impl<'a> Projection<'a> {
     }
 }
 
+#[inline]
+fn strictly_increasing<T>(source: &[T], key: &impl Fn(&T) -> u128) -> bool {
+    let mut iter = source.iter();
+    let Some(first) = iter.next() else {
+        return true;
+    };
+    let mut prev = key(first);
+    for item in iter {
+        let next = key(item);
+        if prev >= next {
+            return false;
+        }
+        prev = next;
+    }
+    true
+}
+
+#[inline]
+fn indices_strictly_increasing<T>(
+    indices: &[usize],
+    source: &[T],
+    key: &impl Fn(&T) -> u128,
+) -> bool {
+    let mut iter = indices.iter();
+    let Some(&first) = iter.next() else {
+        return true;
+    };
+    let mut prev = key(&source[first]);
+    for &index in iter {
+        let next = key(&source[index]);
+        if prev >= next {
+            return false;
+        }
+        prev = next;
+    }
+    true
+}
+
+#[inline]
+fn indices_has_duplicates<T>(
+    indices: &[usize],
+    source: &[T],
+    key: &impl Fn(&T) -> u128,
+) -> bool {
+    let mut iter = indices.iter();
+    let Some(&first) = iter.next() else {
+        return false;
+    };
+    let mut prev = key(&source[first]);
+    for &index in iter {
+        let next = key(&source[index]);
+        if prev == next {
+            return true;
+        }
+        prev = next;
+    }
+    false
+}
+
 impl Projection<'_> {
     fn keyed_table<S: TableSchema, T>(
         &mut self,
@@ -574,6 +625,23 @@ impl Projection<'_> {
         {
             return self.table::<S, _>(outcome, source, key, equal, convert);
         }
+        self.keyed_table_diff::<S, _>(
+            outcome,
+            source,
+            key,
+            |row, baseline| (!equal(row, baseline)).then(|| convert(row)),
+            &convert,
+        )
+    }
+
+    fn keyed_table_diff<S: TableSchema, T>(
+        &mut self,
+        outcome: Outcome,
+        source: &[T],
+        key: impl Fn(&T) -> u128,
+        diff: impl Fn(&T, &S::Row) -> Option<S::Row>,
+        convert: impl Fn(&T) -> S::Row,
+    ) -> TableInput {
         let Some(source) = source.get(..outcome.len()) else {
             return unavailable("walker row count exceeds allocated buffer").into();
         };
@@ -586,7 +654,7 @@ impl Projection<'_> {
         }
         let mut order = self.scratch.table(S::ID);
         let order = &mut *order;
-        let natural = source.windows(2).all(|rows| key(&rows[0]) < key(&rows[1]));
+        let natural = strictly_increasing(source, &key);
         if !natural {
             if order.indices.len() != source.len() {
                 order.indices.clear();
@@ -595,22 +663,14 @@ impl Projection<'_> {
                 }
                 order.indices.extend(0..source.len());
             }
-            if !order
-                .indices
-                .windows(2)
-                .all(|pair| key(&source[pair[0]]) < key(&source[pair[1]]))
-            {
+            if !indices_strictly_increasing(&order.indices, source, &key) {
                 order
                     .indices
                     .sort_unstable_by_key(|index| key(&source[*index]));
                 order.sorted = order.sorted.saturating_add(1);
-            }
-            if order
-                .indices
-                .windows(2)
-                .any(|pair| key(&source[pair[0]]) == key(&source[pair[1]]))
-            {
-                return unavailable("walker produced duplicate engine ids").into();
+                if indices_has_duplicates(&order.indices, source, &key) {
+                    return unavailable("walker produced duplicate engine ids").into();
+                }
             }
         }
         let at = |index: usize| &source[if natural { index } else { order.indices[index] }];
@@ -645,10 +705,10 @@ impl Projection<'_> {
                     (Some(row), Some(baseline)) if key(row) == baseline.key() => {
                         current += 1;
                         held += 1;
-                        if equal(row, baseline) {
+                        let Some(next) = diff(row, baseline) else {
                             continue;
-                        }
-                        edit(key(row), Some(convert(row)))
+                        };
+                        edit(key(row), Some(next))
                     }
                     (Some(row), baseline) if baseline.is_none_or(|b| key(row) < b.key()) => {
                         current += 1;
@@ -1377,10 +1437,6 @@ pub fn ledger_table<S: TableSchema, T, C: Copy + PartialEq + Send + 'static>(
     })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "masked ledger projection takes key, record, keep-mask and masked row converter"
-)]
 pub fn ledger_table_masked<S: TableSchema, T, C: Copy + PartialEq + Send + 'static>(
     projection: Option<&mut Projection<'_>>,
     outcome: Outcome,
@@ -1433,14 +1489,32 @@ pub fn scalar_table<S: TableSchema, T>(
     key: impl Fn(&T) -> u128,
     convert: impl Fn(&T) -> S::Row,
 ) -> TableInput {
-    project_table::<S, _>(
-        projection,
-        outcome,
-        source,
-        key,
-        |native, previous| displayed::<S>(convert(native)) == *previous,
-        &convert,
-    )
+    let convert = |native: &T| displayed::<S>(convert(native));
+    let Some(projection) = projection else {
+        return table::<S, _>(outcome, source, convert).into();
+    };
+    crate::table_clock::timed(S::ID, || {
+        if replay_data::sliced::takes_keyed_updates(S::ID) {
+            projection.keyed_table_diff::<S, _>(
+                outcome,
+                source,
+                key,
+                |native, previous| {
+                    let candidate = convert(native);
+                    (candidate != *previous).then_some(candidate)
+                },
+                &convert,
+            )
+        } else {
+            projection.table::<S, _>(
+                outcome,
+                source,
+                key,
+                |native, previous| convert(native) == *previous,
+                &convert,
+            )
+        }
+    })
 }
 
 fn displayed<S: TableSchema>(mut row: S::Row) -> S::Row {

@@ -138,5 +138,22 @@ pub fn template_name_with<T>(
     }
     localise_for_country(raw_country, key)
 }
+
+pub struct DivisionNameGroups(Database);
+
+impl DivisionNameGroups {
+    pub fn load(layers: &content_reader_layers::ResolvedLayers) -> Result<Self, String> {
+        let (database, _) = content_reader_division_names::division_names::read_directories::<String>(
+            layers,
+            &content_reader_division_names::division_names::DIRECTORIES,
+        )
+        .map_err(|error| format!("Division name groups unavailable: {error}"))?;
+        Ok(Self(database))
+    }
+
+    pub fn resolve(&self, group: &[u8], order: i32, ordered: bool) -> Result<String, String> {
+        self.0.resolve(group, order, ordered).map_err(|why| why.to_string())
+    }
+}
 #[cfg(test)]
 mod tests;

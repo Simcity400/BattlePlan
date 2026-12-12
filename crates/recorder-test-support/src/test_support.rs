@@ -143,97 +143,6 @@ pub const FIRST_LOAD: i64 = 19;
 pub const RELOAD: i64 = 23;
 pub const THIRD_LOAD: i64 = 29;
 
-pub fn named_frame(
-    branch: u64,
-    hour: i32,
-    group: &str,
-    players: usize,
-) -> replay_frame::frame::Frame {
-    use replay_data::rows::{
-        CountryAppearanceRow, CountryLinkRow, CountryRow, LocalPlayerRow, PlayerRow,
-        PoliticalPartyRow, PoliticsRow,
-    };
-    let mut frame = allocation_frame(branch, hour, FIRST_LOAD);
-    for rows in [
-        TableRows::LocalPlayer(vec![LocalPlayerRow {
-            country: 400,
-            observer_country: 0,
-        }]),
-        TableRows::CountryLinks(vec![CountryLinkRow {
-            id: 400,
-            canonical_slot: 30,
-        }]),
-        TableRows::Countries(vec![CountryRow {
-            id: 400,
-            canonical_slot: 30,
-            tag: b"Z01".to_vec(),
-            ..Default::default()
-        }]),
-        TableRows::CountryAppearance(vec![CountryAppearanceRow {
-            country: 400,
-            ..Default::default()
-        }]),
-        TableRows::Politics(vec![PoliticsRow {
-            country: 400,
-            ruling_party: Some(7),
-            ..Default::default()
-        }]),
-        TableRows::PoliticalParties(vec![PoliticalPartyRow {
-            country: 400,
-            id: 7,
-            token: group.as_bytes().to_vec(),
-            ..Default::default()
-        }]),
-        TableRows::Players(
-            (0..players)
-                .map(|id| PlayerRow {
-                    id: id as i32,
-                    country: 400,
-                    ..Default::default()
-                })
-                .collect(),
-        ),
-    ] {
-        let index = rows.table().index();
-        frame.tables[index] = replay_frame::frame::TableUpdate::Snapshot(rows);
-    }
-    frame
-}
-
-pub fn named_session_records(
-    session: u64,
-    branch: u64,
-    hours: &[(i32, &str, usize)],
-) -> Vec<replay_capture_spool::spool::Record> {
-    use replay_recording::control::ControlRecord;
-    use replay_capture_spool::spool::Record;
-    let mut records = allocation_records();
-    records.truncate(2);
-    if let Record::SessionStart(start) = &mut records[0] {
-        start.id = session;
-    }
-    if let Record::BranchStart(start) = &mut records[1] {
-        start.id = branch;
-        start.session = session;
-        start.first_hour = hours[0].0;
-        start.loaded_hour = Some(hours[0].0 - 1);
-    }
-    for (at, &(hour, group, players)) in hours.iter().enumerate() {
-        records.push(Record::Frame(named_frame(branch, hour, group, players)));
-        records.push(Record::Control(ControlRecord::ClockWitness {
-            session,
-            qpc: 100 * (at as u64 + 1),
-            hour,
-            load_signal: Some(FIRST_LOAD),
-        }));
-    }
-    records.push(Record::Control(ControlRecord::Detach {
-        session,
-        last_hour: Some(hours.last().unwrap().0),
-    }));
-    records
-}
-
 fn push_load(
     records: &mut Vec<replay_capture_spool::spool::Record>,
     branch: u64,
@@ -271,12 +180,6 @@ fn push_load(
 pub fn two_load_records() -> Vec<replay_capture_spool::spool::Record> {
     let mut records = allocation_records();
     push_load(&mut records, 10, 3..=4, RELOAD);
-    records
-}
-
-pub fn three_load_records() -> Vec<replay_capture_spool::spool::Record> {
-    let mut records = two_load_records();
-    push_load(&mut records, 11, 5..=6, THIRD_LOAD);
     records
 }
 
@@ -329,23 +232,12 @@ pub fn load_segment_records(
     records
 }
 
-pub fn write_load_capture(
-    campaign: &std::path::Path,
-    number: u32,
-    branch: u64,
-    hours: std::ops::RangeInclusive<i32>,
-    load: i64,
-) {
-    write_capture(campaign, number, &load_segment_records(branch, hours, load), true);
-}
-
 pub fn recorded_frames(path: &std::path::Path) -> Vec<(u64, i32)> {
-    let replay = replay::campaign::Replay::open(std::fs::read(path).unwrap()).unwrap();
-    replay
+    let recorded = replay::campaign::recorded::Recorded::open_path(path).unwrap();
+    recorded
         .index
         .iter()
-        .flat_map(|block| replay.read_block(block).unwrap())
-        .map(|frame| (frame.branch, frame.hour))
+        .flat_map(|span| (span.first_hour..=span.last_hour).map(move |hour| (span.branch, hour)))
         .collect()
 }
 
@@ -370,20 +262,6 @@ pub fn allocation_witness(committed_bytes: u64) -> replay_data::witness::Termina
     }
 }
 
-pub fn allocation_range(
-    branch: u64,
-    load_signal: Option<i64>,
-    hours: std::ops::RangeInclusive<i32>,
-) -> replay_data::witness::UncommittedRange {
-    replay_data::witness::UncommittedRange {
-        campaign_id: *ALLOCATION_CAMPAIGN,
-        branch,
-        load_signal,
-        first_hour: *hours.start(),
-        last_hour: *hours.end(),
-    }
-}
-
 pub fn allocation_test_directory(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("battleplan-recorder-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
@@ -391,9 +269,11 @@ pub fn allocation_test_directory(name: &str) -> std::path::PathBuf {
     path
 }
 
-pub fn replay(records: Vec<replay_capture_spool::spool::Record>) -> replay::campaign::Replay {
-    let encoded =
-        replay::campaign::Replay::from_records(recorder_derive::writers(), ALLOCATION_CAMPAIGN.to_vec(), &[records]).unwrap();
-    replay::campaign::Replay::open(encoded.bytes().to_vec()).unwrap()
+pub fn replay(records: Vec<replay_capture_spool::spool::Record>) -> replay::campaign::recorded::Recorded {
+    replay::campaign::recorded::Recorded::from_records(recorder_derive::writers(), ALLOCATION_CAMPAIGN.to_vec(), &[records]).unwrap()
+}
+
+pub fn written(records: Vec<replay_capture_spool::spool::Record>) -> replay::campaign::fixtures::Written {
+    replay::campaign::fixtures::written(recorder_derive::writers(), ALLOCATION_CAMPAIGN.to_vec(), &[records]).unwrap()
 }
 

@@ -10,7 +10,7 @@ fn scripted_stockpile_has_its_own_key_and_is_not_a_division_loss() {
         ..Default::default()
     };
     let stockpile = EquipmentDestructionRow {
-        cause: game_model::equipment_destruction::Cause::ScriptedStockpileFraction.into(),
+        cause: game_base::equipment_destruction::Cause::ScriptedStockpileFraction.into(),
         ..division.clone()
     };
     assert_ne!(division.key(), stockpile.key());
@@ -54,7 +54,7 @@ fn stable_causes_roundtrip_and_unknown_is_explicit() {
         );
     }
     assert_eq!(
-        EquipmentDestructionCause::from(game_model::equipment_destruction::Cause::Unknown),
+        EquipmentDestructionCause::from(game_base::equipment_destruction::Cause::Unknown),
         EquipmentDestructionCause::Unknown
     );
     for value in [27, 255] {
@@ -113,83 +113,6 @@ fn signed_equipment_destruction_roundtrips_and_changes_sign_without_losing_preci
     );
 }
 
-#[test]
-fn historical_destruction_delta_keeps_positive_amounts_and_absent_coverage() {
-    let format = crate::rows::compatibility::WIDGET_CAPTURE_FORMAT - 1;
-    let recorded_fields = crate::format::FormatVersion::read(format)
-        .unwrap()
-        .fields(TableId::EquipmentDestruction);
-    assert_eq!(recorded_fields, 1);
-    let key = (4999_u128 << 72)
-        | ((EquipmentDestructionCause::LandCombat as u128) << 64)
-        | 0xf00100000046;
-    for key in [key, 0] {
-        let mut bytes = Vec::new();
-        crate::codec::put_varint(&mut bytes, key);
-        Field::I64(123_456).encode(&mut bytes).unwrap();
-        let mut input = Decoder::new(&bytes);
-        input.format = format;
-        input.recorded_fields = recorded_fields;
-        let previous = crate::rows::decode_row::<EquipmentDestructionRow>(0, &mut input).unwrap();
-        previous.check_key_fields().unwrap();
-        input.finish().unwrap();
-        bytes.clear();
-        Field::I64(7)
-            .change(Field::I64(previous.amount_raw))
-            .unwrap()
-            .encode(&mut bytes)
-            .unwrap();
-        let delta = DeltaRow {
-            format,
-            key,
-            mask: 1,
-            recorded_fields,
-            values: bytes,
-        };
-        let row = delta.apply(Some(previous)).unwrap();
-        row.check_key_fields().unwrap();
-        assert_eq!(row.amount_raw, 7);
-        assert_eq!(row.key(), key);
-        assert_eq!(row.variant, key as u64);
-        assert_eq!(row.coverage, Recorded::NotRecorded);
-        assert_eq!(row.unavailable_reason, Recorded::NotRecorded);
-        assert_eq!(row.not_recorded_fields(), (1 << 1) | (1 << 2));
-        assert_eq!(row.try_clone().unwrap(), row);
-        assert!(row.delta(None).is_err());
-        for amount_raw in [0, -7] {
-            assert!(
-                EquipmentDestructionRow {
-                    amount_raw,
-                    ..row.clone()
-                }
-                .check_key_fields()
-                .is_err()
-            );
-        }
-        assert!(
-            EquipmentDestructionRow {
-                unavailable_reason: String::new().into(),
-                ..row.clone()
-            }
-            .check_key_fields()
-            .is_err()
-        );
-        assert!(
-            EquipmentDestructionRow {
-                coverage: EquipmentDestructionCoverage::Complete.into(),
-                ..row.clone()
-            }
-            .check_key_fields()
-            .is_err()
-        );
-        let current = EquipmentDestructionRow {
-            coverage: EquipmentDestructionCoverage::Complete.into(),
-            unavailable_reason: String::new().into(),
-            ..row
-        };
-        assert_eq!(current.check_key_fields().is_ok(), key != 0);
-    }
-}
 
 #[test]
 fn transfers_roundtrip_with_stable_dispositions_and_no_loss_cause() {

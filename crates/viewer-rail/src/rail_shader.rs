@@ -2,7 +2,7 @@ use viewer_gpu::gpu_contract::Targets;
 use std::cell::RefCell;
 use std::{collections::BTreeMap, io, sync::Arc};
 
-use eframe::wgpu;
+use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_gui::pdxshader::program::Stage;
 use content_reader_image::native::Decode;

@@ -324,6 +324,7 @@ pub struct Orders {
     policy: OrdersPolicy,
     show_allied: bool,
     hidden: bool,
+    declared_initial: bool,
     head: Option<Hour>,
     made: Option<viewer_runtime::landed::Landed<Made>>,
     generation: u64,
@@ -349,6 +350,7 @@ impl Orders {
             policy,
             show_allied: false,
             hidden: false,
+            declared_initial: false,
             head: None,
             made: None,
             generation: 0,
@@ -360,6 +362,9 @@ impl Orders {
     pub fn set_views(&self, store: &views::Store) -> io::Result<()> {
         let tables = if self.policy.may_lag() && (self.window || self.hidden) { Vec::new() } else { orders::memo_tables(false) };
         let reader = Arc::new(store.reader("orders", &tables.iter().copied().map(Need::every).collect::<Vec<Need>>()));
+        if self.policy.may_lag() {
+            reader.set_lagging(true);
+        }
         *self.rows.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&reader));
         let (shared, plans, maker) = (Arc::clone(&self.shared), Arc::clone(&self.plans), self.maker);
         let policy = self.policy;
@@ -657,6 +662,15 @@ impl Layer for Orders {
         if self.policy.may_lag() {
             self.hidden = !view.graphics.battle_plans;
             self.show_allied = view.graphics.show_allied_plans;
+            if let Some(reader) = self.rows.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) {
+                if self.hidden {
+                    self.declared_initial = false;
+                    reader.declare_only(&[]);
+                } else if !self.declared_initial {
+                    self.declared_initial = true;
+                    reader.declare_only(&orders::memo_tables(self.show_allied));
+                }
+            }
             self.ask_worker();
             if self.hidden {
                 self.refused = None;

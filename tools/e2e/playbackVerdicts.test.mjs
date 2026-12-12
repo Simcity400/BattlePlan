@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { FAIL, PARTIAL, PASS, UNMEASURABLE, dashboardRows, floorOf, pacedRows, proofRows, spread, wholeHarness, wholeLog } from './playbackVerdicts.mjs';
+import { FAIL, PARTIAL, PASS, UNMEASURABLE, floorOf, pacedRows, spread, wholeHarness } from './playbackVerdicts.mjs';
 
 const T = 1e6 / 60;
 const FROM = 1000;
@@ -101,13 +101,13 @@ test('the floor is paced frames at a held hour, a frame late when presented over
   assert.match(wholeHarness({ exit: 0, args }, report, { frames: frames.slice(0, 9), cut: false }).reasons.join(), /9 of 11 frames at the held hour/);
 });
 
-test("each layer is judged against its own bar on its own CPU, and the stepper's step, stalls and held bytes are read", () => {
+test("each layer is judged against its own bar on its own CPU, and the map reports step time and memory", () => {
   const run = paced(120, frames => frames.forEach((frame, k) => Object.assign(frame.layers, { steps: 1, step_ms: k === 40 ? 12 : 2, cpu_ms: [[0.05, 0.05, k === 60 ? 2 : 0.1], [0.4, 0, 0]] })));
   const scope = { wall_ms: { p99: 0.2 }, cpu_ms: { p99: 0.1 } };
   run.report.layers.layers = [{ name: 'political', cpu_ms: { p50: 0.2, p99: 0.25, max: 2.1 }, wall_ms: { p99: 0.3, max: 2.2 }, apply: scope, settle: scope, upload: scope },
     { name: 'vision', cpu_ms: { p50: 0.4, p99: 0.4, max: 0.4 }, wall_ms: { p99: 0.4, max: 0.4 } }, { name: 'naval', cpu_ms: { p50: 0, p99: 0, max: 0 }, wall_ms: {} }];
   run.report.layers.step_ms = { p50: 2, p99: 2, max: 12 };
-  run.report.stepper = { steps: 120, stalls: 0, stalled_steps: 0, playhead_bytes: { peak: 30e6 }, host_bytes: { total: 40e6 } };
+  run.report.map_host = { bytes: 40e6 };
   const rows = pacedRows({ ...run, label: 'layers' });
   const political = rows.find(row => row.bar === 'layer political: apply, settle and upload');
   assert.deepEqual([political.verdict, political.worst.frame], [FAIL, 60], 'worst 2.1 ms over its 1 ms');
@@ -116,7 +116,7 @@ test("each layer is judged against its own bar on its own CPU, and the stepper's
   assert.equal(rows.find(row => row.bar === 'window-thread CPU a frame, less the vision layer').values.p99, 2.6);
   const step = rows.find(row => row.bar === 'playhead step time');
   assert.deepEqual([step.verdict, step.worst.frame], [FAIL, 40]);
-  assert.deepEqual(['playhead stalls', 'playhead held()'].map(bar => verdictOf(rows, bar)), [PASS, PASS]);
+  assert.equal(rows.find(row => row.bar === 'map memory').values.bytes, 40e6);
 });
 
 test('a run cut short says what it covered', () => {
@@ -125,120 +125,7 @@ test('a run cut short says what it covered', () => {
   assert.equal(wholeHarness(run.run, run.report, run.frames).whole, true);
 });
 
-test('the proof run judges stalls and the playhead\'s held bytes', () => {
-  const summary = { last: 2000, flat: { last: 2000 }, resets: [{}, {}], frames: { count: 10 }, timing: true, stalls: 1, steps: 40, playhead_held_peak: 250e6,
-    held_series: [{ hour: 1100, playhead: 100e6 }, { hour: 1900, playhead: 250e6 }], seeks: [{ shown_ms: 20, target: 1500 }, { shown_ms: 40, target: 1600 }] };
-  const rows = proofRows({ label: 'proof', run: { exit: 0, args: ['--playhead-proof', 'rec', '--seeks', '2'] }, summary, frames: { frames: [{}], cut: false } });
-  assert.deepEqual(['playhead stalls', 'playhead held()'].map(bar => verdictOf(rows, bar)), [FAIL, FAIL]);
-  assert.equal(rows.find(row => row.bar === 'playhead held()').worst.hour, 1900);
-  assert.ok(proofRows({ label: 'proof', run: { exit: 0, args: ['--playhead-proof', 'rec', '--seeks', '3'] }, summary, frames: { frames: [{}], cut: false } })
-    .every(row => row.verdict === PARTIAL));
-});
-
 test('repeats give each figure\'s spread over whole runs', () => {
   const rows = [1, 2, 3].map(repeat => ({ page: 'map', run: 'layers', bar: 'b', repeat, verdict: PASS, values: { p99: repeat * 2 } }));
   assert.deepEqual(spread([...rows, { ...rows[0], repeat: 4, verdict: PARTIAL, values: { p99: 99 } }])[0].values, { p99: [2, 6] });
-});
-
-function syntheticLog() {
-  const records = [{ t: 'page', at: 0, loaf: true }, { t: 'widget', at: 0, id: 'w1', title: 'Political power' }, { t: 'widget', at: 0, id: 'w2', title: 'Stability' },
-    { t: 'follow', at: 1, id: 1, status: 'pending', product: 'series-state' }, { t: 'follow_widget', at: 1, widget: 'w1', id: 1 }, { t: 'follow', at: 5, id: 1, status: 'followed' },
-    { t: 'follow', at: 1, id: 2, status: 'pending', product: 'series-state' }, { t: 'follow_widget', at: 1, widget: 'w2', id: 2 },
-    { t: 'follow', at: 6, id: 2, status: 'unavailable', reason: 'CountryStability is derived and not in the unit files' }];
-  const frame = 1000 / 60;
-  let at = 0, hour = 5000, seek = 0;
-  const late = 2500;
-  for (let index = 0; index < 240; index++) {
-    const playing = index >= 60;
-    const dt = Math.abs(at + frame - late) < frame / 2 ? 40 : frame;
-    at += dt;
-    if (playing) hour += 24 * dt / frame;
-    records.push({ t: 'tick', at: at + 1, hour, playing, speed: 1440, sequence: index, seek });
-    const commit = (playing && index === 61) || index === 10 ? 1 : 0;
-    records.push({ t: 'frame', at, dt, playing, late: 0.1, commits: commit, main: 2, ...(commit && { zones: { 'widget:w1': 1 } }) });
-  }
-  const planted = records.find(record => record.t === 'frame' && record.at > 3000);
-  Object.assign(planted, { commits: 1, zones: { 'widget:w1': 1 } });
-  records.push({ t: 'q', at: planted.at + 2, cmd: 'dashboard_product', product: 'series-state', outcome: 'ok', ms: 1 });
-  records.push({ t: 'q', at: 1005, cmd: 'dashboard_product', product: 'series-state', outcome: 'ok', ms: 1 },
-    { t: 'q', at: 500, cmd: 'dashboard_product', product: 'army-size', outcome: 'ok', ms: 1 },
-    { t: 'q', at: 3500, product: 'series-state', cache: 'hit' }, { t: 'q', at: 3600, cmd: 'dashboard_product', product: 'follow-clock', outcome: 'ok', ms: 1 },
-    { t: 'q', at: 3700, cmd: 'dashboard_product', product: 'series-tiles', outcome: 'ok', ms: 1, tile: { key: 'k', bins: 6, index: 4 } });
-  return { records: records.sort((a, b) => a.at - b.at), cut: false };
-}
-
-test('the dashboard analyser judges frames and head reads, leaving commit attribution to the dated audit', () => {
-  const log = syntheticLog();
-  log.records.push({ t: 'q', at: 3400, cmd: 'dashboard_product', product: 'sprite-artwork', hour: null, outcome: 'ok' });
-  log.records.find(r => r.t === 'frame' && r.at > 3400).work = { w2: { read: 1 } };
-  const { whole, rows, follow } = dashboardRows(log, { page: 'Politics', refreshHz: 60 });
-  assert.equal(whole.whole, true);
-  const frames = rows.find(row => row.bar === 'webview frame interval' && row.page === 'Politics');
-  assert.equal(frames.verdict, FAIL);
-  assert.equal(frames.values.over, 1);
-  const lateFrame = log.records.filter(record => record.t === 'frame').findIndex(record => record.dt === 40);
-  assert.equal(frames.worst.frame, lateFrame);
-  const commits = rows.filter(row => row.bar === 'React commits caused by a value');
-  assert.equal(commits.length, 0);
-  const requests = rows.filter(row => row.bar === 'requests for values at the head');
-  assert.deepEqual(requests.map(row => [row.page, row.values.count, row.verdict]), [['Politics', 1, FAIL]]);
-  assert.equal(rows.find(row => row.bar === 'chart tile requests').verdict, PASS);
-  assert.equal(rows.find(row => row.bar === 'long animation frames').verdict, PASS);
-  assert.deepEqual(follow.widgets.map(widget => [widget.title, widget.followed, widget.fellBack]),
-    [['Political power', ['series-state'], []], ['Stability', [], ['series-state: CountryStability is derived and not in the unit files']]]);
-});
-
-test('a log that lost records judges nothing', () => {
-  const log = syntheticLog();
-  const lost = { ...log, records: [...log.records, { t: 'lost', at: 9000, source: 'ui', count: 3 }] };
-  assert.ok(dashboardRows(lost, { refreshHz: 60 }).rows.every(row => row.verdict === PARTIAL));
-  assert.match(wholeLog(log, log.records, { playingSeconds: 10 }).reasons[0], /played 3\.\d s, asked 10/);
-});
-
-test('a chart that asks a tile twice, or more than the head crossed, fails', () => {
-  const log = syntheticLog();
-  log.records.push({ t: 'q', at: 3800, cmd: 'dashboard_product', product: 'series-tiles', outcome: 'ok', ms: 1, tile: { key: 'k', bins: 6, index: 4 } });
-  const tiles = dashboardRows(log, { refreshHz: 60 }).rows.find(row => row.bar === 'chart tile requests');
-  assert.equal(tiles.verdict, FAIL);
-  assert.match(tiles.note, /1 asked twice/);
-});
-
-test('a list\'s request for a block wholly ahead of the head passes once per block; at or behind the head, or a block asked twice, fails', () => {
-  const log = syntheticLog();
-  const ticks = log.records.filter(record => record.t === 'tick' && record.playing);
-  const headAt = time => Math.floor(ticks.filter(tick => tick.at <= time).at(-1).hour);
-  const page = (at, from, lane = 'battles') => ({ t: 'q', at, cmd: 'dashboard_product', product: 'land-battles', outcome: 'ok', ms: 1, lane, from, head: headAt(at) });
-  log.records.push(page(3100, headAt(3100) + 400), page(3300, headAt(3300) + 400), page(3500, headAt(3500) + 400));
-  const judged = () => dashboardRows({ ...log, records: [...log.records].sort((a, b) => a.at - b.at) }, { refreshHz: 60 }).rows;
-  const ahead = judged().find(row => row.bar === 'list requests ahead of the head');
-  assert.equal(ahead.verdict, PASS, ahead.note);
-  assert.equal(ahead.values.count, 3);
-  assert.deepEqual(judged().filter(row => row.bar === 'requests for values at the head').map(row => row.values.count), [1], 'only the planted request is at the head');
-
-  const again = { ...page(3550, 0), from: log.records.at(-1).from };
-  log.records.push(again);
-  assert.match(judged().find(row => row.bar === 'list requests ahead of the head').note, /1 asked twice/);
-  log.records.pop();
-
-  log.records.push(page(3600, headAt(3600)), page(3650, headAt(3650) - 50));
-  const head = judged().find(row => row.bar === 'requests for values at the head');
-  assert.equal(head.values.count, 3, 'a block from the head\'s own hour, or behind it, is a request at the head');
-  assert.equal(judged().find(row => row.bar === 'list requests ahead of the head').verdict, PASS);
-  log.records.splice(-2);
-
-  for (let at = 3700; at < 3760; at += 10) log.records.push(page(at, headAt(at) + 2000 + at));
-  const many = judged().find(row => row.bar === 'list requests ahead of the head');
-  assert.equal(many.verdict, FAIL, 'blocks far past what the head crossed are asked too soon');
-  assert.match(many.note, /land-battles: 9 asked, \d+ allowed/);
-});
-
-test('a window of the log judges only the play inside it, and only losses overlapping it mark it partial', () => {
-  const log = syntheticLog();
-  const { rows } = dashboardRows(log, { refreshHz: 60, window: { from: 1001, to: 2400 } });
-  assert.equal(rows.find(row => row.bar === 'webview frame interval').verdict, PASS, 'the late frame at 2.5 s is outside');
-  assert.equal(rows.find(row => row.bar === 'requests for values at the head').verdict, PASS);
-  const outsideLost = { ...log, records: [...log.records, { t: 'lost', at: 5000, from: 4000, to: 4500, source: 'ui', count: 10 }] };
-  assert.equal(dashboardRows(outsideLost, { refreshHz: 60, window: { from: 1001, to: 2400 } }).rows.find(r => r.bar === 'webview frame interval').verdict, PASS);
-  const insideLost = { ...log, records: [...log.records, { t: 'lost', at: 2600, from: 2200, to: 2500, source: 'ui', count: 10 }] };
-  assert.ok(dashboardRows(insideLost, { refreshHz: 60, window: { from: 1001, to: 2400 } }).rows.every(r => r.verdict === PARTIAL));
 });

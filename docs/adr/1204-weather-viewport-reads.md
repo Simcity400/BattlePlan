@@ -6,4 +6,4 @@ The last reply can remain visible while another loads for the same recording, br
 
 The province drill resolves the day under the pointer, including within a folded column, and reads its last displayed hour when pinned. A following drill receives pushed province values at the playback head and reports their read hour. Region, theatre and modifier choices come from the recorded content and the branch's last day.
 
-[Viewport queries](../../ui/src/widgets/weather-by-region/useWeather.ts) · [Weather columns](../../ui/src/widgets/weather-by-region/weatherData.ts) · [Province drill](../../ui/src/widgets/weather-by-region/RegionProvinces.tsx)
+Viewport queries · Weather columns · Province drill

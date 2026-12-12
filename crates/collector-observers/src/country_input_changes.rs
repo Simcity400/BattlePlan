@@ -1,11 +1,12 @@
 pub mod weather_carry;
 
 use crate::{
-    dirty_set::{Dirty, DirtySet},
+    dirty_set::{DirtySet, RawMark},
     hook::Hook,
     hook_timing::CallCounters,
     watch_registry::WatchRegistry,
 };
+use collector_primitives::asymmetric::{FlightGate, FlightGuard};
 use engine_mutations::{
     country_input_mutations as sites, country_input_mutations::FACTION_SHARING_BASE,
     country_input_mutations::GROW_INTEL_NETWORK, country_input_mutations::MUTATIONS,
@@ -258,6 +259,7 @@ pub struct Domain {
     sharing: WatchRegistry,
     accumulator: WatchRegistry,
     names: WatchRegistry,
+    flight: FlightGate,
     sets: [DirtySet; SETS],
     calls: CallCounters<SITES>,
     forwarded: CallCounters<{ Forward::ALL.len() }>,
@@ -288,8 +290,9 @@ pub struct Marks<'a> {
 #[derive(Default)]
 struct Part<'a> {
     #[expect(dead_code, reason = "held only so its drop releases the dirty sets")]
-    held: [Option<Dirty<'a>>; SETS],
+    held: [Option<RawMark<'a>>; SETS],
     again: Option<Again<'a>>,
+    _flight: Option<FlightGuard<'a>>,
 }
 
 struct Again<'a> {
@@ -314,10 +317,11 @@ impl<'a> Marks<'a> {
 }
 
 impl<'a> Part<'a> {
-    fn every(sets: Sets<'a>) -> Self {
+    fn every(flight: FlightGuard<'a>, sets: Sets<'a>) -> Self {
         Self {
-            held: sets.map(|set| set.map(|set| set.notify_every())),
+            held: sets.map(|set| set.map(|set| set.mark_every_in_flight())),
             again: None,
+            _flight: Some(flight),
         }
     }
 }
@@ -330,12 +334,12 @@ impl Drop for Part<'_> {
         let sets = again.sets;
         let named = name(again.receiver, again.first, again.second, &mut |id| {
             for set in sets.into_iter().flatten() {
-                drop(set.notify(id as usize));
+                drop(set.mark_in_flight(id as usize));
             }
         });
         if !named {
             for set in sets.into_iter().flatten() {
-                drop(set.notify_every());
+                drop(set.mark_every_in_flight());
             }
         }
     }
@@ -365,6 +369,7 @@ impl Domain {
             sharing: WatchRegistry::retaining(),
             accumulator: WatchRegistry::retaining(),
             names: WatchRegistry::new().with_synchronous(),
+            flight: FlightGate::new(0),
             sets: [const { DirtySet::new() }; SETS],
             calls: CallCounters::new(),
             forwarded: CallCounters::new(),
@@ -424,32 +429,33 @@ impl Domain {
     }
 
     fn part<'a>(
-        &self,
+        &'a self,
         sets: Sets<'a>,
         receiver: Receiver,
         first: usize,
         second: usize,
     ) -> Part<'a> {
+        let flight = self.flight.enter(false);
         if receiver == Receiver::Every {
-            return Part::every(sets);
+            return Part::every(flight, sets);
         }
-        let mut held: [Option<Dirty<'a>>; SETS] = [const { None }; SETS];
+        let mut held: [Option<RawMark<'a>>; SETS] = [const { None }; SETS];
         let mut seen = false;
         let mut more = false;
         let named = name(receiver, first, second, &mut |id| {
             if seen {
                 more = true;
                 for set in sets.into_iter().flatten() {
-                    drop(set.notify(id as usize));
+                    drop(set.mark_in_flight(id as usize));
                 }
             } else {
                 seen = true;
-                held = sets.map(|set| set.map(|set| set.notify(id as usize)));
+                held = sets.map(|set| set.map(|set| set.mark_in_flight(id as usize)));
             }
         });
         if !named {
             self.unnamed.fetch_add(1, Ordering::Relaxed);
-            return Part::every(sets);
+            return Part::every(flight, sets);
         }
         Part {
             held,
@@ -459,6 +465,7 @@ impl Domain {
                 first,
                 second,
             }),
+            _flight: Some(flight),
         }
     }
 
@@ -665,8 +672,9 @@ impl Domain {
     pub fn boundary(&self, invalidate: bool) {
         self.accumulator.boundary(invalidate);
         self.sharing.boundary(invalidate);
+        let active = self.flight.any_active();
         for set in &self.sets {
-            set.boundary(invalidate);
+            set.boundary_with_flight(invalidate, active);
         }
     }
 
@@ -685,7 +693,7 @@ impl Changes for Domain {
         if !CONFIGURED[table as usize] {
             return None;
         }
-        self.set(table).take(visit)
+        self.set(table).take_with_flight(Some(&self.flight), visit)
     }
 }
 
@@ -723,6 +731,7 @@ pub fn active() -> usize {
     DOMAIN.accumulator.active()
         + DOMAIN.sharing.active()
         + DOMAIN.names.active()
+        + DOMAIN.flight.active()
         + DOMAIN.sets.iter().map(|set| set.active()).sum::<usize>()
         + crate::crew_changes::active()
         + crate::wargoal_changes::active()
@@ -736,8 +745,9 @@ pub fn boundary(invalidate: bool) {
     }
     crate::crew_changes::boundary(invalidate);
     crate::wargoal_changes::boundary(invalidate);
+    let active = DOMAIN.flight.any_active();
     for set in &DOMAIN.sets {
-        set.boundary(invalidate);
+        set.boundary_with_flight(invalidate, active);
     }
 }
 
@@ -758,7 +768,18 @@ pub fn forwarded(site: Forward, first: usize, second: usize) -> Marks<'static> {
     marks._occupation =
         occupation_forward_receiver(site, first).map(crate::occupation_changes::changed);
     if site == Forward::ResetCountry {
-        marks._project_reset = Some(crate::project_variable_changes::resetting());
+        let mut owner = None;
+        let mut multiple = false;
+        let named = name(Receiver::Country, first, 0, &mut |id| {
+            if owner.is_none() {
+                owner = Some(id);
+            } else {
+                multiple = true;
+            }
+        });
+        marks._project_reset = Some(crate::project_variable_changes::resetting_owner(
+            (named && !multiple).then_some(owner).flatten(),
+        ));
     }
     if site == Forward::ResetCountry {
         marks._market = Some(crate::market_changes::country_reset(first));
@@ -780,24 +801,21 @@ fn occupation_exile_receiver(site: usize, first: usize) -> Option<usize> {
     .then_some(first)
 }
 
-pub fn project_variables_written(owner: Option<u32>) -> Marks<'static> {
-    let mut sets: Sets<'static> = [None; SETS];
-    sets[Table::Projects as usize] = Some(DOMAIN.set(Table::Projects));
-    let part = match owner {
-        Some(owner) => Part {
-            held: sets.map(|set| set.map(|set| set.notify(owner as usize))),
-            again: None,
-        },
-        None => Part::every(sets),
+pub struct ProjectMark<'a> {
+    _mark: RawMark<'a>,
+    _flight: FlightGuard<'a>,
+}
+
+pub fn project_variables_written(owner: Option<u32>) -> ProjectMark<'static> {
+    let set = DOMAIN.set(Table::Projects);
+    let flight = DOMAIN.flight.enter(false);
+    let mark = match owner {
+        Some(owner) => set.mark_in_flight(owner as usize),
+        None => set.mark_every_in_flight(),
     };
-    Marks {
-        _parts: [part, Part::default()],
-        _project_reset: None,
-        _occupation: None,
-        _wargoals: None,
-        _accumulator: None,
-        _names: None,
-        _market: None,
+    ProjectMark {
+        _mark: mark,
+        _flight: flight,
     }
 }
 
@@ -924,11 +942,12 @@ pub(crate) fn observe_names() {
 pub(crate) fn rebuilding_name() -> crate::watch_registry::Notification<'static> {
     DOMAIN.names.notify(0)
 }
+const DEFAULT_COUNTRY_FLOOR: usize = 1536;
+
 pub fn presize_countries(ids: usize) {
-    IDS.fetch_max(ids, Ordering::Relaxed);
-    if ids != 0 {
-        DOMAIN.offer_countries(ids);
-    }
+    let target = ids.max(DEFAULT_COUNTRY_FLOOR);
+    IDS.fetch_max(target, Ordering::Relaxed);
+    DOMAIN.offer_countries(target);
 }
 
 pub fn presize() {
@@ -943,10 +962,8 @@ pub fn presize() {
             .load(Ordering::Relaxed)
             .max(DOMAIN.sharing.registered()),
     );
-    let ids = IDS.load(Ordering::Relaxed);
-    if ids != 0 {
-        DOMAIN.offer_countries(ids);
-    }
+    let ids = IDS.load(Ordering::Relaxed).max(DEFAULT_COUNTRY_FLOOR);
+    DOMAIN.offer_countries(ids);
 }
 
 pub fn collect() {

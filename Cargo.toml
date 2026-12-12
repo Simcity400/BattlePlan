@@ -1,12 +1,20 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["fuzz", "vendor/eframe", "vendor/tao"]
+exclude = ["crates/test-unify/host-linux", "crates/test-unify/host-windows", "vendor/cc", "vendor/eframe"]
+
+[workspace.metadata.dev-app]
+visual = [
+    "app-details-ui", "app-ui", "dashboard-host", "viewer-chrome", "viewer-tooltip",
+    "widget-bars", "widget-card", "widget-flow", "widget-frame", "widget-heat",
+    "widget-table", "widget-time-chart", "widget-timeline",
+]
+separate = ["app-harness", "recorder-app"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.100"
 publish = false
 license = "MIT"
 
@@ -34,37 +42,74 @@ unimplemented = "warn"
 [workspace.dependencies]
 # Begin generated declarations (tools/check-feature-unification.py --fix; do not edit).
 test-unify = { path = "crates/test-unify" }
-unify-adler2 = { package = "adler2", version = "2.0.1", default-features = false, features = [] }
-unify-bitflags-1 = { package = "bitflags", version = "1.3.2", default-features = false, features = ["default"] }
-unify-bitflags-2 = { package = "bitflags", version = "2.13.1", default-features = false, features = ["serde", "serde_core"] }
-unify-bytemuck = { package = "bytemuck", version = "1.25.2", default-features = false, features = ["bytemuck_derive", "derive", "extern_crate_alloc", "min_const_generics"] }
-unify-dpi = { package = "dpi", version = "0.1.2", default-features = false, features = ["default", "serde", "std"] }
-unify-fdeflate = { package = "fdeflate", version = "0.3.7", default-features = false, features = [] }
-unify-flate2 = { package = "flate2", version = "1.1.10", default-features = false, features = ["any_impl", "default", "miniz_oxide", "runtime_detection", "rust_backend"] }
-unify-hashbrown = { package = "hashbrown", version = "0.17.1", default-features = false, features = ["default-hasher", "inline-more"] }
-unify-indexmap = { package = "indexmap", version = "2.14.2", default-features = false, features = ["default", "std"] }
+unify-ahash = { package = "ahash", version = "0.8.12", default-features = false, features = ["default", "getrandom", "no-rng", "runtime-rng", "std"] }
+unify-egui-winit = { package = "egui-winit", version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
+unify-either = { package = "either", version = "1.18.0", default-features = false, features = ["default", "std", "use_std"] }
+unify-getrandom = { package = "getrandom", version = "0.4.3", default-features = false, features = ["std", "sys_rng"] }
 unify-lock_api = { package = "lock_api", version = "0.4.14", default-features = false, features = ["arc_lock", "atomic_usize", "default"] }
 unify-log = { package = "log", version = "0.4.34", default-features = false, features = ["alloc", "std"] }
-unify-miniz_oxide-0-8 = { package = "miniz_oxide", version = "0.8.9", default-features = false, features = ["default", "simd", "simd-adler32", "with-alloc"] }
-unify-miniz_oxide-0-9 = { package = "miniz_oxide", version = "0.9.1", default-features = false, features = ["default", "simd", "simd-adler32", "with-alloc"] }
-unify-num-traits = { package = "num-traits", version = "0.2.19", default-features = false, features = ["default", "i128", "libm", "std"] }
+unify-naga = { package = "naga", version = "30.0.1", default-features = false, features = ["default", "glsl-out", "hlsl-out", "spv-in", "spv-out", "wgsl-in", "wgsl-out"] }
 unify-once_cell = { package = "once_cell", version = "1.21.4", default-features = false, features = ["alloc", "default", "race", "std"] }
 unify-parking_lot = { package = "parking_lot", version = "0.12.5", default-features = false, features = ["arc_lock", "default"] }
 unify-rustc-hash = { package = "rustc-hash", version = "2.1.3", default-features = false, features = ["default", "std"] }
-unify-simd-adler32 = { package = "simd-adler32", version = "0.3.10", default-features = false, features = ["const-generics", "default", "std"] }
+unify-skrifa = { package = "skrifa", version = "0.44.0", default-features = false, features = ["autohint_shaping", "std"] }
+unify-slotmap = { package = "slotmap", version = "1.1.1", default-features = false, features = ["std"] }
 unify-smallvec = { package = "smallvec", version = "1.16.0", default-features = false, features = ["const_generics", "const_new", "union"] }
-unify-tauri = { package = "tauri", version = "2.11.5", default-features = false, features = ["common-controls-v6", "compression", "dbus", "default", "dynamic-acl", "tauri-runtime-wry", "tray-icon", "webkit2gtk", "webview2-com", "wry", "x11"] }
 unify-thiserror = { package = "thiserror", version = "2.0.20", default-features = false, features = ["default", "std"] }
-unify-tracing = { package = "tracing", version = "0.1.44", default-features = false, features = ["std"] }
-unify-uuid = { package = "uuid", version = "1.26.0", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
+unify-tracing = { package = "tracing", version = "0.1.44", default-features = false, features = ["attributes", "default", "log", "std", "tracing-attributes"] }
+unify-uuid = { package = "uuid", version = "1.26.0", default-features = false, features = ["default", "rng", "std", "v4"] }
+unify-uuid-linux = { package = "uuid", version = "1.26.0", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
 unify-wgpu = { package = "wgpu", version = "30.0.1", default-features = false, features = ["default", "dx12", "fragile-send-sync-non-atomic-wasm", "gles", "metal", "parking_lot", "std", "vulkan", "web", "webgl", "webgpu", "wgpu-core", "wgsl"] }
-unify-winapi-util = { package = "winapi-util", version = "0.1.11", default-features = false, features = [] }
-unify-windows = { package = "windows", version = "0.62.2", default-features = false, features = ["Devices", "Devices_Power", "Foundation", "Foundation_Collections", "Gaming", "Gaming_Input", "Gaming_Input_ForceFeedback", "System", "System_Power", "Win32", "Win32_Devices", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Display", "Win32_Devices_Properties", "Win32_Foundation", "Win32_Graphics", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Direct3D_Dxc", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Graphics_OpenGL", "Win32_Media", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Media_MediaFoundation", "Win32_Media_Multimedia", "Win32_Security", "Win32_System", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Performance", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging", "default", "std"] }
+unify-windows = { package = "windows", version = "0.62.2", default-features = false, features = ["Win32", "Win32_Devices", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Display", "Win32_Devices_Properties", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Direct3D_Dxc", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Graphics_OpenGL", "Win32_Media", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Media_MediaFoundation", "Win32_Media_Multimedia", "Win32_Security", "Win32_System", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Performance", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging", "default", "std"] }
 unify-windows-core = { package = "windows-core", version = "0.62.2", default-features = false, features = ["default", "std"] }
-unify-windows-sys-0-52 = { package = "windows-sys", version = "0.52.0", default-features = false, features = ["Win32", "Win32_Devices", "Win32_Devices_HumanInterfaceDevice", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media", "Win32_Security", "Win32_System", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_Input_Touch", "Win32_UI_Shell", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging", "default"] }
-unify-windows-sys-0-59 = { package = "windows-sys", version = "0.59.0", default-features = false, features = ["Win32", "Win32_Foundation", "Win32_Graphics", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_UI", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "default"] }
+unify-windows-sys-0-61 = { package = "windows-sys", version = "0.61.2", default-features = false, features = ["Wdk", "Wdk_System", "Wdk_System_SystemInformation", "Wdk_System_Threading", "Win32", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Com", "Win32_System_Console", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "default"] }
+unify-winit = { package = "winit", version = "0.30.13", default-features = false, features = ["ahash", "bytemuck", "memmap2", "percent-encoding", "rwh_06", "sctk", "sctk-adwaita", "wayland", "wayland-backend", "wayland-client", "wayland-csd-adwaita-notitle", "wayland-dlopen", "wayland-protocols", "wayland-protocols-plasma", "x11", "x11-dl", "x11rb"] }
+unify-x11rb = { package = "x11rb", version = "0.13.2", default-features = false, features = ["allow-unsafe-code", "as-raw-xcb-connection", "dl-libxcb", "libc", "libloading", "once_cell", "randr", "render", "resource_manager", "shape", "xfixes", "xinput", "xkb", "xtest"] }
+unify-zerocopy = { package = "zerocopy", version = "0.8.57", default-features = false, features = ["derive", "simd", "zerocopy-derive"] }
 # End generated declarations.
+playback-clock = { path = "crates/playback-clock" }
+app-state = { path = "crates/app-state" }
+app-agent = { path = "crates/app-agent" }
+app-base = { path = "crates/app-base" }
+app-details = { path = "crates/app-details" }
+app-details-ui = { path = "crates/app-details-ui" }
+app-runtime = { path = "crates/app-runtime" }
+app-ui = { path = "crates/app-ui" }
+app-capture = { path = "crates/app-capture" }
+chrome-controls = { path = "crates/chrome-controls" }
 video-export = { path = "crates/video-export" }
+scene-controls = { path = "crates/scene-controls" }
+scene-marks = { path = "crates/scene-marks" }
+scene-style = { path = "crates/scene-style" }
+scene-text = { path = "crates/scene-text" }
+scene-render = { path = "crates/scene-render" }
+timeline = { path = "crates/timeline" }
+dataset = { path = "crates/dataset" }
+dataset-fixtures = { path = "crates/dataset-fixtures" }
+fold-shapes = { path = "crates/fold-shapes" }
+recording-format = { path = "crates/recording-format" }
+recording-writer = { path = "crates/recording-writer" }
+recorder = { path = "crates/recorder" }
+recorder-forms = { path = "crates/recorder-forms" }
+branch-links = { path = "crates/branch-links" }
+views = { path = "crates/views" }
+catalogue = { path = "crates/catalogue" }
+dashboard-engine = { path = "crates/dashboard-engine" }
+dashboard-live = { path = "crates/dashboard-live" }
+native-world = { path = "crates/native-world" }
+native-diplomacy = { path = "crates/native-diplomacy" }
+native-land = { path = "crates/native-land" }
+native-air = { path = "crates/native-air" }
+native-naval = { path = "crates/native-naval" }
+native-economy = { path = "crates/native-economy" }
+native-production = { path = "crates/native-production" }
+native-politics = { path = "crates/native-politics" }
+native-intelligence = { path = "crates/native-intelligence" }
+native-wars = { path = "crates/native-wars" }
+native-players = { path = "crates/native-players" }
+native-research = { path = "crates/native-research" }
+app-harness = { path = "crates/app-harness" }
+proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 dashboard-base = { path = "crates/dashboard-base" }
 rayon = "1.11"
 engine-sites = { path = "crates/engine-sites" }
@@ -76,6 +121,9 @@ viewer-counter-kit = { path = "crates/viewer-counter-kit" }
 viewer-counters-naval = { path = "crates/viewer-counters-naval" }
 viewer-counters-land = { path = "crates/viewer-counters-land" }
 viewer-counters = { path = "crates/viewer-counters" }
+viewer-corpus = { path = "crates/viewer-corpus" }
+viewer-game-windows = { path = "crates/viewer-game-windows" }
+viewer-playback-support = { path = "crates/viewer-playback-support" }
 viewer-playback = { path = "crates/viewer-playback" }
 viewer-layer-core = { path = "crates/viewer-layer-core" }
 viewer-layers-counters = { path = "crates/viewer-layers-counters" }
@@ -90,8 +138,11 @@ viewer-borders = { path = "crates/viewer-borders" }
 viewer-buildings = { path = "crates/viewer-buildings" }
 viewer-foundation = { path = "crates/viewer-foundation" }
 viewer-engagements = { path = "crates/viewer-engagements" }
+engagement-fold = { path = "crates/engagement-fold" }
 viewer-gpu = { path = "crates/viewer-gpu" }
 viewer-native-gui = { path = "crates/viewer-native-gui" }
+viewer-chrome = { path = "crates/viewer-chrome" }
+viewer-tooltip = { path = "crates/viewer-tooltip" }
 viewer-runtime = { path = "crates/viewer-runtime" }
 viewer-unit-reads = { path = "crates/viewer-unit-reads" }
 viewer-map-icons = { path = "crates/viewer-map-icons" }
@@ -108,6 +159,9 @@ viewer-world = { path = "crates/viewer-world" }
 collector-naval-management = { path = "crates/collector-naval-management" }
 replay-columnar = { path = "crates/replay-columnar" }
 replay-frame = { path = "crates/replay-frame" }
+recording = { path = "crates/recording" }
+recording-facts = { path = "crates/recording-facts" }
+recording-identities = { path = "crates/recording-identities" }
 replay-derive = { path = "crates/replay-derive" }
 replay-spool = { path = "crates/replay-spool" }
 replay-spool-derive = { path = "crates/replay-spool-derive" }
@@ -164,7 +218,6 @@ recorder-oracle = { path = "crates/recorder-oracle" }
 recorder-movement-oracle = { path = "crates/recorder-movement-oracle" }
 recorder-derived = { path = "crates/recorder-derived" }
 recorder-replay = { path = "crates/recorder-replay" }
-recording-upgrade = { path = "crates/recording-upgrade" }
 recorder-sizes = { path = "crates/recorder-sizes" }
 recorder-metrics = { path = "crates/recorder-metrics" }
 recorder-test-support = { path = "crates/recorder-test-support" }
@@ -249,24 +302,9 @@ collector-runtime = { path = "crates/collector-runtime", default-features = fals
 collector-workers = { path = "crates/collector-workers", default-features = false }
 blake3 = "1"
 bytemuck = "1"
-dashboard = { path = "crates/dashboard" }
-dashboard-world = { path = "crates/dashboard-world" }
-dashboard-wars = { path = "crates/dashboard-wars" }
-dashboard-production = { path = "crates/dashboard-production" }
-dashboard-politics = { path = "crates/dashboard-politics" }
-dashboard-players = { path = "crates/dashboard-players" }
-dashboard-naval = { path = "crates/dashboard-naval" }
-dashboard-land = { path = "crates/dashboard-land" }
-dashboard-economy = { path = "crates/dashboard-economy" }
-dashboard-air = { path = "crates/dashboard-air" }
-dashboard-research = { path = "crates/dashboard-research" }
-dashboard-intelligence = { path = "crates/dashboard-intelligence" }
 dashboard-core = { path = "crates/dashboard-core" }
-dashboard-declare = { path = "crates/dashboard-declare" }
-dashboard-query = { path = "crates/dashboard-query" }
 dashboard-effects = { path = "crates/dashboard-effects" }
 dashboard-text = { path = "crates/dashboard-text" }
-engine = { path = "crates/engine" }
 engine-mutations = { path = "crates/engine-mutations" }
 engine-focus = { path = "crates/engine-focus" }
 engine-events = { path = "crates/engine-events" }
@@ -290,6 +328,7 @@ engine-fuel = { path = "crates/engine-fuel" }
 engine-fixed-layout = { path = "crates/engine-fixed-layout" }
 engine-equipment = { path = "crates/engine-equipment" }
 engine-dlc = { path = "crates/engine-dlc" }
+engine-dlc-features = { path = "crates/engine-dlc-features" }
 engine-deployment = { path = "crates/engine-deployment" }
 engine-decisions = { path = "crates/engine-decisions" }
 engine-characters = { path = "crates/engine-characters" }
@@ -303,13 +342,26 @@ engine-native-intelligence = { path = "crates/engine-native-intelligence" }
 engine-native-land = { path = "crates/engine-native-land" }
 engine-native-parts = { path = "crates/engine-native-parts" }
 engine-native-memory = { path = "crates/engine-native-memory" }
+game-base = { path = "crates/game-base" }
 game-model = { path = "crates/game-model" }
+unheld = { path = "crates/unheld" }
+widget-bars = { path = "crates/widget-bars" }
+widget-core = { path = "crates/widget-core" }
+widget-data = { path = "crates/widget-data" }
+widget-models = { path = "crates/widget-models" }
+widget-heat = { path = "crates/widget-heat" }
+widget-table = { path = "crates/widget-table" }
+widget-time-chart = { path = "crates/widget-time-chart" }
+widget-timeline = { path = "crates/widget-timeline" }
+widget-flow = { path = "crates/widget-flow" }
+widget-frame = { path = "crates/widget-frame" }
+dashboard-host = { path = "crates/dashboard-host" }
+widget-card = { path = "crates/widget-card" }
 engine-allocation = { path = "crates/engine-allocation" }
 engine-heap = { path = "crates/engine-heap" }
 engine-executable = { path = "crates/engine-executable" }
 synthetic-game = { path = "crates/synthetic-game" }
 engine-reference-values = { path = "crates/engine-reference-values" }
-content-reader = { path = "crates/content-reader" }
 content-reader-raids = { path = "crates/content-reader-raids" }
 content-reader-weather = { path = "crates/content-reader-weather" }
 content-reader-sound = { path = "crates/content-reader-sound" }
@@ -343,18 +395,24 @@ content-reader-military = { path = "crates/content-reader-military" }
 content-reader-politics = { path = "crates/content-reader-politics" }
 content-reader-image = { path = "crates/content-reader-image" }
 content-reader-save = { path = "crates/content-reader-save" }
+content-reader-save-core = { path = "crates/content-reader-save-core" }
 libmimalloc-sys = { version = "0.1.49", default-features = false }
 png = "0.18"
+gif = { version = "0.13", default-features = false, features = ["std"] }
+color_quant = "1.1"
+webp-animation = { version = "0.9", default-features = false }
 pollster = "1"
+taffy = "0.16.1"
+accesskit = "0.24.1"
+accesskit_consumer = "0.38.0"
 job-priority = { path = "crates/job-priority" }
+platform = { path = "crates/platform" }
 replay = { path = "crates/replay", default-features = false }
 replay-settings = { path = "crates/replay-settings" }
 replay-recording = { path = "crates/replay-recording" }
 replay-journal = { path = "crates/replay-journal" }
 replay-capture-spool = { path = "crates/replay-capture-spool" }
-replay-lanes = { path = "crates/replay-lanes" }
 replay-files = { path = "crates/replay-files" }
-replay-tools = { path = "crates/replay-tools", default-features = false }
 replay-looks = { path = "crates/replay-looks" }
 recorder-derive = { path = "crates/recorder-derive" }
 recorder-derive-air = { path = "crates/recorder-derive-air" }
@@ -391,11 +449,17 @@ replay-rows-projects = { path = "crates/replay-rows-projects" }
 replay-rows-intelligence = { path = "crates/replay-rows-intelligence" }
 replay-rows-politics = { path = "crates/replay-rows-politics" }
 replay-rows-derived = { path = "crates/replay-rows-derived" }
-core-events = { path = "crates/core-events" }
-core-shared-owners = { path = "crates/core-shared-owners" }
 replay-identity = { path = "crates/replay-identity" }
+libc = "0.2.189"
+libloading = "0.8.9"
+egui = { version = "0.36.2", default-features = false, features = ["bytemuck", "default_fonts"] }
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
+egui-wgpu = { version = "0.36.2", features = ["capture"] }
 rfd = "0.17"
+wgpu = "30.0.1"
 rmp-serde = "1"
+notify = { version = "8", default-features = false }
+same-file = "1.0.6"
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -434,24 +498,99 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [profile.dev]
-opt-level = 1
+opt-level = 0
 debug = 0
 lto = "off"
 
 [profile.dev.package."*"]
-opt-level = 3
+opt-level = 1
 
-[profile.ci]
-inherits = "dev"
+[profile.dev.package.recording-format]
+opt-level = 1
+
+[profile.dev.package.replay-columnar]
+opt-level = 1
+
+[profile.dev.package.scene-marks]
+opt-level = 1
+
+[profile.dev.package.scene-text]
+opt-level = 1
+
+[profile.dev.package.content-reader-image]
+opt-level = 1
+
+[profile.release]
+lto = "off"
+
+[profile.dev-app]
+inherits = "release"
+debug = 0
+strip = "debuginfo"
+incremental = true
+codegen-units = 256
+lto = "off"
+
+[profile.dev-app.package.app-dev]
 opt-level = 0
 
-[profile.ci.package."*"]
-opt-level = 1
+[profile.dev-app.package.app-shell]
+opt-level = 0
+
+[profile.dev-app.package.app-runtime]
+opt-level = 0
+
+[profile.dev-app.package.app-ui]
+opt-level = 0
+
+[profile.dev-app.package.app-details]
+opt-level = 0
+
+[profile.dev-app.package.app-details-ui]
+opt-level = 0
+
+[profile.dev-app.package.widget-frame]
+opt-level = 0
+
+[profile.dev-app.package.dashboard-host]
+opt-level = 0
+
+[profile.dev-app.package.dashboard-engine]
+opt-level = 0
+
+[profile.dev-app.package.widget-core]
+opt-level = 0
+
+[profile.dev-app.package.widget-bars]
+opt-level = 0
+
+[profile.dev-app.package.widget-card]
+opt-level = 0
+
+[profile.dev-app.package.widget-flow]
+opt-level = 0
+
+[profile.dev-app.package.widget-heat]
+opt-level = 0
+
+[profile.dev-app.package.widget-table]
+opt-level = 0
+
+[profile.dev-app.package.widget-time-chart]
+opt-level = 0
+
+[profile.dev-app.package.widget-timeline]
+opt-level = 0
+
+[profile.dev-app.package.viewer-chrome]
+opt-level = 0
+
+[profile.dev-app.package.viewer-tooltip]
+opt-level = 0
 
 [profile.release-lto]
 inherits = "release"
-lto = "fat"
-codegen-units = 1
+lto = "thin"
 
 [profile.release-lto.package.collector]
 debug = "line-tables-only"
@@ -520,5 +659,5 @@ debug = "line-tables-only"
 debug = "line-tables-only"
 
 [patch.crates-io]
+cc = { path = "vendor/cc" }
 eframe = { path = "vendor/eframe" }
-tao = { path = "vendor/tao" }

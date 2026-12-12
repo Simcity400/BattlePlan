@@ -42,6 +42,8 @@ pub struct Captured {
     weights: Vec<native::RegionWeightRow>,
     pairs: Vec<(u32, u32)>,
     descriptors: Vec<cstrategic_resource::Row>,
+    descriptors_world: Option<(usize, u64)>,
+    descriptors_len: usize,
     census: Vec<(RouteKey, usize, bool)>,
     routes: Vec<native::RouteRow>,
     path: Vec<u32>,
@@ -72,6 +74,8 @@ impl Captured {
             weights: Vec::new(),
             pairs: Vec::new(),
             descriptors: Vec::new(),
+            descriptors_world: None,
+            descriptors_len: 0,
             census: Vec::new(),
             routes: Vec::new(),
             path: Vec::new(),
@@ -133,6 +137,257 @@ impl Captured {
         ticks[0] += elapsed(start);
         ticks
     }
+}
+
+pub struct TempWeightsPart {
+    base: usize,
+    game_state: usize,
+    hour: i32,
+    force_full: bool,
+    descriptors: Vec<cstrategic_resource::Row>,
+    descriptors_world: Option<(usize, u64)>,
+    descriptors_len: usize,
+    temporary: Vec<native::TemporaryRow>,
+    weights: Vec<native::RegionWeightRow>,
+    temp_outcome: Outcome,
+    weights_outcome: Outcome,
+    temp_ticks: u64,
+    weights_ticks: u64,
+}
+
+impl TempWeightsPart {
+    pub fn capture(&mut self, memory: &impl Memory) {
+        let begin = qpc();
+        {
+            let _reads = crate::read_accounting::table(TABLES[3]);
+            let world_key = collector_observers::world_input_changes::map_content_stable()
+                .then(collector_lifetime::world_lifetime::token)
+                .flatten()
+                .map(|tok| (self.base, tok));
+            let descriptors = if !self.force_full
+                && world_key.is_some()
+                && world_key == self.descriptors_world
+            {
+                Outcome::Rows {
+                    len: self.descriptors_len,
+                }
+            } else {
+                let walked = cstrategic_resource::walk_buffer(
+                    memory,
+                    self.base,
+                    Buffer::Growing(&mut self.descriptors),
+                );
+                if let Outcome::Rows { len } = walked {
+                    self.descriptors_world = world_key;
+                    self.descriptors_len = len;
+                } else {
+                    self.descriptors_world = None;
+                    self.descriptors_len = 0;
+                }
+                walked
+            };
+            self.temp_outcome = match descriptors {
+                Outcome::Rows { len } => native::walk_temporary(
+                    memory,
+                    self.base,
+                    self.game_state,
+                    &self.descriptors[..len],
+                    Buffer::Growing(&mut self.temporary),
+                ),
+                _ => Outcome::Unavailable {
+                    reason: "resource descriptor census incomplete or inconsistent",
+                },
+            };
+        }
+        self.temp_ticks = elapsed(begin);
+        let begin = qpc();
+        self.weights_outcome =
+            if replay_data::cadence::should_walk(TABLES[7], self.hour, self.force_full) {
+                let _reads = crate::read_accounting::table(TABLES[7]);
+                native::walk_region_weights(
+                    memory,
+                    self.base,
+                    self.game_state,
+                    Buffer::Growing(&mut self.weights),
+                )
+            } else {
+                Outcome::Unavailable {
+                    reason: replay_data::cadence::SKIPPED_REASON,
+                }
+            };
+        self.weights_ticks = elapsed(begin);
+    }
+}
+
+pub struct RegionalPart {
+    base: usize,
+    game_state: usize,
+    origins: Vec<native::OriginRow>,
+    origins_outcome: Outcome,
+    clients: Vec<native::ClientRow>,
+    clients_outcome: Outcome,
+    pairs: Vec<(u32, u32)>,
+    regional: Vec<native::RegionalRow>,
+    outcome: Outcome,
+    ticks: u64,
+}
+
+impl RegionalPart {
+    pub fn capture(&mut self, memory: &impl Memory) {
+        let begin = qpc();
+        {
+            let _reads = crate::read_accounting::table(TABLES[6]);
+            self.outcome = match (self.origins_outcome, self.clients_outcome) {
+                (Outcome::Rows { len: origins }, Outcome::Rows { len: clients }) => {
+                    native::walk_regional(
+                        memory,
+                        self.base,
+                        self.game_state,
+                        &self.origins[..origins],
+                        &self.clients[..clients],
+                        &mut self.pairs,
+                        Buffer::Growing(&mut self.regional),
+                    )
+                }
+                _ => Outcome::Unavailable {
+                    reason: "regional convoy efficiency needs complete origins and convoy clients",
+                },
+            };
+        }
+        self.ticks = elapsed(begin);
+    }
+}
+
+impl Captured {
+    pub fn take_temp_weights(
+        &mut self,
+        base: usize,
+        game_state: usize,
+        hour: i32,
+        force_full: bool,
+    ) -> TempWeightsPart {
+        TempWeightsPart {
+            base,
+            game_state,
+            hour,
+            force_full,
+            descriptors: std::mem::take(&mut self.descriptors),
+            descriptors_world: self.descriptors_world,
+            descriptors_len: self.descriptors_len,
+            temporary: std::mem::take(&mut self.temporary),
+            weights: std::mem::take(&mut self.weights),
+            temp_outcome: crate::MISSING,
+            weights_outcome: crate::MISSING,
+            temp_ticks: 0,
+            weights_ticks: 0,
+        }
+    }
+
+    pub fn restore_temp_weights(&mut self, part: TempWeightsPart) -> (u64, u64) {
+        self.descriptors = part.descriptors;
+        self.descriptors_world = part.descriptors_world;
+        self.descriptors_len = part.descriptors_len;
+        self.temporary = part.temporary;
+        self.weights = part.weights;
+        self.outcomes[3] = part.temp_outcome;
+        self.outcomes[7] = part.weights_outcome;
+        (part.temp_ticks, part.weights_ticks)
+    }
+
+    pub fn capture_origins_only(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        game_state: usize,
+        hour: i32,
+        force_full: bool,
+        has_stores: bool,
+    ) -> u64 {
+        self.reset();
+        let full = force_full || !has_stores;
+        self.selection.reset_hooked(hour, full);
+        let begin = qpc();
+        {
+            let _reads = crate::read_accounting::table(TABLES[0]);
+            let outcomes = native::walk_buffer(
+                memory,
+                base,
+                game_state,
+                native::Outputs {
+                    origins: Buffer::Growing(&mut self.origins),
+                    rights: Buffer::Growing(&mut self.rights),
+                    oil: Buffer::Growing(&mut self.oil),
+                    clients: Buffer::Growing(&mut self.clients),
+                },
+            );
+            self.outcomes[0] = sorted(&mut self.origins, outcomes.origins, |row| {
+                (row.state, row.country)
+            });
+            self.outcomes[1] = outcomes.rights;
+            self.outcomes[2] = outcomes.oil;
+            self.outcomes[4] = sorted(&mut self.clients, outcomes.clients, |row| row.handle);
+        }
+        elapsed(begin)
+    }
+
+    pub fn prepare_census(&mut self) -> Result<(), &'static str> {
+        self.census()
+    }
+
+    pub fn take_regional(&mut self, base: usize, game_state: usize) -> RegionalPart {
+        RegionalPart {
+            base,
+            game_state,
+            origins: std::mem::take(&mut self.origins),
+            origins_outcome: self.outcomes[0],
+            clients: std::mem::take(&mut self.clients),
+            clients_outcome: self.outcomes[4],
+            pairs: std::mem::take(&mut self.pairs),
+            regional: std::mem::take(&mut self.regional),
+            outcome: crate::MISSING,
+            ticks: 0,
+        }
+    }
+
+    pub fn restore_regional(&mut self, part: RegionalPart) -> u64 {
+        self.origins = part.origins;
+        self.clients = part.clients;
+        self.pairs = part.pairs;
+        self.regional = part.regional;
+        self.outcomes[6] = part.outcome;
+        self.pending_owned = true;
+        part.ticks
+    }
+
+    pub fn fail_temp_weights(&mut self, reason: &'static str) {
+        self.descriptors_world = None;
+        self.descriptors_len = 0;
+        self.outcomes[3] = Outcome::Unavailable { reason };
+        self.outcomes[7] = Outcome::Unavailable { reason };
+    }
+
+    pub fn fail_regional(&mut self, reason: &'static str) {
+        self.outcomes[0] = Outcome::Unavailable { reason };
+        self.outcomes[4] = Outcome::Unavailable { reason };
+        self.outcomes[6] = Outcome::Unavailable { reason };
+        self.pending_owned = true;
+    }
+
+    pub fn capture_routes_only(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        game_state: usize,
+        stores: Option<Stores<'_>>,
+        census: Result<(), &'static str>,
+    ) -> u64 {
+        let begin = qpc();
+        {
+            let _reads = crate::read_accounting::table(TABLES[5]);
+            self.outcomes[5] = self.routes_with_census(memory, base, game_state, stores, census);
+        }
+        elapsed(begin)
+    }
 
     pub fn capture_deferred(
         &mut self,
@@ -172,11 +427,32 @@ impl Captured {
         let begin = qpc();
         {
             let _reads = crate::read_accounting::table(TABLES[3]);
-            let descriptors = cstrategic_resource::walk_buffer(
-                memory,
-                base,
-                Buffer::Growing(&mut self.descriptors),
-            );
+            let world_key = collector_observers::world_input_changes::map_content_stable()
+                .then(collector_lifetime::world_lifetime::token)
+                .flatten()
+                .map(|tok| (base, tok));
+            let descriptors = if !force_full
+                && world_key.is_some()
+                && world_key == self.descriptors_world
+            {
+                Outcome::Rows {
+                    len: self.descriptors_len,
+                }
+            } else {
+                let walked = cstrategic_resource::walk_buffer(
+                    memory,
+                    base,
+                    Buffer::Growing(&mut self.descriptors),
+                );
+                if let Outcome::Rows { len } = walked {
+                    self.descriptors_world = world_key;
+                    self.descriptors_len = len;
+                } else {
+                    self.descriptors_world = None;
+                    self.descriptors_len = 0;
+                }
+                walked
+            };
             self.outcomes[3] = match descriptors {
                 Outcome::Rows { len } => native::walk_temporary(
                     memory,
@@ -260,9 +536,20 @@ impl Captured {
         memory: &impl Memory,
         base: usize,
         game_state: usize,
-        mut stores: Option<Stores<'_>>,
+        stores: Option<Stores<'_>>,
     ) -> Outcome {
         let census = self.census();
+        self.routes_with_census(memory, base, game_state, stores, census)
+    }
+
+    fn routes_with_census(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        game_state: usize,
+        mut stores: Option<Stores<'_>>,
+        census: Result<(), &'static str>,
+    ) -> Outcome {
         let mut ids = None;
         if let Some(stores) = stores.as_mut() {
             let reader = ccountry::Reader::new(memory, base, game_state).ok();

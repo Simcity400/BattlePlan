@@ -2,9 +2,8 @@
 use crate::{
     engaged::{self, Continuity, Engaged, Sides},
     engagement_progress::LandSides,
-    icon_frames::{self, IconFold, IconHour, Kept},
+    icon_frames::{IconFold, Kept},
     naval_check::{self, Summary},
-    naval_icon_frames::naval_icon_hour,
     naval_sides::NavalSides,
 };
 use viewer_foundation::{tables::rows, visibility::Relations};
@@ -17,29 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const LAND: usize = 0;
-pub const NAVAL: usize = 1;
+pub use engagement_fold::fold::{ICON_KINDS, LAND, LAND_ICON, NAVAL, NAVAL_ICON, icon_hour, icon_source};
+
 pub static SOURCES: [&dyn Sides; 2] = [&LandSides, &NavalSides];
-
-pub const LAND_ICON: usize = 0;
-pub const NAVAL_ICON: usize = 1;
-pub const ICON_KINDS: usize = 2;
-
-pub fn icon_source(kind: usize) -> usize {
-    if kind == LAND_ICON { LAND } else { NAVAL }
-}
-
-pub fn icon_hour<F: replay_frame::frame::Tables + ?Sized>(
-    kind: usize,
-    frame: &F,
-    flag: &dyn Fn(u64) -> Engaged,
-) -> io::Result<IconHour> {
-    if kind == LAND_ICON {
-        icon_frames::land_hour(frame, flag)
-    } else {
-        naval_icon_hour(frame, flag)
-    }
-}
 
 fn icon_combats(kind: usize, frame: &DecodedFrame) -> io::Result<Vec<u64>> {
     let mut combats: Vec<u64> = if kind == LAND_ICON {
@@ -350,6 +329,7 @@ pub struct Covered {
     pub recording: Folded,
     pub viewers: Vec<(Hour, u32)>,
     pub players: Vec<(Hour, Option<u32>)>,
+    pub others: Option<Provenance>,
 }
 
 pub fn at<T: Copy>(changes: &[(Hour, T)], hour: Hour) -> Option<T> {
@@ -359,7 +339,7 @@ pub fn at<T: Copy>(changes: &[(Hour, T)], hour: Hour) -> Option<T> {
 
 impl Covered {
     pub fn new(hour: Hour) -> Self {
-        Self { first: hour, last: hour, perspective: Folded::new(), recording: Folded::new(), viewers: Vec::new(), players: Vec::new() }
+        Self { first: hour, last: hour, perspective: Folded::new(), recording: Folded::new(), viewers: Vec::new(), players: Vec::new(), others: None }
     }
 
     pub fn fold(&mut self, recording: bool) -> &mut Folded {
@@ -380,10 +360,11 @@ impl Covered {
     }
 
     fn answers_viewer(&self, hour: Hour, viewer: u32) -> Result<(), Provenance> {
-        match self.viewer(hour) {
-            Some(folded) if folded == viewer => Ok(()),
-            Some(_) => Err(Provenance::OtherViewer),
-            None => Err(Provenance::Unread),
+        match (self.viewer(hour), self.others) {
+            (Some(folded), _) if folded == viewer => Ok(()),
+            (_, Some(others)) => Err(others),
+            (Some(_), None) => Err(Provenance::OtherViewer),
+            (None, None) => Err(Provenance::Unread),
         }
     }
 
@@ -405,12 +386,13 @@ fn provenance_in(
     branch: BranchId,
     hour: Hour,
     viewer: u32,
+    missing: Provenance,
 ) -> Provenance {
     let Some(covered) = branches
         .get(&branch)
         .filter(|covered| (covered.first..=covered.last).contains(&hour))
     else {
-        return Provenance::Pending;
+        return missing;
     };
     match covered.points_for(hour, viewer) {
         Ok(_) => Provenance::Indexed,
@@ -445,9 +427,44 @@ pub struct History {
     folded: Condvar,
     pub check: Mutex<Summary>,
     pub cancelled: AtomicBool,
+    recorded: bool,
 }
 
 impl History {
+    pub fn recorded() -> Self {
+        Self { recorded: true, ..Self::default() }
+    }
+
+    fn missing(&self) -> Provenance {
+        if self.recorded { Provenance::Unindexed } else { Provenance::Pending }
+    }
+
+    fn watch(&self, state: &mut Branches, branch: BranchId, hour: Hour) {
+        if !self.recorded {
+            state.watch(branch, hour);
+        }
+    }
+
+    pub fn show_recorded(&self, branch: BranchId, hour: Hour, at: Option<&engagement_fold::form::AtHour>) {
+        let mut state = self.branches.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(at) = at.filter(|at| !at.borrowed) else {
+            state.held.remove(&branch);
+            return;
+        };
+        let mut covered = Covered::new(hour);
+        covered.others = Some(Provenance::Unindexed);
+        covered.players.push((hour, at.player));
+        for (kind, sides) in at.sides.iter().enumerate() {
+            let changed: Vec<((u64, u8), Engaged)> = sides.iter().map(|(&key, &value)| (key, value)).collect();
+            covered.recording.record(kind, hour, &changed, &[]);
+        }
+        for (kind, icons) in at.icons.iter().enumerate() {
+            let changed: Vec<(u64, Option<Kept>)> = icons.iter().map(|(&combat, &kept)| (combat, Some(kept))).collect();
+            covered.recording.record_icons(kind, hour, &changed);
+        }
+        state.held.insert(branch, covered);
+    }
+
     pub fn byte_check(&self) -> Summary {
         self.check.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
@@ -459,7 +476,7 @@ impl History {
             .get(&branch)
             .is_some_and(|covered| (covered.first..=covered.last).contains(&hour));
         if !covered {
-            state.watch(branch, hour);
+            self.watch(&mut state, branch, hour);
         }
         covered
     }
@@ -471,7 +488,7 @@ impl History {
             .get(&branch)
             .filter(|covered| (covered.first..=covered.last).contains(&hour))
         else {
-            state.watch(branch, hour);
+            self.watch(&mut state, branch, hour);
             return false;
         };
         covered.recording_player(hour, viewer)
@@ -529,8 +546,9 @@ impl History {
             .get(&branch)
             .filter(|covered| (covered.first..=covered.last).contains(&hour))
         else {
-            state.watch(branch, hour);
-            return Err(Provenance::Pending);
+            let missing = self.missing();
+            self.watch(&mut state, branch, hour);
+            return Err(missing);
         };
         let points = &covered.points_for(hour, viewer)?.points()[kind];
         let side = |combat: u64, side: u8| {
@@ -559,8 +577,9 @@ impl History {
             .get(&branch)
             .filter(|covered| (covered.first..=covered.last).contains(&hour))
         else {
-            state.watch(branch, hour);
-            return Err(Provenance::Pending);
+            let missing = self.missing();
+            self.watch(&mut state, branch, hour);
+            return Err(missing);
         };
         let points = if covered.recording_player(hour, viewer) {
             &covered.recording.icons()[kind]
@@ -580,9 +599,9 @@ impl History {
 
     pub fn provenance(&self, branch: BranchId, hour: Hour, viewer: u32) -> Provenance {
         let mut state = self.branches.lock().unwrap_or_else(|p| p.into_inner());
-        let provenance = provenance_in(&state.held, branch, hour, viewer);
+        let provenance = provenance_in(&state.held, branch, hour, viewer, self.missing());
         if provenance == Provenance::Pending {
-            state.watch(branch, hour);
+            self.watch(&mut state, branch, hour);
         }
         provenance
     }
@@ -596,7 +615,7 @@ impl History {
         let until = Instant::now() + limit;
         let mut state = self.branches.lock().unwrap_or_else(|p| p.into_inner());
         loop {
-            let provenance = provenance_in(&state.held, branch, hour, viewer);
+            let provenance = provenance_in(&state.held, branch, hour, viewer, self.missing());
             if provenance != Provenance::Pending || self.cancelled.load(Ordering::Acquire) || !waiting() {
                 return provenance;
             }

@@ -12,7 +12,7 @@ use content_reader_layers::content::{GatherOptions, GatheredContent, gather_canc
 use content_reader_localisation::localisation::Localisation;
 use history_requests::HistoryRequest;
 use recorder_platform::games::{Discovery, GameProcess, OtherGames, choose_game};
-use replay_settings::recorder_settings::RecorderSettings;
+use replay_settings::{recorder_settings::RecorderSettings, shared_folders::Store as SharedFolders};
 use replay_data::identity::IdentityCodec;
 use replay_data::{identity::SessionStart, scope::CaptureMode};
 use replay_data::{witness::TerminalWitness, witness::WITNESS_FILE_NAME};
@@ -27,7 +27,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use windows_sys::Win32::System::{
-    Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler},
+    Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, GetConsoleCP, SetConsoleCtrlHandler},
     Performance::QueryPerformanceFrequency,
 };
 
@@ -300,7 +300,7 @@ fn settle(
                 continue;
             }
             match with_history(settling, session, &campaign, || {
-                save_recording(root, target, &campaign, naming)
+                save_if_present(root, target, &campaign, naming)
             }) {
                 None => {
                     locked(&settling.left).insert(campaign);
@@ -335,7 +335,7 @@ fn settle(
         };
         locked(&settling.done).push(match result {
             Ok(None) => SetAside::Discarded(campaign),
-            Ok(Some(saved)) => SetAside::Saved(campaign, saved),
+            Ok(Some(saved)) => SetAside::Saved(campaign, Some(saved)),
             Err(error) => SetAside::Failed(campaign, error),
         });
     }
@@ -356,7 +356,7 @@ fn background_naming<T>(work: impl FnOnce() -> T) -> T {
     job_priority::JobPriority::run(Arc::new(AtomicBool::new(true)), work)
 }
 
-type AheadResult = (replay_io::Live, Option<Localisation>, Duration);
+type AheadResult = (replay_io::Live, Option<Arc<Localisation>>, Duration);
 
 struct FinalizingAhead {
     packing: Option<Arc<replay_settings::packing::Packing>>,
@@ -365,6 +365,8 @@ struct FinalizingAhead {
     thread: Option<std::thread::JoinHandle<AheadResult>>,
     asked: Arc<AtomicBool>,
     names: Arc<Mutex<BTreeMap<String, String>>>,
+    saves: Arc<Mutex<Vec<crate::game_saves::GameSaved>>>,
+    recordings: Arc<Mutex<BTreeMap<String, PathBuf>>>,
 }
 
 fn predicted_names(
@@ -391,10 +393,69 @@ fn predicted_names(
     names
 }
 
+struct IdlePace {
+    stop: Arc<AtomicBool>,
+    promoted: Arc<AtomicBool>,
+    step: std::sync::atomic::AtomicU32,
+}
+
+impl replay::campaign::live::Pace for IdlePace {
+    fn background(&self) {
+        if let Err(error) = job_priority::worker(true) {
+            eprintln!("Compaction while recording keeps normal priority: {error}");
+        }
+    }
+
+    fn promoted(&self) -> bool {
+        self.promoted.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire)
+    }
+
+    fn spare(&self) -> bool {
+        !self.promoted() && !job_priority::is_packing_foreground()
+    }
+
+    fn wait(&self, urgent: &AtomicBool) -> bool {
+        if urgent.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) || self.promoted.load(Ordering::Acquire) {
+            let _ = job_priority::worker(false);
+            return true;
+        }
+        if self.step.fetch_add(1, Ordering::Relaxed) & 15 == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+}
+
+fn localisation_language(language: &str) -> &str {
+    language.strip_prefix("l_").unwrap_or(language)
+}
+
+fn spool_backlog_segments(session: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(session) else {
+        return 0;
+    };
+    let mut total = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if let Ok(files) = fs::read_dir(&path) {
+            for file in files.flatten() {
+                if file.path().extension().is_some_and(|ext| ext == "h4j") {
+                    total += 1;
+                }
+            }
+        }
+    }
+    total
+}
+
 impl FinalizingAhead {
     fn start(
         session: &Path,
         target: &Path,
+        cache: &Path,
         content: &GatheredContent,
         settling: Option<Arc<Settling>>,
         idle: Option<Arc<Event>>,
@@ -404,11 +465,21 @@ impl FinalizingAhead {
             .as_ref()
             .map(|settling| Arc::clone(&settling.stopped))
             .unwrap_or_default();
-        let (session, target, stopping) = (session.to_owned(), target.to_owned(), stop.clone());
-        let (layers, language) = (content.layers.clone(), content.language.clone());
+        let (session, target, cache, stopping) = (
+            session.to_owned(),
+            target.to_owned(),
+            cache.to_owned(),
+            stop.clone(),
+        );
+        let layers = content.layers.clone();
+        let language = localisation_language(&content.language).to_owned();
         let names = Arc::<Mutex<BTreeMap<String, String>>>::default();
         let (published, asked) = (Arc::clone(&names), Arc::new(AtomicBool::new(false)));
         let asking = Arc::clone(&asked);
+        let saves = Arc::<Mutex<Vec<crate::game_saves::GameSaved>>>::default();
+        let saved = Arc::clone(&saves);
+        let recordings = Arc::<Mutex<BTreeMap<String, PathBuf>>>::default();
+        let placed = Arc::clone(&recordings);
         let promoted = Arc::new(AtomicBool::new(false));
         let packing = replay_settings::packing::Packing::new()
             .map(Arc::new)
@@ -416,50 +487,9 @@ impl FinalizingAhead {
                 eprintln!("Continuous packing could not start; journal retained: {error}");
             })
             .ok();
-        if let (Some(packing), Some(idle)) = (&packing, idle) {
-            let gate_stop = Arc::clone(&stop);
-            let gate_promoted = Arc::clone(&promoted);
-            let gate_asked = Arc::clone(&asked);
-            let origin = std::time::Instant::now();
-            let idle_since_ms = std::sync::atomic::AtomicU64::new(0);
-            packing.set_gate(move || {
-                const IDLE_QUIET_MS: u64 = 1000;
-                const POLL_MS: u64 = 11;
-                loop {
-                    if gate_stop.load(Ordering::Acquire)
-                        || gate_promoted.load(Ordering::Acquire)
-                        || gate_asked.load(Ordering::Acquire)
-                    {
-                        return;
-                    }
-                    if idle.handle.signaled().unwrap_or(true) {
-                        let now_ms =
-                            origin.elapsed().as_millis().min(u64::MAX as u128 - 1) as u64 + 1;
-                        let since = idle_since_ms.load(Ordering::Acquire);
-                        if since == 0 {
-                            let _ = idle_since_ms.compare_exchange(
-                                0,
-                                now_ms,
-                                Ordering::AcqRel,
-                                Ordering::Acquire,
-                            );
-                        } else if now_ms.saturating_sub(since) >= IDLE_QUIET_MS {
-                            return;
-                        }
-                        std::thread::sleep(Duration::from_millis(POLL_MS));
-                    } else {
-                        idle_since_ms.store(0, Ordering::Release);
-                        let _ = idle.handle.wait(50);
-                        if idle.handle.signaled().unwrap_or(false) {
-                            let now_ms =
-                                origin.elapsed().as_millis().min(u64::MAX as u128 - 1) as u64 + 1;
-                            idle_since_ms.store(now_ms, Ordering::Release);
-                            std::thread::sleep(Duration::from_millis(POLL_MS));
-                        }
-                    }
-                }
-            });
-        }
+        let _ = idle;
+        let pace = Arc::new(IdlePace { stop: Arc::clone(&stop), promoted: Arc::clone(&promoted), step: std::sync::atomic::AtomicU32::new(0) });
+        let promoted_loop = Arc::clone(&promoted);
         let carried = replay_settings::exit::Carry::current();
         let thread = packing.clone().and_then(|packing| std::thread::Builder::new()
             .name("finalize ahead".into())
@@ -467,16 +497,47 @@ impl FinalizingAhead {
                 let _pass_progress = progress_io::passes(&session);
                 packing.run(|| {
                 packing.wait_for_game();
-                let localisation = content_reader_localisation::localisation::read(&layers, &language)
-                    .inspect_err(|error| {
-                        eprintln!("Countries are named by tag: the localisation could not be read: {error}");
+                let (loc_tx, loc_rx) = std::sync::mpsc::sync_channel(1);
+                let facts_for_loc = Arc::clone(&facts_packing);
+                let stop_for_loc = Arc::clone(&stopping);
+                let loc_thread = std::thread::Builder::new()
+                    .name("recorder localisation".into())
+                    .spawn(move || {
+                        let _ = job_priority::worker(true);
+                        while facts_for_loc.load(Ordering::Acquire) && !stop_for_loc.load(Ordering::Acquire) {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        let scratch = engine_allocation::Arena::new();
+                        let raw_loc = {
+                            let _g = scratch.enter();
+                            content_reader_localisation::localisation::read_cached(&layers, &language, &cache)
+                        };
+                        let loc = raw_loc
+                            .and_then(|loc| loc.packed())
+                            .map(Arc::new)
+                            .inspect_err(|error| {
+                                eprintln!("Countries are named by tag: the localisation could not be read: {error}");
+                            })
+                            .ok();
+                        drop(scratch);
+                        drop(layers);
+                        engine_allocation::collect_now();
+                        let _ = loc_tx.send(loc);
                     })
                     .ok();
-                drop(layers);
+                let mut localisation: Option<Arc<Localisation>> = None;
+                let mut loc_ready = loc_thread.is_none();
                 let stopped = || stopping.load(Ordering::Acquire);
                 let mut live = replay_io::Live::default();
                 live.wait_for_facts(facts_packing);
+                live.paced(pace);
+                live.cycle_hours(24 * 7);
+                live.cadence(168, 48 << 20);
+                live.batch_hours(56);
                 let mut writing = Duration::ZERO;
+                let mut catch_up = false;
+                let mut defer_compactions = false;
+                let mut last_backlog_check = Instant::now();
                 let mut failed = false;
                 let mut fail = |error: String| {
                     if !std::mem::replace(&mut failed, true) {
@@ -491,16 +552,57 @@ impl FinalizingAhead {
                         .is_none_or(|settling| settling.save.load(Ordering::Acquire))
                 };
                 while !stopped() {
+                    if promoted_loop.load(Ordering::Acquire) {
+                        let _ = job_priority::worker(false);
+                    } else if last_backlog_check.elapsed() >= Duration::from_secs(1) {
+                        last_backlog_check = Instant::now();
+                        let backlog = spool_backlog_segments(&session);
+                        let unread = live.unread_bytes();
+                        let next_catch_up = backlog >= 2 || unread >= if catch_up { 1 << 20 } else { 4 << 20 };
+                        let next_defer = if defer_compactions { backlog > 3 } else { backlog >= 6 };
+                        if next_catch_up != catch_up {
+                            catch_up = next_catch_up;
+                            packing.catch_up(catch_up);
+                            live.parallel_compression(catch_up);
+                            if catch_up {
+                                live.cadence(240, 64 << 20);
+                            } else {
+                                live.cadence(168, 48 << 20);
+                            }
+                        }
+                        live.batch_hours(if backlog > 2 { 80 } else { 56 });
+                        if next_defer != defer_compactions {
+                            defer_compactions = next_defer;
+                            live.defer_compactions(defer_compactions);
+                        }
+                    }
+                    if !loc_ready {
+                        match loc_rx.try_recv() {
+                            Ok(loc) => {
+                                localisation = loc;
+                                loc_ready = true;
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                loc_ready = true;
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                        }
+                    }
                     packing.wait_for_game();
+                    for game_saved in std::mem::take(&mut *saved.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
+                        live.game_saved(&game_saved.campaign, game_saved.hour);
+                    }
                     let before = thread_cpu();
                     let naming = replay_io::Naming {
-                        localisation: localisation.as_ref(),
+                        localisation: localisation.as_deref(),
                         settings: &settings,
                         report: None,
                     };
+                    let yield_at = last_backlog_check + Duration::from_secs(1);
+                    let yield_check = || stopped() || (!promoted_loop.load(Ordering::Acquire) && Instant::now() >= yield_at);
                     let grew = {
                         let _phase = replay_settings::packing::Packing::phase(replay_settings::packing::Phase::Drain);
-                        match live.advance(&session, &target, &saves, naming, &stopped) {
+                        match live.advance(&session, &target, &saves, naming, &yield_check) {
                             Ok(grew) => grew,
                             Err(error) => {
                                 fail(error);
@@ -508,6 +610,11 @@ impl FinalizingAhead {
                             }
                         }
                     };
+                    let yielded_for_check = !promoted_loop.load(Ordering::Acquire) && Instant::now() >= yield_at;
+                    let files = live.recordings();
+                    if !files.is_empty() {
+                        placed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(files);
+                    }
                     if asking.swap(false, Ordering::AcqRel) {
                         let named = predicted_names(&session, &target, &mut live, naming);
                         *published
@@ -521,9 +628,17 @@ impl FinalizingAhead {
                     {
                         eprintln!("Set-aside campaigns could not be looked at: {error}");
                     }
-                    if !grew && !stopped() {
-                        std::thread::sleep(Duration::from_millis(100));
+                    if !grew && !yielded_for_check && !stopped() {
+                        std::thread::sleep(Duration::from_millis(25));
                     }
+                }
+                if !loc_ready {
+                    if let Ok(loc) = loc_rx.recv() {
+                        localisation = loc;
+                    }
+                }
+                if let Some(handle) = loc_thread {
+                    let _ = handle.join();
                 }
                 (live, localisation, writing)
             }) }))
@@ -535,7 +650,17 @@ impl FinalizingAhead {
             thread,
             asked,
             names,
+            saves,
+            recordings,
         }
+    }
+
+    fn recordings(&self) -> BTreeMap<String, PathBuf> {
+        self.recordings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    fn game_saved(&self, saved: crate::game_saves::GameSaved) {
+        self.saves.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(saved);
     }
 
     fn promote(&self) {
@@ -556,7 +681,7 @@ impl FinalizingAhead {
             .clone()
     }
 
-    fn finish(mut self) -> (replay_io::Live, Option<Localisation>) {
+    fn finish(mut self) -> (replay_io::Live, Option<Arc<Localisation>>) {
         self.promote();
         self.stop.store(true, Ordering::Release);
         match self.thread.take().map(std::thread::JoinHandle::join) {
@@ -768,6 +893,7 @@ pub enum Stage<'a> {
         session: &'a Path,
         status: Option<&'a Value>,
         names: &'a BTreeMap<String, String>,
+        recordings: &'a BTreeMap<String, PathBuf>,
     },
     Saving { records: u64 },
     Finished {
@@ -851,12 +977,9 @@ struct Options {
     game_score: bool,
     operation_outcomes: bool,
     politics_capture: bool,
-    capture_mode: CaptureMode,
-    #[cfg(feature = "alloc-fault-injection")]
     alloc_fault: Option<AllocationFault>,
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct AllocationFault {
     phase: String,
@@ -864,7 +987,6 @@ pub(crate) struct AllocationFault {
     after_hours: u64,
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 fn allocation_fault(value: &std::ffi::OsStr) -> Result<AllocationFault, String> {
     let (phase, ordinal) = value
         .to_str()
@@ -895,7 +1017,6 @@ fn allocation_fault(value: &std::ffi::OsStr) -> Result<AllocationFault, String> 
     })
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 fn fault_config(mut config: Value, fault: Option<&AllocationFault>) -> Value {
     if let Some(fault) = fault {
         let mut requested = json!({"phase":fault.phase,"ordinal":fault.ordinal});
@@ -914,22 +1035,29 @@ fn worker_sampler_config(mut config: Value, requested: Option<String>) -> Value 
     config
 }
 
+#[cfg(feature = "oracle")]
+fn oracle_usage() -> (&'static str, &'static str) {
+    (crate::oracle::USAGE, crate::movement_oracle::USAGE)
+}
+
+#[cfg(not(feature = "oracle"))]
+fn oracle_usage() -> (&'static str, &'static str) {
+    ("", "")
+}
+
 fn usage() -> String {
-    #[cfg(feature = "alloc-fault-injection")]
+    let (oracle, movement_oracle) = oracle_usage();
     let fault_option = " [--alloc-fault <phase>:<ordinal>[:<committed-hours>]]";
-    #[cfg(not(feature = "alloc-fault-injection"))]
-    let fault_option = "";
     format!(
         "BattlePlan command-line recorder
 
-recorder [record] [--out <directory>] [--user-dir <Paradox directory>] [--cache-dir <directory>] [--once] [--capture-mode full|map] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture]{fault_option}
-recorder detach [--out <directory>]
-recorder refresh [--out <directory>]
-recorder finalize <session-directory> [--out <directory>]
-recorder inspect <campaign.battleplan>
-recorder recompress <campaign.battleplan> --level N
-recorder commands <recording.battleplan|recording.h4col> [--branch <id>] [--events]
-recorder inspect <campaign.battleplan> --characters <substring> --hour <n> --branch <id>
+battleplan-cli dev record [--out <directory>] [--user-dir <Paradox directory>] [--cache-dir <directory>] [--once] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture]{fault_option}
+battleplan-cli dev detach [--out <directory>]
+battleplan-cli dev refresh [--out <directory>]
+battleplan-cli dev finalize <session-directory> [--out <directory>]
+battleplan-cli dev inspect <campaign.battleplan>
+battleplan-cli dev commands <recording.battleplan> [--branch <id>] [--events]
+battleplan-cli dev inspect <campaign.battleplan> --characters <substring> --hour <n> --branch <id>
 {}
 {}
 {}
@@ -944,8 +1072,8 @@ Environment: BATTLEPLAN_MAP_EVENTS (comma-separated map event family names, or n
   The map event families the collector installs; every family when unset. The others record unavailable coverage.",
         crate::clock::USAGE,
         crate::metrics::USAGE,
-        crate::oracle::USAGE,
-        crate::movement_oracle::USAGE,
+        oracle,
+        movement_oracle,
         crate::ship_name_witness::USAGE,
         crate::sizes::USAGE,
         crate::derived::USAGE
@@ -962,6 +1090,9 @@ fn map_event_config(mut config: serde_json::Value, families: &str) -> serde_json
     config
 }
 
+const CAPTURE_MODE_REMOVED: &str = "--capture-mode was removed: every recording is a full recording now.";
+const COMPRESSION_REMOVED: &str = "--compression was removed: recordings always use the recorder's one compression setting now.";
+
 fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> {
     let mut options = Options {
         output: default_capture_directory(),
@@ -971,8 +1102,6 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
         game_score: true,
         operation_outcomes: true,
         politics_capture: true,
-        capture_mode: CaptureMode::Full,
-        #[cfg(feature = "alloc-fault-injection")]
         alloc_fault: None,
     };
     let mut args = args.into_iter();
@@ -986,13 +1115,8 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
                 options.user = Some(PathBuf::from(args.next().ok_or_else(usage)?))
             }
             Some("--once") if command == "record" => options.once = true,
-            Some("--capture-mode") if command == "record" => {
-                let name = args.next().ok_or_else(usage)?;
-                options.capture_mode = name
-                    .to_str()
-                    .and_then(CaptureMode::from_name)
-                    .ok_or_else(|| format!("--capture-mode must be full or map, not {name:?}"))?;
-            }
+            Some("--capture-mode") if command == "record" => return Err(CAPTURE_MODE_REMOVED.into()),
+            Some("--compression") if command == "record" => return Err(COMPRESSION_REMOVED.into()),
             Some("--no-game-score") if command == "record" => options.game_score = false,
             Some("--disable-operation-outcomes") if command == "record" => {
                 options.operation_outcomes = false
@@ -1000,13 +1124,8 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
             Some("--disable-politics-capture") if command == "record" => {
                 options.politics_capture = false
             }
-            #[cfg(feature = "alloc-fault-injection")]
             Some("--alloc-fault") if command == "record" && options.alloc_fault.is_none() => {
                 options.alloc_fault = Some(allocation_fault(&args.next().ok_or_else(usage)?)?);
-            }
-            #[cfg(not(feature = "alloc-fault-injection"))]
-            Some("--alloc-fault") if command == "record" => {
-                return Err("--alloc-fault requires recorder feature alloc-fault-injection".into());
             }
             _ => return Err(usage()),
         }
@@ -1014,52 +1133,9 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
     Ok(options)
 }
 
-fn recompress(args: &[OsString]) -> Result<(), String> {
-    let (path, level) = match args {
-        [path, flag, level] if flag == "--level" => (path, level.to_str()),
-        [path, level] => (path, level.to_str().and_then(|level| level.strip_prefix("--level="))),
-        _ => return Err(usage()),
-    };
-    let level: i32 = level.and_then(|level| level.parse().ok()).ok_or_else(usage)?;
-    let path = Path::new(path);
-    let megabytes = |bytes: u64| bytes as f64 / (1 << 20) as f64;
-    let mut shown = None;
-    let outcome = replay_files::recompress::recompress_file(path, level, false, |progress| {
-        let percent = progress.units * 100 / progress.total.max(1);
-        if shown != Some(percent) {
-            shown = Some(percent);
-            eprintln!(
-                "units {} of {}, {:.1} MB read, {:.1} MB written",
-                progress.units,
-                progress.total,
-                megabytes(progress.read),
-                megabytes(progress.written)
-            );
-        }
-        true
-    });
-    match outcome {
-        Ok(replay_files::recompress::Outcome::Replaced { before, after, unflushed }) => {
-            println!(
-                "{}: compressed at level {level}, {:.1} MB to {:.1} MB",
-                path.display(),
-                megabytes(before),
-                megabytes(after)
-            );
-            match unflushed {
-                Some(error) => Err(format!("{}: the smaller file replaced the recording, but was not confirmed on disk: {error}", path.display())),
-                None => Ok(()),
-            }
-        }
-        Ok(replay_files::recompress::Outcome::AlreadyAt(level)) => {
-            println!("{}: at level {level} already; left as it is", path.display());
-            Ok(())
-        }
-        Err(kept) => Err(format!("{}: kept as it is: {kept}", path.display())),
-    }
-}
-
 pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
+    engine_heap::return_freed_memory_promptly();
+    let _ = rayon::ThreadPoolBuilder::new().num_threads(2).build_global();
     if args.first().is_some_and(|arg| replay_files::recording_files::is_recording(Path::new(arg))) {
         return crate::metrics::command(args);
     }
@@ -1085,10 +1161,16 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
         return inspect_characters(&args);
     }
     if command == "oracle" {
+        #[cfg(feature = "oracle")]
         return crate::oracle::command(args).map_err(|error| error.to_string());
+        #[cfg(not(feature = "oracle"))]
+        return Err("oracle requires the `recorder/oracle` feature".into());
     }
     if command == "movement-oracle" {
+        #[cfg(feature = "oracle")]
         return crate::movement_oracle::command(args);
+        #[cfg(not(feature = "oracle"))]
+        return Err("movement-oracle requires the `recorder/oracle` feature".into());
     }
     if command == "ship-name-witness" {
         return crate::ship_name_witness::command(args);
@@ -1101,9 +1183,6 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
     }
     if command == "derived" {
         return crate::derived::command(args);
-    }
-    if command == "recompress" {
-        return recompress(&args);
     }
     if command == "clock" {
         return crate::clock::command(args);
@@ -1118,19 +1197,10 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
         None
     };
     let mut options = parse_options(&command, args)?;
-    fs::create_dir_all(&options.output).map_err(|e| e.to_string())?;
+    prepare_destination(&options.output, session.as_deref())?;
     options.output = options.output.canonicalize().map_err(|e| e.to_string())?;
     match command.as_str() {
-        "record" => {
-            // SAFETY: lowers only this recorder process's priority class during live capture.
-            unsafe {
-                use windows_sys::Win32::System::Threading::{
-                    BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass,
-                };
-                SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
-            }
-            record(options)
-        }
+        "record" => record(options),
         "detach" => request_detach(&options.output),
         "refresh" => request_refresh(&options.output),
         "finalize" => {
@@ -1160,6 +1230,25 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
     }
 }
 
+fn packed_waiting(session: &Path, output: &Path) -> Result<BTreeSet<String>, String> {
+    let path = waiting_record(session);
+    if !path.try_exists().map_err(|error| failure_text(&path, error))? {
+        return Ok(BTreeSet::new());
+    }
+    let record = read_status(&path).ok_or_else(|| failure_text(&path, "unreadable"))?;
+    if path.ends_with("completed.json") && record.get("waiting").is_none() {
+        return Ok(BTreeSet::new());
+    }
+    let mut listed = waiting_ids(&path, &record)?;
+    for campaign in replay_io::written_campaigns(session)? {
+        listed.remove(&campaign);
+    }
+    if !listed.is_empty() {
+        check_waiting_target(&path, &record, output)?;
+    }
+    Ok(listed)
+}
+
 fn finalize_cli_session(
     session: &Path,
     output: &Path,
@@ -1174,8 +1263,21 @@ fn finalize_cli_session(
         if let Some(witness) = &terminal.witness {
             publish_failure_status(session, witness)?;
         }
+        let packed = packed_waiting(session, output)?;
         let finalized = match replay_io::finalize_session_outcome(session, output) {
-            Ok(finalized) => finalized,
+            Ok(mut finalized) => {
+                for campaign in packed {
+                    match replay_io::save_recovered(session, terminal.session, output, &campaign) {
+                        Ok(path) => {
+                            println!("Saved {}", path.display());
+                            finalized.saved_campaigns.insert(campaign);
+                            finalized.replays.push(path);
+                        }
+                        Err(error) => finalized.errors.push(error),
+                    }
+                }
+                finalized
+            }
             Err(error) => {
                 terminal
                     .issues
@@ -1460,7 +1562,7 @@ fn orphan(
     if session.process_id != pid || session.process_start_time != start_time {
         return Err(refused("it names another game process"));
     }
-    if session_ended(&directory) {
+    if directory.join("completed.json").is_file() || directory.join(WAITING_FILE).is_file() {
         return Err(COLLECTOR_LOADED.into());
     }
     if let Some(active) = read_status(&output.join("active.json"))
@@ -1687,10 +1789,21 @@ fn orphan_unloaded(process: &Process, orphan: &Orphan) -> Result<CollectorPresen
     Ok(CollectorPresence::wait(Some(process), &dll))
 }
 
-fn record(options: Options) -> Result<(), String> {
+fn install_console_control() -> Result<bool, String> {
+    // SAFETY: the handler and its state live for this process's lifetime. Only this process's interrupt handling changes.
     unsafe {
-        SetConsoleCtrlHandler(Some(console_control), 1);
+        if GetConsoleCP() == 0 {
+            return Ok(false);
+        }
+        if SetConsoleCtrlHandler(Some(console_control), 1) == 0 || SetConsoleCtrlHandler(None, 0) == 0 {
+            return Err(format!("Could not enable Ctrl+C to stop recording: {}", std::io::Error::last_os_error()));
+        }
     }
+    Ok(true)
+}
+
+fn record(options: Options) -> Result<(), String> {
+    let console = install_console_control()?;
     let user = options
         .user
         .clone()
@@ -1703,7 +1816,11 @@ fn record(options: Options) -> Result<(), String> {
         )
     })?;
     println!("Paradox user folder: {}", user.display());
-    println!("Waiting for hoi4.exe. Recording is passive; Ctrl+C detaches and finalizes.");
+    if console {
+        println!("Waiting for hoi4.exe. Recording is passive; Ctrl+C detaches and finalizes.");
+    } else {
+        println!("Waiting for hoi4.exe. To stop an active recording, run battleplan-cli dev detach --out \"{}\".", options.output.display());
+    }
     let mut several_named = None;
     loop {
         if CONSOLE.quitting() {
@@ -1762,7 +1879,6 @@ pub(crate) struct CaptureOptions<'a> {
     pub opening: Option<(&'a str, i64)>,
     pub auto_save: Option<&'a dyn Fn() -> bool>,
     pub names_wanted: Option<&'a dyn Fn() -> bool>,
-    #[cfg(feature = "alloc-fault-injection")]
     pub alloc_fault: Option<&'a AllocationFault>,
 }
 
@@ -1861,7 +1977,7 @@ fn cli_capture<'a>(options: &'a Options, user: &'a Path) -> CaptureOptions<'a> {
         game_score: options.game_score,
         operation_outcomes: options.operation_outcomes,
         politics_capture: options.politics_capture,
-        capture_mode: options.capture_mode,
+        capture_mode: CaptureMode::Full,
         nothing_recorded_is_ok: false,
         live_status: false,
         admit: None,
@@ -1869,7 +1985,6 @@ fn cli_capture<'a>(options: &'a Options, user: &'a Path) -> CaptureOptions<'a> {
         opening: None,
         auto_save: None,
         names_wanted: None,
-        #[cfg(feature = "alloc-fault-injection")]
         alloc_fault: options.alloc_fault.as_ref(),
     }
 }
@@ -2036,14 +2151,13 @@ pub(crate) fn capture(
         opening,
         auto_save,
         names_wanted,
-        #[cfg(feature = "alloc-fault-injection")]
         alloc_fault,
     } = *options;
     stage(Stage::Preparing);
-    fs::create_dir_all(target).map_err(|error| failure_text(target, error))?;
     let pid = process.pid;
     let tables = engine_executable::executable_tables::initialize_executable(&process.path)
         .map_err(|error| format!("Cannot prepare game tables: {error}"))?;
+    engine_allocation::collect();
     let exe = tables.identity().clone();
     for warning in tables.warnings() {
         println!("Warning: {warning}");
@@ -2106,7 +2220,10 @@ pub(crate) fn capture(
     let taking_over = taken.is_some();
     let taken_target = taken.as_ref().map(|(orphan, _)| orphan.target.clone());
     let target: &Path = taken_target.as_deref().unwrap_or(target);
-    fs::create_dir_all(target).map_err(|error| failure_text(target, error))?;
+    if !taking_over {
+        recover_before_attachment(output, target)?;
+    }
+    prepare_destination(target, taken.as_ref().map(|(orphan, _)| orphan.directory.as_path()))?;
     let game_dir = process
         .path
         .parent()
@@ -2244,14 +2361,8 @@ pub(crate) fn capture(
             let scripted_maps = scripted_map_demand::read(&content.layers, &content.language)
                 .map_err(|error| format!("scripted map capture demand: {error}"))?;
             create_failure_witness(&directory, session.id, session.process_start_time)?;
-            for error in end_abandoned_sessions(output).errors {
-                eprintln!("An earlier session could not be ended: {error}");
-            }
-            for ended in session_folders(output) {
-                replay_io::reconcile_session(&ended, target)?;
-            }
             let config = json!({"session_id":session.id,"output_dir":directory,"replay_dir":target,"session_start":session_bytes,"ready_event":ready_name,"detach_event":detach_name,"done_event":done_name,"idle_event":idle_name,"cancel_file":cancel_file,"content_order_note":content.order_note,"expected_mounts":expected_mounts,"mod_descriptors":content.mod_descriptors,"game_score":game_score,"operation_outcomes":operation_outcomes,"politics_capture":politics_capture,"scripted_maps":scripted_maps,"without_history":Vec::<String>::new()});
-            let sampler = match std::env::var("BATTLEPLAN_WORKER_SAMPLER").or_else(|_| std::env::var("HOI4_WORKER_SAMPLER")) {
+            let sampler = match std::env::var("BATTLEPLAN_WORKER_SAMPLER") {
                 Ok(value) => Some(value),
                 Err(std::env::VarError::NotPresent) => None,
                 Err(std::env::VarError::NotUnicode(_)) => {
@@ -2259,14 +2370,13 @@ pub(crate) fn capture(
                 }
             };
             let config = worker_sampler_config(config, sampler);
-            let config = match std::env::var("BATTLEPLAN_MAP_EVENTS").or_else(|_| std::env::var("HOI4_MAP_EVENTS")) {
+            let config = match std::env::var("BATTLEPLAN_MAP_EVENTS") {
                 Ok(families) => map_event_config(config, &families),
                 Err(std::env::VarError::NotPresent) => config,
                 Err(std::env::VarError::NotUnicode(_)) => {
                     return Err("BATTLEPLAN_MAP_EVENTS is not valid Unicode".into());
                 }
             };
-            #[cfg(feature = "alloc-fault-injection")]
             let config = fault_config(config, alloc_fault);
             write_json(&bin.join("collector.json"), &config)?;
             (directory, session, events, config, game_facts)
@@ -2364,16 +2474,20 @@ pub(crate) fn capture(
     let ahead = FinalizingAhead::start(
         &directory,
         target,
+        cache,
         &content,
         settling.clone(),
         Some(Arc::clone(&idle)),
         game_facts.packing(),
     );
+    drop(content);
+    engine_allocation::collect_now();
     let status_path = directory.join("status.json");
     stage(Stage::Recording {
         session: &directory,
         status: None,
         names: &BTreeMap::new(),
+        recordings: &BTreeMap::new(),
     });
     let mut status_reads = StatusReads::new(live_status, Instant::now());
     let mut admission_failures = Vec::new();
@@ -2389,7 +2503,14 @@ pub(crate) fn capture(
     let mut read_at_stop: Option<Option<String>> = None;
     let mut closing = Vec::new();
     let capture_ended = Arc::new(AtomicBool::new(false));
+    let mut saves = crate::game_saves::SaveProbe::open(&process)
+        .inspect_err(|error| println!("Game saves aren't watched, so recordings keep their temporary names: {error}"))
+        .ok();
     loop {
+        if let Some(saved) = saves.as_mut().and_then(crate::game_saves::SaveProbe::poll) {
+            println!("Game saved campaign {} at hour {}; its recording takes its final name.", saved.campaign, saved.hour);
+            ahead.game_saved(saved);
+        }
         requested_detach |= control.stopping() || detach.handle.signaled()?;
         if requested_detach && !stop_observed {
             stop_observed = true;
@@ -2501,6 +2622,7 @@ pub(crate) fn capture(
                 session: &directory,
                 status: status.as_ref(),
                 names: &ahead.names(),
+                recordings: &ahead.recordings(),
             });
             if let (Some(settling), Some(auto_save)) = (&settling, auto_save) {
                 settling.save.store(auto_save(), Ordering::Release);
@@ -2603,7 +2725,7 @@ pub(crate) fn capture(
     let detach_seconds = counter_seconds(stop_qpc, session.qpc_frequency);
     let settings = RecorderSettings::path();
     let naming = replay_io::Naming {
-        localisation: localisation.as_ref(),
+        localisation: localisation.as_deref(),
         settings: &settings,
         report: None,
     };
@@ -2933,7 +3055,7 @@ pub(crate) fn capture(
         );
         match auto_save {
             None => println!(
-                "; `recorder finalize \"{}\" --out \"{}\"` saves them.",
+                "; `battleplan-cli dev finalize \"{}\" --out \"{}\"` saves them.",
                 directory.display(),
                 target.display()
             ),
@@ -3135,7 +3257,7 @@ fn requeue(settling: &Settling, campaign: String, discard: bool) {
 fn finish_ahead(
     ahead: FinalizingAhead,
     settling: Option<&Settling>,
-) -> (replay_io::Live, Option<Localisation>, Vec<(String, bool)>) {
+) -> (replay_io::Live, Option<Arc<Localisation>>, Vec<(String, bool)>) {
     let (live, localisation) = ahead.finish();
     let unanswered = settling.map(|settling| std::mem::take(&mut *locked(&settling.requests))).unwrap_or_default();
     (live, localisation, unanswered)
@@ -3149,7 +3271,7 @@ fn settle_decision(root: &Path, target: &Path, campaign: &str, discard: bool, na
     let settled = if discard {
         discard_recording(root, target, campaign).map(|()| SetAside::Discarded(campaign.to_owned()))
     } else {
-        save_recording(root, target, campaign, naming).map(|saved| SetAside::Saved(campaign.to_owned(), saved))
+        save_recording(root, target, campaign, naming).map(|saved| SetAside::Saved(campaign.to_owned(), Some(saved)))
     };
     let done = settled.unwrap_or_else(|error| SetAside::Failed(campaign.to_owned(), error));
     match settling {
@@ -3229,8 +3351,9 @@ fn session_discarded(directory: &Path) -> bool {
 
 fn read_status(path: &Path) -> Option<Value> {
     let value = history_requests::open_shared(path)
+        .and_then(std::io::read_to_string)
         .ok()
-        .and_then(|file| serde_json::from_reader(file).ok());
+        .and_then(|text| serde_json::from_str(&text).ok());
     #[cfg(test)]
     completion_step(path, CompletionStep::Read);
     value
@@ -3238,6 +3361,7 @@ fn read_status(path: &Path) -> Option<Value> {
 
 #[derive(Debug)]
 struct TerminalOutcome {
+    session: u64,
     drain_complete: Option<bool>,
     issues: Vec<String>,
     warnings: Vec<String>,
@@ -3254,6 +3378,7 @@ fn classify_terminal(
     error_file: Option<&str>,
 ) -> TerminalOutcome {
     let mut outcome = TerminalOutcome {
+        session,
         drain_complete: None,
         issues: Vec::new(),
         warnings: Vec::new(),
@@ -4649,7 +4774,7 @@ fn ensure_finalizable(directory: &Path) -> Result<(Option<Process>, SessionStart
         Err(error) => return Err(error),
     };
     if collector_loaded != Some(false) && !done {
-        return Err("collector is still loaded without done; its spool may still change; use recorder detach or quit the game before finalizing".into());
+        return Err("collector is still loaded without done; its spool may still change; use battleplan-cli dev detach or quit the game before finalizing".into());
     }
     let process_exited = process.handle.signaled()?;
     HistoryRequest::retire_session(directory, collector_loaded == Some(false), process_exited);
@@ -4780,6 +4905,32 @@ pub fn session_folders(output: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+fn recover_before_attachment(output: &Path, target: &Path) -> Result<(), String> {
+    for error in end_abandoned_sessions(output).errors {
+        eprintln!("An earlier session could not be ended: {error}");
+    }
+    for session in session_folders(output) {
+        if replay_io::noted_discards(&session)?.is_empty() {
+            continue;
+        }
+        let (config, _) = collector_config(&session)?;
+        if replay_settings::recorder_settings::same_path(recording_folder(&config)?, target) {
+            return Err(failure_text(&session, "a discard is pending in this recording folder; try again after recovery"));
+        }
+    }
+    Ok(())
+}
+
+fn prepare_destination(target: &Path, session: Option<&Path>) -> Result<(), String> {
+    if let Some(session) = session
+        && !target.is_dir()
+        && !replay_io::noted_discards(session)?.is_empty()
+    {
+        return Err(failure_text(target, "the recording folder for a pending discard is unavailable; journal retained"));
+    }
+    fs::create_dir_all(target).map_err(|error| failure_text(target, error))
+}
+
 pub fn end_abandoned_sessions(output: &Path) -> AbandonedPass {
     let mut pass = AbandonedPass::default();
     for session in session_folders(output) {
@@ -4824,8 +4975,7 @@ fn end_abandoned(output: &Path, directory: &Path) -> Result<Abandoned, String> {
     {
         return discard_session(directory).map(|()| Abandoned::Settled);
     }
-    let recovering = recovery_listed(directory);
-    if !unload_pending && !cleanup_pending && !recovering && session_ended(directory) {
+    if !unload_pending && !cleanup_pending && completed.is_file() {
         return Ok(Abandoned::Settled);
     }
     if !directory.join("bin/collector.json").is_file() {
@@ -4854,6 +5004,14 @@ fn end_abandoned(output: &Path, directory: &Path) -> Result<Abandoned, String> {
     end_session(output, directory, &config, &session, presence, None)
 }
 
+fn recording_folder(config: &Value) -> Result<&Path, String> {
+    config["replay_dir"]
+        .as_str()
+        .filter(|folder| !folder.is_empty())
+        .map(Path::new)
+        .ok_or_else(|| "collector configuration has no recording folder".to_owned())
+}
+
 fn end_session(
     output: &Path,
     directory: &Path,
@@ -4862,18 +5020,13 @@ fn end_session(
     presence: CollectorPresence,
     restart: Option<&str>,
 ) -> Result<Abandoned, String> {
-    let target = PathBuf::from(
-        config["replay_dir"]
-            .as_str()
-            .ok_or("collector configuration has no recording folder")?,
-    );
-    fs::create_dir_all(&target).map_err(|error| failure_text(&target, error))?;
+    let target = recording_folder(config)?.to_owned();
+    prepare_destination(&target, Some(directory))?;
     let Some(_lock) = try_exclusive_file(&target.join("finalize.lock"))? else {
         return Ok(Abandoned::Busy);
     };
     let _completion = completion_lock(directory)?;
-    let recovering = recovery_listed(directory);
-    if !recovering && session_ended(directory) {
+    if directory.join("completed.json").is_file() {
         return Ok(Abandoned::Settled);
     }
     let terminal = terminal_outcome(
@@ -4886,7 +5039,7 @@ fn end_session(
     );
     if !terminal.recovery_allowed {
         return Ok(Abandoned::Refused(format!(
-            "{}; recover it with recorder finalize",
+            "{}; recover it with battleplan-cli dev finalize",
             terminal.issues.join("; ")
         )));
     }
@@ -4894,20 +5047,28 @@ fn end_session(
         publish_failure_status(directory, witness)?;
     }
     let spooled = replay_io::written_campaigns(directory)?;
-    let (listed, discarded) = if recovering {
-        let record = read_status(&directory.join(WAITING_FILE))
-            .ok_or_else(|| failure_text(&directory.join(WAITING_FILE), "unreadable"))?;
-        let listed = record["waiting"]
-            .as_array()
-            .cloned()
-            .ok_or_else(|| failure_text(&directory.join(WAITING_FILE), "unreadable"))?;
+    let admissions = replay_io::session_admissions(directory)?;
+    let noted = replay_io::noted_discards(directory)?;
+    let expected: BTreeSet<_> = spooled
+        .iter()
+        .filter(|campaign| publishes(admissions.as_ref(), campaign) && !noted.contains(campaign))
+        .cloned()
+        .collect();
+    let pending = directory.join(WAITING_FILE);
+    let (listed, discarded) = if pending.try_exists().map_err(|error| failure_text(&pending, error))? {
+        let record = read_status(&pending).ok_or_else(|| failure_text(&pending, "unreadable"))?;
+        check_waiting_target(&pending, &record, &target)?;
+        let listed = waiting_ids(&pending, &record)?;
+        if let Some(campaign) = expected.difference(&listed).next() {
+            return Err(failure_text(
+                &pending,
+                format!("waiting list omits campaign {campaign}; spool retained"),
+            ));
+        }
         (listed, record["discarded_campaign"].as_str().map(str::to_owned))
     } else {
-        let admissions = replay_io::session_admissions(directory)?;
-        let noted = replay_io::noted_discards(directory)?;
-        let listed: Vec<Value> = spooled
+        let listed: Vec<Value> = expected
             .iter()
-            .filter(|campaign| publishes(admissions.as_ref(), campaign) && !noted.contains(campaign))
             .map(|campaign| waiting_json(campaign, None))
             .collect();
         let discarded = noted
@@ -4921,12 +5082,8 @@ fn end_session(
                 "target":target,"waiting":listed,"recovered":true,"discarded_campaign":discarded,
             }),
         )?;
-        (listed, discarded)
+        (expected, discarded)
     };
-    let listed: BTreeSet<&str> = listed
-        .iter()
-        .filter_map(|entry| entry["campaign"].as_str())
-        .collect();
     let mut waiting = Vec::new();
     if !listed.is_empty() {
         let settings = RecorderSettings::path();
@@ -4958,7 +5115,7 @@ fn end_session(
     let mut completed = json!({
         "replays":[],"target":target,"waiting":waiting,"recovered":true,
         "discarded_campaign":discarded,
-        "nothing_recorded":spooled.is_empty(),"detach_requested":restart.is_some(),
+        "nothing_recorded":spooled.is_empty() && listed.is_empty(),"detach_requested":restart.is_some(),
         "drain_complete":terminal.drain_complete,"capture_failed":terminal.capture_failed,
         "failure_code":terminal.witness.as_ref().map(|_| "allocation_failed"),
         "failed_hour":terminal.witness.as_ref().and_then(|witness| witness.failed_hour),
@@ -4970,17 +5127,6 @@ fn end_session(
     let _ = fs::remove_file(directory.join(WAITING_FILE));
     remove_active(&output.join("active.json"), directory)?;
     Ok(Abandoned::Settled)
-}
-
-fn recovery_listed(directory: &Path) -> bool {
-    !directory.join("completed.json").is_file()
-        && read_status(&directory.join(WAITING_FILE)).is_some_and(|listed| listed["recovered"] == true)
-}
-
-fn session_ended(directory: &Path) -> bool {
-    ["completed.json", WAITING_FILE]
-        .iter()
-        .any(|name| directory.join(name).is_file())
 }
 
 fn collector_gone(
@@ -5011,6 +5157,35 @@ fn game_alive(session: &SessionStart) -> Result<bool, String> {
 }
 
 const WAITING_FILE: &str = "waiting.json";
+
+fn check_waiting_target(path: &Path, record: &Value, target: &Path) -> Result<(), String> {
+    let folder = record["target"]
+        .as_str()
+        .ok_or_else(|| failure_text(path, "waiting list has no recording folder"))?;
+    if !replay_settings::recorder_settings::same_path(Path::new(folder), target) {
+        return Err(failure_text(
+            path,
+            format!("waiting hours belong to {folder}. Use that folder as --out."),
+        ));
+    }
+    Ok(())
+}
+
+fn waiting_ids(path: &Path, record: &Value) -> Result<BTreeSet<String>, String> {
+    let invalid = || failure_text(path, "invalid waiting list; spool retained");
+    let mut listed = BTreeSet::new();
+    for entry in record["waiting"].as_array().ok_or_else(invalid)? {
+        let id = entry["campaign"]
+            .as_str()
+            .filter(|id| replay_data::identity::is_campaign_uuid(id.as_bytes()))
+            .ok_or_else(invalid)?;
+        if record["discarded_campaign"] == id {
+            return Err(failure_text(path, format!("campaign {id} was discarded")));
+        }
+        listed.insert(id.to_owned());
+    }
+    Ok(listed)
+}
 
 fn waiting_record(session: &Path) -> PathBuf {
     let completed = session.join("completed.json");
@@ -5045,8 +5220,16 @@ pub fn waiting_campaigns(session: &Path) -> Vec<WaitingCampaign> {
         .collect()
 }
 
+fn awaiting_finalization(session: &Path, campaign: &str) -> Result<bool, String> {
+    Ok(!session.join("completed.json").is_file()
+        && replay_io::written_campaigns(session)?.iter().any(|id| id == campaign))
+}
+
 fn unlist_waiting(session: &Path, campaign: &str) -> Result<(), String> {
     let _lock = completion_lock(session)?;
+    if awaiting_finalization(session, campaign)? {
+        return Ok(());
+    }
     let path = waiting_record(session);
     let mut completed = read_status(&path).ok_or_else(|| failure_text(&path, "unreadable"))?;
     if let Some(waiting) = completed["waiting"].as_array_mut() {
@@ -5090,10 +5273,22 @@ fn save_recording(
     target: &Path,
     campaign: &str,
     naming: replay_io::Naming<'_>,
+) -> Result<PathBuf, String> {
+    save_if_present(root, target, campaign, naming)?
+        .ok_or_else(|| failure_text(target, format!("no recording of campaign {campaign}; nothing saved")))
+}
+
+fn save_if_present(
+    root: &Path,
+    target: &Path,
+    campaign: &str,
+    naming: replay_io::Naming<'_>,
 ) -> Result<Option<PathBuf>, String> {
     replay_io::with_packing(|| {
         let saved = replay_io::save_waiting(target, campaign, naming)?;
-        unlist_waiting_sessions(root, target, campaign, None)?;
+        if saved.is_some() {
+            unlist_waiting_sessions(root, target, campaign, None)?;
+        }
         Ok(saved)
     })
 }
@@ -5131,7 +5326,7 @@ fn save_continued(
         .flat_map(|admitted| admitted.loads.keys())
         .filter(|campaign| !written.contains(campaign) && saves(campaign))
     {
-        match save_recording(root, target, campaign, naming) {
+        match save_if_present(root, target, campaign, naming) {
             Ok(saved) => continued.extend(saved),
             Err(error) => {
                 blocked.insert(campaign.clone(), error);
@@ -5154,9 +5349,12 @@ fn root_of(session: &Path) -> Result<&Path, String> {
 }
 
 fn installed_content() -> Result<content_reader_layers::ResolveOptions, String> {
-    let settings = RecorderSettings::load()
-        .map_err(|error| format!("the recorder settings could not be read: {error}"))?;
-    let user_dir = match settings.user_folder {
+    let store = SharedFolders::process()
+        .map_err(|error| format!("the shared folders could not be located: {error}"))?;
+    let shared = store
+        .read()
+        .map_err(|error| format!("the shared folders could not be read: {error}"))?;
+    let user_dir = match shared.folders.user {
         Some(folder) => folder,
         None => resolve_user_directory()?,
     };
@@ -5180,9 +5378,7 @@ static INSTALLED_CONTENT: Mutex<Option<(SettingsStamp, Instant, InstalledContent
     Mutex::new(None);
 
 fn cached_installed_content() -> InstalledContent {
-    let stamp = fs::metadata(RecorderSettings::path())
-        .ok()
-        .and_then(|metadata| Some((metadata.modified().ok()?, metadata.len())));
+    let stamp = SharedFolders::process().ok().and_then(|store| store.stamp());
     let now = Instant::now();
     let mut cached = locked(&INSTALLED_CONTENT);
     if let Some((known, checked, content)) = &*cached
@@ -5235,7 +5431,7 @@ impl NamingStack {
             }
             content_reader_localisation::localisation::read(
                 &self.resolved.as_ref().unwrap().layers,
-                &self.identity.language,
+                localisation_language(&self.identity.language),
             )
             .map_err(|error| error.to_string())
         })();
@@ -5380,7 +5576,7 @@ impl WaitingNames {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct SavedWaiting {
-    pub recording: Option<PathBuf>,
+    pub recording: PathBuf,
     pub by_tag: Option<String>,
 }
 
@@ -5395,6 +5591,9 @@ pub fn lock_waiting(session: &Path, campaign: &str) -> Result<WaitingLock, Strin
     let target = waiting_target(session, campaign)?;
     fs::create_dir_all(&target).map_err(|error| failure_text(&target, error))?;
     let lock = finalization_lock(&target)?;
+    if awaiting_finalization(session, campaign)? {
+        return Err(format!("Campaign {campaign} is still waiting for recovery. Try again once recovery finishes."));
+    }
     if waiting_target(session, campaign)? != target {
         return Err(format!("{campaign} moved while BattlePlan Recorder waited to act on it; choose again"));
     }
@@ -5525,7 +5724,7 @@ mod tests {
     }
 
     use super::*;
-    use replay::campaign::Replay;
+    use replay::campaign::recorded::Recorded as Recording;
     use std::{cell::RefCell, collections::BTreeMap};
 
     #[test]
@@ -5671,6 +5870,237 @@ mod tests {
     };
 
     #[test]
+    fn recorder_oracle_recovery_keeps_the_journal_when_stop_is_interrupted() {
+        use crate::test_support::{ALLOCATION_CAMPAIGN, allocation_test_directory};
+        let root = allocation_test_directory("recorder-oracle-recovery");
+        let campaign = std::str::from_utf8(ALLOCATION_CAMPAIGN).unwrap();
+        let (pid, start) = orphan_game();
+        let (output, target, session, _events) = orphaned_session(&root, pid, start);
+        replay_io::write_session_end(
+            &session,
+            &target,
+            WAITING_FILE,
+            &json!({"target":target,"waiting":[waiting_json(campaign, None)]}),
+        )
+        .unwrap();
+        let premature_save = lock_waiting(&session, campaign).is_ok();
+        unlist_waiting_sessions(&output, &target, campaign, None).unwrap();
+        let pass = end_abandoned_sessions(&output);
+        assert!(pass.errors.is_empty(), "{:?}", pass.errors);
+        let completed = read_status(&session.join("completed.json")).expect("stop recovered");
+        assert!(!premature_save);
+        assert_eq!(
+            completed["waiting"],
+            json!([{"campaign":campaign,"hours":3,"first_hour":2,"last_hour":4}])
+        );
+        let path = replay_io::locate(&target, campaign).unwrap().unwrap();
+        let unavailable = root.join("offline.battleplan");
+        fs::rename(&path, &unavailable).unwrap();
+        let save = || save_waiting_with(&lock_waiting(&session, campaign).unwrap(), &mut WaitingNames::new(Err("test".to_owned())));
+        assert!(save().is_err(), "a missing recording cannot be reported as saved");
+        assert_eq!(read_status(&session.join("completed.json")).unwrap(), completed);
+        assert_eq!(waiting_campaigns(&session)[0].hours, Some(3));
+        fs::rename(&unavailable, &path).unwrap();
+        let path = save_recording(&output, &target, campaign, unnamed()).unwrap();
+        assert_eq!(published_hours(&path), [(9, 2), (9, 3), (9, 4)]);
+        assert!(end_abandoned_sessions(&output).errors.is_empty());
+        assert!(waiting_campaigns(&session).is_empty());
+
+        let (pid, start) = orphan_game();
+        let (output, target, later, _events) = orphaned_session(&root.join("later"), pid, start);
+        let listed = json!({"target":target,"waiting":[waiting_json(campaign, None)]});
+        replay_io::write_session_end(&later, &target, WAITING_FILE, &listed).unwrap();
+        let busy = finalization_lock(&target).unwrap();
+        assert!(end_abandoned_sessions(&output).retry);
+        drop(busy);
+        for broken in [
+            json!({"target":target,"waiting":[{}]}),
+            json!({"target":target,"waiting":[]}),
+            json!({"target":output,"waiting":[waiting_json(campaign, None)]}),
+        ] {
+            write_json(&later.join(WAITING_FILE), &broken).unwrap();
+            let damaged = end_abandoned_sessions(&output);
+            assert!(damaged.retry && !damaged.errors.is_empty());
+            assert!(!later.join("completed.json").exists());
+        }
+        write_json(&later.join(WAITING_FILE), &listed).unwrap();
+        let published = finalize_with(&later, &target, replay_io::Live::default());
+        assert!(published.errors.is_empty(), "{:?}", published.errors);
+        let path = &published.replays[0];
+        let before = fs::read(path).unwrap();
+        assert!(end_abandoned_sessions(&output).errors.is_empty());
+        let completed = read_status(&later.join("completed.json")).unwrap();
+        assert_eq!(completed["nothing_recorded"], false);
+        assert!(waiting_campaigns(&later).is_empty());
+        assert_eq!(fs::read(path).unwrap(), before);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recorder_oracle_recovery_keeps_a_damaged_continuation_listed_until_repaired() {
+        use crate::test_support::{ALLOCATION_CAMPAIGN, allocation_test_directory};
+        let root = allocation_test_directory("recorder-oracle-damaged-continuation");
+        let campaign = std::str::from_utf8(ALLOCATION_CAMPAIGN).unwrap();
+        let (pid, start) = orphan_game();
+        let (output, target, session, _events) = orphaned_session(&root, pid, start);
+        let listed = json!({"target":target,"waiting":[waiting_json(campaign, None)]});
+        replay_io::write_session_end(&session, &target, WAITING_FILE, &listed).unwrap();
+        let published = finalize_with(&session, &target, replay_io::Live::default());
+        let path = &published.replays[0];
+        let before = fs::read(path).unwrap();
+        replay::campaign::live::revise(path, None, None, false).unwrap();
+        let mut damaged = fs::read(path).unwrap();
+        let last_digest_byte = damaged.len() - b"H4COLEND".len() - 1;
+        damaged[last_digest_byte] ^= 1;
+        fs::write(path, &damaged).unwrap();
+        let recovery = end_abandoned_sessions(&output);
+        assert!(recovery.errors.is_empty(), "{:?}", recovery.errors);
+        assert_eq!(waiting_campaigns(&session).first().map(|pending| pending.hours), Some(None));
+        assert!(save_recording(&output, &target, campaign, unnamed()).is_err());
+        assert!(lock_waiting(&session, campaign).unwrap().discard().is_err());
+        assert_eq!(waiting_campaigns(&session).len(), 1);
+        assert_eq!(fs::read(path).unwrap(), damaged);
+        fs::write(path, &before).unwrap();
+        assert_eq!(save_recording(&output, &target, campaign, unnamed()).unwrap(), *path);
+        assert!(end_abandoned_sessions(&output).errors.is_empty());
+        assert!(waiting_campaigns(&session).is_empty());
+        assert_eq!(fs::read(path).unwrap(), before);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recorder_oracle_a_busy_discard_waits_for_its_own_folder() {
+        use crate::test_support::{ALLOCATION_CAMPAIGN, allocation_records, allocation_test_directory, write_campaign_journal};
+        let root = allocation_test_directory("recorder-oracle-discard-folder");
+        let campaign = std::str::from_utf8(ALLOCATION_CAMPAIGN).unwrap();
+        let (pid, start) = orphan_game();
+        let (output, target, session, _events) = orphaned_session(&root, pid, start);
+        let first = output.join("sessions/first");
+        write_campaign_journal(&first, &allocation_records());
+        let saved = finalize_with(&first, &output, replay_io::Live::default());
+        let path = &saved.replays[0];
+        let before = fs::read(path).unwrap();
+
+        note_discards(&session, &target, &[campaign.to_owned()]).unwrap();
+        let busy = finalization_lock(&target).unwrap();
+        recover_before_attachment(&output, &output).unwrap();
+        assert!(fs::read(path).is_ok_and(|bytes| bytes == before), "the earlier save in another folder must survive");
+        assert_eq!(replay_io::noted_discards(&session).unwrap(), [campaign]);
+        assert_eq!(replay_io::journal_campaigns(&session).unwrap(), [campaign]);
+        assert!(!session.join("completed.json").exists());
+        assert!(recover_before_attachment(&output, &target).is_err());
+        assert!(replay_io::reconcile_session(&session, &root).is_err());
+        assert_eq!(replay_io::journal_campaigns(&session).unwrap(), [campaign]);
+        drop(busy);
+
+        let legacy = session.join(campaign).join(replay_io::WRITING_FILE);
+        write_json(&legacy, &json!({"before":null, "saved":null, "discarding":true})).unwrap();
+        assert!(replay_io::reconcile_session(&session, &root).is_err());
+        let offline = root.join("offline");
+        fs::rename(&target, &offline).unwrap();
+        assert!(end_abandoned_sessions(&output).retry);
+        assert!(!target.exists());
+        assert_eq!(replay_io::journal_campaigns(&session).unwrap(), [campaign]);
+        fs::rename(&offline, &target).unwrap();
+
+        recover_before_attachment(&output, &target).unwrap();
+        assert!(session.join("completed.json").exists());
+        assert!(replay_io::noted_discards(&session).unwrap().is_empty());
+        assert!(replay_io::journal_campaigns(&session).unwrap().is_empty());
+        assert_eq!(fs::read(path).unwrap(), before);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recorder_oracle_waiting_names_countries_in_the_sessions_mod_language() {
+        use crate::test_support::{allocation_records, allocation_test_directory};
+        use content_reader_layers::{ResolvedContent, ResolvedLayers};
+        use replay_data::identity::IdentityCodec as _;
+        let root = allocation_test_directory("recorder-oracle-recovery-language");
+        let (base, addon) = (root.join("base"), root.join("mod"));
+        for (folder, name) in [(&base, "Base"), (&addon, "Modded")] {
+            fs::create_dir_all(folder.join("localisation")).unwrap();
+            fs::write(
+                folder.join("localisation/countries.yml"),
+                format!("\u{feff}l_sample:\n AAA:0 \"{name}\"\nl_other:\n AAA:0 \"Other\"\n"),
+            )
+            .unwrap();
+        }
+        let layers = ResolvedLayers::from_folders(&[(&base, &[]), (&addon, &[])]).unwrap();
+        let replay_capture_spool::spool::Record::SessionStart(mut start) = allocation_records().remove(0)
+        else {
+            unreachable!()
+        };
+        let session = root.join("session");
+        fs::create_dir_all(session.join("bin")).unwrap();
+        let mut names = WaitingNames::new(Err(String::new()));
+        for language in ["l_sample", "sample"] {
+            start.identity.language = language.into();
+            let mut bytes = Vec::new();
+            start.encode(&mut bytes).unwrap();
+            write_json(&session.join("bin/collector.json"), &json!({"session_start":bytes})).unwrap();
+            names.stacks.push(NamingStack {
+                identity: start.identity.clone(),
+                installation: Err(String::new()),
+                resolved: Some(ResolvedContent {
+                    layers: layers.clone(),
+                    stats: Default::default(),
+                    changed: Vec::new(),
+                    notes: Vec::new(),
+                }),
+                localisation: None,
+                retry: None,
+                resolutions: 0,
+                reads: 0,
+            });
+            let text = names.localisation(&session).unwrap();
+            assert_eq!(text.get("AAA"), Some("Modded"), "{language}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recorder_oracle_waiting_explicit_finalize_saves_the_recovered_hours_once() {
+        use crate::test_support::{ALLOCATION_CAMPAIGN, allocation_test_directory};
+        let root = allocation_test_directory("recorder-oracle-recovery-finalize");
+        let campaign = std::str::from_utf8(ALLOCATION_CAMPAIGN).unwrap();
+        let (pid, start) = orphan_game();
+        let recorded_root = root.canonicalize().unwrap();
+        let (output, target, session, _events) = orphaned_session(&recorded_root, pid, start);
+        let pass = end_abandoned_sessions(&output);
+        assert!(pass.errors.is_empty(), "{:?}", pass.errors);
+        assert_eq!(replay_io::unsaved(&target, campaign).unwrap().unwrap().hours, 3);
+        assert!(replay_io::written_campaigns(&session).unwrap().is_empty());
+        let finalize = |session: &Path, folder: &Path| {
+            command(vec![
+                "finalize".into(),
+                session.as_os_str().to_owned(),
+                "--out".into(),
+                folder.as_os_str().to_owned(),
+            ])
+        };
+        let wrong_folder = finalize(&session, &output);
+        let other = session.with_file_name("stale-session");
+        fs::create_dir_all(other.join("bin")).unwrap();
+        for name in ["bin/collector.json", "completed.json", WITNESS_FILE_NAME] {
+            fs::copy(session.join(name), other.join(name)).unwrap();
+        }
+        let stale_session = finalize(&other, &target);
+        assert_eq!(replay_io::unsaved(&target, campaign).unwrap().unwrap().hours, 3);
+        finalize(&session, &root.join("replays")).unwrap();
+        let completed = read_status(&session.join("completed.json")).unwrap();
+        assert_eq!(completed["waiting"], json!([]));
+        assert!(wrong_folder.unwrap_err().contains("waiting hours belong to"));
+        assert!(stale_session.unwrap_err().contains("the latest hours do not belong to this finished session"));
+        let path = Path::new(completed["replays"][0].as_str().unwrap());
+        assert_eq!(published_hours(path), [(9, 2), (9, 3), (9, 4)]);
+        let before = fs::read(path).unwrap();
+        finalize(&session, &target).unwrap();
+        assert_eq!(fs::read(path).unwrap(), before);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_recorder_takes_over_the_session_a_stopped_recorder_left_loaded() {
         use crate::test_support::{ALLOCATION_CAMPAIGN, FIRST_LOAD, allocation_test_directory};
         let campaign = std::str::from_utf8(ALLOCATION_CAMPAIGN).unwrap();
@@ -5735,7 +6165,7 @@ mod tests {
             published_hours(&finalized.replays[0]),
             [(9, 2), (9, 3), (9, 4)]
         );
-        let recording = Replay::open(fs::read(&finalized.replays[0]).unwrap()).unwrap();
+        let recording = Recording::open_path(&finalized.replays[0]).unwrap();
         assert_eq!(
             recording.recovery_notes,
             [replay_recording::records::RecoveryNote {
@@ -6219,6 +6649,8 @@ mod tests {
             thread: None,
             asked: Arc::default(),
             names: Arc::default(),
+            saves: Arc::default(),
+            recordings: Arc::default(),
         };
         let (_, _, unanswered) = finish_ahead(unstarted, Some(&settling));
         assert!(locked(&settling.requests).is_empty());
@@ -6537,7 +6969,6 @@ mod tests {
         for command in ["detach", "refresh", "finalize"] {
             assert!(parse_options(command, vec![option.clone()]).is_err());
         }
-        #[cfg(feature = "alloc-fault-injection")]
         {
             let options = parse_options(
                 "record",
@@ -6550,26 +6981,16 @@ mod tests {
     }
 
     #[test]
-    fn capture_mode_cli_defaults_full_and_names_only_known_modes() {
-        assert_eq!(
-            parse_options("record", Vec::new()).unwrap().capture_mode,
-            CaptureMode::Full
-        );
-        let options = parse_options("record", vec!["--capture-mode".into(), "map".into()]).unwrap();
-        assert_eq!(options.capture_mode, CaptureMode::Map);
-        for refused in [
-            vec!["--capture-mode".into(), "light".into()],
-            vec!["--capture-mode".into()],
-        ] {
-            assert!(parse_options("record", refused).is_err());
+    fn the_removed_capture_mode_and_compression_flags_are_refused_by_name() {
+        for (flag, refusal) in [("--capture-mode", CAPTURE_MODE_REMOVED), ("--compression", COMPRESSION_REMOVED)] {
+            for value in ["map", "full", "high", "low"] {
+                assert_eq!(parse_options("record", vec![flag.into(), value.into()]).err().as_deref(), Some(refusal));
+            }
+            assert_eq!(parse_options("record", vec![flag.into()]).err().as_deref(), Some(refusal));
+            assert!(!usage().contains(flag));
         }
-        for command in ["detach", "refresh", "finalize"] {
-            assert!(parse_options(command, vec!["--capture-mode".into(), "map".into()]).is_err());
-        }
-        assert!(usage().contains("[--capture-mode full|map]"));
     }
 
-    #[cfg(feature = "alloc-fault-injection")]
     #[test]
     fn allocation_fault_cli_requires_a_named_phase_and_positive_ordinal() {
         assert_eq!(
@@ -6606,21 +7027,6 @@ mod tests {
         ] {
             assert!(allocation_fault(OsStr::new(value)).is_err(), "{value}");
         }
-    }
-
-    #[cfg(not(feature = "alloc-fault-injection"))]
-    #[test]
-    fn allocation_fault_cli_refuses_feature_option_in_default_build() {
-        assert!(!usage().contains("--alloc-fault"));
-        assert_eq!(
-            command(vec![
-                "record".into(),
-                "--alloc-fault".into(),
-                "spool:1".into()
-            ])
-            .unwrap_err(),
-            "--alloc-fault requires recorder feature alloc-fault-injection"
-        );
     }
 
     #[test]
@@ -6800,7 +7206,7 @@ mod tests {
         assert_eq!(paths.len(), 1);
         let path = PathBuf::from(paths[0].as_str().unwrap());
         assert_eq!(published_hours(&path), [(9, 2), (9, 3)]);
-        let replay = replay::campaign::Replay::open_path(&path).unwrap();
+        let replay = Recording::open_path(&path).unwrap();
         assert_eq!(
             replay
                 .gaps
@@ -7966,6 +8372,53 @@ mod tests {
         assert!(!completed_detach(&completed).unwrap());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn the_recorder_can_receive_ctrl_c_when_started_with_interrupts_disabled() {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Console::{GenerateConsoleCtrlEvent, GetConsoleProcessList};
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS};
+        const PRIVATE: &str = "battleplan-private-console";
+        const DETACHED: &str = "battleplan-no-console";
+        if std::env::args().any(|arg| arg == DETACHED) {
+            assert!(!install_console_control().unwrap());
+            println!("{DETACHED}");
+            return;
+        }
+        if !std::env::args().any(|arg| arg == PRIVATE) {
+            let test = "recording::tests::the_recorder_can_receive_ctrl_c_when_started_with_interrupts_disabled";
+            for (probe, flags) in [(PRIVATE, CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP), (DETACHED, DETACHED_PROCESS)] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .creation_flags(flags)
+                    .args(["--exact", test, "--nocapture", "--", probe])
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                assert!(String::from_utf8_lossy(&output.stdout).contains(probe), "{probe} did not run");
+            }
+            return;
+        }
+        let mut process = 0;
+        // SAFETY: the buffer holds one process ID. Only this child may be attached to the private console.
+        assert_eq!(unsafe { GetConsoleProcessList(&raw mut process, 1) }, 1);
+        assert_eq!(process, std::process::id());
+        assert!(install_console_control().unwrap());
+        let capture = CONSOLE.next_capture().unwrap();
+        // SAFETY: the new process group has its own console and this child is its sole member.
+        assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) }, 0);
+        let (stopped, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while !capture.stopping() {
+                std::thread::yield_now();
+            }
+            let _ = stopped.send(());
+        });
+        received.recv_timeout(Duration::from_secs(5)).expect("Ctrl+C must reach the recorder");
+        assert_eq!(capture.seal(), Some(Stop::Save(None)));
+        assert!(CONSOLE.quitting());
+        println!("{PRIVATE}");
+    }
+
     #[test]
     fn ctrl_c_quits_the_command_line_recorder_after_a_capture_sealed_its_ending_and_between_games() {
         let console = Console::new();
@@ -8015,12 +8468,11 @@ mod tests {
     }
 
     fn published_hours(path: &Path) -> Vec<(replay_data::BranchId, replay_data::Hour)> {
-        let replay = Replay::open(fs::read(path).unwrap()).unwrap();
-        replay
+        let recorded = Recording::open_path(path).unwrap();
+        recorded
             .index
             .iter()
-            .flat_map(|block| replay.read_block(block).unwrap())
-            .map(|frame| (frame.branch, frame.hour))
+            .flat_map(|span| (span.first_hour..=span.last_hour).map(move |hour| (span.branch, hour)))
             .collect()
     }
 

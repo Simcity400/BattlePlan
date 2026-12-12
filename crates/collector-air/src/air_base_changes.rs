@@ -25,6 +25,16 @@ pub struct SlotReport {
     pub refusals: [u64; DenseRefusal::COUNT],
 }
 
+impl SlotReport {
+    pub fn merge(&mut self, other: &Self) {
+        self.dense += other.dense;
+        self.full += other.full;
+        for (dst, src) in self.refusals.iter_mut().zip(other.refusals) {
+            *dst += src;
+        }
+    }
+}
+
 pub fn record(report: &SlotReport) {
     for (total, value) in BASES.iter().zip([report.dense, report.full]) {
         total.fetch_add(value, Ordering::Relaxed);

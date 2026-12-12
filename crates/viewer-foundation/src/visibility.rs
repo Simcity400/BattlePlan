@@ -1,7 +1,7 @@
 
 use content_reader_layers::ResolvedLayers;
 use content_reader_map::map::{MapData, ProvinceKind};
-use content_reader_save::naval_history::RailwayAdjacency;
+use content_reader_save_core::RailwayAdjacency;
 use replay_data::rows::tables;
 #[cfg(test)]
 use replay_data::rows::{
@@ -60,7 +60,7 @@ pub struct Topology {
 
 impl Topology {
     pub fn read(layers: &ResolvedLayers, map: &MapData) -> io::Result<Self> {
-        let adjacency = RailwayAdjacency::read(layers)?;
+        let adjacency = RailwayAdjacency::read_with_map(layers, map)?;
         let kind = |wanted| {
             map.definitions
                 .values()

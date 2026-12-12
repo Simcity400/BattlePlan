@@ -987,6 +987,149 @@ impl DensePayload {
         self.array
             .is_some_and(|array| self.copied_fields < array.count as usize * fields)
     }
+    fn decode_provinces_cached(
+        &self,
+        vtable: Option<usize>,
+        fields: usize,
+        record_bytes: usize,
+        output: &mut Vec<sweather_per_province::Row>,
+        invalid_array: &'static str,
+        cache: &mut temperature::ProvinceDecodeCache,
+    ) -> Outcome {
+        let Some(array) = self.array else {
+            cache.count = 0;
+            return Outcome::Unavailable {
+                reason: invalid_array,
+            };
+        };
+        let Some(vtable) = vtable else {
+            cache.count = 0;
+            return Outcome::Unavailable {
+                reason: "weather record vtable withheld",
+            };
+        };
+        let count = array.count as usize;
+        let total_bytes = count.saturating_mul(record_bytes);
+        let full_copy = self.copied_fields >= count.saturating_mul(fields)
+            && self.bytes.len() >= total_bytes;
+        if full_copy
+            && cache.count == count
+            && cache.vtable == vtable
+            && cache.bytes.len() == total_bytes
+            && cache.rows.len() == count
+        {
+            if let Err(reason) = engine_native_memory::walk::Buffer::Growing(output).ensure(count) {
+                return Outcome::Unavailable { reason };
+            }
+            output[..count].copy_from_slice(&cache.rows[..count]);
+            let curr = &self.bytes[..total_bytes];
+            let prev = &mut cache.bytes[..total_bytes];
+            let mut offset = 0_usize;
+            let words = total_bytes / 8;
+            let mut word = 0_usize;
+            while word < words {
+                let at = word * 8;
+                let a = u64::from_ne_bytes(curr[at..at + 8].try_into().unwrap());
+                let b = u64::from_ne_bytes(prev[at..at + 8].try_into().unwrap());
+                if a != b {
+                    let first_rec = at / record_bytes;
+                    let last_rec = (at + 7) / record_bytes;
+                    for rec in first_rec..=last_rec.min(count - 1) {
+                        let start = rec * record_bytes;
+                        let end = start + record_bytes;
+                        if curr[start..end] != prev[start..end] {
+                            match sweather_per_province::decode_record(
+                                rec as u32,
+                                &curr[start..end],
+                                fields,
+                                vtable,
+                            ) {
+                                Ok(value) => {
+                                    output[rec] = value;
+                                    cache.rows[rec] = value;
+                                    prev[start..end].copy_from_slice(&curr[start..end]);
+                                }
+                                Err(reason) => {
+                                    cache.count = 0;
+                                    return Outcome::Unavailable { reason };
+                                }
+                            }
+                        }
+                    }
+                    let next_byte = (last_rec + 1) * record_bytes;
+                    word = (next_byte / 8).max(word + 1);
+                    offset = next_byte.min(total_bytes);
+                } else {
+                    word += 1;
+                    offset = word * 8;
+                }
+            }
+            if offset < total_bytes {
+                let first_rec = offset / record_bytes;
+                for rec in first_rec..count {
+                    let start = rec * record_bytes;
+                    let end = start + record_bytes;
+                    if curr[start..end] != prev[start..end] {
+                        match sweather_per_province::decode_record(
+                            rec as u32,
+                            &curr[start..end],
+                            fields,
+                            vtable,
+                        ) {
+                            Ok(value) => {
+                                output[rec] = value;
+                                cache.rows[rec] = value;
+                                prev[start..end].copy_from_slice(&curr[start..end]);
+                            }
+                            Err(reason) => {
+                                cache.count = 0;
+                                return Outcome::Unavailable { reason };
+                            }
+                        }
+                    }
+                }
+            }
+            return Outcome::Rows { len: count };
+        }
+        let outcome = self.decode(
+            Some(vtable),
+            fields,
+            record_bytes,
+            output,
+            invalid_array,
+            sweather_per_province::decode_record,
+        );
+        if full_copy && matches!(outcome, Outcome::Rows { len } if len == count) {
+            let ok = engine_allocation::advisory(|| {
+                if cache.bytes.len() != total_bytes {
+                    cache.bytes.clear();
+                    engine_allocation::reserve_exact(&mut cache.bytes, total_bytes)?;
+                    cache.bytes.extend_from_slice(&self.bytes[..total_bytes]);
+                } else {
+                    cache.bytes.copy_from_slice(&self.bytes[..total_bytes]);
+                }
+                if cache.rows.len() != count {
+                    cache.rows.clear();
+                    engine_allocation::reserve_exact(&mut cache.rows, count)?;
+                    cache.rows.extend_from_slice(&output[..count]);
+                } else {
+                    cache.rows.copy_from_slice(&output[..count]);
+                }
+                Ok::<(), std::io::Error>(())
+            })
+            .is_ok();
+            if ok {
+                cache.vtable = vtable;
+                cache.count = count;
+            } else {
+                cache.count = 0;
+            }
+        } else {
+            cache.count = 0;
+        }
+        outcome
+    }
+
     fn decode<R: Default>(
         &self,
         vtable: Option<usize>,
@@ -1349,22 +1492,85 @@ impl Captured {
         tracker: &mut temperature::Tracker,
         decode_ticks: &mut [u64; N],
     ) {
-        let words = self.decode_weather_rows(base, job, decode_ticks);
+        let words =
+            self.decode_weather_rows(base, job, None, &mut tracker.province_decode, decode_ticks);
         if let Err(reason) = self.track_temperature(hour, words, tracker) {
             self.fail(reason);
         }
     }
 
+    pub fn decode_weather_payload_owned(
+        &mut self,
+        base: usize,
+        job: &mut WeatherJob,
+        hour: i32,
+        tracker: &mut temperature::Tracker,
+        decode_ticks: &mut [u64; N],
+    ) {
+        let mut owned_modifiers = std::mem::take(&mut job.province_modifiers);
+        let mut owned_sea = std::mem::take(&mut job.custom_sea);
+        let mut owned_display = std::mem::take(&mut job.display);
+        let mut owned_combat = std::mem::take(&mut job.combat);
+        let mut owned_air = std::mem::take(&mut job.air_efficiency);
+        let words = self.decode_weather_rows(
+            base,
+            job,
+            Some((
+                &mut owned_modifiers,
+                &mut owned_sea,
+                &mut owned_display,
+                &mut owned_combat,
+                &mut owned_air,
+            )),
+            &mut tracker.province_decode,
+            decode_ticks,
+        );
+        job.province_modifiers = owned_modifiers;
+        job.custom_sea = owned_sea;
+        job.display = owned_display;
+        job.combat = owned_combat;
+        job.air_efficiency = owned_air;
+        if let Err(reason) = self.track_temperature(hour, words, tracker) {
+            self.fail(reason);
+        }
+    }
+
+    #[expect(
+        clippy::type_complexity,
+        reason = "optional tuple borrows the owned weather decode buffers across the frame"
+    )]
     fn decode_weather_rows(
         &mut self,
         base: usize,
         job: &WeatherJob,
+        owned: Option<(
+            &mut ProvinceModifiers,
+            &mut entries::CustomSea,
+            &mut DisplayCapture,
+            &mut Vec<Option<RegionModifiers>>,
+            &mut Vec<air_efficiency::Tree>,
+        )>,
+        province_cache: &mut temperature::ProvinceDecodeCache,
         decode_ticks: &mut [u64; N],
     ) -> Option<temperature::Words> {
         self.raw_mode = false;
-        let mut display_bytes = job.display.required;
-        self.display.grow(&mut display_bytes);
-        self.display.copy_from(&job.display);
+        let (owned_modifiers, owned_sea, owned_display, owned_combat, owned_air) = match owned {
+            Some((modifiers, sea, display, combat, air)) => (
+                Some(modifiers),
+                Some(sea),
+                Some(display),
+                Some(combat),
+                Some(air),
+            ),
+            None => (None, None, None, None, None),
+        };
+        if let Some(display) = owned_display {
+            std::mem::swap(&mut self.display, display);
+        } else {
+            let mut display_bytes = job.display.required;
+            self.display.grow(&mut display_bytes);
+            self.display.copy_from(&job.display);
+        }
         if let Some(reason) = job.staging_failure {
             self.fail(reason);
             return None;
@@ -1385,7 +1591,9 @@ impl Captured {
                 return None;
             }
         };
-        if !self.province_modifiers.copy_from(&job.province_modifiers) {
+        if let Some(modifiers) = owned_modifiers {
+            std::mem::swap(&mut self.province_modifiers, modifiers);
+        } else if !self.province_modifiers.copy_from(&job.province_modifiers) {
             self.province_modifiers.clear();
         }
         self.province_statics = job.province_statics.clone();
@@ -1402,21 +1610,32 @@ impl Captured {
                 for row in &mut self.regions.rows[..outcome.len()] {
                     row.max_snow = max_snow;
                 }
-                self.combat.clear();
-                if engine_allocation::reserve_exact(&mut self.combat, job.combat.len()).is_ok() {
-                    self.combat.extend_from_slice(&job.combat);
+                if let Some(combat) = owned_combat {
+                    std::mem::swap(&mut self.combat, combat);
+                } else {
+                    self.combat.clear();
+                    if engine_allocation::reserve_exact(&mut self.combat, job.combat.len()).is_ok()
+                    {
+                        self.combat.extend_from_slice(&job.combat);
+                    }
                 }
-                self.air_efficiency.clear();
-                if engine_allocation::reserve_exact(
-                    &mut self.air_efficiency,
-                    job.air_efficiency.len(),
-                )
-                .is_ok()
-                {
-                    self.air_efficiency
-                        .extend(job.air_efficiency.iter().cloned());
+                if let Some(air) = owned_air {
+                    std::mem::swap(&mut self.air_efficiency, air);
+                } else {
+                    self.air_efficiency.clear();
+                    if engine_allocation::reserve_exact(
+                        &mut self.air_efficiency,
+                        job.air_efficiency.len(),
+                    )
+                    .is_ok()
+                    {
+                        self.air_efficiency
+                            .extend(job.air_efficiency.iter().cloned());
+                    }
                 }
-                if !self.custom_sea.copy_from(&job.custom_sea) {
+                if let Some(sea) = owned_sea {
+                    std::mem::swap(&mut self.custom_sea, sea);
+                } else if !self.custom_sea.copy_from(&job.custom_sea) {
                     self.custom_sea.clear();
                 }
                 outcome
@@ -1425,14 +1644,16 @@ impl Captured {
         };
         decode_ticks[0] += elapsed(started);
         let started = qpc();
-        let outcome = job.provinces.decode(
+        let outcome = job.provinces.decode_provinces_cached(
             engine_sites::resolve(base, sweather_per_province::VTABLE_RVA).ok(),
             sweather_per_province::FIELDS.len(),
             sweather_per_province::RECORD_BYTES,
             &mut self.provinces.rows,
             "weather province array unreadable or invalid",
-            sweather_per_province::decode_record,
+            province_cache,
         );
+        let suspend_flags = reader.suspend_flags();
+        let clocks_updated = suspend_flags == Ok([0, 0]);
         self.provinces.outcome = match (outcome, job.provinces.array) {
             (Outcome::Unavailable { .. }, _) | (_, None) => {
                 self.display_snow.clear();
@@ -1468,7 +1689,7 @@ impl Captured {
                     .filter(|_| job.modifiers_windowed && job.statics_held)
             })
             .flatten();
-        self.clocks_updated = reader.suspend_flags() == Ok([0, 0]);
+        self.clocks_updated = clocks_updated;
         self.daylight_direction = (!self.clocks_updated)
             .then(|| reader.daylight_direction().ok())
             .flatten();
@@ -1483,7 +1704,7 @@ impl Captured {
                 cursor,
                 window,
                 seed,
-                gates: reader.suspend_flags().ok(),
+                gates: suspend_flags.ok(),
             })
     }
 }

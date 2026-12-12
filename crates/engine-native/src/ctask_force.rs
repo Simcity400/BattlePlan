@@ -83,7 +83,18 @@ impl<M: Memory> Reader<'_, M> {
         Ok(id)
     }
 
+    #[cfg(test)]
     pub(crate) fn row(&self, pointer: usize, id: u64, fleet: u64) -> Result<Row, &'static str> {
+        self.row_with_province_cache(pointer, id, fleet, None)
+    }
+
+    pub(crate) fn row_with_province_cache(
+        &self,
+        pointer: usize,
+        id: u64,
+        fleet: u64,
+        mut prov_cache: Option<&mut [(usize, u32); 64]>,
+    ) -> Result<Row, &'static str> {
         let at = |offset| {
             pointer
                 .checked_add(offset)
@@ -113,13 +124,22 @@ impl<M: Memory> Reader<'_, M> {
         {
             return Err("task force fields unreadable");
         }
-        let province = cfleet::province(
-            self.memory,
-            self.base,
-            self.provinces,
-            usize::try_from(u64::from_le_bytes(location))
-                .map_err(|_| "task force location overflow")?,
-        )?;
+        let loc_ptr = usize::try_from(u64::from_le_bytes(location))
+            .map_err(|_| "task force location overflow")?;
+        let province = if loc_ptr == 0 {
+            0
+        } else if let Some(cache) = prov_cache.as_deref_mut() {
+            let idx = ((loc_ptr >> 5) ^ (loc_ptr >> 11)) & 63;
+            if cache[idx].0 == loc_ptr {
+                cache[idx].1
+            } else {
+                let id = cfleet::province(self.memory, self.base, self.provinces, loc_ptr)?;
+                cache[idx] = (loc_ptr, id);
+                id
+            }
+        } else {
+            cfleet::province(self.memory, self.base, self.provinces, loc_ptr)?
+        };
         Ok(Row {
             id,
             fleet,
@@ -460,6 +480,11 @@ impl<'a, M: Memory> MapMotionCollector<'a, M> {
 
     pub fn with_world_locations(mut self, held: &'a mut WorldHold<(u32, usize)>) -> Self {
         self.fresh = self.fresh.with_world_locations(held);
+        self
+    }
+
+    pub fn with_world_terrains(mut self, held: &'a mut WorldTerrainCache) -> Self {
+        self.fresh = self.fresh.with_world_terrains(held);
         self
     }
 
@@ -811,6 +836,104 @@ impl<V: Copy> WorldHold<V> {
         self.read += 1;
         if self.world.is_some() && self.values.try_reserve(1).is_ok() {
             self.values.insert(pointer, value);
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct WorldTerrainCache {
+    world: Option<u64>,
+    classes: std::collections::HashMap<(usize, u32), (usize, usize)>,
+    speeds: std::collections::HashMap<usize, i64>,
+    values: std::collections::HashMap<
+        (usize, [u32; fresh_eta::CENSUS_KEYS]),
+        [engine_native_memory::modifier_cache::Value; fresh_eta::CENSUS_KEYS],
+    >,
+    definitions: [Option<engine_native_parts::modifier_definition::Operands>; fresh_eta::CENSUS_KEYS + 1],
+}
+
+impl WorldTerrainCache {
+    pub fn begin(&mut self, world: Option<u64>) {
+        if world.is_none() || world != self.world {
+            self.classes.clear();
+            self.speeds.clear();
+            self.values.clear();
+            self.definitions = [None; fresh_eta::CENSUS_KEYS + 1];
+        }
+        self.world = world;
+    }
+
+    pub fn forget(&mut self) {
+        self.classes.clear();
+        self.speeds.clear();
+        self.values.clear();
+        self.definitions = [None; fresh_eta::CENSUS_KEYS + 1];
+        self.world = None;
+    }
+
+    pub fn allocated_bytes(&self) -> usize {
+        self.classes.capacity() * (size_of::<((usize, u32), (usize, usize))>() + 1)
+            + self.speeds.capacity() * (size_of::<(usize, i64)>() + 1)
+            + self.values.capacity()
+                * (size_of::<(
+                    (usize, [u32; fresh_eta::CENSUS_KEYS]),
+                    [engine_native_memory::modifier_cache::Value; fresh_eta::CENSUS_KEYS],
+                )>() + 1)
+    }
+
+    pub(crate) fn get_class(&self, key: (usize, u32)) -> Option<(usize, usize)> {
+        self.classes.get(&key).copied()
+    }
+
+    pub(crate) fn hold_class(&mut self, key: (usize, u32), value: (usize, usize)) {
+        if self.world.is_some() && self.classes.try_reserve(1).is_ok() {
+            self.classes.insert(key, value);
+        }
+    }
+
+    pub(crate) fn get_speed(&self, source: usize) -> Option<i64> {
+        self.speeds.get(&source).copied()
+    }
+
+    pub(crate) fn hold_speed(&mut self, source: usize, value: i64) {
+        if self.world.is_some() && self.speeds.try_reserve(1).is_ok() {
+            self.speeds.insert(source, value);
+        }
+    }
+
+    pub(crate) fn get_values(
+        &self,
+        key: (usize, [u32; fresh_eta::CENSUS_KEYS]),
+    ) -> Option<[engine_native_memory::modifier_cache::Value; fresh_eta::CENSUS_KEYS]> {
+        self.values.get(&key).copied()
+    }
+
+    pub(crate) fn hold_values(
+        &mut self,
+        key: (usize, [u32; fresh_eta::CENSUS_KEYS]),
+        value: [engine_native_memory::modifier_cache::Value; fresh_eta::CENSUS_KEYS],
+    ) {
+        if self.world.is_some() && self.values.try_reserve(1).is_ok() {
+            self.values.insert(key, value);
+        }
+    }
+
+    pub(crate) fn get_definition(
+        &self,
+        index: usize,
+    ) -> Option<engine_native_parts::modifier_definition::Operands> {
+        self.definitions.get(index).copied().flatten()
+    }
+
+    pub(crate) fn hold_definition(
+        &mut self,
+        index: usize,
+        value: engine_native_parts::modifier_definition::Operands,
+    ) {
+        if self.world.is_some()
+            && let Some(slot) = self.definitions.get_mut(index)
+        {
+            *slot = Some(value);
         }
     }
 }

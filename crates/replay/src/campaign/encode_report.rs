@@ -1,8 +1,6 @@
 
 use replay_data::Hour;
-use super::{SESSION_FACTS_FILE, SESSION_FACTS_MAGIC, live::{self, Admit, Applied, Asked, Committed, Host, LiveWriter}, session_facts_for};
-use replay_settings::compression::Settings;
-use replay_recording::columnar_frames::{Open, Recording};
+use super::{SESSION_FACTS_FILE, SESSION_FACTS_MAGIC, live::{self, Admit, Applied, Asked, Committed, Host, LiveWriter, SESSION_FACTS, SESSION_FACTS_FORMAT}, session_facts_for};
 use replay_journal::columnar_journal::{Journal, Record, Source};
 use recorder_derive_framework::framework::Writers;
 use replay_data::identity::{Identity, SessionStart};
@@ -12,6 +10,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     time::Instant,
 };
 
@@ -40,9 +39,12 @@ pub fn encoder_source(multiplied: bool, start: Option<u32>) -> String {
     source
 }
 
-pub fn open_encoded(out: &Path, state: &Path, capture: u32, settings: Settings, source: &str, writers: Writers) -> io::Result<LiveWriter> {
+pub fn open_encoded(out: &Path, capture: u32, source: &str, writers: Writers) -> io::Result<LiveWriter> {
     let cursors = match std::fs::metadata(out) {
-        Ok(_) => Recording::open_path_as(out, Open::Newest)?.records()?.cursors,
+        Ok(_) => {
+            let read: std::sync::Arc<dyn recording_format::ReadAt + Send + Sync> = std::sync::Arc::new(std::fs::File::open(out)?);
+            live::read_records(&recording_format::RecordingFile::open(read)?)?.0.cursors
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error),
     };
@@ -54,7 +56,13 @@ pub fn open_encoded(out: &Path, state: &Path, capture: u32, settings: Settings, 
             other.source
         )));
     }
-    LiveWriter::open_with(out, state, source, capture, settings, Vec::new(), writers)
+    let effective_source = cursors
+        .iter()
+        .rev()
+        .find(|cursor| cursor.capture == capture && !encoder(&cursor.source))
+        .map(|cursor| cursor.source.as_str())
+        .unwrap_or(source);
+    LiveWriter::open_with(out, effective_source, capture, writers)
 }
 
 pub fn session_facts_file(directory: &Path, campaign: &[u8]) -> Option<PathBuf> {
@@ -77,6 +85,31 @@ pub fn facts_pack(path: &Path, bytes: Vec<u8>, content: &Identity, session_only:
     session_facts_for(&bytes, content)
         .map(<[u8]>::to_vec)
         .ok_or_else(|| io::Error::other(format!("{} is another content's facts", path.display())))
+}
+
+pub const NO_TABLES: &str = "The journal is not encoded without the recording's executable tables, which its recording facts hold";
+
+pub fn tables(facts: Option<&[u8]>, out: &Path) -> io::Result<recording_facts::Scope> {
+    let refused = |why: String| io::Error::other(format!("{NO_TABLES}: {why}"));
+    let pack = match facts {
+        Some(pack) => pack.to_vec(),
+        None => carried(out)?.ok_or_else(|| refused(format!("no facts file was given or found beside the journal, and {} holds none", out.display())))?,
+    };
+    recording_facts::Scope::held(Arc::new(pack)).map_err(refused)
+}
+
+fn carried(out: &Path) -> io::Result<Option<Vec<u8>>> {
+    let file = match std::fs::File::open(out) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let read: Arc<dyn recording_format::ReadAt + Send + Sync> = Arc::new(file);
+    match recording_format::RecordingFile::open(read)?.fact(SESSION_FACTS)? {
+        None => Ok(None),
+        Some((SESSION_FACTS_FORMAT, pack)) => Ok(Some(pack)),
+        Some((format, _)) => Err(io::Error::other(format!("{NO_TABLES}: {} holds its facts in format {format}, which this build does not read", out.display()))),
+    }
 }
 
 pub struct Everything {
@@ -153,7 +186,6 @@ const TABLE_LINE_BYTES: usize = 64 << 10;
 
 pub fn revision_line(writer: &LiveWriter, revision: u64, hours: u64, started: Instant) -> Map<String, Value> {
     let parts: Map<String, Value> = writer.held_parts().into_iter().map(|(name, bytes)| (name, json!(bytes))).collect();
-    let encoder = writer.store().encoder().map(|encoder| (encoder.held, encoder.written));
     let by_table = writer.store().bytes().1;
     let name = |table: usize| format!("{:?}", replay_data::rows::TableId::ALL[table]);
     let key_index: Map<String, Value> =
@@ -168,17 +200,20 @@ pub fn revision_line(writer: &LiveWriter, revision: u64, hours: u64, started: In
             (name(table), held)
         })
         .collect();
-    let summaries: Map<String, Value> = writer
-        .summary_bytes()
-        .into_iter()
-        .filter(|&(_, ladder, builder, peak)| ladder + builder + peak > 0)
-        .map(|(table, ladder, builder, peak)| (name(table), json!({ "ladder": ladder, "builder": builder, "builder_peak_in_block": peak })))
-        .collect();
     let blobs: Map<String, Value> = writer.writer_blobs().unwrap_or_default().into_iter().map(|(writer, bytes)| (writer.to_owned(), json!(bytes))).collect();
-    let Value::Object(line) = json!({ "summaries": summaries, "writer_blobs": blobs, "revision": revision, "hours": hours, "seconds": started.elapsed().as_secs_f64(), "held": parts,
-        "key_index": key_index, "tables": tables,
-        "encoder_peaks": encoder.map(|(held, _)| json!({ "pending": held.pending, "previous": held.previous, "pending_and_previous": held.pending_and_previous,
-            "closing": held.closing, "queued": held.queued, "zstd_context": held.context, "restoring": held.restoring }))
+    let resume = writer.resume_bytes().map(|bytes| json!({ "recorder_tables": bytes.tables, "recorder_live_writer": bytes.caller, "forms": bytes.forms }));
+    let writer_memory = writer.writer_memory_bytes().map(|wm| json!({
+        "total": wm.total(),
+        "keys_ordinals": wm.keys_ordinals,
+        "states_numbers": wm.states_numbers,
+        "bytes_arena": wm.bytes_arena,
+        "open_epochs": wm.open_epochs,
+        "pending": wm.pending,
+        "log_tables": wm.log_tables,
+        "top_tables": wm.top_tables,
+    }));
+    let Value::Object(line) = json!({ "resume_entry_bytes": resume, "writer_memory": writer_memory, "writer_blobs": blobs, "revision": revision, "hours": hours, "seconds": started.elapsed().as_secs_f64(), "held": parts,
+        "key_index": key_index, "tables": tables
     }) else {
         unreachable!("an object")
     };
@@ -209,60 +244,20 @@ pub fn written(writer: &LiveWriter, out: &Path, revisions: u64, hours_written: u
     let hours = hours_written.max(1) as f64;
     let ms = |duration: std::time::Duration| duration.as_secs_f64() * 1e3 / hours;
     let spent = writer.spent();
-    let encoder = writer.store().encoder().map(|encoder| (encoder.written, encoder.held, encoder.timings));
-    let file_bytes = std::fs::metadata(out)?.len();
-    let written = writer.written().unwrap_or_default();
-    let by_part = encoder.map(|(unit, _, _)| {
-        let units = unit.stored();
-        let restores = unit.restores.0;
-        let known = units + restores + written.summaries + written.strings + written.clock + written.pages + written.roots;
-        json!({ "units": units, "restores": restores, "summaries": written.summaries, "strings": written.strings, "clock": written.clock,
-            "pages": written.pages, "roots": written.roots, "records_facts_footers_state": file_bytes.saturating_sub(known),
-            "units_by_kind": { "numeric": unit.numeric.0, "list": unit.list.0, "lifetimes": unit.lifetimes.0, "strings": unit.strings.0, "marks": unit.marks.0, "small": unit.small.0 } })
-    });
-    let split = encoder.map(|(_, _, timings)| {
-        let calls = timings.appends.min(20_000_000);
-        let clock = Instant::now();
-        for _ in 0..calls {
-            std::hint::black_box(Instant::now());
-        }
-        let read = if calls == 0 { 0.0 } else { clock.elapsed().as_secs_f64() / calls as f64 };
-        let appending = timings.appending.as_secs_f64() - timings.appends as f64 * read;
-        let appending_ms = appending * 1e3 / hours;
-        json!({
-            "reading_the_journal": ms(spent.journal),
-            "applying_to_the_store": ms(spent.store) - appending_ms - 2.0 * timings.appends as f64 * read * 1e3 / hours,
-            "appending_to_pending": appending_ms,
-            "writers": ms(spent.writers),
-            "summaries": ms(spent.summaries),
-            "hour_ends": ms(spent.ending),
-            "closing_parts": ms(timings.closing),
-            "compressing_parts_on_its_thread": ms(timings.compressing_parts),
-            "restores": { "making": ms(timings.restoring), "compressing_on_its_thread": ms(timings.compressing_restores), "reading_back": ms(timings.reading_back) },
-            "frame_digests": ms(timings.digesting),
-            "frames_to_the_file": ms(timings.writing),
-            "waiting_for_the_compression_thread": ms(timings.waiting),
-            "block_pages": ms(spent.blocks),
-            "appends_timed": timings.appends, "clock_read_ns": read * 1e9,
-        })
-    });
     let Value::Object(line) = json!({
         "out": out.display().to_string(),
-        "bytes": file_bytes,
-        "bytes_by_part": by_part,
+        "bytes": std::fs::metadata(out)?.len(),
         "revisions": revisions,
         "hours": hours_written,
         "wall_s": started.elapsed().as_secs_f64(),
-        "time_split_ms_per_game_hour": split,
+        "time_split_ms_per_game_hour": {
+            "reading_the_journal": ms(spent.journal),
+            "applying_to_the_store": ms(spent.store),
+            "writers": ms(spent.writers),
+            "transposing_and_writing": ms(spent.ending),
+        },
         "timed": timed,
-        "encoder": encoder.map(|(unit, held, _)| json!({ "parts": unit.parts, "frames": unit.frames, "events": unit.events,
-            "closes": { "cap": unit.closes_cap, "budget": unit.closes_budget, "block": unit.closes_block },
-            "restores": { "whole": unit.whole_restores, "based": unit.based_restores, "named_again": unit.repeated_restores, "chunks": unit.restore_chunks,
-                "chunks_named_again": unit.named_chunks, "worst_replay_events": unit.worst_replay, "packed": unit.packed, "read_back": unit.read_back },
-            "peaks": { "pending": held.pending, "previous": held.previous, "pending_and_previous": held.pending_and_previous, "closing": held.closing,
-                "queued": held.queued, "zstd_context": held.context, "restoring": held.restoring } })),
-        "summaries_us_per_hour": writer.derive_ns().1 as f64 / 1e3 / hours,
-        "writers_us_per_hour": writer.derive_ns().0 as f64 / 1e3 / hours,
+        "writers_us_per_hour": writer.derive_ns() as f64 / 1e3 / hours,
         "writer_ns": writer.writer_spent().into_iter().map(|(name, ns)| (name.to_owned(), json!(ns))).collect::<Map<_, _>>(),
     }) else {
         unreachable!("an object")
@@ -282,5 +277,20 @@ pub fn report_phases() {
             .map(|charge| json!({ "owner": charge.owner, "kind": charge.kind.name(), "at_peak": charge.at_peak, "peak": charge.peak, "end": charge.end }))
             .collect();
         eprintln!("{}", json!({ "phase": summary, "phase_peak": phase.tracked_peak, "os_at_peak": os, "labels": held }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn journal_encode_refuses_by_name_when_no_recording_facts_hold_the_executable_tables() {
+        let out = std::env::temp_dir().join(format!("journal-encode-no-recording-{}.battleplan", std::process::id()));
+        let refused = |facts: Option<&[u8]>| tables(facts, &out).err().map(|error| error.to_string()).expect("encoding without the tables is refused");
+        let none = refused(None);
+        assert!(none.starts_with(NO_TABLES) && none.contains("holds none"), "{none}");
+        let unreadable = refused(Some(b"not a pack"));
+        assert!(unreadable.starts_with(NO_TABLES) && unreadable.contains("cannot be read"), "{unreadable}");
     }
 }

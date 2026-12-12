@@ -118,9 +118,8 @@ struct Holder {
 }
 
 impl Holder {
-    fn until(&self) -> Option<i32> {
-        self.since?;
-        self.last_read?.checked_add(STAGGER_PERIOD - 1)
+    fn covered(&self) -> bool {
+        self.since.is_some() && self.last_read.is_some()
     }
 }
 
@@ -258,13 +257,15 @@ impl Research {
     }
 
     fn uncover(key: HolderKey, holder: &mut Holder, at: i32, out: &mut Rows) {
-        let Some(until) = holder.until() else { return };
+        if !holder.covered() {
+            return;
+        }
         out.delete(TableId::ResearchCoverage, coverage_key(key, ResearchCoverageRow::HOLDER));
         for index in std::mem::take(&mut holder.available) {
             out.delete(TableId::ResearchCoverage, coverage_key(key, index));
         }
         holder.since = None;
-        holder.reached = Some(until.min(at - 1));
+        holder.reached = Some(at - 1);
     }
 
     fn stop_waiting(&mut self, key: HolderKey, index: u32, mut open: Open, out: &mut Rows) {
@@ -503,7 +504,7 @@ impl Research {
             return Ok(());
         }
         let inputs = inputs.unwrap_or_default();
-        let covered = holder.since.is_some() && holder.until().is_some_and(|until| until >= at - 1);
+        let covered = holder.covered();
         let read_after = holder.last_read.filter(|&last| self.last_bad.is_none_or(|bad| bad <= last) && at - last <= STAGGER_PERIOD);
         let continuous = holder.observed.is_some() && (covered || holder.reached.is_some_and(|reached| reached + 1 == at || read_after == Some(reached)));
         if !valid(hour, &inputs) {
@@ -624,11 +625,6 @@ impl Writer for Research {
         }
         for &key in &touched {
             self.step(hour, key, out)?;
-        }
-        let due: Vec<HolderKey> = self.holders.iter().filter(|(_, holder)| holder.until().is_some_and(|until| until < at)).map(|(&key, _)| key).collect();
-        for key in due {
-            let holder = self.holders.get_mut(&key).expect("held");
-            Self::uncover(key, holder, at, out);
         }
         self.write_ended(out);
         Ok(())

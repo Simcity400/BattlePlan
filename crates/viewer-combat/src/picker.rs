@@ -7,6 +7,7 @@ use super::{
 };
 use std::{collections::BTreeMap, io, sync::Arc};
 use viewer_native_gui::native_gui::{self, lifecycle, pointer::Input};
+use viewer_native_gui::sprites::Zoom;
 
 pub const PICKER_WINDOW: &str = "MapmodesInterface_Ingame";
 pub const ALL_MODES_WINDOW: &str = "WindowWithAllMapModes_Standalone";
@@ -30,6 +31,7 @@ pub struct ModeButton {
     pub name: String,
     pub tooltip: String,
     pub description: String,
+    pub hint: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -52,7 +54,7 @@ pub const TOGGLES: [&str; 6] = [
 ];
 
 impl Toggles {
-    fn get(&self, name: &str) -> Option<bool> {
+    pub fn get(&self, name: &str) -> Option<bool> {
         match name {
             "day_night_toggle" => self.day_night,
             "player_counters_toggle" => self.player_counters,
@@ -85,6 +87,9 @@ pub struct State<'a> {
     pub click_info_assign: &'a str,
     pub all_tooltip: &'a str,
     pub default_tooltip: &'a str,
+    pub shortcuts: &'a [(usize, Option<String>)],
+    pub over_root: &'a [[f32; 4]],
+    pub over_modes: &'a [[f32; 4]],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -108,6 +113,7 @@ pub struct Placed {
     alpha: Option<std::sync::Arc<(native_gui::HitGeometry, [f32; 2])>>,
     pub click: Option<(String, Vec<u8>)>,
     pub disabled: bool,
+    zoom: Option<Zoom>,
 }
 
 impl Placed {
@@ -118,7 +124,13 @@ impl Placed {
             alpha: None,
             click: None,
             disabled: false,
+            zoom: None,
         }
+    }
+
+    pub(crate) fn zoom(&mut self, zoom: Zoom) {
+        self.rect = zoom.rect(self.rect);
+        self.zoom = Some(zoom);
     }
 
     pub(crate) fn region(
@@ -143,6 +155,7 @@ impl Placed {
             alpha,
             click,
             disabled: region.disabled,
+            zoom: None,
         })
     }
 
@@ -150,16 +163,42 @@ impl Placed {
         viewer_runtime::geometry::contains(self.rect, at)
             && self.alpha.as_ref().is_none_or(|alpha| {
                 let (hit, origin) = alpha.as_ref();
+                let at = self.zoom.map_or(at, |zoom| zoom.unpoint(at));
                 hit.contains([at[0] - origin[0], at[1] - origin[1]])
             })
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct PickerDrawn {
     pub drawn: Drawn,
     pub controls: Vec<Placed>,
     pub clicked: Vec<(Control, usize)>,
+    pub beside: f32,
+    popup: Popup,
+    find: Popup,
+    window_at: Option<usize>,
+}
+
+#[derive(Clone, Default)]
+struct Popup {
+    drawn: Drawn,
+    controls: Vec<Placed>,
+}
+
+impl Popup {
+    fn again(&self) -> Self {
+        Self { drawn: self.drawn.again(), controls: self.controls.clone() }
+    }
+}
+
+pub fn pane_of(control: &Control) -> Option<super::stack::Pane> {
+    use super::stack::Pane;
+    match control {
+        Control::Entry(_) | Control::SlotEntry(_) | Control::Default | Control::Window => Some(Pane::Modes),
+        Control::Find(_) => Some(Pane::Find),
+        Control::Slot(_) | Control::All | Control::Toggle(_) | Control::FindView | Control::Minimap(_) => None,
+    }
 }
 
 impl PickerDrawn {
@@ -168,7 +207,89 @@ impl PickerDrawn {
             drawn: self.drawn.again(),
             controls: self.controls.clone(),
             clicked: Vec::new(),
+            beside: self.beside,
+            popup: self.popup.again(),
+            find: self.find.again(),
+            window_at: self.window_at,
         }
+    }
+
+    pub fn every_control(&self) -> impl Iterator<Item = &Placed> {
+        self.controls.iter().chain(&self.popup.controls).chain(&self.find.controls)
+    }
+
+    pub fn popup_rects(&self) -> impl Iterator<Item = [f32; 4]> + '_ {
+        self.popup.controls.iter().filter(|placed| placed.control == Control::Window).map(|placed| placed.rect)
+    }
+
+    pub fn set_find(&mut self, drawn: Drawn, controls: Vec<Placed>) {
+        self.find = Popup { drawn, controls };
+    }
+
+    pub fn stack(&mut self, order: &[super::stack::Pane]) {
+        use super::stack::Pane;
+        let first = self.drawn.batch.quads.len();
+        for pane in order {
+            let part = match pane {
+                Pane::Window => {
+                    self.window_at = Some(self.drawn.batch.quads.len());
+                    continue;
+                }
+                Pane::Modes => std::mem::take(&mut self.popup),
+                Pane::Find => std::mem::take(&mut self.find),
+            };
+            self.drawn.batch.append(&part.drawn.batch);
+            self.drawn.tooltips.extend(part.drawn.tooltips);
+            self.controls.extend(part.controls);
+        }
+        for part in [std::mem::take(&mut self.popup), std::mem::take(&mut self.find)] {
+            self.drawn.batch.append(&part.drawn.batch);
+            self.drawn.tooltips.extend(part.drawn.tooltips);
+            self.controls.extend(part.controls);
+        }
+        for (index, quad) in self.drawn.batch.quads.iter_mut().enumerate().skip(first) {
+            quad.layer = super::window_layer(index);
+        }
+    }
+
+    pub fn under_window(&self) -> usize {
+        self.window_at.unwrap_or(self.drawn.batch.quads.len())
+    }
+}
+
+pub fn stacked_quads(picker: Option<PickerDrawn>, window: Option<Drawn>) -> Vec<viewer_native_gui::sprites::Quad> {
+    let window = window.map(|drawn| drawn.batch.quads).unwrap_or_default();
+    let mut quads = match picker {
+        Some(picker) => {
+            let at = picker.under_window();
+            let mut quads = picker.drawn.batch.quads;
+            let above = quads.split_off(at.min(quads.len()));
+            quads.extend(window);
+            quads.extend(above);
+            quads
+        }
+        None => window,
+    };
+    for (index, quad) in quads.iter_mut().enumerate() {
+        quad.layer = super::window_layer(index);
+    }
+    quads
+}
+
+impl PickerDrawn {
+
+    pub fn put_under(&mut self, mut under: Drawn, controls: Vec<Placed>) {
+        under.batch.append(&self.drawn.batch);
+        self.drawn.batch = under.batch;
+        for (index, quad) in self.drawn.batch.quads.iter_mut().enumerate() {
+            quad.layer = super::window_layer(index);
+        }
+        under.tooltips.append(&mut self.drawn.tooltips);
+        self.drawn.tooltips = under.tooltips;
+        self.drawn.sounds.append(&mut under.sounds);
+        self.drawn.refused.append(&mut under.refused);
+        let above = std::mem::replace(&mut self.controls, controls);
+        self.controls.extend(above);
     }
 
     pub fn control_at(&self, point: [f32; 2]) -> Option<&Control> {
@@ -188,6 +309,7 @@ pub struct Picker {
     )>,
     root: Option<Retained>,
     list: Option<Retained>,
+    list_root: Option<GrownList>,
     slots: Option<Retained>,
     generation: u64,
     last: Option<u64>,
@@ -197,12 +319,20 @@ pub struct Picker {
     above: Vec<[f32; 4]>,
     owners: Vec<(Part, Placed)>,
     held: Option<(Shown, PickerDrawn)>,
+    zoom: Option<Zoom>,
+}
+
+struct GrownList {
+    name: &'static str,
+    rows: usize,
+    root: Box<content_reader_gui::gui::native::Element>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 struct Shown {
     fingerprint: u64,
     viewport: [i32; 2],
+    text: super::TextScale,
     hovers: bool,
     advance: bool,
     place: Option<native_gui::pointer::Place>,
@@ -259,7 +389,7 @@ impl Picker {
             .any(Retained::pointing)
     }
 
-    fn animating(&self) -> bool {
+    pub fn animating(&self) -> bool {
         [&self.root, &self.list, &self.slots]
             .into_iter()
             .flatten()
@@ -288,12 +418,16 @@ impl Picker {
         state: &State<'_>,
         fingerprint: u64,
         extent: [f32; 2],
+        text: super::TextScale,
         hovers: bool,
         time: f32,
         advance: bool,
         input: Option<Input>,
     ) -> io::Result<PickerDrawn> {
         let viewport = extent.map(|value| value as i32);
+        let before = self.zoom;
+        let input = input.map(|input| input.unzoomed(before));
+        let screen = |at: [f32; 2]| before.map_or(at, |zoom| zoom.point(at));
         let windows = content.window_cache.at(extent.map(|value| value as u32))?;
         if self
             .built
@@ -312,6 +446,7 @@ impl Picker {
         let shown = Shown {
             fingerprint,
             viewport,
+            text,
             hovers,
             advance,
             place: input.as_ref().and_then(|input| input.place),
@@ -338,11 +473,7 @@ impl Picker {
             &inventory,
         );
         let tick = lifecycle::Tick { time, dt: 0.0 };
-        let mut out = PickerDrawn {
-            drawn: Drawn::default(),
-            controls: Vec::new(),
-            clicked: Vec::new(),
-        };
+        let mut out = PickerDrawn::default();
         let root = gui::template(&windows, PICKER_WINDOW).map_err(super::invalid)?;
         self.refresh_values(state, root);
         let holder = [
@@ -361,18 +492,16 @@ impl Picker {
                 .find(|(_, placed)| placed.contains(at))
                 .map(|(part, _)| *part)
         };
+        let covered = |rects: &[[f32; 4]], at: [f32; 2]| rects.iter().any(|&rect| viewer_runtime::geometry::contains(rect, at));
         let shared = |me: Part| {
             input
                 .as_ref()
                 .map(|input| input.shared(holder, owner, me))
+                .map(|input| if me == Part::Root { input } else { input.filter(|at| !covered(state.over_modes, screen(at))) })
         };
         let above = std::mem::take(&mut self.above);
         let root_input = shared(Part::Root).map(|input| {
-            input.filter(|at| {
-                !above
-                    .iter()
-                    .any(|&rect| viewer_runtime::geometry::contains(rect, at))
-            })
+            input.filter(|at| !covered(&above, at) && !covered(state.over_root, screen(at)))
         });
         let values = &self.values;
         let generation = self.generation;
@@ -432,8 +561,10 @@ impl Picker {
         if hovers {
             gui::append_hovers(&mut out.drawn.tooltips, prepared.hovers, origin);
         }
+        let cluster = art(&out.drawn.batch.quads);
         let root_controls = out.controls.len();
         let mut slot_controls = root_controls;
+        let mut popup = PickerDrawn::default();
         match state.open {
             Open::None => {
                 self.list = None;
@@ -443,6 +574,7 @@ impl Picker {
                 self.slots = None;
                 draw_list(
                     &mut self.list,
+                    &mut self.list_root,
                     ALL_MODES_WINDOW,
                     state,
                     None,
@@ -454,7 +586,7 @@ impl Picker {
                     advance,
                     hovers,
                     shared(Part::List),
-                    &mut out,
+                    &mut popup,
                 )?;
             }
             Open::Assign(slot) => {
@@ -470,11 +602,12 @@ impl Picker {
                     advance,
                     hovers,
                     shared(Part::Slots),
-                    &mut out,
+                    &mut popup,
                 )?;
-                slot_controls = out.controls.len();
+                slot_controls = root_controls + popup.controls.len();
                 draw_list(
                     &mut self.list,
+                    &mut self.list_root,
                     ASSIGN_WINDOW,
                     state,
                     Some(slot),
@@ -486,13 +619,21 @@ impl Picker {
                     advance,
                     hovers,
                     shared(Part::List),
-                    &mut out,
+                    &mut popup,
                 )?;
             }
         }
+        out.clicked.append(&mut popup.clicked);
+        out.drawn.sounds.append(&mut popup.drawn.sounds);
+        for (reason, count) in std::mem::take(&mut popup.drawn.refused) {
+            *out.drawn.refused.entry(reason).or_default() += count;
+        }
+        out.popup = Popup {
+            drawn: popup.drawn,
+            controls: popup.controls,
+        };
         self.owners = out
-            .controls
-            .iter()
+            .every_control()
             .enumerate()
             .map(|(at, placed)| {
                 let part = if at < root_controls {
@@ -506,14 +647,46 @@ impl Picker {
             })
             .collect();
         self.above = out
-            .controls
-            .iter()
+            .every_control()
             .filter(|placed| placed.control == Control::Window)
             .map(|placed| placed.rect)
             .collect();
+        self.zoom = cluster.and_then(|cluster| corner_zoom(cluster, extent, text));
+        if let (Some(zoom), Some([x0, y0, _, _])) = (self.zoom, cluster) {
+            for drawn in [&mut out.drawn, &mut out.popup.drawn] {
+                drawn.zoom(zoom);
+            }
+            for placed in out.controls.iter_mut().chain(&mut out.popup.controls) {
+                placed.zoom(zoom);
+            }
+            out.beside = zoom.point([x0, y0])[0] - x0;
+        }
         self.held = Some((shown, out.again()));
         Ok(out)
     }
+}
+
+fn art(quads: &[viewer_native_gui::sprites::Quad]) -> Option<[f32; 4]> {
+    quads
+        .iter()
+        .filter_map(viewer_native_gui::sprites::Quad::art_bounds)
+        .map(|[x, y, w, h]| [x, y, x + w, y + h])
+        .reduce(|[a, b, c, d], [e, f, g, h]| [a.min(e), b.min(f), c.max(g), d.max(h)])
+}
+
+pub(crate) fn corner_zoom([x0, y0, x1, y1]: [f32; 4], view: [f32; 2], super::TextScale(want): super::TextScale) -> Option<Zoom> {
+    let [low, high] = [[x0, y0], [x1, y1]];
+    let pivot = [0, 1].map(|axis| if low[axis] + high[axis] > view[axis] { high[axis] } else { low[axis] });
+    let fit = [0, 1]
+        .map(|axis| {
+            let size = high[axis] - low[axis];
+            let room = if pivot[axis] == high[axis] { pivot[axis] } else { view[axis] - pivot[axis] };
+            if size > 0.0 { room / size } else { f32::INFINITY }
+        })
+        .into_iter()
+        .fold(want, f32::min);
+    let scale = fit.max(want.min(1.0));
+    (scale != 1.0).then_some(Zoom { pivot, scale, shift: [0.0; 2] })
 }
 
 fn picker_control(leaf: &str, state: &State<'_>) -> Option<Control> {
@@ -559,6 +732,31 @@ pub fn shortcuts(
     let windows = content.window_cache.at(extent.map(|value| value as u32))?;
     let root = gui::template(&windows, PICKER_WINDOW).map_err(super::invalid)?;
     Ok(shortcuts_in(root, four_buttons, slots))
+}
+
+pub fn authored_names(content: &super::content::Content, extent: [f32; 2]) -> io::Result<Vec<(Control, Result<Vec<u8>, String>)>> {
+    use super::{find_view, minimap};
+    let windows = content.window_cache.at(extent.map(|value| value as u32))?;
+    let named = |template: &str, path: &str| -> Result<Vec<u8>, String> {
+        let element = gui::template(&windows, template).ok().and_then(|root| root.path_named(path));
+        let authored = element.and_then(|element| {
+            Some(element.common.tooltip_key.clone())
+                .filter(|key| !key.is_empty())
+                .or_else(|| element.button().map(|button| button.text.clone()).filter(|text| !text.is_empty()))
+        });
+        authored.ok_or_else(|| path.to_owned())
+    };
+    let mut out = vec![
+        (Control::All, named(PICKER_WINDOW, "mapmodes_all")),
+        (Control::FindView, named(PICKER_WINDOW, "open_find_view_button")),
+        (Control::Default, named(SLOTS_WINDOW, "default")),
+        (Control::Find(find_view::Control::Find), named(find_view::WINDOW, "find_button")),
+        (Control::Find(find_view::Control::Home), named(find_view::WINDOW, "goto_home_button")),
+        (Control::Find(find_view::Control::Back), named(find_view::WINDOW, "back_button")),
+        (Control::Minimap(minimap::Control::Handle), named(minimap::WINDOW, "handle")),
+    ];
+    out.extend(TOGGLES.into_iter().map(|name| (Control::Toggle(name), named(PICKER_WINDOW, name))));
+    Ok(out)
 }
 
 fn shortcuts_in(
@@ -639,17 +837,20 @@ fn picker_values(state: &State<'_>, root: &content_reader_gui::gui::native::Elem
         };
         for shown in [false, true] {
             let path = format!("{layout}/{}", button_name(button, shown));
-            let shortcut = authored_shortcut(root, &path)
-                .map(|shortcut| super::tooltips::shortcut_keycaps(&shortcut))
-                .unwrap_or_default();
+            let shortcut = match state.shortcuts.iter().find(|(held, _)| *held == slot) {
+                Some((_, given)) => given.clone(),
+                None => authored_shortcut(root, &path),
+            }
+            .map(|shortcut| super::tooltips::shortcut_keycaps(&shortcut))
+            .unwrap_or_default();
             let mut widget = Widget {
                 hidden: shown != selected,
                 enabled: mode.unavailable.is_some().then_some(false),
-                tooltip: hover(&format!(
-                    "{}\n{}",
-                    mode.tooltip,
-                    mode.unavailable.as_deref().unwrap_or(tooltip)
-                )),
+                tooltip: hover(&match (&mode.unavailable, &mode.hint) {
+                    (Some(why), _) => format!("{}\n{why}", mode.tooltip),
+                    (None, Some(hint)) => format!("{}\n{hint}\n{tooltip}", mode.tooltip),
+                    (None, None) => format!("{}\n{tooltip}", mode.tooltip),
+                }),
                 tooltip_description: hover(&mode.description),
                 tooltip_shortcut: hover(&shortcut),
                 hover_owned: true,
@@ -723,10 +924,11 @@ fn entry_values(mode: &ModeButton, selected: bool, shortcut: Option<&str>) -> Va
     values.insert(
         "bg".to_owned(),
         Widget {
+            text: Some(String::new()),
             enabled: mode.unavailable.is_some().then_some(false),
-            tooltip: hover(&match &mode.unavailable {
-                Some(why) => format!("{}\n{why}", mode.tooltip),
-                None => mode.tooltip.clone(),
+            tooltip: hover(&match (&mode.unavailable, &mode.hint) {
+                (Some(why), _) | (None, Some(why)) => format!("{}\n{why}", mode.tooltip),
+                (None, None) => mode.tooltip.clone(),
             }),
             tooltip_description: hover(&mode.description),
             hover_owned: true,
@@ -763,7 +965,8 @@ fn entry_values(mode: &ModeButton, selected: bool, shortcut: Option<&str>) -> Va
 #[expect(clippy::too_many_arguments, reason = "the retained list, its state and assignment, the window's resources, and the frame's clock and input")]
 fn draw_list(
     kept: &mut Option<Retained>,
-    name: &str,
+    grown_root: &mut Option<GrownList>,
+    name: &'static str,
     state: &State<'_>,
     assigning: Option<usize>,
     windows: &viewer_native_gui::native_windows::NativeWindows,
@@ -781,11 +984,17 @@ fn draw_list(
         .iter()
         .filter(|mode| mode.frame.is_none())
         .count();
-    let root = &grown(
-        gui::template(windows, name).map_err(super::invalid)?,
-        scripted,
-    )
-    .map_err(super::invalid)?;
+    if grown_root
+        .as_ref()
+        .is_none_or(|grown| grown.name != name || grown.rows != scripted)
+    {
+        let root = grown(gui::template(windows, name).map_err(super::invalid)?, scripted)
+            .map_err(super::invalid)?;
+        *grown_root = Some(GrownList { name, rows: scripted, root: Box::new(root) });
+        *kept = None;
+    }
+    let root: &content_reader_gui::gui::native::Element =
+        &grown_root.as_ref().expect("grown above").root;
     let retained = gui::ensure(kept, name, root, viewport, resources).map_err(super::invalid)?;
     let selected = |mode: &ModeButton| match assigning {
         Some(slot) => state
@@ -871,24 +1080,7 @@ fn draw_slots(
         .collect();
     let values: Vec<Values> = configurable
         .iter()
-        .map(|(slot, mode)| {
-            let mut values = Values::new();
-            values.insert(
-                "name".to_owned(),
-                Widget {
-                    text: Some(mode.name.clone()),
-                    ..Default::default()
-                },
-            );
-            values.insert(
-                "bg".to_owned(),
-                Widget {
-                    frame: Some(u32::from(*slot == assigning)),
-                    ..Default::default()
-                },
-            );
-            values
-        })
+        .map(|(slot, mode)| slot_values(mode, *slot == assigning))
         .collect();
     let groups = vec![Group {
         path: "slots".into(),
@@ -904,15 +1096,14 @@ fn draw_slots(
             })
             .collect(),
     }];
-    let mut window_values = Values::new();
-    window_values.insert(
-        "default".to_owned(),
-        Widget {
-            tooltip: hover(state.default_tooltip),
-            hover_owned: true,
-            ..Default::default()
-        },
-    );
+    let label = root
+        .path_named("default")
+        .and_then(|element| element.button())
+        .filter(|button| !button.text.is_empty())
+        .map_or_else(String::new, |button| {
+            native_gui::Resources::localisation(resources).localise(&button.text).unwrap_or_else(|_| String::from_utf8_lossy(&button.text).into_owned())
+        });
+    let window_values = slots_window_values(state.default_tooltip, &label);
     draw_window(
         retained,
         root,
@@ -929,6 +1120,40 @@ fn draw_slots(
         out,
         |key| key.parse().ok().map(Control::SlotEntry),
     )
+}
+
+fn slot_values(mode: &ModeButton, assigning: bool) -> Values {
+    let mut values = Values::new();
+    values.insert(
+        "name".to_owned(),
+        Widget {
+            text: Some(mode.name.clone()),
+            ..Default::default()
+        },
+    );
+    values.insert(
+        "bg".to_owned(),
+        Widget {
+            text: Some(String::new()),
+            frame: Some(u32::from(assigning)),
+            ..Default::default()
+        },
+    );
+    values
+}
+
+fn slots_window_values(tooltip: &str, label: &str) -> Values {
+    let mut values = Values::new();
+    values.insert(
+        "default".to_owned(),
+        Widget {
+            text: Some(label.to_owned()),
+            tooltip: hover(tooltip),
+            hover_owned: true,
+            ..Default::default()
+        },
+    );
+    values
 }
 
 fn grown(
@@ -1071,6 +1296,128 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_list_of_every_mode_draws_each_row_on_every_frame_it_is_open() {
+        let (folder, assets, _) = crate::assets::tests::synthetic_assets("all_modes_list", "", |_| {});
+        let windows = viewer_native_gui::native_windows::NativeWindows::read(
+            br#"guiTypes = {
+                containerWindowType = { name = unit_counter_navy }
+                containerWindowType = { name = naval_combat_mapicon }
+                containerWindowType = { name = MapmodesInterface_Ingame }
+                containerWindowType = { name = ConfigurableMapMode size = { width = 160 height = 20 }
+                    instantTextBoxType = { name = name font = "fixture_font" maxWidth = 140 maxHeight = 19 }
+                    instantTextBoxType = { name = shortcut font = "fixture_font" maxWidth = 140 maxHeight = 19 } }
+                containerWindowType = { name = WindowWithAllMapModes_Standalone position = { x = -255 y = -292 }
+                    size = { width = 180 height = 296 } Orientation = lower_RIGHT
+                    gridboxtype = { name = slots position = { x = 2 y = 5 } size = { width = 160 height = 284 }
+                        slotsize = { width = 160 height = 22 } max_slots_horizontal = 1 } } }"#,
+            [1920, 1080],
+        )
+        .unwrap();
+        let inventory = gui_resources::GuiAssets::new(&assets, &Bindings::default());
+        let localisation = Default::default();
+        let flags = crate::assets::tests::synthetic_flags(&assets);
+        let resources = gui_resources::GuiResources::new(&assets, &windows, &localisation, flags, flags, &inventory);
+        let mode = |token: &str| ModeButton {
+            token: token.to_owned(),
+            frame: Some(0),
+            sprite_name: None,
+            unavailable: None,
+            name: token.to_owned(),
+            tooltip: String::new(),
+            description: String::new(),
+            hint: None,
+        };
+        let modes = [mode("states"), mode("diplomacy"), mode("ideology")];
+        let state = State {
+            four_buttons: true,
+            slots: &[],
+            configurable_from: 4,
+            modes: &modes,
+            selected: "default",
+            toggles: Toggles::default(),
+            open: Open::All,
+            click_info: "",
+            click_info_assign: "",
+            all_tooltip: "",
+            default_tooltip: "",
+            shortcuts: &[],
+            over_root: &[],
+            over_modes: &[],
+        };
+        let (mut kept, mut grown) = (None, None);
+        for frame in 0..3 {
+            let mut out = PickerDrawn::default();
+            draw_list(&mut kept, &mut grown, ALL_MODES_WINDOW, &state, None, &windows, &resources, [1920, 1080], lifecycle::Tick { time: frame as f32 / 60.0, dt: 1.0 / 60.0 }, 1, true, false, None, &mut out)
+                .unwrap();
+            let lost: Vec<_> = out.drawn.refused.keys().filter(|why| why.contains("is not an element") || why.contains("is not drawn")).collect();
+            assert!(lost.is_empty(), "frame {frame}: {lost:?}");
+            let rows: Vec<_> = out.controls.iter().filter_map(|placed| match &placed.control {
+                Control::Entry(token) => Some(token.as_str()),
+                _ => None,
+            }).collect();
+            assert_eq!(rows, ["states", "diplomacy", "ideology"], "frame {frame}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn every_text_a_modes_row_or_slot_shows_is_bound_so_none_falls_back_to_a_dash() {
+        content_reader_script::test_game::enter();
+        let windows = viewer_native_gui::native_windows::NativeWindows::read(
+            br#"guiTypes = {
+                containerWindowType = { name = unit_counter_navy }
+                containerWindowType = { name = naval_combat_mapicon }
+                containerWindowType = { name = MapmodesInterface_Ingame }
+                containerWindowType = { name = ConfigurableMapMode size = { width = 160 height = 20 }
+                    buttonType = { name = "bg" font = "hoi_16mbs" buttontext = "" }
+                    instantTextBoxType = { name = "name" font = "hoi_18mbs" text = "" }
+                    instantTextBoxType = { name = "shortcut" font = "hoi_18mbs" text = "Hi!" } }
+                containerWindowType = { name = ConfigurableMapModeSlot size = { width = 160 height = 20 }
+                    buttonType = { name = "bg" font = "hoi_16mbs" buttontext = "" }
+                    instantTextBoxType = { name = "name" font = "hoi_18mbs" text = "" } }
+                containerWindowType = { name = WindowWithMapModeSlots
+                    buttonType = { name = "default" font = "hoi_16mbs" buttontext = "DEFAULT" } } }"#,
+            [1920, 1080],
+        )
+        .unwrap();
+        let mode = ModeButton { token: "states".into(), frame: Some(1), sprite_name: None, unavailable: None, name: "States".into(), tooltip: String::new(), description: String::new(), hint: None };
+        let with_text = |template: &str| -> Vec<String> {
+            gui::elements(gui::template(&windows, template).unwrap())
+                .into_iter()
+                .filter(|(_, element)| element.text_box().is_some() || element.button().is_some_and(|button| !button.font.is_empty()))
+                .map(|(path, _)| path.rsplit('/').next().unwrap_or(&path).to_owned())
+                .collect()
+        };
+        let row = entry_values(&mode, false, None);
+        for name in with_text("ConfigurableMapMode") {
+            assert!(row.get(&name).is_some_and(|widget| widget.text.is_some()), "the All Map Modes row leaves {name} unbound, so it reads as a dash");
+        }
+        assert_eq!(row["bg"].text.as_deref(), Some(""), "the row's button shows no text, as the game draws it");
+        assert_eq!(row["shortcut"].text.as_deref(), Some(""), "a mode with no shortcut shows nothing in its place");
+        let slot = slot_values(&mode, false);
+        for name in with_text("ConfigurableMapModeSlot") {
+            assert!(slot.get(&name).is_some_and(|widget| widget.text.is_some()), "the assignment's slot row leaves {name} unbound");
+        }
+        let window = slots_window_values("", "Default");
+        assert_eq!(window["default"].text.as_deref(), Some("Default"), "Default reads the game's own word for its authored text");
+    }
+
+    #[test]
+    fn the_cluster_grows_with_the_font_size_from_its_corner_and_stays_in_the_view() {
+        use crate::TextScale;
+        let cluster = [1845.0, 840.0, 1920.0, 1080.0];
+        assert_eq!(corner_zoom(cluster, [1920.0, 1080.0], TextScale::default()), None, "at the default size the cluster is the game's");
+        let zoom = corner_zoom(cluster, [1920.0, 1080.0], TextScale(1.25)).expect("it grows with the text");
+        assert_eq!((zoom.pivot, zoom.scale), ([1920.0, 1080.0], 1.25), "about the corner it rests in");
+        assert_eq!(zoom.point([1845.0, 840.0]), [1826.25, 780.0], "so it grows into the map, and the minimap beside it moves over by as much");
+        assert_eq!(corner_zoom(cluster, [1920.0, 1080.0], TextScale(0.75)).map(|zoom| zoom.scale), Some(0.75), "and shrinks with it");
+        let tile = [325.0, 10.0, 400.0, 250.0];
+        let zoom = corner_zoom(tile, [400.0, 250.0], TextScale(1.25)).expect("in a small tile it grows as far as the view allows");
+        assert!((zoom.scale - 250.0 / 240.0).abs() < 1e-4, "{}", zoom.scale);
+        assert_eq!(corner_zoom([325.0, 0.0, 400.0, 240.0], [400.0, 200.0], TextScale(1.25)), None, "and is never drawn smaller than the game draws it to fit");
+    }
+
+    #[test]
     fn slots_take_the_large_buttons_then_the_small_ones() {
         assert_eq!(button_of_slot(0, false), Some(0));
         assert_eq!(button_of_slot(3, true), Some(3));
@@ -1082,17 +1429,73 @@ mod tests {
     #[test]
     fn the_topmost_control_under_the_pointer_takes_the_click() {
         let drawn = PickerDrawn {
-            drawn: Drawn::default(),
             controls: vec![
                 Placed::new([0.0, 0.0, 100.0, 50.0], Control::Window),
                 Placed::new([10.0, 10.0, 20.0, 20.0], Control::Slot(1)),
             ],
-            clicked: Vec::new(),
+            ..PickerDrawn::default()
         };
         assert_eq!(drawn.control_at([15.0, 15.0]), Some(&Control::Slot(1)));
         assert_eq!(drawn.control_at([60.0, 15.0]), Some(&Control::Window));
         assert_eq!(drawn.control_at([30.0, 15.0]), Some(&Control::Window));
         assert_eq!(drawn.control_at([100.0, 15.0]), None);
+    }
+
+    fn part(texture: usize, rect: [f32; 4]) -> Drawn {
+        let mut drawn = Drawn::default();
+        drawn.batch.quads.push(viewer_native_gui::sprites::Quad {
+            texture,
+            rect,
+            uv: [0.0; 4],
+            color: [1.0; 4],
+            rotation: None,
+            layer: 0,
+            shade: 0.0,
+            exact: None,
+            anchor: None,
+            present: None,
+            zoom: None,
+        });
+        drawn
+    }
+
+    #[test]
+    fn the_map_windows_draw_and_take_the_pointer_in_the_order_they_were_opened_or_pressed() {
+        use crate::find_view::Control as FindControl;
+        use crate::stack::{Pane, Stack};
+        let (cluster, list, find, window) = (1, 2, 3, 4);
+        let shown = |stack: &Stack| {
+            let mut drawn = PickerDrawn {
+                drawn: part(cluster, [900.0, 500.0, 100.0, 100.0]),
+                controls: vec![Placed::new([900.0, 500.0, 100.0, 100.0], Control::Slot(0))],
+                ..PickerDrawn::default()
+            };
+            drawn.popup = Popup { drawn: part(list, [800.0, 300.0, 180.0, 300.0]), controls: vec![Placed::new([800.0, 300.0, 180.0, 300.0], Control::Window), Placed::new([810.0, 320.0, 160.0, 20.0], Control::Entry("states".into()))] };
+            drawn.set_find(part(find, [780.0, 60.0, 260.0, 300.0]), vec![Placed::new([780.0, 60.0, 260.0, 300.0], Control::Find(FindControl::Window)), Placed::new([800.0, 320.0, 200.0, 22.0], Control::Find(FindControl::Home))]);
+            drawn.stack(stack.order());
+            drawn
+        };
+        let drawn_order = |drawn: PickerDrawn| -> Vec<usize> {
+            let mut quads = stacked_quads(Some(drawn), Some(part(window, [0.0, 0.0, 400.0, 400.0])));
+            quads.sort_by_key(|quad| quad.layer);
+            quads.iter().map(|quad| quad.texture).collect()
+        };
+        let mut stack = Stack::default();
+        stack.settle(|pane| pane == Pane::Modes);
+        stack.settle(|pane| matches!(pane, Pane::Modes | Pane::Find));
+        let drawn = shown(&stack);
+        assert_eq!(drawn.control_at([820.0, 330.0]), Some(&Control::Find(FindControl::Home)), "Go Home, opened over the list, takes the press where they overlap");
+        assert_eq!(drawn_order(drawn), [cluster, list, find, window], "Find draws over the list, and a window not open draws over every pane");
+        stack.raise(Pane::Modes);
+        let drawn = shown(&stack);
+        assert_eq!(drawn.control_at([820.0, 330.0]), Some(&Control::Entry("states".into())), "pressing the list brings it back over Find");
+        assert_eq!(drawn_order(drawn), [cluster, find, list, window]);
+        stack.settle(|_| true);
+        assert_eq!(drawn_order(shown(&stack)), [cluster, find, list, window], "a game window opened last draws over every pane");
+        stack.raise(Pane::Modes);
+        stack.raise(Pane::Find);
+        assert_eq!(stack.order(), [Pane::Window, Pane::Modes, Pane::Find]);
+        assert_eq!(drawn_order(shown(&stack)), [cluster, window, list, find], "panes pressed after the window draw over it, and the window stays over the cluster");
     }
 
     #[test]
@@ -1116,6 +1519,9 @@ mod tests {
             click_info_assign: "",
             all_tooltip: "",
             default_tooltip: "",
+            shortcuts: &[],
+            over_root: &[],
+            over_modes: &[],
         };
         assert!(
             picker_values(&state, root)
@@ -1150,6 +1556,7 @@ mod tests {
             name: String::new(),
             tooltip: String::new(),
             description: String::new(),
+            hint: None,
         };
         let slots = [
             mode("default", 0),
@@ -1169,6 +1576,9 @@ mod tests {
             click_info_assign: "",
             all_tooltip: "",
             default_tooltip: "",
+            shortcuts: &[],
+            over_root: &[],
+            over_modes: &[],
         };
         let mut picker = Picker::default();
         picker.refresh_values(&state, root);
@@ -1237,5 +1647,12 @@ Not available"
         ));
         let entry = &entry_values(&unavailable[1], false, None)["bg"];
         assert_eq!(entry.enabled, Some(false));
+        let mut zoomed_out = slots.clone();
+        zoomed_out[1].hint = Some("Zoom in to see resources".to_owned());
+        let values = picker_values(&State { slots: &zoomed_out, ..state }, root);
+        let resources = &values[&format!("{}/{}", layout_name(false), button_name(1, false))];
+        assert!(resources.tooltip.as_deref().unwrap().contains("\nZoom in to see resources\n"), "a mode that shows nothing at this zoom says why in its own tooltip, above how to click it: {:?}", resources.tooltip);
+        assert_eq!(resources.enabled, None, "and stays a mode the user can choose");
+        assert!(entry_values(&zoomed_out[1], false, None)["bg"].tooltip.as_deref().unwrap().ends_with("\nZoom in to see resources"), "the All Map Modes row says it too");
     }
 }

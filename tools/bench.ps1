@@ -29,7 +29,7 @@ Plan JSON:
     { "name": "candidate", "frozen": "candidate-bin" }
   ]
 }
-"frozen" is a directory holding recorder.exe and collector.dll. A recorder
+"frozen" is a directory holding battleplan-cli.exe and collector.dll. A recorder
 candidate's "capture_mode" ("full" or "map", default the recorder's own) is passed
 to it as --capture-mode. "speed" is the native game speed 0-4 (default 4). "max_hours"
 defaults to 420; choose a cap above the expected progress for a full-duration run.
@@ -43,7 +43,7 @@ through its menu as "save_name" (default BENCH_H<hour>) in the user directory, a
 resumes; the pause counts toward neither the screen's duration nor its elapsed time.
 The name is a plain file name; a trailing .hoi4 is dropped. The UI config then needs
 save_menu, save_name and save_confirm.
--ClockDirectory holds the recorder.exe whose clock command reads the game clock
+-ClockDirectory holds the battleplan-cli.exe whose dev clock command reads the game clock
 (default: this checkout's target/release); it is also passed to smoke.ps1.
 Ordinary recorder candidates require -MetricsTool pointing to a reader built for
 their replay format. Missing or incomplete metrics, failed drains, drops and write
@@ -58,7 +58,7 @@ Supply a separately built ladder.dll and ladder-inject.exe with -LadderDir;
 the DLL's own per-hour timings are folded into the results.
 
 Every screen samples hoi4.exe private bytes and working set once per second
-with the game hour; recorder screens also sample recorder.exe private bytes
+with the game hour; recorder screens also sample battleplan-cli.exe private bytes
 through detach and finalization. Recorder screens record the finalization
 summary: raw encoded, spool and replay bytes per recorded hour, and each
 table's raw encoded bytes and read times (tables.json in the screen directory).
@@ -81,7 +81,7 @@ Requires a frozen collector built with its worker_sampler feature.
 .PARAMETER CaptureRoot
 User-selected output root; defaults to LOCALAPPDATA/BattlePlan/captures.
 .EXAMPLE
-powershell -File tools/bench.ps1 -Plan ./plan.json -GameExe "$(if (Test-Path Env:BATTLEPLAN_GAME_DIR) { $env:BATTLEPLAN_GAME_DIR } else { $env:HOI4_GAME_DIR })/hoi4.exe" -UserDirectory ./profile -Out "$env:LOCALAPPDATA/BattlePlan/captures/bench/run01" -MetricsTool ./metrics.exe -LockOwner $ownerToken
+powershell -File tools/bench.ps1 -Plan ./plan.json -GameExe "$env:BATTLEPLAN_GAME_DIR/hoi4.exe" -UserDirectory ./profile -Out "$env:LOCALAPPDATA/BattlePlan/captures/bench/run01" -MetricsTool ./metrics.exe -LockOwner $ownerToken
 #>
 [CmdletBinding()]
 param(
@@ -220,8 +220,8 @@ function Connect-Game {
     }
     $script:game = $games[0]
     if ($script:game.Path -ine $GameExe) { throw "Running game is not the pinned executable: $($script:game.Path)" }
-    if ($(if (Test-Path Env:BATTLEPLAN_BENCH_AFFINITY) { $env:BATTLEPLAN_BENCH_AFFINITY } else { $env:HOI4_BENCH_AFFINITY })) { $script:game.ProcessorAffinity = [IntPtr][Convert]::ToInt64($(if (Test-Path Env:BATTLEPLAN_BENCH_AFFINITY) { $env:BATTLEPLAN_BENCH_AFFINITY } else { $env:HOI4_BENCH_AFFINITY }), 16); Log "game affinity $($(if (Test-Path Env:BATTLEPLAN_BENCH_AFFINITY) { $env:BATTLEPLAN_BENCH_AFFINITY } else { $env:HOI4_BENCH_AFFINITY }))" }
-    if ($(if (Test-Path Env:BATTLEPLAN_BENCH_PRIORITY) { $env:BATTLEPLAN_BENCH_PRIORITY } else { $env:HOI4_BENCH_PRIORITY })) { $script:game.PriorityClass = [Diagnostics.ProcessPriorityClass]$(if (Test-Path Env:BATTLEPLAN_BENCH_PRIORITY) { $env:BATTLEPLAN_BENCH_PRIORITY } else { $env:HOI4_BENCH_PRIORITY }); Log "game priority $($(if (Test-Path Env:BATTLEPLAN_BENCH_PRIORITY) { $env:BATTLEPLAN_BENCH_PRIORITY } else { $env:HOI4_BENCH_PRIORITY }))" }
+    if ($env:BATTLEPLAN_BENCH_AFFINITY) { $script:game.ProcessorAffinity = [IntPtr][Convert]::ToInt64($env:BATTLEPLAN_BENCH_AFFINITY, 16); Log "game affinity $($env:BATTLEPLAN_BENCH_AFFINITY)" }
+    if ($env:BATTLEPLAN_BENCH_PRIORITY) { $script:game.PriorityClass = [Diagnostics.ProcessPriorityClass]$env:BATTLEPLAN_BENCH_PRIORITY; Log "game priority $($env:BATTLEPLAN_BENCH_PRIORITY)" }
     $limit = [DateTime]::UtcNow.AddSeconds(300); $r = New-Object Hoi4ProbeInput+Rect
     do {
         $script:game.Refresh(); if ($script:game.HasExited) { throw 'The game exited during startup.' }
@@ -342,7 +342,7 @@ function Get-BuildProcesses { @(Get-Process -Name $buildNames -ErrorAction Silen
 
 $OtherCpuMachineShare = 0.08
 $OtherCpuProcessCores = 1.0
-$OtherCpuExcluded = @('the game', 'recorder', 'Idle', 'System')
+$OtherCpuExcluded = @('the game', 'battleplan-cli', 'battleplan', 'Idle', 'System')
 function Get-OtherCpuSnapshot {
     $snapshot = @{}
     foreach ($process in (Get-Process -ErrorAction SilentlyContinue)) {
@@ -509,15 +509,15 @@ function Start-Candidate($candidate, [string]$runDir) {
     $diagnostic = [bool]($candidate.PSObject.Properties['diagnostic'] -and $candidate.diagnostic)
     if ($diagnostic -and [string]$candidate.name -notlike 'diag-*') { throw 'Diagnostic candidates must be named diag-*.' }
     $frozen = [string]$candidate.frozen
-    $recorderExe = Join-Path $frozen 'recorder.exe'
-    if (-not (Test-Path -LiteralPath $recorderExe) -or -not (Test-Path -LiteralPath (Join-Path $frozen 'collector.dll'))) { throw "Frozen candidate incomplete: $frozen" }
+    $recorderExe = Join-Path $frozen 'battleplan-cli.exe'
+    if (-not (Test-Path -LiteralPath $recorderExe) -or -not (Test-Path -LiteralPath (Join-Path $frozen 'battleplan.exe')) -or -not (Test-Path -LiteralPath (Join-Path $frozen 'collector.dll'))) { throw "Frozen candidate incomplete: $frozen" }
     if (@($script:game.Modules | Where-Object { $_.ModuleName -ieq 'collector.dll' }).Count -ne 0) { throw 'A collector is already loaded; detach it first.' }
     $recording = Join-Path $runDir 'recording'
     $null = New-Item -ItemType Directory -Force -Path $recording
-    $previousSampler = $(if (Test-Path Env:BATTLEPLAN_WORKER_SAMPLER) { $env:BATTLEPLAN_WORKER_SAMPLER } else { $env:HOI4_WORKER_SAMPLER })
+    $previousSampler = $env:BATTLEPLAN_WORKER_SAMPLER
     try {
         if ($WorkerSampler) { $env:BATTLEPLAN_WORKER_SAMPLER = $WorkerSampler }
-        $arguments = @('record', '--once', '--out', ('"' + $recording + '"'), '--user-dir', ('"' + $userPath + '"'))
+        $arguments = @('dev', 'record', '--once', '--confirm', '--out', ('"' + $recording + '"'), '--user-dir', ('"' + $userPath + '"'))
         if ($candidate.PSObject.Properties['capture_mode']) { $arguments += @('--capture-mode', [string]$candidate.capture_mode) }
         if ($candidate.PSObject.Properties['recorder_args']) { $arguments += @($candidate.recorder_args | ForEach-Object { [string]$_ }) }
         $process = Invoke-WithRecorderCache $runDir {
@@ -530,8 +530,8 @@ function Start-Candidate($candidate, [string]$runDir) {
     }
     $null = $process.Handle
     [void]$script:recorders.Add($process)
-    if ($(if (Test-Path Env:BATTLEPLAN_BENCH_AFFINITY) { $env:BATTLEPLAN_BENCH_AFFINITY } else { $env:HOI4_BENCH_AFFINITY })) { try { $process.ProcessorAffinity = [IntPtr][Convert]::ToInt64($(if (Test-Path Env:BATTLEPLAN_BENCH_AFFINITY) { $env:BATTLEPLAN_BENCH_AFFINITY } else { $env:HOI4_BENCH_AFFINITY }), 16) } catch { Log "recorder affinity not set: $($_.Exception.Message)" } }
-    if ($(if (Test-Path Env:BATTLEPLAN_BENCH_PRIORITY) { $env:BATTLEPLAN_BENCH_PRIORITY } else { $env:HOI4_BENCH_PRIORITY })) { try { $process.PriorityClass = [Diagnostics.ProcessPriorityClass]$(if (Test-Path Env:BATTLEPLAN_BENCH_PRIORITY) { $env:BATTLEPLAN_BENCH_PRIORITY } else { $env:HOI4_BENCH_PRIORITY }) } catch { Log "recorder priority not set: $($_.Exception.Message)" } }
+    if ($env:BATTLEPLAN_BENCH_AFFINITY) { try { $process.ProcessorAffinity = [IntPtr][Convert]::ToInt64($env:BATTLEPLAN_BENCH_AFFINITY, 16) } catch { Log "recorder affinity not set: $($_.Exception.Message)" } }
+    if ($env:BATTLEPLAN_BENCH_PRIORITY) { try { $process.PriorityClass = [Diagnostics.ProcessPriorityClass]$env:BATTLEPLAN_BENCH_PRIORITY } catch { Log "recorder priority not set: $($_.Exception.Message)" } }
     $attached = [pscustomobject]@{ process = $process; recording = $recording; status = $null; active = $null; frozen = $frozen; diagnostic = $diagnostic }
     $script:lastDiagnostic = $diagnostic
     try {
@@ -607,9 +607,9 @@ function Update-RecorderPeak($attached) {
 }
 function Begin-Stop($attached, [string]$runDir) {
     if ($attached.PSObject.Properties['detach'] -and $attached.detach) { return }
-    $recorderExe = Join-Path $attached.frozen 'recorder.exe'
+    $recorderExe = Join-Path $attached.frozen 'battleplan-cli.exe'
     $detach = Invoke-WithRecorderCache $runDir {
-        Start-Process -FilePath $recorderExe -ArgumentList @('detach', '--out', ('"' + $attached.recording + '"')) -WorkingDirectory $attached.frozen -WindowStyle Hidden -PassThru `
+        Start-Process -FilePath $recorderExe -ArgumentList @('dev', 'detach', '--out', ('"' + $attached.recording + '"')) -WorkingDirectory $attached.frozen -WindowStyle Hidden -PassThru `
             -RedirectStandardOutput (Join-Path $runDir 'detach.stdout.log') -RedirectStandardError (Join-Path $runDir 'detach.stderr.log')
     }
     $null = $detach.Handle

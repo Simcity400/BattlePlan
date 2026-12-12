@@ -267,6 +267,36 @@ pub fn walk_country_buffer_certified<M: Memory>(
     )
 }
 
+pub use sharing::Witnesses;
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep the country, inputs, output, sharing-roster certificate and chunk-scoped sharing witness cache together."
+)]
+pub fn walk_country_buffer_certified_with_witnesses<M: Memory>(
+    memory: &M,
+    base: usize,
+    countries: &ccountry::Reader<'_, M>,
+    country: engine_native_memory::country_identity::Country,
+    context: Result<Context, &'static str>,
+    inputs: &[research_inputs::Row],
+    output: engine_native_memory::walk::Buffer<'_, Row>,
+    certificate_available: bool,
+    witnesses: &mut Witnesses,
+) -> Outcome {
+    walk_country_buffer_with_roster_and_witnesses(
+        memory,
+        base,
+        countries,
+        country,
+        context,
+        inputs,
+        output,
+        certificate_available && SCRIPTED_SHARING_ROSTER.load(std::sync::atomic::Ordering::Relaxed),
+        witnesses,
+    )
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Keep roster demand separate from the acquired research inputs and caller-owned output."
@@ -280,6 +310,35 @@ fn walk_country_buffer_with_roster<M: Memory>(
     inputs: &[research_inputs::Row],
     output: engine_native_memory::walk::Buffer<'_, Row>,
     record_roster: bool,
+) -> Outcome {
+    let mut witnesses = Witnesses::default();
+    walk_country_buffer_with_roster_and_witnesses(
+        memory,
+        base,
+        countries,
+        country,
+        context,
+        inputs,
+        output,
+        record_roster,
+        &mut witnesses,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper threading chunk-scoped sharing witness cache across countries"
+)]
+fn walk_country_buffer_with_roster_and_witnesses<M: Memory>(
+    memory: &M,
+    base: usize,
+    countries: &ccountry::Reader<'_, M>,
+    country: engine_native_memory::country_identity::Country,
+    context: Result<Context, &'static str>,
+    inputs: &[research_inputs::Row],
+    output: engine_native_memory::walk::Buffer<'_, Row>,
+    record_roster: bool,
+    witnesses: &mut Witnesses,
 ) -> Outcome {
     let active = inputs.iter().any(|r| r.slot.technology_present != 0);
     if !active && !record_roster {
@@ -307,18 +366,20 @@ fn walk_country_buffer_with_roster<M: Memory>(
             return sharing::record_roster(memory, base, status, &mut out);
         }
         let context = context?;
+        let mut speed_operands = None;
         let accumulator = at(country.pointer, engine_native_memory::country_identity::MODIFIER_ACCUMULATOR)?;
-        let (raw, metadata) = modifier(
+        let (raw, metadata) = modifier_cached(
             memory,
             base,
             accumulator,
             crate::modifier_keys::RESEARCH_SPEED_FACTOR,
+            &mut speed_operands,
         )?;
         out.modified(Kind::CountrySpeed, raw, metadata, 0, 0, Text::default())?;
         out.value(Kind::AheadFactor, context.ahead_factor)?;
         out.value(Kind::MinimumSpeed, context.minimum)?;
         out.value(Kind::SharingMaximum, context.sharing_maximum)?;
-        country_sources(memory, base, accumulator, &mut out)?;
+        country_sources(memory, base, accumulator, &mut speed_operands, &mut out)?;
 
         let status = inputs
             .iter()
@@ -347,7 +408,6 @@ fn walk_country_buffer_with_roster<M: Memory>(
             0,
             Text::default(),
         )?;
-        let mut witnesses = sharing::Witnesses::default();
         let mut licenses = None;
         let mut scientist = None;
         let technology_pointers = crate::allocation::advisory(|| {
@@ -532,7 +592,7 @@ fn walk_country_buffer_with_roster<M: Memory>(
                 &mut scientist,
                 &mut out,
             )?;
-            sharing.capture(memory, base, countries, input, &mut witnesses, &mut out)?;
+            sharing.capture(memory, base, countries, input, witnesses, &mut out)?;
         }
         Ok(())
     })();
@@ -546,38 +606,78 @@ fn walk_country_buffer_with_roster<M: Memory>(
     }
 }
 
+const CHILD_MOD_FIELDS: [engine_native_memory::memory::RecordField; 2] = [
+    engine_native_memory::memory::RecordField {
+        source_offset: 0x10,
+        destination_offset: 0,
+        len: 16,
+    },
+    engine_native_memory::memory::RecordField {
+        source_offset: 0x28,
+        destination_offset: 16,
+        len: 16,
+    },
+];
+const CHILD_MOD_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
+    match engine_native_memory::memory::RecordLayout::new(&CHILD_MOD_FIELDS, 32) {
+        Some(layout) => layout,
+        None => unreachable!(),
+    };
+
 fn country_sources(
     memory: &impl Memory,
     base: usize,
     accumulator: usize,
+    speed_operands: &mut Option<engine_native_parts::modifier_definition::Operands>,
     out: &mut Output<'_>,
 ) -> Result<(), &'static str> {
     struct Frame {
         accumulator: usize,
+        entries: Option<Array>,
         children: Array,
         next: u32,
-        bytes: [u8; 64 * 8],
+        page_ptrs: [usize; 64],
+        page_headers: [u8; 64 * 32],
+        page_batched: bool,
     }
-    fn frame(memory: &impl Memory, accumulator: usize) -> Result<Frame, &'static str> {
+    fn frame(
+        memory: &impl Memory,
+        accumulator: usize,
+        entries: Option<Array>,
+        children: Option<Array>,
+    ) -> Result<Frame, &'static str> {
+        let children = match children {
+            Some(children) => children,
+            None => array_at(memory, at(accumulator, 0x18)?, 8)?,
+        };
         Ok(Frame {
             accumulator,
-            children: array_at(memory, at(accumulator, 0x18)?, 8)?,
+            entries,
+            children,
             next: 0,
-            bytes: [0; 64 * 8],
+            page_ptrs: [0; 64],
+            page_headers: [0; 64 * 32],
+            page_batched: false,
         })
     }
     let mut stack =
         crate::allocation::vec(1).map_err(|_| "research source stack allocation failed")?;
-    stack.push(frame(memory, accumulator)?);
+    stack.push(frame(memory, accumulator, None, None)?);
     while let Some(current) = stack.last_mut() {
         if current.children.count == 0 {
             let accumulator = current.accumulator;
+            let pre_entries = current.entries;
             if stack.len() != 1 {
-                let (raw, metadata) = modifier(
+                let entries = match pre_entries {
+                    Some(entries) => entries,
+                    None => array_at(memory, accumulator, 16)?,
+                };
+                let (raw, metadata) = modifier_entries(
                     memory,
                     base,
-                    accumulator,
+                    entries,
                     crate::modifier_keys::RESEARCH_SPEED_FACTOR,
+                    speed_operands,
                 )?;
                 if raw != 0 {
                     out.modified(
@@ -597,31 +697,83 @@ fn country_sources(
             stack.pop();
             continue;
         }
-        let offset = current.next % 64;
+        let offset = (current.next % 64) as usize;
         if offset == 0 {
-            let count = (current.children.count - current.next).min(64);
+            let count = (current.children.count - current.next).min(64) as usize;
+            let mut ptr_bytes = [0_u8; 64 * 8];
             if !read_slice(
                 memory,
                 current
                     .children
                     .element(current.next, 8)
                     .ok_or("research pointer page overflow")?,
-                &mut current.bytes[..count as usize * 8],
+                &mut ptr_bytes[..count * 8],
             ) {
                 return Err("research modifier pointers unreadable");
             }
+            let mut all_valid = true;
+            for i in 0..count {
+                match pointer_from(&ptr_bytes[i * 8..i * 8 + 8]) {
+                    Ok(p) => current.page_ptrs[i] = p,
+                    Err(_) => {
+                        current.page_ptrs[i] = 0;
+                        all_valid = false;
+                    }
+                }
+            }
+            current.page_batched = all_valid
+                && memory.copy_records(
+                    engine_native_memory::memory::RecordSources::Pointers(
+                        &current.page_ptrs[..count],
+                    ),
+                    &CHILD_MOD_LAYOUT,
+                    &mut current.page_headers[..count * 32],
+                ) == count * CHILD_MOD_LAYOUT.field_count();
         }
-        let child = at(
-            pointer_from(&current.bytes[offset as usize * 8..offset as usize * 8 + 8])?,
-            0x10,
-        )?;
+        let raw_ptr = current.page_ptrs[offset];
+        if raw_ptr == 0 {
+            return Err("research modifier pointer null");
+        }
+        let child = at(raw_ptr, 0x10)?;
+        let (child_entries, child_children) = if current.page_batched {
+            let rec = &current.page_headers[offset * 32..(offset + 1) * 32];
+            let entries = Array::from_header(rec[..16].try_into().unwrap(), 16);
+            let children = Array::from_header(rec[16..32].try_into().unwrap(), 8);
+            (entries, children)
+        } else {
+            (None, None)
+        };
         current.next += 1;
         if stack.iter().any(|frame| frame.accumulator == child) {
             return Err("research modifier source cycle");
         }
+        if let (Some(entries), Some(children)) = (child_entries, child_children)
+            && children.count == 0
+        {
+            if entries.count != 0 {
+                let (raw, metadata) = modifier_entries(
+                    memory,
+                    base,
+                    entries,
+                    crate::modifier_keys::RESEARCH_SPEED_FACTOR,
+                    speed_operands,
+                )?;
+                if raw != 0 {
+                    out.modified(
+                        Kind::CountrySource,
+                        raw,
+                        metadata,
+                        0,
+                        0,
+                        text(memory, at(child, 0x48)?)?,
+                    )?;
+                }
+            }
+            continue;
+        }
         crate::allocation::reserve_push_batch(&mut stack, 1)
             .map_err(|_| "research source stack allocation failed")?;
-        stack.push(frame(memory, child)?);
+        stack.push(frame(memory, child, child_entries, child_children)?);
     }
     Ok(())
 }
@@ -632,53 +784,109 @@ fn modifier(
     accumulator: usize,
     key: u32,
 ) -> Result<(i64, Option<engine_native_parts::modifier_definition::Operands>), &'static str> {
+    let mut cache = None;
+    modifier_cached(memory, base, accumulator, key, &mut cache)
+}
+
+fn modifier_cached(
+    memory: &impl Memory,
+    base: usize,
+    accumulator: usize,
+    key: u32,
+    operands_cache: &mut Option<engine_native_parts::modifier_definition::Operands>,
+) -> Result<(i64, Option<engine_native_parts::modifier_definition::Operands>), &'static str> {
     let entries = array_at(memory, accumulator, 16)?;
-    let mut first = 0;
-    let mut count = entries.count;
-    while count != 0 {
-        let half = count / 2;
-        let index = first + half;
-        let found = read::<u32>(
+    modifier_entries(memory, base, entries, key, operands_cache)
+}
+
+fn modifier_entries(
+    memory: &impl Memory,
+    base: usize,
+    entries: Array,
+    key: u32,
+    operands_cache: &mut Option<engine_native_parts::modifier_definition::Operands>,
+) -> Result<(i64, Option<engine_native_parts::modifier_definition::Operands>), &'static str> {
+    if entries.count == 0 {
+        return Ok((0, None));
+    }
+    let mut buf = [0_u8; 16 * 16];
+    let raw = if entries.count <= 16 && read_slice(memory, entries.data, &mut buf[..entries.count as usize * 16]) {
+        let len = entries.count as usize;
+        let mut first = 0;
+        let mut count = len;
+        while count != 0 {
+            let half = count / 2;
+            let index = first + half;
+            let found = u32::from_le_bytes(buf[index * 16..index * 16 + 4].try_into().unwrap());
+            if found < key {
+                first = index + 1;
+                count -= half + 1;
+            } else {
+                count = half;
+            }
+        }
+        if first == len {
+            return Ok((0, None));
+        }
+        let rec = &buf[first * 16..(first + 1) * 16];
+        if u32::from_le_bytes(rec[..4].try_into().unwrap()) != key {
+            return Ok((0, None));
+        }
+        i64_at(rec, 8)
+    } else {
+        let mut first = 0;
+        let mut count = entries.count;
+        while count != 0 {
+            let half = count / 2;
+            let index = first + half;
+            let found = read::<u32>(
+                memory,
+                entries
+                    .element(index, 16)
+                    .ok_or("research modifier search overflow")?,
+            )
+            .ok_or("research modifier key unreadable")?;
+            if found < key {
+                first = index + 1;
+                count -= half + 1;
+            } else {
+                count = half;
+            }
+        }
+        if first == entries.count {
+            return Ok((0, None));
+        }
+        let bytes = read::<[u8; 16]>(
             memory,
             entries
-                .element(index, 16)
+                .element(first, 16)
                 .ok_or("research modifier search overflow")?,
         )
-        .ok_or("research modifier key unreadable")?;
-        if found < key {
-            first = index + 1;
-            count -= half + 1;
-        } else {
-            count = half;
+        .ok_or("research modifier value unreadable")?;
+        if u32::from_le_bytes(bytes[..4].try_into().unwrap()) != key {
+            return Ok((0, None));
         }
-    }
-    if first == entries.count {
-        return Ok((0, None));
-    }
-    let bytes = read::<[u8; 16]>(
-        memory,
-        entries
-            .element(first, 16)
-            .ok_or("research modifier search overflow")?,
-    )
-    .ok_or("research modifier value unreadable")?;
-    if u32::from_le_bytes(bytes[..4].try_into().unwrap()) != key {
-        return Ok((0, None));
-    }
-    let raw = i64_at(&bytes, 8);
-    Ok((
-        raw,
-        Some(engine_native_parts::modifier_definition::operands(memory, base, key)?),
-    ))
+        i64_at(&bytes, 8)
+    };
+    let metadata = match *operands_cache {
+        Some(operands) => operands,
+        None => {
+            let operands = engine_native_parts::modifier_definition::operands(memory, base, key)?;
+            *operands_cache = Some(operands);
+            operands
+        }
+    };
+    Ok((raw, Some(metadata)))
 }
 
 fn licensed(memory: &impl Memory, equipment: Array, licenses: Array) -> Result<bool, &'static str> {
+    let definition = engine_sites::after_strength(engine_native::cequipment_variant::DEFINITION);
     let mut found = false;
     pointer_pages(memory, equipment, |equipment| {
         if !found {
-            pointer_pages(memory, licenses, |license| {
+            pointer_pages(memory, licenses, |variant| {
                 if !found {
-                    found = pointer(memory, at(license, 0x3f0)?)? == equipment;
+                    found = pointer(memory, at(variant, definition)?)? == equipment;
                 }
                 Ok(())
             })?;

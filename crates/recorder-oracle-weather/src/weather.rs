@@ -320,7 +320,7 @@ fn compare_provinces(
         "WeatherProvinces.display_snow, display_mud: census only",
     );
     report.limitation(
-        "the weather manager writer omits the stored day/night array; held clocks require a matched native read witness, and updated clocks are the hour's derivation from content (`recorder derived` compares it with recorded clocks)",
+        "the weather manager writer omits the stored day/night array; held clocks require a matched native read witness, and updated clocks are the hour's derivation from content (`battleplan-cli dev derived` compares it with recorded clocks)",
         "WeatherProvinces.clock: census only",
     );
     report.limitation(

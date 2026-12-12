@@ -249,7 +249,7 @@ fn admit(processor: &mut Processor, campaign: &[u8; 36], load: i64, hour: i32) {
     unsafe { processor.write_prepared(prepared) }.unwrap();
 }
 #[cfg(test)]
-fn replay(store: &Arc<Mutex<Store>>) -> replay::campaign::Replay {
+fn replay(store: &Arc<Mutex<Store>>) -> replay::campaign::recorded::Recorded {
     let segments = store
         .lock()
         .unwrap()
@@ -258,7 +258,7 @@ fn replay(store: &Arc<Mutex<Store>>) -> replay::campaign::Replay {
         .filter(|((campaign, _), _)| campaign == ID)
         .map(|((_, index), bytes)| (*index, recover_prefix(bytes)))
         .collect::<Vec<_>>();
-    replay::campaign::Replay::from_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap()
+    replay::campaign::recorded::Recorded::from_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap()
 }
 /// # Safety
 /// Run only in an isolated fixture process with no live attachment or competing allocation-failure
@@ -549,7 +549,7 @@ fn parent(processor: &mut Processor, branch: BranchId) -> Parentage {
 }
 
 #[cfg(test)]
-fn written_parent(written: &replay::campaign::Replay, branch: BranchId) -> Parentage {
+fn written_parent(written: &replay::campaign::recorded::Recorded, branch: BranchId) -> Parentage {
     let start = written.branches.iter().find(|start| start.id == branch);
     start.unwrap().parent.clone()
 }
@@ -1105,14 +1105,7 @@ fn large_receipt(processor: &mut Processor, hour: i32, bytes: usize) -> Prepared
     unsafe { processor
         .prepare_frame(&campaign_frame(ID, 7, hour)) }
         .unwrap();
-    prepared.event_feed_publication =
-        Some(collector_observers::event_feed_history::Prepared::for_test(
-            replay_data::rows::EventFeedHistoryRow {
-                read_hour: hour,
-                failure: Some(vec![b'x'; bytes]),
-                ..Default::default()
-            },
-        ));
+    prepared.test_deferred_payload = vec![b'x'; bytes];
     prepared
 }
 

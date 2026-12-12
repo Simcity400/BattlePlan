@@ -232,7 +232,7 @@ impl Captured {
             stores.is_none() && cfg!(any(test, feature = "test-support"));
         let full = force_full || stores.is_none();
         self.states.reset_hooked(hour, full);
-        self.scheduled.reset(hour, full);
+        self.scheduled.reset_hooked(hour, full);
         self.countries.reset_hooked(hour, full);
         if !should_walk(TABLES[0], hour, force_full) {
             self.outcomes = [Outcome::Unavailable {
@@ -251,12 +251,8 @@ impl Captured {
             let states = scan_census.is_ok();
             for &state in &self.census {
                 let origin = stores.states.held(state);
-                self.scheduled.scan_drifting(
-                    stores.states,
-                    state,
-                    Some(origin.unwrap_or(0)),
-                    origin == Some(1),
-                );
+                self.scheduled
+                    .scan(stores.states, state, Some(origin.unwrap_or(0)));
             }
             stores.states.finish_scan();
             self.scheduled.finish_pass(stores.states, states);

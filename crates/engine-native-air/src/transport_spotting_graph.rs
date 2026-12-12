@@ -88,7 +88,7 @@ fn mission_stats(memory: &impl Memory, wing: usize, kind: u32) -> Fact<usize> {
         return Err("transport original air current mission is not one positive bit");
     }
     let collection = wing
-        .checked_add(0x968)
+        .checked_add(engine_sites::after_strength(crate::cair_wing::MISSION_STATS))
         .ok_or("transport air stat collection overflow")?;
     let index: i8 = word(memory, collection, 0x18 + kind.trailing_zeros() as usize)?;
     if index == -1 {
@@ -97,8 +97,8 @@ fn mission_stats(memory: &impl Memory, wing: usize, kind: u32) -> Fact<usize> {
             .ok_or("transport default air stat address overflow");
     }
     let index = u32::try_from(index).map_err(|_| "transport air mission stat index is negative")?;
-    engine_native_memory::cpdx_array::Array::read(memory, collection, 0x270)
-        .and_then(|array| array.element(index, 0x270))
+    engine_native_memory::cpdx_array::Array::read(memory, collection, crate::cair_wing::mission_stat_stride())
+        .and_then(|array| array.element(index, crate::cair_wing::mission_stat_stride()))
         .ok_or("transport original air mission stat index/header refused")
 }
 

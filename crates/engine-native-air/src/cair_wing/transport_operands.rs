@@ -141,9 +141,11 @@ fn memo<T: Copy>(
 
 pub struct Pass<'a> {
     base: usize,
+    raid_vtable: Option<usize>,
     capacity: usize,
     scratch: &'a mut Scratch,
     database: Option<Result<definition::Database, &'static str>>,
+    defs: Vec<(usize, Pool)>,
     resolver: engine_native_parts::creference_registry::ScopedResolver,
     counts: [usize; 3],
     exhausted: bool,
@@ -157,9 +159,11 @@ impl<'a> Pass<'a> {
         }
         Self {
             base,
+            raid_vtable: engine_sites::at(base, crate::craid_instance::VTABLE_RVA),
             capacity,
             scratch,
             database: None,
+            defs: Vec::new(),
             resolver: engine_native_parts::creference_registry::ScopedResolver::new(base),
             counts: [0; 3],
             exhausted: false,
@@ -209,6 +213,18 @@ impl<'a> Pass<'a> {
         pool: usize,
         row: &mut super::Row,
     ) -> Option<usize> {
+        self.capture_prefetched(memory, wing, pool, None, None, row)
+    }
+
+    pub fn capture_prefetched(
+        &mut self,
+        memory: &impl Memory,
+        wing: usize,
+        pool: usize,
+        pool_definition: Option<usize>,
+        raid_reference_raw: Option<u64>,
+        row: &mut super::Row,
+    ) -> Option<usize> {
         row.pool_subunit = None;
         row.raid_reference = None;
         if self.exhausted {
@@ -221,7 +237,16 @@ impl<'a> Pass<'a> {
             generation,
             &mut self.counts[0],
             pool as u64,
-            || pool_identity(memory, self.base, pool, &mut self.database),
+            || {
+                pool_identity(
+                    memory,
+                    self.base,
+                    pool,
+                    pool_definition,
+                    &mut self.database,
+                    &mut self.defs,
+                )
+            },
         );
         let Some(pool) = pool else {
             self.capacity_failure();
@@ -245,13 +270,17 @@ impl<'a> Pass<'a> {
             }
             Some(true) => (),
         }
-        let raw = memo(
-            &mut self.scratch.wings,
-            generation,
-            &mut self.counts[1],
-            wing as u64,
-            || field::<u64>(memory, wing, RAID_REFERENCE).ok(),
-        );
+        let raw = if let Some(raw) = raid_reference_raw {
+            Some(Some(raw))
+        } else {
+            memo(
+                &mut self.scratch.wings,
+                generation,
+                &mut self.counts[1],
+                wing as u64,
+                || field::<u64>(memory, wing, engine_sites::after_strength(RAID_REFERENCE)).ok(),
+            )
+        };
         let raw = match raw {
             None => {
                 self.capacity_failure();
@@ -263,6 +292,7 @@ impl<'a> Pass<'a> {
             }
             Some(Some(raw)) => raw,
         };
+        let raid_vtable = self.raid_vtable;
         let resolves = if raw == 0 {
             Some(Some(0))
         } else {
@@ -278,8 +308,7 @@ impl<'a> Pass<'a> {
                         };
                         let identity = field::<[u8; 16]>(memory, pointer, 0)?;
                         if u64::from_le_bytes(identity[..8].try_into().unwrap())
-                            != engine_sites::at(self.base, crate::craid_instance::VTABLE_RVA)
-                                .ok_or("raid module overflow")? as u64
+                            != raid_vtable.ok_or("raid module overflow")? as u64
                             || u64::from_le_bytes(identity[8..].try_into().unwrap()) != raw
                             || raw as u32 != crate::craid_instance::REFERENCE_TYPE_VALUE
                         {
@@ -351,25 +380,55 @@ fn header(memory: &impl Memory, base: usize, pointer: usize) -> Result<(u32, boo
     }
 }
 
+#[cfg(not(test))]
+static DEF_CACHE: std::sync::RwLock<(usize, Vec<(usize, Pool)>)> =
+    std::sync::RwLock::new((0, Vec::new()));
+
 fn pool_identity(
     memory: &impl Memory,
     base: usize,
     pool: usize,
+    prefetched_definition: Option<usize>,
     database: &mut Option<Result<definition::Database, &'static str>>,
+    defs: &mut Vec<(usize, Pool)>,
 ) -> Pool {
+    let pointer = if let Some(pointer) = prefetched_definition {
+        pointer
+    } else {
+        match field::<u64>(memory, pool, cair_wing_pool::DEFINITION)
+            .and_then(|raw| usize::try_from(raw).map_err(|_| "air definition pointer overflow"))
+        {
+            Ok(pointer) => pointer,
+            Err(_) => {
+                return Pool {
+                    index: None,
+                    transport: None,
+                };
+            }
+        }
+    };
+    if let Some(&(_, cached)) = defs.iter().find(|&&(ptr, _)| ptr == pointer) {
+        return cached;
+    }
+    #[cfg(not(test))]
+    if let Ok(global) = DEF_CACHE.read()
+        && global.0 == base
+        && let Some(&(_, cached)) = global.1.iter().find(|&&(ptr, _)| ptr == pointer)
+    {
+        let _ = defs.try_reserve(1).map(|()| defs.push((pointer, cached)));
+        return cached;
+    }
     let identity = (|| {
-        let pointer = usize::try_from(field::<u64>(memory, pool, cair_wing_pool::DEFINITION)?)
-            .map_err(|_| "air definition pointer overflow")?;
         let (token, real) = header(memory, base, pointer)?;
         if !real {
             return Ok((0, None));
         }
         let index_addr = pointer
-            .checked_add(definition::DATABASE_INDEX)
+            .checked_add(engine_sites::after_strength(definition::DATABASE_INDEX))
             .filter(|_| pointer != 0)
             .ok_or("air transport operand unreadable or address overflow")?;
         let flags_addr = pointer
-            .checked_add(definition::AIR_FLAGS)
+            .checked_add(engine_sites::after_strength(definition::AIR_FLAGS))
             .filter(|_| pointer != 0)
             .unwrap_or(0);
         let mut index_bytes = [0_u8; 4];
@@ -393,7 +452,7 @@ fn pool_identity(
         }
         Ok((index as u32, flags))
     })();
-    match identity {
+    let resolved = match identity {
         Ok((index, flags)) => Pool {
             index: Some(index),
             transport: if index == 0 {
@@ -406,11 +465,31 @@ fn pool_identity(
             index: None,
             transport: None,
         },
+    };
+    if defs.len() < 256 && defs.try_reserve(1).is_ok() {
+        defs.push((pointer, resolved));
     }
+    #[cfg(not(test))]
+    if resolved.index.is_some()
+        && resolved.transport.is_some()
+        && let Ok(mut global) = DEF_CACHE.write()
+    {
+        if global.0 != base {
+            global.0 = base;
+            global.1.clear();
+        }
+        if global.1.len() < 256
+            && !global.1.iter().any(|&(ptr, _)| ptr == pointer)
+            && global.1.try_reserve(1).is_ok()
+        {
+            global.1.push((pointer, resolved));
+        }
+    }
+    resolved
 }
 
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(test, feature = "alloc-fault-injection"))]
+#[cfg(test)]
 mod allocation_tests;

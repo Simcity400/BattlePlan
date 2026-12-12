@@ -8,7 +8,7 @@ use content_reader_script::{
 };
 use std::io;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Database {
     pub phases: Vec<Vec<u8>>,
     pub tactics: Vec<Tactic>,
@@ -16,7 +16,7 @@ pub struct Database {
     pub logged: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Tactic {
     pub id: i32,
     pub token: Vec<u8>,
@@ -45,10 +45,15 @@ fn phase_id(phases: &[Vec<u8>], value: &Value) -> i32 {
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Database> {
-    Ok(parse(
-        &layers.read("common/combat_tactics.txt")?,
-        &*layers.key_names()?,
-    ))
+    let cached = layers.retained_product("combat-tactics-v1", 1, &[], |layers| {
+        layers.cached_content("combat", "tactics", 1, |layers| {
+            Ok(parse(
+                &layers.read("common/combat_tactics.txt")?,
+                &*layers.key_names()?,
+            ))
+        })
+    })?;
+    Ok(cached.as_ref().clone())
 }
 
 pub fn parse(bytes: &[u8], names: &KeyNames) -> Database {

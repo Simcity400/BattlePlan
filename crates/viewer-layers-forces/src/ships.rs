@@ -1,6 +1,6 @@
 
 use viewer_layer_core::layers::{Carried, Settling, Dirty, Inputs, Layer, List, Num, Published, Retirement, Text, Upstream, View};
-use viewer_layer_core::playhead_host::{Entry, mirror::{Cell, Mirror, Mirrors}, views::{Recording, self}};
+use viewer_layer_core::playhead_host::{mirror::{Cell, Mirror, Mirrors}, views::{Recording, RowsFrom, self}};
 use playhead::Step;
 use replay_columnar::manifest::Status;
 use viewer_layer_core::playhead_host::timeline::{self, Mark};
@@ -74,7 +74,7 @@ struct Held {
 }
 
 struct Asked {
-    source: Option<(Arc<Entry>, Recording)>,
+    source: Option<(RowsFrom, Recording)>,
     open: bool,
     stop: bool,
     head: Option<Hour>,
@@ -105,6 +105,15 @@ impl Asked {
 
     fn made_at(&self, hour: Hour) -> bool {
         !self.open || (self.rows_at(hour) && self.wanted.is_empty() && self.building.is_empty() && self.answered.as_ref() == Some(&hour))
+    }
+
+    fn declare(&self) {
+        if self.open
+            && self.refused.as_ref().is_none()
+            && let Some(reader) = &self.views
+        {
+            reader.declare_only(&self.tables);
+        }
     }
 }
 
@@ -170,6 +179,7 @@ impl Rosters {
                 asked.decided.clear();
                 asked.answers.clear();
             }
+            asked.declare();
             asked.woken = true;
             drop(asked);
             self.shared.wake.notify_all();
@@ -178,7 +188,7 @@ impl Rosters {
 
     fn applied(&self, hour: Hour) {
         let mut asked = self.shared.lock();
-        let seek = asked.source.as_ref().map(|(entry, _)| entry.playhead().epoch());
+        let seek = asked.source.as_ref().and_then(|(from, _)| from.entry()).map(|entry| entry.playhead().epoch());
         if asked.head == Some(hour) && asked.seek == seek {
             return;
         }
@@ -366,9 +376,9 @@ fn resolve(shared: &Shared, naval: &dyn Naval, maker: timeline::Maker) {
         }
         if reader.is_none() {
             reader = asked.views.clone();
-            if let Some(reader) = &reader {
+            if reader.is_some() {
                 asked.let_go = false;
-                reader.declare_only(&asked.tables);
+                asked.declare();
             }
         }
         let before = reader.as_ref().map(|reader| reader.published());
@@ -467,7 +477,7 @@ fn resolve(shared: &Shared, naval: &dyn Naval, maker: timeline::Maker) {
         }
         if !missed.is_empty() {
             asked.wanted.extend(batch);
-            let absent = asked.source.as_ref().map_or_else(Vec::new, |(entry, _)| viewer_layer_core::rebuilt::absent(entry, &missed));
+            let absent = asked.source.as_ref().map_or_else(Vec::new, |(from, _)| viewer_layer_core::rebuilt::absent_from(from, &missed));
             if !absent.is_empty() {
                 asked.refused.set_if_changed(Some(viewer_layer_core::rebuilt::refusal("the ships' rosters", &absent)));
                 continue;
@@ -568,6 +578,7 @@ pub struct Ships {
     statuses: HashMap<usize, Status>,
     rosters: Rosters,
     reuse: bool,
+    rows: Option<(Hour, u64)>,
     day: Option<i32>,
     frame: u64,
     marked: [usize; 3],
@@ -610,6 +621,7 @@ impl Ships {
             statuses: HashMap::new(),
             rosters,
             reuse: false,
+            rows: None,
             day: None,
             frame: 0,
             marked: [0; 3],
@@ -699,14 +711,15 @@ impl Ships {
         })
     }
 
-    pub fn set_source(&self, entry: Arc<Entry>, recording: Recording) -> io::Result<()> {
+    pub fn set_source(&self, from: impl Into<RowsFrom>, recording: Recording) -> io::Result<()> {
+        let from = from.into();
         let mut asked = self.rosters.shared.lock();
-        if asked.source.as_ref().is_some_and(|(held, _)| Arc::ptr_eq(held, &entry)) {
+        if asked.source.as_ref().is_some_and(|(held, _)| held.same(&from)) {
             return Ok(());
         }
-        let absent = viewer_layer_core::rebuilt::absent(&entry, &asked.tables);
+        let absent = viewer_layer_core::rebuilt::absent_from(&from, &asked.tables);
         asked.refused.set_if_changed((!absent.is_empty()).then(|| viewer_layer_core::rebuilt::refusal("the ships' rosters", &absent)));
-        asked.source = Some((entry, recording));
+        asked.source = Some((from, recording));
         asked.woken = true;
         drop(asked);
         self.rosters.shared.wake.notify_all();
@@ -718,6 +731,7 @@ impl Ships {
         let reader = store.reader("ship_rosters", &[]);
         let mut asked = self.rosters.shared.lock();
         asked.views = Some(Arc::new(reader));
+        asked.declare();
         asked.woken = true;
         drop(asked);
         self.rosters.shared.wake.notify_all();
@@ -784,7 +798,7 @@ impl Ships {
             if let Some(roster) = &self.forces[slot as usize].roster {
                 fresh.forces.resize(fresh.forces.len().max(slot as usize + 1), Held::default());
                 fresh.forces[slot as usize].roster = Some(Arc::clone(roster));
-                let _ = id;
+                fresh.by_id.insert(id, slot);
             }
         }
         Ok(fresh)
@@ -928,11 +942,24 @@ impl Ships {
                 }
             }
         }
-        if !self.reuse {
-            for held in &mut self.forces {
-                (held.roster, held.asked) = (None, false);
+        let kept: HashMap<u64, (Option<Arc<Roster>>, bool)> = match self.reuse {
+            true => self.by_id.iter().map(|(&id, &slot)| (id, (self.forces[slot as usize].roster.clone(), self.forces[slot as usize].asked))).collect(),
+            false => HashMap::new(),
+        };
+        for held in &mut self.forces {
+            (held.roster, held.asked) = (None, false);
+        }
+        match mirrors.get(TableId::TaskForces).filter(|_| !kept.is_empty()) {
+            Some(forces) => {
+                for slot in forces.rows() {
+                    let Some((roster, asked)) = forces.key(slot).and_then(|key| kept.get(&(key as u64))) else { continue };
+                    if self.forces.len() <= slot as usize {
+                        self.forces.resize(slot as usize + 1, Held::default());
+                    }
+                    (self.forces[slot as usize].roster, self.forces[slot as usize].asked) = (roster.clone(), *asked);
+                }
             }
-            self.rosters.forget_all();
+            None => self.rosters.forget_all(),
         }
         self.all_dirty = true;
     }
@@ -1038,6 +1065,7 @@ impl Ships {
     fn settle_dirty(&mut self, mirrors: &Mirrors) {
         self.settle_marked(mirrors);
         self.head = mirrors.get(TableId::TaskForces).and_then(Mirror::head);
+        self.rows = self.head.filter(|_| self.columns.is_some() && self.refused.is_none()).map(|head| (head, mirrors.epoch()));
         let stood = self.product_hour.is_some() || (self.marks() == 0 && self.waiting() == 0);
         if self.columns.is_some() && self.refused.is_none() && stood {
             self.product_hour = self.standing().or(self.product_hour);
@@ -1298,10 +1326,12 @@ impl Layer for Ships {
             return Ok(());
         }
         let marked = self.marked;
+        let rows = mirrors.get(TableId::TaskForces).and_then(Mirror::head).map(|head| (head, mirrors.epoch()));
+        self.reuse |= rows.is_some() && rows == self.rows;
         (self.all_dirty, self.rosters_dirty, self.like_today) = (true, true, false);
         self.refused = Some("composing".into());
         self.settle_dirty(mirrors);
-        self.marked = marked;
+        (self.marked, self.reuse) = (marked, false);
         Ok(())
     }
 
@@ -1341,6 +1371,7 @@ impl Layer for Ships {
     fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
         self.rosters.applied(step.last());
         if step.gap() || self.columns.is_none() {
+            self.rows = None;
             return;
         }
         let columns = self.columns();

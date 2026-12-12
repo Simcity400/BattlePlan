@@ -17,30 +17,73 @@ fn read_with_bindings(
     layers: &ResolvedLayers,
     tooltip_bindings: bool,
 ) -> io::Result<ScriptedTriggers> {
-    let names = layers.key_names()?;
-    let mut triggers = ScriptedTriggers::default();
-    let listed = layers.listed_layer_paths(DIRECTORY.as_bytes())?;
-    read_all_names(&mut triggers, layers)?;
-    for path in content_reader_defines::defines::load_order_paths(
-        DIRECTORY.as_bytes(),
-        b".txt",
-        listed.iter().map(Vec::as_slice),
-    ) {
-        let path = content_reader_layers::script_files::ScriptPath::new(path);
-        triggers.read_bodies(&path.read(layers)?, &path.text(), &names, tooltip_bindings);
-    }
-    Ok(triggers)
+    let name = if tooltip_bindings {
+        "scripted_triggers_desc"
+    } else {
+        "scripted_triggers"
+    };
+    layers.cached_content("combat", name, 1, |layers| {
+        let names = layers.key_names()?;
+        let mut triggers = ScriptedTriggers::default();
+        let listed = layers.listed_layer_paths(DIRECTORY.as_bytes())?;
+        read_all_names(&mut triggers, layers)?;
+        let body_paths: Vec<content_reader_layers::script_files::ScriptPath> =
+            content_reader_defines::defines::load_order_paths(
+                DIRECTORY.as_bytes(),
+                b".txt",
+                listed.iter().map(Vec::as_slice),
+            )
+            .into_iter()
+            .map(content_reader_layers::script_files::ScriptPath::new)
+            .collect();
+        let parsed_bodies: Vec<io::Result<_>> =
+            content_reader_layers::parallel::map(&body_paths, |path| {
+                let bytes = path.read(layers)?;
+                Ok(triggers.parse_bodies(&bytes, &names))
+            });
+        for (path, read) in body_paths.iter().zip(parsed_bodies) {
+            triggers.apply_bodies(&path.text(), read?, tooltip_bindings);
+        }
+        Ok(triggers)
+    })
 }
 
 fn read_all_names(triggers: &mut ScriptedTriggers, layers: &ResolvedLayers) -> io::Result<()> {
-    for path in content_reader_layers::script_files::paths(layers, DIRECTORY, Some(".txt"))? {
-        triggers.read_names(&path.read(layers)?, &path.text());
+    let paths = content_reader_layers::script_files::paths(layers, DIRECTORY, Some(".txt"))?;
+    let parsed: Vec<io::Result<_>> = content_reader_layers::parallel::map(&paths, |path| {
+        let bytes = path.read(layers)?;
+        Ok(ScriptedTriggers::parse_names(&bytes))
+    });
+    for (path, read) in paths.iter().zip(parsed) {
+        triggers.apply_names(&path.text(), &read?);
     }
     Ok(())
 }
 
 pub fn names(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
-    let mut triggers = ScriptedTriggers::default();
-    read_all_names(&mut triggers, layers)?;
-    Ok(triggers.templates.into_keys().collect())
+    let paths = content_reader_layers::script_files::paths(layers, DIRECTORY, Some(".txt"))?;
+    let per_file: Vec<io::Result<Vec<Vec<u8>>>> =
+        content_reader_layers::parallel::map(&paths, |path| {
+            let bytes = path.read(layers)?;
+            let read = content_reader_script::native::read(
+                &bytes,
+                content_reader_script::native::Mode::KeepMark,
+                content_reader_script::native::Top::File(()),
+                None,
+                &mut |(), _| content_reader_script::native::Shape::SkipIfOpen,
+            );
+            Ok(read
+                .items
+                .iter()
+                .map(|item| {
+                    content_reader_parser::parser::c_string(item.key.as_deref().unwrap_or_default())
+                        .to_ascii_lowercase()
+                })
+                .collect())
+        });
+    let mut out = BTreeSet::new();
+    for found in per_file {
+        out.extend(found?);
+    }
+    Ok(out)
 }

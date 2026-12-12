@@ -9,9 +9,10 @@ use std::{
     io::{self, BufRead, Write},
 };
 
-pub(crate) const USAGE: &str = "recorder clock --pid <game process id>
+pub(crate) const USAGE: &str = "battleplan-cli dev clock --pid <game process id>
   Reads the game's clock read-only and prints JSON lines: {\"ready\":true,\"withheld\":{..}} once,
   then {\"clock\":{..}|null,\"withheld\":{..}} for each line read on stdin, until stdin ends.
+  Each line also carries state_transfer_done: false while the game saves or loads.
   A field this build withholds is left out of clock and named in withheld with its reason;
   a withheld clock prints {\"ready\":false,\"withheld\":{\"clock\":..}} and fails.";
 
@@ -127,7 +128,12 @@ pub(crate) fn command(args: Vec<OsString>) -> Result<(), String> {
     emit(ready_line(Ok(&withheld)))?;
     for line in io::stdin().lock().lines() {
         line.map_err(|e| e.to_string())?;
-        emit(sample_line(probe.clock(presentation).as_ref(), &withheld))?;
+        let mut line = sample_line(probe.clock(presentation).as_ref(), &withheld);
+        match probe.state_transfer_done() {
+            Ok(done) => line["state_transfer_done"] = done.into(),
+            Err(reason) => line["withheld"]["state_transfer_done"] = reason.into(),
+        }
+        emit(line)?;
     }
     Ok(())
 }
@@ -287,7 +293,11 @@ mod tests {
                 .values()
                 .all(|why| why == reason)
         );
-        let clock = "the loaded campaign is withheld on this unrecognised game build: struct layouts withheld: changed";
+        let clock = "the loaded campaign is withheld: struct layouts withheld: changed";
+        assert!(probe_withheld(clock));
+        assert!(probe_withheld(
+            "the loaded campaign is withheld on this unrecognised game build: struct layouts withheld: changed"
+        ));
         assert_eq!(
             ready_line(Err(clock)),
             json!({ "ready": false, "withheld": { "clock": clock } })

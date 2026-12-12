@@ -1,35 +1,33 @@
-
-use super::{Need, Recording, Store};
+use super::Recording;
 #[cfg(test)]
-use super::{Pace, apart::Apart};
+use super::{Need, Pace, Store, apart::Apart};
 pub use crate::playhead_host::open;
+use crate::playhead_host::units::Units;
+#[cfg(test)]
 use crate::{
     layers::{Carried, Inputs, Layer, Settling, View},
     playhead_host::{
         MapSide,
         mirror::{Mirror, Mirrors},
-        units::Units,
     },
 };
 use playhead::{
-    Settings, Step, Timeline,
+    Settings, Timeline,
     pages::{Pages, Run},
 };
+#[cfg(test)]
+use playhead::Step;
 use replay_columnar::{
     manifest::Status,
     state::{Cell, Kind},
     store::{Store as ColumnarStore, Value},
     unit::{BLOCK, BlockPage, Encoder, PartSink, Settings as Writing, reader::Extents},
 };
-use replay_data::{
-    Hour,
-    rows::{Field, List, TableId, TableRows},
-};
+use replay_data::rows::{Field, List, TableId, TableRows};
 #[cfg(test)]
-use replay_data::{rows::tables, scope::CaptureMode};
-use replay_frame::frame::TableView;
+use replay_data::{Hour, rows::tables, scope::CaptureMode};
 #[cfg(test)]
-use replay_frame::frame::SharedView;
+use replay_frame::frame::{SharedView, TableView};
 #[cfg(test)]
 use std::collections::BTreeSet;
 use std::{io, sync::Arc, time::Duration};
@@ -353,14 +351,19 @@ fn a_table_the_recording_holds_nothing_of_comes_as_not_recorded_and_withholds_no
     assert!(reader.arriving().is_empty(), "nothing it declared is still awaited: {:?}", reader.arriving());
 }
 
+#[cfg(test)]
 const DRAWN: TableId = TableId::Countries;
 
+#[cfg(test)]
 const MADE: TableId = TableId::LandCombats;
 
+#[cfg(test)]
 const KEYED: TableId = TableId::CountryLinks;
 
+#[cfg(test)]
 const LEARNED: TableId = TableId::HumanControllers;
 
+#[cfg(test)]
 struct Maker {
     reader: Option<super::Reader>,
     composes: u32,
@@ -368,12 +371,14 @@ struct Maker {
     learn: bool,
 }
 
+#[cfg(test)]
 impl Maker {
     fn new() -> Self {
         Self { reader: None, composes: 0, seen: Vec::new(), learn: false }
     }
 }
 
+#[cfg(test)]
 impl Layer for Maker {
     fn name(&self) -> &'static str {
         "maker"
@@ -431,19 +436,23 @@ impl Layer for Maker {
     }
 }
 
+#[cfg(test)]
 fn at_hour(side: &MapSide, hour: Hour) -> bool {
     let _ = hour;
     side.parts().is_some() && maker(side).seen.last().is_some_and(|&(applied, frame)| matches!((applied, frame), (Some(applied), Some((_, hour, _))) if hour == applied))
 }
 
+#[cfg(test)]
 fn maker(side: &MapSide) -> &Maker {
     side.parts().unwrap().1[0].any().downcast_ref::<Maker>().unwrap()
 }
 
+#[cfg(test)]
 fn answered(side: &MapSide) -> Vec<(Hour, (u64, Hour, usize))> {
     maker(side).seen.iter().filter_map(|&(applied, frame)| applied.zip(frame)).collect()
 }
 
+#[cfg(test)]
 fn until(side: &mut MapSide, hour: Hour) {
     for _ in 0..200_000u64 {
         let head = side.entry().playhead().newest().unwrap_or(0);
@@ -458,6 +467,7 @@ fn until(side: &mut MapSide, hour: Hour) {
     panic!("the map side never applied hour {hour} with its maker at that hour");
 }
 
+#[cfg(test)]
 fn side_of(name: &str, hours: u32) -> (Arc<crate::playhead_host::Entry>, MapSide) {
     let entry = open(record(name, hours), hourly_steps()).unwrap();
     let mut side = MapSide::new(Arc::clone(&entry), vec![Box::new(Maker::new())], View::default()).unwrap();
@@ -618,6 +628,7 @@ fn keyed_refresh_waits_for_the_rows_and_change_marks_of_an_active_post() {
     }
 }
 
+#[cfg(test)]
 fn learned_at(side: &MapSide) -> Option<(Hour, usize)> {
     let frame = maker(side).reader.as_ref().and_then(super::Reader::frame)?;
     if frame.tables[LEARNED.index()].is_not_declared() {
@@ -629,6 +640,7 @@ fn learned_at(side: &MapSide) -> Option<(Hour, usize)> {
     }
 }
 
+#[cfg(test)]
 fn until_learned(side: &mut MapSide, head: Option<Hour>, why: &str) -> (Hour, usize) {
     for _ in 0..200_000u64 {
         let at = head.unwrap_or_else(|| side.entry().playhead().newest().unwrap_or(0));
@@ -696,20 +708,37 @@ fn a_typed_view_spare_keeps_only_the_next_patch_candidate() {
     lane.seek(0).unwrap();
     let mirror = Mirror::rebuild(&lane, &columns);
     let make = || SharedView::from(super::view::make(COUNTRIES, &mirror, (&entry.kinds()[COUNTRIES.index()], super::view::EVERY), false, &mut Vec::new()).0);
-    let (first, second) = (make(), make());
+    let mut kept = Vec::new();
     let mut made = super::Columns::new();
+    let first = make();
     let TableView::Complete(rows) = first.held() else { panic!("expected recorded countries") };
     made.rows = rows.len();
     made.keep(first.clone(), &[]);
-    made.keep(second.clone(), &[]);
+    for _ in 0..super::FRAMES_KEPT {
+        let next = make();
+        made.keep(next.clone(), &[]);
+        kept.push(next);
+    }
 
-    assert!(!first.is_shared(), "the first snapshot can drop when its last reader lets go");
-    assert!(second.is_shared(), "the predecessor can still supply the next patch");
+    assert!(!first.is_shared(), "snapshots evicted past FRAMES_KEPT drop when their last reader lets go");
+    assert!(kept.iter().all(SharedView::is_shared), "recent predecessors stay available to supply the next patch");
 
-    made.built = Some((made.stamp, make()));
+    let reusable = kept.remove(0);
+    drop(reusable);
+    let current = make();
+    let held_current = current.clone();
+    let mut touched = super::Touched::default();
+    touched.key(9);
+    made.built = Some((made.stamp, current));
+    made.touched = Ok(touched);
+    let mut report = super::Made::default();
+    made.make(COUNTRIES.index(), super::view::EVERY, (&mirror, &entry.kinds()[COUNTRIES.index()], false), &mut Vec::new(), &mut report);
+    assert!(matches!(report.builds.as_slice(), [(_, _, _, super::Make::InPlace, _)]), "an unshared spare is patched in place instead of copying");
+    drop(held_current);
+
     made.touched = Ok(super::Touched::default());
     made.make(COUNTRIES.index(), super::view::EVERY, (&mirror, &entry.kinds()[COUNTRIES.index()], false), &mut Vec::new(), &mut super::Made::default());
-    assert!(!second.is_shared(), "a step that reuses the current view releases the spare");
+    assert!(kept.iter().all(|view| !view.is_shared()), "a step that reuses the current view releases every spare");
 }
 
 #[test]
@@ -1001,4 +1030,28 @@ fn an_exact_selection_carries_changed_values_even_when_the_selected_keys_expand(
     let rows = frame.complete::<tables::ScriptVariableValues>().unwrap();
     assert_eq!(rows.iter().map(|row| row.value_raw).collect::<Vec<_>>(), vec![-19, 4]);
     assert_eq!(told.get(&table), Some(&None));
+}
+
+#[test]
+fn a_stepped_reader_that_meets_a_held_ring_waits_for_it_and_stands_at_the_hour_it_asked() {
+    let entry = open(record("stepped behind a held ring", 8), hourly_steps()).unwrap();
+    let mut stepped = super::Stepped::new(&entry, &[COUNTRIES]).unwrap();
+    let driver = entry.playhead().declare(vec![playhead::Declared { table: COUNTRIES.index(), columns: vec![0], keyed: true, passing: false, hourly: false }], None).unwrap();
+    let driver = entry.playhead().consumer(driver);
+    entry.playhead().seek(0);
+    driver.advance_blocking(3);
+    entry.playhead().wait_newest(3).unwrap();
+    let epoch = stepped.epoch();
+    let held = entry.playhead().hold_ring();
+    let (sent, taken) = std::sync::mpsc::channel();
+    let taking = std::thread::spawn(move || {
+        sent.send(stepped.take_through(3, epoch)).unwrap();
+        stepped
+    });
+    let early = taken.recv_timeout(Duration::from_millis(200));
+    drop(held);
+    let reached = early.or_else(|_| taken.recv_timeout(LIMIT)).unwrap();
+    let mut stepped = taking.join().unwrap();
+    assert_eq!(reached, Some(3), "a slow reader's take waits for the ring and stands at the hour it asked, never short of it");
+    assert!(stepped.frame(RECORDING.branch, 3).is_some(), "a frame of that hour");
 }

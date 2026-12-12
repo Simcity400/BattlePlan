@@ -1,11 +1,19 @@
 import argparse
 from bisect import bisect_right
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
+
+_TOOLS = str(Path(__file__).resolve().parent)
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+import check_support
 
 try:
     from tree_sitter import Query, QueryCursor
@@ -14,21 +22,23 @@ except ModuleNotFoundError as error:
     sys.exit(f"{error}. Install the comment lint with python -m pip install -r tools/comment-lint-requirements.txt")
 
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_DIGEST = check_support.script_digest(__file__)
+_THREAD_PARSERS = threading.local()
 LANGUAGES = {
     ".asm": "asm", ".s": "asm", ".c": "c", ".h": "c", ".cpp": "cpp", ".hpp": "cpp",
     ".css": "css", ".htm": "html", ".html": "html", ".svg": "html", ".js": "javascript",
-    ".cjs": "javascript", ".mjs": "javascript", ".jsx": "javascript", ".json": "json",
+    ".cjs": "javascript", ".mjs": "javascript", ".json": "json",
     ".jsonc": "json", ".nsh": "nsis", ".nsi": "nsis", ".ps1": "powershell", ".psm1": "powershell",
     ".py": "python", ".pyi": "python", ".rs": "rust", ".sh": "bash", ".bash": "bash",
-    ".toml": "toml", ".ts": "typescript", ".mts": "typescript", ".cts": "typescript",
-    ".tsx": "tsx", ".wgsl": "wgsl", ".yaml": "yaml", ".yml": "yaml",
+    ".toml": "toml", ".wgsl": "wgsl", ".yaml": "yaml", ".yml": "yaml",
     ".gitignore": "hash", ".gitattributes": "hash", ".allow": "hash",
 }
 GENERATED = {
-    "Cargo.lock", "package-lock.json", "fuzz/Cargo.lock",
-    "crates/engine-sites/src/generated.rs", "ui/src/generated/dashboard.ts",
+    "Cargo.lock",
+    "crates/engine-sites/src/generated.rs", "crates/scene-style/src/generated.rs",
     "crates/engine-executable/src/executable_tables/registries/pinned.rs",
-    "crates/test-unify/Cargo.toml", "crates/test-unify/build.rs", "crates/test-unify/src/lib.rs",
+    "crates/test-unify/Cargo.toml", "crates/test-unify/src/lib.rs",
+    "crates/test-unify/host-windows/Cargo.toml", "crates/test-unify/host-linux/Cargo.toml",
 }
 CARGO_GENERATED = frozenset({
     b"# Begin generated declarations (tools/check-feature-unification.py --fix; do not edit).",
@@ -42,8 +52,6 @@ COMMENT_NODES = {
     "rust": "(line_comment) @comment (block_comment) @comment",
     "wgsl": "(line_comment) @comment (block_comment) @comment",
     "javascript": "(comment) @comment (html_comment) @comment",
-    "typescript": "(comment) @comment (html_comment) @comment",
-    "tsx": "(comment) @comment (html_comment) @comment",
 }
 HASH_COMMENT = re.compile(rb"^[ \t]*(#[^\r\n]*)", re.MULTILINE)
 NSIS_TOKEN = re.compile(rb'''"(?:\$\\.|[^"\r\n])*"|'(?:\$\\.|[^'\r\n])*'|`(?:\$\\.|[^`\r\n])*`|(/\*[\s\S]*?\*/|[;#][^\r\n]*)''')
@@ -59,9 +67,16 @@ def language_of(name):
     return LANGUAGES.get(path.suffix.lower() or path.name)
 
 
-@cache
 def parser_for(language):
-    return get_parser(language)
+    parsers = getattr(_THREAD_PARSERS, "parsers", None)
+    if parsers is None:
+        parsers = {}
+        _THREAD_PARSERS.parsers = parsers
+    parser = parsers.get(language)
+    if parser is None:
+        parser = get_parser(language)
+        parsers[language] = parser
+    return parser
 
 
 @cache
@@ -73,12 +88,20 @@ def captures(language, pattern, root, name):
     return QueryCursor(query_for(language, pattern)).captures(root).get(name, ())
 
 
-def comment_spans(language, source, workflow=False):
-    if language in ("hash", "nsis"):
-        pattern = HASH_COMMENT if language == "hash" else NSIS_TOKEN
-        return [match.span(1) for match in pattern.finditer(source) if match[1] is not None]
+def has_possible_comment(language, source):
+    """Cheap byte check that rejects files syntactically unable to contain a comment."""
+    if language in ("rust", "c", "cpp", "wgsl", "json"):
+        return b"//" in source or b"/*" in source
+    if language == "javascript":
+        return b"//" in source or b"/*" in source or b"<!--" in source or b"-->" in source or b"#!" in source
+    if language in ("python", "toml", "yaml", "bash", "hash", "powershell"):
+        return b"#" in source
+    if language == "css":
+        return b"/*" in source or b"//" in source
+    return True
 
-    root = parser_for(language).parse(source).root_node
+
+def _comment_spans_from_root(language, source, root, workflow=False):
     spans = [(node.start_byte, node.end_byte) for node in captures(
         language, COMMENT_NODES.get(language, "(comment) @comment"), root, "comment",
     )]
@@ -94,6 +117,17 @@ def comment_spans(language, source, workflow=False):
     if workflow:
         spans.extend(workflow_comments(root, source))
     return sorted(spans)
+
+
+def comment_spans(language, source, workflow=False):
+    if not has_possible_comment(language, source):
+        return []
+    if language in ("hash", "nsis"):
+        pattern = HASH_COMMENT if language == "hash" else NSIS_TOKEN
+        return [match.span(1) for match in pattern.finditer(source) if match[1] is not None]
+
+    root = parser_for(language).parse(source).root_node
+    return _comment_spans_from_root(language, source, root, workflow=workflow)
 
 
 def yaml_value(mapping, key):
@@ -170,7 +204,7 @@ def exempt(name, start, comment, source=b""):
         if name.endswith(".rs"):
             return True
         following = source[start + len(comment):].lstrip(b"\r\n").split(b"\n", 1)[0]
-        return bool(re.search(r"\.test\.[cm]?[jt]sx?$", name)) and b"test.skip(" in following
+        return bool(re.search(r"\.test\.[cm]?js$", name)) and b"test.skip(" in following
     if name.startswith(".github/workflows/") and re.fullmatch(rb"# v\d+(?:\.\d+)*", comment):
         line = source[source.rfind(b"\n", 0, start) + 1:start]
         return bool(re.fullmatch(rb"\s*(?:- )?uses: [\w.-]+/[\w./-]+@[0-9a-f]{40}\s+", line))
@@ -445,7 +479,7 @@ def safety_heading(run):
     return False
 
 
-def safety_contracts(source):
+def safety_contracts(source, root=None):
     """Comment spans exempt as safety contracts: a `// SAFETY:` run directly before code that
     contains an `unsafe` block, keyword or impl, and a `///` run with a `# Safety` heading directly
     on an unsafe function, trait or impl."""
@@ -454,7 +488,9 @@ def safety_contracts(source):
     plain = lambda node: node.type == "line_comment" and not node.text.startswith((b"///", b"//!"))
     outer = lambda node: node.type == "line_comment" and node.text.startswith(b"///") and not node.text.startswith(b"////")
     exempt_spans = set()
-    for node in captures("rust", "(line_comment) @comment", parser_for("rust").parse(source).root_node, "comment"):
+    if root is None:
+        root = parser_for("rust").parse(source).root_node
+    for node in captures("rust", "(line_comment) @comment", root, "comment"):
         previous = node.prev_sibling
         if plain(node) and SAFETY_COMMENT.match(node.text):
             if source[source.rfind(b"\n", 0, node.start_byte) + 1:node.start_byte].strip():
@@ -470,18 +506,36 @@ def safety_contracts(source):
     return exempt_spans
 
 
+def _raw_comment_spans(language, source, workflow=False):
+    if not has_possible_comment(language, source):
+        return []
+    if language in ("hash", "nsis"):
+        pattern = HASH_COMMENT if language == "hash" else NSIS_TOKEN
+        return [match.span(1) for match in pattern.finditer(source) if match[1] is not None]
+    root = parser_for(language).parse(source).root_node
+    spans = _comment_spans_from_root(language, source, root, workflow=workflow)
+    if language == "rust" and spans and (b"SAFETY" in source or b"Safety" in source):
+        contracts = safety_contracts(source, root=root)
+        if contracts:
+            spans = [span for span in spans if span not in contracts]
+    return spans
+
+
 def comments(name, source):
     language = language_of(name)
     if language is None:
         return []
-    spans = comment_spans(language, source, workflow=name.startswith(".github/workflows/") and language == "yaml")
-    contracts = safety_contracts(source) if language == "rust" else set()
-    return [(a, b) for a, b in spans if (a, b) not in contracts and not exempt(name, a, source[a:b], source)]
+    workflow = name.startswith(".github/workflows/") and language == "yaml"
+    spans = _raw_comment_spans(language, source, workflow=workflow)
+    return [(a, b) for a, b in spans if not exempt(name, a, source[a:b], source)]
 
 
 def added_comments(name, before, after, old_name=None):
+    after_spans = comments(name, after)
+    if not after_spans:
+        return
     previous = Counter(before[a:b] for a, b in comments(old_name or name, before))
-    for start, end in comments(name, after):
+    for start, end in after_spans:
         body = after[start:end]
         if previous[body]:
             previous[body] -= 1
@@ -498,6 +552,15 @@ def paths(*args):
 
 
 def changes(base):
+    snapshot = check_support.load_ci_snapshot(ROOT)
+    if snapshot and snapshot.get("ratchet_base") == base and "name_status_M" in snapshot:
+        changed = {}
+        for status, old, name in snapshot["name_status_M"]:
+            if status[0] in "ACMRT":
+                changed[name] = old if status[0] in "MRT" and language_of(old) else None
+        for name in snapshot.get("untracked", ()):
+            changed.setdefault(name, None)
+        return sorted(changed.items())
     fields = iter(paths("diff", "--name-status", "-z", "-M", "--diff-filter=ACMRT", base, "--"))
     changed = {}
     for status in filter(None, fields):
@@ -513,15 +576,78 @@ def read_source(name):
     return (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
 
 
+def _extract_spans_cached(entries, cache_store):
+    """Resolve non-exempt comment spans for `[(key, name, source), ...]` using the content cache."""
+    results = {}
+    by_ns = defaultdict(list)
+    for key, name, source in entries:
+        language = language_of(name)
+        if language is None or not has_possible_comment(language, source):
+            results[key] = []
+            continue
+        workflow = name.startswith(".github/workflows/") and language == "yaml"
+        digest = check_support.content_digest(source)
+        ns = f"comments:{SCRIPT_DIGEST}:{language}:{int(workflow)}"
+        by_ns[(ns, language, workflow)].append((key, name, source, digest))
+    for (ns, language, workflow), items in by_ns.items():
+        cached = cache_store.get_many(ns, [item[3] for item in items])
+        misses = {}
+        for _, _, source, digest in items:
+            if digest not in cached and digest not in misses:
+                misses[digest] = source
+        if misses:
+            miss_list = list(misses.items())
+            if len(miss_list) >= 4:
+                workers = max(1, min(len(miss_list), os.cpu_count() or 1))
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    computed = list(pool.map(
+                        lambda pair: (pair[0], _raw_comment_spans(language, pair[1], workflow=workflow)),
+                        miss_list,
+                    ))
+            else:
+                computed = [(d, _raw_comment_spans(language, s, workflow=workflow)) for d, s in miss_list]
+            new_entries = {d: [[a, b] for a, b in spans] for d, spans in computed}
+            cache_store.put_many(ns, new_entries)
+            cached.update(new_entries)
+        for key, name, source, digest in items:
+            raw = cached.get(digest, ())
+            results[key] = [(a, b) for a, b in raw if not exempt(name, a, source[a:b], source)]
+    return results
+
+
 def check(base):
     failed = False
-    for name, old in changes(base):
-        if not language_of(name):
+    eligible = [(name, old) for name, old in changes(base) if language_of(name)]
+    after_sources = {name: read_source(name) for name, _ in eligible}
+    with check_support.CheckCache(ROOT) as cache_store:
+        after_spans = _extract_spans_cached([(name, name, after_sources[name]) for name, _ in eligible], cache_store)
+        need_before = [(name, old) for name, old in eligible if after_spans.get(name) and old is not None]
+        before_sources = {}
+        before_spans = {}
+        if need_before:
+            blobs = check_support.git_cat_batch(ROOT, [f"{base}:{old}" for _, old in need_before])
+            before_entries = []
+            for name, old in need_before:
+                raw = blobs.get(f"{base}:{old}")
+                src = raw.replace(b"\r\n", b"\n") if raw is not None else b""
+                before_sources[name] = src
+                before_entries.append((name, old, src))
+            before_spans = _extract_spans_cached(before_entries, cache_store)
+    for name, old in eligible:
+        spans = after_spans.get(name)
+        if not spans:
             continue
-        before = git("show", f"{base}:{old}").replace(b"\r\n", b"\n") if old is not None else b""
-        for line in added_comments(name, before, read_source(name), old):
-            print(f"{name}:{line}: new comment. Remove it or record the decision in docs/adr/.")
-            failed = True
+        after = after_sources[name]
+        before = before_sources.get(name, b"")
+        previous = Counter(before[a:b] for a, b in before_spans.get(name, ()))
+        for start, end in spans:
+            body = after[start:end]
+            if previous[body]:
+                previous[body] -= 1
+            else:
+                line = after.count(b"\n", 0, start) + 1
+                print(f"{name}:{line}: new comment. Remove it or record the decision in docs/adr/.")
+                failed = True
     return int(failed)
 
 

@@ -57,6 +57,16 @@ impl Capacities {
     }
 }
 
+struct SharedMioCache {
+    game_state: usize,
+    details: Vec<native::details::Row>,
+    policies: Vec<native::details::CountryPolicies>,
+    held: Vec<MioHeld>,
+    held_policies: Vec<PolicyHeld>,
+}
+
+static SHARED_MIO_CACHE: std::sync::Mutex<Option<SharedMioCache>> = std::sync::Mutex::new(None);
+
 pub struct Captured {
     organisations: CaptureRows<native::Row>,
     history: CaptureRows<native::HistoryRow>,
@@ -66,6 +76,7 @@ pub struct Captured {
     held: Vec<MioHeld>,
     held_policies: Vec<PolicyHeld>,
     holds_complete: bool,
+    last_game_state: usize,
     nested_bytes: usize,
     bytes: Arena<u8>,
     daily_released: bool,
@@ -103,6 +114,7 @@ impl Captured {
             held: Vec::new(),
             held_policies: Vec::new(),
             holds_complete: false,
+            last_game_state: 0,
             nested_bytes: 0,
             bytes: Arena::new(capacity.bytes),
             daily_released: false,
@@ -137,6 +149,17 @@ impl Captured {
         self.last_capacity.bytes = self.last_capacity.bytes.max(self.bytes.first.len());
         self.organisations.release();
         self.history.release();
+        if self.holds_complete && !self.details.rows.is_empty() && self.last_game_state != 0 {
+            if let Ok(mut slot) = SHARED_MIO_CACHE.lock() {
+                *slot = Some(SharedMioCache {
+                    game_state: self.last_game_state,
+                    details: std::mem::take(&mut self.details.rows),
+                    policies: std::mem::take(&mut self.policies.rows),
+                    held: std::mem::take(&mut self.held),
+                    held_policies: std::mem::take(&mut self.held_policies),
+                });
+            }
+        }
         self.details.release();
         self.policies.release();
         self.bytes.release();
@@ -169,6 +192,24 @@ impl Captured {
         hour: i32,
         force_full: bool,
     ) -> [u64; N] {
+        self.capture_parallel(memory, base, game_state, hour, force_full, 1, &mut |mut parts| {
+            for part in &mut parts {
+                part.capture(memory, base);
+            }
+            Ok(parts)
+        })
+    }
+
+    pub fn capture_parallel(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        game_state: usize,
+        hour: i32,
+        force_full: bool,
+        lanes: usize,
+        run: &mut impl FnMut(Vec<MioPart>) -> Result<Vec<MioPart>, &'static str>,
+    ) -> [u64; N] {
         self.reset();
         if !should_walk(TABLES[0], hour, force_full) {
             self.fail_capture(hour, force_full, SKIPPED_REASON);
@@ -181,15 +222,115 @@ impl Captured {
                 self.last_capacity.organisations,
             );
             crate::table_capture::grow_vec(&mut self.history.rows, self.last_capacity.history);
+            crate::table_capture::grow_vec(&mut self.bytes.first, self.last_capacity.bytes);
+            if force_full {
+                if let Ok(mut slot) = SHARED_MIO_CACHE.lock() {
+                    *slot = None;
+                }
+            } else if !self.holds_complete
+                && let Ok(mut slot) = SHARED_MIO_CACHE.lock()
+                && slot.as_ref().is_some_and(|cached| cached.game_state == game_state)
+                && let Some(cached) = slot.take()
+            {
+                self.details.rows = cached.details;
+                self.policies.rows = cached.policies;
+                self.held = cached.held;
+                self.held_policies = cached.held_policies;
+                self.holds_complete = true;
+            }
             crate::table_capture::grow_vec(
                 &mut self.details.rows,
                 self.last_capacity.organisations,
             );
-            crate::table_capture::grow_vec(&mut self.bytes.first, self.last_capacity.bytes);
         }
+        self.last_game_state = game_state;
         let _reads = crate::read_accounting::table(TABLES[0]);
         let started = qpc();
         collector_observers::world_input_changes::prepare_mios(self.details.rows.len(), force_full);
+        let fresh = force_full || !self.holds_complete;
+        let parallel_parts = if lanes > 1 {
+            native::country_slots(memory, base, game_state)
+                .ok()
+                .filter(|&count| count > 16)
+                .map(|count| (count, lanes.min(8).min((count as usize).saturating_sub(1) / 8).max(1)))
+                .filter(|&(_, parts)| parts > 1)
+        } else {
+            None
+        };
+        if let Some((slot_count, part_count)) = parallel_parts {
+            let span = (slot_count - 1) as usize;
+            let mut parts = Vec::new();
+            if engine_allocation::reserve(&mut parts, part_count).is_ok() {
+                let mut prior_details = std::mem::take(&mut self.details.rows).into_iter();
+                let mut prior_held = std::mem::take(&mut self.held).into_iter();
+                let mut prior_policies = std::mem::take(&mut self.policies.rows).into_iter();
+                let mut prior_held_policies = std::mem::take(&mut self.held_policies).into_iter();
+                let mut next_detail = (!fresh).then(|| prior_details.next().zip(prior_held.next())).flatten();
+                let mut next_policy = (!fresh).then(|| prior_policies.next().zip(prior_held_policies.next())).flatten();
+                for index in 0..part_count {
+                    let start = 1 + (span * index / part_count) as u32;
+                    let end = if index + 1 == part_count {
+                        slot_count
+                    } else {
+                        1 + (span * (index + 1) / part_count) as u32
+                    };
+                    let mut part = MioPart {
+                        game_state,
+                        slots: start..end,
+                        fresh,
+                        organisations: Vec::new(),
+                        history: Vec::new(),
+                        bytes: Vec::new(),
+                        details: Vec::new(),
+                        policies: Vec::new(),
+                        scratch: native::details::Scratch::default(),
+                        held: Vec::new(),
+                        held_policies: Vec::new(),
+                        details_len: 0,
+                        policies_len: 0,
+                        details_failure: None,
+                        policies_failure: None,
+                        walk: native::Outcomes::unavailable("industrial organisation part did not run"),
+                        found_country: false,
+                    };
+                    while let Some((row, held)) = next_detail.take() {
+                        if held.slot != 0 && held.slot < end {
+                            if held.slot >= start {
+                                part.details.push(row);
+                                part.held.push(held);
+                            }
+                            next_detail = prior_details.next().zip(prior_held.next());
+                        } else {
+                            next_detail = Some((row, held));
+                            break;
+                        }
+                    }
+                    while let Some((row, held)) = next_policy.take() {
+                        if held.slot != 0 && held.slot < end {
+                            if held.slot >= start {
+                                part.policies.push(row);
+                                part.held_policies.push(held);
+                            }
+                            next_policy = prior_policies.next().zip(prior_held_policies.next());
+                        } else {
+                            next_policy = Some((row, held));
+                            break;
+                        }
+                    }
+                    parts.push(part);
+                }
+                match run(parts) {
+                    Ok(completed) => {
+                        self.merge_parts(completed);
+                        return [qpc().saturating_sub(started).max(0) as u64, 0, 0, 0];
+                    }
+                    Err(reason) => {
+                        self.fail_capture(hour, force_full, reason);
+                        return [qpc().saturating_sub(started).max(0) as u64, 0, 0, 0];
+                    }
+                }
+            }
+        }
         let mut visitor = DetailsVisitor {
             memory,
             base,
@@ -198,7 +339,8 @@ impl Captured {
             scratch: &mut self.scratch,
             held: &mut self.held,
             held_policies: &mut self.held_policies,
-            fresh: force_full || !self.holds_complete,
+            fresh,
+            current_slot: 0,
             details_len: 0,
             policies_len: 0,
             details_failure: None,
@@ -231,6 +373,130 @@ impl Captured {
         }
         self.holds_complete = matches!(self.details.outcome, Outcome::Rows { .. })
             && matches!(self.policies.outcome, Outcome::Rows { .. });
+        self.recompute_nested_bytes();
+        self.organisations.outcome = walk.organisations;
+        self.history.outcome = walk.history;
+        self.bytes.len = walk.bytes_len;
+        self.bytes.required = walk.required_bytes;
+        [qpc().saturating_sub(started).max(0) as u64, 0, 0, 0]
+    }
+
+    fn merge_parts(&mut self, parts: Vec<MioPart>) {
+        self.organisations.rows.clear();
+        self.history.rows.clear();
+        self.bytes.first.clear();
+        self.details.rows.clear();
+        self.policies.rows.clear();
+        self.held.clear();
+        self.held_policies.clear();
+        let mut found_country = false;
+        let mut org_failure = None;
+        let mut history_failure = None;
+        let mut details_failure = None;
+        let mut policies_failure = None;
+        let mut total_bytes = 0usize;
+        for mut part in parts {
+            found_country |= part.found_country;
+            match part.walk.organisations {
+                Outcome::Rows { len } => {
+                    let byte_offset = self.bytes.first.len();
+                    let part_bytes = &part.bytes[..part.walk.bytes_len];
+                    if engine_allocation::reserve(&mut self.bytes.first, part_bytes.len()).is_err()
+                        || engine_allocation::reserve(&mut self.organisations.rows, len).is_err()
+                    {
+                        org_failure.get_or_insert("organisation merge allocation failed");
+                        continue;
+                    }
+                    self.bytes.first.extend_from_slice(part_bytes);
+                    for mut row in part.organisations.drain(..len) {
+                        row.name.start += byte_offset;
+                        row.icon.start += byte_offset;
+                        self.organisations.rows.push(row);
+                    }
+                    total_bytes += part.walk.required_bytes;
+                }
+                Outcome::Unavailable { reason } => {
+                    org_failure.get_or_insert(reason);
+                }
+                Outcome::Truncated { .. } => {
+                    org_failure.get_or_insert("organisation partition truncated");
+                }
+            }
+            match part.walk.history {
+                Outcome::Rows { len } => {
+                    if engine_allocation::reserve(&mut self.history.rows, len).is_err() {
+                        history_failure.get_or_insert("organisation history merge allocation failed");
+                    } else {
+                        self.history.rows.extend(part.history.drain(..len));
+                    }
+                }
+                Outcome::Unavailable { reason } => {
+                    history_failure.get_or_insert(reason);
+                }
+                Outcome::Truncated { .. } => {
+                    history_failure.get_or_insert("organisation history partition truncated");
+                }
+            }
+            if let Some(reason) = part.details_failure {
+                details_failure.get_or_insert(reason);
+            } else if engine_allocation::reserve(&mut self.details.rows, part.details_len).is_err()
+                || engine_allocation::reserve(&mut self.held, part.details_len).is_err()
+            {
+                details_failure.get_or_insert("organisation details merge allocation failed");
+            } else {
+                self.details.rows.extend(part.details.drain(..part.details_len));
+                self.held.extend(part.held.drain(..part.details_len));
+            }
+            if let Some(reason) = part.policies_failure {
+                policies_failure.get_or_insert(reason);
+            } else if engine_allocation::reserve(&mut self.policies.rows, part.policies_len)
+                .is_err()
+                || engine_allocation::reserve(&mut self.held_policies, part.policies_len).is_err()
+            {
+                policies_failure.get_or_insert("organisation policies merge allocation failed");
+            } else {
+                self.policies
+                    .rows
+                    .extend(part.policies.drain(..part.policies_len));
+                self.held_policies
+                    .extend(part.held_policies.drain(..part.policies_len));
+            }
+        }
+        if org_failure.is_none() && !found_country {
+            org_failure = Some("country table has no readable countries");
+        }
+        self.organisations.outcome = org_failure.map_or(
+            Outcome::Rows {
+                len: self.organisations.rows.len(),
+            },
+            |reason| Outcome::Unavailable { reason },
+        );
+        self.history.outcome = org_failure.or(history_failure).map_or(
+            Outcome::Rows {
+                len: self.history.rows.len(),
+            },
+            |reason| Outcome::Unavailable { reason },
+        );
+        self.details.outcome = org_failure.or(details_failure).map_or(
+            Outcome::Rows {
+                len: self.details.rows.len(),
+            },
+            |reason| Outcome::Unavailable { reason },
+        );
+        self.policies.outcome = org_failure.or(policies_failure).map_or(
+            Outcome::Rows {
+                len: self.policies.rows.len(),
+            },
+            |reason| Outcome::Unavailable { reason },
+        );
+        self.holds_complete = matches!(self.details.outcome, Outcome::Rows { .. })
+            && matches!(self.policies.outcome, Outcome::Rows { .. });
+        self.recompute_nested_bytes();
+        self.bytes.len = self.bytes.first.len();
+        self.bytes.required = total_bytes.max(self.bytes.len);
+    }
+
+    fn recompute_nested_bytes(&mut self) {
         self.nested_bytes = self
             .policies
             .rows
@@ -251,11 +517,6 @@ impl Captured {
                         + row.flags.heap_bytes()
                 })
                 .sum::<usize>();
-        self.organisations.outcome = walk.organisations;
-        self.history.outcome = walk.history;
-        self.bytes.len = walk.bytes_len;
-        self.bytes.required = walk.required_bytes;
-        [qpc().saturating_sub(started).max(0) as u64, 0, 0, 0]
     }
     pub fn outcomes(&self) -> [Outcome; N] {
         [
@@ -346,9 +607,67 @@ impl Captured {
     }
 }
 
+pub struct MioPart {
+    game_state: usize,
+    slots: std::ops::Range<u32>,
+    fresh: bool,
+    organisations: Vec<native::Row>,
+    history: Vec<native::HistoryRow>,
+    bytes: Vec<u8>,
+    details: Vec<native::details::Row>,
+    policies: Vec<native::details::CountryPolicies>,
+    scratch: native::details::Scratch,
+    held: Vec<MioHeld>,
+    held_policies: Vec<PolicyHeld>,
+    details_len: usize,
+    policies_len: usize,
+    details_failure: Option<&'static str>,
+    policies_failure: Option<&'static str>,
+    walk: native::Outcomes,
+    found_country: bool,
+}
+
+impl MioPart {
+    pub fn capture(&mut self, memory: &impl Memory, base: usize) {
+        let _reads = crate::read_accounting::table(TABLES[0]);
+        let mut visitor = DetailsVisitor {
+            memory,
+            base,
+            details: &mut self.details,
+            policies: &mut self.policies,
+            scratch: &mut self.scratch,
+            held: &mut self.held,
+            held_policies: &mut self.held_policies,
+            fresh: self.fresh,
+            current_slot: 0,
+            details_len: 0,
+            policies_len: 0,
+            details_failure: None,
+            policies_failure: None,
+        };
+        let (walk, found) = native::walk_slots_with(
+            memory,
+            base,
+            self.game_state,
+            self.slots.clone(),
+            &mut self.organisations,
+            &mut self.history,
+            &mut self.bytes,
+            &mut visitor,
+        );
+        self.walk = walk;
+        self.found_country = found;
+        self.details_len = visitor.details_len;
+        self.policies_len = visitor.policies_len;
+        self.details_failure = visitor.details_failure;
+        self.policies_failure = visitor.policies_failure;
+    }
+}
+
 type Token = (u64, u64);
 #[derive(Default)]
 struct MioHeld {
+    slot: u32,
     pointer: usize,
     reference: u64,
     rosters: Option<Token>,
@@ -357,6 +676,7 @@ struct MioHeld {
 }
 #[derive(Default)]
 struct PolicyHeld {
+    slot: u32,
     status: usize,
     country: u32,
     token: Option<Token>,
@@ -370,6 +690,7 @@ struct DetailsVisitor<'a, M> {
     held: &'a mut Vec<MioHeld>,
     held_policies: &'a mut Vec<PolicyHeld>,
     fresh: bool,
+    current_slot: u32,
     details_len: usize,
     policies_len: usize,
     details_failure: Option<&'static str>,
@@ -384,6 +705,7 @@ fn ensure<T: Default>(rows: &mut Vec<T>, index: usize) -> Result<(), &'static st
 }
 impl<M: Memory> native::Visitor for DetailsVisitor<'_, M> {
     fn country(&mut self, identity: &engine_native_memory::country_identity::Country, status: usize) {
+        self.current_slot = identity.canonical_slot;
         if self.policies_failure.is_some() {
             return;
         }
@@ -416,6 +738,7 @@ impl<M: Memory> native::Visitor for DetailsVisitor<'_, M> {
                 native::details::policy_cost_modifier(self.memory, self.base, identity.pointer)
                     .ok();
             *held = PolicyHeld {
+                slot: identity.canonical_slot,
                 country,
                 status,
                 token: token
@@ -473,6 +796,7 @@ impl<M: Memory> native::Visitor for DetailsVisitor<'_, M> {
                 fresh.rosters,
             );
             *held = MioHeld {
+                slot: self.current_slot,
                 pointer,
                 reference: identity.reference,
                 rosters: rosters.filter(|_| {

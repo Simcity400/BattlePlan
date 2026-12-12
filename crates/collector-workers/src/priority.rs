@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
 };
 
 static PRIORITY_FAILURES: AtomicU64 = AtomicU64::new(0);
@@ -210,7 +210,7 @@ impl OwnPriority {
         {
             return false;
         }
-        if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) } == 0 {
+        if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) } == 0 {
             PRIORITY_FAILURES.fetch_add(1, Ordering::Relaxed);
             false
         } else {

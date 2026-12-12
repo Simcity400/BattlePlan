@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import importlib.util
 import io
+import os
 from pathlib import Path
 import re
 import shutil
@@ -162,7 +163,7 @@ class Gates(unittest.TestCase):
                           "a base whose tables have the wrong shape is unreadable, so a change repairing it still plans")
 
     def test_a_changed_group_redefines_its_jobs(self):
-        changed = ci.load_pipeline(PIPELINE.replace('[group.all]\nsetup = ["python"]', '[group.all]\nsetup = ["python", "node"]'))
+        changed = ci.load_pipeline(PIPELINE.replace('[group.all]\nsetup = ["python"]', '[group.all]\nsetup = ["python", "apt"]'))
         job = next(job for job in changed.jobs if job.name == "scan")
         self.assertEqual(ci.decide(job, context(["docs/x.md"]), "check").state, "run")
 
@@ -203,6 +204,70 @@ class Crates(unittest.TestCase):
         ctx.definitions = {job.name: job.definition for job in ctx.pipeline.jobs}
         job = next(job for job in ctx.pipeline.jobs if job.name == "test")
         self.assertEqual(ci.decide(job, ctx, "check").arguments, ["--workspace"])
+
+    def test_the_linux_setup_script_alone_runs_the_linux_job_that_uses_it(self):
+        ctx = context(["tools/linux-setup.sh"], tree={"tools/linux-setup.sh", "crates/platform/src/lib.rs"}, workspace=crates(platform=[]))
+        ctx.pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
+        ctx.definitions = {job.name: job.definition for job in ctx.pipeline.jobs}
+        ctx.frame = ctx.pipeline.frame
+        self.assertEqual(decide("rust-linux", ctx).state, "run")
+
+    def test_a_platform_job_takes_only_the_crates_whose_tests_build_there(self):
+        pipeline = ci.load_pipeline(PIPELINE.replace('command = ["cargo", "test", "{packages}"]\n', 'command = ["cargo", "test", "{packages}"]\nplatform = "elsewhere"\n')
+                                    + '[platform.elsewhere]\nroots = ["t*", "other"]\nexclude = ["host"]\n')
+        workspace = crates(core=[], mid=["core"], top=["mid"], other=[], host=["core"], shell=["host"])
+        workspace["tested"] = ci.Crate("tested", "crates/tested", frozenset({"core", "host"}), frozenset({"core"}))
+        self.assertEqual(ci.platform_crates(workspace, pipeline.platforms["elsewhere"]), {"core", "mid", "top", "other"})
+        ctx = context(["crates/core/src/lib.rs"], workspace=workspace)
+        ctx.pipeline, ctx.definitions = pipeline, {job.name: job.definition for job in pipeline.jobs}
+        job = next(job for job in pipeline.jobs if job.name == "test")
+        self.assertEqual(ci.decide(job, ctx, "check").arguments, ["-p", "core", "-p", "mid"])
+        ctx.definitions = dict(ctx.definitions, test="before")
+        self.assertEqual(ci.decide(job, ctx, "check").arguments, ["-p", "core", "-p", "mid", "-p", "other", "-p", "top"])
+        ctx.changed = {"crates/host/src/lib.rs"}
+        ctx.definitions = {job.name: job.definition for job in pipeline.jobs}
+        self.assertEqual(ci.decide(job, ctx, "check").state, "skipped")
+        with self.assertRaises(SystemExit):
+            ci.load_pipeline(PIPELINE.replace('command = ["scan"]\n', 'command = ["scan"]\nplatform = "elsewhere"\n', 1)
+                             + '[platform.elsewhere]\nroots = ["core"]\n')
+
+    def test_a_platform_job_follows_a_target_dependency_only_where_its_cfg_holds(self):
+        platform = ('[platform.elsewhere]\nroots = ["shell", "tool", "core", "plain"]\nexclude = ["host"]\n'
+                    'cfg = [\'target_family = "unix"\', \'target_os = "linux"\']\n')
+        pipeline = ci.load_pipeline(PIPELINE.replace('command = ["cargo", "test", "{packages}"]\n', 'command = ["cargo", "test", "{packages}"]\nplatform = "elsewhere"\n') + platform)
+        manifests = {
+            "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n',
+            "crates/core/Cargo.toml": '[package]\nname = "core"\n',
+            "crates/host/Cargo.toml": '[package]\nname = "host"\n',
+            "crates/shell/Cargo.toml": '[package]\nname = "shell"\n[dependencies]\ncore = { path = "../core" }\n'
+                                       '[target.\'cfg(windows)\'.dependencies]\nhost = { path = "../host" }\n'
+                                       '[target.\'cfg(not(any(windows, target_os = "macos")))\'.dev-dependencies]\ncore = { path = "../core" }\n',
+            "crates/tool/Cargo.toml": '[package]\nname = "tool"\n[target.\'cfg(all(unix, not(windows)))\'.dependencies]\nhost = { path = "../host" }\n',
+            "crates/plain/Cargo.toml": '[package]\nname = "plain"\n[dependencies]\nhost = { path = "../host" }\n',
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            for name, text in manifests.items():
+                Path(folder, name).parent.mkdir(parents=True, exist_ok=True)
+                Path(folder, name).write_text(text, encoding="utf-8")
+            workspace = ci.crates_from_manifests(folder)
+            self.assertEqual(workspace["shell"].libraries, {"core", "host"}, "a job on no platform still follows every target's edges")
+            self.assertEqual(ci.platform_crates(workspace, pipeline.platforms["elsewhere"]), {"core", "shell"},
+                             "a cfg(windows) edge to an excluded crate does not drop its user; one that holds there, or an unconditional one, does")
+            job = next(job for job in pipeline.jobs if job.name == "test")
+            ctx = context(["crates/core/src/lib.rs"], workspace=workspace)
+            ctx.pipeline, ctx.definitions = pipeline, {job.name: job.definition for job in pipeline.jobs}
+            self.assertEqual(ci.decide(job, ctx, "check").arguments, ["-p", "core", "-p", "shell"])
+            ctx.changed = {"crates/host/src/lib.rs"}
+            self.assertEqual(ci.decide(job, ctx, "check").state, "skipped", "a crate the platform never builds plans nothing there")
+            self.assertEqual(decide("test", context(["crates/host/src/lib.rs"], workspace=workspace)).arguments,
+                             ["-p", "host", "-p", "plain", "-p", "shell", "-p", "tool"], "and still plans its users on no platform")
+            for target in ('cfg(target_arch = "x86_64")', "x86_64-pc-windows-msvc", "cfg(windows"):
+                with self.subTest(target=target):
+                    Path(folder, "crates/tool/Cargo.toml").write_text(f'[package]\nname = "tool"\n[target.\'{target}\'.dependencies]\nhost = {{ path = "../host" }}\n', encoding="utf-8")
+                    with self.assertRaisesRegex(SystemExit, r"tool.*" + re.escape(target)):
+                        ci.platform_crates(ci.crates_from_manifests(folder), pipeline.platforms["elsewhere"])
+        with self.assertRaisesRegex(SystemExit, "cfg"):
+            ci.load_pipeline(PIPELINE + platform.replace("'target_os = \"linux\"'", "'target_os = linux'"))
 
     def test_a_changed_crate_job_definition_checks_the_workspace(self):
         ctx = context(["docs/x.md"])
@@ -260,7 +325,7 @@ class Crates(unittest.TestCase):
                 "crates/mid/Cargo.toml": '[package]\nname = "mid"\n[dev-dependencies]\nshared-core = { workspace = true }\n',
                 "crates/top/Cargo.toml": '[package]\nname = "top"\n[target."cfg(windows)".dependencies]\nm = { package = "mid", path = "../mid" }\n'
                                          '[dependencies]\ntao = { path = "../../vendor/tao" }\n'
-                                         '[target.\'cfg(all())\'.dev-dependencies]\nshared-core = { workspace = true, features = ["x"] }\n'
+                                         '[target.\'cfg(all(windows))\'.dev-dependencies]\nshared-core = { workspace = true, features = ["x"] }\n'
                                          'test-unify = { path = "../test-unify" }\n',
                 "crates/test-unify/Cargo.toml": '[package]\nname = "test-unify"\n',
                 "crates/gone/Cargo.toml": '[package]\nname = "gone"\n',
@@ -367,6 +432,16 @@ BATTLEPLAN_GAME_DIR</system-err></testcase></testsuite>
         self.assertTrue(any("interrupted" in line for line in lines))
         self.assertIsNone(ci.failure_report("not XML"))
 
+    def test_every_compiler_error_of_a_log_is_reported_once_with_its_message(self):
+        mismatch = ["error[E0308]: mismatched types", "  --> crates/a/src/lib.rs:7:9", "   |", " 7 |     row",
+                    "   |     ^^^ expected `u32`, found `usize`", ""]
+        log = ["   Compiling a v0.1.0 (crates/a)", "warning: unused import: `x`", " --> crates/a/src/lib.rs:1:5", *mismatch,
+               "error: could not compile `a` (lib) due to 1 previous error", "   Compiling b v0.1.0 (crates/b)", *mismatch,
+               "warning: build failed, waiting for other jobs to finish..."]
+        errors = ci.compile_errors(log)
+        self.assertEqual(errors, ["\n".join(mismatch[:-1]), "error: could not compile `a` (lib) due to 1 previous error"])
+        self.assertEqual(ci.compile_errors(["warning: unused", "   Compiling a v1"]), [])
+
 
 class ReviewOfFourteen(unittest.TestCase):
     def test_a_planned_job_the_runner_would_skip_fails_the_leg(self):
@@ -386,7 +461,7 @@ class ReviewOfFourteen(unittest.TestCase):
 
     def test_a_change_to_a_jobs_implementation_script_runs_it(self):
         self.assertEqual(decide("clippy", context(["tools/clippy-wrapper.py"])).arguments, ["--workspace"])
-        self.assertEqual(decide("clippy", context(["tools/setup_worktree.py"])).state, "skipped")
+        self.assertEqual(decide("clippy", context(["tools/scan.py"])).state, "skipped")
 
     def test_an_unreadable_crate_graph_never_skips_a_widened_job(self):
         pipeline = PIPELINE.replace('command = ["cargo", "test", "{packages}"]\n', 'command = ["cargo", "test", "{packages}"]\nwiden = [".config/nextest.toml"]\n')
@@ -527,12 +602,11 @@ class Sharding(unittest.TestCase):
             html, xml, weights = (Path(folder) / name for name in ("timings.html", "junit.xml", "weights.json"))
             html.write_text(timings, encoding="utf-8")
             xml.write_text(report, encoding="utf-8")
-            browser = {"ui/src/panel.dom.test.ts": 7.5}
-            weights.write_text(ci.json.dumps({"browser": browser}), encoding="utf-8")
+            weights.write_text(ci.json.dumps({"crates": {"gone": {"build": 1.0, "test": 1.0}}}), encoding="utf-8")
             with patch.object(ci, "crates_from_manifests", return_value=crates(app=[])):
                 ci.write_weights(html, xml, weights)
             self.assertEqual(ci.json.loads(weights.read_text(encoding="utf-8")),
-                             {"crates": {"app": {"build": 11.0, "test": 29.0}}, "browser": browser})
+                             {"crates": {"app": {"build": 11.0, "test": 29.0}}})
 
     def test_changes_and_each_runner_split_a_job_alike(self):
         ctx, decisions, table = self.sharded(["crates/hub/src/lib.rs"])
@@ -545,10 +619,23 @@ class Sharding(unittest.TestCase):
         self.assertEqual({leg["name"]: leg["cache"] for leg in legs}, {"all": "group-all", "test 1/2": "test", "test 2/2": "test"})
         taken = []
         for leg in tests:
-            cut, refused = ci.take_shard([d for d in decisions if d.job.name == "test"], leg["shard"], ctx.crates, table)
+            cut, refused = ci.take_shard(ctx.pipeline, [d for d in decisions if d.job.name == "test"], leg["shard"], ctx.crates, table)
             self.assertEqual(refused, [])
             taken += cut[0].arguments[1::2]
         self.assertEqual(sorted(taken), ["app", "hub", "mid", "tool"])
+
+    def test_a_draft_holds_the_suites_back_and_says_so_to_the_check(self):
+        ctx, decisions, table = self.sharded(["crates/hub/src/lib.rs"])
+        for draft, held in ((False, "false"), (True, "true")):
+            with tempfile.TemporaryDirectory() as folder:
+                output = Path(folder) / "output"
+                args = argparse.Namespace(tier="check", base="base", exact_base=False, everything=False, draft=draft, github_output=output)
+                with patch.object(ci, "plan", return_value=(ctx, {}, decisions, "base")), patch.object(ci, "committed_weights", return_value=table), \
+                        patch.object(ci, "DRAFT_SKIPS", {"test"}), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(ci.changes(args), 0)
+                lines = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+            jobs = {job for leg in ci.json.loads(lines["matrix"]) for job in leg["jobs"].split()}
+            self.assertEqual((lines["held"], "test" in jobs, "clippy" in jobs), (held, not draft, True), draft)
 
     def test_a_runner_that_would_split_otherwise_fails_its_leg(self):
         ctx, decisions, table = self.sharded(["crates/hub/src/lib.rs"])
@@ -556,10 +643,10 @@ class Sharding(unittest.TestCase):
         legs = [leg for leg in ci.matrix_legs(ctx.pipeline, decisions, ctx.crates, table) if leg["jobs"] == "test"]
         digest = legs[0]["shard"].rsplit("/", 1)[1]
         for shard in (f"3/3/{digest}", f"1/1/{digest}", "1/2/000000000000", "1/2", "x"):
-            _, refused = ci.take_shard(mine, shard, ctx.crates, table)
+            _, refused = ci.take_shard(ctx.pipeline, mine, shard, ctx.crates, table)
             self.assertEqual([o.state for o in refused], ["fail"], shard)
         moved = self.table(dict(self.COSTS, tool=(100, 5000)))
-        _, refused = ci.take_shard(mine, legs[0]["shard"], ctx.crates, moved)
+        _, refused = ci.take_shard(ctx.pipeline, mine, legs[0]["shard"], ctx.crates, moved)
         self.assertEqual([o.state for o in refused], ["fail"])
 
     def test_everything_tests_the_workspace_and_names_what_lies_beyond_a_pull_requests_scope(self):
@@ -593,13 +680,13 @@ class Sharding(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             runner = ci.Runner(Path(folder), {}, ctx.crates)
             for leg in shards:
-                cut, refused = ci.take_shard(mine, leg["shard"], ctx.crates, "")
+                cut, refused = ci.take_shard(ctx.pipeline, mine, leg["shard"], ctx.crates, "")
                 self.assertEqual(refused, [])
                 with patch.object(runner, "execute", side_effect=lambda _, log: log.touch() or 0) as execute:
                     self.assertEqual(runner.run(cut[0]).state, "pass")
                     self.assertEqual(execute.call_args.args[0], ["scan", "--shard", leg["shard"]])
         for invalid in ("0/4", "5/4", "1/3", "1/4/extra"):
-            _, refused = ci.take_shard(mine, invalid, ctx.crates, "")
+            _, refused = ci.take_shard(ctx.pipeline, mine, invalid, ctx.crates, "")
             self.assertEqual([outcome.state for outcome in refused], ["fail"])
 
     def test_files_jobs_cannot_shard_or_warm_and_unsharded_crates_cannot_warm(self):
@@ -630,22 +717,38 @@ class RestoredTarget(unittest.TestCase):
 
     def test_pruning_keeps_the_units_the_build_used_and_no_executables(self):
         import tempfile
-        used, unused = "0123456789abcdef", "fedcba9876543210"
-        messages = "\n".join([
-            ci.json.dumps({"reason": "compiler-artifact", "filenames": [f"D:\\t\\debug\\deps\\liba-{used}.rlib"]}),
-            ci.json.dumps({"reason": "build-script-executed", "out_dir": "D:\\t\\debug\\build\\a-1111222233334444\\out"}),
-            "not json"])
-        live = ci.live_units(messages)
-        self.assertEqual(live, {used, "1111222233334444"})
+        used, unused, script, ran, test = "0123456789abcdef", "fedcba9876543210", "1111222233334444", "5555666677778888", "9999aaaabbbbcccc"
+        binary, dylib, copy = "aaaabbbbccccdddd", "eeeeffff00001111", "2222333344445555"
         with tempfile.TemporaryDirectory() as folder:
             profile = Path(folder)
-            for path in (f"deps/liba-{used}.rlib", f"deps/liba-{unused}.rlib", f"deps/a-{used}.exe", f".fingerprint/a-{unused}/lib-a",
-                         f".fingerprint/a-{used}/lib-a", "build/a-1111222233334444/out/x", "a.exe", "deps/kept.txt"):
+            for path in (f"build/a/{used}/out/liba-{used}.rlib", f"build/a/{used}/fingerprint/lib-a", f"build/a/{unused}/out/liba-{unused}.rlib",
+                         f"build/a/{script}/out/build_script_build.exe", f"build/a/{script}/out/build_script_build.pdb",
+                         f"build/a/{ran}/run/output", f"build/a/{ran}/out/generated.exe", f"build/a/{test}/out/a-{test}.exe", f"build/a/{test}/out/a-{test}.pdb",
+                         f"build/a/{binary}/out/a.exe", f"build/a/{binary}/fingerprint/bin-a", f"build/a/{copy}/out/a.exe", f"build/dy/{dylib}/out/dy.dll",
+                         f"build/gone/{unused}/out/libgone-{unused}.rlib", f"build/old-{used}/out/x", f"deps/liba-{used}.rlib", f".fingerprint/a-{used}/lib-a"):
                 Path(profile, path).parent.mkdir(parents=True, exist_ok=True)
                 Path(profile, path).write_text("x", encoding="utf-8")
+            for unit, uplifted in ((f"build/a/{used}/out/liba-{used}.rlib", "liba.rlib"), (f"build/a/{binary}/out/a.exe", "a.exe"),
+                                   (f"build/dy/{dylib}/out/dy.dll", "dy.dll")):
+                os.link(profile / unit, profile / uplifted)
+            messages = "\n".join([
+                ci.json.dumps({"reason": "compiler-artifact", "filenames": [str(profile / "liba.rlib")]}),
+                ci.json.dumps({"reason": "compiler-artifact", "filenames": [str(profile / f"build/a/{script}/out/build_script_build.exe")]}),
+                ci.json.dumps({"reason": "build-script-executed", "out_dir": str(profile / f"build/a/{ran}/out")}),
+                ci.json.dumps({"reason": "compiler-artifact", "filenames": [str(profile / f"build/a/{test}/out/a-{test}.exe")]}),
+                ci.json.dumps({"reason": "compiler-artifact", "filenames": [str(profile / "a.exe"), str(profile / "a.pdb")]}),
+                ci.json.dumps({"reason": "compiler-artifact", "filenames": [str(profile / "dy.dll")]}),
+                "not json"])
+            live = ci.live_units(messages)
+            self.assertEqual(live, {used, script, ran, test, binary, dylib}, "a copy Cargo hard-linked up names the unit it came from")
             ci.prune(profile, live)
             left = sorted(path.relative_to(profile).as_posix() for path in profile.rglob("*") if path.is_file())
-        self.assertEqual(left, sorted(["build/a-1111222233334444/out/x", f".fingerprint/a-{used}/lib-a", "deps/kept.txt", f"deps/liba-{used}.rlib"]))
+            packages = sorted(path.name for path in profile.iterdir()), sorted(path.name for path in (profile / "build").iterdir())
+        self.assertEqual(left, sorted([
+            f"build/a/{used}/out/liba-{used}.rlib", f"build/a/{used}/fingerprint/lib-a", f"build/a/{script}/out/build_script_build.exe",
+            f"build/a/{script}/out/build_script_build.pdb", f"build/a/{ran}/run/output", f"build/a/{ran}/out/generated.exe",
+            f"build/a/{binary}/fingerprint/bin-a", f"build/dy/{dylib}/out/dy.dll", "liba.rlib", "dy.dll"]))
+        self.assertEqual(packages, (["build", "dy.dll", "liba.rlib"], ["a", "dy"]), "the folders of Cargo before 1.97 and emptied packages go")
 
     def test_a_changed_job_definition_warms_again_though_no_rust_input_changed(self):
         import tempfile
@@ -699,7 +802,7 @@ class RestoredTarget(unittest.TestCase):
         original = ci.PIPELINE
         with tempfile.TemporaryDirectory() as folder:
             def build(unit, code=0):
-                message = ci.json.dumps({"reason": "compiler-artifact", "filenames": [f"t/debug/deps/lib{unit}-{unit * 16}.rlib"]})
+                message = ci.json.dumps({"reason": "compiler-artifact", "filenames": [f"t/debug/build/{unit}/{unit * 16}/out/lib{unit}-{unit * 16}.rlib"]})
                 return ci.json.dumps([sys.executable, "-c", f"import sys; print({message!r}); sys.exit({code})"])
 
             def run(second):
@@ -713,21 +816,28 @@ class RestoredTarget(unittest.TestCase):
                 return output.read_text(encoding="utf-8")
 
             try:
-                deps = Path(folder, "target", "debug", "deps")
-                deps.mkdir(parents=True)
-                Path(folder, "target", "debug", ".fingerprint").mkdir()
-                for name in (f"liba-{'a' * 16}.rlib", f"libb-{'b' * 16}.rlib", f"libc-{stale}.rlib"):
-                    Path(deps, name).write_text("x", encoding="utf-8")
+                units = Path(folder, "target", "debug", "build")
+                for package, unit in (("a", "a" * 16), ("b", "b" * 16), ("c", stale)):
+                    Path(units, package, unit).mkdir(parents=True)
                 self.assertEqual(run(build("b", code=1)), "save=false\n")
-                self.assertEqual(len(list(deps.iterdir())), 3)
+                self.assertEqual(len(list(units.iterdir())), 3)
                 self.assertEqual(run(build("b")), "save=true\n")
-                self.assertEqual(sorted(path.name for path in deps.iterdir()), [f"liba-{'a' * 16}.rlib", f"libb-{'b' * 16}.rlib"])
+                self.assertEqual(sorted(path.relative_to(units).as_posix() for path in units.glob("*/*")), [f"a/{'a' * 16}", f"b/{'b' * 16}"])
             finally:
                 ci.PIPELINE = original
 
 
 
 class Local(unittest.TestCase):
+    def test_local_builds_take_a_slot_including_cargo_after_a_wrapper(self):
+        for prefix in ([], ["python", "tools/check-clippy.py", "--"]):
+            command = [*prefix, "cargo", "clippy", "-p", "test-support"]
+            with patch.dict(ci.os.environ, {}, clear=True):
+                self.assertEqual(ci.scheduled_command(command),
+                                 [*prefix, sys.executable, str(ROOT / "tools/cargo.py"), "--local", *command[len(prefix) + 1:]])
+            with patch.dict(ci.os.environ, {"GITHUB_ACTIONS": "true"}):
+                self.assertEqual(ci.scheduled_command(command), command)
+
     def test_every_job_that_compiles_or_tests_is_left_to_ci(self):
         ctx = context([])
         ctx.pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
@@ -747,6 +857,29 @@ class Local(unittest.TestCase):
         compiles = [job.name for job in runs_here if "cargo" in job.command]
         self.assertEqual(compiles, [])
 
+    def test_write_snapshot_records_tree_and_diff_and_runner_passes_env(self):
+        ctx = context(["src/a.rs"])
+        ctx.tracked = {"src/a.rs", "src/b.rs"}
+        ctx.untracked = {"new.rs"}
+        ctx.diff_no_renames = {"src/a.rs"}
+        job = next(j for j in ctx.pipeline.jobs if j.name == "scan")
+        with tempfile.TemporaryDirectory() as folder:
+            snap = ci.write_snapshot(Path(folder), ctx, {"base": "abc"}, [ci.Decision(job, "run")], "abc")
+            self.assertIsNotNone(snap)
+            data = ci.json.loads(snap.read_text(encoding="utf-8"))
+            self.assertEqual(data["tracked"], ["src/a.rs", "src/b.rs"])
+            self.assertEqual(data["untracked"], ["new.rs"])
+            self.assertEqual(data["changed_no_renames"], ["src/a.rs"])
+            self.assertEqual(data["ratchet_base"], "abc")
+            runner = ci.Runner(Path(folder), {}, {}, local=True, snapshot=snap)
+            seen = {}
+            def fake_run(cmd, **kwargs):
+                seen["env"] = kwargs["env"]
+                return subprocess.CompletedProcess(cmd, 0)
+            with patch.object(ci.subprocess, "run", side_effect=fake_run):
+                self.assertEqual(runner.execute(["echo"], Path(folder) / "out.log"), 0)
+            self.assertEqual(seen["env"][ci.check_support.SNAPSHOT_ENV], str(snap))
+
 
 class Pipeline(unittest.TestCase):
     def test_the_pipeline_loads_and_runs_every_repo_check(self):
@@ -756,6 +889,46 @@ class Pipeline(unittest.TestCase):
         self.assertTrue(scripts)
         self.assertEqual([script for script in scripts if f"tools/{script}" not in commands], [])
 
+    def test_visual_source_and_registry_changes_run_the_visual_checks(self):
+        spec = importlib.util.spec_from_file_location("check_widget_literals", ROOT / "tools" / "check-widget-literals.py")
+        wl = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(wl)
+        pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
+        definitions = {job.name: job.definition for job in pipeline.jobs}
+        for path in [*wl.LEGACY_CHROME, *(f"crates/{name}/src/new_panel.rs" for name in wl.visual_crates(ROOT)), "Cargo.toml"]:
+            with self.subTest(path=path):
+                ctx = context([path], tree={path})
+                ctx.pipeline, ctx.definitions, ctx.frame = pipeline, definitions, pipeline.frame
+                self.assertEqual(decide("widget-literals", ctx).state, "run")
+                self.assertEqual(decide("visual-drawing", ctx).state, "run")
+                if path == "Cargo.toml":
+                    self.assertEqual(decide("build-dependencies", ctx).state, "run")
+
+    def test_linux_builds_tests_and_lints_the_shell_and_never_the_windows_recording_crates(self):
+        pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
+        workspace = ci.crates_from_manifests(ROOT)
+        linux = pipeline.platforms["linux"]
+        planned = ci.platform_crates(workspace, linux)
+        self.assertEqual(sorted({name for name in workspace if ci.matcher(linux["roots"])(name)} - planned), [],
+                         "every crate the Linux roots name is planned there")
+        windows = {"inputshim", "recorder", "recorder-app", "recorder-derived", "recorder-metrics", "recorder-movement-oracle",
+                   "recorder-oracle", "recorder-platform", "recorder-replay", "recorder-sizes", "recorder-test-support",
+                   "engine-decisions", "engine-dlc", "engine-focus","engine-governance-tests", "engine-map-air", "engine-mutations", "engine-raid-inputs", "engine-visibility"}
+        windows |= {name for name in workspace if name.startswith(("collector", "recorder-oracle-"))}
+        self.assertEqual(sorted(windows - set(workspace)), [], "the Windows crates named are workspace crates")
+        self.assertEqual(sorted(windows & planned), [])
+        jobs = [job for job in pipeline.jobs if job.platform == "linux"]
+        definitions = {job.name: job.definition for job in pipeline.jobs}
+        for path, expected in (("crates/app-shell/src/instance.rs", ["app-shell"]), ("crates/recorder-app/src/main.rs", None)):
+            ctx = ci.Context({path}, {path}, workspace, pipeline, definitions, pipeline.frame)
+            for job in jobs:
+                with self.subTest(path=path, job=job.name):
+                    decision = ci.decide(job, ctx, "check")
+                    self.assertEqual(decision.crates if decision.state == "run" else None, expected)
+        self.assertEqual(sorted(job.name for job in jobs if "clippy" in job.command), ["rust-linux-clippy"])
+        xvfb = next(part for job in jobs if "xvfb-run" in job.command for part in job.command if part.startswith("--server-args="))
+        self.assertIn("-noreset", xvfb.split(), "the virtual display outlives its last window, so a window opening as another closes is not refused mid-reset")
+
     def test_the_cache_workflow_warms_every_rust_legs_cache_and_restores_what_ci_restores(self):
         pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
         cache = yaml.safe_load((ROOT / ".github" / "workflows" / "rust-cache.yml").read_text(encoding="utf-8"))
@@ -764,6 +937,14 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(sorted(warm["strategy"]["matrix"]["cache"]), ci.caches(pipeline))
         builds = [job for job in pipeline.jobs if "rust" in pipeline.groups[job.group].get("setup", [])]
         self.assertEqual([job.name for job in builds if not job.warm], [])
+        labels = lambda text: re.search(r"fromJSON\('(\{.*?\})'\)\[matrix\.(?:group|cache)\](?: \|\| '([\w.-]+)')?", text).groups()
+        legs, legs_default = labels(ci_workflow["jobs"]["run"]["runs-on"])
+        warms, warms_default = labels(warm["runs-on"])
+        legs, warms = ci.json.loads(legs), ci.json.loads(warms)
+        for job in builds:
+            with self.subTest(cache=ci.leg_cache(job)):
+                self.assertEqual(warms.get(ci.leg_cache(job), warms_default), legs.get(job.group, legs_default),
+                                 "a cache is warmed on the runner its legs restore it on")
         steps = [step["with"] for step in [*warm["steps"], *ci_workflow["jobs"]["run"]["steps"]] if str(step.get("uses", "")).startswith("actions/cache/")]
         self.assertEqual(len(steps), 3)
         self.assertEqual(len({step["path"] for step in steps}), 1)
@@ -775,22 +956,16 @@ class Pipeline(unittest.TestCase):
         with self.assertRaises(SystemExit):
             ci.load_pipeline(re.sub(r'(name = "scan"\ngroup = "all"\ntier = )"check"', r'\1"weekly"', PIPELINE))
 
-    def test_nextest_deps_dir_resolves_profile_and_target_dir(self):
-        root = Path("repo")
-        self.assertEqual(
-            ci.nextest_deps_dir(["cargo", "nextest", "run", "--cargo-profile", "ci"], root=root, env={}),
-            root / "target" / "ci" / "deps",
-        )
-        self.assertEqual(
-            ci.nextest_deps_dir(["cargo", "nextest", "run", "--cargo-profile=release"], root=root, env={"CARGO_TARGET_DIR": "custom"}),
-            Path("custom") / "release" / "deps",
-        )
-        self.assertEqual(
-            ci.nextest_deps_dir(["cargo", "nextest", "run"], root=root, env={}),
-            root / "target" / "debug" / "deps",
-        )
+    def test_the_test_jobs_list_their_binaries_as_they_build_them_without_running_any(self):
+        pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
+        for name in ci.SHADER_COMPILER_JOB.values():
+            job = next(job for job in pipeline.jobs if job.name == name)
+            with self.subTest(job=name):
+                self.assertEqual(ci.nextest_list_command(ci.expand(job.command, {"packages": ["-p", "viewer"]})),
+                                 ["cargo", "nextest", "list", "--profile", "hosted", "-p", "viewer",
+                                  "--list-type", "binaries-only", "--message-format", "json"])
 
-    def test_stage_shader_compiler_copies_cached_dlls_beside_nextest_binaries(self):
+    def test_stage_shader_compiler_places_cached_dlls_in_each_folder(self):
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -799,29 +974,108 @@ class Pipeline(unittest.TestCase):
             for name in ci.SHADER_COMPILER:
                 (cache / name).write_bytes(name.encode("ascii"))
             log = root / "stage.log"
-            code = ci.stage_shader_compiler(["cargo", "nextest", "run", "--cargo-profile", "ci"], log, root=root, env={})
+            import hashlib
+            pinned = ci.LINUX_SHADER_COMPILER[:3] + (hashlib.sha256(b"libdxcompiler.so").hexdigest(),)
+            units = [root / "target" / "debug" / "build" / crate / "0123" / "out" for crate in ("viewer", "dashboard-base")]
+            (units[0] / ci.SHADER_COMPILER[0]).parent.mkdir(parents=True)
+            (units[0] / ci.SHADER_COMPILER[0]).write_bytes(b"stale")
+            with patch.object(ci, "LINUX_SHADER_COMPILER", pinned):
+                code = ci.stage_shader_compiler(units, log, root=root, env={})
             self.assertEqual(code, 0)
-            deps = root / "target" / "ci" / "deps"
-            for name in ci.SHADER_COMPILER:
-                self.assertEqual((deps / name).read_bytes(), name.encode("ascii"))
+            for unit in units:
+                for name in ci.SHADER_COMPILER:
+                    self.assertEqual((unit / name).read_bytes(), name.encode("ascii"))
 
-    def test_windows_stages_dxc_for_the_shards_test_dependencies(self):
+    def test_a_cached_linux_compiler_is_staged_only_with_the_pinned_digest(self):
+        import hashlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            cache = root / "target" / "shader-compiler"
+            cache.mkdir(parents=True)
+            unit = root / "target" / "debug" / "build" / "viewer" / "0123" / "out"
+            pinned = ci.LINUX_SHADER_COMPILER[:3] + (hashlib.sha256(b"pinned library").hexdigest(),)
+            for cached, installed, code in [(b"pinned library", 0, 0), (b"another library", 1, 1)]:
+                (cache / "libdxcompiler.so").write_bytes(cached)
+                (unit / "libdxcompiler.so").unlink(missing_ok=True)
+                with patch.object(sys, "platform", "linux"), patch.object(ci, "SHADER_COMPILER", ("libdxcompiler.so",)), \
+                        patch.object(ci, "LINUX_SHADER_COMPILER", pinned), \
+                        patch.object(ci, "install_linux_shader_compiler", return_value=installed) as install:
+                    self.assertEqual(ci.stage_shader_compiler([unit], root / "stage.log", root=root, env={}), code)
+                self.assertEqual(install.called, code != 0, cached)
+                self.assertEqual((unit / "libdxcompiler.so").exists(), code == 0, cached)
+            self.assertIn(b"SHA256", (root / "stage.log").read_bytes())
+
+    def test_the_linux_compiler_is_the_pinned_archives_library_or_nothing(self):
+        import hashlib
+        import tarfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            archive = root / "dxc.tar.gz"
+            with tarfile.open(archive, "w:gz") as tar:
+                body = b"shared object"
+                info = tarfile.TarInfo("dxc/lib/libdxcompiler.so")
+                info.size = len(body)
+                tar.addfile(info, io.BytesIO(body))
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            url = archive.as_uri()
+            out = io.BytesIO()
+            self.assertEqual(ci.install_linux_shader_compiler(root / "bad", out, (url, "0" * 64, "dxc/lib/libdxcompiler.so")), 1)
+            self.assertIn(b"SHA256 mismatch", out.getvalue())
+            self.assertFalse((root / "bad" / "libdxcompiler.so").exists())
+            self.assertEqual(ci.install_linux_shader_compiler(root / "missing", out, (url, digest, "dxc/lib/other.so")), 1)
+            self.assertEqual(ci.install_linux_shader_compiler(root / "cache", out, (url, digest, "dxc/lib/libdxcompiler.so")), 0)
+            self.assertEqual((root / "cache" / "libdxcompiler.so").read_bytes(), b"shared object")
+
+    def test_windows_sets_dxc_dir_env_for_shards_that_load_it_without_listing(self):
         workspace = crates(**{"shader-pipeline": [], "renderer": ["shader-pipeline"], "consumer": ["fixture"], "other": []})
         workspace["fixture"] = ci.Crate("fixture", "crates/fixture", frozenset({"renderer"}), frozenset())
         pipeline = ci.load_pipeline(PIPELINE.replace('name = "test"', 'name = "rust-test"'))
         job = next(job for job in pipeline.jobs if job.name == "rust-test")
         with tempfile.TemporaryDirectory() as folder, patch.object(ci.sys, "platform", "win32"):
             runner = ci.Runner(Path(folder), {}, workspace)
-            def ran(command, log):
+            seen = []
+            def ran(command, log, extra_env=None):
                 Path(log).touch()
+                seen.append((command, extra_env))
                 return 0
 
-            with patch.object(ci, "stage_shader_compiler", return_value=0) as stage, patch.object(runner, "execute", side_effect=ran):
-                for shard, expected in [(["shader-pipeline"], True), (["other", "fixture"], True), (["consumer"], False)]:
+            with patch.object(ci, "fetch_shader_compiler", return_value=0) as fetch, patch.object(runner, "execute", side_effect=ran):
+                for shard, expects_dxc in [(["shader-pipeline"], True), (["other", "fixture"], True), (["consumer"], False)]:
                     with self.subTest(shard=shard):
-                        stage.reset_mock()
+                        fetch.reset_mock()
+                        seen.clear()
                         self.assertEqual(runner.run(ci.Decision(job, "run", crates=shard)).state, "pass")
-                        self.assertEqual(stage.called, expected)
+                        self.assertEqual(len(seen), 1, "runs nextest once without a binaries-only listing pass")
+                        self.assertEqual(fetch.called, expects_dxc)
+                        if expects_dxc:
+                            self.assertIn(ci.SHADER_COMPILER_ENV, seen[0][1])
+                        else:
+                            self.assertIsNone(seen[0][1])
+
+    def test_windows_and_linux_cover_every_workspace_crate_without_duplicating_portable_ones(self):
+        pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
+        workspace = ci.crates_from_manifests(ROOT)
+        os_specific = ci.os_specific_crates(ROOT, workspace)
+        linux = ci.platform_crates(workspace, pipeline.platforms["linux"], pipeline.platforms, os_specific)
+        windows = ci.platform_crates(workspace, pipeline.platforms["windows"], pipeline.platforms, os_specific)
+        self.assertEqual(linux | windows, set(workspace), "every workspace crate is covered by Linux or Windows")
+        self.assertEqual(linux & windows, linux & os_specific, "only OS-conditional Linux crates run on both platforms")
+        self.assertGreater(len(linux - windows), 100, "pure OS-agnostic Linux crates are not duplicated on Windows")
+        self.assertIn("app-shell", linux & windows)
+        self.assertIn("platform", linux & windows)
+        self.assertIn("collector-capture", windows - linux)
+
+    def test_matrix_legs_sets_needs_nextest_only_for_nextest_jobs(self):
+        pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
+        decisions = [ci.Decision(job, "run", crates=["app-shell"]) if job.kind == "crates" else ci.Decision(job, "run")
+                     for job in pipeline.jobs]
+        workspace = ci.crates_from_manifests(ROOT)
+        legs = ci.matrix_legs(pipeline, decisions, workspace, ci.committed_weights())
+        for leg in legs:
+            jobs = leg["jobs"].split()
+            wants = any(name in ("rust-test", "rust-linux") for name in jobs)
+            self.assertEqual(bool(leg.get("needs_nextest")), wants, leg["name"])
 
 
 if __name__ == "__main__":

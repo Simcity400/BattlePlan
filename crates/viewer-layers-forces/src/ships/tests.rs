@@ -1,5 +1,5 @@
 use super::{Naval, Roster, Ships};
-use viewer_layer_core::{layers::{Layer, Published, View}, test_support::recorded::{self, column}, playhead_host::{MapSide, open, views::Recording}};
+use viewer_layer_core::{layers::{Layer, Published, View}, test_support::recorded::{self, column}, playhead_host::{MapSide, open, views::{self, Recording}}};
 use playhead::Settings;
 use replay_columnar::{manifest::Status, state::Cell, store::Store};
 use replay_data::rows::TableId;
@@ -314,6 +314,22 @@ fn a_task_force_changed_in_a_step_is_marked_once_and_settled_to_the_composed_val
 }
 
 #[test]
+fn a_table_widened_by_another_reader_at_the_same_hour_fetches_no_roster_again() {
+    let naval = fake();
+    let mut side = side_with("ships-widened", View::default(), Arc::clone(&naval));
+    to(&mut side, 40);
+    let asked = [201, 202].map(|force| naval.asked(force));
+    let other = side.views().reader("wider", &[]);
+    other.declare_only(&[TableId::TaskForceMapMotion]);
+    frames_at(&mut side, 40, |side, frame| frame.reset_tables.contains(&TableId::TaskForceMapMotion.index()) && !side.composing());
+    settled(&mut side, 40);
+    assert_eq!(side.applied(), Some(40));
+    assert_eq!([201, 202].map(|force| naval.asked(force)), asked, "composed again over the same hour's rows, the ships layer keeps every roster it held");
+    assert_eq!(drawn(&side).len(), 3);
+    composed_equal(&side);
+}
+
+#[test]
 fn a_ship_changed_twice_before_it_settles_shows_its_newest_values() {
     let naval = fake();
     let mut side = side_with("ships-twice", View::default(), Arc::clone(&naval));
@@ -356,12 +372,23 @@ fn over(province: u32, height: f32) -> View {
 }
 
 #[test]
-fn a_view_that_draws_no_ship_declares_nothing_and_one_that_does_composes() {
+fn a_view_that_draws_no_ship_declares_nothing_and_one_that_does_declares_its_rosters_and_composes() {
     let kinds = replay_recording::schema::schema().unwrap();
     let mut far = Ships::new(fake()).unwrap();
     let mut inputs = viewer_layer_core::layers::Inputs::new(&kinds, "ships");
     far.inputs(&over(10, 600.0), &mut inputs).unwrap();
     assert!(inputs.into_tables().is_empty(), "above the cutoff the layer reads nothing");
+    let entry = open(recorded::record("ships-declared", HOURS, campaign), Settings::default()).unwrap();
+    let store = views::Store::new(&entry);
+    let mut near = Ships::new(fake()).unwrap();
+    near.rosters.shared.stop();
+    near.views(&store).unwrap();
+    near.inputs(&View::default(), &mut viewer_layer_core::layers::Inputs::new(&kinds, "ships")).unwrap();
+    let declared: Vec<usize> = store.declared().iter().map(|read| read.table).collect();
+    assert!(
+        super::ROSTER_TABLES.iter().all(|table| declared.contains(&table.index())),
+        "the rosters' tables are declared as the layer opens, with the map's own declaration, not whenever the rosters' worker first runs: {declared:?}"
+    );
     let mut side = side("ships-far");
     to(&mut side, 60);
     side.set_view(over(10, 600.0)).unwrap();

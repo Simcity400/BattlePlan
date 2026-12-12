@@ -251,12 +251,14 @@ fn work(shared: &Shared, select: &dyn Select, reader: &views::Reader, maker: tim
             continue;
         };
         if seek != reader.seek() {
+            reader.ready();
             reader.wait_newer(published, LOOK);
             continue;
         }
         let stands = through.max(newest.hour);
         if handled.as_ref() == Some(&(published, key.clone())) {
             shared.answered(stands, reader);
+            reader.ready();
             reader.wait_newer(published, LOOK);
             continue;
         }
@@ -268,6 +270,7 @@ fn work(shared: &Shared, select: &dyn Select, reader: &views::Reader, maker: tim
                 shared.stood(generation, build_seq, stands, &newest, reader);
             }
             shared.answered(stands, reader);
+            reader.ready();
             continue;
         }
         let frame = newest;
@@ -291,6 +294,7 @@ fn work(shared: &Shared, select: &dyn Select, reader: &views::Reader, maker: tim
             shared.done.notify_all();
             drop(held);
             reader.declare_only(&tables);
+            reader.ready();
             (built, standing, handled) = (None, None, None);
             continue;
         }
@@ -321,6 +325,7 @@ fn work(shared: &Shared, select: &dyn Select, reader: &views::Reader, maker: tim
         held.working = false;
         drop(held);
         shared.done.notify_all();
+        reader.ready();
         reader.notify_progress();
     }
 }
@@ -344,7 +349,8 @@ pub struct Models {
 impl Models {
     pub fn new(select: Arc<dyn Select>, views: &views::Views, learned: &[TableId]) -> Self {
         let tables = declared(learned);
-        let reader = Arc::new(views.reader("unit_models", &tables.iter().copied().map(Need::every).collect::<Vec<Need>>()));
+        let reader = Arc::new(views.reader_at("unit_models", &tables.iter().copied().map(Need::every).collect::<Vec<Need>>(), views::Pace::Ready));
+        reader.ready();
         let maker = timeline::maker("unit_models");
         let shared = Arc::new(Shared { held: Mutex::new(Held { tables, ..Held::default() }), done: Condvar::new() });
         let worker = std::thread::Builder::new().name("unit models".into()).spawn({
@@ -397,7 +403,13 @@ impl Models {
         };
         let asked = Asked { perspective: perspective.clone(), convoys: self.lines.clone(), naval };
         self.asked = Some(asked.key());
-        self.shared.lock().asked = Some(asked);
+        let mut held = self.shared.lock();
+        let idle = !held.working;
+        held.asked = Some(asked);
+        drop(held);
+        if idle {
+            self.reader.ready();
+        }
         timeline::mark(self.maker, Mark::Asked);
     }
 
@@ -416,6 +428,9 @@ impl Models {
             let held = self.shared.lock();
             let now = Instant::now();
             if retiring.requested() || now >= until || !self.reader.has_rows_at(hour) {
+                if settling.waits() && !self.reader.has_rows_at(hour) {
+                    self.reader.ready();
+                }
                 return arrived;
             }
             if held.made.as_ref().is_some_and(|made| {

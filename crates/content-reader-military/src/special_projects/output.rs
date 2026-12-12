@@ -2,7 +2,7 @@ use super::Project;
 use content_reader_parser::{crt::{Scanned, scan_i32}, parser::{Item, Value}};
 use content_reader_politics::script_constants::Constants;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Output {
     pub country_effects: Vec<Item>,
     pub scientist_effects: Vec<Item>,

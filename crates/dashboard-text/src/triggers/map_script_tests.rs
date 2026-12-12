@@ -11,12 +11,16 @@ fn set<T: replay_data::rows::TableSchema>(frame: &mut DecodedFrame, rows: Vec<T:
 fn defensive_war_uses_the_scope_country_at_the_frame_hour() {
     script_game::enter();
     let mut frame = frame(&[(100, 1, "AAA", 1, "AAA", ""), (200, 2, "BBB", 1, "BBB", "")], &[]);
-    let check = |frame: &DecodedFrame, country, body: &str| {
+    let evaluate = |frame: &DecodedFrame, country, body: &str| {
         with_world(frame, "", Err("none"), |world| {
             Evaluator::new(world, None)
                 .evaluate(&items(body), Scopes::of(Scope::Country(country)))
                 .decided_input()
         })
+    };
+    let check = |frame: &DecodedFrame, country, body: &str| {
+        super::footprint_property::sufficient(frame, |frame| evaluate(frame, country, body));
+        evaluate(frame, country, body)
     };
     let rows = vec![
         replay_data::rows::CountryStabilityInputRow { country: 100, at_war: 0, defensive_war: 1, ..Default::default() },
@@ -36,6 +40,33 @@ fn defensive_war_uses_the_scope_country_at_the_frame_hour() {
         reason: "stability inputs unreadable".into(),
     };
     assert!(check(&frame, 2, "has_defensive_war = no").unwrap_err().names("CountryStabilityInputs"));
+}
+
+#[test]
+fn capitulation_and_enemy_triggers_read_the_scope_countrys_recorded_state() {
+    script_game::enter();
+    let mut frame = frame(&[(100, 1, "AAA", 1, "AAA", ""), (200, 2, "BBB", 1, "BBB", "")], &[]);
+    let evaluate = |frame: &DecodedFrame, country, body: &str| {
+        with_world(frame, "", Err("none"), |world| {
+            Evaluator::new(world, None)
+                .evaluate(&items(body), Scopes::of(Scope::Country(country)))
+                .decided_input()
+        })
+    };
+    let check = |frame: &DecodedFrame, country, body: &str| {
+        super::footprint_property::sufficient(frame, |frame| evaluate(frame, country, body));
+        evaluate(frame, country, body)
+    };
+    set::<tables::Capitulation>(&mut frame, vec![replay_data::rows::CapitulationRow { country: 100, capitulated: 1, ..Default::default() }]);
+    assert_eq!(check(&frame, 1, "has_capitulated = yes"), Ok(true));
+    assert_eq!(check(&frame, 1, "has_capitulated = no"), Ok(false));
+    assert!(check(&frame, 2, "has_capitulated = no").unwrap_err().names("Capitulation"), "a country with no recorded capitulation row is not known");
+    set::<tables::CountryWars>(&mut frame, vec![replay_data::rows::CountryWarRow { country: 100, enemies_read: 1, enemies: vec![200], ..Default::default() }]);
+    assert_eq!(check(&frame, 1, "any_enemy_country = { tag = BBB }"), Ok(true), "an enemy iterator walks the scope country's recorded enemies");
+    assert_eq!(check(&frame, 1, "any_enemy_country = { tag = AAA }"), Ok(false));
+    set::<tables::WarOverviewCountries>(&mut frame, vec![replay_data::rows::WarOverviewCountryRow { country: 200, major: 1, ..Default::default() }]);
+    assert_eq!(check(&frame, 1, "any_enemy_country = { is_major = yes }"), Ok(true), "a major is the flag the game keeps on the country");
+    assert_eq!(check(&frame, 2, "is_major = no"), Ok(false));
 }
 
 #[test]
@@ -76,6 +107,14 @@ fn map_scripts_use_calculated_stability_war_support_and_native_ai() {
             ..Default::default()
         }],
     );
+    for body in ["has_stability > 0.49", "has_war_support > 0.29", "is_ai = no"] {
+        let outcome = super::footprint_property::sufficient(&frame, |frame| {
+            with_world(frame, "", Err("none"), |world| {
+                Evaluator::new(world, None).evaluate(&items(body), Scopes::of(Scope::Country(1)))
+            })
+        });
+        assert!(outcome.footprint.is_some() && outcome.named_changes, "{body}");
+    }
     with_world(&frame, "", Err("none"), |world| {
         let evaluator = Evaluator::new(world, None);
         let scope = Scopes::of(Scope::Country(1));

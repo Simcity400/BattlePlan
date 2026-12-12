@@ -229,6 +229,306 @@ impl Captured {
     pub fn capture(&mut self, memory: &impl Memory, base: usize, state: usize, hour: i32) {
         self.capture_buffers(memory, base, state, hour);
     }
+    pub fn capture_partitioned(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        state: usize,
+        hour: i32,
+        lanes: usize,
+        mut run: impl FnMut(Vec<FuelWork>) -> Result<Vec<FuelWork>, &'static str>,
+    ) {
+        if lanes <= 1 {
+            self.capture_buffers(memory, base, state, hour);
+            return;
+        }
+        let count = match engine_native::ccountry::Reader::new(memory, base, state) {
+            Ok(reader) => reader.count(),
+            Err(reason) => {
+                self.fail_capture(hour, reason);
+                return;
+            }
+        };
+        if count <= 2 {
+            self.capture_buffers(memory, base, state, hour);
+            return;
+        }
+        let country_lanes = lanes.saturating_sub(2).clamp(1, 6).min((count - 1) as usize);
+        let prepared = engine_allocation::advisory(|| {
+            let mut works = engine_allocation::vec(country_lanes + 2).ok()?;
+            let mut buckets = engine_allocation::vec(country_lanes).ok()?;
+            let total_slots = (count - 1) as usize;
+            let width = total_slots.div_ceil(country_lanes);
+            for ordinal in 0..country_lanes {
+                let start = 1 + ordinal * width;
+                let end = (start + width).min(count as usize);
+                let mut bucket = engine_allocation::vec(end.saturating_sub(start)).ok()?;
+                for slot in start..end {
+                    bucket.push(slot as u32);
+                }
+                buckets.push(bucket);
+            }
+            for (ordinal, slots) in buckets.into_iter().enumerate() {
+                works.push(FuelWork::Countries(FuelCountriesPart::new(ordinal, slots)));
+            }
+            works.push(FuelWork::Navy(FuelNavyPart::default()));
+            works.push(FuelWork::Topology(FuelTopologyPart::default()));
+            Some(works)
+        });
+        let Some(works) = prepared else {
+            self.capture_buffers(memory, base, state, hour);
+            return;
+        };
+        let returned = match run(works) {
+            Ok(returned) => returned,
+            Err(reason) => {
+                self.fail_capture(hour, reason);
+                return;
+            }
+        };
+        self.reset();
+        self.rehydrate_daily();
+        self.hour = Some(hour);
+        if let Err(reason) = self.merge_partitioned(returned) {
+            self.reason = Some(reason);
+        }
+    }
+    fn merge_partitioned(&mut self, returned: Vec<FuelWork>) -> Result<(), &'static str> {
+        let mut country_parts = Vec::new();
+        let mut navy_part = None;
+        let mut topo_part = None;
+        for work in returned {
+            match work {
+                FuelWork::Countries(part) => {
+                    engine_allocation::reserve(&mut country_parts, 1)
+                        .map_err(|_| "fuel demand merge allocation failed")?;
+                    country_parts.push(part);
+                }
+                FuelWork::Navy(part) => navy_part = Some(part),
+                FuelWork::Topology(part) => topo_part = Some(part),
+            }
+        }
+        country_parts.sort_unstable_by_key(|p| p.ordinal);
+        for part in &country_parts {
+            if let Some(reason) = part.reason {
+                return Err(reason);
+            }
+        }
+        let Some(navy) = navy_part else {
+            return Err("fuel demand navy worker missing");
+        };
+        if let Some(reason) = navy.reason {
+            return Err(reason);
+        }
+        let Some(topo) = topo_part else {
+            return Err("fuel demand topology worker missing");
+        };
+        if let Some(reason) = topo.reason {
+            return Err(reason);
+        }
+
+        let total_countries: usize = country_parts.iter().map(|p| p.countries_len).sum();
+        let total_divisions: usize = country_parts.iter().map(|p| p.divisions_len).sum();
+        let total_sites: usize = country_parts.iter().map(|p| p.sites_len).sum();
+        let total_wings: usize = country_parts.iter().map(|p| p.wings_len).sum();
+        let total_part_contexts: usize = country_parts.iter().map(|p| p.contexts_len).sum();
+        let total_names: usize = country_parts.iter().map(|p| p.name_len).sum::<usize>()
+            + navy.name_len
+            + topo.name_len;
+
+        grow_vec(&mut self.countries, total_countries);
+        grow_vec(&mut self.divisions, total_divisions);
+        grow_vec(&mut self.sites, total_sites);
+        grow_vec(&mut self.wings, total_wings);
+        grow_vec(&mut self.contexts, total_part_contexts);
+        grow_vec(&mut self.fleets, navy.fleets_len);
+        grow_vec(&mut self.tasks, navy.tasks_len);
+        grow_vec(&mut self.names, total_names);
+        if self.countries.len() < total_countries
+            || self.divisions.len() < total_divisions
+            || self.sites.len() < total_sites
+            || self.wings.len() < total_wings
+            || self.contexts.len() < total_part_contexts
+            || self.fleets.len() < navy.fleets_len
+            || self.tasks.len() < navy.tasks_len
+            || self.names.len() < total_names
+        {
+            return Err("fuel demand merge arena capacity exceeded");
+        }
+
+        let mut name_len = 0usize;
+        let mut part_name_offsets = engine_allocation::vec(country_parts.len())
+            .map_err(|_| "fuel demand merge allocation failed")?;
+        let mut part_ctx_maps = engine_allocation::vec(country_parts.len())
+            .map_err(|_| "fuel demand merge allocation failed")?;
+        let mut ctx_by_ptr = std::collections::HashMap::<usize, usize>::new();
+        engine_allocation::reserve_map(&mut ctx_by_ptr, total_part_contexts)
+            .map_err(|_| "fuel demand context merge allocation failed")?;
+        let mut contexts_len = 0usize;
+
+        for part in &country_parts {
+            part_name_offsets.push(name_len);
+            self.names[name_len..name_len + part.name_len]
+                .copy_from_slice(&part.names[..part.name_len]);
+            name_len += part.name_len;
+
+            let mut map = engine_allocation::vec(part.contexts_len)
+                .map_err(|_| "fuel demand context merge allocation failed")?;
+            for ctx in &part.contexts[..part.contexts_len] {
+                let global_idx = if let Some(&existing) = ctx_by_ptr.get(&ctx.pointer)
+                    && self.contexts[existing] == *ctx
+                {
+                    existing
+                } else {
+                    let idx = contexts_len;
+                    self.contexts[idx] = *ctx;
+                    contexts_len += 1;
+                    if ctx.reason.is_none() {
+                        ctx_by_ptr.insert(ctx.pointer, idx);
+                    }
+                    idx
+                };
+                map.push(global_idx);
+            }
+            part_ctx_maps.push(map);
+        }
+
+        let rebase_name = |mut n: native::Name, offset: usize| -> native::Name {
+            if let Some(span) = &mut n.bytes {
+                span.start += offset;
+            }
+            n
+        };
+
+        let mut order = engine_allocation::vec(total_countries)
+            .map_err(|_| "fuel demand merge allocation failed")?;
+        for (part_idx, part) in country_parts.iter().enumerate() {
+            for (c_idx, &slot) in part.slot_indices[..part.countries_len].iter().enumerate() {
+                order.push((slot, part_idx, c_idx));
+            }
+        }
+        order.sort_unstable_by_key(|&(slot, _, _)| slot);
+
+        let mut out_countries = 0usize;
+        let mut out_divisions = 0usize;
+        let mut out_sites = 0usize;
+        let mut out_wings = 0usize;
+
+        for (_, part_idx, c_idx) in order {
+            let part = &country_parts[part_idx];
+            let name_off = part_name_offsets[part_idx];
+            let ctx_map = &part_ctx_maps[part_idx];
+            let mut country = part.countries[c_idx];
+
+            let div_start = out_divisions;
+            for div in &part.divisions[country.divisions.start..country.divisions.start + country.divisions.len] {
+                let mut d = *div;
+                d.name = rebase_name(d.name, name_off);
+                self.divisions[out_divisions] = d;
+                out_divisions += 1;
+            }
+            country.divisions = native::Span {
+                start: div_start,
+                len: out_divisions - div_start,
+            };
+
+            let site_start = out_sites;
+            for site in &part.sites[country.sites.start..country.sites.start + country.sites.len] {
+                let mut s = *site;
+                let wing_start = out_wings;
+                for wing in &part.wings[s.wings.start..s.wings.start + s.wings.len] {
+                    let mut w = *wing;
+                    w.name = rebase_name(w.name, name_off);
+                    w.context = w.context.map(|idx| ctx_map[idx]);
+                    self.wings[out_wings] = w;
+                    out_wings += 1;
+                }
+                s.wings = native::Span {
+                    start: wing_start,
+                    len: out_wings - wing_start,
+                };
+                self.sites[out_sites] = s;
+                out_sites += 1;
+            }
+            country.sites = native::Span {
+                start: site_start,
+                len: out_sites - site_start,
+            };
+
+            self.countries[out_countries] = country;
+            out_countries += 1;
+        }
+
+        let navy_name_off = name_len;
+        self.names[name_len..name_len + navy.name_len]
+            .copy_from_slice(&navy.names[..navy.name_len]);
+        name_len += navy.name_len;
+        for (i, fleet) in navy.fleets[..navy.fleets_len].iter().enumerate() {
+            let mut f = *fleet;
+            f.name = rebase_name(f.name, navy_name_off);
+            self.fleets[i] = f;
+        }
+        for (i, task) in navy.tasks[..navy.tasks_len].iter().enumerate() {
+            let mut t = *task;
+            t.name = rebase_name(t.name, navy_name_off);
+            self.tasks[i] = t;
+        }
+        self.navy_reason = navy.navy_reason;
+
+        let topo_name_off = name_len;
+        self.names[name_len..name_len + topo.name_len]
+            .copy_from_slice(&topo.names[..topo.name_len]);
+        name_len += topo.name_len;
+
+        let mut topo_group_names = topo.group_names;
+        let groups_len = topo.group_outcomes.map_or(0, |v| v[0].len());
+        let name_limit = groups_len.min(topo_group_names.len());
+        for gn in &mut topo_group_names[..name_limit] {
+            *gn = rebase_name(*gn, topo_name_off);
+        }
+        self.roots = topo.roots;
+        self.groups = topo.groups;
+        self.members = topo.members;
+        self.children = topo.children;
+        self.scratch = topo.scratch;
+        self.group_names = topo_group_names;
+        self.group_countries = topo.group_countries;
+        self.root_outcome = topo.roots_outcome;
+        self.group_outcomes = topo.group_outcomes;
+        self.group_owner_reason = topo.group_owner_reason;
+
+        self.lengths = [
+            out_countries,
+            out_divisions,
+            navy.fleets_len,
+            navy.tasks_len,
+            out_sites,
+            out_wings,
+            0,
+            contexts_len,
+            name_len,
+            topo.group_outcomes.map_or(0, |values| values[0].len()),
+            topo.group_outcomes.map_or(0, |values| values[1].len()),
+            topo.group_outcomes.map_or(0, |values| values[2].len()),
+        ];
+        self.required = [
+            out_countries,
+            out_divisions,
+            navy.fleets_len,
+            navy.tasks_len,
+            out_sites,
+            out_wings,
+            0,
+            contexts_len,
+            name_len,
+            topo.roots_outcome
+                .map_or(0, demand)
+                .max(topo.group_outcomes.map_or(0, |values| demand(values[0]))),
+            topo.group_outcomes.map_or(0, |values| demand(values[1])),
+            topo.group_outcomes.map_or(0, |values| demand(values[2])),
+        ];
+        Ok(())
+    }
     fn capture_buffers(
         &mut self,
         memory: &impl Memory,
@@ -316,13 +616,7 @@ impl Captured {
             let sums = if context.reason.is_some() {
                 None
             } else {
-                Some(
-                    native::context_sums(
-                        &context.counts,
-                        slice(&self.weather[..self.lengths[6]], context.weather)?,
-                    )
-                    .map_err(io::Error::other)?,
-                )
+                Some(context.sums)
             };
             context_sums.push(sums);
         }
@@ -532,6 +826,245 @@ fn rows<T>(rows: &mut Vec<T>) -> native::BufferRows<'_, T> {
         rows: engine_native_memory::walk::Buffer::Growing(rows),
         len: 0,
         required: 0,
+    }
+}
+
+pub enum FuelWork {
+    Countries(FuelCountriesPart),
+    Navy(FuelNavyPart),
+    Topology(FuelTopologyPart),
+}
+
+impl FuelWork {
+    pub fn capture(&mut self, memory: &impl Memory, base: usize, state: usize) {
+        match self {
+            Self::Countries(part) => part.capture(memory, base, state),
+            Self::Navy(part) => part.capture(memory, base, state),
+            Self::Topology(part) => part.capture(memory, base, state),
+        }
+    }
+}
+
+pub struct FuelCountriesPart {
+    ordinal: usize,
+    slots: Vec<u32>,
+    slot_indices: Vec<u32>,
+    countries: Vec<native::Country>,
+    divisions: Vec<native::CachedUnit>,
+    sites: Vec<native::Site>,
+    wings: Vec<native::Wing>,
+    contexts: Vec<native::Context>,
+    context_slots: Vec<usize>,
+    names: Vec<u8>,
+    countries_len: usize,
+    divisions_len: usize,
+    sites_len: usize,
+    wings_len: usize,
+    contexts_len: usize,
+    name_len: usize,
+    reason: Option<&'static str>,
+}
+
+impl FuelCountriesPart {
+    fn new(ordinal: usize, slots: Vec<u32>) -> Self {
+        Self {
+            ordinal,
+            slots,
+            slot_indices: Vec::new(),
+            countries: Vec::new(),
+            divisions: Vec::new(),
+            sites: Vec::new(),
+            wings: Vec::new(),
+            contexts: Vec::new(),
+            context_slots: Vec::new(),
+            names: Vec::new(),
+            countries_len: 0,
+            divisions_len: 0,
+            sites_len: 0,
+            wings_len: 0,
+            contexts_len: 0,
+            name_len: 0,
+            reason: None,
+        }
+    }
+
+    fn capture(&mut self, memory: &impl Memory, base: usize, state: usize) {
+        let mut empty_fleets = Vec::new();
+        let mut empty_tasks = Vec::new();
+        let mut empty_weather = Vec::new();
+        let mut empty_roots = Vec::new();
+        let mut empty_groups = Vec::new();
+        let mut empty_members = Vec::new();
+        let mut empty_children = Vec::new();
+        let mut empty_scratch = Vec::new();
+        let mut empty_group_names = Vec::new();
+        let mut empty_group_countries = Vec::new();
+        let mut out = native::Buffers {
+            countries: rows(&mut self.countries),
+            divisions: rows(&mut self.divisions),
+            fleets: rows(&mut empty_fleets),
+            tasks: rows(&mut empty_tasks),
+            sites: rows(&mut self.sites),
+            wings: rows(&mut self.wings),
+            weather: rows(&mut empty_weather),
+            contexts: rows(&mut self.contexts),
+            context_slots: engine_native_memory::walk::Buffer::Growing(&mut self.context_slots),
+            names: engine_native_memory::walk::Buffer::Growing(&mut self.names),
+            name_len: 0,
+            name_required: 0,
+            roots: engine_native_memory::walk::Buffer::Growing(&mut empty_roots),
+            groups: engine_native_memory::walk::Buffer::Growing(&mut empty_groups),
+            members: engine_native_memory::walk::Buffer::Growing(&mut empty_members),
+            children: engine_native_memory::walk::Buffer::Growing(&mut empty_children),
+            roster_scratch: engine_native_memory::walk::Buffer::Growing(&mut empty_scratch),
+            group_names: engine_native_memory::walk::Buffer::Growing(&mut empty_group_names),
+            group_countries: engine_native_memory::walk::Buffer::Growing(
+                &mut empty_group_countries,
+            ),
+            group_owner_reason: None,
+            group_outcomes: None,
+            roots_outcome: None,
+            navy_reason: None,
+        };
+        self.reason = native::capture_countries(
+            memory,
+            base,
+            state,
+            &self.slots,
+            &mut self.slot_indices,
+            &mut out,
+        )
+        .err();
+        self.countries_len = out.countries.len;
+        self.divisions_len = out.divisions.len;
+        self.sites_len = out.sites.len;
+        self.wings_len = out.wings.len;
+        self.contexts_len = out.contexts.len;
+        self.name_len = out.name_len;
+    }
+}
+
+#[derive(Default)]
+pub struct FuelNavyPart {
+    fleets: Vec<native::Fleet>,
+    tasks: Vec<native::CachedUnit>,
+    names: Vec<u8>,
+    fleets_len: usize,
+    tasks_len: usize,
+    name_len: usize,
+    reason: Option<&'static str>,
+    navy_reason: Option<&'static str>,
+}
+
+impl FuelNavyPart {
+    fn capture(&mut self, memory: &impl Memory, base: usize, state: usize) {
+        let mut empty_countries = Vec::new();
+        let mut empty_divisions = Vec::new();
+        let mut empty_sites = Vec::new();
+        let mut empty_wings = Vec::new();
+        let mut empty_weather = Vec::new();
+        let mut empty_contexts = Vec::new();
+        let mut empty_context_slots = Vec::new();
+        let mut empty_roots = Vec::new();
+        let mut empty_groups = Vec::new();
+        let mut empty_members = Vec::new();
+        let mut empty_children = Vec::new();
+        let mut empty_scratch = Vec::new();
+        let mut empty_group_names = Vec::new();
+        let mut empty_group_countries = Vec::new();
+        let mut out = native::Buffers {
+            countries: rows(&mut empty_countries),
+            divisions: rows(&mut empty_divisions),
+            fleets: rows(&mut self.fleets),
+            tasks: rows(&mut self.tasks),
+            sites: rows(&mut empty_sites),
+            wings: rows(&mut empty_wings),
+            weather: rows(&mut empty_weather),
+            contexts: rows(&mut empty_contexts),
+            context_slots: engine_native_memory::walk::Buffer::Growing(&mut empty_context_slots),
+            names: engine_native_memory::walk::Buffer::Growing(&mut self.names),
+            name_len: 0,
+            name_required: 0,
+            roots: engine_native_memory::walk::Buffer::Growing(&mut empty_roots),
+            groups: engine_native_memory::walk::Buffer::Growing(&mut empty_groups),
+            members: engine_native_memory::walk::Buffer::Growing(&mut empty_members),
+            children: engine_native_memory::walk::Buffer::Growing(&mut empty_children),
+            roster_scratch: engine_native_memory::walk::Buffer::Growing(&mut empty_scratch),
+            group_names: engine_native_memory::walk::Buffer::Growing(&mut empty_group_names),
+            group_countries: engine_native_memory::walk::Buffer::Growing(
+                &mut empty_group_countries,
+            ),
+            group_owner_reason: None,
+            group_outcomes: None,
+            roots_outcome: None,
+            navy_reason: None,
+        };
+        self.reason = native::capture_navy(memory, base, state, &mut out).err();
+        self.navy_reason = out.navy_reason;
+        self.fleets_len = out.fleets.len;
+        self.tasks_len = out.tasks.len;
+        self.name_len = out.name_len;
+    }
+}
+
+#[derive(Default)]
+pub struct FuelTopologyPart {
+    roots: Vec<group::Root>,
+    groups: Vec<group::GroupRow>,
+    members: Vec<group::MemberRow>,
+    children: Vec<group::ChildRow>,
+    scratch: Vec<group::RosterEntry>,
+    group_names: Vec<native::Name>,
+    group_countries: Vec<Option<u32>>,
+    names: Vec<u8>,
+    name_len: usize,
+    group_owner_reason: Option<&'static str>,
+    group_outcomes: Option<[Outcome; 3]>,
+    roots_outcome: Option<Outcome>,
+    reason: Option<&'static str>,
+}
+
+impl FuelTopologyPart {
+    fn capture(&mut self, memory: &impl Memory, base: usize, state: usize) {
+        let mut empty_countries = Vec::new();
+        let mut empty_divisions = Vec::new();
+        let mut empty_fleets = Vec::new();
+        let mut empty_tasks = Vec::new();
+        let mut empty_sites = Vec::new();
+        let mut empty_wings = Vec::new();
+        let mut empty_weather = Vec::new();
+        let mut empty_contexts = Vec::new();
+        let mut empty_context_slots = Vec::new();
+        let mut out = native::Buffers {
+            countries: rows(&mut empty_countries),
+            divisions: rows(&mut empty_divisions),
+            fleets: rows(&mut empty_fleets),
+            tasks: rows(&mut empty_tasks),
+            sites: rows(&mut empty_sites),
+            wings: rows(&mut empty_wings),
+            weather: rows(&mut empty_weather),
+            contexts: rows(&mut empty_contexts),
+            context_slots: engine_native_memory::walk::Buffer::Growing(&mut empty_context_slots),
+            names: engine_native_memory::walk::Buffer::Growing(&mut self.names),
+            name_len: 0,
+            name_required: 0,
+            roots: engine_native_memory::walk::Buffer::Growing(&mut self.roots),
+            groups: engine_native_memory::walk::Buffer::Growing(&mut self.groups),
+            members: engine_native_memory::walk::Buffer::Growing(&mut self.members),
+            children: engine_native_memory::walk::Buffer::Growing(&mut self.children),
+            roster_scratch: engine_native_memory::walk::Buffer::Growing(&mut self.scratch),
+            group_names: engine_native_memory::walk::Buffer::Growing(&mut self.group_names),
+            group_countries: engine_native_memory::walk::Buffer::Growing(&mut self.group_countries),
+            group_owner_reason: None,
+            group_outcomes: None,
+            roots_outcome: None,
+            navy_reason: None,
+        };
+        self.reason = native::capture_topology(memory, base, state, &mut out).err();
+        self.group_owner_reason = out.group_owner_reason;
+        self.group_outcomes = out.group_outcomes;
+        self.roots_outcome = out.roots_outcome;
+        self.name_len = out.name_len;
     }
 }
 fn demand(outcome: Outcome) -> usize {

@@ -1,6 +1,0 @@
-export const usNumber = new Intl.NumberFormat('en-US');
-
-export function formatMegabytes(bytes: number): string {
-  const megabytes = Math.ceil(bytes / 2 ** 20);
-  return megabytes < 1024 ? `${megabytes} MB` : `${+(megabytes / 1024).toFixed(1)} GB`;
-}

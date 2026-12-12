@@ -1,64 +1,5 @@
-use replay_columnar::{envelope::{self, Extent}, leaf::{Reader, Writer as Bytes}};
-use std::{ffi::{OsStr, OsString}, io::{self, Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}};
-
-pub const CAPTURE_NAME_BYTES: usize = "columnar.4294967295.h4col.partial".len();
-
-pub fn capture_name(n: u32, partial: bool, out: &mut [u8; CAPTURE_NAME_BYTES]) -> &str {
-    let mut cursor = io::Cursor::new(&mut out[..]);
-    let suffix = if partial { ".partial" } else { "" };
-    write!(cursor, "columnar.{n}.h4col{suffix}").expect("the longest name fits");
-    let length = cursor.position() as usize;
-    std::str::from_utf8(&out[..length]).expect("ASCII")
-}
-
-pub fn capture_of(name: &OsStr) -> Option<(u32, bool)> {
-    let name = name.to_str()?.strip_prefix("columnar.")?;
-    let (number, partial) = match name.strip_suffix(".h4col.partial") {
-        Some(number) => (number, true),
-        None => (name.strip_suffix(".h4col")?, false),
-    };
-    Some((counted(number)?, partial))
-}
-
-pub fn campaign_folder(replay_dir: &Path, campaign: &[u8]) -> PathBuf {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut name = String::with_capacity(2 * campaign.len());
-    for byte in campaign.iter().map(u8::to_ascii_lowercase) {
-        name.push(char::from(HEX[usize::from(byte >> 4)]));
-        name.push(char::from(HEX[usize::from(byte & 15)]));
-    }
-    replay_dir.join(name)
-}
-
-pub fn published_name(session: &OsStr, n: u32) -> OsString {
-    let mut name = session.to_os_string();
-    name.push(format!(".{n}.h4col"));
-    name
-}
-
-pub fn published_of(name: &OsStr) -> Option<(&str, u32)> {
-    let (session, number) = name.to_str()?.strip_suffix(".h4col")?.rsplit_once('.')?;
-    Some((session, counted(number)?)).filter(|(session, _)| !session.is_empty())
-}
-
-pub fn same_recording(a: &Path, b: &Path) -> io::Result<bool> {
-    let end = |path: &Path| -> io::Result<(u64, [u8; envelope::FOOTER_BYTES])> {
-        let mut file = std::fs::File::open(path)?;
-        let length = file.seek(SeekFrom::End(0))?;
-        let mut footer = [0; envelope::FOOTER_BYTES];
-        let held = length.min(envelope::FOOTER_BYTES as u64) as usize;
-        file.seek(SeekFrom::Start(length - held as u64))?;
-        file.read_exact(&mut footer[..held])?;
-        Ok((length, footer))
-    };
-    Ok(end(a)? == end(b)?)
-}
-
-fn counted(number: &str) -> Option<u32> {
-    let valid = number.bytes().all(|byte| byte.is_ascii_digit())
-        && (number == "0" || !number.starts_with('0'));
-    number.parse().ok().filter(|_| valid)
-}
+use replay_columnar::leaf::{Reader, Writer as Bytes};
+use std::io;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Capture {
@@ -81,7 +22,7 @@ pub struct Stop {
 }
 
 impl Capture {
-    const VERSION: u64 = 3;
+    const VERSION: u64 = 1;
 
     pub fn write(&self) -> io::Result<Vec<u8>> {
         self.write_with(&self.controls)
@@ -220,23 +161,6 @@ fn read_controls(reader: &mut Reader<'_>, limit: usize, into: &mut Vec<Vec<u8>>)
         into.push(engine_allocation::copy_vec(reader.raw(length)?)?);
     }
     Ok(())
-}
-
-pub fn read_capture(
-    extents: &[Extent],
-    mut raw: impl FnMut(&Extent) -> io::Result<Vec<u8>>,
-) -> io::Result<Option<Capture>> {
-    let Some((last, chunks)) = extents.split_last() else {
-        return Ok(None);
-    };
-    let mut capture = Capture::read(&raw(last)?)?;
-    for extent in chunks {
-        let bytes = raw(extent)?;
-        let mut reader = Reader::new(&bytes);
-        read_controls(&mut reader, bytes.len(), &mut capture.controls)?;
-        reader.finish()?;
-    }
-    Ok(Some(capture))
 }
 
 fn invalid(message: &'static str) -> io::Error {

@@ -1,0 +1,1133 @@
+use std::sync::LazyLock;
+
+use serde_json::{Value, json};
+
+use crate::envelope::Class;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Read,
+    WritesFile,
+    DrivesApp,
+    Records,
+    Sessions,
+}
+
+impl Effect {
+    pub const ALL: [Effect; 5] = [Effect::Read, Effect::WritesFile, Effect::DrivesApp, Effect::Records, Effect::Sessions];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Effect::Read => "read",
+            Effect::WritesFile => "writes-file",
+            Effect::DrivesApp => "drives-app",
+            Effect::Records => "records",
+            Effect::Sessions => "sessions",
+        }
+    }
+
+    pub fn meaning(self) -> &'static str {
+        match self {
+            Effect::Read => "reads only; writes nothing outside BattlePlan's own caches and agent folder",
+            Effect::WritesFile => "writes the file named by --out",
+            Effect::DrivesApp => "changes what the app shows; on the user's window it needs --confirm",
+            Effect::Records => "starts or stops recording the game through the tray app",
+            Effect::Sessions => "starts or stops headless session processes in the agent folder",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confirm {
+    Never,
+    Always,
+    OnWindow,
+}
+
+impl Confirm {
+    pub fn words(self, command: &Command) -> String {
+        match self {
+            Confirm::Never => "never".into(),
+            Confirm::Always => "always".into(),
+            Confirm::OnWindow if command.actions.is_empty() => "when --session is window".into(),
+            Confirm::OnWindow => "when an action flag is given and --session is window".into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Text,
+    Path,
+    Int,
+    Number,
+    Switch,
+    When,
+    Choice(&'static [&'static str]),
+    List,
+    Pairs,
+    Rest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arg {
+    pub name: &'static str,
+    pub kind: Kind,
+    pub repeat: bool,
+    pub required: bool,
+    pub positional: bool,
+    pub help: &'static str,
+}
+
+impl Arg {
+    pub const fn flag(name: &'static str, kind: Kind, help: &'static str) -> Self {
+        Arg { name, kind, repeat: false, required: false, positional: false, help }
+    }
+
+    pub const fn switch(name: &'static str, help: &'static str) -> Self {
+        Self::flag(name, Kind::Switch, help)
+    }
+
+    pub const fn spot(name: &'static str, kind: Kind, help: &'static str) -> Self {
+        Arg { name, kind, repeat: false, required: true, positional: true, help }
+    }
+
+    pub const fn required(mut self) -> Self {
+        self.required = true;
+        self
+    }
+
+    pub const fn optional(mut self) -> Self {
+        self.required = false;
+        self
+    }
+
+    pub const fn repeated(mut self) -> Self {
+        self.repeat = true;
+        self
+    }
+
+    pub fn key(&self) -> String {
+        camel(self.name)
+    }
+}
+
+pub fn camel(kebab: &str) -> String {
+    let mut out = String::with_capacity(kebab.len());
+    let mut upper = false;
+    for c in kebab.chars() {
+        if c == '-' {
+            upper = true;
+        } else if upper {
+            out.extend(c.to_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Discovery,
+    Library,
+    Data,
+    Export,
+    Session,
+    App,
+    Record,
+    Dev,
+    Hidden,
+}
+
+impl Group {
+    pub fn name(self) -> &'static str {
+        match self {
+            Group::Discovery => "schema",
+            Group::Library => "library",
+            Group::Data => "data",
+            Group::Export => "export",
+            Group::Session => "session",
+            Group::App => "app",
+            Group::Record => "record",
+            Group::Dev => "dev",
+            Group::Hidden => "hidden",
+        }
+    }
+
+    pub const SHOWN: [Group; 8] = [Group::Discovery, Group::Library, Group::Data, Group::Export, Group::Session, Group::App, Group::Record, Group::Dev];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Group::Discovery => "Discovery",
+            Group::Library => "Library and recordings",
+            Group::Data => "Data",
+            Group::Export => "Render and export",
+            Group::Session => "Headless sessions",
+            Group::App => "The app (headless session or the user's window)",
+            Group::Record => "Recording (through the tray app)",
+            Group::Dev => "Developer (unstable: no JSON stability promise; replies carry \"unstable\": true)",
+            Group::Hidden => "Hidden",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Runs {
+    Here,
+    SessionOptional,
+    App,
+}
+
+pub struct Command {
+    pub name: &'static str,
+    pub group: Group,
+    pub summary: &'static str,
+    pub effect: Effect,
+    pub confirm: Confirm,
+    pub runs: Runs,
+    pub args: Vec<Arg>,
+    pub actions: &'static [&'static str],
+    pub result: fn() -> Value,
+    pub errors: &'static [(&'static str, Class, &'static str)],
+    pub notes: &'static str,
+    pub example: &'static str,
+}
+
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
+impl Command {
+    pub fn words(&self) -> Vec<&'static str> {
+        self.name.split(' ').collect()
+    }
+
+    pub fn tool(&self) -> String {
+        self.name.replace(' ', "_")
+    }
+
+    pub fn arg(&self, key: &str) -> Option<&Arg> {
+        self.args.iter().find(|arg| arg.key() == key || arg.name == key)
+    }
+
+    pub fn needs_confirm(&self, window: bool, args: &serde_json::Map<String, Value>) -> bool {
+        match self.confirm {
+            Confirm::Never => false,
+            Confirm::Always => true,
+            Confirm::OnWindow => window && (self.actions.is_empty() || self.actions.iter().any(|action| args.get(&camel(action)).is_some_and(|value| !value.is_null() && value != &Value::Bool(false)))),
+        }
+    }
+
+    pub fn unstable(&self) -> bool {
+        self.group == Group::Dev
+    }
+
+    pub fn effect_line(&self) -> String {
+        if self.unstable() {
+            return match self.confirm {
+                Confirm::Always => "Effect: records the game standalone into --out (developer tool, unstable). Needs --confirm: ask the user before adding it; refused while the tray app is recording.".into(),
+                _ => "Effect: a developer tool (unstable: no JSON stability promise).".into(),
+            };
+        }
+        match (self.effect, self.confirm) {
+            (Effect::Read, _) => "Effect: read-only.".into(),
+            (Effect::WritesFile, _) => "Effect: writes the --out file. Needs --confirm: ask the user before adding it.".into(),
+            (Effect::Records, _) => "Effect: records the game through the tray app. Needs --confirm: ask the user before adding it.".into(),
+            (Effect::Sessions, _) => "Effect: starts or stops headless session processes (BattlePlan's agent folder only).".into(),
+            (Effect::DrivesApp, _) if !self.actions.is_empty() => "Effect: changes the app when an action flag is given, else reads. On the user's window (--session window) an action needs --confirm: ask the user first.".into(),
+            (Effect::DrivesApp, _) => "Effect: changes the app. On the user's window (--session window) it needs --confirm: ask the user first.".into(),
+        }
+    }
+}
+
+pub const GLOBAL: [Arg; 6] = [
+    Arg::switch("help", "help for the command; with --json, its schema entry"),
+    Arg::switch("json", "with --help, print the command's schema entry"),
+    Arg::switch("pretty", "indent the JSON reply"),
+    Arg::flag("data", Kind::Path, "the BattlePlan data folder treated as the user's (default the user's own); read, never written"),
+    Arg::switch("progress", "write JSON progress lines to stderr for long commands"),
+    Arg::flag("schema-version", Kind::Int, "the schema version the caller expects; another is refused by name"),
+];
+
+const SESSION: Arg = Arg::flag("session", Kind::Text, "where to run: window, or a session id (default: the window when open, else the headless session default)");
+const SESSION_WARM: Arg = Arg::flag("session", Kind::Text, "run inside this running session, where readers and the GPU are warm");
+const CONFIRM: Arg = Arg::switch("confirm", "the user agreed to this command's effect; ask before adding it");
+const OVERWRITE: Arg = Arg::switch("overwrite", "replace --out if it exists (otherwise an existing file is refused)");
+const RECORDING: Arg = Arg::spot("recording", Kind::Path, "a .battleplan recording");
+const BRANCH: Arg = Arg::flag("branch", Kind::Int, "a history number from `recording branches` (default the main history)");
+const JOIN: Arg = Arg::flag("join", Kind::Text, "CHILD:PARENT history numbers: where a history goes on from").repeated();
+const LIMIT: Arg = Arg::flag("limit", Kind::Int, "at most this many entries in the reply (0 = all)");
+const AFTER: Arg = Arg::flag("after", Kind::Text, "the next cursor of a cut reply, for the following page");
+const TIMEOUT: Arg = Arg::flag("timeout", Kind::Number, "seconds to wait for the change to settle and be pictured (default 10)");
+const NO_SETTLE: Arg = Arg::switch("no-settle", "reply at once, without waiting for the change to be pictured");
+const STATE: Arg = Arg::switch("state", "add the app's compact state to the reply");
+const UI: Arg = Arg::switch("ui", "add the UI tree (as `app ui`) to the reply");
+const SHOT: Arg = Arg::switch("shot", "add a screenshot path to the reply");
+const ROLE: Arg = Arg::flag("role", Kind::Text, "narrow a name to nodes of this role");
+const WITHIN: Arg = Arg::flag("within", Kind::Text, "narrow a name to nodes inside the node with this name");
+const TARGET: Arg = Arg::spot("target", Kind::Text, "an exact accessible name, ref:eN (from `app ui`), at:X,Y or map:X,Z");
+
+fn act(mut args: Vec<Arg>) -> Vec<Arg> {
+    args.extend([SESSION, CONFIRM, TIMEOUT, NO_SETTLE, STATE, UI, SHOT]);
+    args
+}
+
+fn reading_args(paged: bool) -> Vec<Arg> {
+    let mut args = vec![
+        RECORDING,
+        Arg::spot("dataset", Kind::Text, "a dataset name from `data datasets`"),
+        Arg::flag("hour", Kind::When, "read at this game hour or date (YEAR.MONTH.DAY[.HOUR])"),
+        Arg::flag("from", Kind::When, "with --to, read every hour from this one"),
+        Arg::flag("to", Kind::When, "with --from, the last hour read"),
+        Arg::flag("every", Kind::Int, "in a range, one reading every this many hours (24 = daily); --to is always read"),
+        Arg::flag("param", Kind::Pairs, "NAME=VALUE dataset parameter; `data describe` lists them").repeated(),
+        Arg::flag("columns", Kind::List, "only these columns, comma separated (default all)"),
+        Arg::flag("keys", Kind::List, "filter tables, series and histories by row key, e.g. country tags (default all)"),
+        Arg::flag("sort", Kind::Text, "order table or series rows by this value column, with unrecorded values last"),
+        Arg::switch("desc", "with --sort, highest first"),
+    ];
+    if paged {
+        args.extend([LIMIT, AFTER]);
+    }
+    args.extend([BRANCH, JOIN, Arg::switch("show-hidden", "include content the game never shows a player, by raw key"), SESSION_WARM]);
+    args
+}
+
+fn picture_args() -> Vec<Arg> {
+    vec![
+        Arg::flag("size", Kind::Text, "WxH output size, up to 3840x2160 (default 1920x1080)"),
+        Arg::flag("date-stamp", Kind::Choice(&["on", "off"]), "the corner date stamp (default on)"),
+        Arg::switch("follow-pinned", "make time-pinned widgets follow the export hour"),
+        Arg::flag("preset", Kind::Choice(&["view", "16:9", "9:16", "1:1"]), "the output shape"),
+        Arg::flag("interface-scale", Kind::Text, "auto, or 75, 125, 150 or 200 percent of Auto"),
+        Arg::flag("camera", Kind::Text, "map only: X,Z,HEIGHT camera"),
+        Arg::flag("viewport", Kind::Text, "map only: WxH view the crop is drawn on"),
+        Arg::flag("crop", Kind::Text, "map only: X,Y,W,H as fractions of that view"),
+        BRANCH,
+        JOIN,
+        SESSION_WARM,
+    ]
+}
+
+fn s() -> Value {
+    json!({ "type": "string" })
+}
+fn int() -> Value {
+    json!({ "type": "integer" })
+}
+fn num() -> Value {
+    json!({ "type": "number" })
+}
+fn boolean() -> Value {
+    json!({ "type": "boolean" })
+}
+fn any() -> Value {
+    json!({})
+}
+fn arr(items: Value) -> Value {
+    json!({ "type": "array", "items": items })
+}
+fn opt(schema: Value) -> Value {
+    json!({ "anyOf": [schema, { "type": "null" }] })
+}
+fn reference(name: &str) -> Value {
+    json!({ "$ref": format!("#/$defs/{name}") })
+}
+fn time() -> Value {
+    reference("Time")
+}
+fn strings() -> Value {
+    arr(s())
+}
+
+pub fn obj(fields: &[(&str, Value)]) -> Value {
+    let mut properties = serde_json::Map::new();
+    let mut required = Vec::new();
+    for (name, schema) in fields {
+        match name.strip_suffix('?') {
+            Some(name) => properties.insert(name.to_owned(), schema.clone()),
+            None => {
+                required.push(json!(name));
+                properties.insert((*name).to_owned(), schema.clone())
+            }
+        };
+    }
+    json!({ "type": "object", "properties": properties, "required": required })
+}
+
+fn gpu() -> Value {
+    obj(&[("adapter", s()), ("backend", s()), ("software", boolean())])
+}
+
+fn settled(mut fields: Vec<(&'static str, Value)>) -> Value {
+    fields.extend([
+        ("settled", boolean()),
+        ("pictured", boolean()),
+        ("waiting?", arr(obj(&[("widget", int()), ("title", s())]))),
+        ("state?", reference("State")),
+        ("ui?", reference("Ui")),
+        ("shot?", reference("Shot")),
+    ]);
+    obj(&fields)
+}
+
+pub fn defs() -> Value {
+    json!({
+        "Time": obj(&[("hour", int()), ("date", opt(s()))]),
+        "Cell": { "anyOf": [
+            { "type": ["number", "string", "null"] },
+            obj(&[("partial", json!({ "type": ["number", "string"] })), ("reason", int())]),
+            obj(&[("atLeast", json!({ "type": ["number", "string"] })), ("reason", int())]),
+            obj(&[("notRecorded", int())]),
+            obj(&[("notApplicable", int())]),
+            obj(&[("pending", int())]),
+        ]},
+        "Node": obj(&[("ref", s()), ("role", s()), ("name", s()), ("value?", s()), ("box", arr(num())), ("depth", int()), ("actions?", strings()), ("state?", strings())]),
+        "Ui": obj(&[("generation", int()), ("size", arr(num())), ("nodes", arr(reference("Node"))), ("truncated", boolean()), ("next?", s())]),
+        "Shot": obj(&[("path", s()), ("size", arr(int())), ("bytes", int()), ("generation", int()), ("png?", s())]),
+        "State": obj(&[
+            ("session?", s()), ("kind?", s()), ("location?", s()), ("settingsSection?", opt(s())),
+            ("recording?", opt(obj(&[("path", s()), ("name", s()), ("branch", int()), ("first", time()), ("last", time())]))),
+            ("playhead?", opt(obj(&[("hour", int()), ("date", opt(s())), ("shownDate?", any())]))),
+            ("playing?", boolean()), ("speed?", obj(&[("level", opt(int())), ("hoursPerSecond", num())])),
+            ("page?", opt(obj(&[("id", s()), ("title", s()), ("widgets", arr(obj(&[("n", int()), ("title", s()), ("body", s()), ("says?", s()), ("reason?", s()), ("control?", s())])))]))),
+            ("pages?", arr(obj(&[("id", s()), ("title", s())]))),
+            ("expanded?", opt(int())), ("menu?", opt(obj(&[("widget", int()), ("menu", s())]))),
+            ("details?", arr(obj(&[("id", int()), ("subject", s()), ("title", s())]))),
+            ("map?", opt(obj(&[("open", boolean()), ("camera", opt(obj(&[("x", num()), ("z", num()), ("height", num())]))), ("failed?", s())]))),
+            ("notices?", arr(obj(&[("kind", s()), ("text", s())]))),
+            ("dialog?", opt(any())), ("loading?", strings()), ("agent?", obj(&[("lease", boolean())])),
+            ("path?", s()), ("unstable?", boolean()),
+        ]),
+        "Envelope": obj(&[("schemaVersion", int()), ("ok", boolean()), ("command", s()), ("result?", any()), ("error?", reference("Error")), ("warnings?", arr(obj(&[("code", s()), ("message", s())]))), ("session?", s())]),
+        "Error": obj(&[("code", s()), ("class", json!({ "enum": Class::ALL.iter().map(|class| class.name()).collect::<Vec<_>>() })), ("message", s()), ("hint?", s()), ("details?", any())]),
+    })
+}
+
+const RECORDING_ERRORS: [(&str, Class, &str); 5] = [
+    ("recording.notFound", Class::Usage, "no file is at that path"),
+    ("recording.notARecording", Class::Usage, "the file is not a .battleplan recording"),
+    ("recording.olderFormat", Class::Failed, "the recording was made by a development build of BattlePlan"),
+    ("recording.newerFormat", Class::Failed, "the recording was written by a newer BattlePlan"),
+    ("recording.unreadable", Class::Failed, "the recording could not be read"),
+];
+
+const SESSION_ERRORS: [(&str, Class, &str); 8] = [
+    ("request.cancelled", Class::Failed, "the caller cancelled the request"),
+    ("session.unknown", Class::Unavailable, "no session with that id is running"),
+    ("session.stale", Class::Unavailable, "the session runs another BattlePlan build; stop it"),
+    ("session.busy", Class::Busy, "the session's queue didn't reach this request in time"),
+    ("window.notOpen", Class::Unavailable, "no BattlePlan window is open on the data folder"),
+    ("window.otherAgent", Class::Busy, "another agent holds the window"),
+    ("window.stoppedByUser", Class::Refused, "the user pressed Stop on the Agent chip; don't retry"),
+    ("confirm.required", Class::Refused, "the command needs --confirm; ask the user first"),
+];
+
+macro_rules! errors {
+    ($($list:expr),* $(,)?) => {{
+        static ALL: LazyLock<Vec<(&'static str, Class, &'static str)>> = LazyLock::new(|| {
+            let mut all = Vec::new();
+            $(all.extend_from_slice(&$list);)*
+            all
+        });
+        ALL.as_slice()
+    }};
+}
+
+const PATH_ERRORS: [(&str, Class, &str); 6] = [
+    ("confirm.required", Class::Refused, "writing --out needs --confirm; ask the user first"),
+    ("path.exists", Class::Refused, "--out exists; add --overwrite to replace it"),
+    ("path.protected", Class::Refused, "--out is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"),
+    ("path.extension", Class::Refused, "--out has the wrong extension for this command"),
+    ("path.isRecording", Class::Refused, "--out is a recording; BattlePlan never writes into one"),
+    ("write.failed", Class::Failed, "the file could not be written"),
+];
+
+const UI_ERRORS: [(&str, Class, &str); 4] = [
+    ("ui.notFound", Class::Usage, "nothing has that accessible name; the nearest names are in details"),
+    ("ui.ambiguous", Class::Usage, "several nodes have that name; narrow with --role or --within, or use a ref"),
+    ("ui.stale", Class::Usage, "the ref is from an older UI generation; run `app ui` again"),
+    ("window.userActive", Class::Busy, "the user used the window in the last 2 seconds"),
+];
+
+const DATA_ERRORS: [(&str, Class, &str); 8] = [
+    ("dataset.unknown", Class::Usage, "no dataset has that name; the nearest are in details"),
+    ("param.unknown", Class::Usage, "the dataset has no such parameter"),
+    ("param.choice", Class::Usage, "the parameter can't take that value"),
+    ("column.unknown", Class::Usage, "the dataset has no such column"),
+    ("hour.outside", Class::Usage, "the hour is outside the history read"),
+    ("branch.unknown", Class::Usage, "the recording holds no such history"),
+    ("join.invalid", Class::Usage, "--join takes CHILD:PARENT history numbers"),
+    ("facts.notGiven", Class::Failed, "the recording was written without a fact this read needs"),
+];
+
+const EXPORT_ERRORS: [(&str, Class, &str); 6] = [
+    ("target.invalid", Class::Usage, "--target takes map, page:PAGE or widget:PAGE/N"),
+    ("options.invalid", Class::Usage, "an option has a value it can't take, or two options conflict"),
+    ("hour.outside", Class::Usage, "the hour is outside the history read"),
+    ("gpu.unavailable", Class::Failed, "no graphics adapter can draw the map"),
+    ("encoder.unavailable", Class::Failed, "the video encoder is missing (Windows N needs the Media Feature Pack)"),
+    ("export.failed", Class::Failed, "the export stopped; the message says why"),
+];
+
+
+fn dev(name: &'static str, summary: &'static str, notes: &'static str, example: &'static str) -> Command {
+    Command {
+        name,
+        group: Group::Dev,
+        summary,
+        effect: Effect::Read,
+        confirm: Confirm::Never,
+        runs: Runs::Here,
+        args: vec![Arg { name: "args", kind: Kind::Rest, repeat: true, required: false, positional: true, help: "the tool's own arguments, passed through unchanged" }],
+        actions: &[],
+        result: || obj(&[("exitCode", opt(int())), ("output?", s()), ("stderr?", s())]),
+        errors: &[("dev.failed", Class::Failed, "the tool failed; the message gives its words")],
+        notes,
+        example,
+    }
+}
+
+const UNSTABLE: &str = "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.";
+
+fn developer() -> Vec<Command> {
+    let mut record = dev(
+        "dev record",
+        "Records the running game standalone into --out only (for development, smoke tests, benchmarks and oracle cases).",
+        "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.\nArguments: --out DIR (required) [--user-dir DIR] [--cache-dir DIR, default DIR\\cache] [--once] [--capture-mode full|map] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture] [--alloc-fault PHASE:ORDINAL[:HOURS]]\nRefused while the tray app is recording, so it never fights the user's live session.",
+        "dev record --out C:\\captures\\run1 --once --confirm",
+    );
+    record.effect = Effect::Records;
+    record.confirm = Confirm::Always;
+    record.args.push(CONFIRM);
+    record.errors = &[
+        ("confirm.required", Class::Refused, "standalone recording needs --confirm; ask the user first"),
+        ("dev.outRequired", Class::Usage, "standalone recording writes only into --out, so --out is required"),
+        ("recorder.trayRecording", Class::Busy, "the tray app is recording; standalone recording would fight the user's live session"),
+        ("dev.failed", Class::Failed, "the recorder failed; the message gives its words"),
+    ];
+    vec![
+        record,
+        dev("dev detach", "Asks a standalone recorder writing into --out to stop and save.", UNSTABLE, "dev detach --out C:\\captures\\run1"),
+        dev("dev refresh", "Asks a standalone recorder writing into --out to refresh its content.", UNSTABLE, "dev refresh --out C:\\captures\\run1"),
+        dev("dev finalize", "Finalizes a standalone session's spool into recordings in --out.", UNSTABLE, "dev finalize C:\\captures\\run1\\session-7 --out C:\\captures\\run1"),
+        dev("dev inspect", "Prints a recording's raw header, identity, sessions and runs (or characters with --characters --hour --branch).", UNSTABLE, "dev inspect spain.battleplan"),
+        dev("dev commands", "Prints the player commands a recording holds.", UNSTABLE, "dev commands spain.battleplan"),
+        dev("dev features", "Prints the spool journal features this build writes.", UNSTABLE, "dev features"),
+        dev("dev clock", "Reads the game's clock read-only as JSON lines, one per line read on stdin.", UNSTABLE, "dev clock --pid 1234"),
+        dev("dev derived", "Rebuilds and checks a recording's derived forms.", UNSTABLE, "dev derived spain.battleplan"),
+        dev("dev sizes", "Reports what each part of a recording costs on disk.", UNSTABLE, "dev sizes spain.battleplan"),
+        dev("dev metrics", "Reports a recording's capture metrics.", UNSTABLE, "dev metrics spain.battleplan"),
+        dev("dev oracle", "Runs recorder oracle cases.", UNSTABLE, "dev oracle spain.battleplan spain.hoi4 --hour 1000"),
+        dev("dev movement-oracle", "Runs the movement oracle.", UNSTABLE, "dev movement-oracle --report movement.json"),
+        dev("dev ship-name-witness", "Runs the ship-name witness.", UNSTABLE, "dev ship-name-witness --paused --hour 1000 --branch 0"),
+    ]
+}
+
+pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
+    let mut all = vec![
+        Command {
+            name: "schema",
+            group: Group::Discovery,
+            summary: "Prints the machine-readable contract: every command, its arguments, result schema, errors and exit codes.",
+            effect: Effect::Read,
+            confirm: Confirm::Never,
+            runs: Runs::Here,
+            args: vec![Arg::spot("command", Kind::Text, "only these commands, e.g. `data read` (each as one argument or its words)").optional().repeated()],
+            actions: &[],
+            result: || obj(&[("schemaVersion", int()), ("build", s()), ("commands", arr(any()))]),
+            errors: &[("command.unknown", Class::Usage, "no command has that name")],
+            notes: "The whole document is large; ask for the commands you need.",
+            example: "schema data read",
+        },
+        Command {
+            name: "library list",
+            group: Group::Library,
+            summary: "Lists the recordings in the library folder (names and headers only).",
+            effect: Effect::Read,
+            confirm: Confirm::Never,
+            runs: Runs::Here,
+            args: vec![Arg::flag("folder", Kind::Path, "list this folder (default the folder the app's library lists)"), LIMIT, AFTER],
+            actions: &[],
+            result: || obj(&[("folder", s()), ("recordings", arr(obj(&[("path", s()), ("name", s()), ("id", s()), ("bytes", int()), ("modified", opt(s())), ("unread?", s())]))), ("truncated", boolean()), ("next?", s())]),
+            errors: &[("library.noFolder", Class::Unavailable, "no library folder is set and none was given"), ("library.unreadable", Class::Failed, "the folder could not be listed")],
+            notes: "",
+            example: "library list --limit 20",
+        },
+        Command {
+            name: "recording info",
+            group: Group::Library,
+            summary: "Describes one recording: format, campaign, game build, mod stack, DLC, sessions, recorded span and whether its analytics are up to date.",
+            effect: Effect::Read,
+            confirm: Confirm::Never,
+            runs: Runs::SessionOptional,
+            args: vec![RECORDING, Arg::flag("fields", Kind::List, "only these top-level fields"), SESSION_WARM],
+            actions: &[],
+            result: || obj(&[
+                ("path", s()), ("bytes", int()), ("format", int()), ("revision", int()), ("campaign", obj(&[("id", s())])),
+                ("game", obj(&[("build", s()), ("language", s())])), ("modStack", arr(obj(&[("id", s()), ("name", s()), ("version", s())]))),
+                ("dlc", strings()), ("captureMode", s()), ("sessions", arr(obj(&[("id", int()), ("build", s())]))),
+                ("span", opt(obj(&[("first", time()), ("last", time())]))), ("branches", int()), ("mainBranch", opt(int())), ("contentVerified", boolean()),
+                ("analytics", obj(&[("state", json!({ "enum": ["current", "updating", "stale", "thisSessionOnly", "stillRecording", "notUpdated"] })), ("staleGroups?", int()), ("totalGroups?", int()), ("reason?", s()), ("error?", s())])),
+            ]),
+            errors: errors!(RECORDING_ERRORS, SESSION_ERRORS),
+            notes: "",
+            example: "recording info spain.battleplan",
+        },
+        Command {
+            name: "recording branches",
+            group: Group::Library,
+            summary: "Lists a recording's histories (branches) with their spans, parents, candidate parents and unrecorded gaps.",
+            effect: Effect::Read,
+            confirm: Confirm::Never,
+            runs: Runs::SessionOptional,
+            args: vec![RECORDING, JOIN, SESSION_WARM],
+            actions: &[],
+            result: || obj(&[
+                ("main", opt(int())),
+                ("branches", arr(obj(&[
+                    ("number", int()), ("main", boolean()), ("start", time()), ("end", time()), ("recordedHours", int()),
+                    ("joins", arr(obj(&[("child", int()), ("parent", int()), ("at", time()), ("evidence", s()), ("candidates", arr(obj(&[("run", int()), ("span", obj(&[("first", time()), ("last", time())]))])))]))),
+                    ("gaps", arr(obj(&[("first", time()), ("last", time()), ("reason", int())]))),
+                ]))),
+                ("reasons", strings()),
+            ]),
+            errors: errors!(RECORDING_ERRORS, [("join.invalid", Class::Usage, "--join takes CHILD:PARENT history numbers")], SESSION_ERRORS),
+            notes: "A branch's number is what --branch takes everywhere; a join's child and candidate runs are what --join CHILD:PARENT takes.",
+            example: "recording branches spain.battleplan",
+        },
+        Command {
+            name: "data datasets",
+            group: Group::Data,
+            summary: "Lists the datasets a recording can be read through.",
+            effect: Effect::Read,
+            confirm: Confirm::Never,
+            runs: Runs::Here,
+            args: vec![Arg::flag("match", Kind::Text, "only names or titles containing this"), Arg::flag("kind", Kind::Choice(&["table", "series", "history", "log"]), "only this kind")],
+            actions: &[],
+            result: || obj(&[("datasets", arr(obj(&[("name", s()), ("title", s()), ("kind", s()), ("version", int()), ("cadence", s()), ("parameters", int())])))]),
+            errors: &[],
+            notes: "`data describe DATASET` gives one dataset's parameters and columns.",
+            example: "data datasets --match manpower",
+        },
+        Command {
+            name: "data describe",
+            group: Group::Data,
+            summary: "Describes one dataset: its key, parameters with their choices, and columns with kind, unit and decimals.",
+            effect: Effect::Read,
+            confirm: Confirm::Never,
+            runs: Runs::Here,
+            args: vec![Arg::spot("dataset", Kind::Text, "a dataset name from `data datasets`")],
+            actions: &[],
+            result: || obj(&[
+                ("name", s()), ("title", s()), ("kind", s()), ("version", int()), ("cadence", s()), ("content", boolean()), ("key", s()), ("missing", s()),
+                ("parameters", arr(obj(&[("name", s()), ("default", s()), ("choices", strings()), ("meaning", s())]))),
+                ("columns", arr(obj(&[("key", s()), ("label", s()), ("kind", s()), ("unit", opt(s())), ("decimals", int()), ("family", boolean()), ("indexed", boolean()), ("meaning", s())]))),
+            ]),
+            errors: &[("dataset.unknown", Class::Usage, "no dataset has that name; the nearest are in details")],
+            notes: "",
+            example: "data describe world.countries",
+        },
+        Command {
+            name: "data read",
+            group: Group::Data,
+            summary: "Reads one dataset from a recording, at one game hour or over a range.",
+            effect: Effect::Read,
+            confirm: Confirm::Never,
+            runs: Runs::SessionOptional,
+            args: [reading_args(true), vec![Arg::flag("format", Kind::Choice(&["json", "csv"]), "csv returns the reading as CSV text in result.csv (default json)")]].concat(),
+            actions: &[],
+            result: || json!({ "anyOf": [
+                obj(&[
+                    ("recording", s()), ("branch", int()), ("dataset", s()), ("instance", s()), ("kind", s()), ("version", int()), ("from", time()), ("to", time()),
+                    ("columns?", arr(obj(&[("key", s()), ("label", s()), ("kind", s()), ("unit", opt(s())), ("decimals", int())]))),
+                    ("reasons", strings()),
+                    ("readings?", arr(any())), ("occurrences?", arr(any())), ("runs?", arr(any())), ("runDates?", arr(any())), ("gaps?", arr(any())),
+                    ("asOf?", time()), ("count?", any()), ("truncated", boolean()), ("next?", s()),
+                ]),
+                obj(&[("format", s()), ("csv", s())]),
+            ]}),
+            errors: errors!(DATA_ERRORS, [("session.replyTooLarge", Class::Failed, "the session reply exceeds 256 MiB; use smaller pages or data export")], RECORDING_ERRORS, SESSION_ERRORS),
+            notes: "Tables and series: readings[].rows are [key, name, ...cells] in the order of columns. Logs: occurrences born in the hours asked, as known at the last. Histories: runs open at any hour asked.\nA recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i}, where i indexes reasons. A missing value is never 0 or blank.\nFor the whole result in a file, use `data export`.",
+            example: "data read spain.battleplan land.army --hour 1939.9.1 --columns manpower --sort manpower --desc --limit 10",
+        },
+        Command {
+            name: "data export",
+            group: Group::Data,
+            summary: "Writes one dataset's whole reading (no paging) to a .json or .csv file.",
+            effect: Effect::WritesFile,
+            confirm: Confirm::Always,
+            runs: Runs::SessionOptional,
+            args: {
+                let mut args = reading_args(false);
+                args.extend([Arg::flag("out", Kind::Path, "the .json or .csv file to write").required(), CONFIRM, OVERWRITE]);
+                args
+            },
+            actions: &[],
+            result: || obj(&[("path", s()), ("bytes", int()), ("readings", int()), ("rows", int()), ("format", s())]),
+            errors: errors!(DATA_ERRORS, PATH_ERRORS, RECORDING_ERRORS, SESSION_ERRORS),
+            notes: "The file holds the same JSON as `data read` without a limit, or CSV with a state column.",
+            example: "data export spain.battleplan world.countries --from 1936.1.1.12 --to 1937.1.1 --every 24 --out countries.csv --confirm",
+        },
+        Command {
+            name: "render",
+            group: Group::Export,
+            summary: "Renders a map frame, a page or a widget of a recording at one hour to a PNG.",
+            effect: Effect::WritesFile,
+            confirm: Confirm::Always,
+            runs: Runs::SessionOptional,
+            args: {
+                let mut args = vec![
+                    RECORDING,
+                    Arg::flag("target", Kind::Text, "map, page:PAGE or widget:PAGE/N").required(),
+                    Arg::flag("hour", Kind::When, "the game hour or date drawn; a fractional hour draws in-between map motion").required(),
+                    Arg::flag("out", Kind::Path, "the .png file to write").required(),
+                    CONFIRM,
+                    OVERWRITE,
+                    Arg::flag("framing", Kind::Choice(&["full", "viewport"]), "for a page: the whole page or the viewport"),
+                ];
+                args.extend(picture_args());
+                args
+            },
+            actions: &[],
+            result: || obj(&[("path", s()), ("bytes", int()), ("size", arr(int())), ("at", time()), ("target", s()), ("backend?", s())]),
+            errors: errors!(EXPORT_ERRORS, PATH_ERRORS, RECORDING_ERRORS, SESSION_ERRORS),
+            notes: "Pages come from --data's saved pages, or from the session's pages with --session.",
+            example: "render spain.battleplan --target map --hour 1939.9.1 --out map.png --confirm",
+        },
+        Command {
+            name: "export",
+            group: Group::Export,
+            summary: "Exports a recording's map, page or widget over a range as an MP4 video, or a GIF or WebP loop.",
+            effect: Effect::WritesFile,
+            confirm: Confirm::Always,
+            runs: Runs::SessionOptional,
+            args: {
+                let mut args = vec![
+                    RECORDING,
+                    Arg::flag("target", Kind::Text, "map, page:PAGE or widget:PAGE/N").required(),
+                    Arg::flag("from", Kind::When, "the first game hour or date").required(),
+                    Arg::flag("to", Kind::When, "the last game hour or date").required(),
+                    Arg::flag("out", Kind::Path, "the .mp4, .gif or .webp file to write; the extension picks the format").required(),
+                    CONFIRM,
+                    OVERWRITE,
+                    Arg::flag("framing", Kind::Text, "full or viewport for a page; HOUR:X,Z,HEIGHT for the map, repeated for a Scripted Move").repeated(),
+                    Arg::flag("fps", Kind::Int, "frames a second: 24, 30, 60 or 120 for video; 10, 15, 20 or 25 for a loop"),
+                    Arg::flag("speed", Kind::Number, "game hours a second"),
+                    Arg::switch("linear", "play at a constant speed"),
+                    Arg::flag("cut-seconds", Kind::Number, "seconds each recording-gap card shows"),
+                    Arg::flag("quality", Kind::Choice(&["standard", "high", "max"]), "video quality (default high)"),
+                    Arg::switch("audio", "include the map's sound"),
+                    Arg::flag("seam", Kind::Choice(&["end", "pingpong"]), "a loop's seam (default end)"),
+                    Arg::flag("size-limit", Kind::Number, "megabytes the file must fit in"),
+                    Arg::flag("follow", Kind::Text, "front, territory, unit:ID or unit:army:ID; needs --country"),
+                    Arg::flag("country", Kind::Text, "the country --follow follows"),
+                    Arg::flag("follow-zoom", Kind::Number, "zoom factor while following"),
+                ];
+                args.extend(picture_args());
+                args
+            },
+            actions: &[],
+            result: || obj(&[("path", s()), ("bytes", int()), ("format", s()), ("frames", int()), ("fps", int()), ("size", arr(int())), ("from", time()), ("to", time()), ("backend?", s())]),
+            errors: errors!(EXPORT_ERRORS, PATH_ERRORS, RECORDING_ERRORS, SESSION_ERRORS),
+            notes: "Long exports take minutes: run them in the background, or raise your tool timeout. `export-video` is now `export`.",
+            example: "export spain.battleplan --target map --from 1936.1.1.12 --to 1939.9.1 --out campaign.mp4 --confirm",
+        },
+        Command {
+            name: "session start",
+            group: Group::Session,
+            summary: "Starts a headless session process and waits until its app is ready.",
+            effect: Effect::Sessions,
+            confirm: Confirm::Never,
+            runs: Runs::Here,
+            args: vec![
+                Arg::spot("id", Kind::Text, "the session id, [a-z0-9-] up to 32 (default `default`)").optional(),
+                Arg::switch("from-profile", "copy --data's settings, pages and notes into the session once; nothing is copied back"),
+                Arg::flag("size", Kind::Text, "WxH frame size (default 1500x950)"),
+                Arg::flag("scale", Kind::Number, "pixels per point (default 1)"),
+                Arg::flag("scheme", Kind::Choice(&["light", "dark"]), "colour scheme"),
+                Arg::flag("idle", Kind::Int, "minutes without a request before it exits (default 15; 0 never)"),
+                Arg::switch("keep", "keep the session folder after it stops"),
+            ],
+            actions: &[],
+            result: || obj(&[("id", s()), ("pid", int()), ("folder", s()), ("out", s()), ("size", arr(int())), ("scale", num()), ("idleMinutes", int()), ("gpu", gpu()), ("build", s()), ("started", s())]),
+            errors: &[
+                ("session.exists", Class::Usage, "a session with that id is already running"),
+                ("session.idInvalid", Class::Usage, "ids are [a-z0-9-], up to 32, and not `window`"),
+                ("gpu.unavailable", Class::Failed, "no graphics adapter could be used"),
+                ("session.failedToStart", Class::Failed, "the session process stopped before it was ready; details name its log"),
+            ],
+            notes: "The first `app` command without --session starts `default` itself. A session exits after --idle minutes without a request.",
+            example: "session start --from-profile",
+        },
+        Command {
+            name: "session list",
+            group: Group::Session,
+            summary: "Lists running and crashed headless sessions, and whether the user's window is open.",
+            effect: Effect::Read,
+            confirm: Confirm::Never,
+            runs: Runs::Here,
+            args: vec![Arg::spot("id", Kind::Text, "only this session").optional()],
+            actions: &[],
+            result: || obj(&[
+                ("sessions", arr(obj(&[("id", s()), ("pid", int()), ("state", s()), ("idleMinutes", int()), ("build", s()), ("folder", s()), ("log?", s())]))),
+                ("window", obj(&[("open", boolean()), ("lease?", any())])),
+            ]),
+            errors: &[],
+            notes: "",
+            example: "session list",
+        },
+        Command {
+            name: "session stop",
+            group: Group::Session,
+            summary: "Stops headless sessions and cleans up their folders (crashed ones too).",
+            effect: Effect::Sessions,
+            confirm: Confirm::Never,
+            runs: Runs::Here,
+            args: vec![Arg::spot("id", Kind::Text, "the sessions to stop").optional().repeated(), Arg::switch("all", "stop every session"), Arg::switch("keep", "keep their folders")],
+            actions: &[],
+            result: || obj(&[("stopped", strings()), ("kept", strings()), ("cleaned", strings())]),
+            errors: &[("session.unknown", Class::Unavailable, "no session with that id")],
+            notes: "",
+            example: "session stop --all",
+        },
+        Command {
+            name: "app open",
+            group: Group::App,
+            summary: "Opens a recording in the app, at a history, hour and camera.",
+            effect: Effect::DrivesApp,
+            confirm: Confirm::OnWindow,
+            runs: Runs::App,
+            args: act(vec![RECORDING, BRANCH, Arg::flag("hour", Kind::When, "open at this game hour or date"), Arg::flag("camera", Kind::Text, "X,Z,HEIGHT map camera"), JOIN, Arg::switch("launch", "with --session window: start battleplan.exe when no window is open")]),
+            actions: &[],
+            result: || settled(vec![("recording", obj(&[("path", s()), ("name", s()), ("branch", int()), ("first", time()), ("last", time())])), ("playhead", opt(time()))]),
+            errors: errors!(RECORDING_ERRORS, SESSION_ERRORS, [("join.invalid", Class::Usage, "--join requires a valid CHILD:PARENT history choice"), ("branch.unknown", Class::Usage, "no such history"), ("hour.outside", Class::Usage, "the hour is outside the history")]),
+            notes: "",
+            example: "app open spain.battleplan --hour 1939.9.1",
+        },
+        Command {
+            name: "app playback",
+            group: Group::App,
+            summary: "Moves through time: seek, step, play or pause, and set the speed. With no action, reads the playhead.",
+            effect: Effect::DrivesApp,
+            confirm: Confirm::OnWindow,
+            runs: Runs::App,
+            args: act(vec![
+                Arg::flag("seek", Kind::When, "go to this game hour or date"),
+                Arg::flag("step", Kind::Int, "step this many game hours forward (negative: back)"),
+                Arg::switch("play", "start playing"),
+                Arg::switch("pause", "pause"),
+                Arg::flag("speed", Kind::Int, "a speed level from 1 to 5, as the app's speed buttons number them"),
+                Arg::flag("hours-per-second", Kind::Number, "a custom speed in game hours a second"),
+            ]),
+            actions: &["seek", "step", "play", "pause", "speed", "hours-per-second"],
+            result: || settled(vec![("playhead", opt(time())), ("playing", boolean()), ("speed", obj(&[("level", opt(int())), ("hoursPerSecond", num())])), ("branch", opt(int())), ("span", opt(obj(&[("first", time()), ("last", time())])))]),
+            errors: errors!(SESSION_ERRORS, [("app.noRecording", Class::Usage, "no recording is open; `app open` one"), ("hour.outside", Class::Usage, "the hour is outside the history"), ("speed.invalid", Class::Usage, "the app has no such speed")]),
+            notes: "In a headless session time stands still between commands: --play starts playback and `app wait --seconds S` lets S seconds run.",
+            example: "app playback --seek 1939.9.1 --play --speed 3",
+        },
+        Command {
+            name: "app show",
+            group: Group::App,
+            summary: "Shows the map, the analytics pages, one page, or Settings.",
+            effect: Effect::DrivesApp,
+            confirm: Confirm::OnWindow,
+            runs: Runs::App,
+            args: act(vec![Arg::spot("place", Kind::Text, "map, analytics, page:PAGE or settings[:SECTION]")]),
+            actions: &[],
+            result: || settled(vec![("location", s()), ("page?", any())]),
+            errors: errors!(SESSION_ERRORS, [("page.unknown", Class::Usage, "no page has that id or title"), ("section.unknown", Class::Usage, "Settings has no such section")]),
+            notes: "",
+            example: "app show page:economy",
+        },
+        Command {
+            name: "app widget",
+            group: Group::App,
+            summary: "Reads or changes one widget: its view, options, menus, expansion and drill-down. With no action, lists its settings and choices.",
+            effect: Effect::DrivesApp,
+            confirm: Confirm::OnWindow,
+            runs: Runs::App,
+            args: act(vec![
+                Arg::spot("widget", Kind::Text, "a placement number, PAGE/N, or an exact title. Window reads require the page to be showing"),
+                Arg::flag("option", Kind::Pairs, "NAME=VALUE: set a widget option to one of its choices").repeated(),
+                Arg::flag("title", Kind::Text, "rename the widget"),
+                Arg::switch("no-title", "go back to the widget's own title"),
+                Arg::flag("zoom", Kind::Int, "zoom level"),
+                Arg::switch("expand", "expand the widget"),
+                Arg::switch("restore", "restore an expanded widget"),
+                Arg::flag("menu", Kind::Choice(&["settings", "countries", "time", "view", "measure", "close"]), "open one of the widget's menus, or close it"),
+                Arg::switch("reset", "reset the widget to its defaults"),
+                Arg::switch("undo", "undo the last widget change"),
+                Arg::switch("values", "add what the widget shows, as its semantic nodes say it"),
+            ]),
+            actions: &["option", "title", "no-title", "zoom", "expand", "restore", "menu", "reset", "undo"],
+            result: || settled(vec![("page", s()), ("n", int()), ("title", s()), ("view", s()), ("body", s()), ("says?", s()), ("reason?", s()), ("control?", s()), ("expanded", boolean()), ("menu", opt(s())), ("options", arr(obj(&[("name", s()), ("value", any()), ("choices", arr(any()))]))), ("values?", arr(obj(&[("role", s()), ("name", s()), ("hour", opt(int())), ("value", opt(s()))])))]),
+            errors: errors!(SESSION_ERRORS, [("widget.unknown", Class::Usage, "no widget matches"), ("widget.ambiguous", Class::Usage, "several widgets have that title"), ("widget.option", Class::Usage, "the widget has no such option or choice")]),
+            notes: "To drill into a row, click it: `app click` with the row's name from `app ui`.",
+            example: "app widget 3 --option metric=manpower",
+        },
+        Command {
+            name: "app map",
+            group: Group::App,
+            summary: "Moves the map camera or frames a province. With no action, reads the camera.",
+            effect: Effect::DrivesApp,
+            confirm: Confirm::OnWindow,
+            runs: Runs::App,
+            args: act(vec![Arg::flag("move", Kind::Text, "X,Z,HEIGHT camera"), Arg::flag("frame", Kind::Text, "province:ID")]),
+            actions: &["move", "frame"],
+            result: || settled(vec![("open", boolean()), ("camera", opt(obj(&[("x", num()), ("z", num()), ("height", num())]))), ("framed?", s())]),
+            errors: errors!(SESSION_ERRORS, [("map.notOpen", Class::Usage, "the map isn't showing; `app show map`"), ("map.frameUnsupported", Class::Usage, "only province:ID can be framed; fronts, territory and units come with the export Follow camera")]),
+            notes: "`camera` is null while the map fits the whole world, as it opens; after a move or frame it is where the camera is.",
+            example: "app map --frame province:3035",
+        },
+        Command {
+            name: "app hover",
+            group: Group::App,
+            summary: "Hovers a UI node or map point and replies with the tooltip it shows.",
+            effect: Effect::DrivesApp,
+            confirm: Confirm::OnWindow,
+            runs: Runs::App,
+            args: act(vec![TARGET, ROLE, WITHIN]),
+            actions: &[],
+            result: || settled(vec![("target", any()), ("tooltip", opt(obj(&[("title", s()), ("rows", arr(obj(&[("label", s()), ("value", any())])))])))]),
+            errors: errors!(UI_ERRORS, SESSION_ERRORS),
+            notes: "A widget's hover card comes back in full with typed values; a control has no card, and its accessible name and value (from `app ui`) say what it is.",
+            example: "app hover \"Manpower\" --role chart",
+        },
+        Command {
+            name: "app click",
+            group: Group::App,
+            summary: "Clicks a UI node or point: presses buttons, opens menus, drills into rows.",
+            effect: Effect::DrivesApp,
+            confirm: Confirm::OnWindow,
+            runs: Runs::App,
+            args: act(vec![TARGET, Arg::flag("button", Kind::Choice(&["primary", "secondary"]), "which button (default primary)"), Arg::switch("double", "double-click"), ROLE, WITHIN]),
+            actions: &[],
+            result: || settled(vec![("target", any())]),
+            errors: errors!(UI_ERRORS, SESSION_ERRORS, [("ui.notActionable", Class::Usage, "the node takes no click")]),
+            notes: "",
+            example: "app click \"Play\"",
+        },
+        Command {
+            name: "app key",
+            group: Group::App,
+            summary: "Presses keys or key combinations, e.g. ctrl+z, Escape, shift+Tab.",
+            effect: Effect::DrivesApp,
+            confirm: Confirm::OnWindow,
+            runs: Runs::App,
+            args: act(vec![Arg::spot("combo", Kind::Text, "a key or combination; several are pressed in turn").repeated()]),
+            actions: &[],
+            result: || settled(vec![]),
+            errors: errors!(SESSION_ERRORS, [("key.unknown", Class::Usage, "no key has that name"), ("window.userActive", Class::Busy, "the user used the window in the last 2 seconds")]),
+            notes: "",
+            example: "app key Escape",
+        },
+        Command {
+            name: "app type",
+            group: Group::App,
+            summary: "Types text into the focused field.",
+            effect: Effect::DrivesApp,
+            confirm: Confirm::OnWindow,
+            runs: Runs::App,
+            args: act(vec![Arg::spot("text", Kind::Text, "the text")]),
+            actions: &[],
+            result: || settled(vec![]),
+            errors: errors!(SESSION_ERRORS, [("window.userActive", Class::Busy, "the user used the window in the last 2 seconds")]),
+            notes: "Focus a field first with `app click`.",
+            example: "app type \"Spain\"",
+        },
+        Command {
+            name: "app scroll",
+            group: Group::App,
+            summary: "Scrolls the wheel over a UI node or point.",
+            effect: Effect::DrivesApp,
+            confirm: Confirm::OnWindow,
+            runs: Runs::App,
+            args: act(vec![TARGET, Arg::flag("by", Kind::Number, "vertical amount (negative scrolls down)").required(), Arg::flag("dx", Kind::Number, "horizontal amount"), Arg::flag("unit", Kind::Choice(&["point", "line", "page"]), "the amount's unit (default line)"), ROLE, WITHIN]),
+            actions: &[],
+            result: || settled(vec![]),
+            errors: errors!(UI_ERRORS, SESSION_ERRORS),
+            notes: "",
+            example: "app scroll map:2800,1200 --by -3",
+        },
+        Command {
+            name: "app drag",
+            group: Group::App,
+            summary: "Drags from a UI node or point to another, or by an offset.",
+            effect: Effect::DrivesApp,
+            confirm: Confirm::OnWindow,
+            runs: Runs::App,
+            args: act(vec![TARGET, Arg::flag("to", Kind::Text, "where to drop: a target as for TARGET"), Arg::flag("by", Kind::Text, "DX,DY offset in logical pixels"), ROLE, WITHIN]),
+            actions: &[],
+            result: || settled(vec![]),
+            errors: errors!(UI_ERRORS, SESSION_ERRORS),
+            notes: "",
+            example: "app drag \"Timeline\" --by 200,0",
+        },
+        Command {
+            name: "app wait",
+            group: Group::App,
+            summary: "Waits until a name shows or goes, the playhead is pictured, or some seconds pass.",
+            effect: Effect::Read,
+            confirm: Confirm::Never,
+            runs: Runs::App,
+            args: vec![
+                Arg::flag("shown", Kind::Text, "until a node with this name shows"),
+                Arg::flag("gone", Kind::Text, "until no node has this name"),
+                Arg::switch("pictured", "until visible widgets and the map picture the playhead"),
+                Arg::flag("seconds", Kind::Number, "this many seconds; in a headless session, app time runs for them"),
+                Arg::flag("timeout", Kind::Number, "give up after this many seconds (default 30)"),
+                SESSION,
+            ],
+            actions: &[],
+            result: || obj(&[("met", boolean()), ("waitedSeconds", num())]),
+            errors: errors!(SESSION_ERRORS, [("timeout", Class::Timeout, "the condition wasn't met in time")]),
+            notes: "",
+            example: "app wait --shown \"Economy\"",
+        },
+        Command {
+            name: "app resize",
+            group: Group::App,
+            summary: "Resizes a headless session's frame.",
+            effect: Effect::DrivesApp,
+            confirm: Confirm::OnWindow,
+            runs: Runs::App,
+            args: vec![Arg::spot("size", Kind::Text, "WxH"), Arg::flag("scale", Kind::Number, "pixels per point"), SESSION, CONFIRM],
+            actions: &[],
+            result: || obj(&[("size", arr(int())), ("scale", num())]),
+            errors: errors!(SESSION_ERRORS, [("window.resizeRefused", Class::Refused, "the user owns the window's size")]),
+            notes: "",
+            example: "app resize 1920x1080",
+        },
+        Command {
+            name: "app state",
+            group: Group::App,
+            summary: "Reads the app's compact state: location, recording, playhead, page and widgets, menus, map camera, notices.",
+            effect: Effect::Read,
+            confirm: Confirm::Never,
+            runs: Runs::App,
+            args: vec![Arg::flag("fields", Kind::List, "only these top-level fields"), Arg::switch("debug", "write the full, unstable debug snapshot to the session folder and reply with its path"), SESSION],
+            actions: &[],
+            result: || reference("State"),
+            errors: errors!(SESSION_ERRORS),
+            notes: "",
+            example: "app state --fields playhead,page",
+        },
+        Command {
+            name: "app ui",
+            group: Group::App,
+            summary: "Lists what is on screen as accessible nodes with refs, roles, names, values, boxes and actions.",
+            effect: Effect::Read,
+            confirm: Confirm::Never,
+            runs: Runs::App,
+            args: vec![Arg::flag("within", Kind::Text, "only nodes inside this one"), ROLE, Arg::flag("match", Kind::Text, "only names or values containing this"), Arg::flag("depth", Kind::Int, "only nodes this deep or shallower"), Arg::switch("all", "include nodes off screen"), LIMIT, AFTER, SESSION],
+            actions: &[],
+            result: || reference("Ui"),
+            errors: errors!(SESSION_ERRORS, [("ui.notFound", Class::Usage, "nothing has the --within name")]),
+            notes: "A ref (e12) is valid until the generation changes.",
+            example: "app ui --match Play",
+        },
+        Command {
+            name: "app shot",
+            group: Group::App,
+            summary: "Draws the app's frame (or one widget, node or region) to a PNG in the session folder and replies with its path.",
+            effect: Effect::Read,
+            confirm: Confirm::Never,
+            runs: Runs::App,
+            args: vec![
+                Arg::flag("widget", Kind::Text, "only this widget"),
+                Arg::flag("target", Kind::Text, "only this node"),
+                Arg::flag("region", Kind::Text, "only X,Y,W,H in logical pixels"),
+                Arg::switch("popout", "the popped-out map in a headless session"),
+                Arg::flag("max-edge", Kind::Int, "scale down so the longer edge is at most this many pixels"),
+                Arg::switch("inline", "add the PNG as base64 (for MCP, which shows it as an image)"),
+                SESSION,
+            ],
+            actions: &[],
+            result: || reference("Shot"),
+            errors: errors!(SESSION_ERRORS, [("ui.notFound", Class::Usage, "nothing has that name"), ("ui.stale", Class::Usage, "the ref is from an older UI generation; run `app ui` again"), ("widget.unknown", Class::Usage, "no widget matches"), ("region.invalid", Class::Usage, "the region isn't inside the frame"), ("popout.none", Class::Usage, "no pop-out map is open"), ("window.popoutUnsupported", Class::Refused, "only headless sessions can capture a pop-out")]),
+            notes: "It draws the app's own frame offscreen: never a screen capture.",
+            example: "app shot --max-edge 1024",
+        },
+        Command {
+            name: "record status",
+            group: Group::Record,
+            summary: "Reads the tray app's recorder: whether it runs, the game, the current recording and its live size, set-aside sessions and settings.",
+            effect: Effect::Read,
+            confirm: Confirm::Never,
+            runs: Runs::Here,
+            args: vec![],
+            actions: &[],
+            result: || obj(&[("recorder", s()), ("recording?", any()), ("waiting?", arr(any())), ("settings?", any())]),
+            errors: &[],
+            notes: "\"recorder\":\"notRunning\" is a state, not an error.",
+            example: "record status",
+        },
+        Command {
+            name: "record start",
+            group: Group::Record,
+            summary: "Asks the tray app to record the loaded campaign (starting the tray app if needed) and waits until it records.",
+            effect: Effect::Records,
+            confirm: Confirm::Always,
+            runs: Runs::Here,
+            args: vec![CONFIRM, Arg::flag("timeout", Kind::Number, "seconds to wait for recording to begin (default 120)")],
+            actions: &[],
+            result: || obj(&[("recorder", s()), ("recording?", any())]),
+            errors: &[
+                ("confirm.required", Class::Refused, "recording needs --confirm; ask the user first"),
+                ("recorder.refused", Class::Failed, "the tray app refused; the message gives its words"),
+                ("recorder.unreachable", Class::Unavailable, "the tray app didn't answer"),
+                ("timeout", Class::Timeout, "recording didn't begin in time"),
+            ],
+            notes: "The tray app's own settings decide what is recorded and where.",
+            example: "record start --confirm",
+        },
+        Command {
+            name: "record stop",
+            group: Group::Record,
+            summary: "Stops the tray app's current recording; it saves by the tray app's rules, or --discard throws it away.",
+            effect: Effect::Records,
+            confirm: Confirm::Always,
+            runs: Runs::Here,
+            args: vec![CONFIRM, Arg::switch("discard", "throw the unsaved recording away (also needs --confirm)"), Arg::flag("timeout", Kind::Number, "seconds to wait for the stop (default 60)")],
+            actions: &[],
+            result: || obj(&[("recorder", s()), ("discarded", boolean()), ("recording?", any())]),
+            errors: &[
+                ("confirm.required", Class::Refused, "stopping needs --confirm; ask the user first"),
+                ("recorder.notRunning", Class::Unavailable, "the tray app isn't running"),
+                ("recorder.notRecording", Class::Unavailable, "nothing is being recorded"),
+                ("recorder.refused", Class::Failed, "the tray app refused; the message gives its words"),
+            ],
+            notes: "",
+            example: "record stop --confirm",
+        },
+        Command {
+            name: "mcp",
+            group: Group::Hidden,
+            summary: "Serves these commands as MCP tools over stdio.",
+            effect: Effect::Read,
+            confirm: Confirm::Never,
+            runs: Runs::Here,
+            args: vec![Arg::flag("groups", Kind::List, "only these groups: schema, library, data, export, session, app, record, dev (dev is offered only when named)")],
+            actions: &[],
+            result: any,
+            errors: &[],
+            notes: "Claude Code: claude mcp add --scope user battleplan -- battleplan-cli mcp",
+            example: "mcp --groups library,data,schema",
+        },
+    ];
+    all.extend(developer());
+    all
+});
+
+pub fn find(name: &str) -> Option<&'static Command> {
+    COMMANDS.iter().find(|command| command.name == name)
+}
+
+pub fn shown() -> impl Iterator<Item = &'static Command> {
+    COMMANDS.iter().filter(|command| command.group != Group::Hidden)
+}

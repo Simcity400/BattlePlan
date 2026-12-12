@@ -1,0 +1,388 @@
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use app_agent::channel::{self, Call, Listener};
+use app_agent::sessions::{self, Record};
+use app_agent::{Failure, Reply, SCHEMA_VERSION};
+use app_state::app::AppEvent;
+use serde_json::{Value, json};
+
+use super::ops::{Frames, Operator};
+use crate::headless::{Driver, Woken};
+use crate::shell::{Gpu, Shell};
+
+pub const COMMAND: &str = "session-host";
+pub const DEFAULT_SIZE: [u32; 2] = [1500, 950];
+
+struct Options {
+    id: String,
+    agent: PathBuf,
+    run: u64,
+    size: [u32; 2],
+    scale: f32,
+    scheme: Option<String>,
+    idle: u64,
+    keep: bool,
+    profile: Option<PathBuf>,
+    profile_user: Option<PathBuf>,
+}
+
+fn options(args: Vec<OsString>) -> Result<Options, String> {
+    let mut args = args.into_iter().map(|arg| arg.into_string().map_err(|arg| format!("{} is not Unicode", arg.to_string_lossy())));
+    let mut out = Options { id: sessions::DEFAULT.into(), agent: PathBuf::new(), run: 0, size: DEFAULT_SIZE, scale: 1.0, scheme: None, idle: 15, keep: false, profile: None, profile_user: None };
+    while let Some(flag) = args.next() {
+        let flag = flag?;
+        let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"))?;
+        match flag.as_str() {
+            "--id" => out.id = value()?,
+            "--agent-dir" => out.agent = PathBuf::from(value()?),
+            "--run" => out.run = value()?.parse().map_err(|_| "--run takes a run number")?,
+            "--size" => {
+                let text = value()?;
+                let (w, h) = text.split_once('x').ok_or("--size takes WxH")?;
+                out.size = [w.parse().map_err(|_| "--size takes WxH")?, h.parse().map_err(|_| "--size takes WxH")?];
+            }
+            "--scale" => out.scale = value()?.parse().map_err(|_| "--scale takes a number")?,
+            "--scheme" => out.scheme = Some(value()?),
+            "--idle" => out.idle = value()?.parse().map_err(|_| "--idle takes minutes")?,
+            "--keep" => out.keep = true,
+            "--from-profile" => out.profile = Some(PathBuf::from(value()?)),
+            "--profile-user" => out.profile_user = Some(PathBuf::from(value()?)),
+            other => return Err(format!("session-host has no option {other}")),
+        }
+    }
+    if !sessions::valid_id(&out.id) || !out.agent.is_absolute() {
+        return Err("session-host needs a valid --id and an absolute --agent-dir".into());
+    }
+    Ok(out)
+}
+
+pub fn main(args: Vec<OsString>) -> u8 {
+    let options = match options(args) {
+        Ok(options) => options,
+        Err(why) => {
+            eprintln!("battleplan-cli session-host: {why}");
+            return 2;
+        }
+    };
+    let folder = sessions::folder(&options.agent, &options.id);
+    let mut held = sessions::hold(&folder);
+    for _ in 0..20 {
+        if !matches!(held, Ok(None)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        held = sessions::hold(&folder);
+    }
+    let held = match held {
+        Ok(Some(held)) => held,
+        Ok(None) => {
+            eprintln!("battleplan-cli session-host: session {} is already running", options.id);
+            return 2;
+        }
+        Err(error) => {
+            eprintln!("battleplan-cli session-host: {}: {error}", folder.display());
+            return 1;
+        }
+    };
+    let run = options.run;
+    let keep = Arc::new(AtomicBool::new(options.keep));
+    let kept = Arc::clone(&keep);
+    let hosted = std::thread::Builder::new().name("battleplan session".into()).stack_size(crate::window::FRAME_STACK).spawn(move || host(&options, &kept)).map_err(|error| error.to_string()).and_then(|thread| thread.join().map_err(|_| "the session stopped unexpectedly".to_owned())).and_then(|done| done);
+    let code = match hosted {
+        Ok(()) => 0,
+        Err(why) => {
+            eprintln!("battleplan-cli session-host: {why}");
+            1
+        }
+    };
+    if code == 0 && !keep.load(Ordering::Acquire) {
+        let _ = held.discard_run(run);
+    }
+    code
+}
+
+fn copy_profile(from: &Path, to: &Path) -> Result<(), String> {
+    let (source, target) = (crate::io::Documents::under(from), crate::io::Documents::under(to));
+    std::fs::create_dir_all(to).map_err(|error| format!("{}: {error}", to.display()))?;
+    for (from, to) in [(&source.settings, &target.settings), (&source.layouts, &target.layouts), (&source.notes, &target.notes)] {
+        if from.is_file() {
+            std::fs::copy(from, to).map_err(|error| format!("copying {}: {error}", from.display()))?;
+        }
+    }
+    Ok(())
+}
+
+struct Headless {
+    shell: Shell,
+    driver: Driver,
+    scale: f32,
+    out: PathBuf,
+    id: String,
+}
+
+impl Frames for Headless {
+    fn shell(&mut self) -> &mut Shell {
+        &mut self.shell
+    }
+
+    fn view(&self) -> &Shell {
+        &self.shell
+    }
+
+    fn turn(&mut self, dt: f64, mut app: Vec<AppEvent>, mut events: Vec<egui::Event>) -> Result<(), String> {
+        self.driver.turn(&mut self.shell, dt, &mut app, &mut events)
+    }
+
+    fn shot(&mut self) -> Result<app_capture::Shot, String> {
+        self.driver.shot(&self.shell)
+    }
+
+    fn popout_shot(&mut self) -> Result<app_capture::Shot, String> {
+        self.driver.popout_shot(&self.shell)
+    }
+
+    fn resize(&mut self, size: [u32; 2], scale: Option<f32>) -> Result<(), String> {
+        self.driver.resize(&self.shell, size);
+        if let Some(scale) = scale {
+            self.scale = scale;
+            self.driver.pixels_per_point = scale;
+        }
+        Ok(())
+    }
+
+    fn size(&self) -> [u32; 2] {
+        self.driver.window.size
+    }
+
+    fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    fn window(&self) -> bool {
+        false
+    }
+
+    fn out(&self) -> PathBuf {
+        self.out.clone()
+    }
+
+    fn session(&self) -> String {
+        self.id.clone()
+    }
+}
+
+#[derive(Default)]
+struct Serving {
+    stopping: bool,
+    relays: usize,
+    active: Option<Arc<AtomicBool>>,
+}
+
+impl Serving {
+    fn stop_if_idle(&mut self) -> bool {
+        if self.stopping || self.relays != 0 || self.active.is_some() {
+            return false;
+        }
+        self.stopping = true;
+        true
+    }
+
+    fn admit(&mut self) -> bool {
+        if self.stopping {
+            return false;
+        }
+        self.relays += 1;
+        true
+    }
+
+    fn cancel(&self) {
+        if let Some(active) = &self.active {
+            active.store(true, Ordering::Release);
+        }
+    }
+}
+
+fn serve(mut listener: Listener, asks: Sender<Option<Call>>, serving: Arc<Mutex<Serving>>, keep: Arc<AtomicBool>) {
+    loop {
+        let stream = match listener.accept() {
+            Ok(stream) => stream,
+            Err(error) => {
+                eprintln!("battleplan-cli session-host: the control pipe stopped accepting requests: {error}");
+                return;
+            }
+        };
+        let (asks, serving, keep) = (asks.clone(), Arc::clone(&serving), Arc::clone(&keep));
+        let _ = std::thread::Builder::new().name("battleplan session reply".into()).spawn(move || {
+            let mut stream = stream;
+            while let Ok(Some(frame)) = channel::read_frame(&mut stream) {
+                match frame["control"].as_str() {
+                    Some("ping") => drop(channel::write_frame(&mut stream, &json!({ "pong": true }))),
+                    Some("stop" | "stopIfIdle") => {
+                        let stopping = {
+                            let mut serving = serving.lock().unwrap_or_else(PoisonError::into_inner);
+                            if frame["control"] == "stopIfIdle" {
+                                frame["pid"] == std::process::id() && serving.stop_if_idle()
+                            } else {
+                                if frame["keep"] == true {
+                                    keep.store(true, Ordering::Release);
+                                }
+                                serving.stopping = true;
+                                serving.cancel();
+                                true
+                            }
+                        };
+                        let _ = channel::write_frame(&mut stream, &json!({ "stopping": stopping }));
+                        if stopping {
+                            let _ = asks.send(None);
+                        }
+                        return;
+                    }
+                    Some("cancel") => {
+                        serving.lock().unwrap_or_else(PoisonError::into_inner).cancel();
+                        let _ = channel::write_frame(&mut stream, &json!({ "cancelled": true }));
+                    }
+                    _ => {
+                        let closing = || Reply::failed(Failure::unavailable("session.unknown", "The session is closing.")).into_envelope("session");
+                        if !serving.lock().unwrap_or_else(PoisonError::into_inner).admit() {
+                            let _ = channel::write_frame(&mut stream, &closing());
+                            return;
+                        }
+                        let relayed = channel::relay(&mut stream, frame, |call| drop(asks.send(Some(call))), closing);
+                        serving.lock().unwrap_or_else(PoisonError::into_inner).relays -= 1;
+                        if relayed.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), String> {
+    let folder = sessions::run_folder(&sessions::folder(&options.agent, &options.id), options.run);
+    let data = folder.join("data");
+    let out = folder.join("out");
+    std::fs::create_dir(&out).map_err(|error| format!("{}: {error}", out.display()))?;
+    let cache = sessions::shared_cache(&options.agent);
+    std::fs::create_dir_all(&cache).map_err(|error| format!("{}: {error}", cache.display()))?;
+    let chosen = platform::Folders::under(&data, &data).with_cache(&cache);
+    if let Some(profile) = &options.profile {
+        copy_profile(profile, &chosen.config().map_err(|error| error.to_string())?)?;
+    }
+    let saved = super::settings_of(&chosen)?.folders;
+    let detected = if saved.game.is_none() || options.profile_user.is_none() { crate::detect::detect_folders(None) } else { crate::detect::Detected::default() };
+    let user = options.profile_user.clone().or(detected.user);
+    let args = crate::args::Args { data: Some(data), headless: true, game: saved.game.is_none().then_some(detected.game).flatten(), user, ..crate::args::Args::default() };
+    let (folders, set_aside) = crate::entry::folders(&args, chosen)?;
+    let overrides = crate::entry::overrides(&args, set_aside);
+    viewer_runtime::parallel::name_shared_pool();
+    let instance = viewer::embed::instance();
+    let gpu = Gpu::new(&instance, None, None)?;
+    let info = gpu.map.adapter.get_info();
+    let gpu_json = json!({ "adapter": info.name, "backend": format!("{:?}", info.backend).to_lowercase(), "software": info.device_type == wgpu::DeviceType::Cpu });
+    let woken = Woken::default();
+    let mut shell = Shell::new(gpu, folders, &overrides, options.size, options.scale, woken.wake())?;
+    let driver = Driver::new(&shell, options.size, options.scale, woken, instance);
+    if let Some(scheme) = &options.scheme {
+        let chosen = match scheme.as_str() {
+            "light" => app_state::settings::Scheme::Light,
+            _ => app_state::settings::Scheme::Dark,
+        };
+        let event = crate::script::scheme(&shell, chosen);
+        let mut events = Vec::new();
+        let mut app = vec![event];
+        let mut held = driver;
+        held.turn(&mut shell, 0.0, &mut app, &mut events)?;
+        return run(options, keep, Headless { shell, driver: held, scale: options.scale, out, id: options.id.clone() }, gpu_json);
+    }
+    run(options, keep, Headless { shell, driver, scale: options.scale, out, id: options.id.clone() }, gpu_json)
+}
+
+fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) -> Result<(), String> {
+    let pipe = sessions::pipe_name(&options.agent, &options.id).map_err(|failure| failure.message)?;
+    let listener = Listener::bind(&pipe).map_err(|error| format!("{pipe}: {error}"))?;
+    let (asks, asked) = mpsc::channel();
+    let serving = Arc::new(Mutex::new(Serving::default()));
+    {
+        let (serving, keep) = (Arc::clone(&serving), Arc::clone(keep));
+        std::thread::Builder::new().name("battleplan session pipe".into()).spawn(move || serve(listener, asks, serving, keep)).map_err(|error| error.to_string())?;
+    }
+    let folder = sessions::folder(&options.agent, &options.id);
+    let record = Record {
+        id: options.id.clone(),
+        pid: std::process::id(),
+        pipe: pipe,
+        build: super::build_id(),
+        schema_version: SCHEMA_VERSION,
+        started: sessions::now(),
+        idle_minutes: options.idle,
+        keep: options.keep,
+        run: options.run,
+        size: options.size,
+        scale: options.scale,
+        gpu,
+        started_by: None,
+        stop_if_idle: true,
+    };
+    sessions::write(&folder, &record).map_err(|error| format!("{}: {error}", folder.display()))?;
+    let mut operator = Operator::new(frames);
+    let idle = (options.idle > 0).then(|| Duration::from_secs(options.idle.saturating_mul(60)));
+    let mut last = Instant::now();
+    let mut pipe_lost = false;
+    loop {
+        let wait = idle.map_or(Duration::from_secs(3600), |idle| idle.saturating_sub(last.elapsed()));
+        let asked = match asked.recv_timeout(wait) {
+            Ok(Some(asked)) => asked,
+            Ok(None) => break,
+            Err(RecvTimeoutError::Timeout) if idle.is_some_and(|idle| last.elapsed() >= idle) => {
+                if serving.lock().unwrap_or_else(PoisonError::into_inner).stop_if_idle() {
+                    break;
+                }
+                last = Instant::now();
+                continue;
+            }
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => {
+                pipe_lost = true;
+                break;
+            }
+        };
+        {
+            let mut serving = serving.lock().unwrap_or_else(PoisonError::into_inner);
+            if serving.stopping {
+                break;
+            }
+            serving.active = Some(Arc::clone(&asked.cancel));
+        }
+        let command = asked.request["command"].as_str().unwrap_or("session").to_owned();
+        let mut reply = match super::session_request(&asked.request, asked.at.elapsed(), &asked.cancel) {
+            Ok(request) => {
+                let progress = |value| asked.progress(value);
+                let mut ctx = super::Ctx { progress: &progress, cancel: &asked.cancel, local: Some(&mut operator), started: None };
+                super::execute(&request, &mut ctx)
+            }
+            Err(failure) => Reply::failed(failure),
+        };
+        serving.lock().unwrap_or_else(PoisonError::into_inner).active = None;
+        reply.session = Some(options.id.clone());
+        asked.finish(reply.into_envelope(&command));
+        last = Instant::now();
+        if operator.frames.shell.exiting() {
+            break;
+        }
+    }
+    let Operator { frames, .. } = operator;
+    let Headless { mut shell, .. } = frames;
+    let ended = shell.end(Vec::new(), Vec::new());
+    shell.shutdown();
+    if pipe_lost {
+        return Err("the session ended because no request could reach it".into());
+    }
+    ended
+}

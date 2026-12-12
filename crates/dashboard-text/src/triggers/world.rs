@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
-use content_reader_key_names::{characters::{LeaderTemplate, ScientistVisibilityTemplate}, tag_aliases::TagAliases, unit_leader::Traits};
+use content_reader_key_names::{characters::{LeaderTemplate, ScientistVisibilityTemplate}, country_tags::TagIndex, tag_aliases::TagAliases, unit_leader::Traits};
 use content_reader_military::leader_traits::LeaderTraits;
 use content_reader_politics::script_constants::Constants;
 use content_reader_script::trigger_keys::TriggerNames;
@@ -101,6 +101,7 @@ pub(crate) type AuthoredStates<'a> = (
     Result<(), &'a str>,
 );
 pub(crate) trait PreparedContent: Send + Sync {
+    fn country_tags(&self) -> Result<&TagIndex, &str>;
     fn ideas(&self) -> Result<&content_reader_politics::ideas::IdeaContent, &str>;
     fn mio_traits(&self) -> Result<&content_reader_military::mio_traits::Catalog, &str>;
     fn equipment_groups(&self) -> Result<&content_reader_key_names::equipment::Groups, &str>;
@@ -549,6 +550,7 @@ impl<'a> GeographyInputs<'a> {
 pub struct World<'a> {
     frame: HourFrame<'a>,
     prepared_content: Option<&'a dyn PreparedContent>,
+    country_tags: Result<&'a TagIndex, &'a str>,
     hour: Hour,
     core_gaps: Vec<(&'static str, Failure)>,
     link_rows: Rowset<'a, CountryLinkRow>,
@@ -605,6 +607,8 @@ pub struct World<'a> {
     country_modifiers: Index<(Modifiers<'a>, BTreeMap<&'a [u8], u32>)>,
     state_modifiers: Index<Modifiers<'a>>,
     state_members: Index<BTreeMap<u32, Vec<u32>>>,
+    state_building_levels: Index<HashMap<(u32, u32), i32>>,
+    province_building_levels: Index<HashMap<(u32, u32), i32>>,
     controller_area_sizes: Index<BTreeMap<u32, i32>>,
     owned_controlled_states: Index<BTreeMap<u32, i32>>,
     opinions: Index<Linked<BTreeMap<(u32, u32), i32>>>,
@@ -646,6 +650,7 @@ pub struct ContentFacts<'a> {
     pub triggers: Result<&'a TriggerNames, &'a str>,
     pub character_traits: Result<(&'a Traits, &'a LeaderTraits), &'a str>,
     pub tag_aliases: &'a Arc<TagAliases>,
+    pub country_tags: Result<&'a TagIndex, &'a str>,
     pub buildings: Result<&'a content_reader_key_names::buildings::Buildings, &'a str>,
     pub resource_bonuses: Result<[i64; 2], &'a str>,
     pub leader_roles: Result<&'a LeaderRoles, &'a str>,
@@ -675,6 +680,7 @@ impl<'a> ContentFacts<'a> {
             triggers: Ok(triggers),
             character_traits: Err("character traits are unavailable in this content-only check"),
             tag_aliases: aliases,
+            country_tags: Err("the content's country tags are not read for this text"),
             buildings: Ok(BUILDINGS.get_or_init(Default::default)),
             resource_bonuses: Err("resource defines are unavailable in this content-only check"),
             leader_roles: Err("character templates are unavailable in this content-only check"),
@@ -1354,7 +1360,7 @@ impl<'a> World<'a> {
     }
 
     pub fn states(&self) -> &ReferencedRows<State> {
-        super::inputs::table(self.frame, replay_data::rows::TableId::States);
+        super::inputs::masked(self.frame, replay_data::rows::TableId::States, STATE);
         self.state_map()
     }
 
@@ -1426,7 +1432,7 @@ impl<'a> World<'a> {
     }
 
     pub fn links(&self) -> &BTreeMap<u32, u32> {
-        super::inputs::table(self.frame, replay_data::rows::TableId::CountryLinks);
+        super::inputs::masked(self.frame, replay_data::rows::TableId::CountryLinks, LINK);
         self.links.get_or_init(|| {
             let _cpu = replay_frame::cpu::scope_phase("triggers:index");
             let mut links = BTreeMap::new();
@@ -1468,12 +1474,12 @@ impl<'a> World<'a> {
     }
 
     pub fn provinces(&self) -> &ReferencedRows<Province> {
-        super::inputs::table(self.frame, replay_data::rows::TableId::Provinces);
+        super::inputs::masked(self.frame, replay_data::rows::TableId::Provinces, PROVINCE);
         self.province_map()
     }
 
     pub(super) fn controller_area_sizes(&self) -> Result<&BTreeMap<u32, i32>, Failure> {
-        super::inputs::table(self.frame, tables::Provinces::ID);
+        super::inputs::masked(self.frame, tables::Provinces::ID, PROVINCE);
         get(&self.controller_area_sizes, || {
             let mut counts = BTreeMap::<u32, i32>::new();
             for province in province_values(self.frame)? {
@@ -1600,6 +1606,7 @@ impl<'a> World<'a> {
         Self {
             frame,
             prepared_content: None,
+            country_tags: content.country_tags,
             hour: frame.hour(),
             core_gaps,
             link_rows: links,
@@ -1651,6 +1658,8 @@ impl<'a> World<'a> {
             country_modifiers: OnceLock::new(),
             state_modifiers: OnceLock::new(),
             state_members: OnceLock::new(),
+            state_building_levels: OnceLock::new(),
+            province_building_levels: OnceLock::new(),
             controller_area_sizes: OnceLock::new(),
             owned_controlled_states: OnceLock::new(),
             opinions: OnceLock::new(),
@@ -1706,6 +1715,11 @@ impl<'a> World<'a> {
         self.special_projects =
             PreparedOperand::lazy(content, self.frame, |content, _| content.special_projects());
         self
+    }
+
+    pub(crate) fn declares_tag(&self, tag: &str) -> Result<bool, Failure> {
+        let tags = self.prepared_content.map_or(self.country_tags, |content| content.country_tags());
+        tags.map(|tags| tags.files.contains_key(tag)).map_err(|why| Failure::from(why.to_owned()))
     }
 
     pub(crate) fn with_prepared_content(mut self, content: &'a dyn PreparedContent) -> Self {
@@ -2041,7 +2055,7 @@ impl<'a> World<'a> {
     fn token_of_unrecorded(&self, name: &[u8]) -> Result<Option<u32>, Failure> {
         super::inputs::table(self.frame, tables::LexicalTokens::ID);
         let (view, rows) = get(&self.names, || {
-            let Rowset::Decoded(rows) = lexical(self.frame)?;
+            let rows = lexical(self.frame)?.as_slice();
             Ok((self.frame.identity(tables::LexicalTokens::ID), rows))
         })?;
         with_index(
@@ -2693,7 +2707,7 @@ impl<'a> World<'a> {
         kind: u8,
         id: u32,
         name: &[u8],
-    ) -> Result<Option<(i16, i32)>, Failure> {
+    ) -> Result<Option<(i16, i32, i16)>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::Flag(kind, id, name.to_vec())),
             || self.flag_unrecorded(kind, id, name),
@@ -2705,14 +2719,14 @@ impl<'a> World<'a> {
         kind: u8,
         id: u32,
         name: &[u8],
-    ) -> Result<Option<(i16, i32)>, Failure> {
-        const VALUE: u64 = mask::<replay_data::rows::ScriptFlagRow>(&["value", "set_hour"]);
+    ) -> Result<Option<(i16, i32, i16)>, Failure> {
+        const VALUE: u64 = mask::<replay_data::rows::ScriptFlagRow>(&["value", "set_hour", "remaining_days"]);
         let Some(token) = self.token_of(name)? else {
             return Ok(None);
         };
         let flags = table::<tables::ScriptFlags>(self.frame, VALUE)?;
         let key = (u128::from(kind) << 64) | (u128::from(id) << 32) | u128::from(token);
-        Ok(keyed::<tables::ScriptFlags>(&flags, key)?.map(|row| (row.value, row.set_hour)))
+        Ok(keyed::<tables::ScriptFlags>(&flags, key)?.map(|row| (row.value, row.set_hour, row.remaining_days)))
     }
 
     pub(super) fn has_country_modifier(
@@ -2920,6 +2934,44 @@ impl<'a> World<'a> {
         } else {
             let rows = table::<tables::StateBuildings>(self.frame, LEVEL)?;
             keyed::<tables::StateBuildings>(&rows, key)?.map(|row| row.level)
+        })
+    }
+
+    pub(super) fn state_building_levels(&self) -> Result<&HashMap<(u32, u32), i32>, Failure> {
+        const LEVEL: u64 = replay_data::rows::mask::<replay_data::rows::BuildingRow>(&["level"]);
+        let _ = table::<tables::StateBuildings>(self.frame, LEVEL).map_err(|error| {
+            error.context(|error| format!("{} is not complete this hour: {error}", TableId::StateBuildings.words()))
+        })?;
+        get(&self.state_building_levels, || {
+            let mut out: HashMap<(u32, u32), i32> = HashMap::new();
+            let rows = table::<tables::StateBuildings>(self.frame, LEVEL).map_err(|error| {
+                error.context(|error| format!("{} is not complete this hour: {error}", TableId::StateBuildings.words()))
+            })?;
+            for row in rows.iter() {
+                let row = row.map_err(|why| super::refusal::input_error(TableId::StateBuildings, why))?;
+                let entry = out.entry((row.location, row.building_type)).or_insert(0);
+                *entry = entry.wrapping_add(i32::from(row.level));
+            }
+            Ok(out)
+        })
+    }
+
+    pub(super) fn province_building_levels(&self) -> Result<&HashMap<(u32, u32), i32>, Failure> {
+        const LEVEL: u64 = replay_data::rows::mask::<replay_data::rows::BuildingRow>(&["level"]);
+        let _ = table::<tables::ProvinceBuildings>(self.frame, LEVEL).map_err(|error| {
+            error.context(|error| format!("{} is not complete this hour: {error}", TableId::ProvinceBuildings.words()))
+        })?;
+        get(&self.province_building_levels, || {
+            let mut out: HashMap<(u32, u32), i32> = HashMap::new();
+            let rows = table::<tables::ProvinceBuildings>(self.frame, LEVEL).map_err(|error| {
+                error.context(|error| format!("{} is not complete this hour: {error}", TableId::ProvinceBuildings.words()))
+            })?;
+            for row in rows.iter() {
+                let row = row.map_err(|why| super::refusal::input_error(TableId::ProvinceBuildings, why))?;
+                let entry = out.entry((row.location, row.building_type)).or_insert(0);
+                *entry = entry.wrapping_add(i32::from(row.level));
+            }
+            Ok(out)
         })
     }
 
@@ -3293,7 +3345,6 @@ impl<'a> World<'a> {
             "leader_applies",
             "days_term",
         ]);
-        super::inputs::table(self.frame, replay_data::rows::TableId::InvasionPreparations);
         let rows = table::<tables::InvasionPreparations>(self.frame, PREPARATION)?;
         let row = keyed::<tables::InvasionPreparations>(
             &rows,
@@ -3430,9 +3481,9 @@ impl<'a> World<'a> {
 
     fn variable_id(&self, key: &[u8]) -> Result<Option<u32>, Failure> {
         const NAME: u64 = mask::<ScriptVariableNameRow>(&["name"]);
-        super::inputs::table(self.frame, tables::ScriptVariableNames::ID);
+        super::inputs::masked(self.frame, tables::ScriptVariableNames::ID, NAME);
         let (view, rows) = get(&self.variable_names, || {
-            let Rowset::Decoded(rows) = table::<tables::ScriptVariableNames>(self.frame, NAME)?;
+            let rows = table::<tables::ScriptVariableNames>(self.frame, NAME)?.as_slice();
             Ok((self.frame.identity(tables::ScriptVariableNames::ID), rows))
         })?;
         Ok(with_index(

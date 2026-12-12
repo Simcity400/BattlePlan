@@ -934,15 +934,15 @@ fn census_advisor_cache_keeps_reuse_and_fresh_countries() {
 }
 
 pub(super) struct Advisors {
-    pub revision: Cell<u64>,
+    pub revision: std::sync::atomic::AtomicU64,
 }
 
 impl advisors::Changes for Advisors {
     fn quiet(&self) -> Option<(u64, u64)> {
-        Some((0, self.revision.get()))
+        Some((0, self.revision.load(std::sync::atomic::Ordering::Relaxed)))
     }
     fn revision(&self, _map: usize) -> Option<(u64, u64)> {
-        Some((0, 0))
+        Some((0, self.revision.load(std::sync::atomic::Ordering::Relaxed)))
     }
 }
 
@@ -956,7 +956,7 @@ fn quiet_advisor_hours_read_nothing() {
     let ctx = context(PART_MASKS[2]);
     let fresh = |world: &World| typed(world, 2);
     let observer = Advisors {
-        revision: Cell::new(0),
+        revision: std::sync::atomic::AtomicU64::new(0),
     };
     let demand = cadvisor::modifier_demand(&world, MODULE, GAME_STATE).unwrap();
     let mut cache = advisors::Cache::with_modifier_demand(demand);
@@ -974,7 +974,7 @@ fn quiet_advisor_hours_read_nothing() {
     assert_eq!(cache.counts.planned, 0);
     assert!(cache.counts.reused > 0);
     characters_test_kit::assert_matches_direct(&decode_cache(&cache), &fresh(&world));
-    observer.revision.set(1);
+    observer.revision.store(1, std::sync::atomic::Ordering::Relaxed);
     let counting = Counting::new(&world);
     cache.capture(&counting, ctx, &observer, loan.admitted(MODULE, GAME_STATE));
     assert!(counting.calls.get() > 0);

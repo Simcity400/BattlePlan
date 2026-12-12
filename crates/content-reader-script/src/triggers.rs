@@ -3,13 +3,88 @@
 use std::{
     collections::HashMap,
     fmt,
+    hash::{BuildHasher, Hasher},
     sync::{Arc, LazyLock},
 };
+
+#[derive(Clone, Default)]
+struct FastHash;
+
+struct FastHasher(u64);
+
+impl Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            let v = u64::from_ne_bytes(chunk.try_into().unwrap());
+            h = (h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        for &b in chunks.remainder() {
+            h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        self.0 = h;
+    }
+}
+
+impl BuildHasher for FastHash {
+    type Hasher = FastHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> FastHasher {
+        FastHasher(0)
+    }
+}
 
 use crate::{key_names::KeyNames, native};
 use content_reader_parser::parser::{Item, Kind, Operator, Value};
 
 pub type Triggers = Vec<Item>;
+
+pub fn dlc_decided(items: &[Item], dlcs: &std::collections::BTreeSet<String>) -> Option<bool> {
+    decided_by(items, &|item| dlc(item, dlcs))
+}
+
+pub fn dlc(item: &Item, dlcs: &std::collections::BTreeSet<String>) -> Option<bool> {
+    item.keyword_is("has_dlc").then(|| item.value.c_str().ok().map(|name| dlcs.contains(name))).flatten()
+}
+
+pub fn decided_by(items: &[Item], leaf: &dyn Fn(&Item) -> Option<bool>) -> Option<bool> {
+    settled(items, leaf, false)
+}
+
+fn settled(items: &[Item], leaf: &dyn Fn(&Item) -> Option<bool>, settles: bool) -> Option<bool> {
+    let mut known = true;
+    for item in items {
+        match condition(item, leaf) {
+            Some(value) if value == settles => return Some(settles),
+            Some(_) => {}
+            None => known = false,
+        }
+    }
+    known.then_some(!settles)
+}
+
+fn condition(item: &Item, leaf: &dyn Fn(&Item) -> Option<bool>) -> Option<bool> {
+    let keyword = item.keyword()?;
+    if keyword.is("always") {
+        item.value.scalar().and_then(content_reader_parser::parser::read_bool)
+    } else if keyword.is("not") {
+        settled(item.value.items()?, leaf, true).map(|any| !any)
+    } else if keyword.is("or") {
+        settled(item.value.items()?, leaf, true)
+    } else if keyword.is("and") {
+        settled(item.value.items()?, leaf, false)
+    } else {
+        leaf(item)
+    }
+}
 
 pub fn body(value: &Value) -> Option<Triggers> {
     value.items().map(<[Item]>::to_vec)
@@ -24,13 +99,13 @@ pub struct Body {
 static EMPTY: LazyLock<Arc<[Box<[u8]>]>> = LazyLock::new(|| Arc::from(Vec::new()));
 
 pub struct Bodies<'a> {
-    index: HashMap<&'a [u8], u64>,
+    index: HashMap<&'a [u8], u64, FastHash>,
     strings: Arc<[Box<[u8]>]>,
 }
 
 impl<'a> Bodies<'a> {
     pub fn new(items: &'a [Item]) -> Self {
-        let mut index = HashMap::new();
+        let mut index = HashMap::with_hasher(FastHash);
         let mut strings = Vec::new();
         intern(items, &mut index, &mut strings);
         Self {
@@ -162,7 +237,7 @@ impl fmt::Debug for Body {
     }
 }
 
-fn intern<'a>(items: &'a [Item], index: &mut HashMap<&'a [u8], u64>, strings: &mut Vec<Box<[u8]>>) {
+fn intern<'a>(items: &'a [Item], index: &mut HashMap<&'a [u8], u64, FastHash>, strings: &mut Vec<Box<[u8]>>) {
     let mut add = |text: &'a [u8]| {
         index.entry(text).or_insert_with(|| {
             strings.push(text.into());

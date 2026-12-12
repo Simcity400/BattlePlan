@@ -7,7 +7,7 @@ use crate::{
     output_log::{DrainCounters, Log, Reserved, Spill},
 };
 use engine_native_memory::Memory;
-use replay_data::rows::OutputPurpose;
+use replay_data::rows::{ConversionSource, OutputPurpose};
 use engine_production::{
     line_output_sites::CREDIT, line_output_sites::DELIVERY,
     line_output_sites::LINE_HANDLE, line_output_sites::LINE_ORGANISATION,
@@ -44,7 +44,11 @@ struct Slot {
     spending_known: AtomicU8,
     kind: AtomicU8,
     purpose: AtomicU8,
+    conversion: AtomicU8,
+    source: AtomicU64,
 }
+
+const NOT_CONVERTING: u8 = u8::MAX;
 
 struct Storage {
     slots: Vec<Slot>,
@@ -186,6 +190,36 @@ static SPENDING_REFUSALS: AtomicU64 = AtomicU64::new(0);
 static FIRST_SPENDING_REFUSAL: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 static PURPOSE_REFUSALS: AtomicU64 = AtomicU64::new(0);
 static FIRST_PURPOSE_REFUSAL: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+static CONVERSION_REFUSALS: AtomicU64 = AtomicU64::new(0);
+static FIRST_CONVERSION_REFUSAL: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+static CONVERSION_LAYOUT: AtomicBool = AtomicBool::new(false);
+
+fn bind_conversion_layout(base: usize) {
+    let verified = engine_production::line_output_sites::CONVERSION_SOURCE_LAYOUT
+        .iter()
+        .all(|&key| engine_sites::resolve(base, key).is_ok());
+    CONVERSION_LAYOUT.store(verified, Ordering::Relaxed);
+}
+
+fn refuse_conversion(reason: &'static str) {
+    CONVERSION_REFUSALS.fetch_add(1, Ordering::Relaxed);
+    let _ = FIRST_CONVERSION_REFUSAL.set(reason);
+}
+
+fn conversion_of(memory: &impl Memory, line: usize) -> (ConversionSource, u64) {
+    if !CONVERSION_LAYOUT.load(Ordering::Relaxed) {
+        refuse_conversion(ConversionSource::UNVERIFIED);
+        return (ConversionSource::Unverified, 0);
+    }
+    match engine_production::line_output_sites::conversion_source(memory, line) {
+        Ok(Some(design)) => (ConversionSource::Design, design),
+        Ok(None) => (ConversionSource::NoStock, 0),
+        Err(reason) => {
+            refuse_conversion(reason);
+            (ConversionSource::Unreadable, 0)
+        }
+    }
+}
 
 pub fn refuse_spending(reason: &'static str) {
     SPENDING_REFUSALS.fetch_add(1, Ordering::Relaxed);
@@ -218,6 +252,7 @@ pub struct Entry {
     pub spending: Option<(i64, i64)>,
     pub exact: bool,
     pub purpose: OutputPurpose,
+    pub conversion: Option<(ConversionSource, u64)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -409,6 +444,7 @@ fn credit_entry(line: usize, speed: i64, count: i32, caller: usize, pending: Pen
             OutputPurpose::Unknown
         }
     };
+    let conversion = (purpose == OutputPurpose::Converted).then(|| conversion_of(&memory, line));
     Some(Entry {
         kind: OutputKind::Equipment,
         country,
@@ -424,6 +460,7 @@ fn credit_entry(line: usize, speed: i64, count: i32, caller: usize, pending: Pen
         spending,
         exact,
         purpose,
+        conversion,
     })
 }
 
@@ -468,6 +505,11 @@ fn append(entry: Entry) {
         .store(u8::from(entry.spending.is_some()), Ordering::SeqCst);
     slot.kind.store(entry.kind.raw(), Ordering::SeqCst);
     slot.purpose.store(entry.purpose.raw(), Ordering::SeqCst);
+    let (conversion, source) = entry
+        .conversion
+        .map_or((NOT_CONVERTING, 0), |(state, source)| (state.raw(), source));
+    slot.conversion.store(conversion, Ordering::SeqCst);
+    slot.source.store(source, Ordering::SeqCst);
     OBSERVATION.finish(index);
 }
 
@@ -492,6 +534,13 @@ fn entry(slot: &Slot) -> Entry {
         }),
         exact: slot.exact.load(Ordering::SeqCst) != 0,
         purpose: OutputPurpose::from_raw(slot.purpose.load(Ordering::SeqCst)).unwrap_or_default(),
+        conversion: match slot.conversion.load(Ordering::SeqCst) {
+            NOT_CONVERTING => None,
+            raw => Some((
+                ConversionSource::from_raw(raw).unwrap_or(ConversionSource::Unreadable),
+                slot.source.load(Ordering::SeqCst),
+            )),
+        },
     }
 }
 
@@ -549,6 +598,9 @@ pub fn status() -> impl serde::Serialize {
         "first_spending_refusal": FIRST_SPENDING_REFUSAL.get().copied(),
         "purpose_refusals": PURPOSE_REFUSALS.load(Ordering::Relaxed),
         "first_purpose_refusal": FIRST_PURPOSE_REFUSAL.get().copied(),
+        "conversion_layout_verified": CONVERSION_LAYOUT.load(Ordering::Relaxed),
+        "conversion_refusals": CONVERSION_REFUSALS.load(Ordering::Relaxed),
+        "first_conversion_refusal": FIRST_CONVERSION_REFUSAL.get().copied(),
         "native_retention_required": native_retention_required(),
         "rocket_unavailable": rocket_unavailable_reason(),
         "rocket_capture_refusals": rocket_observer::refusals(),
@@ -574,6 +626,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize, events: usize) -> Self {
         presize(events);
+        bind_conversion_layout(base);
         // SAFETY: Caller exclusively owns this hook family during attach before enabling hooks.
         unsafe { install_offered() };
         let domain = output_hooks::Domain {
@@ -642,6 +695,7 @@ pub(crate) fn observe_for_test(enabled: bool) {
     ENABLED.store(false, Ordering::SeqCst);
     BASE.store(0, Ordering::Relaxed);
     bind_callers(0).unwrap();
+    bind_conversion_layout(0);
     if enabled {
         // SAFETY: In-crate tests hold `test_lock()` with `ENABLED` false before enabling.
         unsafe { reset_log_for_test(4096) };
@@ -728,6 +782,7 @@ mod tests {
 
     pub(super) struct Line {
         line: Vec<u64>,
+        sources: Vec<u64>,
         variant: Vec<u64>,
         _definition: Vec<u64>,
         _status: Vec<u64>,
@@ -755,6 +810,7 @@ mod tests {
             line[LINE_ORGANISATION / 8] = mio;
             Self {
                 line,
+                sources: vec![0; 4],
                 variant: owned_variant,
                 _definition: definition,
                 _status: status,
@@ -773,6 +829,18 @@ mod tests {
         pub(super) fn replace(&mut self, variant: u64, mio: u64) {
             self.variant[VARIANT_HANDLE / 8] = variant;
             self.line[LINE_ORGANISATION / 8] = mio;
+        }
+        pub(super) fn convert_from(&mut self, source: Option<u64>) {
+            use engine_production::line_output_sites::{
+                LINE_CONVERSION_SOURCE_COUNT, LINE_CONVERSION_SOURCES, SOURCE_VARIANT,
+            };
+            self.sources[SOURCE_VARIANT / 8] = source.unwrap_or(0);
+            let record = self.sources.as_ptr() as u64;
+            self.sources[3] = record;
+            self.line[LINE_CONVERSION_SOURCES / 8] = &raw const self.sources[3] as u64;
+            let count = &mut self.line[LINE_CONVERSION_SOURCE_COUNT / 8];
+            let shift = 8 * (LINE_CONVERSION_SOURCE_COUNT % 8);
+            *count = *count & !(0xffff_ffff << shift) | u64::from(source.is_some()) << shift;
         }
         fn variant_pointer(&self) -> usize {
             self.line[LINE_VARIANT / 8] as usize
@@ -799,6 +867,7 @@ mod tests {
             spending: Some((line as i64, 0)),
             exact: true,
             purpose: OutputPurpose::New,
+            conversion: None,
         }
     }
 
@@ -974,6 +1043,7 @@ mod tests {
                     spending: None,
                     exact: true,
                     purpose: OutputPurpose::New,
+                    conversion: None,
                 },
                 Entry {
                     kind: OutputKind::Equipment,
@@ -986,6 +1056,7 @@ mod tests {
                     spending: None,
                     exact: true,
                     purpose: OutputPurpose::New,
+                    conversion: None,
                 },
                 Entry {
                     kind: OutputKind::Equipment,
@@ -998,6 +1069,7 @@ mod tests {
                     spending: None,
                     exact: true,
                     purpose: OutputPurpose::New,
+                    conversion: None,
                 },
                 Entry {
                     kind: OutputKind::Equipment,
@@ -1010,6 +1082,7 @@ mod tests {
                     spending: None,
                     exact: true,
                     purpose: OutputPurpose::New,
+                    conversion: None,
                 },
                 Entry {
                     kind: OutputKind::Equipment,
@@ -1022,6 +1095,7 @@ mod tests {
                     spending: None,
                     exact: true,
                     purpose: OutputPurpose::New,
+                    conversion: None,
                 },
             ]
         );
@@ -1107,6 +1181,41 @@ mod tests {
     }
 
     #[test]
+    fn conversion_ticks_carry_the_design_converted_from_and_name_what_was_not_read() {
+        let _lock = test_lock();
+        observe_for_test(true);
+        let source = 0x4_0000_0046;
+        let mut a = Line::new(0x11_0000_0021, 0x5_0000_0046, 0);
+        a.set_converting(true);
+        a.convert_from(Some(source));
+        produce_for_test(a.address(), MILITARY, 0, None);
+        produce_for_test(a.address(), MILITARY, 1, Some(UNIT_SCALE));
+        a.convert_from(None);
+        produce_for_test(a.address(), MILITARY, 0, None);
+        CONVERSION_LAYOUT.store(false, Ordering::Relaxed);
+        produce_for_test(a.address(), MILITARY, 0, None);
+        bind_conversion_layout(0);
+        a.convert_from(Some(0x4_0000_0099));
+        produce_for_test(a.address(), MILITARY, 0, None);
+        a.set_converting(false);
+        produce_for_test(a.address(), MILITARY, 1, Some(UNIT_SCALE));
+        let (_, entries) = drained(8);
+        assert_eq!(
+            entries.iter().map(|entry| entry.conversion).collect::<Vec<_>>(),
+            [
+                Some((ConversionSource::Design, source)),
+                Some((ConversionSource::Design, source)),
+                Some((ConversionSource::NoStock, 0)),
+                Some((ConversionSource::Unverified, 0)),
+                Some((ConversionSource::Unreadable, 0)),
+                None,
+            ]
+        );
+        assert!(entries.iter().all(|entry| entry.exact));
+        observe_for_test(false);
+    }
+
+    #[test]
     fn unauthenticated_producer_ends_the_observation_instead_of_recording_zero() {
         let _lock = test_lock();
         observe_for_test(true);
@@ -1137,6 +1246,7 @@ mod tests {
             spending: None,
             exact: false,
             purpose,
+            conversion: None,
         };
         observe_delivery(DELIVERY.callers[NAVAL].0, a.variant_pointer(), UNIT_SCALE);
         let pending = PENDING.replace(NOTHING_PENDING);

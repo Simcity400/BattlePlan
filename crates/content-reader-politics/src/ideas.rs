@@ -865,7 +865,149 @@ pub struct IdeaContent {
     first_files: Vec<usize>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaticIdea {
+    pub token: Box<str>,
+    pub group: u16,
+    pub name: Option<Box<str>>,
+    pub picture: Option<Box<str>>,
+    pub law: bool,
+    pub designer: bool,
+    pub level: i32,
+    pub position: i32,
+    index: u32,
+    first_file: u32,
+}
+
+impl StaticIdea {
+    pub fn sprite(&self) -> String {
+        format!("GFX_idea_{}", self.picture.as_deref().unwrap_or(&self.token))
+    }
+
+    pub fn sprite_candidates(&self, tag: Option<&str>) -> Vec<String> {
+        let own = format!("GFX_idea_{}", self.token);
+        let picture = self.sprite();
+        let mut candidates = if picture == own {
+            vec![own]
+        } else {
+            vec![own, picture.clone()]
+        };
+        if let Some(tag) = tag {
+            candidates.push(format!("{picture}_{tag}"));
+        }
+        candidates
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StaticIdeas {
+    pub tags: IdeaTags,
+    groups: Vec<Box<str>>,
+    by_token: Vec<(Option<Box<[u8]>>, StaticIdea)>,
+    coverage: Coverage,
+}
+
+impl StaticIdeas {
+    pub fn group_of(&self, idea: &StaticIdea) -> &str {
+        self.groups.get(usize::from(idea.group)).map(Box::as_ref).unwrap_or("")
+    }
+
+    pub fn idea(&self, token: &str) -> Result<Option<&StaticIdea>, &Gap> {
+        let needle = match Token::c_str(token.as_bytes()) {
+            Token::Rejected => None,
+            Token::Name(bytes) => Some(bytes),
+        };
+        let found = self
+            .by_token
+            .binary_search_by(|(key, _)| match (key.as_deref(), needle.as_deref()) {
+                (None, None) => std::cmp::Ordering::Equal,
+                (None, Some(_)) => std::cmp::Ordering::Less,
+                (Some(_), None) => std::cmp::Ordering::Greater,
+                (Some(a), Some(b)) => a.cmp(b),
+            })
+            .ok()
+            .map(|at| &self.by_token[at].1);
+        if let Some(idea) = found
+            && idea.first_file != u32::MAX
+            && let Some(gap) = self.coverage.gap_before(idea.first_file as usize)
+        {
+            return Err(gap);
+        }
+        if let Some(gap) = self
+            .coverage
+            .unknown(&found.map_or_else(String::new, |idea| idea.index.to_string()))
+        {
+            return Err(gap);
+        }
+        Ok(found)
+    }
+}
+
 impl IdeaContent {
+    pub fn to_static_lookup(&self) -> StaticIdeas {
+        let mut groups: Vec<Box<str>> = Vec::new();
+        let mut group_idx: BTreeMap<&str, u16> = BTreeMap::new();
+        let mut by_token = Vec::with_capacity(self.by_token.len());
+        for (tok, &index) in &self.by_token {
+            let idea = &self.ideas[index];
+            let group = match group_idx.get(idea.group.as_str()) {
+                Some(&id) => id,
+                None => {
+                    let id = u16::try_from(groups.len()).expect("fewer than 65536 idea groups");
+                    groups.push(idea.group.as_str().into());
+                    group_idx.insert(idea.group.as_str(), id);
+                    id
+                }
+            };
+            let key = match tok {
+                Token::Rejected => None,
+                Token::Name(bytes) => Some(bytes.as_slice().into()),
+            };
+            let first_file = self
+                .first_files
+                .get(index)
+                .and_then(|&file| u32::try_from(file).ok())
+                .unwrap_or(u32::MAX);
+            by_token.push((
+                key,
+                StaticIdea {
+                    token: idea.token.as_str().into(),
+                    group,
+                    name: idea.name.as_deref().map(Box::from),
+                    picture: idea.picture.as_deref().map(Box::from),
+                    law: idea.law,
+                    designer: idea.designer,
+                    level: idea.level,
+                    position: idea.position,
+                    index: u32::try_from(index).expect("fewer than 2^32 ideas"),
+                    first_file,
+                },
+            ));
+        }
+        StaticIdeas {
+            tags: self.tags.clone(),
+            groups,
+            by_token,
+            coverage: self.coverage.clone(),
+        }
+    }
+
+    pub fn strip_effects(&mut self) {
+        self.order = Vec::new();
+        self.laws_by_slot.clear();
+        self.first_files = Vec::new();
+        for idea in &mut self.ideas {
+            idea.modifiers = Modifiers::default();
+            idea.targeted = Vec::new();
+            idea.equipment_bonuses = Vec::new();
+            idea.research_bonuses = Vec::new();
+            idea.traits = Vec::new();
+            idea.rules.values = Vec::new();
+            idea.rules.description = String::new();
+            idea.rules.overrides.clear();
+        }
+    }
+
     pub fn tokens(&self) -> (impl Iterator<Item = &str>, Option<&Gap>) {
         (
             self.order.iter().map(String::as_str),
@@ -964,6 +1106,29 @@ fn officer_key(officers: &[String]) -> Vec<u8> {
     key
 }
 
+pub fn read_tags(layers: &ResolvedLayers) -> io::Result<IdeaTags> {
+    let mut database = Database::default();
+    let names = layers.key_names()?;
+    let names = names.at(Point::IdeaTags);
+    for path in script_files::paths(layers, "common/idea_tags/", Some(".txt"))? {
+        let read = read_file(&path.read(layers)?, database.groups(Loader::Tags, &[]), &names);
+        let known = database.tags.categories.len();
+        database.apply(read.declared);
+        if let Some(stop) = read.stop
+            && database.tags.cut.is_none()
+        {
+            database.tags.cut = Some((
+                known + stop.categories,
+                Gap {
+                    path: path.to_string(),
+                    cause: stop.cause,
+                },
+            ));
+        }
+    }
+    Ok(database.finish().0)
+}
+
 pub fn catalogue(layers: &ResolvedLayers, officers: &[String]) -> io::Result<Arc<IdeaCatalogue>> {
     layers.retained_product("political ideas and advisor templates", 1, &officer_key(officers), |layers| {
         let (ideas, advisors, warnings) = read(layers, officers)?;
@@ -973,10 +1138,49 @@ pub fn catalogue(layers: &ResolvedLayers, officers: &[String]) -> io::Result<Arc
 
 pub fn characters(layers: &ResolvedLayers, officers: &[String]) -> io::Result<Arc<CharacterCatalogue>> {
     layers.retained_product("characters with political advisor templates", 1, &officer_key(officers), |layers| {
-        let ideas = catalogue(layers, officers)?;
-        let (characters, warnings) = characters::read(layers, (*ideas.advisors).clone())?;
+        let (ideas, per_file) = std::thread::scope(|scope| {
+            let ideas_task = content_reader_layers::parallel::spawn(scope, || catalogue(layers, officers));
+            let per_file = characters::read_files(layers);
+            let ideas = content_reader_layers::parallel::join(ideas_task);
+            (ideas, per_file)
+        });
+        let ideas = ideas?;
+        let per_file = per_file?;
+        let (characters, warnings) = characters::merge_files((*ideas.advisors).clone(), per_file);
         Ok(CharacterCatalogue { characters: Arc::new(characters), warnings })
     })
+}
+
+fn scan_group_identities(input: &[u8], names: &KeyNames) -> Vec<Vec<u8>> {
+    #[derive(Clone, Copy)]
+    enum Scan {
+        Top,
+        Groups,
+    }
+    let read = native::read(
+        input,
+        native::Mode::KeepMark,
+        native::Top::File(Scan::Top),
+        Some(names),
+        &mut |node, field| match node {
+            Scan::Top if field.keyword().as_deref() == Some(b"ideas") => {
+                Shape::Object(Scan::Groups)
+            }
+            Scan::Top => Shape::Skip,
+            Scan::Groups => Shape::SkipIfOpen,
+        },
+    );
+    let mut ids = Vec::new();
+    for root in &read.items {
+        if keyword(root).as_deref() == Some(b"ideas") {
+            for group in root.value.items().unwrap_or_default() {
+                if let Some(id) = identity(group.key.as_deref().unwrap_or_default()) {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    ids
 }
 
 pub fn read(
@@ -1003,14 +1207,62 @@ pub fn read(
             names.at(Point::Late),
         ),
     ] {
-        for path in script_files::paths(layers, folder, Some(".txt"))? {
+        let paths = script_files::paths(layers, folder, Some(".txt"))?;
+        let pre_parsed: Option<Vec<(content_reader_layers::content::Bytes, BTreeSet<Vec<u8>>, FileRead)>> =
+            if loader == Loader::Ideas && paths.len() > 1 {
+                let scanned: Vec<io::Result<(content_reader_layers::content::Bytes, Vec<Vec<u8>>)>> =
+                    content_reader_layers::parallel::map(&paths, |path| {
+                        let bytes = path.read(layers)?;
+                        let ids = scan_group_identities(&bytes, &names);
+                        Ok((bytes, ids))
+                    });
+                let mut running_known = database.groups(loader, officers).known;
+                let mut work = Vec::with_capacity(paths.len());
+                for item in scanned {
+                    let (bytes, ids) = item?;
+                    let before = running_known.clone();
+                    running_known.extend(ids);
+                    work.push((bytes, before));
+                }
+                let initial_unknown = database.unknown.clone();
+                let parsed: Vec<FileRead> =
+                    content_reader_layers::parallel::map(&work, |(bytes, known)| {
+                        read_file(
+                            bytes,
+                            Groups {
+                                loader,
+                                officers,
+                                known: known.clone(),
+                                unknown: initial_unknown.clone(),
+                            },
+                            &names,
+                        )
+                    });
+                Some(
+                    work.into_iter()
+                        .zip(parsed)
+                        .map(|((bytes, known), read)| (bytes, known, read))
+                        .collect(),
+                )
+            } else {
+                None
+            };
+        let initial_unknown = database.unknown.clone();
+        let mut pre_iter = pre_parsed.into_iter().flatten();
+        for path in paths {
             coverage.next_file();
             advisors.next_file();
-            let read = read_file(
-                &path.read(layers)?,
-                database.groups(loader, officers),
-                &names,
-            );
+            let read = match pre_iter.next() {
+                Some((bytes, expected_known, parsed)) => {
+                    let current = database.groups(loader, officers);
+                    if current.unknown == initial_unknown && current.known == expected_known {
+                        parsed
+                    } else {
+                        read_file(&bytes, current, &names)
+                    }
+                }
+                None => read_file(&path.read(layers)?, database.groups(loader, officers), &names),
+            };
             warnings.extend(
                 read.notes
                     .iter()
@@ -1740,5 +1992,113 @@ mod tests {
         );
         assert_eq!(file.ideas[0].token, "open");
         assert_eq!(file.ideas[0].removal_cost, None);
+    }
+
+    #[test]
+    fn read_tags_matches_full_read_without_parsing_ideas() {
+        content_reader_script::test_game::enter();
+        let root = std::env::temp_dir().join(format!("ideas-read-tags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |rel: &str, body: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        write("common/idea_tags/00_idea.txt", "idea_categories = { country = { national_spirit = yes } economy = { slot = economy } }");
+        write("common/ideas/00_ideas.txt", "ideas = { country = { sp = { } } economy = { eco = { } } }");
+        let layers = ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap();
+        let tags_only = read_tags(&layers).unwrap();
+        let (full, _, _) = read(&layers, &[]).unwrap();
+        assert_eq!(tags_only.resolve("country").unwrap().is_some(), full.tags.resolve("country").unwrap().is_some());
+        assert_eq!(tags_only.resolve("economy").unwrap().is_some(), full.tags.resolve("economy").unwrap().is_some());
+        assert_eq!(tags_only.resolve("missing").unwrap().is_some(), full.tags.resolve("missing").unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn static_ideas_match_idea_content_and_idea_name_static() {
+        content_reader_script::test_game::enter();
+        let mut coverage = Coverage::default();
+        coverage.replace("0");
+        coverage.replace("1");
+        coverage.next_file();
+        coverage.gap("gap.txt", "unread");
+        coverage.next_file();
+        coverage.replace("2");
+        let ideas = vec![
+            Idea {
+                token: "mod_Spirit".into(),
+                group: "country".into(),
+                name: Some("EXPLICIT_NAME".into()),
+                picture: Some("custom_pic".into()),
+                law: false,
+                designer: false,
+                level: 2,
+                position: 5,
+                ..Idea::default()
+            },
+            Idea {
+                token: "plain_law".into(),
+                group: "economy".into(),
+                law: true,
+                ..Idea::default()
+            },
+            Idea {
+                token: "later_idea".into(),
+                group: "country".into(),
+                ..Idea::default()
+            },
+        ];
+        let content = IdeaContent::new(IdeaTags::default(), ideas, coverage, vec![0, 0, 2]);
+        let static_ideas = content.to_static_lookup();
+
+        assert_eq!(
+            static_ideas.idea("MOD_SPIRIT").unwrap_err().path,
+            content.idea("MOD_SPIRIT").unwrap_err().path
+        );
+        assert_eq!(
+            static_ideas.idea("later_idea").unwrap_err().path,
+            content.idea("later_idea").unwrap_err().path
+        );
+        assert_eq!(
+            static_ideas.idea("absent").unwrap_err().path,
+            content.idea("absent").unwrap_err().path
+        );
+
+        let clean = IdeaContent::new(IdeaTags::default(), content.ideas, Coverage::default(), vec![0, 0, 0]);
+        let static_clean = clean.to_static_lookup();
+        for tok in ["MOD_spirit", "plain_law", "later_idea", "missing"] {
+            let full = clean.idea(tok).unwrap();
+            let slim = static_clean.idea(tok).unwrap();
+            assert_eq!(full.is_some(), slim.is_some(), "token {tok}");
+            if let (Some(f), Some(s)) = (full, slim) {
+                assert_eq!(s.token.as_ref(), f.token.as_str());
+                assert_eq!(static_clean.group_of(s), f.group.as_str());
+                assert_eq!(s.name.as_deref(), f.name.as_deref());
+                assert_eq!(s.picture.as_deref(), f.picture.as_deref());
+                assert_eq!((s.law, s.designer, s.level, s.position), (f.law, f.designer, f.level, f.position));
+                assert_eq!(s.sprite_candidates(Some("GER")), f.sprite_candidates(Some("GER")));
+                assert_eq!(s.sprite_candidates(None), f.sprite_candidates(None));
+            }
+        }
+        let loc = content_reader_localisation::localisation::Localisation::default();
+        let names = crate::names::NameLists::default();
+        let country = crate::idea_names::IdeaCountry {
+            tag: "GER",
+            slot: 1,
+            look: Some(crate::idea_names::CountryLook {
+                name_tag: "GER",
+                cosmetic_tag: "",
+                original_or_own_tag: Ok("GER"),
+                civil_war: Ok(false),
+            }),
+        };
+        for tok in ["mod_Spirit", "plain_law", "missing"] {
+            assert_eq!(
+                crate::idea_names::idea_name_static(&static_clean, &names, &loc, tok, country),
+                crate::idea_names::idea_name(&clean, &names, &loc, tok, country),
+                "idea_name_static for {tok}"
+            );
+        }
     }
 }

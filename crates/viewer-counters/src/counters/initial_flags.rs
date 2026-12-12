@@ -11,8 +11,12 @@ use viewer_foundation::tables::core;
 use std::collections::BTreeMap;
 
 pub fn warm_initial_flags(frame: &DecodedFrame, assets: &CounterArt) -> io::Result<()> {
-    countries(frame)?.warm_flags(assets);
+    countries(frame)?.warm_small_flags(assets);
     Ok(())
+}
+
+pub fn initial_small_flag_keys(frame: &DecodedFrame) -> io::Result<Vec<String>> {
+    Ok(countries(frame)?.small_flag_keys())
 }
 
 fn countries(frame: &DecodedFrame) -> io::Result<Countries> {

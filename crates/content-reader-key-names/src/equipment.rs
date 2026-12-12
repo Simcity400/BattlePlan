@@ -3,6 +3,7 @@ use content_reader_script::equipment_stats::{category_mask, STAT_COUNT, stat_ind
 
 mod design;
 mod families;
+mod rework;
 mod validity;
 pub use families::{CategoryFamilies, ModularDesigner, category_families, modular_categories};
 pub use validity::{Assignment, CountKey, ModuleCountLimit, ModuleValidity};
@@ -454,7 +455,7 @@ fn module_field(field: &Field<'_>, keyword: Option<&[u8]>) -> Shape<Node> {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModuleSlot {
     pub required: bool,
     pub categories: Vec<Vec<u8>>,
@@ -488,7 +489,28 @@ impl ModuleSlot {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+mod stats_array_serde {
+    use super::STAT_COUNT;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        stats: &[i64; STAT_COUNT],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        stats.as_slice().serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<[i64; STAT_COUNT], D::Error> {
+        let vec = Vec::<i64>::deserialize(deserializer)?;
+        vec.try_into().map_err(|bad: Vec<i64>| {
+            serde::de::Error::invalid_length(bad.len(), &"fixed equipment stats array")
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Equipment {
     pub name: Vec<u8>,
     aliases: Vec<Vec<u8>>,
@@ -506,6 +528,9 @@ pub struct Equipment {
     pub module_slot_rules: Vec<ModuleSlot>,
     pub module_count_limits: Vec<ModuleCountLimit>,
     pub upgrades: Vec<Vec<u8>>,
+    pub can_convert_from: Vec<Vec<u8>>,
+    pub is_buildable: bool,
+    pub interface_category: Vec<u8>,
     pub sprite: Vec<u8>,
     pub model: Vec<u8>,
     pub variant_name: Vec<u8>,
@@ -516,6 +541,7 @@ pub struct Equipment {
     pub visual_tech_level_addition: i32,
     pub model_priority: i32,
     pub depth: i32,
+    #[serde(with = "stats_array_serde")]
     pub stats: [i64; STAT_COUNT],
     pub module_add_stats_multiplier: Vec<StatValue>,
     pub module_multiply_stats_multiplier: Vec<StatValue>,
@@ -528,7 +554,7 @@ pub struct Equipment {
     pub duplicate: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Multiplier {
     Add,
     Multiply,
@@ -563,6 +589,9 @@ impl Equipment {
             module_slot_rules: Vec::new(),
             module_count_limits: Vec::new(),
             upgrades: Vec::new(),
+            can_convert_from: Vec::new(),
+            is_buildable: true,
+            interface_category: Vec::new(),
             sprite: Vec::new(),
             model: Vec::new(),
             variant_name: Vec::new(),
@@ -610,9 +639,10 @@ enum Operation {
     Add,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Database {
     pub equipment: Vec<Equipment>,
+    rework: Vec<rework::Sources>,
     by_name: BTreeMap<Vec<u8>, usize>,
     upgrade_names: BTreeSet<Vec<u8>>,
     upgrade_stats: BTreeMap<Vec<u8>, StatGroup>,
@@ -627,13 +657,26 @@ pub struct Database {
     slot_trace: Vec<bool>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModuleConditions {
     pub limit: Option<Vec<Item>>,
     pub allowed: Vec<Item>,
 }
 
 impl Database {
+    pub fn strip_module_and_upgrade_details(&mut self) {
+        self.upgrade_names.clear();
+        self.upgrade_stats.clear();
+        self.upgrade_designs.clear();
+        self.module_stats.clear();
+        self.module_designs.clear();
+        self.modules = Vec::new();
+        self.module_names.clear();
+        self.module_conditions.clear();
+        self.misreads = Vec::new();
+        self.slot_trace = Vec::new();
+    }
+
     pub fn upgrade_design(&self, name: impl AsRef<[u8]>) -> Option<&UpgradeDesign> {
         let Token::Name(key) = Token::c_str(name.as_ref()) else {
             return None;
@@ -679,8 +722,24 @@ impl Database {
 
     pub(crate) fn load_with_names(layers: &ResolvedLayers, names: &KeyNames) -> io::Result<Self> {
         let mut database = Self::default();
-        for path in files(layers)? {
-            database.read_file(&path.read(layers)?, &path.text(), names);
+        let paths = files(layers)?;
+        let loaded: Vec<io::Result<(String, content_reader_layers::content::Bytes, native::Read, Reading)>> =
+            content_reader_layers::parallel::map(&paths, |path| {
+                let text = path.text().into_owned();
+                let bytes = path.read(layers)?;
+                let mut reading = Reading::default();
+                let read = native::read(
+                    &bytes,
+                    native::Mode::KeepMark,
+                    native::Top::File(Node::Top),
+                    Some(names),
+                    &mut |node, field| shape(node, field, &mut reading),
+                );
+                Ok((text, bytes, read, reading))
+            });
+        for item in loaded {
+            let (text, bytes, read, reading) = item?;
+            database.read_file_with(&bytes, &text, names, read, reading);
             if database.lost.is_some() {
                 return Ok(database);
             }
@@ -740,38 +799,62 @@ impl Database {
         Ok(Some(equipment))
     }
 
+    #[cfg(test)]
     fn read_file(&mut self, bytes: &[u8], path: &str, names: &KeyNames) {
+        let mut reading = Reading::default();
+        let read = native::read(
+            bytes,
+            native::Mode::KeepMark,
+            native::Top::File(Node::Top),
+            Some(names),
+            &mut |node, field| shape(node, field, &mut reading),
+        );
+        self.read_file_with(bytes, path, names, read, reading);
+    }
+
+    fn read_file_with(
+        &mut self,
+        bytes: &[u8],
+        path: &str,
+        names: &KeyNames,
+        mut read: native::Read,
+        mut reading: Reading,
+    ) {
         let mut decided = BTreeMap::new();
         loop {
-            let mut reading = Reading {
+            if reading.assumed.is_empty() {
+                self.load_file(path, read, reading);
+                return;
+            }
+            let read_clean = read.unsettled.is_none() && read.misreads.is_empty() && !read.has_variables;
+            let mut loaded = self.clone();
+            let assumed = loaded.load_file(path, read, reading);
+            let wrong: Vec<usize> = assumed
+                .into_iter()
+                .filter(|index| loaded.slot_trace.get(*index) == Some(&true))
+                .collect();
+            if wrong.is_empty() {
+                *self = loaded;
+                return;
+            }
+            if read_clean && loaded.lost.is_none() {
+                for index in wrong {
+                    decided.insert(index, true);
+                }
+            } else {
+                decided.insert(wrong[0], true);
+            }
+            reading = Reading {
                 decided: decided.clone(),
                 ..Reading::default()
             };
-            let read = native::read(
+            read = native::read(
                 bytes,
                 native::Mode::KeepMark,
                 native::Top::File(Node::Top),
                 Some(names),
                 &mut |node, field| shape(node, field, &mut reading),
             );
-            if reading.assumed.is_empty() {
-                self.load_file(path, read, reading);
-                return;
-            }
-            let mut loaded = self.clone();
-            let assumed = loaded.load_file(path, read, reading);
-            match assumed
-                .into_iter()
-                .find(|index| loaded.slot_trace.get(*index) == Some(&true))
-            {
-                Some(index) => {
-                    decided.insert(index, true);
-                }
-                None => {
-                    *self = loaded;
-                    return;
-                }
-            }
         }
     }
 
@@ -911,6 +994,9 @@ impl Database {
                 equipment.module_slot_rules.clear();
                 equipment.module_count_limits.clear();
                 equipment.upgrades.clear();
+                equipment.can_convert_from.clear();
+                equipment.is_buildable = true;
+                equipment.interface_category.clear();
                 equipment.sprite.clear();
                 equipment.air_map_icon_frame = 0;
                 equipment.carrier_capable = false;
@@ -948,6 +1034,11 @@ impl Database {
                         self.equipment[at].carrier_capable = value;
                     }
                 }
+                b"is_buildable" => {
+                    if let Some(value) = content_reader_parser::parser::read_bool(text) {
+                        self.equipment[at].is_buildable = value;
+                    }
+                }
                 b"is_archetype" => {
                     if let Some(value) = content_reader_parser::parser::read_bool(text) {
                         self.equipment[at].is_archetype = value;
@@ -959,6 +1050,7 @@ impl Database {
                 b"archetype" => match named.filter(|&found| self.equipment[found].is_archetype) {
                     Some(found) => {
                         let archetype = &self.equipment[found];
+                        let can_convert_from = archetype.can_convert_from.clone();
                         let (
                             stats,
                             module_add_stats_multiplier,
@@ -978,6 +1070,7 @@ impl Database {
                         );
                         let equipment = &mut self.equipment[at];
                         equipment.archetype = Some(found);
+                        equipment.can_convert_from = can_convert_from;
                         equipment.stats = stats;
                         equipment.module_add_stats_multiplier = module_add_stats_multiplier;
                         equipment.module_multiply_stats_multiplier =
@@ -1016,6 +1109,7 @@ impl Database {
                     )),
                 },
                 b"sprite" => self.equipment[at].sprite = string.to_vec(),
+                b"interface_category" => self.equipment[at].interface_category = string.to_vec(),
                 b"model" => self.equipment[at].model = string.to_vec(),
                 b"variant_name" => self.equipment[at].variant_name = string.to_vec(),
                 b"derived_variant_name" => {
@@ -1078,6 +1172,11 @@ impl Database {
                     equipment.unread_terms.extend(unread);
                 }
                 b"module_slots" => notes.extend(self.module_slots(at, field)),
+                b"can_convert_from" => {
+                    let types = field.value.items().unwrap_or_default();
+                    let types = types.iter().filter_map(|item| item.value.scalar());
+                    self.equipment[at].can_convert_from.extend(types.map(|name| c_string(name).to_vec()));
+                }
                 b"upgrades" => {
                     for upgrade in field.value.items().unwrap_or_default() {
                         let Some(value) = upgrade.value.scalar() else {
@@ -1488,6 +1587,7 @@ impl Database {
             equipment.depth = depth;
             equipment.module_category = mask;
         }
+        self.rework = rework::Sources::resolve(self);
     }
 
     fn next(&self, at: usize) -> Option<usize> {

@@ -112,9 +112,10 @@ pub enum Part {
     IntelResidualWait,
     OrdinaryNaviesWait,
     PresentationSpeedTermsWait,
+    FanoutWait,
 }
 
-const PARTS: [&str; 26] = [
+const PARTS: [&str; 27] = [
     "settle_sources",
     "settle_certify",
     "settle_daily",
@@ -141,6 +142,7 @@ const PARTS: [&str; 26] = [
     "intel_residual_wait",
     "ordinary_navies_wait",
     "presentation_speed_terms_wait",
+    "fanout_wait",
 ];
 
 pub fn record_part(part: Part, started: i64, ended: i64) {
@@ -255,17 +257,30 @@ impl Timeline {
 struct Kept {
     forced: Timeline,
     slowest: Timeline,
+    slowest_midnight: Timeline,
+    slowest_steady: Timeline,
 }
 
 static KEPT: Mutex<Kept> = Mutex::new(Kept {
     forced: Timeline::EMPTY,
     slowest: Timeline::EMPTY,
+    slowest_midnight: Timeline::EMPTY,
+    slowest_steady: Timeline::EMPTY,
 });
 static SLOWEST_NS: AtomicU64 = AtomicU64::new(0);
+static SLOWEST_MIDNIGHT_NS: AtomicU64 = AtomicU64::new(0);
+static SLOWEST_STEADY_NS: AtomicU64 = AtomicU64::new(0);
+static KEPT_HOURS: AtomicU64 = AtomicU64::new(0);
 static MISSED: AtomicU64 = AtomicU64::new(0);
 
 pub fn keep(hour: Option<i32>, held_ns: u64, forced: bool, ns: &dyn Fn(i64) -> u64) {
-    if !forced && held_ns <= SLOWEST_NS.load(Ordering::Relaxed) {
+    let seq = KEPT_HOURS.fetch_add(1, Ordering::Relaxed);
+    let is_midnight = !forced && hour.is_some_and(|h| h.rem_euclid(24) == 0);
+    let is_steady = !forced && seq >= 5 && !is_midnight;
+    let take_slowest = !forced && held_ns > SLOWEST_NS.load(Ordering::Relaxed);
+    let take_midnight = is_midnight && held_ns > SLOWEST_MIDNIGHT_NS.load(Ordering::Relaxed);
+    let take_steady = is_steady && held_ns > SLOWEST_STEADY_NS.load(Ordering::Relaxed);
+    if !forced && !take_slowest && !take_midnight && !take_steady {
         return;
     }
     let mut kept = match KEPT.try_lock() {
@@ -279,17 +294,32 @@ pub fn keep(hour: Option<i32>, held_ns: u64, forced: bool, ns: &dyn Fn(i64) -> u
     if forced {
         kept.forced.fill(&LOG, hour, held_ns, ns);
     } else {
-        SLOWEST_NS.store(held_ns, Ordering::Relaxed);
-        kept.slowest.fill(&LOG, hour, held_ns, ns);
+        if take_slowest {
+            SLOWEST_NS.store(held_ns, Ordering::Relaxed);
+            kept.slowest.fill(&LOG, hour, held_ns, ns);
+        }
+        if take_midnight {
+            SLOWEST_MIDNIGHT_NS.store(held_ns, Ordering::Relaxed);
+            kept.slowest_midnight.fill(&LOG, hour, held_ns, ns);
+        }
+        if take_steady {
+            SLOWEST_STEADY_NS.store(held_ns, Ordering::Relaxed);
+            kept.slowest_steady.fill(&LOG, hour, held_ns, ns);
+        }
     }
 }
 
 pub fn status(ns: &dyn Fn(i64) -> u64) -> impl serde::Serialize + use<> {
-    let (forced, slowest) = {
+    let (forced, slowest, slowest_midnight, slowest_steady) = {
         let kept = KEPT
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (kept.forced, kept.slowest)
+        (
+            kept.forced,
+            kept.slowest,
+            kept.slowest_midnight,
+            kept.slowest_steady,
+        )
     };
     let totals: [(u64, u64); TOTAL_STAGES] = std::array::from_fn(|index| {
         let calls = STAGE_CALLS[index].load(Ordering::Relaxed);
@@ -300,6 +330,8 @@ pub fn status(ns: &dyn Fn(i64) -> u64) -> impl serde::Serialize + use<> {
         "scope": "every acquisition job of the latest forced hour and of the slowest other hour since attach, by begin: its stage, the pool worker that ran it (null: the game thread), its begin after the hold began and its wall, both ns; totals: cumulative calls and wall_ns per stage since attach; settle_*, template_* and variants_* stages are serial parts inside the presentation_settle, templates and variants jobs, governance_buildings_wait and projects_rest_wait the governance and gated_projects parents' waits for the work they gave a worker beside their own; template_fallback: why the hour's template walk ran serially (null: split or never offered ranges); dropped: jobs past the log's capacity; missed: hours not kept while status read them",
         "forced": forced.status(),
         "slowest": slowest.status(),
+        "slowest_midnight": slowest_midnight.status(),
+        "slowest_steady": slowest_steady.status(),
         "totals": collector_status::status::sequence(
             totals
                 .into_iter()
@@ -348,7 +380,7 @@ mod tests {
         assert_eq!(stages[2]["worker"], 3);
         assert_eq!(stages[2]["begin_ns"], 3_000);
         assert_eq!(stages[2]["wall_ns"], 1_000);
-        assert_eq!(PARTS.len(), Part::PresentationSpeedTermsWait as usize + 1);
+        assert_eq!(PARTS.len(), Part::FanoutWait as usize + 1);
         assert_eq!(status["template_fallback"], serde_json::Value::Null);
         assert_eq!(FALLBACKS.len(), TemplateFallback::Redecided as usize + 1);
         log.template_fallback

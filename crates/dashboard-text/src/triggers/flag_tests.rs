@@ -1,8 +1,8 @@
 use super::*;
 use crate::catalogue::tests::script_game;
 
-const NOW: i32 = game_model::calendar::HOUR_EPOCH + 1003 * 24 + 1;
-const SET: i32 = game_model::calendar::HOUR_EPOCH + 1000 * 24 + 5;
+const NOW: i32 = game_base::calendar::HOUR_EPOCH + 1003 * 24 + 1;
+const SET: i32 = game_base::calendar::HOUR_EPOCH + 1000 * 24 + 5;
 
 fn flagged() -> DecodedFrame {
     let mut f = frame(&countries(), &[]);

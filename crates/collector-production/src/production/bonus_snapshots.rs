@@ -1,7 +1,7 @@
 use super::*;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, OnceLock, RwLock},
 };
 
 pub(super) type Snapshot = Option<Arc<rows::TableRows>>;
@@ -14,31 +14,52 @@ struct Cache {
     payload_bytes: usize,
     published_bytes: usize,
 }
-static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+static CACHE: OnceLock<RwLock<Cache>> = OnceLock::new();
 
-fn cache() -> std::sync::MutexGuard<'static, Cache> {
-    CACHE
-        .get_or_init(|| Mutex::new(Cache::default()))
-        .lock()
+fn cache_lock() -> &'static RwLock<Cache> {
+    CACHE.get_or_init(|| RwLock::new(Cache::default()))
+}
+
+fn cache_read() -> std::sync::RwLockReadGuard<'static, Cache> {
+    cache_lock()
+        .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+fn cache() -> std::sync::RwLockWriteGuard<'static, Cache> {
+    cache_lock()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn validate_and_hash(source: &rows::VariantBonusSource) -> Result<u64, &'static str> {
+    if source
+        .stats
+        .iter()
+        .any(|entry| entry.index >= engine_sites::stat_count() as u32)
+    {
+        return Err("applied design bonus stat index outside native metadata");
+    }
+    Ok(rows::variant_bonus_snapshot_id(source))
+}
+
 impl Cache {
-    fn intern(&mut self, source: &rows::VariantBonusSource) -> Result<u64, &'static str> {
-        if source
-            .stats
-            .iter()
-            .any(|entry| entry.index >= cequipment_variant::STAT_COUNT as u32)
-        {
-            return Err("applied design bonus stat index outside native metadata");
-        }
-        let id = rows::variant_bonus_snapshot_id(source);
-        if let Some(index) = self.indices.get(&id) {
-            return if self.entries[*index].source == *source {
-                Ok(id)
-            } else {
-                Err("applied design bonus snapshot identity collision")
-            };
+    fn lookup(&self, id: u64, source: &rows::VariantBonusSource) -> Option<Result<u64, &'static str>> {
+        let index = *self.indices.get(&id)?;
+        Some(if self.entries[index].source == *source {
+            Ok(id)
+        } else {
+            Err("applied design bonus snapshot identity collision")
+        })
+    }
+
+    fn intern_hashed(
+        &mut self,
+        id: u64,
+        source: &rows::VariantBonusSource,
+    ) -> Result<u64, &'static str> {
+        if let Some(hit) = self.lookup(id, source) {
+            return hit;
         }
         engine_allocation::reserve_map(&mut self.indices, 1)
             .map_err(|_| "design bonus dictionary allocation failed")?;
@@ -54,6 +75,12 @@ impl Cache {
             .push(rows::VariantBonusSnapshotRow { id, source });
         self.dirty = true;
         Ok(id)
+    }
+
+    #[cfg(test)]
+    fn intern(&mut self, source: &rows::VariantBonusSource) -> Result<u64, &'static str> {
+        let id = validate_and_hash(source)?;
+        self.intern_hashed(id, source)
     }
 
     fn snapshot(&mut self) -> Result<Snapshot, &'static str> {
@@ -77,7 +104,11 @@ impl Cache {
 }
 
 pub(super) fn intern_source(source: &rows::VariantBonusSource) -> Result<u64, &'static str> {
-    cache().intern(source)
+    let id = validate_and_hash(source)?;
+    if let Some(hit) = cache_read().lookup(id, source) {
+        return hit;
+    }
+    cache().intern_hashed(id, source)
 }
 
 pub(super) fn intern(
@@ -88,19 +119,60 @@ pub(super) fn intern(
     }
     let mut ids = engine_allocation::vec(state.bonus_sources.len())
         .map_err(|_| "design bonus reference allocation failed")?;
-    let mut cache = cache();
     for source in &state.bonus_sources {
-        ids.push(cache.intern(source)?);
+        ids.push(validate_and_hash(source)?);
     }
     let mut named = engine_allocation::vec(state.named_sources.len())
         .map_err(|_| "design bonus reference allocation failed")?;
     for source in &state.named_sources {
-        named.push(cache.intern(source)?);
+        named.push(validate_and_hash(source)?);
+    }
+    let all_present = {
+        let guard = cache_read();
+        let mut ok = true;
+        for (&id, source) in ids.iter().zip(&state.bonus_sources) {
+            match guard.lookup(id, source) {
+                Some(Ok(_)) => {}
+                Some(Err(reason)) => return Err(reason),
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            for (&id, source) in named.iter().zip(&state.named_sources) {
+                match guard.lookup(id, source) {
+                    Some(Ok(_)) => {}
+                    Some(Err(reason)) => return Err(reason),
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        ok
+    };
+    if !all_present {
+        let mut guard = cache();
+        for (&id, source) in ids.iter().zip(&state.bonus_sources) {
+            guard.intern_hashed(id, source)?;
+        }
+        for (&id, source) in named.iter().zip(&state.named_sources) {
+            guard.intern_hashed(id, source)?;
+        }
     }
     Ok(state.with_sources(ids, named))
 }
 
 pub(super) fn snapshot() -> Result<Snapshot, &'static str> {
+    {
+        let guard = cache_read();
+        if !guard.dirty && let Some(published) = guard.published.as_ref() {
+            return Ok(Some(Arc::clone(published)));
+        }
+    }
     cache().snapshot()
 }
 pub(super) fn input(snapshot: &Snapshot) -> TableInput {
@@ -120,7 +192,7 @@ pub(super) fn latest(a: &Snapshot, b: &Snapshot) -> Snapshot {
 pub(super) fn release() {
     if let Some(cache) = CACHE.get() {
         *cache
-            .lock()
+            .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Cache::default();
     }
 }
@@ -161,5 +233,12 @@ mod tests {
                 .value,
             20_000
         );
+        source.stats[0].index = 78;
+        assert!(cache.intern(&source).is_err());
+        engine_sites::with_postern_1_20_2(|| {
+            assert!(cache.intern(&source).is_ok());
+            source.stats[0].index = 79;
+            assert!(cache.intern(&source).is_err());
+        });
     }
 }

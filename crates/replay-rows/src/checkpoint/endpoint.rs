@@ -1,7 +1,10 @@
 use super::rows::Row;
 use crate::{
     codec::{Decoder, invalid_static as invalid},
-    rows::{Fields, RowCodec},
+    rows::{
+        Fields, RowCodec,
+        edit::{Rows, Table},
+    },
 };
 use engine_allocation as allocation;
 use std::io;
@@ -12,10 +15,13 @@ pub fn full_mask(fields: usize) -> u64 {
         .unwrap_or(0)
 }
 fn check<T: Row + Fields>(key: u128, mask: u64, replace: bool) -> io::Result<()> {
-    if T::KEY_BITS < 128 && key >> T::KEY_BITS != 0 {
+    check_width(T::KEY_BITS, T::SCHEMA.len(), key, mask, replace)
+}
+fn check_width(bits: u32, fields: usize, key: u128, mask: u64, replace: bool) -> io::Result<()> {
+    if bits < 128 && key >> bits != 0 {
         return Err(invalid("endpoint key exceeds table width"));
     }
-    let full = full_mask(T::SCHEMA.len());
+    let full = full_mask(fields);
     if mask == 0 || mask & !full != 0 {
         return Err(invalid("endpoint field mask is empty or has unknown bits"));
     }
@@ -92,7 +98,80 @@ pub fn apply<T: Row + Fields>(
     edits: Vec<Edit>,
     deleted: &[u128],
 ) -> io::Result<Vec<T>> {
-    if rows.len() != edits.len() {
+    let mut table = Table::new(previous, rows, &[], None);
+    apply_rows(&mut table, T::KEY_BITS, T::SCHEMA.len(), edits, deleted)?;
+    Ok(std::mem::take(&mut table.rows))
+}
+
+trait Patches: Rows {
+    fn patch(&mut self, from: usize, key: u128, mask: u64) -> io::Result<Option<(usize, u128)>>;
+    fn keep_below(&mut self, key: Option<u128>, deleted: &[u128]) -> usize;
+    fn edit(&mut self, key: u128, mask: u64, replace: bool) -> io::Result<Option<u128>>;
+}
+
+impl<R: Row> Patches for Table<'_, R> {
+    fn patch(&mut self, from: usize, key: u128, mask: u64) -> io::Result<Option<(usize, u128)>> {
+        let next = self.take_fresh();
+        let at = from + self.rows[from..].partition_point(|row| row.key() < key);
+        let Some(row) = self.rows.get_mut(at).filter(|row| row.key() == key) else {
+            return Ok(None);
+        };
+        row.install_endpoint_fields(next, mask)?;
+        row.check_key_fields()?;
+        Ok(Some((at, row.key())))
+    }
+
+    fn keep_below(&mut self, key: Option<u128>, deleted: &[u128]) -> usize {
+        let mut removed = 0;
+        while let Some(row) = self.source.as_slice().first()
+            && key.is_none_or(|key| row.key() < key)
+        {
+            let row = self.source.next().unwrap();
+            if deleted.binary_search(&row.key()).is_err() {
+                self.out.push(row);
+            } else {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
+    fn edit(&mut self, key: u128, mask: u64, replace: bool) -> io::Result<Option<u128>> {
+        let next = self.take_fresh();
+        let old = if self
+            .source
+            .as_slice()
+            .first()
+            .is_some_and(|row| row.key() == key)
+        {
+            self.source.next()
+        } else {
+            None
+        };
+        let row = if replace {
+            next
+        } else {
+            let Some(mut row) = old else {
+                return Ok(None);
+            };
+            row.install_endpoint_fields(next, mask)?;
+            row
+        };
+        row.check_key_fields()?;
+        let key = row.key();
+        self.out.push(row);
+        Ok(Some(key))
+    }
+}
+
+fn apply_rows(
+    table: &mut dyn Patches,
+    bits: u32,
+    fields: usize,
+    edits: Vec<Edit>,
+    deleted: &[u128],
+) -> io::Result<()> {
+    if table.fresh_len() != edits.len() {
         return Err(invalid("endpoint row and edit counts differ"));
     }
     if deleted.windows(2).any(|pair| pair[0] >= pair[1]) {
@@ -101,7 +180,7 @@ pub fn apply<T: Row + Fields>(
         ));
     }
     for &key in deleted {
-        if T::KEY_BITS < 128 && key >> T::KEY_BITS != 0 {
+        if bits < 128 && key >> bits != 0 {
             return Err(invalid("endpoint deleted key exceeds table width"));
         }
     }
@@ -109,70 +188,41 @@ pub fn apply<T: Row + Fields>(
         return Err(invalid("endpoint keys must be unique and ascending"));
     }
     if deleted.is_empty() && edits.iter().all(|edit| !edit.replace) {
-        let mut previous = previous;
         let mut from = 0;
-        for (next, edit) in rows.into_iter().zip(edits) {
-            check::<T>(edit.key, edit.mask, edit.replace)?;
-            let at = from + previous[from..].partition_point(|row| row.key() < edit.key);
-            let row = previous
-                .get_mut(at)
-                .filter(|row| row.key() == edit.key)
+        for edit in edits {
+            check_width(bits, fields, edit.key, edit.mask, edit.replace)?;
+            let (at, key) = table
+                .patch(from, edit.key, edit.mask)?
                 .ok_or_else(|| invalid("endpoint patch has no row baseline"))?;
-            row.install_endpoint_fields(next, edit.mask)?;
-            row.check_key_fields()?;
-            if row.key() != edit.key {
+            if key != edit.key {
                 return Err(invalid("endpoint row key differs from edit key"));
             }
             from = at + 1;
         }
-        return Ok(previous);
+        return Ok(());
     }
-    let capacity = allocation::add(previous.len(), edits.len())?;
-    let mut result = allocation::vec(capacity)?;
-    let mut before = previous.into_iter().peekable();
+    table.start_merge(edits.len())?;
     let mut removed = 0;
-    for (next, edit) in rows.into_iter().zip(edits) {
-        check::<T>(edit.key, edit.mask, edit.replace)?;
+    for edit in edits {
+        check_width(bits, fields, edit.key, edit.mask, edit.replace)?;
         if deleted.binary_search(&edit.key).is_ok() {
             return Err(invalid("endpoint changed and deleted keys overlap"));
         }
-        while before.peek().is_some_and(|row| row.key() < edit.key) {
-            let row = before.next().unwrap();
-            if deleted.binary_search(&row.key()).is_err() {
-                result.push(row);
-            } else {
-                removed += 1;
-            }
-        }
-        let old = if before.peek().is_some_and(|row| row.key() == edit.key) {
-            before.next()
-        } else {
-            None
-        };
-        let row = if edit.replace {
-            next
-        } else {
-            let mut row = old.ok_or_else(|| invalid("endpoint patch has no row baseline"))?;
-            row.install_endpoint_fields(next, edit.mask)?;
-            row
-        };
-        row.check_key_fields()?;
-        if row.key() != edit.key {
+        removed += table.keep_below(Some(edit.key), deleted);
+        let key = table
+            .edit(edit.key, edit.mask, edit.replace)?
+            .ok_or_else(|| invalid("endpoint patch has no row baseline"))?;
+        if key != edit.key {
             return Err(invalid("endpoint row key differs from edit key"));
         }
-        result.push(row);
     }
-    for row in before {
-        if deleted.binary_search(&row.key()).is_err() {
-            result.push(row);
-        } else {
-            removed += 1;
-        }
-    }
+    table.release_fresh();
+    removed += table.keep_below(None, deleted);
+    table.release_source();
     if removed != deleted.len() {
         return Err(invalid("endpoint deletes an absent key"));
     }
-    Ok(result)
+    table.finish()
 }
 
 #[cfg(any(test, feature = "test-support"))]

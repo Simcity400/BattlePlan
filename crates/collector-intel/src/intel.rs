@@ -225,7 +225,7 @@ mod demand;
 mod flag_store;
 pub use flag_store::{FlagReuse, FlagStore};
 mod variable_store;
-pub use variable_store::{VariableDelta, VariableReuse, VariableSnapshot, VariableStore};
+pub use variable_store::{VariableDelta, VariableDispatch, VariableReuse, VariableShard, VariableSnapshot, VariableStore};
 mod variable_work;
 use variable_work::{AllScopes, Complete, Path};
 pub use variable_work::{VariableTotals, VariableWork};
@@ -1044,6 +1044,349 @@ impl<'a> IntelConversion<'a> {
     }
 }
 
+pub struct CountryIntelShard {
+    ordinal: usize,
+    context: CaptureContext,
+    slots: std::ops::Range<u32>,
+    rows: Vec<engine_native_intelligence::country_intel_row::Row>,
+    seeds: Vec<crate::source_state::Seed>,
+    seed_error: bool,
+    result: Result<(usize, u32, bool), &'static str>,
+    ticks: u64,
+}
+
+impl CountryIntelShard {
+    pub fn capture(&mut self, memory: &impl Memory) {
+        let begin = qpc();
+        let _reads = read_accounting::table(TABLES[15]);
+        self.seeds.clear();
+        self.seed_error = false;
+        let mut scratch = Vec::new();
+        let scratch_len = engine_native_intelligence::country_intel_row::STRIDE * 256;
+        if !grow_vec(&mut scratch, scratch_len) {
+            self.result = Err("country intel scratch allocation failed");
+            self.ticks = elapsed(begin);
+            return;
+        }
+        let countries = match ccountry::Reader::new(memory, self.context.base, self.context.game_state) {
+            Ok(countries) => countries,
+            Err(reason) => {
+                self.result = Err(reason);
+                self.ticks = elapsed(begin);
+                return;
+            }
+        };
+        let seed_error = &mut self.seed_error;
+        let seeds = &mut self.seeds;
+        self.result = ccountry_intel::walk_slot_range(
+            memory,
+            self.context.base,
+            &countries,
+            self.slots.clone(),
+            engine_native_memory::walk::Buffer::Growing(&mut self.rows),
+            &mut scratch,
+            &mut |owner, root, country| {
+                if !*seed_error {
+                    if engine_allocation::reserve(seeds, 1).is_ok() {
+                        seeds.push(crate::source_state::Seed {
+                            owner,
+                            root,
+                            country,
+                        });
+                    } else {
+                        *seed_error = true;
+                    }
+                }
+            },
+        );
+        self.ticks = elapsed(begin);
+    }
+}
+
+pub struct CountryIntelPart {
+    context: CaptureContext,
+    country_intel: Loan,
+    source_seeds: Vec<crate::source_state::Seed>,
+    source_census_complete: bool,
+    outcome: Outcome,
+    sample: Option<Result<rows::ReservedCountryIntelSample, &'static str>>,
+    ticks: u64,
+}
+impl CountryIntelPart {
+    pub fn make_shards(
+        &self,
+        memory: &impl Memory,
+        lanes: usize,
+    ) -> Option<Vec<CountryIntelShard>> {
+        let lanes = lanes.min(4);
+        if lanes <= 1 {
+            return None;
+        }
+        let countries =
+            ccountry::Reader::new(memory, self.context.base, self.context.game_state).ok()?;
+        let total = countries.count().saturating_sub(1);
+        if total < 4 {
+            return None;
+        }
+        let width = total.div_ceil(lanes as u32);
+        let mut shards = engine_allocation::advisory(|| engine_allocation::vec(lanes)).ok()?;
+        let mut start = 1_u32;
+        let mut ordinal = 0_usize;
+        while start < countries.count() {
+            let end = (start + width).min(countries.count());
+            shards.push(CountryIntelShard {
+                ordinal,
+                context: self.context,
+                slots: start..end,
+                rows: Vec::new(),
+                seeds: Vec::new(),
+                seed_error: false,
+                result: Err("country intel shard incomplete"),
+                ticks: 0,
+            });
+            start = end;
+            ordinal += 1;
+        }
+        (shards.len() > 1).then_some(shards)
+    }
+
+    pub fn finish_shards(&mut self, memory: &impl Memory, mut shards: Vec<CountryIntelShard>) {
+        let CaptureContext {
+            base,
+            game_state: state,
+            hour,
+            ..
+        } = self.context;
+        shards.sort_unstable_by_key(|s| s.ordinal);
+        self.outcome = match self.country_intel.borrow(true) {
+            Walk::Skip | Walk::Busy => Outcome::Unavailable {
+                reason: replay_data::cadence::SKIPPED_REASON,
+            },
+            Walk::Ready(buffer) => {
+                self.sample = Some(Err("country intel acquisition incomplete"));
+                let begin = qpc();
+                self.source_seeds.clear();
+                let mut source_error = false;
+                let mut total_len = 0_usize;
+                let mut unread_rows = 0_u32;
+                let mut found_country = false;
+                let mut first_err: Option<&'static str> = None;
+                let mut shard_ticks = 0_u64;
+                for shard in &shards {
+                    shard_ticks = shard_ticks.saturating_add(shard.ticks);
+                    if first_err.is_none() {
+                        match shard.result {
+                            Ok((len, unread, found)) => {
+                                total_len = total_len.saturating_add(len);
+                                unread_rows = unread_rows.saturating_add(unread);
+                                found_country |= found;
+                            }
+                            Err(reason) => first_err = Some(reason),
+                        }
+                    }
+                    if shard.seed_error {
+                        source_error = true;
+                    }
+                }
+                let positive = if let Some(reason) = first_err {
+                    Outcome::Unavailable { reason }
+                } else if !found_country {
+                    Outcome::Unavailable {
+                        reason: "country table has no readable countries",
+                    }
+                } else if !grow_vec(&mut buffer.rows.rows, total_len) {
+                    Outcome::Unavailable {
+                        reason: "country intel row allocation failed",
+                    }
+                } else {
+                    let mut cursor = 0_usize;
+                    for shard in &shards {
+                        if let Ok((len, _, _)) = shard.result {
+                            buffer.rows.rows[cursor..cursor + len]
+                                .copy_from_slice(&shard.rows[..len]);
+                            cursor += len;
+                        }
+                        if !source_error {
+                            if engine_allocation::reserve(&mut self.source_seeds, shard.seeds.len())
+                                .is_ok()
+                            {
+                                self.source_seeds.extend_from_slice(&shard.seeds);
+                            } else {
+                                source_error = true;
+                            }
+                        }
+                    }
+                    if unread_rows == 0 {
+                        Outcome::Rows { len: total_len }
+                    } else {
+                        Outcome::Truncated {
+                            len: total_len,
+                            unread_rows,
+                        }
+                    }
+                };
+                let result = match positive {
+                    Outcome::Rows { len } => {
+                        let _reads = read_accounting::table(TABLES[15]);
+                        if grow_vec(
+                            &mut buffer.scratch,
+                            engine_native_intelligence::country_intel_row::STRIDE * 1024,
+                        ) {
+                            ccountry_intel::walk_reserved_only(
+                                memory,
+                                base,
+                                state,
+                                len,
+                                engine_native_memory::walk::Buffer::Growing(&mut buffer.rows.rows),
+                                &mut buffer.scratch,
+                                &mut |owner, root, country| {
+                                    if !source_error {
+                                        if engine_allocation::reserve(&mut self.source_seeds, 1)
+                                            .is_ok()
+                                        {
+                                            self.source_seeds.push(crate::source_state::Seed {
+                                                owner,
+                                                root,
+                                                country,
+                                            });
+                                        } else {
+                                            source_error = true;
+                                        }
+                                    }
+                                },
+                            )
+                        } else {
+                            ccountry_intel::ReservedCapture {
+                                outcome: Outcome::Unavailable {
+                                    reason: "country intel scratch allocation failed",
+                                },
+                                vector_count: Err("country intel scratch allocation failed"),
+                                reserved_required: 0,
+                                reserved_reached: false,
+                            }
+                        }
+                    }
+                    other => ccountry_intel::ReservedCapture {
+                        outcome: other,
+                        vector_count: Err(
+                            "reserved country intel prerequisite positive table incomplete",
+                        ),
+                        reserved_required: 0,
+                        reserved_reached: false,
+                    },
+                };
+                self.source_census_complete = !source_error
+                    && matches!(result.outcome, Outcome::Rows { .. })
+                    && result.vector_count.is_ok();
+                self.source_seeds.sort_unstable_by_key(|seed| seed.root);
+                self.source_seeds.dedup();
+                buffer.rows.outcome = bounded(result.outcome, buffer.rows.rows.len());
+                buffer.reserved_required = buffer.reserved_required.max(result.reserved_required);
+                self.sample = Some(result.vector_count.map(|vector_count| {
+                    rows::ReservedCountryIntelSample {
+                        sample_hour: hour,
+                        vector_count,
+                    }
+                }));
+                self.ticks = shard_ticks.saturating_add(elapsed(begin));
+                buffer.rows.outcome
+            }
+        };
+    }
+
+    pub fn capture(&mut self, memory: &impl Memory) {
+        let CaptureContext {
+            base,
+            game_state: state,
+            hour,
+            ..
+        } = self.context;
+        self.outcome = match self.country_intel.borrow(true) {
+            Walk::Skip | Walk::Busy => Outcome::Unavailable {
+                reason: replay_data::cadence::SKIPPED_REASON,
+            },
+            Walk::Ready(buffer) => {
+                self.sample = Some(Err("country intel acquisition incomplete"));
+                let begin = qpc();
+                self.source_seeds.clear();
+                let mut source_error = false;
+                let result = {
+                    let _reads = read_accounting::table(TABLES[15]);
+                    if grow_vec(
+                        &mut buffer.scratch,
+                        engine_native_intelligence::country_intel_row::STRIDE * 1024,
+                    ) {
+                        ccountry_intel::walk_with_reserved_visit(
+                            memory,
+                            base,
+                            state,
+                            engine_native_memory::walk::Buffer::Growing(&mut buffer.rows.rows),
+                            &mut buffer.scratch,
+                            &mut |owner, root, country| {
+                                if !source_error {
+                                    if engine_allocation::reserve(&mut self.source_seeds, 1).is_ok()
+                                    {
+                                        self.source_seeds.push(crate::source_state::Seed {
+                                            owner,
+                                            root,
+                                            country,
+                                        });
+                                    } else {
+                                        source_error = true;
+                                    }
+                                }
+                            },
+                        )
+                    } else {
+                        ccountry_intel::ReservedCapture {
+                            outcome: Outcome::Unavailable {
+                                reason: "country intel scratch allocation failed",
+                            },
+                            vector_count: Err("country intel scratch allocation failed"),
+                            reserved_required: 0,
+                            reserved_reached: false,
+                        }
+                    }
+                };
+                self.source_census_complete = !source_error
+                    && matches!(result.outcome, Outcome::Rows { .. })
+                    && result.vector_count.is_ok();
+                self.source_seeds.sort_unstable_by_key(|seed| seed.root);
+                self.source_seeds.dedup();
+                buffer.rows.outcome = bounded(result.outcome, buffer.rows.rows.len());
+                buffer.reserved_required = buffer.reserved_required.max(result.reserved_required);
+                self.sample = Some(result.vector_count.map(|vector_count| {
+                    rows::ReservedCountryIntelSample {
+                        sample_hour: hour,
+                        vector_count,
+                    }
+                }));
+                self.ticks = elapsed(begin);
+                buffer.rows.outcome
+            }
+        };
+    }
+}
+pub struct NetworkAuxPart {
+    context: CaptureContext,
+    rows: CaptureRows<rows::IntelNetworkAuxiliaryRow>,
+    snapshot: Option<Arc<crate::retained_snapshot::Snapshot>>,
+    ticks: u64,
+}
+impl NetworkAuxPart {
+    pub fn capture(&mut self, memory: &impl Memory) {
+        let begin = qpc();
+        let _reads = read_accounting::table(TABLES[25]);
+        self.rows.outcome = crate::network_auxiliary::capture(
+            memory,
+            self.context.base,
+            &mut self.rows.rows,
+            &mut self.snapshot,
+        );
+        self.ticks = elapsed(begin);
+    }
+}
+
 pub struct ResidualAux {
     context: CaptureContext,
     left_out: [bool; N],
@@ -1376,6 +1719,7 @@ pub struct Captured {
     relation_active: [bool; 2],
     left_out: [bool; N],
     variables_apart: bool,
+    flags_apart: bool,
     residual_aux_apart: bool,
     capitulation: CaptureRows<cdiplomacy_status::CapitulationRow>,
     war_goal_recipients: Vec<u32>,
@@ -1420,6 +1764,7 @@ pub struct Captured {
     relation_resolver: crelation_status::Resolver,
     subject_snapshot: cwar_relation::OwnedSnapshotScratch,
     country_intel: Loan,
+    country_intel_apart: bool,
     country_intel_outcome: Outcome,
     country_intel_sample: Option<Result<rows::ReservedCountryIntelSample, &'static str>>,
     subject_names: Arena<u8>,
@@ -1562,6 +1907,7 @@ impl Captured {
             relation_resolver: crelation_status::Resolver::default(),
             subject_snapshot: cwar_relation::OwnedSnapshotScratch::default(),
             country_intel,
+            country_intel_apart: false,
             country_intel_outcome: UNCAPTURED,
             country_intel_sample: None,
             subject_names: Arena::new(capacity.subject_names),
@@ -1583,6 +1929,7 @@ impl Captured {
             relation_active: [false; 2],
             left_out: [false; N],
             variables_apart: false,
+            flags_apart: false,
             residual_aux_apart: false,
             capitulation_raw_mode: false,
         }
@@ -1664,7 +2011,9 @@ impl Captured {
     }
 
     fn reset_residual(&mut self) {
-        self.flags_witness = None;
+        if !self.flags_apart {
+            self.flags_witness = None;
+        }
         if !self.residual_aux_apart {
             self.subjects.reset();
             self.autonomy.reset();
@@ -1878,6 +2227,19 @@ impl Captured {
         grow_vec(&mut self.flag_scratch, capacity.rows[7]);
     }
 
+    pub fn operative_storage_truncated(&self) -> bool {
+        matches!(
+            operative_storage_outcome(self.operatives.outcome, self.operative_refused_rows),
+            Outcome::Truncated { .. }
+        ) || self.operative_names.required > self.operative_names.first.len()
+    }
+
+    pub fn agency_upgrade_storage_truncated(&self) -> bool {
+        self.agency_upgrade_required > self.agency_upgrades.rows.len()
+            || self.agency_upgrade_catalog.required_capacity()
+                > self.agency_upgrade_catalog.capacity()
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn capture(
         &mut self,
@@ -1901,6 +2263,108 @@ impl Captured {
             None,
         );
         report.ticks
+    }
+
+    pub fn take_country_intel(&mut self, context: CaptureContext) -> Option<CountryIntelPart> {
+        if self.left_out[15]
+            || !replay_data::cadence::should_walk(TABLES[15], context.hour, context.force_full)
+        {
+            return None;
+        }
+        self.country_intel_apart = true;
+        Some(CountryIntelPart {
+            context,
+            country_intel: std::mem::take(&mut self.country_intel),
+            source_seeds: std::mem::take(&mut self.source_seeds),
+            source_census_complete: false,
+            outcome: Outcome::Rows { len: 0 },
+            sample: None,
+            ticks: 0,
+        })
+    }
+
+    pub fn restore_country_intel(&mut self, part: Option<CountryIntelPart>) -> u64 {
+        self.country_intel_apart = false;
+        let Some(part) = part else {
+            self.country_intel_outcome = Outcome::Unavailable {
+                reason: "country intel acquisition stopped before reading",
+            };
+            self.country_intel_sample =
+                Some(Err("country intel acquisition stopped before reading"));
+            self.source_census_complete = false;
+            return 0;
+        };
+        self.country_intel = part.country_intel;
+        self.source_seeds = part.source_seeds;
+        self.source_census_complete = part.source_census_complete;
+        self.country_intel_outcome = part.outcome;
+        self.country_intel_sample = part.sample;
+        part.ticks
+    }
+
+    pub fn take_network_aux(&mut self, context: CaptureContext) -> Option<NetworkAuxPart> {
+        if self.left_out[25]
+            || !replay_data::cadence::should_walk(TABLES[25], context.hour, context.force_full)
+        {
+            return None;
+        }
+        Some(NetworkAuxPart {
+            context,
+            rows: std::mem::replace(&mut self.network_auxiliary, CaptureRows::new(0)),
+            snapshot: self.certified_snapshots[3].take(),
+            ticks: 0,
+        })
+    }
+
+    pub fn restore_network_aux(&mut self, part: Option<NetworkAuxPart>) -> u64 {
+        let Some(part) = part else {
+            self.network_auxiliary.outcome = Outcome::Unavailable {
+                reason: "intel network auxiliary acquisition stopped before reading",
+            };
+            return 0;
+        };
+        self.network_auxiliary = part.rows;
+        self.certified_snapshots[3] = part.snapshot;
+        part.ticks
+    }
+
+    pub fn capture_source_changes_only(
+        &mut self,
+        memory: &impl Memory,
+        context: CaptureContext,
+    ) -> u64 {
+        let active_contrib = !self.left_out[CONTRIBUTIONS_SLOT]
+            && replay_data::cadence::should_walk(
+                TABLES[CONTRIBUTIONS_SLOT],
+                context.hour,
+                context.force_full,
+            );
+        let active_sources = !self.left_out[SOURCES_SLOT]
+            && replay_data::cadence::should_walk(
+                TABLES[SOURCES_SLOT],
+                context.hour,
+                context.force_full,
+            );
+        if !active_contrib && !active_sources {
+            return 0;
+        }
+        let begin = qpc();
+        let _reads = read_accounting::table(TABLES[CONTRIBUTIONS_SLOT]);
+        let seeds = self
+            .source_census_complete
+            .then_some(self.source_seeds.as_slice());
+        let (contributions, sources) = crate::source_changes::capture(
+            memory,
+            context.base,
+            seeds,
+            context.force_full,
+            &mut self.source_contributions.rows,
+            &mut self.source_values.rows,
+            &mut self.certified_snapshots[1..3],
+        );
+        self.source_contributions.outcome = contributions;
+        self.source_values.outcome = sources;
+        elapsed(begin)
     }
 
     pub fn capture_residual(
@@ -2534,7 +2998,7 @@ impl Captured {
                 };
                 ticks[22] = elapsed(begin);
             }
-            if active[7] {
+            if active[7] && !self.flags_apart {
                 let begin = qpc();
                 let mut flags = flags;
                 capture_rows(&mut self.flags, |rows| {
@@ -2562,6 +3026,7 @@ impl Captured {
                     &mut self.variable_snapshot,
                     &mut self.variable_delta,
                     variables,
+                    None,
                 );
                 ticks[8] = elapsed(begin);
             }
@@ -2659,7 +3124,7 @@ impl Captured {
             }
             ticks[anchor] = elapsed(begin);
         }
-        if include_residual {
+        if include_residual && !self.country_intel_apart {
             self.country_intel_outcome = match self.country_intel.borrow(active[15]) {
                 Walk::Skip | Walk::Busy => Outcome::Unavailable {
                     reason: replay_data::cadence::SKIPPED_REASON,
@@ -2673,7 +3138,7 @@ impl Captured {
                         let _reads = read_accounting::table(TABLES[15]);
                         if grow_vec(
                             &mut buffer.scratch,
-                            engine_native_intelligence::country_intel_row::STRIDE,
+                            engine_native_intelligence::country_intel_row::STRIDE * 1024,
                         ) {
                             ccountry_intel::walk_with_reserved_visit(
                                 memory,
@@ -2727,7 +3192,10 @@ impl Captured {
                 }
             };
         }
-        if include_residual && (active[CONTRIBUTIONS_SLOT] || active[SOURCES_SLOT]) {
+        if include_residual
+            && !self.country_intel_apart
+            && (active[CONTRIBUTIONS_SLOT] || active[SOURCES_SLOT])
+        {
             let begin = qpc();
             let _reads = read_accounting::table(TABLES[CONTRIBUTIONS_SLOT]);
             let seeds = self
@@ -2746,7 +3214,7 @@ impl Captured {
             self.source_values.outcome = sources;
             ticks[CONTRIBUTIONS_SLOT] = elapsed(begin);
         }
-        if include_residual && active[25] {
+        if include_residual && !self.country_intel_apart && active[25] {
             let begin = qpc();
             let _reads = read_accounting::table(TABLES[25]);
             self.network_auxiliary.outcome = crate::network_auxiliary::capture(
@@ -2935,14 +3403,18 @@ impl Captured {
                 projection.as_deref_mut(),
                 outcomes[5],
                 &self.cryptology.rows,
-                |r| RowCodec::key(&cryptology_row(r)),
+                |r| (u128::from(r.owner_country) << 32) | u128::from(r.target_country),
                 cryptology_row,
             ),
             scalar_table::<tables::IntelNetworks, _>(
                 projection.as_deref_mut(),
                 outcomes[6],
                 &self.networks.rows,
-                |r| RowCodec::key(&network_row(r)),
+                |r| {
+                    (u128::from(r.owner_country) << 64)
+                        | (u128::from(r.target_country) << 32)
+                        | u128::from(r.state_id as u32)
+                },
                 network_row,
             ),
             flags,
@@ -2952,7 +3424,7 @@ impl Captured {
                 projection.as_deref_mut(),
                 outcomes[10],
                 &self.assignments.rows,
-                |r| RowCodec::key(&assignment_row(r)),
+                |r| (u128::from(r.operation) << 32) | u128::from(r.ordinal),
                 assignment_row,
             ),
             TableInput::Sampled(self.operation_tokens_table(outcomes[11])),
@@ -2960,14 +3432,14 @@ impl Captured {
                 projection.as_deref_mut(),
                 outcomes[12],
                 &self.incoming_actions.rows,
-                |r| RowCodec::key(&action_row(r)),
+                |r| (u128::from(r.country) << 32) | u128::from(r.ordinal),
                 action_row,
             ),
             scalar_table::<tables::RelationOpinions, _>(
                 projection.as_deref_mut(),
                 outcomes[13],
                 &self.relation_opinions.rows,
-                |r| RowCodec::key(&opinion_row(r)),
+                |r| (u128::from(r.owner_country) << 32) | u128::from(r.target_country),
                 opinion_row,
             ),
             TableInput::Sampled(self.relation_tuples_table(outcomes[14])),
@@ -2975,14 +3447,14 @@ impl Captured {
                 projection.as_deref_mut(),
                 outcomes[15],
                 self.country_intel.rows().unwrap_or_default(),
-                |r| RowCodec::key(&country_intel_row(r)),
+                |r| (u128::from(r.owner_country) << 32) | u128::from(r.target_index),
                 country_intel_row,
             ),
             scalar_table::<tables::CapturedOperativeReferences, _>(
                 projection.as_deref_mut(),
                 outcomes[16],
                 &self.captured_operatives.rows,
-                |r| RowCodec::key(&captured_row(r)),
+                |r| (u128::from(r.country) << 32) | u128::from(r.ordinal),
                 captured_row,
             ),
             TableInput::Sampled(self.agency_upgrades_table(outcomes[17])),
@@ -2993,7 +3465,7 @@ impl Captured {
                 projection.as_deref_mut(),
                 outcomes[21],
                 &self.network_summaries.rows,
-                |r| RowCodec::key(&summary_row(r)),
+                |r| (u128::from(r.owner_country) << 32) | u128::from(r.target_country),
                 summary_row,
             ),
             certified_or(22, &mut || {
@@ -3001,7 +3473,7 @@ impl Captured {
                     projection.as_deref_mut(),
                     outcomes[22],
                     &self.propaganda.rows,
-                    |r| RowCodec::key(&propaganda_row(r)),
+                    |r| (u128::from(r.slot) << 64) | u128::from(r.sequence),
                     propaganda_row,
                 )
             }),
@@ -3542,6 +4014,14 @@ impl Captured {
                 unknown_f0: r.unknown_f0,
                 name: owned_vec(copy_vec(literal(&self.agency_names.first, r.name))),
                 created: r.created,
+                upgrade_token: r.upgrade.upgrade_token.into(),
+                upgrade_branch_token: r.upgrade.branch_token.into(),
+                upgrade_level: r.upgrade.level.into(),
+                upgrade_identity_status: r.upgrade.identity_status.into(),
+                upgrade_time_modifier_raw: r.upgrade.time_modifier_raw.into(),
+                upgrade_factory_use_raw: r.upgrade.factory_use_raw.into(),
+                upgrade_factories_available: r.upgrade.factories_available.into(),
+                upgrade_shared_slots: r.upgrade.shared_slots.into(),
             }
         })
     }
@@ -3748,7 +4228,7 @@ impl Captured {
         let changed = match scratch.kept {
             Some(kept) if kept.at == scopes_token.baseline() => {
                 if delta.since == Some(kept.generation) {
-                    Ok(&delta.changed[..])
+                    Ok((&delta.changed[..], &delta.seed_only[..]))
                 } else {
                     Err(AllScopes::NoCaptureDelta)
                 }
@@ -3758,21 +4238,23 @@ impl Captured {
         let mut scope_edits = ScopeEdits::new();
         let mut value_edits = ValueEdits::new();
         let decided = match changed {
-            Ok(changed) if delta.same_scopes && len == prev_scopes.len() => self.listed_edits(
-                len,
-                changed,
-                prev_scopes,
-                prev_values,
-                scratch,
-                work,
-                &mut scope_edits,
-                &mut value_edits,
-            ),
-            Ok(changed) => {
+            Ok((changed, seed_only)) if delta.same_scopes && len == prev_scopes.len() => self
+                .listed_edits(
+                    len,
+                    changed,
+                    seed_only,
+                    prev_scopes,
+                    prev_values,
+                    scratch,
+                    work,
+                    &mut scope_edits,
+                    &mut value_edits,
+                ),
+            Ok((changed, seed_only)) => {
                 work.reordered = true;
                 self.mapped_edits(
                     len,
-                    Some(changed),
+                    Some((changed, seed_only)),
                     prev_scopes,
                     prev_values,
                     scratch,
@@ -3848,6 +4330,7 @@ impl Captured {
         &self,
         len: usize,
         changed: &[u32],
+        seed_only: &[u32],
         previous: &[rows::ScriptVariablesRow],
         prev_values: &[rows::ScriptVariableValueRow],
         scratch: &mut ScriptVariableComparison,
@@ -3878,6 +4361,17 @@ impl Captured {
                 true,
             )?;
         }
+        let mut next_seed = 0;
+        for &ordinal in seed_only {
+            let ordinal = ordinal as usize;
+            if ordinal < next_seed || ordinal >= len {
+                return None;
+            }
+            next_seed = ordinal + 1;
+            let (scope, seed, _, _) = self.variable_scope(ordinal)?;
+            let index = baseline_index(previous, ordinal, scope_identity(scope))?;
+            seed_only_edit(scope, seed, &previous[index], work, scope_edits)?;
+        }
         Some(())
     }
 
@@ -3888,7 +4382,7 @@ impl Captured {
     fn mapped_edits(
         &self,
         len: usize,
-        changed: Option<&[u32]>,
+        changed: Option<(&[u32], &[u32])>,
         previous: &[rows::ScriptVariablesRow],
         prev_values: &[rows::ScriptVariableValueRow],
         scratch: &mut ScriptVariableComparison,
@@ -3899,11 +4393,16 @@ impl Captured {
         if !clear_seen(&mut scratch.scopes, previous.len()) {
             return None;
         }
-        let mut listed = changed.map(|changed| changed.iter().peekable());
+        let mut listed = changed.map(|(changed, _)| changed.iter().peekable());
+        let mut seed_listed = changed.map(|(_, seed_only)| seed_only.iter().peekable());
         for ordinal in 0..len {
             let compared = match &mut listed {
                 Some(listed) => listed.next_if(|&&next| next as usize == ordinal).is_some(),
                 None => true,
+            };
+            let seed_moved = match &mut seed_listed {
+                Some(seed_listed) => seed_listed.next_if(|&&next| next as usize == ordinal).is_some(),
+                None => false,
             };
             let (scope, seed, current, names) = self.variable_scope(ordinal)?;
             let index = baseline_index(previous, ordinal, scope_identity(scope));
@@ -3913,8 +4412,8 @@ impl Captured {
                 return None;
             }
             let row = index.map(|index| &previous[index]);
-            match (row, compared) {
-                (_, true) => scope_edit(
+            match (row, compared, seed_moved) {
+                (_, true, _) => scope_edit(
                     scope,
                     seed,
                     current,
@@ -3927,11 +4426,16 @@ impl Captured {
                     value_edits,
                     false,
                 )?,
-                (Some(_), false) => {}
-                (None, false) => return None,
+                (Some(prev), false, true) => {
+                    seed_only_edit(scope, seed, prev, work, scope_edits)?;
+                }
+                (Some(_), false, false) => {}
+                (None, false, _) => return None,
             }
         }
-        if listed.is_some_and(|mut listed| listed.next().is_some()) {
+        if listed.is_some_and(|mut listed| listed.next().is_some())
+            || seed_listed.is_some_and(|mut seed_listed| seed_listed.next().is_some())
+        {
             return None;
         }
         for (index, row) in previous.iter().enumerate() {
@@ -4570,6 +5074,33 @@ fn scope_identity(scope: cvariables::Scope) -> (u8, u32) {
     }
 }
 
+fn seed_only_edit(
+    scope: cvariables::Scope,
+    seed: Option<u32>,
+    previous: &rows::ScriptVariablesRow,
+    work: &mut VariableWork,
+    scope_edits: &mut ScopeEdits,
+) -> Option<()> {
+    if !previous.entries.is_empty() {
+        return None;
+    }
+    let prev_seed = previous.seed.require("ScriptVariables.seed").ok()?;
+    if *prev_seed != seed {
+        let (scope_kind, scope_id) = scope_identity(scope);
+        let row = rows::ScriptVariablesRow {
+            scope_kind,
+            scope_id,
+            entries: Vec::new(),
+            seed: rows::Recorded::Value(seed),
+        };
+        reserve(scope_edits, 1).ok()?;
+        scope_edits.push((row.key(), Some(row)));
+        work.rows_changed += 1;
+        work.rows_built += 1;
+    }
+    Some(())
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "per-scope variable diff borrows previous values, interner, scratch and edit accumulators"
@@ -5089,9 +5620,13 @@ fn walk_variables(
     snapshot: &mut Option<VariableSnapshot>,
     delta: &mut VariableDelta,
     store: Option<&mut VariableStore>,
+    workers: Option<(usize, VariableDispatch<'_>)>,
 ) {
     let mut reuse =
         store.map(|store| VariableReuse::begin(store, &crate::variable_changes::Observer));
+    if let (Some(reuse), Some((lanes, dispatch))) = (&mut reuse, workers) {
+        reuse.split(lanes, dispatch);
+    }
     delta.clear();
     *snapshot = None;
     if let Some(reuse_ref) = reuse.as_mut()
@@ -5124,9 +5659,23 @@ fn walk_variables(
             None => cvariables::walk_scopes_buffer(memory, base, state, scopes, entries, names),
         }
     });
-    if let Some(reuse) = reuse {
+    if let Some(mut reuse) = reuse {
         if shallow {
-            if matches!(rows.outcome, Outcome::Rows { .. }) {
+            let complete = matches!(rows.outcome, Outcome::Rows { .. });
+            if reuse.finish_reads(complete).is_none() {
+                let _ = reuse.finish_shallow(false, &[], &[], &[], delta);
+                capture_variables(rows, entries, names, |scopes, entries, names| {
+                    let _reads = read_accounting::table(TABLES[8]);
+                    cvariables::walk_scopes_buffer(
+                        memory, base, state,
+                        engine_native_memory::walk::Buffer::Growing(scopes),
+                        engine_native_memory::walk::Buffer::Growing(entries),
+                        engine_native_memory::walk::Buffer::Growing(names),
+                    )
+                });
+                return;
+            }
+            if complete {
                 let len = rows.outcome.len();
                 if let Some((walk, snap)) = reuse.finish_shallow(
                     true,
@@ -5203,6 +5752,7 @@ impl VariablePart {
         memory: &impl Memory,
         context: CaptureContext,
         store: Option<&mut VariableStore>,
+        workers: Option<(usize, VariableDispatch<'_>)>,
     ) -> u64 {
         self.reset();
         if !self.due(context) {
@@ -5222,6 +5772,7 @@ impl VariablePart {
             &mut self.snapshot,
             &mut self.delta,
             store,
+            workers,
         );
         elapsed(begin)
     }
@@ -5238,7 +5789,87 @@ impl VariablePart {
     }
 }
 
+pub struct ScriptFlagsPart {
+    context: CaptureContext,
+    flags: CaptureRows<ScopedFlag>,
+    scratch: Vec<cscript_flag::Row>,
+    store: Option<Box<FlagStore>>,
+    witness: Option<u64>,
+    ticks: u64,
+}
+
+impl ScriptFlagsPart {
+    pub fn capture(&mut self, memory: &impl Memory) {
+        let CaptureContext {
+            base,
+            game_state: state,
+            force_full,
+            ..
+        } = self.context;
+        let begin = qpc();
+        let store = &mut self.store;
+        let scratch = &mut self.scratch;
+        capture_rows(&mut self.flags, |rows| {
+            let _reads = read_accounting::table(TABLES[7]);
+            let reuse = store
+                .as_deref_mut()
+                .map(|store| FlagReuse::begin(store, &crate::flag_changes::Observer));
+            walk_flags(memory, base, state, rows, scratch, reuse)
+        });
+        self.witness = self
+            .store
+            .as_deref()
+            .and_then(FlagStore::witnessed)
+            .filter(|_| !force_full && matches!(self.flags.outcome, Outcome::Rows { .. }));
+        self.ticks = elapsed(begin);
+    }
+}
+
 impl Captured {
+    pub fn take_script_flags(
+        &mut self,
+        context: CaptureContext,
+        store: Option<Box<FlagStore>>,
+    ) -> Option<ScriptFlagsPart> {
+        let due = !self.left_out[7]
+            && replay_data::cadence::should_walk(TABLES[7], context.hour, context.force_full);
+        if !due {
+            return None;
+        }
+        self.flags_apart = true;
+        self.flags_witness = None;
+        Some(ScriptFlagsPart {
+            context,
+            flags: std::mem::replace(&mut self.flags, CaptureRows::new(0)),
+            scratch: std::mem::take(&mut self.flag_scratch),
+            store,
+            witness: None,
+            ticks: 0,
+        })
+    }
+
+    pub fn restore_script_flags(
+        &mut self,
+        part: Option<ScriptFlagsPart>,
+    ) -> (Option<Box<FlagStore>>, u64) {
+        self.flags_apart = false;
+        match part {
+            Some(part) => {
+                self.flags = part.flags;
+                self.flag_scratch = part.scratch;
+                self.flags_witness = part.witness;
+                (part.store, part.ticks)
+            }
+            None => {
+                self.flags.outcome = Outcome::Unavailable {
+                    reason: "script flags worker failed",
+                };
+                self.flags_witness = None;
+                (None, 0)
+            }
+        }
+    }
+
     pub fn take_variables(&mut self) -> VariablePart {
         self.variables_apart = true;
         VariablePart {
@@ -5495,6 +6126,32 @@ fn walk_flags_buffer(
         let mut first = 1;
         let mut found_state = false;
         let mut pointers = [0_u8; 512];
+        const STATE_STRIDE: usize = 20;
+        const STATE_FIELDS: [engine_native_memory::memory::RecordField; 3] = [
+            engine_native_memory::memory::RecordField {
+                source_offset: 0,
+                destination_offset: 0,
+                len: 8,
+            },
+            engine_native_memory::memory::RecordField {
+                source_offset: cstate::ID,
+                destination_offset: 8,
+                len: 4,
+            },
+            engine_native_memory::memory::RecordField {
+                source_offset: cstate::FLAGS,
+                destination_offset: 12,
+                len: 8,
+            },
+        ];
+        const STATE_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
+            match engine_native_memory::memory::RecordLayout::new(&STATE_FIELDS, STATE_STRIDE) {
+                Some(layout) => layout,
+                None => unreachable!(),
+            };
+        let mut state_ptrs = [0_usize; 64];
+        let mut state_ids = [0_u32; 64];
+        let mut state_buf = [0_u8; 64 * STATE_STRIDE];
         while first < states.count {
             let count = ((states.count - first) as usize).min(64);
             let address = states
@@ -5503,6 +6160,7 @@ fn walk_flags_buffer(
             if !read_slice(memory, address, &mut pointers[..count * 8]) {
                 return Err("state scope pointer array unreadable");
             }
+            let mut live = 0_usize;
             for (index, bytes) in pointers[..count * 8].chunks_exact(8).enumerate() {
                 let at = usize::try_from(u64::from_le_bytes(bytes.try_into().unwrap()))
                     .map_err(|_| "state scope pointer overflow")?;
@@ -5510,9 +6168,41 @@ fn walk_flags_buffer(
                     continue;
                 }
                 found_state = true;
-                let id = first + index as u32;
-                let manager = state_flag_manager(memory, at, state_vtable, id)?;
-                scope(STATE_SCOPE, id, manager, None, None)?;
+                state_ptrs[live] = at;
+                state_ids[live] = first + index as u32;
+                live += 1;
+            }
+            if live != 0 {
+                let batched = memory.copy_records(
+                    engine_native_memory::memory::RecordSources::Pointers(&state_ptrs[..live]),
+                    &STATE_LAYOUT,
+                    &mut state_buf[..live * STATE_STRIDE],
+                ) == live * STATE_LAYOUT.field_count();
+                for i in 0..live {
+                    let at = state_ptrs[i];
+                    let id = state_ids[i];
+                    let manager = if batched {
+                        let rec = &state_buf[i * STATE_STRIDE..(i + 1) * STATE_STRIDE];
+                        let vt = u64::from_le_bytes(rec[0..8].try_into().unwrap());
+                        let rec_id = u32::from_le_bytes(rec[8..12].try_into().unwrap());
+                        let mgr = usize::try_from(u64::from_le_bytes(
+                            rec[12..20].try_into().unwrap(),
+                        ))
+                        .ok();
+                        if vt == state_vtable as u64
+                            && rec_id == id
+                            && let Some(mgr) = mgr
+                            && mgr != 0
+                        {
+                            mgr
+                        } else {
+                            state_flag_manager(memory, at, state_vtable, id)?
+                        }
+                    } else {
+                        state_flag_manager(memory, at, state_vtable, id)?
+                    };
+                    scope(STATE_SCOPE, id, manager, None, None)?;
+                }
             }
             first += count as u32;
         }
@@ -5520,25 +6210,76 @@ fn walk_flags_buffer(
             return Err("state table has no readable states");
         }
         let mut characters = ccharacter_manager::Roster::read(memory, base, state)?.cursor();
-        while let Some(character) = characters.next_occurrence(memory)? {
-            let mut head = [0; cflag_manager::HEADER];
-            let (id, copied) = ccharacter::identity_with_spans(
-                memory,
-                base,
-                character,
-                [ccharacter::FLAGS, 0, 0],
-                [&mut head, &mut [], &mut []],
-            )?;
-            let manager = character
-                .checked_add(ccharacter::FLAGS)
-                .ok_or("character flag manager address overflow")?;
-            scope(
-                CHARACTER_SCOPE,
-                id,
-                manager,
-                Some((copied != 0).then_some(head)),
-                None,
-            )?;
+        const CHAR_BATCH: usize = 64;
+        const CHAR_STRIDE: usize = 16 + cflag_manager::HEADER;
+        const CHAR_FIELDS: [engine_native_memory::memory::RecordField; 2] = [
+            engine_native_memory::memory::RecordField {
+                source_offset: 0,
+                destination_offset: 0,
+                len: 16,
+            },
+            engine_native_memory::memory::RecordField {
+                source_offset: ccharacter::FLAGS,
+                destination_offset: 16,
+                len: cflag_manager::HEADER,
+            },
+        ];
+        const CHAR_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
+            match engine_native_memory::memory::RecordLayout::new(&CHAR_FIELDS, CHAR_STRIDE) {
+                Some(layout) => layout,
+                None => panic!("character flag batch layout invalid"),
+            };
+        let mut char_ptrs = [0usize; CHAR_BATCH];
+        let mut char_buf = [0u8; CHAR_BATCH * CHAR_STRIDE];
+        loop {
+            let mut count = 0usize;
+            while count < CHAR_BATCH {
+                let Some(character) = characters.next_occurrence(memory)? else {
+                    break;
+                };
+                char_ptrs[count] = character;
+                count += 1;
+            }
+            if count == 0 {
+                break;
+            }
+            let completed_fields = memory.copy_records(
+                engine_native_memory::memory::RecordSources::Pointers(&char_ptrs[..count]),
+                &CHAR_LAYOUT,
+                &mut char_buf[..count * CHAR_STRIDE],
+            );
+            let completed = (completed_fields / CHAR_FIELDS.len()).min(count);
+            for i in 0..completed {
+                let character = char_ptrs[i];
+                let slot = &char_buf[i * CHAR_STRIDE..(i + 1) * CHAR_STRIDE];
+                let identity: [u8; 16] = slot[..16].try_into().unwrap();
+                let id = ccharacter::identity_from_header(base, identity)?;
+                let head: [u8; cflag_manager::HEADER] = slot[16..].try_into().unwrap();
+                let manager = character
+                    .checked_add(ccharacter::FLAGS)
+                    .ok_or("character flag manager address overflow")?;
+                scope(CHARACTER_SCOPE, id, manager, Some(Some(head)), None)?;
+            }
+            for &character in &char_ptrs[completed..count] {
+                let mut head = [0; cflag_manager::HEADER];
+                let (id, copied) = ccharacter::identity_with_spans(
+                    memory,
+                    base,
+                    character,
+                    [ccharacter::FLAGS, 0, 0],
+                    [&mut head, &mut [], &mut []],
+                )?;
+                let manager = character
+                    .checked_add(ccharacter::FLAGS)
+                    .ok_or("character flag manager address overflow")?;
+                scope(
+                    CHARACTER_SCOPE,
+                    id,
+                    manager,
+                    Some((copied != 0).then_some(head)),
+                    None,
+                )?;
+            }
         }
         Ok(if unread == 0 {
             Outcome::Rows { len }
@@ -5827,6 +6568,7 @@ pub struct RelationsJob {
     provisioned: bool,
     walk: Option<crelation_status::Walk>,
     resolver: crelation_status::Resolver,
+    shard_pool: Vec<crelation_status::WalkShard>,
     store: Option<StoreRef>,
     shared: Option<LentOpinions>,
     capacity_charge: crate::raw_memory::Charge,
@@ -5889,10 +6631,16 @@ impl RelationsJob {
 
     fn update_capacity_charge(&mut self) {
         use crate::raw_memory::{Capacity, vector_bytes};
+        let shard_bytes: usize = self
+            .shard_pool
+            .iter()
+            .map(crelation_status::WalkShard::allocated_bytes)
+            .sum();
         self.capacity_charge.set(Capacity {
             payload_vectors: vector_bytes(&self.opinions)
                 + vector_bytes(&self.tuples)
-                + self.resolver.allocated_bytes() as u64,
+                + self.resolver.allocated_bytes() as u64
+                + shard_bytes as u64,
             ..Default::default()
         });
     }
@@ -5960,6 +6708,193 @@ fn scan_relation_owners(
         selection.finish_census(fingerprints);
     }
     selection.scan_ticks = elapsed(scan);
+}
+
+pub struct RelationsShard {
+    pub(crate) shard: crelation_status::WalkShard,
+    active: [bool; 2],
+}
+
+impl RelationsShard {
+    pub fn capture(&mut self, memory: &impl Memory) {
+        let anchor = usize::from(self.active[1]);
+        let _reads = read_accounting::table(TABLES[13 + anchor]);
+        self.shard.capture(memory);
+    }
+}
+
+pub fn copy_relations_parallel(
+    memory: &impl Memory,
+    ctx: RelationsCopyContext,
+    job: &mut RelationsJob,
+    lanes: usize,
+    run_shards: impl FnOnce(Vec<RelationsShard>, &mut dyn FnMut()) -> Option<Vec<RelationsShard>>,
+) -> RelationsCopyReport {
+    if lanes <= 1 {
+        return copy_relations_refresh(memory, ctx, job);
+    }
+    job.clear();
+    job.provisioned = true;
+    job.active = ctx.active;
+    if !ctx.active.into_iter().any(|active| active) {
+        return RelationsCopyReport {
+            raw_ok: true,
+            ..Default::default()
+        };
+    }
+    if job.shared.is_none() {
+        let store = job.store.get_or_insert_with(default_opinion_store).clone();
+        job.shared = LentOpinions::borrow(store);
+    }
+    let anchor = usize::from(ctx.active[1]);
+    let _reads = read_accounting::table(TABLES[13 + anchor]);
+    let started = qpc();
+    if let (Some(selection), Some(fingerprints)) = (&mut job.selection, &mut job.fingerprints) {
+        scan_relation_owners(memory, ctx.base, ctx.game_state, selection, fingerprints);
+    }
+    let mut unshared = crelation_status::Baseline::default();
+    let (baseline, observation) = match &mut job.shared {
+        Some(lent) => {
+            let SharedOpinions {
+                baseline,
+                consumed,
+                marks,
+                required_marks,
+                required_log,
+                drain,
+                ..
+            } = lent.shared();
+            let mut pending = 0;
+            let drained = if ctx.active[0] {
+                drain(consumed, marks.as_mut_slice(), &mut pending)
+            } else {
+                None
+            };
+            let continues =
+                drained.is_some_and(|(epoch, _)| baseline.token() == Some((epoch, ctx.epoch)));
+            if continues {
+                *required_marks = pending;
+            }
+            *required_log = pending;
+            let observation = drained.map(|(epoch, count)| crelation_status::Observation {
+                token: (epoch, ctx.epoch),
+                marks: count.map(|count| &marks[..count]),
+            });
+            if let Some(selection) = &mut job.selection {
+                let marked = observation
+                    .and_then(|observation| observation.marks)
+                    .filter(|_| continues);
+                if !marked.is_some_and(|marks| select_marked(memory, baseline, marks, selection)) {
+                    selection.force_full = true;
+                }
+            }
+            (baseline, observation)
+        }
+        None => {
+            crate::opinion_changes::store_lent();
+            (&mut unshared, None)
+        }
+    };
+    let selection = job.selection.as_ref();
+    let select = |owner| selection.is_none_or(|selection| selection.contains(owner));
+    let walk = match crelation_status::prepare_shards(
+        memory,
+        ctx.base,
+        ctx.game_state,
+        ctx.active,
+        &mut job.resolver,
+        baseline,
+        observation,
+        select,
+        lanes,
+        &mut job.shard_pool,
+    ) {
+        Err(walk) => walk,
+        Ok(prepared) => {
+            let active_shards = prepared.selected_count().min(lanes.clamp(1, 6));
+            if active_shards <= 1 {
+                if let Some(shard) = job.shard_pool.first_mut() {
+                    shard.capture(memory);
+                }
+                crelation_status::finish_shards(
+                    prepared,
+                    &job.shard_pool,
+                    &mut job.opinions,
+                    &mut job.tuples,
+                    baseline,
+                )
+            } else {
+                let prepared_vecs = engine_allocation::advisory(|| {
+                    let workers: Vec<RelationsShard> =
+                        engine_allocation::vec(active_shards.saturating_sub(1))?;
+                    let reassembled = engine_allocation::vec(job.shard_pool.len())?;
+                    Ok::<_, std::io::Error>((workers, reassembled))
+                });
+                if let Ok((mut workers, mut reassembled)) = prepared_vecs {
+                    let mut pool = std::mem::take(&mut job.shard_pool);
+                    let mut drained = pool.drain(..active_shards);
+                    let mut local = drained.next().unwrap();
+                    for shard in drained {
+                        workers.push(RelationsShard {
+                            shard,
+                            active: ctx.active,
+                        });
+                    }
+                    let returned = run_shards(workers, &mut || {
+                        local.capture(memory);
+                    });
+                    match returned {
+                        Some(completed) => {
+                            reassembled.push(local);
+                            reassembled.extend(completed.into_iter().map(|s| s.shard));
+                            reassembled.extend(pool);
+                            job.shard_pool = reassembled;
+                            crelation_status::finish_shards(
+                                prepared,
+                                &job.shard_pool,
+                                &mut job.opinions,
+                                &mut job.tuples,
+                                baseline,
+                            )
+                        }
+                        None => {
+                            reassembled.push(local);
+                            reassembled.extend(pool);
+                            job.shard_pool = reassembled;
+                            crelation_status::abort_shards(ctx.active, baseline)
+                        }
+                    }
+                } else {
+                    for shard in &mut job.shard_pool[..active_shards] {
+                        shard.capture(memory);
+                    }
+                    crelation_status::finish_shards(
+                        prepared,
+                        &job.shard_pool,
+                        &mut job.opinions,
+                        &mut job.tuples,
+                        baseline,
+                    )
+                }
+            }
+        }
+    };
+    if let Some(lent) = &mut job.shared {
+        let shared = lent.shared();
+        crate::opinion_changes::record(shared.baseline.counts(), &mut shared.reported);
+    }
+    let mut copy_ticks = [0; 2];
+    copy_ticks[anchor] = elapsed(started);
+    job.walk = Some(walk);
+    job.update_capacity_charge();
+    RelationsCopyReport {
+        raw_ok: true,
+        copy_ticks,
+        raw_bytes: [
+            (walk.opinions.len() * size_of::<crelation_status::OpinionRow>()) as u64,
+            (walk.tuples.len() * size_of::<crelation_status::TupleRow>()) as u64,
+        ],
+    }
 }
 
 pub fn copy_relations_refresh(
@@ -6118,6 +7053,63 @@ impl Captured {
         );
         decode_ticks[usize::from(job.active[1])] += elapsed(started);
         self.relations_raw_mode = false;
+    }
+
+    pub fn decode_relations_payload_owned(
+        &mut self,
+        job: &mut RelationsJob,
+        decode_ticks: &mut [u64; 2],
+    ) {
+        self.relation_active = job.active;
+        let Some(walk) = job
+            .walk
+            .filter(|_| job.active.into_iter().any(|active| active))
+        else {
+            self.fail_relations_capture(job.active, replay_data::cadence::SKIPPED_REASON);
+            return;
+        };
+        let started = qpc();
+        let skipped = Outcome::Unavailable {
+            reason: replay_data::cadence::SKIPPED_REASON,
+        };
+        install_owned(
+            job.active[0],
+            walk.opinions,
+            &mut job.opinions,
+            &mut self.relation_opinions,
+            skipped,
+        );
+        install_owned(
+            job.active[1],
+            walk.tuples,
+            &mut job.tuples,
+            &mut self.relation_tuples,
+            skipped,
+        );
+        decode_ticks[usize::from(job.active[1])] += elapsed(started);
+        self.relations_raw_mode = false;
+    }
+}
+
+fn install_owned<R: Copy + Default>(
+    active: bool,
+    outcome: Outcome,
+    source: &mut Vec<R>,
+    rows: &mut CaptureRows<R>,
+    skipped: Outcome,
+) {
+    if !active {
+        rows.outcome = skipped;
+        return;
+    }
+    let len = outcome.len();
+    if source.len() >= len {
+        std::mem::swap(&mut rows.rows, source);
+        rows.outcome = outcome;
+    } else {
+        rows.outcome = Outcome::Unavailable {
+            reason: "relation rows exceed their buffer",
+        };
     }
 }
 
@@ -8655,6 +9647,10 @@ mod tests {
             operative_storage_outcome(capture.operatives.outcome, 2),
             Outcome::Rows { len: 1 }
         );
+        assert!(!capture.operative_storage_truncated());
+        capture.operative_refused_rows = 1;
+        assert!(capture.operative_storage_truncated());
+        capture.operative_refused_rows = 2;
         let mut capacity = Capacities {
             rows: [8; N],
             ..Capacities::default()
@@ -9434,6 +10430,39 @@ mod tests {
                     }
                 }
                 N
+            }
+            fn copy_records(
+                &self,
+                sources: engine_native_memory::memory::RecordSources<'_>,
+                layout: &engine_native_memory::memory::RecordLayout<'_>,
+                destination: &mut [u8],
+            ) -> usize {
+                let mut completed = 0;
+                for index in 0..sources.len() {
+                    let Some(base) = (match sources {
+                        engine_native_memory::memory::RecordSources::Pointers(ptrs) => {
+                            Some(ptrs[index])
+                        }
+                        engine_native_memory::memory::RecordSources::Strided {
+                            base, stride, ..
+                        } => base.checked_add(index * stride),
+                    }) else {
+                        return completed;
+                    };
+                    self.calls.borrow_mut().push(base);
+                    let row = &mut destination[index * layout.stride()..(index + 1) * layout.stride()];
+                    for field in layout.fields() {
+                        let Some(address) = base.checked_add(field.source_offset) else {
+                            return completed;
+                        };
+                        let out = &mut row[field.destination_offset..field.destination_offset + field.len];
+                        if !out.is_empty() && !self.span(address, out) {
+                            return completed;
+                        }
+                        completed += 1;
+                    }
+                }
+                completed
             }
         }
         let bytes = flag_scopes();

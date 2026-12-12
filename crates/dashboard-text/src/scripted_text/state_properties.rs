@@ -1,8 +1,6 @@
 use super::*;
-use replay_data::rows::TableId;
 
 fn recorded<T: TableSchema>(frame: HourFrame<'_>, mask: u64) -> Result<Rowset<'_, T::Row>, String> {
-    crate::triggers::inputs::table(frame, T::ID);
     frame.complete::<T>(mask).map_err(|why| why.to_string())
 }
 
@@ -47,8 +45,6 @@ impl ScriptedText<'_> {
                 .slot(row.controller)
                 .ok_or("GetContinent: controller is unresolved")?
         };
-        crate::triggers::inputs::table(self.frame, TableId::CountryAppearance);
-        crate::triggers::inputs::table(self.frame, TableId::ReservedCountryNaming);
         let tag = content_reader_country_names::country_names::original_or_own_tag_in(
             &self.frame,
             controller,
@@ -61,17 +57,30 @@ impl ScriptedText<'_> {
         })
     }
 
+    fn best_victory_point_index(&self, members: &[u32]) -> Result<i32, String> {
+        const VICTORY_POINTS: u64 = mask::<ProvinceRow>(&["victory_points"]);
+        let provinces = recorded::<tables::Provinces>(self.frame, VICTORY_POINTS)?;
+        let mut best: Option<(usize, i32)> = None;
+        for (at, &province) in members.iter().enumerate() {
+            let points = keyed(&provinces, u128::from(province))?
+                .ok_or_else(|| format!("GetCapitalVictoryPointName: Provinces lacks province {province} of the state"))?
+                .victory_points;
+            if points > 0 && best.is_none_or(|(_, held)| points > held) {
+                best = Some((at, points));
+            }
+        }
+        Ok(best.map_or(-1, |(at, _)| i32::try_from(at).unwrap_or(i32::MAX)))
+    }
+
     pub(super) fn state_capital_victory_point_name(&self, id: u32) -> Result<String, String> {
         let row = keyed(&recorded::<tables::States>(self.frame, STATE)?, u128::from(id))?
             .ok_or_else(|| format!("GetCapitalVictoryPointName: States lacks state {id}"))?;
-        let index = row
-            .best_vp_index
-            .require("GetCapitalVictoryPointName: best vp index of states")?
-            .ok_or(
-                "GetCapitalVictoryPointName: cached index was not demanded or its capture failed",
-            )?;
         let world = self.world()?;
         let members = world.state_order(id).map_err(|why| why.to_string())?;
+        let index = match row.best_vp_index {
+            replay_data::rows::Recorded::Value(Some(index)) => index,
+            _ => self.best_victory_point_index(members)?,
+        };
         let province = members
             .get(index.max(0) as usize)
             .ok_or("GetCapitalVictoryPointName: cached province index is outside the state")?;
