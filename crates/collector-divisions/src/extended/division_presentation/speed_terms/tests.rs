@@ -203,7 +203,7 @@ fn deferred_unit_speed_entries_keep_owned_values_and_refusals() {
 }
 
 #[test]
-fn deferred_unit_speed_loan_forgets_dropped_unwound_and_invalidated_baselines() {
+fn recorder_oracle_deferred_unit_speed_loan_forgets_dropped_unwound_and_invalidated_baselines() {
     for complete in [false, true] {
         let mut loan = owned::Loan::take().unwrap();
         loan.epoch = Some(7);
@@ -245,6 +245,11 @@ fn deferred_unit_speed_loan_forgets_dropped_unwound_and_invalidated_baselines() 
     let carried = owned::Loan::take().unwrap();
     assert_eq!(carried.epoch, Some(12));
     drop(carried);
+    let mut returning = owned::Loan::take().unwrap();
+    returning.epoch = Some(13);
+    returning.before_store = Some(owned::forget);
+    returning.return_complete();
+    assert_eq!(owned::Loan::take().unwrap().epoch, None, "an invalidation while returning a loan wins");
 }
 
 #[test]

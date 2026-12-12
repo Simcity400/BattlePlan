@@ -1,31 +1,21 @@
 use super::*;
 use collector_workers::acquisition::lock_unpoisoned;
-use std::{
-    ops::{Deref, DerefMut},
-    sync::atomic::{AtomicU64, Ordering::Relaxed},
-};
+use std::ops::{Deref, DerefMut};
 
-struct Slot {
-    state: Mutex<State>,
-    generation: AtomicU64,
-}
 struct State {
     store: Option<Held>,
     latest: u64,
     spares: Vec<Held>,
 }
-static SLOT: Slot = Slot {
-    state: Mutex::new(State {
-        store: None,
-        latest: 0,
-        spares: Vec::new(),
-    }),
-    generation: AtomicU64::new(0),
-};
+static SLOT: Mutex<State> = Mutex::new(State {
+    store: None,
+    latest: 0,
+    spares: Vec::new(),
+});
 
 pub(super) fn forget() {
-    let mut state = lock_unpoisoned(&SLOT.state);
-    SLOT.generation.fetch_add(1, Relaxed);
+    let mut state = lock_unpoisoned(&SLOT);
+    state.latest += 1;
     if let Some(held) = &mut state.store {
         held.clear();
     }
@@ -37,10 +27,11 @@ pub(super) fn forget() {
 #[derive(Default)]
 pub(super) struct Loan {
     value: Held,
-    owner: Option<&'static Slot>,
+    owner: Option<&'static Mutex<State>>,
     complete: bool,
-    generation: u64,
     id: u64,
+    #[cfg(test)]
+    pub(super) before_store: Option<fn()>,
 }
 impl Loan {
     pub(super) fn take() -> Result<Self, &'static str> {
@@ -49,24 +40,24 @@ impl Loan {
         {
             return Err("unit speed preceding settlement unavailable");
         }
-        let (value, id, generation) = {
-            let mut state = lock_unpoisoned(&SLOT.state);
+        let (value, id) = {
+            let mut state = lock_unpoisoned(&SLOT);
             state.latest += 1;
             let id = state.latest;
-            let generation = SLOT.generation.load(Relaxed);
             let value = state
                 .store
                 .take()
                 .or_else(|| state.spares.pop())
                 .unwrap_or_default();
-            (value, id, generation)
+            (value, id)
         };
         Ok(Self {
             value,
             owner: Some(&SLOT),
             complete: false,
-            generation,
             id,
+            #[cfg(test)]
+            before_store: None,
         })
     }
     pub(super) fn return_complete(&mut self) {
@@ -100,12 +91,15 @@ impl Drop for Loan {
     fn drop(&mut self) {
         if let Some(owner) = self.owner.take() {
             let mut value = std::mem::take(&mut self.value);
-            let valid = self.complete && self.generation == owner.generation.load(Relaxed);
-            if !valid {
-                value.clear();
+            #[cfg(test)]
+            if let Some(before_store) = self.before_store {
+                before_store();
             }
-            let mut state = lock_unpoisoned(&owner.state);
+            let mut state = lock_unpoisoned(owner);
             if self.id == state.latest {
+                if !self.complete {
+                    value.clear();
+                }
                 state.store = Some(value);
                 let spares = std::mem::take(&mut state.spares);
                 drop(state);

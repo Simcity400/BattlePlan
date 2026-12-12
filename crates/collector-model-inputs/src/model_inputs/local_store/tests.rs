@@ -164,7 +164,7 @@ fn a_failed_walk_forgets_the_store() {
 }
 
 #[test]
-fn quiet_design_capture_skips_when_not_forced_and_replays_when_forced() {
+fn recorder_oracle_quiet_design_capture_skips_when_not_forced_and_replays_when_forced() {
     crate::local_subunit_changes::enable_equipment_for_tests();
     let mut world = world();
     let watches = Watches::enabled(16);
@@ -216,4 +216,10 @@ fn quiet_design_capture_skips_when_not_forced_and_replays_when_forced() {
     assert_eq!(dirty_reqs[dirty_rows[0].requirements.start].amount_raw, 100_000);
     assert_eq!(dirty_reqs[dirty_rows[1].requirements.start].amount_raw, 200_001);
     assert_eq!(dirty_reqs[dirty_rows[2].requirements.start].amount_raw, 350_000);
+
+    world.subunit(GLOBAL, 450_000);
+    drop(watches.notify(None, 4));
+    let (outcome, rows, reqs) = run(&world, &mut store, true);
+    assert_eq!(outcome, Outcome::Rows { len: 3 });
+    assert_eq!(reqs[rows[0].requirements.start].amount_raw, 450_000);
 }

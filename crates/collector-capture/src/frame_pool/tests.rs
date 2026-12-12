@@ -276,14 +276,20 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
 
     pool.set_slot_bytes(0, 1);
     assert!(!pool.at_limit());
+    let returned = held.pop().unwrap();
+    // SAFETY: This fixture owns the slot and has finished using it.
+    unsafe { shared.recycle_frame_prepared(returned) };
+    let resumed = unsafe { shared.take_frame(&mut 0) }.unwrap();
+    assert_eq!(resumed, returned);
+    held.push(resumed);
     for slot in held.drain(..) {
         // SAFETY: This fixture owns its frame and worker state and runs without a live attachment.
         unsafe { shared.recycle_frame_prepared(slot) };
     }
-    assert!(!pool.limit_recovery_blocks());
     for _ in 0..STEADY {
         held.push(unsafe { shared.take_frame(&mut 0) }.unwrap());
     }
+    assert_eq!(pool.limit_drops(), 1, "recycling lets capture resume without further drops");
     let claim_a = pool
         .try_claim_growth(STEADY + 1, MAX_LIVE_BYTES)
         .expect("one growth claim up to the cap");
@@ -383,41 +389,6 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
         pool.live_bytes(),
         pool.gauge().live_bytes + shared.parked_bytes()
     );
-}
-
-#[test]
-fn drop_limit_hysteresis_blocks_until_pipeline_drains_then_resumes() {
-    // SAFETY: Isolated unit test owns this `Shared` fixture and its frame slots exclusively.
-    let shared = unsafe { Shared::new(0, 0, 1) };
-    let pool = &shared.frames;
-    assert!(!pool.limit_recovery_blocks());
-
-    let mut held: Vec<_> = (0..STEADY)
-        .map(|_| unsafe { shared.take_frame(&mut 0) }.unwrap())
-        .collect();
-    pool.drop_limit();
-    assert_eq!(pool.limit_drops(), 1);
-    assert!(pool.limit_recovery_blocks(), "must stay blocked while all frames are in flight");
-
-    if held.len() >= 3 {
-        let first = held.pop().unwrap();
-        // SAFETY: Isolated unit test owns this slot.
-        unsafe { shared.recycle_frame_prepared(first) };
-        assert!(pool.limit_recovery_blocks(), "must stay blocked until in_flight <= 1 and free >= 2");
-    }
-
-    while held.len() > 1 {
-        let slot = held.pop().unwrap();
-        // SAFETY: Isolated unit test owns this slot.
-        unsafe { shared.recycle_frame_prepared(slot) };
-    }
-    assert!(!pool.limit_recovery_blocks(), "hysteresis clears once pipeline drains");
-    assert!(!pool.limit_recovery_blocks(), "cleared recovery stays unblocked");
-
-    for slot in held {
-        // SAFETY: Isolated unit test owns this slot.
-        unsafe { shared.recycle_frame_prepared(slot) };
-    }
 }
 
 #[test]

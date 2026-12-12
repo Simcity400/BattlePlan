@@ -335,7 +335,7 @@ pub fn capture_designs(
         next,
         ..
     } = &mut store.designs;
-    let held_globals = (eq_same && held_globals_range.start < held_globals_range.end).then(|| subunit_designs::HeldDesigns {
+    let held_globals = (quiet && !held_globals_range.is_empty()).then(|| subunit_designs::HeldDesigns {
         rows: &held_rows[held_globals_range.clone()],
         values: held_values,
         requirements: held_requirements,
