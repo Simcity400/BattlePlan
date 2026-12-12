@@ -1,6 +1,7 @@
 use crate::test_support::host_recording::{KINDS, Recording, Sum, busy, quick, record, record_with, sum_of, table, units};
 use super::{MapSide, mirror::Mirror, open};
 use crate::playhead_host::units::Units;
+use recording::{Clock, Wall};
 use crate::layers::{Carried, Settling, Dirty, Inputs, Layer, Num, View};
 use crate::playhead_host::mirror::{Cell as Read, Mirrors};
 use playhead::{
@@ -22,7 +23,7 @@ use std::{
         Arc, Mutex, mpsc,
         atomic::{AtomicU32, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[test]
@@ -891,13 +892,11 @@ fn a_table_whose_next_block_is_late_keeps_its_hour_from_being_exact_until_the_pl
     let end = BLOCK as i32 - 1;
     side.catch_up(end).unwrap();
     let asked = end + 7;
-    let until = Instant::now() + Duration::from_secs(30);
     while side.applied() != Some(asked) {
-        assert!(Instant::now() < until, "the playhead never stepped past the block end: applied {:?}", side.applied());
         let before = side.entry().playhead().step_state();
         side.frame_synced(asked).unwrap();
         if side.applied() != Some(asked) {
-            side.wait_step_after(before, asked).unwrap();
+            assert!(side.wait_step_after(before, asked).unwrap(), "the playhead never stepped past the block end: applied {:?}", side.applied());
         }
     }
     let mirror = side.parts().unwrap().0.get(table(0)).unwrap();
@@ -1721,13 +1720,9 @@ fn take_reset(entry: &super::Entry, consumer: &mut playhead::Consumer, head: i32
     }
 }
 
-fn origin() -> Instant {
-    Instant::now()
-}
-
 fn runs_from(entry: &super::Entry, hour: i32, held_by: &str) {
     assert_eq!(entry.playhead().holding(), None, "the clock is held at the seek by {held_by}");
-    let later = origin() + Duration::from_secs(10);
+    let later = Wall.now() + Duration::from_secs(10);
     assert!(entry.playhead().head(later) > hour, "the head stays at {hour}, held by {held_by}");
 }
 
@@ -2469,7 +2464,7 @@ fn an_exact_rebuild_decided_before_a_newer_seek_leaves_that_seek_in_place() {
         store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
     });
     let entry = open(units, hourly_steps()).unwrap();
-    let now = origin();
+    let now = Wall.now();
     entry.follow(4.75, false, 1.0, now, true);
     let decided = entry.playhead().epoch();
     entry.follow(8.0, true, 1.0, now, true);
