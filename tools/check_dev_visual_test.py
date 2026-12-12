@@ -47,20 +47,18 @@ class DevVisual(unittest.TestCase):
         kinds = [kind for kind, _, _ in drawing["sites"](source)]
         self.assertCountEqual(kinds, ["scene", "scene", "scene", "scene", "layout", "style", "egui", "egui", "menu"])
 
-    def test_existing_runtime_sites_do_not_grant_a_file_an_exemption(self):
+    def test_every_drawing_site_outside_a_leaf_primitive_or_separate_binary_fails(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             path = Path("crates/runtime/src/shell.rs")
             (root / path).parent.mkdir(parents=True)
             (root / path).write_text("ui.button(label);\nui.label(name);")
-            baseline = {path.as_posix(): {"ui.button(": 1}}
-            self.assertEqual(drawing["check"](root, [path], {"runtime"}, {}), [])
-            self.assertIn("remove the obsolete entry", drawing["check"](root, [path], {"runtime"}, baseline)[0])
-            error, = drawing["check"](root, [path], set(), baseline)
-            self.assertIn("shell.rs:2", error)
-            self.assertIn("move the drawing to a registered visual leaf", error)
-            self.assertEqual(drawing["check"](root, [path], set(), {}, {"runtime"}), [])
-            self.assertIn("separate binary; remove the obsolete entry", drawing["check"](root, [path], set(), baseline, {"runtime"})[0])
+            self.assertEqual(drawing["check"](root, [path], {"runtime"}), [])
+            first, second = drawing["check"](root, [path], set())
+            self.assertIn("shell.rs:1", first)
+            self.assertIn("shell.rs:2", second)
+            self.assertIn("move the drawing to a registered visual leaf", second)
+            self.assertEqual(drawing["check"](root, [path], set(), {"runtime"}), [])
 
     def test_a_drawing_primitive_is_exempt_only_while_it_reads_no_dataset_and_names_no_screen(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -75,9 +73,8 @@ class DevVisual(unittest.TestCase):
             titles = {"LIBRARY": "Library"}
             problems = drawing["primitive_problems"]
             self.assertEqual(problems(root, graph, set(), set(), titles, primitives, foundations), [])
-            self.assertEqual(drawing["check"](root, [path], set(), {}, set(), {"kit"}), [])
-            self.assertIn("drawing primitive; remove the obsolete entry",
-                          drawing["check"](root, [path], set(), {path.as_posix(): {"SceneBuilder.rect(": 1}}, set(), {"kit"})[0])
+            self.assertEqual(drawing["check"](root, [path], set(), set(), {"kit"}), [])
+            self.assertTrue(drawing["check"](root, [path], set()))
             graph["values"].add("dataset")
             self.assertIn("kit -> values -> dataset: a drawing primitive depends only on primitives and foundations",
                           "\n".join(problems(root, graph, set(), set(), titles, primitives, foundations)))

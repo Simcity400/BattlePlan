@@ -261,3 +261,86 @@ impl Default for Overlay {
         Self::from_theme(&tokens, &styles, false)
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExportPlates {
+    pub banner: egui::Color32,
+    pub banner_text: egui::Color32,
+    pub plate: egui::Color32,
+    pub plate_edge: egui::Color32,
+    pub text: egui::Color32,
+    pub cut: egui::Color32,
+    pub cut_text: egui::Color32,
+    pub card: egui::Color32,
+    pub card_dates: egui::Color32,
+    pub card_detail: egui::Color32,
+    pub banner_text_size: f32,
+    pub banner_pad_x: f32,
+    pub banner_pad_y: f32,
+    pub date_text_size: f32,
+    pub date_pad_x: f32,
+    pub date_pad_y: f32,
+    pub date_margin: f32,
+    pub date_below_banner: f32,
+    pub plate_radius: f32,
+    pub cut_text_size: f32,
+    pub cut_pad_x: f32,
+    pub cut_pad_y: f32,
+    pub cut_min_left: f32,
+    pub cut_bottom: f32,
+    pub card_width_ratio: f32,
+    pub card_min_width: f32,
+    pub card_heading_text_size: f32,
+    pub card_dates_text_size: f32,
+    pub card_detail_text_size: f32,
+    pub card_gap: f32,
+    pub card_min_top: f32,
+    pub card_min_left: f32,
+}
+
+impl ExportPlates {
+    pub fn from_theme(tokens: &Tokens, styles: &FamilyStyles) -> Self {
+        let c = &styles.chrome;
+        Self {
+            banner: colour(tokens, c.map_export_banner_tint),
+            banner_text: colour(tokens, c.map_export_banner_text_tint),
+            plate: colour(tokens, c.map_export_plate_tint),
+            plate_edge: colour(tokens, c.map_export_plate_edge_tint),
+            text: colour(tokens, c.map_export_text_tint),
+            cut: colour(tokens, c.map_export_cut_tint),
+            cut_text: colour(tokens, c.map_export_cut_text_tint),
+            card: colour(tokens, c.map_export_card_tint),
+            card_dates: colour(tokens, c.map_export_card_dates_tint),
+            card_detail: colour(tokens, c.map_export_card_detail_tint),
+            banner_text_size: c.map_export_banner_text_size,
+            banner_pad_x: c.map_export_banner_pad_x,
+            banner_pad_y: c.map_export_banner_pad_y,
+            date_text_size: c.map_export_date_text_size,
+            date_pad_x: c.map_export_date_pad_x,
+            date_pad_y: c.map_export_date_pad_y,
+            date_margin: c.map_export_date_margin,
+            date_below_banner: c.map_export_date_below_banner,
+            plate_radius: c.map_export_plate_radius,
+            cut_text_size: c.map_export_cut_text_size,
+            cut_pad_x: c.map_export_cut_pad_x,
+            cut_pad_y: c.map_export_cut_pad_y,
+            cut_min_left: c.map_export_cut_min_left,
+            cut_bottom: c.map_export_cut_bottom,
+            card_width_ratio: c.map_export_card_width_ratio,
+            card_min_width: c.map_export_card_min_width,
+            card_heading_text_size: c.map_export_card_heading_text_size,
+            card_dates_text_size: c.map_export_card_dates_text_size,
+            card_detail_text_size: c.map_export_card_detail_text_size,
+            card_gap: c.map_export_card_gap,
+            card_min_top: c.map_export_card_min_top,
+            card_min_left: c.map_export_card_min_left,
+        }
+    }
+}
+
+impl Default for ExportPlates {
+    fn default() -> Self {
+        let (tokens, styles) = standalone_look();
+        Self::from_theme(&tokens, &styles)
+    }
+}

@@ -10,6 +10,7 @@ pub mod device_shared;
 pub mod diagnostics_panel;
 pub mod display_refresh;
 pub mod errors;
+pub mod export_marks;
 pub mod frame_budget;
 pub mod frame_limit;
 pub mod frame_writer;

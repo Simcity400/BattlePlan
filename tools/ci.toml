@@ -123,7 +123,7 @@ name = "visual-drawing"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["crates/**/*.rs", "Cargo.toml", "crates/*/Cargo.toml", "tools/check-visual-drawing.py", "tools/check_support.py", "tools/dev_visual.py", "tools/visual-drawing-ratchet.json"]
+inputs = ["crates/**/*.rs", "Cargo.toml", "crates/*/Cargo.toml", "tools/check-visual-drawing.py", "tools/check_support.py", "tools/dev_visual.py"]
 command = ["{python}", "tools/check-visual-drawing.py"]
 
 [[job]]

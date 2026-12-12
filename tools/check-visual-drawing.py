@@ -1,8 +1,6 @@
 """Keep new desktop drawing in the editable dev-app packages (ADR 1416)."""
 
 import argparse
-from collections import Counter
-import json
 from pathlib import Path
 import re
 import shutil
@@ -14,7 +12,6 @@ from dev_visual import production_source, separate_crates, visual_crates, worksp
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BASELINE = "tools/visual-drawing-ratchet.json"
 PRIMITIVES = {
     "scene-style": "the tokens and family styles every mark is drawn from",
     "scene-marks": "the marks and the scene builder every leaf emits",
@@ -170,29 +167,16 @@ def primitive_problems(root, graph, visual, separate, titles, primitives=PRIMITI
     return problems
 
 
-def check(root, paths, visual, baseline, separate=frozenset(), primitives=frozenset()):
+def check(root, paths, visual, separate=frozenset(), primitives=frozenset()):
     problems = []
     for path in sorted(paths):
         if len(path.parts) < 3 or path.parts[0] != "crates" or not production_source(path):
             continue
-        name = path.as_posix()
-        owner = path.parts[1]
-        if owner in visual or owner in separate or owner in primitives:
-            if name in baseline:
-                kind = "registered visual crate" if owner in visual else "separate binary" if owner in separate else "drawing primitive"
-                problems.append(f"{name}: {kind}; remove the obsolete entry from {BASELINE}")
+        if path.parts[1] in visual or path.parts[1] in separate or path.parts[1] in primitives:
             continue
         text = (root / path).read_text(encoding="utf-8") if (root / path).is_file() else ""
-        found = sites(text) if SITE.search(text) else []
-        counts = Counter()
-        for kind, line, signal in found:
-            operation = "".join(signal.split())
-            counts[operation] += 1
-            if counts[operation] > baseline.get(name, {}).get(operation, 0):
-                problems.append(f"{name}:{line}: {kind} drawing {' '.join(signal.split())!r}; move the drawing to a registered visual leaf")
-        for operation, allowed in baseline.get(name, {}).items():
-            if counts[operation] < allowed:
-                problems.append(f"{name}: {counts[operation]} {operation!r} sites remain; lower {BASELINE} from {allowed}")
+        for kind, line, signal in sites(text) if SITE.search(text) else []:
+            problems.append(f"{path.as_posix()}:{line}: {kind} drawing {' '.join(signal.split())!r}; move the drawing to a registered visual leaf")
     return problems
 
 
@@ -201,15 +185,14 @@ def main():
     parser.add_argument("files", nargs="*", type=Path, help="repository source paths (default: the whole workspace)")
     args = parser.parse_args()
     visual = visual_crates(ROOT)
-    baseline = json.loads((ROOT / BASELINE).read_text(encoding="utf-8"))
-    paths = set(args.files) if args.files else set(candidates(ROOT)) | {Path(name) for name in baseline}
+    paths = set(args.files) if args.files else set(candidates(ROOT))
     separate = separate_crates(ROOT)
     graph, _ = workspace_graph(ROOT)
     errors = primitive_problems(ROOT, graph, visual, separate, screens(ROOT))
-    errors += check(ROOT, paths, visual, baseline, separate, set(PRIMITIVES))
+    errors += check(ROOT, paths, visual, separate, set(PRIMITIVES))
     if errors:
         sys.exit("\n".join(errors))
-    print(f"PASS: desktop drawing stays within the {len(visual)} registered visual crates, the {len(PRIMITIVES)} drawing primitives and the recorded sites.")
+    print(f"PASS: desktop drawing stays within the {len(visual)} registered visual crates, the {len(PRIMITIVES)} drawing primitives and the separate binaries.")
 
 
 if __name__ == "__main__":

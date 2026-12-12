@@ -98,3 +98,27 @@ fn hud_warning_pill_and_card_read_semantic_roles_and_stay_legible_over_land_and_
         }
     }
 }
+
+#[test]
+fn an_exported_frames_date_stamp_rests_below_its_unverified_banner() {
+    let look = viewer_runtime::export_marks::Look::default();
+    let size = [1920, 1080];
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    let ctx = egui::Context::default();
+    let fills = |unverified: Option<&str>| {
+        let marks = viewer_runtime::export_marks::Marks::Plates { look: &look, size, scale: 1.0, unverified, date: Some("01 September 1939 · 12:00"), cut: None };
+        let mut output = crate::export::paint(&ctx, egui::RawInput { screen_rect: Some(rect), ..Default::default() }, &marks);
+        output.textures_delta.clear();
+        let fill = |colour: Color32| output.shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::Shape::Rect(shape) if shape.fill == colour => Some(shape.rect),
+            _ => None,
+        });
+        (fill(look.banner), fill(look.plate).expect("the date stamp's plate is drawn"))
+    };
+    let (banner, stamp) = fills(Some("synthetic mod"));
+    let banner = banner.expect("the banner is drawn");
+    assert!(stamp.top() > banner.bottom(), "the stamp {stamp:?} clears the banner {banner:?}");
+    let (none, alone) = fills(None);
+    assert!(none.is_none());
+    assert!(alone.top() < banner.bottom(), "without a banner the stamp keeps its corner");
+}

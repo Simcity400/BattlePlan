@@ -120,7 +120,10 @@ pub fn render_banner(
         .ok_or_else(|| invalid("render a map before adding a banner"))?;
     let [width, height] = targets.size();
     let context = egui::Context::default();
-    let mut output = context.run_ui(
+    let look = viewer_runtime::export_marks::Look::default();
+    let marks = viewer_runtime::export_marks::Marks::Plates { look: &look, size: [width, height], scale: 1.0, unverified: Some(text), date: None, cut: None };
+    let mut output = viewer_runtime::export_marks::paint(
+        &context,
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -128,24 +131,7 @@ pub fn render_banner(
             )),
             ..Default::default()
         },
-        |ui| {
-            let painter = ui.painter();
-            let galley = painter.layout(
-                format!("UNVERIFIED CONTENT\n{text}"),
-                egui::FontId::proportional(16.0),
-                egui::Color32::BLACK,
-                (width as f32 - 24.0).max(1.0),
-            );
-            painter.rect_filled(
-                egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(width as f32, galley.size().y + 20.0),
-                ),
-                0.0,
-                egui::Color32::from_rgb(238, 173, 49),
-            );
-            painter.galley(egui::pos2(12.0, 10.0), galley, egui::Color32::BLACK);
-        },
+        &marks,
     );
     let jobs = context.tessellate(output.shapes, output.pixels_per_point);
     let screen = egui_wgpu::ScreenDescriptor {
