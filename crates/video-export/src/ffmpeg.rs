@@ -53,17 +53,20 @@ pub fn locate_in(explicit: Option<&Path>, search: Option<&OsStr>) -> io::Result<
 }
 
 pub fn probe(explicit: Option<&Path>) -> io::Result<FfmpegInfo> {
+    probe_controlled(explicit, &EncoderControl::new())
+}
+
+pub(crate) fn probe_controlled(explicit: Option<&Path>, control: &EncoderControl) -> io::Result<FfmpegInfo> {
     let path = locate(explicit)?;
-    let version_out = hidden_command(&path).arg("-version").output()?;
-    if !version_out.status.success() {
-        return Err(io::Error::other("FFmpeg did not answer -version"));
-    }
-    let version = String::from_utf8_lossy(&version_out.stdout).lines().next().unwrap_or("ffmpeg").trim().to_owned();
-    let enc_out = hidden_command(&path).args(["-hide_banner", "-encoders"]).output()?;
-    if !enc_out.status.success() {
-        return Err(io::Error::other("FFmpeg did not list its encoders"));
-    }
-    let text = String::from_utf8_lossy(&enc_out.stdout);
+    let query = |args: &[&str]| {
+        let mut command = hidden_command(&path);
+        command.args(args);
+        control.probe_output(command, std::time::Duration::from_secs(15))
+    };
+    let version_out = query(&["-version"])?;
+    let version = String::from_utf8_lossy(&version_out).lines().next().unwrap_or("ffmpeg").trim().to_owned();
+    let enc_out = query(&["-hide_banner", "-encoders"])?;
+    let text = String::from_utf8_lossy(&enc_out);
     let encoders: Vec<String> = PREFERRED_ENCODERS.iter().filter(|&&name| has_encoder(&text, name)).map(|&name| name.to_owned()).collect();
     let encoder = encoders.first().cloned().ok_or_else(|| {
         io::Error::other(format!("This FFmpeg build has no supported H.264 encoder ({})", PREFERRED_ENCODERS.join(", ")))

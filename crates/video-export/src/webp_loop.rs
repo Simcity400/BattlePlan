@@ -52,8 +52,14 @@ impl WebpLoop {
     }
 
     pub fn finish(self) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.finish_into(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub(crate) fn finish_into(self, output: &mut impl io::Write) -> io::Result<()> {
         let data = self.encoder.finalize(self.at_ms).map_err(webp_error)?;
-        Ok(data.to_vec())
+        output.write_all(&data)
     }
 }
 

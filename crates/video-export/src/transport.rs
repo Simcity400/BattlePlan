@@ -1,5 +1,5 @@
 use std::{
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
     sync::{
@@ -160,16 +160,89 @@ impl EncoderControl {
     }
 
     pub fn adopt(&self, killer: Arc<Killer>) -> io::Result<()> {
-        *self.inner.current.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&killer));
+        let mut current = self.inner.current.lock().unwrap_or_else(PoisonError::into_inner);
         if self.is_terminated() {
             killer.kill();
             return Err(cancelled());
         }
+        *current = Some(killer);
         Ok(())
     }
 
     pub fn release(&self) {
         self.inner.current.lock().unwrap_or_else(PoisonError::into_inner).take();
+    }
+
+    pub(crate) fn probe_output(&self, command: Command, timeout: std::time::Duration) -> io::Result<Vec<u8>> {
+        if self.is_terminated() {
+            return Err(cancelled());
+        }
+        let mut child = OwnedChild::spawn(command, ChildOptions { stdout: true, stderr_lines: None })?;
+        child.close_input();
+        let mut stdout = child.take_stdout().ok_or_else(|| io::Error::other("FFmpeg probe has no output pipe"))?;
+        self.adopt(child.killer())?;
+        let mut output = Vec::new();
+        let (read, exit, timed_out) = thread::scope(|scope| {
+            let killer = child.killer();
+            let (done, finished) = mpsc::channel::<()>();
+            let watchdog = scope.spawn(move || {
+                let timed_out = matches!(finished.recv_timeout(timeout), Err(mpsc::RecvTimeoutError::Timeout));
+                if timed_out {
+                    killer.kill();
+                }
+                timed_out
+            });
+            let read = stdout.read_to_end(&mut output);
+            let exit = if read.is_err() { child.kill_and_wait() } else { child.wait() };
+            drop(done);
+            (read, exit, watchdog.join().unwrap_or(false))
+        });
+        self.release();
+        if self.is_terminated() {
+            return Err(cancelled());
+        }
+        if timed_out {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "FFmpeg probe timed out"));
+        }
+        read?;
+        if !exit.success() {
+            return Err(io::Error::other(exit.describe("FFmpeg probe")));
+        }
+        Ok(output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn stalled_encoder_probes_stop_on_cancel_and_timeout() {
+        const STALL: &str = "BATTLEPLAN_TEST_STALL_PROBE";
+        if std::env::var_os(STALL).is_some() {
+            loop {
+                thread::park();
+            }
+        }
+        let stalled = || {
+            let mut command = hidden_command(&std::env::current_exe().unwrap());
+            command.args(["--exact", "transport::tests::stalled_encoder_probes_stop_on_cancel_and_timeout"]).env(STALL, "1");
+            command
+        };
+        let control = EncoderControl::new();
+        let error = control.probe_output(stalled(), Duration::ZERO).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(!control.is_terminated(), "a timeout permits trying another encoder");
+        thread::scope(|scope| {
+            let probe = scope.spawn(|| control.probe_output(stalled(), Duration::MAX));
+            while !probe.is_finished() && control.inner.current.lock().unwrap().is_none() {
+                thread::yield_now();
+            }
+            control.terminate();
+            assert_eq!(probe.join().unwrap().unwrap_err().kind(), io::ErrorKind::Interrupted);
+            assert!(control.inner.current.lock().unwrap().is_none());
+        });
     }
 }
 

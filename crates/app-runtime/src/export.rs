@@ -85,11 +85,7 @@ pub enum Media {
     Loop { schedule: ScheduleRequest, profile: ValidationProfile, seam: video_export::loops::Seam, encoding: LoopEncoding, limit: Option<f64> },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum LoopEncoding {
-    Gif { colours: u32 },
-    Webp { quality: f32, frame_bytes: Option<usize> },
-}
+pub use video_export::loops::Encoding as LoopEncoding;
 
 pub fn loop_encoding(config: &app_state::export::ExportConfig, plan: Option<video_export::size_plan::LoopPlan>) -> LoopEncoding {
     let quality = export_quality(config.quality);
@@ -931,25 +927,6 @@ fn drawn(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     }
 }
 
-fn encode_loop(frames: &[Vec<u8>], order: &[u32], size: [u32; 2], fps: u32, encoding: LoopEncoding) -> std::io::Result<Vec<u8>> {
-    match encoding {
-        LoopEncoding::Gif { colours } => {
-            let mut gif = video_export::gif_loop::GifLoop::new(Vec::new(), size, fps, colours, colours > video_export::size_plan::SMALLEST_PALETTE)?;
-            for &at in order {
-                gif.push_rgba(&frames[at as usize])?;
-            }
-            gif.finish()
-        }
-        LoopEncoding::Webp { quality, frame_bytes } => {
-            let mut webp = video_export::webp_loop::WebpLoop::new(size, fps, quality, frame_bytes)?;
-            for &at in order {
-                webp.push_rgba(&frames[at as usize])?;
-            }
-            webp.finish()
-        }
-    }
-}
-
 pub fn gif_over(limit_mb: f64, size: [u32; 2]) -> String {
     format!("This loop is over {} as a GIF at {} × {}", app_state::export::megabytes_label(limit_mb), size[0], size[1])
 }
@@ -959,40 +936,58 @@ pub fn webp_over(limit_mb: f64, size: [u32; 2]) -> String {
 }
 
 fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, encoding, fps, limit): (video_export::loops::Seam, LoopEncoding, u32, Option<f64>), frames: u32, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
-    let stage = MediaStage::create(run.published, &run.recipe.inputs.destination).map_err(Stopped::failed)?;
-    let mut held: Vec<Vec<u8>> = Vec::new();
+    use std::fs::{File, OpenOptions};
+    use std::io::{BufWriter, Read, Write};
+    use video_export::loops::{Encoder, Seam, indices};
+
+    let config = &run.recipe.inputs.job.config;
+    let total = app_base::export_plan::loop_frames(plan.summary().schedule.total_frames, config.seam);
+    let total = u32::try_from(total).map_err(|_| Stopped::failed("The loop has too many frames for the encoder"))?;
+    let size = run.recipe.size;
+    let destination = &run.recipe.inputs.destination;
+    let fail = |error: std::io::Error| run.control.stopped(format!("{} could not be encoded: {error}", destination.display()));
+    let stage = MediaStage::create(run.published, destination).map_err(Stopped::failed)?;
+    let scratch = (seam == Seam::PingPong || limit.is_some()).then(|| MediaStage::create(run.published, destination)).transpose().map_err(Stopped::failed)?;
+    let mut source = scratch.as_ref().map(|stage| OpenOptions::new().read(true).write(true).open(stage.path())).transpose().map_err(fail)?;
+    let open = |size, encoding| Encoder::new(BufWriter::new(File::create(stage.path())?), size, fps, encoding);
+    let mut writer = open(size, encoding).map_err(fail)?;
     let mut through = run.recipe.inputs.job.config.from;
+    let mut drawn = 0;
     let mut cursor = plan.video_cursor(run.work).map_err(|error| Stopped::failed(error.to_string()))?;
     while let Some(frame) = cursor.next_if_active(&run.control.stop).map_err(|error| Stopped::failed(error.to_string()))? {
         painter.settle(&frame, &run.text, &run.device.queue, run.control, watch)?;
         let pixels = rgba(painter, run.device, frame.key, run.control, watch)?;
         watch.accepted(&frame.key, &pixels);
         run.control.check()?;
-        held.push(pixels);
+        if let Some(source) = &mut source {
+            source.write_all(&pixels).map_err(fail)?;
+        }
+        writer.push_rgba(&pixels, &run.control.stop).map_err(fail)?;
+        drawn += 1;
         through = hour_of(&frame);
-        watch.progress(Progress { frame: u32::try_from(held.len()).unwrap_or(u32::MAX), frames, hour: through, phase: Phase::Rendering });
+        watch.progress(Progress { frame: drawn, frames, hour: through, phase: Phase::Rendering });
     }
     run.control.check()?;
-    let total = match seam {
-        video_export::loops::Seam::StartEqualsEnd => held.len(),
-        video_export::loops::Seam::PingPong => (2 * held.len()).saturating_sub(2).max(held.len()),
-    } as u32;
-    let order = video_export::loops::order(total, seam);
+    if drawn != frames || drawn == 0 {
+        return Err(Stopped::failed(format!("The loop rendered {drawn} of {frames} frames")));
+    }
     watch.at(Stage::Encode, u64::from(total));
     watch.progress(Progress { frame: frames, frames, hour: through, phase: Phase::Finalising });
-    let fail = |error: std::io::Error| Stopped::failed(error.to_string());
-    let mut size = run.recipe.size;
-    let mut bytes = encode_loop(&held, &order, size, fps, encoding).map_err(fail)?;
-    if let Some(limit) = limit.filter(|limit| bytes.len() as f64 > limit * video_export::size_plan::MB) {
-        let over = bytes.len() as f64;
+    if let Some(source) = &mut source {
+        writer.replay(source, size, indices(total, seam).skip(drawn as usize), &run.control.stop).map_err(fail)?;
+    }
+    let mut bytes = writer.finish(&run.control.stop).map_err(fail)?;
+    if let Some(limit) = limit.filter(|limit| bytes as f64 > limit * video_export::size_plan::MB) {
+        run.control.check()?;
+        let over = bytes as f64;
         let retried = match encoding {
             LoopEncoding::Webp { quality, frame_bytes } => {
-                let budget = frame_bytes.unwrap_or(bytes.len() / order.len().max(1));
+                let budget = frame_bytes.unwrap_or((bytes / u64::from(total)) as usize);
                 let lower = (budget as f64 * limit * video_export::size_plan::MB * video_export::size_plan::HEADROOM / over) as usize;
                 Some((size, LoopEncoding::Webp { quality, frame_bytes: Some(lower.max(1)) }))
             }
             LoopEncoding::Gif { colours } => {
-                let sizes = run.recipe.inputs.job.config.shape.loop_sizes();
+                let sizes = config.shape.loop_sizes();
                 let smaller = sizes.iter().rev().copied().find(|candidate| candidate[0] < size[0] && candidate[1] < size[1]);
                 match smaller {
                     Some(smaller) => Some((smaller, encoding)),
@@ -1005,23 +1000,26 @@ fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, encodin
             LoopEncoding::Webp { .. } => webp_over(limit, size),
         };
         let Some((next_size, next)) = retried else { return Err(run.control.stopped(missed(size))) };
-        if next_size != size {
-            held = held.iter().map(|frame| video_export::loops::shrink(frame, size, next_size)).collect();
-            size = next_size;
-        }
-        bytes = encode_loop(&held, &order, size, fps, next).map_err(fail)?;
-        if bytes.len() as f64 > limit * video_export::size_plan::MB {
-            return Err(run.control.stopped(missed(size)));
+        let source = source.as_mut().ok_or_else(|| Stopped::failed("The loop's frames are unavailable for the retry"))?;
+        let mut retry = open(next_size, next).map_err(fail)?;
+        retry.replay(source, size, indices(total, seam), &run.control.stop).map_err(fail)?;
+        bytes = retry.finish(&run.control.stop).map_err(fail)?;
+        if bytes as f64 > limit * video_export::size_plan::MB {
+            return Err(run.control.stopped(missed(next_size)));
         }
     }
-    std::fs::write(stage.path(), &bytes).map_err(|error| Stopped::failed(format!("{} could not be written: {error}", stage.path().display())))?;
+    drop(source);
+    drop(scratch);
     let magic: &[u8] = match encoding {
         LoopEncoding::Gif { .. } => b"GIF89a",
         LoopEncoding::Webp { .. } => b"RIFF",
     };
     let published = stage.publish(run.published, run.recipe.inputs.overwrite, &run.control.stop, |path| {
-        let read = std::fs::read(path).map_err(|error| format!("{} could not be read back: {error}", path.display()))?;
-        if read.starts_with(magic) && read.len() == bytes.len() { Ok(()) } else { Err(format!("{} did not read back as the loop that was written", path.display())) }
+        let unreadable = |error| format!("{} could not be read back: {error}", path.display());
+        let mut file = File::open(path).map_err(unreadable)?;
+        let mut header = [0; 6];
+        file.read_exact(&mut header).map_err(unreadable)?;
+        if header.starts_with(magic) && file.metadata().map_err(unreadable)?.len() == bytes { Ok(()) } else { Err(format!("{} did not read back as the loop that was written", path.display())) }
     }).map_err(|why| run.control.stopped(why))?;
     Ok(Finished { path: published.path, frames: u64::from(total), samples: None, warnings: published.warning.into_iter().collect(), backend: None })
 }

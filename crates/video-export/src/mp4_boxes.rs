@@ -178,6 +178,10 @@ pub fn read_sample_tables(path: &Path) -> io::Result<MediaTables> {
     let len = file.metadata()?.len();
     let mut walker = Walker { inner: BufReader::with_capacity(64 * 1024, file) };
     let boxes = top_boxes(&mut walker, len)?;
+    if boxes.iter().any(|b| &b.kind == b"moof") {
+        return Err(invalid("fragmented MP4 is unsupported for export"));
+    }
+    let mut chunks = Vec::new();
     let moov = boxes.iter().position(|b| &b.kind == b"moov");
     let mdat = boxes.iter().position(|b| &b.kind == b"mdat");
     let mut tables = MediaTables { moov_before_mdat: matches!((moov, mdat), (Some(m), Some(d)) if m < d), ..MediaTables::default() };
@@ -192,7 +196,7 @@ pub fn read_sample_tables(path: &Path) -> io::Result<MediaTables> {
                     tables.movie_duration = duration;
                 }
                 b"trak" => {
-                    let track = read_track(w, child)?;
+                    let track = read_track(w, child, &mut chunks)?;
                     let slot = match &track.handler {
                         b"vide" => &mut tables.video,
                         b"soun" => &mut tables.audio,
@@ -208,6 +212,7 @@ pub fn read_sample_tables(path: &Path) -> io::Result<MediaTables> {
             Ok(())
         })?;
     }
+    check_chunk_ranges(&mut walker, &boxes, &mut chunks)?;
     tables.boxes = boxes;
     Ok(tables)
 }
@@ -227,9 +232,11 @@ fn read_time_header<R: Read + Seek>(w: &mut Walker<R>, header: BoxHeader) -> io:
     }
 }
 
-fn read_track<R: Read + Seek>(w: &mut Walker<R>, trak: BoxHeader) -> io::Result<TrackTable> {
+fn read_track<R: Read + Seek>(w: &mut Walker<R>, trak: BoxHeader, chunks: &mut Vec<Chunk>) -> io::Result<TrackTable> {
     let mut track = TrackTable::default();
     let mut stsz = None;
+    let mut stsc = None;
+    let mut offsets = None;
     let mut stts = false;
     w.children(trak.body, trak.end, |w, child| match &child.kind {
         b"edts" => w.children(child.body, child.end, |w, edit| {
@@ -268,6 +275,16 @@ fn read_track<R: Read + Seek>(w: &mut Walker<R>, trak: BoxHeader) -> io::Result<
                             }
                             stsz = Some(read_sample_sizes(w, table)?);
                         }
+                        b"stsc" => {
+                            if stsc.replace(table).is_some() {
+                                return Err(invalid("the track has more than one sample-to-chunk table"));
+                            }
+                        }
+                        b"stco" | b"co64" => {
+                            if offsets.replace(table).is_some() {
+                                return Err(invalid("the track has more than one chunk offset table"));
+                            }
+                        }
                         _ => {}
                     }
                     Ok(())
@@ -284,7 +301,8 @@ fn read_track<R: Read + Seek>(w: &mut Walker<R>, trak: BoxHeader) -> io::Result<
     if !stts {
         return Err(invalid(format!("the {label} track has no time-to-sample table")));
     }
-    track.sample_count = stsz.ok_or_else(|| invalid(format!("the {label} track has no sample size table")))?;
+    let sizes = stsz.ok_or_else(|| invalid(format!("the {label} track has no sample size table")))?;
+    track.sample_count = sizes.count;
     if track.sample_count != track.timed_samples {
         return Err(invalid(format!(
             "the {label} track's sample size table counts {} samples but its timing table counts {}",
@@ -293,6 +311,11 @@ fn read_track<R: Read + Seek>(w: &mut Walker<R>, trak: BoxHeader) -> io::Result<
     }
     if track.timescale == 0 {
         return Err(invalid(format!("the {label} track has no timescale")));
+    }
+    if track.sample_count != 0 {
+        let mapping = stsc.ok_or_else(|| invalid(format!("the {label} track has no sample-to-chunk table")))?;
+        let offsets = offsets.ok_or_else(|| invalid(format!("the {label} track has no chunk offset table")))?;
+        read_chunks(w, mapping, offsets, sizes, chunks)?;
     }
     Ok(track)
 }
@@ -349,26 +372,143 @@ fn read_time_to_sample<R: Read + Seek>(w: &mut Walker<R>, header: BoxHeader, tra
     Ok(())
 }
 
-fn read_sample_sizes<R: Read + Seek>(w: &mut Walker<R>, header: BoxHeader) -> io::Result<u64> {
+struct SampleSizes {
+    count: u64,
+    data: u64,
+    uniform: u32,
+    bits: u8,
+}
+
+fn read_sample_sizes<R: Read + Seek>(w: &mut Walker<R>, header: BoxHeader) -> io::Result<SampleSizes> {
     w.require(header, header.body, 12)?;
     w.at(header.body + 4)?;
-    if &header.kind == b"stz2" {
+    let (uniform, bits) = if &header.kind == b"stz2" {
         let field = w.bytes::<4>()?[3];
-        let count = u64::from(w.u32()?);
         if !matches!(field, 4 | 8 | 16) {
             return Err(invalid(format!("stz2 field size {field} is not 4, 8 or 16 bits")));
         }
-        let bytes = count.checked_mul(u64::from(field)).ok_or_else(|| invalid("stz2 size overflows"))?.div_ceil(8);
-        w.require(header, header.body + 12, bytes)?;
-        Ok(count)
+        (0, field)
     } else {
-        let uniform = w.u32()?;
-        let count = u64::from(w.u32()?);
-        if uniform == 0 {
-            w.require(header, header.body + 12, count.checked_mul(4).ok_or_else(|| invalid("stsz size overflows"))?)?;
-        }
-        Ok(count)
+        (w.u32()?, 32)
+    };
+    let count = u64::from(w.u32()?);
+    let data = header.body + 12;
+    if uniform == 0 {
+        w.require(header, data, (count * u64::from(bits)).div_ceil(8))?;
     }
+    Ok(SampleSizes { count, data, uniform, bits })
+}
+
+struct Chunk {
+    start: u64,
+    end: u64,
+    run_samples: u32,
+}
+
+fn table_count<R: Read + Seek>(w: &mut Walker<R>, table: BoxHeader, entry_bytes: u64) -> io::Result<u32> {
+    w.require(table, table.body, 8)?;
+    w.at(table.body + 4)?;
+    let count = w.u32()?;
+    w.require(table, table.body + 8, u64::from(count) * entry_bytes)?;
+    Ok(count)
+}
+
+fn read_chunks<R: Read + Seek>(
+    w: &mut Walker<R>,
+    mapping: BoxHeader,
+    offsets: BoxHeader,
+    sizes: SampleSizes,
+    chunks: &mut Vec<Chunk>,
+) -> io::Result<()> {
+    let wide = &offsets.kind == b"co64";
+    let count = table_count(w, offsets, if wide { 8 } else { 4 })?;
+    if count == 0 || u64::from(count) > sizes.count {
+        return Err(invalid("invalid number of chunks for the track's samples"));
+    }
+    let base = chunks.len();
+    for _ in 0..count {
+        let start = if wide { w.u64()? } else { u64::from(w.u32()?) };
+        chunks.push(Chunk { start, end: start, run_samples: 0 });
+    }
+    let track = &mut chunks[base..];
+    let mut previous = 0;
+    for _ in 0..table_count(w, mapping, 12)? {
+        let first = w.u32()?;
+        let samples = w.u32()?;
+        let description = w.u32()?;
+        if first <= previous || first > count || samples == 0 {
+            return Err(invalid("invalid sample-to-chunk run"));
+        }
+        if description != 1 {
+            return Err(invalid("chunk refers to an unsupported sample description"));
+        }
+        track[(first - 1) as usize].run_samples = samples;
+        previous = first;
+    }
+    if track[0].run_samples == 0 {
+        return Err(invalid("sample-to-chunk table does not cover the first chunk"));
+    }
+
+    w.at(sizes.data)?;
+    let mut per_chunk = 0;
+    let mut sample = 0;
+    let mut packed = 0;
+    for chunk in track {
+        if chunk.run_samples != 0 {
+            per_chunk = u64::from(chunk.run_samples);
+        }
+        let next = sample + per_chunk;
+        if next > sizes.count {
+            return Err(invalid("chunks refer to more samples than the sample size table holds"));
+        }
+        let mut bytes = per_chunk * u64::from(sizes.uniform);
+        if sizes.uniform == 0 {
+            for index in sample..next {
+                let size = match sizes.bits {
+                    4 if index % 2 == 0 => {
+                        packed = w.u8()?;
+                        u32::from(packed >> 4)
+                    }
+                    4 => u32::from(packed & 15),
+                    8 => u32::from(w.u8()?),
+                    16 => u32::from(w.u16()?),
+                    _ => w.u32()?,
+                };
+                if size == 0 {
+                    return Err(invalid("the track contains an empty sample"));
+                }
+                bytes += u64::from(size);
+            }
+        }
+        chunk.end = chunk.start.checked_add(bytes).ok_or_else(|| invalid("chunk offset overflows"))?;
+        sample = next;
+    }
+    if sample != sizes.count {
+        return Err(invalid("the track has samples outside its chunks"));
+    }
+    Ok(())
+}
+
+fn check_chunk_ranges<R: Read + Seek>(w: &mut Walker<R>, boxes: &[TopBox], chunks: &mut [Chunk]) -> io::Result<()> {
+    chunks.sort_unstable_by_key(|chunk| chunk.start);
+    let mut media = boxes.iter().filter(|b| &b.kind == b"mdat");
+    let mut payload = 0..0;
+    let mut previous_end = 0;
+    for chunk in chunks {
+        if chunk.start < previous_end {
+            return Err(invalid("MP4 media chunks overlap"));
+        }
+        while chunk.start >= payload.end {
+            let mdat = media.next().ok_or_else(|| invalid("chunk offset is outside the MP4 media data"))?;
+            let header = w.header(mdat.offset, mdat.offset + mdat.size)?.ok_or_else(|| invalid("missing mdat header"))?;
+            payload = header.body..header.end;
+        }
+        if chunk.start < payload.start || chunk.end > payload.end {
+            return Err(invalid("chunk runs outside the MP4 media data"));
+        }
+        previous_end = chunk.end;
+    }
+    Ok(())
 }
 
 fn read_sample_description<R: Read + Seek>(w: &mut Walker<R>, header: BoxHeader, track: &mut TrackTable) -> io::Result<()> {
@@ -904,7 +1044,14 @@ mod tests {
 
     fn movie(clip: &Clip, fast: bool) -> Vec<u8> {
         let ftyp = make_box(b"ftyp", b"isom\x00\x00\x02\x00isom");
-        let mdat = make_box(b"mdat", &[1, 2, 3, 4]);
+        let video_bytes = clip.sizes_listed * 100;
+        let audio_bytes = clip.audio.map_or(0, |(frames, ..)| frames * 9);
+        let mdat = make_box(b"mdat", &vec![1; (video_bytes + audio_bytes) as usize]);
+        let first_byte = ftyp.len() as u32 + 8;
+        let stsc = |count: u32| {
+            full(b"stsc", 0, &[1u32.to_be_bytes(), 1u32.to_be_bytes(), count.to_be_bytes(), 1u32.to_be_bytes()].concat())
+        };
+        let stco = full(b"stco", 0, &[1u32.to_be_bytes(), first_byte.to_be_bytes()].concat());
         let mut mvhd = vec![0u8; 96];
         mvhd[8..12].copy_from_slice(&1000u32.to_be_bytes());
         mvhd[12..16].copy_from_slice(&1000u32.to_be_bytes());
@@ -938,7 +1085,7 @@ mod tests {
         let colr = make_box(b"colr", &[&b"nclx"[..], &1u16.to_be_bytes(), &1u16.to_be_bytes(), &1u16.to_be_bytes(), &[0]].concat());
         let avc1 = make_box(b"avc1", &[&visual[..], &avcc, &colr].concat());
         let stsd = full(b"stsd", 0, &[&1u32.to_be_bytes()[..], &avc1].concat());
-        let stbl = make_box(b"stbl", &[stsd, stts(&[(clip.frames, clip.delta)]), stsz(clip.sizes_listed)].concat());
+        let stbl = make_box(b"stbl", &[stsd, stts(&[(clip.frames, clip.delta)]), stsz(clip.sizes_listed), stsc(clip.frames), stco].concat());
         let video = make_box(
             b"trak",
             &make_box(b"mdia", &[mdhd(clip.timescale, clip.frames * clip.delta), hdlr(b"vide"), make_box(b"minf", &stbl)].concat()),
@@ -950,7 +1097,9 @@ mod tests {
             sound[24..28].copy_from_slice(&(44_100u32 << 16).to_be_bytes());
             let stsd = full(b"stsd", 0, &[&1u32.to_be_bytes()[..], &make_box(b"mp4a", &sound)].concat());
             let stz2 = full(b"stz2", 0, &[&[0, 0, 0, 8][..], &frames.to_be_bytes(), &vec![9u8; frames as usize]].concat());
-            let stbl = make_box(b"stbl", &[stsd, stts(&[(frames, 1024)]), stz2].concat());
+            let audio_start = u64::from(first_byte + video_bytes);
+            let co64 = full(b"co64", 0, &[&1u32.to_be_bytes()[..], &audio_start.to_be_bytes()].concat());
+            let stbl = make_box(b"stbl", &[stsd, stts(&[(frames, 1024)]), stz2, stsc(frames), co64].concat());
             let elst = full(b"elst", 0, &[&1u32.to_be_bytes()[..], &presented.to_be_bytes(), &priming.to_be_bytes(), &0x0001_0000u32.to_be_bytes()].concat());
             tracks.extend(make_box(
                 b"trak",
@@ -961,8 +1110,14 @@ mod tests {
                 .concat(),
             ));
         }
-        let moov = make_box(b"moov", &[full(b"mvhd", 0, &mvhd), tracks].concat());
-        if fast { [ftyp, moov, mdat].concat() } else { [ftyp, mdat, moov].concat() }
+        let mut moov = make_box(b"moov", &[full(b"mvhd", 0, &mvhd), tracks].concat());
+        if fast {
+            let shift = moov.len() as u64;
+            patch_chunk_offsets(&mut moov, ftyp.len() as u64, (ftyp.len() + mdat.len()) as u64, shift).unwrap();
+            [ftyp, moov, mdat].concat()
+        } else {
+            [ftyp, mdat, moov].concat()
+        }
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -993,6 +1148,45 @@ mod tests {
         assert!(verify_media(&path, &expect(29, Some(44_100))).unwrap_err().contains("holds 30 video frames; 29"));
         assert!(verify_media(&path, &expect(30, None)).unwrap_err().contains("audio track that was not asked for"));
         assert!(verify_media(&path, &expect(30, Some(40_000))).unwrap_err().contains("presents 44100 sample frames; 40000"));
+
+        let valid = movie(&good, true);
+        let body = |kind: &[u8; 4]| valid.windows(4).position(|word| word == kind).unwrap() + 4;
+        let mut accepted = Vec::new();
+        let mut reject = |case, bytes: &[u8]| {
+            fs::write(&path, bytes).unwrap();
+            if verify_media(&path, &expect(30, Some(44_100))).is_ok() {
+                accepted.push(case);
+            }
+        };
+        for kind in [b"stsc", b"stco", b"co64"] {
+            let mut missing = valid.clone();
+            missing[body(kind) - 4..body(kind)].copy_from_slice(b"free");
+            reject(std::str::from_utf8(kind).unwrap(), &missing);
+        }
+        let mut short = valid.clone();
+        let media = body(b"mdat");
+        short.truncate(media + 4);
+        short[media - 8..media - 4].copy_from_slice(&12u32.to_be_bytes());
+        reject("short media payload", &short);
+        let mut wrong_offset = valid.clone();
+        wrong_offset[body(b"stco") + 8..body(b"stco") + 12].copy_from_slice(&(media as u32 - 1).to_be_bytes());
+        reject("chunk starts inside header", &wrong_offset);
+        let mut wrong_count = valid.clone();
+        wrong_count[body(b"stsc") + 12..body(b"stsc") + 16].copy_from_slice(&29u32.to_be_bytes());
+        reject("unmapped sample", &wrong_count);
+        let mut overflow = valid.clone();
+        overflow[body(b"co64") + 8..body(b"co64") + 16].copy_from_slice(&u64::MAX.to_be_bytes());
+        reject("chunk offset overflows", &overflow);
+        let mut overlap = valid.clone();
+        overlap[body(b"co64") + 8..body(b"co64") + 16].copy_from_slice(&(media as u64).to_be_bytes());
+        reject("audio overlaps video", &overlap);
+        let mut truncated = valid.clone();
+        truncated[body(b"stco") + 4..body(b"stco") + 8].copy_from_slice(&u32::MAX.to_be_bytes());
+        reject("truncated chunk table", &truncated);
+        let mut fragmented = valid.clone();
+        fragmented.extend(make_box(b"moof", &[]));
+        reject("unverified movie fragments", &fragmented);
+        assert!(accepted.is_empty(), "invalid chunks passed verification: {accepted:?}");
 
         fs::write(&path, movie(&good, false)).unwrap();
         assert!(verify_media(&path, &expect(30, Some(44_100))).unwrap_err().contains("not fast-start"));

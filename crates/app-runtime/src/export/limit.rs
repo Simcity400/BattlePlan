@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use app_base::export_plan::{self, Estimate, Need};
 use app_state::export::{Output, Phase, Progress};
+use video_export::loops::{Encoder, Encoding};
 use video_export::size_plan::{self, MB};
 use video_export::{mp4_boxes, EncodeRequest, Rate, VideoConfig, VideoSink};
 
@@ -83,7 +84,7 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
     let pixels = f64::from(size[0]) * f64::from(size[1]);
     let (mut h264_bits, mut webp_bits, mut gif_bits, mut pixel_frames) = (0.0, 0.0, 0.0, 0.0);
     let mut sink: Option<Box<dyn VideoSink>> = None;
-    let mut held: Vec<Vec<u8>> = Vec::new();
+    let mut loop_sample = None;
     let mut cursor = frame_plan.video_cursor(run.work).map_err(|error| Stopped::failed(error.to_string()))?;
     let wanted: u64 = samples.iter().map(|window| window.end - window.start).sum();
     let mut drawn = 0u64;
@@ -95,7 +96,19 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
         let Some(window) = samples.iter().find(|window| window.contains(&index)) else { continue };
         painter.settle(&frame, &run.text, &run.device.queue, run.control, watch)?;
         if looped {
-            held.push(rgba(&mut painter, run.device, frame.key, run.control, watch)?);
+            let pixels = rgba(&mut painter, run.device, frame.key, run.control, watch)?;
+            let (webp, gif) = match &mut loop_sample {
+                Some(writers) => writers,
+                None => {
+                    let quality = export_plan::quality(config.quality);
+                    let webp = Encoding::Webp { quality: video_export::webp_loop::quality(quality), frame_bytes: None };
+                    let gif = Encoding::Gif { colours: size_plan::palette(quality) };
+                    let open = |encoding| Encoder::new(std::io::sink(), size, fps, encoding).map_err(fail);
+                    loop_sample.insert((open(webp)?, open(gif)?))
+                }
+            };
+            webp.push_rgba(&pixels, &run.control.stop).map_err(fail)?;
+            gif.push_rgba(&pixels, &run.control.stop).map_err(fail)?;
         } else {
             painter.draw(run.device, frame.key, None).map_err(Stopped::failed)?;
             let texture = painter.target().texture().clone();
@@ -119,14 +132,9 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
                 h264_bits += stream_bytes(&finished.path).map_err(fail)? as f64 * 8.0;
                 video_export::remove_stage(&finished.path);
             }
-            if looped {
-                let order: Vec<u32> = (0..held.len() as u32).collect();
-                let quality = export_plan::quality(config.quality);
-                let webp = super::encode_loop(&held, &order, size, fps, super::LoopEncoding::Webp { quality: video_export::webp_loop::quality(quality), frame_bytes: None }).map_err(fail)?;
-                let gif = super::encode_loop(&held, &order, size, fps, super::LoopEncoding::Gif { colours: size_plan::palette(quality) }).map_err(fail)?;
-                webp_bits += webp.len() as f64 * 8.0;
-                gif_bits += gif.len() as f64 * 8.0;
-                held.clear();
+            if let Some((webp, gif)) = loop_sample.take() {
+                webp_bits += webp.finish(&run.control.stop).map_err(fail)? as f64 * 8.0;
+                gif_bits += gif.finish(&run.control.stop).map_err(fail)? as f64 * 8.0;
             }
         }
     }

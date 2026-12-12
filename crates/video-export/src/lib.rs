@@ -387,7 +387,7 @@ pub fn probe_encoders(request: &EncodeRequest, probe_stage: &Path, control: &Enc
 }
 
 fn probe_ffmpeg(request: &EncodeRequest, probe_stage: &Path, control: &EncoderControl) -> io::Result<Selection> {
-    let info = ffmpeg::probe(request.video.ffmpeg_path.as_deref())?;
+    let info = ffmpeg::probe_controlled(request.video.ffmpeg_path.as_deref(), control)?;
     if request.audio.is_some() && !info.has_aac {
         return Err(io::Error::other(ffmpeg::MISSING_AAC));
     }
@@ -452,7 +452,7 @@ pub fn open_selected(request: &EncodeRequest, selection: &Selection, stage: &Pat
             let (info, encoder) = match &selection.ffmpeg {
                 Some((info, encoder)) => (info.clone(), encoder.clone()),
                 None => {
-                    let info = ffmpeg::probe(request.video.ffmpeg_path.as_deref())?;
+                    let info = ffmpeg::probe_controlled(request.video.ffmpeg_path.as_deref(), control)?;
                     let encoder = info.encoders.iter().find(|encoder| request.video.takes(encoder)).cloned().ok_or_else(|| io::Error::other(NO_SOFTWARE))?;
                     (info, encoder)
                 }
