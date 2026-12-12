@@ -43,6 +43,8 @@ pub trait TextMeasure {
     }
 }
 
+pub const NOT_RECORDED: &str = "Not Recorded";
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Unrecorded {
     Name,
@@ -80,6 +82,26 @@ impl Unrecorded {
             Self::Text => "text not recorded",
         }
     }
+
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Name => "This recording does not hold the name the game shows here",
+            Self::Adjective => "This recording does not hold the adjective the game shows here",
+            Self::Value => "This recording does not hold the value the game shows here",
+            Self::Text => "This recording does not hold the text the game shows here",
+        }
+    }
+
+    pub fn starting(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| text.starts_with(kind.token()))
+    }
+
+    pub fn starting_chars(text: &[char]) -> Option<(Self, usize)> {
+        Self::ALL.into_iter().find_map(|kind| {
+            let length = kind.token().chars().count();
+            (text.len() >= length && text[..length].iter().copied().eq(kind.token().chars())).then_some((kind, length))
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -93,7 +115,7 @@ pub fn parts(text: &str) -> Vec<Part<'_>> {
     let mut rest = text;
     let mut plain = 0;
     while let Some(at) = rest[plain..].find('\u{2039}').map(|at| plain + at) {
-        match Unrecorded::ALL.into_iter().find(|kind| rest[at..].starts_with(kind.token())) {
+        match Unrecorded::starting(&rest[at..]) {
             Some(kind) => {
                 if at > 0 {
                     out.push(Part::Text(&rest[..at]));

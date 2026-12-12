@@ -52,4 +52,4 @@ pub use key::{Key, KeyMap, StableHasher};
 pub use pick::Reach;
 pub use scene::{Fades, Hit, Painted, Patch, Presented, ReconcileStats, Run, Scene, WidgetState, repainted};
 pub use semantics::{Grid, Node, NodeId, Role, SpokenValue};
-pub use text::{GlyphId, Part, Pill, PlacedGlyph, ShapedText, TextMeasure, Unrecorded, cuts, holds_unrecorded, parts, spoken};
+pub use text::{GlyphId, NOT_RECORDED, Part, Pill, PlacedGlyph, ShapedText, TextMeasure, Unrecorded, cuts, holds_unrecorded, parts, spoken};
