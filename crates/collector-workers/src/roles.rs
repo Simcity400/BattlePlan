@@ -199,6 +199,7 @@ impl Role {
 impl Role {
     pub fn priority(self) -> u8 {
         match self {
+            Self::ShipModels | Self::ShipModelDetails => 0,
             Self::DivisionInputs
             | Self::DivisionInputParts
             | Self::Divisions
@@ -220,8 +221,6 @@ impl Role {
             | Self::AirMissions
             | Self::AirBases
             | Self::Characters
-            | Self::ShipModels
-            | Self::ShipModelDetails
             | Self::OrdinaryTaskForces
             | Self::OrdinaryNavies
             | Self::OrdinaryMap

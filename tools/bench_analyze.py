@@ -379,8 +379,9 @@ def summarize_dir(run_dir: Path):
                     f">=16ms:{o16:3d}/{cnt:<3d}  cum_max={ms(mx):5.1f}ms"
                 )
     over = ct_e.get("over_budget") or []
-    if over:
-        print(f"--- Callback over-budget hours ({len(over)} total, top 10 slowest) ---")
+    total = ct_e.get("over_budget_total", len(over))
+    if total:
+        print(f"--- Callback over-budget hours ({total} total, top 10 slowest) ---")
         for item in sorted(over, key=lambda x: x.get("held_ns") or 0, reverse=True)[:10]:
             hr = item.get("hour")
             slot = f"H%24={hr % 24:02d}" if isinstance(hr, int) else "H%24=?"

@@ -733,7 +733,7 @@ fn failed_local_observer_reads_changed_native_requirements_and_keeps_dependent_i
     let mut store = collector_model_inputs::model_inputs::LocalStore::default();
     for (hour, amount) in [(10, 200_000_i64), (11, 300_000)] {
         memory.put(clone + 0x708, &amount.to_le_bytes());
-        capture.capture_carried(&memory, 0, state, hour, false, Some(&mut store));
+        capture.capture_carried(&memory, 0, state, hour, false, replay_data::scope::CaptureMode::Full, Some(&mut store));
         let mut frame = source(hour);
         frame.tables[TableId::CountryLocalSubunits.index()] = capture.tables()[0].clone().into();
         frame.tables[TableId::DivisionLandInputs.index()] =
@@ -755,7 +755,7 @@ fn failed_local_observer_reads_changed_native_requirements_and_keeps_dependent_i
         assert_eq!(frame.tables[TableId::DivisionLandInputs.index()], dependent);
     }
     memory.word(country + ccountry::DEPLOYMENT_MANAGER, 0);
-    capture.capture_carried(&memory, 0, state, 12, true, Some(&mut store));
+    capture.capture_carried(&memory, 0, state, 12, true, replay_data::scope::CaptureMode::Full, Some(&mut store));
     let mut frame = source(12);
     frame.tables[TableId::CountryLocalSubunits.index()] = capture.tables()[0].clone().into();
     let refused = frame.tables[TableId::CountryLocalSubunits.index()].clone();

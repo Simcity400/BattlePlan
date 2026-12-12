@@ -64,8 +64,8 @@ fn level(free: usize) -> u32 {
 }
 fn priority(level: u32) -> i32 {
     match level {
-        0 | 1 | TICK | TICK_DECODE => THREAD_PRIORITY_BELOW_NORMAL,
-        2 | TICK_PRESSED => THREAD_PRIORITY_NORMAL,
+        0 | 1 | TICK => THREAD_PRIORITY_BELOW_NORMAL,
+        2 | TICK_PRESSED | TICK_DECODE => THREAD_PRIORITY_NORMAL,
         _ => THREAD_PRIORITY_LOWEST,
     }
 }
@@ -284,7 +284,7 @@ impl Pipeline {
         if word == 0 || word == NO_PROCESSOR {
             return 0;
         }
-        let narrow = value != 2;
+        let narrow = !matches!(value, 2 | TICK_DECODE);
         (word << 1) | u32::from(narrow)
     }
     pub fn callback(&self) -> Callback<'_> {

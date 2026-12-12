@@ -1504,6 +1504,11 @@ fn a_slowed_builder_keeps_a_spare_ahead_so_the_game_thread_never_builds_a_frame(
             build_started(STEADY);
             builder.release();
             build_finished(STEADY);
+            assert_eq!(
+                shared.unparked_frames.load(Ordering::Acquire),
+                STEADY + 1,
+                "the builder must finish the capture packs before publishing the spare"
+            );
             let ahead_hours = MAX_LIVE_FRAMES - 2;
             for at in STEADY + 1..=ahead_hours {
                 assert_eq!(

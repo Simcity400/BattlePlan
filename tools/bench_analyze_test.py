@@ -1,4 +1,6 @@
 """Tests for tools/bench_analyze.py."""
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -109,6 +111,10 @@ class BenchAnalyzeTest(unittest.TestCase):
                     {
                         "hours": 600,
                         "dropped_frames": 0,
+                        "callback_tail": {
+                            "over_budget_total": 300,
+                            "over_budget": [{"hour": 103, "held_ns": 17_000_000}] * 256,
+                        },
                         "capture": {"placement": "beside the game", "beside": 600, "held": 0, "beside_ns": 3_500_000_000, "writer_wait_ns": 600_000_000},
                         "collector_thread_cpu": {
                             "threads": [
@@ -135,6 +141,10 @@ class BenchAnalyzeTest(unittest.TestCase):
             self.assertAlmostEqual(report["collector_cores"], 0.96, places=2)
             self.assertAlmostEqual(report["finalize_internal_s"], 1.234, places=3)
             self.assertTrue(report["host_load_skew_warning"])
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                bench_analyze.summarize_dir(rec_dir)
+            self.assertIn("300 total", output.getvalue())
 
             (rec_dir / "status_start.json").unlink()
             with self.assertRaises(FileNotFoundError):

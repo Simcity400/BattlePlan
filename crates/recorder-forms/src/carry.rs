@@ -156,7 +156,7 @@ impl CarryWriter {
     }
 
     pub(crate) fn was_seeded(&self) -> bool {
-        self.seeded
+        self.seeded && !self.blind
     }
 
     pub(crate) fn seeded(&mut self, tables: &mut FormTables<'_>, outcome: Result<(), String>) {

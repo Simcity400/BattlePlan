@@ -561,15 +561,6 @@ impl FramePool {
         self.install_slot(index, frame, 0);
     }
 
-    pub(crate) fn install_claimed(
-        &self,
-        index: usize,
-        frame: Box<Captured>,
-        claim: GrowthClaim<'_>,
-    ) {
-        self.install_claimed_with_credit(index, frame, claim, 0);
-    }
-
     pub(crate) fn install_claimed_with_credit(
         &self,
         index: usize,

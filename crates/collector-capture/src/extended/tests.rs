@@ -3623,6 +3623,21 @@ fn map_assembly_refuses_the_packs_it_leaves_out_and_keeps_the_rest() {
     let not_recorded = Outcome::Unavailable {
         reason: NOT_RECORDED,
     };
+    let mut captured = Captured::with_capacities(&Capacities::default());
+    captured.set_capture_mode(CaptureMode::Map);
+    captured.prepare_hour(hour, true);
+    let countries = engine_allocation::shared(
+        engine_native_intelligence::country_memory::Cache::try_with_capacity(0).unwrap(),
+    )
+    .unwrap();
+    let mut request =
+        captured.take_slow_request(&countries, 11, 0x1000, hour, true, SlowStores::default());
+    let slow = &mut request.packs;
+    slow.capture(&NoRead, 11, 0x1000, hour, true, &mut request.stores);
+    assert_eq!(slow.model_inputs.outcomes()[2..], [not_recorded; 2]);
+    let (_, _, mut lane) = slow.take_lanes(&mut request.stores, 0x1000, hour, true);
+    lane.capture(&NoRead, 11);
+    assert_eq!(lane.model_inputs.outcomes()[2..], [not_recorded; 2]);
     for table in TableId::ALL {
         let index = table.index();
         if gated.contains(&table) {

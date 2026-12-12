@@ -348,4 +348,10 @@ fn availability_counts_every_published_frame_and_each_claim() {
 fn ticking_decode_gets_its_own_slot_state() {
     assert_eq!(for_role(TICKING, Role::Decode.slot()), TICK_DECODE);
     assert_eq!(for_role(TICKING, Role::Spool.slot()), TICK);
+    assert_eq!(priority(TICK_DECODE), THREAD_PRIORITY_NORMAL);
+    assert_eq!(priority(TICK), THREAD_PRIORITY_BELOW_NORMAL);
+    let pipeline = fixture(false);
+    pipeline.tick(Some(Some(3)));
+    assert_eq!(pipeline.desired_away(TICK_DECODE), 4 << 1);
+    assert_eq!(pipeline.desired_away(TICK), (4 << 1) | 1);
 }

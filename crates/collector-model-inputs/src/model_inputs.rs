@@ -7,6 +7,7 @@ use engine_allocation::{copy_vec, map_slice, owned_vec};
 use engine_deployment::{cdeployment_status, subunit_designs, unit_bonuses};
 use engine_native_memory::{Memory, walk::Outcome};
 use engine_native::{cproduction_status, creferenced_division_template::Span};
+use replay_data::scope::{self, CaptureMode};
 use replay_data::{
     cadence::SKIPPED_REASON, cadence::should_walk, rows::AvailableEquipmentVariantRow,
     rows::CountryLocalSubunitRow, rows::CountryUnitBonusRow, rows::LocalSubunitRequirement,
@@ -210,9 +211,13 @@ impl Captured {
         hour: i32,
         force_full: bool,
     ) -> [u64; N] {
-        self.capture_carried(memory, base, game_state, hour, force_full, None)
+        self.capture_carried(memory, base, game_state, hour, force_full, CaptureMode::Full, None)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the slow lanes supply the capture scope independently of cadence and store availability"
+    )]
     pub fn capture_carried(
         &mut self,
         memory: &impl Memory,
@@ -220,6 +225,7 @@ impl Captured {
         game_state: usize,
         hour: i32,
         force_full: bool,
+        mode: CaptureMode,
         mut store: Option<&mut LocalStore>,
     ) -> [u64; N] {
         self.reset();
@@ -269,7 +275,12 @@ impl Captured {
         } else {
             self.rosters.outcome = skipped;
         }
-        if should_walk(TABLES[2], hour, force_full) {
+        let excluded = Outcome::Unavailable {
+            reason: collector_extended_support::outcomes::NOT_RECORDED,
+        };
+        if !scope::records(mode, TABLES[2]) {
+            self.bonuses.outcome = excluded;
+        } else if should_walk(TABLES[2], hour, force_full) {
             let _reads = crate::read_accounting::table(TABLES[2]);
             let started = qpc();
             let walk = unit_bonuses::walk(
@@ -297,7 +308,12 @@ impl Captured {
         } else {
             self.bonuses.outcome = skipped;
         }
-        if should_walk(TABLES[3], hour, force_full) {
+        if !scope::records(mode, TABLES[3]) {
+            self.designs.outcome = excluded;
+            if let Some(store) = store {
+                store.forget_designs();
+            }
+        } else if should_walk(TABLES[3], hour, force_full) {
             let _reads = crate::read_accounting::table(TABLES[3]);
             let started = qpc();
             let walk = match store {

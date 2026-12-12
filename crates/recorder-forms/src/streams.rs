@@ -350,11 +350,23 @@ impl HistoryWriter {
 
     pub(crate) fn save(&self, w: &mut Writer) {
         crate::save::declared(w, &self.declared);
+        for key in self.declared.open.keys() {
+            w.opt(&self.open_spans.get(key), |w, span| {
+                crate::save::hour(w, span.0);
+                w.bool(span.3);
+            });
+        }
         self.decoder.put(w);
     }
 
     pub(crate) fn load(&mut self, r: &mut widget_data::model::Reader<'_>) -> Result<(), widget_data::model::CodecError> {
         self.declared = crate::save::declared_of(r)?;
+        self.open_spans.clear();
+        for (&key, presence) in &self.declared.open {
+            if let Some((from, held_before)) = r.opt(|r| Ok((crate::save::hour_of(r)?, r.bool()?)))? {
+                self.open_spans.insert(key, (from, presence.lane, presence.id, held_before));
+            }
+        }
         self.began_last = self.declared.open.iter().filter(|(_, p)| p.began).map(|(&k, _)| k).collect();
         self.decoder = Decoder::take(r)?;
         Ok(())

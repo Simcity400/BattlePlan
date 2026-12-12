@@ -76,6 +76,11 @@ pub struct Store {
 
 pub trait VariableCarry {
     fn plan(&mut self, store: &Store) -> (usize, Option<(usize, usize)>);
+    /// A snapshot owner can read the validated header's entries on a worker before
+    /// publication. The flat walk then supplies only the scope and seed for this row.
+    fn defer(&mut self, _token: usize, _scope: Scope, _seed: Option<u32>, _head: Head) -> bool {
+        false
+    }
     fn carry(&mut self, token: usize, entries: &mut [Row], names: &mut [u8]);
     fn read(&mut self, token: usize, outcome: Outcome, entries: &[Row], names: &[u8]);
 }
@@ -523,6 +528,15 @@ fn store_rows(
             required_bytes: bytes,
         });
     }
+    if let Some((token, None)) = plan
+        && carry.defer(token, scope, head.seed(), head)
+    {
+        return Ok(NameWalk {
+            outcome: Outcome::Rows { len: 0 },
+            bytes_len: 0,
+            required_bytes: 0,
+        });
+    }
     let captured = walk_head_buffer(memory, base, head, entries.suffix(0), names.suffix(0));
     if let Some((token, _)) = plan {
         let count = captured.outcome.len();
@@ -766,7 +780,7 @@ fn read_head(memory: &impl Memory, container: usize) -> Head {
     head
 }
 
-fn walk_head_buffer(
+pub fn walk_head_buffer(
     memory: &impl Memory,
     base: usize,
     head: Head,

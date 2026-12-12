@@ -1392,8 +1392,76 @@ fn keyed_chain_resume_data_is_identified_before_decoding_the_rows() {
     file.commit().unwrap();
     let committed = RecordingFile::open(Arc::new(file.into_sink())).unwrap();
     let mut forms = RecordedForms::new(Facts::default());
-    let error = forms.load(&[1], &committed).unwrap_err();
-    assert!(error.to_string().contains("saved in version 1"), "{error}");
+    for version in [1, 2] {
+        let error = forms.load(&[version], &committed).unwrap_err();
+        assert!(error.to_string().contains(&format!("saved in version {version}")), "{error}");
+    }
+}
+
+#[test]
+fn withholding_a_dataset_also_withholds_its_last_carry_records() {
+    let mut forms = RecordedForms::keeping(Facts::default(), crate::carried);
+    let ds = forms.datasets.first_mut().unwrap();
+    let mut writer = FileWriter::create(Vec::new()).unwrap();
+    let run = RunId(1);
+    writer.begin_run(run, start(5)).unwrap();
+    let mut ft = tables(&mut writer, run);
+    RecordedForms::declare(ds, &mut ft);
+    let carry = ds.carry.as_mut().unwrap();
+    let index = carry.table() as usize;
+    carry.seeded(&mut ft, Ok(()));
+    carry.hour(&mut ft, Some(vec![(1, vec![42])]));
+    writer.end_hour(run, 5).unwrap();
+    RecordedForms::withhold(ds, &mut tables(&mut writer, run), "failed to thaw");
+    assert!(!ds.carry.as_ref().unwrap().was_seeded());
+    writer.end_hour(run, 6).unwrap();
+    writer.finish_run(run).unwrap();
+    let file = RecordingFile::open(Arc::new(writer.into_sink())).unwrap();
+    let dir = file.run_dir(run).unwrap();
+    let standings = &dir.tables[index].standings;
+    assert!(matches!(standings.at(5), Some(Standing::Complete)));
+    assert!(matches!(standings.at(6), Some(Standing::Withheld(_))));
+}
+
+#[test]
+fn a_frozen_history_keeps_the_start_of_an_unchanged_command_across_a_continuation() {
+    use dataset::stream::{Encoder, Record};
+    let mut forms = RecordedForms::keeping(Facts::default(), crate::carried);
+    let ds = forms.datasets.iter_mut().find(|ds| {
+        crate::kind_of(ds.decl, ds.registration) == recording_format::FormKind::Spans
+    }).unwrap();
+    let mut writer = FileWriter::create(Vec::new()).unwrap();
+    let seed = |count, known| {
+        let mut bytes = widget_data::model::Writer::default();
+        let mut encoder = Encoder::default();
+        encoder.encode(&mut bytes, &Record::Seed { absent: Arc::from("") });
+        encoder.encode(&mut bytes, &Record::Sight { absent: Arc::from("") });
+        for key in 0..count {
+            encoder.encode(&mut bytes, &Record::Open { key, lane: 7, id: 42, known });
+        }
+        bytes.bytes
+    };
+    let parent = RunId(1);
+    writer.begin_run(parent, start(5)).unwrap();
+    let mut ft = tables(&mut writer, parent);
+    RecordedForms::declare(ds, &mut ft);
+    let Writer::History(history) = &mut ds.writer else { unreachable!() };
+    history.hour(&mut ft, 5, &seed(65_536, true), &ds.name).unwrap();
+    writer.end_hour(parent, 5).unwrap();
+    writer.finish_run(parent).unwrap();
+    ds.freeze_writer(None);
+    assert!(matches!(ds.writer, Writer::Frozen { .. }));
+    ds.thaw_writer(None).unwrap();
+    let Writer::History(history) = &ds.writer else { unreachable!() };
+    let spans = history.snapshot_spans();
+    let child = RunId(2);
+    writer.begin_run(child, start(6)).unwrap();
+    let mut ft = tables(&mut writer, child);
+    RecordedForms::declare(ds, &mut ft);
+    let Writer::History(history) = &mut ds.writer else { unreachable!() };
+    history.carry_spans(spans);
+    history.hour(&mut ft, 6, &seed(1, false), &ds.name).unwrap();
+    assert_eq!(history.snapshot_spans().get(&0), Some(&(5, 7, 42, false)));
 }
 
 #[test]

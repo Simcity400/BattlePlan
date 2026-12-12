@@ -15,7 +15,7 @@ use windows_sys::Win32::System::Threading::{
 
 pub(crate) fn beside_readers() -> usize {
     collector_workers::acquisition::usable_cpus()
-        .saturating_sub(4)
+        .saturating_sub(3)
         .clamp(4, collector_workers::acquisition::MAX_WORKERS)
 }
 

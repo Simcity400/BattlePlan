@@ -810,6 +810,49 @@ impl Laying<'_, '_> {
 }
 
 
+pub fn layout_background(input: &RecordingFile, from: u64, how: &Layout<'_>, spare: impl Fn() -> bool) -> io::Result<Image> {
+    let mut image = layout(input, from, how)?;
+    if how.codec != Codec::Zstd || !spare() {
+        return Ok(image);
+    }
+    let Some(mut compressor) = crate::codec::settled_compressor() else { return Ok(image) };
+    let mut raw = Vec::new();
+    for at in 0..image.items.len() {
+        if image.roles[at] != Role::Final {
+            continue;
+        }
+        let (size, previous) = match &image.items[at] {
+            Some(Item::Data { raw, stored, codec: Codec::Zstd }) => (*raw, stored.len()),
+            Some(Item::Copy(extent)) if extent.codec == Codec::Zstd => (extent.raw, extent.stored as usize),
+            _ => continue,
+        };
+        if !(16 << 10..=1 << crate::codec::SETTLED_WINDOW_LOG).contains(&size) || previous >= size as usize {
+            continue;
+        }
+        if !spare() {
+            break;
+        }
+        match &image.items[at] {
+            Some(Item::Data { stored, .. }) => Codec::Zstd.decompress_into(stored, size as usize, &mut raw)?,
+            Some(Item::Copy(extent)) => extent.read_into(&**input.reader(), input.revision().length, &mut raw)?,
+            _ => continue,
+        }
+        if let Some(spent) = how.spent {
+            spent.decoded.fetch_add(u64::from(size), Ordering::Relaxed);
+            spent.encoded.fetch_add(u64::from(size), Ordering::Relaxed);
+        }
+        let mut stored = Vec::with_capacity(previous);
+        if compressor.compress_append(&raw, &mut stored).is_err() || stored.len() >= previous {
+            continue;
+        }
+        if matches!(image.items[at], Some(Item::Data { .. })) {
+            image.ram_bytes -= previous as u64;
+        }
+        image.store_item(at, Item::Data { raw: size, stored, codec: Codec::Zstd })?;
+    }
+    Ok(image)
+}
+
 pub fn layout(input: &RecordingFile, from: u64, how: &Layout<'_>) -> io::Result<Image> {
     let from = from.max(HEADER_BYTES as u64);
     let root = input.root();

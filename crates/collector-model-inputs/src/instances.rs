@@ -5,7 +5,7 @@ use std::hint::black_box;
 fn instances<M: Memory + 'static>() {
     black_box(
         crate::model_inputs::Captured::capture_carried
-            as fn(&mut _, &CountryMemory<'static, M, false>, _, _, _, _, _) -> _,
+            as fn(&mut _, &CountryMemory<'static, M, false>, _, _, _, _, _, _) -> _,
     );
 }
 

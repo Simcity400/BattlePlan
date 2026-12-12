@@ -1602,25 +1602,29 @@ impl Shared {
         Ok(())
     }
 
-    fn publish_frame_claimed(
+    fn install_ready_frame(
         &self,
-        frame: Box<Captured>,
-        ahead: bool,
         claim: crate::frame_pool::GrowthClaim<'_>,
-    ) -> std::io::Result<()> {
-        let unparked = !frame.extended.is_parked();
+    ) -> std::io::Result<usize> {
         let index = self.frames.vacant()?;
-        if unparked {
-            self.unparked_frames.fetch_add(1, Ordering::AcqRel);
-        }
-        self.frames.install_claimed(index, frame, claim);
-        if ahead {
-            self.frames.built_ahead(index);
-        }
-        self.frame_priority.publish();
-        let published = self.frames.push(index);
-        debug_assert!(published.is_ok());
-        Ok(())
+        let built = match self.take_parked_pack() {
+            Some((parked, bytes)) => match self.new_frame_parked() {
+                Ok(mut frame) => {
+                    frame.extended.install_parked_packs(parked);
+                    self.parked_total_bytes.fetch_sub(bytes, Ordering::Relaxed);
+                    Ok((frame, bytes))
+                }
+                Err(error) => {
+                    self.park_pack_with_prior(parked, bytes);
+                    Err(error)
+                }
+            },
+            None => self.new_frame().map(|frame| (frame, 0)),
+        };
+        let (frame, credit) = built.inspect_err(|_| self.frames.abandon(index))?;
+        self.unparked_frames.fetch_add(1, Ordering::AcqRel);
+        self.frames.install_claimed_with_credit(index, frame, claim, credit);
+        Ok(index)
     }
 
     pub fn parked_bytes(&self) -> u64 {
@@ -1685,12 +1689,12 @@ impl Shared {
         let Some(claim) = self.try_claim_frame_growth() else {
             return Ok(());
         };
-        let frame = if self.unparked_frames.load(Ordering::Acquire) < crate::frame_pool::STEADY {
-            self.new_frame()?
-        } else {
-            self.new_frame_parked()?
-        };
-        self.publish_frame_claimed(frame, true, claim)
+        let index = self.install_ready_frame(claim)?;
+        self.frames.built_ahead(index);
+        self.frame_priority.publish();
+        let published = self.frames.push(index);
+        debug_assert!(published.is_ok());
+        Ok(())
     }
 
     /// # Safety
@@ -1863,35 +1867,7 @@ impl Shared {
         };
         self.wake_builder();
         let started = qpc();
-        let index = self.frames.vacant().ok()?;
-        let built = match self.take_parked_pack() {
-            Some((parked, bytes)) => match self.new_frame_parked() {
-                Ok(mut frame) => {
-                    frame.extended.install_parked_packs(parked);
-                    self.parked_total_bytes.fetch_sub(bytes, Ordering::Relaxed);
-                    self.unparked_frames.fetch_add(1, Ordering::AcqRel);
-                    self.frames
-                        .install_claimed_with_credit(index, frame, claim, bytes);
-                    Ok(())
-                }
-                Err(err) => {
-                    self.park_pack_with_prior(parked, bytes);
-                    Err(err)
-                }
-            },
-            None => match self.new_frame() {
-                Ok(frame) => {
-                    self.unparked_frames.fetch_add(1, Ordering::AcqRel);
-                    self.frames.install_claimed(index, frame, claim);
-                    Ok(())
-                }
-                Err(err) => Err(err),
-            },
-        };
-        if built.is_err() {
-            self.frames.abandon(index);
-            return None;
-        }
+        let index = self.install_ready_frame(claim).ok()?;
         let elapsed = self.ns(qpc() - started);
         self.frames.grew(elapsed);
         #[cfg(feature = "callback_profile")]
@@ -2289,6 +2265,7 @@ impl Shared {
         frame.verdicts_reset = true;
         frame.extended.release_transient();
         let parked = if !frame.extended.is_parked()
+            && self.frames.len() >= crate::frame_pool::AHEAD
             && self
                 .unparked_frames
                 .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
@@ -3532,6 +3509,20 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                 .extended
                 .records_any(&collector_divisions::extended::division_presentation::STATUS_TABLES);
             let intel_recorded = frame.extended.records_any(&decode::INTEL);
+            let (mut intel_residual_request, script_variables_request) =
+                frame.extended.take_intel_residual_request(
+                    &country_snapshot,
+                    collector_intel::intel::CaptureContext {
+                        base: shared.base,
+                        game_state: state,
+                        hour: clock.hour,
+                        force_full,
+                    },
+                    unsafe { (*shared.script_flag_store.get()).take() },
+                    unsafe { (*shared.script_variable_store.get()).take() },
+                );
+            let script_variables_pending =
+                queue!(acquisition::Job::ScriptVariables(script_variables_request));
             let mut input_payload = decode::acquire_divisions_job();
             input_payload.slots = (split != 0).then(|| slots(0));
             input_payload.join_capacity = unsafe { *shared.division_join_capacity.get() };
@@ -4041,20 +4032,6 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                         )
                     ))
                 });
-            let (mut intel_residual_request, script_variables_request) =
-                frame.extended.take_intel_residual_request(
-                    &country_snapshot,
-                    collector_intel::intel::CaptureContext {
-                        base: shared.base,
-                        game_state: state,
-                        hour: clock.hour,
-                        force_full,
-                    },
-                    unsafe { (*shared.script_flag_store.get()).take() },
-                    unsafe { (*shared.script_variable_store.get()).take() },
-                );
-            let script_variables_pending =
-                queue!(acquisition::Job::ScriptVariables(script_variables_request));
             let intel_residual_aux_pending =
                 queue!(acquisition::Job::IntelResidualAux(intel_residual_request.take_aux()));
             let intel_residual_pending =

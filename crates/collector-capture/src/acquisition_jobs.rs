@@ -287,6 +287,7 @@ impl IntelResidualRequest {
     }
 }
 pub(crate) struct ScriptVariablesRequest {
+    pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: intel::CaptureContext,
     pub(crate) part: intel::VariablePart,
@@ -1414,6 +1415,7 @@ impl Job {
             Self::GatedProjects(request) => {
                 (request.force_full || request.hour.rem_euclid(24) == 0) && request.recorded
             }
+            Self::ScriptVariables(request) => request.context.hour.rem_euclid(24) == 0,
             Self::Characters(request) => request.payload.part <= 2,
             Self::CharacterInputs(_) => true,
             Self::Variants(request) => !request.context.force_full,
@@ -2537,10 +2539,13 @@ fn run_with_memory(
         }
         Job::ScriptVariables(request) => {
             let cached = request.countries.view(memory);
+            let workers = &request.workers;
+            let dispatch = |parts| workers.variables(parts, memory, request.context.base);
             Report::ScriptVariables(request.part.capture(
                 &cached,
                 request.context,
                 request.store.as_deref_mut(),
+                Some((workers.lanes(), &dispatch)),
             ))
         }
         Job::SupplyTrains(request) => {
@@ -3955,6 +3960,7 @@ impl Pool {
             Some(Job::FuelDemand(request)) => request.workers.arm_at(self, VARIANT_LANES),
             Some(Job::World(request)) => request.workers.arm_at(self, VARIANT_LANES),
             Some(Job::IntelResidual(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::ScriptVariables(request)) => request.workers.arm_at(self, VARIANT_LANES),
             Some(Job::RaidState(request)) => request.workers.arm_at(self, VARIANT_LANES),
             Some(Job::DivisionDetails(request)) => request.workers.arm_at(self, VARIANT_LANES),
             Some(Job::Research(request)) => request.workers.arm_at(self, VARIANT_LANES),
