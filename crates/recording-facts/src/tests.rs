@@ -171,16 +171,19 @@ impl crate::definitions::Holder for Held {
     fn localisation(&self) -> Result<&content_reader_localisation::localisation::Localisation, String> {
         self.localisation.as_ref().ok_or_else(|| "no localisation in this test".to_owned())
     }
-    fn ideas(&self) -> Result<&content_reader_politics::ideas::IdeaContent, String> {
+    fn idea_tags(&self) -> Result<&content_reader_politics::ideas::IdeaTags, String> {
         Err("no politics in this test".to_owned())
     }
-    fn characters(&self) -> Result<&content_reader_key_names::characters::Characters, String> {
+    fn ideas(&self) -> Result<Arc<content_reader_politics::ideas::IdeaCatalogue>, String> {
         Err("no politics in this test".to_owned())
     }
-    fn names(&self) -> Result<&content_reader_politics::names::NameLists, String> {
+    fn characters(&self) -> Result<Arc<content_reader_politics::ideas::CharacterCatalogue>, String> {
         Err("no politics in this test".to_owned())
     }
-    fn events(&self) -> Result<&content_reader_events::events::LazyEvents, String> {
+    fn names(&self) -> Result<Arc<content_reader_politics::names::NameLists>, String> {
+        Err("no politics in this test".to_owned())
+    }
+    fn events(&self) -> Result<Arc<content_reader_events::events::LazyEvents>, String> {
         Err("no events in this test".to_owned())
     }
 }
