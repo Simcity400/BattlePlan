@@ -23,7 +23,7 @@ fn dir(name: &str) -> Dir {
 }
 
 fn program() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    let mut command = Command::new(common::battleplan());
     command.env("BATTLEPLAN_CLI_SHIM", "1");
     command.env("BATTLEPLAN_BUNDLED_FONTS", "1");
     command.env("BATTLEPLAN_TEST_SHADER_CACHE", std::env::temp_dir().join("battleplan-test-shaders"));
@@ -101,8 +101,27 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
     assert_eq!(refused["result"]["isError"], true);
     let error: Value = serde_json::from_str(refused["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(error["error"]["code"], "dataset.unknown");
+
+    let started = ask(5, "tools/call", json!({ "name": "session_start", "arguments": { "id": "shared" } }));
+    assert_eq!(started["result"]["isError"], false, "{started}");
+    ok(&root, &["session", "stop", "shared"]);
+    let replacement = ok(&root, &["session", "start", "shared"]);
+
+    let default = ok(&root, &["session", "start"]);
+    let folder = PathBuf::from(default["folder"].as_str().unwrap());
+    let mut stale = app_agent::sessions::read(&folder).unwrap();
+    stale.build = "older build".into();
+    app_agent::sessions::write(&folder, &stale).unwrap();
+    let restarted = ask(6, "tools/call", json!({ "name": "app_state", "arguments": { "session": "default" } }));
+    assert_eq!(restarted["result"]["isError"], false, "{restarted}");
+    let reply: Value = serde_json::from_str(restarted["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(reply["warnings"][0]["code"], "session.restarted");
     drop(stdin);
     assert!(child.wait().unwrap().success(), "closing stdin ends the server");
+    let remaining = ok(&root, &["session", "list"]);
+    assert_eq!(remaining["sessions"].as_array().unwrap().len(), 1, "the server stops the default it restarted");
+    assert_eq!(remaining["sessions"][0]["state"], "running");
+    assert_eq!(remaining["sessions"][0]["pid"], replacement["pid"], "the replacement belongs to another client");
 }
 
 #[test]

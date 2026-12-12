@@ -1,4 +1,4 @@
-﻿use crate::common;
+﻿use crate::common::{self, battleplan};
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -4678,12 +4678,6 @@ fn empty_analytics_page_shows_empty_state_and_opens_widget_picker() {
     assert!(labels(&empty).iter().any(|l| l == EMPTY_PAGE), "empty page shows the empty state title: {:?}", labels(&empty));
     assert!(find(&empty, ADD_WIDGET).is_some(), "empty page offers Add Widget");
     assert!(find(&end, CLOSE_PICKER).is_some(), "Add widgets enters edit mode and opens the widget picker: {:?}", labels(&end));
-}
-
-fn battleplan() -> String {
-    std::env::var_os("NEXTEST_BIN_EXE_battleplan")
-        .or_else(|| std::env::var_os("CARGO_BIN_EXE_battleplan"))
-        .map_or_else(|| env!("CARGO_BIN_EXE_battleplan").to_owned(), |path| path.to_string_lossy().into_owned())
 }
 
 struct CommandLine(PathBuf);

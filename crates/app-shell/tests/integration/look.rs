@@ -63,7 +63,7 @@ impl Run {
         let end = self.dir.join(format!("end-{data_sub}.json"));
         std::fs::write(&script, serde_json::to_vec(&Value::Array(steps)).unwrap()).unwrap();
         let elsewhere = self.dir.join("elsewhere");
-        let mut command = Command::new(battleplan());
+        let mut command = Command::new(common::battleplan());
         command
             .arg("--headless")
             .arg("--data")
@@ -303,10 +303,4 @@ fn first_run_dashboard_settings_and_the_widget_picker_match_their_goldens_in_bot
 
 fn manifest_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR when it runs a test"))
-}
-
-fn battleplan() -> String {
-    std::env::var_os("NEXTEST_BIN_EXE_battleplan")
-        .or_else(|| std::env::var_os("CARGO_BIN_EXE_battleplan"))
-        .map_or_else(|| env!("CARGO_BIN_EXE_battleplan").to_owned(), |path| path.to_string_lossy().into_owned())
 }

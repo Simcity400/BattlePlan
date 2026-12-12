@@ -22,11 +22,13 @@ pub const STARTUP: Duration = Duration::from_secs(120);
 pub const WAIT: Duration = Duration::from_secs(30);
 pub const CLI_NAME: &str = "battleplan-cli";
 
+type StartedSessions = Mutex<BTreeMap<String, sessions::Record>>;
+
 pub struct Ctx<'a> {
     pub progress: &'a (dyn Fn(Value) + Sync),
     pub cancel: &'a AtomicBool,
     pub local: Option<&'a mut dyn ops::App>,
-    pub started: Option<&'a Mutex<Vec<String>>>,
+    pub started: Option<&'a StartedSessions>,
 }
 
 pub fn build_id() -> String {
@@ -55,7 +57,7 @@ pub fn execute(request: &Request, ctx: &mut Ctx<'_>) -> Reply {
     let routed = match (command.runs, request.session(), ctx.local.is_some()) {
         (Runs::App, _, true) => None,
         (Runs::App, _, false) => Some(app_route(request, ctx)),
-        (Runs::SessionOptional, Some(id), false) if id != sessions::WINDOW => Some(remote(request, id, false)),
+        (Runs::SessionOptional, Some(id), false) if id != sessions::WINDOW => Some(remote(request, id, ctx)),
         _ => None,
     };
     if let Some(reply) = routed {
@@ -734,15 +736,7 @@ fn app_route(request: &Request, ctx: &Ctx<'_>) -> Reply {
         }
         return window(request, ctx);
     }
-    let started = !matches!(sessions::agent_dir().map(|agent| sessions::standing(&sessions::folder(&agent, &id))), Ok(Standing::Live(_)));
-    let reply = remote(request, &id, true);
-    if started
-        && reply.session.is_some()
-        && let Some(record) = ctx.started
-    {
-        record.lock().unwrap_or_else(PoisonError::into_inner).push(id);
-    }
-    reply
+    remote(request, &id, ctx)
 }
 
 fn window(request: &Request, ctx: &Ctx<'_>) -> Reply {
@@ -787,36 +781,37 @@ fn launch_window(data: Option<&Path>, endpoint: &str) -> Result<(), Failure> {
     Err(Failure::timeout("The BattlePlan window didn't open its control pipe within 30 seconds."))
 }
 
-fn remote(request: &Request, id: &str, start: bool) -> Reply {
-    let agent = match sessions::agent_dir() {
-        Ok(agent) => agent,
-        Err(failure) => return Reply::failed(failure),
-    };
+fn remote_session(id: &str, start: bool, ctx: &Ctx<'_>, warnings: &mut Vec<Warning>) -> Result<sessions::Record, Failure> {
+    let agent = sessions::agent_dir()?;
+    let _transition = session_transition(&agent, id)?;
     let folder = sessions::folder(&agent, id);
+    let live = match sessions::standing(&folder) {
+        Standing::Live(record) => Some(record),
+        Standing::Starting => Some(wait_ready(&folder, Duration::from_secs(60), None)?),
+        Standing::Gone(_) => None,
+    };
+    if let Some(record) = live {
+        if record.build == build_id() {
+            return Ok(record);
+        }
+        if id != sessions::DEFAULT {
+            return Err(Failure::unavailable("session.stale", format!("Session {id} runs another BattlePlan build ({}).", record.build)).hint(format!("`{CLI_NAME} session stop {id}`, then start it again.")));
+        }
+        stop_one(&agent, id, &record, false)?;
+        warnings.push(Warning::new("session.restarted", "The default session ran another BattlePlan build, so it was restarted."));
+    } else if !start || id != sessions::DEFAULT {
+        let running: Vec<String> = sessions::list(&agent).into_iter().filter(|(_, standing)| matches!(standing, Standing::Live(_))).map(|(id, _)| id).collect();
+        return Err(Failure::unavailable("session.unknown", format!("No session {id} is running.")).hint(format!("Running: {}. `{CLI_NAME} session start {id}` starts it.", if running.is_empty() { "none".to_owned() } else { running.join(", ") })).details(json!({ "running": running })));
+    }
+    let request = Request::new(registry::find("session start").expect("registered"), Default::default());
+    launch_session(&agent, id, &request, ctx.started)
+}
+
+fn remote(request: &Request, id: &str, ctx: &Ctx<'_>) -> Reply {
     let mut warnings = Vec::new();
-    let record = match sessions::standing(&folder) {
-        Standing::Live(record) if record.build == build_id() => record,
-        Standing::Live(record) if id == sessions::DEFAULT => {
-            let _ = stop_one(&agent, id, &record, false);
-            warnings.push(Warning::new("session.restarted", "The default session ran another BattlePlan build, so it was restarted."));
-            match start_session(&agent, id, &Request::new(registry::find("session start").expect("registered"), Default::default())) {
-                Ok(record) => record,
-                Err(failure) => return Reply::failed(failure),
-            }
-        }
-        Standing::Live(record) => return Reply::failed(Failure::unavailable("session.stale", format!("Session {id} runs another BattlePlan build ({}).", record.build)).hint(format!("`{CLI_NAME} session stop {id}`, then start it again."))),
-        Standing::Starting => match wait_ready(&folder, Duration::from_secs(60), None) {
-            Ok(record) => record,
-            Err(failure) => return Reply::failed(failure),
-        },
-        Standing::Gone(_) if start && id == sessions::DEFAULT => match start_session(&agent, id, &Request::new(registry::find("session start").expect("registered"), Default::default())) {
-            Ok(record) => record,
-            Err(failure) => return Reply::failed(failure),
-        },
-        Standing::Gone(_) => {
-            let running: Vec<String> = sessions::list(&agent).into_iter().filter(|(_, standing)| matches!(standing, Standing::Live(_))).map(|(id, _)| id).collect();
-            return Reply::failed(Failure::unavailable("session.unknown", format!("No session {id} is running.")).hint(format!("Running: {}. `{CLI_NAME} session start {id}` starts it.", if running.is_empty() { "none".to_owned() } else { running.join(", ") })).details(json!({ "running": running })));
-        }
+    let record = match remote_session(id, request.command.runs == Runs::App, ctx, &mut warnings) {
+        Ok(record) => record,
+        Err(failure) => return Reply::failed(failure),
     };
     match ask(&record.pipe, request, json!({ "agent": sessions::agent_name(), "wait": WAIT.as_secs() })) {
         Ok(reply) => {
@@ -867,8 +862,7 @@ fn session_transition(agent: &Path, id: &str) -> Result<std::fs::File, Failure> 
     Ok(lock)
 }
 
-fn start_session(agent: &Path, id: &str, request: &Request) -> Result<sessions::Record, Failure> {
-    let _transition = session_transition(agent, id)?;
+fn launch_session(agent: &Path, id: &str, request: &Request, started: Option<&StartedSessions>) -> Result<sessions::Record, Failure> {
     let folder = sessions::folder(agent, id);
     let failed = |error: std::io::Error| Failure::failed("session.failedToStart", format!("{}: {error}", folder.display()));
     if sessions::hold(&folder).map_err(failed)?.is_none() {
@@ -905,7 +899,11 @@ fn start_session(agent: &Path, id: &str, request: &Request) -> Result<sessions::
     detach(&mut command);
     private_std_handles();
     let mut child = command.spawn().map_err(|error| Failure::failed("session.failedToStart", format!("The session process couldn't be started: {error}")))?;
-    wait_ready(&folder, STARTUP, Some(&mut child))
+    let record = wait_ready(&folder, STARTUP, Some(&mut child))?;
+    if let Some(started) = started {
+        started.lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_owned(), record.clone());
+    }
+    Ok(record)
 }
 
 #[cfg(windows)]
@@ -962,10 +960,8 @@ fn session_start(request: &Request, ctx: &Ctx<'_>) -> Result<Value, Failure> {
         return Err(Failure::usage("session.idInvalid", format!("{id:?} isn't a session id: use [a-z0-9-], up to 32, and not `window`.")));
     }
     let agent = sessions::agent_dir()?;
-    let record = start_session(&agent, id, request)?;
-    if let Some(started) = ctx.started {
-        started.lock().unwrap_or_else(PoisonError::into_inner).push(id.to_owned());
-    }
+    let _transition = session_transition(&agent, id)?;
+    let record = launch_session(&agent, id, request, ctx.started)?;
     Ok(record_json(&agent, &record))
 }
 
@@ -993,7 +989,7 @@ fn session_list(request: &Request) -> Result<Value, Failure> {
     Ok(json!({ "sessions": listed, "window": { "open": open } }))
 }
 
-fn stop_one(agent: &Path, id: &str, record: &sessions::Record, keep: bool) -> bool {
+fn stop_one(agent: &Path, id: &str, record: &sessions::Record, keep: bool) -> Result<(), Failure> {
     let folder = sessions::folder(agent, id);
     let mut stream = app_agent::channel::connect(&record.pipe, Duration::from_secs(2)).ok();
     if let Some(stream) = &mut stream {
@@ -1007,19 +1003,20 @@ fn stop_one(agent: &Path, id: &str, record: &sessions::Record, keep: bool) -> bo
         std::thread::sleep(Duration::from_millis(100));
     }
     if !matches!(sessions::standing(&folder), Standing::Gone(_)) {
+        let timed_out = || Failure::timeout(format!("Session {id} didn't stop in time."));
         if sessions::read(&folder).as_ref() != Some(record) {
-            return false;
+            return Err(timed_out());
         }
         end(record.pid);
         std::thread::sleep(Duration::from_millis(300));
         if !matches!(sessions::standing(&folder), Standing::Gone(_)) {
-            return false;
+            return Err(timed_out());
         }
     }
     if !keep && !record.keep {
         let _ = std::fs::remove_dir_all(&folder);
     }
-    true
+    Ok(())
 }
 
 fn session_stop(request: &Request) -> Result<Value, Failure> {
@@ -1056,9 +1053,7 @@ fn stop_sessions(agent: &Path, request: &Request, startup: Duration) -> Result<V
                 continue;
             }
         };
-        if !stop_one(agent, &id, &record, keep) {
-            return Err(Failure::timeout(format!("Session {id} didn't stop in time.")));
-        }
+        stop_one(agent, &id, &record, keep)?;
         if keep || record.keep {
             kept.push(folder.display().to_string());
         }
@@ -1115,7 +1110,7 @@ fn start_recorder() -> Result<(), Failure> {
 }
 
 pub struct Executor {
-    pub started: Mutex<Vec<String>>,
+    pub started: StartedSessions,
 }
 
 impl app_agent::mcp::Executor for Executor {
@@ -1126,9 +1121,15 @@ impl app_agent::mcp::Executor for Executor {
 
     fn finish(&self) {
         let Ok(agent) = sessions::agent_dir() else { return };
-        for id in self.started.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
-            if let Standing::Live(record) = sessions::standing(&sessions::folder(&agent, &id)) {
-                stop_one(&agent, &id, &record, false);
+        let started = std::mem::take(&mut *self.started.lock().unwrap_or_else(PoisonError::into_inner));
+        for (id, record) in started {
+            let Ok(_transition) = session_transition(&agent, &id) else { continue };
+            let folder = sessions::folder(&agent, &id);
+            if folder.is_dir()
+                && let Standing::Live(current) = sessions::standing(&folder)
+                && current == record
+            {
+                let _ = stop_one(&agent, &id, &record, false);
             }
         }
     }
@@ -1191,7 +1192,7 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
         }
     };
     if request.command.name == "mcp" {
-        let executor = Arc::new(Executor { started: Mutex::new(Vec::new()) });
+        let executor = Arc::new(Executor { started: StartedSessions::default() });
         return match app_agent::mcp::serve(request.list("groups"), executor, &build_id(), cwd) {
             Ok(()) => 0,
             Err(error) => {
@@ -1318,7 +1319,7 @@ mod tests {
         let _host = sessions::hold(&folder).unwrap().unwrap();
         let log = folder.join(sessions::LOG);
         std::fs::write(&log, "preparing").unwrap();
-        let failed = start_session(&agent.0, "loading", &request(&["session", "start", "loading"])).unwrap_err();
+        let failed = launch_session(&agent.0, "loading", &request(&["session", "start", "loading"]), None).unwrap_err();
         assert_eq!(failed.code, "session.exists");
         assert_eq!(std::fs::read_to_string(log).unwrap(), "preparing");
     }

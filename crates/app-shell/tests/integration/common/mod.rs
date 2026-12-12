@@ -4,6 +4,12 @@ use std::time::UNIX_EPOCH;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+pub fn battleplan() -> String {
+    std::env::var_os("NEXTEST_BIN_EXE_battleplan")
+        .or_else(|| std::env::var_os("CARGO_BIN_EXE_battleplan"))
+        .map_or_else(|| env!("CARGO_BIN_EXE_battleplan").to_owned(), |path| path.to_string_lossy().into_owned())
+}
+
 pub fn cached_fixture_recording(path: &Path, campaign: &[u8], hours: i32) {
     let Some(exe) = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()) else {
         dashboard_base::test_fixtures::fixture_recording(path, campaign, hours);

@@ -59,7 +59,7 @@ fn the_program_reads_a_recorded_table_as_json_and_csv() {
 }
 
 fn program() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    let mut command = Command::new(common::battleplan());
     command.env("BATTLEPLAN_CLI_SHIM", "1");
     command
 }
