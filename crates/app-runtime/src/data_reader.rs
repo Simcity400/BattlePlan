@@ -199,11 +199,11 @@ pub fn lines(reader: &recording::Reader, choices: &Choices) -> Result<Vec<(u64, 
 }
 
 pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool) -> Result<Opened, String> {
-    open_for(path, branch, joins, show_hidden, None)
+    open_for(path, branch, joins, show_hidden, None, &|| {})
 }
 
-pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool, instance: Option<&Instance>) -> Result<Opened, String> {
-    use replay::campaign::recorded::{Threads, Views};
+pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool, instance: Option<&Instance>, on_waiting: &dyn Fn()) -> Result<Opened, String> {
+    use replay::campaign::recorded::{OpenControl, Refreshed, Threads, Views};
     let immediate = Recorded::open_path_immediate(path, Threads::Global).map_err(|error| error.to_string())?;
     let stale_before = immediate
         .reader()
@@ -214,7 +214,10 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
         && instance.is_none_or(|inst| needs_group(&stale_before, inst));
     let recorded = if should_refresh {
         drop(immediate);
-        Recorded::open_path(path).map_err(|error| error.to_string())?
+        match Recorded::refresh_in_background(path, Threads::Global, &OpenControl::default(), on_waiting).map_err(|error| error.to_string())? {
+            Refreshed::Updated { recorded, .. } => *recorded,
+            Refreshed::Kept(_) => Recorded::open_path_immediate(path, Threads::Global).map_err(|error| error.to_string())?,
+        }
     } else {
         immediate
     };

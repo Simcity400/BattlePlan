@@ -276,7 +276,7 @@ struct PreparedData {
     out: Option<PathBuf>,
 }
 
-fn prepare_data(request: &Request) -> Result<PreparedData, Failure> {
+fn prepare_data(request: &Request, ctx: &Ctx<'_>) -> Result<PreparedData, Failure> {
     let path = recording_of(request)?;
     let params = request.pairs("param");
     let instance = data::instance(request.str("dataset").unwrap_or_default(), &params)?;
@@ -298,7 +298,7 @@ fn prepare_data(request: &Request) -> Result<PreparedData, Failure> {
     };
     let opened = match held {
         Some(opened) => opened,
-        None => data::reader::open_for(&path, branch, &joins, show_hidden, Some(&instance)).map_err(|why| if why.contains(data::reader::NO_SUCH_BRANCH) { Failure::usage("branch.unknown", why).hint("`recording branches` lists the history numbers.") } else if why.contains(data::reader::NO_JOIN) { Failure::usage("join.invalid", why) } else { data::open_failure(&path, &why) })?,
+        None => data::reader::open_for(&path, branch, &joins, show_hidden, Some(&instance), &|| (ctx.progress)(json!({ "what": "waiting", "reason": app_details::native::ANALYTICS_UPDATING }))).map_err(|why| if why.contains(data::reader::NO_SUCH_BRANCH) { Failure::usage("branch.unknown", why).hint("`recording branches` lists the history numbers.") } else if why.contains(data::reader::NO_JOIN) { Failure::usage("join.invalid", why) } else { data::open_failure(&path, &why) })?,
     };
     let key = (path.clone(), std::fs::metadata(&path).ok().and_then(|meta| meta.modified().ok()), branch, joins, show_hidden);
     if let Some(outside) = [from, to].into_iter().find(|hour| !(opened.span.first()..=opened.span.last()).contains(hour)).map(|hour| data::outside(hour, opened.branch, opened.span)) {
@@ -324,7 +324,7 @@ fn data_command(request: &Request, ctx: &Ctx<'_>) -> Reply {
 }
 
 fn data_run(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
-    let mut prepared = prepare_data(request)?;
+    let mut prepared = prepare_data(request, ctx)?;
     let progress = |done: usize, of: usize| (ctx.progress)(json!({ "done": done, "of": of, "what": "hours" }));
     if let Some(out) = prepared.out.take() {
         let csv = out.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("csv"));
@@ -424,7 +424,7 @@ fn stream_cli_data_read(request: &Request, ctx: &Ctx<'_>) -> Option<u8> {
     if request.session().is_some() && page_limit != 0 {
         return None;
     }
-    let mut prepared = match prepare_data(request) {
+    let mut prepared = match prepare_data(request, ctx) {
         Ok(prepared) => prepared,
         Err(failure) => {
             let reply = Reply::failed(failure);
@@ -1417,22 +1417,25 @@ mod tests {
         let info = execute(&info_req, &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None }).result.unwrap();
         assert_eq!(info["analytics"]["state"], "updating", "recording info reports updating while background refresh holds the lock: {info}");
 
+        assert!(crate::details::reading::registered(&ds_name).is_some(), "the fixture's derived form {ds_name} is a dataset data read answers");
         let cli_path = path;
-        let cli_ds = ds_name.clone();
+        let (waiting_tx, waiting_rx) = mpsc::channel();
         let reader_thread = std::thread::spawn(move || {
-            let req = request(&["data", "read", cli_path.to_str().unwrap(), &cli_ds, "--hour", "0"]);
-            execute(&req, &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None })
+            let req = request(&["data", "read", cli_path.to_str().unwrap(), &ds_name, "--hour", "0"]);
+            let progress = move |value: Value| {
+                if value["what"] == "waiting" {
+                    let _ = waiting_tx.send(value);
+                }
+            };
+            execute(&req, &mut Ctx { progress: &progress, cancel: &AtomicBool::new(false), local: None, started: None })
         });
-        std::thread::sleep(Duration::from_millis(80));
+        let waiting = waiting_rx.recv().expect("data read reports that it waits for the running update");
+        assert_eq!(waiting["reason"], app_details::native::ANALYTICS_UPDATING);
         let _ = release_tx.send(());
 
         bg.join().expect("bg join").expect("bg refresh succeeds");
-        if crate::details::reading::registered(&ds_name).is_some() {
-            let reply = reader_thread.join().expect("reader join");
-            assert!(reply.result.is_ok(), "data read waited for the running update and answered with current data: {:?}", reply.result);
-        } else {
-            let _ = reader_thread.join();
-        }
+        let reply = reader_thread.join().expect("reader join");
+        assert!(reply.result.is_ok(), "data read waited for the running update and answered with current data: {:?}", reply.result);
     }
 
     #[test]
