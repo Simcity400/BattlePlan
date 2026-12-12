@@ -23,6 +23,7 @@ import uuid
 import zlib
 
 import ci
+from boat_room import NO_ROOM
 from build_state import git_directory, hold_lock, write_json
 
 TOOLS = Path(__file__).resolve().parent
@@ -375,7 +376,8 @@ def source_manifest(worktree, cache=None):
 
 
 def runner_files():
-    return {"remote.py": (TOOLS / "boat_remote.py").read_bytes().replace(b"\r\n", b"\n"), "run.sh": RUN_SH}
+    return {"remote.py": (TOOLS / "boat_remote.py").read_bytes().replace(b"\r\n", b"\n"),
+            "boat_room.py": (TOOLS / "boat_room.py").read_bytes().replace(b"\r\n", b"\n"), "run.sh": RUN_SH}
 
 
 def upload(vmid, name, data):
@@ -395,7 +397,7 @@ def upload(vmid, name, data):
 
 def install_runner(vmid, entry):
     files = runner_files()
-    digest = hashlib.sha256(files["remote.py"] + files["run.sh"]).hexdigest()
+    digest = hashlib.sha256(b"".join(files.values())).hexdigest()
     if entry.get("runner_hash") == digest:
         return
     steps = []
@@ -774,6 +776,7 @@ def run(argv):
         raise Refused("the headless script must be a Git-visible source file in this worktree")
     size = "large" if mode in {"build", "headless"} else "default"
     passed = set()
+    full = []
     phases = {}
     status = UNAVAILABLE
     while len(passed) < 3:
@@ -805,6 +808,10 @@ def run(argv):
                 claimed = False
                 cargo_exit, job = remote(vmid, "artifacts" if mode == "build" and out else mode, token, source, *cargo)
                 phases["run"] = round(time.monotonic() - mark, 2)
+                if cargo_exit == NO_ROOM:
+                    passed.add(vmid)
+                    full.append(vmid)
+                    continue
                 if cargo_exit == 0 and out:
                     out.mkdir(parents=True, exist_ok=True)
                     deliver(vmid, outcome(vmid, job), out, build_worktree=root if mode == "build" else None)
@@ -828,6 +835,8 @@ def run(argv):
                     with (state / "timings.jsonl").open("a", encoding="utf-8") as log:
                         log.write(json.dumps(dict(vm=vmid, worktree=str(root), mode=mode, args=cargo, phases=phases, seconds=elapsed, exit=status)) + "\n")
                     say(f"Boat wall time {elapsed:.2f} s; VM {vmid}")
+    if full:
+        raise Failure(f"No sandbox had room for the job even with its build caches removed: {', '.join(full)}")
     raise Failure("Three sandboxes are still finishing earlier jobs")
 
 
