@@ -1090,6 +1090,10 @@ fixture!(CountryUnitBonusRow, |key| {country: (key >> 32) as u32, ordinal: key a
 impl Fixture for SubunitDesignRow {
     fn fixture(key: u128, tick: usize) -> Self {
         let stats = engine_reference_values::native_values::equipment_variant::STAT_COUNT;
+        let mut battalion_mults = Vec::<UnitBonusGrant>::sample(tick);
+        for stat in battalion_mults.iter_mut().flat_map(|grant| &mut grant.stats) {
+            stat.selector = stat.selector.min(stats as u32 - 1);
+        }
         Self {
             scope: (key >> 32) as u32,
             token: key as u32,
@@ -1104,7 +1108,7 @@ impl Fixture for SubunitDesignRow {
                 requirements: Vec::sample(tick),
                 essentials: Vec::sample(tick + 1),
                 categories: Vec::sample(tick),
-                battalion_mults: Vec::sample(tick),
+                battalion_mults,
                 fill_weights: Vec::sample(tick + 1),
             },
         }

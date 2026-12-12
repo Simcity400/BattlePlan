@@ -731,7 +731,15 @@ struct Writes {
 type States = Arc<std::sync::Mutex<Writes>>;
 
 fn keeping_every_state(writer: &LiveWriter) -> States {
-    let states = States::new(std::sync::Mutex::new(Writes { began: fs::read(writer.path()).unwrap_or_default(), ops: Vec::new() }));
+    let began = if let Some(file) = &writer.file {
+        let sink = file.sink();
+        let mut bytes = vec![0; sink.len() as usize];
+        sink.read_at(0, &mut bytes).unwrap();
+        bytes
+    } else {
+        fs::read(writer.path()).unwrap_or_default()
+    };
+    let states = States::new(std::sync::Mutex::new(Writes { began, ops: Vec::new() }));
     let kept = Arc::clone(&states);
     writer.watched(Some(Box::new(move |wrote| {
         let op = match wrote {
@@ -795,6 +803,7 @@ fn stops_taken_up_finish(states: &States, unbroken: &[u8], what: &str, written: 
             assert!(finished == unbroken, "{what}: stopped after operation {applied} of {} (unsynced lost: {lost}), taken up and finished, the file is the unbroken one: {}", ops.len(), where_files_differ(unbroken, &finished));
         }
     }
+    assert!(bytes == unbroken, "{what}: replaying all observed writes must reproduce the complete file: {}", where_files_differ(unbroken, &bytes));
     taken.len()
 }
 
