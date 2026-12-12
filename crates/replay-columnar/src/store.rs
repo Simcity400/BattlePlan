@@ -1095,8 +1095,24 @@ impl StoreBytes {
     }
 }
 
+pub trait RowKeys {
+    fn row_key(&self, slot: u32) -> u128;
+}
+
+impl RowKeys for Vec<u128> {
+    fn row_key(&self, slot: u32) -> u128 {
+        self[slot as usize]
+    }
+}
+
+impl RowKeys for Keys {
+    fn row_key(&self, slot: u32) -> u128 {
+        self.get(slot)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
-struct KeyIndex {
+pub struct KeyIndex {
     buckets: Vec<u32>,
     held: usize,
     lookups: u64,
@@ -1112,6 +1128,14 @@ impl PartialEq for KeyIndex {
 impl Eq for KeyIndex {}
 
 impl KeyIndex {
+    pub fn from_slots(keys: &impl RowKeys, slots: impl Iterator<Item = u32>, count: usize) -> Self {
+        let mut index = Self::with_capacity(count);
+        for slot in slots {
+            index.set(slot, keys);
+        }
+        index
+    }
+
     fn with_capacity(count: usize) -> Self {
         let size = if count == 0 { 0 } else { (count * 4 / 3 + 1).next_power_of_two().max(16) };
         Self { buckets: vec![0; size], held: 0, lookups: 0, hasher: foldhash::fast::RandomState::default() }
@@ -1122,23 +1146,34 @@ impl KeyIndex {
         std::hash::BuildHasher::hash_one(&self.hasher, key) as usize & mask
     }
 
-    fn find(&self, key: u128, keys: &Keys) -> Option<u32> {
-        if self.buckets.is_empty() {
-            return None;
-        }
+    fn entry(&self, key: u128, keys: &impl RowKeys) -> usize {
         let mask = self.buckets.len() - 1;
         let mut at = self.bucket(key, mask);
         loop {
             match self.buckets[at] {
-                0 => return None,
-                held if keys.get(held - 1) == key => return Some(held - 1),
+                0 => return at,
+                held if keys.row_key(held - 1) == key => return at,
                 _ => at = (at + 1) & mask,
             }
         }
     }
 
+    pub fn find(&self, key: u128, keys: &impl RowKeys) -> Option<u32> {
+        if self.buckets.is_empty() {
+            return None;
+        }
+        self.buckets[self.entry(key, keys)].checked_sub(1)
+    }
+
+    pub fn set(&mut self, slot: u32, keys: &impl RowKeys) {
+        self.reserve(1, keys);
+        let at = self.entry(keys.row_key(slot), keys);
+        self.held += usize::from(self.buckets[at] == 0);
+        self.buckets[at] = slot + 1;
+    }
+
     #[inline]
-    fn reserve(&mut self, additional: usize, keys: &Keys) {
+    fn reserve(&mut self, additional: usize, keys: &impl RowKeys) {
         let needed = self.held.saturating_add(additional);
         if needed == 0 || needed * 4 <= self.buckets.len() * 3 {
             return;
@@ -1147,29 +1182,23 @@ impl KeyIndex {
     }
 
     #[cold]
-    fn grow(&mut self, needed: usize, keys: &Keys) {
+    fn grow(&mut self, needed: usize, keys: &impl RowKeys) {
         let _label = label("store: index grown");
         let size = (needed * 4 / 3 + 1).next_power_of_two().max(16);
         let old = std::mem::replace(&mut self.buckets, vec![0; size]);
         self.held = 0;
         for held in old.into_iter().filter(|&held| held != 0) {
-            self.place(keys.get(held - 1), held);
+            self.place(keys.row_key(held - 1), held);
         }
     }
 
     fn prepare_insert_unique(&mut self, key: u128, slot: u32, keys: &Keys) -> io::Result<usize> {
         self.reserve(1, keys);
-        let mask = self.buckets.len() - 1;
-        let mut at = self.bucket(key, mask);
-        loop {
-            match self.buckets[at] {
-                0 => return Ok(at),
-                held if keys.get(held - 1) == key => {
-                    return Err(invalid(format!("Row key {key:#x} at slot {slot} is already held at slot {}", held - 1)));
-                }
-                _ => at = (at + 1) & mask,
-            }
+        let at = self.entry(key, keys);
+        if let Some(held) = self.buckets[at].checked_sub(1) {
+            return Err(invalid(format!("Row key {key:#x} at slot {slot} is already held at slot {held}")));
         }
+        Ok(at)
     }
 
     fn insert_unique(&mut self, key: u128, slot: u32, keys: &Keys) -> io::Result<()> {
@@ -1194,7 +1223,7 @@ impl KeyIndex {
         self.held += 1;
     }
 
-    fn remove(&mut self, key: u128, slot: u32, keys: &Keys) {
+    pub fn remove(&mut self, key: u128, slot: u32, keys: &impl RowKeys) {
         if self.buckets.is_empty() {
             return;
         }
@@ -1212,7 +1241,7 @@ impl KeyIndex {
         let mut next = (at + 1) & mask;
         while self.buckets[next] != 0 {
             let held = self.buckets[next];
-            let home = self.bucket(keys.get(held - 1), mask);
+            let home = self.bucket(keys.row_key(held - 1), mask);
             let between = if at <= next { home <= at || home > next } else { home <= at && home > next };
             if between {
                 self.buckets[at] = held;
@@ -1223,7 +1252,7 @@ impl KeyIndex {
         }
     }
 
-    fn bytes(&self) -> usize {
+    pub fn bytes(&self) -> usize {
         self.buckets.capacity() * 4
     }
 }

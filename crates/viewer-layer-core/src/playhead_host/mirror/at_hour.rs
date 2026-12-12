@@ -354,18 +354,14 @@ impl Mirror {
         self.watched = watched.iter().copied().filter(|&col| self.position.get(col) == Some(&ABSENT)).collect();
         if !keyed {
             self.keys = None;
-            if let Some(index) = self.index.get_mut() {
-                index.clear();
-            }
+            self.index.take();
         }
     }
 
     fn empty_rows(&mut self) {
         self.rows_from = None;
         self.live.0.iter_mut().for_each(|word| *word = 0);
-        if let Some(index) = self.index.get_mut() {
-            index.clear();
-        }
+        self.index.take();
     }
 
     pub(crate) fn fill_gap(&mut self, hour: Hour) {
@@ -799,10 +795,7 @@ impl Mirror {
             for ordinal in self.live.ones() {
                 keys[ordinal as usize] = alive.keys.key(ordinal).unwrap_or(0);
             }
-            if let Some(index) = self.index.get_mut() {
-                index.clear();
-                index.extend(self.live.ones().map(|slot| (keys[slot as usize], slot)));
-            }
+            self.index.take();
         }
         let Mirror { columns: held, live, texts, .. } = self;
         for (column, answer) in held.iter_mut().zip(columns) {
@@ -856,10 +849,7 @@ impl Mirror {
         if let Some(keys) = &mut self.keys {
             keys.clear();
             keys.extend(log.rows.iter().map(|row| row.key));
-            if let Some(index) = self.index.get_mut() {
-                index.clear();
-                index.extend(keys.iter().enumerate().map(|(slot, &key)| (key, slot as u32)));
-            }
+            self.index.take();
         }
         let Mirror { columns: held, texts, text: has_text, .. } = self;
         for column in held.iter_mut() {

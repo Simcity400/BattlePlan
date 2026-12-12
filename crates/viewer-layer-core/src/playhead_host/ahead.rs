@@ -101,7 +101,7 @@ struct Worker {
 
 impl Worker {
     fn new(reading: Reading) -> Self {
-        Self { tables: reading.tables_unkept().with_follow(recording::Follow::Capped), declared: BTreeMap::new(), seeded_ticket: 0, at: None }
+        Self { tables: reading.secondary_tables(), declared: BTreeMap::new(), seeded_ticket: 0, at: None }
     }
 
     fn release_while_paused(&mut self) {

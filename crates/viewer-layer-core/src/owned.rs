@@ -4,13 +4,13 @@ use crate::{
     playhead_host::mirror::{Cell, Mirror, MirrorTexts, Mirrors, not_recorded, reason_words},
 };
 use playhead::changes::Changes;
-use replay_columnar::{manifest::Status, store::Value};
+use replay_columnar::{manifest::Status, store::{KeyIndex, Value}};
 use replay_data::{
     Hour,
     rows::{Field, NativeValue, Opaque, Recorded, TableId},
     scope::CaptureMode,
 };
-use std::collections::HashMap;
+use std::sync::OnceLock;
 
 pub struct Shape {
     pub table: TableId,
@@ -34,6 +34,7 @@ const VALUE: u8 = 0;
 const MISSING: u8 = 1;
 const UNRECORDED: u8 = 2;
 const UNNAMED: u8 = 3;
+const EMPTY: u8 = 4;
 
 fn split(cell: Cell<u64>) -> (u64, u8) {
     match cell {
@@ -147,25 +148,14 @@ pub struct Table {
     standing: Standing,
     live: Vec<bool>,
     keys: Vec<u128>,
-    index: HashMap<u128, u32>,
+    index: OnceLock<KeyIndex>,
     numbers: Vec<(usize, Vec<u64>, Vec<u8>)>,
     lists: Vec<(usize, bool, Vec<Box<[u8]>>, Vec<u8>)>,
-    texts: Vec<(usize, Vec<Box<[u8]>>, Vec<u8>)>,
+    texts: Vec<(usize, Vec<u32>, Vec<u8>)>,
 }
 
-fn named(string: Option<&[u8]>, id: u32) -> (Box<[u8]>, u8) {
-    match string {
-        Some(bytes) => (bytes.into(), VALUE),
-        None => (id.to_le_bytes().into(), UNNAMED),
-    }
-}
-
-fn text_of(mirror: &Mirror, column: usize, slot: u32) -> (Box<[u8]>, u8) {
-    match mirror.cell(column, slot) {
-        Cell::Value(id) => named(mirror.string(id as u32), id as u32),
-        Cell::Missing => (Box::default(), MISSING),
-        Cell::Unrecorded => (Box::default(), UNRECORDED),
-    }
+fn named(string: Option<&[u8]>, id: u32) -> (u32, u8) {
+    (id, if string.is_some() { VALUE } else { UNNAMED })
 }
 
 impl Table {
@@ -174,11 +164,14 @@ impl Table {
     }
 
     pub fn from_mirror(mirror: &Mirror, shape: &Shape) -> Self {
+        let slots = mirror.slots();
         let mut table = Self {
+            live: Vec::with_capacity(slots),
+            keys: Vec::with_capacity(slots),
             standing: Standing::of(mirror),
-            numbers: shape.numbers.iter().map(|&column| (column, Vec::new(), Vec::new())).collect(),
-            lists: shape.lists.iter().map(|&(column, first)| (column, first, Vec::new(), Vec::new())).collect(),
-            texts: shape.texts.iter().map(|&column| (column, Vec::new(), Vec::new())).collect(),
+            numbers: shape.numbers.iter().map(|&column| (column, Vec::with_capacity(slots), Vec::with_capacity(slots))).collect(),
+            lists: shape.lists.iter().map(|&(column, first)| (column, first, Vec::with_capacity(slots), Vec::with_capacity(slots))).collect(),
+            texts: shape.texts.iter().map(|&column| (column, Vec::with_capacity(slots), Vec::with_capacity(slots))).collect(),
             ..Self::default()
         };
         for slot in mirror.rows() {
@@ -201,7 +194,7 @@ impl Table {
                 states.resize(slots, UNRECORDED);
             }
             for (_, values, states) in &mut self.texts {
-                values.resize_with(slots, Box::default);
+                values.resize(slots, 0);
                 states.resize(slots, UNRECORDED);
             }
         }
@@ -212,7 +205,6 @@ impl Table {
         self.grow(at);
         self.live[at] = true;
         self.keys[at] = key;
-        self.index.insert(key, slot);
         for (column, values, states) in &mut self.numbers {
             (values[at], states[at]) = split(mirror.cell(*column, slot));
         }
@@ -220,7 +212,11 @@ impl Table {
             (values[at], states[at]) = kept(mirror.list_cell(*column, slot), *first);
         }
         for (column, values, states) in &mut self.texts {
-            (values[at], states[at]) = text_of(mirror, *column, slot);
+            (values[at], states[at]) = match mirror.cell(*column, slot) {
+                Cell::Value(id) => named(mirror.string(id as u32), id as u32),
+                Cell::Missing => (0, MISSING),
+                Cell::Unrecorded => (0, UNRECORDED),
+            };
         }
     }
 
@@ -268,13 +264,13 @@ impl Table {
             } else if let Some(at) = self.texts.iter().position(|(kept, _, _)| *kept == column) {
                 let standing = &self.standing;
                 delta.texts.extend(written.values().map(|(slot, value)| {
-                    let (bytes, state) = match cell(value) {
+                    let (id, state) = match cell(value) {
                         Cell::Value(Value::Text(id)) => named(standing.string(id), id),
-                        Cell::Value(_) => (Box::default(), VALUE),
-                        Cell::Missing => (Box::default(), MISSING),
-                        Cell::Unrecorded => (Box::default(), UNRECORDED),
+                        Cell::Value(_) => (0, EMPTY),
+                        Cell::Missing => (0, MISSING),
+                        Cell::Unrecorded => (0, UNRECORDED),
                     };
-                    (slot, at, bytes, state)
+                    (slot, at, id, state)
                 }));
                 seen[self.numbers.len() + self.lists.len() + at] = true;
             } else {
@@ -312,8 +308,8 @@ impl Table {
             let at = slot as usize;
             if at < self.live.len() && self.live[at] {
                 self.live[at] = false;
-                if self.index.get(&self.keys[at]) == Some(&slot) {
-                    self.index.remove(&self.keys[at]);
+                if let Some(index) = self.index.get_mut() {
+                    index.remove(self.keys[at], slot, &self.keys);
                 }
             }
         }
@@ -322,7 +318,9 @@ impl Table {
             self.grow(at);
             self.live[at] = true;
             self.keys[at] = key;
-            self.index.insert(key, slot);
+            if let Some(index) = self.index.get_mut() {
+                index.set(slot, &self.keys);
+            }
         }
         for &(slot, at, value, state) in &delta.numbers {
             self.grow(slot as usize);
@@ -334,10 +332,10 @@ impl Table {
             let (_, _, values, states) = &mut self.lists[*at];
             (values[*slot as usize], states[*slot as usize]) = (value.clone(), *state);
         }
-        for (slot, at, value, state) in &delta.texts {
-            self.grow(*slot as usize);
-            let (_, values, states) = &mut self.texts[*at];
-            (values[*slot as usize], states[*slot as usize]) = (value.clone(), *state);
+        for &(slot, at, id, state) in &delta.texts {
+            self.grow(slot as usize);
+            let (_, values, states) = &mut self.texts[at];
+            (values[slot as usize], states[slot as usize]) = (id, state);
         }
     }
 
@@ -354,7 +352,7 @@ impl Table {
     }
 
     pub fn slot(&self, key: u128) -> Option<u32> {
-        self.index.get(&key).copied()
+        self.index.get_or_init(|| KeyIndex::from_slots(&self.keys, self.rows(), self.live.len())).find(key, &self.keys)
     }
 
     pub fn number<T: Number>(&self, column: Num<T>, slot: u32) -> Cell<T> {
@@ -378,7 +376,7 @@ impl Table {
     pub fn named_text(&self, column: Text, slot: u32) -> Result<Cell<&[u8]>, u32> {
         let unnamed = self.texts.iter().find(|(held, _, _)| *held == column.column).and_then(|(_, values, states)| (states.get(slot as usize) == Some(&UNNAMED)).then(|| &values[slot as usize]));
         match unnamed {
-            Some(id) => Err(u32::from_le_bytes(id[..4].try_into().expect("an unnamed cell holds its id"))),
+            Some(&id) => Err(id),
             None => Ok(self.text(column, slot)),
         }
     }
@@ -386,7 +384,7 @@ impl Table {
     #[cfg(any(test, feature = "test-support"))]
     pub fn unname(&mut self, column: Text, slot: u32, id: u32) {
         let (_, values, states) = self.texts.iter_mut().find(|(held, _, _)| *held == column.column).expect("a kept text column");
-        (values[slot as usize], states[slot as usize]) = (id.to_le_bytes().into(), UNNAMED);
+        (values[slot as usize], states[slot as usize]) = (id, UNNAMED);
     }
 
     pub fn text(&self, column: Text, slot: u32) -> Cell<&[u8]> {
@@ -395,7 +393,12 @@ impl Table {
         if at >= values.len() {
             return Cell::Unrecorded;
         }
-        join(&values[at][..], states[at])
+        match states[at] {
+            VALUE => self.standing.string(values[at]).map_or(Cell::Unrecorded, Cell::Value),
+            EMPTY => Cell::Value(&[]),
+            MISSING => Cell::Missing,
+            _ => Cell::Unrecorded,
+        }
     }
 
     pub fn complete(&self) -> bool {
@@ -411,10 +414,10 @@ impl Table {
     }
 
     pub fn bytes(&self) -> usize {
-        self.standing.bytes() + self.live.capacity() + self.keys.capacity() * 16 + self.index.capacity() * 24
+        self.standing.bytes() + self.live.capacity() + self.keys.capacity() * 16 + self.index.get().map_or(0, KeyIndex::bytes)
             + self.numbers.iter().map(|(_, values, states)| values.capacity() * 8 + states.capacity()).sum::<usize>()
             + self.lists.iter().map(|(_, _, values, states)| values.capacity() * 16 + values.iter().map(|value| value.len()).sum::<usize>() + states.capacity()).sum::<usize>()
-            + self.texts.iter().map(|(_, values, states)| values.capacity() * 16 + values.iter().map(|value| value.len()).sum::<usize>() + states.capacity()).sum::<usize>()
+            + self.texts.iter().map(|(_, values, states)| values.capacity() * 4 + states.capacity()).sum::<usize>()
     }
 }
 
@@ -545,7 +548,7 @@ pub struct Delta {
     columns: Vec<Written>,
     numbers: Vec<(u32, usize, u64, u8)>,
     lists: Vec<(u32, usize, Box<[u8]>, u8)>,
-    texts: Vec<(u32, usize, Box<[u8]>, u8)>,
+    texts: Vec<(u32, usize, u32, u8)>,
 }
 
 impl Delta {

@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::line::Resolved;
+use replay_columnar::store::KeyIndex;
 
 use crate::source::{Chunks, Epoch, YearPage};
 use crate::{ColumnId, Hour, Key, LineId, RunId, TableId};
@@ -24,7 +25,7 @@ pub enum Held {
 #[derive(Debug, Default)]
 pub struct KeyMap {
     pub keys: Vec<Key>,
-    index: OnceLock<HashMap<Key, u32>>,
+    index: OnceLock<KeyIndex>,
 }
 
 impl KeyMap {
@@ -38,11 +39,11 @@ impl KeyMap {
     }
 
     pub fn ordinal(&self, key: Key) -> Option<u32> {
-        self.index.get_or_init(|| self.keys.iter().enumerate().map(|(at, &key)| (key, at as u32)).collect()).get(&key).copied()
+        self.index.get_or_init(|| KeyIndex::from_slots(&self.keys, 0..self.keys.len() as u32, self.keys.len())).find(key, &self.keys)
     }
 
     pub fn held(&self) -> usize {
-        let index = self.index.get().map_or(0, |index| index.capacity() * (std::mem::size_of::<Key>() + 8));
+        let index = self.index.get().map_or(0, KeyIndex::bytes);
         self.keys.capacity() * std::mem::size_of::<Key>() + index
     }
 }

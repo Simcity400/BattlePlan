@@ -107,9 +107,9 @@ impl Reading {
         HourTables::with_asker(self.reader.clone(), asker, self.line.clone(), Arc::clone(&self.kinds), self.capture, Arc::clone(&self.names))
     }
 
-    pub(super) fn tables_unkept(&self) -> HourTables {
-        let asker = self.reader.asker();
-        HourTables::with_asker(self.reader.clone(), asker, self.line.clone(), Arc::clone(&self.kinds), self.capture, Arc::clone(&self.names))
+    pub(super) fn secondary_tables(&self) -> HourTables {
+        HourTables::with_asker(self.reader.clone(), self.reader.asker(), self.line.clone(), Arc::clone(&self.kinds), self.capture, Arc::clone(&self.names))
+            .with_follow(recording::Follow::Capped)
     }
 
     pub fn holds(&self, table: TableId) -> bool {
