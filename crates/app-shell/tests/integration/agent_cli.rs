@@ -678,6 +678,7 @@ fn a_session_render_follows_the_header_only_for_its_own_history_and_unpinned_wid
     std::fs::write(config.join("pages.json"), serde_json::to_vec(&app_state::document::Stored(pages)).unwrap()).unwrap();
     ok(&root, &["session", "start", "--from-profile", "--data", profile.to_str().unwrap()]);
     ok(&root, &["app", "open", recording.to_str().unwrap(), "--hour", "10", "--session", "default"]);
+    ok(&root, &["app", "show", "analytics", "--session", "default"]);
     let render = |path: &std::path::Path, widget, history: &[&str]| {
         let out = root.0.join("card.png");
         let target = format!("widget:overview/{widget}");
