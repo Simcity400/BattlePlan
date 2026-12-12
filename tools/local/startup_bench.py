@@ -220,6 +220,12 @@ def link_or_copy(source: Path, destination: Path) -> None:
         shutil.copy2(source, destination)
 
 
+def all_widgets_cell(index: int) -> dict:
+    row, column = divmod(index, 4)
+    left = ("0", "1/4", "1/2", "3/4")[column]
+    return {"x": left, "y": row * 4, "w": "1/4", "h": 4}
+
+
 def run_benchmark(exe: Path, work_dir: Path, recording_path: Path | None,
                   cold_runs: int, relaunch_runs: int, budget_ms: float,
                   shots_dir: Path | None = None) -> tuple[bool, dict]:
@@ -294,8 +300,6 @@ def run_benchmark(exe: Path, work_dir: Path, recording_path: Path | None,
         pages = doc.get("document", {}).get("pages", [])
         all_placements = []
         seen_views = set()
-        next_id = 1
-        col = 0
         for page in pages:
             for pl in page.get("layouts", [{}])[0].get("placements", []):
                 vk = (pl["view"]["kind"], pl["view"]["view"])
@@ -303,11 +307,9 @@ def run_benchmark(exe: Path, work_dir: Path, recording_path: Path | None,
                     continue
                 seen_views.add(vk)
                 cloned = dict(pl)
-                cloned["id"] = next_id
-                cloned["cell"] = {"x": (col % 4) * 3, "y": (col // 4) * 4, "w": 3, "h": 4}
+                cloned["id"] = len(all_placements) + 1
+                cloned["cell"] = all_widgets_cell(len(all_placements))
                 all_placements.append(cloned)
-                next_id += 1
-                col += 1
         if not pages or len(all_placements) < 150:
             raise RuntimeError(
                 f"Expected full all-widgets page (>=150 distinct non-map widgets), got {len(all_placements)} from {len(pages)} pages"

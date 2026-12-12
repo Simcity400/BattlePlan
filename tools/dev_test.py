@@ -220,6 +220,10 @@ class Arguments(unittest.TestCase):
         args = dev.parse(["startup-bench", "--bin", "battleplan.exe", "--recording", "Spain", "--runs", "7", "--cold-runs", "2"])
         self.assertEqual((args.task, args.bin, args.recording, args.runs, args.cold_runs),
                          ("startup-bench", "battleplan.exe", "Spain", 7, 2))
+        cells = [dev.startup_bench.all_widgets_cell(index) for index in range(5)]
+        self.assertEqual([cell["x"] for cell in cells], ["0", "1/4", "1/2", "3/4", "0"])
+        self.assertEqual([cell["w"] for cell in cells], ["1/4"] * 5)
+        self.assertEqual(cells[4], {"x": "0", "y": 4, "w": "1/4", "h": 4})
         with tempfile.TemporaryDirectory() as work:
             data = Path(work)
             (data / "cache").mkdir()
