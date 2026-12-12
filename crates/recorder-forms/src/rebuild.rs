@@ -86,18 +86,41 @@ fn dataset_weight(name: &str) -> usize {
     }
 }
 
-fn memory_cost_mb(name: &str, dedicated: bool) -> usize {
+fn memory_cost_mb(spec: &FormSpec, dedicated: bool) -> usize {
     if dedicated {
-        return match name {
-            "land.equipment-losses-months" | "production.losses" | "politics.power-spending" => 175,
-            "land.leader-career" | "land.battle-details" | "land.losses-month-totals" => 160,
-            "production.spending-month-totals" => 115,
-            "production.spending" => 100,
-            "production.produced-models" | "production.lines" | "wars.casualty-breakdown" => 95,
-            _ => 75,
+        return match spec.decl.name {
+            "land.leader-career" => 125,
+            "land.equipment-losses-months" => {
+                if spec.instance.params.get("stack") == Some("army-group") {
+                    85
+                } else {
+                    115
+                }
+            }
+            "politics.power-spending" => 95,
+            "production.losses" => {
+                if spec.instance.params.get("source") == Some("combat-log") {
+                    60
+                } else {
+                    85
+                }
+            }
+            "land.battle-details" | "production.produced-models" => 85,
+            "land.losses-month-totals" => 80,
+            "production.spending-month-totals" => {
+                if spec.instance.params.get("scope") == Some("dockyards") {
+                    65
+                } else {
+                    55
+                }
+            }
+            "production.lines" => 60,
+            "wars.casualty-breakdown" => 50,
+            "production.spending" => 45,
+            _ => 60,
         };
     }
-    match name {
+    match spec.decl.name {
         "land.division-choices" | "land.service-record" | "land.battles-log" => 24,
         "production.spending" | "economy.trade-totals" | "economy.licence-totals" => 12,
         "production.produced" => 6,
@@ -1830,11 +1853,7 @@ impl BudgetQueue {
             if state.pending.is_empty() {
                 return None;
             }
-            let idx = if state.active == 0 || state.used * 2 < self.limit {
-                state.pending.iter().position(|task| state.active == 0 || state.used + task.mem_mb <= self.limit)
-            } else {
-                state.pending.iter().rposition(|task| state.used + task.mem_mb <= self.limit)
-            };
+            let idx = state.pending.iter().position(|task| state.active == 0 || state.used + task.mem_mb <= self.limit);
             if let Some(idx) = idx {
                 let task = state.pending.remove(idx);
                 state.used += task.mem_mb;
@@ -1898,7 +1917,7 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
             if is_dedicated_instance(spec.decl, &spec.instance) {
                 tasks.push(BucketTask {
                     id: 0,
-                    mem_mb: memory_cost_mb(spec.decl.name, true),
+                    mem_mb: memory_cost_mb(&spec, true),
                     cpu: dedicated_priority(spec.decl.name),
                     engaged: false,
                     forms: vec![spec],
@@ -1914,7 +1933,7 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
     let mut cur_mem = 0usize;
     let mut cur_cpu = 0usize;
     for spec in rest {
-        let mem = memory_cost_mb(spec.decl.name, false);
+        let mem = memory_cost_mb(&spec, false);
         let cpu = dataset_weight(spec.decl.name);
         if !cur.is_empty() && (cur_mem + mem > MAX_LIGHT_BUCKET_MEM || cur_cpu + cpu > MAX_LIGHT_BUCKET_CPU) {
             tasks.push(BucketTask { id: 0, mem_mb: cur_mem + GROUP_BASE_MEM_MB, cpu: cur_cpu, engaged: false, forms: std::mem::take(&mut cur) });
