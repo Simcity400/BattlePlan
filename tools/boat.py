@@ -235,6 +235,8 @@ def quick(vmid, *args):
         raise Failure(f"Boat exec on {vmid} returned no exit code ({result.returncode}): {(result.stderr or result.stdout).strip()[:300]}")
     if event["exitCode"] and event.get("stderr"):
         say(event["stderr"].rstrip())
+        if args[:1] == ("acquire",) and "[Errno 28] No space left on device" in event["stderr"]:
+            return UNAVAILABLE, ""
     return event["exitCode"], event.get("stdout") or ""
 
 
@@ -789,7 +791,7 @@ def run(argv):
                 install_runner(vmid, entry)
                 write_json(entry_path, entry)
                 code, response = quick(vmid, "acquire", token)
-                if code == REMOTE_CLAIMED:
+                if code in (REMOTE_CLAIMED, UNAVAILABLE):
                     passed.add(vmid)
                     continue
                 if code:
@@ -828,7 +830,7 @@ def run(argv):
                     with (state / "timings.jsonl").open("a", encoding="utf-8") as log:
                         log.write(json.dumps(dict(vm=vmid, worktree=str(root), mode=mode, args=cargo, phases=phases, seconds=elapsed, exit=status)) + "\n")
                     say(f"Boat wall time {elapsed:.2f} s; VM {vmid}")
-    raise Failure("Three sandboxes are still finishing earlier jobs")
+    raise Failure("Three sandboxes were busy or out of disk space")
 
 
 if __name__ == "__main__":

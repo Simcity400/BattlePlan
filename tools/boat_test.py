@@ -223,6 +223,14 @@ class Transport(unittest.TestCase):
     def transient(self, returncode, stdout, command):
         return bt.transient(result(returncode, stdout), command in bt.IDEMPOTENT)
 
+    def test_a_full_sandbox_can_be_passed_over_only_during_acquire(self):
+        full = json.dumps({"exitCode": 1, "stderr": "OSError: [Errno 28] No space left on device: 'claim'"})
+        denied = json.dumps({"exitCode": 1, "stderr": "Permission denied"})
+        self.fake([result(0, full), result(0, full), result(0, denied)])
+        self.assertEqual(bt.quick("vm", "acquire", "token")[0], bt.UNAVAILABLE)
+        self.assertEqual(bt.quick("vm", "release", "token")[0], 1)
+        self.assertEqual(bt.quick("vm", "acquire", "token")[0], 1)
+
     def test_only_calls_that_never_ran_or_repeat_safely_are_transient(self):
         self.assertTrue(self.transient(1, TLS, "list"))
         self.assertTrue(self.transient(bt.LAUNCH_FAILED, "", "resume"))
