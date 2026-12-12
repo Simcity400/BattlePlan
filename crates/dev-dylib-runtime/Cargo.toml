@@ -12,19 +12,13 @@ doctest = false
 
 [features]
 link = [
-    "dev-dylib-catalogue/link",
-    "dep:app-details",
+    "dev-dylib-details/link",
     "dep:app-runtime",
-    "dep:dashboard-engine",
-    "dep:widget-core",
 ]
 
 [dependencies]
-dev-dylib-catalogue = { path = "../dev-dylib-catalogue", optional = true }
-app-details = { workspace = true, optional = true }
+dev-dylib-details = { path = "../dev-dylib-details", optional = true }
 app-runtime = { workspace = true, optional = true }
-dashboard-engine = { workspace = true, optional = true }
-widget-core = { workspace = true, optional = true }
 
 [lints]
 workspace = true

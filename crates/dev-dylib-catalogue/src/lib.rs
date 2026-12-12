@@ -28,3 +28,5 @@ extern crate viewer_layers_forces as _;
 extern crate viewer_layers_infrastructure as _;
 #[cfg(feature = "link")]
 extern crate viewer_layers_political as _;
+#[cfg(feature = "link")]
+extern crate widget_core as _;

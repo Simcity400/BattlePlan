@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+import struct
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import dev_exports
 import machine
 import record
 import recordings
@@ -46,6 +48,59 @@ class Stats(unittest.TestCase):
     def test_a_paired_percentage_uses_each_pairs_own_base(self):
         self.assertEqual(stats.paired_percent({1: 10.0, 2: 100.0, 3: 100.0}, {1: 20.0, 2: None}), {1: 100.0})
         self.assertEqual(stats.paired_percent({1: 0.0, 2: 4.0}, {1: 1.0, 2: 3.0}), {2: -25.0})
+
+
+def portable_executable(functions):
+    """A minimal PE32+ image with one section; an export directory with `functions` entries unless it is None."""
+    pe, section_rva, raw = 0x40, 0x1000, 0x200
+    image = bytearray(raw + 0x40)
+    image[0:2] = b"MZ"
+    image[0x3C:0x40] = struct.pack("<I", pe)
+    image[pe:pe + 4] = b"PE\0\0"
+    image[pe + 4:pe + 24] = struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, 240, 0x2022)
+    image[pe + 24:pe + 26] = struct.pack("<H", 0x20B)
+    if functions is not None:
+        image[pe + 24 + 112:pe + 24 + 120] = struct.pack("<II", section_rva + 0x10, 40)
+        image[raw + 0x10 + 20:raw + 0x10 + 28] = struct.pack("<II", functions, functions)
+    image[pe + 24 + 240:pe + 24 + 280] = b".edata\0\0" + struct.pack("<IIII", 0x40, section_rva, 0x40, raw) + bytes(16)
+    return bytes(image)
+
+
+class DevExports(unittest.TestCase):
+    def test_the_export_count_is_read_from_the_export_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "a.dll"
+            path.write_bytes(portable_executable(52_429))
+            self.assertEqual(dev_exports.export_count(path), 52_429)
+            path.write_bytes(portable_executable(None))
+            self.assertEqual(dev_exports.export_count(path), 0)
+            path.write_bytes(b"not a library")
+            with self.assertRaises(ValueError):
+                dev_exports.export_count(path)
+
+    def test_the_report_names_each_dylib_lowest_first_and_fails_only_above_the_threshold(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root, built = Path(folder) / "repo", Path(folder) / "built"
+            manifests = {
+                "dev-dylib-top": '[features]\nlink = ["dev-dylib-low/link", "dep:top-a"]\n',
+                "dev-dylib-low": '[features]\nlink = ["dep:low-a", "dep:low-b"]\n',
+                "dev-dylib-unbuilt": '[features]\nlink = ["dev-dylib-top/link"]\n',
+            }
+            for name, manifest in manifests.items():
+                (root / "crates" / name).mkdir(parents=True)
+                (root / "crates" / name / "Cargo.toml").write_text(manifest, encoding="utf-8")
+            built.mkdir()
+            (built / "dev_dylib_low.dll").write_bytes(portable_executable(52_428))
+            (built / "dev_dylib_top.dll").write_bytes(portable_executable(100))
+            self.assertEqual(dev_exports.dylibs(root), [("dev_dylib_low", ["low-a", "low-b"]), ("dev_dylib_top", ["top-a"]), ("dev_dylib_unbuilt", [])])
+            lines, within = dev_exports.report(built, root)
+            self.assertTrue(within)
+            self.assertEqual(lines, ["dev_dylib_low: 52,428 exports, 80.0% of 65,535 (low-a, low-b)", "dev_dylib_top: 100 exports, 0.2% of 65,535 (top-a)",
+                                     "dev_dylib_unbuilt: not built"])
+            (built / "dev_dylib_low.dll").write_bytes(portable_executable(52_429))
+            lines, within = dev_exports.report(built, root)
+            self.assertFalse(within)
+            self.assertEqual(lines[0], "dev_dylib_low: 52,429 exports, 80.0% of 65,535, above 80% (low-a, low-b)")
 
 
 class Record(unittest.TestCase):

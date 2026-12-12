@@ -370,7 +370,7 @@ def bench_task(args):
             code = cargo.run_local(args, slot)
             return code == 0, time.monotonic() - start
 
-        if not build()[0]:
+        if not build()[0] or not app_loop.dev_exports.check(app_loop.built().parent):
             print("FAIL: the warmup build failed")
             return 2
         passed = True

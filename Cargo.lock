@@ -5675,6 +5675,16 @@ dependencies = [
  "viewer-layers-forces",
  "viewer-layers-infrastructure",
  "viewer-layers-political",
+ "widget-core",
+]
+
+[[package]]
+name = "dev-dylib-details"
+version = "0.1.0"
+dependencies = [
+ "app-details",
+ "dashboard-engine",
+ "dev-dylib-catalogue",
 ]
 
 [[package]]
@@ -5702,11 +5712,8 @@ dependencies = [
 name = "dev-dylib-runtime"
 version = "0.1.0"
 dependencies = [
- "app-details",
  "app-runtime",
- "dashboard-engine",
- "dev-dylib-catalogue",
- "widget-core",
+ "dev-dylib-details",
 ]
 
 [[package]]

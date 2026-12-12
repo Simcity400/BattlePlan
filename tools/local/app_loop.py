@@ -16,17 +16,12 @@ import time
 from ctypes import wintypes as w
 from pathlib import Path
 
+import dev_exports
 import machine
 
 ROOT = Path(__file__).resolve().parents[2]
 EXE = "battleplan-dev.exe" if os.name == "nt" else "battleplan-dev"
-DEV_DYLIBS = (
-    "dev_dylib_base",
-    "dev_dylib_engine",
-    "dev_dylib_viewer",
-    "dev_dylib_catalogue",
-    "dev_dylib_runtime",
-)
+DEV_DYLIBS = tuple(stem for stem, _ in dev_exports.dylibs(ROOT))
 DESIGN = ("design/tokens.json", "design/family-styles.json")
 BUILD_FILES = ("Cargo.toml", "Cargo.lock", ".cargo/config.toml")
 EDITOR_LEFTOVERS = ("~", ".swp", ".swx", ".tmp", ".bak", ".orig", ".rej", ".part", ".snap.new", ".pending-snap")
@@ -400,7 +395,7 @@ def build(scheduler=None, offline=False):
             os.chdir(prev_cwd)
     else:
         code = subprocess.call(build_command(offline=offline), cwd=ROOT)
-    return code == 0, time.monotonic() - started
+    return code == 0 and dev_exports.check(built().parent), time.monotonic() - started
 
 
 def built():

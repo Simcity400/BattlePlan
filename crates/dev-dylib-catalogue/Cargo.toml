@@ -27,6 +27,7 @@ link = [
     "dep:viewer-layers-forces",
     "dep:viewer-layers-infrastructure",
     "dep:viewer-layers-political",
+    "dep:widget-core",
 ]
 
 [dependencies]
@@ -45,6 +46,7 @@ viewer-layers-counters = { workspace = true, optional = true }
 viewer-layers-forces = { workspace = true, optional = true }
 viewer-layers-infrastructure = { workspace = true, optional = true }
 viewer-layers-political = { workspace = true, optional = true }
+widget-core = { workspace = true, optional = true }
 
 [lints]
 workspace = true

@@ -95,17 +95,21 @@ class AppLoop(unittest.TestCase):
                 self.assertTrue((dest / f"{prefix}{stem}{ext}").is_file())
             self.assertTrue((dest / f"{prefix}std-test{ext}").is_file())
 
-    def test_app_loop_build_requests_a_heavy_slot(self):
+    def test_app_loop_build_requests_a_heavy_slot_and_fails_on_a_dylib_near_the_export_limit(self):
         import contextlib
-        from unittest.mock import Mock
+        from unittest.mock import Mock, patch
         cargo_tool = Mock()
         cargo_tool.is_heavy_build.return_value = True
         cargo_tool.admission.return_value = contextlib.nullcontext("slot")
         cargo_tool.run_local.return_value = 0
-        ok, _ = dev.app_loop.build(scheduler=(cargo_tool, Path("slots")))
+        with patch.object(dev.app_loop.dev_exports, "check", return_value=True) as exports:
+            ok, _ = dev.app_loop.build(scheduler=(cargo_tool, Path("slots")))
         self.assertTrue(ok)
+        exports.assert_called_once_with(dev.app_loop.built().parent)
         cargo_tool.is_heavy_build.assert_called_once_with(dev.app_loop.cargo_args())
         self.assertTrue(cargo_tool.admission.call_args.kwargs.get("heavy"))
+        with patch.object(dev.app_loop.dev_exports, "check", return_value=False):
+            self.assertFalse(dev.app_loop.build(scheduler=(cargo_tool, Path("slots")))[0], "a dylib near the export limit fails the build")
 
 
 class Shot(unittest.TestCase):
@@ -137,6 +141,7 @@ class Shot(unittest.TestCase):
                     return 0
                 with patch.object(dev, "ROOT", root), patch.object(dev, "shot_task", shot), \
                         patch.object(dev.app_loop, "load_cargo_scheduler", return_value=(cargo, None)), \
+                        patch.object(dev.app_loop.dev_exports, "check", return_value=True), \
                         patch.object(dev.time, "monotonic", side_effect=[0, 1, 1, 2, 2, 2 + duration]), \
                         contextlib.redirect_stdout(io.StringIO()) as output:
                     self.assertEqual(dev.bench_task(dev.parse(["bench", "--scratch", temp])), result)

@@ -142,6 +142,7 @@
     "dataset-fixtures": {"build": 1.4, "test": 1.0},
     "dev-dylib-base": {"build": 0.5, "test": 1.0},
     "dev-dylib-catalogue": {"build": 0.5, "test": 1.0},
+    "dev-dylib-details": {"build": 0.5, "test": 1.0},
     "dev-dylib-engine": {"build": 0.5, "test": 1.0},
     "dev-dylib-runtime": {"build": 0.5, "test": 1.0},
     "dev-dylib-viewer": {"build": 0.5, "test": 1.0},
