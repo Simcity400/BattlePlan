@@ -31,10 +31,10 @@ use crate::{Recorded, RecordedForms, Writer, form_name, instances, registration}
 pub const DEFAULT_CHUNK_HOURS: usize = 720;
 
 const MEMORY_BUDGET_MB: usize = 290;
-const MAX_LIGHT_BUCKET_MEM: usize = 28;
+const MAX_LIGHT_BUCKET_MEM: usize = 24;
 const MAX_LIGHT_BUCKET_CPU: usize = 16;
-const GROUP_BASE_MEM_MB: usize = 16;
-const ENGAGED_MEM_MB: usize = 240;
+const GROUP_BASE_MEM_MB: usize = 14;
+const ENGAGED_MEM_MB: usize = 250;
 const PROGRESS_STEP_HOURS: usize = 256;
 
 const UNPLACED: u32 = u32::MAX;
@@ -89,21 +89,18 @@ fn dataset_weight(name: &str) -> usize {
 fn memory_cost_mb(name: &str, dedicated: bool) -> usize {
     if dedicated {
         return match name {
-            "land.equipment-losses-months" | "production.losses" | "politics.power-spending" => 145,
-            "land.leader-career" | "land.battle-details" => 135,
-            "land.losses-month-totals" => 120,
-            "production.spending-month-totals" => 100,
-            "production.spending" => 90,
-            "production.produced-models" => 85,
-            "production.lines" => 80,
-            "wars.casualty-breakdown" => 75,
-            _ => 60,
+            "land.equipment-losses-months" | "production.losses" | "politics.power-spending" => 175,
+            "land.leader-career" | "land.battle-details" | "land.losses-month-totals" => 160,
+            "production.spending-month-totals" => 115,
+            "production.spending" => 100,
+            "production.produced-models" | "production.lines" | "wars.casualty-breakdown" => 95,
+            _ => 75,
         };
     }
     match name {
         "land.division-choices" | "land.service-record" | "land.battles-log" => 24,
-        "production.spending" | "economy.trade-totals" | "economy.licence-totals" => 14,
-        "production.produced" => 7,
+        "production.spending" | "economy.trade-totals" | "economy.licence-totals" => 12,
+        "production.produced" => 6,
         _ => 4,
     }
 }
