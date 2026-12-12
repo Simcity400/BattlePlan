@@ -108,6 +108,10 @@ const CALCULATED: [(usize, &str); 15] = [
     (division::stat::BUILD_COST_IC, "STAT_COMMON_BUILD_COST_IC"),
 ];
 
+pub(crate) fn stat_labels() -> impl Iterator<Item = (usize, &'static str)> {
+    STATS_SHOWN.iter().map(|stat| (stat.index, stat.label_key)).chain(CALCULATED)
+}
+
 pub fn formats() -> impl Iterator<Item = (&'static str, Format)> {
     COLUMNS.iter().zip(&STATS_SHOWN).map(|(spec, stat)| {
         let mut format = NumberFormat::new(stat.decimals);
@@ -241,8 +245,8 @@ fn fixed(raw: i64) -> Value {
     Fixed::from_i64(raw, 5).map_or_else(|_| Value::NotRecorded(reason("The figure is too large to show")), Value::known)
 }
 
-fn refused(why: &str) -> Vec<Cell> {
-    COLUMNS.iter().map(|_| Cell::Value(Value::NotRecorded(reason(why)))).collect()
+pub(super) fn refused(why: &str) -> Vec<Cell> {
+    vec![Cell::Value(Value::NotRecorded(reason(why))); COLUMNS.len()]
 }
 
 impl Designer {
@@ -271,7 +275,7 @@ impl Designer {
         if let Some(why) = inputs.incomplete() {
             return Err(why);
         }
-        for (index, expected) in STATS_SHOWN.iter().map(|stat| (stat.index, stat.label_key)).chain(CALCULATED) {
+        for (index, expected) in stat_labels() {
             let found = self.definitions.equipment_stat(index as u32)?.map(|stat| stat.label_key);
             if found.as_deref() != Some(expected) {
                 return Err(format!("This game build's stat table holds {} at stat {index}, where the ported division calculation was proved with {expected}", found.as_deref().unwrap_or("nothing")));

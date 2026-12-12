@@ -11,6 +11,7 @@ use widget_data::model::{Cell, RowKey, Valid};
 use widget_data::{TextValue, Value};
 use widget_models::table::TableModel;
 
+use crate::chosen;
 use crate::template_view::NO_DESIGNER_STATS;
 use crate::templates::{COUNTER, COUNTRY, FIELDED, NAME, ORDINAL, TEMPLATES};
 
@@ -33,12 +34,21 @@ pub fn most_fielded_of(country: &str, state: &State, _: &Beside<'_>) -> Result<F
     let t = &state.table;
     let at = |key: &str| t.column(key).ok_or_else(|| format!("land.templates holds no {key} column"));
     let (country_c, fielded_c, ordinal_c) = (at(COUNTRY.key)?, at(FIELDED.key)?, at(ORDINAL.key)?);
-    let whole = |row: usize, column: usize| t.cell(row, column).value().and_then(Value::measured).map(|fixed| fixed.trunc());
     let wanted = base_tag(country);
-    let mut fielded: Vec<(i128, i128, &str)> = (0..t.len())
-        .filter(|&row| matches!(t.cell(row, country_c), Cell::Text(TextValue::Known(tag)) if base_tag(tag.as_str()) == wanted))
-        .filter_map(|row| Some((whole(row, fielded_c).filter(|count| *count > 0)?, whole(row, ordinal_c).unwrap_or(i128::MAX), t.rows()[row].key.as_str())))
-        .collect();
+    let mut fielded = Vec::new();
+    for row in 0..t.len() {
+        if !matches!(t.cell(row, country_c), Cell::Text(TextValue::Known(tag)) if base_tag(tag.as_str()) == wanted) {
+            continue;
+        }
+        let Some(count) = chosen::number(t, row, fielded_c) else {
+            let why = t.cell(row, fielded_c).value().and_then(Value::reason);
+            return Err(why.map_or(chosen::ABSENT, |why| why.as_str()).to_owned());
+        };
+        if count > 0 {
+            let ordinal = chosen::number(t, row, ordinal_c).unwrap_or(i128::MAX);
+            fielded.push((count, ordinal, t.rows()[row].key.as_str()));
+        }
+    }
     fielded.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2)));
     if fielded.is_empty() {
         return Ok(Followed::Absent(NONE_FIELDED.to_owned()));
@@ -204,14 +214,21 @@ mod tests {
 
     fn rostered() -> State {
         let mut t = Table::new(vec![Column::new(COUNTRY.key, COUNTRY.label), Column::new(NAME.key, NAME.label), Column::new(COUNTER.key, "counter"), Column::new(FIELDED.key, FIELDED.label), Column::new(ORDINAL.key, ORDINAL.label)]);
-        for (key, tag, name, fielded, ordinal) in [("11", "KQA", "Line", 3, 0), ("12", "KQA#2", "Armour", 9, 2), ("13", "KQA", "Garrison", 0, 1), ("14", "KQA", "Mountain", 9, 1), ("21", "KQB", "Marines", 40, 0)] {
+        for (key, tag, name, fielded, ordinal) in [("11", "KQA", "Line", 3, 0), ("12", "KQA#2", "Armour", 9, 2), ("13", "KQA", "Garrison", 0, 1), ("14", "KQA", "Mountain", 9, 1), ("21", "KQB", "Marines", 40, 0), ("31", "KQC", "Reserve", 0, 0)] {
             t.push(RowKey::from(key), vec![text(tag), text(name), Cell::Empty, number(fielded), number(ordinal)]).unwrap();
+        }
+        for (key, tag) in [("22", "KQB"), ("41", "KQD")] {
+            let count = Cell::Value(Value::NotRecorded(reason(crate::templates::UNLINKED_DIVISION)));
+            t.push(RowKey::from(key), vec![text(tag), text("Infantry"), Cell::Empty, count, number(1)]).unwrap();
         }
         State::new(t)
     }
 
     #[test]
     fn with_a_country_followed_the_comparison_starts_on_its_two_most_fielded_templates_and_says_why_when_it_fields_none() {
+        for tag in ["KQD", "KQB"] {
+            assert_eq!(most_fielded_of(tag, &rostered(), &Beside::NONE), Err(crate::templates::UNLINKED_DIVISION.to_owned()), "unknown counts prevent ranking the country's templates");
+        }
         assert_eq!(most_fielded_of("KQA", &rostered(), &Beside::NONE), Ok(Followed::Row(vec!["14".to_owned(), "12".to_owned()])), "most fielded first, a tie broken by roster order, any slot of the tag");
         assert_eq!(most_fielded_of("KQC", &rostered(), &Beside::NONE), Ok(Followed::Absent(NONE_FIELDED.to_owned())), "a country fielding none says so rather than guessing");
         let followed = DEFAULT.options([(views::common::COUNTRY.name.to_owned(), OptionValue::Country(Some("KQA".into())))]).unwrap();

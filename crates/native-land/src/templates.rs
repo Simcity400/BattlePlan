@@ -55,7 +55,7 @@ pub const COLUMNS: [ColumnSpec; OWN_COLUMNS.len() + template_stats::COLUMNS.len(
 
 pub static TEMPLATES: Descriptor = Descriptor {
     name: "land.templates",
-    version: 4,
+    version: 5,
     title: "Division templates",
     shape: Shape::Table,
     key: "The template's recorded id; one row for every division template whose owner a slot holds",
@@ -311,12 +311,13 @@ impl Templates {
         let fielded = self.fielded(at, slot, template);
         let not = |why: &str| (TextValue::NotRecorded(reason(why)), Value::NotRecorded(reason(why)));
         let read = icons.find(u128::from(template)).filter(|_| icons.complete());
+        let model_unreadable = read.is_some_and(|row| icons.number(self.icon[5], row).unwrap_or(0) != 0);
         let unread = if icons.complete() { NOT_READ.to_owned() } else { format!("{NOT_READ}: {}", icons.refusal()) };
         let unread_parts = |why: &str| [TextValue::NotRecorded(reason(why)), TextValue::NotRecorded(reason(why)), TextValue::NotRecorded(reason(why))];
         let (battalions, width, settings) = match read {
             None => (unread_parts(&unread), Value::NotRecorded(reason(&unread)), Err(unread.clone())),
             Some(row) => {
-                let battalions = if icons.number(self.icon[5], row).unwrap_or(0) != 0 {
+                let battalions = if model_unreadable {
                     unread_parts(MODEL_UNREADABLE)
                 } else {
                     match icons.opaque::<TemplateGrids>(self.icon[4], row) {
@@ -364,8 +365,9 @@ impl Templates {
         cells.extend(kept);
         let designer = template_stats::Inputs::of(at, DESIGNER, LINKS, LEXICAL);
         cells.extend(match read {
+            Some(_) if model_unreadable => template_stats::refused(MODEL_UNREADABLE),
             Some(row) => self.designer.stats(&designer, &icons, row, raw as u32),
-            None => template_stats::COLUMNS.iter().map(|_| Cell::Value(Value::NotRecorded(reason(&unread)))).collect(),
+            None => template_stats::refused(&unread),
         });
         self.shown.set(template, RowKey::new(template.to_string()), cells);
     }

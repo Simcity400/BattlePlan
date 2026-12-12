@@ -125,7 +125,18 @@ const UNREAD: u32 = 10;
 fn templates_campaign() -> Campaign {
     let recording = recording(1, |s, h| {
         holders!(s);
-        s.unavailable_unwritten(&[TableId::SubunitDesigns], format!("SubunitDesigns {}", replay_data::scope::NOT_IN_SESSION).as_bytes()).unwrap();
+        if h < 9 {
+            s.unavailable_unwritten(&[TableId::SubunitDesigns], format!("SubunitDesigns {}", replay_data::scope::NOT_IN_SESSION).as_bytes()).unwrap();
+        } else {
+            use replay_data::rows::{AvailableEquipmentVariantRow, SimulationFeatureRow, SubunitDesignRow, VariantModuleRow, VariantStatsRow, VariantUpgradeRow};
+            snapshot::<SubunitDesignRow>(s, TableId::SubunitDesigns, &[]);
+            snapshot::<VariantDefinitionRow>(s, TableId::VariantDefinitions, &[]);
+            snapshot::<VariantStatsRow>(s, TableId::VariantStats, &[]);
+            snapshot::<VariantUpgradeRow>(s, TableId::VariantUpgrades, &[]);
+            snapshot::<VariantModuleRow>(s, TableId::VariantModules, &[]);
+            snapshot::<AvailableEquipmentVariantRow>(s, TableId::AvailableEquipmentVariants, &[]);
+            snapshot(s, TableId::SimulationFeatures, &[SimulationFeatureRow::default()]);
+        }
         snapshot(s, TableId::LexicalTokens, &[literal(7, "zq_inf"), literal(8, "zq_eng"), literal(9, "zq_rec"), literal(11, "zq_odd")]);
         if h != REFUSED {
             let named = |template: u64, owner: u32, name: &str, key: Option<&str>| DivisionTemplateRow { template, owner, name: name.as_bytes().to_vec(), name_key: key.map_or(Recorded::NotRecorded, |k| Recorded::Value(k.as_bytes().to_vec())), ..Default::default() };
@@ -147,14 +158,20 @@ fn templates_campaign() -> Campaign {
             let rifles = TemplateSettings { locked: 1, allow_new_equipment: 1, total_manpower: 10_000, ..settings(1, 1, 0) };
             let guard = TemplateSettings { obsolete_change_date: H1936, ..settings(2, 0, 1) };
             let undated = TemplateSettings { obsolete_change_date: UNDATED_MARK, ..settings(3, 0, 1) };
-            snapshot(s, TableId::DivisionTemplateIcons, &[icon(500, full, Some(rifles)), icon(501, odd, Some(settings(0, 5, 0))), unreadable, icon(505, TemplateGrids::default(), Some(guard)), icon(506, TemplateGrids::default(), Some(undated))]);
+            let rifles = if h == 9 {
+                DivisionTemplateIconRow { model_unreadable: 1, ..icon(500, TemplateGrids::default(), Some(rifles)) }
+            } else {
+                icon(500, full, Some(rifles))
+            };
+            snapshot(s, TableId::DivisionTemplateIcons, &[rifles, icon(501, odd, Some(settings(0, 5, 0))), unreadable, icon(505, TemplateGrids::default(), Some(guard)), icon(506, TemplateGrids::default(), Some(undated))]);
         }
         let count = |slot: u32, unresolved: i64| DivisionEquipmentCountRow { slot, side: DivisionEquipmentCountRow::OWNER, unresolved, ..Default::default() };
         snapshot(s, TableId::DivisionEquipmentCounts, &[count(0, 0), count(1, i64::from(h >= 3))]);
         let by = |side: u8, template: u64, divisions: i64| DivisionEquipmentTemplateRow { slot: 0, side, template, divisions: Recorded::Value(divisions), ..Default::default() };
         snapshot(s, TableId::DivisionEquipmentByTemplate, &[by(DivisionEquipmentCountRow::OWNER, 500, if h >= 2 { 6 } else { 4 }), by(DivisionEquipmentCountRow::HOST, 501, 9)]);
     });
-    Campaign { facts: Facts { names: Arc::new(names()), ..Facts::default() }, recording, stretches: vec![(0, 0, 6), (0, 9, 12)], span: Span::new(0, 12).unwrap(), witnessed: BTreeMap::new() }
+    let facts = Facts { names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LandDefs))), ..Facts::default() };
+    Campaign { facts, recording, stretches: vec![(0, 0, 6), (0, 9, 12)], span: Span::new(0, 12).unwrap(), witnessed: BTreeMap::new() }
 }
 
 #[test]
@@ -201,7 +218,15 @@ fn templates_list_each_countrys_templates_with_their_fielded_divisions_compositi
     assert_eq!(h1.population.unplaced, 1, "a template whose owner has no country link is counted as not placed");
     assert!(by_hour[&(REFUSED as i32)].missing.as_deref().is_some_and(|why| why.contains("Division templates")), "an hour without the roster is refused, naming it");
     assert!(by_hour[&7].missing.is_some(), "an hour without a session is refused");
-    assert_eq!(text(cell(&by_hour[&9], "500", "name")).as_deref(), Some("Zed Rifles"), "a new stretch lists the templates again");
+    let h9 = &by_hour[&9];
+    assert_eq!(text(cell(h9, "500", "name")).as_deref(), Some("Zed Rifles"), "a new stretch lists the templates again");
+    assert_eq!(value(cell(h9, "500", "manpower")), &whole(10_000), "settings are still available when composition failed");
+    assert_eq!(value(cell(h9, "505", "production-cost")), &Value::Zero, "a recorded empty template has no cost");
+    for stat in ["speed", "production-cost"] {
+        let reading = value(cell(h9, "500", stat));
+        assert!(matches!(reading, Value::NotRecorded(why) if why.as_str() == crate::templates::MODEL_UNREADABLE), "unreadable composition gave {stat} {reading:?}");
+    }
+    assert_eq!(value(cell(&by_hour[&11], "500", "speed")), &Value::Zero, "a later readable composition restores designer stats");
     assert!(why(cell(&by_hour[&(UNREAD as i32)], "500", "battalions")).contains("not read"), "composition not read is missing, with the reason");
 }
 
@@ -256,6 +281,19 @@ const NO_DESIGNS: u32 = 6;
 struct LandDefs;
 
 impl DefinitionSource for LandDefs {
+    fn equipment_stat(&self, index: u32) -> Result<Option<definitions::EquipmentStat>, String> {
+        let label = crate::template_stats::stat_labels().find_map(|(id, label)| (id == index as usize).then_some(label));
+        Ok(label.map(|label| definitions::EquipmentStat { keyword: label.to_owned(), label_key: label.to_owned(), higher_is_better: false }))
+    }
+
+    fn define_fixed5(&self, _: &str, _: &str) -> Result<i64, String> {
+        Ok(0)
+    }
+
+    fn unit_category_mask(&self, _: &str) -> Result<Option<u64>, String> {
+        Ok(Some(1))
+    }
+
     fn idea(&self, _: &str) -> Result<Option<definitions::Idea>, String> {
         Ok(None)
     }
