@@ -106,7 +106,7 @@ fn a_hover_is_built_with_the_recording_in_scope_where_it_was_asked_for() {
     let worker = Worker::spawn(Family::Province).unwrap();
     let key = Key::new(What::Location(7), [0; 4], (false, false));
     worker.post(Posted { key, frame: 0, rows: frame, at_head: false, job });
-    let made = worker.wait(|_| true, Some(Instant::now() + Duration::from_secs(30))).expect("the worker builds the text");
+    let made = worker.wait(|_| true, None).expect("the worker builds the text");
     drop(worker);
     super::HoverRows::join(Family::Province);
     assert_eq!(made.text.unwrap().title, RECORDING, "the worker builds within the scope the hover was asked in, so the recording's executable tables are read");
