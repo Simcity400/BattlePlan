@@ -14,6 +14,7 @@ import unittest
 from unittest import mock
 
 import boat as bt
+import boat_room as room
 import boat_xwin as xwin
 
 
@@ -161,6 +162,85 @@ class Pool(unittest.TestCase):
             with mock.patch.object(bt, "boat", side_effect=[(None, [{"sandboxes": machines}]), limits, other]):
                 with self.assertRaises(bt.Failure):
                     bt.select_vm(state, "lane", "default", set())
+
+
+class Room(unittest.TestCase):
+    GIB = 2 ** 30
+
+    def machine(self, root, sizes, base):
+        ages = {"target/release-lto": 1, "target/debug": 2, "target-linux/release": 3, "target-linux/shader-compiler": 4,
+                "target/dev-app": 5, "target/release": 6}
+        for name, age in ages.items():
+            for path in ([root / name, root / "target" / room.WINDOWS / Path(name).name] if name.startswith("target/") else [root / name]):
+                path.mkdir(parents=True, exist_ok=True)
+                bt.os.utime(path, (1_700_000_000 + age, 1_700_000_000 + age))
+        (root / "target-test" / "debug").mkdir(parents=True)
+        (root / "target" / "CACHEDIR.TAG").write_text("tag")
+        freed, said = [], []
+
+        def remove(path):
+            freed.append(path.relative_to(root).as_posix())
+            bt.shutil.rmtree(path)
+
+        def free():
+            return (base + sum(sizes.get(name, 0) for name in freed)) * self.GIB
+
+        return freed, said, remove, free
+
+    def test_a_job_frees_stale_trees_then_the_oldest_other_profiles_then_its_whole_tree_before_it_refuses(self):
+        sizes = {"target-test": 5, "target/release-lto": 1, f"target/{room.WINDOWS}/release-lto": 1,
+                 "target/debug": 1, "target-linux/release": 4, f"target/{room.WINDOWS}/dev-app": 9, "target": 30}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            freed, said, remove, free = self.machine(root, sizes, 3)
+            self.assertEqual(room.job_tree("artifacts", ["build", "--profile", "dev-app", "-p", "app-dev"]), ("target", "dev-app"))
+            self.assertEqual(room.job_tree("build", ["build", "--release", "-p", "app-shell"]), ("target", "release"))
+            self.assertEqual(room.job_tree("test", ["test", "-p", "dataset", "--", "bank"]), ("target", "debug"))
+            self.assertEqual(room.job_tree("headless", ["--script", "a.json"]), ("target-linux", "release"))
+            self.assertTrue(room.make_room(root, 15 * self.GIB, "target", "release", free=free, remove=remove, say=said.append))
+            self.assertEqual(freed, ["target-test", "target/release-lto", f"target/{room.WINDOWS}/release-lto",
+                                     "target/debug", f"target/{room.WINDOWS}/debug", "target-linux/release"])
+            self.assertTrue((root / "target" / room.WINDOWS / "release").is_dir(), "the job's own profile stays warm")
+            self.assertTrue(said and all("GiB free" in line for line in said))
+            self.assertIn("target-test", said[0])
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            freed, said, remove, free = self.machine(root, sizes, 3)
+            self.assertFalse(room.make_room(root, 80 * self.GIB, "target", "release", free=free, remove=remove, say=said.append))
+            self.assertEqual(freed[-1], "target", "the job's whole tree goes last")
+            self.assertFalse((root / "target").exists())
+            self.assertIn("80", said[-1])
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            freed, said, remove, free = self.machine(root, sizes, 40)
+            self.assertTrue(room.make_room(root, 15 * self.GIB, "target", "release", free=free, remove=remove, say=said.append))
+            self.assertEqual((freed, said), ([], []), "a machine with room frees nothing")
+
+    def test_a_machine_without_room_is_passed_over_and_named_when_none_has_any(self):
+        import contextlib
+        import zlib
+        acquired = base64.b64encode(zlib.compress(b"{}")).decode()
+        chosen = []
+
+        def select(state, lane, size, passed):
+            chosen.append(set(passed))
+            return f"vm{len(passed)}", contextlib.nullcontext()
+
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.dict(bt.os.environ, {"BOAT_STATE_DIR": folder}), \
+                mock.patch.multiple(bt, select_vm=mock.Mock(side_effect=select), wait_ready=mock.DEFAULT,
+                                    install_runner=mock.DEFAULT, Lease=mock.DEFAULT, send_source=mock.DEFAULT,
+                                    source_manifest=mock.Mock(return_value={}), protected_folders=mock.Mock(return_value=[]),
+                                    quick=mock.Mock(return_value=(0, acquired)), say=mock.DEFAULT,
+                                    remote=mock.Mock(side_effect=[(room.NO_ROOM, "a"), (0, "b")])):
+            self.assertEqual(bt.run(["clippy", "-p", "dataset"]), 0)
+            self.assertEqual(chosen, [set(), {"vm0"}])
+            bt.remote.side_effect = [(room.NO_ROOM, job) for job in "cde"]
+            chosen.clear()
+            with self.assertRaisesRegex(bt.Failure, "room.*vm0.*vm1.*vm2"):
+                bt.run(["clippy", "-p", "dataset"])
 
 
 TLS = '{"error":"could not reach the Boat API at https://boat.dev: error sending request for url (https://boat.dev/api/boat/sandboxes): client error (Connect): tls handshake eof","event":"error"}'
