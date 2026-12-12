@@ -132,7 +132,7 @@ fn hash_text(bytes: &[u8]) -> u64 {
 
 #[derive(Debug)]
 pub struct Texts {
-    table: u32,
+    pub(super) table: u32,
     first: HashMap<u64, u32, FastBuild>,
     collisions: Vec<(u64, u32)>,
     duplicate: Vec<bool>,

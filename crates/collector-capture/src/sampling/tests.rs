@@ -3,7 +3,7 @@ mod presentation_tests;
 mod stitch_barrier;
 
 use super::*;
-use engine_native_memory::test_memory::TestMemory;
+use engine_native_memory::{memory::CountedMemory, test_memory::TestMemory};
 
 struct NoDivisionReads;
 impl engine_native_memory::Memory for NoDivisionReads {
@@ -2078,7 +2078,6 @@ fn wars_primary_faults_preserve_native_validation_scope() {
     use collector_states::wars_test_kit as kit;
     use engine_native::{ccountry, cgame_state, crelation};
     use engine_native_memory::memory::SliceMemory;
-    use engine_native_politics::cdiplomacy_status;
     struct Fault<'a> {
         memory: SliceMemory<'a>,
         fault: std::ops::Range<usize>,
@@ -2578,7 +2577,7 @@ fn divisions_seeded_worker_preserves_primary_trace_and_never_repeats_core() {
     }
     let bytes = kit::fixture();
     let capture = read_accounting::Capture::new();
-    let memory = engine_native_memory::memory::CountedMemory::new(Traced {
+    let memory = CountedMemory::new(Traced {
         bytes: &bytes,
         calls: Default::default(),
     });
@@ -2711,7 +2710,7 @@ fn inactive_division_details_skip_capacity_reads_and_decode_installation() {
         }
     }
     let bytes = kit::fixture();
-    let memory = engine_native_memory::memory::CountedMemory::new(Traced {
+    let memory = CountedMemory::new(Traced {
         bytes: &bytes,
         calls: Default::default(),
     });

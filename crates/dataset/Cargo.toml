@@ -17,8 +17,6 @@ blake3.workspace = true
 engine-allocation = { workspace = true, features = ["zstd"] }
 game-base.workspace = true
 game-model.workspace = true
-lz4_flex = { version = "0.11.6", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
-zstd = "0.13"
 rayon.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true

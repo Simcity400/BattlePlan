@@ -168,6 +168,8 @@ pub struct FramePool {
     dropped_stalled: AtomicU64,
     dropped_limit: AtomicU64,
     returned_wait: AtomicU32,
+    #[cfg(test)]
+    wait_started: Option<std::sync::mpsc::Sender<()>>,
     decode: Fifo,
     ready: Fifo,
 }
@@ -229,6 +231,8 @@ impl FramePool {
             dropped_stalled: AtomicU64::new(0),
             dropped_limit: AtomicU64::new(0),
             returned_wait: AtomicU32::new(0),
+            #[cfg(test)]
+            wait_started: None,
             decode: Fifo::new(DECODE),
             ready: Fifo::new(READY),
         }
@@ -470,6 +474,10 @@ impl FramePool {
     }
 
     pub(crate) fn wait_for_free(&self, max_wait: std::time::Duration) -> bool {
+        #[cfg(test)]
+        if let Some(wait_started) = &self.wait_started {
+            let _ = wait_started.send(());
+        }
         let deadline = std::time::Instant::now() + max_wait;
         loop {
             let observed = self.returned_wait.load(Ordering::Acquire);

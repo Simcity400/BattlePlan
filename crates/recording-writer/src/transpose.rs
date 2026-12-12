@@ -146,6 +146,10 @@ fn row<'v>(view: &TableView<'v>, kinds: &[Held], strings: &'v Strings, slot: u32
 }
 
 impl Transposer {
+    pub(super) fn inline_tables(&self) -> [u32; 2] {
+        [self.strings, self.texts.table]
+    }
+
     pub fn declare(forms: &mut FormRegistry<'_>, run: &mut RunWriter, tables: &[Recorded]) -> io::Result<Transposer> {
         let strings = hidden(forms);
         let texts = Texts::spec(forms);

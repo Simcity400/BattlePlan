@@ -423,7 +423,9 @@ fn drop_limit_hysteresis_blocks_until_pipeline_drains_then_resumes() {
 #[test]
 fn take_frame_waits_for_returned_pipeline_frame_instead_of_dropping() {
     // SAFETY: Isolated unit test owns this `Shared` fixture and its frame slots exclusively.
-    let shared = unsafe { Shared::new(0, 0, 1) };
+    let mut shared = unsafe { Shared::new(0, 0, 1) };
+    let (wait_started, waiting) = std::sync::mpsc::channel();
+    shared.frames.wait_started = Some(wait_started);
     let pool = &shared.frames;
     let mut held: Vec<_> = (0..STEADY)
         .map(|_| unsafe { shared.take_frame(&mut 0) }.unwrap())
@@ -435,8 +437,9 @@ fn take_frame_waits_for_returned_pipeline_frame_instead_of_dropping() {
     assert!(pool.has_pipeline_work());
 
     let taken = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(15));
+        let shared = &shared;
+        scope.spawn(move || {
+            waiting.recv_timeout(collector_test_support::TEST_HANG_GUARD).expect("the consumer waits for a pipeline frame");
             // SAFETY: Isolated unit test owns this slot.
             unsafe { shared.recycle_frame_prepared(returning) };
         });

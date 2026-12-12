@@ -1327,6 +1327,52 @@ fn sparse_fate_records_births_and_deaths_past_16k_keys() {
 }
 
 #[test]
+fn compaction_shares_identical_columns_until_their_values_diverge() {
+    use crate::writer::cycle::{Layout, layout};
+
+    let mut writer = FileWriter::create(Vec::new()).expect("create");
+    let table = writer.begin_run(RUN, start(0)).expect("begin").declare(TableSpec::state(
+        STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly); 2],
+    ));
+    let mut compact = |hour| {
+        let state = writer.run(RUN).expect("run").state(table).expect("state");
+        state.standing(Standing::Complete);
+        if hour == 0 {
+            for key in 0..1024 {
+                let row = state.born(key_of(key));
+                state.set(row, 0, Cell::number(key as i64));
+                state.set(row, 1, Cell::number(key as i64));
+            }
+        } else {
+            state.set(0, 1, Cell::number(77));
+        }
+        writer.end_hour(RUN, hour).expect("end hour");
+        let checkpoint: Vec<_> = (0..1024_u64).flat_map(|key| key.wrapping_mul(0x9e37_79b9_7f4a_7c15).to_le_bytes()).collect();
+        writer.named("checkpoint", &checkpoint).expect("initial checkpoint");
+        writer.commit().expect("checkpoint commit");
+        writer.named("checkpoint", b"").expect("replace checkpoint");
+        writer.commit().expect("commit");
+        let input = open(writer.sink().clone());
+        let from = writer.settled().expect("settled").from(false);
+        let how = Layout { codec: Codec::Zstd, budget: 8 << 20, threads: 1, chains: &[], pace: &|| true, spent: None };
+        writer.install(layout(&input, from, &how).expect("layout")).expect("install").expect("installed");
+        writer.settle(&[]).expect("settle").expect("settled");
+        open(writer.sink().clone())
+    };
+    let first = compact(0);
+    let dir = first.run_dir(RUN).expect("dir");
+    let head = |column| epochs_of(&first, &dir, table as usize, column)[0].parts[0].extent;
+    assert_eq!(head(1), head(2), "the same encoded values should occupy one extent");
+
+    let second = compact(1);
+    let dir = second.run_dir(RUN).expect("dir");
+    let value = |column, hour| column_at(&second, &dir, table as usize, column, hour).expect("column").expect("present")[0].clone();
+    assert_eq!(value(2, 0), OwnedCell::Number(0));
+    assert_eq!(value(1, 1), OwnedCell::Number(0));
+    assert_eq!(value(2, 1), OwnedCell::Number(77));
+}
+
+#[test]
 fn compaction_with_unaligned_key_block_does_not_orphan_settled_key_blocks() {
     use crate::census::Part;
     use crate::writer::cycle::{Layout, Settled, layout};

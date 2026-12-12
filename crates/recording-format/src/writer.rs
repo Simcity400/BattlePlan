@@ -4048,8 +4048,6 @@ impl TableWriter {
                 for col in table.dirty_cols.drain(..) {
                     table.col_dirty[col] = false;
                     let column = &mut table.columns[col];
-                    // A carry amendment can replace a value already written in the last hour.
-                    // Change runs need strictly later hours, so give the final value a snapshot.
                     if column.open.as_ref().is_some_and(|open| open.first == last && open.snapshot.is_uncommitted()) {
                         column.open = None;
                     } else if let Some(piece) = column.close(last) {

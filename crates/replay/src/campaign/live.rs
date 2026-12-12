@@ -1,5 +1,5 @@
 use replay_recording::records::{CaptureStop, Cursor, Records, RecoveryNote};
-use replay_data::{BranchId, Hour, codec::Decoder, format::FormatVersion, identity::{Identity, IdentityCodec, SessionStart}, scope::CaptureMode};
+use replay_data::{BranchId, Hour, codec::Decoder, format::FormatVersion, identity::{Identity, IdentityCodec, SessionStart}, rows::TableId, scope::CaptureMode};
 use replay_frame::branches::{BranchReason, BranchStart, Gap};
 use replay_journal::columnar_journal::{Record, Sections, Source, Witness};
 use replay_recording::{capture::{Capture, Stop}, schema::schema, control::ControlRecord};
@@ -565,6 +565,10 @@ impl LiveWriter {
     }
 
     pub fn open_compacting(path: &Path, source: &str, capture: u32, writers: Writers, cycles: Cycles, kept: Kept) -> io::Result<Self> {
+        Self::open_for_session(path, source, capture, writers, cycles, kept, false)
+    }
+
+    pub fn open_for_session(path: &Path, source: &str, capture: u32, writers: Writers, cycles: Cycles, kept: Kept, finalizing: bool) -> io::Result<Self> {
         Self::open_configured(
             path,
             source,
@@ -572,6 +576,7 @@ impl LiveWriter {
             writers,
             cycles,
             kept,
+            finalizing,
             #[cfg(test)]
             TestConfig { codec: CODEC, with_forms: true, cadence: Cadence::RECORDING },
             #[cfg(test)]
@@ -589,7 +594,7 @@ impl LiveWriter {
         kept: Kept,
         config: TestConfig,
     ) -> io::Result<Self> {
-        Self::open_configured(path, source, capture, writers, cycles, kept, config, false)
+        Self::open_configured(path, source, capture, writers, cycles, kept, false, config, false)
     }
 
     fn open_configured(
@@ -599,6 +604,7 @@ impl LiveWriter {
         writers: Writers,
         cycles: Cycles,
         kept: Kept,
+        finalizing: bool,
         #[cfg(test)] config: TestConfig,
         #[cfg(test)] parallel_compression: bool,
     ) -> io::Result<Self> {
@@ -690,7 +696,7 @@ impl LiveWriter {
             },
             cycles,
             defer_compactions: false,
-            finalizing: false,
+            finalizing,
             batch_hours: None,
             parallel_compression,
             cadence,
@@ -823,12 +829,12 @@ impl LiveWriter {
         self.begun.as_ref().map(|(_, session)| session.capture_mode)
     }
 
-    fn make_forms(&self, identity: Option<&Identity>) -> Box<dyn Forms> {
+    fn make_forms(&self, pack: Option<&recording_facts::FactSlice>, identity: Option<&Identity>) -> Box<dyn Forms> {
         #[cfg(test)]
         if !self.with_forms {
             return Box::new(NoForms);
         }
-        forms(self.pack.as_ref(), identity)
+        forms(pack, identity)
     }
 
     fn settings(&self) -> io::Result<HourSettings> {
@@ -895,7 +901,7 @@ impl LiveWriter {
         if let Some(cursor) = &cursor {
             self.finished = cursor.finished;
         }
-        if let Some(fact) = recording.facts().iter().find(|fact| fact.name == SESSION_FACTS).cloned() {
+        let pack = if let Some(fact) = recording.facts().iter().find(|fact| fact.name == SESSION_FACTS) {
             let settled_end = recording_format::writer::cycle::Settled::of(&recording).map_or(0, |s| s.settled);
             let file_backed = fact.extent.codec == Codec::Packed && fact.extent.stored > 1 && fact.extent.end() <= settled_end;
             let loaded_pack = if !file_backed || !self.writers.wanted().is_empty() {
@@ -916,7 +922,6 @@ impl LiveWriter {
                     Err(_) => recording_facts::FactSlice::Bytes(Arc::clone(pack)),
                 }
             };
-            self.pack = Some(backing);
             if !self.writers.wanted().is_empty()
                 && let Some(held_pack) = loaded_pack
             {
@@ -927,7 +932,10 @@ impl LiveWriter {
                 }
             }
             self.defined = true;
-        }
+            Some(backing)
+        } else {
+            None
+        };
         let under_way = cursor.as_ref().is_some_and(|cursor| !cursor.finished);
         let mut settings = match self.known.sessions.last() {
             Some(session) => hour_settings(session.capture_mode),
@@ -938,7 +946,7 @@ impl LiveWriter {
         {
             settings.codec = self.codec;
         }
-        let forms_box = self.make_forms(self.known.sessions.last().map(|session| &session.identity));
+        let forms_box = self.make_forms(pack.as_ref(), self.known.sessions.last().map(|session| &session.identity));
         drop(_lt);
         let (mut writer, caller) = {
             let _lr = engine_allocation::labels::enter(engine_allocation::labels::owner("take_up_resume"), engine_allocation::labels::Kind::Operator);
@@ -1034,7 +1042,8 @@ impl LiveWriter {
                     self.started = Some(entry);
                 }
                 Ok(Rebuilt::Retires(why)) => {
-                    writer.renew_forms(self.make_forms(self.known.sessions.last().map(|session| &session.identity)))?;
+                    writer.renew_forms(self.make_forms(pack.as_ref(), self.known.sessions.last().map(|session| &session.identity)))?;
+                    writer.set_finalizing(self.finalizing);
                     self.writers.prime(&self.store, entry.branch, through);
                     self.store.trim_tables();
                     self.run = Some(Run { branch: entry.branch, epoch: entry.epoch, first_hour: through + 1, hours: 0, skipped: false, started: true });
@@ -1058,7 +1067,6 @@ impl LiveWriter {
                 Err(error) => return Err(error),
             }
         }
-        self.pack = None;
         drop(recording);
         self.catching = (at.read > 0).then_some(Catching { to: at });
         if under_way && cursor.as_ref().is_some_and(|cursor| cursor.segments > 0) && self.begun.is_none() {
@@ -1685,7 +1693,7 @@ impl LiveWriter {
 
     fn file(&mut self) -> io::Result<&mut HourWriter<Disk>> {
         if self.file.is_none() {
-            let forms = self.make_forms(self.session().ok().map(|session| &session.identity));
+            let forms = self.make_forms(self.pack.as_ref(), self.session().ok().map(|session| &session.identity));
             let file = open_for_writing(held().create_new(true), &self.path)?;
             let mut writer = HourWriter::create(self.disk(file)?, self.settings()?, forms)?;
             writer.set_parallel_compression(self.parallel_compression);

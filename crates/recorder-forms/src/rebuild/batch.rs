@@ -1001,7 +1001,6 @@ impl TableStream {
         })))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn extract_prev_and_chunk_sparse(
         &mut self,
         file: &RecordingFile,
@@ -1719,7 +1718,6 @@ fn init_cursors<C: std::borrow::Borrow<TableChunk>>(tables: &[WorkerTable], chun
     (cursors, needed_val_cols)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_table_hour(
     store: &mut Store,
     wt: &mut WorkerTable,
@@ -2000,7 +1998,6 @@ fn apply_table_hour(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_hour_into_store<C: std::borrow::Borrow<TableChunk>>(
     store: &mut Store,
     tables: &mut [WorkerTable],
@@ -2075,7 +2072,6 @@ impl BatchStore {
         init_cursors(&self.tables, chunks)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply_hour(
         &mut self,
         chunks: &[BatchChunk],
@@ -2179,7 +2175,6 @@ impl ChunkCache {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn extract_batch_with_prev(
     src: &RecordingFile,
     dir: &RunDir,

@@ -1016,6 +1016,25 @@ fn named_body<S: Sink>(sink: &S, extent: &Extent) -> io::Result<Vec<u8>> {
     Ok(open_section(SectionKind::Named, &raw)?.raw(raw.len() - 1)?.to_vec())
 }
 
+fn identical_data(reader: &dyn ReadAt, left: Extent, right: Extent, buffer: &mut Vec<u8>) -> io::Result<bool> {
+    if left.stored != right.stored || left.raw != right.raw || left.codec != right.codec {
+        return Ok(false);
+    }
+    let mut offset = 0;
+    while offset < u64::from(left.stored) {
+        let len = (left.stored as usize - offset as usize).min(COPY_BYTES / 2);
+        buffer.resize(len * 2, 0);
+        let (a, b) = buffer.split_at_mut(len);
+        reader.read_at(left.offset + offset, a)?;
+        reader.read_at(right.offset + offset, b)?;
+        if a != b {
+            return Ok(false);
+        }
+        offset += len as u64;
+    }
+    Ok(true)
+}
+
 fn encoded(codec: Codec, raw: Vec<u8>) -> io::Result<(Vec<u8>, u32, Codec)> {
     let length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
     let (codec, stored) = codec.compress(raw);
@@ -1370,6 +1389,9 @@ impl<S: Sink> FileWriter<S> {
         };
         let mut order: Vec<(Extent, Kind)> = found.into_values().collect();
         order.sort_by_key(|(extent, _)| (region(extent), extent.offset));
+        let mut candidates = HashMap::new();
+        let mut duplicates = HashSet::new();
+        let mut buf = Vec::new();
         enum MetaBytes {
             Ram(Vec<u8>),
             Staged { offset: u64, len: usize },
@@ -1445,6 +1467,15 @@ impl<S: Sink> FileWriter<S> {
             let offset = from + cursor;
             let placed = match kind {
                 Kind::Data => {
+                    let area = region(extent);
+                    if area < 2 {
+                        let prior = *candidates.entry((area, extent.check)).or_insert(*extent);
+                        if prior.offset != extent.offset && identical_data(&reader, prior, *extent, &mut buf)? {
+                            map.insert(extent.offset, map[&prior.offset]);
+                            duplicates.insert(extent.offset);
+                            continue;
+                        }
+                    }
                     cursor += u64::from(extent.stored);
                     Extent { offset, ..*extent }
                 }
@@ -1535,7 +1566,7 @@ impl<S: Sink> FileWriter<S> {
         if end > dead {
             return Ok(None);
         }
-        let mut buf = Vec::new();
+        order.retain(|(extent, _)| !duplicates.contains(&extent.offset));
         let mut i = 0;
         while i < order.len() {
             let (extent, kind) = &order[i];

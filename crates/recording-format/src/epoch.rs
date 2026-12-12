@@ -748,7 +748,6 @@ fn check_part_end(raw: &[u8], part: usize, run: &Run) -> Result<(), Refused> {
     Err(Refused::damaged(what, format!("has {} bytes after its end", length.saturating_sub(run.edits))))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn decode_group<S: EpochSink + ?Sized>(
     raw: &[u8],
     part: usize,

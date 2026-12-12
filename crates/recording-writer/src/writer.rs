@@ -52,9 +52,18 @@ pub struct OpenRun {
 struct Open {
     at: OpenRun,
     forms_through: Hour,
+    inline_tables: Vec<u32>,
     transposer: Option<Transposer>,
     marks: Option<Marks>,
     tables: Vec<u8>,
+}
+
+fn inline_tables(transposer: &Transposer, marks: &Marks, forms: &dyn Forms) -> Vec<u32> {
+    let mut tables = forms.inline_tables();
+    tables.reserve(4);
+    tables.extend(transposer.inline_tables());
+    tables.extend(marks.inline_tables());
+    tables
 }
 
 struct Retiring {
@@ -246,7 +255,14 @@ impl<S: Sink> HourWriter<S> {
                 }
                 let (first, through) = (held.first, held.through);
                 committed_hour = through;
-                Some(Open { at: OpenRun { run, branch, first, next: through + 1 }, forms_through: through, transposer: None, marks: None, tables: resume.tables })
+                Some(Open {
+                    at: OpenRun { run, branch, first, next: through + 1 },
+                    forms_through: through,
+                    inline_tables: Vec::new(),
+                    transposer: None,
+                    marks: None,
+                    tables: resume.tables,
+                })
             }
         };
         let committed_length = writer.sink().len();
@@ -294,9 +310,11 @@ impl<S: Sink> HourWriter<S> {
             self.retiring = Some(Retiring { at, tables, forms });
             return Ok(Rebuilt::Retires(NotContinued::Forms(why)));
         }
-        open.transposer = Some(Transposer::resumed(&mut registry, run_writer, &self.settings.tables, store, apart)?);
+        let transposer = Transposer::resumed(&mut registry, run_writer, &self.settings.tables, store, apart)?;
         let mut marks = Marks::declare(&mut registry, run_writer, &self.settings.tables);
         marks.recount(store);
+        open.inline_tables = inline_tables(&transposer, &marks, &*self.forms);
+        open.transposer = Some(transposer);
         open.marks = Some(marks);
         open.tables = Vec::new();
         let _ = self.file.trim_keys(open.at.run);
@@ -322,7 +340,14 @@ impl<S: Sink> HourWriter<S> {
         let marks = Marks::declare(&mut registry, run_writer, &self.settings.tables);
         let begin = RunBegin { run, branch, start: &held, committed };
         self.forms.begin_run(&begin, &mut FormTables::new(registry, run_writer))?;
-        self.open = Some(Open { at: OpenRun { run, branch, first, next: first }, forms_through: first - 1, transposer: Some(transposer), marks: Some(marks), tables: Vec::new() });
+        self.open = Some(Open {
+            at: OpenRun { run, branch, first, next: first },
+            forms_through: first - 1,
+            inline_tables: inline_tables(&transposer, &marks, &*self.forms),
+            transposer: Some(transposer),
+            marks: Some(marks),
+            tables: Vec::new(),
+        });
         self.committed_hour = first - 1;
         self.trimmed_hour = first - 1;
         self.trimmed_length = self.file.sink().len();
@@ -435,7 +460,6 @@ impl<S: Sink> HourWriter<S> {
         }
         let mut batch_due = false;
         if batched {
-            let inline_tables = self.forms.inline_tables();
             {
                 let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("hour_inline"), engine_allocation::labels::Kind::Operator);
                 let (registry, run_writer) = self.file.run_with_forms(at.run).ok_or_else(|| invalid("the run under way is not open"))?;
@@ -444,7 +468,7 @@ impl<S: Sink> HourWriter<S> {
             }
             {
                 let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("file_writer"), engine_allocation::labels::Kind::Seal);
-                self.file.end_recorded_and_inline_hour(at.run, hour, &inline_tables)?;
+                self.file.end_recorded_and_inline_hour(at.run, hour, &open.inline_tables)?;
             }
             let open = self.open.as_mut().expect("open run checked");
             open.at.next = hour + 1;
@@ -526,8 +550,7 @@ impl<S: Sink> HourWriter<S> {
             let run = open.at.run;
             let ended = open.at.next - 1;
             if batched {
-                let inline = self.forms.inline_tables();
-                self.file.trim_deferred_recorded(run, ended, &inline)?;
+                self.file.trim_deferred_recorded(run, ended, &open.inline_tables)?;
             } else if self.tight_memory {
                 self.file.trim_deferred(run)?;
                 self.forms.shed(false, &|| engine_allocation::collect_now());

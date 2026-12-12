@@ -469,6 +469,27 @@ fn instance_uses_input(registration: Registration, instance: Option<&dataset::In
     true
 }
 
+fn on_lanes<T: Send>(pools: &[rayon::ThreadPool], items: &mut [T], work: impl Fn(Vec<(usize, &mut T)>) + Sync) {
+    fn run<T: Send>(pools: &[rayon::ThreadPool], lanes: &mut Vec<Vec<(usize, &mut T)>>, work: &(impl Fn(Vec<(usize, &mut T)>) + Sync)) {
+        let lane = lanes.pop().expect("one lane per pool and the calling thread");
+        if let Some((pool, rest)) = pools.split_last() {
+            pool.in_place_scope(|scope| {
+                scope.spawn(move |_| work(lane));
+                run(rest, lanes, work);
+            });
+        } else {
+            work(lane);
+        }
+    }
+
+    let count = pools.len() + 1;
+    let mut lanes: Vec<_> = (0..count).map(|_| Vec::with_capacity(items.len().div_ceil(count))).collect();
+    for (idx, item) in items.iter_mut().enumerate() {
+        lanes[idx % count].push((idx, item));
+    }
+    run(pools, &mut lanes, &work);
+}
+
 impl Driver {
     pub(crate) fn new(registrations: &[Registration], facts: &Facts) -> Driver {
         let pairs: Vec<(Registration, Option<&dataset::Instance>)> = registrations.iter().map(|&r| (r, None)).collect();
@@ -556,55 +577,12 @@ impl Driver {
     }
 
     pub(crate) fn shed_lanes<T: Send>(&self, items: &mut [T], shed_one: impl Fn(&mut T) + Sync, collect: &(dyn Fn() + Sync)) {
-        if self.live_lanes.is_empty() {
-            for item in items.iter_mut() {
+        on_lanes(&self.live_lanes, items, |lane| {
+            for (_, item) in lane {
                 shed_one(item);
             }
-            if let Some(pool) = fold_pool() {
-                pool.broadcast(|_| collect());
-            }
             collect();
-            return;
-        }
-        let lanes = self.live_lanes.len() + 1;
-        let n = items.len();
-        struct SharedSlice<'a, T> {
-            ptr: *mut T,
-            len: usize,
-            _marker: std::marker::PhantomData<&'a mut [T]>,
-        }
-        // SAFETY: lane `l` accesses only indices `i` where `i % lanes == l`, which are pairwise disjoint.
-        unsafe impl<T: Send> Sync for SharedSlice<'_, T> {}
-        impl<T> SharedSlice<'_, T> {
-            #[inline]
-            unsafe fn get_mut(&self, idx: usize) -> &mut T {
-                debug_assert!(idx < self.len);
-                // SAFETY: caller guarantees `idx < self.len` and exclusive access to `idx`.
-                unsafe { &mut *self.ptr.add(idx) }
-            }
-        }
-        let shared = SharedSlice { ptr: items.as_mut_ptr(), len: n, _marker: std::marker::PhantomData };
-        let run_lane = |lane: usize| {
-            let mut idx = lane;
-            while idx < n {
-                // SAFETY: `idx < n` and `idx % lanes == lane` is unique to this lane.
-                let item = unsafe { shared.get_mut(idx) };
-                shed_one(item);
-                idx += lanes;
-            }
-            collect();
-        };
-        fn spawn_lanes<'a, F: Fn(usize) + Sync + 'a>(pools: &[rayon::ThreadPool], lane: usize, work: &'a F) {
-            if let Some((pool, rest)) = pools.split_first() {
-                pool.in_place_scope(|s| {
-                    s.spawn(move |_| work(lane));
-                    spawn_lanes(rest, lane + 1, work);
-                });
-            } else {
-                work(0);
-            }
-        }
-        spawn_lanes(&self.live_lanes, 1, &run_lane);
+        });
         if let Some(pool) = fold_pool() {
             pool.broadcast(|_| collect());
         }
@@ -874,7 +852,6 @@ impl Driver {
         let before = &self.before;
         let holders = &self.holders;
         let lanes = self.live_lanes.len() + 1;
-        let n = items.len();
         let out = if fresh {
             for (idx, item) in items.iter_mut().enumerate() {
                 let lane = idx % lanes;
@@ -898,31 +875,6 @@ impl Driver {
             }
             extra()
         } else {
-            struct SharedMut<'a, T> {
-                ptr: *mut T,
-                len: usize,
-                _marker: std::marker::PhantomData<&'a mut [T]>,
-            }
-            // SAFETY: lane `l` accesses only indices `i` where `i % lanes == l`, which are pairwise disjoint.
-            unsafe impl<T: Send> Sync for SharedMut<'_, T> {}
-            impl<T> SharedMut<'_, T> {
-                #[inline]
-                unsafe fn get_mut(&self, idx: usize) -> &mut T {
-                    debug_assert!(idx < self.len);
-                    // SAFETY: caller guarantees `idx < self.len` and exclusive access to `idx`.
-                    unsafe { &mut *self.ptr.add(idx) }
-                }
-            }
-            fn run_workers<'a, F: Fn(usize) + Sync + 'a>(pools: &[rayon::ThreadPool], lane: usize, work: &'a F, main: impl FnOnce()) {
-                if let Some((pool, rest)) = pools.split_first() {
-                    pool.in_place_scope(|s| {
-                        s.spawn(move |_| work(lane));
-                        run_workers(rest, lane + 1, work, main);
-                    });
-                } else {
-                    main();
-                }
-            }
             let extra_claimed = std::sync::atomic::AtomicBool::new(false);
             let extra_slot = std::sync::Mutex::new(Some(extra));
             let computed = std::sync::Mutex::new(None::<R>);
@@ -930,13 +882,9 @@ impl Driver {
             let fields = &self.fields;
             let field_masks = &self.field_masks;
             let lends = &self.lends;
-            let shared = SharedMut { ptr: items.as_mut_ptr(), len: n, _marker: std::marker::PhantomData };
-            let run_lane = |lane: usize| {
+            on_lanes(&self.live_lanes, items, |lane| {
                 job_priority::with_context(context, || {
-                    let mut idx = lane;
-                    while idx < n {
-                        // SAFETY: each `idx < n` with `idx % lanes == lane` belongs exclusively to `lane`.
-                        let item = unsafe { shared.get_mut(idx) };
+                    for (idx, item) in lane {
                         let at = resuming(
                             Hour::stored(hour, fresh, inputs_slice, store, &maps[idx], before)
                                 .at_tick(tick)
@@ -945,7 +893,6 @@ impl Driver {
                         );
                         let at = if lends[idx] { at.lending(holders) } else { at };
                         fold_step(item, &at);
-                        idx += lanes;
                     }
                     if !extra_claimed.swap(true, std::sync::atomic::Ordering::AcqRel)
                         && let Some(run_extra) = extra_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
@@ -954,8 +901,7 @@ impl Driver {
                         *computed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(res);
                     }
                 });
-            };
-            run_workers(&self.live_lanes, 1, &run_lane, || run_lane(0));
+            });
             for item in items.iter_mut() {
                 write_step(item)?;
             }
