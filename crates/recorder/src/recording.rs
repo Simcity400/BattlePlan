@@ -6065,7 +6065,8 @@ mod tests {
         let root = allocation_test_directory("recorder-oracle-recovery-finalize");
         let campaign = std::str::from_utf8(ALLOCATION_CAMPAIGN).unwrap();
         let (pid, start) = orphan_game();
-        let (output, target, session, _events) = orphaned_session(&root, pid, start);
+        let recorded_root = root.canonicalize().unwrap();
+        let (output, target, session, _events) = orphaned_session(&recorded_root, pid, start);
         let pass = end_abandoned_sessions(&output);
         assert!(pass.errors.is_empty(), "{:?}", pass.errors);
         assert_eq!(replay_io::unsaved(&target, campaign).unwrap().unwrap().hours, 3);
@@ -6086,11 +6087,11 @@ mod tests {
         }
         let stale_session = finalize(&other, &target);
         assert_eq!(replay_io::unsaved(&target, campaign).unwrap().unwrap().hours, 3);
-        finalize(&session, &target).unwrap();
+        finalize(&session, &root.join("replays")).unwrap();
         let completed = read_status(&session.join("completed.json")).unwrap();
         assert_eq!(completed["waiting"], json!([]));
-        assert!(wrong_folder.is_err());
-        assert!(stale_session.is_err());
+        assert!(wrong_folder.unwrap_err().contains("waiting hours belong to"));
+        assert!(stale_session.unwrap_err().contains("the latest hours do not belong to this finished session"));
         let path = Path::new(completed["replays"][0].as_str().unwrap());
         assert_eq!(published_hours(path), [(9, 2), (9, 3), (9, 4)]);
         let before = fs::read(path).unwrap();
