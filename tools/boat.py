@@ -36,6 +36,7 @@ LEASE_SECONDS = 900
 RENEW_SECONDS = 240
 IDLE_SECONDS = 300
 CAP = 10
+QUEUED = {"large"}
 START_SECONDS = 420
 HYDRATION_SECONDS = 1800
 STALL_SECONDS = 180
@@ -687,11 +688,14 @@ RESUME_REFUSED = '"code":"resume_failed"'
 
 
 def select_vm(state, lane, size, passed):
-    """Allocate under one machine-wide lock. A live, unclaimed sandbox saves a start."""
+    """Allocate under one machine-wide lock. A live, unclaimed sandbox saves a start.
+
+    Jobs of a QUEUED size wait their turn on one sandbox, which keeps their build tree and compile cache warm."""
     image = os.environ.get("BOAT_SNAPSHOT") or SNAPSHOT
     group = pool_name(state, image)
     began = time.monotonic()
     refused = set()
+    queued = size in QUEUED
     while time.monotonic() - began < 1800:
         gate = hold_lock(state / "allocate.lock")
         if gate is None:
@@ -703,12 +707,13 @@ def select_vm(state, lane, size, passed):
             live = [vm for vm in machines if vm["state"] in USABLE - {"stopped"}]
             preferred = state / (lane + ".vm")
             own = preferred.read_text() if preferred.exists() else None
-            candidates = sorted((vm for vm in machines if vm["type"] == size),
-                                key=lambda vm: (vm["state"] == "stopped", vm["id"] != own, vm["id"]))
-            for vm in candidates:
+            candidates = sorted((vm for vm in machines if vm["type"] == size and vm["state"] in USABLE
+                                 and vm["id"] not in passed and vm["id"] not in refused),
+                                key=lambda vm: (vm["state"] == "stopped", not queued and vm["id"] != own, vm["id"]))
+            for vm in candidates[:1] if queued else candidates:
                 vmid = vm["id"]
                 stopped = vm["state"] == "stopped"
-                if vmid in passed or vmid in refused or vm["state"] not in USABLE or stopped and len(live) >= CAP:
+                if stopped and len(live) >= CAP:
                     continue
                 lock = hold_lock(state / (vmid + ".lock"))
                 if lock is None:
@@ -732,7 +737,7 @@ def select_vm(state, lane, size, passed):
                 except BaseException:
                     lock.close()
                     raise
-            if len(live) < CAP:
+            if len(live) < CAP and not (queued and candidates):
                 check_start()
                 say(f"Starting a {size} sandbox from {image}")
                 _, events = boat("new", "--from", image, "--name", group, "--type", size,
