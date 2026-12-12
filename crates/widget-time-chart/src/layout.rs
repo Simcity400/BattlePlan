@@ -378,6 +378,8 @@ pub struct ChartLayout {
     pub paints: Paints,
     pub panels: Option<crate::panels::PanelsPlace>,
     pub value_slot: (Vec<String>, f32),
+    pub stacked: Plot,
+    pub under: Option<Box<ChartLayout>>,
     pub readout: Option<Readout>,
     pub stamps: Stamps,
 }
@@ -437,10 +439,37 @@ pub fn axis_key() -> AxisKey {
     AxisKey(Key::of("time-chart-domain"))
 }
 
-fn fills_at(model: &TimeChartModel, lines: &[LinePlace], hour: i32, y_px: impl Fn(f32) -> f32, cx: &Ctx<'_>) -> Vec<(f32, f32, Color)> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Plot {
+    pub ns: &'static str,
+    pub dates: bool,
+    pub legend: bool,
+    pub form: Option<Form>,
+    pub margins: (f32, f32),
+}
+
+impl Plot {
+    pub const ONLY: Plot = Plot { ns: "tc", dates: true, legend: true, form: None, margins: (0.0, 0.0) };
+    pub const ABOVE: Plot = Plot { ns: "tc", dates: false, legend: true, form: None, margins: (0.0, 0.0) };
+    pub const UNDER: Plot = Plot { ns: "tc-under", dates: true, legend: false, form: Some(Form::Stacked), margins: (0.0, 0.0) };
+
+    fn aligned(self, l: &ChartLayout, body: Rect) -> Self {
+        Plot { margins: (l.plot.x0 - body.x0, body.x1 - l.plot.x1), ..self }
+    }
+
+    pub fn interactive(self) -> bool {
+        self.ns == Self::ONLY.ns
+    }
+
+    pub fn domain(self) -> AxisKey {
+        if self.interactive() { axis_key() } else { AxisKey(Key::of(("time-chart-domain", self.ns))) }
+    }
+}
+
+fn fills_at(model: &TimeChartModel, share: bool, lines: &[LinePlace], hour: i32, y_px: impl Fn(f32) -> f32, cx: &Ctx<'_>) -> Vec<(f32, f32, Color)> {
     let panel = cx.ink(scene_style::ColourRole::GlassPanelFlat);
     let opacity = cx.styles.time_chart.stack_fill_opacity;
-    bands_at(model, hour, true)
+    bands_at(model, share, hour, true)
         .into_iter()
         .zip(lines)
         .filter_map(|(band, line)| {
@@ -774,11 +803,38 @@ fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, 
 }
 
 pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>) -> ChartLayout {
-    layout_from(model, next, state, body, cx, None)
+    stack(model, next, state, body, cx, None)
 }
 
 pub fn relayout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, TimeChart>) -> ChartLayout {
-    layout_from(model, next, state, body, cx, Some(previous))
+    stack(model, next, state, body, cx, Some(previous))
+}
+
+pub fn stacks(model: &TimeChartModel, body: Rect, cx: &Ctx<'_>) -> bool {
+    let spec = model.spec();
+    let frame = &cx.styles.frame;
+    spec.form == Form::Share && !spec.split && spec.months.is_none() && body.height() >= frame.state_page_ratio * frame.fit_tile_height
+}
+
+fn stack(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TimeChart>>) -> ChartLayout {
+    if !stacks(model, body, cx) {
+        return layout_from(model, next, state, body, cx, previous, Plot::ONLY);
+    }
+    let half = f32::midpoint(cx.styles.frame.body_pad_top, 0.0);
+    let mid = (body.y0 + f32::midpoint(body.height(), 0.0)).round();
+    let (high, low) = (Rect::new(body.x0, body.y0, body.x1, mid - half), Rect::new(body.x0, mid + half, body.x1, body.y1));
+    let mut above = layout_from(model, next, state, high, cx, previous, Plot::ABOVE);
+    let mut under = layout_from(model, next, state, low, cx, None, Plot::UNDER);
+    let widest = |a: &ChartLayout, b: &ChartLayout| ((a.plot.x0 - body.x0).max(b.plot.x0 - body.x0), (body.x1 - a.plot.x1).max(body.x1 - b.plot.x1));
+    let margins = widest(&above, &under);
+    if Plot::ABOVE.aligned(&above, body).margins != margins {
+        above = layout_from(model, next, state, high, cx, None, Plot { margins, ..Plot::ABOVE });
+    }
+    if Plot::UNDER.aligned(&under, body).margins != margins {
+        under = layout_from(model, next, state, low, cx, None, Plot { margins, ..Plot::UNDER });
+    }
+    above.under = Some(Box::new(under));
+    above
 }
 
 struct Prior<'p> {
@@ -791,7 +847,7 @@ struct Prior<'p> {
 }
 
 #[expect(clippy::too_many_lines, reason = "the layout places every part of the chart from one set of measurements, in painter's order, and carries forward what the previous layout already made")]
-fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TimeChart>>) -> ChartLayout {
+fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TimeChart>>, stacked: Plot) -> ChartLayout {
     let paints = Paints::of(model, cx.tokens);
     let prior = previous.map(|p| {
         let (extends, still) = model.steps_from(p.model);
@@ -806,7 +862,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let jump = prior.as_ref().is_none_or(|p| jumped(p.model, model, cx.tokens.followers.rank_cue.jump_hour_count));
     let st: &TimeChartStyle = &cx.styles.time_chart;
     let spec = model.spec();
-    if spec.split && spec.form == Form::Lines && spec.months.is_none() && model.has_parts() {
+    let form = stacked.form.unwrap_or(spec.form);
+    if spec.split && form == Form::Lines && spec.months.is_none() && model.has_parts() {
         return crate::panels::layout(model, state, body, cx, prior.map(|p| p.layout), jump);
     }
     let small = body.width() <= st.small_width || body.height() <= st.small_height;
@@ -819,7 +876,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let marker_gap_spans = model.marker_gap_spans();
     let lane_h = if marker_gap_spans.is_empty() && (markers_all.is_empty() || spec.ruled) { 0.0 } else if small { st.marker_lane_small } else { st.marker_lane };
     let columns = months::Columns::of(model, state.drill);
-    let axis_rows = spec.months.map_or(1, |_| months::rows(columns, cx));
+    let axis_rows = if stacked.dates { spec.months.map_or(1, |_| months::rows(columns, cx)) } else { 0 };
     let axis_top = body.y1 - st.x_axis_height * f32::from(axis_rows);
     let bottom = axis_top - lane_h;
 
@@ -840,8 +897,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let mut labels: Vec<EndLabel> = Vec::new();
     let in_view = window.1 >= head;
     if spec.end_labels && in_view && spec.months.is_none() {
-        let bands = bands_at(model, model.hour(), false);
-        let shares = if spec.form == Form::Share { crate::facts::share_texts(model) } else { Vec::new() };
+        let bands = bands_at(model, form == Form::Share, model.hour(), false);
+        let shares = if form == Form::Share { crate::facts::share_texts(model) } else { Vec::new() };
         let ends = keys.iter().filter(|k| model.role(k) != Role::Tail).filter_map(|k| match model.answer(k, model.hour()) {
             Some(Answer::At { value, .. }) => value.measured(),
             _ => None,
@@ -854,13 +911,13 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let p = model.answer(k, model.hour());
             let v = match (valued(p.clone(), Scale::Linear), &p) {
                 (Some((_, v)), _) => v,
-                (None, Some(Answer::Listed { .. } | Answer::Absent { .. })) if spec.form == Form::Lines => match last_drawn(model, k) {
+                (None, Some(Answer::Listed { .. } | Answer::Absent { .. })) if form == Form::Lines => match last_drawn(model, k) {
                     Some(v) => v,
                     None => continue,
                 },
                 _ => continue,
             };
-            let anchor_now = match spec.form {
+            let anchor_now = match form {
                 Form::Lines => v,
                 Form::Stacked | Form::Share if model.role(k) == Role::Ceiling => v,
                 Form::Stacked | Form::Share => {
@@ -868,12 +925,12 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                     f32::midpoint(a, z)
                 }
             };
-            let gliding = (spec.form == Form::Lines || model.role(k) == Role::Ceiling) && spec.interpolation == Interpolation::Linear;
+            let gliding = (form == Form::Lines || model.role(k) == Role::Ceiling) && spec.interpolation == Interpolation::Linear;
             let next_v = next.filter(|n| gliding && glides(model, n, k)).and_then(|n| valued(n.answer(k, n.hour()), Scale::Linear)).map_or(anchor_now, |(_, y)| y);
             let before = prior.as_ref().filter(|p| p.extends).and_then(|p| p.layout.labels.iter().find(|e| &e.key == k));
             let printed = shares.iter().find(|(key, _)| key == k).map_or_else(|| spokens[i].printed.clone(), |(_, share)| share.clone());
             let drawn = match &p {
-                Some(Answer::At { value, .. }) if spec.form != Form::Share => match widget_core::format::format_value(value, &spec.format, &widget_core::format::FormatOptions { compact: true, ..Default::default() }) {
+                Some(Answer::At { value, .. }) if form != Form::Share => match widget_core::format::format_value(value, &spec.format, &widget_core::format::FormatOptions { compact: true, ..Default::default() }) {
                     Ok(f) if f.look.is_missing() || f.look == widget_core::Look::Zero => f.drawn,
                     Ok(f) => value.measured().and_then(|m| widget_core::format::format_shared(m, &spec.format, &shared).ok()).unwrap_or(f.drawn),
                     Err(_) => printed.clone(),
@@ -888,7 +945,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let unshown = art.as_ref().and_then(|a| widget_core::art::unshown(a, cx));
             let sample = stroked(model, &paints).then(|| line_dash(model, &paints, k, cx).map_or(Sample::Solid, Sample::Dashed));
             let art_w = if art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap } + if sample.is_some() { st.end_label_sample + st.end_label_inner_gap } else { 0.0 };
-            let show_name = art.is_none() || if spec.form == Form::Lines { body.width() >= st.end_label_named_width } else { !small };
+            let show_name = art.is_none() || if form == Form::Lines { body.width() >= st.end_label_named_width } else { !small };
             let full_name = before.map_or_else(|| name_of(model.name(k)).drawn, |e| e.full_name.clone());
             let name = show_name.then(|| named(before, &full_name, f32::INFINITY).unwrap_or_else(|| cx.shape(&full_name, st.end_label_font, None)));
             let name_w = name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap);
@@ -981,8 +1038,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         (targets, entries, h, hidden)
     };
     let lead = st.plot_pad_top;
-    let unlabelled = spec.form != Form::Lines && keys.iter().any(|k| !matches!(model.role(k), Role::Tail | Role::Ceiling) && !labels.iter().any(|l| &l.key == k) && drawn_in(model, k, window));
-    let shows_legend = spec.legend || unread_key || paired(model) || unlabelled || (!spec.end_labels && spec.months.is_none()) || labels.len() > fit(body.y0 + lead);
+    let unlabelled = form != Form::Lines && keys.iter().any(|k| !matches!(model.role(k), Role::Tail | Role::Ceiling) && !labels.iter().any(|l| &l.key == k) && drawn_in(model, k, window));
+    let shows_legend = stacked.legend && (spec.legend || unread_key || paired(model) || unlabelled || (!spec.end_labels && spec.months.is_none()) || labels.len() > fit(body.y0 + lead));
     let legend_inputs = |s: &ChartState| (s.focus.clone(), s.line.clone(), s.legend_open);
     let carried = prior
         .as_mut()
@@ -1012,7 +1069,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let room = fit(top);
     if labels.len() > room {
         let first = |e: &EndLabel| [spec.followed.as_ref(), state.focus.as_ref(), state.line.as_ref()].contains(&Some(&e.key));
-        let size = |e: &EndLabel| if spec.form == Form::Lines { 0.0 } else { valued(e.reading.clone(), Scale::Linear).map_or(0.0, |(_, v)| v.abs()) };
+        let size = |e: &EndLabel| if form == Form::Lines { 0.0 } else { valued(e.reading.clone(), Scale::Linear).map_or(0.0, |(_, v)| v.abs()) };
         let mut order: Vec<usize> = (0..labels.len()).collect();
         let read = |e: &EndLabel| valued(e.reading.clone(), Scale::Linear).is_some();
         order.sort_by(|&a, &b| first(&labels[b]).cmp(&first(&labels[a])).then(read(&labels[b]).cmp(&read(&labels[a]))).then(size(&labels[b]).total_cmp(&size(&labels[a]))));
@@ -1038,14 +1095,14 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let shift_at = |left: f32, column: f32| shift_for(span / ((body.x1 - column).max(left + 1.0) - left).max(f32::MIN_POSITIVE)).max(floor);
     let guess = shift_at(body.x0 + st.y_axis_min_width.ceil(), column_for(0.0));
     let glide = (window.0.min(window_next.0), window.1.max(window_next.1));
-    let log_asked = spec.log && spec.form == Form::Lines && spec.axis.full.is_none() && spec.months.is_none();
+    let log_asked = spec.log && form == Form::Lines && spec.axis.full.is_none() && spec.months.is_none();
     let log_on = log_asked && positive_extent(model, glide, guess).is_some();
     let measure = |shift: u32| {
         let both = |a: Option<(f64, f64)>, b: Option<(f64, f64)>| match (a, b) {
             (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
             (a, b) => a.or(b),
         };
-        let extent = |m: &TimeChartModel, w: (f32, f32)| if log_on { positive_extent(m, w, shift) } else { data_extent(m, w, shift) };
+        let extent = |m: &TimeChartModel, w: (f32, f32)| if log_on { positive_extent(m, w, shift) } else { data_extent(m, form, w, shift) };
         let all = both(extent(model, glide), next.and_then(|n| extent(n, window_next)));
         (all, all)
     };
@@ -1065,7 +1122,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             l.anchor = Tween::new(scale.point(l.anchor.from).unwrap_or(floor), scale.point(l.anchor.to).unwrap_or(floor));
         }
     }
-    let tick_format = if spec.form == Form::Share { widget_core::Format::Share } else { spec.format.clone() };
+    let tick_format = if form == Form::Share { widget_core::Format::Share } else { spec.format.clone() };
     let shown_ticks = apart(&axis.ticks, |v| scale.y(v), (axis.lo, axis.hi), bottom.max(top + 1.0) - top, cx.ty(st.tick_font).line_height);
     let ticks_kept = prior.as_ref().is_some_and(|p| p.extends && p.layout.y_ticks.iter().map(|t| t.0).eq(shown_ticks.iter().copied()));
     let y_ticks: Vec<(Decimal, ShapedText)> = match prior.as_mut().filter(|_| ticks_kept) {
@@ -1079,14 +1136,14 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let value_slot = if !labelled {
         (Vec::new(), 0.0)
     } else {
-        let texts = value_texts(spec.form, &spec.format, (axis.lo, axis.hi));
+        let texts = value_texts(form, &spec.format, (axis.lo, axis.hi));
         let kept = prior.as_ref().filter(|p| p.layout.value_slot.0 == texts).map(|p| p.layout.value_slot.1);
         let width = kept.unwrap_or_else(|| widest_value(&texts, cx));
         (texts, width)
     };
     let column = column_for(value_slot.1);
-    let left = body.x0 + st.y_axis_min_width.max(widest + st.plot_gap).ceil();
-    let right = (body.x1 - column).max(left + 1.0);
+    let left = body.x0 + st.y_axis_min_width.max(widest + st.plot_gap).ceil().max(stacked.margins.0);
+    let right = (body.x1 - column.max(stacked.margins.1)).max(left + 1.0);
     let plot = Rect::new(left, top, right, bottom.max(top + 1.0));
     let px_per_hour = plot.width() / span;
     let months = month_cols.map(|(cols, monthly)| months::place(model, columns, cols, monthly, month_colours, &months::Room { plot, narrow }, month_before.take(), cx));
@@ -1104,7 +1161,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     };
     let target = positive((axis.lo as f32, axis.hi as f32));
     let as32 = |d: Option<(f64, f64)>| d.map_or(target, |(a, b)| positive((scale.y(a as f32), scale.y(b as f32))));
-    let domain = Domain { key: axis_key(), target, data: Tween::new(as32(data), as32(data_next.or(data))) };
+    let domain = Domain { key: stacked.domain(), target, data: Tween::new(as32(data), as32(data_next.or(data))) };
     let reach = span.max(window_next.1 - window_next.0).max(1.0) as u64;
     let grain = u64::from(BLOCK_HOURS).max(reach.next_power_of_two());
     let x_origin = ((window.0.max(0.0) as u64) / grain * grain) as f32;
@@ -1130,7 +1187,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             label_stamps(model, p.model, l, e);
         }
     }
-    if spec.form != Form::Lines {
+    if form != Form::Lines {
         labels.retain(|l| l.name.is_some() || l.art.is_some());
     }
     let label_lane = (top - f32::midpoint(st.end_label_height, 0.0), plot.y1 + st.end_label_overhang);
@@ -1146,7 +1203,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         .enumerate()
         .map(|(index, key)| {
             let role = model.role(key);
-            let unstacked = spec.form == Form::Lines || role == Role::Ceiling;
+            let unstacked = form == Form::Lines || role == Role::Ceiling;
             let (colour, width, opacity, area) = line_look(model, &paints, key, state, cx);
             let spoken = std::mem::take(&mut spokens[index]);
             let head_val = if unstacked && in_view { head_of(model, next, key, shift, spoken.shown, scale) } else { None };
@@ -1188,7 +1245,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         .collect();
     let stack_key = Key::of((
         "stack",
-        spec.form == Form::Share,
+        form == Form::Share,
         lines.iter().filter(|l| l.role != Role::Ceiling).map(|l| (l.lineage, l.colour.0, l.opacity.to_bits())).collect::<Vec<_>>(),
     ))
     .0;
@@ -1349,7 +1406,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 if let Some(t) = &label {
                     label_end = px + st.rule_label_gap + t.width + st.rule_label_gap;
                 }
-                let fills = if spec.form == Form::Lines { Vec::new() } else { fills_at(model, &lines, m.hour, y_px, cx) };
+                let fills = if form == Form::Lines { Vec::new() } else { fills_at(model, form == Form::Share, &lines, m.hour, y_px, cx) };
                 let bare = if shown == Shown::Missing { colour } else { cx.ink(st.marker_mark) };
                 let rule = rule_inks(&fills, (plot.y0, plot.y1), bare, on_fill);
                 let ink = label.as_ref().map_or(colour, |t| fill_at(&fills, plot.y0 + st.rule_label_gap + f32::midpoint(t.ascent, 0.0)).map_or_else(|| cx.ink(st.marker_label_ink), on_fill));
@@ -1365,7 +1422,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let axis_band = Rect::new(plot.x0, axis_top, plot.x1, body.y1);
     let tick_font = cx.ty(st.tick_font);
     let measured = prior.as_mut().map(|p| std::mem::take(&mut p.layout.tick_widths)).unwrap_or_default();
-    let (fresh_ticks, tick_widths) = if months.is_some() { (Vec::new(), measured) } else { time_ticks(model.origin().saturating_add(window.0.floor() as i32), model.origin().saturating_add(window.1.ceil() as i32), plot.width(), cx, &measured) };
+    let (fresh_ticks, tick_widths) = if months.is_some() || !stacked.dates { (Vec::new(), measured) } else { time_ticks(model.origin().saturating_add(window.0.floor() as i32), model.origin().saturating_add(window.1.ceil() as i32), plot.width(), cx, &measured) };
     let same_ticks = prior.as_ref().is_some_and(|p| p.layout.time_ticks.iter().map(|x| &x.0).eq(fresh_ticks.iter()));
     let time_ticks: Vec<(TimeTick, Option<ShapedText>)> = match prior.as_mut().filter(|_| same_ticks) {
         Some(p) => std::mem::take(&mut p.layout.time_ticks),
@@ -1416,7 +1473,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let styled = |x: &LinePlace, y: &LinePlace| x.key == y.key && x.role == y.role && x.lineage == y.lineage && x.colour == y.colour && x.width == y.width && x.opacity == y.opacity && x.area == y.area && x.top == y.top;
         let styles = b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(x, y)| styled(x, y));
         let same_gaps = b.gaps == gaps && b.last_gap_end == last_gap_end && b.origin == model.origin();
-        let line_base = p.extends && b.plot == plot && b.form == spec.form && b.scale == scale;
+        let line_base = p.extends && b.plot == plot && b.form == form && b.scale == scale;
         let merged_alike = |o: &LinePlace, n: &LinePlace| merge_tolerance(&b.domain, b.plot, o.width) == merge_tolerance(&domain, plot, n.width);
         let lit = if b.hold == hold { Vec::new() } else { lit_gaps(model) };
         if line_base && b.lines.len() == lines.len() {
@@ -1434,7 +1491,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             }
         }
         let history = line_base && b.shift == shift && b.chunk == chunk && b.grain == grain && b.step == step && b.stack_key == stack_key && styles && b.lines.iter().zip(&lines).all(|(o, n)| merged_alike(o, n));
-        let chunked_quiet = spec.form == Form::Lines && same_gaps && b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(o, n)| n.sparse || (!o.sparse && o.points == n.points && o.tail == n.tail && n.tail.is_some()));
+        let chunked_quiet = form == Form::Lines && same_gaps && b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(o, n)| n.sparse || (!o.sparse && o.points == n.points && o.tail == n.tail && n.tail.is_some()));
         let cap = |l: &LinePlace| l.tail.map(|t| t.bucket);
         let capped_alike = |c: u64| {
             let hi = (c + 1) * chunk - 1;
@@ -1493,7 +1550,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         body,
         plot,
         small,
-        form: spec.form,
+        form,
+        stacked,
+        under: None,
         origin: model.origin(),
         hour: model.hour(),
         covered: model.covered(),
@@ -1552,7 +1611,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     if layout.months.is_some() {
         layout.stamps.chunks.clear();
     }
-    let seams_hold = prior.as_ref().filter(|p| p.extends && p.layout.shift == shift && p.layout.chunk == chunk && p.layout.form == spec.form && p.layout.step == step && p.layout.stack_key == layout.stack_key);
+    let seams_hold = prior.as_ref().filter(|p| p.extends && p.layout.shift == shift && p.layout.chunk == chunk && p.layout.form == form && p.layout.step == step && p.layout.stack_key == layout.stack_key);
     let seams: Vec<u64> = layout
         .stamps
         .chunks

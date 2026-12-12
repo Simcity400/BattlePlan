@@ -541,6 +541,43 @@ fn a_share_hover_gives_each_part_its_share_and_count_and_reads_the_total_even_wh
 }
 
 #[test]
+fn a_share_chart_two_tiles_tall_stacks_its_counts_under_its_shares_on_one_time_axis_and_any_other_chart_is_a_stack_of_one() {
+    use crate::layout::Plot;
+    use crate::model::Form;
+    let kit = Kit::new();
+    let share = {
+        let mut b = TimeChartBuilder::share(H1936, H1936 + 200, "Supply health", Format::Integer);
+        b.step();
+        b.line("strained", who("Strained", 1)).readings([(H1936, known(3)), (H1936 + 100, known(0))]);
+        b.line("in", who("In supply", 2)).readings([(H1936, known(6)), (H1936 + 100, known(40))]);
+        b.build().unwrap().into_model()
+    };
+    let tile = draw(&kit, &share, None, &ChartState::default(), 560.0, 280.0);
+    assert_eq!((tile.layout.stacked, tile.layout.under.is_none()), (Plot::ONLY, true), "a share chart in a tile is a stack of one plot, laid as before");
+    let frame = &kit.styles.frame;
+    let tall = frame.state_page_ratio * frame.fit_tile_height;
+    let lines = {
+        let mut b = TimeChartBuilder::lines(H1936, H1936 + 200, "Divisions", Format::Integer);
+        b.line("GER", who("German Reich", 0)).readings([(H1936, known(3)), (H1936 + 100, known(9))]);
+        b.build().unwrap().into_model()
+    };
+    let one = draw(&kit, &lines, None, &ChartState::default(), 1600.0, tall + 40.0);
+    assert_eq!((one.layout.stacked, one.layout.under.is_none()), (Plot::ONLY, true), "a chart of lines is a stack of one at any size");
+
+    let page = draw(&kit, &share, None, &ChartState::default(), 1600.0, tall + 40.0);
+    let (above, under) = (&page.layout, page.layout.under.as_deref().expect("a share two tiles tall stacks its counts under it"));
+    assert_eq!((above.form, under.form), (Form::Share, Form::Stacked), "the shares above, the counts the same model holds under them");
+    assert!(above.plot.y1 < under.plot.y0, "one above the other: {:?} {:?}", above.plot, under.plot);
+    assert_eq!((above.window, above.plot.x0, above.plot.x1), (under.window, under.plot.x0, under.plot.x1), "both plots read the same hours at the same x");
+    assert!(above.time_ticks.is_empty() && !under.time_ticks.is_empty(), "the dates are written once, under the counts");
+    assert!(y_ticks(under).iter().any(|&v| v >= 40.0) && y_ticks(above).iter().all(|&v| v <= 1.0), "each plot has its own scale: {:?} {:?}", y_ticks(above), y_ticks(under));
+    let charts = page.scene.semantics().into_iter().filter(|n| n.role == scene_marks::Role::Chart).count();
+    assert_eq!(charts, 2, "both plots are drawn and each is a chart to a screen reader");
+    let inside = scene_marks::Point::new(f32::midpoint(under.plot.x0, under.plot.x1), f32::midpoint(under.plot.y0, under.plot.y1));
+    assert_eq!(page.scene.hit(inside).and_then(|key| page.picture.target(key)), None, "the counts plot takes no pointer of its own; the chart's hover drives both");
+}
+
+#[test]
 fn keyboard_steps_along_recorded_changes_and_announces_each_reading() {
     let kit = Kit::new();
     let m = gappy();
@@ -1044,6 +1081,7 @@ proptest! {
         let mut p = scene_marks::Presented::default();
         p.apply(&d.first);
         let plot = d.layout.plot;
+        let plots: Vec<scene_marks::Rect> = std::iter::once(plot).chain(d.layout.under.as_ref().map(|under| under.plot)).collect();
         let eps = 0.5;
         for (r, slot) in p.draw_list() {
             if !matches!(r.kind, kind::CAPSULE | kind::RECT) || slot.scale[0] == 1.0 || slot.scale[1] == 1.0 {
@@ -1058,7 +1096,7 @@ proptest! {
                 let px = x * slot.scale[0] + slot.translate[0];
                 let py = y * slot.scale[1] + slot.translate[1];
                 if px >= plot.x0 && px <= plot.x1 {
-                    prop_assert!(py >= plot.y0 - eps && py <= plot.y1 + eps, "value {} drew at {} outside {:?}", y, py, plot);
+                    prop_assert!(plots.iter().any(|plot| py >= plot.y0 - eps && py <= plot.y1 + eps), "value {} drew at {} outside {:?}", y, py, plots);
                 }
             }
         }
@@ -2651,6 +2689,7 @@ fn posed_crossings(l: &ChartLayout, list: &Drawn2, truth: &TimeChartModel, fract
 
 fn posed_outside(l: &ChartLayout, list: &Drawn2, fraction: f32) -> Vec<String> {
     let plot = l.plot;
+    let plots: Vec<Rect> = std::iter::once(plot).chain(l.under.as_ref().map(|under| under.plot)).collect();
     let eps = 0.5;
     let mut bad = Vec::new();
     for (r, slot) in list {
@@ -2672,8 +2711,8 @@ fn posed_outside(l: &ChartLayout, list: &Drawn2, fraction: f32) -> Vec<String> {
         let at = |x: f32| if (x1 - x0).abs() < 1e-6 { y0.min(y1).min(y0.max(y1)) } else { y0 + (y1 - y0) * (x - x0) / (x1 - x0) };
         let ys: Vec<f32> = if (x1 - x0).abs() < 1e-6 { vec![y0, y1] } else { vec![at(lo), at(hi)] };
         for y in ys {
-            if y < plot.y0 - eps || y > plot.y1 + eps {
-                bad.push(format!("at fraction {fraction} a drawn value lands at {y}, outside {:?}", (plot.y0, plot.y1)));
+            if !plots.iter().any(|plot| y >= plot.y0 - eps && y <= plot.y1 + eps) {
+                bad.push(format!("at fraction {fraction} a drawn value lands at {y}, outside {:?}", plots.iter().map(|plot| (plot.y0, plot.y1)).collect::<Vec<_>>()));
             }
         }
     }

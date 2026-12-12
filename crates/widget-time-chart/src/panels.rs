@@ -257,6 +257,8 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         plot,
         small: true,
         form: Form::Lines,
+        stacked: crate::layout::Plot::ONLY,
+        under: None,
         origin: model.origin(),
         hour: model.hour(),
         covered: model.covered(),

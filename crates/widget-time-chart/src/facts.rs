@@ -198,7 +198,7 @@ pub fn runs_hold_alike(model: &TimeChartModel, key: &RowKey, gaps: &[(u64, u64)]
     runs <= 1 && !gaps.iter().any(|&(ga, gz)| inside(ga) || inside(gz))
 }
 
-pub fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Option<(f64, f64)> {
+pub fn data_extent(model: &TimeChartModel, form: Form, window: (f32, f32), shift: u32) -> Option<(f64, f64)> {
     let covered = model.covered();
     let ((w0, w1), (b0, b1), head) = measured(model, window, shift)?;
     let headf = head as f32;
@@ -206,7 +206,7 @@ pub fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Op
     let lines: Vec<(&RowKey, Trace<'_>)> = model.keys().filter(|k| model.role(k) != Role::Part).filter_map(|k| Some((k, model.trace(k)?))).collect();
     let ranges: Vec<Summary> = lines.iter().map(|(_, t)| t.range(lo, hi, shift)).collect();
     let valued = || ranges.iter().filter(|r| r.has_value());
-    match model.spec().form {
+    match form {
         Form::Lines => {
             let step = model.spec().interpolation == Interpolation::Step;
             let mut ext: Option<(f64, f64)> = None;
@@ -387,7 +387,7 @@ pub fn glides(model: &TimeChartModel, next: &TimeChartModel, key: &RowKey) -> bo
     matches!(here, Some(Answer::At { .. })) && next.answer(key, at) == here && matches!(next.answer(key, na), Some(Answer::At { .. })) && next.change_hour(key, at, true).is_none_or(|c| c >= na)
 }
 
-pub fn bands_at(model: &TimeChartModel, hour: i32, drawn: bool) -> Vec<Option<(f32, f32)>> {
+pub fn bands_at(model: &TimeChartModel, share: bool, hour: i32, drawn: bool) -> Vec<Option<(f32, f32)>> {
     let none = vec![None; model.keys().filter(|k| model.role(k) != Role::Part).count()];
     let mut values: Vec<Option<f64>> = Vec::with_capacity(none.len());
     for key in model.keys().filter(|k| model.role(k) != Role::Part) {
@@ -403,7 +403,6 @@ pub fn bands_at(model: &TimeChartModel, hour: i32, drawn: bool) -> Vec<Option<(f
             Some(Answer::Listed { .. } | Answer::Dark { .. } | Answer::Held { .. }) => return none,
         }
     }
-    let share = model.spec().form == Form::Share;
     if share && values.iter().flatten().any(|v| *v < 0.0) {
         return none;
     }
