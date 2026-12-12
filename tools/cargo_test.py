@@ -1,10 +1,10 @@
 """Admission, crash recovery and routing for the machine-wide Cargo cap."""
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from unittest import mock
@@ -132,25 +132,36 @@ class Slots(unittest.TestCase):
         ):
             cargo.main(["config", "cap", "4"])
             cargo.main(["config", "boat", "on"])
-            with cargo.admission(shared, lambda: False, heavy=True), cargo.admission(shared, lambda: False, heavy=True):
-                with mock.patch.object(cargo.subprocess, "call", return_value=0) as call:
-                    started = time.monotonic()
-                    self.assertEqual(cargo.main(["--portable", "build", "--release", "-p", "collector"]), 0)
-                    self.assertLess(time.monotonic() - started, 0.6, "a release build overflows at once")
-                    started = time.monotonic()
-                    self.assertEqual(cargo.main(dev), 0)
-                    self.assertGreaterEqual(time.monotonic() - started, 0.6, "a dev build waits for a local slot first")
-                    self.assertEqual(call.call_args.args[0][-1], str(ROOT / "target/dev-app"))
+            with (
+                cargo.admission(shared, lambda: False, heavy=True),
+                ExitStack() as held,
+                mock.patch.object(cargo, "time") as clock,
+                mock.patch.object(cargo.subprocess, "call", return_value=0) as call,
+                mock.patch.object(cargo, "run_local", return_value=0) as local,
+            ):
+                held.enter_context(cargo.admission(shared, lambda: False, heavy=True))
+                clock.monotonic.return_value = 0
 
-            held = cargo.admission(shared, lambda: False, heavy=True)
-            held.__enter__()
-            with cargo.admission(shared, lambda: False, heavy=True):
-                pass
-            with cargo.admission(shared, lambda: False, heavy=True), \
-                    mock.patch.object(cargo.subprocess, "call") as call, \
-                    mock.patch.object(cargo, "run_local", return_value=0) as local, \
-                    mock.patch.object(cargo, "DEV_APP_PATIENCE", 30):
-                threading.Timer(0.3, held.__exit__, (None, None, None)).start()
+                def advance(seconds):
+                    self.assertLess(clock.monotonic.return_value, cargo.DEV_APP_PATIENCE)
+                    clock.monotonic.return_value += seconds
+
+                clock.sleep.side_effect = advance
+                self.assertEqual(cargo.main(["--portable", "build", "--release", "-p", "collector"]), 0)
+                clock.sleep.assert_not_called()
+                self.assertEqual(call.call_args.args[0][-1], str(ROOT / "target/release"))
+
+                self.assertEqual(cargo.main(dev), 0)
+                self.assertGreaterEqual(clock.monotonic.return_value, cargo.DEV_APP_PATIENCE)
+                self.assertEqual(call.call_args.args[0][-1], str(ROOT / "target/dev-app"))
+                local.assert_not_called()
+
+                def release_slot(_seconds):
+                    held.close()
+                    clock.sleep.side_effect = AssertionError("a local slot is available")
+
+                call.reset_mock()
+                clock.sleep.side_effect = release_slot
                 self.assertEqual(cargo.main(dev), 0)
                 call.assert_not_called()
                 self.assertEqual(local.call_args.args[0], dev)

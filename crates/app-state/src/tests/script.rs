@@ -368,6 +368,7 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Campaign(Role(0), CampaignEvent::ChooseJoin { segment: "s1".into(), parent: None }),
         AppEvent::Campaign(Role(0), CampaignEvent::Rejoin(BTreeMap::new())),
         AppEvent::Campaign(Role(0), CampaignEvent::Superseded { revision: "abc".into(), hour: None }),
+        AppEvent::Campaign(Role(0), CampaignEvent::AnalyticsUpdated { from_revision: "abc".into(), recording: recording(&"/campaigns/one.battleplan".into(), 2) }),
         AppEvent::Header(Role(0), crate::country::HeaderEvent::At { branch: 0, hour: 1 }),
         AppEvent::Header(Role(0), crate::country::HeaderEvent::Reset),
         AppEvent::Header(Role(0), crate::country::HeaderEvent::Choose { tag: "AAA".into(), slot: 1, branch: 0, hour: 1 }),
@@ -398,7 +399,7 @@ fn internal_events() -> Vec<AppEvent> {
 }
 
 const INTERNAL: [(&str, &[&str]); 19] = [
-    ("campaign", &["choose-join", "rejoin", "superseded"]),
+    ("campaign", &["choose-join", "rejoin", "superseded", "analytics-updated"]),
     ("header country", &["at", "reset", "choose"]),
     ("library", &["set-folder", "clear"]),
     ("library edits", &["loaded"]),
