@@ -299,7 +299,10 @@ Section "BattlePlan" SecMain
   SetRegView 64
   !insertmacro BP_HOOK_PREINSTALL
 
+  ClearErrors
   SetOutPath "$INSTDIR"
+  IfErrors bp_payload_failed
+  AllowSkipFiles off
   File "${BP_STAGE_DIR}\${BP_APP_EXE}"
   File "${BP_STAGE_DIR}\${BP_RECORDER_EXE}"
   File "${BP_STAGE_DIR}\${BP_CLI_EXE}"
@@ -308,8 +311,17 @@ Section "BattlePlan" SecMain
   File "${BP_STAGE_DIR}\${BP_DXIL_DLL}"
   File "${BP_STAGE_DIR}\${BP_LICENSE_FILE}"
   File "${BP_STAGE_DIR}\${BP_NOTICES_FILE}"
+  AllowSkipFiles on
+  IfErrors bp_payload_failed
   WriteUninstaller "$INSTDIR\${BP_UNINSTALL_EXE}"
+  IfErrors bp_payload_failed bp_payload_complete
 
+  bp_payload_failed:
+    MessageBox MB_ICONSTOP|MB_OK "Setup couldn't write all required files to $INSTDIR. Close programs using these files and run setup again." /SD IDOK
+    SetErrorLevel 1603
+    Abort
+
+  bp_payload_complete:
   !insertmacro BP_REMOVE_OBSOLETE_FILES
 
   ${If} $BpStartRecorder == 1
