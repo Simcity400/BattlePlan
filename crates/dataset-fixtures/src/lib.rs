@@ -137,7 +137,7 @@ pub type Named = BTreeMap<String, dataset::keyed::NameKey>;
 
 fn named_rows(fold: &dyn dataset::Fold, state: &State) -> Named {
     let Some(keys) = fold.keys() else { return Named::new() };
-    state.table.rows().iter().filter_map(|row| keys.get(&row.key).map(|key| (row.key.as_str().to_owned(), key.clone()))).collect()
+    state.table.rows().iter().filter_map(|row| keys.get(&row.key).map(|key| (row.key.as_str().to_owned(), key))).collect()
 }
 
 pub fn keyed_states(campaign: &Campaign, registration: Registration, instance: &Instance) -> Vec<(i32, State, Named)> {

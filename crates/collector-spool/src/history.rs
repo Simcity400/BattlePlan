@@ -121,7 +121,7 @@ impl PreparedCampaigns {
             }
             match entries.entry(id.to_ascii_lowercase()) {
                 btree_map::Entry::Occupied(mut entry) => {
-                    entry.insert(Err(
+                    let _ = entry.insert(Err(
                         "the replay folder holds more than one recording of this campaign".into(),
                     ));
                 }

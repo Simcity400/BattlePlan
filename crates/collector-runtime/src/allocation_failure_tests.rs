@@ -124,7 +124,7 @@ fn record_site() {
                         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
                             | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                         frame.cast_const().cast(),
-                        &mut module,
+                        &raw mut module,
                     )
                 };
                 let base = if found != 0 { module as usize } else { 0 };
