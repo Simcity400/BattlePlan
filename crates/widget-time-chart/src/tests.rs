@@ -575,6 +575,9 @@ fn a_share_chart_two_tiles_tall_stacks_its_counts_under_its_shares_on_one_time_a
     assert_eq!(charts, 2, "both plots are drawn and each is a chart to a screen reader");
     let inside = scene_marks::Point::new(f32::midpoint(under.plot.x0, under.plot.x1), f32::midpoint(under.plot.y0, under.plot.y1));
     assert_eq!(page.scene.hit(inside).and_then(|key| page.picture.target(key)), None, "the counts plot takes no pointer of its own; the chart's hover drives both");
+    let painted = |ns: &str, part: &str, child: &str| page.scene.painted_bounds(scene_marks::Key::of((ns, part)).child(child)).is_some();
+    assert!(painted("tc", "playhead", "rule") && painted("tc-under", "playhead", "rule"), "the playhead's line runs through both plots");
+    assert_eq!((painted("tc", "playhead-chip", "plate"), painted("tc-under", "playhead-chip", "plate")), (false, true), "and its date is written once, on the shared axis under the counts");
 }
 
 #[test]

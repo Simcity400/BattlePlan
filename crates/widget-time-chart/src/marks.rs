@@ -583,7 +583,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         out.b.set_clip(slots.clip);
         out.group(Key::of((l.stacked.ns, "g", "hover")), stamps.hover, |out| hover(l, &slots, cx, out));
         out.b.set_clip(ClipId::WIDGET);
-        if let Some(chip) = &h.chip {
+        if let Some(chip) = h.chip.as_ref().filter(|_| l.stacked.dates) {
             out.group(Key::of((l.stacked.ns, "g", "hover-chip")), stamps.hover, |out| date_chip(Key::of((l.stacked.ns, "hover-chip")), chip, cx.ink(cx.styles.time_chart.hover_chip_plate), cx.ink(cx.styles.time_chart.hover_chip_ink), false, cx, out));
         }
     }
@@ -852,7 +852,9 @@ fn playhead(l: &ChartLayout, chip: &crate::layout::DateChip, cx: &Ctx<'_>, out: 
             out.b.line(Key::of((l.stacked.ns, "playhead")).child("rule"), (Point::new(x, l.plot.y0), Point::new(x, l.axis_band.y0)), cx.hairline(), cx.ink(st.playhead_rule));
         }
     }
-    date_chip(Key::of((l.stacked.ns, "playhead-chip")), chip, cx.ink(st.date_chip_plate), cx.ink(st.date_chip_ink), true, cx, out);
+    if l.stacked.dates {
+        date_chip(Key::of((l.stacked.ns, "playhead-chip")), chip, cx.ink(st.date_chip_plate), cx.ink(st.date_chip_ink), true, cx, out);
+    }
 }
 
 fn date_chip(key: Key, chip: &crate::layout::DateChip, plate: Color, ink: Color, edged: bool, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
