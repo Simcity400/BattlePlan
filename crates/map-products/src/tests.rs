@@ -211,7 +211,7 @@ fn building_bank_survives_dependency_binding_changes_and_replacement() {
             ..Default::default()
         }]),
     );
-    let city = Arc::new(vec![false; 72]);
+    let city = Arc::new(viewer_gpu::province_map::BitMask::from_bools(&[false; 72]));
     let dependencies = || {
         content
             .reads

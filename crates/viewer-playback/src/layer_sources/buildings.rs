@@ -16,7 +16,7 @@ impl Catalogue for Content {
     }
 
     fn city(&self) -> CityTerrain<'_> {
-        CityTerrain { width: self.map.width, height: self.map.height, spawn_city: self.assets.spawn_city.as_slice() }
+        CityTerrain { width: self.map.width, height: self.map.height, spawn_city: &self.assets.spawn_city }
     }
 
     fn sprawl_cutoff(&self) -> f32 {

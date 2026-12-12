@@ -768,11 +768,15 @@ enum Backing {
 }
 
 pub type ChoosePicture = dyn Fn(&VariantIconQuery) -> Result<Option<Picture>, String> + Send + Sync;
+pub type ReleasePictures = dyn Fn() + Send + Sync;
+pub type HasPictureCaches = dyn Fn() -> bool + Send + Sync;
 
 #[derive(Clone)]
 pub struct Definitions {
     backing: Backing,
     pictures: Option<Arc<ChoosePicture>>,
+    pictures_has_caches: Option<Arc<HasPictureCaches>>,
+    pictures_release: Option<Arc<ReleasePictures>>,
 }
 
 pub const NOT_OPENED: &str = "The recording's game content was not read";
@@ -794,11 +798,11 @@ impl fmt::Debug for Definitions {
 
 impl Definitions {
     pub fn unavailable(reason: impl Into<Arc<str>>) -> Self {
-        Self { backing: Backing::Unavailable(reason.into()), pictures: None }
+        Self { backing: Backing::Unavailable(reason.into()), pictures: None, pictures_has_caches: None, pictures_release: None }
     }
 
     pub fn with_source(source: Arc<dyn DefinitionSource>) -> Self {
-        Self { backing: Backing::Source(source), pictures: None }
+        Self { backing: Backing::Source(source), pictures: None, pictures_has_caches: None, pictures_release: None }
     }
 
     pub fn has_source(&self) -> bool {
@@ -806,7 +810,11 @@ impl Definitions {
     }
 
     pub fn choosing_pictures(&self, pictures: Arc<ChoosePicture>) -> Self {
-        Self { backing: self.backing.clone(), pictures: Some(pictures) }
+        Self { backing: self.backing.clone(), pictures: Some(pictures), pictures_has_caches: None, pictures_release: None }
+    }
+
+    pub fn choosing_pictures_with_release(&self, pictures: Arc<ChoosePicture>, has_caches: Arc<HasPictureCaches>, release: Arc<ReleasePictures>) -> Self {
+        Self { backing: self.backing.clone(), pictures: Some(pictures), pictures_has_caches: Some(has_caches), pictures_release: Some(release) }
     }
 
     fn source(&self) -> Result<&dyn DefinitionSource, String> {
@@ -1087,10 +1095,14 @@ impl Definitions {
     }
 
     pub fn has_caches(&self) -> bool {
-        self.source().is_ok_and(DefinitionSource::has_caches)
+        self.pictures_has_caches.as_ref().is_some_and(|check| check())
+            || self.source().is_ok_and(DefinitionSource::has_caches)
     }
 
     pub fn release_caches(&self) {
+        if let Some(release) = &self.pictures_release {
+            release();
+        }
         if let Ok(source) = self.source() {
             source.release_caches();
         }

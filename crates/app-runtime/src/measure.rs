@@ -739,7 +739,7 @@ fn gpu_by_label(shell: &Shell) -> Value {
     json!({
         "allocatedBytes": report.total_allocated_bytes,
         "reservedBytes": report.total_reserved_bytes,
-        "largest": ranked.iter().take(20).map(|(label, (bytes, count))| json!({ "label": label, "bytes": bytes, "allocations": count })).collect::<Vec<_>>(),
+        "largest": ranked.iter().take(50).map(|(label, (bytes, count))| json!({ "label": label, "bytes": bytes, "allocations": count })).collect::<Vec<_>>(),
     })
 }
 

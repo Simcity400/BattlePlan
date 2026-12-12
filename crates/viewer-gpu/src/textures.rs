@@ -1047,6 +1047,25 @@ pub fn terrain_flag_mask(
         .collect()
 }
 
+pub fn terrain_bit_mask(
+    definitions: &TerrainDefinitions,
+    terrain: &IndexedImage,
+    flag: impl Fn(&content_reader_key_names::terrain::TerrainType) -> bool,
+) -> crate::province_map::BitMask {
+    let mut lookup = [false; 256];
+    for (&index, kind) in &definitions.palette {
+        lookup[index as usize] = flag(kind);
+    }
+    let len = terrain.indices.len();
+    let mut bits = vec![0u8; len.div_ceil(8)];
+    for (i, &index) in terrain.indices.iter().enumerate() {
+        if lookup[index as usize] {
+            bits[i >> 3] |= 1 << (i & 7);
+        }
+    }
+    crate::province_map::BitMask::from_packed(bits, len).expect("packed bitmask matches length")
+}
+
 pub fn atlas_lookup(
     definitions: &TerrainDefinitions,
     terrain: &IndexedImage,

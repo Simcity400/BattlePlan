@@ -11,18 +11,18 @@ use viewer_gpu::{
     camera::MapSize,
     textures::{
         atlas_lookup, expect_size, load_image_transient, load_map_texture_transient,
-        load_uploadable_transient, sampled_heights, terrain_flag_mask, terrain_id_map, ColorSpace,
+        load_uploadable_transient, sampled_heights, terrain_bit_mask, terrain_id_map, ColorSpace,
         MapTexture,
     },
 };
 use viewer_scene_base::post::PostAssets;
 
 pub struct AssetBitmaps {
-    pub heightmap: IndexedImage,
-    pub rivers: IndexedImage,
-    pub trees: IndexedImage,
-    pub perm_snow: Box<[bool]>,
-    pub spawn_city: Arc<Vec<bool>>,
+    pub heightmap: Arc<IndexedImage>,
+    pub rivers: Arc<IndexedImage>,
+    pub trees: Arc<IndexedImage>,
+    pub perm_snow: Arc<[bool]>,
+    pub spawn_city: Arc<viewer_gpu::province_map::BitMask>,
     pub atlas_of_palette: [u8; 256],
     pub terrain_ids: Arc<Vec<u8>>,
     pub warnings: Vec<String>,
@@ -68,10 +68,10 @@ pub fn load_asset_bitmaps(
     let atlas_of_palette = atlas_lookup(definitions, &terrain, &mut warnings);
     let (perm_snow, spawn_city, terrain_ids) = std::thread::scope(|scope| -> io::Result<_> {
         let h_snow = content_reader_layers::parallel::spawn(scope, || {
-            map_snow::permanent_mask(definitions, &terrain).into_boxed_slice()
+            Arc::<[bool]>::from(map_snow::permanent_mask(definitions, &terrain))
         });
         let h_city = content_reader_layers::parallel::spawn(scope, || {
-            Arc::new(terrain_flag_mask(definitions, &terrain, |kind| kind.spawn_city))
+            Arc::new(terrain_bit_mask(definitions, &terrain, |kind| kind.spawn_city))
         });
         let terrain_ids = Arc::new(terrain_id_map(
             terrain.width,
@@ -86,9 +86,9 @@ pub fn load_asset_bitmaps(
         ))
     })?;
     Ok(AssetBitmaps {
-        heightmap,
-        rivers,
-        trees,
+        heightmap: Arc::new(heightmap),
+        rivers: Arc::new(rivers),
+        trees: Arc::new(trees),
         perm_snow,
         spawn_city,
         atlas_of_palette,
@@ -313,7 +313,7 @@ pub fn load_with_products_and_bitmaps(
         movement_arrows,
         order_label_shader,
         tree_shader,
-        heightmap: Arc::new(bitmaps.heightmap),
+        heightmap: bitmaps.heightmap,
         post,
         shadow_blur,
         spawn_city: bitmaps.spawn_city,
@@ -393,16 +393,16 @@ fn read_terrain_sources(
             }
         });
         let h_normal = content_reader_layers::parallel::spawn(scope, || world_normal(layers, decode));
-        let h_ids = content_reader_layers::parallel::spawn(scope, || -> io::Result<Vec<u8>> {
+        let h_ids = content_reader_layers::parallel::spawn(scope, || -> io::Result<Arc<Vec<u8>>> {
             if let Some(ids) = &reader.terrain_ids {
-                return Ok((**ids).clone());
+                return Ok(Arc::clone(ids));
             }
             let terrain = content_reader_map::terrain_images::read_indexed_image_transient(
                 &reader.layers,
                 &reader.terrain,
             )?;
             expect_size(&reader.terrain, terrain.width, terrain.height, [heightmap.width, heightmap.height])?;
-            terrain_id_map(terrain.width, terrain.height, &terrain.indices, &reader.atlas_of_palette)
+            terrain_id_map(terrain.width, terrain.height, &terrain.indices, &reader.atlas_of_palette).map(Arc::new)
         });
         let loaded_tex = content_reader_layers::parallel::map(&specs, |(name, space)| {
             load_tex(name, *space)

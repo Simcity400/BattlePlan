@@ -242,13 +242,13 @@ impl Fold {
         for &(id, value) in &updates {
             let old = self.provinces[id as usize];
             if old.map_or([0; 2], |p| p.display) != value.map_or([0; 2], |p| p.display) {
-                for &cell in cells.province_cells.get(&id).into_iter().flatten() {
-                    dirty.insert(cell);
+                for &cell in cells.province_cells(id) {
+                    dirty.insert(cell as usize);
                 }
             }
             if !complete && !complete_changed && old.is_some() != value.is_some() {
-                for &cell in cells.province_cells.get(&id).into_iter().flatten() {
-                    dirty_known.insert(cell);
+                for &cell in cells.province_cells(id) {
+                    dirty_known.insert(cell as usize);
                 }
             }
         }
@@ -311,7 +311,7 @@ impl Fold {
                 let mut snow = u32::from(cells.perm[cell]) * 255;
                 let mut mud = 0u32;
                 for &(province, snow_pixels, pixels) in
-                    &cells.entries[cells.offsets[cell]..cells.offsets[cell + 1]]
+                    &cells.entries[cells.offsets[cell] as usize..cells.offsets[cell + 1] as usize]
                 {
                     let [s, m] = provinces[province as usize].map_or([0; 2], |p| p.display);
                     snow += u32::from(snow_pixels) * u32::from(s);

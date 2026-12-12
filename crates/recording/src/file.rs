@@ -16,7 +16,7 @@ use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, FormId, Hour, Key, Ki
 use recording_format::marks::{READ, READS, WHOLE};
 
 pub(crate) struct File {
-    file: RecordingFile,
+    file: Arc<RecordingFile>,
     revision: Revision,
     runs: Vec<RunInfo>,
     dirs: Vec<RunDir>,
@@ -284,7 +284,7 @@ impl File {
             dirs.push(dir);
         }
         let facts = facts(&file)?;
-        Ok(File { file, revision, runs, dirs, facts, touched: Mutex::new(HashMap::new()) })
+        Ok(File { file: Arc::new(file), revision, runs, dirs, facts, touched: Mutex::new(HashMap::new()) })
     }
 
     fn dir(&self, run: RunId) -> io::Result<&RunDir> {
@@ -424,6 +424,10 @@ impl Convert {
         !self.alive && !matches!(words, Words::Var(_))
     }
 
+    fn supports_plane_prior(&self) -> bool {
+        !self.alive && !matches!(self.kind, Kind::OptionalI32 | Kind::OptionalU32 | Kind::OptionalI64 | Kind::OptionalU64)
+    }
+
     fn owned(&self, cell: recording_format::Cell<'_>) -> io::Result<Cell<'static>> {
         let mut plane = Plane::new(self.kind);
         self.plane(&mut plane, cell)?;
@@ -543,7 +547,7 @@ struct PlaneSink<'a> {
     undo: Option<&'a mut Undo>,
 }
 
-struct SkipSnapshot;
+struct SkipSnapshot(bool);
 
 impl recording_format::EpochSink for SkipSnapshot {
     fn begin(&mut self, _kind: ColumnKind, _first: Hour, _through: Hour, _keys: usize, _changes: usize) -> Result<(), recording_format::Refused> {
@@ -560,6 +564,10 @@ impl recording_format::EpochSink for SkipSnapshot {
 
     fn change(&mut self, _hour: Hour, _ordinal: u32, _cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
         Ok(())
+    }
+
+    fn provides_prior(&self) -> bool {
+        self.0
     }
 
     fn end(&mut self, _last: Hour) -> Result<(), recording_format::Refused> {
@@ -660,6 +668,18 @@ impl recording_format::EpochSink for PlaneSink<'_> {
         Ok(())
     }
 
+    fn provides_prior(&self) -> bool {
+        self.convert.supports_plane_prior()
+    }
+
+    fn prior_number(&self, ordinal: u32) -> Option<i64> {
+        self.plane.prior_number(ordinal as usize)
+    }
+
+    fn prior_bytes(&self, ordinal: u32) -> Option<&[u8]> {
+        self.plane.prior_bytes(ordinal as usize)
+    }
+
     fn end(&mut self, _last: Hour) -> Result<(), recording_format::Refused> {
         Ok(())
     }
@@ -733,6 +753,8 @@ impl recording_format::EpochSink for Points<'_> {
 }
 
 struct FileCursor {
+    file: Arc<RecordingFile>,
+    entry: EpochEntry,
     cursor: recording_format::EpochCursor<Vec<u8>>,
     convert: Convert,
     title: Arc<str>,
@@ -753,14 +775,14 @@ impl Cursor for FileCursor {
 
     fn restart(&mut self, plane: &mut Plane) -> io::Result<()> {
         let mut sink = PlaneSink { convert: &self.convert, plane, undo: None };
-        self.cursor.restart(&mut sink).map_err(|error| damaged_epoch(error, &self.title, self.cursor.first()))
+        self.file.restart_streaming(&self.entry, &mut self.cursor, &mut sink).map_err(|error| damaged_epoch(error, &self.title, self.cursor.first()))
     }
 
     fn advance(&mut self, plane: &mut Plane, undo: Option<&mut Undo>, hour: Hour) -> io::Result<()> {
         #[cfg(test)]
         let before = self.cursor.decoded();
         let mut sink = PlaneSink { convert: &self.convert, plane, undo };
-        let advanced = self.cursor.advance(hour, &mut sink).map_err(|error| damaged_epoch(error, &self.title, self.cursor.first()));
+        let advanced = self.file.advance_streaming(&self.entry, &mut self.cursor, hour, &mut sink).map_err(|error| damaged_epoch(error, &self.title, self.cursor.first()));
         #[cfg(test)]
         crate::counts::decoded(self.cursor.decoded() - before);
         advanced
@@ -902,16 +924,24 @@ impl Source for File {
         let convert = Convert { kind, alive: column.field == Field::Alive, run_first };
         let mut held = match reuse.map(|held| held.recycle().downcast::<FileCursor>()) {
             Some(Ok(held)) => held,
-            _ => Box::new(FileCursor { cursor: recording_format::EpochCursor::default(), convert: Convert { kind, alive: false, run_first }, title: Arc::clone(&info.title) }),
+            _ => Box::new(FileCursor {
+                file: Arc::clone(&self.file),
+                entry: entry.clone(),
+                cursor: recording_format::EpochCursor::default(),
+                convert: Convert { kind, alive: false, run_first },
+                title: Arc::clone(&info.title),
+            }),
         };
+        held.file = Arc::clone(&self.file);
+        held.entry = entry.clone();
         held.convert = convert;
         held.title = Arc::clone(&info.title);
         let FileCursor { cursor, convert, .. } = &mut *held;
         if skip_snapshot {
-            self.file.reopen(entry, cursor, &mut SkipSnapshot).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+            self.file.reopen_streaming(entry, cursor, &mut SkipSnapshot(convert.supports_plane_prior())).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
         } else {
             let mut sink = PlaneSink { convert, plane, undo: None };
-            self.file.reopen(entry, cursor, &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+            self.file.reopen_streaming(entry, cursor, &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
         }
         Ok(held)
     }

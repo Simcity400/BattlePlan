@@ -22,7 +22,7 @@ impl Part {
 pub enum Late<'a> {
     Rivers {
         assets: &'a RiverAssets,
-        mesh: &'a RiverMesh,
+        mesh: &'a RiverBuffers,
     },
     Orders(&'a OrderAssets),
     Trees {
@@ -75,7 +75,7 @@ impl Maker {
         Ok(Prepared(match late {
             Late::Rivers { assets, mesh } => {
                 let mut pass = RiverPass::new(device, samples, queue, SCENE_FORMAT, assets)?;
-                pass.upload(device, mesh)?;
+                pass.upload_buffers(device, mesh)?;
                 if self.graphics.rivers {
                     pass.warm(device, high);
                 }

@@ -70,7 +70,7 @@ use viewer_map_text::name_pass::NamePass;
 use viewer_scene_base::post::PostPass;
 use viewer_runtime::name_draw::Placements;
 use viewer_native_gui::sprites::{Batch, IconTextures, SpritePass};
-use viewer_terrain::rivers::{RiverAssets, RiverMesh, RiverPass};
+use viewer_terrain::rivers::{RiverAssets, RiverBuffers, RiverPass};
 use crate::mapframe::FrameAssets;
 use viewer_terrain::trees::{TreeAssets, TreeField, TreeFrame, TreeGeometry, TreePass};
 use viewer_rail::railways::RailFade;
@@ -725,6 +725,14 @@ impl TextureCache {
         uploads.predecoded = Some((sources, warnings));
     }
 
+    pub fn release_loading_caches(&self) {
+        let layers = {
+            let uploads = self.0.lock().unwrap_or_else(|error| error.into_inner());
+            Arc::clone(&uploads.reader.layers)
+        };
+        layers.release_caches();
+    }
+
     pub fn rebind_icons(
         &self,
         device: &wgpu::Device,
@@ -743,6 +751,8 @@ impl TextureCache {
         let entry = uploads.entry_mut(device);
         entry.icons = Arc::downgrade(&rebound.icon_textures);
         entry.terrain = Arc::downgrade(&rebound);
+        uploads.reader.terrain_ids = None;
+        uploads.predecoded = None;
         Ok(rebound)
     }
 
@@ -800,6 +810,8 @@ impl TextureCache {
         let made = SceneTextures::new_with_warnings(device, queue, assets, &sources, warnings, || {
             uploads.icons_for(device, queue)
         })?;
+        drop(sources);
+        uploads.reader.terrain_ids = None;
         viewer_runtime::load_record::count("scene textures uploaded", 1, 0);
         let entry = uploads.entry_mut(device);
         entry.icons = Arc::downgrade(&made.icon_textures);
@@ -886,7 +898,7 @@ pub struct PrebuildChannels {
     pub terrain_sources: std::sync::mpsc::Receiver<(TerrainSources, Vec<String>)>,
     pub borders: std::sync::mpsc::Receiver<(Arc<BorderAssets>, Arc<BorderMeshes>, Arc<Vec<StraitVertex>>)>,
     pub river_assets: std::sync::mpsc::Receiver<Arc<RiverAssets>>,
-    pub river_mesh: std::sync::mpsc::Receiver<Arc<RiverMesh>>,
+    pub river_mesh: std::sync::mpsc::Receiver<Arc<RiverBuffers>>,
     pub orders: std::sync::mpsc::Receiver<Arc<OrderAssets>>,
     pub frame: std::sync::mpsc::Receiver<Arc<FrameAssets>>,
     pub sprites: std::sync::mpsc::Receiver<(
@@ -1074,7 +1086,7 @@ impl PrebuiltScene {
                     };
                     let _s = viewer_runtime::load_record::stage("prebuild.rivers");
                     let mut pass = RiverPass::new(dev_r, samples, queue, SCENE_FORMAT, &river_assets)?;
-                    pass.upload(dev_r, &river_mesh)?;
+                    pass.upload_buffers(dev_r, &river_mesh)?;
                     if graphics.rivers {
                         pass.warm(dev_r, high);
                     }
@@ -1203,8 +1215,10 @@ impl PrebuiltScene {
                 pass.upload(device, border_meshes, straits)?;
                 Ok(pass)
             });
-            let demil = DemilitarizedPass::new(device, samples, queue, SCENE_FORMAT, border_assets)?;
-            Ok((content_reader_layers::parallel::join(h_borders)?, demil))
+            let mut demil = DemilitarizedPass::new(device, samples, queue, SCENE_FORMAT, border_assets)?;
+            let pass = content_reader_layers::parallel::join(h_borders)?;
+            demil.set_vertices(pass.shared_vertices());
+            Ok((pass, demil))
         })
     }
 }
@@ -1563,8 +1577,6 @@ impl Scene {
             map_text_events: Default::default(),
             map_text_refusals: Default::default(),
             movement_arrows: crate::movement_arrows::Player::new(
-                device,
-                queue,
                 &assets.movement_arrows,
                 samples,
             ),
@@ -2403,10 +2415,10 @@ impl Scene {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         assets: &RiverAssets,
-        mesh: &RiverMesh,
+        mesh: &RiverBuffers,
     ) -> io::Result<()> {
         let mut pass = RiverPass::new(device, self.graphics.samples, queue, SCENE_FORMAT, assets)?;
-        pass.upload(device, mesh)?;
+        pass.upload_buffers(device, mesh)?;
         self.surface_view = None;
         self.rivers = Some(pass);
         Ok(())
@@ -2919,14 +2931,16 @@ impl Scene {
         let mut pass = BorderPass::new(device, self.graphics.samples, queue, SCENE_FORMAT, assets)?;
         pass.upload(device, meshes, straits)?;
         self.surface_view = None;
-        self.borders = Some(pass);
-        self.demilitarized = Some(DemilitarizedPass::new(
+        let mut demil = DemilitarizedPass::new(
             device,
             self.graphics.samples,
             queue,
             SCENE_FORMAT,
             assets,
-        )?);
+        )?;
+        demil.set_vertices(pass.shared_vertices());
+        self.borders = Some(pass);
+        self.demilitarized = Some(demil);
         self.faction_highlight_regions.clear();
         self.selection_outlined = false;
         Ok(())
@@ -5018,6 +5032,8 @@ impl Scene {
                 let wrapped = actor_views[view];
                 if native_queue == viewer_models::NativeQueue::Regular
                     && self.movement_arrows.draw(
+                        device,
+                        queue,
                         arena,
                         &mut encoder,
                         targets,

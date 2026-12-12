@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use content_reader_events::events::LazyEvents;
 use content_reader_layers::ResolvedLayers;
@@ -47,6 +47,25 @@ pub struct Scripting<'a> {
     pub language: &'a str,
 }
 
+#[derive(Default)]
+struct Heavy {
+    ideas: OnceLock<Result<Arc<IdeaCatalogue>, String>>,
+    characters: OnceLock<Result<Arc<CharacterCatalogue>, String>>,
+    names: OnceLock<Result<Arc<NameLists>, String>>,
+    stack: OnceLock<Result<Arc<crate::RecordedStack>, String>>,
+    events: OnceLock<Arc<LazyEvents>>,
+}
+
+impl Heavy {
+    fn any_loaded(&self) -> bool {
+        self.ideas.get().is_some()
+            || self.characters.get().is_some()
+            || self.names.get().is_some()
+            || self.stack.get().is_some()
+            || self.events.get().is_some()
+    }
+}
+
 pub(crate) struct Content {
     pack: FactSlice,
     pack_digest: OnceLock<[u8; 32]>,
@@ -56,16 +75,16 @@ pub(crate) struct Content {
     opened: OnceLock<Result<Opened, String>>,
     localisation: OnceLock<Result<Arc<Localisation>, String>>,
     idea_tags: OnceLock<Result<IdeaTags, String>>,
-    ideas: OnceLock<Result<Arc<IdeaCatalogue>, String>>,
-    characters: OnceLock<Result<Arc<CharacterCatalogue>, String>>,
-    names: OnceLock<Result<NameLists, String>>,
-    stack: OnceLock<Result<Arc<crate::RecordedStack>, String>>,
-    events: OnceLock<LazyEvents>,
+    heavy: RwLock<Arc<Heavy>>,
 }
 
 impl Content {
     pub(crate) fn new(pack: FactSlice, identity: Identity) -> Self {
-        Self { pack, pack_digest: OnceLock::new(), identity, cache_hold: Mutex::new(CacheHold { hold: false, initialized: false, loading: None }), holding: AtomicBool::new(false), opened: OnceLock::new(), localisation: OnceLock::new(), idea_tags: OnceLock::new(), ideas: OnceLock::new(), characters: OnceLock::new(), names: OnceLock::new(), stack: OnceLock::new(), events: OnceLock::new() }
+        Self { pack, pack_digest: OnceLock::new(), identity, cache_hold: Mutex::new(CacheHold { hold: false, initialized: false, loading: None }), holding: AtomicBool::new(false), opened: OnceLock::new(), localisation: OnceLock::new(), idea_tags: OnceLock::new(), heavy: RwLock::new(Arc::new(Heavy::default())) }
+    }
+
+    fn heavy(&self) -> Arc<Heavy> {
+        Arc::clone(&self.heavy.read().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn opened(&self) -> Result<&Opened, String> {
@@ -153,7 +172,9 @@ impl Content {
     }
 
     pub(crate) fn stack(&self) -> Result<Arc<crate::RecordedStack>, String> {
-        self.stack
+        let heavy = self.heavy();
+        heavy
+            .stack
             .get_or_init(|| {
                 let opened = self.opened()?;
                 let localisation = self.localised().clone()?;
@@ -199,7 +220,7 @@ impl Content {
     }
 
     pub(crate) fn has_caches(&self) -> bool {
-        self.holding.load(Ordering::Acquire)
+        self.holding.load(Ordering::Acquire) || self.heavy().any_loaded()
     }
 
     pub(crate) fn release_caches(&self) {
@@ -213,6 +234,7 @@ impl Content {
         if let Some(loading) = loading {
             loading.finish();
         }
+        *self.heavy.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(Heavy::default());
         if let Some(Ok(opened)) = self.opened.get() {
             opened.content.layers.release_caches();
         }
@@ -234,9 +256,6 @@ impl Holder for Content {
     }
 
     fn idea_tags(&self) -> Result<&IdeaTags, String> {
-        if let Some(Ok(ideas)) = self.ideas.get() {
-            return Ok(&ideas.ideas.tags);
-        }
         self.idea_tags
             .get_or_init(|| {
                 let opened = self.opened()?;
@@ -253,8 +272,9 @@ impl Holder for Content {
             .map_err(Clone::clone)
     }
 
-    fn ideas(&self) -> Result<&content_reader_politics::ideas::IdeaContent, String> {
-        let ideas = self
+    fn ideas(&self) -> Result<Arc<IdeaCatalogue>, String> {
+        let heavy = self.heavy();
+        heavy
             .ideas
             .get_or_init(|| {
                 let opened = self.opened()?;
@@ -269,13 +289,12 @@ impl Holder for Content {
                 self.release_if_unheld(layers);
                 result
             })
-            .as_ref()
-            .map_err(Clone::clone)?;
-        Ok(&ideas.ideas)
+            .clone()
     }
 
-    fn characters(&self) -> Result<&content_reader_key_names::characters::Characters, String> {
-        let characters = self
+    fn characters(&self) -> Result<Arc<CharacterCatalogue>, String> {
+        let heavy = self.heavy();
+        heavy
             .characters
             .get_or_init(|| {
                 let opened = self.opened()?;
@@ -290,31 +309,31 @@ impl Holder for Content {
                 self.release_if_unheld(layers);
                 result
             })
-            .as_ref()
-            .map_err(Clone::clone)?;
-        Ok(&characters.characters)
+            .clone()
     }
 
-    fn names(&self) -> Result<&NameLists, String> {
-        self.names
+    fn names(&self) -> Result<Arc<NameLists>, String> {
+        let heavy = self.heavy();
+        heavy
+            .names
             .get_or_init(|| {
                 let opened = self.opened()?;
                 let layers = &opened.content.layers;
                 let result = executable_tables::scope(opened.tables, || {
                     crate::definitions::registries().map_err(std::io::Error::other)?;
-                    content_reader_politics::names::read(layers)
+                    content_reader_politics::names::read(layers).map(Arc::new)
                 })
                 .map_err(|error| format!("The recording's politics content is unreadable: {error}"));
                 self.release_if_unheld(layers);
                 result
             })
-            .as_ref()
-            .map_err(Clone::clone)
+            .clone()
     }
 
-    fn events(&self) -> Result<&LazyEvents, String> {
+    fn events(&self) -> Result<Arc<LazyEvents>, String> {
         let opened = self.opened()?;
-        Ok(self.events.get_or_init(|| LazyEvents::from_content(Arc::clone(&opened.content))))
+        let heavy = self.heavy();
+        Ok(Arc::clone(heavy.events.get_or_init(|| Arc::new(LazyEvents::from_content(Arc::clone(&opened.content))))))
     }
 
     fn release_if_unheld(&self) {

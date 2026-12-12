@@ -2712,9 +2712,14 @@ impl Shell {
             self.presets_asked = None;
             self.app.set_recording_presets(Vec::new());
         }
+        let playing_analytics = self.app.location() == Location::Analytics
+            && (self.app.sample().is_some_and(|sample| sample.playing)
+                || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. }));
         if *self.app.leaving() == app_state::leaving::Leaving::Staying
             && self.first_frame_drawn
             && !self.first_pictures_pending()
+            && self.in_flight() == 0
+            && !playing_analytics
         {
             let live_ptrs: std::collections::HashSet<usize> = self.readers.values().map(|r| Arc::as_ptr(r) as usize).collect();
             self.caches_releasing.retain(|ptr| live_ptrs.contains(ptr));
@@ -2727,7 +2732,8 @@ impl Shell {
                     self.caches_releasing.insert(ptr).then(|| (ptr, Arc::clone(r)))
                 })
                 .collect();
-            if !pending_release.is_empty() {
+            let release_art = self.art.take_idle_caches();
+            if !pending_release.is_empty() || release_art.is_some() {
                 let ptrs: Vec<usize> = pending_release.iter().map(|(ptr, _)| *ptr).collect();
                 let failed_ptrs = ptrs.clone();
                 self.pool.run(
@@ -2735,6 +2741,8 @@ impl Shell {
                         for (_, reader) in pending_release {
                             reader.release_content_caches();
                         }
+                        drop(release_art);
+                        engine_heap::return_freed();
                         Done::CachesReleased(ptrs)
                     },
                     move |_| Done::CachesReleased(failed_ptrs),
@@ -8042,6 +8050,12 @@ impl Shell {
                 self.redraw = true;
             }
             AppEffect::Map(surface, MapEffect::Create { token, generation, camera, showing, kept }) => {
+                for reader in self.readers.values() {
+                    reader.native().release_map_caches();
+                }
+                self.art.release_caches();
+                content_reader_layers::release_playback_caches();
+                engine_heap::purge_all();
                 let folders = self.map_folders();
                 let holder = self.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins));
                 let made = match holder.map(|reader| reader.map_source()).transpose() {
@@ -8063,14 +8077,13 @@ impl Shell {
             }
             AppEffect::Map(_, MapEffect::Configure { token, generation, camera }) => self.map.configure(token, generation, camera),
             AppEffect::Map(_, MapEffect::Destroy { token }) => {
-                let pictured = self.map.showing().is_some_and(|showing| showing.shown.is_some());
                 let Some(teardown) = self.map.destroy_async(token) else { return };
                 for reader in self.readers.values() {
                     reader.native().release_map_caches();
                 }
                 content_reader_layers::release_playback_caches();
                 shader_pipeline::artwork::release_caches();
-                if pictured && !self.map.is_open() {
+                if !self.map.is_open() {
                     let cache_path = pipeline_cache_dir(&self.folders.data).join(crate::gpu_startup::PIPELINE_CACHE_FILE);
                     self.gpu_recycle.start(teardown, self.gpu.format, cache_path, Arc::clone(&self.wake));
                 } else {
