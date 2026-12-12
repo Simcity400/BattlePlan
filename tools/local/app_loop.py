@@ -1,8 +1,10 @@
 """The desktop app's edit loop: build it, run a copy with live styles, and rebuild and relaunch it when its source
 changes. A save to the design files only restyles the running app; a save under crates/ rebuilds through
-`tools/cargo.py --local`, which holds a local slot only while building, and relaunches the app where it was (its
---dev-session file) once the build succeeds. A failed build leaves the running app alone."""
+`tools/cargo.py`, which holds a local slot only while building or builds on Boat when none frees (ADR 1001), and
+relaunches the app where it was (its --dev-session file) once the build succeeds. A failed build leaves the running app
+alone."""
 
+import contextlib
 import ctypes as c
 import importlib.util
 import os
@@ -48,7 +50,6 @@ def build_command(offline=False):
     return [
         sys.executable,
         str(ROOT / "tools" / "cargo.py"),
-        "--local",
         *cargo_args(offline=offline),
     ]
 
@@ -280,21 +281,17 @@ def sync_file(source, destination):
 
 
 def stage_dev_libs(exe, folder, sysroot_libs):
-    """Copy the dev dylibs (which Cargo places beside the built binary) and Rust's shared std library beside the copied binary, skipping unchanged files."""
-    if os.name == "nt":
-        for stem in DEV_DYLIBS:
-            lib = exe.parent / f"{stem}.dll"
-            if lib.is_file():
-                sync_file(lib, folder / lib.name)
-        for std_dll in sysroot_libs.glob("std-*.dll"):
-            sync_file(std_dll, folder / std_dll.name)
-    else:
-        for stem in DEV_DYLIBS:
-            lib = exe.parent / f"lib{stem}.so"
-            if lib.is_file():
-                sync_file(lib, folder / lib.name)
-        for std_so in sysroot_libs.glob("libstd-*.so"):
-            sync_file(std_so, folder / std_so.name)
+    """Copy the dev dylibs (which Cargo places beside the built binary) and Rust's shared std library beside the copied
+    binary, skipping unchanged files; a std library the build brought beside the binary wins over the local toolchain's."""
+    prefix, suffix = ("", ".dll") if os.name == "nt" else ("lib", ".so")
+    for stem in DEV_DYLIBS:
+        lib = exe.parent / f"{prefix}{stem}{suffix}"
+        if lib.is_file():
+            sync_file(lib, folder / lib.name)
+    pattern = f"{prefix}std-*{suffix}"
+    std = {path.name: path for path in sysroot_libs.glob(pattern)} | {path.name: path for path in exe.parent.glob(pattern)}
+    for path in std.values():
+        sync_file(path, folder / path.name)
 
 
 def stage(exe, folder, sysroot_libs):
@@ -384,15 +381,8 @@ class App:
 def build(scheduler=None, offline=False):
     started = time.monotonic()
     if scheduler is not None:
-        cargo_tool, slot_root = scheduler
-        prev_cwd = os.getcwd()
-        os.chdir(ROOT)
-        try:
-            args = cargo_args(offline=offline)
-            with cargo_tool.admission(slot_root, lambda: False, heavy=cargo_tool.is_heavy_build(args)) as slot:
-                code = cargo_tool.run_local(args, slot)
-        finally:
-            os.chdir(prev_cwd)
+        with contextlib.chdir(ROOT):
+            code = scheduler[0].main(cargo_args(offline=offline))
     else:
         code = subprocess.call(build_command(offline=offline), cwd=ROOT)
     return code == 0 and dev_exports.check(built().parent), time.monotonic() - started

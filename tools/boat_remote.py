@@ -256,6 +256,7 @@ def run_job(mode, args, artifacts, result):
         log = artifacts / 'dxc.log'
         if ci.stage_shader_compiler([HEADLESS_TARGET / 'release'], log, root=SRC):
             raise RuntimeError(log.read_text(errors='replace'))
+    runtime = boat_xwin.rust_runtime(SRC) if mode == 'artifacts' else []
     print('Remote command: ' + ' '.join(command), flush=True)
     process = subprocess.Popen(command, cwd=SRC, stdout=subprocess.PIPE, text=True, errors='replace', start_new_session=True)
     events = []
@@ -268,7 +269,7 @@ def run_job(mode, args, artifacts, result):
                     if event['reason'] in {'compiler-artifact', 'build-script-executed'}:
                         events.append(event)
                     continue
-                outputs.extend(boat_xwin.windows_outputs(event, TARGET / boat_xwin.TARGET))
+                outputs.extend(boat_xwin.windows_outputs(event, TARGET / boat_xwin.TARGET, runtime))
             else:
                 print(line, end='', flush=True)
         code = process.wait()

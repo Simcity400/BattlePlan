@@ -2018,7 +2018,7 @@ pub(crate) struct BatchStore {
 
 impl BatchStore {
     pub(crate) fn new(spec_tables: &[(RecordedTable, Vec<usize>, bool)], first_hour: Hour) -> Self {
-        let store = make_store(spec_tables, first_hour);
+        let store = make_store(spec_tables, first_hour, None);
         let tables = spec_tables
             .iter()
             .enumerate()

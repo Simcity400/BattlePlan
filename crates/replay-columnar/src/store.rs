@@ -8,7 +8,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
     io,
-    sync::atomic::Ordering,
+    sync::{Arc, atomic::Ordering},
 };
 
 static ZSTD_STORE: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("zstd: columnar store");
@@ -2601,6 +2601,7 @@ const ABSENT_SPAN: u32 = u32::MAX;
 
 #[derive(Default)]
 pub struct Strings {
+    shared: Option<Arc<SharedTexts>>,
     restored: Vec<crate::unit::restore::StringTable>,
     dense_heap: Vec<u8>,
     dense_spans: Vec<(u32, u32)>,
@@ -2661,6 +2662,33 @@ impl TextIndex {
 #[cfg(test)]
 thread_local! {
     static COLLIDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[derive(Default)]
+pub struct SharedTexts {
+    texts: Vec<Box<[u8]>>,
+    index: TextIndex,
+}
+
+impl SharedTexts {
+    pub fn from_bytes<'a>(values: impl Iterator<Item = &'a [u8]>) -> io::Result<Self> {
+        let mut pool = Self::default();
+        for value in values {
+            if pool.find(value).is_none() {
+                let id = pool.texts.len() as u32;
+                if id == STRINGS {
+                    return Err(invalid("Shared texts exceed the format's string id width"));
+                }
+                pool.index.add(value, id);
+                pool.texts.push(value.into());
+            }
+        }
+        Ok(pool)
+    }
+
+    fn find(&self, text: &[u8]) -> Option<u32> {
+        self.index.find_with(text, |id| self.texts.get(id as usize).map(Box::as_ref))
+    }
 }
 
 impl Strings {
@@ -2726,7 +2754,8 @@ impl Strings {
     }
 
     pub fn get(&self, id: u32) -> Option<&[u8]> {
-        self.owned_get(id)
+        self.shared.as_ref().and_then(|pool| pool.texts.get(id as usize).map(Box::as_ref))
+            .or_else(|| self.owned_get(id))
             .or_else(|| self.pinned.get(&id).map(|text| &**text))
             .or_else(|| self.restored.iter().find_map(|table| table.get(id)))
     }
@@ -2757,12 +2786,13 @@ impl Strings {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (u32, &[u8])> {
+        let shared = self.shared.iter().flat_map(|pool| pool.texts.iter().enumerate().map(|(id, text)| (id as u32, &**text)));
         let dense = self.dense_spans.iter().enumerate().filter_map(|(i, &(off, len))| {
             (len != ABSENT_SPAN).then(|| (self.dense_base + i as u32, &self.dense_heap[off as usize..off as usize + len as usize]))
         });
         let held = self.held.iter().map(|(&id, &(off, len))| (id, &self.dense_heap[off as usize..off as usize + len as usize]));
         let pinned = self.pinned.iter().map(|(&id, text)| (id, &**text));
-        let own = dense.chain(held).chain(pinned);
+        let own = shared.chain(dense).chain(held).chain(pinned);
         own.chain(self.restored.iter().flat_map(|table| table.iter()).filter(|&(id, _)| !self.has_owned(id) && !self.pinned.contains_key(&id)))
     }
 
@@ -2828,6 +2858,9 @@ impl Strings {
     }
 
     fn intern(&mut self, text: &[u8]) -> io::Result<u32> {
+        if let Some(id) = self.shared.as_ref().and_then(|pool| pool.find(text)) {
+            return Ok(id);
+        }
         if self.by_text.is_none() {
             self.index_texts();
         }
@@ -2865,7 +2898,7 @@ impl Strings {
     }
 
     fn named(&mut self, id: u32, source: &mut dyn StringSource) -> io::Result<()> {
-        if id >= self.next || self.has_owned(id) {
+        if id >= self.next || self.shared.as_ref().is_some_and(|pool| (id as usize) < pool.texts.len()) || self.has_owned(id) {
             return Ok(());
         }
         if self.pinned.contains_key(&id) {
@@ -3533,6 +3566,12 @@ impl Store {
         if let Some(encoder) = &mut self.encoder {
             encoder.begin_run(first_hour);
         }
+    }
+
+    pub fn begin_run_with_shared_texts(&mut self, first_hour: i32, shared: Arc<SharedTexts>) {
+        self.begin_run(first_hour);
+        self.strings.next = shared.texts.len() as u32;
+        self.strings.shared = Some(shared);
     }
 
     pub fn clear_run_first(&mut self) {

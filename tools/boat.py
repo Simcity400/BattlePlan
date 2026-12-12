@@ -623,7 +623,7 @@ def arguments(argv, root):
     parser.add_argument("--release", action="store_true")
     parser.add_argument("--profile")
     parser.add_argument("--features", "-F", action="append", default=[])
-    for flag in ("lib", "all-targets", "no-deps", "all-features", "no-default-features", "locked", "bins", "examples", "tests", "benches", "keep-going", "no-fail-fast"):
+    for flag in ("lib", "all-targets", "no-deps", "all-features", "no-default-features", "locked", "offline", "bins", "examples", "tests", "benches", "keep-going", "no-fail-fast"):
         parser.add_argument("--" + flag, action="store_true")
     for flag in ("bin", "test", "example", "bench"):
         parser.add_argument("--" + flag, action="append", default=[])
@@ -664,12 +664,12 @@ def arguments(argv, root):
         for arg in args_iter:
             if arg == "--out":
                 next(args_iter)
-            elif not arg.startswith("--out="):
+            elif not arg.startswith("--out=") and arg != "--offline":
                 cargo.append(arg)
         return args.mode, [*cargo, *argv[split:]], args.out
     cargo = [args.mode]
     for key, value in vars(args).items():
-        if key in {"mode", "script", "out", "size"} or not value:
+        if key in {"mode", "script", "out", "size", "offline"} or not value:
             continue
         flag = "-p" if key == "package" else "--" + key.replace("_", "-")
         if value is True:
