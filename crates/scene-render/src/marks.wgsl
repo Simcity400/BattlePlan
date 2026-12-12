@@ -700,7 +700,9 @@ fn fs(i: VOut) -> @location(0) vec4f {
             let d_bot = (i.px.y - bot) / sqrt(1.0 + sbt * sbt);
             var cx = clamp(i.px.x - min(x0, x1) + 0.5, 0.0, 1.0) * clamp(max(x0, x1) - i.px.x + 0.5, 0.0, 1.0);
             if ((flags & 16u) != 0u) {
-                cx = select(0.0, 1.0, i.pos.x >= min(x0, x1) && i.pos.x < max(x0, x1));
+                const SUBPIXELS_PER_PIXEL = 256.0;
+                let bounds = round(vec2f(min(x0, x1), max(x0, x1)) * SUBPIXELS_PER_PIXEL) / SUBPIXELS_PER_PIXEL;
+                cx = select(0.0, 1.0, i.pos.x >= bounds.x && i.pos.x < bounds.y);
             }
             let cov = clamp(clamp(0.5 - d_top, 0.0, 1.0) + clamp(0.5 - d_bot, 0.0, 1.0) - 1.0, 0.0, 1.0) * cx;
             if ((flags & 2u) != 0u) {
