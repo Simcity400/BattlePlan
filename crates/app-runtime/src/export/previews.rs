@@ -5,19 +5,25 @@ use app_state::export::Exporting;
 
 use super::{Control, CANCELLED};
 
+enum Request {
+    Independent,
+    Dialog(Token),
+    SizeProbe,
+}
+
 #[derive(Default)]
 struct Live {
     closing: bool,
     held: bool,
     next: u64,
-    running: Vec<(u64, Option<Token>, Control)>,
+    running: Vec<(u64, Request, Control)>,
 }
 
 #[derive(Clone, Default)]
 pub struct Previews(Arc<(Mutex<Live>, Condvar)>);
 
 pub struct Preview {
-    id: u64,
+    pub(crate) id: u64,
     pub control: Control,
     previews: Previews,
 }
@@ -28,27 +34,39 @@ impl Previews {
     }
 
     pub fn begin(&self) -> Result<Preview, String> {
-        self.queue(None).start()
+        self.register(Request::Independent).start()
     }
 
-    pub(crate) fn queue(&self, token: Option<Token>) -> Preview {
+    pub(crate) fn queue(&self, token: Token) -> Preview {
+        self.register(Request::Dialog(token))
+    }
+
+    pub(crate) fn queue_size_probe(&self) -> Preview {
+        self.register(Request::SizeProbe)
+    }
+
+    fn register(&self, request: Request) -> Preview {
         let mut live = self.live();
         let id = live.next;
         live.next += 1;
         let control = Control::default();
-        live.running.push((id, token, control.clone()));
+        live.running.push((id, request, control.clone()));
         Preview { id, control, previews: self.clone() }
     }
 
-    pub(crate) fn cancel_superseded(&self, state: &Exporting) {
+    pub(crate) fn cancel_superseded(&self, state: &Exporting, size_probe: Option<u64>) {
         let current = match state {
             Exporting::Configuring { preview, .. } => preview.rendering(),
             _ => None,
         };
         let mut live = self.live();
         let before = live.running.len();
-        live.running.retain(|(_, token, control)| {
-            let keep = token.is_none() || *token == current;
+        live.running.retain(|(id, request, control)| {
+            let keep = match request {
+                Request::Independent => true,
+                Request::Dialog(token) => Some(*token) == current,
+                Request::SizeProbe => Some(*id) == size_probe,
+            };
             if !keep {
                 control.cancel();
             }
@@ -116,8 +134,8 @@ mod tests {
         let request = |export: &mut Export, event| {
             let effects = export.step(event).effects();
             let [ExportEffect::RenderPreview { token, .. }] = effects.as_slice() else { panic!("expected a preview") };
-            let queued = previews.queue(Some(*token));
-            previews.cancel_superseded(export.state());
+            let queued = previews.queue(*token);
+            previews.cancel_superseded(export.state(), None);
             queued
         };
         export.step(open.clone());
@@ -125,21 +143,29 @@ mod tests {
         let whole = request(&mut export, ExportEvent::PreviewWhole).start().expect("the crop preview");
         assert!(first.control.cancelled());
         export.step(ExportEvent::Seek(25));
-        previews.cancel_superseded(export.state());
+        previews.cancel_superseded(export.state(), None);
         assert!(whole.control.cancelled());
 
         let queued = request(&mut export, ExportEvent::Preview);
+        let first = previews.queue_size_probe().start().expect("a file size estimate");
+        let estimate = previews.queue_size_probe();
+        previews.cancel_superseded(export.state(), Some(estimate.id));
+        assert!(first.control.cancelled(), "a new sample replaces the first estimate");
+        assert!(!estimate.control.cancelled() && !queued.control.cancelled());
         export.step(ExportEvent::Dismiss);
-        previews.cancel_superseded(export.state());
+        previews.cancel_superseded(export.state(), None);
         assert_eq!(queued.start().err().as_deref(), Some(CANCELLED));
+        assert_eq!(estimate.start().err().as_deref(), Some(CANCELLED));
 
         export.step(open);
         export.step(ExportEvent::Destination("clip.mp4".into()));
         let running = request(&mut export, ExportEvent::Preview).start().expect("the new preview");
+        let sizing = previews.queue_size_probe().start().expect("a new estimate");
         export.step(ExportEvent::Start);
         assert!(export.running());
-        previews.cancel_superseded(export.state());
+        previews.cancel_superseded(export.state(), None);
         assert!(running.control.cancelled());
+        assert!(sizing.control.cancelled());
         assert!(!unrelated.control.cancelled());
     }
 

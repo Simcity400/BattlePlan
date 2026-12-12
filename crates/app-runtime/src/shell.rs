@@ -601,7 +601,7 @@ pub enum Done {
     ExportPicked { token: Token, path: Option<PathBuf> },
     ExportPreviewed { token: Token, result: Result<crate::export::Previewed, String> },
     ExportUnits { key: ExportUnitsKey, units: Vec<app_base::ui_types::UnitChoice> },
-    ExportNeed { key: Box<app_state::export::Job>, need: Result<app_base::export_plan::Need, String> },
+    ExportNeed { id: u64, need: Result<app_base::export_plan::Need, String> },
     ExportThumb { framing: app_state::export::KeyFraming, shot: Result<app_capture::Shot, String> },
     MapStill { work: video_export::Work, result: Result<app_capture::Shot, String> },
     BattleBackdrop { id: app_state::details::DetailId, key: crate::details::battle::BackdropKey, result: Result<app_capture::Shot, String> },
@@ -628,6 +628,31 @@ pub struct ExportSource {
 }
 
 type ExportUnitsKey = (ExportSource, u32, i32, i32);
+
+struct SizeProbe {
+    key: app_state::export::Job,
+    id: u64,
+    need: Option<Result<app_base::export_plan::Need, String>>,
+}
+
+impl SizeProbe {
+    fn key(job: &app_state::export::Job) -> Option<app_state::export::Job> {
+        use app_state::export::{ExportConfig, Fps, Quality};
+        if job.config.size_limit.is_none() || !job.config.output.moving() {
+            return None;
+        }
+        let mut key = job.clone();
+        key.config = ExportConfig { size_limit: None, auto_size: false, auto_fps: false, width: 0, height: 0, fps: Fps::Sixty, quality: Quality::High, ..job.config };
+        key.destination = None;
+        key.framed.preview = None;
+        key.framed.pending = None;
+        Some(key)
+    }
+
+    fn current(&self, state: &app_state::export::Exporting) -> bool {
+        matches!(state, app_state::export::Exporting::Configuring { job, .. } if Self::key(job).as_ref() == Some(&self.key))
+    }
+}
 
 struct Progressing {
     latest: Arc<Mutex<Option<app_state::export::Progress>>>,
@@ -968,7 +993,7 @@ pub struct Shell {
     export_thumb_busy: bool,
     export_thumb_ids: Vec<(app_state::export::KeyFraming, egui::TextureId)>,
     export_units: Option<(ExportUnitsKey, Option<Vec<app_base::ui_types::UnitChoice>>)>,
-    export_need: Option<(app_state::export::Job, Option<Result<app_base::export_plan::Need, String>>)>,
+    export_need: Option<SizeProbe>,
     encoders: Option<(app_state::settings::ExportBackend, Option<app_base::chrome_host::Encoders>)>,
     dispatched: Vec<(app_state::snapshot::Request, Token, Arc<std::sync::atomic::AtomicBool>)>,
     held_pool: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
@@ -2894,7 +2919,7 @@ impl Shell {
                 summary: export_summary.as_ref(),
                 units: self.export_units.as_ref().and_then(|(_, units)| units.as_deref()),
                 bands: &self.export_bands,
-                need: self.export_need.as_ref().and_then(|(_, need)| need.as_ref()),
+                need: self.export_need.as_ref().and_then(|probe| probe.need.as_ref()),
                 countries: header.as_ref().map_or(&[][..], |header| &header.list[..]),
                 thumbs: &self.export_thumb_ids,
             },
@@ -7317,37 +7342,32 @@ impl Shell {
     }
 
     fn export_need_for(&mut self, job: &app_state::export::Job) {
-        if job.config.size_limit.is_none() || !job.config.output.moving() {
+        if self.export_need.is_some() {
             return;
         }
-        let config = app_state::export::ExportConfig { size_limit: None, auto_size: false, auto_fps: false, width: 0, height: 0, fps: app_state::export::Fps::Sixty, quality: app_state::export::Quality::High, ..job.config };
-        let key = app_state::export::Job { config, destination: None, framed: app_state::export::Framed { preview: None, pending: None, ..job.framed.clone() }, ..job.clone() };
-        if self.export_need.as_ref().is_some_and(|(held, _)| *held == key) {
-            return;
-        }
+        let Some(key) = SizeProbe::key(job) else { return };
         let named = job.destination.clone().unwrap_or_else(|| std::env::temp_dir().join(crate::export::dialog::file_name(self.app.pages(), job)));
         let probed = app_state::export::Job { destination: Some(named), ..job.clone() };
         let (Ok(inputs), Some(reader)) = (self.export_inputs(&probed), self.export_reader(&probed)) else { return };
-        let kept = self.export_need.as_ref().and_then(|(_, need)| need.clone());
-        self.export_need = Some((key.clone(), kept));
+        let queued = self.previews.queue_size_probe();
+        let id = queued.id;
+        self.export_need = Some(SizeProbe { key, id, need: None });
         let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.export_art(&reader), Arc::clone(&self.published));
         self.export_jobs += 1;
         let work = video_export::Work { job: self.export_jobs, generation: 1 };
-        let failed = key.clone();
-        let previews = self.previews.clone();
         self.pool.run_named(
             "export size probe".to_owned(),
             move || {
                 let need = (|| {
-                    let preview = previews.begin()?;
+                    let preview = queued.start()?;
                     let recipe = crate::export::freeze(inputs, &reader)?;
                     let art = art();
                     let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &preview.control, work };
                     crate::export::need(&run)
                 })();
-                Done::ExportNeed { key: Box::new(key), need }
+                Done::ExportNeed { id, need }
             },
-            move |why| Done::ExportNeed { key: Box::new(failed), need: Err(why) },
+            move |why| Done::ExportNeed { id, need: Err(why) },
         );
     }
 
@@ -7413,7 +7433,7 @@ impl Shell {
                 let at = job.preview_hour();
                 self.export_jobs += 1;
                 let work = video_export::Work { job: self.export_jobs, generation: 1 };
-                let queued = self.previews.queue(Some(token));
+                let queued = self.previews.queue(token);
                 self.pool.run_named(
                     "export preview".to_owned(),
                     move || {
@@ -7828,8 +7848,12 @@ impl Shell {
         if self.protected_key != Some(key) {
             self.protected_key = Some(key);
             self.published.set(self.protection());
-            self.previews.cancel_superseded(self.app.export().state());
-            if let app_state::export::Exporting::Configuring { preview, .. } = self.app.export().state()
+            let state = self.app.export().state();
+            if self.export_need.as_ref().is_some_and(|probe| !probe.current(state)) {
+                self.export_need = None;
+            }
+            self.previews.cancel_superseded(state, self.export_need.as_ref().map(|probe| probe.id));
+            if let app_state::export::Exporting::Configuring { preview, .. } = state
                 && !matches!(preview, app_state::export::Preview::Shown | app_state::export::Preview::Whole)
             {
                 self.export_counts = None;
@@ -8848,11 +8872,9 @@ impl Shell {
                     self.redraw = true;
                 }
             }
-            Done::ExportNeed { key, need } => {
-                if let Some((held, slot)) = self.export_need.as_mut()
-                    && *held == *key
-                {
-                    *slot = Some(need);
+            Done::ExportNeed { id, need } => {
+                if let Some(probe) = self.export_need.as_mut().filter(|probe| probe.id == id) {
+                    probe.need = Some(need);
                     self.redraw = true;
                 }
             }
