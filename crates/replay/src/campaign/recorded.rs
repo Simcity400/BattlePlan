@@ -164,6 +164,7 @@ pub struct OpenControl {
     pub cancel: Option<Arc<AtomicBool>>,
     pub progress: Option<Arc<dyn Fn(UpdateProgress) + Send + Sync>>,
     pub can_write_in: Option<CanWriteIn>,
+    pub replaced_in_place: Option<Arc<AtomicBool>>,
 }
 
 pub fn is_cancelled(error: &io::Error) -> bool {
@@ -920,6 +921,9 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<&Recorded>)
             }
         };
         if writable(parent) && locked.as_file().metadata().is_ok_and(|held| !held.permissions().readonly()) && std::fs::rename(&tmp, path).is_ok() {
+            if let Some(replaced) = &control.replaced_in_place {
+                replaced.store(true, Ordering::Release);
+            }
             return Ok(RefreshOutcome::ReplacedInPlace);
         }
         let fallback = refresh_path(&temp);

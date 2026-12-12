@@ -1534,14 +1534,14 @@ impl SessionProfile {
 }
 
 pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch) -> Result<Finished, String> {
-    command_with_control(args, setup, watch, &Control::default(), None, Vec::new()).map(|(finished, _)| finished)
+    command_with_control(args, setup, watch, &Control::default(), None, Vec::new(), None)
 }
 
 pub fn command_with_cancel(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, cancel: Arc<AtomicBool>) -> Result<Finished, String> {
-    command_for_profile(args, setup, watch, cancel, None, Vec::new()).map(|(finished, _)| finished)
+    command_for_profile(args, setup, watch, cancel, None, Vec::new(), None)
 }
 
-pub(crate) fn command_for_profile(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, cancel: Arc<AtomicBool>, profile: Option<SessionProfile>, caller_folders: Vec<PathBuf>) -> Result<(Finished, bool), String> {
+pub(crate) fn command_for_profile(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, cancel: Arc<AtomicBool>, profile: Option<SessionProfile>, caller_folders: Vec<PathBuf>, replaced_in_place: Option<Arc<AtomicBool>>) -> Result<Finished, String> {
     let control = Control { stop: cancel, ..Control::default() };
     std::thread::scope(|scope| {
         let (_done, finished) = std::sync::mpsc::channel::<()>();
@@ -1554,11 +1554,11 @@ pub(crate) fn command_for_profile(args: &crate::args::Export, setup: &mut dyn Se
                 }
             }
         });
-        command_with_control(args, setup, watch, control, profile, caller_folders).map_err(|why| control.stopped(why).why())
+        command_with_control(args, setup, watch, control, profile, caller_folders, replaced_in_place).map_err(|why| control.stopped(why).why())
     })
 }
 
-fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, control: &Control, profile: Option<SessionProfile>, caller_folders: Vec<PathBuf>) -> Result<(Finished, bool), String> {
+fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, control: &Control, profile: Option<SessionProfile>, caller_folders: Vec<PathBuf>, replaced_in_place: Option<Arc<AtomicBool>>) -> Result<Finished, String> {
     let active = || control.check().map_err(|stopped| stopped.why());
     active()?;
     if let Some(why) = app_state::export::size_refusal(args.size[0], args.size[1]) {
@@ -1574,9 +1574,10 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
     let opening = replay::campaign::recorded::OpenControl {
         cancel: Some(Arc::clone(&control.stop)),
         can_write_in: Some(Arc::new(move |folder| guarded.can_refresh_in(folder))),
+        replaced_in_place,
         ..Default::default()
     };
-    let ((recording, reader), refreshed) = crate::io::open_watched_reporting(&args.recording, &args.joins, &opening, active)?;
+    let (recording, reader) = crate::io::open_watched_with(&args.recording, &args.joins, &opening, active)?;
     active()?;
     let mut job = job_of(args, &recording)?;
     job.framed.map.fog = settings.map.fog;
@@ -1635,7 +1636,7 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
     let job_run = Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker, control, work: Work { job: 1, generation: 1 } };
     let mut finished = run(&job_run, watch).map_err(|stopped| stopped.why())?;
     finished.warnings.extend(unshown);
-    Ok((finished, refreshed))
+    Ok(finished)
 }
 
 #[cfg(test)]

@@ -200,6 +200,63 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
 }
 
 #[test]
+fn kept_session_output_survives_reuse_until_explicit_cleanup() {
+    let root = dir("keep");
+    let started = ok(&root, &["session", "start", "default", "--keep"]);
+    let folder = PathBuf::from(started["folder"].as_str().unwrap());
+    let shot = || {
+        let result = ok(&root, &["app", "shot", "--session", "default", "--max-edge", "240"]);
+        PathBuf::from(result["path"].as_str().unwrap())
+    };
+    let first = shot();
+    let original = std::fs::read(&first).unwrap();
+    let stopped = ok(&root, &["session", "stop", "default", "--keep"]);
+    assert_eq!(stopped["kept"], json!([folder]));
+    let log = folder.join(app_agent::sessions::LOG);
+    std::fs::write(&log, b"retained log").unwrap();
+    let collision = folder.join("run-1");
+    std::fs::create_dir(&collision).unwrap();
+    std::fs::write(collision.join("host.log"), b"existing output").unwrap();
+
+    ok(&root, &["app", "state", "--session", "default"]);
+    assert_eq!(std::fs::read(&first).unwrap(), original);
+    assert_eq!(std::fs::read(&log).unwrap(), b"retained log");
+    let second = shot();
+    assert_ne!(first, second);
+    assert!(!second.starts_with(&collision));
+    ok(&root, &["session", "stop", "default"]);
+    assert_eq!(std::fs::read(&first).unwrap(), original);
+    assert_eq!(std::fs::read(collision.join("host.log")).unwrap(), b"existing output");
+    assert!(!second.exists());
+    assert_eq!(ok(&root, &["session", "list"])["sessions"][0]["log"], json!(log));
+    let cleaned = ok(&root, &["session", "stop", "default"]);
+    assert_eq!(cleaned["cleaned"], json!(["default"]));
+    assert!(!folder.exists());
+
+    ok(&root, &["session", "start", "default"]);
+    let saved = shot();
+    for _ in 0..2 {
+        let setup = ok(&root, &["session", "stop", "--all", "--keep"]);
+        assert_eq!(setup["kept"], json!([folder]));
+        assert_eq!(setup["cleaned"], json!([]));
+    }
+    let replacement = ok(&root, &["session", "start", "default", "--keep"]);
+    let next = shot();
+    assert!(next.starts_with(replacement["out"].as_str().unwrap()));
+    assert_ne!(next, saved);
+    let mut stale = app_agent::sessions::read(&folder).unwrap();
+    stale.build = "older build".into();
+    app_agent::sessions::write(&folder, &stale).unwrap();
+    let (_, restarted) = cli(&root, &["app", "state", "--session", "default"]);
+    assert_eq!(restarted["warnings"][0]["code"], "session.restarted");
+    ok(&root, &["session", "stop", "default"]);
+    assert!(saved.is_file() && next.is_file());
+    let listed = ok(&root, &["session", "list"]);
+    assert_eq!(listed["sessions"][0]["pid"], replacement["pid"]);
+    assert_eq!(listed["sessions"][0]["log"], json!(next.parent().unwrap().parent().unwrap().join(app_agent::sessions::LOG)));
+}
+
+#[test]
 fn a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself() {
     let root = dir("session");
     let recording = root.0.join("campaign.battleplan");
@@ -506,6 +563,33 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
     std::fs::write(&exported, &stale).unwrap();
     let reply = export(&exported);
     assert_eq!(reply["warnings"][0]["code"], "recording.refreshed", "{reply}");
+    let failed_read = |flags: &[&str]| {
+        std::fs::write(&recording, &stale).unwrap();
+        let mut args = vec!["data", "read", recording.to_str().unwrap(), &dataset, "--data", caller.to_str().unwrap()];
+        args.extend_from_slice(flags);
+        let reply = cli(&root, &args).1;
+        assert_eq!(reply["ok"], false, "{reply}");
+        reply
+    };
+    for flags in [&[][..], &["--format", "csv"], &["--limit", "0"], &["--session", "guarded"]] {
+        let mut args = vec!["--hour", "0", "--columns", "no-such-column"];
+        args.extend_from_slice(flags);
+        let reply = failed_read(&args);
+        assert_eq!(reply["error"]["code"], "column.unknown", "{reply}");
+        assert!(std::fs::read(&recording).unwrap() != stale);
+        assert_eq!(reply["warnings"][0]["code"], "recording.refreshed", "{reply}");
+        assert!(read(&recording, flags).get("warnings").is_none());
+    }
+    for (flags, code) in [
+        (&["--hour", "4"][..], "hour.outside"),
+        (&["--hour", "0", "--branch", "42"], "branch.unknown"),
+        (&["--hour", "0", "--join", "42:41"], "join.invalid"),
+    ] {
+        let reply = failed_read(flags);
+        assert_eq!(reply["error"]["code"], code, "{reply}");
+        assert!(std::fs::read(&recording).unwrap() == stale, "{flags:?} replaced the recording");
+        assert!(reply.get("warnings").is_none(), "{reply}");
+    }
     for flags in [&[][..], &["--format", "csv"], &["--session", "guarded"]] {
         std::fs::write(&recording, &stale).unwrap();
         let reply = read(&recording, flags);
@@ -517,17 +601,22 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
     assert!(std::fs::read(&protected).unwrap() == stale, "a direct read replaced the caller's protected recording");
     ok(&root, &["app", "open", protected.to_str().unwrap(), "--data", caller.to_str().unwrap(), "--session", "guarded"]);
     let rendered = root.0.join("overview.png");
-    let render = |path: &std::path::Path| cli(&root, &[
-        "render", path.to_str().unwrap(), "--target", "page:overview", "--hour", "0", "--size", "640x360",
+    let render = |path: &std::path::Path, target: &str| cli(&root, &[
+        "render", path.to_str().unwrap(), "--target", target, "--hour", "0", "--size", "640x360",
         "--out", rendered.to_str().unwrap(), "--data", caller.to_str().unwrap(), "--confirm", "--overwrite",
     ]).1;
-    let reply = render(&protected);
+    let reply = render(&protected, "page:overview");
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply.get("warnings").is_none(), "{reply}");
     assert!(std::fs::read(&protected).unwrap() == stale, "the headless desktop or renderer replaced the caller's protected recording");
     let writable = root.0.join("render.battleplan");
+    std::fs::write(&writable, &stale).unwrap();
+    let reply = render(&writable, "page:missing");
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(std::fs::read(&writable).unwrap() != stale);
+    assert_eq!(reply["warnings"][0]["code"], "recording.refreshed", "{reply}");
     std::fs::write(&writable, stale).unwrap();
-    let reply = render(&writable);
+    let reply = render(&writable, "page:overview");
     assert_eq!(reply["warnings"][0]["code"], "recording.refreshed", "{reply}");
 }
 

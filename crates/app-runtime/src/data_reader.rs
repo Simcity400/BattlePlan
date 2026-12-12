@@ -204,34 +204,10 @@ pub fn lines(reader: &recording::Reader, choices: &Choices) -> Result<Vec<(u64, 
 }
 
 pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool) -> Result<Opened, String> {
-    open_for(path, branch, joins, show_hidden, None, &OpenControl::default(), &|| {}).map(|(opened, _)| opened)
+    open_for(path, branch, joins, show_hidden, None, &OpenControl::default(), &|| {})
 }
 
-pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool, instance: Option<&Instance>, control: &OpenControl, on_waiting: &dyn Fn()) -> Result<(Opened, bool), String> {
-    use replay::campaign::recorded::{Refreshed, Threads, Views};
-    let immediate = Recorded::open_path_immediate(path, Threads::Global).map_err(|error| error.to_string())?;
-    let stale_before = immediate
-        .reader()
-        .file()
-        .map(|file| recorder_forms::cache::stale_forms(file).groups)
-        .unwrap_or_default();
-    let should_refresh = matches!(immediate.views, Views::Stale { .. } | Views::Updating)
-        && instance.is_none_or(|inst| needs_group(&stale_before, inst));
-    let (recorded, replaced) = if should_refresh {
-        drop(immediate);
-        match Recorded::refresh_in_background(path, Threads::Global, control, on_waiting).map_err(|error| error.to_string())? {
-            Refreshed::Updated { recorded, replaced_in_place } => (*recorded, replaced_in_place),
-            Refreshed::Kept(_) => (Recorded::open_path_immediate(path, Threads::Global).map_err(|error| error.to_string())?, false),
-        }
-    } else {
-        (immediate, false)
-    };
-    let stale_groups = recorded
-        .reader()
-        .file()
-        .map(|file| recorder_forms::cache::stale_forms(file).groups)
-        .unwrap_or_default();
-    let reader = recorded.reader();
+fn history(reader: &recording::Reader, branch: Option<u64>, joins: &BTreeMap<u64, u64>) -> Result<(u64, Line, timeline::Span), String> {
     let runs = &reader.branches().runs;
     let choices = chosen(runs, joins)?;
     let lines = lines(reader, &choices)?;
@@ -244,7 +220,37 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
         (Some(first), Some(last)) => timeline::Span::new(first.first, last.last),
         _ => None,
     };
-    let span = span.ok_or("the branch holds no recorded hour")?;
+    Ok((number, line, span.ok_or("the branch holds no recorded hour")?))
+}
+
+pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool, request: Option<(&Instance, [i32; 2])>, control: &OpenControl, on_waiting: &dyn Fn()) -> Result<Opened, String> {
+    use replay::campaign::recorded::{Refreshed, Threads, Views};
+    let immediate = Recorded::open_path_immediate(path, Threads::Global).map_err(|error| error.to_string())?;
+    let (mut number, mut line, mut span) = history(immediate.reader(), branch, joins)?;
+    let stale_before = immediate
+        .reader()
+        .file()
+        .map(|file| recorder_forms::cache::stale_forms(file).groups)
+        .unwrap_or_default();
+    let should_refresh = matches!(immediate.views, Views::Stale { .. } | Views::Updating)
+        && request.is_none_or(|(inst, [from, to])| from >= span.first() && to <= span.last() && needs_group(&stale_before, inst));
+    let recorded = if should_refresh {
+        drop(immediate);
+        let current = match Recorded::refresh_in_background(path, Threads::Global, control, on_waiting).map_err(|error| error.to_string())? {
+            Refreshed::Updated { recorded, .. } => *recorded,
+            Refreshed::Kept(_) => Recorded::open_path_immediate(path, Threads::Global).map_err(|error| error.to_string())?,
+        };
+        (number, line, span) = history(current.reader(), branch, joins)?;
+        current
+    } else {
+        immediate
+    };
+    let stale_groups = recorded
+        .reader()
+        .file()
+        .map(|file| recorder_forms::cache::stale_forms(file).groups)
+        .unwrap_or_default();
+    let reader = recorded.reader();
     let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
     let mut facts = dashboard_base::products::equipment_icon::recorded_pictures(dashboard_engine::facts::of(reader, &line, Some(&recorded.identity), withheld.as_deref(), Arc::new(recording_facts::commands::Records { sessions: recorded.sessions.clone(), branches: recorded.branches.clone(), controls: recorded.controls.clone() })));
     facts.show_hidden = show_hidden;
@@ -254,8 +260,7 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
     });
     let on = Arc::new(OnReader::new(reader.clone(), line, facts));
     let live = Live::on_reader(on, crate::details::reading::registered, catalogue::recorded_series);
-    let opened = Opened { reading: Reading { live, identities_asked, cancel: None }, revision: recorded.revision(), branch: number, span, stale_groups };
-    Ok((opened, replaced))
+    Ok(Opened { reading: Reading { live, identities_asked, cancel: None }, revision: recorded.revision(), branch: number, span, stale_groups })
 }
 
 #[cfg(test)]

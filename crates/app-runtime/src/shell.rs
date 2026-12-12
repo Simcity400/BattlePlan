@@ -7697,6 +7697,7 @@ impl Shell {
             can_write_in: Some(Arc::new(move |folder| {
                 published.now().can_refresh_in(folder) && caller.as_ref().is_none_or(|allow| allow(folder))
             })),
+            ..Default::default()
         };
         let wake_done = Arc::clone(&self.wake);
         let pending = Box::new(move || {

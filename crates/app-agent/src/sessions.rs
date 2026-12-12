@@ -13,6 +13,7 @@ pub const AGENT_NAME: &str = "BATTLEPLAN_AGENT";
 pub const RECORD: &str = "session.json";
 pub const LOCK: &str = "lock";
 pub const LOG: &str = "host.log";
+const PREVIOUS: &str = "previous.json";
 
 pub fn agent_dir() -> Result<PathBuf, Failure> {
     if let Some(dir) = std::env::var_os(AGENT_DIR).map(PathBuf::from).filter(|dir| !dir.as_os_str().is_empty()) {
@@ -36,6 +37,14 @@ pub fn folder(agent: &Path, id: &str) -> PathBuf {
     agent.join("sessions").join(id)
 }
 
+pub fn run_folder(folder: &Path, run: u64) -> PathBuf {
+    if run == 0 {
+        folder.to_owned()
+    } else {
+        folder.join(format!("run-{run}"))
+    }
+}
+
 pub fn shared_cache(agent: &Path) -> PathBuf {
     agent.join("cache")
 }
@@ -51,6 +60,8 @@ pub struct Record {
     pub started: String,
     pub idle_minutes: u64,
     pub keep: bool,
+    #[serde(default)]
+    pub run: u64,
     pub size: [u32; 2],
     pub scale: f32,
     pub gpu: serde_json::Value,
@@ -74,6 +85,41 @@ pub struct Held {
 }
 
 impl Held {
+    pub fn prepare(&self) -> io::Result<u64> {
+        if std::fs::read_dir(&self.folder)?.all(|entry| entry.is_ok_and(|entry| entry.file_name() == LOCK)) {
+            return Ok(0);
+        }
+        let mut run = read(&self.folder).map_or(0, |record| record.run);
+        loop {
+            run = run.checked_add(1).ok_or_else(|| io::Error::other("no session run names left"))?;
+            let next = run_folder(&self.folder, run);
+            match std::fs::create_dir(&next) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                result => result?,
+            }
+            let record = self.folder.join(RECORD);
+            if record.try_exists()? {
+                std::fs::rename(record, next.join(PREVIOUS))?;
+            }
+            return Ok(run);
+        }
+    }
+
+    pub fn discard_run(self, run: u64) -> io::Result<()> {
+        if run == 0 {
+            return self.remove();
+        }
+        let current = run_folder(&self.folder, run);
+        let previous = current.join(PREVIOUS);
+        let record = self.folder.join(RECORD);
+        if previous.try_exists()? {
+            std::fs::rename(previous, record)?;
+        } else {
+            std::fs::remove_file(record)?;
+        }
+        std::fs::remove_dir_all(current)
+    }
+
     pub fn remove(self) -> io::Result<()> {
         drop(self.inner);
         std::fs::remove_dir_all(self.folder)
@@ -178,7 +224,7 @@ mod tests {
         assert!(!folder.exists(), "probing an unknown session must not add it to the session list");
         let held = hold(&folder).unwrap().expect("the first holder takes the lock");
         assert_eq!(standing(&folder), Standing::Starting, "a held lock without a record is a session starting");
-        let record = Record { id: "one".into(), pid: 1, pipe: "p".into(), build: "b".into(), schema_version: 1, started: now(), idle_minutes: 15, keep: false, size: [1500, 950], scale: 1.0, gpu: serde_json::Value::Null, started_by: None, stop_if_idle: true };
+        let record = Record { id: "one".into(), pid: 1, pipe: "p".into(), build: "b".into(), schema_version: 1, started: now(), idle_minutes: 15, keep: false, run: 0, size: [1500, 950], scale: 1.0, gpu: serde_json::Value::Null, started_by: None, stop_if_idle: true };
         write(&folder, &record).unwrap();
         assert_eq!(standing(&folder), Standing::Live(record.clone()));
         std::fs::rename(folder.join(LOCK), root.0.join("retiring")).unwrap();

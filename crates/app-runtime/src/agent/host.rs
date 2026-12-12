@@ -21,6 +21,7 @@ pub const DEFAULT_SIZE: [u32; 2] = [1500, 950];
 struct Options {
     id: String,
     agent: PathBuf,
+    run: u64,
     size: [u32; 2],
     scale: f32,
     scheme: Option<String>,
@@ -32,13 +33,14 @@ struct Options {
 
 fn options(args: Vec<OsString>) -> Result<Options, String> {
     let mut args = args.into_iter().map(|arg| arg.into_string().map_err(|arg| format!("{} is not Unicode", arg.to_string_lossy())));
-    let mut out = Options { id: sessions::DEFAULT.into(), agent: PathBuf::new(), size: DEFAULT_SIZE, scale: 1.0, scheme: None, idle: 15, keep: false, profile: None, profile_user: None };
+    let mut out = Options { id: sessions::DEFAULT.into(), agent: PathBuf::new(), run: 0, size: DEFAULT_SIZE, scale: 1.0, scheme: None, idle: 15, keep: false, profile: None, profile_user: None };
     while let Some(flag) = args.next() {
         let flag = flag?;
         let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--id" => out.id = value()?,
             "--agent-dir" => out.agent = PathBuf::from(value()?),
+            "--run" => out.run = value()?.parse().map_err(|_| "--run takes a run number")?,
             "--size" => {
                 let text = value()?;
                 let (w, h) = text.split_once('x').ok_or("--size takes WxH")?;
@@ -87,6 +89,7 @@ pub fn main(args: Vec<OsString>) -> u8 {
             return 1;
         }
     };
+    let run = options.run;
     let keep = Arc::new(AtomicBool::new(options.keep));
     let kept = Arc::clone(&keep);
     let hosted = std::thread::Builder::new().name("battleplan session".into()).stack_size(crate::window::FRAME_STACK).spawn(move || host(&options, &kept)).map_err(|error| error.to_string()).and_then(|thread| thread.join().map_err(|_| "the session stopped unexpectedly".to_owned())).and_then(|done| done);
@@ -98,7 +101,7 @@ pub fn main(args: Vec<OsString>) -> u8 {
         }
     };
     if code == 0 && !keep.load(Ordering::Acquire) {
-        let _ = held.remove();
+        let _ = held.discard_run(run);
     }
     code
 }
@@ -262,10 +265,10 @@ fn serve(mut listener: Listener, asks: Sender<Option<Call>>, serving: Arc<Mutex<
 }
 
 fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), String> {
-    let folder = sessions::folder(&options.agent, &options.id);
+    let folder = sessions::run_folder(&sessions::folder(&options.agent, &options.id), options.run);
     let data = folder.join("data");
     let out = folder.join("out");
-    std::fs::create_dir_all(&out).map_err(|error| format!("{}: {error}", out.display()))?;
+    std::fs::create_dir(&out).map_err(|error| format!("{}: {error}", out.display()))?;
     let cache = sessions::shared_cache(&options.agent);
     std::fs::create_dir_all(&cache).map_err(|error| format!("{}: {error}", cache.display()))?;
     let chosen = platform::Folders::under(&data, &data).with_cache(&cache);
@@ -320,6 +323,7 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
         started: sessions::now(),
         idle_minutes: options.idle,
         keep: options.keep,
+        run: options.run,
         size: options.size,
         scale: options.scale,
         gpu,

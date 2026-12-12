@@ -252,15 +252,6 @@ pub fn open_watched_with(
     control: &replay::campaign::recorded::OpenControl,
     between: impl FnOnce() -> Result<(), String>,
 ) -> Result<(Recording, Reader), String> {
-    open_watched_reporting(path, joins, control, between).map(|(opened, _)| opened)
-}
-
-pub fn open_watched_reporting(
-    path: &Path,
-    joins: &app_state::session::Joins,
-    control: &replay::campaign::recorded::OpenControl,
-    between: impl FnOnce() -> Result<(), String>,
-) -> Result<((Recording, Reader), bool), String> {
     off_frame();
     if !replay_files::recording_files::is_recording(path) {
         return Err(NOT_A_RECORDING.into());
@@ -278,7 +269,7 @@ pub fn open_watched_reporting(
     if !replaced_in_place && revision_of(path).as_ref() != Some(&before) {
         return Err(CHANGED_WHILE_OPENING.to_owned());
     }
-    Ok((read, replaced_in_place))
+    Ok(read)
 }
 
 pub fn reopen(path: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
