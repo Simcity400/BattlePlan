@@ -4,6 +4,7 @@ use engine_native::{
     carmy,
     carmy_leader,
     ccountry,
+    cequipment_variant,
     cgame_state,
     corders_group,
     cprovince,
@@ -12,9 +13,9 @@ use engine_native::{
     cweather_manager::{self, province_weather as sweather_per_province},
 };
 use engine_native_politics::cdiplomacy_status;
-use engine_native_parts::{cterrain_type, modifier_accumulator};
+use engine_native_parts::{csub_unit_definition, cterrain_type, modifier_accumulator};
 use crate::modifier_keys;
-use engine_sites::Rva;
+use engine_sites::{Rva, after_strength};
 
 pub type Field<T> = Result<T, &'static str>;
 pub const ONE: i64 = 100_000;
@@ -795,7 +796,11 @@ fn terrain(
             }
             let variant = field::<u64>(memory, entry, 0)? as usize;
             identity(memory, base, variant, engine_native_parts::equipment_variant_identity::VTABLE_RVA)?;
-            let values = field::<u64>(memory, variant, 0x3a0)? as usize;
+            let values = field::<u64>(
+                memory,
+                variant,
+                after_strength(cequipment_variant::TERRAIN_ATTRITION),
+            )? as usize;
             equipment = equipment.wrapping_add(field(memory, values, index as usize * 8)?);
         }
         Ok(equipment)
@@ -1084,10 +1089,10 @@ fn template_ratio(memory: &impl Memory, base: usize, template: usize) -> Field<i
             .element(ordinal, 16)
             .ok_or("attrition supply composition index invalid")?;
         let unit = field::<u64>(memory, entry, 0)? as usize;
-        identity(memory, base, unit, engine_native_parts::csub_unit_definition::VTABLE_RVA)?;
+        identity(memory, base, unit, csub_unit_definition::VTABLE_RVA)?;
         let count = field::<i32>(memory, entry, 8)?;
         total = total.wrapping_add(count);
-        if field::<u8>(memory, unit, 0x5b7)? != 0 {
+        if field::<u8>(memory, unit, after_strength(csub_unit_definition::SPECIAL_FORCES))? != 0 {
             special = special.wrapping_add(count);
         }
     }

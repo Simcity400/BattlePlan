@@ -572,12 +572,17 @@ fn check_design_state(value: &Recorded<VariantDesignState>) -> io::Result<()> {
         return Err(invalid("design has a null bonus snapshot reference"));
     }
     for entry in state.mission_stats.iter().flat_map(|source| &source.stats) {
-        if entry.index >= engine_reference_values::native_values::equipment_variant::STAT_COUNT as u32 {
+        if entry.index as usize >= VariantStatsRow::MAX_STAT_COUNT {
             return Err(invalid("design stat index outside native metadata"));
         }
     }
-    if !state.stat_cache.is_empty() && !state.stat_cache.iter().map(|entry| entry.index).eq(VariantStatsRow::cache_stats()) {
-        return Err(invalid("design stat cache is incomplete or unordered"));
+    if !state.stat_cache.is_empty() {
+        let stat_count = state.stat_cache.len() + VariantStatsRow::LANE_STATS.len();
+        if !(VariantStatsRow::BASE_STAT_COUNT..=VariantStatsRow::MAX_STAT_COUNT).contains(&stat_count)
+            || !state.stat_cache.iter().map(|entry| entry.index).eq(VariantStatsRow::cache_stats_for(stat_count))
+        {
+            return Err(invalid("design stat cache is incomplete or unordered"));
+        }
     }
     Ok(())
 }
@@ -1148,7 +1153,31 @@ mod design_contract_tests {
             })
             .collect();
         row.check_key_fields().unwrap();
+        row.design.require_mut("design").unwrap().stat_cache.push(VariantStatEntry { index: 78, value: -12_345 });
+        row.check_key_fields().unwrap();
+        let delta = row.delta(None).unwrap().unwrap();
+        assert_eq!(VariantDefinitionRow::apply_delta(&delta, None).unwrap(), row);
         row.design.require_mut("design").unwrap().stat_cache[0].index = 1;
         assert!(row.check_key_fields().is_err());
+    }
+
+    #[test]
+    fn subunit_designs_round_trip_both_complete_equipment_stat_blocks() {
+        let mut row = SubunitDesignRow::default();
+        for count in [77, 78, 79, 80] {
+            row.design.stats.resize(count, -1234);
+            if matches!(count, 78 | 79) {
+                let delta = row.delta(None).unwrap().unwrap();
+                assert_eq!(SubunitDesignRow::apply_delta(&delta, None).unwrap(), row);
+                row.design.battalion_mults.push(UnitBonusGrant {
+                    stats: vec![UnitBonusStat { selector: count as u32, value_raw: 1 }],
+                    ..Default::default()
+                });
+                assert!(row.check_key_fields().is_err());
+                row.design.battalion_mults.clear();
+            } else {
+                assert!(row.check_key_fields().is_err());
+            }
+        }
     }
 }

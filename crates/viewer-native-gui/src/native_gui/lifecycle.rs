@@ -3390,7 +3390,7 @@ pub enum MapIconPool {
     Occupation,
 }
 
-fn build_matches_verified(build: &str, version: &str, checksum: &str) -> bool {
+fn build_matches_verified(build: &str, version: &str, build_tag: &str) -> bool {
     let candidate = build
         .rsplit_once(" v")
         .map(|(_, rest)| rest)
@@ -3400,13 +3400,18 @@ fn build_matches_verified(build: &str, version: &str, checksum: &str) -> bool {
     candidate
         .strip_prefix(version)
         .and_then(|rest| rest.strip_prefix('.'))
-        .is_some_and(|tag| tag.eq_ignore_ascii_case(checksum))
+        .is_some_and(|tag| tag.eq_ignore_ascii_case(build_tag))
 }
 
 impl MapIconPool {
     pub const VERIFIED_BUILDS: &'static [(&'static str, &'static str)] = &[
+        ("1.20.2.0", "25c1"),
+        ("1.20.1.0", "0fd1"),
+        ("1.19.5.0", "7c6c"),
         ("1.19.5.0", "c184"),
+        ("1.19.4.2", "2da5"),
         ("1.19.4.2", "0bdb"),
+        ("1.19.4.1", "99a5"),
         ("1.19.4.1", "f584"),
     ];
 
@@ -3465,7 +3470,7 @@ impl MapIconPool {
         };
         if Self::VERIFIED_BUILDS
             .iter()
-            .any(|&(version, checksum)| build_matches_verified(build, version, checksum))
+            .any(|&(version, tag)| build_matches_verified(build, version, tag))
         {
             Ok(self.initial())
         } else {

@@ -14,9 +14,10 @@ use engine_native_parts::{
     modifier_definition::{DefinitionMemo, effective_memo},
 };
 use engine_executable::modifier_keys;
+use engine_sites::after_strength;
 
-pub const WING_MAX_SPEED: usize = 0x580;
-pub const ARMY_MAX_SPEED: usize = 0x290;
+pub const WING_MAX_SPEED: usize = cair_wing::MAXIMUM_SPEED;
+pub const ARMY_MAX_SPEED: usize = engine_native_parts::csub_unit_definition::MAXIMUM_SPEED;
 pub const END_HOUR: usize = 0x1a0;
 pub const END_PRESENT: usize = 0x1b0;
 pub const ARMY_REFERENCE: usize = craid_instance::UNIT;
@@ -119,7 +120,7 @@ fn transports(
         if amount == 0 || variant == 0 {
             continue;
         }
-        let flags: u64 = field(memory, variant, cequipment_variant::CLASSIFIER_FLAGS)?;
+        let flags: u64 = field(memory, variant, after_strength(cequipment_variant::CLASSIFIER_FLAGS))?;
         if flags & AIR_TRANSPORT == 0 {
             continue;
         }
@@ -188,7 +189,7 @@ fn read_row(
         .filter(|&army| army != 0);
     if let Some(army) = army {
         let stats: u64 = field(memory, army, cunit::STAT_BLOCK)?;
-        row.army_max_speed = Some(field(memory, stats as usize, ARMY_MAX_SPEED)?);
+        row.army_max_speed = Some(field(memory, stats as usize, after_strength(ARMY_MAX_SPEED))?);
     }
     row.transport_start = walk.transport_len;
     let pool = raid
@@ -228,7 +229,7 @@ fn read_row(
     let Some(wing) = wing else {
         return Ok(row);
     };
-    row.wing_max_speed = Some(field(memory, wing, WING_MAX_SPEED)?);
+    row.wing_max_speed = Some(field(memory, wing, after_strength(WING_MAX_SPEED))?);
     let Some(ace) =
         creference_registry::resolve(memory, base, field(memory, wing, cair_wing::ACE_REFERENCE)?)?
     else {
@@ -267,7 +268,7 @@ fn read_row(
     let owner: u64 = field(memory, ace, cace::OWNER_COUNTRY)?;
     let owner = usize::try_from(owner).map_err(|_| "ace owner address overflow")?;
     row.ace_owner = Some(countries.of_pointer(owner)?.canonical_slot);
-    let override_country: i32 = field(memory, wing, cair_wing::COUNTRY_OVERRIDE)?;
+    let override_country: i32 = field(memory, wing, after_strength(cair_wing::COUNTRY_OVERRIDE))?;
     let raw = if override_country > 0 {
         override_country as u32
     } else {

@@ -661,7 +661,7 @@ pub fn fake_intel_division(memory: &impl Memory, army: usize) -> Result<bool, &'
 }
 
 pub fn air_owner(memory: &impl Memory, wing: usize) -> Result<u32, &'static str> {
-    let owner = field::<i32>(memory, wing, 0x9c4)?;
+    let owner = field::<i32>(memory, wing, engine_sites::after_strength(0x9c4))?;
     if owner > 0 {
         return Ok(owner as u32);
     }

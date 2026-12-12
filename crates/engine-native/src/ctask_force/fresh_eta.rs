@@ -6,7 +6,8 @@ use engine_native_memory::{
         FieldBatch,
         Raw,
         RecordField,
-        RecordLayout,
+        PosternLayout,
+        postern_fields,
         gather_records_once,
         scalar_from_bytes,
     },
@@ -313,8 +314,11 @@ const ROSTER_SHIP: [(usize, usize); 4] = [
 
 const ROSTER_STRIDE: usize = 28;
 const ROSTER_RECORD_FIELDS: [RecordField; 4] = engine_native_memory::memory::packed_fields(ROSTER_SHIP);
-const ROSTER_RECORD: RecordLayout<'static> =
-    RecordLayout::new(&ROSTER_RECORD_FIELDS, ROSTER_STRIDE).expect("roster ship record");
+const ROSTER_RECORD: PosternLayout = PosternLayout::new(
+    &ROSTER_RECORD_FIELDS,
+    &postern_fields(ROSTER_RECORD_FIELDS, cship::MAXIMUM_SPEED),
+    ROSTER_STRIDE,
+);
 const ROSTER_ETA_SHIP: [(usize, usize); 3] = [
     (0, 8),
     (cship::TASK_FORCE, 8),
@@ -323,8 +327,11 @@ const ROSTER_ETA_SHIP: [(usize, usize); 3] = [
 const ROSTER_ETA_STRIDE: usize = 20;
 const ROSTER_ETA_RECORD_FIELDS: [RecordField; 3] =
     engine_native_memory::memory::packed_fields(ROSTER_ETA_SHIP);
-const ROSTER_ETA_RECORD: RecordLayout<'static> =
-    RecordLayout::new(&ROSTER_ETA_RECORD_FIELDS, ROSTER_ETA_STRIDE).expect("roster eta ship record");
+const ROSTER_ETA_RECORD: PosternLayout = PosternLayout::new(
+    &ROSTER_ETA_RECORD_FIELDS,
+    &postern_fields(ROSTER_ETA_RECORD_FIELDS, cship::MAXIMUM_SPEED),
+    ROSTER_ETA_STRIDE,
+);
 const ROSTER_OFFSETS: [usize; 4] = [0, 8, 16, 20];
 
 enum RosterFields<'a> {
@@ -339,12 +346,14 @@ struct RosterShip<'a> {
 
 impl<'a> RosterShip<'a> {
     fn gather(memory: &impl Memory, ship: usize) -> Self {
-        let addresses =
-            ROSTER_SHIP.map(|(offset, _)| ship.checked_add(offset).filter(|_| ship != 0));
+        let layout = ROSTER_RECORD.current().fields();
+        let addresses: [_; 4] = std::array::from_fn(|i| {
+            ship.checked_add(layout[i].source_offset).filter(|_| ship != 0)
+        });
         let fields = addresses.iter().all(Option::is_some).then(|| {
             FieldBatch::gather(
                 memory,
-                std::array::from_fn(|index| (addresses[index].unwrap(), ROSTER_SHIP[index].1)),
+                std::array::from_fn(|index| (addresses[index].unwrap(), layout[index].len)),
             )
         });
         Self {
@@ -365,7 +374,9 @@ impl<'a> RosterShip<'a> {
             RosterFields::Gathered(Some(fields)) => fields
                 .get(memory, index)
                 .ok_or("fresh task-force operand unreadable"),
-            RosterFields::Gathered(None) => field(memory, self.ship, ROSTER_SHIP[index].0),
+            RosterFields::Gathered(None) => {
+                field(memory, self.ship, ROSTER_RECORD.current().fields()[index].source_offset)
+            }
             RosterFields::Record(bytes) => {
                 let first = ROSTER_OFFSETS[index];
                 scalar_from_bytes(&bytes[first..first + std::mem::size_of::<T>()])
@@ -1203,9 +1214,9 @@ impl<'a, M: Memory> Reader<'a, M> {
             let mut bytes = [0; ROSTER_STRIDE * engine_native_memory::cpdx_array::POINTER_PAGE];
             let mut complete = [false; engine_native_memory::cpdx_array::POINTER_PAGE];
             let (layout, stride) = if risk {
-                (&ROSTER_RECORD, ROSTER_STRIDE)
+                (ROSTER_RECORD.current(), ROSTER_STRIDE)
             } else {
-                (&ROSTER_ETA_RECORD, ROSTER_ETA_STRIDE)
+                (ROSTER_ETA_RECORD.current(), ROSTER_ETA_STRIDE)
             };
             engine_native_memory::cpdx_array::pointer_pages(
                 memory,

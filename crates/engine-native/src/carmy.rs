@@ -1046,12 +1046,21 @@ pub fn movement_speed_key_demands(
     use engine_native_parts::csub_unit_definition as unit;
 
     let selected = movement_priority_unit(memory, base, template)?;
-    let token = presentation_field::<u32>(memory, selected, unit::SPEED_MODIFIER_KEY)?;
+    let token = presentation_field::<u32>(
+        memory,
+        selected,
+        engine_sites::after_strength(unit::SPEED_MODIFIER_KEY),
+    )?;
     if token != 0 {
         engine_allocation::reserve(keys, 1).map_err(|_| "movement speed key allocation failed")?;
         keys.push(token);
     }
-    let categories = presentation_array(memory, selected, unit::CATEGORIES, 8)?;
+    let categories = presentation_array(
+        memory,
+        selected,
+        engine_sites::after_strength(unit::CATEGORIES),
+        8,
+    )?;
     engine_allocation::reserve(keys, categories.count as usize)
         .map_err(|_| "movement speed key allocation failed")?;
     for index in 0..categories.count {

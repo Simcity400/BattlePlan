@@ -226,10 +226,7 @@ impl SubunitDesignRow {
 typed_codec!(SubunitDesignRow, 64, |row| (row.scope as u128) << 32 | row.token as u128,
  |key| Self { scope: (key >> 32) as u32, token: key as u32, ..Default::default() },
  { 0 => (design): Opaque }, |row| {
-    if row.design.stats.len() != engine_reference_values::native_values::equipment_variant::STAT_COUNT {
-        return Err(invalid("a sub-unit design holds the whole stat block"));
-    }
-    Ok(())
+    row.design.check_stats()
  });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -247,6 +244,18 @@ pub struct SubunitDesign {
     pub categories: Vec<u32>,
     pub battalion_mults: Vec<UnitBonusGrant>,
     pub fill_weights: Vec<ArchetypeWeight>,
+}
+
+impl SubunitDesign {
+    pub fn check_stats(&self) -> io::Result<()> {
+        if !(VariantStatsRow::BASE_STAT_COUNT..=VariantStatsRow::MAX_STAT_COUNT).contains(&self.stats.len()) {
+            return Err(invalid("a sub-unit design holds the whole stat block"));
+        }
+        if self.battalion_mults.iter().flat_map(|grant| &grant.stats).any(|stat| stat.selector as usize >= self.stats.len()) {
+            return Err(invalid("sub-unit battalion multiplier outside the stat block"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -349,10 +358,16 @@ impl VariantStatsRow {
     ];
     pub const LANE_STATS: [u32; 10] = [0x2e, 0x2f, 0x30, 0x31, 0x3e, 0x41, 0x43, 0x44, 0x45, 0x4d];
 
-    pub const CACHE_STAT_COUNT: usize = engine_reference_values::native_values::equipment_variant::STAT_COUNT - Self::LANE_STATS.len();
+    pub const BASE_STAT_COUNT: usize = engine_reference_values::native_values::equipment_variant::STAT_COUNT;
+    pub const MAX_STAT_COUNT: usize = engine_reference_values::native_values::equipment_variant::MAX_STAT_COUNT;
+    pub const CACHE_STAT_COUNT: usize = Self::BASE_STAT_COUNT - Self::LANE_STATS.len();
 
     pub fn cache_stats() -> impl Iterator<Item = u32> {
-        (0..engine_reference_values::native_values::equipment_variant::STAT_COUNT as u32).filter(|index| !Self::LANE_STATS.contains(index))
+        Self::cache_stats_for(Self::BASE_STAT_COUNT)
+    }
+
+    pub fn cache_stats_for(stat_count: usize) -> impl Iterator<Item = u32> {
+        (0..stat_count as u32).filter(|index| !Self::LANE_STATS.contains(index))
     }
 
     pub fn stat(&self, lane: usize) -> Result<i64, String> {
@@ -944,7 +959,7 @@ pub struct VariantBonusSnapshotRow {
 typed_codec!(VariantBonusSnapshotRow, 64, |row| row.id as u128,
 |key| Self { id: key as u64, ..Default::default() }, { 0 => (source): Opaque }, |row| {
     if row.id == 0
-        || row.source.stats.iter().any(|entry| entry.index >= engine_reference_values::native_values::equipment_variant::STAT_COUNT as u32) {
+        || row.source.stats.iter().any(|entry| entry.index as usize >= VariantStatsRow::MAX_STAT_COUNT) {
         return Err(invalid("invalid applied equipment bonus snapshot"));
     }
     Ok(())

@@ -114,6 +114,39 @@ fn model(bytes: &[u8]) -> Result<ModelRow, &'static str> {
 fn model_selects_first_signed_maximum_and_preserves_bits_and_native_bytes() {
     let mut bytes = fixture();
     let row = model(&bytes).unwrap();
+    engine_sites::with_postern_1_20_2(|| {
+        let mut moved = bytes.clone();
+        moved.copy_within(0x310..0x938, 0x318);
+        for variant in VARIANTS {
+            moved.copy_within(variant + 0x2f0..variant + 0x4f0, variant + 0x2f8);
+        }
+        word(&mut moved, 0x700, 77_777);
+        word(&mut moved, 0x708, 123_456);
+        word(&mut moved, 0x710, 98_765);
+        let memory = SliceMemory {
+            base: BASE,
+            bytes: &moved,
+        };
+        let sampled = read_row(&memory, 0, BASE, BASE + PARENT, PARENT_ID).unwrap();
+        assert_eq!(
+            (sampled.strength, sampled.organisation, sampled.experience),
+            (77_777, 123_456, 98_765)
+        );
+        let mut packed = [0; ROW_EXTENDED_STRIDE];
+        memory.copy_records(
+            engine_native_memory::memory::RecordSources::Pointers(&[BASE]),
+            ROW_EXTENDED_LAYOUT.current(),
+            &mut packed,
+        );
+        assert_eq!(
+            decode_row(&packed, VTABLE_RVA.0 as u64, BASE + PARENT, PARENT_ID),
+            Ok(sampled)
+        );
+        assert_eq!(model(&moved).unwrap(), row);
+        let mut fields = ShipFields::new(0);
+        fields.visit(&memory, BASE);
+        assert_eq!(traced_model(&fields.memory(&memory)).unwrap(), row);
+    });
     assert_eq!(row.ship, SHIP_ID);
     assert_eq!(row.variant, (1 << 32) | 70);
     assert_eq!(row.hull_sprite.as_bytes(), b"A");

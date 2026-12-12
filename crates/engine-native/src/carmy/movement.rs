@@ -1,4 +1,6 @@
 use super::*;
+use engine_native_memory::memory::{PosternLayout, postern_fields};
+use engine_native_parts::csub_unit_definition;
 
 pub struct MovementPacket {
     pub(super) units: Vec<MovementRow>,
@@ -576,13 +578,16 @@ const SPEED_FIELDS: [engine_native_memory::memory::RecordField; 2] = [
         len: 8,
     },
     engine_native_memory::memory::RecordField {
-        source_offset: engine_native_parts::csub_unit_definition::MAXIMUM_SPEED,
+        source_offset: csub_unit_definition::MAXIMUM_SPEED,
         destination_offset: 8,
         len: 8,
     },
 ];
-const SPEED_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
-    engine_native_memory::memory::RecordLayout::new(&SPEED_FIELDS, 16).expect("valid movement speed layout");
+const SPEED_LAYOUT: PosternLayout = PosternLayout::new(
+    &SPEED_FIELDS,
+    &postern_fields(SPEED_FIELDS, csub_unit_definition::MAXIMUM_SPEED),
+    16,
+);
 
 struct SpeedBatch {
     pointers: [usize; 64],
@@ -634,7 +639,7 @@ impl SpeedBatch {
         engine_native_memory::memory::gather_records_once(
             memory,
             &self.pointers[..self.len],
-            &SPEED_LAYOUT,
+            SPEED_LAYOUT.current(),
             &mut self.bytes[..self.len * 16],
             &mut self.complete,
             engine_native_memory::batch_fallback::Batch::DivisionMovementSpeed,
@@ -651,7 +656,7 @@ impl SpeedBatch {
         let slot = self.row_slot[chunk_row] as usize;
         if slot < self.len && self.complete[slot] {
             let bytes = &self.bytes[slot * 16..][..16];
-            let expected = engine_sites::at(base, engine_native_parts::csub_unit_definition::VTABLE_RVA)
+            let expected = engine_sites::at(base, csub_unit_definition::VTABLE_RVA)
                 .ok_or("module address overflow")? as u64;
             if u64::from_le_bytes(bytes[..8].try_into().unwrap()) != expected {
                 return Err("division stat block identity mismatch");
@@ -672,9 +677,9 @@ fn movement_base_speed(
         return Err("division stat block null");
     }
     let speed_at = stat
-        .checked_add(engine_native_parts::csub_unit_definition::MAXIMUM_SPEED)
+        .checked_add(engine_sites::after_strength(csub_unit_definition::MAXIMUM_SPEED))
         .ok_or("division stat block address overflow")?;
-    let expected = engine_sites::at(base, engine_native_parts::csub_unit_definition::VTABLE_RVA)
+    let expected = engine_sites::at(base, csub_unit_definition::VTABLE_RVA)
         .ok_or("module address overflow")? as u64;
     let mut vtable = [0; 8];
     let mut speed = [0; 8];

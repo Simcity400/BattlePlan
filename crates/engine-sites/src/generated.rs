@@ -2906,54 +2906,223 @@ pub(crate) static VTABLES: &[Vtable] = &[
     Vtable { name: 0x14fc13bcf562a431, offset: 0, slots: 23, witnesses: (748, 0), veto: false },
 ];
 
-pub(crate) static LAYOUT_ALTERNATIVES: &[(u16, &[LayoutWitness])] = &[
-    (27, &[
+const BUILD_1CA0: [u8; 32] = [0x7c, 0x0b, 0xe4, 0xea, 0xbf, 0x7d, 0xff, 0x4b, 0x9f, 0x01, 0x96, 0x85, 0x05, 0x87, 0x32, 0x56, 0x68, 0xf3, 0x83, 0x18, 0x0a, 0xe2, 0x7a, 0x6d, 0x50, 0x62, 0x3c, 0xe3, 0x07, 0x68, 0x3e, 0xcf];
+pub(crate) static BUILD_EVIDENCE: &[crate::locate::BuildEvidence] = &[
+    crate::locate::BuildEvidence {
+        identity: BUILD_1CA0,
+        slots: &[(99, 24), (417, 24), (512, 24), (513, 24), (515, 24)],
+        functions: &[
+            (1538, 0xe2da8d3a91af96a0, 0x743f51ae03beec76, 0x0000000000000000),
+            (1548, 0x1ebc6e61198f6d61, 0x28c0c8baa9d2eb82, 0x0000000000000000),
+            (1597, 0x91ad86d9ec52f8a4, 0x742447c4f0563703, 0x0000000000000000),
+            (1650, 0x1f3c52d4bd3efbd2, 0x43ab422712b6a9a0, 0x0000000000000000),
+            (1654, 0x1c37df71ae6f3c8d, 0xd5fe80205b1d2707, 0x0000000000000000),
+            (1669, 0x36e9c97bba4c5353, 0x7687654344daff76, 0x0000000000000000),
+            (1672, 0xe0c168e4953d294e, 0xc879f2fef98d6f48, 0x0000000000000000),
+            (1676, 0xf6742fcc9e2913cd, 0x5371fc5d664f0ca0, 0x0000000000000000),
+            (1677, 0xed68ae22bbc37e74, 0x8024ec5b37dfb34b, 0x0000000000000000),
+            (1678, 0xf6742fcc9e2913cd, 0xc1e753ae8a97921a, 0x0000000000000000),
+            (1679, 0x1f3c52d4bd3efbd2, 0x295d01730fe16422, 0x0000000000000000),
+            (1689, 0xa0cd896e8c43347e, 0x2eb9b78e26de7bf7, 0x0000000000000000),
+            (1748, 0x3586dc00dffe7a98, 0x011a5494617c25c4, 0x0000000000000000),
+            (1773, 0x50d3683894104d53, 0xdfb4d4e497119a74, 0x0000000000000000),
+            (1867, 0xdd0993f883442aef, 0x0f17641581f9c95b, 0x0000000000000000),
+            (1871, 0x68b2881543981ef6, 0xc614d5b4e288baa3, 0x0000000000000000),
+            (1872, 0x31c699cd4b9f0660, 0xd2cb12d51754df7f, 0x0000000000000000),
+            (1873, 0xfbe12e8938757062, 0xa181d65e53d913a4, 0x0000000000000000),
+            (1883, 0x5e52358e3891a806, 0xad7783cd113e20e8, 0x0000000000000000),
+            (1889, 0x365a4f7d355c76f4, 0x616987a89335df41, 0x0000000000000000),
+            (1894, 0x365a4f7d355c76f4, 0x105951987ed6b280, 0x0000000000000000),
+            (1903, 0x9a2854be2e2ffeff, 0x953ffc79fa69201f, 0x0000000000000000),
+            (1904, 0x0706dccaed75f4d2, 0x1911409b316cc056, 0x0000000000000000),
+            (1906, 0x4e8c1b20772bbd65, 0x7c2948a442985828, 0x0000000000000000),
+            (1907, 0x1dd88fe8f827159b, 0xc97b8ec2f315a0bd, 0xcb69a87dd6653826),
+            (1924, 0xb00d5ec6912bf510, 0xc111af98c0b09066, 0x0000000000000000),
+            (1950, 0x300e361f2d602449, 0x6188a507c1be7232, 0x0000000000000000),
+            (1980, 0xe0c168e4953d294e, 0x93ef573e989b84ad, 0x0000000000000000),
+            (1998, 0x380e22f38ff35bb4, 0x3917cd121ed8281b, 0x0000000000000000),
+            (2029, 0xaaf7c86fcb78ec6f, 0xb67666b7914c7985, 0x0000000000000000),
+            (2041, 0xe7ceccc8228d3111, 0xe3dab2d321d50ee2, 0x0000000000000000),
+            (2052, 0x5c170703b134c263, 0x8e7be323212d5969, 0x0000000000000000),
+            (2074, 0x5ac99e7f55e77eb5, 0x770631c6e88074b4, 0x0000000000000000),
+            (2121, 0x3bf44df676c362ef, 0x3417a544f41d3348, 0x0000000000000000),
+            (2141, 0x7efca2e6e107859f, 0x6dca7723b42ea545, 0x0000000000000000),
+            (2142, 0x95842898792722ea, 0x63a5ba4ad48e541f, 0x0000000000000000),
+            (2170, 0x661e1bf2e6a3c42c, 0x5cdff7cfbdeb1c99, 0x0000000000000000),
+            (2171, 0x4fdb40eceef80641, 0xd6cfcc7aa4da06ee, 0x0000000000000000),
+            (2173, 0x1ebc6e61198f6d61, 0x8ff99042b0f323d4, 0x0000000000000000),
+            (2174, 0x0b0688cb0b4466fc, 0x118202b2a8312538, 0x0000000000000000),
+            (2175, 0x853339b5339cba9a, 0x3ad0801e03a65057, 0x0000000000000000),
+            (2176, 0xd681e0a657c137fa, 0x18bc2f51e3502276, 0x0000000000000000),
+            (2177, 0xb163a73557e6ac35, 0x3499f720344b1929, 0x0000000000000000),
+            (2184, 0x51556fc32dd3bb15, 0x59a394ef8886dfea, 0x0000000000000000),
+            (2187, 0x1ebc6e61198f6d61, 0x5d72a156af5d9c9a, 0x0000000000000000),
+            (2211, 0xb163a73557e6ac35, 0x2032cbeacaf5da73, 0x0000000000000000),
+            (2216, 0xe0108bf752a0e64e, 0xf1e4ddd7ff679803, 0x0000000000000000),
+            (2224, 0xa7c340e903aa776b, 0xc666d59d1b3a194e, 0x0000000000000000),
+            (2256, 0xb41a54d49d59aa0a, 0x760ff6b6eeb1ee54, 0x0000000000000000),
+            (2273, 0x0706dccaed75f4d2, 0x866d133661c037ed, 0x0000000000000000),
+            (2275, 0xac6365dab16f5281, 0x4378471fe9fcf664, 0x0000000000000000),
+            (2276, 0x1ebc6e61198f6d61, 0x706530de6bc5776d, 0x0000000000000000),
+            (2278, 0x1ebc6e61198f6d61, 0x40c8cf2c2ddb1802, 0x0000000000000000),
+            (2279, 0x1ebc6e61198f6d61, 0xfd6eac82d6d06439, 0x0000000000000000),
+            (2280, 0x365a4f7d355c76f4, 0x02088aff4d74b060, 0x0000000000000000),
+            (2301, 0xe0108bf752a0e64e, 0x2b29e58ace25408d, 0x0000000000000000),
+            (2341, 0xa1acab214f0f81d0, 0x0ec1b66e9e9a2863, 0x0000000000000000),
+            (2342, 0xc137df03d9d996a4, 0x6e55a058c8cba15a, 0x0000000000000000),
+            (2343, 0xc137df03d9d996a4, 0x00ef6bd5bf77fbb3, 0x0000000000000000),
+            (60, 0x365a4f7d355c76f4, 0xab5e4d3fa37adfa3, 0x0000000000000000),
+            (165, 0x365a4f7d355c76f4, 0xe316a436bdb55dd3, 0x0000000000000000),
+            (325, 0x3161690a2134ae56, 0xe161cc56dd27c38e, 0x0000000000000000),
+            (367, 0xa86943c44c198616, 0xc77aa84ffe2485a1, 0x0000000000000000),
+            (384, 0xc137df03d9d996a4, 0xfdac427b20b2f1a1, 0x0000000000000000),
+            (578, 0x60e6f5d8cb4bf2dc, 0x56d49e3cb7485045, 0x0000000000000000),
+            (638, 0xf1ff36cee3984ffe, 0xc3f6fb862803a3cf, 0x0000000000000000),
+            (639, 0x36e9c97bba4c5353, 0xb7957bb3a0b1c534, 0x0000000000000000),
+            (658, 0x672b9e9750755e91, 0xfd3a59a75c0eb797, 0x0000000000000000),
+            (670, 0xa202fe8f2b36a96d, 0x4ce94911f50bbe93, 0x0000000000000000),
+            (674, 0x672b9e9750755e91, 0xe8a7fdae9ead376e, 0x0000000000000000),
+            (676, 0x36e9c97bba4c5353, 0x99546899ad5135a3, 0x0000000000000000),
+            (677, 0x0706dccaed75f4d2, 0x31815d76c15809a3, 0x0000000000000000),
+            (696, 0x06cf6a74d2f93551, 0x06cf6a74d2f93551, 0xd00bd5c0213b7dae),
+            (698, 0xe0c168e4953d294e, 0xb4eb21d72cae516e, 0x0000000000000000),
+            (753, 0x6a0a617b78d1d36b, 0x0dbfd3edb9c935f3, 0x0000000000000000),
+            (754, 0x1f3c52d4bd3efbd2, 0xc772b0b42d7c6aeb, 0x0000000000000000),
+            (755, 0xc2167208fa73d387, 0xdc6618fbfe319d04, 0x0000000000000000),
+            (756, 0xea970c3d73627640, 0xf0eea3abb2501788, 0x0000000000000000),
+            (759, 0xdccfc48fcc2bc416, 0x81694043a423619c, 0x0000000000000000),
+            (761, 0x672b9e9750755e91, 0x18d5a4e7b6e8e073, 0x0000000000000000),
+            (763, 0xc137df03d9d996a4, 0x533c50a46d3a3e2c, 0x0000000000000000),
+            (764, 0x8c2c9824395fcc6a, 0xd3ca7606301be74b, 0x0000000000000000),
+            (765, 0xb28efdc1e6a3695f, 0xfd2c7177b08e60a4, 0x0000000000000000),
+            (766, 0x0d5a32f36acd4e4d, 0x9eea3759fbd22727, 0x0000000000000000),
+            (767, 0x1c37df71ae6f3c8d, 0x73473dc78ef73e5c, 0x0000000000000000),
+            (768, 0xa094907922ec1515, 0x7f929ab65821ef25, 0x0000000000000000),
+            (771, 0x0a782d3b1190b272, 0x6933b229f135d2ed, 0x0000000000000000),
+            (866, 0xf6742fcc9e2913cd, 0x1a5701f440f97559, 0x0000000000000000),
+            (867, 0x9a424ecff00e82e8, 0x5fa9d7e2a2f4ee32, 0x0000000000000000),
+            (869, 0x25013e05cb6b6e28, 0x4df9db325a626588, 0x0000000000000000),
+            (870, 0xc4de0f067fa020e8, 0xc4de0f067fa020e8, 0xe71e6897b3df7d23),
+            (875, 0x9a2854be2e2ffeff, 0x8aba2bcc13d5ca6c, 0x0000000000000000),
+            (876, 0x36a16ea65987412f, 0xc4fb3c6aabc1d470, 0x0000000000000000),
+            (877, 0x517a58d33e3992ab, 0xf8212f0d1bf0410a, 0x0000000000000000),
+            (878, 0xb37752883dd88e03, 0xc67c656725e4693b, 0x24d4c50baf108b91),
+            (879, 0xda24811ea13c8629, 0xef4da6865f1195ff, 0x0000000000000000),
+            (880, 0x980ed2816ec8eb08, 0x980ed2816ec8eb08, 0x96770d06d4a0b23b),
+            (885, 0x0706dccaed75f4d2, 0x9723dffbc7cd48ec, 0x0000000000000000),
+            (890, 0x0706dccaed75f4d2, 0x638e0cb379888e5a, 0x0000000000000000),
+            (901, 0x36e9c97bba4c5353, 0x9ee31ad87adb45a4, 0x0000000000000000),
+            (907, 0x67f5db787718adad, 0x9fb3f066e104634c, 0x0000000000000000),
+            (912, 0x2dd30dabf3b6cf06, 0x5273ad294b51044d, 0x0000000000000000),
+            (919, 0xa2942c34c57160bb, 0x1f028d14c19909a7, 0x0000000000000000),
+            (925, 0xddb6b3a3802112fe, 0xa6587e3594d46afb, 0x0000000000000000),
+            (929, 0xaee5b229da0419f6, 0xd5d4b2baad836be8, 0x0000000000000000),
+            (936, 0xc31a65be7599dfe9, 0xe4f6b704f6c9b7f8, 0x0000000000000000),
+            (938, 0x36e9c97bba4c5353, 0x72ad0e21a8bbe62d, 0x0000000000000000),
+            (943, 0x180a1e478d4df7f3, 0x6c0bff747a765f03, 0x0000000000000000),
+            (948, 0xe0c168e4953d294e, 0xc9d96104108b1c70, 0x0000000000000000),
+            (953, 0xf6742fcc9e2913cd, 0xc558a1868a316908, 0x0000000000000000),
+            (954, 0xaad2390ed368ed70, 0x89743f0de273a0d0, 0x0000000000000000),
+            (1019, 0xd913cac816267c86, 0x2d7cdd5351f3e02f, 0x0000000000000000),
+            (1024, 0xf6742fcc9e2913cd, 0xbdc09489245a4f7e, 0x0000000000000000),
+            (1083, 0x51556fc32dd3bb15, 0x90ea2ecde6f05df8, 0x0000000000000000),
+            (1085, 0xe0c168e4953d294e, 0x88ad959f12c12513, 0x0000000000000000),
+            (1089, 0x672b9e9750755e91, 0xb71834a21de7d53a, 0x0000000000000000),
+            (1186, 0x365a4f7d355c76f4, 0x56538578ff87ecb0, 0x0000000000000000),
+            (1195, 0x672b9e9750755e91, 0x04d9f67f8ead3ace, 0x0000000000000000),
+            (1206, 0x0706dccaed75f4d2, 0x0966e938a3486242, 0x0000000000000000),
+            (1210, 0x4fdb40eceef80641, 0x080f72c6c2bea4f6, 0x0000000000000000),
+            (1211, 0x672b9e9750755e91, 0xf888c531c5be2ba4, 0x0000000000000000),
+            (1219, 0x21341eb6b823a80e, 0xcab27fef6d066283, 0x0000000000000000),
+            (1220, 0x36e9c97bba4c5353, 0x21314ce295dab24d, 0x0000000000000000),
+            (1288, 0x2c4bd0dca90835df, 0x7a00d2e8c1572df5, 0x0000000000000000),
+            (1308, 0xf8984cf570c045d3, 0x696d1acc63aaadfe, 0x0000000000000000),
+            (1328, 0xf0afb78f9333d7a3, 0x0eb2720cb4d5b43a, 0x0000000000000000),
+            (1333, 0xfe6968ab7e9dc0ae, 0xbeeaf34daea1e723, 0x0000000000000000),
+            (1338, 0x9475b8c01fb8691d, 0x10c79be3bd3c6539, 0x0000000000000000),
+            (1363, 0xb735422f957b9744, 0xfbbf6f2f8895b366, 0x0000000000000000),
+            (1384, 0x661e1bf2e6a3c42c, 0x4867994a0b0d5509, 0x0000000000000000),
+            (1385, 0x4fdb40eceef80641, 0x4ff26008177de45b, 0x0000000000000000),
+            (1392, 0xdbf6fff204e0138f, 0x8176572d27a3d801, 0x0000000000000000),
+            (1393, 0xa1847719117b729c, 0x7b378f70604de8c5, 0x0000000000000000),
+            (1477, 0x21341eb6b823a80e, 0x716eb76372abc824, 0x0000000000000000),
+            (1478, 0x1e9ba704e01c7ca9, 0xb45d1cf7154c49f6, 0x0000000000000000),
+            (1481, 0x36e9c97bba4c5353, 0xedcee562cf8ad417, 0x0000000000000000),
+            (1483, 0x36e9c97bba4c5353, 0x50ecf1ebbb8553cb, 0x0000000000000000),
+            (1484, 0x636a024e2297ca27, 0x7099245bd305ba94, 0x0000000000000000),
+            (1489, 0x4d2d19e94556815e, 0x6a4b5bf102c230a4, 0x0000000000000000),
+            (1491, 0x6701e30951aead7c, 0xd6ee54a7262119be, 0x0000000000000000),
+            (1492, 0xbdbdd5824fd39884, 0x87927bc019728d1b, 0x0000000000000000),
+            (1497, 0xcfe4ce9b538e474e, 0x280e68e52e5efcaf, 0x0000000000000000),
+            (1499, 0xaebcbdc7c9373f2b, 0x218ffaa3990e67b5, 0x0000000000000000),
+            (1511, 0x2dfe31d3a31bb03d, 0x70ab08e4a37ba093, 0x057f7fc177657b50),
+            (1515, 0x3ee96f893d72e7ce, 0x59234450243becc0, 0x6b209e8db959dea1),
+            (1521, 0xb163a73557e6ac35, 0x9f33f85c2185702e, 0x0000000000000000),
+            (1522, 0x25577fa17a428149, 0x6f1446866f5900af, 0x0000000000000000),
+            (1525, 0xd723ef63925eab95, 0x56002a00afe1ee37, 0x0000000000000000),
+            (1528, 0xbbbae37d6b158e33, 0x2883a5bea380a43c, 0x0000000000000000),
+            (1532, 0x36e9c97bba4c5353, 0xdf0214737d8690a3, 0x0000000000000000),
+        ],
+        callees: &[
+            (1710, CodeAlternative { len: 169, head: 0xbb2c2bf2b4c35603, hash: 0xc81e228ca18fa829, sites: &[] }),
+            (1944, CodeAlternative { len: 18, head: 0x609d0930a6311496, hash: 0x7ed04ab422c4f910, sites: &[] }),
+            (937, CodeAlternative { len: 8412, head: 0xb33d6b51e1861edb, hash: 0x74a67a3f0d4ea7fc, sites: &[] }),
+            (1121, CodeAlternative { len: 6747, head: 0x180a1e478d4df7f3, hash: 0x3b043898e49a0177, sites: &[] }),
+            (1174, CodeAlternative { len: 17, head: 0x628b9bfbf3c255e3, hash: 0x882d094cb234cec0, sites: &[] }),
+            (1218, CodeAlternative { len: 2970, head: 0x02342db840fc7852, hash: 0x736095c1269fd0d4, sites: &[] }),
+            (1305, CodeAlternative { len: 287, head: 0x53d4e64028bf5875, hash: 0xca1b405f36293393, sites: &[] }),
+        ],
+    },
+];
+
+pub(crate) static LAYOUT_ALTERNATIVES: &[(Option<&[u8; 32]>, u16, &[LayoutWitness])] = &[
+    (None, 27, &[
         LayoutWitness { len: 64, hash: 0x05d0673c2befed85, position_hash: 0x8a4f6285bd7c050d, slot: None, callee: None },
         LayoutWitness { len: 52, hash: 0x3ba0b23f738b1ae8, position_hash: 0xbe653a4a16ca5b70, slot: Some(0), callee: None },
         LayoutWitness { len: 102, hash: 0xeaf38c0371b09dd5, position_hash: 0xbab14d6cdb6cfe9d, slot: None, callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0xfaa61a2e527d2441, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0x385d10bf5d9a7755, slot: None, callee: None },
     ]),
-    (31, &[
+    (None, 31, &[
         LayoutWitness { len: 64, hash: 0x8239a5eaafeddd9f, position_hash: 0x3707da46c2facf00, slot: None, callee: None },
         LayoutWitness { len: 100, hash: 0x3dcb03f5f9b4cbb3, position_hash: 0x302b964b8cd68909, slot: Some(0), callee: None },
         LayoutWitness { len: 111, hash: 0xa9dd2f888d1c7306, position_hash: 0x05fc66d7c228dbbf, slot: None, callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0x796161cc2d5fb0c0, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0x1222b13af957aa39, slot: None, callee: None },
     ]),
-    (32, &[
+    (None, 32, &[
         LayoutWitness { len: 83, hash: 0x7b4b828194b3ec6c, position_hash: 0xc15d4aae7a3a6335, slot: None, callee: None },
         LayoutWitness { len: 64, hash: 0x3ef6a8c3092c819b, position_hash: 0x18e8a33cc36064eb, slot: Some(0), callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0x3ea403cadc5c03df, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0x4df13cc5fc27b37a, slot: None, callee: None },
     ]),
-    (33, &[
+    (None, 33, &[
         LayoutWitness { len: 83, hash: 0x9c28fd4dbd71d15a, position_hash: 0x8065132977c69a9f, slot: None, callee: None },
         LayoutWitness { len: 64, hash: 0x3ef6a8c3092c819b, position_hash: 0xaa471f579462e18e, slot: Some(0), callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0x912704422db0083d, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0xb763ca8837912318, slot: None, callee: None },
     ]),
-    (34, &[
+    (None, 34, &[
         LayoutWitness { len: 83, hash: 0xd23da1589f7f53ef, position_hash: 0xe73af9a2b0a5f607, slot: None, callee: None },
         LayoutWitness { len: 64, hash: 0x3ef6a8c3092c819b, position_hash: 0x9961fd821e12ab7c, slot: Some(0), callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0x282f8c524b15a30d, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0x84aa1ad3b92098a8, slot: None, callee: None },
     ]),
-    (35, &[
+    (None, 35, &[
         LayoutWitness { len: 64, hash: 0xff948f8e5c1d5660, position_hash: 0xa1a956e066138be0, slot: None, callee: None },
         LayoutWitness { len: 52, hash: 0x3ba0b23f738b1ae8, position_hash: 0x1b3b487d080ca085, slot: Some(0), callee: None },
         LayoutWitness { len: 102, hash: 0xeaf38c0371b09dd5, position_hash: 0x7d97fe29e5f88e36, slot: None, callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0x1ad74c6a3315eca1, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0xe3a26a58e3feff4a, slot: None, callee: None },
     ]),
-    (36, &[
+    (None, 36, &[
         LayoutWitness { len: 64, hash: 0xa3eaf53381b7a597, position_hash: 0x522698300949d548, slot: None, callee: None },
         LayoutWitness { len: 52, hash: 0x3ba0b23f738b1ae8, position_hash: 0x0102d82a4ced6d74, slot: Some(0), callee: None },
         LayoutWitness { len: 102, hash: 0xeaf38c0371b09dd5, position_hash: 0x27f23c89991b443c, slot: None, callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0x93f6340296c1ef30, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0xd2a91ef52139d095, slot: None, callee: None },
     ]),
-    (37, &[
+    (None, 37, &[
         LayoutWitness { len: 64, hash: 0x323bae41abfc401e, position_hash: 0x711c40e4552d8f2e, slot: None, callee: None },
         LayoutWitness { len: 52, hash: 0x12bfc726c61d3c53, position_hash: 0xb2361bc8c655f16b, slot: Some(0), callee: None },
         LayoutWitness { len: 33, hash: 0x5f2e05212230625d, position_hash: 0xcd18ef51a4aa55c1, slot: None, callee: None },
@@ -2961,102 +3130,102 @@ pub(crate) static LAYOUT_ALTERNATIVES: &[(u16, &[LayoutWitness])] = &[
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0x2fdf0e854fb83782, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0x477d77d668b4d8da, slot: None, callee: None },
     ]),
-    (38, &[
+    (None, 38, &[
         LayoutWitness { len: 83, hash: 0xe37084144d3d0aba, position_hash: 0xc0849483d2e913e7, slot: None, callee: None },
         LayoutWitness { len: 52, hash: 0x2c7c5bfe58473023, position_hash: 0xde3fd5cabcea1237, slot: Some(0), callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0x2ea206dec06542df, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0x68289e7c4879e935, slot: None, callee: None },
     ]),
-    (39, &[
+    (None, 39, &[
         LayoutWitness { len: 64, hash: 0x133a8ef0a00a8ce5, position_hash: 0x5287a3c0a8740c75, slot: None, callee: None },
         LayoutWitness { len: 52, hash: 0xc60413bd07b7560f, position_hash: 0x9f31e551bea9cdd4, slot: Some(0), callee: None },
         LayoutWitness { len: 207, hash: 0xd199d59231ec5992, position_hash: 0x165f11063406755b, slot: None, callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0x9d919eed9c2055df, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0x22f555ee58683113, slot: None, callee: None },
     ]),
-    (40, &[
+    (None, 40, &[
         LayoutWitness { len: 83, hash: 0x98fd7f23122b0b6e, position_hash: 0xcd9bfaa45b78b78d, slot: None, callee: None },
         LayoutWitness { len: 64, hash: 0x3ef6a8c3092c819b, position_hash: 0x6aa6286404acc993, slot: Some(0), callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0xf3d88c3c29aa8251, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0xf1273e7ac41d61e7, slot: None, callee: None },
     ]),
-    (41, &[
+    (None, 41, &[
         LayoutWitness { len: 83, hash: 0x0871f6c69ae8b096, position_hash: 0x73330c8433f12df8, slot: None, callee: None },
         LayoutWitness { len: 64, hash: 0x3ef6a8c3092c819b, position_hash: 0x1804ec956b53bbc6, slot: Some(0), callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0xce3fea133d078b32, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0x284577dfe015aaa4, slot: None, callee: None },
     ]),
-    (43, &[
+    (None, 43, &[
         LayoutWitness { len: 83, hash: 0xd014127cc8ecd95c, position_hash: 0xaf34bf831ac922b2, slot: None, callee: None },
         LayoutWitness { len: 64, hash: 0x3ef6a8c3092c819b, position_hash: 0xbd31980501c5b2ad, slot: Some(0), callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0x02199ebb15481995, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0x40fbb3257a7ef5b3, slot: None, callee: None },
     ]),
-    (44, &[
+    (None, 44, &[
         LayoutWitness { len: 64, hash: 0x04e3344796940621, position_hash: 0x8c080c8220c49212, slot: None, callee: None },
         LayoutWitness { len: 52, hash: 0x57bac2212bff56cf, position_hash: 0xa9fed6bf86221f27, slot: Some(0), callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0xd3d17334e702a9db, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0x82a1c40f847a8729, slot: None, callee: None },
     ]),
-    (46, &[
+    (None, 46, &[
         LayoutWitness { len: 83, hash: 0x0839e62be47473a0, position_hash: 0x7e25ed2d4615a5bb, slot: None, callee: None },
         LayoutWitness { len: 64, hash: 0x3ef6a8c3092c819b, position_hash: 0xb440b14d99cf6cf4, slot: Some(0), callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0x88526b36a1379e93, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0x75621f469833b1ed, slot: None, callee: None },
     ]),
-    (48, &[
+    (None, 48, &[
         LayoutWitness { len: 95, hash: 0x903e05a8c4ae2198, position_hash: 0xf4bca914efad851a, slot: None, callee: None },
         LayoutWitness { len: 137, hash: 0xcbc8dab877a365ad, position_hash: 0x751bd28c2cf9e670, slot: Some(0), callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0x6c7b726eaefdc0fb, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0x37f571d84d04c924, slot: None, callee: None },
     ]),
-    (53, &[
+    (None, 53, &[
         LayoutWitness { len: 83, hash: 0x4160de2e136cf54a, position_hash: 0xf937fa0027e1e3a5, slot: None, callee: None },
         LayoutWitness { len: 64, hash: 0x3ef6a8c3092c819b, position_hash: 0x3575d8907fb4dadd, slot: Some(0), callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0x1cd7c127f7af7640, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0xb3f0c7c195766144, slot: None, callee: None },
     ]),
-    (317, &[
+    (None, 317, &[
         LayoutWitness { len: 64, hash: 0x6e51ed9563d88f52, position_hash: 0xd93fd11b6d59d4a1, slot: None, callee: None },
         LayoutWitness { len: 52, hash: 0x1f9871791c22b57f, position_hash: 0x6c0c15c169d9136e, slot: Some(0), callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0xdacb2602eb93150f, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0x38254eb87cbfefe2, slot: None, callee: None },
     ]),
-    (318, &[
+    (None, 318, &[
         LayoutWitness { len: 74, hash: 0xb3464c820a8e8501, position_hash: 0x8ec473943b4cfa33, slot: None, callee: None },
         LayoutWitness { len: 64, hash: 0xcce2ab8bc74606a9, position_hash: 0x440d1c509b14eebe, slot: Some(0), callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0xa496b8625edb3d9f, slot: None, callee: None },
         LayoutWitness { len: 120, hash: 0x9758749f6a7d3c5d, position_hash: 0x8fb22e1cbdb6ecef, slot: None, callee: None },
     ]),
-    (377, &[
+    (None, 377, &[
         LayoutWitness { len: 127, hash: 0x6d7ad834f1b9f63e, position_hash: 0x548704d08f49c9dd, slot: Some(20), callee: None },
         LayoutWitness { len: 87, hash: 0xe13a2b9fe71bf3ed, position_hash: 0x00c2ff5ee9c94c99, slot: Some(0), callee: None },
     ]),
-    (378, &[
+    (None, 378, &[
         LayoutWitness { len: 119, hash: 0x10b05654d4019604, position_hash: 0x66c57b2ec6223918, slot: Some(20), callee: None },
         LayoutWitness { len: 87, hash: 0x6a9464473ed5e98a, position_hash: 0x9aea855dd0128afc, slot: Some(0), callee: None },
     ]),
-    (379, &[
+    (None, 379, &[
         LayoutWitness { len: 119, hash: 0xa2a7d6bdabd46910, position_hash: 0x810648b9d980b8d2, slot: Some(20), callee: None },
         LayoutWitness { len: 87, hash: 0x7a8e35aebb30c771, position_hash: 0x8a7081e9dfabb848, slot: Some(0), callee: None },
     ]),
-    (380, &[
+    (None, 380, &[
         LayoutWitness { len: 119, hash: 0x703fef943d30cce1, position_hash: 0xf7a567190e743364, slot: Some(20), callee: None },
         LayoutWitness { len: 87, hash: 0x3b2ec2daaca31b5e, position_hash: 0xb512462936f55370, slot: Some(0), callee: None },
     ]),
-    (381, &[
+    (None, 381, &[
         LayoutWitness { len: 111, hash: 0x66a6791d532da991, position_hash: 0xa79b412f31346bea, slot: Some(20), callee: None },
         LayoutWitness { len: 43, hash: 0xa7656a518b02f73e, position_hash: 0x00548bea518e5a68, slot: Some(0), callee: None },
     ]),
-    (382, &[
+    (None, 382, &[
         LayoutWitness { len: 111, hash: 0xeb7e083cdec658f5, position_hash: 0x9a513c2ac5ba3e17, slot: Some(20), callee: None },
         LayoutWitness { len: 43, hash: 0x7bfddd68b8cc52b5, position_hash: 0x4c202dcabf394831, slot: Some(0), callee: None },
     ]),
-    (399, &[
+    (None, 399, &[
         LayoutWitness { len: 127, hash: 0xe2b65d385a5fc328, position_hash: 0x39b202b1e2a47967, slot: Some(20), callee: None },
         LayoutWitness { len: 87, hash: 0xf406c9a6fd5900e0, position_hash: 0xb32e7519cc68a03d, slot: Some(0), callee: None },
     ]),
-    (45, &[
+    (None, 45, &[
         LayoutWitness { len: 110, hash: 0x9835e17f388b4d0b, position_hash: 0xd5085dc1729b739c, slot: None, callee: None },
         LayoutWitness { len: 52, hash: 0x2533f37f1584996b, position_hash: 0x6a9dfbdce4647f6f, slot: Some(0), callee: None },
         LayoutWitness { len: 215, hash: 0xecb7a2b2bf873442, position_hash: 0x5ad0f9ff6f696abe, slot: None, callee: None },
@@ -3064,35 +3233,35 @@ pub(crate) static LAYOUT_ALTERNATIVES: &[(u16, &[LayoutWitness])] = &[
         LayoutWitness { len: 197, hash: 0x96f1daaa08555a74, position_hash: 0xd723dafd81a850c2, slot: Some(4), callee: None },
         LayoutWitness { len: 859, hash: 0x9b0a87697a7a73b5, position_hash: 0xf14fd4058c3c7522, slot: Some(7), callee: None },
     ]),
-    (353, &[
+    (None, 353, &[
         LayoutWitness { len: 163, hash: 0xa26dac778ff7e224, position_hash: 0x05123a9f12b4f5d5, slot: None, callee: None },
         LayoutWitness { len: 67, hash: 0x7217e567094bdd07, position_hash: 0x7069851472ce3660, slot: Some(4), callee: None },
     ]),
-    (352, &[
+    (None, 352, &[
         LayoutWitness { len: 163, hash: 0xa26dac778ff7e224, position_hash: 0x16719134d7d39630, slot: None, callee: None },
         LayoutWitness { len: 110, hash: 0x963284467475d9b3, position_hash: 0x6c80c3d26c505b28, slot: Some(0), callee: None },
     ]),
-    (332, &[
+    (None, 332, &[
         LayoutWitness { len: 5976, hash: 0xf9441526c6555434, position_hash: 0x93dd553fcbb7fc0c, slot: None, callee: Some(LayoutCallee { call_end: 5647, len: 64, hash: 0xc3ae57dc488ea9a3 }) },
         LayoutWitness { len: 65, hash: 0xc591cec100edfc1f, position_hash: 0x3dd2839d3972ef21, slot: Some(0), callee: None },
         LayoutWitness { len: 1176, hash: 0x80a0ce8f2f1c0d51, position_hash: 0x1fdec9a51c3450ab, slot: Some(2), callee: None },
         LayoutWitness { len: 1114, hash: 0x580073383ccf86a0, position_hash: 0x5e803a5a4647917a, slot: Some(4), callee: None },
     ]),
-    (343, &[
+    (None, 343, &[
         LayoutWitness { len: 145, hash: 0x586c5efbc9db56a1, position_hash: 0xdbcf3d92086dd6a1, slot: None, callee: None },
         LayoutWitness { len: 454, hash: 0x878bcfa14255c734, position_hash: 0x75e786022bd6a305, slot: Some(0), callee: None },
         LayoutWitness { len: 52, hash: 0xed59a5e54b14a341, position_hash: 0x6eebc1a360844d71, slot: Some(1), callee: None },
     ]),
-    (239, &[
+    (None, 239, &[
         LayoutWitness { len: 175, hash: 0x3adf06880c0591ba, position_hash: 0x201ad3efd8344ea7, slot: None, callee: None },
         LayoutWitness { len: 195, hash: 0x2675e5298511b41f, position_hash: 0xd0d26c71670217b1, slot: Some(1), callee: None },
     ]),
-    (240, &[
+    (None, 240, &[
         LayoutWitness { len: 43, hash: 0xb9c9390e11bbeebf, position_hash: 0xfbdcac3743a37d81, slot: Some(0), callee: None },
         LayoutWitness { len: 116, hash: 0xf22ad52398a4a4a8, position_hash: 0x4fa35e1c122dd2b3, slot: Some(2), callee: None },
         LayoutWitness { len: 401, hash: 0x8e3f4f8457015405, position_hash: 0xaf2c4ab160227c4d, slot: Some(4), callee: None },
     ]),
-    (29, &[
+    (None, 29, &[
         LayoutWitness { len: 167, hash: 0x52995ccc51f80d00, position_hash: 0xa941f7b92465a471, slot: None, callee: None },
         LayoutWitness { len: 275, hash: 0x00e6df8ef90fdf7c, position_hash: 0x971da43559ba1a8d, slot: None, callee: None },
         LayoutWitness { len: 400, hash: 0x3b0e9ce1bb50c113, position_hash: 0x281973fa8d080411, slot: None, callee: None },
@@ -3100,15 +3269,309 @@ pub(crate) static LAYOUT_ALTERNATIVES: &[(u16, &[LayoutWitness])] = &[
         LayoutWitness { len: 56, hash: 0x3c03fb70a1d3ea1b, position_hash: 0x729b6321001dfd69, slot: Some(1), callee: None },
         LayoutWitness { len: 73, hash: 0x89fcfa8aa3a6de25, position_hash: 0x9beca91d244e52d7, slot: Some(3), callee: None },
     ]),
-    (88, &[
+    (None, 88, &[
         LayoutWitness { len: 440, hash: 0x3cae5c23419c89e2, position_hash: 0x79e3e436204d1445, slot: None, callee: None },
         LayoutWitness { len: 200, hash: 0x762cf7b275d7a429, position_hash: 0x2692a6e2d1f2dbb4, slot: None, callee: None },
         LayoutWitness { len: 798, hash: 0xe058e57a282b33d9, position_hash: 0xc9d79ef07dc550e7, slot: None, callee: None },
     ]),
-    (87, &[
+    (None, 87, &[
         LayoutWitness { len: 277, hash: 0xfd7a87524ee9f6a8, position_hash: 0x3f4992f8aece0c7c, slot: None, callee: None },
         LayoutWitness { len: 668, hash: 0xb5aa9adb0bb8a419, position_hash: 0x99be5e3f18c7ad62, slot: None, callee: None },
         LayoutWitness { len: 240, hash: 0x54e802b3dfb7c1b2, position_hash: 0xc326ade13bf2ab36, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 27, &[
+        LayoutWitness { len: 64, hash: 0x07327b8e2ca25ac6, position_hash: 0xfd95f1e95151c1c3, slot: None, callee: None },
+        LayoutWitness { len: 52, hash: 0xcef2651dde57185a, position_hash: 0x0418ea580b24f3cb, slot: Some(0), callee: None },
+        LayoutWitness { len: 102, hash: 0x2843b93950e0850f, position_hash: 0xdf2b3edb52deca1a, slot: None, callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0x8cbaeaa9684d4f68, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0xeb5bc7273be46f20, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 31, &[
+        LayoutWitness { len: 64, hash: 0x94ca9e5446cf5d54, position_hash: 0xd9bd198481551a2e, slot: None, callee: None },
+        LayoutWitness { len: 100, hash: 0x605d82e2b8829095, position_hash: 0x77b906736f1d86c2, slot: Some(0), callee: None },
+        LayoutWitness { len: 111, hash: 0x2962b33de2e77f8e, position_hash: 0xb60255fc28eed2e7, slot: None, callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0x82d49181e616385f, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0x76a3fb081752ad0b, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 32, &[
+        LayoutWitness { len: 83, hash: 0xe579cb0b1a748ac0, position_hash: 0x603b60d6fe8fa8b9, slot: None, callee: None },
+        LayoutWitness { len: 64, hash: 0x9c448b26e002199c, position_hash: 0xff5c5aa5ee362e5c, slot: Some(0), callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0xdcaeaccd5c2675e4, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0xacfbe47a7aeb14db, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 33, &[
+        LayoutWitness { len: 83, hash: 0xb10aebc02ceb827d, position_hash: 0x7493f9c7c7223b6c, slot: None, callee: None },
+        LayoutWitness { len: 64, hash: 0x9c448b26e002199c, position_hash: 0x6546ee3fe0c098c7, slot: Some(0), callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0x66d142728d726cbd, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0x4c82f80cf7eb4ff4, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 34, &[
+        LayoutWitness { len: 83, hash: 0xc7f3feea9dbb8d73, position_hash: 0x2b401cfeb4146127, slot: None, callee: None },
+        LayoutWitness { len: 64, hash: 0x9c448b26e002199c, position_hash: 0x3f9d148aee833fdb, slot: Some(0), callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0xd6f55c807e475a9b, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0xabdf4ac7fb4c10d2, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 35, &[
+        LayoutWitness { len: 64, hash: 0x5364088f6e335a2e, position_hash: 0xb5bb6f4e5c899135, slot: None, callee: None },
+        LayoutWitness { len: 52, hash: 0xcef2651dde57185a, position_hash: 0x9c17403a780f4285, slot: Some(0), callee: None },
+        LayoutWitness { len: 102, hash: 0x2843b93950e0850f, position_hash: 0x39300bc329cb2b4d, slot: None, callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0x5c26c1dadcfbb476, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0x98b460771e7eb05d, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 36, &[
+        LayoutWitness { len: 64, hash: 0xf489e57379ce010e, position_hash: 0xed5695371f4497dd, slot: None, callee: None },
+        LayoutWitness { len: 52, hash: 0xcef2651dde57185a, position_hash: 0x6b28d6cee6085ae8, slot: Some(0), callee: None },
+        LayoutWitness { len: 102, hash: 0x2843b93950e0850f, position_hash: 0x2258b3eb40fcd9f0, slot: None, callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0xf07d68b746bb99b7, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0xb4d55d6e67a928c0, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 37, &[
+        LayoutWitness { len: 64, hash: 0x81695720b6ae20a3, position_hash: 0x05a5c33873f19657, slot: None, callee: None },
+        LayoutWitness { len: 52, hash: 0x8128205e50252611, position_hash: 0xddf1395f7ddfabc6, slot: Some(0), callee: None },
+        LayoutWitness { len: 33, hash: 0x622e747a64dbede4, position_hash: 0x724c24480b4f96a9, slot: None, callee: None },
+        LayoutWitness { len: 251, hash: 0x59d445ff17e4c700, position_hash: 0x011392a40b258b69, slot: None, callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0x617c70bc5c5e918c, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0xb37171133871fd8e, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 38, &[
+        LayoutWitness { len: 83, hash: 0xf9926659079c662c, position_hash: 0x042fad36f5a83f7b, slot: None, callee: None },
+        LayoutWitness { len: 52, hash: 0x063a7a5ea6f66e16, position_hash: 0xb4419ac041407dd4, slot: Some(0), callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0xc8a4513dcfc79c7c, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0x738fbb20a286d87f, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 39, &[
+        LayoutWitness { len: 64, hash: 0x7d49e83a54c574a0, position_hash: 0xddee9c5299d2dd07, slot: None, callee: None },
+        LayoutWitness { len: 52, hash: 0x4d16d01e74c54842, position_hash: 0x9e4f53f73db4ac01, slot: Some(0), callee: None },
+        LayoutWitness { len: 207, hash: 0xba74f0fe6e506e83, position_hash: 0xa9f9a2fc044a12f1, slot: None, callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0x7088d781d2e14c14, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0x94c2d4f40f2bc15f, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 40, &[
+        LayoutWitness { len: 83, hash: 0x8df2301b94df9a98, position_hash: 0x67b59ea7a772fc28, slot: None, callee: None },
+        LayoutWitness { len: 64, hash: 0x9c448b26e002199c, position_hash: 0xe03e6003660f1361, slot: Some(0), callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0x66622149c3ee4779, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0x3434d419e60f23c3, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 41, &[
+        LayoutWitness { len: 83, hash: 0x1d4023460868f8b6, position_hash: 0xf9d64c8a5c1a753d, slot: None, callee: None },
+        LayoutWitness { len: 64, hash: 0x9c448b26e002199c, position_hash: 0xacf257b83b120388, slot: Some(0), callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0x68d3dc0c15bcbe0b, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0x361a3a595795f329, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 43, &[
+        LayoutWitness { len: 83, hash: 0x72bfb5dbf0590f76, position_hash: 0x0b043bcbbf41887a, slot: None, callee: None },
+        LayoutWitness { len: 64, hash: 0x9c448b26e002199c, position_hash: 0x3e811041c06622fa, slot: Some(0), callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0xcf1cc1e4384e95a8, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0x3c1d48d1138883ad, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 44, &[
+        LayoutWitness { len: 64, hash: 0x8c373f69af004a33, position_hash: 0x34879868c0f3d91e, slot: None, callee: None },
+        LayoutWitness { len: 52, hash: 0xaf6797d0db5d1623, position_hash: 0xc4d5f421bdb6e05f, slot: Some(0), callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0xb1f91b2a946c4e76, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0x836feebed8c73ed5, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 46, &[
+        LayoutWitness { len: 83, hash: 0x0e41078a5213be4f, position_hash: 0x86e5c87e38937224, slot: None, callee: None },
+        LayoutWitness { len: 64, hash: 0x9c448b26e002199c, position_hash: 0x86c9a734c7a49703, slot: Some(0), callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0x5ce19c68ea57403f, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0x74f494c71a16f838, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 48, &[
+        LayoutWitness { len: 95, hash: 0x441da4c995ba0c7c, position_hash: 0xb0c02d8e669c76ad, slot: None, callee: None },
+        LayoutWitness { len: 137, hash: 0xeae703a99de8ec32, position_hash: 0x2503452c329e9acb, slot: Some(0), callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0xba72da9063bb802c, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0xafb7343aca21e65c, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 53, &[
+        LayoutWitness { len: 83, hash: 0x790566d0bb11b5d7, position_hash: 0xd77bc5c3996926f1, slot: None, callee: None },
+        LayoutWitness { len: 64, hash: 0x9c448b26e002199c, position_hash: 0x8bf47ab05b89045d, slot: Some(0), callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0x9d383e2e2f11d9e0, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0x447cfffb7d0996db, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 317, &[
+        LayoutWitness { len: 64, hash: 0x07dccfbb7e7cb9d3, position_hash: 0x1481e2ad6ffaf8e7, slot: None, callee: None },
+        LayoutWitness { len: 52, hash: 0x43e1fe84d3e8e370, position_hash: 0xcd3b146e48c4190c, slot: Some(0), callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0x5ebf4baf1558e1d8, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0x0c50153fafada0e4, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 318, &[
+        LayoutWitness { len: 74, hash: 0x738d0023355c6a5b, position_hash: 0x686bc3baa12b0242, slot: None, callee: None },
+        LayoutWitness { len: 64, hash: 0x681ded3440cd0567, position_hash: 0x34a96edf7184a4ae, slot: Some(0), callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0x0be62d8e76ef960d, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0x4be316202ca6511b, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 377, &[
+        LayoutWitness { len: 127, hash: 0xbe5ff9ac9cf2f8ba, position_hash: 0x5a4218642b703871, slot: Some(20), callee: None },
+        LayoutWitness { len: 87, hash: 0xe3bfbbadc6d3fa04, position_hash: 0x28cc13f3f71c37c8, slot: Some(0), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 378, &[
+        LayoutWitness { len: 119, hash: 0xb613411739043ce1, position_hash: 0x6877c4ee30dee396, slot: Some(20), callee: None },
+        LayoutWitness { len: 87, hash: 0x13c255a6f8734976, position_hash: 0x8e0025b4eeb706e9, slot: Some(0), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 379, &[
+        LayoutWitness { len: 119, hash: 0x3a13077d39165aa7, position_hash: 0xe04d80ab03ab22b3, slot: Some(20), callee: None },
+        LayoutWitness { len: 87, hash: 0xce6097b65ace4db8, position_hash: 0xae2629f037d59599, slot: Some(0), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 380, &[
+        LayoutWitness { len: 119, hash: 0x0d3bab4bd00aa178, position_hash: 0x781bfd7e45147fdb, slot: Some(20), callee: None },
+        LayoutWitness { len: 87, hash: 0x692ad23d76c1dc7f, position_hash: 0x65b1494e0b81a80c, slot: Some(0), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 381, &[
+        LayoutWitness { len: 111, hash: 0x782daa63ce46d579, position_hash: 0xddfa9d4869999dd3, slot: Some(20), callee: None },
+        LayoutWitness { len: 43, hash: 0xb3e8fb17ac04deee, position_hash: 0x22ea81f819c48048, slot: Some(0), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 382, &[
+        LayoutWitness { len: 111, hash: 0xfaa19cb3748eaa2e, position_hash: 0x6c13deee7ebc1542, slot: Some(20), callee: None },
+        LayoutWitness { len: 43, hash: 0xd3b96d85f466085b, position_hash: 0xb559b6d39ac177c3, slot: Some(0), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 399, &[
+        LayoutWitness { len: 127, hash: 0x52360b18b468266c, position_hash: 0x99a9fbbcbf6aedec, slot: Some(20), callee: None },
+        LayoutWitness { len: 87, hash: 0x1452bf8136eac515, position_hash: 0xbb24c74114f95798, slot: Some(0), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 45, &[
+        LayoutWitness { len: 110, hash: 0x438d8e68e00a0590, position_hash: 0xcda9df98f03059ca, slot: None, callee: None },
+        LayoutWitness { len: 52, hash: 0x2b36396e62fe5923, position_hash: 0x3a62150b380c780e, slot: Some(0), callee: None },
+        LayoutWitness { len: 215, hash: 0x5ffa3579aedcf43f, position_hash: 0x4725e7ea83f002b7, slot: None, callee: None },
+        LayoutWitness { len: 120, hash: 0xa1927b35f7f6ca90, position_hash: 0x2a51d074ccecf93f, slot: None, callee: None },
+        LayoutWitness { len: 197, hash: 0x26196617d2f860c6, position_hash: 0xc0240869ea8f1ab5, slot: Some(4), callee: None },
+        LayoutWitness { len: 859, hash: 0x10a17232570557eb, position_hash: 0xfe2a738e47a16230, slot: Some(7), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 258, &[
+        LayoutWitness { len: 626, hash: 0x716eb76372abc824, position_hash: 0xebc8bcad05572faa, slot: None, callee: None },
+        LayoutWitness { len: 544, hash: 0xb45d1cf7154c49f6, position_hash: 0xb99e0ddeb3ff6f6a, slot: None, callee: None },
+        LayoutWitness { len: 744, hash: 0xedcee562cf8ad417, position_hash: 0xee156f3004220ecd, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 257, &[
+        LayoutWitness { len: 626, hash: 0x716eb76372abc824, position_hash: 0x96200254ae9d8d00, slot: None, callee: None },
+        LayoutWitness { len: 544, hash: 0xb45d1cf7154c49f6, position_hash: 0x6c8db5a2ede01e4f, slot: None, callee: None },
+        LayoutWitness { len: 744, hash: 0xedcee562cf8ad417, position_hash: 0x5b66692ff4972a50, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 259, &[
+        LayoutWitness { len: 103, hash: 0x944785e5ebb05f05, position_hash: 0xd440d1c96d0e9e33, slot: None, callee: None },
+        LayoutWitness { len: 127, hash: 0x78faa3ebb32ff0bf, position_hash: 0x01195ea4b10db395, slot: None, callee: None },
+        LayoutWitness { len: 198, hash: 0xebcf218ca4413d0a, position_hash: 0x533f037b6ee824ea, slot: Some(0), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 353, &[
+        LayoutWitness { len: 163, hash: 0x25c50463baa75566, position_hash: 0x452cb2573ef7006a, slot: None, callee: None },
+        LayoutWitness { len: 67, hash: 0xfd19efb1d85c7e48, position_hash: 0x5a282b873fcf85da, slot: Some(4), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 352, &[
+        LayoutWitness { len: 163, hash: 0x25c50463baa75566, position_hash: 0x004c02b492c26321, slot: None, callee: None },
+        LayoutWitness { len: 110, hash: 0xb3c5aed8edf1c7d3, position_hash: 0xcca899c7cdc6b432, slot: Some(0), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 332, &[
+        LayoutWitness { len: 5976, hash: 0x021c38d0821b3615, position_hash: 0xf1a8b410470ca782, slot: None, callee: Some(LayoutCallee { call_end: 5647, len: 64, hash: 0x7023983910623baa }) },
+        LayoutWitness { len: 65, hash: 0xfc63254b9ad16f85, position_hash: 0x13d83f92b5be58b1, slot: Some(0), callee: None },
+        LayoutWitness { len: 1176, hash: 0xa8ed8144f1286ff0, position_hash: 0x77c6a3805a15d680, slot: Some(2), callee: None },
+        LayoutWitness { len: 1114, hash: 0xf07684e5500542be, position_hash: 0x82a07f294f2804bb, slot: Some(4), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 97, &[
+        LayoutWitness { len: 1811, hash: 0x56d49e3cb7485045, position_hash: 0x03ebed2dae2ff7b6, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 334, &[
+        LayoutWitness { len: 115, hash: 0xfe8795cc9f6ec1b5, position_hash: 0x73d169618368fc2a, slot: Some(0), callee: None },
+        LayoutWitness { len: 434, hash: 0x08719a2f30566ffa, position_hash: 0xdb6a929ee6576ca6, slot: None, callee: None },
+        LayoutWitness { len: 665, hash: 0x3917cd121ed8281b, position_hash: 0xc7a9c6167313da73, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 98, &[
+        LayoutWitness { len: 1811, hash: 0x56d49e3cb7485045, position_hash: 0x92b728f7f610201c, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 96, &[
+        LayoutWitness { len: 15, hash: 0x98e4add4b3021527, position_hash: 0x131f7e320220dbda, slot: None, callee: None },
+        LayoutWitness { len: 528, hash: 0xc558a1868a316908, position_hash: 0xc7d9e05f589be3af, slot: None, callee: None },
+        LayoutWitness { len: 558, hash: 0x89743f0de273a0d0, position_hash: 0xc65aa952786d00e3, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 130, &[
+        LayoutWitness { len: 178, hash: 0x0dbfd3edb9c935f3, position_hash: 0xf8c1edec3dd2af52, slot: None, callee: None },
+        LayoutWitness { len: 1014, hash: 0xe640453e2361a54e, position_hash: 0x8720baf80f13ef5a, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 388, &[
+        LayoutWitness { len: 594, hash: 0xf1e4ddd7ff679803, position_hash: 0x96d878b9fb6a25ff, slot: None, callee: None },
+        LayoutWitness { len: 428, hash: 0xae39129fd809b6f8, position_hash: 0x3efd14401c77384f, slot: None, callee: None },
+        LayoutWitness { len: 367, hash: 0x3ab6d2ba3e2a9567, position_hash: 0x068cce0b63435f5e, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 314, &[
+        LayoutWitness { len: 200, hash: 0xfb5f970bd2f1b49d, position_hash: 0xa12151e8f792f092, slot: Some(0), callee: None },
+        LayoutWitness { len: 851, hash: 0x02f0a52c9569104e, position_hash: 0x649933a885bad5dd, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 172, &[
+        LayoutWitness { len: 474, hash: 0xbdc09489245a4f7e, position_hash: 0x56b670a5af2f6599, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 171, &[
+        LayoutWitness { len: 446, hash: 0x2d7cdd5351f3e02f, position_hash: 0xa32cbb274544cc9f, slot: None, callee: None },
+        LayoutWitness { len: 474, hash: 0xbdc09489245a4f7e, position_hash: 0x60423dc92535dd20, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 343, &[
+        LayoutWitness { len: 145, hash: 0xf00cfe51aa7384b6, position_hash: 0x4ccd14b982af3a2c, slot: None, callee: None },
+        LayoutWitness { len: 454, hash: 0x9fa6bc25eeb6a914, position_hash: 0x185a6e05d390fc31, slot: Some(0), callee: None },
+        LayoutWitness { len: 52, hash: 0xeda9551db81fe8d1, position_hash: 0x5a3a64e0f71b571c, slot: Some(1), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 141, &[
+        LayoutWitness { len: 849, hash: 0x1a5701f440f97559, position_hash: 0x89a487cd94939d02, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 266, &[
+        LayoutWitness { len: 116, hash: 0x24e936c52a79bd44, position_hash: 0x21e4219f9270216d, slot: None, callee: None },
+        LayoutWitness { len: 272, hash: 0x2883a5bea380a43c, position_hash: 0xdd5098e1ea297094, slot: None, callee: None },
+        LayoutWitness { len: 145, hash: 0xec257da571487da7, position_hash: 0x8c6aa4b173ee999e, slot: Some(0), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 239, &[
+        LayoutWitness { len: 175, hash: 0x403db11c6ed73027, position_hash: 0x04089338ee62e36c, slot: None, callee: None },
+        LayoutWitness { len: 195, hash: 0xc8204b53b9eb9cc3, position_hash: 0x9e6071e360c9e330, slot: Some(1), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 217, &[
+        LayoutWitness { len: 287, hash: 0xca1b405f36293393, position_hash: 0x3f883abff51f45cd, slot: None, callee: None },
+        LayoutWitness { len: 341, hash: 0xb3ebbc05a8cbfeb3, position_hash: 0x74d660ed41f23bcb, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 216, &[
+        LayoutWitness { len: 287, hash: 0xca1b405f36293393, position_hash: 0x011dc5bef2aed31b, slot: None, callee: None },
+        LayoutWitness { len: 341, hash: 0xb3ebbc05a8cbfeb3, position_hash: 0x50c675411e699634, slot: Some(0), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 113, &[
+        LayoutWitness { len: 672, hash: 0xb7957bb3a0b1c534, position_hash: 0xcec441bc9cac9b19, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 51, &[
+        LayoutWitness { len: 453, hash: 0x5371fc5d664f0ca0, position_hash: 0xd3d59f521291a0f8, slot: None, callee: None },
+        LayoutWitness { len: 469, hash: 0xc1e753ae8a97921a, position_hash: 0x799f8ddba7b39c93, slot: None, callee: None },
+        LayoutWitness { len: 598, hash: 0x8024ec5b37dfb34b, position_hash: 0x320c6400725400dc, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 240, &[
+        LayoutWitness { len: 43, hash: 0xf9606cae90d9a27b, position_hash: 0xfa765c562c3e0486, slot: Some(0), callee: None },
+        LayoutWitness { len: 401, hash: 0xcf5d660bd2edbbce, position_hash: 0x60e8912fe552275f, slot: Some(4), callee: None },
+        LayoutWitness { len: 116, hash: 0xe4cb27a0b1ae0d6b, position_hash: 0xa37df1cbe0517755, slot: Some(2), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 29, &[
+        LayoutWitness { len: 167, hash: 0x7b19a37514faf983, position_hash: 0x65063d8c1875e848, slot: None, callee: None },
+        LayoutWitness { len: 275, hash: 0x31b99cc7ab4cc329, position_hash: 0xdf935c33069c08d1, slot: None, callee: None },
+        LayoutWitness { len: 400, hash: 0xa130b5f6edfaa00d, position_hash: 0x70406a4e0b2e0e94, slot: None, callee: None },
+        LayoutWitness { len: 440, hash: 0xc64c8160fdff4207, position_hash: 0x994fe99880f7bf62, slot: None, callee: None },
+        LayoutWitness { len: 56, hash: 0x69d2144653ee9d7c, position_hash: 0x261ea9cc4fa2e0ee, slot: Some(1), callee: None },
+        LayoutWitness { len: 73, hash: 0xd4581dae66660c89, position_hash: 0xb628b6cbee4d9168, slot: Some(3), callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 88, &[
+        LayoutWitness { len: 440, hash: 0xc64c8160fdff4207, position_hash: 0xbfa8b06c149bc755, slot: None, callee: None },
+        LayoutWitness { len: 200, hash: 0x82eb88eab37a18bc, position_hash: 0xf0d2d6cba1371944, slot: None, callee: None },
+        LayoutWitness { len: 798, hash: 0x341f7e91ee563ae2, position_hash: 0xd8e20cb03c325ef0, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 87, &[
+        LayoutWitness { len: 277, hash: 0x07a07e93630ae247, position_hash: 0x8e26bfe3c54dc750, slot: None, callee: None },
+        LayoutWitness { len: 668, hash: 0xa7603eff693d12fb, position_hash: 0xceaaa925a13d4b2b, slot: None, callee: None },
+        LayoutWitness { len: 240, hash: 0x3ce1004358887ab1, position_hash: 0x27313ba057de3b5f, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 349, &[
+        LayoutWitness { len: 523, hash: 0x770631c6e88074b4, position_hash: 0xd2ce70287bf3677b, slot: None, callee: None },
+        LayoutWitness { len: 540, hash: 0xae10a78d97876dc1, position_hash: 0x47c0fadf67c7a0a3, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 265, &[
+        LayoutWitness { len: 460, hash: 0x6f1446866f5900af, position_hash: 0x22b298cc60cc67ff, slot: None, callee: None },
+        LayoutWitness { len: 166, hash: 0x6e1e5a93d57b3fae, position_hash: 0x13d83ca22028c5f7, slot: Some(0), callee: None },
+        LayoutWitness { len: 378, hash: 0x9c673366bacd883b, position_hash: 0x12883e363ba9aa48, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 368, &[
+        LayoutWitness { len: 48, hash: 0x8839969734ddef6a, position_hash: 0x25ba6d4dcbf28c31, slot: None, callee: None },
+        LayoutWitness { len: 366, hash: 0x3417a544f41d3348, position_hash: 0x03081238bf577946, slot: None, callee: None },
+    ]),
+    (Some(&BUILD_1CA0), 140, &[
+        LayoutWitness { len: 849, hash: 0x1a5701f440f97559, position_hash: 0xc493fbcc4a90e748, slot: None, callee: None },
     ]),
 ];
 
@@ -3133,6 +3596,37 @@ pub(crate) static CODE_ALTERNATIVES: &[([u8; 32], &[CodeAlternative])] = &[
         CodeAlternative { len: 3817, head: 0x365a4f7d355c76f4, hash: 0xe2177c1a820b48fb, sites: &[(0x19c9a20, 3441), (0xc4a420, 0)] },
         CodeAlternative { len: 7827, head: 0xcced295e08ad24cf, hash: 0x631a0b024cd0fd89, sites: &[(0xe300e0, 0)] },
         CodeAlternative { len: 36, head: 0xe5127878cc4584db, hash: 0x5b62642f364e0982, sites: &[(0xbf8570, 0)] },
+    ]),
+    ([0x7c, 0x0b, 0xe4, 0xea, 0xbf, 0x7d, 0xff, 0x4b, 0x9f, 0x01, 0x96, 0x85, 0x05, 0x87, 0x32, 0x56, 0x68, 0xf3, 0x83, 0x18, 0x0a, 0xe2, 0x7a, 0x6d, 0x50, 0x62, 0x3c, 0xe3, 0x07, 0x68, 0x3e, 0xcf], &[
+        CodeAlternative { len: 1138, head: 0x0295f6a9adfef2a3, hash: 0xc6c14c38f47e2d8d, sites: &[(0x3606db, 349), (0x3606e5, 359)] },
+        CodeAlternative { len: 859, head: 0xecf12ae683db885b, hash: 0xd023abf117108eda, sites: &[(0x673bc0, 0)] },
+        CodeAlternative { len: 440, head: 0x36e9c97bba4c5353, hash: 0xc64c8160fdff4207, sites: &[(0x76de20, 0)] },
+        CodeAlternative { len: 277, head: 0x0600bdee9febb893, hash: 0x07a07e93630ae247, sites: &[(0x76dfd0, 0), (0x76e082, 235), (0x76e0b0, 167)] },
+        CodeAlternative { len: 1311, head: 0xe0c168e4953d294e, hash: 0xf9fd77da2a581c68, sites: &[(0x76fc80, 0), (0x76fe2e, 435)] },
+        CodeAlternative { len: 1392, head: 0x92cb18ab7cc8b702, hash: 0x8354e4f53048fc5e, sites: &[(0x7708c0, 0)] },
+        CodeAlternative { len: 477, head: 0x36e9c97bba4c5353, hash: 0x6db965ac11174a28, sites: &[(0x777e30, 0), (0x777f07, 215), (0x777f51, 289)] },
+        CodeAlternative { len: 138, head: 0xeb9601a9a479a690, hash: 0x951174114eefbf9c, sites: &[(0x77d9b7, 39)] },
+        CodeAlternative { len: 780, head: 0xe0c168e4953d294e, hash: 0xc2f0abd6e3d11d3a, sites: &[(0x77dab0, 0), (0x77dcd6, 550), (0x77dd79, 713)] },
+        CodeAlternative { len: 187, head: 0x1f3c52d4bd3efbd2, hash: 0x1ab6d52f46caa76c, sites: &[(0x77ddc0, 0), (0x77de4b, 139)] },
+        CodeAlternative { len: 32, head: 0x41c54acd22d1b304, hash: 0xe7ba3502f0495890, sites: &[(0x77ee10, 0)] },
+        CodeAlternative { len: 890, head: 0x9eb6397106b102c0, hash: 0x8a362f3c9dc5da5e, sites: &[(0x77eebf, 143), (0x77ef1a, 240), (0x77ef4b, 305), (0x77ef75, 347), (0x77efb9, 419), (0x77efe9, 483), (0x77f03f, 601), (0x77f079, 734), (0x77f0ed, 848)] },
+        CodeAlternative { len: 870, head: 0xf98a6b41b1d11e9f, hash: 0x9165a2841598806f, sites: &[(0x77f1bf, 105), (0x77f23a, 228), (0x77f295, 319), (0x77f2ca, 372), (0x77f305, 431), (0x77f344, 490), (0x77f371, 562), (0x77f3e9, 684), (0x77f3f9, 721)] },
+        CodeAlternative { len: 128, head: 0xe4976aa4fc1eeda7, hash: 0x5ae4e50070b17892, sites: &[(0x77f4b8, 52)] },
+        CodeAlternative { len: 55, head: 0x03d3454034b179c6, hash: 0x3f95f87058ed4738, sites: &[(0x77f542, 32)] },
+        CodeAlternative { len: 668, head: 0x0706dccaed75f4d2, hash: 0xa7603eff693d12fb, sites: &[(0x77f850, 0), (0x77fa2b, 534), (0x77fa7d, 450)] },
+        CodeAlternative { len: 1086, head: 0x365a4f7d355c76f4, hash: 0x350d436bb34bfa3f, sites: &[(0x780440, 0), (0x7805fe, 446), (0x78060e, 462), (0x7807df, 943)] },
+        CodeAlternative { len: 1182, head: 0xf6742fcc9e2913cd, hash: 0xe7bb4bc4a212b10a, sites: &[(0xc26060, 0)] },
+        CodeAlternative { len: 1509, head: 0x1a5b8f7ac219ef6b, hash: 0x559c2a680c64d0e3, sites: &[(0xc2d4e0, 0)] },
+        CodeAlternative { len: 3817, head: 0x365a4f7d355c76f4, hash: 0xf37b0eb64eadc74d, sites: &[(0x19c9a20, 3441), (0xc4a420, 0)] },
+        CodeAlternative { len: 17, head: 0x628b9bfbf3c255e3, hash: 0x882d094cb234cec0, sites: &[(0xd9dbf0, 0)] },
+        CodeAlternative { len: 93, head: 0x01598bc13ddad004, hash: 0x4cd033837f631e7b, sites: &[(0xd9e770, 0)] },
+        CodeAlternative { len: 683, head: 0xfecbafdb9f6d6c76, hash: 0x7089d1a8dc5dd038, sites: &[(0xda90b0, 0)] },
+        CodeAlternative { len: 7827, head: 0xcced295e08ad24cf, hash: 0xe8ceb11d97c2bbeb, sites: &[(0xe300e0, 0)] },
+        CodeAlternative { len: 3594, head: 0xfcf257d8bb2ad17b, hash: 0x5fa8cce185ad53fc, sites: &[(0x1008036, 3542)] },
+        CodeAlternative { len: 852, head: 0xb549621137f10733, hash: 0xe0c667c36ecc5202, sites: &[(0x100b5b0, 541)] },
+        CodeAlternative { len: 169, head: 0xbb2c2bf2b4c35603, hash: 0xc81e228ca18fa829, sites: &[(0x1163cd0, 0)] },
+        CodeAlternative { len: 18, head: 0x609d0930a6311496, hash: 0x7ed04ab422c4f910, sites: &[(0x14699e0, 0)] },
+        CodeAlternative { len: 36, head: 0xeecce75c17120fe2, hash: 0x66eb37a896419b21, sites: &[(0xbf8570, 0)] },
     ]),
 ];
 

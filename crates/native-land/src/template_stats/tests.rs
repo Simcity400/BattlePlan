@@ -125,6 +125,21 @@ fn equipment_without_a_usable_design_empties_its_sub_units_filled_stats_and_drop
 }
 
 #[test]
+fn strength_factor_applies_before_counting_battalions_without_moving_speed_or_cost() {
+    let mut infantry = design(&[(0x3d, 1_500_001)], &[(INFANTRY_EQUIPMENT, 100_000)], &[INFANTRY]);
+    infantry.stats.truncate(78);
+    let kit = stats(&[(0x3d, 200_000), (stat::MAXIMUM_SPEED, 400_000), (stat::BUILD_COST_IC, 50_000)]);
+    let equipped = |archetype| Some(Equipment { stats: &kit, archetype });
+    let old = division(&[line(&infantry, 2)], equipped, &DEFINES).unwrap();
+    assert_eq!(old.stats[0x3d], 3_000_002 + 6_400_004);
+    infantry.stats.push(5_000);
+    let updated = division(&[line(&infantry, 2)], equipped, &DEFINES).unwrap();
+    assert_eq!(updated.stats[0x3d], 3_150_002 + 6_720_004);
+    assert_eq!(updated.stats[stat::MAXIMUM_SPEED], old.stats[stat::MAXIMUM_SPEED]);
+    assert_eq!(updated.stats[stat::BUILD_COST_IC], old.stats[stat::BUILD_COST_IC]);
+}
+
+#[test]
 fn the_newest_type_then_upgrades_then_own_newest_design_is_picked() {
     let candidate = |id: u64, creator, depth, upgrade_rank| Candidate { variant: (id << 32) | 70, creator, depth, upgrade_rank, valid: true };
     let canonical = |tag: u32| tag;

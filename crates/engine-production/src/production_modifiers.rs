@@ -6,8 +6,8 @@ use engine_native::{
     cproduction_status::{equipment_line as line, self},
     cequipment_variant,
 };
-use engine_native_parts::cproduction_line;
-use engine_sites::Rva;
+use engine_native_parts::{cequipment_type as ty, cproduction_line};
+use engine_sites::{Rva, after_strength};
 
 pub use engine_executable::native_values::production_modifiers::KEYS;
 pub const BONUS_COUNT: usize = 7;
@@ -187,17 +187,16 @@ pub fn conversion_target(memory: &impl Memory, variant: usize) -> Result<bool, &
     let definition = usize::try_from(operand::<u64>(
         memory,
         variant,
-        cequipment_variant::DEFINITION,
+        after_strength(cequipment_variant::DEFINITION),
     )?)
     .ok()
     .filter(|&pointer| pointer != 0)
     .ok_or("conversion target equipment type null")?;
-    use engine_native_parts::cequipment_type::{CONVERSION_FAMILY, CONVERT_FROM_COUNT};
     Ok(
-        (operand::<u64>(memory, variant, cequipment_variant::PARENT)? != 0
-            || operand::<u8>(memory, definition, CONVERSION_FAMILY)? != 0)
+        (operand::<u64>(memory, variant, after_strength(cequipment_variant::PARENT))? != 0
+            || operand::<u8>(memory, definition, after_strength(ty::CONVERSION_FAMILY))? != 0)
             && operand::<i32>(memory, variant, cequipment_variant::ORIGIN_LINK)? <= 0
-            || operand::<i32>(memory, definition, CONVERT_FROM_COUNT)? != 0,
+            || operand::<i32>(memory, definition, after_strength(ty::CONVERT_FROM_COUNT))? != 0,
     )
 }
 
@@ -222,7 +221,6 @@ fn add(value: &mut usize, amount: usize) -> Result<(), &'static str> {
     Ok(())
 }
 fn normalized(mut flags: u64) -> u64 {
-    use engine_native_parts::cequipment_type as ty;
     if flags & ty::SHIP_MASK != 0 {
         if flags & ty::NORMALIZE_FIRST_SELECTOR != 0 {
             flags &= !ty::NORMALIZE_FIRST_CLEAR;
@@ -235,13 +233,23 @@ fn normalized(mut flags: u64) -> u64 {
     flags
 }
 
+fn category_flags(memory: &impl Memory, equipment: usize) -> Result<u64, &'static str> {
+    let primary_offset = after_strength(ty::PRIMARY_CATEGORY_FLAGS);
+    let mut primary = field::<u64>(memory, equipment, primary_offset)?;
+    if primary == 0 {
+        let parent = field::<u64>(memory, equipment, after_strength(ty::ARCHETYPE))? as usize;
+        primary = field(memory, parent, primary_offset)?;
+    }
+    let secondary = field::<u64>(memory, equipment, after_strength(ty::SECONDARY_CATEGORY_FLAGS))?;
+    Ok(normalized(primary | secondary))
+}
+
 fn naval(
     memory: &impl Memory,
     base: usize,
     mut pointer: usize,
     out: &mut BuffersBuffer<'_>,
 ) -> Result<bool, &'static str> {
-    use engine_native_parts::cequipment_type as ty;
     let mut depth = 0;
     loop {
         if pointer == 0 || out.archetypes[..depth].contains(&pointer) {
@@ -261,7 +269,7 @@ fn naval(
         };
         *slot = pointer;
         depth += 1;
-        let parent = field::<u64>(memory, pointer, ty::ARCHETYPE)?;
+        let parent = field::<u64>(memory, pointer, after_strength(ty::ARCHETYPE))?;
         let parent = usize::try_from(parent)
             .map_err(|_| "production modifier archetype pointer overflow")?;
         if parent == pointer {
@@ -272,14 +280,7 @@ fn naval(
     while depth > 0 {
         depth -= 1;
         let current = out.archetypes[depth];
-        let mut primary = field::<u64>(memory, current, ty::PRIMARY_CATEGORY_FLAGS)?;
-        if primary == 0 {
-            let parent = field::<u64>(memory, current, ty::ARCHETYPE)? as usize;
-            primary = field(memory, parent, ty::PRIMARY_CATEGORY_FLAGS)?;
-        }
-        let flags =
-            normalized(primary | field::<u64>(memory, current, ty::SECONDARY_CATEGORY_FLAGS)?);
-        if flags & ty::SHIP_MASK != 0 {
+        if category_flags(memory, current)? & ty::SHIP_MASK != 0 {
             return Ok(true);
         }
     }
@@ -523,47 +524,28 @@ fn capture_buffer(
             let variant_pointer = usize::try_from(variant_pointer)
                 .map_err(|_| "production modifier variant pointer overflow")?;
             let variant = engine_native_parts::equipment_variant_identity::identity(memory, base, variant_pointer)?;
-            let definition = field::<u64>(memory, variant_pointer, cequipment_variant::DEFINITION)?;
+            let definition = field::<u64>(
+                memory,
+                variant_pointer,
+                after_strength(cequipment_variant::DEFINITION),
+            )?;
             let definition = usize::try_from(definition)
                 .map_err(|_| "production modifier equipment type pointer overflow")?;
             let naval_efficiency = naval(memory, base, definition, out)?;
             let naval_output = field::<u64>(
                 memory,
                 variant_pointer,
-                cequipment_variant::CLASSIFIER_FLAGS,
-            )? & engine_native_parts::cequipment_type::SHIP_MASK
+                after_strength(cequipment_variant::CLASSIFIER_FLAGS),
+            )? & ty::SHIP_MASK
                 != 0;
             let conversion = field::<u8>(memory, pointer, line::CONVERSION)? != 0;
             let licensed =
                 field::<i32>(memory, variant_pointer, cequipment_variant::ORIGIN_LINK)? > 0;
             let mut conversion_output = conversion && conversion_target(memory, variant_pointer)?;
             if conversion_output
-                && field::<i32>(memory, definition, engine_native_parts::cequipment_type::SLOTS_COUNT)? != 0
+                && field::<i32>(memory, definition, ty::SLOTS_COUNT)? != 0
             {
-                let mut primary = field::<u64>(
-                    memory,
-                    definition,
-                    engine_native_parts::cequipment_type::PRIMARY_CATEGORY_FLAGS,
-                )?;
-                if primary == 0 {
-                    let parent =
-                        field::<u64>(memory, definition, engine_native_parts::cequipment_type::ARCHETYPE)?
-                            as usize;
-                    primary = field(
-                        memory,
-                        parent,
-                        engine_native_parts::cequipment_type::PRIMARY_CATEGORY_FLAGS,
-                    )?;
-                }
-                conversion_output = normalized(
-                    primary
-                        | field::<u64>(
-                            memory,
-                            definition,
-                            engine_native_parts::cequipment_type::SECONDARY_CATEGORY_FLAGS,
-                        )?,
-                ) & context.module_mask
-                    == 0;
+                conversion_output = category_flags(memory, definition)? & context.module_mask == 0;
             }
             let implementation = usize::try_from(field::<u64>(memory, vtable as usize, 0xd8)?)
                 .map_err(|_| "unreached production refit virtual implementation")?;

@@ -278,7 +278,7 @@ impl<'a> Pass<'a> {
                 generation,
                 &mut self.counts[1],
                 wing as u64,
-                || field::<u64>(memory, wing, RAID_REFERENCE).ok(),
+                || field::<u64>(memory, wing, engine_sites::after_strength(RAID_REFERENCE)).ok(),
             )
         };
         let raw = match raw {
@@ -424,11 +424,11 @@ fn pool_identity(
             return Ok((0, None));
         }
         let index_addr = pointer
-            .checked_add(definition::DATABASE_INDEX)
+            .checked_add(engine_sites::after_strength(definition::DATABASE_INDEX))
             .filter(|_| pointer != 0)
             .ok_or("air transport operand unreadable or address overflow")?;
         let flags_addr = pointer
-            .checked_add(definition::AIR_FLAGS)
+            .checked_add(engine_sites::after_strength(definition::AIR_FLAGS))
             .filter(|_| pointer != 0)
             .unwrap_or(0);
         let mut index_bytes = [0_u8; 4];

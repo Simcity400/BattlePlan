@@ -375,7 +375,7 @@ fn attacker(
     let override_country = field::<i32>(
         memory,
         wing,
-        cair_wing::COUNTRY_OVERRIDE,
+        engine_sites::after_strength(cair_wing::COUNTRY_OVERRIDE),
         "building damage wing country unreadable",
     )?;
     if override_country > 0 {

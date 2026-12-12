@@ -2,7 +2,7 @@
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    memory::{RecordField, RecordLayout, RecordSources},
+    memory::{PosternLayout, RecordField, RecordSources, postern_fields},
     read,
     read_slice,
     walk::Outcome,
@@ -394,8 +394,11 @@ const CLONE_FIELDS: [RecordField; 3] = [
     record_field(csub_unit_definition::ARCHETYPE_REQUIREMENTS_DATA, 24, 16),
 ];
 const CLONE_RECORD: usize = 40;
-const CLONE_LAYOUT: RecordLayout<'static> =
-    RecordLayout::new(&CLONE_FIELDS, CLONE_RECORD).expect("valid local subunit layout");
+const CLONE_LAYOUT: PosternLayout = PosternLayout::new(
+    &CLONE_FIELDS,
+    &postern_fields(CLONE_FIELDS, csub_unit_definition::MAXIMUM_SPEED),
+    CLONE_RECORD,
+);
 const CLONE_BATCH: usize = 64;
 const REQUIREMENT_SPAN: usize = 16;
 
@@ -709,7 +712,7 @@ fn read_country(
         }
         if memory.copy_records(
             RecordSources::Pointers(&pointers[..batch]),
-            &CLONE_LAYOUT,
+            CLONE_LAYOUT.current(),
             &mut records[..batch * CLONE_RECORD],
         ) < batch * CLONE_FIELDS.len()
         {

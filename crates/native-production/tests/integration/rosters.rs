@@ -52,7 +52,7 @@ fn identities() -> Identities {
     ids
 }
 
-struct SpriteDefs(Option<i32>);
+struct SpriteDefs(Option<i32>, usize);
 
 impl DefinitionSource for SpriteDefs {
     fn game_start(&self) -> Result<i32, String> {
@@ -99,8 +99,12 @@ impl DefinitionSource for SpriteDefs {
     }
 
     fn equipment_stat(&self, index: u32) -> Result<Option<EquipmentStat>, String> {
-        let keyword = if index == SHIP_SPEED { "naval_speed".to_owned() } else { format!("zq_stat_{index}") };
-        Ok((index < 78).then(|| EquipmentStat { keyword, label_key: format!("ZQ_STAT_{index}"), higher_is_better: index != 77 }))
+        let keyword = match index {
+            SHIP_SPEED => "naval_speed".to_owned(),
+            78 => "max_strength_factor".to_owned(),
+            _ => format!("zq_stat_{index}"),
+        };
+        Ok(((index as usize) < self.1).then(|| EquipmentStat { keyword, label_key: format!("ZQ_STAT_{index}"), higher_is_better: index != 77 }))
     }
 
     fn digest(&self, hash: &mut dataset::definitions::Hasher) {
@@ -124,10 +128,10 @@ fn names() -> Names {
 }
 
 fn campaign() -> Campaign {
-    campaign_of(false)
+    campaign_of(false, 78)
 }
 
-fn campaign_of(loaded: bool) -> Campaign {
+fn campaign_of(loaded: bool, stats: usize) -> Campaign {
     let tags = [TagNameRow { number: 0, tag: b"KQA".to_vec() }, TagNameRow { number: 1, tag: b"KQB".to_vec() }];
     let links = [CountryLinkRow { id: KQA, canonical_slot: 0 }, CountryLinkRow { id: KQB, canonical_slot: 1 }];
     let appearance = [CountryAppearanceRow { country: KQA, ..Default::default() }, CountryAppearanceRow { country: KQB, ..Default::default() }];
@@ -173,7 +177,7 @@ fn campaign_of(loaded: bool) -> Campaign {
                 icon_kind: 0,
                 icon: b"GFX_zq_carbine".to_vec(),
                 design: replay_data::rows::Recorded::Value(VariantDesignState {
-                    stat_cache: VariantStatsRow::cache_stats().map(|index| VariantStatEntry { index, value: i64::from(index) * 100_000 + 25_000 }).collect(),
+                    stat_cache: VariantStatsRow::cache_stats_for(stats).map(|index| VariantStatEntry { index, value: i64::from(index) * 100_000 + 25_000 }).collect(),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -210,7 +214,7 @@ fn campaign_of(loaded: bool) -> Campaign {
                 classifier_flags: dataset::variant_icons::CAPITAL_FLAG,
                 display_name: b"Zeqq Cruiser".to_vec(),
                 design: replay_data::rows::Recorded::Value(VariantDesignState {
-                    stat_cache: VariantStatsRow::cache_stats().map(|index| VariantStatEntry { index, value: if index == SHIP_SPEED { 3_150_000 } else { 0 } }).collect(),
+                    stat_cache: VariantStatsRow::cache_stats_for(stats).map(|index| VariantStatEntry { index, value: if index == SHIP_SPEED { 3_150_000 } else { 0 } }).collect(),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -351,13 +355,12 @@ fn campaign_of(loaded: bool) -> Campaign {
             snapshot(synthetic, TableId::ProductionLineOutput, &out_rows);
         }
     };
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs(None, stats)))), ..Facts::default() };
     if loaded {
         let recording = dataset::testing::recording_runs(&[(0, 3), (3, 3)], |synthetic, run, ordinal| write(synthetic, 3 * run + ordinal, run));
-        let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs(None)))), ..Facts::default() };
         return Campaign { recording, stretches: vec![(0, 0, 2), (1, 3, 5)], span: Span::new(0, 5).unwrap(), facts, witnessed: BTreeMap::new() };
     }
     let recording = recording(1, |synthetic, h| write(synthetic, h, 0));
-    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs(None)))), ..Facts::default() };
     Campaign { recording, stretches: vec![(0, 0, 6), (0, 24, 27)], span: Span::new(0, 27).unwrap(), facts, witnessed: BTreeMap::new() }
 }
 
@@ -434,8 +437,8 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     assert_eq!(cell(h0, &row_b, lines::EFFICIENCY.key), &Cell::Value(Value::known(Fixed::from(100))));
     assert_eq!(cell(h0, &row_b, lines::OUTPUT.key), &Cell::Value(Value::known(Fixed::new(350_000, 5).unwrap())));
     assert!(matches!(cell(h0, &row_b, lines::PRODUCED.key), Cell::Value(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::from(80) && reason.as_str().contains("Counted since")));
-    let base = campaign_of(false);
-    let started = Campaign { facts: Facts { definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs(Some(game_model::calendar::HOUR_EPOCH + 24 * 10))))), ..base.facts.clone() }, ..base };
+    let base = campaign_of(false, 78);
+    let started = Campaign { facts: Facts { definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs(Some(game_model::calendar::HOUR_EPOCH + 24 * 10), 78)))), ..base.facts.clone() }, ..base };
     assert_eq!(cell(&states(&started, &lines::DATASET)[&0], &row_b, lines::PRODUCED.key), &Cell::Value(Value::known(Fixed::from(80))), "a line counted since the game's first hour, NGame.START_DATE, was counted its whole life: nothing was made before the game began");
     assert!(matches!(cell(h0, &row_b, lines::MIO.key), Cell::Text(TextValue::NotApplicable(_))));
 
@@ -474,7 +477,7 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
 
 #[test]
 fn a_production_lines_output_carries_across_a_load() {
-    let by_hour = states(&campaign_of(true), &lines::DATASET);
+    let by_hour = states(&campaign_of(true, 78), &lines::DATASET);
     let row_a = format!("KQA#0/{LINE_A}");
     let row_b = format!("KQA#0/{LINE_B}");
     assert_eq!(cell(&by_hour[&2], &row_a, lines::PRODUCED.key), &Cell::Value(Value::known(Fixed::from(450))));
@@ -597,6 +600,11 @@ fn every_designs_stats_come_from_its_stat_cache_and_lanes_and_name_what_is_not_r
     let h6 = &by_hour[&(BASE_HOUR + 6)];
     assert_eq!(cell(h6, &format!("KQA#0/{CARBINE}/zq_stat_3"), design_stats::VALUE.key), &Cell::Value(Value::known(Fixed::from_i64(325_000, 5).unwrap())), "the stat cache stands without VariantStats");
     assert!(matches!(cell(h6, &format!("KQA#0/{CARBINE}/zq_stat_77"), design_stats::VALUE.key), Cell::Value(Value::NotRecorded(_))), "a lane is not recorded while VariantStats is not complete");
+
+    let extended = states(&campaign_of(false, 79), &design_stats::DATASET);
+    let updated = &extended[&BASE_HOUR];
+    assert_eq!(cell(updated, &format!("KQA#0/{CARBINE}/zq_stat_77"), design_stats::VALUE.key), carbine("zq_stat_77"));
+    assert_eq!(cell(updated, &format!("KQA#0/{CARBINE}/max_strength_factor"), design_stats::VALUE.key), &Cell::Value(Value::known(Fixed::from_i64(7_825_000, 5).unwrap())));
 }
 
 fn linked(model: &TableModel, key: &str) -> Option<(String, String)> {
@@ -700,6 +708,8 @@ fn stat_panels_carry_the_games_polarity_names_and_panels() {
     assert!(matches!(higher("division/manpower"), Cell::Value(Value::NotApplicable(_))), "a template stat the table does not hold has no direction, never a guessed one");
     assert_eq!(cell(h0, "equipment/zq_stat_77", dataset::stat_panels::NAME.key), &Cell::Text(TextValue::Known(Text::new("Zeqq Cost").unwrap())), "the game's trailing colon is trimmed");
     assert_eq!(cell(h0, "equipment/zq_stat_4", dataset::stat_panels::NAME.key), &Cell::Text(TextValue::Known(Text::new("ZQ_STAT_4").unwrap())), "an unlocalised stat shows its localisation key");
+    let extended = states(&campaign_of(false, 79), &dataset::stat_panels::DATASET);
+    assert_eq!(cell(&extended[&BASE_HOUR], "equipment/max_strength_factor", dataset::stat_panels::PERCENT.key), &Cell::Value(Value::known(Fixed::from(1))));
 }
 
 #[test]
@@ -762,7 +772,7 @@ fn a_lines_output_handed_the_parents_reading_of_the_load_hour_counts_it() {
         let output = ProductionLineOutputRow { line: LINE_A, ordinal: 0, country: KQA, variant: CARBINE, units, since_hour, observed_since_creation: run == 0, ended: false, exact: true, ..Default::default() };
         snapshot(synthetic, TableId::ProductionLineOutput, &[output]);
     });
-    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs(None)))), ..Facts::default() };
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs(None, 78)))), ..Facts::default() };
     let campaign = Campaign { recording, stretches: vec![(0, 0, 4), (1, 4, 9)], span: Span::new(0, 9).unwrap(), facts, witnessed: BTreeMap::new() };
     let instance = lines::DATASET.descriptor.instance(lines::DATASET.descriptor.defaults());
     let produced = |handed: i32| {

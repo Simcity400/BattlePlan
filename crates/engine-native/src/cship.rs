@@ -1,6 +1,8 @@
 pub mod modifier_sources;
 
-use engine_native_memory::{Memory, msvc_string::Descriptor, read, recent::Recent};
+use engine_native_memory::{
+    Memory, memory::{PosternLayout, postern_fields}, msvc_string::Descriptor, read, recent::Recent,
+};
 use engine_native_parts::cequipment_type;
 use crate::{
     cequipment_variant::{self, pool as cequipment_variant_pool},
@@ -8,7 +10,7 @@ use crate::{
     ctask_force,
     cunit,
 };
-use engine_sites::Rva;
+use engine_sites::{Rva, after_strength};
 
 mod air_capacity;
 mod naming;
@@ -42,6 +44,8 @@ pub const FALLBACK_SPRITE: usize = 0xe8;
 pub const FORMATION_FLAGS: usize = 0x628;
 pub const DEFINITION_VALID: usize = 0x90;
 pub const MAXIMUM_STRENGTH: usize = 0x308;
+pub const MAXIMUM_SPEED: usize =
+    SUBUNIT_DEFINITION + engine_native_parts::csub_unit_definition::MAXIMUM_SPEED;
 pub const BASE_ORGANISATION: usize = 0x300;
 pub const CARRIER_AIR_BASE: usize = 0x730;
 pub const ANTI_AIR_BASE: usize = 0x218;
@@ -75,7 +79,7 @@ fn name_member(
         return Err("ship cached name identity differs from reference");
     }
     pointer
-        .checked_add(NAME_MEMBER)
+        .checked_add(after_strength(NAME_MEMBER))
         .and_then(|address| read::<u64>(memory, address))
         .and_then(|address| usize::try_from(address).ok())
         .filter(|address| *address != 0)
@@ -289,9 +293,9 @@ fn read_model_observed_inner(
     let completed = memory.copy_scattered_prefetched(
         [
             pointer,
-            at(TASK_FORCE)?,
-            at(FORMATION_FLAGS)?,
-            at(MODEL_NUMBER)?,
+            at(after_strength(TASK_FORCE))?,
+            at(after_strength(FORMATION_FLAGS))?,
+            at(after_strength(MODEL_NUMBER))?,
         ],
         &mut [&mut identity, &mut parent, &mut flags, &mut model],
     );
@@ -364,7 +368,7 @@ fn read_model_observed_inner(
             [
                 selected,
                 selected_at(cequipment_variant::EQUIPMENT_TOKEN)?,
-                selected_at(cequipment_variant::DEFINITION)?,
+                selected_at(after_strength(cequipment_variant::DEFINITION))?,
             ],
             &mut [&mut identity, &mut token, &mut definition],
         ) != 3
@@ -446,7 +450,7 @@ pub fn read_model_subunit_index(
         return Err("ship subunit identity differs from census");
     }
     let index = pointer
-        .checked_add(SUBUNIT_INDEX)
+        .checked_add(after_strength(SUBUNIT_INDEX))
         .ok_or("ship subunit index address overflow")?;
     read(memory, index).ok_or("ship subunit index unreadable")
 }
@@ -458,7 +462,7 @@ fn read_model_counters(
     let addresses = [
         DEFINITION_VALID,
         MAXIMUM_STRENGTH,
-        CARRIER_AIR_BASE,
+        after_strength(CARRIER_AIR_BASE),
         ANTI_AIR_BASE,
     ]
     .map(|offset| pointer.checked_add(offset));
@@ -479,7 +483,7 @@ fn read_model_counters(
                 read(memory, at(DEFINITION_VALID)?)
                     .ok_or("ship definition-valid byte unreadable")?,
                 read(memory, at(MAXIMUM_STRENGTH)?).ok_or("ship maximum strength unreadable")?,
-                read(memory, at(CARRIER_AIR_BASE)?).ok_or("ship carrier air base unreadable")?,
+                read(memory, at(after_strength(CARRIER_AIR_BASE))?).ok_or("ship carrier air base unreadable")?,
                 read(memory, at(ANTI_AIR_BASE)?).ok_or("ship anti-air base unreadable")?,
             ))
         })();
@@ -563,11 +567,11 @@ fn transport_carrier_base(
 pub(crate) fn prefetch_row(pointer: usize) {
     for (offset, len) in [
         (0, 16),
-        (STRENGTH, 24),
+        (after_strength(STRENGTH), 24),
         (CATEGORY, 4),
         (SUNK_CONVOYS, 4),
         (CLASS_DATABASE_ID, 4),
-        (TASK_FORCE, 8),
+        (after_strength(TASK_FORCE), 8),
     ] {
         engine_native_memory::prefetch::span(pointer.wrapping_add(offset), len);
     }
@@ -614,8 +618,11 @@ pub(crate) const ROW_FIELDS: [engine_native_memory::memory::RecordField; 7] = {
     ]
 };
 pub(crate) const ROW_STRIDE: usize = 64;
-pub(crate) const ROW_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
-    engine_native_memory::memory::RecordLayout::new(&ROW_FIELDS, ROW_STRIDE).expect("valid ship row layout");
+pub(crate) const ROW_LAYOUT: PosternLayout = PosternLayout::new(
+    &ROW_FIELDS,
+    &postern_fields(ROW_FIELDS, MAXIMUM_SPEED),
+    ROW_STRIDE,
+);
 
 pub(crate) const ROW_EXTENDED_FIELDS: [engine_native_memory::memory::RecordField; 9] = {
     use engine_native_memory::memory::RecordField;
@@ -640,9 +647,11 @@ pub(crate) const ROW_EXTENDED_FIELDS: [engine_native_memory::memory::RecordField
     ]
 };
 pub(crate) const ROW_EXTENDED_STRIDE: usize = 80;
-pub(crate) const ROW_EXTENDED_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
-    engine_native_memory::memory::RecordLayout::new(&ROW_EXTENDED_FIELDS, ROW_EXTENDED_STRIDE)
-        .expect("valid extended ship row layout");
+pub(crate) const ROW_EXTENDED_LAYOUT: PosternLayout = PosternLayout::new(
+    &ROW_EXTENDED_FIELDS,
+    &postern_fields(ROW_EXTENDED_FIELDS, MAXIMUM_SPEED),
+    ROW_EXTENDED_STRIDE,
+);
 
 pub(crate) fn decode_row(
     record: &[u8],
@@ -690,11 +699,11 @@ pub(crate) fn read_row(
     let addresses = [
         0,
         HANDLE,
-        STRENGTH,
+        after_strength(STRENGTH),
         CATEGORY,
         SUNK_CONVOYS,
         CLASS_DATABASE_ID,
-        TASK_FORCE,
+        after_strength(TASK_FORCE),
     ]
     .map(|offset| pointer.checked_add(offset));
     let [
@@ -1611,7 +1620,7 @@ fn read_organisation_observation(
         }
     };
     auth(ship, VTABLE_RVA)?;
-    let task = ptr(ship, TASK_FORCE)?;
+    let task = ptr(ship, after_strength(TASK_FORCE))?;
     auth(task, ctask_force::VTABLE_RVA)?;
     let (game, country_id) = organisation_pair::<8, 4>(
         memory,
@@ -1655,8 +1664,8 @@ fn read_organisation_observation(
     } else {
         [0; 4]
     };
-    let own = organisation_modifier_observation(memory, base, add(ship, 0x750)?, definitions)?;
-    let experience = ptr(ship, 0x8f8)?;
+    let own = organisation_modifier_observation(memory, base, add(ship, after_strength(0x750))?, definitions)?;
+    let experience = ptr(ship, after_strength(0x8f8))?;
     let medals =
         organisation_modifier_observation(memory, base, add(experience, 0x1b0)?, definitions)?;
     let doctrine = match memo.last {
@@ -1753,7 +1762,7 @@ fn read_organisation_observation(
     };
     let mut subunit = None;
     let leader_values = if let Some(leader) = leader {
-        let selector = field(memory, ship, 0x60c)?;
+        let selector = field(memory, ship, after_strength(SUBUNIT_INDEX))?;
         subunit = Some(selector);
         match memo.leader_class.get(&(leader, selector)) {
             Some(value) => value,
@@ -1767,7 +1776,7 @@ fn read_organisation_observation(
     } else {
         [0; 4]
     };
-    let criticals = array(ship, 0x918, 16)?;
+    let criticals = array(ship, after_strength(0x918), 16)?;
     let critical = read_organisation_criticals(memory, base, criticals, definitions)?;
     let support = match memo.support {
         Some((memo_task, value)) if memo_task == task => value,

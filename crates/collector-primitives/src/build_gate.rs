@@ -10,18 +10,15 @@ use std::{
 };
 
 struct Build {
-    recognised: bool,
+    pinned: bool,
     warning: Option<String>,
 }
 
 static BUILD: OnceLock<Build> = OnceLock::new();
 static WITHHELD: Mutex<Vec<Withheld>> = Mutex::new(Vec::new());
 
-pub fn record(recognised: bool, warning: Option<String>) {
-    let _ = BUILD.set(Build {
-        recognised,
-        warning,
-    });
+pub fn record(pinned: bool, warning: Option<String>) {
+    let _ = BUILD.set(Build { pinned, warning });
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -36,7 +33,7 @@ impl Piece {
 
     pub fn verified(self) -> Verified<()> {
         match BUILD.get() {
-            Some(build) if build.recognised => Ok(()),
+            Some(build) if build.pinned => Ok(()),
             Some(_) => match engine_sites::located() {
                 Some(located) => located.layouts().map_err(|withheld| withheld.requires(self.name)),
                 None => Err(Withheld::new(
@@ -101,11 +98,26 @@ pub fn status() -> impl Serialize {
         fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
             let build = BUILD.get();
             let mut map = serializer.serialize_map(Some(3))?;
-            map.serialize_entry("recognised", &build.map(|build| build.recognised))?;
+            map.serialize_entry("recognised", &build.map(|build| build.warning.is_none()))?;
             map.serialize_entry("warning", &build.and_then(|build| build.warning.as_deref()))?;
             map.serialize_entry("withheld", &Withholding)?;
             map.end()
         }
     }
     Status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recognised_non_reference_build_still_needs_verified_layouts() {
+        record(false, None);
+        let bytes = collector_status::status::serialize(&status()).unwrap();
+        let status = String::from_utf8(bytes).unwrap();
+        assert!(status.contains(r#""recognised":true"#), "{status}");
+        assert!(status.contains(r#""warning":null"#), "{status}");
+        assert!(Piece::new("test").verified().is_err());
+    }
 }

@@ -368,7 +368,7 @@ impl Cache {
             &mut self.types,
             token,
             definition.archetype_pointer,
-            engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER,
+            engine_sites::after_strength(engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER),
         )?;
         engine_allocation::reserve(&mut keys, modules.len() + 1)
             .map_err(|_| "design context allocation failed")?;
@@ -1764,7 +1764,7 @@ fn seed_operands(cache: &mut Cache, parts: &mut [CountryPart], memory: &impl Mem
                         &mut seed.cache.types,
                         input.definition.identity.archetype_token,
                         input.definition.archetype_pointer,
-                        engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER,
+                        engine_sites::after_strength(engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER),
                     )?;
                     for module in &seed.modules[input.modules.clone()] {
                         seed_operand(
@@ -2434,6 +2434,20 @@ mod cold_seed_tests {
     #[test]
     fn cold_context_seed_parts_match_serial_for_uneven_and_fifteen_hundred_countries() {
         let bytes = bytes();
+        engine_sites::with_postern_1_20_2(|| {
+            let mut updated = bytes.clone();
+            let key = engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER;
+            updated.copy_within(key..key + 4, key + 8);
+            updated[key..key + 4].fill(0);
+            let memory = engine_native_memory::memory::SliceMemory { base: 0x1000, bytes: &updated };
+            let variants = variants(67);
+            for lanes in [1, 2] {
+                let (cache, result) = run(&memory, &variants, lanes);
+                result.unwrap();
+                assert_eq!(cache.types[&7], 777);
+                assert_eq!(cache.modules[&9], 778);
+            }
+        });
         let memory = engine_native_memory::memory::SliceMemory {
             base: 0x1000,
             bytes: &bytes,

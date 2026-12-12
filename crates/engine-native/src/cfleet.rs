@@ -296,7 +296,7 @@ impl ShipRun {
                 crew_token = (naming.quiet)();
                 let ext = memory.copy_records(
                     engine_native_memory::memory::RecordSources::Pointers(&self.pointers[..count]),
-                    &cship::ROW_EXTENDED_LAYOUT,
+                    cship::ROW_EXTENDED_LAYOUT.current(),
                     &mut self.records[..count * cship::ROW_EXTENDED_STRIDE],
                 ) / cship::ROW_EXTENDED_FIELDS.len();
                 crew_stable = crew_token.is_some() && (naming.quiet)() == crew_token;
@@ -306,14 +306,14 @@ impl ShipRun {
                 } else {
                     memory.copy_records(
                         engine_native_memory::memory::RecordSources::Pointers(&self.pointers[..count]),
-                        &cship::ROW_LAYOUT,
+                        cship::ROW_LAYOUT.current(),
                         &mut self.records[..count * cship::ROW_STRIDE],
                     ) / cship::ROW_FIELDS.len()
                 }
             } else {
                 memory.copy_records(
                     engine_native_memory::memory::RecordSources::Pointers(&self.pointers[..count]),
-                    &cship::ROW_LAYOUT,
+                    cship::ROW_LAYOUT.current(),
                     &mut self.records[..count * cship::ROW_STRIDE],
                 ) / cship::ROW_FIELDS.len()
             }

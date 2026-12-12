@@ -94,6 +94,20 @@ fn only_clones_that_differ_from_their_global_definition_are_rows() {
         }]
     );
     assert_eq!((walk.required_rows, walk.required_requirements), (1, 1));
+    engine_sites::with_postern_1_20_2(|| {
+        let mut expanded = fixture();
+        for definition in [0x4000, 0x5000, 0x6000] {
+            let inserted = definition + csub_unit_definition::MAXIMUM_SPEED;
+            expanded.0.copy_within(inserted..definition + csub_unit_definition::DESIGN_SPAN, inserted + 8);
+            expanded.word(inserted, 333);
+        }
+        let mut actual = Vec::new();
+        let mut required = Vec::new();
+        let read = walk_local_subunits(&expanded, 0, 0x1000, &mut actual, &mut required);
+        assert_eq!(read, walk);
+        assert_eq!(&actual[..1], &rows[..1]);
+        assert_eq!(&required[..1], &requirements[..1]);
+    });
 }
 
 #[test]

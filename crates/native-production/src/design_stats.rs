@@ -40,7 +40,6 @@ const LEXICAL: usize = FIRST + 1;
 const EXTRA: usize = FIRST + designs::INPUTS.len();
 const STATS: usize = EXTRA + 1;
 
-const STAT_COUNT: usize = VariantStatsRow::LANE_STATS.len() + VariantStatsRow::CACHE_STAT_COUNT;
 const BUILD_COST: u32 = VariantStatsRow::LANE_STATS[VariantStatsRow::BUILD_COST_IC];
 const DESIGN_FIELDS: [&str; 1] = ["design"];
 const LANE_FIELDS: [&str; 10] = ["values[0]", "values[1]", "values[2]", "values[3]", "values[4]", "values[5]", "values[6]", "values[7]", "values[8]", "values[9]"];
@@ -96,8 +95,8 @@ struct StatName {
 }
 
 fn stat_names(names: &Names, definitions: &Definitions) -> Vec<StatName> {
-    (0..STAT_COUNT as u32)
-        .map(|index| match definitions.equipment_stat(index) {
+    definitions.equipment_stats()
+        .map(|stat| match stat {
             Ok(Some(stat)) => {
                 let label = match names.get(&stat.label_key) {
                     Ok(Some(text)) => known_text(&text),
@@ -172,7 +171,7 @@ impl DesignStats {
         variant: u64,
         cache_stats: &[u32],
         missing: &Missing,
-        out: &mut [Value; STAT_COUNT],
+        out: &mut [Value],
     ) {
         let key = u128::from(variant);
         let lanes = if stats.complete() { Ok(stats.find(key)) } else { Err(stats.refusal()) };
@@ -206,7 +205,7 @@ impl DesignStats {
         }
         for entry in cache.into_iter().flatten() {
             let idx = entry.index as usize;
-            if idx < STAT_COUNT && !VariantStatsRow::LANE_STATS.contains(&entry.index) {
+            if idx < out.len() && !VariantStatsRow::LANE_STATS.contains(&entry.index) {
                 out[idx] = fixed_with(entry.value, &missing.too_large);
             }
         }
@@ -230,7 +229,7 @@ impl DesignStats {
                 (Cell::Text(name.label.clone()), Cell::Text(name.keyword.clone()), spelled)
             })
             .collect();
-        let cache_stats: Vec<u32> = VariantStatsRow::cache_stats().collect();
+        let cache_stats: Vec<u32> = VariantStatsRow::cache_stats_for(stat_cells.len()).collect();
         let missing = Missing {
             withheld: Value::NotRecorded(reason(WITHHELD)),
             no_stats_row: Value::NotRecorded(reason(NO_STATS_ROW)),
@@ -261,9 +260,9 @@ impl DesignStats {
             ordered.push((country_slot, variant, slot_row));
         }
         ordered.sort_unstable_by_key(|&(country_slot, variant, _)| (country_slot, variant));
-        let mut vals: [Value; STAT_COUNT] = std::array::from_fn(|_| Value::Zero);
+        let mut vals = vec![Value::Zero; stat_cells.len()];
         self.shown.clear();
-        let mut rows: Vec<((u32, u64, u32), RowKey, Vec<Cell>)> = Vec::with_capacity(ordered.len() * STAT_COUNT);
+        let mut rows: Vec<((u32, u64, u32), RowKey, Vec<Cell>)> = Vec::with_capacity(ordered.len() * stat_cells.len());
         for (country_slot, variant, slot_row) in ordered {
             let Some(country) = holders.country(country_slot) else { continue };
             let design_name = Cell::Text(self.designs.design_name(at, holders, variant));
@@ -274,25 +273,18 @@ impl DesignStats {
                 .clone();
             let prefix = format!("{}/{variant}/", country.key.as_str());
             self.fill_values(&extra, &stats, variant, &cache_stats, &missing, &mut vals);
-            for (stat_idx, val) in vals.iter_mut().enumerate() {
+            for (stat_idx, (val, (label, keyword, spelled))) in vals.iter_mut().zip(&stat_cells).enumerate() {
                 let stat = stat_idx as u32;
                 let raw = std::mem::replace(val, Value::Zero);
                 let value = match raw {
                     Value::Zero if stat != BUILD_COST => unlisted.clone(),
                     other => other,
                 };
-                if let Some((label, keyword, spelled)) = stat_cells.get(stat_idx) {
-                    let mut key_buf = String::with_capacity(prefix.len() + spelled.len());
-                    key_buf.push_str(&prefix);
-                    key_buf.push_str(spelled);
-                    let cells = vec![design_name.clone(), equipment.clone(), label.clone(), keyword.clone(), Cell::Value(value)];
-                    rows.push(((country_slot, variant, stat), RowKey::new(key_buf), cells));
-                } else {
-                    let why = reason("This stat is not one the recording names");
-                    let row_key = RowKey::new(format!("{prefix}{stat}"));
-                    let cells = vec![design_name.clone(), equipment.clone(), Cell::Text(TextValue::NotRecorded(why.clone())), Cell::Text(TextValue::NotRecorded(why)), Cell::Value(value)];
-                    rows.push(((country_slot, variant, stat), row_key, cells));
-                }
+                let mut key_buf = String::with_capacity(prefix.len() + spelled.len());
+                key_buf.push_str(&prefix);
+                key_buf.push_str(spelled);
+                let cells = vec![design_name.clone(), equipment.clone(), label.clone(), keyword.clone(), Cell::Value(value)];
+                rows.push(((country_slot, variant, stat), RowKey::new(key_buf), cells));
             }
         }
         self.shown.set_sorted(rows);

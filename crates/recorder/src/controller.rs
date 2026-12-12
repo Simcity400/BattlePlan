@@ -185,7 +185,7 @@ pub fn resolve_user_directory() -> Result<PathBuf, String> {
     crate::directories::resolve_user_directory()
 }
 
-const PROBE_WITHHELD: &str = "the loaded campaign is withheld on this unrecognised game build";
+const PROBE_WITHHELD: &str = "the loaded campaign is withheld";
 
 pub fn probe_withheld(error: &str) -> bool {
     error.starts_with(PROBE_WITHHELD)

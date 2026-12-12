@@ -1,5 +1,4 @@
 
-use collector_certificates::dirty_set;
 use collector_certificates::watch_registry;
 use collector_hooks::hook;
 use collector_memory::read_accounting;

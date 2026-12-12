@@ -989,6 +989,20 @@ fn production_rest_split_copy_stages_line_maximums_defines_and_efficiencies() {
         (line.max_factories, line.efficiency_raw),
         (150, (40..52).sum::<i64>() * 32_768 / 12)
     );
+    engine_sites::with_postern_1_20_2(|| {
+        let mut updated = bytes.clone();
+        for (object, insert, end) in [
+            (kit::VARIANT, cequipment_variant::MAXIMUM_SPEED_STAT, 0x500),
+            (kit::EQUIPMENT_TYPE, engine_native_parts::cequipment_type::STATS_BASE + 62 * 8, 0x628),
+        ] {
+            let start = at(object + insert);
+            updated.copy_within(start..at(object + end), start + 8);
+            updated[start..start + 8].fill(0);
+        }
+        let (outcome, line) = row(&updated);
+        assert_eq!(outcome, Outcome::Rows { len: 1 });
+        assert_eq!(line.max_factories, 150);
+    });
     let flag = at(kit::EQUIPMENT_TYPE + engine_native_parts::cequipment_type::MAX_MIL_FACTORIES + 4);
     bytes[flag] = 0;
     let (_, line) = row(&bytes);

@@ -510,6 +510,18 @@ impl StatComponents {
         index: usize,
         value: i64,
     ) -> Result<(), &'static str> {
+        if index == STAT_COUNT
+            && engine_executable::executable_tables::current()
+                .and_then(|tables| tables.auxiliary.as_ref().ok())
+                .and_then(|auxiliary| auxiliary.stat_metadata.as_ref().ok())
+                .is_some_and(|metadata| metadata.len() > index)
+        {
+            return if value == 0 {
+                Ok(())
+            } else {
+                Err("max_strength_factor is valid only on sub-unit bonuses")
+            };
+        }
         let target = self
             .values
             .get_mut(index)

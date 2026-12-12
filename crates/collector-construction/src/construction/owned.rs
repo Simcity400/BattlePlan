@@ -1200,13 +1200,17 @@ fn copy_garrison_equipment(
             continue;
         };
         let equipment = c_pool_u64(log, at) as usize;
-        for (offset, len) in [(0, 8), (ty::TOKEN, 4), (ty::BUILD_COST_IC, 8)] {
+        for (offset, len) in [
+            (0, 8),
+            (ty::TOKEN, 4),
+            (engine_sites::after_strength(ty::BUILD_COST_IC), 8),
+        ] {
             let _ = cspan(log, memory, equipment.checked_add(offset), len, M_C_OCC);
         }
         if let Some(at) = cspan(
             log,
             memory,
-            equipment.checked_add(ty::ARCHETYPE),
+            equipment.checked_add(engine_sites::after_strength(ty::ARCHETYPE)),
             8,
             M_C_OCC,
         ) {
@@ -1215,7 +1219,7 @@ fn copy_garrison_equipment(
                 (0, 8),
                 (ty::TOKEN, 4),
                 (ty::ACTIVE, 1),
-                (ty::ARCHETYPE_ID, 4),
+                (engine_sites::after_strength(ty::ARCHETYPE_ID), 4),
             ] {
                 let _ = cspan(log, memory, archetype.checked_add(offset), len, M_C_OCC);
             }
@@ -1256,7 +1260,7 @@ fn copy_garrison_equipment(
             let _ = cspan(
                 log,
                 memory,
-                archetype.checked_add(ty::ARCHETYPE_ID),
+                archetype.checked_add(engine_sites::after_strength(ty::ARCHETYPE_ID)),
                 4,
                 M_C_OCC,
             );

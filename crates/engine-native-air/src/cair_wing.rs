@@ -10,11 +10,13 @@ use engine_native_memory::{
     Memory,
     cpdx_array::Array,
     memory::{
+        PosternLayout,
         RecordField,
         RecordLayout,
         RecordSources,
         packed_fields,
         packed_stride,
+        postern_fields,
     },
     msvc_string,
     read,
@@ -23,7 +25,7 @@ use engine_native_memory::{
 use crate::{air_mission, cstrategic_air, cstrategic_air_manager};
 use engine_native_parts::{cair_wing_pool, creference_registry, cstrategic_region};
 use engine_native::{ccountry, cgame_state, corders_group};
-use engine_sites::Rva;
+use engine_sites::{Rva, after_strength};
 
 pub mod fuel_inputs;
 pub mod replacement;
@@ -50,6 +52,7 @@ pub const ELIGIBILITY_LIMIT: usize = 0x64;
 pub const ELIGIBILITY_VETO: usize = 0x79;
 pub const ACE_REFERENCE: usize = 0x2e8;
 pub const BASE_RANGE: usize = 0x500;
+pub const MAXIMUM_SPEED: usize = 0x580;
 pub const BASE_FUEL: usize = 0x5b8;
 pub const COUNTRY_OVERRIDE: usize = 0x9c4;
 pub const EXILE_COUNTRY: usize = 0x9c8;
@@ -61,6 +64,10 @@ pub const DEFAULT_STATS: usize = 0x390;
 pub const MISSION_STATS: usize = 0x968;
 pub const MISSION_STAT_INDEXES: usize = 0x18;
 pub const MISSION_STAT_STRIDE: usize = 0x270;
+
+pub fn mission_stat_stride() -> usize {
+    engine_sites::stat_count() * size_of::<i64>()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScoreLeaf {
@@ -113,7 +120,7 @@ pub fn mission_stat_index(
     if !mission.is_power_of_two() {
         return Err(MissionStatError::MultipleMissionBits);
     }
-    wing.checked_add(MISSION_STATS + MISSION_STAT_INDEXES)
+    wing.checked_add(after_strength(MISSION_STATS) + MISSION_STAT_INDEXES)
         .and_then(|at| at.checked_add(mission.trailing_zeros() as usize))
         .and_then(|at| read(memory, at))
         .ok_or(MissionStatError::IndexUnreadable)
@@ -130,12 +137,12 @@ pub fn mission_stat_record(
             .ok_or(MissionStatError::AddressOverflow);
     }
     let roster = wing
-        .checked_add(MISSION_STATS)
-        .and_then(|at| Array::read(memory, at, MISSION_STAT_STRIDE))
+        .checked_add(after_strength(MISSION_STATS))
+        .and_then(|at| Array::read(memory, at, mission_stat_stride()))
         .ok_or(MissionStatError::HeaderInvalid)?;
     let index = u32::try_from(index).map_err(|_| MissionStatError::IndexNegative)?;
     roster
-        .element(index, MISSION_STAT_STRIDE)
+        .element(index, mission_stat_stride())
         .ok_or(MissionStatError::IndexOutsideArray)
 }
 
@@ -255,7 +262,7 @@ pub fn queue_name_growing(
     pending: &mut Vec<PendingHeapName>,
 ) -> Result<(usize, usize), NameFailure> {
     use crate::raid_tooltip_operands::{NameReadError, StoredString};
-    let at = pointer.checked_add(NAME).ok_or(NameFailure::Overflow)?;
+    let at = pointer.checked_add(after_strength(NAME)).ok_or(NameFailure::Overflow)?;
     let name = match header {
         Some(header) => StoredString::from_whole_header(memory, at, header),
         None => StoredString::read_whole(memory, at),
@@ -419,7 +426,7 @@ fn capture_name(
     required: &mut usize,
 ) -> Result<(usize, usize), NameFailure> {
     use crate::raid_tooltip_operands::StoredString;
-    let at = pointer.checked_add(NAME).ok_or(NameFailure::Overflow)?;
+    let at = pointer.checked_add(after_strength(NAME)).ok_or(NameFailure::Overflow)?;
     let name = match header {
         Some(header) => StoredString::from_whole_header(memory, at, header),
         None => StoredString::read_whole(memory, at),
@@ -450,7 +457,7 @@ pub fn name_demand(memory: &impl Memory, base: usize, state: usize) -> Result<us
                 required = (|| {
                     use crate::raid_tooltip_operands::{NameReadError, StoredString};
                     let at = pointer
-                        .checked_add(NAME)
+                        .checked_add(after_strength(NAME))
                         .ok_or("air wing name address overflow")?;
                     let name = match admitted.name_header {
                         Some(header) => StoredString::from_whole_header(memory, at, header),
@@ -901,17 +908,18 @@ const ROW_SCORE_SPANS: [(usize, usize); 17] = [
 ];
 const ROW_FIELDS: [RecordField; 17] = packed_fields(ROW_SPANS);
 const ROW_STRIDE: usize = packed_stride(ROW_SPANS);
-const ROW_LAYOUT: RecordLayout<'static> = match RecordLayout::new(&ROW_FIELDS, ROW_STRIDE) {
-    Some(layout) => layout,
-    None => panic!("air wing row layout"),
-};
+const ROW_LAYOUT: PosternLayout = PosternLayout::new(
+    &ROW_FIELDS,
+    &postern_fields(ROW_FIELDS, MAXIMUM_SPEED),
+    ROW_STRIDE,
+);
 const ROW_SCORE_FIELDS: [RecordField; 17] = packed_fields(ROW_SCORE_SPANS);
 const ROW_SCORE_STRIDE: usize = packed_stride(ROW_SCORE_SPANS);
-const ROW_SCORE_LAYOUT: RecordLayout<'static> =
-    match RecordLayout::new(&ROW_SCORE_FIELDS, ROW_SCORE_STRIDE) {
-        Some(layout) => layout,
-        None => panic!("air wing score row layout"),
-    };
+const ROW_SCORE_LAYOUT: PosternLayout = PosternLayout::new(
+    &ROW_SCORE_FIELDS,
+    &postern_fields(ROW_SCORE_FIELDS, MAXIMUM_SPEED),
+    ROW_SCORE_STRIDE,
+);
 const POOL_SPANS: [(usize, usize); 1] = [(0, cair_wing_pool::SIZE)];
 const POOL_FIELDS: [RecordField; 1] = packed_fields(POOL_SPANS);
 const POOL_LAYOUT: RecordLayout<'static> = match RecordLayout::new(&POOL_FIELDS, cair_wing_pool::SIZE)
@@ -1130,9 +1138,9 @@ fn walk_projected(
                         let wanted = wings - queued;
                         let with_score = score.is_some();
                         let (layout, fields_len, stride) = if with_score {
-                            (&ROW_SCORE_LAYOUT, ROW_SCORE_FIELDS.len(), ROW_SCORE_STRIDE)
+                            (ROW_SCORE_LAYOUT.current(), ROW_SCORE_FIELDS.len(), ROW_SCORE_STRIDE)
                         } else {
-                            (&ROW_LAYOUT, ROW_FIELDS.len(), ROW_STRIDE)
+                            (ROW_LAYOUT.current(), ROW_FIELDS.len(), ROW_STRIDE)
                         };
                         let completed = memory.copy_records(
                             RecordSources::Pointers(&pointers[queued..wings]),
@@ -1666,8 +1674,8 @@ fn hint_wing(memory: &impl Memory, wing: usize) {
         (0, MISSION + air_mission::REGION + 8),
         (ACE_REFERENCE, 8),
         (BASE_RANGE, 8),
-        (BASE_FUEL, 8),
-        (NAME, replacement::SETTING + 1 - NAME),
+        (after_strength(BASE_FUEL), 8),
+        (after_strength(NAME), replacement::SETTING + 1 - NAME),
     ] {
         memory.prefetch(wing.wrapping_add(offset), len);
     }
@@ -1890,10 +1898,10 @@ impl<M: Memory> Reader<'_, M> {
                 MISSION + air_mission::ACTIVE,
                 ELIGIBILITY_VETO,
                 ELIGIBILITY_COUNTER,
-                COUNTRY_OVERRIDE,
+                after_strength(COUNTRY_OVERRIDE),
                 BASE_RANGE,
                 ACE_REFERENCE,
-                ATTACHED_ORDERS_GROUP,
+                after_strength(ATTACHED_ORDERS_GROUP),
             ]
             .map(|offset| pointer.checked_add(offset).unwrap_or(0)),
             &mut [
@@ -2080,13 +2088,13 @@ impl<M: Memory> Reader<'_, M> {
                 .then(|| match strategic_bombing {
                     Some((-1, _, default)) => Ok(default),
                     Some((index, raw_header, _)) => {
-                        let header = Array::from_header(raw_header, 0x270)
+                        let header = Array::from_header(raw_header, mission_stat_stride())
                             .ok_or("strategic bombing mission-stat vector invalid")?;
                         if index < 0 || index as u32 >= header.count {
                             return Err("strategic bombing mission index outside vector");
                         }
                         let at = header
-                            .element(index as u32, 0x270)
+                            .element(index as u32, mission_stat_stride())
                             .and_then(|at| at.checked_add(0x32 * 8))
                             .ok_or("strategic bombing selected stat address overflow")?;
                         read(self.memory, at).ok_or("strategic bombing selected stat unreadable")
@@ -2100,7 +2108,7 @@ impl<M: Memory> Reader<'_, M> {
 
 pub fn strategic_bombing_stat(memory: &impl Memory, wing: usize) -> Result<i64, &'static str> {
     let collection = wing
-        .checked_add(0x968)
+        .checked_add(after_strength(MISSION_STATS))
         .ok_or("strategic bombing stat address overflow")?;
     let index: i8 = collection
         .checked_add(0x18 + 3)
@@ -2109,13 +2117,13 @@ pub fn strategic_bombing_stat(memory: &impl Memory, wing: usize) -> Result<i64, 
     let at = if index == -1 {
         wing.checked_add(0x390 + 0x32 * 8)
     } else {
-        let header = Array::read(memory, collection, 0x270)
+        let header = Array::read(memory, collection, mission_stat_stride())
             .ok_or("strategic bombing mission-stat vector invalid")?;
         if index < 0 || index as u32 >= header.count {
             return Err("strategic bombing mission index outside vector");
         }
         header
-            .element(index as u32, 0x270)
+            .element(index as u32, mission_stat_stride())
             .and_then(|at| at.checked_add(0x32 * 8))
     }
     .ok_or("strategic bombing selected stat address overflow")?;

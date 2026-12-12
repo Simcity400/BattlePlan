@@ -34,7 +34,7 @@ use std::{
 mod demand;
 pub use demand::{Demand, demand};
 
-const NAVAL_WEIGHT: usize = 0x2b8;
+const NAVAL_WEIGHT: usize = csub_unit_definition::TRANSPORT_WEIGHT;
 const PARADROP_ELIGIBLE: usize = 0x5b5;
 
 pub const STAT_REFUSALS: [&str; 5] = [
@@ -1271,7 +1271,7 @@ impl<M: Memory> UnitMemory<'_, M> {
             {
                 return Err(STAT_REFUSALS[2]);
             }
-            field(self, pointer, offset).map_err(|_| match offset {
+            field(self, pointer, engine_sites::after_strength(offset)).map_err(|_| match offset {
                 NAVAL_WEIGHT => STAT_REFUSALS[3],
                 PARADROP_ELIGIBLE => STAT_REFUSALS[4],
                 _ => unreachable!("execution stat leaf"),

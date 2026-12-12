@@ -1934,6 +1934,16 @@ fn variant_design_oracle_compares_saved_state_and_reference_admission_without_wa
         };
         let design = rows[0].design.require_mut("design").unwrap();
         design.can_upgrade_modules = 1;
+        design.stat_cache.push(replay_data::rows::VariantStatEntry { index: 78, value: 0 });
+        let mut report = Report::default();
+        compare_variants(&frame, &saved, &links, &tokens, &mut report).unwrap();
+        assert!(report.differences.is_empty(), "{:?}", report.differences);
+        let TableView::Complete(TableRows::VariantDefinitions(rows)) =
+            &mut *frame.tables[TableId::VariantDefinitions.index()]
+        else {
+            unreachable!()
+        };
+        let design = rows[0].design.require_mut("design").unwrap();
         design.stat_cache.clear();
         let mut report = Report::default();
         compare_variants(&frame, &saved, &links, &tokens, &mut report).unwrap();

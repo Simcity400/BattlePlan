@@ -83,7 +83,7 @@ impl Store {
         if self.current.len() == self.current.capacity() {
             return None;
         }
-        let receiver = pointer.checked_add(cship::MODULE_PREDICATE)?;
+        let receiver = pointer.checked_add(engine_sites::after_strength(cship::MODULE_PREDICATE))?;
         let certificate = sequence(receiver)?;
         let held = self
             .previous

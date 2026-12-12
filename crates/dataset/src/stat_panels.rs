@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use game_base::designer_panels::{DIVISION, Panel, division_percent, equipment_panel, percent};
-use replay_data::rows::VariantStatsRow;
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, Text, TextValue, Value};
 
@@ -39,7 +38,6 @@ pub static STAT_PANELS: Descriptor = Descriptor {
 
 pub static DATASET: Dataset = Dataset { descriptor: &STAT_PANELS, inputs: &[], stored: Stored::Chain, seed: Seed::HourBefore, series: false, open: |_, facts| Box::new(StatPanels::new(facts)) };
 
-const STAT_COUNT: u32 = (VariantStatsRow::LANE_STATS.len() + VariantStatsRow::CACHE_STAT_COUNT) as u32;
 const PANEL_SPAN: i64 = 100_000;
 const NO_DIRECTION: &str = "The game's designers give this stat no better direction";
 
@@ -78,7 +76,7 @@ impl StatPanels {
     }
 
     fn table(&self) -> Result<Vec<EquipmentStat>, String> {
-        (0..STAT_COUNT).map(|index| self.definitions.equipment_stat(index)?.ok_or_else(|| "This stat is not one the recording names".to_owned())).collect()
+        self.definitions.equipment_stats().map(|stat| stat?.ok_or_else(|| "This stat is not one the recording names".to_owned())).collect()
     }
 
     fn fill(&mut self) -> Result<(), String> {

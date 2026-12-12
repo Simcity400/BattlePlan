@@ -5,7 +5,7 @@ use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Scripted, Shape, Shown, State};
-use replay_data::rows::{Recorded, TableId, VariantDesignState, VariantStatsRow};
+use replay_data::rows::{Recorded, TableId, VariantDesignState};
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::format::{NumberFormat, Percent};
 use widget_data::{Fixed, Format, TextValue, Value};
@@ -207,9 +207,9 @@ impl EquipmentDesigns {
         let definitions = &self.definitions;
         self.ship_speed
             .get_or_insert_with(|| {
-                (0..(VariantStatsRow::LANE_STATS.len() + VariantStatsRow::CACHE_STAT_COUNT) as u32)
-                    .find_map(|index| match definitions.equipment_stat(index) {
-                        Ok(Some(stat)) if stat.keyword == SHIP_SPEED => Some(Ok(index)),
+                definitions.equipment_stats().enumerate()
+                    .find_map(|(index, stat)| match stat {
+                        Ok(Some(stat)) if stat.keyword == SHIP_SPEED => Some(Ok(index as u32)),
                         Ok(_) => None,
                         Err(why) => Some(Err(why)),
                     })

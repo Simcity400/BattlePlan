@@ -182,29 +182,37 @@ function Assert-RecordingInspection([string]$Text) {
     if ($Text -notmatch '(?m)^content_verified=true sessions=1 branches=1 runs=[1-9]\d*\r?$') { throw 'Recording identity/session/branch/run inspection failed.' }
 }
 
-function Get-PinnedGameBuild([string]$Source) {
-    $alias = [regex]::Match($Source, '(?m)^pub const PINNED_BUILD: Build = (\w+);\r?$')
-    $name = if ($alias.Success) { $alias.Groups[1].Value } else { 'PINNED_BUILD' }
+function Get-GameBuildDefinition([string]$Source, [string]$Constant) {
+    $prefix = [regex]::Escape("pub const ${Constant}: Build = ")
+    $alias = [regex]::Match($Source, "(?m)^$prefix" + '(\w+);\r?$')
+    $name = if ($alias.Success) { $alias.Groups[1].Value } else { $Constant }
     $declaration = [regex]::Escape("pub const ${name}: Build = Build {")
-    $pinned = [regex]::Match($Source, "(?m)^$declaration" + '\s*version: "([^"]+)",\s*exe_size: ([\d_]+),\s*exe_sha256: \[([^\]]+)\]')
-    if (-not $pinned.Success) { throw 'PINNED_BUILD not found in crates/engine-executable/src/build.rs.' }
-    $pinned
+    $build = [regex]::Match($Source, "(?m)^$declaration" + '\s*version: "([^"]+)",\s*exe_size: ([\d_]+),\s*exe_sha256: \[([^\]]+)\]')
+    if (-not $build.Success) { throw "$Constant not found in crates/engine-executable/src/build.rs." }
+    [pscustomobject]@{
+        Version = $build.Groups[1].Value
+        Size = [int64]($build.Groups[2].Value -replace '_', '')
+        Sha256 = (-join ([regex]::Matches($build.Groups[3].Value, '0x([0-9a-fA-F]{2})') | ForEach-Object { $_.Groups[1].Value })).ToLowerInvariant()
+    }
 }
 
 function Get-GameBuild([string]$Path) {
     $source = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'crates\engine-executable\src\build.rs'))
-    $pinned = Get-PinnedGameBuild $source
-    $wantedSize = [int64]($pinned.Groups[2].Value -replace '_', '')
-    $wantedHash = (-join ([regex]::Matches($pinned.Groups[3].Value, '0x([0-9a-fA-F]{2})') | ForEach-Object { $_.Groups[1].Value })).ToLowerInvariant()
-    $bytes = [IO.File]::ReadAllBytes($Path)
+    Resolve-GameBuild $source ([IO.File]::ReadAllBytes($Path))
+}
+
+function Resolve-GameBuild([string]$Source, [byte[]]$Bytes) {
+    $current = Get-GameBuildDefinition $Source 'CURRENT_BUILD'
+    $pinned = Get-GameBuildDefinition $Source 'PINNED_BUILD'
     $hash = ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)) -replace '-', '').ToLowerInvariant()
     $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
     $banners = @([regex]::Matches($text, '(?<=\x00)[A-Z][A-Za-z ]{0,63} v\d{1,4}(?:\.\d{1,4}){2,}\.[0-9a-f]{1,8}(?=\x00)') | ForEach-Object Value | Sort-Object -Unique)
     $version = if ($banners.Count -eq 1) { $banners[0] } else { $null }
-    $recognised = $bytes.LongLength -eq $wantedSize -and $hash -eq $wantedHash
+    $recognised = ($bytes.LongLength -eq $current.Size -and $hash -eq $current.Sha256) -or
+                  ($bytes.LongLength -eq $pinned.Size -and $hash -eq $pinned.Sha256)
     $found = "hoi4.exe of $($bytes.LongLength) bytes, SHA-256 $($hash.Substring(0, 12))..."
     $warning = if ($recognised) { $null } else {
-        "Unrecognised game build: this release was made for version $($pinned.Groups[1].Value) (hoi4.exe of $wantedSize bytes, SHA-256 $($wantedHash.Substring(0, 12))...), " +
+        "Unrecognised game build: this release was made for version $($current.Version) (hoi4.exe of $($current.Size) bytes, SHA-256 $($current.Sha256.Substring(0, 12))...), " +
         "but the game is $(if ($version) { "$version ($found)" } else { $found }). Parts that fail their own checks on this build are withheld."
     }
     [pscustomobject]@{ Size = $bytes.LongLength; Sha256 = $hash; Version = $version; Recognised = $recognised; Warning = $warning }

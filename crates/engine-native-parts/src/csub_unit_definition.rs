@@ -1,5 +1,6 @@
 
-use engine_sites::Rva;
+use engine_native_memory::memory::{PosternLayout, postern_fields};
+use engine_sites::{Rva, after_strength};
 pub const VTABLE_RVA: Rva = Rva(0x0280_7710);
 pub const DEFENSE: usize = 0xa8;
 pub const BREAKTHROUGH: usize = 0xb0;
@@ -46,8 +47,8 @@ const MAXIMA_FIELDS: [engine_native_memory::memory::RecordField; 3] = [
         len: 1,
     },
 ];
-const MAXIMA_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
-    engine_native_memory::memory::RecordLayout::new(&MAXIMA_FIELDS, 25).expect("valid maxima layout");
+const MAXIMA_LAYOUT: PosternLayout =
+    PosternLayout::new(&MAXIMA_FIELDS, &postern_fields(MAXIMA_FIELDS, MAXIMUM_SPEED), 25);
 
 pub struct MaximaBatch {
     bytes: [u8; 64 * 25],
@@ -69,7 +70,7 @@ impl MaximaBatch {
         engine_native_memory::memory::gather_records_once(
             memory,
             pointers,
-            &MAXIMA_LAYOUT,
+            MAXIMA_LAYOUT.current(),
             &mut self.bytes[..self.len * 25],
             &mut self.complete,
             engine_native_memory::batch_fallback::Batch::DivisionMaxima,
@@ -129,7 +130,7 @@ pub fn capture_division_maxima(
     let mut bytes = [0_u8; 25];
     let copied = memory.copy_records(
         engine_native_memory::memory::RecordSources::Pointers(&[pointer]),
-        &MAXIMA_LAYOUT,
+        MAXIMA_LAYOUT.current(),
         &mut bytes,
     );
     decode_division_maxima(base, pointer, &bytes, copied)
@@ -242,7 +243,7 @@ pub fn requirements(
     definition: usize,
 ) -> Result<engine_native_memory::cpdx_array::Array, &'static str> {
     definition
-        .checked_add(ARCHETYPE_REQUIREMENTS_DATA)
+        .checked_add(after_strength(ARCHETYPE_REQUIREMENTS_DATA))
         .and_then(|at| engine_native_memory::cpdx_array::Array::read(memory, at, ARCHETYPE_REQUIREMENT_STRIDE))
         .ok_or("subunit requirement vector invalid")
 }
@@ -275,6 +276,7 @@ pub const AFFECTS_SPEED: usize = 0x5be;
 pub const DESIGN_SPAN: usize = 0x5c0;
 pub const AIR_FLAGS: usize = 0x5a8;
 pub const CATEGORY: usize = 0x5b0;
+pub const SPECIAL_FORCES: usize = 0x5b7;
 pub const SPEED_MODIFIER_KEY: usize = 0x5d8;
 pub const CATEGORIES: usize = 0x508;
 pub const CATEGORY_MODIFIER_KEY: usize = 0x60;
@@ -284,7 +286,7 @@ pub fn template_category(
     pointer: usize,
 ) -> Result<i32, &'static str> {
     let bytes = pointer
-        .checked_add(CATEGORY)
+        .checked_add(after_strength(CATEGORY))
         .and_then(|p| engine_native_memory::read::<[u8; CATEGORY_LEN]>(memory, p))
         .ok_or("subunit category unreadable")?;
     Ok(category_of(&bytes))
@@ -357,7 +359,7 @@ pub fn movement_terrain(
             .filter(|_| pointer != 0)
             .unwrap_or(0)
     };
-    let array_at = stats.checked_add(MOVEMENT_TERRAIN_ADJUSTERS);
+    let array_at = stats.checked_add(after_strength(MOVEMENT_TERRAIN_ADJUSTERS));
     let (mut identity, mut vtable, mut index) = ([0_u8; 8], [0_u8; 8], [0_u8; 4]);
     let (mut header, mut adjuster, mut token, mut speed) =
         ([0_u8; 16], [0_u8; 8], [0_u8; 4], [0_u8; 8]);
@@ -632,7 +634,7 @@ pub fn capture_attack_stats_holding(
     movement_identity(memory, base, stats)?;
     let mut span = [0_u8; ATTACK_SPAN];
     let at = stats
-        .checked_add(ATTACK_NIGHT)
+        .checked_add(after_strength(ATTACK_NIGHT))
         .ok_or("stat block address overflow")?;
     if !engine_native_memory::read_slice(memory, at, &mut span) {
         return Err("stat block attack operands unreadable");
@@ -656,10 +658,10 @@ pub fn capture_attack_stats_holding(
     let mut panel_bytes = [[0_u8; 8]; 23];
     let mut panel_addresses = [0_usize; 23];
     let mut next = 0;
-    for (index, (_, offset)) in PANEL_CACHE_FIELDS.iter().enumerate() {
+    for (index, &(selector, _)) in PANEL_CACHE_FIELDS.iter().enumerate() {
         if index != 11 {
             panel_addresses[next] = stats
-                .checked_add(*offset)
+                .checked_add(STATS + engine_sites::native_stat_index(usize::from(selector)) * 8)
                 .ok_or("stat block address overflow")?;
             next += 1;
         }
@@ -829,6 +831,18 @@ mod attack_tests {
             );
         }
         assert_eq!(stats.suppression, Some(i64::MIN + 23));
+        engine_sites::with_postern_1_20_2(|| {
+            let first = STATS - BASE + MAXIMUM_SPEED;
+            bytes.copy_within(first..STATS - BASE + DESIGN_SPAN, first + 8);
+            put(&mut bytes, STATS + MAXIMUM_SPEED, &(-173_i64).to_le_bytes());
+            put(&mut bytes, STATS + CAN_EXFILTRATE_FROM_COAST + 8, &[1]);
+            let view = SliceMemory { base: BASE, bytes: &bytes };
+            let expanded = capture_attack_stats(&view, BASE, STATS, &mut Vec::new(), &mut Vec::new()).unwrap();
+            assert_eq!(expanded, stats);
+            let maxima = capture_division_maxima(&view, BASE, STATS).unwrap();
+            assert_eq!(maxima.can_exfiltrate_from_coast, 1);
+            assert_eq!(maxima.strength, i64::MIN);
+        });
     }
 
     #[test]

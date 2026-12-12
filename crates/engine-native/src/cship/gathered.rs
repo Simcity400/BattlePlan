@@ -44,6 +44,17 @@ const SHIP: [(usize, usize); 16] = [
     (EXPERIENCE, 8),
     (CRITICALS, 16),
 ];
+
+fn ship_fields() -> &'static [(usize, usize); 16] {
+    const UPDATED: [(usize, usize); 16] =
+        engine_native_memory::memory::postern_spans(SHIP, super::MAXIMUM_SPEED);
+    if engine_sites::postern_1_20_2() {
+        &UPDATED
+    } else {
+        &SHIP
+    }
+}
+
 const SHIP_TASK_FORCE: usize = 11;
 const SHIP_SPRITE: usize = 5;
 const SHIP_MEDALS: usize = 14;
@@ -64,6 +75,19 @@ const VARIANT: [(usize, usize); 8] = [
     (cequipment_variant::VERSION, 1),
     (0x4b0, 4),
 ];
+
+fn variant_fields() -> &'static [(usize, usize); 8] {
+    const UPDATED: [(usize, usize); 8] = engine_native_memory::memory::postern_spans(
+        VARIANT,
+        cequipment_variant::MAXIMUM_SPEED_STAT,
+    );
+    if engine_sites::postern_1_20_2() {
+        &UPDATED
+    } else {
+        &VARIANT
+    }
+}
+
 const NAVAL_POWER: [(usize, usize); 3] = [
     (super::naval_power::HEAVY_ATTACK, 8),
     (super::naval_power::SPEED_RANGE, 16),
@@ -76,6 +100,7 @@ fn naval_power_fields(variant: &Object<8>) -> Option<[(usize, usize); 3]> {
         return None;
     }
     let mut fields = NAVAL_POWER;
+    fields[2].0 = engine_sites::after_strength(fields[2].0);
     fields[2].0 += usize::from(
         variant.word(VARIANT_FLAGS) as u64 & super::naval_power::CARRIER_SIZE_SELECTOR != 0,
     ) * 8;
@@ -432,7 +457,7 @@ impl HeldShip {
     pub fn accumulators(&self) -> [usize; 2] {
         let store = self.medal_store();
         [
-            self.ship.pointer.saturating_add(MODIFIERS),
+            self.ship.pointer.saturating_add(engine_sites::after_strength(MODIFIERS)),
             if store == 0 {
                 0
             } else {
@@ -525,7 +550,7 @@ impl ShipFields {
     }
 
     pub fn visit(&mut self, memory: &impl Memory, ship: usize) {
-        self.ship = Object::gather(memory, ship, SHIP);
+        self.ship = Object::gather(memory, ship, *ship_fields());
         self.visit_shared(memory);
         self.heap = Heap::gather(memory, self.base, &self.ship);
         self.visit_variants(memory);
@@ -751,7 +776,7 @@ impl ShipFields {
         match self.slot(variant) {
             Ok(slot) => slot,
             Err(slot) => {
-                self.variants[slot] = Object::gather(memory, variant, VARIANT);
+                self.variants[slot] = Object::gather(memory, variant, *variant_fields());
                 self.naval_variants[slot] = Object::NONE;
                 slot
             }
@@ -804,7 +829,7 @@ impl ShipFields {
 
 impl Served for ShipFields {
     fn lookup(&self, address: usize, len: usize) -> Lookup<'_> {
-        match self.ship.lookup(&SHIP, address, len) {
+        match self.ship.lookup(ship_fields(), address, len) {
             Lookup::Source => {}
             found => return found,
         }
@@ -825,7 +850,7 @@ impl Served for ShipFields {
             found => return found,
         }
         for &slot in self.current.iter().flatten() {
-            match self.variants[slot].lookup(&VARIANT, address, len) {
+            match self.variants[slot].lookup(variant_fields(), address, len) {
                 Lookup::Source => {}
                 found => return found,
             }

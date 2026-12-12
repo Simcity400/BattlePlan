@@ -380,7 +380,14 @@ fn details_timed(
         Some(&crate::naval_combat_hit::RECORD),
     )?;
     if let Some(ship) = creference_registry::resolve(memory, base, member.ship)? {
-        let fields = engine_native::cship::GatheredObject::gather(memory, ship, COMBAT_SHIP_FIELDS);
+        const UPDATED: [(usize, usize); 18] =
+            engine_native_memory::memory::postern_spans(COMBAT_SHIP_FIELDS, cship::MAXIMUM_SPEED);
+        let spans = if engine_sites::postern_1_20_2() {
+            UPDATED
+        } else {
+            COMBAT_SHIP_FIELDS
+        };
+        let fields = engine_native::cship::GatheredObject::gather(memory, ship, spans);
         let memory = &fields.memory(memory);
         if Some(field::<u64>(memory, ship, 0)?)
             != engine_sites::at(base, cship::VTABLE_RVA).map(|address| address as u64)
@@ -392,11 +399,11 @@ fn details_timed(
         if row.member.state == 8 {
             row.escape_speed_base = field(memory, ship, 0x228)?;
         }
-        row.strength = field(memory, ship, cship::STRENGTH)?;
-        row.organisation = field(memory, ship, cship::ORGANISATION)?;
+        row.strength = field(memory, ship, engine_sites::after_strength(cship::STRENGTH))?;
+        row.organisation = field(memory, ship, engine_sites::after_strength(cship::ORGANISATION))?;
         row.base_organisation = field(memory, ship, 0x300)?;
         row.maximum_hit_points = field(memory, ship, 0x308)?;
-        row.formation_flags = field(memory, ship, cship::FORMATION_FLAGS)?;
+        row.formation_flags = field(memory, ship, engine_sites::after_strength(cship::FORMATION_FLAGS))?;
         let side = field::<u64>(memory, group, engine_native_parts::cfex_group::SIDE)? as usize;
         let started = engine_native_memory::clock::qpc();
         let context =

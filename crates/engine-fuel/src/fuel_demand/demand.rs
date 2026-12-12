@@ -79,7 +79,7 @@ fn demand_inner(
                     add(&mut rows, 5, wings.count as usize)?;
                     for index in 0..wings.count {
                         let wing = pointer(memory, wings, index)?;
-                        name(memory, at(wing, cair_wing::NAME)?, &mut rows)?;
+                        name(memory, at(wing, engine_sites::after_strength(cair_wing::NAME))?, &mut rows)?;
                         let region = field::<u64>(
                             memory,
                             wing,

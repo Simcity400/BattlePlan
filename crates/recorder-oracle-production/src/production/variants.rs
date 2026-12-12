@@ -505,11 +505,15 @@ fn compare_design_state(
     tokens: &TokenNames<'_>,
     report: &mut Report,
 ) -> io::Result<()> {
+    use replay_data::rows::VariantStatsRow;
+
+    let stat_count = (actual.stat_cache.len() + VariantStatsRow::LANE_STATS.len())
+        .clamp(VariantStatsRow::BASE_STAT_COUNT, VariantStatsRow::MAX_STAT_COUNT);
     equal(
         report,
         format!("{label}.stat_cache"),
         actual.stat_cache.iter().map(|entry| entry.index).collect::<Vec<_>>(),
-        replay_data::rows::VariantStatsRow::cache_stats().collect(),
+        VariantStatsRow::cache_stats_for(stat_count).collect(),
     );
     equal(
         report,

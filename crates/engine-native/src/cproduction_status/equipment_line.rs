@@ -100,7 +100,9 @@ fn max_factories(
     } - cequipment_type::MAX_MIL_FACTORIES;
     let expected = engine_sites::at(base, cequipment_type::VTABLE_RVA)
         .ok_or("production line equipment type module overflow")? as u64;
-    let at = |pointer: usize, offset| pointer.checked_add(offset).unwrap_or(0);
+    let at = |pointer: usize, offset| {
+        pointer.checked_add(engine_sites::after_strength(offset)).unwrap_or(0)
+    };
     let mut definition = [0; 8];
     let mut flags = [0; 8];
     if memory.copy_scattered(

@@ -791,6 +791,29 @@ fn stat_spans_preserve_signed_extremes_and_grow_for_the_full_census() {
     );
     assert_eq!(partial_rows[0].variant, source(&bytes).id);
     assert_eq!(partial_rows[0].values, values.map(Some));
+    engine_sites::with_postern_1_20_2(|| {
+        let mut expanded = bytes.clone();
+        expanded[VERSION] = 17;
+        for (insertion, end) in [
+            (MAXIMUM_SPEED_STAT, 0x500),
+            (0x500 + cequipment_type::STATS_BASE + 62 * 8, expanded.len()),
+        ] {
+            expanded.copy_within(insertion..end - 8, insertion + 8);
+            expanded[insertion..insertion + 8].copy_from_slice(&(-173_i64).to_le_bytes());
+        }
+        let memory = SliceMemory { base: 0x1000, bytes: &expanded };
+        let registry = [source(&expanded)];
+        let mut definitions = Vec::new();
+        let out = walk_definitions(&memory, 0, &registry, &mut definitions, &mut Vec::new());
+        assert_eq!(out.outcome, Outcome::Rows { len: 1 });
+        assert_eq!(definitions[0].version, 17);
+        let cache = &definitions[0].design.stat_cache;
+        assert_eq!(cache.last(), Some(&VariantStatEntry { index: 78, value: -173 }));
+        assert!(cache.windows(2).all(|pair| pair[0].index < pair[1].index));
+        assert_eq!(walk_stats(&memory, 0, &registry, &mut rows), Outcome::Rows { len: 1 });
+        assert_eq!(rows[0].values, values.map(Some));
+        assert_eq!(verified_cached_stat(&memory, 0, 0x1000, 4, &TestQuietWitness).unwrap().value, values[4]);
+    });
     assert!(matches!(
         walk_stats(
             &SliceMemory {
@@ -1087,6 +1110,22 @@ fn applied_sources_authenticate_plain_and_trait_layout_before_following_the_exte
             bonus_source_size(&memory, 0, 0x2000).unwrap(),
             BONUS_IDEA + usize::from(trait_source) * 8
         );
+        engine_sites::with_postern_1_20_2(|| {
+            bytes.copy_within(MAXIMUM_SPEED_STAT..0x4f8, MAXIMUM_SPEED_STAT + 8);
+            for header in [0x1000 + BONUS_STATS, DESIGN_TEAM_BONUS + 8] {
+                bytes[header..header + 8].copy_from_slice(&0x2200_u64.to_le_bytes());
+                bytes[header + 8..header + 12].copy_from_slice(&2_u32.to_le_bytes());
+                bytes[header + 12..header + 16].copy_from_slice(&2_u32.to_le_bytes());
+            }
+            bytes[0x1200..0x1204].copy_from_slice(&62_u32.to_le_bytes());
+            bytes[0x1210..0x1214].copy_from_slice(&63_u32.to_le_bytes());
+            let memory = SliceMemory { base: 0x1000, bytes: &bytes };
+            let design = read_design(&memory, 0, 0x1000).unwrap();
+            let stats = &design.bonus_sources[0].stats;
+            assert_eq!((stats[0].index, stats[1].index), (78, 62));
+            let tokens = &design.design_team_bonus;
+            assert_eq!((tokens[0].index, tokens[1].index), (62, 63));
+        });
     }
     let bytes = [0; 8];
     assert!(

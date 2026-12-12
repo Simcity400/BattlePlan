@@ -218,7 +218,8 @@ fn wing_stats(
     let index = cair_wing::mission_stat_index(memory, pointer, 8).map_err(raid_stat_reason)?;
     let stats = cair_wing::mission_stat_record(memory, pointer, index).map_err(raid_stat_reason)?;
     for key in [0x2f, 0x31, 0x32, 0x41, 0x4c] {
-        sink.push(WING_STATS, key, field(memory, stats, key as usize * 8)?)?;
+        let offset = engine_sites::native_stat_index(key as usize) * size_of::<i64>();
+        sink.push(WING_STATS, key, field(memory, stats, offset)?)?;
     }
     Ok(())
 }
@@ -444,7 +445,7 @@ fn wing(
 ) -> Result<(), &'static str> {
     wing_stats(memory, pointer, sink)?;
     let countries = engine_native::ccountry::Reader::new(memory, base, game)?;
-    let raw = field::<i32>(memory, pointer, cair_wing::COUNTRY_OVERRIDE)?;
+    let raw = field::<i32>(memory, pointer, engine_sites::after_strength(cair_wing::COUNTRY_OVERRIDE))?;
     let raw = if raw > 0 {
         raw as u32
     } else {
@@ -700,6 +701,16 @@ mod tests {
         assert_eq!(run(&bytes, &mut rows), Ok(()));
         assert_eq!(rows[0].raw, 123);
         assert_eq!(rows[1].raw, 987);
+        engine_sites::with_postern_1_20_2(|| {
+            bytes[pointer + 0x98b] = 255;
+            for (index, raw) in [(0x42, 456_i64), (0x4d, -789)] {
+                let at = pointer + 0x390 + index * 8;
+                bytes[at..at + 8].copy_from_slice(&raw.to_le_bytes());
+            }
+            run(&bytes, &mut rows).unwrap();
+            assert_eq!((rows[4].key, rows[4].raw), (0x41, 456));
+            assert_eq!((rows[5].key, rows[5].raw), (0x4c, -789));
+        });
         bytes[pointer + 0x983] = 0;
         assert_eq!(
             run(&bytes, &mut rows),

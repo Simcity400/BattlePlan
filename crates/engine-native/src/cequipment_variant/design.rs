@@ -76,16 +76,14 @@ fn array(
         .ok_or("variant design array unreadable or invalid")
 }
 
-fn entries(
-    memory: &impl Memory,
-    object: usize,
-    offset: usize,
-) -> Result<Vec<VariantStatEntry>, &'static str> {
-    entries_with_layout(memory, object, offset, false)
+enum EntryKind {
+    Stat,
+    Token,
+    Resource,
 }
 
-const LANE_STAT: [bool; STAT_COUNT] = {
-    let mut table = [false; STAT_COUNT];
+const LANE_STAT: [bool; MAX_STAT_COUNT] = {
+    let mut table = [false; MAX_STAT_COUNT];
     let mut i = 0;
     while i < STAT_LANES.len() {
         table[STAT_LANES[i].stat_index] = true;
@@ -94,11 +92,11 @@ const LANE_STAT: [bool; STAT_COUNT] = {
     table
 };
 
-fn entries_with_layout(
+fn entries(
     memory: &impl Memory,
     object: usize,
     offset: usize,
-    resource_pool: bool,
+    kind: EntryKind,
 ) -> Result<Vec<VariantStatEntry>, &'static str> {
     let source = array(memory, object, offset, 16)?;
     let count = source.count as usize;
@@ -120,25 +118,17 @@ fn entries_with_layout(
         engine_allocation::reserve(&mut result, take)
             .map_err(|_| "variant design allocation failed")?;
         for bytes in slice.chunks_exact(16) {
+            let (key, value) = match kind {
+                EntryKind::Resource => (&bytes[8..12], &bytes[..8]),
+                EntryKind::Token | EntryKind::Stat => (&bytes[..4], &bytes[8..]),
+            };
+            let index = u32::from_le_bytes(key.try_into().unwrap());
             result.push(VariantStatEntry {
-                index: u32::from_le_bytes(
-                    if resource_pool {
-                        &bytes[8..12]
-                    } else {
-                        &bytes[..4]
-                    }
-                    .try_into()
-                    .unwrap(),
-                ),
-                value: i64::from_le_bytes(
-                    if resource_pool {
-                        &bytes[..8]
-                    } else {
-                        &bytes[8..]
-                    }
-                    .try_into()
-                    .unwrap(),
-                ),
+                index: match kind {
+                    EntryKind::Stat => engine_sites::stat_index(index as usize) as u32,
+                    EntryKind::Token | EntryKind::Resource => index,
+                },
+                value: i64::from_le_bytes(value.try_into().unwrap()),
             });
         }
         ordinal += take as u32;
@@ -152,10 +142,8 @@ pub(super) fn read_design(
     base: usize,
     object: usize,
 ) -> Result<VariantDesignState, &'static str> {
-    const LAYOUT: RecordLayout<'static> =
-        RecordLayout::new(&DESIGN_FIELDS, DESIGN_WIDTH).expect("valid design layout");
     let mut bytes = [0; DESIGN_WIDTH];
-    if memory.copy_records(RecordSources::Pointers(&[object]), &LAYOUT, &mut bytes)
+    if memory.copy_records(RecordSources::Pointers(&[object]), DESIGN_LAYOUT.current(), &mut bytes)
         != DESIGN_FIELDS.len()
     {
         return Err("variant design fields unreadable");
@@ -170,6 +158,7 @@ pub(super) fn read_design(
     .map(|(state, _, _)| state)
 }
 
+const CACHE_OFFSET: usize = 250;
 pub(super) const DESIGN_FIELDS: [RecordField; 8] = [
     RecordField {
         source_offset: BONUS_SOURCES,
@@ -208,11 +197,32 @@ pub(super) const DESIGN_FIELDS: [RecordField; 8] = [
     },
     RecordField {
         source_offset: STATS,
-        destination_offset: 250,
+        destination_offset: CACHE_OFFSET,
         len: STAT_COUNT * 8,
     },
 ];
-pub(super) const DESIGN_WIDTH: usize = 250 + STAT_COUNT * 8;
+pub(super) const DESIGN_WIDTH: usize = CACHE_OFFSET + MAX_STAT_COUNT * 8;
+pub(super) const DESIGN_LAYOUT: PosternLayout = PosternLayout::new(
+    &DESIGN_FIELDS,
+    &postern_design_fields(DESIGN_FIELDS),
+    DESIGN_WIDTH,
+);
+
+pub(super) const fn postern_design_fields<const N: usize>(
+    mut fields: [RecordField; N],
+) -> [RecordField; N] {
+    let mut i = 0;
+    while i < N {
+        let field = &mut fields[i];
+        if field.source_offset == STATS {
+            field.len = MAX_STAT_COUNT * 8;
+        } else if field.source_offset >= MAXIMUM_SPEED_STAT {
+            field.source_offset += 8;
+        }
+        i += 1;
+    }
+    fields
+}
 
 pub(super) fn read_design_prefetched(
     memory: &impl Memory,
@@ -249,13 +259,14 @@ pub(super) fn read_design_prefetched(
         object,
         bytes,
     };
-    read_design_fields(&held, base, object, references)
+    read_design_fields(&held, base, object, &bytes[CACHE_OFFSET..], references)
 }
 
 fn read_design_fields(
     memory: &impl Memory,
     base: usize,
     object: usize,
+    cache: &[u8],
     references: &mut engine_native_parts::creference_registry::ScopedResolver,
 ) -> Result<(VariantDesignState, Option<usize>, DesignSourceLinks), &'static str> {
     let parent = word::<u64>(memory, object, PARENT)? as usize;
@@ -297,14 +308,14 @@ fn read_design_fields(
         terrain_attrition: scalar_array(memory, object, TERRAIN_ATTRITION)?,
         niches: scalar_array(memory, object, NICHES)?,
         build_cost: word(memory, object, BUILD_COST)?,
-        build_resources: entries_with_layout(memory, object, BUILD_RESOURCES, true)?,
+        build_resources: entries(memory, object, BUILD_RESOURCES, EntryKind::Resource)?,
         design_team,
         design_team_serialized: {
             organisation_pointer = references.resolve(memory, design_team)?;
             organisation_pointer.is_some()
         },
         design_team_traits: word(memory, object, DESIGN_TEAM_TRAITS)?,
-        design_team_bonus: entries(memory, object, DESIGN_TEAM_BONUS)?,
+        design_team_bonus: entries(memory, object, DESIGN_TEAM_BONUS, EntryKind::Token)?,
         ..Default::default()
     };
     let named = array(memory, object, NAMED_BONUSES, 4)?;
@@ -331,14 +342,15 @@ fn read_design_fields(
             ordinal += take as u32;
         }
     }
-    let cache = word::<[u8; STAT_COUNT * 8]>(memory, object, STATS)?;
-    engine_allocation::reserve(&mut result.stat_cache, STAT_COUNT - STAT_LANES.len())
+    let count = engine_sites::stat_count();
+    engine_allocation::reserve(&mut result.stat_cache, count - STAT_LANES.len())
         .map_err(|_| "variant design allocation failed")?;
-    for (index, &lane) in LANE_STAT.iter().enumerate() {
+    for (index, &lane) in LANE_STAT[..count].iter().enumerate() {
         if lane {
             continue;
         }
-        let value = i64::from_le_bytes(cache[index * 8..index * 8 + 8].try_into().unwrap());
+        let offset = engine_sites::native_stat_index(index) * 8;
+        let value = i64::from_le_bytes(cache[offset..offset + 8].try_into().unwrap());
         result.stat_cache.push(VariantStatEntry {
             index: index as u32,
             value,
@@ -404,7 +416,7 @@ fn read_design_fields(
             .ok_or("variant design address overflow")?;
         let mission = VariantMissionStats {
             mask: word(memory, pointer, 0)?,
-            stats: entries(memory, pointer, 16)?,
+            stats: entries(memory, pointer, 16, EntryKind::Stat)?,
         };
         engine_allocation::reserve(&mut result.mission_stats, 1)
             .map_err(|_| "variant design allocation failed")?;
@@ -457,7 +469,7 @@ pub fn read_bonus_source(
     let mut source = VariantBonusSource {
         idea,
         idea_token,
-        stats: entries(memory, pointer, BONUS_STATS)?,
+        stats: entries(memory, pointer, BONUS_STATS, EntryKind::Stat)?,
         ..Default::default()
     };
     let terrain = array(memory, pointer, BONUS_TERRAIN, 8)?;
@@ -501,7 +513,7 @@ pub fn read_named_bonus_source(
             name: text(NAMED_BONUS_NAME)?,
             description: text(NAMED_BONUS_DESCRIPTION)?,
         }),
-        stats: entries(memory, pointer, NAMED_BONUS_SPECIFIC + BONUS_STATS)?,
+        stats: entries(memory, pointer, NAMED_BONUS_SPECIFIC + BONUS_STATS, EntryKind::Stat)?,
         terrain_attrition: scalar_array(memory, pointer, 8 + BONUS_TERRAIN)?,
         ..Default::default()
     };

@@ -18,7 +18,7 @@ if ($errors.Count) { throw $errors[0] }
 foreach ($definition in $driverAst.FindAll({param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
     $node.Name -in @(
-        'Get-PinnedGameBuild', 'Get-RecordingFormat', 'Assert-PublishedRecording', 'Assert-RecordingInspection',
+        'Get-GameBuildDefinition', 'Resolve-GameBuild', 'Get-RecordingFormat', 'Assert-PublishedRecording', 'Assert-RecordingInspection',
         'Get-SubstDriveNames', 'Resolve-LaunchUserDirectory', 'Write-LaunchSelection', 'Copy-ShaderCompiler', 'Get-PinnedShaderCompilerProduct', 'Test-PinnedShaderCompiler',
         'Invoke-WithFocusRetry', 'Invoke-SequentialFocusInput', 'Get-UiRegionBox',
         'Test-UiPatchMatch', 'Resolve-UiDialogProbe', 'Resolve-SmokeUiProbes', 'Test-UiDialogState',
@@ -33,10 +33,28 @@ $buildLiteral = 'pub const PINNED_BUILD: Build = Build { version: "1.0.0", exe_s
 $otherBuild = 'pub const OTHER: Build = Build { version: "2.0.0", exe_size: 3_000, exe_sha256: [0x34] };'
 $buildAlias = "pub const PINNED_BUILD: Build = REFERENCE;`r`n$otherBuild`r`n" + $buildLiteral.Replace('PINNED_BUILD', 'REFERENCE')
 foreach ($source in @($buildLiteral, $buildAlias)) {
-    $build = Get-PinnedGameBuild $source
-    if ($build.Groups[1].Value -ne '1.0.0' -or $build.Groups[2].Value -ne '2_000' -or $build.Groups[3].Value -ne '0x12') {
+    $build = Get-GameBuildDefinition $source 'PINNED_BUILD'
+    if ($build.Version -ne '1.0.0' -or $build.Size -ne 2000 -or $build.Sha256 -ne '12') {
         throw 'The smoke driver did not resolve the pinned game build declaration.'
     }
+}
+
+function New-BuildDeclaration([string]$Name, [string]$Version, [byte[]]$Bytes) {
+    $digest = [Security.Cryptography.SHA256]::Create().ComputeHash($Bytes)
+    $hash = ($digest | ForEach-Object { '0x{0:x2}' -f $_ }) -join ', '
+    "pub const ${Name}: Build = Build { version: `"$Version`", exe_size: $($Bytes.Length), exe_sha256: [$hash] };"
+}
+$reference = New-BuildDeclaration 'PINNED_BUILD' '1.0.0' @(1)
+$current = New-BuildDeclaration 'NEW_BUILD' '2.0.0' @(2, 3)
+$source = "pub const CURRENT_BUILD: Build = NEW_BUILD;`r`n$reference`r`n$current"
+foreach ($bytes in @([byte[]]@(1), [byte[]]@(2, 3))) {
+    $build = Resolve-GameBuild $source $bytes
+    if (-not $build.Recognised -or $build.Warning) { throw 'The smoke driver warned about an exact supported build.' }
+}
+$changed = Resolve-GameBuild $source @(2, 4)
+$wrongSize = Resolve-GameBuild ($source.Replace('exe_size: 2,', 'exe_size: 3,')) @(2, 3)
+foreach ($build in @($changed, $wrongSize)) {
+    if ($build.Recognised -or $build.Warning -notlike '*made for version 2.0.0*') { throw 'An unknown build needs a warning naming the current release.' }
 }
 
 $recordingFormat = Get-RecordingFormat ([IO.File]::ReadAllText((Join-Path (Split-Path -Parent (Split-Path -Parent $Driver)) 'crates\recording-format\src\header.rs')))

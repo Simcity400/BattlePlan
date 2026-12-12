@@ -4,6 +4,7 @@ use engine_native_parts::{
     air_fuel_defines as defines,
     cair_wing_pool,
     creference_registry,
+    csub_unit_definition,
     modifier_accumulator,
 };
 use engine_native_air::{
@@ -13,7 +14,8 @@ use engine_native_air::{
     cstrategic_air,
     cstrategic_air_manager,
 };
-use engine_native::ccountry;
+use engine_native::{ccountry, cship};
+use engine_sites::after_strength;
 use engine_native_memory::cpdx_array::{self, Array};
 
 pub(super) fn pointer(
@@ -78,8 +80,9 @@ fn modifier(
 }
 
 fn module_flag(memory: &impl Memory, ship: usize) -> Result<bool, &'static str> {
-    if field::<u8>(memory, ship, 0x802)? != 0 {
-        return Ok(field::<u8>(memory, ship, 0x801)? != 0);
+    let predicate = after_strength(cship::MODULE_PREDICATE);
+    if field::<u8>(memory, ship, predicate + 1)? != 0 {
+        return Ok(field::<u8>(memory, ship, predicate)? != 0);
     }
     let variants = array(memory, ship, 0x60, 16)?;
     let mut found = false;
@@ -126,7 +129,7 @@ pub(super) fn capacity(
             .resolve(memory, base, host)?
             .ok_or("fuel demand capacity host ship reference unresolved")?;
         vtable(memory, base, ship, engine_native::cship::VTABLE_RVA)?;
-        kind = if field::<u8>(memory, ship, engine_native::cship::FORMATION_FLAGS)? & 0x80 != 0 {
+        kind = if field::<u8>(memory, ship, after_strength(cship::FORMATION_FLAGS))? & 0x80 != 0 {
             3
         } else {
             1 + usize::from(module_flag(memory, ship)?)
@@ -137,12 +140,14 @@ pub(super) fn capacity(
         memory,
         base,
         definition,
-        engine_native_parts::csub_unit_definition::VTABLE_RVA,
+        csub_unit_definition::VTABLE_RVA,
     )?;
-    if field::<u64>(memory, definition, 0x5a8)? & (1 << 33) != 0 {
+    let flags = after_strength(csub_unit_definition::AIR_FLAGS);
+    if field::<u64>(memory, definition, flags)? & (1 << 33) != 0 {
         field(memory, air_base, cair_base::CAPACITY)
     } else {
-        field(memory, definition, 0x600 + kind * 4)
+        let capacities = after_strength(engine_native_air::air_fuel_inputs::SUBTYPE_CAPACITIES);
+        field(memory, definition, capacities + kind * 4)
     }
 }
 
@@ -382,7 +387,7 @@ fn inputs<M: Memory>(
     };
     let costs = global::<u64>(memory, base, defines::MISSION_COSTS_RVA)? as usize;
     result.mission_cost = field(memory, costs, index * 8)?;
-    result.base_fuel = field(memory, wing, cair_wing::BASE_FUEL)?;
+    result.base_fuel = field(memory, wing, after_strength(cair_wing::BASE_FUEL))?;
     result.ace = field(memory, wing, cair_wing::ACE_REFERENCE)?;
     if result.ace != 0
         && let Some(ace) = registry.resolve(memory, base, result.ace)?
@@ -421,7 +426,7 @@ fn inputs<M: Memory>(
                 modifier(memory, base, owner, engine_native_memory::country_identity::MODIFIER_ACCUMULATOR, 0x25a)?;
         }
     }
-    let overridden = field::<i32>(memory, wing, cair_wing::COUNTRY_OVERRIDE)?;
+    let overridden = field::<i32>(memory, wing, after_strength(cair_wing::COUNTRY_OVERRIDE))?;
     let raw = if overridden > 0 {
         overridden as u32
     } else {
@@ -543,7 +548,7 @@ fn site<M: Memory>(
                     registry,
                 )?;
                 let value = inputs(memory, base, state, countries, wing, registry, out);
-                let stored = name(memory, at(wing, cair_wing::NAME), out);
+                let stored = name(memory, at(wing, after_strength(cair_wing::NAME)), out);
                 let (inputs, weather, context, owner, reason) = match value {
                     Ok((inputs, weather, context, owner)) => {
                         (Some(inputs), weather, context, owner, None)
@@ -551,7 +556,7 @@ fn site<M: Memory>(
                     Err(reason) => (None, Span::default(), None, None, Some(reason)),
                 };
                 let owner = owner.map(Ok).unwrap_or_else(|| {
-                    let override_country = field::<i32>(memory, wing, cair_wing::COUNTRY_OVERRIDE)?;
+                    let override_country = field::<i32>(memory, wing, after_strength(cair_wing::COUNTRY_OVERRIDE))?;
                     if override_country > 0 {
                         return Ok((override_country as u32, override_country));
                     }

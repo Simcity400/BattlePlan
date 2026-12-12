@@ -1156,6 +1156,22 @@ mod tests {
         assert_eq!(walk_first(&bytes, None).unwrap().max_factories, 150);
         clear_type_maximum(&mut bytes, engine_native_parts::cequipment_type::MAX_MIL_FACTORIES);
         assert_eq!(walk_first(&bytes, None).unwrap().max_factories, 99);
+        engine_sites::with_postern_1_20_2(|| {
+            use engine_native_parts::cequipment_type as ty;
+            let mut shifted = bytes.clone();
+            shifted.resize(shifted.len() + 8, 0);
+            put(&mut shifted, VARIANT + cequipment_variant::DEFINITION, &[0; 8]);
+            put(
+                &mut shifted,
+                VARIANT + cequipment_variant::DEFINITION + 8,
+                &(EQUIPMENT as u64).to_le_bytes(),
+            );
+            let start = EQUIPMENT + ty::ARCHETYPE - BASE;
+            let end = EQUIPMENT + ty::MAX_NAV_FACTORIES + 8 - BASE;
+            shifted.copy_within(start..end, start + 8);
+            put(&mut shifted, archetype + ty::MAX_MIL_FACTORIES + 8, &[67, 0, 0, 0, 1]);
+            assert_eq!(walk_first(&shifted, None).unwrap().max_factories, 67);
+        });
         put(
             &mut bytes,
             archetype + engine_native_parts::cequipment_type::MAX_MIL_FACTORIES + 4,

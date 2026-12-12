@@ -1,6 +1,6 @@
-use replay_data::rows::SubunitDesign;
+use replay_data::rows::{SubunitDesign, VariantStatsRow};
 
-pub const STATS: usize = 78;
+pub const STATS: usize = VariantStatsRow::MAX_STAT_COUNT;
 const SCALE: i64 = 100_000;
 const UNREPRESENTABLE: i64 = 0xffff_ffff;
 
@@ -13,6 +13,7 @@ pub mod stat {
     pub const SUPPRESSION_FACTOR: usize = 0x0d;
     pub const FUEL_CAPACITY: usize = 0x10;
     pub const MAXIMUM_ORGANISATION: usize = 0x3c;
+    pub const MAX_STRENGTH: usize = 0x3d;
     pub const MAXIMUM_SPEED: usize = 0x3e;
     pub const ARMOR: usize = 0x3f;
     pub const PIERCING: usize = 0x40;
@@ -20,12 +21,13 @@ pub mod stat {
     pub const FUEL_CONSUMPTION: usize = 0x45;
     pub const FUEL_CONSUMPTION_FACTOR: usize = 0x46;
     pub const BUILD_COST_IC: usize = 0x4d;
+    pub const MAX_STRENGTH_FACTOR: usize = super::VariantStatsRow::BASE_STAT_COUNT;
 }
 
 const SUMMED_BY_COUNT: [usize; 2] = [0x00, stat::MAXIMUM_ORGANISATION];
 const SUMMED_BY_FILLED_COUNT: [usize; 29] = [
-    0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x23, 0x24, 0x2b, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x38, 0x39, 0x3a, 0x3b, 0x3d, 0x41, 0x42, 0x43, 0x4a,
-    0x4b,
+    0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x23, 0x24, 0x2b, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x38, 0x39, 0x3a, 0x3b,
+    stat::MAX_STRENGTH, 0x41, 0x42, 0x43, 0x4a, 0x4b,
 ];
 const SUMMED_ONCE: [usize; 3] = [0x10, stat::FUEL_CONSUMPTION, stat::FUEL_CONSUMPTION_FACTOR];
 const AVERAGED_OVER_ALL: [usize; 12] = [stat::MAXIMUM_ORGANISATION, 0x00, stat::ARMOR, stat::PIERCING, 0x22, 0x13, 0x14, 0x15, 0x16, 0x2b, 0x2c, 0x2d];
@@ -121,11 +123,14 @@ fn multiply(stats: &mut [i64; STATS], modifiers: &[Modifier]) {
 fn add_equipment(unit: &mut [i64; STATS], design: &SubunitDesign, equipment: &Equipment<'_>, amount: i64, support: bool) {
     let takes_speed = design.transport == 0 || design.transport == equipment.archetype;
     let requirements = design.requirements.len() as i64;
-    for (index, (&value, multiplier)) in equipment.stats.iter().zip(&design.stats).enumerate() {
+    for (index, (&value, multiplier)) in equipment.stats[..stat::MAX_STRENGTH_FACTOR].iter().zip(&design.stats).enumerate() {
         if value == 0 || (index == stat::MAXIMUM_SPEED && !takes_speed) || (index == stat::HARDNESS && support) {
             continue;
         }
         let mut factor = scaled(multiplier.wrapping_add(SCALE), amount);
+        if index == stat::MAX_STRENGTH && let Some(bonus) = design.stats.get(stat::MAX_STRENGTH_FACTOR) {
+            factor = scaled(factor, bonus.wrapping_add(SCALE));
+        }
         if index == stat::FUEL_CONSUMPTION {
             factor = scaled(factor, design.fuel_factor);
         } else if index != stat::FUEL_CAPACITY {
@@ -139,11 +144,15 @@ fn add_equipment(unit: &mut [i64; STATS], design: &SubunitDesign, equipment: &Eq
 }
 
 fn add_definition(division: &mut [i64; STATS], width: &mut i64, design: &SubunitDesign, filled: i64, count: i64, modifiers: &[Modifier], defines: &Defines) {
-    let mut own: [i64; STATS] = std::array::from_fn(|index| design.stats[index]);
+    let mut own = [0_i64; STATS];
+    own[..design.stats.len()].copy_from_slice(&design.stats);
     for modifier in modifiers.iter().filter(|modifier| modifier.add) {
         own[modifier.stat] = own[modifier.stat].wrapping_add(modifier.value);
     }
     multiply(&mut own, modifiers);
+    if design.stats.len() > stat::MAX_STRENGTH_FACTOR {
+        own[stat::MAX_STRENGTH] = scaled(own[stat::MAX_STRENGTH], own[stat::MAX_STRENGTH_FACTOR].wrapping_add(SCALE));
+    }
     for index in SUMMED_BY_COUNT {
         division[index] = division[index].wrapping_add(scaled(count, own[index]));
     }

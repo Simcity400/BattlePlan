@@ -2,7 +2,7 @@
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    memory::{RecordField, RecordLayout, RecordSources},
+    memory::{PosternLayout, RecordField, RecordSources, postern_fields},
     read,
     read_slice,
     walk::Outcome,
@@ -55,8 +55,11 @@ const IDENTITY_FIELDS: [RecordField; 4] = [
     },
 ];
 const IDENTITY_STRIDE: usize = 24;
-const IDENTITY_LAYOUT: RecordLayout<'static> =
-    RecordLayout::new(&IDENTITY_FIELDS, IDENTITY_STRIDE).expect("valid record layout");
+const IDENTITY_LAYOUT: PosternLayout = PosternLayout::new(
+    &IDENTITY_FIELDS,
+    &postern_fields(IDENTITY_FIELDS, cequipment_type::MAX_STRENGTH_FACTOR),
+    IDENTITY_STRIDE,
+);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -443,7 +446,7 @@ fn read_identities(
         }
         let copied = memory.copy_records(
             RecordSources::Pointers(&pointers[..count]),
-            &IDENTITY_LAYOUT,
+            IDENTITY_LAYOUT.current(),
             &mut identities[..count * IDENTITY_STRIDE],
         );
         for (index, row) in rows.iter_mut().enumerate() {

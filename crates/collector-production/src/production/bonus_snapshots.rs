@@ -36,7 +36,7 @@ fn validate_and_hash(source: &rows::VariantBonusSource) -> Result<u64, &'static 
     if source
         .stats
         .iter()
-        .any(|entry| entry.index >= cequipment_variant::STAT_COUNT as u32)
+        .any(|entry| entry.index >= engine_sites::stat_count() as u32)
     {
         return Err("applied design bonus stat index outside native metadata");
     }
@@ -233,5 +233,12 @@ mod tests {
                 .value,
             20_000
         );
+        source.stats[0].index = 78;
+        assert!(cache.intern(&source).is_err());
+        engine_sites::with_postern_1_20_2(|| {
+            assert!(cache.intern(&source).is_ok());
+            source.stats[0].index = 79;
+            assert!(cache.intern(&source).is_err());
+        });
     }
 }

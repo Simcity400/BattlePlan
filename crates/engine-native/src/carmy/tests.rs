@@ -2018,6 +2018,12 @@ fn only_moving_divisions_read_their_authenticated_stat_block_base_speed() {
         STATS + stats::MAXIMUM_SPEED,
         SPEED as u64,
     );
+    let postern_speed = SPEED + 3;
+    p64(
+        &mut source.bytes,
+        STATS + stats::MAXIMUM_SPEED + 8,
+        postern_speed as u64,
+    );
     let army = source.bytes[A1..A1 + 0x700].to_vec();
     for (at, id, stat) in [
         (A2, 10, FOREIGN_STATS),
@@ -2116,6 +2122,29 @@ fn only_moving_divisions_read_their_authenticated_stat_block_base_speed() {
             &mut expected_paths,
         );
         assert_eq!((direct, expected, expected_paths), (owned, rows, paths));
+        engine_sites::with_postern_1_20_2(|| {
+            super::capture_movement_inputs(
+                &memory,
+                0,
+                GS,
+                &seeds,
+                Outcome::Rows { len: sources.len() },
+                &mut geometry,
+                &mut packet,
+            );
+            super::project_movement(&packet, &mut rows, &mut paths);
+            assert_eq!(rows[0].base_speed, Some(postern_speed));
+            super::walk_movement(
+                &memory,
+                0,
+                GS,
+                &sources,
+                Outcome::Rows { len: sources.len() },
+                &mut expected,
+                &mut expected_paths,
+            );
+            assert_eq!(rows, expected);
+        });
     }
 }
 

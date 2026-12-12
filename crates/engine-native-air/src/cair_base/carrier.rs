@@ -227,7 +227,7 @@ fn pool_definition_ptr(
     let database = *database.get_or_insert_with(|| definition::Database::read(memory, image));
     let database = database?;
     let subunit_index = if real {
-        let index = field(memory, pointer, definition::DATABASE_INDEX)?;
+        let index = field(memory, pointer, engine_sites::after_strength(definition::DATABASE_INDEX))?;
         let global = database.entry(memory, index)?;
         if global != pointer {
             let (token, global_real) = definition_header(memory, image, global)?;

@@ -145,6 +145,24 @@ fn globals_then_every_clone_keep_the_whole_stat_block_and_designer_inputs() {
     assert_eq!(captured.grant_stats[grant.stats.start], Stat { selector: 0x3c, value_raw: 4_000 });
     let weight = LocalRequirement { archetype_token: 0x100, amount_raw: 300_000 };
     assert_eq!(captured.requirements[clone.weights.start..clone.weights.start + clone.weights.len], [weight, weight], "each needed and essential archetype's fill weight, in order");
+    engine_sites::with_postern_1_20_2(|| {
+        let mut expanded = fixture();
+        let first = CLONE + definition::MAXIMUM_SPEED;
+        expanded.0.copy_within(first..CLONE + definition::DESIGN_SPAN, first + 8);
+        expanded.word(first, 333);
+        expanded.word(INFANTRY_EQUIPMENT + cequipment_type::FILL_WEIGHT + 8, 333_000);
+        expanded.put(MULT_STATS, &63_u32.to_le_bytes());
+        let (walk, updated) = capture(&expanded);
+        assert_eq!(walk.outcome, Outcome::Rows { len: 2 });
+        let row = updated.rows[1];
+        let values = &updated.values[row.stats.start..row.stats.start + row.stats.len];
+        assert_eq!(&values[..78], stats);
+        assert_eq!(values[78], 333);
+        assert_eq!(updated.grant_stats[0].selector, 62);
+        assert_eq!(updated.requirements[row.weights.start].amount_raw, 333_000);
+        assert_eq!(row.group, clone.group);
+        assert_eq!(row.affects_speed, clone.affects_speed);
+    });
 }
 
 #[test]

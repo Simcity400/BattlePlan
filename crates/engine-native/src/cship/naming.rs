@@ -235,8 +235,8 @@ pub fn capture_names_and_crew(
     let mut identity = [0u8; 16];
     let mut member_bytes = [0u8; 8];
     let mut crew_bytes = [0u8; 8];
-    let member_address = pointer.checked_add(NAME_MEMBER);
-    let crew_address = crew_token.and_then(|_| pointer.checked_add(ACQUIRED_MANPOWER));
+    let member_address = pointer.checked_add(engine_sites::after_strength(NAME_MEMBER));
+    let crew_address = crew_token.and_then(|_| pointer.checked_add(engine_sites::after_strength(ACQUIRED_MANPOWER)));
     let (completed, crew) = match (member_address, crew_address) {
         (Some(member_at), Some(crew_at)) => {
             let done = memory.copy_scattered_prefetched(

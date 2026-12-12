@@ -12,7 +12,7 @@ pub fn air_capacity_kind(
         return Ok(3);
     }
     let at = pointer
-        .checked_add(MODULE_PREDICATE)
+        .checked_add(engine_sites::after_strength(MODULE_PREDICATE))
         .ok_or("carrier capacity address overflow")?;
     let engagement = at
         .checked_add(1)

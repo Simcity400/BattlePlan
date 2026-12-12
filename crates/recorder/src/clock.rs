@@ -293,7 +293,11 @@ mod tests {
                 .values()
                 .all(|why| why == reason)
         );
-        let clock = "the loaded campaign is withheld on this unrecognised game build: struct layouts withheld: changed";
+        let clock = "the loaded campaign is withheld: struct layouts withheld: changed";
+        assert!(probe_withheld(clock));
+        assert!(probe_withheld(
+            "the loaded campaign is withheld on this unrecognised game build: struct layouts withheld: changed"
+        ));
         assert_eq!(
             ready_line(Err(clock)),
             json!({ "ready": false, "withheld": { "clock": clock } })

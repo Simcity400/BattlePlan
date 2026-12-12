@@ -931,9 +931,9 @@ pub fn read_wing(memory: &impl Memory, pointer: usize, row: &cair_wing::ScoreLea
             u32::try_from(index)
                 .map_err(|_| cair_wing::MissionStatError::IndexNegative.reason())
                 .and_then(|idx| {
-                    Array::from_header(header, cair_wing::MISSION_STAT_STRIDE)
+                    Array::from_header(header, cair_wing::mission_stat_stride())
                         .ok_or(cair_wing::MissionStatError::HeaderInvalid.reason())?
-                        .element(idx, cair_wing::MISSION_STAT_STRIDE)
+                        .element(idx, cair_wing::mission_stat_stride())
                         .ok_or(cair_wing::MissionStatError::IndexOutsideArray.reason())
                 })
                 .and_then(|record| {

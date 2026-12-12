@@ -4,6 +4,7 @@ use engine_native_memory::{
     cpdx_array::Array,
     msvc_string,
     read,
+    read_slice,
     walk::{Buffer, Outcome},
 };
 use engine_native::{ccountry, cequipment_variant, creferenced_division_template::Span};
@@ -35,7 +36,7 @@ pub const GRANT_STAT_AMOUNT: usize = 0x08;
 pub const GRANT_ADD: usize = 0x28;
 pub const GRANT_DISPLAY_AS_PERCENTAGE: usize = 0x29;
 pub const STATS: usize = 0xa0;
-const DEFINITION_SPAN: usize = STATS + cequipment_variant::STAT_COUNT * 8;
+const DEFINITION_SPAN: usize = STATS + cequipment_variant::MAX_STAT_COUNT * 8;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -374,8 +375,11 @@ fn read_target(
     definition: usize,
     output: &mut Output<'_>,
 ) -> Result<bool, &'static str> {
-    let bytes = read::<[u8; DEFINITION_SPAN]>(memory, definition)
-        .ok_or("unit bonus definition unreadable")?;
+    let mut bytes = [0; DEFINITION_SPAN];
+    let stat_count = engine_sites::stat_count();
+    if !read_slice(memory, definition, &mut bytes[..STATS + stat_count * 8]) {
+        return Err("unit bonus definition unreadable");
+    }
     let own_token = dword(&bytes, csub_unit_definition::TOKEN);
     if word(&bytes, 0) != identity.definition || (category.is_none() && own_token == 0) {
         return Err("unit bonus definition identity mismatch");
@@ -384,8 +388,8 @@ fn read_target(
         .ok_or("unit bonus battalion grant array invalid")?;
     let mut fits = true;
     let first_stat = output.stats.len;
-    for selector in 0..cequipment_variant::STAT_COUNT {
-        let value_raw = word(&bytes, STATS + selector * 8) as i64;
+    for selector in 0..stat_count {
+        let value_raw = word(&bytes, STATS + engine_sites::native_stat_index(selector) * 8) as i64;
         if value_raw != 0 {
             fits &= output.stats.push(Stat {
                 selector: selector as u32,
@@ -414,11 +418,11 @@ fn read_target(
                 .and_then(|at| read::<[u8; GRANT_STAT_STRIDE]>(memory, at))
                 .ok_or("unit bonus battalion grant stat unreadable")?;
             let selector = dword(&stat, 0);
-            if selector as usize >= cequipment_variant::STAT_COUNT {
+            if selector as usize >= stat_count {
                 return Err("unit bonus battalion grant stat selector outside the stat block");
             }
             fits &= output.stats.push(Stat {
-                selector,
+                selector: engine_sites::stat_index(selector as usize) as u32,
                 value_raw: word(&stat, GRANT_STAT_AMOUNT) as i64,
             })?;
         }

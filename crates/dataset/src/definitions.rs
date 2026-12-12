@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use replay_data::rows::TableId;
+use replay_data::rows::{TableId, VariantStatsRow};
 
 use crate::fold::{In, Input};
 
@@ -980,6 +980,13 @@ impl Definitions {
 
     pub fn equipment_stat(&self, index: u32) -> Result<Option<EquipmentStat>, String> {
         self.source()?.equipment_stat(index)
+    }
+
+    pub fn equipment_stats(&self) -> impl Iterator<Item = Result<Option<EquipmentStat>, String>> {
+        (0..VariantStatsRow::MAX_STAT_COUNT).filter_map(|index| {
+            let stat = self.equipment_stat(index as u32);
+            (index < VariantStatsRow::BASE_STAT_COUNT || matches!(stat, Ok(Some(_)))).then_some(stat)
+        })
     }
 
     pub fn equipment_rank(&self, query: &EquipmentRankQuery<'_>) -> Result<Option<EquipmentRank>, String> {

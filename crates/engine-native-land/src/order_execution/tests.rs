@@ -590,6 +590,8 @@ fn stat_identity_is_retained_for_both_leaves_and_aliased_sources() {
         }
         image.word(STAT + NAVAL_WEIGHT, 123);
         image.put(STAT + PARADROP_ELIGIBLE, &[7]);
+        image.word(STAT + NAVAL_WEIGHT + 8, 456);
+        image.put(STAT + PARADROP_ELIGIBLE + 8, &[3]);
         let seeds = [
             seed(),
             carmy::DivisionSeed {
@@ -646,6 +648,11 @@ fn stat_identity_is_retained_for_both_leaves_and_aliased_sources() {
                     (STAT + PARADROP_ELIGIBLE, 1)
                 ]
             );
+            drop(reads);
+            engine_sites::with_postern_1_20_2(|| {
+                assert_eq!(memory.stat::<i64>(&seeds[0], NAVAL_WEIGHT), Ok(456));
+                assert_eq!(memory.stat::<u8>(&seeds[0], PARADROP_ELIGIBLE), Ok(3));
+            });
         }
     }
 }

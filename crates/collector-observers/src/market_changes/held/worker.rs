@@ -201,7 +201,11 @@ pub(super) fn read_cost(
                 Err(reason) => return Err(reason),
             }
         } else {
-            scalar(memory, item.variant_pointer, market::VARIANT_MARKET_PRICE)?
+            scalar(
+                memory,
+                item.variant_pointer,
+                engine_sites::after_strength(market::VARIANT_MARKET_PRICE),
+            )?
         };
         let level = match levels.get(&item.variant_handle).copied().unwrap_or(1) {
             0 => global(memory, base, market::LOW_PRICE_FACTOR_RVA)?,
@@ -832,6 +836,10 @@ mod tests {
             read_cost(&Native(&world), 0, pointer, &row).unwrap(),
             450_000
         );
+        world.u64(model + market::VARIANT_MARKET_PRICE + 8, 400_000);
+        engine_sites::with_postern_1_20_2(|| {
+            assert_eq!(read_cost(&Native(&world), 0, pointer, &row), Ok(900_000));
+        });
         let accepted = MarketContractTermsRow {
             kind: 1,
             ..row.clone()

@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fs, io, path::Path};
 
-use super::{TABLES_BUILD_1_20_1, leak_string, verify_digest};
+use super::{leak_string, verified_1_20, verify_digest};
 use crate::build::ExecutableIdentity;
 
 const DOCUMENTATION_FILE: &str = "documentation/dynamic_variables_documentation.md";
@@ -9,7 +9,7 @@ const GLOBAL_DIGEST: &str = "d53ce197135d0b5761e928a3f9d98aaa090945a0cc0040f697f
 const COUNTRY_DIGEST: &str = "02a404e2978857358947650ebe3707e85d53d0cb7912e64e53d16c4388c212f3";
 const STATE_DIGEST: &str = "0f68ad3d80b7fb287f8645191600899e3ddd2e5ec10a6d13f5b22280fb358c0e";
 const UNIT_LEADER_DIGEST: &str = "234247476dc1902370ec71cb263af291c56ddb3d1c16097291a3138d40b8754a";
-const UNIT_LEADER_DIGEST_1_20_1: &str =
+const UNIT_LEADER_DIGEST_1_20: &str =
     "2ea2dbd0797894daf05e42980a987fa05618af110f7a021e4139fb98a98a86e9";
 const ORGANISATION_DIGEST: &str =
     "3793c302479ab950c505ed3fe798c1141f45201ad724b82c8f51616fc584a0a4";
@@ -117,8 +117,8 @@ fn validate_documentation(
 }
 
 fn unit_leader_digest(identity: &ExecutableIdentity) -> &'static str {
-    if TABLES_BUILD_1_20_1.matches(identity) {
-        UNIT_LEADER_DIGEST_1_20_1
+    if verified_1_20(identity) {
+        UNIT_LEADER_DIGEST_1_20
     } else {
         UNIT_LEADER_DIGEST
     }
@@ -308,13 +308,15 @@ mod tests {
 
     #[test]
     fn expanded_unit_leader_names_require_the_matching_executable() {
-        let mut identity = ExecutableIdentity {
-            size: TABLES_BUILD_1_20_1.exe_size,
-            sha256: TABLES_BUILD_1_20_1.exe_sha256,
-        };
-        assert_eq!(unit_leader_digest(&identity), UNIT_LEADER_DIGEST_1_20_1);
-        identity.sha256[0] ^= 1;
-        assert_eq!(unit_leader_digest(&identity), UNIT_LEADER_DIGEST);
+        for build in [crate::build::BUILD_1_20_1, crate::build::BUILD_1_20_2] {
+            let mut identity = ExecutableIdentity {
+                size: build.exe_size,
+                sha256: build.exe_sha256,
+            };
+            assert_eq!(unit_leader_digest(&identity), UNIT_LEADER_DIGEST_1_20);
+            identity.sha256[0] ^= 1;
+            assert_eq!(unit_leader_digest(&identity), UNIT_LEADER_DIGEST);
+        }
         let reference = crate::build::PINNED_BUILD;
         let identity = ExecutableIdentity {
             size: reference.exe_size,

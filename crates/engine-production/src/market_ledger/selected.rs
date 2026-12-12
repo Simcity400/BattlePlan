@@ -1,6 +1,7 @@
 use engine_native_memory::{Memory, read};
 use engine_native::{ccountry, cequipment_variant::{self as variant, pool as pool}};
 use engine_native_parts::{cequipment_type as definition, equipment_entry};
+use engine_sites::after_strength;
 
 const GROUP_STRIDE: usize = 24;
 const GROUP_FIRST: usize = 8;
@@ -22,7 +23,7 @@ fn key<M: Memory>(
     at: usize,
 ) -> Result<(u8, i32, u32, u32), &'static str> {
     engine_native_parts::equipment_variant_identity::identity(memory, base, at)?;
-    let model: u64 = field(memory, at, variant::DEFINITION)?;
+    let model: u64 = field(memory, at, after_strength(variant::DEFINITION))?;
     let canonical = |offset| -> Result<u32, &'static str> {
         let raw: u32 = field(memory, at, offset)?;
         if raw == 0 {
@@ -34,8 +35,8 @@ fn key<M: Memory>(
         }
     };
     Ok((
-        field(memory, at, variant::VERSION)?,
-        field(memory, model as usize, definition::ARCHETYPE_ID)?,
+        field(memory, at, after_strength(variant::VERSION))?,
+        field(memory, model as usize, after_strength(definition::ARCHETYPE_ID))?,
         canonical(variant::CREATOR_LINK)?,
         canonical(variant::ORIGIN_LINK)?,
     ))
@@ -52,9 +53,10 @@ pub fn item(
         .ok_or("market selected pool operand unreadable")?;
     let countries = ccountry::Reader::new(memory, base, game as usize)?;
     let wanted = key(memory, base, &countries, source)?;
-    let model: u64 = field(memory, source, variant::DEFINITION)?;
-    let archetype: u64 = field(memory, model as usize, definition::ARCHETYPE)?;
-    let group_id: i32 = field(memory, archetype as usize, definition::ARCHETYPE_ID)?;
+    let model: u64 = field(memory, source, after_strength(variant::DEFINITION))?;
+    let archetype: u64 = field(memory, model as usize, after_strength(definition::ARCHETYPE))?;
+    let id_offset = after_strength(definition::ARCHETYPE_ID);
+    let group_id: i32 = field(memory, archetype as usize, id_offset)?;
     let groups = pool::allocation_entries(memory, base, destination)?;
     let entries = pool::entries(memory, base, destination)?;
     let mut low = 0;
@@ -65,7 +67,7 @@ pub fn item(
             .element(mid, GROUP_STRIDE)
             .ok_or("market selected group address overflow")?;
         let pointer: u64 = field(memory, at, 0)?;
-        let id: i32 = field(memory, pointer as usize, definition::ARCHETYPE_ID)?;
+        let id: i32 = field(memory, pointer as usize, id_offset)?;
         if id < group_id {
             low = mid + 1;
         } else {
@@ -76,7 +78,7 @@ pub fn item(
         .element(low, GROUP_STRIDE)
         .ok_or("market selected group absent")?;
     let pointer: u64 = field(memory, at, 0)?;
-    if field::<i32>(memory, pointer as usize, definition::ARCHETYPE_ID)? != group_id {
+    if field::<i32>(memory, pointer as usize, id_offset)? != group_id {
         return Err("market selected group differs");
     }
     let first: u32 = field(memory, at, GROUP_FIRST)?;
@@ -136,12 +138,17 @@ mod tests {
     }
     #[test]
     fn market_selected_item_uses_sorted_ranges_and_actual_destination_identity() {
+        check_selected_item(0);
+        engine_sites::with_postern_1_20_2(|| check_selected_item(8));
+    }
+
+    fn check_selected_item(extra: usize) {
         let mut world = ccountry::synthetic::World::new(0, 5000, 0x20);
         let destination = world.alloc(0x40);
         let groups = world.alloc(GROUP_STRIDE);
         let entries = world.alloc(5000 * equipment_entry::STRIDE);
         let archetype = world.alloc(0x500);
-        world.u32(archetype + definition::ARCHETYPE_ID, 17);
+        world.u32(archetype + definition::ARCHETYPE_ID + extra, 17);
         world.u64(destination, pool::VTABLE_RVA.0 as u64);
         world.array(destination + pool::ALLOCATIONS, groups, 1);
         world.array(destination + pool::ITEMS, entries, 5000);
@@ -150,16 +157,17 @@ mod tests {
         world.u32(groups + GROUP_COUNT, 5000);
         let mut source = 0;
         for index in 0..5000 {
-            let model = world.alloc(definition::ARCHETYPE + 8);
-            world.u64(model + definition::ARCHETYPE, archetype as u64);
-            world.u32(model + definition::ARCHETYPE_ID, index as u32);
+            let model = world.alloc(definition::ARCHETYPE + extra + 8);
+            world.u64(model + definition::ARCHETYPE + extra, archetype as u64);
+            world.u32(model + definition::ARCHETYPE_ID + extra, index as u32 % 2500);
             let at = world.alloc(0x500);
             world.u64(at, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
             world.u64(
                 at + 8,
                 ((index as u64 + 1) << 32) | variant::REFERENCE_TYPE as u64,
             );
-            world.u64(at + variant::DEFINITION, model as u64);
+            world.u64(at + variant::DEFINITION + extra, model as u64);
+            world.put(at + variant::VERSION + extra, &[(index / 2500) as u8]);
             world.u32(at + variant::CREATOR_LINK, 5000);
             world.u32(at + variant::ORIGIN_LINK, 4999);
             world.u64(entries + index * 16, at as u64);

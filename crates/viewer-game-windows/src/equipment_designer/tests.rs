@@ -673,7 +673,15 @@ fn a_named_bonus_designs_recorded_residual_stats_are_shown() {
     assert_eq!(ship.combat[0].value.as_deref(), Some("28.5"));
     assert_eq!(ship.base[0].value.as_deref(), Some("32.5 kn"));
     assert_eq!(classic.base[0].value.as_deref(), Some("32.5 kn"));
-    content_reader_script::test_game::enter();
+    use content_reader_script::test_game;
+    test_game::with(test_game::with_strength_factor);
+    state.stat_cache = vec![VariantStatEntry { index: 78, value: 12_345 }];
+    let residuals = extract_unresolved_residuals(Some(&state), DesignerKind::Ship, &mut warnings);
+    assert_eq!(residuals.get(&78), Some(&12_345));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    test_game::enter();
+    assert!(extract_unresolved_residuals(Some(&state), DesignerKind::Ship, &mut warnings).is_empty());
+    assert_eq!(warnings.len(), 1);
 }
 
 #[test]

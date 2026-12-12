@@ -16,7 +16,7 @@ use collector_spool::history::PreparedCampaigns;
 use collector_spool::spooling::HistoryReply;
 use collector_spool::spooling::Processor;
 use collector_workers::spool_phases::Phase;
-use engine_executable::build::hash_executable;
+use engine_executable::build::{PINNED_BUILD, hash_executable};
 use engine_native::cgame_state;
 use engine_native_memory::{memory::LiveMemory, read};
 use engine_native_intelligence::country_memory::SeedStatus;
@@ -531,7 +531,10 @@ fn run(
     );
     let tables = engine_executable::executable_tables::initialize_executable(&executable_path)
         .map_err(|error| error_reason(error, "collector executable tables preparation failed"))?;
-    collector_primitives::build_gate::record(tables.recognised(), tables.build_warning());
+    collector_primitives::build_gate::record(
+        PINNED_BUILD.matches(tables.identity()),
+        tables.build_warning(),
+    );
     let dll = hash_executable(
         File::open(&dll_path).map_err(|e| error_reason(e, "collector bootstrap I/O failed"))?,
     )

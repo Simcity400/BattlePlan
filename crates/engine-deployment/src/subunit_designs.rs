@@ -5,7 +5,8 @@ use engine_native_memory::{
     read_slice,
     walk::{Buffer, Outcome},
 };
-use engine_native::{ccountry, cequipment_variant, creferenced_division_template::Span};
+use engine_native::{ccountry, creferenced_division_template::Span};
+use engine_sites::after_strength;
 use engine_native_parts::{cequipment_type, csub_unit_definition as definition};
 
 use crate::cdeployment_status::{self, LocalRequirement, archetype_token};
@@ -136,14 +137,14 @@ impl<'a, T: Default> Sink<'a, T> {
 
 impl Sink<'_, i64> {
     fn push_stats(&mut self, bytes: &[u8]) -> Result<bool, &'static str> {
-        let count = cequipment_variant::STAT_COUNT;
+        let count = engine_sites::stat_count();
         self.required = self.required.checked_add(count).ok_or(OVERFLOW)?;
         let end = self.len.checked_add(count).ok_or(OVERFLOW)?;
         if !self.values.ensure(end)? {
             return Ok(false);
         }
         for (stat, value) in self.values[self.len..end].iter_mut().enumerate() {
-            *value = word(bytes, definition::STATS + stat * 8) as i64;
+            *value = word(bytes, definition::STATS + engine_sites::native_stat_index(stat) * 8) as i64;
         }
         self.len = end;
         Ok(true)
@@ -195,7 +196,7 @@ impl LookupCache {
             return Ok(cached_weight);
         }
         let weight = archetype
-            .checked_add(cequipment_type::FILL_WEIGHT)
+            .checked_add(after_strength(cequipment_type::FILL_WEIGHT))
             .and_then(|at| read::<i64>(memory, at))
             .ok_or("equipment fill weight unreadable")?;
         self.archetype_weights[idx] = (archetype, weight);
@@ -551,16 +552,19 @@ fn read_definition(
     output: &mut Output<'_>,
     cache: &mut LookupCache,
 ) -> Result<(), &'static str> {
-    let bytes = read::<[u8; definition::DESIGN_SPAN]>(memory, at).ok_or("sub-unit definition unreadable")?;
+    let mut bytes = [0; definition::DESIGN_SPAN + 8];
+    if !read_slice(memory, at, &mut bytes[..after_strength(definition::DESIGN_SPAN)]) {
+        return Err("sub-unit definition unreadable");
+    }
     let token = dword(&bytes, definition::TOKEN);
     if word(&bytes, 0) != vtable || bytes[definition::IS_REAL] != 1 || token == 0 {
         return Err("sub-unit definition identity mismatch");
     }
-    let requirements = header(&bytes, definition::ARCHETYPE_REQUIREMENTS_DATA, definition::ARCHETYPE_REQUIREMENT_STRIDE)
+    let requirements = header(&bytes, after_strength(definition::ARCHETYPE_REQUIREMENTS_DATA), definition::ARCHETYPE_REQUIREMENT_STRIDE)
         .ok_or("sub-unit requirement vector invalid")?;
-    let essentials = header(&bytes, definition::ESSENTIAL_ARCHETYPES, 8).ok_or("sub-unit essential archetype vector invalid")?;
+    let essentials = header(&bytes, after_strength(definition::ESSENTIAL_ARCHETYPES), 8).ok_or("sub-unit essential archetype vector invalid")?;
     let (requirements_vector, essentials_vector) = (requirements, essentials);
-    let categories = header(&bytes, definition::CATEGORIES, 8).ok_or("sub-unit category vector invalid")?;
+    let categories = header(&bytes, after_strength(definition::CATEGORIES), 8).ok_or("sub-unit category vector invalid")?;
     let mults = header(&bytes, definition::BATTALION_MULTS, definition::BATTALION_MULT_STRIDE)
         .ok_or("sub-unit battalion multiplier vector invalid")?;
     let transport = match pointer(word(&bytes, definition::TRANSPORT)) {
@@ -710,11 +714,11 @@ fn read_definition(
                         let stat = &stat_raw[s * unit_bonuses::GRANT_STAT_STRIDE
                             ..(s + 1) * unit_bonuses::GRANT_STAT_STRIDE];
                         let selector = dword(stat, 0);
-                        if selector as usize >= cequipment_variant::STAT_COUNT {
+                        if selector as usize >= engine_sites::stat_count() {
                             return Err("sub-unit battalion multiplier stat selector outside the stat block");
                         }
                         fits &= output.grant_stats.push(Stat {
-                            selector,
+                            selector: engine_sites::stat_index(selector as usize) as u32,
                             value_raw: word(stat, unit_bonuses::GRANT_STAT_AMOUNT) as i64,
                         })?;
                     }
@@ -760,9 +764,9 @@ fn read_definition(
         transport,
         fuel_factor: word(&bytes, definition::EQUIPMENT_FUEL_FACTOR) as i64,
         combat_width: word(&bytes, definition::COMBAT_WIDTH) as i64,
-        group: dword(&bytes, definition::GROUP),
-        types: word(&bytes, definition::AIR_FLAGS),
-        affects_speed: bytes[definition::AFFECTS_SPEED],
+        group: dword(&bytes, after_strength(definition::GROUP)),
+        types: word(&bytes, after_strength(definition::AIR_FLAGS)),
+        affects_speed: bytes[after_strength(definition::AFFECTS_SPEED)],
         requirements,
         essentials,
         categories,

@@ -458,14 +458,14 @@ fn copy_max_factories(
     let definition = pspan(
         log,
         memory,
-        variant.checked_add(cequipment_variant::DEFINITION),
+        variant.checked_add(engine_sites::after_strength(cequipment_variant::DEFINITION)),
         8,
         M_P_LINES,
     )?;
     let flags = pspan(
         log,
         memory,
-        variant.checked_add(cequipment_variant::CLASSIFIER_FLAGS),
+        variant.checked_add(engine_sites::after_strength(cequipment_variant::CLASSIFIER_FLAGS)),
         8,
         M_P_LINES,
     )?;
@@ -479,7 +479,7 @@ fn copy_max_factories(
         let maximum = pspan(
             log,
             memory,
-            equipment.checked_add(cequipment_type::MAX_MIL_FACTORIES),
+            equipment.checked_add(engine_sites::after_strength(cequipment_type::MAX_MIL_FACTORIES)),
             16,
             M_P_LINES,
         )?;
@@ -489,7 +489,7 @@ fn copy_max_factories(
             Some(pspan(
                 log,
                 memory,
-                equipment.checked_add(cequipment_type::ARCHETYPE),
+                equipment.checked_add(engine_sites::after_strength(cequipment_type::ARCHETYPE)),
                 8,
                 M_P_LINES,
             )?)

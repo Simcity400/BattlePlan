@@ -3,7 +3,7 @@ use crate::{
     watch_registry::{Notification, WatchRegistry},
 };
 use engine_mutations::air_wing_equipment_mutations::{
-    ATTACHMENT_COVERAGE, MAP_MUTATIONS, MISSION, MUTATIONS, TRAINING_STOP, pools,
+    ATTACHMENT_COVERAGE, MAP_MUTATIONS, MISSION, MUTATIONS, RAID_REFERENCE, TRAINING_STOP, pools,
 };
 use engine_native_memory::Memory;
 use std::{
@@ -350,11 +350,11 @@ fn notify(site: usize, first: usize, second: usize) -> [Option<Notification<'sta
         (site == 6).then(|| {
             WATCHES
                 .map_registry
-                .notify(first.wrapping_add(ATTACHMENT_COVERAGE))
+                .notify(first.wrapping_add(engine_sites::after_strength(ATTACHMENT_COVERAGE)))
         }),
         (site == 6).then(|| {
             WATCHES.map_registry.notify(
-                first.wrapping_add(engine_mutations::air_wing_equipment_mutations::RAID_REFERENCE),
+                first.wrapping_add(engine_sites::after_strength(RAID_REFERENCE)),
             )
         }),
     ]
@@ -433,9 +433,9 @@ map_writer!(training_stop, 0, |mission, _| mission
     .wrapping_sub(MISSION)
     .wrapping_add(TRAINING_STOP));
 map_writer!(attachment_coverage, 1, |_, wing| wing
-    .wrapping_add(ATTACHMENT_COVERAGE));
+    .wrapping_add(engine_sites::after_strength(ATTACHMENT_COVERAGE)));
 map_writer!(raid_reference, 2, |wing, _| wing.wrapping_add(
-    engine_mutations::air_wing_equipment_mutations::RAID_REFERENCE
+    engine_sites::after_strength(RAID_REFERENCE)
 ));
 map_writer!(raid_lifetime, 3, |raid, _| raid.wrapping_add(
     engine_mutations::air_wing_equipment_mutations::RAID_LIFETIME_KEY

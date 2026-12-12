@@ -401,6 +401,31 @@ fn every_top_level_reader_consumes_its_own_block() {
     assert_eq!(database.category(c), cat("convoy") | cat("armor"));
 }
 
+#[test]
+fn the_strength_factor_is_a_subunit_bonus_only() {
+    use content_reader_script::test_game;
+    test_game::with(test_game::with_strength_factor);
+    let mut snapshot = StatComponents::default();
+    snapshot.applied(true, 78, 0).unwrap();
+    assert!(snapshot.applied(false, 78, 10_000).unwrap_err().contains("max_strength_factor"));
+    let mut database = Database::default();
+    database.read_file(
+        b"equipments = { base = { is_archetype = yes build_cost_ic = 3 max_strength_factor = 0.1 } child = { archetype = base } }
+          equipment_modules = { shell = { add_stats = { max_strength_factor = 0.025 build_cost_ic = 1 } } }",
+        "stats.txt",
+        &KeyNames::default(),
+    );
+    assert!(database.lost.is_none(), "{:?}", database.lost);
+    let child = named(&database, "child");
+    let mut components = StatComponents::base(&child.stats);
+    components.apply_module(database.module_stats("shell").unwrap(), child).unwrap();
+    let values = components.finish_for(child).unwrap();
+    assert_eq!(values[BUILD_COST_IC_STAT], 400_000);
+    assert!(stat_index(b"max_strength_factor").is_none());
+    test_game::enter();
+    assert!(snapshot.applied(true, 78, 0).is_err());
+}
+
 #[cfg(feature = "test-support")]
 #[test]
 fn the_loader_reads_its_three_directories_in_order() {

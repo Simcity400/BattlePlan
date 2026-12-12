@@ -143,6 +143,7 @@ fn copy_supremacy_tables(
     const BATCH: usize = 64;
     const IDENTITY_LEN: usize = cstrategic_region::RUNTIME_SLOT - cstrategic_region::ID + 4;
     const REGION_STRIDE: usize = 16 + IDENTITY_LEN + 8;
+    use engine_native_memory::memory::{PosternLayout, postern_fields};
     const REGION_FIELDS: [engine_native_memory::memory::RecordField; 3] = [
         engine_native_memory::memory::RecordField {
             source_offset: 0,
@@ -160,11 +161,11 @@ fn copy_supremacy_tables(
             len: 8,
         },
     ];
-    const REGION_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
-        match engine_native_memory::memory::RecordLayout::new(&REGION_FIELDS, REGION_STRIDE) {
-            Some(layout) => layout,
-            None => unreachable!(),
-        };
+    const REGION_LAYOUT: PosternLayout = PosternLayout::new(
+        &REGION_FIELDS,
+        &postern_fields(REGION_FIELDS, cstrategic_region::POSTERN_INSERT),
+        REGION_STRIDE,
+    );
     const DOMINANCE_FIELDS: [engine_native_memory::memory::RecordField; 2] = [
         engine_native_memory::memory::RecordField {
             source_offset: 0,
@@ -214,7 +215,7 @@ fn copy_supremacy_tables(
             let Some((reg_start, completed)) = log.take_records(
                 memory,
                 engine_native_memory::memory::RecordSources::Pointers(&batch_ptrs[..valid]),
-                &REGION_LAYOUT,
+                REGION_LAYOUT.current(),
                 SUPREMACY_MASK,
             ) else {
                 return;

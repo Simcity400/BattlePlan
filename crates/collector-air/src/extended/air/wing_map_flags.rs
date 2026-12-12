@@ -237,7 +237,7 @@ impl Store {
         let mut packed = 0;
         for (demand, offset, bit) in [
             (mask & 0x800 != 0, TRAINING_STOP, 0),
-            (attached, ATTACHMENT_COVERAGE, 2),
+            (attached, engine_sites::after_strength(ATTACHMENT_COVERAGE), 2),
         ] {
             if !demand {
                 continue;

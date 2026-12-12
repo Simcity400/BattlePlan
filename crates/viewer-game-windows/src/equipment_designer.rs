@@ -15,9 +15,7 @@ use content_reader_key_names::{
 use content_reader_layers::{ResolveOptions, ResolvedLayers, content::ResolvedContent};
 use content_reader_localisation::localisation::Localisation;
 use content_reader_parser::parser::c_string;
-use content_reader_script::equipment_stats::{
-    STAT_COUNT, category_names, stat_index,
-};
+use content_reader_script::equipment_stats::{category_names, stat_index, stat_metadata};
 use dashboard_base::{
     products::{
         artwork::resolver::{ArtProvenance, NativeIconResolution, resolve_native_equipment_icon},
@@ -907,13 +905,14 @@ fn extract_unresolved_residuals(
     if !naval && state.named_bonuses.is_empty() {
         return map;
     }
+    let count = stat_metadata().len();
     for entry in &state.stat_cache {
         let index = entry.index as usize;
-        if index < STAT_COUNT {
+        if index < count {
             map.insert(index, entry.value);
         } else {
             warnings.push(format!(
-                "Design residual stat index {index} exceeds recorded stat metadata ({STAT_COUNT}); ignored."
+                "Design residual stat index {index} exceeds recorded stat metadata ({count}); ignored."
             ));
         }
     }

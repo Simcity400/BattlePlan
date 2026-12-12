@@ -99,7 +99,7 @@ fn walk_inner(
                 pointer,
                 pointer.checked_add(cstrategic_region::ID).unwrap_or(0),
                 pointer
-                    .checked_add(cstrategic_region::NAVAL_DOMINANCE)
+        .checked_add(cstrategic_region::postern_offset(cstrategic_region::NAVAL_DOMINANCE))
                     .unwrap_or(0),
             ],
             &mut [&mut vtables, &mut identity, &mut dominance],
@@ -283,6 +283,14 @@ mod tests {
         let bytes = fixture();
         let mut rows = vec![Row::default(); 2];
         assert_eq!(sample(&bytes, &mut rows), Outcome::Rows { len: 2 });
+        engine_sites::with_postern_1_20_2(|| {
+            let mut moved = bytes.clone();
+            put64(&mut moved, REGION_OBJECT + 0xe8, 0);
+            put64(&mut moved, REGION_OBJECT + 0xf0, DOMINANCE as u64);
+            let mut current = Vec::new();
+            assert_eq!(sample(&moved, &mut current), Outcome::Rows { len: 2 });
+            assert_eq!(current, rows);
+        });
         assert_eq!(
             rows[0],
             Row {

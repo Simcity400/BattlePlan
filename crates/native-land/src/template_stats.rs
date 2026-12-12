@@ -63,7 +63,7 @@ pub const COLUMNS: [ColumnSpec; 26] = [
 
 const STATS_SHOWN: [Stat; 26] = [
     stat(0x3e, "STAT_COMMON_MAXIMUM_SPEED", 1, false),
-    stat(0x3d, "STAT_COMMON_MAX_STRENGTH", 1, false),
+    stat(division::stat::MAX_STRENGTH, "STAT_COMMON_MAX_STRENGTH", 1, false),
     stat(0x3c, "STAT_COMMON_MAX_ORG", 1, false),
     stat(0x00, "STAT_ARMY_DEFAULT_MORALE", 1, true),
     stat(0x06, "STAT_ARMY_RECON", 1, false),
@@ -174,6 +174,7 @@ pub struct Designer {
 
 struct Ready {
     defines: Defines,
+    stat_count: usize,
     support_category: u64,
     dlc_mask: u32,
     designs: HashMap<(u32, u32), Result<Arc<SubunitDesign>, String>>,
@@ -281,6 +282,11 @@ impl Designer {
                 return Err(format!("This game build's stat table holds {} at stat {index}, where the ported division calculation was proved with {expected}", found.as_deref().unwrap_or("nothing")));
             }
         }
+        let stat_count = match self.definitions.equipment_stat(division::stat::MAX_STRENGTH_FACTOR as u32)? {
+            None => VariantStatsRow::BASE_STAT_COUNT,
+            Some(stat) if stat.label_key == "STAT_COMMON_MAX_STRENGTH_FACTOR" => STATS,
+            Some(_) => return Err("This game build has a different stat where the division designer expects the HP bonus".to_owned()),
+        };
         let define = |name: &str| self.definitions.define_fixed5("NMilitary", name);
         let defines = Defines {
             armor_vs_average: define("ARMOR_VS_AVERAGE")?,
@@ -318,7 +324,7 @@ impl Designer {
         for roster in rosters.values_mut().chain(best.values_mut()) {
             roster.sort_unstable();
         }
-        Ok(Ready { defines, support_category, dlc_mask, designs: HashMap::new(), variants: HashMap::new(), upgrades, modules, rosters, best, ranks: HashMap::new(), groups: HashMap::new(), picks: HashMap::new(), best_picks: HashMap::new(), clones: clones::Holders::of(inputs.designs.rows().into_iter().map(|(_, key)| ((key >> 32) as u32, key as u32))) })
+        Ok(Ready { defines, stat_count, support_category, dlc_mask, designs: HashMap::new(), variants: HashMap::new(), upgrades, modules, rosters, best, ranks: HashMap::new(), groups: HashMap::new(), picks: HashMap::new(), best_picks: HashMap::new(), clones: clones::Holders::of(inputs.designs.rows().into_iter().map(|(_, key)| ((key >> 32) as u32, key as u32))) })
     }
 
     pub fn refresh(&mut self, inputs: &Inputs<'_>) {
@@ -437,7 +443,13 @@ impl Designer {
                 let found = inputs.designs.find((u128::from(key.0) << 32) | u128::from(key.1));
                 let local = if key.0 == SubunitDesignRow::GLOBAL { "global" } else { "country's own" };
                 match found.and_then(|slot| inputs.designs.opaque::<SubunitDesign>(self.design, slot)) {
-                    Some(Ok(design)) => Ok(Arc::new(design)),
+                    Some(Ok(design)) => {
+                        design.check_stats().map_err(|error| error.to_string())?;
+                        if design.stats.len() != ready.stat_count {
+                            return Err("The sub-unit's stats do not match the recording's executable stat table".to_owned());
+                        }
+                        Ok(Arc::new(design))
+                    }
                     Some(Err(_)) => Err("A sub-unit's stats could not be read from the recording".to_owned()),
                     None => Err(format!("The recording holds no {local} stat block for sub-unit {}", self.spell(inputs, key.1))),
                 }

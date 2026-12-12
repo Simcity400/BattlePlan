@@ -148,7 +148,7 @@ impl Store {
                     return Some(raw);
                 }
                 pointer
-                    .checked_add(sites::RAID_REFERENCE)
+                    .checked_add(engine_sites::after_strength(sites::RAID_REFERENCE))
                     .and_then(|at| engine_native_memory::read(memory, at))
             },
             |raw| {
@@ -194,7 +194,7 @@ impl Store {
         if self.current.len() == self.current.capacity() {
             return None;
         }
-        let receiver = pointer.checked_add(sites::RAID_REFERENCE)?;
+        let receiver = pointer.checked_add(engine_sites::after_strength(sites::RAID_REFERENCE))?;
         let found = if let Some(entry) = self.previous.get(self.cursor)
             && entry.pointer == pointer
         {
