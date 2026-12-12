@@ -1,7 +1,7 @@
 use game_base::calendar::{MONTHS_PER_QUARTER, month_abbreviation, month_first_hour, month_index, month_last_hour, month_name, month_year, year_in_century, year_months};
 use scene_marks::{Color, Rect, ShapedText, Stamp};
 use widget_core::model::RowKey;
-use widget_core::{Ctx, Fixed};
+use widget_core::{Bound, Ctx, Value};
 
 use crate::model::{Answer, TimeChartModel};
 
@@ -36,7 +36,7 @@ pub struct Part {
     pub key: RowKey,
     pub lo: f32,
     pub hi: f32,
-    pub value: Fixed,
+    pub value: Value,
     pub colour: Color,
     pub opacity: f32,
 }
@@ -87,11 +87,11 @@ impl MonthCol {
         month_year(self.month).0
     }
 
-    pub fn total(&self) -> Option<Fixed> {
-        if !self.missing.is_empty() {
+    pub fn total(&self) -> Option<Value> {
+        if !self.drawn() || !self.missing.is_empty() {
             return None;
         }
-        self.parts.iter().try_fold(Fixed::ZERO, |sum, p| sum.checked_add(p.value).ok())
+        Value::sum(self.parts.iter().map(|p| &p.value)).ok()
     }
 }
 
@@ -238,7 +238,7 @@ fn gap_key(model: &TimeChartModel, hour: i32) -> Option<RowKey> {
 fn stacked(parts: &mut [Part]) {
     let (mut up, mut down) = (0.0f32, 0.0f32);
     for p in parts {
-        let v = p.value.plotted();
+        let v = p.value.measured().expect("a drawn part holds a measured reading").plotted();
         (p.lo, p.hi) = if v >= 0.0 {
             up += v;
             (up - v, up)
@@ -274,8 +274,7 @@ fn column(model: &TimeChartModel, keys: &[RowKey], colours: &[(Color, f32)], mon
             }
             Some(Answer::At { value, .. }) if value.measured().is_some() => {
                 outside = false;
-                partial |= matches!(value, widget_core::Value::Partial { .. });
-                let value = value.measured().unwrap_or(Fixed::ZERO);
+                partial |= matches!(value, Value::Partial { .. });
                 parts.push(Part { key: key.clone(), lo: 0.0, hi: 0.0, value, colour, opacity });
             }
             Some(_) => {
@@ -317,7 +316,7 @@ pub fn total(model: &TimeChartModel, drill: Option<i32>, window: (f32, f32)) -> 
     let (a, z) = shown_for(Columns::of(model, drill), months_shown(model, window));
     let keys: Vec<RowKey> = model.keys().filter(|key| !model.hidden(key)).cloned().collect();
     let colours = vec![(Color::TRANSPARENT, 1.0); keys.len()];
-    let mut sum = Fixed::ZERO;
+    let mut sum = Value::Zero;
     let mut short = false;
     let mut read = false;
     let quiet = model.spec().months.and_then(|m| m.quiet).filter(|_| keys.is_empty());
@@ -332,19 +331,17 @@ pub fn total(model: &TimeChartModel, drill: Option<i32>, window: (f32, f32)) -> 
         }
         read |= col.read;
         short |= col.dark.is_some() || col.partial || !col.missing.is_empty() || !col.unread.is_empty() || col.from.is_some();
-        for part in &col.parts {
-            match sum.checked_add(part.value) {
-                Ok(next) => sum = next,
-                Err(_) => return Some(widget_core::frame::Total { value: widget_core::Value::NotRecorded(widget_core::Reason::new(TOO_LARGE).ok()?), format: model.spec().format.clone(), unit: model.spec().unit.clone(), out: None }),
-            }
+        match Value::sum(std::iter::once(&sum).chain(col.parts.iter().map(|p| &p.value))) {
+            Ok(next) => sum = next,
+            Err(_) => return Some(widget_core::frame::Total { value: Value::NotRecorded(widget_core::Reason::new(TOO_LARGE).ok()?), format: model.spec().format.clone(), unit: model.spec().unit.clone(), out: None }),
         }
     }
     let value = if !read {
-        widget_core::Value::NotRecorded(widget_core::Reason::new(NONE_READ).ok()?)
-    } else if short {
-        widget_core::Value::Partial { value: sum, reason: widget_core::Reason::new(PART_UNREAD).ok()?, bound: widget_core::Bound::AtLeast }
+        Value::NotRecorded(widget_core::Reason::new(NONE_READ).ok()?)
+    } else if short && let Some(value) = sum.exact() {
+        Value::partial(value, widget_core::Reason::new(PART_UNREAD).ok()?, Bound::AtLeast)
     } else {
-        widget_core::Value::known(sum)
+        sum
     };
     Some(widget_core::frame::Total { value, format: model.spec().format.clone(), unit: model.spec().unit.clone(), out: None })
 }
@@ -382,27 +379,17 @@ fn year_of(months: &[MonthCol], keys: &[RowKey], colours: &[(Color, f32)], head:
     let unread: Vec<RowKey> = keys.iter().filter(|key| months.iter().any(|c| c.unread.contains(key))).cloned().collect();
     let outside = months.iter().all(|c| c.outside);
     for (key, &(colour, opacity)) in keys.iter().zip(colours) {
-        let mut sum: Option<Fixed> = None;
-        let mut unread = false;
-        for c in months {
-            if c.missing.contains(key) {
-                unread = true;
-                break;
-            }
-            if let Some(p) = c.parts.iter().find(|p| &p.key == key) {
-                match sum.unwrap_or(Fixed::ZERO).checked_add(p.value) {
-                    Ok(v) => sum = Some(v),
-                    Err(_) => {
-                        unread = true;
-                        break;
-                    }
-                }
-            }
+        if months.iter().any(|c| c.missing.contains(key)) {
+            missing.push(key.clone());
+            continue;
         }
-        match (unread, sum) {
-            (true, _) => missing.push(key.clone()),
-            (false, Some(value)) => parts.push(Part { key: key.clone(), lo: 0.0, hi: 0.0, value, colour, opacity }),
-            (false, None) => {}
+        let mut readings = months.iter().filter_map(|c| c.parts.iter().find(|p| &p.key == key).map(|p| &p.value)).peekable();
+        if readings.peek().is_none() {
+            continue;
+        }
+        match Value::sum(readings) {
+            Ok(value) => parts.push(Part { key: key.clone(), lo: 0.0, hi: 0.0, value, colour, opacity }),
+            Err(_) => missing.push(key.clone()),
         }
     }
     stacked(&mut parts);

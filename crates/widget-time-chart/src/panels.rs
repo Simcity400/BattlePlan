@@ -13,7 +13,7 @@ use widget_core::{Art, Domain, Out, Projection};
 
 use crate::axis::value_axis;
 use crate::paints::Paints;
-use crate::facts::{centre, name_of, said_at};
+use crate::facts::{centre, known_over, name_of, said_at};
 use crate::layout::{ChartLayout, ChartState, ChartTarget, HoverPlace, Stamps, axis_key, shift_for, window_of};
 use crate::model::{AxisRule, Form, Role, Scale, TimeChartModel};
 
@@ -138,12 +138,13 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
     let b0 = (w0.max(0.0) as u64).min(head) >> shift;
     let b1 = (w1.max(0.0) as u64).min(head) >> shift;
     let count = usize::try_from(b1 - b0 + 1).unwrap_or(0);
+    let recorded: Vec<bool> = (b0..=b1).map(|b| known_over(model, (b << shift, (b + 1) << shift))).collect();
     let mut most = 0.0f32;
     let mut buf: Vec<Summary> = Vec::with_capacity(count);
     let mut sampled: Vec<(RowKey, Vec<f32>, Vec<Option<Vec<f32>>>)> = Vec::with_capacity(order.len());
     for (key, _) in &order {
         let offsets: Vec<f32> = (b0..=b1).map(|b| centre(b, shift, head as f32)).collect();
-        let mut values: Vec<Option<Vec<f32>>> = vec![Some(vec![0.0; layers.len()]); count];
+        let mut values: Vec<Option<Vec<f32>>> = recorded.iter().map(|&known| known.then(|| vec![0.0; layers.len()])).collect();
         let parts: Vec<&RowKey> = model.parts_of(key).collect();
         for part in &parts {
             let name = name_of(model.name(part)).drawn;

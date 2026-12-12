@@ -36,7 +36,7 @@ fn labels(l: &ChartLayout) -> Vec<String> {
 fn bar(l: &ChartLayout, month: u8) -> Vec<(String, i64)> {
     let m = l.months.as_ref().unwrap();
     let col = m.cols.iter().find(|c| game_base::calendar::month_year(c.month).1 == month).unwrap();
-    col.parts.iter().map(|p| (p.key.as_str().to_owned(), i64::try_from(p.value.trunc()).unwrap_or_default())).collect()
+    col.parts.iter().map(|p| (p.key.as_str().to_owned(), i64::try_from(p.value.measured().unwrap().trunc()).unwrap_or_default())).collect()
 }
 
 #[test]
@@ -260,7 +260,7 @@ fn worked_example_a_view_gives_each_month_its_closing_and_steps_the_open_month_a
     m.apply(&st.finish().unwrap()).unwrap();
     let l = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0).layout;
     let months = l.months.as_ref().unwrap();
-    let totals: Vec<(u8, Vec<i64>, bool)> = months.cols.iter().map(|c| (game_base::calendar::month_year(c.month).1, c.parts.iter().map(|p| i64::try_from(p.value.trunc()).unwrap_or_default()).collect(), c.open)).collect();
+    let totals: Vec<(u8, Vec<i64>, bool)> = months.cols.iter().map(|c| (game_base::calendar::month_year(c.month).1, c.parts.iter().map(|p| i64::try_from(p.value.measured().unwrap().trunc()).unwrap_or_default()).collect(), c.open)).collect();
     assert_eq!(totals, [(9, vec![120, 4, 0], false), (10, vec![950, 10, 3], false), (11, vec![410, 0, 1], false), (12, vec![6, 0, 0], true)], "each month shows the reading in force at its last hour; the new month opens with its own readings");
 }
 
@@ -306,7 +306,7 @@ fn yearly_columns_sum_each_parts_months_and_a_part_with_any_unrecorded_month_is_
     assert_eq!(years, [(1940, false), (1941, false), (1942, true)], "one column per year; the year in progress is open");
     assert_eq!(bar(&l, 1), [("G".to_owned(), 1_200), ("A".to_owned(), 120), ("N".to_owned(), 0)], "a whole year sums its twelve months");
     let y1941 = &months.cols[1];
-    assert_eq!(y1941.parts.iter().map(|p| (p.key.as_str(), i64::try_from(p.value.trunc()).unwrap())).collect::<Vec<_>>(), [("G", 1_200), ("N", 0)], "Air lost March 1941, so its year draws no partial sum");
+    assert_eq!(y1941.parts.iter().map(|p| (p.key.as_str(), i64::try_from(p.value.measured().unwrap().trunc()).unwrap())).collect::<Vec<_>>(), [("G", 1_200), ("N", 0)], "Air lost March 1941, so its year draws no partial sum");
     assert_eq!(y1941.missing.iter().map(RowKey::as_str).collect::<Vec<_>>(), ["A"]);
     assert_eq!(labels(&l), ["1940", "1941", "1942"]);
 
@@ -400,6 +400,32 @@ fn a_month_total_with_no_reading_shown_is_not_recorded_and_a_recorded_zero_stays
         b.quiet_months(game_base::calendar::month_index(origin), game_base::calendar::month_index(head));
     });
     assert_eq!(said(&quiet), (vec!["Total".to_owned(), "0".to_owned()], Value::known(Fixed::ZERO)), "a chart with no part because every month was read and held nothing totals a real zero");
+}
+
+#[test]
+fn partial_months_keep_their_bounds_and_reasons_in_tooltip_totals_and_annual_parts() {
+    let kit = Kit::new();
+    let (jan, feb) = (at(1940, 1, 31, 24), at(1940, 2, 28, 24));
+    for bound in [Bound::AtLeast, Bound::Partial] {
+        let why = reason("Some spending was not recorded");
+        let first = Value::partial(Fixed::integer(50), why.clone(), bound);
+        let rows = |yearly, hour| {
+            let model = losses(at(1940, 1, 15, 1), feb, true, |b| {
+                b.by_year(yearly);
+                b.line("new", who("New", 0)).readings([(jan, first.clone()), (feb, known(20))]);
+                b.line("refit", who("Refit", 1)).readings([(jan, known(10)), (feb, known(0))]);
+            });
+            let l = draw(&kit, &model, None, &ChartState::default(), 700.0, 300.0).layout;
+            let total = crate::months::total(&model, None, l.window).unwrap();
+            assert_eq!(total.value, Value::partial(Fixed::integer(80), why.clone(), bound));
+            crate::tooltip(&model, &l, &ChartTarget::Hour(hour)).unwrap().rows.into_iter().map(|r| r.value).collect::<Vec<_>>()
+        };
+        let part = |n| TipValue::Partial { figure: if bound == Bound::AtLeast { format!("At least {n}") } else { format!("{n}") }, reason: why.clone() };
+        let exact = |n: i32| TipValue::Figure(n.to_string());
+        assert_eq!(rows(false, jan), [part(60), part(50), exact(10)]);
+        assert_eq!(rows(false, feb), [exact(20), exact(20), exact(0)]);
+        assert_eq!(rows(true, feb), [part(80), part(70), exact(10)]);
+    }
 }
 
 #[test]

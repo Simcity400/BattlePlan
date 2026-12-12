@@ -639,12 +639,18 @@ pub const YEAR_PART_UNREAD: &str = "Not recorded in some months of this year.";
 pub const OUTSIDE: &str = "Not a country in this time.";
 pub const MARKERS: &str = "Events";
 
-fn at_least(row: TipRow) -> TipRow {
-    match row.value {
-        TipValue::Partial { figure, reason } => TipRow { value: TipValue::Partial { figure: format!("\u{2265} {figure}"), reason }, ..row },
-        _ => row,
+fn month_row(model: &TimeChartModel, label: impl Into<String>, value: &Value, short: Option<&'static str>) -> TipRow {
+    let text = formatted(value, model);
+    let mut row = TipRow::of(label, &text);
+    if let Some(why) = short
+        && (value.exact().is_some() || text.at_least)
+    {
+        let reason = text.reason.unwrap_or_else(|| widget_core::Reason::from(why));
+        row.value = TipValue::Partial { figure: format!("\u{2265} {}", text.drawn), reason };
     }
+    row
 }
+
 pub const MONTH_PART_UNREAD: &str = "Nothing recorded for this month.";
 
 fn unread(why: &'static str) -> Value {
@@ -656,13 +662,13 @@ fn year_rows(model: &TimeChartModel, l: &ChartLayout, col: &months::MonthCol) ->
         .keys()
         .filter_map(|key| {
             let value = match col.parts.iter().find(|p| &p.key == key) {
-                Some(p) if col.unread.contains(key) => Value::partial(p.value, widget_core::value::Reason::new(YEAR_PART_UNREAD).expect("fixed reason"), widget_core::Bound::AtLeast),
-                Some(p) => Value::known(p.value),
+                Some(p) => p.value.clone(),
                 None if col.missing.contains(key) => unread(YEAR_PART_UNREAD),
                 None => return None,
             };
             let name = crate::facts::name_of(model.name(key)).drawn;
-            Some(at_least(TipRow::of(name, &formatted(&value, model))).swatch(l.paints.line(model, key)).art(model.art(key).cloned()))
+            let short = col.unread.contains(key).then_some(YEAR_PART_UNREAD);
+            Some(month_row(model, name, &value, short).swatch(l.paints.line(model, key)).art(model.art(key).cloned()))
         })
         .collect()
 }
@@ -673,41 +679,31 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
     let at = last.hour;
     let title = if s.folded() { months::span_title(first, last, m.columns) } else { months::title(last, m.columns) };
     let mut rows = Vec::new();
-    let mut total = Some(Fixed::ZERO);
+    let annual = m.columns == months::Columns::Years && !s.folded();
     let cols = &m.cols[s.cols.0..=s.cols.1];
     if cols.iter().all(|c| c.outside) {
         let rows = model.keys().map(|key| TipRow::new(crate::facts::name_of(model.name(key)).drawn, TipValue::NotApplicable(widget_core::value::Reason::from(OUTSIDE))).swatch(l.paints.line(model, key)).art(model.art(key).cloned())).collect();
         return Some(Tooltip::new(title, Some(at), rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)));
     }
-    if m.columns == months::Columns::Years && !s.folded() {
+    if annual {
         rows = year_rows(model, l, last);
-        total = last.total();
     } else {
         for key in model.keys() {
             if model.answer(key, at).is_some_and(|answer| months::earlier(&answer, last.last)) {
-                total = None;
                 let name = crate::facts::name_of(model.name(key)).drawn;
                 rows.push(TipRow::of(name, &formatted(&unread(MONTH_PART_UNREAD), model)).swatch(l.paints.line(model, key)).art(model.art(key).cloned()));
                 continue;
             }
             let Some(said) = said_at(model, key, at) else { continue };
-            match said.measured {
-                Some(v) => total = total.and_then(|sum| sum.checked_add(v).ok()),
-                None if !matches!(model.answer(key, at), Some(Answer::Absent { .. })) => total = None,
-                None => {}
-            }
             rows.push(said.row().swatch(l.paints.line(model, key)).art(model.art(key).cloned()));
             rows.extend(fact_rows(model, key.as_str(), at, true));
         }
         rows.extend(fact_rows(model, "", at, false));
     }
     if model.keys().len() > 1 {
-        let value = match total {
-            Some(total) if m.columns == months::Columns::Years && !s.folded() && !last.whole() => Value::partial(total, widget_core::value::Reason::new(YEAR_PART_UNREAD).expect("fixed reason"), widget_core::Bound::AtLeast),
-            Some(total) => Value::known(total),
-            None => unread(MONTH_TOTAL_UNREAD),
-        };
-        rows.insert(0, at_least(TipRow::of(TOTAL, &formatted(&value, model)).unit(model.spec().unit.as_deref())).strong());
+        let value = last.total().filter(|_| annual || last.whole()).unwrap_or_else(|| unread(MONTH_TOTAL_UNREAD));
+        let short = (annual && !last.whole()).then_some(YEAR_PART_UNREAD);
+        rows.insert(0, month_row(model, TOTAL, &value, short).unit(model.spec().unit.as_deref()).strong());
     }
     Some(Tooltip::new(title, Some(at), rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)))
 }
@@ -793,12 +789,10 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
                 .iter()
                 .filter(|s| m.unread(s) || m.short(s))
                 .map(|s| {
-                    let sum = m.cols[s.cols.0].parts.iter().try_fold(Fixed::ZERO, |a, p| a.checked_add(p.value).ok());
-                    let value = match sum.filter(|_| m.short(s)) {
-                        Some(sum) => Value::partial(sum, widget_core::value::Reason::new(months::PART_UNREAD).expect("fixed reason"), widget_core::Bound::AtLeast),
-                        None => unread(MONTH_PART_UNREAD),
-                    };
-                    at_least(TipRow::of(m.slot_title(s), &formatted(&value, model)))
+                    let parts = &m.cols[s.cols.0].parts;
+                    let sum = m.short(s).then(|| Value::sum(parts.iter().map(|p| &p.value)).ok()).flatten();
+                    let value = sum.unwrap_or_else(|| unread(MONTH_PART_UNREAD));
+                    month_row(model, m.slot_title(s), &value, Some(months::PART_UNREAD))
                 })
                 .collect();
             Some(Tooltip::new(months::UNREAD_KEY.to_owned(), None, rows, anchor).note(Some(months::UNREAD_NOTE.to_owned())))

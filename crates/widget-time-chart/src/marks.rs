@@ -9,6 +9,7 @@ use widget_core::paint::{LegendEntry, hatch, hatch_in, legend};
 use widget_core::out::Eased;
 use widget_core::{Drawn, Fade, Leader, Out, Projection, Shown, Stack, StackItem, Window};
 
+use crate::facts::known_over;
 use crate::layout::{ChartLayout, ChartTarget, EndLabel, LinePlace, Plot, Raw, chunk_origin, split, uneven};
 use crate::model::{Composition, Form, TimeChartModel, Trace, composition, ending};
 use crate::months::{MonthSlot, MonthsPlace};
@@ -1320,10 +1321,6 @@ fn stacked_lines(model: &TimeChartModel) -> Vec<(usize, Trace<'_>)> {
         .filter(|(_, k)| model.role(k) != crate::model::Role::Ceiling)
         .filter_map(|(i, k)| Some((i, model.trace(k)?)))
         .collect()
-}
-
-fn known_over(model: &TimeChartModel, (a, z): (u64, u64)) -> bool {
-    model.known(model.hour_of(a), model.hour_of(z.saturating_sub(1).max(a)).min(model.hour()))
 }
 
 fn stack_columns(model: &TimeChartModel, l: &ChartLayout, chunk: u64, neighbours: bool) -> Option<Columns> {

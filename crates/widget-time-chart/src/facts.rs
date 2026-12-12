@@ -170,6 +170,10 @@ pub fn hold_hours(model: &TimeChartModel, window: (f32, f32), shift: u32) -> (u6
     measured(model, window, shift).map_or((0, 0), |(_, (b0, b1), head)| (b0 << shift, if b1 < head >> shift { b1 << shift } else { u64::MAX }))
 }
 
+pub fn known_over(model: &TimeChartModel, (a, z): (u64, u64)) -> bool {
+    model.known(model.hour_of(a), model.hour_of(z.saturating_sub(1).max(a)).min(model.hour()))
+}
+
 pub fn lit_gaps(model: &TimeChartModel) -> Vec<(u64, u64)> {
     let covered = model.covered();
     model

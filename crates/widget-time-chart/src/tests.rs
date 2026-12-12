@@ -418,6 +418,37 @@ fn split_draws_one_stacked_panel_per_country_on_one_scale_and_lines_draw_no_part
 }
 
 #[test]
+fn split_panels_break_at_recording_gaps_even_inside_a_sample() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 4000, "Factories", Format::Integer);
+    b.step().split(true);
+    b.line("A", who("A", 0)).reading(H1936, known(10));
+    b.line("A~0", who("Civilian", 0).role(crate::Role::Part)).reading(H1936, known(10));
+    b.gap(H1936 + 256, Some(H1936 + 319), crate::Darkness::Gap, "Game not running");
+    b.gap(H1936 + 387, Some(H1936 + 387), crate::Darkness::Blind, "Factories unread");
+    b.gap(H1936 + 3936, None, crate::Darkness::Gap, "Game not running");
+    let m = b.build().unwrap().into_model();
+    for zoom in [None, Some(crate::Zoom::Window(H1936 + 240, H1936 + 400))] {
+        let d = draw(&kit, &m, None, &ChartState { zoom, ..ChartState::default() }, 512.0, 300.0);
+        let panels = d.layout.panels.as_ref().unwrap();
+        let panel = &panels.panels[0];
+        let bands: Vec<_> = presented(&d).into_iter().filter(|(r, _)| r.kind == kind::BAND).map(|(r, _)| (r.b[0], r.b[1])).collect();
+        let filled = |hour: i32| {
+            let x = panels.x_in(panel, hour as f32);
+            bands.iter().any(|&(a, z)| a <= x && x <= z)
+        };
+        assert!(filled(340) && filled(355), "the run resumes after the gap");
+        assert!(!filled(256) && !filled(300) && !filled(319) && !filled(387), "no band covers a gap at shift {}", d.layout.shift);
+        if zoom.is_none() {
+            assert!(d.layout.shift > 0 && filled(3900) && !filled(3970));
+        } else {
+            assert_eq!(d.layout.shift, 0);
+            assert!(filled(255) && filled(320) && filled(386) && filled(388), "adjacent recorded hours stay visible");
+        }
+    }
+}
+
+#[test]
 fn hover_lists_every_country_by_value_and_the_nearest_one_s_parts_under_it() {
     let kit = Kit::new();
     let m = parted(false);
