@@ -1,8 +1,9 @@
 use egui::{Color32, Pos2, Rect, Shape, Stroke, Vec2};
 use scene_style::{ChromeStyle, ColourRole, FrameStyle, Tokens};
 
-use crate::glyph::Icon;
+use crate::glyph::{self, Icon};
 use crate::text::colour;
+use crate::{Availability, access, focus, metrics};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Glyph {
@@ -21,6 +22,36 @@ impl Glyph {
             Glyph::Ready => Icon::Refresh,
         }
     }
+}
+
+pub fn sidebar_button(ui: &mut egui::Ui, c: &ChromeStyle, tokens: &Tokens, glyph: Glyph, name: &str, availability: Availability<'_>) -> egui::Response {
+    let size = metrics::shell_icon_button(c);
+    let open = availability.open();
+    let sense = if open { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size.hit), sense);
+    let focused = focus::ring(&response);
+    let active = open && (response.hovered() || focused);
+    let fill = if open && response.is_pointer_button_down_on() {
+        colour(tokens, c.button_press_band)
+    } else if active {
+        colour(tokens, c.row_hover_band)
+    } else if matches!(glyph, Glyph::Check | Glyph::Checking) {
+        Color32::TRANSPARENT
+    } else {
+        colour(tokens, c.button_band)
+    };
+    let outline = Stroke::new(c.control_stroke, colour(tokens, c.control_line));
+    let radius = size.hit * 0.5;
+    ui.painter().circle(rect.center(), radius - outline.width * 0.5, fill, outline);
+    let ink = if glyph == Glyph::Check && !active { c.overlay_quiet_ink } else { c.overlay_ink };
+    let ink = colour(tokens, ink);
+    let ink = if !open && glyph == Glyph::Check { ink.gamma_multiply(c.disabled_opacity) } else { ink };
+    glyph::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(size.glyph)), glyph.icon(), ink);
+    if focused {
+        focus::paint_ring(ui, tokens, rect, radius.into(), false);
+    }
+    access::button(&response, name, availability);
+    response
 }
 
 pub struct Marks {

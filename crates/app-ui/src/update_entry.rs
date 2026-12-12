@@ -59,9 +59,9 @@ pub fn restart_name(version: &str, offer: Offer) -> String {
     }
 }
 
-pub fn of(state: &Updating) -> Option<Pill> {
-    Some(match state {
-        Updating::Disabled { .. } => return None,
+pub fn of(state: &Updating) -> Pill {
+    match state {
+        Updating::Disabled { why } => Pill { tip: Some(why.clone()), ..Pill::new(Glyph::Check, "Updates Unavailable", None) },
         Updating::Idle | Updating::UpToDate { .. } | Updating::CheckFailed { .. } => Pill::new(Glyph::Check, CHECK, Some(Step::Check)),
         Updating::Checking { .. } => Pill::new(Glyph::Checking, CHECKING, None),
         Updating::Available { version, offer } => Pill::new(Glyph::Available, download_name(version, *offer), Some(Step::Download)),
@@ -71,7 +71,7 @@ pub fn of(state: &Updating) -> Option<Pill> {
         Updating::Blocked { version, offer, why } => Pill::new(Glyph::Ready, restart_name(version, *offer), None).failed(why),
         Updating::Installing { .. } => Pill::new(Glyph::Ready, INSTALLING, None),
         Updating::InstallFailed { version, offer, why } => Pill::new(Glyph::Ready, restart_name(version, *offer), Some(Step::Restart)).failed(why),
-    })
+    }
 }
 
 pub fn about(state: &Updating) -> Option<(String, Option<AppEvent>)> {
@@ -99,10 +99,9 @@ fn event(step: Step) -> AppEvent {
 
 pub fn draw(ui: &mut egui::Ui, kit: &Kit, at: egui::Rect, app: &App, acts: &mut Vec<Act>) {
     let c = &kit.c;
-    let Some(shown) = of(app.update().state()) else { return };
-    let size = chrome_controls::metrics::shell_icon_button(c);
+    let shown = of(app.update().state());
     let availability = if shown.step.is_some() { chrome_controls::Availability::Open } else { chrome_controls::Availability::Held(shown.tip()) };
-    let button = ui.put(at, |ui: &mut egui::Ui| chrome_controls::icon_button(ui, c, &kit.tokens, size, shown.glyph.icon(), &shown.name, availability));
+    let button = ui.put(at, |ui: &mut egui::Ui| chrome_controls::update::sidebar_button(ui, c, &kit.tokens, shown.glyph, &shown.name, availability));
     let button = kit_ui::on_hover_tooltip(button, kit, shown.tip(), false);
     let marks = chrome_controls::update::marks(c, &kit.frame, &kit.tokens, button.rect, shown.glyph, shown.failed, ui.input(|input| input.time), kit.reduced);
     ui.painter().extend(marks.shapes);
@@ -125,26 +124,27 @@ mod tests {
 
     #[test]
     fn the_update_button_is_always_there_while_updates_are_on_and_offers_the_next_step_as_t3_code_does() {
-        assert_eq!(of(&Updating::Disabled { why: "off".into() }), None, "a build without updates shows no button");
+        let disabled = of(&Updating::Disabled { why: "off".into() });
+        assert_eq!((disabled.step, disabled.tip()), (None, "off"));
         for idle in [Updating::Idle, Updating::UpToDate { version: "1.0".into() }, Updating::CheckFailed { why: "offline".into() }] {
-            let pill = of(&idle).expect("the button stays while updates are on");
+            let pill = of(&idle);
             assert_eq!((pill.glyph, pill.name.as_str(), pill.step), (Glyph::Check, CHECK, Some(Step::Check)), "{idle:?}");
             assert!(!pill.failed, "a background check fails quietly: {idle:?}");
         }
         let token = serde_json::from_str("1").expect("a token");
-        let checking = of(&Updating::Checking { token, asked: false, kept: None }).unwrap();
+        let checking = of(&Updating::Checking { token, asked: false, kept: None });
         assert_eq!((checking.glyph, checking.step), (Glyph::Checking, None), "a check in flight can't be pressed again");
-        let available = of(&Updating::Available { version: "2.0".into(), offer: Offer::Update }).unwrap();
+        let available = of(&Updating::Available { version: "2.0".into(), offer: Offer::Update });
         assert_eq!((available.glyph, available.name.as_str(), available.step), (Glyph::Available, "Download Update 2.0", Some(Step::Download)), "one click downloads");
-        assert_eq!(of(&Updating::Available { version: "1.9".into(), offer: Offer::Downgrade }).unwrap().name, "Download 1.9", "the other channel's older release isn't called an update");
-        let downloading = of(&Updating::Downloading { token, version: "2.0".into(), offer: Offer::Update, percent: 40 }).unwrap();
+        assert_eq!(of(&Updating::Available { version: "1.9".into(), offer: Offer::Downgrade }).name, "Download 1.9", "the other channel's older release isn't called an update");
+        let downloading = of(&Updating::Downloading { token, version: "2.0".into(), offer: Offer::Update, percent: 40 });
         assert_eq!((downloading.glyph, downloading.step), (Glyph::Downloading(40), None));
-        let ready = of(&Updating::Downloaded { version: "2.0".into(), offer: Offer::Update }).unwrap();
+        let ready = of(&Updating::Downloaded { version: "2.0".into(), offer: Offer::Update });
         assert_eq!((ready.glyph, ready.name.as_str(), ready.step), (Glyph::Ready, "Restart To Update To 2.0", Some(Step::Restart)));
-        assert_eq!(of(&Updating::Downloaded { version: "1.9".into(), offer: Offer::Downgrade }).unwrap().name, "Restart To Switch To 1.9");
-        let failed = of(&Updating::DownloadFailed { version: "2.0".into(), offer: Offer::Update, why: "Offline.".into() }).unwrap();
+        assert_eq!(of(&Updating::Downloaded { version: "1.9".into(), offer: Offer::Downgrade }).name, "Restart To Switch To 1.9");
+        let failed = of(&Updating::DownloadFailed { version: "2.0".into(), offer: Offer::Update, why: "Offline.".into() });
         assert!(failed.failed && failed.step == Some(Step::Download) && failed.tip() == "Offline.", "a failed download is retried from the same button: {failed:?}");
-        let blocked = of(&Updating::Blocked { version: "2.0".into(), offer: Offer::Update, why: "Install it with apt.".into() }).unwrap();
+        let blocked = of(&Updating::Blocked { version: "2.0".into(), offer: Offer::Update, why: "Install it with apt.".into() });
         assert_eq!((blocked.step, blocked.tip()), (None, "Install it with apt."));
         assert_eq!(event(Step::Restart), AppEvent::Leave(Leave::Restart), "a restart goes through the close guard, which asks first");
         for name in [CHECK, CHECKING, INSTALLING, &available.name, &ready.name] {

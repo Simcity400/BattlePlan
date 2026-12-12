@@ -511,12 +511,10 @@ impl Builder<'_> {
         let library_min = c.lib_pad_top + c.lib_head_height + c.lib_search_height + c.lib_search_gap + c.lib_list_gap + c.lib_list_gap + list_min;
         let list = el(Style { flex_basis: length(library_content.max(0.0)), flex_shrink: 1.0, min_size: Size { width: auto(), height: length(list_min) }, ..Default::default() }, Kind::Region(Region::Library), vec![]);
         kids.push(el(Style { padding: pad(0.0, 0.0, c.lib_pad_top, 0.0), flex_shrink: 1.0, min_size: Size { width: auto(), height: length(library_min) }, ..column(c.lib_list_gap) }, Kind::Box, vec![head_row, search, list]));
-        let mut foot = vec![self.nav(Ctl::Settings, Icon::Sliders, crate::chrome::SETTINGS, (side.settings_current, false, true), vec![])];
-        foot[0].style.flex_grow = 1.0;
-        if side.update {
-            foot.push(el(Style { size: sq(c.gear_size, c.gear_size), flex_shrink: 0.0, ..Default::default() }, Kind::Slot(Slot::Update), vec![]));
-        }
-        kids.push(el(Style { padding: pad(0.0, 0.0, c.side_foot_pad_top, 0.0), ..row(c.side_nav_gap) }, Kind::Box, foot));
+        let mut settings = self.nav(Ctl::Settings, Icon::Sliders, crate::chrome::SETTINGS, (side.settings_current, false, true), vec![]);
+        settings.style.flex_grow = 1.0;
+        let update = el(Style { size: sq(c.gear_size, c.gear_size), flex_shrink: 0.0, ..Default::default() }, Kind::Slot(Slot::Update), vec![]);
+        kids.push(el(Style { padding: pad(0.0, 0.0, c.side_foot_pad_top, 0.0), ..row(c.side_nav_gap) }, Kind::Box, vec![settings, update]));
         let side_el = el(
             Style { size: Size { width: length(side.width), height: percent(1.0) }, padding: pad(c.side_pad_left, c.side_pad_right, 0.0, c.side_pad_bottom), flex_shrink: 0.0, ..column(0.0) },
             Kind::Region(Region::Side),
@@ -1080,7 +1078,6 @@ mod tests {
             pages: (0..pages).map(|at| PageRow { id: app_state::layout::PageId(format!("p{at}")), icon: Icon::Grid, label: format!("Page {at}"), count: at, unsaved: false, current: at == 0, renaming: false }).collect(),
             library: (0..library).map(|at| row(at, at == 0)).collect(),
             settings_current: false,
-            update: false,
         }
     }
 
@@ -1396,6 +1393,8 @@ mod tests {
         let short = laid(&m, (640.0, 400.0), &Scroll::default());
         let settings = short.rect_of(Ctl::Settings).expect("settings");
         assert!(settings.y1 <= 400.0, "a window too short for the lists' kept rows still shows Settings: {settings:?}");
+        let update = short.slot(Slot::Update).expect("the sidebar keeps the update button beside Settings");
+        assert!(settings.x1 <= update.x0 && (settings.centre().y - update.centre().y).abs() < 0.5, "{settings:?} {update:?}");
         let (library, _) = short.library.expect("a library region");
         assert!(library.y1 <= settings.y0 + 0.5, "and the library still stops above it: {library:?} {settings:?}");
     }

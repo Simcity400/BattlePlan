@@ -162,7 +162,6 @@ pub struct Side {
     pub pages: Vec<PageRow>,
     pub library: Vec<LibLine>,
     pub settings_current: bool,
-    pub update: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1778,7 +1778,6 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         pages,
         library: library_lines(ctx, shown, inputs.search),
         settings_current: matches!(app.location(), Location::Settings(_)),
-        update: crate::update_entry::of(app.update().state()).is_some(),
     });
     let settings_page = false;
     let breadcrumb = side.is_none().then(|| place_names(app)).flatten();
