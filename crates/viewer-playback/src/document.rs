@@ -5333,8 +5333,9 @@ impl<'a> Hour<'a> {
         need: counters::Need,
     ) -> io::Result<OverlayTables> {
         let (etas, vision) = spans.measure("overlay.tables.prerequisites", |spans| {
-            let etas = spans.measure("overlay.tables.prerequisites.etas", |_| {
-                if need.routes_by_key(left_out) || !(need.shown.units || need.shown.land_combats) { Ok(Arc::default()) } else { self.etas() }
+            let etas = spans.measure("overlay.tables.prerequisites.etas", |_| match need.routes(left_out) {
+                counters::Routes::Whole => self.etas(),
+                counters::Routes::ByKey | counters::Routes::Hidden => Ok(Arc::default()),
             })?;
             let vision = spans.measure("overlay.tables.prerequisites.vision", |_| {
                 self.vision(perspective)

@@ -1,6 +1,6 @@
 mod buildings;
 mod convoys;
-mod intel_icons;
+pub(crate) mod intel_icons;
 mod land_markers;
 mod map_text;
 mod mode_fills;

@@ -401,6 +401,7 @@ impl Viewer {
         };
         let spawned = std::thread::Builder::new()
             .name("native map scene".into())
+            .stack_size(crate::host::STACK_BYTES)
             .spawn_carried(move || {
                 if !job_keep.load(Ordering::Acquire) {
                     return;

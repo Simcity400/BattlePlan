@@ -5413,8 +5413,16 @@ fn the_dominance_sources_are_made_where_no_naval_mission_icon_draws() {
             tables: TableId::ALL.map(|table| TableView::Complete(TableRows::empty(table)).into()),
         };
         let moves = viewer_unit_reads::movement_reads::test_support::unnamed_assets();
-        for naval_missions in [false, true] {
-            let need = Need { air_missions: false, by_key: true, shown: Shown { naval_missions, ..Shown::EVERY } };
+        let far = Shown { units: false, bases: false, land_combats: false, naval_missions: false };
+        let layered = Kinds::LAND.with(Kinds::LAND_MARKERS);
+        for (shown, left_out, fill_routes) in [
+            (Shown::EVERY, Kinds::default(), false),
+            (Shown { naval_missions: false, ..Shown::EVERY }, Kinds::default(), false),
+            (Shown::EVERY, layered, true),
+            (far, Kinds::default(), false),
+            (Shown { land_combats: true, ..far }, layered, false),
+        ] {
+            let need = Need { air_missions: false, by_key: true, shown };
             let tables = hour_tables_profiled(
                 &frame,
                 inputs.map,
@@ -5431,14 +5439,15 @@ fn the_dominance_sources_are_made_where_no_naval_mission_icon_draws() {
                 &MissionMemo::new(),
                 moves.movement_reads(),
                 Err("unreached synthetic naval topology".into()),
-                Kinds::default(),
+                left_out,
                 need,
                 &Carry::default(),
                 None,
                 &mut viewer_runtime::profiling::BuilderSpans::new(false),
             )
             .unwrap();
-            assert_eq!((*tables.naval_dominance_sources()).as_ref().map(BTreeMap::len), Ok(0), "naval mission icons drawn: {naval_missions}");
+            assert_eq!((*tables.naval_dominance_sources()).as_ref().map(BTreeMap::len), Ok(0), "naval mission icons drawn: {}", shown.naval_missions);
+            assert_eq!(tables.routes_by_key(), fill_routes, "background route work for {shown:?}, layers own {left_out:?}");
         }
     });
 }

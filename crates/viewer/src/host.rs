@@ -20,7 +20,7 @@ pub fn log_map_frames(prefix: &std::path::Path) {
     crate::perf_log::log_to(prefix);
 }
 
-const STACK_BYTES: usize = 64 << 20;
+pub(crate) const STACK_BYTES: usize = 64 << 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ending {

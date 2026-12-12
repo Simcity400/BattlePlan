@@ -76,7 +76,6 @@ const BASE_ICONS: &[TableId] = &[
 ];
 
 const OVERLAY: &[TableId] = &[
-    TableId::CharacterPortraits,
     TableId::AirBases,
     TableId::AirBaseRegistrations,
     TableId::AirWings,
@@ -138,16 +137,6 @@ const OVERLAY: &[TableId] = &[
     TableId::RaidSpeedInputs,
     TableId::AvailableEquipmentVariants,
     TableId::CountryCommandPower,
-    TableId::IntelligenceAgencies,
-    TableId::IntelNetworks,
-    TableId::IntelNetworkAuxiliaries,
-    TableId::Operations,
-    TableId::OperativeMissions,
-    TableId::StrategicOperatives,
-    TableId::CharacterOperatives,
-    TableId::AgencyOperationBuffers,
-    TableId::RaidIntelInputs,
-    TableId::CountryStabilityInputs,
     TableId::Characters,
     TableId::GlobalSavedEventTargets,
     TableId::NavalRepairBases,
@@ -179,6 +168,7 @@ pub fn tables_shown(shown: Shown) -> Vec<TableId> {
     let mut tables: Vec<TableId> = OVERLAY
         .iter()
         .chain(viewer_foundation::perspective::VISION_TABLES)
+        .chain(crate::layer_sources::intel_icons::TABLES)
         .chain(family(shown.units, UNIT_COUNTERS))
         .chain(family(shown.land_combats, LAND_COMBATS))
         .chain(family(shown.naval_missions, NAVAL_MISSIONS))
@@ -193,7 +183,6 @@ pub fn tables_shown(shown: Shown) -> Vec<TableId> {
 }
 
 const DEFERRED_BY_KEY: &[TableId] = &[
-    TableId::CharacterPortraits,
     TableId::Characters,
     TableId::ProvinceBuildings,
     TableId::ScriptVariables,
@@ -202,23 +191,13 @@ const DEFERRED_BY_KEY: &[TableId] = &[
     TableId::AvailableEquipmentVariants,
     TableId::VariantDefinitions,
     TableId::CountryCommandPower,
-    TableId::CountryStabilityInputs,
     TableId::StateCores,
     TableId::StateFlags,
     TableId::StateResistance,
     TableId::RaidAirSites,
     TableId::RaidAirScores,
-    TableId::RaidIntelInputs,
     TableId::RaidEquipment,
     TableId::RaidSpeedInputs,
-    TableId::IntelligenceAgencies,
-    TableId::IntelNetworks,
-    TableId::IntelNetworkAuxiliaries,
-    TableId::Operations,
-    TableId::OperativeMissions,
-    TableId::StrategicOperatives,
-    TableId::CharacterOperatives,
-    TableId::AgencyOperationBuffers,
     TableId::WeatherRegions,
     TableId::Ships,
     TableId::ShipModels,
@@ -1834,14 +1813,17 @@ mod tests {
         let heights = || HeightField { width: 1, height: 1, values: &[0] };
         let no_base = |_: &replay_data::rows::AirBaseRow| Ok(None);
         let no_region = |_: u32| None;
-        let flags = [false, true];
-        for (units, bases, land_combats, naval_missions) in flags.into_iter().flat_map(|a| flags.into_iter().flat_map(move |b| flags.into_iter().flat_map(move |c| flags.into_iter().map(move |d| (a, b, c, d))))) {
-            let shown = Shown { units, bases, land_combats, naval_missions };
-            let declared = declared_at(shown);
+        let frame_with = |declared: &[TableId]| {
             let mut frame = test_support::positive_frame();
             for table in TableId::ALL.iter().copied().filter(|table| !declared.contains(table)) {
                 frame.tables[table.index()] = replay_frame::frame::not_declared(table);
             }
+            frame
+        };
+        let flags = [false, true];
+        for (units, bases, land_combats, naval_missions) in flags.into_iter().flat_map(|a| flags.into_iter().flat_map(move |b| flags.into_iter().flat_map(move |c| flags.into_iter().map(move |d| (a, b, c, d))))) {
+            let shown = Shown { units, bases, land_combats, naval_missions };
+            let frame = frame_with(&declared_at(shown));
             let (_, intel) = replay_frame::frame::discovering(|| intel_icons::icons(&assets, &raids, &frame, 2, &localisation, "english"));
             let (_, orders) = replay_frame::frame::discovering(|| {
                 air_orders::read(&frame, &air_orders::Inputs { arrow: None, colors: Err("no colours"), heights: heights(), viewer: 2, highlighted_bases: &[], base_position: &no_base, region_position: &no_region })
@@ -1851,6 +1833,9 @@ mod tests {
             let (_, radar) = replay_frame::frame::discovering(|| radar_symbols::Field::read(&frame, 2, heights(), &centers));
             let read: Vec<(&str, Vec<TableId>)> = [("intel icons", intel), ("air orders", orders), ("air ranges", ranges), ("radar", radar)].into_iter().filter(|(_, read)| !read.is_empty()).collect();
             assert!(read.is_empty(), "with {shown:?} the overlay reads tables it did not declare: {read:?}");
+            let keyed = frame_with(&declared_for(shown, true, false));
+            let (_, missed) = replay_frame::frame::discovering(|| intel_icons::icons(&assets, &raids, &keyed, 2, &localisation, "english"));
+            assert!(missed.is_empty(), "with {shown:?} and no independent intel layer, keyed overlays need {missed:?}");
         }
     }
 

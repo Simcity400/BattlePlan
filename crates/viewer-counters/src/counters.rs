@@ -1308,6 +1308,12 @@ impl AirMissions {
     }
 }
 
+pub enum Routes {
+    Hidden,
+    ByKey,
+    Whole,
+}
+
 impl Need {
     pub const WHOLE: Self = Self {
         air_missions: true,
@@ -1315,8 +1321,15 @@ impl Need {
         shown: Shown::EVERY,
     };
 
-    pub fn routes_by_key(&self, left_out: Kinds) -> bool {
-        self.by_key && left_out.has(Kinds::LAND) && left_out.has(Kinds::LAND_MARKERS)
+    pub fn routes(&self, left_out: Kinds) -> Routes {
+        let markers = self.shown.land_combats && !left_out.has(Kinds::LAND_MARKERS);
+        if !self.shown.units && !markers {
+            Routes::Hidden
+        } else if self.by_key && left_out.has(Kinds::LAND) && left_out.has(Kinds::LAND_MARKERS) {
+            Routes::ByKey
+        } else {
+            Routes::Whole
+        }
     }
 }
 
@@ -1477,14 +1490,10 @@ pub fn hour_tables_profiled(
                 }
             })?;
             let movement =
-                spans.measure("overlay.tables.counters.movement_actions.routes", |_| {
-                    if need.routes_by_key(left_out)
-                        || !(need.shown.units || need.shown.land_combats)
-                    {
-                        Movements::read_by_key(&shared, lookups.clone())
-                    } else {
-                        Movements::read(frame, etas, movement_content, content)
-                    }
+                spans.measure("overlay.tables.counters.movement_actions.routes", |_| match need.routes(left_out) {
+                    Routes::Hidden => Ok(Movements::default()),
+                    Routes::ByKey => Movements::read_by_key(&shared, lookups.clone()),
+                    Routes::Whole => Movements::read(frame, etas, movement_content, content),
                 })?;
             let actions = if divisions {
                 spans.measure("overlay.tables.counters.movement_actions.actions", |_| {
