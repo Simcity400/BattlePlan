@@ -31,10 +31,11 @@ use crate::{Recorded, RecordedForms, Writer, form_name, instances, registration}
 pub const DEFAULT_CHUNK_HOURS: usize = 720;
 
 const MEMORY_BUDGET_MB: usize = 290;
-const MAX_LIGHT_BUCKET_MEM: usize = 24;
-const MAX_LIGHT_BUCKET_CPU: usize = 16;
+const MAX_LIGHT_BUCKET_MEM: usize = 56;
+const MAX_LIGHT_BUCKET_CPU: usize = 48;
 const GROUP_BASE_MEM_MB: usize = 14;
-const ENGAGED_MEM_MB: usize = 250;
+const LEXICAL_BASE_MEM_MB: usize = 24;
+const ENGAGED_MEM_MB: usize = 125;
 const PROGRESS_STEP_HOURS: usize = 256;
 
 const UNPLACED: u32 = u32::MAX;
@@ -43,61 +44,85 @@ fn rebuild_threads() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(2, 8)
 }
 
-fn is_dedicated_instance(decl: &decl::Decl, instance: &dataset::Instance) -> bool {
-    match decl.name {
-        "production.losses"
-        | "land.equipment-losses-months"
-        | "land.losses-month-totals"
-        | "production.produced-models"
-        | "land.battle-details"
-        | "production.lines"
-        | "production.spending-month-totals"
-        | "land.leader-career"
-        | "wars.casualty-breakdown" => true,
-        "production.spending" => matches!(instance.params.get("scope"), None | Some("military" | "land")),
-        "politics.power-spending" => instance.params.get("currency") != Some("command"),
-        _ => false,
+fn paired_bucket_key(spec: &FormSpec) -> Option<&'static str> {
+    match spec.decl.name {
+        "land.equipment-losses-months" => {
+            let enemy = spec.instance.params.get("ledger") == Some("enemy");
+            let by_group = spec.instance.params.get("stack") == Some("army-group");
+            Some(match (enemy, by_group) {
+                (true, _) => "land.equipment-losses-months:enemy",
+                (false, false) => "land.equipment-losses-months:own-type",
+                (false, true) => "land.equipment-losses-months:own-group",
+            })
+        }
+        "land.losses-month-totals" => Some("land.losses-month-totals"),
+        "production.spending-month-totals" => Some("production.spending-month-totals"),
+        "production.spending" => Some(if spec.instance.params.get("refits") == Some("without") {
+            "production.spending:without"
+        } else {
+            "production.spending:with"
+        }),
+        "politics.power-spending" => Some("politics.power-spending"),
+        _ => None,
     }
+}
+
+fn paired_bucket_cost(key: &str, count: usize) -> (usize, usize) {
+    let extra = count.saturating_sub(1);
+    match key {
+        "land.equipment-losses-months:own-type" => (115 + 15 * extra, 98),
+        "land.equipment-losses-months:enemy" => (115 + 20 * extra, 94),
+        "land.equipment-losses-months:own-group" => (85 + 15 * extra, 92),
+        "politics.power-spending" => (95 + 20 * extra, 88),
+        "production.spending-month-totals" => (65 + 25 * extra, 86),
+        "land.losses-month-totals" => (80 + 25 * extra, 82),
+        "production.spending:with" | "production.spending:without" => (45 + 8 * extra, 80),
+        _ => (60 + 15 * extra, 70),
+    }
+}
+
+fn is_dedicated_singleton(decl: &decl::Decl) -> bool {
+    matches!(
+        decl.name,
+        "land.leader-career"
+            | "politics.feed"
+            | "production.losses"
+            | "land.battle-details"
+            | "production.produced-models"
+            | "land.division-choices"
+            | "production.lines"
+            | "wars.casualty-breakdown"
+    )
 }
 
 fn dedicated_priority(name: &str) -> usize {
     match name {
         "production.losses" => 100,
-        "land.equipment-losses-months" => 95,
+        "politics.feed" => 96,
         "production.produced-models" => 90,
         "land.battle-details" => 88,
         "production.lines" => 86,
-        "production.spending" => 84,
         "wars.casualty-breakdown" => 82,
-        "production.spending-month-totals" => 80,
-        "politics.power-spending" => 78,
-        "land.leader-career" => 76,
-        "land.losses-month-totals" => 74,
+        "land.leader-career" => 78,
+        "land.division-choices" => 74,
         _ => 60,
     }
 }
 
 fn dataset_weight(name: &str) -> usize {
     match name {
-        "economy.trade-totals" | "economy.licence-totals" | "production.spending" => 8,
-        "production.produced" | "production.spending-months" | "economy.lend-lease-totals" | "research.tech" => 4,
+        "economy.trade-totals" | "economy.licence-totals" => 8,
+        "production.spending-months" | "economy.lend-lease-totals" | "research.tech" => 4,
         "wars.casualty-pairs" | "wars.casualty-totals" | "wars.contributions" => 2,
         _ => 1,
     }
 }
 
-fn memory_cost_mb(spec: &FormSpec, dedicated: bool) -> usize {
+fn memory_cost_mb(spec: &FormSpec, dedicated: bool, same_decl_as_prev: bool) -> usize {
     if dedicated {
         return match spec.decl.name {
             "land.leader-career" => 125,
-            "land.equipment-losses-months" => {
-                if spec.instance.params.get("stack") == Some("army-group") {
-                    85
-                } else {
-                    115
-                }
-            }
-            "politics.power-spending" => 95,
+            "politics.feed" => 120,
             "production.losses" => {
                 if spec.instance.params.get("source") == Some("combat-log") {
                     60
@@ -106,26 +131,60 @@ fn memory_cost_mb(spec: &FormSpec, dedicated: bool) -> usize {
                 }
             }
             "land.battle-details" | "production.produced-models" => 85,
-            "land.losses-month-totals" => 80,
-            "production.spending-month-totals" => {
-                if spec.instance.params.get("scope") == Some("dockyards") {
-                    65
-                } else {
-                    55
-                }
-            }
+            "land.division-choices" => 70,
             "production.lines" => 60,
             "wars.casualty-breakdown" => 50,
-            "production.spending" => 45,
             _ => 60,
         };
     }
+    if same_decl_as_prev {
+        return match spec.decl.name {
+            "wars.faction-strength" => 0,
+            _ => 1,
+        };
+    }
     match spec.decl.name {
-        "land.division-choices" | "land.service-record" | "land.battles-log" => 24,
-        "production.spending" | "economy.trade-totals" | "economy.licence-totals" => 12,
-        "production.produced" => 6,
+        "land.service-record" => 30,
+        "land.battles-log" => 18,
+        "economy.trade-totals" | "economy.licence-totals" => 10,
+        "production.produced" => 8,
         _ => 4,
     }
+}
+
+fn slice_reads_filter(forms: &[FormSpec]) -> Option<Vec<u32>> {
+    let mut allowed: Vec<u32> = Vec::new();
+    for spec in forms {
+        if !spec.registration.inputs().iter().any(|input| input.table == RecordedTable::SliceReads) {
+            continue;
+        }
+        let tables: &[u32] = match spec.decl.name {
+            "diplomacy.relations" => &[RecordedTable::RelationOpinions.index() as u32],
+            "land.equipment-losses-months" => &[RecordedTable::CombatLogEquipment.index() as u32],
+            "politics.exiles" => &[RecordedTable::CountryStabilityInputs.index() as u32],
+            "politics.feed" | "research.projects" | "research.project-history" => &[
+                RecordedTable::Projects.index() as u32,
+                RecordedTable::ProjectHistory.index() as u32,
+            ],
+            "research.history" => &[RecordedTable::ResearchInputs.index() as u32],
+            "research.slots" => &[
+                RecordedTable::ResearchInputs.index() as u32,
+                RecordedTable::ResearchModifiers.index() as u32,
+            ],
+            "research.slot-details" => &[
+                RecordedTable::ResearchInputs.index() as u32,
+                RecordedTable::ResearchModifiers.index() as u32,
+                RecordedTable::ResearchAppliedBonuses.index() as u32,
+            ],
+            _ => return None,
+        };
+        for &table in tables {
+            if !allowed.contains(&table) {
+                allowed.push(table);
+            }
+        }
+    }
+    (!allowed.is_empty()).then_some(allowed)
 }
 
 pub const UPDATING_RECORDING: &str = "Updating Recording";
@@ -890,6 +949,7 @@ impl EpochSink for NoopEpochSink {
 
 struct HourEpochSink<'a, F> {
     target: Hour,
+    keep_ord: Option<&'a [bool]>,
     f: &'a mut F,
     io_err: Option<io::Error>,
 }
@@ -910,6 +970,7 @@ impl<F: FnMut(u32, FCell<'_>) -> io::Result<()>> EpochSink for HourEpochSink<'_,
     fn change(&mut self, hour: Hour, ordinal: u32, cell: FCell<'_>) -> Result<(), Refused> {
         if hour == self.target
             && self.io_err.is_none()
+            && self.keep_ord.is_none_or(|keep| keep.get(ordinal as usize).copied().unwrap_or(false))
             && let Err(err) = (self.f)(ordinal, cell)
         {
             self.io_err = Some(err);
@@ -921,10 +982,22 @@ impl<F: FnMut(u32, FCell<'_>) -> io::Result<()>> EpochSink for HourEpochSink<'_,
         if hour != self.target || self.io_err.is_some() {
             return Ok(());
         }
-        for ((&ord, &state), &value) in ordinals.iter().zip(states).zip(values) {
-            if let Err(err) = (self.f)(ord, number_cell(state, value)) {
-                self.io_err = Some(err);
-                break;
+        if let Some(keep) = self.keep_ord {
+            for ((&ord, &state), &value) in ordinals.iter().zip(states).zip(values) {
+                if !keep.get(ord as usize).copied().unwrap_or(false) {
+                    continue;
+                }
+                if let Err(err) = (self.f)(ord, number_cell(state, value)) {
+                    self.io_err = Some(err);
+                    break;
+                }
+            }
+        } else {
+            for ((&ord, &state), &value) in ordinals.iter().zip(states).zip(values) {
+                if let Err(err) = (self.f)(ord, number_cell(state, value)) {
+                    self.io_err = Some(err);
+                    break;
+                }
             }
         }
         Ok(())
@@ -1001,15 +1074,18 @@ impl ColStream {
         }
     }
 
-    fn drain_hour(&mut self, hour: Hour, mut f: impl FnMut(u32, FCell<'_>) -> io::Result<()>) -> io::Result<()> {
+    fn drain_hour(&mut self, hour: Hour, keep_ord: Option<&[bool]>, mut f: impl FnMut(u32, FCell<'_>) -> io::Result<()>) -> io::Result<()> {
         let drop_after = if let Some(cur) = self.cursor.as_mut() {
             if self.pending_snap {
                 self.pending_snap = false;
                 for ord in 0..cur.keys() as u32 {
+                    if keep_ord.is_some_and(|keep| !keep.get(ord as usize).copied().unwrap_or(false)) {
+                        continue;
+                    }
                     f(ord, cur.current_cell(ord))?;
                 }
             }
-            let mut sink = HourEpochSink { target: hour, f: &mut f, io_err: None };
+            let mut sink = HourEpochSink { target: hour, keep_ord, f: &mut f, io_err: None };
             cur.advance(hour, &mut sink).map_err(io::Error::from)?;
             if let Some(err) = sink.io_err {
                 return Err(err);
@@ -1070,6 +1146,7 @@ struct StateStream {
     table: RecordedTable,
     tdir_idx: usize,
     keys: Vec<u128>,
+    keep_ord: Option<Vec<bool>>,
     needed_cols: Vec<usize>,
     missing_cols: Vec<usize>,
     alive: ColStream,
@@ -1246,7 +1323,11 @@ impl TableStream {
                     if let Some(ep) = &st.alive.cursor {
                         let slot_ep = st.slot_col.as_ref().and_then(|sc| sc.cursor.as_ref());
                         let read_ep = st.read_col.as_ref().and_then(|rc| rc.cursor.as_ref());
+                        let keep_ord = st.keep_ord.as_deref();
                         for ord in 0..ep.keys() as u32 {
+                            if keep_ord.is_some_and(|keep| !keep.get(ord as usize).copied().unwrap_or(false)) {
+                                continue;
+                            }
                             if matches!(ep.current_cell(ord), FCell::Value(FValue::Number(_))) {
                                 let target = slot_ep.and_then(|sep| match sep.current_cell(ord) {
                                     FCell::Value(FValue::Number(v)) => u32::try_from(v).ok(),
@@ -1298,10 +1379,11 @@ impl TableStream {
 
                 st.born_scratch.clear();
                 let has_read = st.read_col.is_some();
+                let keep_ord = st.keep_ord.as_deref();
                 let ord_to_slot = &mut st.ord_to_slot;
                 let read_flags = &mut st.read_flags;
                 let born = &mut st.born_scratch;
-                st.alive.drain_hour(hour, |ord, cell| {
+                st.alive.drain_hour(hour, keep_ord, |ord, cell| {
                     let is_alive = matches!(cell, FCell::Value(FValue::Number(_)));
                     let prev = ord_to_slot[ord as usize];
                     if prev != UNPLACED && !is_alive {
@@ -1319,7 +1401,7 @@ impl TableStream {
                 st.slot_scratch.clear();
                 if let Some(sc) = st.slot_col.as_mut() {
                     let slot_updates = &mut st.slot_scratch;
-                    sc.drain_hour(hour, |ord, cell| {
+                    sc.drain_hour(hour, keep_ord, |ord, cell| {
                         if let FCell::Value(FValue::Number(v)) = cell
                             && let Ok(slot) = u32::try_from(v)
                         {
@@ -1369,7 +1451,7 @@ impl TableStream {
                 let mut read_dirty = false;
                 if let Some(rc) = st.read_col.as_mut() {
                     let read_flags = &mut st.read_flags;
-                    rc.drain_hour(hour, |ord, cell| {
+                    rc.drain_hour(hour, keep_ord, |ord, cell| {
                         read_flags[ord as usize] = matches!(cell, FCell::Value(FValue::Number(1)));
                         read_dirty = true;
                         Ok(())
@@ -1380,7 +1462,7 @@ impl TableStream {
                     let col = *col;
                     let kind = store.kinds(tidx)[col];
                     let ord_to_slot = &st.ord_to_slot;
-                    cs.drain_hour(hour, |ord, cell| {
+                    cs.drain_hour(hour, keep_ord, |ord, cell| {
                         let slot = ord_to_slot[ord as usize];
                         if slot != UNPLACED
                             && let Some(val) = fcell_to_store(store, kind, cell)?
@@ -1887,24 +1969,37 @@ impl BudgetQueue {
     }
 }
 
-fn affinity_key(spec: &FormSpec) -> (usize, usize, &'static str, &str) {
-    let specific = spec
-        .registration
-        .inputs()
+fn reads_lexical(spec: &FormSpec) -> bool {
+    spec.registration.inputs().iter().any(|i| i.table == RecordedTable::LexicalTokens)
+}
+
+fn affinity_key(spec: &FormSpec) -> (u8, usize, bool, usize, &'static str, &str) {
+    let inputs = spec.registration.inputs();
+    let has_slices = inputs.iter().any(|i| i.table == RecordedTable::SliceReads);
+    let has_lexical = inputs.iter().any(|i| i.table == RecordedTable::LexicalTokens);
+    let tier = if has_slices {
+        0
+    } else if has_lexical {
+        1
+    } else {
+        2
+    };
+    let specific = inputs
         .iter()
         .map(|i| i.table)
-        .find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames | RecordedTable::CountryLinks | RecordedTable::Countries));
+        .find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames | RecordedTable::CountryLinks | RecordedTable::Countries | RecordedTable::LexicalTokens | RecordedTable::SliceReads));
     let primary = specific
-        .or_else(|| spec.registration.inputs().iter().map(|i| i.table).find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames)))
+        .or_else(|| inputs.iter().map(|i| i.table).find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames)))
         .map_or(usize::MAX, RecordedTable::index);
-    (primary, spec.registration.inputs().len(), spec.decl.name, spec.name.as_str())
+    (tier, primary, has_lexical, inputs.len(), spec.decl.name, spec.name.as_str())
 }
 
 fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
     let mut tasks: Vec<BucketTask> = Vec::new();
+    let mut paired: BTreeMap<&'static str, Vec<FormSpec>> = BTreeMap::new();
     let mut rest: Vec<FormSpec> = Vec::new();
     if stale.groups.contains(engagement_fold::form::NAME) {
-        tasks.push(BucketTask { id: 0, mem_mb: ENGAGED_MEM_MB, cpu: 90, engaged: true, forms: Vec::new() });
+        tasks.push(BucketTask { id: 0, mem_mb: ENGAGED_MEM_MB, cpu: 99, engaged: true, forms: Vec::new() });
     }
     for decl in decl::written() {
         let Some(reg) = registration(decl.name) else { continue };
@@ -1914,10 +2009,12 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
                 continue;
             }
             let spec = FormSpec { decl, registration: reg, name, instance };
-            if is_dedicated_instance(spec.decl, &spec.instance) {
+            if let Some(key) = paired_bucket_key(&spec) {
+                paired.entry(key).or_default().push(spec);
+            } else if is_dedicated_singleton(spec.decl) {
                 tasks.push(BucketTask {
                     id: 0,
-                    mem_mb: memory_cost_mb(&spec, true),
+                    mem_mb: memory_cost_mb(&spec, true, false),
                     cpu: dedicated_priority(spec.decl.name),
                     engaged: false,
                     forms: vec![spec],
@@ -1927,22 +2024,37 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
             }
         }
     }
+    for (key, forms) in paired {
+        let (mem_mb, cpu) = paired_bucket_cost(key, forms.len());
+        tasks.push(BucketTask { id: 0, mem_mb, cpu, engaged: false, forms });
+    }
     rest.sort_by(|a, b| affinity_key(a).cmp(&affinity_key(b)));
 
     let mut cur: Vec<FormSpec> = Vec::new();
     let mut cur_mem = 0usize;
     let mut cur_cpu = 0usize;
+    let mut cur_lexical = false;
     for spec in rest {
-        let mem = memory_cost_mb(&spec, false);
-        let cpu = dataset_weight(spec.decl.name);
-        if !cur.is_empty() && (cur_mem + mem > MAX_LIGHT_BUCKET_MEM || cur_cpu + cpu > MAX_LIGHT_BUCKET_CPU) {
+        let same_decl = cur.last().is_some_and(|prev| prev.decl.name == spec.decl.name);
+        let mem = memory_cost_mb(&spec, false, same_decl);
+        let cpu = if same_decl && spec.decl.name == "wars.faction-strength" { 0 } else { dataset_weight(spec.decl.name) };
+        let spec_lexical = reads_lexical(&spec);
+        let lexical_add = if spec_lexical && !cur_lexical { LEXICAL_BASE_MEM_MB } else { 0 };
+        if !cur.is_empty() && (cur_mem + mem + lexical_add > MAX_LIGHT_BUCKET_MEM || cur_cpu + cpu > MAX_LIGHT_BUCKET_CPU) {
             tasks.push(BucketTask { id: 0, mem_mb: cur_mem + GROUP_BASE_MEM_MB, cpu: cur_cpu, engaged: false, forms: std::mem::take(&mut cur) });
-            cur_mem = 0;
-            cur_cpu = 0;
+            let first_mem = memory_cost_mb(&spec, false, false);
+            let first_lexical = if spec_lexical { LEXICAL_BASE_MEM_MB } else { 0 };
+            let first_cpu = dataset_weight(spec.decl.name);
+            cur.push(spec);
+            cur_mem = first_mem + first_lexical;
+            cur_cpu = first_cpu;
+            cur_lexical = spec_lexical;
+        } else {
+            cur.push(spec);
+            cur_mem += mem + lexical_add;
+            cur_cpu += cpu;
+            cur_lexical |= spec_lexical;
         }
-        cur.push(spec);
-        cur_mem += mem;
-        cur_cpu += cpu;
     }
     if !cur.is_empty() {
         tasks.push(BucketTask { id: 0, mem_mb: cur_mem + GROUP_BASE_MEM_MB, cpu: cur_cpu, engaged: false, forms: cur });
@@ -2337,6 +2449,7 @@ fn rebuild_bucket_run<'a>(
         )
     };
 
+    let slice_filter = if task.engaged { None } else { slice_reads_filter(&task.forms) };
     let mut store = make_store(&needed_tables, first);
     let mut streams: Vec<TableStream> = needed_tables
         .iter()
@@ -2363,6 +2476,10 @@ fn rebuild_bucket_run<'a>(
             } else {
                 let keys = src.keys(tdir).map_err(io::Error::from)?.keys().to_vec();
                 let key_len = keys.len();
+                let keep_ord = (*table == RecordedTable::SliceReads)
+                    .then_some(slice_filter.as_deref())
+                    .flatten()
+                    .map(|allowed| keys.iter().map(|&k| allowed.contains(&((k >> 32) as u32))).collect());
                 let alive_idx = tdir.spec.column(Field::Alive).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{table:?} has no alive column")))?;
                 let alive = ColStream::open(src, tdir, alive_idx)?;
                 let slot_col = tdir.spec.column(Field::Slot).map(|ci| ColStream::open(src, tdir, ci)).transpose()?;
@@ -2381,6 +2498,7 @@ fn rebuild_bucket_run<'a>(
                     table: *table,
                     tdir_idx,
                     keys,
+                    keep_ord,
                     needed_cols: cols.clone(),
                     missing_cols,
                     alive,
