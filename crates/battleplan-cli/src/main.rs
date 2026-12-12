@@ -45,10 +45,8 @@ mod platform {
         if unsafe { GetConsoleCP() != 0 && SetConsoleCtrlHandler(Some(wait_for_child), 1) == 0 } {
             return Err(std::io::Error::last_os_error());
         }
-        // Command forwards duplicates. Inheriting the originals too keeps the caller's
-        // pipes open in a detached session even after it redirects its own streams.
         for stream in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-            // SAFETY: only change the inheritance flag on this process's standard handles.
+            // SAFETY: only clear inheritance on our own handles. Command forwards duplicates to the app.
             unsafe {
                 let handle = GetStdHandle(stream);
                 if !handle.is_null() && handle != INVALID_HANDLE_VALUE && SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) == 0 {
