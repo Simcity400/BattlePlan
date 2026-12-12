@@ -36,7 +36,7 @@ fn bucket_budget_mb() -> usize {
     let memory = platform::meter::memory();
     let occupied = memory.private.max(memory.working_set).div_ceil(1 << 20) as usize;
     let spare = PROCESS_BUDGET_MB.saturating_sub(occupied);
-    spare * 2 / 3
+    spare * 3 / 5
 }
 
 const MAX_LIGHT_BUCKET_MEM: usize = 36;
@@ -614,6 +614,7 @@ struct CaptureNeed {
     regular_uses: usize,
     load_uses: usize,
     writer: bool,
+    immediate: bool,
 }
 
 struct HandoffPlan {
@@ -653,6 +654,15 @@ fn plan_handoffs(src: &RecordingFile, ordered_runs: &[RunDir]) -> HandoffPlan {
         }
         child_plans.insert(dir.run, ChildSeedPlan { parent: join.parent, read, parent_through: parent_dir.through, load_hour_follows });
         *remaining_children.entry(join.parent).or_default() += 1;
+    }
+    for pair in ordered_runs.windows(2) {
+        let parent = &pair[0];
+        if remaining_children.get(&parent.run) == Some(&1)
+            && child_plans.get(&pair[1].run).is_some_and(|plan| plan.parent == parent.run)
+            && let Some(need) = capture_hours.get_mut(&parent.run).and_then(|hours| hours.get_mut(&parent.through))
+        {
+            need.immediate = true;
+        }
     }
     HandoffPlan { capture_hours, child_plans, remaining_children }
 }
@@ -1150,7 +1160,7 @@ impl LogStream {
 struct StateStream {
     table: RecordedTable,
     tdir_idx: usize,
-    keys: Vec<u128>,
+    key_map: recording_format::KeyMap,
     keep_ord: Option<Vec<bool>>,
     needed_cols: Vec<usize>,
     missing_cols: Vec<usize>,
@@ -1325,7 +1335,7 @@ impl TableStream {
                                     FCell::Value(FValue::Number(v)) => u32::try_from(v).ok(),
                                     _ => None,
                                 });
-                                birth_state_row(store, tidx, &mut st.ord_to_slot, &st.missing_cols, ord, st.keys[ord as usize], target)?;
+                                birth_state_row(store, tidx, &mut st.ord_to_slot, &st.missing_cols, ord, st.key_map.keys()[ord as usize], target)?;
                                 if let Some(rep) = read_ep
                                     && matches!(rep.current_cell(ord), FCell::Value(FValue::Number(1)))
                                 {
@@ -1350,6 +1360,7 @@ impl TableStream {
                         }
                         cs.finish_first(hour);
                     }
+                    st.born_scratch = Vec::new();
                     st.alive.finish_first(hour);
                     if let Some(sc) = st.slot_col.as_mut() {
                         sc.finish_first(hour);
@@ -1418,7 +1429,7 @@ impl TableStream {
                             Some(map) => map.get(&ord).copied(),
                             None => st.slot_scratch.iter().rev().find(|&&(o, _)| o == ord).map(|&(_, s)| s),
                         };
-                        birth_state_row(store, tidx, &mut st.ord_to_slot, &st.missing_cols, ord, st.keys[ord as usize], target)?;
+                        birth_state_row(store, tidx, &mut st.ord_to_slot, &st.missing_cols, ord, st.key_map.keys()[ord as usize], target)?;
                     }
                 }
 
@@ -1430,7 +1441,7 @@ impl TableStream {
                                 let view = store.view(tidx);
                                 st.needed_cols.iter().map(|&c| (c, SavedVal::from_store(view.value(c, cur_slot)))).collect()
                             };
-                            let key = st.keys[ord as usize];
+                            let key = st.key_map.keys()[ord as usize];
                             let mut table = store.table(tidx)?;
                             table.delete(cur_slot)?;
                             table.insert_given_at(new_slot, key)?;
@@ -1665,7 +1676,7 @@ impl<'a> ShardWorker<'a> {
         let has_log_input = driver.tables().iter().any(|(table, ..)| LOGS.contains(table));
         let entry = captured.entry(hour).or_default();
         let mut replay_names: Vec<String> = Vec::new();
-        let mut replay_regs: Vec<Registration> = Vec::new();
+        let mut replay_regs = Vec::new();
         let mut replay_folds: Vec<Folding> = Vec::new();
         let mut replay_counts: Vec<usize> = Vec::new();
         let mut need_store_snapshot = false;
@@ -1695,7 +1706,7 @@ impl<'a> ShardWorker<'a> {
                 continue;
             }
             if dataset.fold.reach() == Some(1) {
-                if !has_log_input {
+                if !has_log_input && !need.immediate {
                     let blob = compress_records(|put| dataset.fold.export_kept_records(put));
                     if drop_live {
                         dataset.fold = Folding::Off;
@@ -1724,7 +1735,7 @@ impl<'a> ShardWorker<'a> {
                                 ok = false;
                                 break;
                             }
-                            replay_regs.push(dataset.registration);
+                            replay_regs.push((dataset.registration, &dataset.instance));
                             replay_folds.push(fold);
                         }
                         drop(kept);
@@ -1758,7 +1769,7 @@ impl<'a> ShardWorker<'a> {
             hour_stores.insert(hour, snapshot_store(store, driver.tables()));
         }
         if !replay_folds.is_empty() {
-            let mut replay_driver = Driver::new_serial(&replay_regs, facts);
+            let mut replay_driver = Driver::new_serial_for(&replay_regs, facts);
             let mut refs: Vec<&mut Folding> = replay_folds.iter_mut().collect();
             replay_driver.hour(hour, false, store, &mut refs)?;
             let mut scratch = Vec::new();
@@ -1818,7 +1829,7 @@ impl<'a> ShardWorker<'a> {
 
     fn finish(
         mut self,
-        store: &Store,
+        store: Store,
         through: Hour,
         facts: &Facts,
     ) -> io::Result<(FormShard, HashMap<String, bool>, HashMap<Hour, HashMap<String, DatasetCheckpoint>>, HashMap<Hour, CompressedBlob>)> {
@@ -1832,10 +1843,15 @@ impl<'a> ShardWorker<'a> {
                 }
             }
         }
-        let shard = self.writer.finish(through)?;
-        if let Some(&uses) = self.capture_at.get(&through) {
-            Self::capture_hour(&mut self.kind, self.run_id, &mut self.captured, &mut self.hour_stores, store, through, uses, facts, true)?;
-        }
+        let shard = if let Some(&uses) = self.capture_at.get(&through) {
+            let shard = self.writer.finish(through)?;
+            Self::capture_hour(&mut self.kind, self.run_id, &mut self.captured, &mut self.hour_stores, &store, through, uses, facts, true)?;
+            shard
+        } else {
+            drop(self.kind);
+            drop(store);
+            self.writer.finish(through)?
+        };
         Ok((shard, self.seeded_ok, self.captured, self.hour_stores))
     }
 }
@@ -2474,12 +2490,12 @@ fn rebuild_bucket_run<'a>(
                     log_appended: 0,
                 })))
             } else {
-                let keys = src.keys(tdir).map_err(io::Error::from)?.keys().to_vec();
+                let keys = src.keys(tdir).map_err(io::Error::from)?;
                 let key_len = keys.len();
                 let keep_ord = (*table == RecordedTable::SliceReads)
                     .then_some(slice_filter.as_deref())
                     .flatten()
-                    .map(|allowed| keys.iter().map(|&k| allowed.contains(&((k >> 32) as u32))).collect());
+                    .map(|allowed| keys.keys().iter().map(|&k| allowed.contains(&((k >> 32) as u32))).collect());
                 let alive_idx = tdir.spec.column(Field::Alive).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{table:?} has no alive column")))?;
                 let alive = ColStream::open(src, tdir, alive_idx)?;
                 let slot_col = tdir.spec.column(Field::Slot).map(|ci| ColStream::open(src, tdir, ci)).transpose()?;
@@ -2497,7 +2513,7 @@ fn rebuild_bucket_run<'a>(
                 Ok(TableStream::State(Box::new(StateStream {
                     table: *table,
                     tdir_idx,
-                    keys,
+                    key_map: keys,
                     keep_ord,
                     needed_cols: cols.clone(),
                     missing_cols,
@@ -2533,6 +2549,11 @@ fn rebuild_bucket_run<'a>(
         worker.step_hour(&store, hour, is_first, through, facts)?;
         if is_first && hour < through {
             store.shed();
+            streams.retain(|stream| match stream {
+                TableStream::Missing(_) => false,
+                TableStream::State(state) => state.next_hour <= through,
+                TableStream::Log(_) => true,
+            });
         }
         progress_acc += 1;
         if progress_acc >= PROGRESS_STEP_HOURS {
@@ -2546,8 +2567,7 @@ fn rebuild_bucket_run<'a>(
 
     drop(streams);
     check_cancelled(cancel)?;
-    let (shard, seeded, captured, hour_stores) = worker.finish(&store, through, facts)?;
-    drop(store);
+    let (shard, seeded, captured, hour_stores) = worker.finish(store, through, facts)?;
     let handoff = (!capture_at.is_empty()).then_some(RunHandoff { parent_first: first, seeded_ok: seeded, checkpoints: captured, hour_stores });
     Ok((shard, handoff))
 }
