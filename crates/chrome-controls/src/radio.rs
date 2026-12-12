@@ -1,4 +1,4 @@
-use egui::{Response, Sense, Stroke, Ui, Vec2};
+use egui::{CornerRadius, Rect, Response, Sense, Stroke, Ui, Vec2};
 use scene_style::{ChromeStyle, Tokens, TypeRole};
 
 use crate::metrics::{self, Density};
@@ -26,7 +26,7 @@ pub fn radio_row(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, label: &str, det
         painter.circle_filled(centre, c.switch_knob_size / 2.0 - c.control_stroke, colour(tokens, c.switch_on_band).gamma_multiply(fade));
     }
     if ring {
-        painter.circle_stroke(centre, size / 2.0 + c.focus_stroke, Stroke::new(c.focus_stroke, colour(tokens, c.focus_line)));
+        focus::paint_ring(ui, tokens, Rect::from_center_size(centre, Vec2::splat(size)), CornerRadius::same((size / 2.0).round() as u8), false);
     }
     let left = rect.left() + size + row.gap;
     let title_height = title.size().y;

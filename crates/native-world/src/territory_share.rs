@@ -53,7 +53,7 @@ pub static DATASET: Dataset = Dataset {
 
 pub const NO_TAG: &str = "No tag names this country at this hour";
 const TAGS_UNKNOWN: &str = "Country tags are not known at this hour";
-const NO_WORLD: &str = "TerritoryTotals holds no whole-world row at this hour";
+const NO_WORLD: &str = "Territory for the whole world was not recorded at this hour";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Id {
@@ -161,7 +161,7 @@ impl Fold for TerritoryShare {
         let table = at.input(2);
         if !table.complete() {
             if !self.refused || table.moved {
-                self.refuse(&format!("Territory totals are not known at this hour: {}", table.refusal(TableId::TerritoryTotals)));
+                self.refuse(&table.refused("Territory totals are"));
             }
             return;
         }
@@ -263,7 +263,7 @@ fn neutral_part(key: &str, label: &str, value: Fixed) -> Part {
     p
 }
 
-pub fn share(state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+pub fn share(state: &State, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     share_with(&Options::defaults(SHARE_OPTIONS), state, &Beside::NONE, hour)
 }
 
@@ -278,7 +278,7 @@ fn regions(options: &Options, beside: &Beside<'_>) -> HashMap<String, Vec<Part>>
     read.parts.into_iter().map(|c| (c.key, c.children)).collect()
 }
 
-pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     let meta = info(options.choice(MEASURE.name), options.choice(RULE.name));
     let look = Look::world(TITLE, meta.verb, NO_WORLD).unit(meta.unit);
     let mut parts = breakdown::read(&look, &Options::defaults(&[]), state)?;
@@ -312,12 +312,12 @@ pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i
         let held = outside.map(|at| countries.remove(at));
         let mut shown = Fixed::integer(0);
         for (n, _, part) in countries.into_iter().take(limit).chain(held) {
-            shown = shown.checked_add(n).map_err(|_| "The territory held does not fit a number the breakdown can show".to_owned())?;
+            shown = shown.checked_add(n).map_err(|_| "The territory held does not fit a number the breakdown can show".to_owned()).map_err(views::not_recorded)?;
             ordered.push(part);
         }
         match parts.whole.exact() {
             Some(world) => {
-                let left = world.checked_sub(shown).map_err(|_| "The rest of the world does not fit a number the breakdown can show".to_owned())?;
+                let left = world.checked_sub(shown).map_err(|_| "The rest of the world does not fit a number the breakdown can show".to_owned()).map_err(views::not_recorded)?;
                 if left > Fixed::integer(0) {
                     ordered.push(neutral_part(REST_OF_WORLD, REST_NAME, left));
                 }
@@ -327,11 +327,11 @@ pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i
     } else {
         let mut held = Fixed::integer(0);
         for (n, _, part) in known {
-            held = held.checked_add(n).map_err(|_| "The territory held does not fit a number the breakdown can show".to_owned())?;
+            held = held.checked_add(n).map_err(|_| "The territory held does not fit a number the breakdown can show".to_owned()).map_err(views::not_recorded)?;
             ordered.push(part);
         }
         if let (Some(world), true) = (parts.whole.exact(), unread.is_empty()) {
-            let left = world.checked_sub(held).map_err(|_| "The territory no country holds does not fit a number the breakdown can show".to_owned())?;
+            let left = world.checked_sub(held).map_err(|_| "The territory no country holds is too large to show".to_owned()).map_err(views::not_recorded)?;
             if left > Fixed::integer(0) {
                 let (key, label) = if chosen.is_empty() { (UNHELD, UNHELD_NAME) } else { (REST_OF_WORLD, REST_NAME) };
                 ordered.push(neutral_part(key, label, left));
@@ -344,7 +344,7 @@ pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i
     breakdown::build(&look, &Setup { form: Form::Parts, basis: &basis, hierarchy: "country" }, options, parts, hour)
 }
 
-fn project(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn project(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     share_with(options, state, beside, hour)
 }
 

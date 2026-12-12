@@ -407,6 +407,13 @@ mod tests {
     }
 
     fn header(path: &Path, campaign: &str) {
+        static HEADERS: std::sync::OnceLock<std::sync::Mutex<BTreeMap<String, Vec<u8>>>> =
+            std::sync::OnceLock::new();
+        let cache = HEADERS.get_or_init(Default::default);
+        if let Some(bytes) = cache.lock().unwrap().get(campaign).cloned() {
+            fs::write(path, bytes).unwrap();
+            return;
+        }
         let session = replay_data::identity::SessionStart {
             id: 1,
             process_id: 1,
@@ -438,7 +445,7 @@ mod tests {
         };
         replay::campaign::fixtures::record(
             path,
-            recorder_derive::writers(),
+            recorder_derive_framework::framework::Writers::new(Vec::new()),
             campaign.as_bytes(),
             &[vec![
                 replay_capture_spool::spool::Record::SessionStart(session),
@@ -446,6 +453,8 @@ mod tests {
             ]],
         )
         .unwrap();
+        let bytes = fs::read(path).unwrap();
+        cache.lock().unwrap().insert(campaign.to_owned(), bytes);
     }
 
     #[test]

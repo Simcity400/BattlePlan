@@ -841,6 +841,7 @@ impl<'n> Reader<'n> {
         if !self.pending {
             let result = self.advance_raw();
             if !result {
+                self.current.fill_sparse();
                 self.current.kind = Kind::End;
             }
             self.pending = true;

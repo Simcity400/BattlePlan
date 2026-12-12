@@ -67,7 +67,7 @@ const OWNED_NOT_RECORDED: &str = "Owned state count was not recorded for this co
 const LAST_NOT_RECORDED: &str = "The last election date was not recorded at this hour";
 const LAST_NEEDS_CACHE: &str = "The last election date is unset or reset; only the next election cache is recorded";
 const CACHE_NOT_RECORDED: &str = "The next election cache was not recorded at this hour";
-const INTERVAL_NOT_RECORDED: &str = "The election interval was not recorded at this hour";
+const INTERVAL_NOT_RECORDED: &str = "The time between elections was not recorded at this hour";
 const FIGURES: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,7 +245,7 @@ impl Fold for Elections {
                 touched.extend(holding.slots_of_id(id));
             }
         }
-        let next_refusal = (!counters.complete()).then(|| counters.refusal(TableId::CountryCounterInputs));
+        let next_refusal = (!counters.complete()).then(|| counters.refusal());
         let refusal_changed = next_refusal != self.counters_refusal;
         self.counters_refusal = next_refusal;
         if counters.whole || counters.moved || counters.rewitnessed() {
@@ -277,7 +277,7 @@ impl Fold for Elections {
         if refusal_changed {
             all = true;
         }
-        let why = holding.refused().map(str::to_owned).or_else(|| (!politics.complete()).then(|| format!("Politics are not known at this hour: {}", politics.refusal(TableId::Politics))));
+        let why = holding.refused().map(str::to_owned).or_else(|| (!politics.complete()).then(|| politics.refused("Politics are")));
         if let Some(why) = why {
             if !self.refused || politics.moved || holders.moved {
                 self.shown.clear();

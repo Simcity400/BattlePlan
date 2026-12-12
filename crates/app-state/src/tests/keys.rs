@@ -19,6 +19,9 @@ fn the_default_keymap_holds_the_keys_battleplan_handled_before_it() {
         (Action::Search, "/"),
         (Action::FullScreen, "F11"),
         (Action::Expand, "Ctrl+Enter"),
+        (Action::InterfaceLarger, "Ctrl++, Ctrl+Num +"),
+        (Action::InterfaceSmaller, "Ctrl+-, Ctrl+Num -"),
+        (Action::InterfaceReset, "Ctrl+0"),
         (Action::Play, "Space"),
         (Action::SpeedUp, "+, Num +"),
         (Action::SpeedDown, "-, Num -"),
@@ -39,7 +42,7 @@ fn the_default_keymap_holds_the_keys_battleplan_handled_before_it() {
     for (action, text) in today {
         assert_eq!(shown(action), text, "{}", action.label());
     }
-    assert_eq!(ACTIONS.len(), 57);
+    assert_eq!(ACTIONS.len(), 60);
     assert!(ACTIONS.iter().all(|action| Action::from_id(action.id()) == Some(*action)), "every id names its action");
     assert_eq!(keymap.bound(Action::PanUp), &Bound::NotRead(keys::NO_GAME_KEYS.into()), "the game's own keys are never guessed");
     assert!(keymap.conflicts().is_empty(), "{:?}", keymap.conflicts());
@@ -150,7 +153,7 @@ fn search_finds_names_by_substring_and_keys_by_whole_names() {
     let found = |query: &str| ACTIONS.into_iter().filter(|action| keys::matches(*action, query, &keymap)).collect::<Vec<_>>();
     assert_eq!(found("f1"), [Action::AllModes, Action::Slot(1)], "F1 and Ctrl+F1, not F10");
     assert_eq!(found("ctrl+b"), [Action::Sidebar]);
-    assert_eq!(found("num"), [Action::SpeedUp, Action::SpeedDown]);
+    assert_eq!(found("num"), [Action::InterfaceLarger, Action::InterfaceSmaller, Action::SpeedUp, Action::SpeedDown], "Ctrl+Num + holds the key Num + as a whole name");
     assert_eq!(found("TOGGLE"), [Action::Sidebar]);
     assert!(found("zzz").is_empty());
 }

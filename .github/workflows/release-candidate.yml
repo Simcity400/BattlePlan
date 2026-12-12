@@ -192,7 +192,7 @@ jobs:
 
       - name: Install Rust and cross-compilation tools
         run: |
-          rustup toolchain install &
+          (rustup toolchain install && rustup target add x86_64-pc-windows-msvc) &
           pid_rust=$!
           sudo apt-get update
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
@@ -427,7 +427,7 @@ jobs:
           pid_fetch=$!
           sudo apt-get update
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
-            libasound2-dev dpkg-dev squashfs-tools
+            libasound2-dev dpkg-dev squashfs-tools mold
           wait "$pid_rust"
           wait "$pid_fetch"
 

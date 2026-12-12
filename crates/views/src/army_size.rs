@@ -39,9 +39,18 @@ pub const READ: Read = Read {
     params: &[("count", Param::Option("countFor")), ("parts", Param::Choice { option: "measure", map: dataset::army::PARTS_OF, otherwise: "none" })],
 };
 const READS: &[Read] = &[READ];
+const TABLE_READS: &[Read] = &[READ, crate::series::LABELS];
 
 pub fn has_parts(options: &Options) -> bool {
     WITH_PARTS.contains(&options.choice(MEASURE.name))
+}
+
+pub const NO_BREAKDOWN: &str = "No Breakdown";
+
+pub const SHOW_BATTALIONS: &str = "Show Line Battalions";
+
+pub fn broken_down() -> widget_data::body::Pick {
+    widget_data::body::Pick::new(MEASURE.name, WITH_PARTS[0], SHOW_BATTALIONS)
 }
 
 pub fn no_breakdown(measure: &str) -> String {
@@ -81,7 +90,7 @@ fn race(o: &Options) -> Bind {
 
 fn mix(o: &Options) -> Bind {
     let measured = measured(o);
-    let nothing = (!has_parts(o)).then(|| Arc::from(no_breakdown(measured.label)));
+    let nothing = (!has_parts(o)).then(|| widget_data::body::Empty::because(NO_BREAKDOWN, &no_breakdown(measured.label)).offering(Some(broken_down())));
     Bind { nothing, summed: true, ..crate::common::mixed(labelled(Bind::shares(measured.column, Parts::Prefix(Arc::from(PART))), &measured, o), o) }
 }
 
@@ -123,25 +132,27 @@ const fn look(shown: &'static [Shown], sort: &'static str, missing: &'static str
         empty: "No Armies",
     hints: &[],
     noun: None,
+        words: &[],
+        why: None,
     }
 }
 
 fn table_look(options: &Options) -> TableLook {
     match options.choice(MEASURE.name) {
-        "divisions" => look(&[Shown::Figure("divisions"), Shown::Family(PART)], "divisions", "The dataset holds no division counts"),
-        "battalions" => look(&[Shown::Figure("battalions"), Shown::Family(PART)], "battalions", "The dataset holds no line battalion counts"),
-        "support" => look(&[Shown::Figure("support"), Shown::Family(PART)], "support", "The dataset holds no support company counts"),
-        "strength" => look(&[Shown::Figure("strength"), Shown::Family(PART)], "strength", "The dataset holds no army strength"),
-        "equipment" => look(&[Shown::Figure("equipment"), Shown::Family(PART)], "equipment", "The dataset holds no equipment value"),
-        _ => look(&[Shown::Figure("manpower"), Shown::Family(PART)], "manpower", "The dataset holds no fielded manpower"),
+        "divisions" => look(&[Shown::Figure("divisions"), Shown::Family(PART)], "divisions", "Division counts were not recorded"),
+        "battalions" => look(&[Shown::Figure("battalions"), Shown::Family(PART)], "battalions", "Line battalion counts were not recorded"),
+        "support" => look(&[Shown::Figure("support"), Shown::Family(PART)], "support", "Support company counts were not recorded"),
+        "strength" => look(&[Shown::Figure("strength"), Shown::Family(PART)], "strength", "Army strength was not recorded"),
+        "equipment" => look(&[Shown::Figure("equipment"), Shown::Family(PART)], "equipment", "Equipment value was not recorded"),
+        _ => look(&[Shown::Figure("manpower"), Shown::Family(PART)], "manpower", "Fielded manpower was not recorded"),
     }
 }
 
-fn army_table(options: &Options, state: &State, population: &crate::Population, _: &crate::Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    let model = table(&table_look(options), options, state, population, hour)?;
+fn army_table(options: &Options, state: &State, population: &crate::Population, beside: &crate::Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
+    let model = table(&table_look(options), options, state, population, beside, hour)?;
     let measured = measured(options);
     let total = crate::table::column_total(state, measured.column, measured.format, measured.unit);
-    Valid::new(model.into_model().totalled(total)).map_err(|e| e.to_string())
+    Valid::new(model.into_model().totalled(total)).map_err(crate::not_built)
 }
 
 pub static TABLE: View = View {
@@ -151,7 +162,7 @@ pub static TABLE: View = View {
     group: "Army",
     label: "Table",
     family: Family::Table,
-    reads: READS,
+    reads: TABLE_READS,
     options: OPTIONS,
     choose: None,
     program: Program::Stamped(crate::Stamped::Table(army_table)),

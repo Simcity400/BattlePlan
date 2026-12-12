@@ -52,6 +52,25 @@ pub fn sample_widest_with<T>(
     widest
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spare(f32);
+
+impl Spare {
+    pub fn beside(width: f32, standard: f32, keep: f32) -> Self {
+        Spare((width - standard - keep).max(0.0))
+    }
+
+    pub fn shared(self, columns: usize) -> Self {
+        Spare(self.0 / columns.max(1) as f32)
+    }
+
+    pub fn grow(&mut self, standard: f32, wanted: Option<f32>, cap: f32) -> f32 {
+        let more = wanted.map_or(0.0, |w| (w.ceil() - standard).max(0.0)).min((cap - standard).max(0.0)).min(self.0);
+        self.0 -= more;
+        standard + more
+    }
+}
+
 pub fn allocate(available: f32, slots: &[Slot]) -> Vec<f32> {
     if slots.is_empty() {
         return Vec::new();
@@ -157,6 +176,88 @@ mod tests {
 
     fn glyph_text(shaped: &scene_marks::ShapedText) -> String {
         shaped.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()
+    }
+
+    #[test]
+    fn a_name_beside_a_flag_is_whole_or_cut_after_its_whole_words_and_the_set_shows_flags_alone_only_when_a_first_word_cannot_fit() {
+        use crate::ctx::FlagSet;
+        let (tokens, styles, text) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE), MonoMeasure { em: 0.55 });
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let name = "Nationalist Spain";
+        let width = |s: &str| cx.text.width(s, &cx.ty(TypeRole::Body));
+        let whole = width(name);
+        let set = cx.flag_set([("Vessin", whole), (name, whole)], TypeRole::Body);
+        assert_eq!(set, FlagSet::Named, "a set whose every name fits shows them all");
+        assert_eq!(cx.fit_beside(name, TypeRole::Body, whole, true, set).map(|t| glyph_text(&t)).as_deref(), Some(name), "a name that fits is drawn whole beside its flag");
+        let set = cx.flag_set([("Vessin", whole - 1.0), (name, whole - 1.0)], TypeRole::Body);
+        assert_eq!(set, FlagSet::Named, "one name a point too long does not cost the set its names");
+        assert_eq!(cx.fit_beside("Vessin", TypeRole::Body, whole - 1.0, true, set).map(|t| glyph_text(&t)).as_deref(), Some("Vessin"), "a name that fits stays whole");
+        assert_eq!(cx.fit_beside(name, TypeRole::Body, whole - 1.0, true, set).map(|t| glyph_text(&t)).as_deref(), Some("Nationalist\u{2026}"), "a name that does not fit keeps its whole words that do, and says it was cut");
+        let narrow = width("Nat\u{2026}");
+        let set = cx.flag_set([("Vessin", narrow), (name, narrow)], TypeRole::Body);
+        assert_eq!(set, FlagSet::Bare, "a set where one name cannot show even its first word shows every flag alone");
+        assert!(cx.fit_name("Vessin", TypeRole::Body, narrow, true, set).glyphs.is_empty(), "and the short name goes with it, so no row looks missing");
+        assert_eq!(cx.fit_beside(name, TypeRole::Body, width("Nationalist\u{2026}"), false, set).map(|t| glyph_text(&t)).as_deref(), Some("Nationalist\u{2026}"), "a name with no flag beside it shortens after a whole word whatever the set");
+        assert!(cx.wrap_beside("Vessin Marrowfen", TypeRole::Body, width("Marrowfen"), 2, true, FlagSet::Bare).is_empty(), "a set of flags alone wraps no name");
+        assert_eq!(cx.wrap_beside("Vessin Marrowfen", TypeRole::Body, width("Marrowfen"), 2, true, FlagSet::Named).len(), 2, "a named set wraps a name onto the lines its row has");
+        let short = |name: &str, room: &str| cx.fit_words(name, TypeRole::Body, cx.text.width(room, &cx.ty(TypeRole::Body))).map(|t| glyph_text(&t));
+        assert_eq!(short("Vessin-Marrowfen Harbour", "Vessin-Marrow"), Some("Vessin\u{2026}".to_owned()), "a hyphen ends a word, so a joined name shortens after its first part");
+        assert_eq!(short("6 Brigada de Vessin", "6 Brigada de"), Some("6 Brigada\u{2026}".to_owned()), "a name keeps a word that begins with a letter, never its number alone");
+        assert_eq!(short("6 Brigada de Vessin", "6 Briga"), Some("6\u{2026}".to_owned()), "a name too narrow for its first lettered word keeps its first word rather than nothing");
+        assert_eq!(short("60ya 'Vessinskaya' Lancers", "60ya 'Vessinskaya' L"), Some("60ya 'Vessinskaya'\u{2026}".to_owned()), "a quoted word is a lettered word");
+        assert_eq!(short("1st Vessin Lancers", "1st Vessin La"), Some("1st Vessin\u{2026}".to_owned()));
+        assert_eq!(short("Vessin 1.0% \u{b7} Marrowfen 98%", "Vessin 1.0% \u{b7} Marr"), Some("Vessin 1.0%\u{2026}".to_owned()), "a figure keeps its unit when the words after it are cut");
+        assert_eq!(short("Rifles & Field Guns", "Rifles & Fie"), Some("Rifles\u{2026}".to_owned()), "a cut never ends on a joining sign");
+        assert_eq!(short("Disband ... the Guard", "Disband ... the"), Some("Disband\u{2026}".to_owned()), "nor on an ellipsis of its own");
+    }
+
+    #[test]
+    fn a_part_not_recorded_is_one_quiet_pill_that_wraps_fits_and_shortens_whole() {
+        use scene_style::{ColourRole, SpaceRole};
+        let (tokens, styles, text) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE), MonoMeasure { em: 0.55 });
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let style = cx.ty(TypeRole::Body);
+        let plain = |s: &str| scene_marks::TextMeasure::width(&text, s, &style);
+        let pad = cx.space(SpaceRole::Xs);
+        let pilled = |t: &scene_marks::ShapedText| t.pills.iter().map(|p| t.glyphs[p.first as usize..p.end as usize].iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()).collect::<Vec<_>>();
+
+        let elect = cx.text.shape("Elect \u{2039}text\u{203a}", &style, None);
+        assert_eq!(glyph_text(&elect), "Elect Text", "the part is drawn as its kind in label case, with no angle quotes");
+        assert_eq!(pilled(&elect), ["Text"], "and the kind is one pill");
+        let pill = elect.pills[0];
+        assert_eq!((pill.ink, pill.plate), (cx.ink(ColourRole::Missing), cx.ink(ColourRole::MissingFill)), "in the dash's ink on the hatch's ground");
+        assert!((elect.width - (plain("Elect Text") + 2.0 * pad)).abs() < 0.01, "the pill's plate adds its padding to the line");
+        assert!((cx.text.width("Elect \u{2039}text\u{203a}", &style) - elect.width).abs() < 0.01, "measuring agrees with drawing");
+        assert!(cx.text.shape("Elect \u{2039}motto\u{203a}", &style, None).pills.is_empty(), "an angle-quoted word of no known kind stays text");
+
+        let name = "Eliminate \u{2039}name\u{203a} Guerrillas";
+        let shown = |room: f32| cx.fit_words(name, TypeRole::Body, room).map(|t| (glyph_text(&t), pilled(&t)));
+        let whole = cx.text.width(name, &style);
+        assert_eq!(shown(whole), Some(("Eliminate Name Guerrillas".to_owned(), vec!["Name".to_owned()])), "a text that fits keeps its pill");
+        let to_pill = cx.text.width("Eliminate \u{2039}name\u{203a}\u{2026}", &style);
+        assert_eq!(shown(to_pill), Some(("Eliminate Name\u{2026}".to_owned(), vec!["Name".to_owned()])), "a shortened text keeps the whole pill before its ellipsis");
+        assert_eq!(shown(to_pill - 1.0), Some(("Eliminate\u{2026}".to_owned(), Vec::new())), "a pill with no room is left out whole and the text ends in the ellipsis");
+
+        let cut = cx.fit_label(name, TypeRole::Body, plain("Eliminate Na\u{2026}") + pad);
+        assert!(cut.truncated && cut.pills.is_empty() && glyph_text(&cut) == "Eliminate \u{2026}", "a cut by letters never ends inside a pill: {:?}", glyph_text(&cut));
+
+        let lines = cx.wrap_clamped("\u{2039}adjective\u{203a} Exile Leader Offers Service", TypeRole::Body, plain("Adjective Exile") + 2.0 * pad + 0.5, 3);
+        let drawn: Vec<(String, Vec<String>)> = lines.iter().map(|l| (glyph_text(l), pilled(l))).collect();
+        assert_eq!(drawn[0], ("Adjective Exile".to_owned(), vec!["Adjective".to_owned()]), "a wrapped line holds the pill whole: {drawn:?}");
+        assert!(drawn[1..].iter().all(|(_, p)| p.is_empty()), "and no other line holds part of it: {drawn:?}");
+        let set = cx.flag_set([(name, to_pill)], TypeRole::Body);
+        assert_eq!(set, crate::ctx::FlagSet::Named, "a pill counts as a whole word for the names rule beside flags");
+    }
+
+    #[test]
+    fn wrapped_text_keeps_each_of_its_lines_apart() {
+        let (tokens, styles, text) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE), MonoMeasure { em: 0.55 });
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let note = "Played time was not recorded before 16 Oct 1940\nA share of the spending counted only part of the month";
+        let lines: Vec<String> = cx.wrap_clamped(note, TypeRole::Label, 2000.0, usize::MAX).iter().map(glyph_text).collect();
+        assert_eq!(lines, note.lines().collect::<Vec<_>>(), "two reasons stay on two lines even where one line has room for both");
+        let narrow: Vec<String> = cx.wrap_clamped(note, TypeRole::Label, 200.0, usize::MAX).iter().map(glyph_text).collect();
+        assert!(narrow.iter().all(|l| !(l.contains("1940") && l.contains("share"))), "a wrapped line never runs one reason into the next: {narrow:?}");
     }
 
     #[test]

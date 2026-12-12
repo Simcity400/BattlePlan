@@ -23,6 +23,7 @@ import uuid
 import zlib
 
 import ci
+from boat_room import NO_ROOM
 from build_state import git_directory, hold_lock, write_json
 
 TOOLS = Path(__file__).resolve().parent
@@ -35,6 +36,7 @@ LEASE_SECONDS = 900
 RENEW_SECONDS = 240
 IDLE_SECONDS = 300
 CAP = 10
+QUEUED = {"large"}
 START_SECONDS = 420
 HYDRATION_SECONDS = 1800
 STALL_SECONDS = 180
@@ -375,7 +377,8 @@ def source_manifest(worktree, cache=None):
 
 
 def runner_files():
-    return {"remote.py": (TOOLS / "boat_remote.py").read_bytes().replace(b"\r\n", b"\n"), "run.sh": RUN_SH}
+    return {"remote.py": (TOOLS / "boat_remote.py").read_bytes().replace(b"\r\n", b"\n"),
+            "boat_room.py": (TOOLS / "boat_room.py").read_bytes().replace(b"\r\n", b"\n"), "run.sh": RUN_SH}
 
 
 def upload(vmid, name, data):
@@ -395,7 +398,7 @@ def upload(vmid, name, data):
 
 def install_runner(vmid, entry):
     files = runner_files()
-    digest = hashlib.sha256(files["remote.py"] + files["run.sh"]).hexdigest()
+    digest = hashlib.sha256(b"".join(files.values())).hexdigest()
     if entry.get("runner_hash") == digest:
         return
     steps = []
@@ -619,7 +622,7 @@ def arguments(argv, root):
     parser.add_argument("--release", action="store_true")
     parser.add_argument("--profile")
     parser.add_argument("--features", "-F", action="append", default=[])
-    for flag in ("lib", "all-targets", "no-deps", "all-features", "no-default-features", "locked", "bins", "examples", "tests", "benches", "keep-going", "no-fail-fast"):
+    for flag in ("lib", "all-targets", "no-deps", "all-features", "no-default-features", "locked", "offline", "bins", "examples", "tests", "benches", "keep-going", "no-fail-fast"):
         parser.add_argument("--" + flag, action="store_true")
     for flag in ("bin", "test", "example", "bench"):
         parser.add_argument("--" + flag, action="append", default=[])
@@ -660,12 +663,12 @@ def arguments(argv, root):
         for arg in args_iter:
             if arg == "--out":
                 next(args_iter)
-            elif not arg.startswith("--out="):
+            elif not arg.startswith("--out=") and arg != "--offline":
                 cargo.append(arg)
         return args.mode, [*cargo, *argv[split:]], args.out
     cargo = [args.mode]
     for key, value in vars(args).items():
-        if key in {"mode", "script", "out", "size"} or not value:
+        if key in {"mode", "script", "out", "size", "offline"} or not value:
             continue
         flag = "-p" if key == "package" else "--" + key.replace("_", "-")
         if value is True:
@@ -681,11 +684,19 @@ def pool_name(state, image):
     return POOL_NAME + "-" + hashlib.sha256(pool).hexdigest()[:12]
 
 
+RESUME_REFUSED = '"code":"resume_failed"'
+
+
 def select_vm(state, lane, size, passed):
-    """Allocate under one machine-wide lock. A live, unclaimed sandbox saves a start."""
+    """Allocate under one machine-wide lock. A live, unclaimed sandbox saves a start.
+
+    Jobs of a QUEUED size wait their turn on the sandbox the last of them used, which keeps their build tree and compile cache warm."""
     image = os.environ.get("BOAT_SNAPSHOT") or SNAPSHOT
     group = pool_name(state, image)
     began = time.monotonic()
+    refused = set()
+    queued = size in QUEUED
+    told = False
     while time.monotonic() - began < 1800:
         gate = hold_lock(state / "allocate.lock")
         if gate is None:
@@ -695,22 +706,34 @@ def select_vm(state, lane, size, passed):
             _, events = boat("list", "--all")
             machines = [vm for event in events for vm in event.get("sandboxes", ()) if vm.get("name") == group]
             live = [vm for vm in machines if vm["state"] in USABLE - {"stopped"}]
-            preferred = state / (lane + ".vm")
+            preferred = state / ((size if queued else lane) + ".vm")
             own = preferred.read_text() if preferred.exists() else None
-            candidates = sorted((vm for vm in machines if vm["type"] == size),
+            candidates = sorted((vm for vm in machines if vm["type"] == size and vm["state"] in USABLE
+                                 and vm["id"] not in passed and vm["id"] not in refused),
                                 key=lambda vm: (vm["state"] == "stopped", vm["id"] != own, vm["id"]))
-            for vm in candidates:
+            for vm in candidates[:1] if queued else candidates:
                 vmid = vm["id"]
                 stopped = vm["state"] == "stopped"
-                if vmid in passed or vm["state"] not in USABLE or stopped and len(live) >= CAP:
+                if stopped and len(live) >= CAP:
                     continue
                 lock = hold_lock(state / (vmid + ".lock"))
                 if lock is None:
+                    if queued and not told:
+                        told = True
+                        say(f"Waiting for {size} sandbox {vmid}: another build is using it")
                     continue
                 try:
                     if stopped:
                         check_start()
-                        boat("resume", vmid, "--no-env", "--no-wait", "--ttl", str(LEASE_SECONDS))
+                        try:
+                            boat("resume", vmid, "--no-env", "--no-wait", "--ttl", str(LEASE_SECONDS))
+                        except Failure as error:
+                            if RESUME_REFUSED not in str(error):
+                                raise
+                            say(f"Boat will not resume {vmid}; passing over it: {str(error)[:300]}")
+                            refused.add(vmid)
+                            lock.close()
+                            continue
                     else:
                         boat("extend", vmid, "--ttl", str(LEASE_SECONDS))
                     preferred.write_text(vmid)
@@ -718,7 +741,7 @@ def select_vm(state, lane, size, passed):
                 except BaseException:
                     lock.close()
                     raise
-            if len(live) < CAP:
+            if len(live) < CAP and not (queued and candidates):
                 check_start()
                 say(f"Starting a {size} sandbox from {image}")
                 _, events = boat("new", "--from", image, "--name", group, "--type", size,
@@ -762,6 +785,7 @@ def run(argv):
         raise Refused("the headless script must be a Git-visible source file in this worktree")
     size = "large" if mode in {"build", "headless"} else "default"
     passed = set()
+    full = []
     phases = {}
     status = UNAVAILABLE
     while len(passed) < 3:
@@ -793,6 +817,10 @@ def run(argv):
                 claimed = False
                 cargo_exit, job = remote(vmid, "artifacts" if mode == "build" and out else mode, token, source, *cargo)
                 phases["run"] = round(time.monotonic() - mark, 2)
+                if cargo_exit == NO_ROOM:
+                    passed.add(vmid)
+                    full.append(vmid)
+                    continue
                 if cargo_exit == 0 and out:
                     out.mkdir(parents=True, exist_ok=True)
                     deliver(vmid, outcome(vmid, job), out, build_worktree=root if mode == "build" else None)
@@ -816,6 +844,8 @@ def run(argv):
                     with (state / "timings.jsonl").open("a", encoding="utf-8") as log:
                         log.write(json.dumps(dict(vm=vmid, worktree=str(root), mode=mode, args=cargo, phases=phases, seconds=elapsed, exit=status)) + "\n")
                     say(f"Boat wall time {elapsed:.2f} s; VM {vmid}")
+    if full:
+        raise Failure(f"No sandbox had room for the job even with its build caches removed: {', '.join(full)}")
     raise Failure("Three sandboxes are still finishing earlier jobs")
 
 

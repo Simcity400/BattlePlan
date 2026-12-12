@@ -6,7 +6,7 @@ use crate::ctx::{Ctx, baseline};
 use crate::icons::Icon;
 use crate::out::Out;
 
-pub use widget_data::frame::{BACK_TO, Drill, Foot, Scope, TOTAL, Total};
+pub use widget_data::frame::{BACK_TO, Drill, Foot, InView, NOT_RECORDED_KEY, SHOWN, Scope, TOTAL, Total, count_words, counted_scope, not_recorded, part_not_recorded, part_reasons, said_scope, shown_more};
 
 pub const MORE_PATH: &str = "\u{2026}";
 const SEPARATOR: &str = " \u{203a} ";
@@ -18,12 +18,19 @@ pub struct FootContent<'a> {
     pub share: Option<&'a str>,
     pub scope: Option<&'a Scope>,
     pub total: Option<&'a Total>,
+    pub part: Option<&'a str>,
+    pub dash: Option<&'a str>,
 }
 
 impl FootContent<'_> {
     fn rows(&self) -> usize {
-        let last = self.path.is_some() || self.scope.is_some() || self.total.is_some();
-        usize::from(last) + usize::from(self.path.is_some() && self.scope.is_some())
+        let left = self.scope.is_some() || self.part.is_some() || self.dash.is_some();
+        let last = self.path.is_some() || left || self.total.is_some();
+        usize::from(last) + usize::from(self.path.is_some() && left)
+    }
+
+    pub fn left(&self) -> Option<Scope> {
+        said_scope(self.scope, self.dash, self.part, self.total)
     }
 }
 
@@ -33,6 +40,19 @@ pub struct FootPlaced {
     pub total: Option<Rect>,
     pub scope: Option<Rect>,
     pub collapsed: Option<u8>,
+}
+
+pub fn dropped(content: &FrameContent, l: &FrameLayout) -> Option<Scope> {
+    let says = |control: FrameControl| l.measure.iter().chain(&l.controls).find(|p| p.control == control).is_some_and(|p| matches!(&p.look, Look::Chip { text: Some(_), .. } | Look::Chip { date: Some(_), .. }));
+    let measure = content.measure.as_deref().filter(|m| !m.is_empty() && !says(FrameControl::Measure)).map(str::to_owned);
+    let when = match content.time.map(widget_data::frame::TimeChip::unwrapped) {
+        Some(widget_data::frame::TimeChip::Pinned { hour: Some(hour) }) => Some(format!("{} {}", widget_data::frame::PINNED, widget_data::date::format_day(hour))),
+        Some(widget_data::frame::TimeChip::Range { span: Some((from, to)) }) => Some(format!("{} \u{2013} {}", widget_data::date::format_day(from), widget_data::date::format_day(to))),
+        _ => None,
+    }
+    .filter(|_| !says(FrameControl::Time));
+    let said: Vec<String> = content.campaign.iter().cloned().chain(measure).chain(when).collect();
+    (!said.is_empty()).then(|| Scope { text: said.join(" \u{b7} "), note: None })
 }
 
 pub fn foot_height(content: &FootContent<'_>, cx: &Ctx<'_>) -> f32 {
@@ -63,15 +83,15 @@ pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: 
         None => last.x1,
     };
     let left_slot = Rect::new(last.x0, last.y0, left.max(last.x0), last.y1);
-    match (content.path, content.scope) {
+    match (content.path, content.left()) {
         (Some(drill), scope) => {
             placed.collapsed = crumbs(out, drill, content.title, content.share, left_slot, hover, cx);
             if let Some(scope) = scope {
                 let above = Rect::new(band.x0, (last.y0 - row_h).max(band.y0), band.x1, last.y0);
-                placed.scope = scoped(out, scope, above, cx);
+                placed.scope = scoped(out, &scope, above, cx);
             }
         }
-        (None, Some(scope)) => placed.scope = scoped(out, scope, left_slot, cx),
+        (None, Some(scope)) => placed.scope = scoped(out, &scope, left_slot, cx),
         (None, None) => {}
     }
     (rest, placed)
@@ -79,11 +99,35 @@ pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: 
 
 fn scoped<T: Hash + Clone>(out: &mut Out<T>, scope: &Scope, rect: Rect, cx: &Ctx<'_>) -> Option<Rect> {
     let f = &cx.styles.frame;
-    let t = cx.fit_label(&scope.text, f.foot_font, rect.width().max(0.0));
-    if t.width <= 0.0 {
+    let room = rect.width().max(0.0);
+    let full = cx.fit_label(&scope.text, f.foot_font, room);
+    let keyed = widget_data::frame::keyed(&scope.text);
+    let marked = full.truncated && (keyed.dash || keyed.part);
+    let dot = marked && keyed.part && room >= f.foot_dot_size;
+    let dot_w = if dot { f.foot_dot_size + f.foot_word_gap } else { 0.0 };
+    let key = (marked && keyed.dash).then(|| cx.fit_label(NOT_RECORDED_KEY, f.foot_font, (room - dot_w).max(0.0))).filter(|k| !k.truncated && k.width > 0.0);
+    let key_w = key.as_ref().map_or(0.0, |k| k.width);
+    let t = if marked {
+        let gap = if key.is_some() { f.foot_word_gap } else { 0.0 };
+        cx.fit_label(keyed.own, f.foot_font, (room - dot_w - key_w - gap).max(0.0))
+    } else {
+        full
+    };
+    if t.width <= 0.0 && !dot && key.is_none() {
         return None;
     }
-    let area = Rect::new(rect.x0, rect.y0, rect.x0 + t.width, rect.y1);
+    let mut end = rect.x0 + t.width;
+    if let Some(k) = key {
+        let x = if t.width > 0.0 { end + f.foot_word_gap } else { rect.x0 };
+        foot_word(Key::of(("frame", "scope", "key")), Point::new(x.round(), baseline(rect.y0, rect.height(), &k)), &k, cx, out);
+        end = x + k.width;
+    }
+    if dot {
+        let x = if t.width > 0.0 { end + f.foot_word_gap } else { rect.x0 };
+        warning_dot(out, Key::of(("frame", "scope", "dot")), x, rect, f, cx);
+        end = x + f.foot_dot_size;
+    }
+    let area = Rect::new(rect.x0, rect.y0, end, rect.y1);
     out.b.text(Key::of(("frame", "scope")), Point::new(rect.x0.round(), baseline(rect.y0, rect.height(), &t)), &t, cx.ink(f.foot_ink));
     let node = Node::new(Key::of(("frame", "scope", "said")), Role::Label, area).name(scope.text.clone());
     match &scope.note {
@@ -215,9 +259,7 @@ fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, rect: Rect, cx: &Ctx<
     }
     let area = Rect::new(start, rect.y0, rect.x1, rect.y1);
     if total.lower().is_some() {
-        let d = f.foot_dot_size;
-        let r = Rect::from_size((rect.x1 - d).round(), (rect.y0 + f32::midpoint(rect.height(), -d)).round(), d, d);
-        out.b.rect(Key::of(("frame", "total", "dot")), r, &RectStyle::fill(cx.ink(f.foot_dot_mark)).radius(d));
+        warning_dot(out, Key::of(("frame", "total", "dot")), rect.x1 - f.foot_dot_size, rect, f, cx);
     }
     out.hit_frame(FrameControl::Total, area);
     let said = total.said();
@@ -225,11 +267,17 @@ fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, rect: Rect, cx: &Ctx<
     area
 }
 
+fn warning_dot<T: Hash + Clone>(out: &mut Out<T>, key: Key, x: f32, row: Rect, f: &scene_style::FrameStyle, cx: &Ctx<'_>) {
+    let d = f.foot_dot_size;
+    let r = Rect::from_size(x.round(), (row.y0 + f32::midpoint(row.height(), -d)).round(), d, d);
+    out.b.rect(key, r, &RectStyle::fill(cx.ink(f.foot_dot_mark)).radius(d));
+}
+
 pub fn total_tooltip(total: &Total, anchor: Rect) -> crate::tooltip::Tooltip {
     use crate::tooltip::{TipRow, TipValue, Tooltip};
     let value = match (total.value.measured(), total.reason()) {
         (None, Some(why)) => TipValue::NotRecorded(crate::value::Reason::from(why)),
-        _ => TipValue::Figure(total.words(false).into_iter().skip(1).map(|(t, _)| t).collect::<Vec<_>>().join(" ")),
+        _ => TipValue::Figure(total.figure_words(false).into_iter().skip(1).map(|(t, _)| t).collect::<Vec<_>>().join(" ")),
     };
     Tooltip::new(TOTAL, None, vec![TipRow::new(TOTAL, value).strong()], anchor).note(total.reason().map(str::to_owned))
 }
@@ -238,9 +286,10 @@ pub fn shown_title(content: &FrameContent) -> String {
     content.back.as_ref().map_or_else(|| content.title.clone(), |d| d.title(&content.title))
 }
 
-pub use widget_data::frame::{CountryChip, DATE_RANGE, EXPAND, Expand, Exported, FOOT_PATH, FOOT_TOTAL, Form, FrameContent, FrameControl, HELD, LIVE, PINNED, READING, RESTORE, StaticTime, TimeChip, TimeMark as Mark, ViewSwitch, WHOLE_CAMPAIGN};
+pub use widget_data::frame::{CountryChip, DATE_RANGE, EXPAND, Expand, Exported, FOOT_PATH, FOOT_TOTAL, Form, FrameContent, FrameControl, HELD, LIVE, PINNED, READING, RESTORE, StaticTime, TimeChip, TimeMark as Mark, ViewDrawn, ViewSwitch, WHOLE_CAMPAIGN};
 
 #[derive(Clone, Debug, PartialEq)]
+#[expect(clippy::large_enum_variant, reason = "nearly every control is a chip, so boxing it would add an allocation to each one and save nothing")]
 pub enum Look {
     Chip { text: Option<ShapedText>, flag: Option<Rect>, chevron: bool, mark: Option<Rect>, glyph: Option<(Rect, Icon)>, date: Option<crate::states::SlottedDate> },
     Menu,
@@ -253,6 +302,7 @@ pub struct Placed {
     pub hit: Rect,
     pub look: Look,
     pub name: String,
+    pub label: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -272,16 +322,58 @@ pub struct FrameLayout {
 }
 
 
+impl FrameLayout {
+    pub fn shifted(self, dx: f32) -> Self {
+        let by = |r: Rect| Rect::new(r.x0 + dx, r.y0, r.x1 + dx, r.y1);
+        let placed = |p: Placed| {
+            let look = match p.look {
+                Look::Chip { text, flag, chevron, mark, glyph, date } => Look::Chip { text, flag: flag.map(by), chevron, mark: mark.map(by), glyph: glyph.map(|(r, i)| (by(r), i)), date },
+                Look::Menu => Look::Menu,
+            };
+            Placed { rect: by(p.rect), hit: by(p.hit), look, ..p }
+        };
+        FrameLayout {
+            body: by(self.body),
+            grip: self.grip.map(by),
+            icon: self.icon.map(by),
+            back: self.back.map(by),
+            title: self.title.map(|(x, t)| (x + dx, t)),
+            measure: self.measure.map(placed),
+            summary: self.summary.map(|(x, t)| (x + dx, t)),
+            controls: self.controls.into_iter().map(placed).collect(),
+            ..self
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeyStop {
+    Panel,
+    Control(FrameControl),
+    Body(u8),
+}
+
 #[derive(Clone, Copy)]
 pub struct FrameImpl {
     pub layout: fn(&FrameContent, f32, f32, bool, &Ctx<'_>) -> FrameLayout,
     pub marks: fn(&FrameContent, &FrameLayout, Option<FrameControl>, bool, bool, &Ctx<'_>, &mut Out<()>),
+    pub ring: fn(&FrameLayout, KeyStop, Option<Rect>, &Ctx<'_>, &mut Out<()>),
+    pub tag: fn(Key, Rect, &str, &Ctx<'_>, &mut Out<()>),
+    pub foot_word: fn(Key, Point, &ShapedText, &Ctx<'_>, &mut Out<()>),
+    pub rail: fn(Key, (Rect, Rect), &Ctx<'_>, &mut Out<()>),
 }
 
 static FRAME_IMPL: std::sync::OnceLock<FrameImpl> = std::sync::OnceLock::new();
 
 pub fn register(frame: FrameImpl) {
     let _ = FRAME_IMPL.set(frame);
+}
+
+pub fn layout_in(content: &FrameContent, (width, height): (f32, f32), show_summary: bool, column: Option<f32>, cx: &Ctx<'_>) -> FrameLayout {
+    match column.filter(|c| *c < width) {
+        Some(c) => FrameLayout { width, ..layout(content, c, height, show_summary, cx).shifted(f32::midpoint(width - c, 0.0).round()) },
+        None => layout(content, width, height, show_summary, cx),
+    }
 }
 
 pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx: &Ctx<'_>) -> FrameLayout {
@@ -294,9 +386,49 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
     out.with_frame_out(|frame_out| (f.marks)(content, l, hover, lit, reduced, cx, frame_out));
 }
 
+pub fn tag<T: Hash + Clone>(key: Key, rect: Rect, tag: &str, cx: &Ctx<'_>, out: &mut Out<T>) {
+    let f = FRAME_IMPL.get().expect("widget frame implementation was not registered; call widget_frame::install()");
+    out.with_frame_out(|frame_out| (f.tag)(key, rect, tag, cx, frame_out));
+}
+
+pub fn foot_word<T: Hash + Clone>(key: Key, at: Point, text: &ShapedText, cx: &Ctx<'_>, out: &mut Out<T>) {
+    let f = FRAME_IMPL.get().expect("widget frame implementation was not registered; call widget_frame::install()");
+    out.with_frame_out(|frame_out| (f.foot_word)(key, at, text, cx, frame_out));
+}
+
+pub fn rail<T: Hash + Clone>(key: Key, (rail, chrome): ((Rect, Rect), scene_marks::Stamp), cx: &Ctx<'_>, out: &mut Out<T>) {
+    let f = FRAME_IMPL.get().expect("widget frame implementation was not registered; call widget_frame::install()");
+    out.group(key, crate::paint::drawn_stamp((crate::paint::rect_bits(rail.0), crate::paint::rect_bits(rail.1), chrome)), |out| out.with_frame_out(|frame_out| (f.rail)(key, rail, cx, frame_out)));
+}
+
+pub fn ring<T: Hash + Clone>(l: &FrameLayout, stop: KeyStop, at: Option<Rect>, cx: &Ctx<'_>, out: &mut Out<T>) {
+    let f = FRAME_IMPL.get().expect("widget frame implementation was not registered; call widget_frame::install()");
+    out.with_frame_out(|frame_out| (f.ring)(l, stop, at, cx, frame_out));
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Crumb, fitted};
+
+    #[test]
+    fn a_setting_or_a_pinned_date_the_header_has_folded_is_said_in_the_foot() {
+        use super::{FrameContent, FrameControl, FrameLayout, Look, Placed, Scope, dropped};
+        use widget_data::frame::TimeChip;
+        let hour = widget_data::date::engine_hour(widget_data::date::GameDate { year: 1941, month: 1, day: 1, hour: 1 }).unwrap();
+        let content = FrameContent { title: "Military Factory Spending".into(), measure: Some("Air".into()), time: Some(TimeChip::Pinned { hour: Some(hour) }), ..FrameContent::default() };
+        let rect = scene_marks::Rect::new(0.0, 0.0, 10.0, 10.0);
+        let chip = |control, text: bool| Placed { control, rect, hit: rect, look: Look::Chip { text: text.then(|| scene_marks::ShapedText::default()), flag: None, chevron: true, mark: None, glyph: None, date: None }, name: String::new(), label: None };
+        let laid = |measure: bool, time: bool| FrameLayout { width: 300.0, height: 200.0, stage: 0, body: rect, grip: None, icon: None, back: None, title: None, measure: Some(chip(FrameControl::Measure, measure)), summary: None, controls: vec![chip(FrameControl::Time, time)], folded: Vec::new() };
+        assert_eq!(dropped(&content, &laid(true, true)), None, "a header that shows both says them itself");
+        assert_eq!(dropped(&content, &laid(false, true)), Some(Scope { text: "Air".into(), note: None }), "a measure folded to its icon is said in the foot");
+        assert_eq!(dropped(&content, &laid(false, false)), Some(Scope { text: "Air \u{b7} Pinned 1 Jan 1941".into(), note: None }), "and so is a pinned date folded to its icon");
+        let live = FrameContent { time: Some(TimeChip::Live { playing: false }), measure: None, ..content };
+        assert_eq!(dropped(&live, &laid(false, false)), None, "a live widget follows the playhead, so its folded chip says nothing new");
+        let elsewhere = FrameContent { campaign: Some("Second Campaign".into()), ..live };
+        assert_eq!(dropped(&elsewhere, &laid(true, true)), Some(Scope { text: "Second Campaign".into(), note: None }), "a widget reading a campaign the top bar does not name says which, at every width");
+        let pinned = FrameContent { time: Some(TimeChip::Pinned { hour: Some(hour) }), ..elsewhere };
+        assert_eq!(dropped(&pinned, &laid(true, false)), Some(Scope { text: "Second Campaign \u{b7} Pinned 1 Jan 1941".into(), note: None }), "the campaign leads what the foot says the header does not");
+    }
 
     #[test]
     fn a_narrow_path_keeps_the_current_level_and_collapses_the_middle_ancestors_into_one_control() {

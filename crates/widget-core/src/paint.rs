@@ -11,6 +11,25 @@ use crate::format::{Format, Formatted, format_shown};
 use crate::legend_at::LegendAt;
 use crate::out::Out;
 
+pub trait Resolve {
+    fn resolve(self, tokens: &scene_style::Tokens) -> Color;
+}
+
+impl Resolve for crate::model::Paint {
+    fn resolve(self, tokens: &scene_style::Tokens) -> Color {
+        use crate::model::Paint;
+        match self {
+            Paint::Recorded(c) => widget_data::model::cell::floored(c, tokens),
+            Paint::Series(slot) => tokens
+                .series
+                .slot(usize::from(slot) % tokens.series.len().max(1))
+                .map_or(Color::TRANSPARENT, Color::from),
+            Paint::Role(role) => tokens.colour(role).into(),
+            Paint::UnknownRole(_) => tokens.colour(ColourRole::Missing).into(),
+        }
+    }
+}
+
 pub fn ramp_id(kind: RampKind) -> RampId {
     match kind {
         RampKind::Sequential => RampId(0),
@@ -26,6 +45,10 @@ pub fn hatch(cx: &Ctx<'_>, radius: f32) -> Hatch {
         line: cx.ink(cx.styles.missing.hatch_line),
         ground: cx.ink(cx.styles.missing.hatch_ground),
     }
+}
+
+pub fn stripes(cx: &Ctx<'_>, radius: f32) -> Hatch {
+    hatch_in(cx, cx.ink(scene_style::ColourRole::GlassPanelFlat), radius)
 }
 
 pub fn hatch_in(cx: &Ctx<'_>, line: Color, radius: f32) -> Hatch {
@@ -141,16 +164,19 @@ pub struct LegendEntry {
     pub pattern: Pattern,
     pub id: Option<Arc<str>>,
     pub hidden: bool,
-    pub art: Option<crate::Art>,
+    pub size: Option<f64>,
+    pub folded: Vec<String>,
 }
 
 impl LegendEntry {
     pub fn new(label: impl Into<String>, colour: Color) -> Self {
-        Self { label: label.into(), colour, ..Self::default() }
+        let label = label.into();
+        let label = if label.trim().is_empty() || label == crate::missing::DASH { crate::missing::NAME_NOT_RECORDED.to_owned() } else { label };
+        Self { label, colour, ..Self::default() }
     }
 
-    pub fn art(self, art: Option<crate::Art>) -> Self {
-        Self { art, ..self }
+    pub fn sized(self, size: Option<f64>) -> Self {
+        Self { size, ..self }
     }
 
     pub fn toggles(self, id: Arc<str>, hidden: &[Arc<str>]) -> Self {
@@ -164,24 +190,32 @@ pub enum Pattern {
     #[default]
     Solid,
     Hatched,
+    Striped,
     Outlined,
     Words,
+    Stroke,
 }
 
 pub use crate::legend_toggle::{FEWER, MORE, more_label};
 
 fn swatch_room(e: &LegendEntry, cx: &Ctx<'_>) -> f32 {
     let l = &cx.styles.legend;
-    let art = if e.art.is_some() { l.art_width + l.swatch_gap } else { 0.0 };
-    if e.pattern == Pattern::Words { 0.0 } else { l.swatch + l.swatch_gap + art }
+    if e.pattern == Pattern::Words { 0.0 } else { l.swatch + l.swatch_gap }
 }
 
 fn entry_width(e: &LegendEntry, font: &scene_style::TypeStyle, cx: &Ctx<'_>) -> f32 {
     swatch_room(e, cx) + cx.text.width(&e.label, font)
 }
 
-pub fn legend_more(count: usize) -> LegendEntry {
-    LegendEntry { pattern: Pattern::Words, id: Some(Arc::from(crate::legend_toggle::MORE_ID)), hidden: true, ..LegendEntry::new(more_label(count), Color::TRANSPARENT) }
+
+pub fn legend_more(count: usize, folded: Vec<String>) -> LegendEntry {
+    LegendEntry { pattern: Pattern::Words, id: Some(Arc::from(crate::legend_toggle::MORE_ID)), hidden: true, folded, ..LegendEntry::new(more_label(count), Color::TRANSPARENT) }
+}
+
+pub fn more_tip(entries: &[LegendEntry], anchor: Rect) -> Option<crate::Tooltip> {
+    let more = entries.iter().find(|e| e.hidden && e.id.as_deref().is_some_and(crate::legend_toggle::is_more))?;
+    let rows = more.folded.iter().map(|name| crate::TipRow::new(name.clone(), crate::TipValue::Text(String::new()))).collect();
+    Some(crate::Tooltip::new(more.label.clone(), None, rows, anchor))
 }
 
 pub fn legend_fewer() -> LegendEntry {
@@ -199,11 +233,18 @@ pub fn legend_lines(at: LegendAt, height: f32, cx: &Ctx<'_>) -> usize {
     }
 }
 
-pub fn legend_fit(entries: Vec<LegendEntry>, width: f32, fold: (usize, bool), note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fold {
+    pub lines: usize,
+    pub open: bool,
+    pub named: usize,
+}
+
+pub fn legend_fit(entries: Vec<LegendEntry>, width: f32, fold: Fold, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
     legend_fold(entries, width, fold, None, note, at, cx)
 }
 
-pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, (lines, open): (usize, bool), most: Option<usize>, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
+pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, named }: Fold, most: Option<usize>, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let lines = lines.max(1);
     let n = entries.len();
     let fits = |e: &[LegendEntry]| legend_rows_at(e, width, note, at, cx).len() <= lines;
@@ -216,9 +257,18 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, (lines, open): (usize,
         all.push(legend_fewer());
         return all;
     }
+    let mut rank: Vec<usize> = (0..n).collect();
+    rank.sort_by(|&a, &b| entries[b].size.unwrap_or(f64::NEG_INFINITY).total_cmp(&entries[a].size.unwrap_or(f64::NEG_INFINITY)));
     let with_more = |shown: usize| {
-        let mut e = entries[..shown].to_vec();
-        e.push(legend_more(n - shown));
+        let mut kept = vec![false; n];
+        rank[..shown].iter().for_each(|&i| kept[i] = true);
+        let mut e: Vec<LegendEntry> = entries.iter().zip(&kept).filter(|(_, k)| **k).map(|(e, _)| e.clone()).collect();
+        let hidden = &rank[shown..];
+        let mut folded: Vec<String> = hidden.iter().take(named).map(|&i| entries[i].label.clone()).collect();
+        if hidden.len() > named {
+            folded.push(more_label(hidden.len() - named));
+        }
+        e.push(legend_more(n - shown, folded));
         e
     };
     let (mut lo, mut hi) = match most {
@@ -229,7 +279,7 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, (lines, open): (usize,
         let mid = lo.midpoint(hi + 1);
         if fits(&with_more(mid)) { lo = mid } else { hi = mid - 1 }
     }
-    with_more(lo)
+    if fits(&with_more(lo)) { with_more(lo) } else { with_more(0) }
 }
 
 pub fn legend_rows(entries: &[LegendEntry], width: f32, note: Option<&str>, cx: &Ctx<'_>) -> Vec<std::ops::Range<usize>> {
@@ -333,26 +383,33 @@ pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entrie
                 }
                 continue;
             }
-            if e.hidden {
-                out.b.rect(k, sw, &outline_in(cx, hidden_ink, radius));
+            let dash = e.dash.or((e.pattern == Pattern::Stroke).then_some((0.0, 0.0)));
+            let (fill, lines) = if e.hidden {
+                (Some(outline_in(cx, hidden_ink, radius)), None)
             } else if e.hatched {
-                out.b.hatch(k, sw, &hatch(cx, radius));
+                (None, Some(hatch(cx, radius)))
             } else if e.pattern == Pattern::Hatched {
-                out.b.hatch(k, sw, &hatch_in(cx, e.colour, radius));
+                (None, Some(hatch_in(cx, e.colour, radius)))
+            } else if e.pattern == Pattern::Striped {
+                (Some(swatch(e.colour, radius, cx)), Some(stripes(cx, radius)))
             } else if e.pattern == Pattern::Outlined {
-                out.b.rect(k, sw, &outline_in(cx, e.colour, radius));
-            } else if let Some(dash) = e.dash {
+                (Some(outline_in(cx, e.colour, radius)), None)
+            } else if dash.is_some() {
+                (None, None)
+            } else {
+                (Some(swatch(e.colour, radius, cx)), None)
+            };
+            if let Some(fill) = &fill {
+                out.b.rect(k, sw, fill);
+            }
+            if let Some(lines) = &lines {
+                out.b.hatch(if fill.is_some() { k.child("stripes") } else { k }, sw, lines);
+            }
+            if let Some(dash) = dash.filter(|_| fill.is_none() && lines.is_none()) {
                 let y = f32::midpoint(sw.y0, sw.y1);
                 out.b.dashed(k, (Point::new(sw.x0, y), Point::new(sw.x1, y)), cx.stroke(StrokeRole::Series), e.colour, dash, 0.0);
-            } else {
-                out.b.rect(k, sw, &swatch(e.colour, radius, cx));
             }
-            let mut tx = sw.x1 + l.swatch_gap;
-            if let Some(art) = &e.art {
-                let place = Rect::from_size(tx, (top + f32::midpoint(row_h, -l.art_height)).round(), l.art_width, l.art_height);
-                crate::art::art(out, k.child("art"), place, art, 0.0, cx);
-                tx = place.x1 + l.swatch_gap;
-            }
+            let tx = sw.x1 + l.swatch_gap;
             x = match cx.fit_words(&e.label, l.font, (rect.x1 - tx).max(0.0)) {
                 Some(t) => {
                     out.b.text(k.child("label"), Point::new(tx.round(), baseline(top, row_h, &t)), &t, if e.hidden { hidden_ink } else { ink });
@@ -381,17 +438,8 @@ pub fn strike<T: Hash + Clone>(out: &mut Out<T>, key: Key, (x0, x1): (f32, f32),
     out.b.line(key, (Point::new(x0.round(), y), Point::new(x1.round(), y)), cx.hairline(), ink);
 }
 
-pub fn lifted(paint: crate::model::Paint, cx: &Ctx<'_>) -> Color {
-    let colour = paint.resolve(cx.tokens);
-    if cx.tokens.mode == scene_style::Mode::Dark && matches!(paint, crate::model::Paint::Recorded(_)) {
-        crate::ctx::mix(colour, cx.ink(ColourRole::FillTint), cx.styles.time_chart.dark_lift_ratio)
-    } else {
-        colour
-    }
-}
-
 pub fn softened(paint: crate::model::Paint, soft: bool, cx: &Ctx<'_>) -> Color {
-    let colour = lifted(paint, cx);
+    let colour = paint.resolve(cx.tokens);
     if soft && matches!(paint, crate::model::Paint::Recorded(_)) {
         let st = &cx.styles.time_chart;
         crate::ctx::mix(colour, cx.ink(st.soft_tint), st.soft_ratio)
@@ -420,7 +468,21 @@ pub fn tick_labels(ticks: &[Decimal], format: &Format) -> Vec<String> {
         })
         .collect();
     let labels = compact.filter(|labels| ticks.iter().zip(labels).any(|(d, l)| l.len() < tick_label(*d, format).len())).unwrap_or_else(|| ticks.iter().map(|d| tick_label(*d, format)).collect());
-    whole_ticks(labels)
+    let labels = whole_ticks(labels);
+    if !blurred(&labels) {
+        return labels;
+    }
+    let exact: Vec<String> = ticks.iter().map(|d| crate::format::format_exact(Fixed::new(d.units, d.scale).unwrap_or(Fixed::ZERO), format).unwrap_or_else(|_| tick_label(*d, format))).collect();
+    let mut kept: Vec<String> = Vec::with_capacity(exact.len());
+    for label in exact {
+        let repeated = kept.contains(&label);
+        kept.push(if repeated { String::new() } else { label });
+    }
+    kept
+}
+
+fn blurred(labels: &[String]) -> bool {
+    labels.iter().enumerate().any(|(i, l)| l.starts_with('<') || l.starts_with(&format!("{}<", crate::format::MINUS)) || labels[..i].contains(l))
 }
 
 fn zero_decimals(label: &str) -> Option<(usize, usize)> {
@@ -441,4 +503,98 @@ fn whole_ticks(labels: Vec<String>) -> Vec<String> {
 pub fn text_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, text: &ShapedText, x: f32, row: (f32, f32), ink: Color) -> Rect {
     out.b.text(key, Point::new(x.round(), baseline(row.0, row.1, text)), text, ink);
     Rect::new(x, row.0, x + text.width, row.0 + row.1)
+}
+
+#[cfg(test)]
+mod tests {
+    use scene_marks::Color;
+    use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+
+    use super::{Fold, LegendEntry, Resolve, legend_fold};
+    use crate::ctx::Ctx;
+    use crate::legend_at::LegendAt;
+    use crate::model::{Paint, UnknownRole};
+    use crate::testing::MonoMeasure;
+
+    #[test]
+    fn a_folded_legend_keeps_its_largest_keys_in_drawn_order_and_more_names_the_rest_largest_first() {
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let entries: Vec<LegendEntry> = [("Armour", 3.0), ("Support", 1.0), ("Infantry", 50.0), ("Cavalry", 8.0), ("Marines", 2.0)]
+            .into_iter()
+            .map(|(name, size)| LegendEntry { size: Some(size), ..LegendEntry::new(name, Color::TRANSPARENT) })
+            .collect();
+        let width = (1..400).map(|w| w as f32).find(|&w| legend_fold(entries.clone(), w, Fold { lines: 1, open: false, named: 12 }, None, None, LegendAt::Top, &cx).len() == 3).expect("some width keeps two keys");
+        let kept = legend_fold(entries.clone(), width, Fold { lines: 1, open: false, named: 12 }, None, None, LegendAt::Top, &cx);
+        let names: Vec<&str> = kept.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(names, ["Infantry", "Cavalry", "+3 More"], "the two largest keys stay, in the order their marks are drawn");
+        assert_eq!(kept[2].folded, ["Armour", "Marines", "Support"], "+3 More names what it hides, largest first");
+        let plain: Vec<LegendEntry> = entries.iter().map(|e| LegendEntry { size: None, ..e.clone() }).collect();
+        let first = legend_fold(plain, width, Fold { lines: 1, open: false, named: 12 }, None, None, LegendAt::Top, &cx);
+        assert_eq!(first.iter().map(|e| e.label.as_str()).collect::<Vec<_>>()[..2], ["Armour", "Support"], "keys without a size keep the order they come in");
+    }
+
+    #[test]
+    fn a_role_the_design_does_not_know_is_drawn_as_missing() {
+        let tokens = scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE);
+        let unknown = Paint::UnknownRole(UnknownRole::named("a-role-from-a-newer-design"));
+        assert_eq!(unknown.resolve(&tokens), Paint::Role(scene_style::ColourRole::Missing).resolve(&tokens));
+    }
+
+    #[test]
+    fn a_recorded_colour_resolves_through_the_mark_floor_of_its_scheme() {
+        use scene_style::{Mode, Scale, Srgb8, Theme, Tokens};
+        let grey = scene_marks::Color::rgba(0x3d, 0x3f, 0x40, 0xff);
+        let pale = scene_marks::Color::rgba(0xf4, 0xe8, 0x9a, 0xff);
+        for mode in [Mode::Dark, Mode::Light] {
+            let tokens = Tokens::resolve(Theme::built_in(mode), Scale::ONE);
+            for c in [grey, pale] {
+                let drawn = Paint::Recorded(c).resolve(&tokens);
+                let at = tokens.marks.contrast(Srgb8::new(drawn.r(), drawn.g(), drawn.b()));
+                assert!(at >= scene_style::mark_floor(), "{mode:?}: {c:?} drawn as {drawn:?} clears only {at:.2}");
+            }
+        }
+        let dark = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        assert_eq!(Paint::Recorded(pale).resolve(&dark), pale, "a colour already legible on its surface is drawn as recorded");
+    }
+
+    #[test]
+    fn a_widgets_series_keep_their_slots_colour_unless_one_already_shown_looks_like_it() {
+        use widget_data::series::SeriesColours;
+        use scene_style::{Mode, Scale, Theme, Tokens};
+        for mode in [Mode::Dark, Mode::Light] {
+            let tokens = Tokens::resolve(Theme::built_in(mode), Scale::ONE);
+            let ramp = &tokens.series;
+            let room = SeriesColours::room(&tokens);
+            assert!((7..=ramp.len()).contains(&room), "{mode:?}: {room} colours apart");
+            let mut book = SeriesColours::new(&tokens);
+            let dealt = book.deal((0..40u8).map(|s| (s, Paint::Series(s))));
+            let got: Vec<usize> = (0..40u8).filter_map(|s| dealt.get(&s).flatten()).map(usize::from).collect();
+            assert_eq!(got.len(), room, "{mode:?}: as many series as colours apart, the rest fold into Other");
+            for (n, &a) in got.iter().enumerate() {
+                assert!(got[n + 1..].iter().all(|&b| ramp.apart(a, b)), "{mode:?}: {a} looks like another shown slot");
+            }
+            assert_eq!((dealt.get(&0), dealt.get(&7)), (Some(Some(0)), Some(Some(7))), "{mode:?}: a slot apart from the rest keeps its own colour");
+            let mut two = SeriesColours::new(&tokens);
+            let shared = two.deal([("laws", Paint::Series(0)), ("ideas", Paint::Series(0))]);
+            assert_eq!(shared.get(&"ideas"), Some(Some(0)), "{mode:?}: of two series given one slot, the first by name keeps it");
+            assert!(shared.get(&"laws").flatten().is_some_and(|s| s != 0 && ramp.apart(0, usize::from(s))), "{mode:?}: and the other takes a colour apart from it");
+            assert_eq!(shared.paint(&"ideas", Paint::Series(0)), Some(Paint::Series(0)), "{mode:?}: a series is drawn in the slot it was dealt");
+            assert_eq!(shared.paint(&"unseen", Paint::Series(3)), Some(Paint::Series(3)), "{mode:?}: a series the deal never saw keeps its slot");
+
+            let country = Paint::Series(0).resolve(&tokens);
+            let mut mixed = SeriesColours::new(&tokens);
+            let met = mixed.deal([("GER", Paint::Recorded(country)), ("laws", Paint::Series(0)), ("ideas", Paint::Series(1))]);
+            assert_eq!(met.paint(&"GER", Paint::Recorded(country)), Some(Paint::Recorded(country)), "{mode:?}: a country keeps the game's colour");
+            let laws = met.paint(&"laws", Paint::Series(0)).map(|p| p.resolve(&tokens));
+            assert!(laws.is_some_and(|c| c != country && ramp.colours().iter().position(|r| Color::from(*r) == c).is_some_and(|at| ramp.apart(0, at))), "{mode:?}: a category steps away from a shown country it looks like, as from a category");
+            assert_eq!(met.paint(&"ideas", Paint::Series(1)), Some(Paint::Series(1)), "{mode:?}: a category apart from every shown country keeps its slot");
+
+            let mut full = SeriesColours::new(&tokens);
+            let folded = full.deal((0..40u8).map(|s| (s, Paint::Series(s))));
+            assert!((0..40u8).any(|s| folded.paint(&s, Paint::Series(s)).is_none()), "{mode:?}: a series past the ramp is drawn as Other, not in a colour another holds");
+        }
+    }
 }

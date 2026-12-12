@@ -375,7 +375,17 @@ impl ReaderFeed {
     }
 
     pub fn read(&mut self, head: Hour, applied: (Option<Hour>, u64), mirrors: &mut Arc<Mirrors>, notes: &mut dyn Notes, moving: Option<Moving<'_>>, scope: Option<Scope<'_>>) -> Result<Fed, String> {
+        if scope.is_none() && let Some(ahead) = &self.ahead {
+            ahead.pause();
+        }
+        let still = scope.is_none() && !self.clock.playing();
+        if !still || self.tables.hour() != Some(head) {
+            self.tables.resume_following();
+        }
         let fed = self.fed(head, applied, mirrors, notes, moving, scope)?;
+        if still && self.tables.hour() == Some(head) {
+            self.tables.stop_following();
+        }
         if matches!(&fed, Fed::Late) || matches!(&fed, Fed::Took { essential_behind: true, .. }) {
             self.late += 1;
             self.late_run = self.late_run.saturating_add(1);
@@ -556,9 +566,6 @@ impl ReaderFeed {
         }
         let only = scope.as_ref().map(|scope| scope.essential);
         self.tables.lend(mirrors);
-        if shown.is_none() {
-            self.tables.finish_preloaded();
-        }
         let moved = self.tables.advance_with(head, &self.generation, deadline, notes, only, &moving_list, sought);
         self.tables.lend(mirrors);
         #[cfg(test)]

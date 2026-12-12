@@ -49,6 +49,7 @@ pub(crate) mod details;
 mod division_icons;
 mod division_tooltips;
 pub mod find_view;
+pub mod focus;
 mod fixed;
 mod gui;
 mod gui_resources;
@@ -78,6 +79,7 @@ pub(crate) mod naval_terrain;
 mod naval_trees;
 mod naval_variants;
 pub mod picker;
+pub mod stack;
 mod presentation;
 mod state_view;
 mod tactics;
@@ -196,6 +198,39 @@ fn keep_list_order(next: &mut [(u64, Values)], shown: &[(u64, Values)]) {
     next.sort_by_key(|(unit, _)| rank[unit]);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextScale(pub f32);
+
+impl Default for TextScale {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
+pub struct TooltipView {
+    pub position: TooltipPosition,
+    pub extent: [f32; 2],
+    pub zoom: Option<viewer_native_gui::sprites::Zoom>,
+}
+
+impl TextScale {
+    pub fn tooltip(self, position: TooltipPosition, extent: [f32; 2]) -> TooltipView {
+        let Self(scale) = self;
+        let at = |point: [f32; 2]| point.map(|value| value / scale);
+        TooltipView {
+            position: TooltipPosition {
+                point: at(position.point),
+                anchor: position.anchor.map(|anchor| match anchor {
+                    Explicit::NavalWindow(rect) => Explicit::NavalWindow(rect.map(|value| value / scale)),
+                    Explicit::At { at: point, below } => Explicit::At { at: at(point), below },
+                }),
+            },
+            extent: at(extent),
+            zoom: (scale != 1.0).then_some(viewer_native_gui::sprites::Zoom { pivot: [0.0; 2], scale, shift: [0.0; 2] }),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Window {
     air: air_menu::State,
@@ -207,6 +242,7 @@ pub struct Window {
     strict: bool,
     pub selection: Option<Selection>,
     pub offset: [f32; 2],
+    opener: Option<[f32; 2]>,
     air_offset: [f32; 2],
     pub dragging: bool,
     pub tactics_open: bool,
@@ -388,6 +424,10 @@ impl Window {
         self.playing = playing;
     }
 
+    pub fn set_text(&mut self, text: TextScale) {
+        self.gui.set_text(text);
+    }
+
     pub fn set_strict(&mut self, strict: bool) {
         self.strict = strict;
     }
@@ -478,9 +518,18 @@ impl Window {
         self.showing().then(|| self.gui.highlighted()).flatten()
     }
 
+    pub fn title(&self) -> Option<String> {
+        self.cached.as_ref()?.contents.as_ref()?.1.title()
+    }
+
     pub fn gui_active(&self) -> bool {
         self.showing() && self.gui.active()
     }
+    pub fn open_at(&mut self, selection: Selection, opener: Option<[f32; 2]>) {
+        self.open(selection);
+        self.opener = opener;
+    }
+
     pub fn open(&mut self, selection: Selection) {
         if matches!(self.selection, Some(Selection::AirRegion(_))) {
             self.air_offset = self.offset;
@@ -557,9 +606,16 @@ impl Window {
         self.dirty();
     }
 
+    pub fn press(&mut self, drawn: &Drawn, key: &str) -> bool {
+        let Some(target) = drawn.targets().into_iter().find(|target| target.key == key) else {
+            return false;
+        };
+        self.click(drawn, &target.path, target.rect)
+    }
+
     pub fn click(&mut self, drawn: &Drawn, path: &str, rect: [f32; 4]) -> bool {
         if matches!(self.selection, Some(Selection::AirRegion(_)))
-            && let Some((_, action)) = drawn.air_controls.iter().find(|(at, _)| at == path)
+            && let Some((_, action, _)) = drawn.air_controls.iter().find(|(at, _, _)| at == path)
         {
             self.air.click(action);
             self.dirty();
@@ -909,6 +965,7 @@ impl Window {
             cached.generation,
             selection,
             self.offset,
+            self.opener,
             self.tactics_open,
             &mut self.tactics_position,
             extent,
@@ -1319,7 +1376,7 @@ impl std::fmt::Debug for Read {
 
 #[derive(Clone, Default)]
 pub struct Drawn {
-    air_controls: Vec<(String, air_menu::Action)>,
+    air_controls: Vec<(String, air_menu::Action, [f32; 4])>,
     pub batch: Batch,
     pub refused: BTreeMap<String, usize>,
     pub rect: [f32; 4],
@@ -1335,8 +1392,73 @@ pub struct Drawn {
     tactics_rect: Option<[f32; 4]>,
     pub sounds: Vec<viewer_native_gui::native_gui::pointer::Played>,
     pub clicks: Vec<(String, [f32; 4], usize)>,
+    pub unfitted: bool,
 }
 impl Drawn {
+    pub(crate) fn zoom(&mut self, zoom: viewer_native_gui::sprites::Zoom) {
+        let rect = |rect: &mut [f32; 4]| *rect = zoom.rect(*rect);
+        rect(&mut self.rect);
+        self.areas.iter_mut().for_each(rect);
+        for held in [&mut self.close, &mut self.dismiss, &mut self.result_details_button, &mut self.tactics_button].into_iter().flatten() {
+            rect(held);
+        }
+        self.lists.iter_mut().for_each(|(held, _)| rect(held));
+        self.scroll_buttons.iter_mut().for_each(|(held, _, _)| rect(held));
+        self.air_controls.iter_mut().for_each(|(_, _, held)| rect(held));
+        self.clicks.iter_mut().for_each(|(_, held, _)| rect(held));
+        for hit in &mut self.tooltips {
+            rect(&mut hit.rect);
+            if let TooltipAnchor::At { x, y, below } = hit.anchor {
+                let [x, y] = zoom.point([x as f32, y as f32]);
+                hit.anchor = TooltipAnchor::At { x: x.round() as i32, y: y.round() as i32, below };
+            }
+        }
+        for quad in &mut self.batch.quads {
+            quad.zoom = Some(zoom);
+        }
+    }
+
+    pub fn targets(&self) -> Vec<focus::WindowTarget> {
+        let target = |key: String, path: &str, rect: [f32; 4], name: String| focus::WindowTarget { key, path: path.to_owned(), rect, name };
+        let mut first: Vec<focus::WindowTarget> = [
+            (self.close, focus::CLOSE, "Close"),
+            (self.dismiss, "dismiss", "Dismiss"),
+            (self.tactics_close, "tactics-close", "Close Tactics"),
+        ]
+        .into_iter()
+        .filter_map(|(rect, key, name)| Some(target(key.to_owned(), "", rect?, name.to_owned())))
+        .collect();
+        let mut rest: Vec<focus::WindowTarget> = [(self.tactics_button, "tactics", "Tactics"), (self.result_details_button, "details", "Details")]
+            .into_iter()
+            .filter_map(|(rect, key, name)| Some(target(key.to_owned(), "", rect?, name.to_owned())))
+            .collect();
+        rest.extend(self.air_controls.iter().map(|(path, action, rect)| {
+            let name = match action {
+                air_menu::Action::Details => "Details".to_owned(),
+                air_menu::Action::Enemy(false) => "Our Missions".to_owned(),
+                air_menu::Action::Enemy(true) => "Enemy Missions".to_owned(),
+                air_menu::Action::Mission(index) => format!("Mission {}", index + 1),
+                air_menu::Action::Range(0) => "Days".to_owned(),
+                air_menu::Action::Range(1) => "Months".to_owned(),
+                air_menu::Action::Range(_) => "Years".to_owned(),
+                air_menu::Action::Channel(index) => format!("Channel {}", index + 1),
+            };
+            target(format!("air:{path}"), path, *rect, name)
+        }));
+        rest.extend(self.scroll_buttons.iter().map(|(rect, scroll, direction)| {
+            let name = match (scroll.vertical, *direction > 0) {
+                (true, true) => "Scroll Down",
+                (true, false) => "Scroll Up",
+                (false, true) => "Scroll Right",
+                (false, false) => "Scroll Left",
+            };
+            target(format!("scroll:{}:{}:{}:{direction}", scroll.popup, scroll.path, scroll.vertical), &scroll.path, *rect, name.to_owned())
+        }));
+        rest.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]).then(a.rect[0].total_cmp(&b.rect[0])));
+        first.append(&mut rest);
+        first
+    }
+
     pub fn missing(&self) -> Option<String> {
         if !self.batch.quads.is_empty() {
             return None;
@@ -1399,6 +1521,10 @@ impl Footprint {
     pub fn contains(&self, point: [f32; 2]) -> bool {
         self.0.iter().any(|rect| contains(*rect, point))
     }
+
+    pub fn any(&self, test: impl Fn([f32; 4]) -> bool) -> bool {
+        self.0.iter().any(|&rect| test(rect))
+    }
 }
 
 impl Drawn {
@@ -1409,6 +1535,9 @@ impl Drawn {
         contains(self.rect, point)
             || self.areas.iter().any(|rect| contains(*rect, point))
             || self.in_popup(point)
+    }
+    pub fn drawn_at(&self, point: [f32; 2]) -> bool {
+        self.batch.quads.iter().any(|quad| contains(quad.screen_bounds(), point))
     }
     pub fn footprint(&self) -> Footprint {
         Footprint(std::iter::once(self.rect).chain(self.areas.iter().copied()).chain(self.tactics_rect).collect())
@@ -1476,6 +1605,27 @@ pub fn window_layer(quads: usize) -> u64 {
 mod capture_scope_tests;
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_grown_tooltip_is_laid_out_in_the_view_divided_by_the_factor_and_stays_inside_it_when_drawn() {
+        use super::{Explicit, TextScale, TooltipPosition};
+        let size = [180.0, 60.0];
+        for extent in [[1688.0, 956.0], [1048.0, 676.0], [947.0, 277.0]] {
+            let [w, h] = extent;
+            let pointers = [[2.0, h / 2.0], [w - 2.0, h / 2.0], [w / 2.0, 2.0], [w / 2.0, h - 2.0], [2.0, 2.0], [w - 2.0, h - 2.0], [w / 2.0, h / 2.0]];
+            for scale in [0.75, 1.0, 1.25] {
+                for point in pointers {
+                    for anchor in [None, Some(Explicit::At { at: point, below: false }), Some(Explicit::At { at: point, below: true })] {
+                        let view = TextScale(scale).tooltip(TooltipPosition { point, anchor }, extent);
+                        assert_eq!(view.zoom.map_or(1.0, |zoom| zoom.scale), scale, "drawn at the factor");
+                        let at = view.position.placed(size, view.extent, [0; 4], 0.0);
+                        let [x, y, bw, bh] = view.zoom.map_or([at[0], at[1], size[0], size[1]], |zoom| zoom.rect([at[0], at[1], size[0], size[1]]));
+                        assert!(x >= 0.0 && y >= 0.0 && x + bw <= w + 1e-3 && y + bh <= h + 1e-3, "at {scale} in {extent:?} with the pointer at {point:?} ({anchor:?}) the box {:?} leaves the view", [x, y, bw, bh]);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_window_updates_only_while_its_combat_is_engaged() {
         use std::collections::BTreeMap;

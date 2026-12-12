@@ -95,7 +95,7 @@ pub static DATASET: Dataset = Dataset {
 
 pub static LICENCE_TOTALS: Descriptor = Descriptor {
     name: "economy.licence-totals",
-    version: 1,
+    version: 2,
     title: "Licensed production and licence payments in IC over time",
     shape: Shape::Table,
     key: "from>to>design for every design the branch has licensed between a pair, as economy.licences keys it, and ?>to>design for licensed production tied to no single licence",
@@ -336,14 +336,14 @@ impl Licences {
 
     fn output(&mut self, mods: &In<'_>, owner: u32) -> Output {
         if !mods.complete() {
-            return Err(Arc::from(mods.refusal(TableId::CountryProductionModifiers)));
+            return Err(Arc::from(mods.refusal()));
         }
         if let Some(cached) = self.raw_outputs.get(&owner) {
             return cached.clone();
         }
         let res = match mods.find(u128::from(owner)) {
             Some(slot) => civilian_output(&self.speed, mods, slot, (self.power, self.trees), "licensee"),
-            None => Err(Arc::from("CountryProductionModifiers holds no row for the licensee at this hour, so its civilian factory output is not known")),
+            None => Err(Arc::from("The licensee's civilian factory output was not recorded at this hour")),
         };
         self.raw_outputs.insert(owner, res.clone());
         res
@@ -383,11 +383,11 @@ impl Licences {
     fn link_lines(&self, at: &Hour<'_>, held: &[Licence], out: &mut Linked) {
         let (lines, mods, links) = (at.input(LINES), at.input(LINE_MODS), at.input(LINKS));
         if !lines.complete() {
-            out.unread_lines = Some(Arc::from(lines.refusal(TableId::ProductionLines)));
+            out.unread_lines = Some(Arc::from(lines.refusal()));
             return;
         }
         if !mods.complete() {
-            out.unread_lines = Some(Arc::from(mods.refusal(TableId::ProductionLineModifiers)));
+            out.unread_lines = Some(Arc::from(mods.refusal()));
             return;
         }
         let mut owned: BTreeMap<u32, Vec<&Licence>> = BTreeMap::new();
@@ -524,8 +524,8 @@ impl Fold for Licences {
             .holding()
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!records.complete()).then(|| format!("Licences are not recorded at this hour: {}", records.refusal(TableId::ProductionLicenseRecords))))
-            .or_else(|| (!links.complete()).then(|| format!("Which country each licence names is not known at this hour: {}", links.refusal(TableId::CountryLinks))));
+            .or_else(|| (!records.complete()).then(|| records.refused("Licences are")))
+            .or_else(|| (!links.complete()).then(|| links.refused("Which country each licence names is")));
         if let Some(why) = why {
             self.refuse(why);
             return;

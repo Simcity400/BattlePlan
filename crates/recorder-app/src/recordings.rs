@@ -373,7 +373,7 @@ impl Library {
         flags: &BTreeMap<String, FlagImage>,
         changed: impl FnOnce() + Send + 'static,
     ) -> Recordings {
-        self.list_with_open(shelves, view, live, flags, changed, Recorded::open_path)
+        self.list_with_open(shelves, view, live, flags, changed, |path| Recorded::open_path_immediate(path, replay::campaign::recorded::Threads::bounded()))
     }
 
     pub fn list_with_open(

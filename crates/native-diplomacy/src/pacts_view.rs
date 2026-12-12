@@ -31,6 +31,8 @@ pub static KIND_CHOICES: Choices = Choices {
 pub const KINDS: OptionSpec = OptionSpec { name: "kinds", label: "Kinds", kind: OptionKind::Rows(&KIND_CHOICES) };
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY, KINDS, ENDED];
+const NO_AGREEMENTS: &str = "No Agreements";
+
 const READS: &[Read] = &[Read { dataset: &PACTS, params: &[] }, LABELS, Read { dataset: &PACT_KINDS, params: &[] }];
 const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
@@ -95,7 +97,7 @@ fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option
             for event in replay.hour(*hour, records) {
                 match event {
                     HistoryEvent::GapBegins { hour, dark } if gaps.last().is_none_or(|g| g.last.is_some()) => {
-                        gaps.push(Gap { first: hour, last: None, kind: Darkness::Gap, reason: reason(dark.reason()) });
+                        gaps.push(Gap { first: hour, last: None, kind: dark.darkness(), reason: reason(dark.reason()) });
                     }
                     HistoryEvent::GapEnds { last } => {
                         if let Some(g) = gaps.last_mut().filter(|g| g.last.is_none()) {
@@ -112,21 +114,21 @@ fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option
     }
 }
 
-fn resolve_chosen(options: &Options, beside: &Beside<'_>, countries: &Labels) -> Result<u32, String> {
+fn resolve_chosen(options: &Options, beside: &Beside<'_>, countries: &Labels) -> Result<u32, views::Blocked> {
     let Some(tag) = options.country(COUNTRY.name) else {
-        return Err(CHOOSE.to_owned());
+        return Err(views::common::choose_country());
     };
     match beside.of(LABELS.dataset) {
-        None => return Err("This timeline reads no country names (world.countries), so it cannot resolve the chosen country.".to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
-        Some(Side::Read(state)) if state.missing.is_some() => return Err(state.missing.as_deref().unwrap_or(UNREASONED).to_owned()),
+        None => return Err(views::not_recorded("This timeline reads no country names (world.countries), so it cannot resolve the chosen country.".to_owned())),
+        Some(Side::Without(why)) => return Err(views::not_recorded(why)),
+        Some(Side::Read(state)) if state.missing.is_some() => return Err(views::not_recorded(state.missing.as_deref().unwrap_or(UNREASONED).to_owned())),
         Some(Side::Read(_)) => {}
     }
     let slots = countries.slots(tag);
     match slots.as_slice() {
-        [] => Err(format!("No country holds {tag} at this hour.")),
-        [slot] => u32::try_from(*slot).map_err(|_| format!("Holder slot for {tag} is out of range.")),
-        _ => Err(format!("More than one country holds {tag} at this hour.")),
+        [] => Err(views::common::country_absent()),
+        [slot] => u32::try_from(*slot).map_err(|_| format!("Holder slot for {tag} is out of range.")).map_err(views::not_recorded),
+        _ => Err(views::common::shared_tag()),
     }
 }
 
@@ -137,9 +139,9 @@ fn sort_text(value: &TextValue) -> &str {
     }
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
     if !matches!(slice.window.base, Base::History { .. }) {
-        return Err(NOT_HISTORY.to_owned());
+        return Err(views::not_recorded(NOT_HISTORY));
     }
     let countries = Labels::of(beside);
     let chosen = resolve_chosen(options, beside, &countries)?;
@@ -185,6 +187,11 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     }
 
     let kind_labels = Labels::from(beside, &PACT_KINDS);
+    let kind_note = |kind: u32| -> Option<TextValue> {
+        let Some(Side::Read(state)) = beside.of(&PACT_KINDS) else { return None };
+        let t = &state.table;
+        t.cell(t.position(&widget_data::model::RowKey::new(format!("#{kind}")))?, t.column(dataset::NAME_NOTE.key)?).text().cloned()
+    };
     let mut kinds: Vec<(u32, TextValue, Option<Paint>)> = grouped
         .keys()
         .map(|&kind| {
@@ -200,6 +207,15 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     });
 
     let mut b = TimelineBuilder::new(hour, first);
+    if kinds.is_empty() {
+        let label = Text::new(NO_AGREEMENTS).expect("a fixed label");
+        let said = if include_ended { "has made no diplomatic agreement up to this date" } else { "holds no diplomatic agreement in force at this date" };
+        let why = options.country(COUNTRY.name).and_then(|tag| countries.tag_name(tag)).filter(|_| gaps.is_empty() && options.rows(KINDS.name).is_empty());
+        match why {
+            Some(name) => b.empty_because(label, &format!("{name} {said}")),
+            None => b.empty(label),
+        };
+    }
     for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
         b.gap(g.first.max(first), g.last, g.kind, g.reason);
     }
@@ -211,6 +227,9 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         let active = entries.values().filter(|partner_runs| partner_runs.iter().any(|r| r.end.is_none())).count();
         let kind_key = format!("kind:{kind}");
         let mut group = b.group(&kind_key, kind_name.clone()).opens(true);
+        if let Some(note) = kind_note(kind) {
+            group = group.note(note);
+        }
         if let Ok(sub) = Text::new(format!("{active} in force")) {
             group = group.sub(TextValue::Known(sub));
         }
@@ -275,10 +294,10 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         }
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let first = slice.window.first;
     let target = hour.min(slice.through).max(first);
     let base = model.hour;
@@ -297,7 +316,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
         });
     if quiet {
         let delta = TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() };
-        return model.apply(&delta).map_err(|e| e.to_string());
+        return model.apply(&delta).map_err(views::not_built);
     }
     *model = project(options, slice, beside, target)?;
     Ok(())
@@ -320,7 +339,7 @@ pub static DEFAULT: View = View {
 mod tests {
     use std::sync::Arc;
 
-    use dataset::{NAME, PAINT, State};
+    use dataset::State;
     use dataset::stream::Decoder;
     use dataset::stream_out::HistoryOut;
     use game_model::diplomacy::{EMBARGO, GUARANTEE, NON_AGGRESSION_PACT};
@@ -379,20 +398,22 @@ mod tests {
         countries.push(RowKey::from("KQB#2"), vec![known("Bexmark"), Cell::Paint(Paint::Series(2)), Cell::Art(Art::new("flag/KQB", "KQB")), known("KQB")]).unwrap();
         countries.push(RowKey::from("KQC#3"), vec![known("Zedland"), Cell::Paint(Paint::Series(3)), Cell::Art(Art::new("flag/KQC", "KQC")), known("KQC")]).unwrap();
 
-        let mut kinds = Table::new(vec![Column::new(NAME.key, NAME.label), Column::new(PAINT.key, PAINT.label)]);
-        kinds.push(RowKey::new(format!("#{NON_AGGRESSION_PACT}")), vec![known("Non-Aggression Pact"), Cell::Paint(Paint::Series(0))]).unwrap();
-        kinds.push(RowKey::new(format!("#{GUARANTEE}")), vec![known("Guarantee"), Cell::Paint(Paint::Series(1))]).unwrap();
-        kinds.push(RowKey::new(format!("#{EMBARGO}")), vec![known("Trade Embargo"), Cell::Paint(Paint::Series(5))]).unwrap();
-        kinds.push(RowKey::from("#999001"), vec![Cell::Text(TextValue::NotRecorded(Reason::new("Relation mod_treaty: not supported").unwrap())), Cell::Paint(Paint::Series(9))]).unwrap();
+        let mut kinds = Table::new(PACT_KINDS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        let named = || Cell::Text(TextValue::NotApplicable(Reason::new("The game names this").unwrap()));
+        let unnamed = "The game has no name for this kind of agreement; its key is ZQ_GUARANTEE_KEY";
+        kinds.push(RowKey::new(format!("#{NON_AGGRESSION_PACT}")), vec![known("Non-Aggression Pact"), Cell::Paint(Paint::Series(0)), named()]).unwrap();
+        kinds.push(RowKey::new(format!("#{GUARANTEE}")), vec![known("Guarantee"), Cell::Paint(Paint::Series(1)), known(unnamed)]).unwrap();
+        kinds.push(RowKey::new(format!("#{EMBARGO}")), vec![known("Trade Embargo"), Cell::Paint(Paint::Series(5)), named()]).unwrap();
+        kinds.push(RowKey::from("#999001"), vec![Cell::Text(TextValue::NotRecorded(Reason::new("Relation mod_treaty: not supported").unwrap())), Cell::Paint(Paint::Series(9)), named()]).unwrap();
 
         let sides = [Side::Read(Arc::new(State::new(countries))), Side::Read(Arc::new(State::new(kinds)))];
         let beside = Beside::new(DEFAULT.beside(), &sides);
 
         let none = DEFAULT.options(Vec::new()).unwrap();
-        assert_eq!(project(&none, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap_err(), CHOOSE);
+        assert_eq!(project(&none, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap_err(), views::common::choose_country());
 
         let missing_tag = DEFAULT.options(vec![("country".into(), OptionValue::Country(Some(Arc::from("KZZ"))))]).unwrap();
-        assert!(project(&missing_tag, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap_err().contains("No country holds KZZ"));
+        assert!(project(&missing_tag, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap_err() == views::common::country_absent());
 
         let opts = DEFAULT.options(vec![("country".into(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
         let model = project(&opts, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap();
@@ -410,6 +431,9 @@ mod tests {
         assert!(emb_in < emb_out, "embargoes list incoming before outgoing");
 
         assert_eq!(kind_of(&model.lanes.rows()[guar_out]), Some(Kind::Heading));
+        let note_of = |kind: u32| model.lanes.cell(model.lanes.position(&RowKey::new(format!("kind:{kind}"))).unwrap(), L::Note.at()).clone();
+        assert_eq!(note_of(GUARANTEE), known(unnamed), "a kind the game has no name for carries its key on the heading's hover");
+        assert!(matches!(note_of(EMBARGO), Cell::Text(TextValue::NotApplicable(_))), "a kind the game names carries no note to show");
 
         let nap_lane = format!("pact:{NON_AGGRESSION_PACT}:mut:2");
         let start_at = widget_models::timeline::RUNS.iter().position(|c| *c == widget_models::timeline::col::START).unwrap();

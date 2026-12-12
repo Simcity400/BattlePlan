@@ -33,6 +33,7 @@ png.workspace = true
 pollster.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
+scene-marks.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true

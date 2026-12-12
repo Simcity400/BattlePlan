@@ -32,10 +32,10 @@ pub const CONVOYS_COL: ColumnSpec = ColumnSpec::new("convoys", CellKind::Value, 
 
 pub static SUNK_CLASSES: Descriptor = Descriptor {
     name: "naval.sunk-classes",
-    version: 1,
+    version: 5,
     title: "Naval losses by ship class",
     shape: Shape::Table,
-    key: "The holder's tag and recorded slot (TAG#slot); one row per country with recorded naval loss totals at the hour",
+    key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded naval loss totals",
     columns: &[
         NAME,
         PAINT,
@@ -53,7 +53,7 @@ pub static SUNK_CLASSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[ATTRIBUTION_PARAM, PERIOD_PARAM],
-    missing: "The hour is refused while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; a country whose ship-class breakdown from SunkShips is absent, unreadable, incomplete, missing its month opening, or does not reconcile with its ship total keeps its totals and holds why in its composition cell; a class token without a recorded spelling stays separate; sinkings the game may have forgotten or could not list make the count a lower bound (at least that many). The recorder counts each run from zero; a carried join hands this fold the branch's totals and class counts so far and the running count adds the new run's to them, at least when the join missed hours",
+    missing: "The hour is refused while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; a country whose ship-class breakdown from SunkShips is absent, unreadable, incomplete, missing its month opening, or does not reconcile with its ship total keeps its totals and holds why in its composition cell; a class token without a recorded spelling stays separate; a held country with no naval loss rows lost and sank nothing since the counting began, so each kind being counted is zero for it; sinkings the game may have forgotten or could not list make the count a lower bound (at least that many). The recorder counts each run from zero; a carried join hands this fold the branch's totals and class counts so far and the running count adds the new run's to them, at least, naming the hours, when the join missed hours or the run's first hour",
 };
 
 const TOTALS_AT: usize = 2;
@@ -217,6 +217,7 @@ const OPENING_CLASSES: u8 = handover::OWN + 9;
 const INCOMPLETE: u8 = handover::OWN + 10;
 const PARTS: u8 = handover::OWN + 11;
 const CLASS_BANK: u8 = handover::OWN + 12;
+const UNCOUNTED: u8 = CLASS_BANK + 3;
 
 fn put_i32(w: &mut Writer, value: &i32) {
     w.i64(i64::from(*value));
@@ -543,7 +544,7 @@ impl SunkClasses {
             None => Ok(Vec::new()),
             Some(&(slot, _)) => match sunk.opaque::<Vec<SunkShipEntry>>(self.col_entries, slot) {
                 Some(Ok(list)) => Ok(list),
-                Some(Err(e)) => Err(format!("Sunk ships list could not be decoded: {e}")),
+                Some(Err(_)) => Err("Sunk ships could not be read from the recording".to_owned()),
                 None => Ok(Vec::new()),
             },
         };
@@ -660,7 +661,7 @@ impl SunkClasses {
         let slots: BTreeSet<u32> = self.tracker.slots();
         let mut active_tokens: BTreeSet<u32> = BTreeSet::new();
         for slot in slots {
-            let Some((id, _)) = self.tracker.active(holders, slot) else { continue };
+            let Some((id, _)) = self.tracker.recorded(holders, slot) else { continue };
             if holders.country(slot).is_none() {
                 continue;
             }
@@ -693,10 +694,10 @@ impl SunkClasses {
     }
 
     fn emit(&mut self, holders: &Holders, tokens: &In<'_>, hour: i32) {
-        let slots: BTreeSet<u32> = self.tracker.slots().into_iter().chain(self.shown.ids()).collect();
+        let slots: BTreeSet<u32> = self.tracker.slots().into_iter().chain(self.shown.ids()).chain(holders.slots()).collect();
         let groups = self.parts.len();
         for slot in slots {
-            let row = self.tracker.active(holders, slot).zip(holders.country(slot).cloned());
+            let row = self.tracker.held(holders, slot).zip(holders.country(slot).cloned());
             let Some(((id, entries), country)) = row else {
                 self.shown.remove(slot);
                 self.incomplete.remove(&slot);
@@ -840,7 +841,7 @@ impl Fold for SunkClasses {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!totals_in.complete()).then(|| format!("Naval losses are not known at this hour: {}", totals_in.refusal(TableId::NavalLossTotals))))
+            .or_else(|| (!totals_in.complete()).then(|| totals_in.refused("Naval losses are")))
             .or_else(|| (!counting).then(|| NOT_COUNTING.to_owned()));
         if let Some(why) = why {
             if !self.refused || totals_in.moved || holders_in.moved || changed || self.shown.missing() != Some(why.as_str()) {
@@ -857,8 +858,8 @@ impl Fold for SunkClasses {
         let mix_refused = self
             .sunk_decode_err
             .clone()
-            .or_else(|| (!sunk_in.complete()).then(|| format!("Ship class breakdown is not known at this hour: {}", sunk_in.refusal(TableId::SunkShips))))
-            .or_else(|| (!tokens_in.complete()).then(|| format!("Ship class names are not known at this hour: {}", tokens_in.refusal(TableId::LexicalTokens))));
+            .or_else(|| (!sunk_in.complete()).then(|| sunk_in.refused("Ship class breakdown is")))
+            .or_else(|| (!tokens_in.complete()).then(|| tokens_in.refused("Ship class names are")));
         if mix_refused != self.mix_refused {
             self.mix_refused = mix_refused;
             changed = true;
@@ -906,9 +907,13 @@ impl Fold for SunkClasses {
 
     }
 
-    fn joined(&mut self, missed: bool) {
-        self.class_bank.joined(missed);
-        self.tracker.joined(missed);
+    fn takes_up_load_hour(&self) -> bool {
+        true
+    }
+
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        let lost = self.tracker.joined(seam);
+        self.class_bank.joined(lost);
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -949,11 +954,12 @@ impl Fold for SunkClasses {
             && self.incomplete.export(INCOMPLETE, out, put_why)
             && self.kept_parts.export(PARTS, out, put_part)
             && self.class_bank.export(CLASS_BANK, out)
+            && self.tracker.uncounted.export(UNCOUNTED, out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         let tracker = LossTracker::parts(TRACKER);
-        let own = [SCALARS, handover::SHOWN, SEEN_SHIPS, CLASS_COUNTS, OPENING_CLASSES, INCOMPLETE, PARTS, CLASS_BANK, CLASS_BANK + 1, CLASS_BANK + 2];
+        let own = [SCALARS, handover::SHOWN, SEEN_SHIPS, CLASS_COUNTS, OPENING_CLASSES, INCOMPLETE, PARTS, CLASS_BANK, CLASS_BANK + 1, CLASS_BANK + 2, UNCOUNTED, UNCOUNTED + 1];
         handover::claimed(records, &[&own[..], &tracker[..]].concat())?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
@@ -969,6 +975,7 @@ impl Fold for SunkClasses {
         self.incomplete.import(INCOMPLETE, records, why_of)?;
         self.kept_parts.import(PARTS, records, part_of)?;
         self.class_bank.import(CLASS_BANK, records)?;
+        self.tracker.uncounted.import(UNCOUNTED, records)?;
         if self.kept_parts.keys().enumerate().any(|(at, &held)| usize::try_from(held).ok() != Some(at)) {
             return Err("the handed-over ship class columns are not numbered from 0 without a gap".to_owned());
         }
@@ -987,6 +994,7 @@ impl Fold for SunkClasses {
         let incomplete = self.incomplete.changed(INCOMPLETE, out, put_why);
         let parts = self.kept_parts.changed(PARTS, out, put_part);
         let class_bank = self.class_bank.changed(CLASS_BANK, out);
-        scalars && shown && tracker && seen_ships && class_counts && opening_classes && incomplete && parts && class_bank
+        let uncounted = self.tracker.uncounted.changed(UNCOUNTED, out);
+        scalars && shown && tracker && seen_ships && class_counts && opening_classes && incomplete && parts && class_bank && uncounted
     }
 }

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
+use std::hash::BuildHasher;
 use std::io;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use playhead::changes::{Changes, Written};
 use recording::{AliveAt, Born, Cell as Read, ColumnAt, Key, LogAt, Sampled, Scalar, Standing};
@@ -76,23 +77,193 @@ fn shape(kind: Option<Kind>) -> Shape {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct TextPage {
+    base: u32,
+    bytes: Box<[u8]>,
+    ends: Box<[u32]>,
+}
+
+impl TextPage {
+    fn get(&self, id: u32) -> Option<&[u8]> {
+        let local = id.checked_sub(self.base)? as usize;
+        let end = *self.ends.get(local)? as usize;
+        let start = local.checked_sub(1).map_or(0, |prev| self.ends[prev] as usize);
+        Some(&self.bytes[start..end])
+    }
+
+    fn end_id(&self) -> u32 {
+        self.base + self.ends.len() as u32
+    }
+
+    fn bytes(&self) -> usize {
+        self.bytes.len() + self.ends.len() * 4
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MirrorTexts {
+    pages: Vec<Arc<TextPage>>,
+    extra: HashMap<u32, Box<[u8]>, Keys>,
+    extra_bytes: usize,
+}
+
+impl MirrorTexts {
+    fn page_get(&self, id: u32) -> Option<&[u8]> {
+        if let Some(first) = self.pages.first()
+            && id < first.end_id()
+        {
+            return first.get(id);
+        }
+        let idx = self.pages.partition_point(|page| page.end_id() <= id);
+        self.pages.get(idx).and_then(|page| page.get(id))
+    }
+
+    pub(crate) fn get(&self, id: u32) -> Option<&[u8]> {
+        if let Some(text) = self.extra.get(&id) {
+            return Some(&text[..]);
+        }
+        self.page_get(id)
+    }
+
+    pub(crate) fn contains_key(&self, id: &u32) -> bool {
+        self.extra.contains_key(id) || self.page_get(*id).is_some()
+    }
+
+    pub(crate) fn insert(&mut self, id: u32, text: &[u8]) {
+        if self.extra.get(&id).is_some_and(|held| &held[..] == text) {
+            return;
+        }
+        if !self.extra.contains_key(&id) && self.page_get(id) == Some(text) {
+            return;
+        }
+        self.extra_bytes += text.len() + 40;
+        if let Some(held) = self.extra.insert(id, text.into()) {
+            self.extra_bytes -= held.len() + 40;
+        }
+    }
+
+    pub(crate) fn sync_from(&mut self, pages: &[Arc<TextPage>]) {
+        if self.pages.len() == pages.len()
+            && self.pages.iter().zip(pages).all(|(a, b)| Arc::ptr_eq(a, b))
+            && self.extra.is_empty()
+        {
+            return;
+        }
+        self.pages.clear();
+        self.pages.extend(pages.iter().cloned());
+        self.extra.clear();
+        self.extra_bytes = 0;
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.pages.clear();
+        self.extra.clear();
+        self.extra_bytes = 0;
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.extra_bytes + self.pages.capacity() * std::mem::size_of::<Arc<TextPage>>()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn bytes_walked(&self) -> usize {
+        self.extra.values().map(|text| text.len() + 40).sum::<usize>()
+            + self.pages.capacity() * std::mem::size_of::<Arc<TextPage>>()
+    }
+}
+
+const EMPTY_SLOT: u32 = u32::MAX;
+
 #[derive(Debug, Default)]
 pub struct Names {
-    ids: HashMap<Box<[u8]>, u32, Keys>,
+    pages: Vec<Arc<TextPage>>,
+    pending_base: u32,
+    pending_bytes: Vec<u8>,
+    pending_ends: Vec<u32>,
+    hasher: Keys,
+    slots: Vec<u32>,
 }
 
 impl Names {
-    pub fn id(&mut self, text: &[u8]) -> u32 {
-        if let Some(&id) = self.ids.get(text) {
-            return id;
+    fn len(&self) -> usize {
+        self.pending_base as usize + self.pending_ends.len()
+    }
+
+    fn get(&self, id: u32) -> Option<&[u8]> {
+        if id >= self.pending_base {
+            let local = (id - self.pending_base) as usize;
+            let end = *self.pending_ends.get(local)? as usize;
+            let start = local.checked_sub(1).map_or(0, |prev| self.pending_ends[prev] as usize);
+            return Some(&self.pending_bytes[start..end]);
         }
-        let id = u32::try_from(self.ids.len()).unwrap_or(u32::MAX);
-        self.ids.insert(text.into(), id);
+        if let Some(first) = self.pages.first()
+            && id < first.end_id()
+        {
+            return first.get(id);
+        }
+        let idx = self.pages.partition_point(|page| page.end_id() <= id);
+        self.pages.get(idx).and_then(|page| page.get(id))
+    }
+
+    fn grow(&mut self) {
+        let new_cap = (self.slots.len() * 2).max(64);
+        let mask = new_cap - 1;
+        let mut next = vec![EMPTY_SLOT; new_cap];
+        for &id in &self.slots {
+            if id == EMPTY_SLOT {
+                continue;
+            }
+            let bytes = self.get(id).expect("interned id");
+            let mut at = (self.hasher.hash_one(bytes) as usize) & mask;
+            while next[at] != EMPTY_SLOT {
+                at = (at + 1) & mask;
+            }
+            next[at] = id;
+        }
+        self.slots = next;
+    }
+
+    pub fn id(&mut self, text: &[u8]) -> u32 {
+        let len = self.len();
+        if (len + 1) * 10 >= self.slots.len() * 7 {
+            self.grow();
+        }
+        let mask = self.slots.len() - 1;
+        let mut at = (self.hasher.hash_one(text) as usize) & mask;
+        loop {
+            let slot = self.slots[at];
+            if slot == EMPTY_SLOT {
+                break;
+            }
+            if self.get(slot) == Some(text) {
+                return slot;
+            }
+            at = (at + 1) & mask;
+        }
+        let id = u32::try_from(len).expect("interned text count fits in u32");
+        self.pending_bytes.extend_from_slice(text);
+        self.pending_ends.push(u32::try_from(self.pending_bytes.len()).expect("pending text bytes fit in u32"));
+        self.slots[at] = id;
         id
     }
 
+    pub(crate) fn seal(&mut self) -> &[Arc<TextPage>] {
+        if !self.pending_ends.is_empty() {
+            let bytes = std::mem::take(&mut self.pending_bytes).into_boxed_slice();
+            let ends = std::mem::take(&mut self.pending_ends).into_boxed_slice();
+            let base = self.pending_base;
+            self.pending_base = base + ends.len() as u32;
+            self.pages.push(Arc::new(TextPage { base, bytes, ends }));
+        }
+        &self.pages
+    }
+
     pub fn bytes(&self) -> usize {
-        self.ids.keys().map(|text| text.len() + 40).sum()
+        self.pages.iter().map(|page| page.bytes()).sum::<usize>()
+            + self.pending_bytes.capacity()
+            + self.pending_ends.capacity() * 4
+            + self.slots.capacity() * 4
     }
 }
 
@@ -135,8 +306,7 @@ impl Mirror {
             keys: keyed.then(Vec::new),
             index: OnceLock::new(),
             text,
-            texts: HashMap::default(),
-            texts_bytes: 0,
+            texts: MirrorTexts::default(),
             status: (Status::NotRecorded, None),
             reason: None,
             capture,
@@ -180,23 +350,18 @@ impl Mirror {
         self.text = self.columns.iter().any(|col| kinds[col.index] == Kind::Bytes);
         if !self.text {
             self.texts.clear();
-            self.texts_bytes = 0;
         }
         self.watched = watched.iter().copied().filter(|&col| self.position.get(col) == Some(&ABSENT)).collect();
         if !keyed {
             self.keys = None;
-            if let Some(index) = self.index.get_mut() {
-                index.clear();
-            }
+            self.index.take();
         }
     }
 
     fn empty_rows(&mut self) {
         self.rows_from = None;
         self.live.0.iter_mut().for_each(|word| *word = 0);
-        if let Some(index) = self.index.get_mut() {
-            index.clear();
-        }
+        self.index.take();
     }
 
     pub(crate) fn fill_gap(&mut self, hour: Hour) {
@@ -589,7 +754,7 @@ impl Mirror {
         alive: &AliveAt<'_>,
         columns: &[ColumnAt<'_>],
         hour: Hour,
-        names: &std::sync::Mutex<&mut Names>,
+        names: &std::sync::Mutex<Names>,
     ) {
         let sampled = sampled_hour(columns.first().and_then(|column| column.sampled));
         if matches!(alive.standing, Standing::Complete) {
@@ -630,12 +795,9 @@ impl Mirror {
             for ordinal in self.live.ones() {
                 keys[ordinal as usize] = alive.keys.key(ordinal).unwrap_or(0);
             }
-            if let Some(index) = self.index.get_mut() {
-                index.clear();
-                index.extend(self.live.ones().map(|slot| (keys[slot as usize], slot)));
-            }
+            self.index.take();
         }
-        let Mirror { columns: held, live, texts, texts_bytes, .. } = self;
+        let Mirror { columns: held, live, texts, .. } = self;
         for (column, answer) in held.iter_mut().zip(columns) {
             let text = kinds.get(column.index) == Some(&Kind::Bytes);
             column.cells.grow(slots);
@@ -644,10 +806,11 @@ impl Mirror {
             }
             if text {
                 with_names(&mut |names| {
-                    let mut put = Put { column, text: true, names, texts: &mut *texts, texts_bytes: &mut *texts_bytes };
+                    let mut put = Put { column, text: true, names };
                     for slot in live.ones() {
                         put.cell(slot as usize, &answer.values.at(slot));
                     }
+                    texts.sync_from(names.seal());
                 });
             } else {
                 let Column { cells, missing, unrecorded, lists, .. } = column;
@@ -686,12 +849,9 @@ impl Mirror {
         if let Some(keys) = &mut self.keys {
             keys.clear();
             keys.extend(log.rows.iter().map(|row| row.key));
-            if let Some(index) = self.index.get_mut() {
-                index.clear();
-                index.extend(keys.iter().enumerate().map(|(slot, &key)| (key, slot as u32)));
-            }
+            self.index.take();
         }
-        let Mirror { columns: held, texts, texts_bytes, .. } = self;
+        let Mirror { columns: held, texts, text: has_text, .. } = self;
         for column in held.iter_mut() {
             let text = kinds.get(column.index) == Some(&Kind::Bytes);
             let at = column.index;
@@ -699,10 +859,13 @@ impl Mirror {
             for bits in [&mut column.missing, &mut column.unrecorded].into_iter().flatten() {
                 bits.0.iter_mut().for_each(|word| *word = 0);
             }
-            let mut put = Put { column, text, names: &mut *names, texts: &mut *texts, texts_bytes: &mut *texts_bytes };
+            let mut put = Put { column, text, names: &mut *names };
             for slot in 0..slots {
                 put.cell(slot, log.cells.get(slot * log.columns + at).unwrap_or(&Read::Unrecorded));
             }
+        }
+        if *has_text {
+            texts.sync_from(names.seal());
         }
     }
 }
@@ -711,8 +874,6 @@ struct Put<'a> {
     column: &'a mut Column,
     text: bool,
     names: &'a mut Names,
-    texts: &'a mut HashMap<u32, Box<[u8]>, Keys>,
-    texts_bytes: &'a mut usize,
 }
 
 impl Put<'_> {
@@ -731,10 +892,6 @@ impl Put<'_> {
                 (cells, Scalar::Bytes(bytes)) if self.text => {
                     let id = self.names.id(bytes);
                     cells.put(at, u64::from(id));
-                    if let std::collections::hash_map::Entry::Vacant(slot) = self.texts.entry(id) {
-                        *self.texts_bytes += bytes.len() + 40;
-                        slot.insert(Box::from(&**bytes));
-                    }
                 }
                 (_, Scalar::Bytes(_)) => mark(unrecorded, at, true),
                 (cells, scalar) => cells.put(at, bits(scalar)),
@@ -790,7 +947,7 @@ fn column_held(column: &Column, shape: Shape, slot: usize) -> HeldVal {
     }
 }
 
-fn cell_to_held(cell: &Read<'_>, shape: Shape, mask: u64, names: &mut Names, texts: &HashMap<u32, Box<[u8]>, Keys>, made: &mut Changes) -> HeldVal {
+fn cell_to_held(cell: &Read<'_>, shape: Shape, mask: u64, names: &mut Names, texts: &MirrorTexts, made: &mut Changes) -> HeldVal {
     match (cell, shape) {
         (Read::Value(Scalar::Bytes(bytes)), Shape::Text) => {
             let id = names.id(bytes);

@@ -19,12 +19,12 @@ pub const LEADERS_OPTION: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("army", "Generals"), ("navy", "Admirals")], default: "army" },
 };
 
-const ABSENT: &str = "The dataset holds no value here for this commander at this hour.";
-const MISSING: &str = "The dataset holds no commanders";
+const ABSENT: &str = "Not recorded for this commander at this hour";
+const MISSING: &str = "Commanders were not recorded";
 const NO_TRAITS_NAMED: &str = "The trait has no name in the recording";
 const UNRESOLVED_WHY: &str = "The recorded battles won and lost exceed the battles fought";
 const NO_CAREER: &str = "The commanders' careers, which hold their battle counts, were not read";
-const NOT_IN_CAREER: &str = "The commander's career, which holds its battle counts, has no row at this hour";
+const NOT_IN_CAREER: &str = "This commander's battle counts were not recorded at this hour";
 const FOUGHT_LABEL: &str = "Battles Fought";
 const UNRESOLVED_LABEL: &str = "Unresolved";
 const TRAITS_LABEL: &str = "Traits";
@@ -141,14 +141,14 @@ impl<'a> Battles<'a> {
     }
 }
 
-pub fn commanders(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn commanders(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let t = &state.table;
     let battles = Battles::of(beside);
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let [parent, name, art, rank, country, flag, traits] = [PARENT.key, "name", "art", "rank", "country", "flag", "traits"].map(at);
-    let (parent, name, art, rank, country, flag, traits) = (parent?, name?, art?, rank?, country?, flag?, traits?);
+    let (parent, name, art, rank, country, flag, traits) = (parent.map_err(views::not_recorded)?, name.map_err(views::not_recorded)?, art.map_err(views::not_recorded)?, rank.map_err(views::not_recorded)?, country.map_err(views::not_recorded)?, flag.map_err(views::not_recorded)?, traits.map_err(views::not_recorded)?);
     let figures = ["skill", "attack", "defense", "third", "fourth"].map(at);
-    let (date, gain) = (at(TRAIT_DATE.key)?, at(TRAIT_GAIN.key)?);
+    let (date, gain) = (at(TRAIT_DATE.key).map_err(views::not_recorded)?, at(TRAIT_GAIN.key).map_err(views::not_recorded)?);
     let (mut held, mut dated, skill_sprites) = icons(t, &[parent, name, art, date, gain]);
     let absent = reason(ABSENT);
     let mut b = TableBuilder::new(hour);
@@ -158,7 +158,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
     let flags = b.flags("country", "Country").id();
     let mut skills = Vec::with_capacity(figures.len());
     for c in figures {
-        let c = c?;
+        let c = c.map_err(views::not_recorded)?;
         let spec = &t.columns()[c];
         let mut col = b.figure_as(&spec.key, &spec.label, Format::Integer, Kind::Skill).absent(absent.clone());
         if let Some(sprite) = skill_sprites.get(&*spec.key) {
@@ -227,10 +227,10 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
         }
     }
     b.empty("No Commanders", None);
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn generals(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn generals(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     commanders(options, state, population, beside, hour)
 }
 

@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use widget_data::format::{FormatOptions, NOT_APPLICABLE_LABEL, format_share_value, format_text};
+use widget_data::format::{FormatOptions, format_share_value, format_text};
 use widget_data::model::{Cell, Table};
 use widget_data::tooltip::{TipRow, TipValue};
 use widget_data::value::{Bound, Reason};
@@ -48,6 +48,7 @@ pub struct Cols {
     pub value: Option<usize>,
     pub max: Option<usize>,
     pub note: Option<usize>,
+    pub short_note: Option<usize>,
     pub ticks: Vec<(usize, usize)>,
     pub facts: Vec<usize>,
     pub chip: Option<usize>,
@@ -72,6 +73,7 @@ impl Cols {
             value: c(col::VALUE),
             max: c(col::MAX),
             note: c(col::NOTE),
+            short_note: c(col::SHORT_NOTE),
             ticks,
             facts,
             chip: c(col::CHIP),
@@ -145,6 +147,7 @@ pub struct Facts<'a> {
     pub pair: Option<&'a TextValue>,
     pub sub: Option<&'a TextValue>,
     pub note: Option<(&'a str, &'a TextValue)>,
+    pub short_note: Option<&'a TextValue>,
     pub facts: Vec<(&'a str, &'a TextValue)>,
     pub value: Fact<'a>,
     pub max: Fact<'a>,
@@ -234,6 +237,7 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &MeterSpec, i: usize) -> Fac
         pair: text_at(t, i, cols.pair),
         sub: text_at(t, i, cols.sub),
         note,
+        short_note: cols.short_note.and_then(|c| t.cell(i, c).text()),
         facts,
         value,
         max,
@@ -259,7 +263,7 @@ impl Facts<'_> {
             return Printed { drawn: v.drawn.clone(), spoken: v.spoken.clone(), shown };
         }
         let m = self.max.text();
-        let max_drawn = if m.look.is_missing() { NOT_APPLICABLE_LABEL.to_owned() } else { m.drawn.clone() };
+        let max_drawn = m.drawn.clone();
         let spoken = if m.look.is_missing() { v.spoken.clone() } else { format!("{} of {}", v.spoken, m.spoken) };
         Printed { drawn: format!("{} / {max_drawn}", v.drawn), spoken, shown }
     }

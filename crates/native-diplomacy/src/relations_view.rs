@@ -9,7 +9,7 @@ use widget_models::heat::{MatrixModel, Scale};
 
 use crate::relations::{COL_OPINION, NOT_READ, RELATIONS};
 
-pub const UNHELD: &str = "No country holds this tag at this hour.";
+pub const UNHELD: &str = "This country was not held at this hour.";
 const NO_FACTORIES: &str = "This view reads no factory totals (world.factories) to rank top countries.";
 
 pub static READS: &[Read] = &[
@@ -40,7 +40,7 @@ pub const LOOK: MatrixLook = MatrixLook {
 
 const OPTIONS: &[views::OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND, views::chart::HIDDEN];
 
-pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
+pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, views::Blocked> {
     matrix(&LOOK, Ranking::Look, options, state, beside, hour)
 }
 
@@ -197,8 +197,8 @@ mod tests {
         let options = DEFAULT.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KQA"), Arc::from("KQX")]))]).unwrap();
 
         let model = project(&options, &state, &Population::default(), &beside, 100).unwrap();
-        assert!(matches!(entry_at(&model, "KQA#0", "unheld:KQX"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")));
-        assert!(matches!(entry_at(&model, "unheld:KQX", "KQA#0"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")));
+        assert!(matches!(entry_at(&model, "KQA#0", "unheld:KQX"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("not held")));
+        assert!(matches!(entry_at(&model, "unheld:KQX", "KQA#0"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("not held")));
     }
 
     #[test]
@@ -210,10 +210,10 @@ mod tests {
         let beside = Beside::new(DEFAULT.beside(), &sides);
         let options = DEFAULT.options([("top".to_owned(), OptionValue::Count(Some(5)))]).unwrap();
         let why = project(&options, &state, &Population::default(), &beside, 100).unwrap_err();
-        assert!(why.contains("Country factories not recorded"), "got {why}");
+        assert!(why.to_string().contains("Top countries cannot be ranked"), "got {why}");
 
         let refused_state = State::with_missing(Table::default(), "Diplomatic opinions are not known at this hour");
         let why_rel = project(&options, &refused_state, &Population::default(), &beside, 100).unwrap_err();
-        assert!(why_rel.contains("Diplomatic opinions are not known"), "got {why_rel}");
+        assert!(why_rel.to_string().contains("Diplomatic opinions are"), "got {why_rel}");
     }
 }

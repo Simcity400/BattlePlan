@@ -98,14 +98,14 @@ impl AdvisorModifiers {
     fn lines(&self, roles: &In<'_>, slot: u32) -> Vec<Line> {
         let cache = match roles.opaque::<Option<AdvisorModifierCache>>(self.fields[3], slot) {
             None => return vec![missing_line("The role's modifier cache was not recorded")],
-            Some(Err(error)) => return vec![missing_line(&format!("The role's modifier cache does not decode: {error}"))],
+            Some(Err(_)) => return vec![missing_line("This role's effects could not be read from the recording")],
             Some(Ok(None)) => return vec![missing_line("The game held no modifier cache for the role when it was read")],
             Some(Ok(Some(cache))) => cache,
         };
         let tooltips = match roles.opaque::<Option<Vec<Vec<u8>>>>(self.fields[4], slot) {
-            None => return vec![missing_line("The role's tooltip keys were not recorded")],
-            Some(Err(error)) => return vec![missing_line(&format!("The role's tooltip keys do not decode: {error}"))],
-            Some(Ok(None)) => return vec![missing_line("The game held no tooltip keys for the role when it was read")],
+            None => return vec![missing_line("This role's effects were not recorded")],
+            Some(Err(_)) => return vec![missing_line("This role's effects could not be read from the recording")],
+            Some(Ok(None)) => return vec![missing_line("The game held no effects for this role when it was read")],
             Some(Ok(Some(keys))) => keys,
         };
         let mut lines: Vec<Line> = cache.entries.iter().filter_map(|entry| self.book.cached(&self.names, entry.definition, entry.value)).collect();
@@ -158,7 +158,7 @@ impl Fold for AdvisorModifiers {
             .book
             .refusal()
             .map(str::to_owned)
-            .or_else(|| (!roles.complete()).then(|| format!("Advisor roles are not known at this hour: {}", roles.refusal(TableId::AdvisorRoles))));
+            .or_else(|| (!roles.complete()).then(|| roles.refused("Advisor roles are")));
         if let Some(why) = why {
             if !self.refused || restated || roles.moved {
                 self.refuse(&why);

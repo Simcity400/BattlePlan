@@ -6,19 +6,45 @@ use dataset::rows::reason;
 use dataset::stat_panels::{DIVISION_ROW, STAT_PANELS};
 use views::compare::{self, Item, Sheet, Shows, Stat};
 use views::series::Labels;
-use views::{Beside, Choices, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, Unset, View};
+use views::{Beside, Choices, Choose, Family, Followed, OptionKind, OptionSpec, Options, Population, Program, Read, Side, Unset, View};
 use widget_data::model::{Cell, RowKey, Valid};
 use widget_data::{TextValue, Value};
 use widget_models::table::TableModel;
 
 use crate::template_view::NO_DESIGNER_STATS;
-use crate::templates::{COUNTER, COUNTRY, NAME, TEMPLATES};
+use crate::templates::{COUNTER, COUNTRY, FIELDED, NAME, ORDINAL, TEMPLATES};
 
 pub const KIND: &str = "template-comparison";
 const CHOOSE: &str = "Choose Templates";
 const NOT_READ: &str = "The division templates were not read at this hour";
+pub const NONE_FIELDED: &str = "None of this country\u{2019}s templates fields a division at this hour.";
+const LEADING: usize = 2;
 
-static TEMPLATE_CHOICES: Choices = Choices { dataset: &TEMPLATES, key: "", label: NAME.key, art: Some(COUNTER.key), group: Some(COUNTRY.key), choose: CHOOSE, find: "Find A Template", every: None, unset: Unset::Choose };
+static TEMPLATE_CHOICES: Choices = Choices { dataset: &TEMPLATES, key: "", label: NAME.key, art: Some(COUNTER.key), group: Some(COUNTRY.key), choose: CHOOSE, find: "Find A Template", every: None, unset: Unset::Lead(most_fielded_of) };
+
+fn base_tag(text: &str) -> &str {
+    text.split_once('#').map_or(text, |(tag, _)| tag)
+}
+
+pub fn most_fielded_of(country: &str, state: &State, _: &Beside<'_>) -> Result<Followed<Vec<String>>, String> {
+    if let Some(why) = &state.missing {
+        return Err(why.to_string());
+    }
+    let t = &state.table;
+    let at = |key: &str| t.column(key).ok_or_else(|| format!("land.templates holds no {key} column"));
+    let (country_c, fielded_c, ordinal_c) = (at(COUNTRY.key)?, at(FIELDED.key)?, at(ORDINAL.key)?);
+    let whole = |row: usize, column: usize| t.cell(row, column).value().and_then(Value::measured).map(|fixed| fixed.trunc());
+    let wanted = base_tag(country);
+    let mut fielded: Vec<(i128, i128, &str)> = (0..t.len())
+        .filter(|&row| matches!(t.cell(row, country_c), Cell::Text(TextValue::Known(tag)) if base_tag(tag.as_str()) == wanted))
+        .filter_map(|row| Some((whole(row, fielded_c).filter(|count| *count > 0)?, whole(row, ordinal_c).unwrap_or(i128::MAX), t.rows()[row].key.as_str())))
+        .collect();
+    fielded.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2)));
+    if fielded.is_empty() {
+        return Ok(Followed::Absent(NONE_FIELDED.to_owned()));
+    }
+    Ok(Followed::Row(fielded.into_iter().take(LEADING).map(|(.., key)| key.to_owned()).collect()))
+}
 
 pub const TEMPLATES_OPTION: OptionSpec = OptionSpec { name: "templates", label: "Templates", kind: OptionKind::Rows(&TEMPLATE_CHOICES) };
 
@@ -59,12 +85,14 @@ pub fn item(templates: &State, labels: &Labels, key: &str) -> Item {
     Item { key: Arc::from(key), name, art, flag, tag: tag.map(Arc::from), country: held.or_else(|| tag.map(Arc::from)), present: row.is_some() }
 }
 
-fn comparison(options: &Options, panels: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    let templates = read(beside)?;
+fn comparison(options: &Options, panels: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let templates = read(beside).map_err(views::not_recorded)?;
     let labels = Labels::of(beside);
-    let items: Vec<Item> = options.rows(TEMPLATES_OPTION.name).iter().map(|key| item(templates, &labels, key)).collect();
+    let saved = options.rows(TEMPLATES_OPTION.name);
+    let keys: Vec<Arc<str>> = if saved.is_empty() { views::choices::any(options, beside, &TEMPLATES_OPTION)?.keys.into_iter().map(Arc::from).collect() } else { saved.to_vec() };
+    let items: Vec<Item> = keys.iter().map(|key| item(templates, &labels, key)).collect();
     let t = &templates.table;
-    let rows: Vec<Stat> = compare::stats(panels, DIVISION_ROW)?.into_iter().map(|stat| Stat { format: t.column(&stat.key).map(|column| t.columns()[column].format.clone()), ..stat }).collect();
+    let rows: Vec<Stat> = compare::stats(panels, DIVISION_ROW).map_err(views::not_recorded)?.into_iter().map(|stat| Stat { format: t.column(&stat.key).map(|column| t.columns()[column].format.clone()), ..stat }).collect();
     let keys: Vec<Arc<str>> = items.iter().map(|item| Arc::clone(&item.key)).collect();
     let value = |i: usize, stat: &Stat| -> Value {
         let Some(row) = t.position(&RowKey::from(&*keys[i])) else { return Value::NotRecorded(reason(NOT_READ)) };
@@ -84,8 +112,8 @@ pub static DEFAULT: View = View {
     label: "Table",
     family: Family::Table,
     reads: READS,
-    options: &[TEMPLATES_OPTION],
-    choose: None,
+    options: &[views::common::COUNTRY, TEMPLATES_OPTION],
+    choose: Some(Choose { option: TEMPLATES_OPTION.name, prompt: CHOOSE }),
     program: Program::Stamped(views::Stamped::Table(comparison)),
 };
 
@@ -174,8 +202,32 @@ mod tests {
         format_shown(figure.value.measured().unwrap(), figure.format.as_ref().unwrap()).unwrap()
     }
 
+    fn rostered() -> State {
+        let mut t = Table::new(vec![Column::new(COUNTRY.key, COUNTRY.label), Column::new(NAME.key, NAME.label), Column::new(COUNTER.key, "counter"), Column::new(FIELDED.key, FIELDED.label), Column::new(ORDINAL.key, ORDINAL.label)]);
+        for (key, tag, name, fielded, ordinal) in [("11", "KQA", "Line", 3, 0), ("12", "KQA#2", "Armour", 9, 2), ("13", "KQA", "Garrison", 0, 1), ("14", "KQA", "Mountain", 9, 1), ("21", "KQB", "Marines", 40, 0)] {
+            t.push(RowKey::from(key), vec![text(tag), text(name), Cell::Empty, number(fielded), number(ordinal)]).unwrap();
+        }
+        State::new(t)
+    }
+
+    #[test]
+    fn with_a_country_followed_the_comparison_starts_on_its_two_most_fielded_templates_and_says_why_when_it_fields_none() {
+        assert_eq!(most_fielded_of("KQA", &rostered(), &Beside::NONE), Ok(Followed::Row(vec!["14".to_owned(), "12".to_owned()])), "most fielded first, a tie broken by roster order, any slot of the tag");
+        assert_eq!(most_fielded_of("KQC", &rostered(), &Beside::NONE), Ok(Followed::Absent(NONE_FIELDED.to_owned())), "a country fielding none says so rather than guessing");
+        let followed = DEFAULT.options([(views::common::COUNTRY.name.to_owned(), OptionValue::Country(Some("KQA".into())))]).unwrap();
+        assert_eq!(DEFAULT.prompt(&followed), None, "with a country followed the body does not ask");
+        let sides = [Side::Read(Arc::new(rostered())), Side::Without(Arc::from("no countries"))];
+        let beside = Beside::new(DEFAULT.beside(), &sides);
+        let Program::Stamped(views::Stamped::Table(f)) = DEFAULT.program else { panic!("a table view") };
+        let model = f(&followed, &panels(), &Population::default(), &beside, 0).unwrap();
+        let shown: Vec<&str> = model.columns().iter().map(|column| &*column.key).filter(|key| ["11", "12", "13", "14", "21"].contains(key)).collect();
+        assert_eq!(shown, ["14", "12"], "the two most-fielded templates are compared");
+    }
+
     #[test]
     fn designer_stats_run_in_the_games_panels_and_read_as_the_game_shows_them() {
+        let unset = DEFAULT.options(Vec::new()).unwrap();
+        assert_eq!(DEFAULT.prompt(&unset), Some(widget_data::body::Choice::Row { prompt: None, action: CHOOSE }), "with no country followed and no template picked the body is the one Choose Templates button");
         let model = project();
         let at = |row: &str| model.rows().position(&RowKey::new(row)).unwrap_or_else(|| panic!("no row {row}"));
         assert!(at("stat:speed") < at("stat:hardness") && at("stat:soft-attack") < at("stat:production-cost") && at("stat:production-cost") < at("stat:manpower"), "base, combat, then equipment cost, as the designer lists them");

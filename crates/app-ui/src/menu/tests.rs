@@ -12,7 +12,7 @@ struct Mono;
 impl TextMeasure for Mono {
     fn shape(&self, text: &str, style: &scene_style::TypeStyle, max_width: Option<f32>) -> scene_marks::ShapedText {
         let width = text.chars().count() as f32 * style.size * 0.5;
-        scene_marks::ShapedText { glyphs: Vec::new(), width: max_width.map_or(width, |most| width.min(most)), ascent: style.size * 0.8, descent: style.size * 0.2, truncated: false }
+        scene_marks::ShapedText { glyphs: Vec::new(), width: max_width.map_or(width, |most| width.min(most)), ascent: style.size * 0.8, descent: style.size * 0.2, truncated: false, pills: Vec::new() }
     }
 }
 
@@ -287,7 +287,7 @@ fn a_tooltip_with_no_minimum_width_fits_its_short_text_and_wraps_long_text_at_it
 }
 
 #[test]
-fn egui_text_under_a_menu_is_cut_back_to_its_uncovered_side_and_under_a_scrim_disappears() {
+fn egui_text_under_a_menu_is_cut_back_to_its_uncovered_side_and_under_a_scrim_stays_darkened_beside_the_modal() {
     let (ctx, kit) = (ctx(), kit());
     let text_at = egui::pos2(60.0, 76.0);
     let frame = |modal_open: bool| {
@@ -300,21 +300,28 @@ fn egui_text_under_a_menu_is_cut_back_to_its_uncovered_side_and_under_a_scrim_di
             if modal_open {
                 let _ = super::modal(ui.ctx(), &kit, &Modal { id: Id::new("cover modal"), label: "Cover Modal", width: 200.0, height: Some(120.0), radius: None }, |m| m.space(10.0));
             }
-            super::host::cover(ui.ctx());
+            super::host::cover(ui.ctx(), kit.ink(kit.c.scrim_light_band));
         });
         out.textures_delta.clear();
         let menu = sheets(&ctx).into_iter().find(|sheet| sheet.id == Id::new("cover menu")).map(|sheet| egui_rect(sheet.rect())).expect("the menu is shown");
         let text = out.shapes.into_iter().find(|clipped| matches!(clipped.shape, egui::Shape::Text(_))).expect("the text is painted");
-        (menu, text.clip_rect, text.shape.visual_bounding_rect())
+        let opacity = match &text.shape {
+            egui::Shape::Text(shape) => shape.opacity_factor,
+            _ => unreachable!("found as text"),
+        };
+        (menu, text.clip_rect, text.shape.visual_bounding_rect(), opacity)
     };
     frame(false);
-    let (menu, clip, bounds) = frame(false);
+    let (menu, clip, bounds, opacity) = frame(false);
     assert!(bounds.intersects(menu), "the test text lies under the menu: {bounds:?} {menu:?}");
     assert!(!clip.intersect(menu).is_positive(), "the text is cut back clear of the menu: {clip:?} {menu:?}");
     assert!(clip.intersect(bounds).is_positive(), "the uncovered side of the text still shows: {clip:?}");
+    assert_eq!(opacity, 1.0, "a menu has no scrim, so nothing beside it darkens");
     frame(true);
-    let (_, clip, bounds) = frame(true);
-    assert!(!clip.intersect(bounds).is_positive(), "under a modal's scrim the text is hidden: {clip:?}");
+    let (_, clip, bounds, opacity) = frame(true);
+    let modal = sheets(&ctx).into_iter().find(|sheet| sheet.id == Id::new("cover modal")).map(|sheet| egui_rect(sheet.rect())).expect("the modal is shown");
+    assert!(clip.intersect(bounds).is_positive() && !clip.intersect(bounds).intersect(modal).is_positive(), "beside a modal the text stays, clear of the modal itself: {clip:?} {modal:?}");
+    assert!(opacity < 1.0, "and darkens with the scrim over it: {opacity}");
 }
 
 #[test]
@@ -467,4 +474,199 @@ fn a_tooltip_shows_when_the_first_pointer_move_of_a_session_lands_on_its_control
         frame(time, Vec::new());
     }
     assert!(ctx.memory(|memory| memory.area_rect(id.with("hover tip"))).is_some(), "the very first move onto a control arms its tooltip");
+}
+
+#[test]
+fn pressing_a_control_or_opening_its_popover_takes_its_tooltip_away_until_the_pointer_comes_back() {
+    let (ctx, kit) = (ctx(), kit());
+    let button = egui::Rect::from_min_size(egui::pos2(200.0, 200.0), egui::vec2(40.0, 24.0));
+    let id = Id::new("opener button");
+    let tip = id.with("hover tip");
+    let frame = |time: f64, events: Vec<egui::Event>| {
+        ctx.run_ui(input(time, events), |ui| {
+            let response = ui.interact(button, id, egui::Sense::click());
+            let _ = crate::components::on_hover_tooltip(response, &kit, "Map Settings", true);
+        })
+        .textures_delta
+        .clear();
+        crate::menu::sheets(&ctx).iter().any(|sheet| sheet.id == tip)
+    };
+    let press = |pressed: bool| egui::Event::PointerButton { pos: button.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(0.0, Vec::new());
+    assert!(frame(0.1, vec![egui::Event::PointerMoved(button.center())]), "hovering shows the tooltip");
+    assert!(!frame(0.2, vec![press(true)]), "a press takes it away in the same frame");
+    assert!(!frame(0.3, vec![press(false)]));
+    assert!(!frame(0.4, vec![egui::Event::PointerMoved(button.center() + egui::vec2(2.0, 0.0))]), "and it stays away while the pointer stays");
+    frame(0.5, vec![egui::Event::PointerMoved(egui::pos2(10.0, 10.0))]);
+    assert!(frame(0.6, vec![egui::Event::PointerMoved(button.center())]), "coming back shows it again");
+    crate::components::popover_open(&ctx, Id::new("opened by the button"), Some(id));
+    assert!(!frame(0.7, Vec::new()), "a popover the control opened, by key or by click, hides its tooltip");
+}
+
+#[test]
+fn a_modal_opened_by_keys_focuses_its_first_control_keeps_tab_inside_and_hands_focus_back_to_its_opener() {
+    let (ctx, kit) = (ctx(), kit());
+    let opener = Id::new("modal opener");
+    let rows = [Id::new("modal first"), Id::new("modal second")];
+    let mut time = 0.0;
+    let mut frame = |events: Vec<egui::Event>, open: bool| {
+        time += 0.1;
+        crate::components::note_input(&ctx, &events);
+        let mut out = ctx.run_ui(input(time, events), |ui| {
+            ui.interact(egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(80.0, 24.0)), opener, egui::Sense::click());
+            if open {
+                let _ = super::modal(ui.ctx(), &kit, &Modal { id: Id::new("focus modal"), label: "Focus Modal", width: 240.0, height: None, radius: None }, |m| {
+                    m.item_as(rows[0], &MenuItem::new("First"));
+                    m.item_as(rows[1], &MenuItem::new("Second"));
+                });
+            }
+            super::modal::after_frame(ui.ctx());
+        });
+        out.textures_delta.clear();
+        ctx.memory(|memory| memory.focused())
+    };
+    ctx.memory_mut(|memory| memory.request_focus(opener));
+    frame(Vec::new(), false);
+    assert_eq!(frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], true), Some(rows[0]), "opened by a key, the modal puts focus on its first control");
+    for _ in 0..4 {
+        frame(vec![key(egui::Key::Tab, egui::Modifiers::NONE)], true);
+        let held = frame(Vec::new(), true);
+        assert!(held.is_some_and(|id| rows.contains(&id)), "tab stays on the modal's controls, wrapping past the last, and never rests on its backdrop: {held:?}");
+    }
+    frame(vec![key(egui::Key::Escape, egui::Modifiers::NONE)], true);
+    for _ in 0..3 {
+        assert_eq!(frame(Vec::new(), false), Some(opener), "once closed, focus is back on the control that opened it and stays there");
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Opened {
+    SpeedChip,
+    MapGear,
+    CountryChip,
+    SettingsSelect,
+    DialogSelect,
+}
+
+#[test]
+fn an_open_popover_walks_tab_inside_closes_on_a_tab_from_outside_and_escape_hands_focus_back() {
+    use crate::components::{PopoverAlign, PopoverScope, popover_is_open, popover_toggle};
+    let kit = kit();
+    let app = crate::chrome::tests::listed_app(&["alpha"], &["alpha"]);
+    let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
+    let inputs = crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods };
+    let country = |tag: &str, slot: u32, name: &str| app_base::header::Country { tag: tag.to_owned(), slot, name: Some(name.to_owned()), name_missing: None, art: None };
+    let header = app_base::ui_types::HeaderShown {
+        role: app_state::session::Role(0),
+        chosen: None,
+        player: None,
+        gone: false,
+        pending: false,
+        error: None,
+        flag: None,
+        campaign_flag: None,
+        shield: None,
+        list: std::sync::Arc::from(vec![country("AAA", 1, "Avalon"), country("BBB", 2, "Brightmoor"), country("CCC", 3, "Coldwater")]),
+    };
+    let options = [(0u8, "First Choice".to_owned()), (1, "Second Choice".to_owned()), (2, "Third Choice".to_owned())];
+    let chip = egui::Rect::from_min_size(egui::pos2(300.0, 40.0), egui::vec2(120.0, 28.0));
+    let (before, behind) = (Id::new("control before"), Id::new("control behind"));
+    let draw = |ui: &mut egui::Ui, opened: Opened, acts: &mut Vec<crate::chrome::Act>| -> (Id, Id) {
+        let ctx = ui.ctx().clone();
+        let anchor = AnchorRect::of(chip);
+        let button = |opener: Id, popover: Id| {
+            if ui.interact(chip, opener, egui::Sense::click()).clicked() {
+                popover_toggle(&ctx, popover, Some(opener));
+            }
+            popover_is_open(&ctx, popover)
+        };
+        match opened {
+            Opened::SpeedChip => {
+                let (opener, popover) = (Id::new("speed chip"), Id::new("speed menu"));
+                if button(opener, popover) {
+                    crate::popovers::speed_popover(&ctx, &kit, app_state::playback::Speed::DEFAULT, "Page Speed", popover, anchor, PopoverAlign::Centre, acts);
+                }
+                (opener, popover)
+            }
+            Opened::MapGear => {
+                let (opener, popover) = (Id::new("map gear"), crate::map_gear::popover_id());
+                if button(opener, popover) {
+                    crate::map_gear::popover(&ctx, &kit, &app, &inputs, popover, anchor, PopoverAlign::End, acts);
+                }
+                (opener, popover)
+            }
+            Opened::CountryChip => {
+                let (opener, popover) = (Id::new("country chip"), crate::chrome::header_country_popover_id(header.role));
+                button(opener, popover);
+                crate::chrome::country_popover(&ctx, &kit, &header, chip, acts);
+                (opener, popover)
+            }
+            Opened::SettingsSelect => {
+                let id = Id::new("settings select");
+                let page = Surface { id: Id::new("settings page"), label: "Settings", order: egui::Order::Middle, padding: egui::Vec2::ZERO, width: Some(320.0), min_width: 320.0, max_height: None, interactable: true, scrim: false, radius: None, elevation: None };
+                let _ = super::surface(&ctx, &kit, &page, PopoverScope::opened(false, false), 1.0, |_| chip.min, |m| m.select(id, "Units", &0u8, &options, 200.0));
+                (id.with("trigger"), id)
+            }
+            Opened::DialogSelect => {
+                let id = Id::new("dialog select");
+                let _ = super::modal(&ctx, &kit, &Modal { id: Id::new("export dialog"), label: "Export Video", width: 360.0, height: None, radius: None }, |m| m.select(id, "Format", &0u8, &options, 200.0));
+                (id.with("trigger"), id)
+            }
+        }
+    };
+    for opened in [Opened::SpeedChip, Opened::MapGear, Opened::CountryChip, Opened::SettingsSelect, Opened::DialogSelect] {
+        let ctx = ctx();
+        let mut time = 0.0;
+        let mut acts = Vec::new();
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 0.1;
+            crate::components::note_input(&ctx, &events);
+            let mut ids = (Id::NULL, Id::NULL);
+            let mut out = ctx.run_ui(input(time, events), |ui| {
+                ui.interact(egui::Rect::from_min_size(egui::pos2(20.0, 40.0), egui::vec2(60.0, 28.0)), before, egui::Sense::click());
+                ids = draw(ui, opened, &mut acts);
+                ui.interact(egui::Rect::from_min_size(egui::pos2(900.0, 40.0), egui::vec2(60.0, 28.0)), behind, egui::Sense::click());
+                super::modal::after_frame(ui.ctx());
+            });
+            out.textures_delta.clear();
+            (ctx.memory(|memory| memory.focused()), ids)
+        };
+        let (_, (opener, popover)) = frame(Vec::new());
+        let inside = |ctx: &egui::Context, focused: Option<Id>| focused.and_then(|id| ctx.read_response(id)).is_some_and(|response| response.layer_id.id == popover);
+        ctx.memory_mut(|memory| memory.request_focus(opener));
+        frame(Vec::new());
+        frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        let (first, _) = frame(Vec::new());
+        assert!(popover_is_open(&ctx, popover) && inside(&ctx, first), "{opened:?}: opened by a key, the popover holds the focus: {first:?}");
+        let stops = ctx.viewport(|viewport| viewport.prev_pass.widgets.get_layer(egui::LayerId::new(egui::Order::Foreground, popover)).filter(|widget| widget.enabled && widget.sense.is_focusable()).count());
+        assert!(stops > 1, "{opened:?}: the popover has controls to walk: {stops}");
+        let mut walked = vec![first];
+        for press in 1..=stops + 2 {
+            frame(vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);
+            let (held, _) = frame(Vec::new());
+            assert!(popover_is_open(&ctx, popover), "{opened:?}: Tab {press} of {} leaves the popover open", stops + 2);
+            assert!(inside(&ctx, held), "{opened:?}: Tab {press} of {} keeps the focus on the popover's controls, never behind it: {held:?}", stops + 2);
+            walked.push(held);
+        }
+        assert_eq!(walked[stops], first, "{opened:?}: past its last control Tab wraps to its first, as its arrows do: {walked:?}");
+        frame(vec![key(egui::Key::Tab, egui::Modifiers::SHIFT)]);
+        let (held, _) = frame(Vec::new());
+        assert!(popover_is_open(&ctx, popover) && inside(&ctx, held), "{opened:?}: Shift+Tab walks back inside it");
+        frame(vec![key(egui::Key::Escape, egui::Modifiers::NONE)]);
+        frame(Vec::new());
+        let (back, _) = frame(Vec::new());
+        assert!(!popover_is_open(&ctx, popover), "{opened:?}: Escape closes it");
+        assert_eq!(back, Some(opener), "{opened:?}: and hands the focus back to the control that opened it");
+        let at = ctx.read_response(opener).expect("the opener is drawn").rect.center();
+        let press = |pressed: bool| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(vec![egui::Event::PointerMoved(at), press(true)]);
+        frame(vec![press(false)]);
+        ctx.memory_mut(|memory| memory.request_focus(opener));
+        let (held, _) = frame(Vec::new());
+        assert!(popover_is_open(&ctx, popover) && held == Some(opener), "{opened:?}: opened by the pointer, with the focus left on its opener: {held:?}");
+        frame(vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);
+        let (held, _) = frame(Vec::new());
+        assert!(!popover_is_open(&ctx, popover), "{opened:?}: a Tab from outside closes it, so nothing stays open behind the focus");
+        assert!(!inside(&ctx, held) && !super::sheets(&ctx).iter().any(|sheet| sheet.id == popover), "{opened:?}: and it is gone: {held:?}");
+    }
 }

@@ -167,7 +167,7 @@ pub fn lanes_of(reply: &LanesReply, scale: HeatScale, categories: &[Category]) -
         b.category(c.clone());
     }
     for &(a, z) in &reply.gaps {
-        b.gap(a, z, reason("The recording holds no hour here."));
+        b.gap(a, z, widget_core::model::Darkness::Gap, reason("The recording holds no hour here."));
     }
     for l in &reply.lanes {
         b.lane(l.key, LaneHead::named(l.name));
@@ -207,7 +207,7 @@ fn drill_into(name: &str, title: &str) -> widget_core::drill::Into {
 
 fn drilled_region(hour: i32, naval: bool) -> Valid<LanesModel> {
     let first = JAN_1936;
-    let scale = if naval { HeatScale::sequential(Format::Integer) } else { HeatScale::diverging(Format::RecordedPercent).fixed(Fixed::ZERO, Fixed::integer(100)).around(Fixed::integer(50)).unit("%") };
+    let scale = if naval { HeatScale::sequential(Format::Integer) } else { HeatScale::diverging(Format::RecordedPercent(widget_core::format::DEFAULT_PERCENT_DECIMALS)).fixed(Fixed::ZERO, Fixed::integer(100)).around(Fixed::integer(50)).unit("%") };
     let mut b = LanesBuilder::new(hour, (first, first + 24 * 120 - 1), scale);
     if naval {
         b.category(Category::on_ramp("friendly", "Friendly Control", widget_heat::Ramp::Diverging, Fixed::integer(1)).shortened("Friendly"))
@@ -404,6 +404,10 @@ pub fn frame(kind: HeatKind, playing: bool) -> FrameContent {
         exported: None,
         expand: None,
         expand_key: None,
+        expand_note: None,
+        counted: None,
+        campaign: None,
+        pane: false,
     }
 }
 

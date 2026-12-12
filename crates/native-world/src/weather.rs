@@ -27,9 +27,9 @@ pub const SANDSTORM: i64 = 5;
 pub const BLIZZARD: i64 = 6;
 
 pub const COL_CONDITION: &str = "condition";
-pub const ABSENT: &str = "WeatherRegions holds no row for this strategic region at this hour";
+pub const ABSENT: &str = "Weather was not recorded for this region at this hour";
 pub const FLAGS_MISSING: &str = "The region's weather condition flags were not recorded at this hour";
-pub const REGION_MISSING: &str = "Recorded strategic region definitions do not name this region";
+pub const REGION_MISSING: &str = "This region is not in the recording's game content";
 
 pub const REGION_NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The strategic region's localised name from the recording's strategic region definitions, or Region <id> as partial naming why").label("Region");
 pub const UNUSED_PAINT: ColumnSpec = ColumnSpec::new("paint", CellKind::Paint, "Not used by this dataset: always empty, as a strategic region has no recorded colour").label("Colour");
@@ -39,7 +39,7 @@ pub const CONDITION: ColumnSpec = ColumnSpec::new(COL_CONDITION, CellKind::Value
 
 pub static WEATHER: Descriptor = Descriptor {
     name: "world.weather",
-    version: 1,
+    version: 2,
     title: "Weather by strategic region",
     shape: Shape::Table,
     key: "One row per strategic region in WeatherRegions, keyed #<region id>, with its localised region name and dominant weather condition; its companion series is keyed by region id and holds the condition code",
@@ -211,7 +211,7 @@ impl Fold for RegionalWeather {
         self.series.begin(at.hour);
         let regions = at.input(0);
         if !regions.complete() {
-            let why: Arc<str> = Arc::from(regions.refusal(TableId::WeatherRegions));
+            let why: Arc<str> = Arc::from(regions.refusal());
             self.shown.clear();
             self.shown.refuse(Some(Arc::clone(&why)));
             self.series.dark(Dark::Blind(why));
@@ -305,13 +305,14 @@ impl Fold for RegionalWeather {
 
 const NEUTRAL: u16 = 500;
 const PALE_BLUE: u16 = 350;
+const DEEP_BLUE: u16 = 850;
 
 pub const CODES: &[Code] = &[
     Code { value: CLEAR, key: "clear", label: "Clear", swatch: Swatch::Ramp(Ramp::Diverging, NEUTRAL) },
     Code { value: ARCTIC_WATER, key: "arctic_water", label: "Arctic Water", swatch: Swatch::Series(16) },
     Code { value: LIGHT_RAIN, key: "light_rain", label: "Light Rain", swatch: Swatch::Ramp(Ramp::Sequential, PALE_BLUE) },
     Code { value: SNOW, key: "snow", label: "Snow", swatch: Swatch::Series(14) },
-    Code { value: HEAVY_RAIN, key: "heavy_rain", label: "Heavy Rain", swatch: Swatch::Series(9) },
+    Code { value: HEAVY_RAIN, key: "heavy_rain", label: "Heavy Rain", swatch: Swatch::Ramp(Ramp::Sequential, DEEP_BLUE) },
     Code { value: SANDSTORM, key: "sandstorm", label: "Sandstorm", swatch: Swatch::Series(3) },
     Code { value: BLIZZARD, key: "blizzard", label: "Blizzard", swatch: Swatch::Series(7) },
 ];
@@ -333,13 +334,13 @@ fn picked(options: &Options) -> Vec<String> {
     options.rows(REGIONS.name).iter().map(|key| key.strip_prefix('#').unwrap_or(key).to_owned()).collect()
 }
 
-fn home(options: &Options, beside: &Beside<'_>) -> Result<Vec<lanes::Seen>, String> {
-    let Some(tag) = options.country(COUNTRY.name) else { return Err(CHOOSE_PROMPT.to_owned()) };
+fn home(options: &Options, beside: &Beside<'_>) -> Result<Vec<lanes::Seen>, views::Blocked> {
+    let Some(tag) = options.country(COUNTRY.name) else { return Err(views::common::choose_country()) };
     let state = match beside.of(&TERRITORY_REGIONS) {
         Some(Side::Read(state)) if state.missing.is_none() => state,
-        Some(Side::Read(state)) => return Err(state.missing.as_deref().unwrap_or_default().to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
-        None => return Err(NO_TERRITORY.to_owned()),
+        Some(Side::Read(state)) => return Err(views::not_recorded(state.missing.as_deref().unwrap_or_default().to_owned())),
+        Some(Side::Without(why)) => return Err(views::not_recorded(why)),
+        None => return Err(views::not_recorded(NO_TERRITORY)),
     };
     let held = format!("{tag}#");
     let value = state.table.column(dataset::parts::VALUE);
@@ -360,18 +361,18 @@ fn home(options: &Options, beside: &Beside<'_>) -> Result<Vec<lanes::Seen>, Stri
     Ok(out)
 }
 
-fn shown(options: &Options, beside: &Beside<'_>) -> Result<Vec<u64>, String> {
+fn shown(options: &Options, beside: &Beside<'_>) -> Result<Vec<u64>, views::Blocked> {
     let picked = picked(options);
     let defaults = if picked.is_empty() { home(options, beside)? } else { Vec::new() };
     Ok(lanes::arrange(&lanes::manual(options), &picked, defaults).iter().filter_map(|key| key.parse::<u64>().ok()).collect())
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, views::Blocked> {
     let only = shown(options, beside)?;
     lanes::lanes(&LOOK, beside, slice, hour, Some(&only), views::chart::legend_at(options), &views::chart::hidden(options))
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let only = shown(options, beside)?;
     lanes::step_beside(&LOOK, beside, slice, model, gains, hour, Some(&only))
 }
@@ -524,8 +525,8 @@ mod tests {
         assert_eq!(series.at(5, 20), Held::Value(SANDSTORM));
         assert_eq!(series.at(7, 10), Held::Value(BLIZZARD), "blizzard takes priority over snow and light rain");
 
-        assert!(states[&8].missing.as_deref().is_some_and(|why| why.contains("Weather regions not recorded")));
-        assert!(matches!(series.dark(8), Some(Dark::Blind(why)) if why.contains("Weather regions not recorded")));
+        assert!(states[&8].missing.as_deref().is_some_and(|why| why.ends_with("not recorded at this hour")));
+        assert!(matches!(series.dark(8), Some(Dark::Blind(why)) if why.ends_with("not recorded at this hour")));
         assert_eq!(series.at(12, 30), Held::Absent, "deleted region disappears from series");
         assert!(states[&12].table.position(&RowKey::from("#30")).is_none(), "deleted region disappears from table");
         assert!(states[&14].missing.is_some(), "session gap refuses table");
@@ -617,7 +618,7 @@ mod tests {
         let beside = Beside::new(DEFAULT.beside(), &sides);
         let country = || ("country".to_owned(), OptionValue::Country(Some(Arc::from("ZQA"))));
         let options = DEFAULT.options([country()]).unwrap();
-        assert_eq!(project(&DEFAULT.options([]).unwrap(), &slice, &beside, 7).unwrap_err(), CHOOSE_PROMPT, "weather follows a country's home regions");
+        assert_eq!(project(&DEFAULT.options([]).unwrap(), &slice, &beside, 7).unwrap_err(), views::common::choose_country(), "weather follows a country's home regions");
         assert_eq!(shown(&options, &beside).unwrap(), [20, 10], "the regions where the country holds states, most states first, never region 0, never another country's");
 
         let mut model = project(&options, &slice, &beside, 7).unwrap();

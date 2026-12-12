@@ -116,6 +116,7 @@ pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The countr
 pub const PAINT: ColumnSpec = ColumnSpec::new("paint", CellKind::Paint, "The country's recorded map colour at the hour");
 pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn");
 pub const TAG: ColumnSpec = ColumnSpec::new("tag", CellKind::Text, "The country's tag, qualified with its slot (TAG#slot) only while another slot holds the same tag");
+pub const NAME_NOTE: ColumnSpec = ColumnSpec::new("name-note", CellKind::Text, "Where the game holds no name for the row's key, that the app names it in its own words, with the key; not applicable where the game names it");
 pub const COMPOSITION: ColumnSpec = ColumnSpec::new("composition", CellKind::Text, "Why the row's breakdown into parts is not recorded, kept even when no part column exists; empty when the breakdown is whole");
 
 #[derive(Clone, Debug, PartialEq, Eq)]

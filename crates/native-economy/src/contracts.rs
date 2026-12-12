@@ -97,7 +97,7 @@ impl Contracts {
     fn progress(&self, cx: &Cx<'_, '_>, key: u128, seller: u32, buyer: u32) -> [Value; 4] {
         let Some(purchases) = cx.extra else { return [(); 4].map(|()| Value::NotRecorded(reason(NO_PURCHASE))) };
         if !purchases.complete() {
-            let why = format!("Purchase progress is not known at this hour: {}", purchases.refusal(TableId::PurchaseContracts));
+            let why = purchases.refused("Purchase progress is");
             return [(); 4].map(|()| Value::NotRecorded(reason(&why)));
         }
         let read = |field: usize, slot: u32| purchases.number(self.purchase[field], slot);
@@ -144,7 +144,7 @@ impl Rows for Contracts {
         for term in market::terms(cx, key, &pool, variants) {
             let price = term.figure(|variant, _| match &prices {
                 Some(Ok(prices)) => prices.items.iter().find(|item| item.variant == variant).map_or_else(|| Value::NotRecorded(reason(NO_PRICE)), |item| market::fixed(item.amount_raw, FIXED5)),
-                Some(Err(error)) => Value::NotRecorded(reason(&format!("The contract's agreed prices do not decode: {error}"))),
+                Some(Err(_)) => Value::NotRecorded(reason("This contract's agreed prices could not be read from the recording")),
                 None => Value::NotRecorded(reason(PRICES_NOT_RECORDED)),
             });
             let mut cells = Vec::with_capacity(CONTRACTS.columns.len());

@@ -21,12 +21,12 @@ pub const SEEN_LATE: &str = "Held when the recording first read it, at the branc
 pub const WORKED_LATE: &str = "Already under way when the recording first read it, at the branch's first hour or after an hour it did not read, and the game keeps no date for when an upgrade was started, so it was started no later than this";
 pub const NOT_REACHED: &str = "The agency is working toward this level and has not reached it";
 pub const NOT_WORKED: &str = "The agency holds this level; the hour work began is kept only while a level is worked toward";
-const UNPLACED_WHY: &str = "Some agency upgrades could not be placed on a country because no slot holds their agency's country at this hour";
-const KEY_MISSING: &str = "The upgrade's key is not in the recorded lexicon";
+const UNPLACED_WHY: &str = "Some agency upgrades could not be placed on a country at this hour";
+const KEY_MISSING: &str = "This upgrade's name was not recorded";
 
 pub static AGENCY_UPGRADES: Descriptor = Descriptor {
     name: "intelligence.agency-upgrades",
-    version: 2,
+    version: 3,
     title: "Agency upgrade levels",
     shape: Shape::Table,
     key: "slot/branch/upgrade/level: the holder's canonical slot (the #slot of world.countries' TAG#slot rows, which give its name, colour and flag), then the game keys of the upgrade's branch and the upgrade, then the level, one row for every level the agency holds of every upgrade at the hour, as the first entry of the upgrade in the acquired list reads it, and one for the level it is working toward; slot/#ordinal for an acquired entry whose identity the recorder refused",
@@ -216,7 +216,7 @@ impl AgencyUpgrades {
         let [_, status, upgrade, branch] = self.fields;
         let status = levels.number(status, slot);
         if status != Some(AUTHENTICATED) {
-            return Identity::Refused(format!("The recorder refused this upgrade's identity (agency upgrade identity status {})", status.map_or_else(|| "not recorded".to_owned(), |s| s.to_string())));
+            return Identity::Refused("This upgrade could not be identified".to_owned());
         }
         match (self.spell(levels, tokens, branch, slot), self.spell(levels, tokens, upgrade, slot)) {
             (Ok(branch), Ok(upgrade)) => Identity::Keys { branch, upgrade },
@@ -371,9 +371,9 @@ impl Fold for AgencyUpgrades {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!levels.complete()).then(|| format!("Agency upgrade levels are not known at this hour: {}", levels.refusal(TableId::AgencyUpgradeLevels))))
-            .or_else(|| (!agencies.complete()).then(|| format!("Intelligence agencies are not known at this hour: {}", agencies.refusal(TableId::IntelligenceAgencies))))
-            .or_else(|| (!tokens.complete()).then(|| format!("The recorded lexicon is not known at this hour: {}", tokens.refusal(TableId::LexicalTokens))));
+            .or_else(|| (!levels.complete()).then(|| levels.refused("Agency upgrade levels are")))
+            .or_else(|| (!agencies.complete()).then(|| agencies.refused("Intelligence agencies are")))
+            .or_else(|| (!tokens.complete()).then(|| tokens.refused("Names are")));
         if let Some(why) = why {
             self.refuse(why);
             return;
@@ -405,8 +405,8 @@ impl Fold for AgencyUpgrades {
         self.refuse(why.to_owned());
     }
 
-    fn joined(&mut self, missed: bool) {
-        if missed {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        if seam.missed() {
             self.read_before = false;
         }
     }

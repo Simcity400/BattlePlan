@@ -18,11 +18,11 @@ const OPTIONS: &[OptionSpec] = &[COUNTRY, EFFICIENCY_BAR];
 const READS: &[Read] = &[Read { dataset: &LINES, params: &[] }];
 const CHOOSE: &str = "Choose a country to see its production lines.";
 const ABSENT: &str = "The recording holds no reading for this production line at this hour.";
-const MISSING: &str = "The dataset holds no production line readings";
+const MISSING: &str = "Production lines were not recorded";
 const EMPTY: &str = "No Production Lines";
 
-fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let filtered = filter_country_rows(state, tag)?;
     let t = &filtered.table;
     let column = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
@@ -33,10 +33,10 @@ fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
         _ => TextValue::NotRecorded(absent.clone()),
     };
     let format = |at: usize| t.columns()[at].format.clone();
-    let (name, art, equipment) = (column(DESIGN_NAME.key)?, column(DESIGN_ART.key)?, column(EQUIPMENT.key)?);
-    let (active, requested, max) = (column(ACTIVE.key)?, column(REQUESTED.key)?, column(MAX.key)?);
-    let (efficiency, output, produced) = (column(EFFICIENCY.key)?, column(OUTPUT.key)?, column(PRODUCED.key)?);
-    let (cost, mio, mio_art, priority) = (column(COST.key)?, column(MIO.key)?, column(MIO_ART.key)?, column(PRIORITY.key)?);
+    let (name, art, equipment) = (column(DESIGN_NAME.key).map_err(views::not_recorded)?, column(DESIGN_ART.key).map_err(views::not_recorded)?, column(EQUIPMENT.key).map_err(views::not_recorded)?);
+    let (active, requested, max) = (column(ACTIVE.key).map_err(views::not_recorded)?, column(REQUESTED.key).map_err(views::not_recorded)?, column(MAX.key).map_err(views::not_recorded)?);
+    let (efficiency, output, produced) = (column(EFFICIENCY.key).map_err(views::not_recorded)?, column(OUTPUT.key).map_err(views::not_recorded)?, column(PRODUCED.key).map_err(views::not_recorded)?);
+    let (cost, mio, mio_art, priority) = (column(COST.key).map_err(views::not_recorded)?, column(MIO.key).map_err(views::not_recorded)?, column(MIO_ART.key).map_err(views::not_recorded)?, column(PRIORITY.key).map_err(views::not_recorded)?);
     let bar = if options.toggle(EFFICIENCY_BAR.name) { Kind::Track } else { Kind::Figure };
     let mut b = TableBuilder::new(hour);
     let first = b.who("item", "Equipment").pinned().width(Width::Cut).id();
@@ -73,9 +73,9 @@ fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
     if t.len() == 0 {
         b.empty(EMPTY, None);
     }
-    let model = b.build().map_err(|e| e.to_string())?;
+    let model = b.build().map_err(|e| e.to_string()).map_err(views::not_recorded)?;
     let total = views::table::column_total(&filtered, ACTIVE.key, Format::Integer, FACTORIES);
-    Valid::new(model.into_model().totalled(total)).map_err(|e| e.to_string())
+    Valid::new(model.into_model().totalled(total)).map_err(views::not_built)
 }
 
 const FACTORIES: &str = "Factories";

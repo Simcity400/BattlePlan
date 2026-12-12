@@ -14,7 +14,7 @@ use crate::parties::party_part;
 
 pub static RULING_PARTIES: Descriptor = Descriptor {
     name: "politics.ruling-party",
-    version: 1,
+    version: 2,
     title: "Ruling party by country",
     shape: Shape::History,
     key: "A run for each party that ruled a holder slot: key (slot << 32) | part, the part numbering the ideology as politics.parties numbers it; lane the holder slot; id 0",
@@ -131,7 +131,7 @@ impl Stream for RulingParties {
             return;
         }
         if !table.complete() {
-            let why = format!("Political parties are not known at this hour: {}", table.refusal(TableId::PoliticalParties));
+            let why = table.refused("Political parties are");
             self.dark(Dark::Blind(Arc::from(why)));
             return;
         }

@@ -74,6 +74,7 @@ class AppLoop(unittest.TestCase):
         self.assertIn("app-dev", cmd)
         self.assertIn("battleplan-dev", cmd)
         self.assertNotIn("--offline", cmd)
+        self.assertNotIn("--local", cmd, "a dev build may overflow to Boat")
         offline_cmd = dev.app_loop.build_command(offline=True)
         self.assertIn("--offline", offline_cmd)
         with tempfile.TemporaryDirectory() as work:
@@ -90,10 +91,28 @@ class AppLoop(unittest.TestCase):
             for stem in dev.app_loop.DEV_DYLIBS:
                 (profile / f"{prefix}{stem}{ext}").write_bytes(b"dll")
             (sysroot / f"{prefix}std-test{ext}").write_bytes(b"std")
+            (sysroot / f"{prefix}std-both{ext}").write_bytes(b"local std")
+            (profile / f"{prefix}std-both{ext}").write_bytes(b"std the build brought")
+            (profile / f"{prefix}std-boat{ext}").write_bytes(b"remote std")
             dev.app_loop.stage_dev_libs(exe, dest, sysroot)
             for stem in dev.app_loop.DEV_DYLIBS:
                 self.assertTrue((dest / f"{prefix}{stem}{ext}").is_file())
             self.assertTrue((dest / f"{prefix}std-test{ext}").is_file())
+            self.assertEqual((dest / f"{prefix}std-boat{ext}").read_bytes(), b"remote std")
+            self.assertEqual((dest / f"{prefix}std-both{ext}").read_bytes(), b"std the build brought")
+
+    def test_app_loop_builds_through_the_scheduler_and_fails_on_a_dylib_near_the_export_limit(self):
+        import os
+        from unittest.mock import Mock, patch
+        cargo_tool = Mock()
+        cargo_tool.main.side_effect = lambda args: self.assertEqual(os.getcwd(), str(dev.app_loop.ROOT)) or 0
+        with patch.object(dev.app_loop.dev_exports, "check", return_value=True) as exports:
+            ok, _ = dev.app_loop.build(scheduler=(cargo_tool, Path("slots")), offline=True)
+        self.assertTrue(ok)
+        exports.assert_called_once_with(dev.app_loop.built().parent)
+        cargo_tool.main.assert_called_once_with(dev.app_loop.cargo_args(offline=True))
+        with patch.object(dev.app_loop.dev_exports, "check", return_value=False):
+            self.assertFalse(dev.app_loop.build(scheduler=(cargo_tool, Path("slots")))[0], "a dylib near the export limit fails the build")
 
 
 class Shot(unittest.TestCase):
@@ -112,6 +131,7 @@ class Shot(unittest.TestCase):
             original = br'format!("{READING} \u{b7} ")'
             leaf.write_bytes(original)
             cargo = Mock()
+            cargo.is_heavy_build.return_value = True
             cargo.admission.return_value = contextlib.nullcontext(None)
             cargo.run_local.return_value = 0
             for duration, picture, result in [(1, True, 0), (100, True, 1), (1, False, 1)]:
@@ -124,6 +144,7 @@ class Shot(unittest.TestCase):
                     return 0
                 with patch.object(dev, "ROOT", root), patch.object(dev, "shot_task", shot), \
                         patch.object(dev.app_loop, "load_cargo_scheduler", return_value=(cargo, None)), \
+                        patch.object(dev.app_loop.dev_exports, "check", return_value=True), \
                         patch.object(dev.time, "monotonic", side_effect=[0, 1, 1, 2, 2, 2 + duration]), \
                         contextlib.redirect_stdout(io.StringIO()) as output:
                     self.assertEqual(dev.bench_task(dev.parse(["bench", "--scratch", temp])), result)

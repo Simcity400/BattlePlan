@@ -1,7 +1,7 @@
 use crate::{
     commands::{self, Pick, SettingsPatch, SettingsView},
     fault::{Cause, Fault, Fix, Notice},
-    host::{Host, UpdatingRecording},
+    host::Host,
     recordings::Recordings,
     snapshot::Snapshot,
     words::{self, Asked, EscapeStep, Screen},
@@ -312,11 +312,10 @@ pub struct Model {
     pub view: View,
     pub opened: Option<u64>,
     pub stepped: Option<u64>,
-    pub prompt_busy: bool,
+    pub answering: Option<words::Answering>,
     pub prompt_failure: Option<PromptFailure>,
     pub confirming_waiting: Option<String>,
     pub failure: Option<Failed>,
-    pub updating: Option<UpdatingRecording>,
     pub update: Option<UpdateState>,
     pub update_read: Option<String>,
     pub update_pending: bool,
@@ -350,7 +349,6 @@ impl Model {
             settings: None,
             queue: SettingsQueue::default(),
             recordings: None,
-            updating: None,
             relisting: false,
             list_wanted: !compact,
             list_out: false,
@@ -358,7 +356,7 @@ impl Model {
             view: View::Main,
             opened: None,
             stepped: None,
-            prompt_busy: false,
+            answering: None,
             prompt_failure: None,
             confirming_waiting: None,
             failure: None,
@@ -398,7 +396,7 @@ impl Model {
     }
 
     fn settled(&self) -> bool {
-        !self.prompting() && !self.prompt_busy && self.failure.is_none() && self.prompt_failure.is_none()
+        !self.prompting() && !self.prompt_busy() && self.failure.is_none() && self.prompt_failure.is_none()
     }
 
     pub fn closes_itself(&self) -> bool {
@@ -482,17 +480,25 @@ impl Model {
         vec![Effect::Run(Work::Save(save))]
     }
 
+    pub fn prompt_busy(&self) -> bool {
+        self.answering.is_some()
+    }
+
     fn answer_prompt(&mut self, work: Work) -> Vec<Effect> {
-        if self.prompt_busy {
+        if self.prompt_busy() {
             return Vec::new();
         }
-        self.prompt_busy = true;
+        self.answering = Some(match work {
+            Work::Stop { discard: false, .. } => words::Answering::Saving,
+            Work::Stop { discard: true, .. } => words::Answering::Discarding,
+            _ => words::Answering::Cancelling,
+        });
         self.prompt_failure = None;
         vec![Effect::Run(work)]
     }
 
     fn cancel_prompt(&mut self) -> Vec<Effect> {
-        if self.prompt_busy {
+        if self.prompt_busy() {
             return Vec::new();
         }
         self.clear_error();
@@ -509,7 +515,7 @@ impl Model {
     }
 
     fn cancel_discard(&mut self) -> Vec<Effect> {
-        if self.prompt_busy {
+        if self.prompt_busy() {
             return Vec::new();
         }
         match self.asked() {
@@ -656,7 +662,7 @@ impl Model {
                     confirming_waiting: self.confirming_waiting.is_some(),
                     prompting: self.prompting(),
                     discarding: self.discarding(),
-                    prompt_busy: self.prompt_busy,
+                    prompt_busy: self.prompt_busy(),
                     up: self.view.parent().is_some(),
                 };
                 match words::escape_step(screen) {
@@ -685,6 +691,14 @@ impl Model {
         vec![Effect::Run(Work::Plain(plain))]
     }
 
+    pub fn offers(&self, act: &Act) -> bool {
+        let repeated = match act {
+            Act::Stop(discard) => self.prompt_failure.as_ref().is_some_and(|failed| matches!(failed.retry, Retry::Stop { discard: tried, .. } if tried == *discard)),
+            _ => self.failure.as_ref().is_some_and(|failed| failed.again.as_ref() == Some(act)),
+        };
+        !repeated
+    }
+
     fn fail(&mut self, notice: Notice, again: impl Into<Option<Act>>) {
         let again = again.into().filter(|_| notice.fix == Some(Fix::Again));
         self.failure = Some(Failed { notice, again });
@@ -693,7 +707,7 @@ impl Model {
     pub fn reply(&mut self, reply: Reply) -> Vec<Effect> {
         match reply {
             Reply::Prompt { result, retry } => {
-                self.prompt_busy = false;
+                self.answering = None;
                 match result {
                     Ok(()) => {
                         self.opened = None;
@@ -854,6 +868,20 @@ mod tests {
         let failure = model.prompt_failure.clone().expect("the failure is shown in the prompt");
         assert_eq!((failure.notice.title.as_str(), failure.notice.fix), ("Recording Not Saved", Some(Fix::Again)), "the failed operation and its recovery lead");
         assert_eq!(failure.notice.reason.as_deref(), Some("BattlePlan Recorder had already begun saving this session, so nothing was changed."), "the recorder’s own sentence is the reason, on hover");
+        assert!(!model.offers(&Act::Stop(false)) && model.offers(&Act::Stop(true)), "Try Again is the one way to repeat the save; Discard stays");
+        assert_eq!(work(&model.act(Act::Retry(failure.retry), 1)), [Work::Stop { discard: false, session_key: 3 }], "Try Again repeats the save");
+        assert_eq!(model.prompt_failure, None, "the failure and its Try Again leave while the save is out");
+        let named = Snapshot { name: Some("Spain 1936".into()), ..model.snapshot.clone() };
+        let card = words::card(&named, None, model.answering).expect("the session keeps its card");
+        assert_eq!((card.state, card.dot, card.action), ("Saving", words::Dot::Spin, None), "the card says the save is running again, not Recording");
+        assert_eq!(words::save_label(false, model.answering), "Saving\u{2026}", "and the held Save says it is busy");
+        assert!(model.act(Act::Retry(failure.retry), 1).is_empty(), "a second Try Again while the first is out sends nothing");
+        model.reply(Reply::Prompt { result: Err("the drive is busy".to_owned().into()), retry: failure.retry });
+        assert!(model.prompt_failure.is_some() && !model.prompt_busy(), "a failed retry offers Try Again once more");
+        assert_eq!(words::card(&named, None, model.answering).map(|card| card.state), Some("Recording"), "a failed save leaves the session recording, as it is");
+        let waiting = Act::Waiting { session: "s".into(), campaign: "c".into(), discard: false };
+        model.reply(Reply::Waiting { result: Err("the drive is busy".to_owned().into()), session: "s".into(), campaign: "c".into(), discard: false });
+        assert!(!model.offers(&waiting) && model.offers(&Act::Waiting { session: "t".into(), campaign: "c".into(), discard: false }), "a waiting row whose save failed offers Try Again alone; other rows keep Save");
         model.status(Snapshot { revision: 2, ..live(4) });
         assert_eq!(model.prompt_failure, None, "a new session clears the old session’s failure");
         assert!(model.act(Act::Retry(failure.retry), 2).is_empty(), "and its Try again acts on nothing");
@@ -900,7 +928,7 @@ mod tests {
         model.status(Snapshot { size_bytes: Some(900 * mb), revision: 2, ..live(3) });
         assert_eq!(model.held_size, Some(900 * mb));
         model.status(Snapshot { phase: Phase::Saving, size_bytes: None, revision: 3, ..live(3) });
-        assert_eq!(words::card(&Snapshot { name: Some("Spain 1936 (Recording)".into()), ..model.snapshot.clone() }, model.held_size).and_then(|card| card.size), Some(900 * mb));
+        assert_eq!(words::card(&Snapshot { name: Some("Spain 1936 (Recording)".into()), ..model.snapshot.clone() }, model.held_size, None).and_then(|card| card.size), Some(900 * mb));
         model.status(Snapshot { phase: Phase::Saved, saved_bytes: Some(850 * mb), revision: 4, ..live(3) });
         assert_eq!(model.held_size, Some(850 * mb));
     }

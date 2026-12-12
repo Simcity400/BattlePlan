@@ -11,6 +11,7 @@ pub struct OnReader {
     lines: Vec<(BranchId, recording::Line)>,
     main: BranchId,
     facts: std::sync::OnceLock<Result<Arc<Pack>, String>>,
+    pub(crate) scene: std::sync::Mutex<Option<crate::document::SharedScene>>,
 }
 
 struct SliceFacts(recording::FactSlice);
@@ -60,7 +61,7 @@ impl OnReader {
         if !lines.iter().any(|(id, _)| *id == main) {
             return Err(format!("branch {main} is not one of this recording's histories"));
         }
-        Ok(Self { recorded, choices, lines, main, facts: std::sync::OnceLock::new() })
+        Ok(Self { recorded, choices, lines, main, facts: std::sync::OnceLock::new(), scene: std::sync::Mutex::default() })
     }
 
     pub fn recorded(&self) -> &Arc<Recorded> {

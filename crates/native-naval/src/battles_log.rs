@@ -39,8 +39,8 @@ pub fn battle_key(occurrence: &Occurrence) -> Option<NavalBattleKey> {
 pub const KEY_COUNTRY: &str = "country";
 pub const FIXED5: u8 = 5;
 pub const STATUS_ONGOING: &str = "Ongoing";
-pub const STATUS_ATTACKER_WON: &str = "Attacker won";
-pub const STATUS_DEFENDER_WON: &str = "Defender won";
+pub const STATUS_ATTACKER_WON: &str = "Attacker Won";
+pub const STATUS_DEFENDER_WON: &str = "Defender Won";
 pub const STATUS_ENDED: &str = "Ended";
 
 pub const LIVE_LOSSES_BOUND: &str = "Observed losses so far: a lower bound until the battle result is recorded";
@@ -54,7 +54,7 @@ const SUNK_FLAG: i64 = 0x20;
 
 pub static BATTLES_LOG: Descriptor = Descriptor {
     name: "naval.battles-log",
-    version: 1,
+    version: 4,
     title: "Naval battles",
     shape: Shape::Log,
     key: "One occurrence for every live naval combat incarnation or standalone naval battle result witnessed in the stretch, amended as losses and the final result arrive",
@@ -73,7 +73,7 @@ pub static BATTLES_LOG: Descriptor = Descriptor {
         ColumnSpec::new("defender_convoys_sunk", CellKind::Value, "Defender convoys sunk (lower bound while ongoing)").label("Defender Convoys Sunk"),
         ColumnSpec::new("attacker_ic", CellKind::Value, "Attacker IC lost from recorded sunk ship variants (fixed5, lower bound while ongoing)").label("Attacker IC Lost").decimals(FIXED5),
         ColumnSpec::new("defender_ic", CellKind::Value, "Defender IC lost from recorded sunk ship variants (fixed5, lower bound while ongoing)").label("Defender IC Lost").decimals(FIXED5),
-        ColumnSpec::new("result", CellKind::Text, "Battle status: Ongoing, Attacker won, Defender won, or Ended (winner not recorded)").label("Result"),
+        ColumnSpec::new("result", CellKind::Text, "Battle status: Ongoing, Attacker Won, Defender Won, or Ended (winner not recorded)").label("Result"),
         ColumnSpec::new(KEY_COUNTRY, CellKind::Value, "Every participating country's canonical holder slot known when the battle was born: the column a view filters on").indexed(),
         ColumnSpec::new("battle_key", CellKind::Text, "Canonical naval battle key identifying the recorded combat incarnation or standalone result (combat:<combat>:<first_hour> or result:<result_id>)"),
     ],
@@ -574,15 +574,15 @@ impl BattlesFold {
 
     fn resolve_slot(&self, links: &In<'_>, raw: u32) -> Result<u32, String> {
         if !links.complete() {
-            return Err(links.refusal(TableId::CountryLinks));
+            return Err(links.refusal());
         }
         let Some(row_slot) = links.find(u128::from(raw)) else {
-            return Err("A recorded owner has no country link".to_owned());
+            return Err("This owner's country is not known".to_owned());
         };
         links
             .number(self.fields.link_slot, row_slot)
             .and_then(|v| u32::try_from(v).ok())
-            .ok_or_else(|| "A recorded owner has no canonical slot".to_owned())
+            .ok_or_else(|| "This owner's country is not known".to_owned())
     }
 
     fn lookup_ic(&self, combat_ships: &In<'_>, variant_stats: &In<'_>, member_key: u128) -> Option<i64> {
@@ -630,6 +630,10 @@ fn u32_of(table: &In<'_>, col: usize, slot: u32) -> Option<u32> {
 }
 
 impl Stream for BattlesFold {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }
@@ -644,9 +648,9 @@ impl Stream for BattlesFold {
         let results_in = at.input(RESULTS_AT);
         if !battles_in.complete() || !results_in.complete() {
             let why = if !battles_in.complete() {
-                format!("Naval battles are not known at this hour: {}", battles_in.refusal(TableId::NavalBattles))
+                battles_in.refused("Naval battles are")
             } else {
-                format!("Naval results are not known at this hour: {}", results_in.refusal(TableId::NavalResults))
+                results_in.refused("Naval results are")
             };
             self.out.dark(Dark::Blind(Arc::from(why)));
             return;
@@ -780,7 +784,7 @@ impl Stream for BattlesFold {
                 }
                 (ships, convoys, countries, missing, sunk_costs)
             } else {
-                let why = participants_in.refusal(TableId::NavalCombatParticipants);
+                let why = participants_in.refusal();
                 ([None, None], [None, None], [Vec::new(), Vec::new()], [Some(why.clone()), Some(why)], Vec::new())
             };
 
@@ -941,7 +945,7 @@ impl Stream for BattlesFold {
                 }
                 (sides, missing)
             } else {
-                let why = res_countries_in.refusal(TableId::NavalResultCountries);
+                let why = res_countries_in.refusal();
                 ([Vec::new(), Vec::new()], [Some(why.clone()), Some(why)])
             };
 
@@ -1282,7 +1286,7 @@ mod tests {
         assert_eq!(at4.total, 2);
         assert!(matches!(
             &at4.rows[0].occurrence.cells[COL_BATTLE],
-            Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Sea zone 55" && reason.as_str().contains("absent")
+            Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Sea zone 55" && reason.as_str().contains("game content")
         ));
         assert_eq!(at4.rows[0].occurrence.cells[COL_RESULT], known_text(STATUS_ENDED));
 

@@ -247,6 +247,11 @@ impl<K> ColumnMut<'_, K> {
         self
     }
 
+    pub fn inapplicable(mut self, word: &str) -> Self {
+        self.look().inapplicable = Some(Arc::from(word));
+        self
+    }
+
     pub fn absent(self, reason: Reason) -> Self {
         let i = self.col.index();
         self.b.absent[i] = Some(Value::NotRecorded(reason));
@@ -700,9 +705,9 @@ impl TableBuilder {
         self
     }
 
-    pub fn gap(&mut self, first: i32, last: i32, reason: Reason) -> &mut Self {
+    pub fn gap(&mut self, first: i32, last: i32, kind: widget_data::model::Darkness, reason: Reason) -> &mut Self {
         let mut gaps = self.spec.gaps.to_vec();
-        gaps.push(super::model::Gap { first, last, reason });
+        gaps.push(super::model::Gap { first, last, kind, reason });
         self.spec.gaps = gaps.into();
         self
     }
@@ -727,13 +732,13 @@ impl TableBuilder {
         self
     }
 
-    pub fn empty(&mut self, message: &str, detail: Option<&str>) -> &mut Self {
-        self.spec.empty = Some(Empty { message: message.into(), detail: detail.map(Into::into), unavailable: false });
+    pub fn empty(&mut self, message: &str, why: Option<&str>) -> &mut Self {
+        self.spec.empty = Some(Empty { message: message.into(), why: why.map(Into::into), unavailable: false });
         self
     }
 
     pub fn unavailable(&mut self, message: &str) -> &mut Self {
-        self.spec.empty = Some(Empty { message: message.into(), detail: None, unavailable: true });
+        self.spec.empty = Some(Empty { message: message.into(), why: None, unavailable: true });
         self
     }
 
@@ -744,6 +749,11 @@ impl TableBuilder {
 
     pub fn end_note(&mut self, note: &str) -> &mut Self {
         self.spec.end_note = Some(note.into());
+        self
+    }
+
+    pub fn end_why(&mut self, why: &str) -> &mut Self {
+        self.spec.end_why = Some(why.into());
         self
     }
 

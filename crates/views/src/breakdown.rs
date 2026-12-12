@@ -37,11 +37,7 @@ pub fn label_of(form: Form) -> &'static str {
 }
 
 pub fn view_of(form: Form) -> &'static str {
-    match form {
-        Form::Parts => "parts",
-        Form::Ring => "ring",
-        Form::Mosaic => "mosaic",
-    }
+    form.view()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -56,15 +52,16 @@ pub struct Look {
     pub label: &'static str,
     pub unit: Option<&'static str>,
     pub scope: Scope,
+    pub nothing: &'static str,
 }
 
 impl Look {
     pub const fn country(title: &'static str, label: &'static str, choose: &'static str, none: &'static str) -> Self {
-        Self { title, label, unit: None, scope: Scope::Country { choose, none } }
+        Self { title, label, unit: None, scope: Scope::Country { choose, none }, nothing: NOTHING }
     }
 
     pub const fn world(title: &'static str, label: &'static str, missing: &'static str) -> Self {
-        Self { title, label, unit: None, scope: Scope::Owner { owner: "world", missing } }
+        Self { title, label, unit: None, scope: Scope::Owner { owner: "world", missing }, nothing: NOTHING }
     }
 
     pub const fn unit(mut self, unit: &'static str) -> Self {
@@ -74,6 +71,11 @@ impl Look {
 
     pub const fn label(mut self, label: &'static str) -> Self {
         self.label = label;
+        self
+    }
+
+    pub const fn nothing(mut self, nothing: &'static str) -> Self {
+        self.nothing = nothing;
         self
     }
 }
@@ -130,12 +132,13 @@ pub struct Parts {
     pub since: Option<(String, String)>,
     pub count_label: Option<(&'static str, Option<&'static str>)>,
     pub empty: Option<String>,
+    pub why: Option<String>,
     pub holds: Vec<widget_data::OptionHold>,
 }
 
 impl Parts {
     pub fn new(format: Format, whole: Value) -> Self {
-        Self { format, whole, whole_row: None, unsplit: None, parts: Vec::new(), details: Vec::new(), since: None, count_label: None, empty: None, holds: Vec::new() }
+        Self { format, whole, whole_row: None, unsplit: None, parts: Vec::new(), details: Vec::new(), since: None, count_label: None, empty: None, why: None, holds: Vec::new() }
     }
 
     pub fn unrecorded(format: Format, why: &str) -> Self {
@@ -214,22 +217,22 @@ fn collect(t: &Table, cols: &Columns, fallback: &str, by_parent: &HashMap<String
     out
 }
 
-pub fn read(look: &Look, options: &Options, state: &State) -> Result<Parts, String> {
+pub fn read(look: &Look, options: &Options, state: &State) -> Result<Parts, crate::Blocked> {
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or(NOT_PARTS);
-    let (owner, part, parent, name, value, composition) = (column(OWNER.key)?, column(PART.key)?, column(PARENT.key)?, column(NAME.key)?, column(VALUE)?, column(dataset::COMPOSITION.key)?);
+    let (owner, part, parent, name, value, composition) = (column(OWNER.key).map_err(crate::not_recorded)?, column(PART.key).map_err(crate::not_recorded)?, column(PARENT.key).map_err(crate::not_recorded)?, column(NAME.key).map_err(crate::not_recorded)?, column(VALUE).map_err(crate::not_recorded)?, column(dataset::COMPOSITION.key).map_err(crate::not_recorded)?);
     let cols = Columns { name, value, composition, paint: t.column(PAINT.key), art: t.column(ART.key) };
     let (rows, whole_missing, fallback): (Vec<usize>, &str, &str) = match look.scope {
-        Scope::Country { choose, none } => {
-            let tag = options.country(COUNTRY.name).ok_or(choose)?;
+        Scope::Country { none, .. } => {
+            let tag = options.country(COUNTRY.name).ok_or_else(crate::common::choose_country)?;
             let rows: Vec<usize> = (0..t.len()).filter(|&i| text(t, i, owner).is_some_and(|o| tag_of(o) == tag)).collect();
             let mut owners: Vec<&str> = rows.iter().filter_map(|&i| text(t, i, owner)).collect();
             owners.sort_unstable();
             owners.dedup();
             match owners.as_slice() {
-                [] => return Err(format!("{none} {tag} at this hour")),
+                [] => return Err(crate::not_recorded(format!("{none} {tag} at this hour"))),
                 [_] => {}
-                many => return Err(format!("{tag} is held by {} at this hour; choose one of them", many.join(" and "))),
+                _ => return Err(crate::common::shared_tag()),
             }
             (rows, NO_WHOLE, none)
         }
@@ -312,7 +315,7 @@ pub struct Setup<'a> {
     pub hierarchy: &'a str,
 }
 
-pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, hour: i32) -> Result<Valid<BreakdownModel>, crate::Blocked> {
     let mut b = BreakdownBuilder::new(hour, shape.form, look.label, parts.format);
     b.title(look.title).basis(shape.basis).hierarchy(shape.hierarchy).labels(options.toggle_or(LABELS, true));
     b.placed(crate::chart::legend_at(options)).hidden(&crate::chart::hidden(options));
@@ -328,12 +331,23 @@ pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, ho
     if let Some((date, why)) = &parts.since {
         b.since(date, why);
     }
-    if let Some(e) = &parts.empty {
-        b.empty(e);
+    match (&parts.empty, &parts.why) {
+        (Some(e), Some(why)) => {
+            b.empty_because(e, why);
+        }
+        (Some(e), None) => {
+            b.empty(e);
+        }
+        _ => {}
     }
-    let zero = parts.whole.measured().is_some_and(|f| f.is_zero());
+    let zero = parts.whole.is_nothing();
     if zero && parts.parts.is_empty() && parts.empty.is_none() {
-        b.empty(parts.unsplit.as_deref().unwrap_or(NOTHING));
+        let said = widget_data::body::nothing(look.nothing, [&parts.whole]);
+        let said = match (&parts.why, said.why()) {
+            (Some(why), None) => widget_data::body::Empty::because(said.label(), why),
+            _ => said,
+        };
+        b.empty_state(said);
     }
     let unsplit = parts.unsplit.filter(|_| parts.parts.is_empty() && parts.whole.measured().is_some() && !zero);
     b.whole(parts.whole);
@@ -349,7 +363,7 @@ pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, ho
     for top in parts.parts {
         emit(&mut b, None, top);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }
 
 pub fn decimals(options: &Options, spec: &OptionSpec) -> Format {

@@ -17,7 +17,7 @@ pub const SHOW_ALL: OptionSpec = OptionSpec { name: "all", label: "Show All Equi
 const OPTIONS: &[OptionSpec] = &[COUNTRY, SHOW_ALL];
 const READS: &[Read] = &[Read { dataset: &DESIGNS, params: &[] }];
 const CHOOSE: &str = "Choose a country to see its designs.";
-const MISSING: &str = "The dataset holds no equipment design readings";
+const MISSING: &str = "Equipment designs were not recorded";
 const ABSENT: &str = "The recording holds no reading for this design at this hour.";
 const HEADING: &str = "A production category heading";
 const OBSOLETE: &str = "Obsolete";
@@ -32,14 +32,14 @@ struct Row {
     editable: bool,
 }
 
-fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let filtered = filter_country_rows(state, tag)?;
     let t = &filtered.table;
     let column = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
-    let (name, art, equipment, state_col, customisable) = (column(DESIGN_NAME.key)?, column(DESIGN_ART.key)?, column(EQUIPMENT.key)?, column(STATE.key)?, column(CUSTOMISABLE.key)?);
-    let (category, category_art, category_key) = (column(CATEGORY.key)?, column(CATEGORY_ART.key)?, column(CATEGORY_KEY.key)?);
-    let (cost, reliability, speed) = (column(COST.key)?, column(RELIABILITY.key)?, column(SPEED.key)?);
+    let (name, art, equipment, state_col, customisable) = (column(DESIGN_NAME.key).map_err(views::not_recorded)?, column(DESIGN_ART.key).map_err(views::not_recorded)?, column(EQUIPMENT.key).map_err(views::not_recorded)?, column(STATE.key).map_err(views::not_recorded)?, column(CUSTOMISABLE.key).map_err(views::not_recorded)?);
+    let (category, category_art, category_key) = (column(CATEGORY.key).map_err(views::not_recorded)?, column(CATEGORY_ART.key).map_err(views::not_recorded)?, column(CATEGORY_KEY.key).map_err(views::not_recorded)?);
+    let (cost, reliability, speed) = (column(COST.key).map_err(views::not_recorded)?, column(RELIABILITY.key).map_err(views::not_recorded)?, column(SPEED.key).map_err(views::not_recorded)?);
     let absent = reason(ABSENT);
     let value = |row: usize, at: usize| t.cell(row, at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
     let text = |row: usize, at: usize| match t.cell(row, at) {
@@ -49,7 +49,7 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
     let format = |at: usize| t.columns()[at].format.clone();
     let mut b = TableBuilder::new(hour);
     b.noun("Design", "Designs");
-    let (mio, mio_art) = (column(MIO.key)?, column(MIO_ART.key)?);
+    let (mio, mio_art) = (column(MIO.key).map_err(views::not_recorded)?, column(MIO_ART.key).map_err(views::not_recorded)?);
     let who = b.who("item", "Design").pinned().id();
     let company = b.mark(MIO.key, MIO.label).id();
     let cost_col = b.figure(COST.key, COST.label, format(cost)).unit("IC").priority(1).absent(absent.clone()).id();
@@ -145,7 +145,7 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
             }
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 fn known(text: &str) -> TextValue {

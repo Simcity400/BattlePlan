@@ -50,17 +50,24 @@ fn who_of(slot: &Result<u32, String>, labels: &Labels) -> Who {
     }
 }
 
-fn score_note(score: &Value, lower: &Value, upper: &Value) -> Option<TextValue> {
-    let fmt = Format::Number(NumberFormat::new(1));
-    let opts = FormatOptions::default();
-    if score.measured().is_some() && lower.measured().is_some() && upper.measured().is_some() {
-        let s = format_value(score, &fmt, &opts).ok()?.drawn;
-        let l = format_value(lower, &fmt, &opts).ok()?.drawn;
-        let u = format_value(upper, &fmt, &opts).ok()?.drawn;
-        let text = format!("{s} ({l}\u{2013}{u})");
-        return Text::new(text.as_str()).ok().map(TextValue::Known);
+const BOUNDS_LABEL: &str = "Level Bounds";
+
+fn score_text(value: &Value) -> Option<String> {
+    format_value(value, &Format::Number(NumberFormat::new(1)), &FormatOptions::default()).ok().map(|f| f.drawn)
+}
+
+fn score_note(score: &Value) -> Option<TextValue> {
+    match score.measured() {
+        Some(_) => Text::new(score_text(score)?.as_str()).ok().map(TextValue::Known),
+        None => score.reason().cloned().map(TextValue::NotRecorded),
     }
-    score.reason().cloned().map(TextValue::NotRecorded)
+}
+
+fn bounds(lower: &Value, upper: &Value) -> Option<TextValue> {
+    lower.measured()?;
+    upper.measured()?;
+    let text = format!("{}\u{2013}{}", score_text(lower)?, score_text(upper)?);
+    Text::new(text.as_str()).ok().map(TextValue::Known)
 }
 
 fn closeness(progress: &Value) -> Option<Fixed> {
@@ -78,22 +85,23 @@ struct MeterRow {
     tier: TextValue,
     progress: Value,
     note: Option<TextValue>,
+    bounds: Option<TextValue>,
     closeness: Option<Fixed>,
     sort_name: String,
 }
 
-pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, String> {
+pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("diplomacy.autonomy-levels is missing column {name}"));
-    let subject_col = col(COL_SUBJECT_SLOT)?;
-    let overlord_col = col(COL_OVERLORD_SLOT)?;
-    let tier_col = col(COL_TIER)?;
-    let score_col = col(COL_SCORE)?;
-    let lower_col = col(COL_LOWER)?;
-    let upper_col = col(COL_UPPER)?;
-    let progress_col = col(COL_PROGRESS)?;
+    let subject_col = col(COL_SUBJECT_SLOT).map_err(views::not_recorded)?;
+    let overlord_col = col(COL_OVERLORD_SLOT).map_err(views::not_recorded)?;
+    let tier_col = col(COL_TIER).map_err(views::not_recorded)?;
+    let score_col = col(COL_SCORE).map_err(views::not_recorded)?;
+    let lower_col = col(COL_LOWER).map_err(views::not_recorded)?;
+    let upper_col = col(COL_UPPER).map_err(views::not_recorded)?;
+    let progress_col = col(COL_PROGRESS).map_err(views::not_recorded)?;
 
     let labels = Labels::of(beside);
     let chosen = options.countries(COUNTRIES.name);
@@ -120,9 +128,10 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         let lower = state.table.cell(row_idx, lower_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NO_AUTONOMY_ROW)));
         let upper = state.table.cell(row_idx, upper_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NO_AUTONOMY_ROW)));
         let progress = state.table.cell(row_idx, progress_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NO_AUTONOMY_ROW)));
-        let note = score_note(&score, &lower, &upper);
+        let note = score_note(&score);
+        let bounds = bounds(&lower, &upper);
         let closeness = closeness(&progress);
-        rows.push(MeterRow { key: row.key.as_str().to_owned(), overlord, subject, tier, progress, note, closeness, sort_name });
+        rows.push(MeterRow { key: row.key.as_str().to_owned(), overlord, subject, tier, progress, note, bounds, closeness, sort_name });
     }
 
     rows.sort_by(|a, b| {
@@ -134,19 +143,22 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
             .then_with(|| a.key.cmp(&b.key))
     });
 
-    let mut b = MeterBuilder::new(hour, "Within Level", Format::RecordedPercent);
+    let mut b = MeterBuilder::new(hour, "Within Level", Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS));
     b.max_label("Level ceiling").note_label("Score").ends();
     let count_text = rows.len().to_string();
     b.section(SECTION_KEY, TextValue::Known(Text::new(SECTION_TITLE).expect("fixed section title"))).count(TextValue::Known(Text::new(count_text.as_str()).expect("non-empty count")));
 
     let max = Value::known(Fixed::integer(100));
     for row in rows {
-        let meter = b.pair(&row.key, row.overlord, row.subject, row.progress, max.clone()).sub(row.tier);
+        let mut meter = b.pair(&row.key, row.overlord, row.subject, row.progress, max.clone()).sub(row.tier);
         if let Some(note) = row.note {
-            meter.note(note);
+            meter = meter.note(note);
+        }
+        if let Some(bounds) = row.bounds {
+            meter.fact(BOUNDS_LABEL, bounds);
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static METERS: View = View {
@@ -281,6 +293,6 @@ mod tests {
         assert_eq!(empty_model.rows.len(), 1, "section heading with zero subjects");
 
         let refused = State::with_missing(Table::default(), "Subjects not recorded at this hour");
-        assert!(project(&all_options, &refused, &Population::default(), &beside, 100).unwrap_err().contains("Subjects not recorded"));
+        assert!(project(&all_options, &refused, &Population::default(), &beside, 100).unwrap_err().to_string().contains("Subjects not recorded"));
     }
 }

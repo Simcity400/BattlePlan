@@ -473,13 +473,16 @@ pub(super) fn fog_changes(
 }
 
 pub(super) struct CityBank {
-    values: std::sync::Weak<Vec<bool>>,
+    values: std::sync::Weak<viewer_gpu::province_map::BitMask>,
     width: u32,
     height: u32,
 }
 impl CityBank {
-    pub(super) fn new(city: &CityTerrain<'_>, values: &Arc<Vec<bool>>) -> io::Result<Self> {
-        if !std::ptr::eq(city.spawn_city, values.as_slice()) {
+    pub(super) fn new(
+        city: &CityTerrain<'_>,
+        values: &Arc<viewer_gpu::province_map::BitMask>,
+    ) -> io::Result<Self> {
+        if !std::ptr::eq(city.spawn_city, Arc::as_ptr(values)) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "city terrain does not belong to its immutable bank",

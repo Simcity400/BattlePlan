@@ -5,7 +5,7 @@ use app_capture::capture::{ReadbackSlot, RenderTarget};
 use app_state::map::{Camera, Kept, ViewerOptions};
 use scene_marks::{Fades, Rect, Scene};
 use scene_render::{GlassTier, Placement, Renderer, RendererOptions, WidgetId};
-use scene_style::{ColourRole, FamilyStyles, Scale, Tokens};
+use scene_style::{FamilyStyles, Scale, Tokens};
 use scene_text::TextSystem;
 use video_export::readiness::{Missing, Readiness, Waiting};
 use video_export::schedule::frame_plan::{Absence, PlacementKey, PlannedFrame};
@@ -214,7 +214,7 @@ impl Map {
         }
         let [width, height] = run.recipe.size;
         let area = region.map_or(embed::Area { x: 0, y: 0, width, height }, |region| embed::Area { x: region.x0 as u32, y: region.y0 as u32, width: region.width() as u32, height: region.height() as u32 });
-        let view = embed::View { area, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false, apart: true, reveal: 0.0 };
+        let view = embed::View { area, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false, apart: true, reveal: 0.0, text: 1.0 };
         let device = run.device;
         let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::shell::unstarted(&error))?;
         card.set_backdrop(crate::style::backdrop(&tokens, inputs.backdrop.clone()));
@@ -300,7 +300,7 @@ impl Map {
     pub(super) fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>, stamp: Option<&mut Stamp>, widgets: Option<&mut super::Page>) -> Result<(), String> {
         let texture = self.target.texture().clone();
         let target = DrawTarget { texture: &texture, layout: self.layout, frame: key };
-        let canvas_clear = Some(self.tokens.colour(ColourRole::SurfaceCanvas));
+        let canvas_clear = Some(scene_controls::paint::canvas(&self.tokens));
         let clip = self.region.map(|region| PixelClip { x: region.x0 as u32, y: region.y0 as u32, width: region.width() as u32, height: region.height() as u32 });
         let mut passes = DrawPasses { canvas_clear, renderers: Vec::new(), layers: Vec::new() };
         match self.shown {

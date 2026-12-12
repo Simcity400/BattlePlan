@@ -9,7 +9,7 @@ use dataset::log::{Amendment, Birth, Child, IndexAdd, LogOut};
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::tenures::{Tenures, unique};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Scripted, Shape, Stream, StreamDataset};
 use game_model::decisions::{self, CostAccumulator, CostReading, CurrencyCost, Lifecycle};
 use game_model::factions as faction_rules;
 use game_model::guarantees;
@@ -27,6 +27,7 @@ use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 use crate::feed_logs::{self, APPEARANCE_FIELDS, DecodedHistory, HISTORY_FIELDS, HistoryReader, LookTracker, NO_DESCRIPTION, NO_TOKEN, PARTY_FIELDS};
+use crate::occurrence::{self, Naming};
 
 pub mod code {
     pub const WAR_DECLARED: u8 = 0;
@@ -71,14 +72,14 @@ pub const NO_PRESENTATION: &str = "The window's content was not recorded";
 pub const DATED_FROM_READ: &str = "Dated at the read that saw it; the recording dates its start separately";
 pub const GUARANTEE_TAGS_DIFFERED: &str = "Dated at the read that saw it because both countries did not hold the same tags at the recorded start";
 
-const FACTION_NO_ROW: &str = "Factions holds no row for this faction at this hour, so it is shown by its id";
-const NO_LINK: &str = "Country link was not recorded at this hour";
-const NO_COUNTRY: &str = "Country was not recorded in the countries table at this hour";
+const FACTION_NO_ROW: &str = "This faction's name was not recorded at this hour, so it is shown by number";
+const NO_LINK: &str = "This country was not recorded at this hour";
+const NO_COUNTRY: &str = "This country was not recorded at this hour";
 
 const PROJECTS_TABLE: u32 = TableId::Projects.index() as u32;
 const HISTORY_TABLE: u32 = TableId::ProjectHistory.index() as u32;
 
-const FEED_FIELDS: [&str; 30] = [
+const FEED_FIELDS: [&str; 33] = [
     "hour",
     "read_hour",
     "kind",
@@ -109,6 +110,9 @@ const FEED_FIELDS: [&str; 30] = [
     "refusals",
     "failure",
     "presentation",
+    "window",
+    "scopes",
+    "numeric_target",
 ];
 const STRIKE_FIELDS: [&str; 12] = [
     "hour",
@@ -175,7 +179,7 @@ const INPUTS: [Input; 18] = [
 
 pub static FEED_LOG: Descriptor = Descriptor {
     name: "politics.feed",
-    version: 1,
+    version: 11,
     title: "Event feed",
     shape: Shape::Log,
     key: "One occurrence for every dated event the recording holds or derives of the kinds the feed lists: native war, peace, annexation, release, state and guarantee events, country or news events fired, options chosen, decisions, event windows, nuclear strikes, war starts, capitulations, inferred peace (amended when a late native peace arrives), faction joins and departures, subject relations and finished special projects; its child rows are the event's recorded details",
@@ -440,6 +444,7 @@ fn dating(read: i32, dated: Option<i32>, at_read: &[Option<&str>; 2], at_start: 
 
 struct Context<'f> {
     names: &'f Names,
+    scripted: &'f Scripted,
     definitions: &'f Definitions,
     tenures: &'f Tenures,
 }
@@ -485,19 +490,19 @@ impl Context<'_> {
             return Some((TextValue::decode(&mut Reader::new(bytes)).ok()?, Cell::Empty));
         }
         let (names, definitions) = (self.names, self.definitions);
-        Some(match key.list() {
+        let (list, fired) = match key.list() {
+            [NameKey::Code(words::EVENT | words::DECISION | words::OPTION | words::DESCRIPTION | words::CATEGORY), _, fired] | [NameKey::Code(words::DESCRIPTION), _, fired, _] => (&key.list()[..2], occurrence::fired_ref(fired)?),
+            [NameKey::Code(words::NOT_OFFERED), _, _, _, fired] => (&key.list()[..4], occurrence::fired_ref(fired)?),
+            other => (other, None),
+        };
+        let naming = Naming::fired(names, self.scripted, fired);
+        Some(match list {
             [NameKey::Code(words::NO_ITEM)] => (TextValue::NotApplicable(reason(NO_ITEM)), Cell::Empty),
             [NameKey::Code(words::EVENT), token] => match optional_of(token)? {
-                Some(token) => {
-                    let resolved = feed_logs::resolve_event(definitions, names, token);
-                    (resolved.title, resolved.art)
-                }
+                Some(token) => feed_logs::resolve_event_title_art(definitions, naming, token),
                 None => (TextValue::NotRecorded(reason(NO_TOKEN)), Cell::Empty),
             },
-            [NameKey::Code(words::DECISION), decision] => {
-                let (name, _, art) = feed_logs::decision_cells(definitions, names, decision)?;
-                (name, art)
-            }
+            [NameKey::Code(words::DECISION), decision] => feed_logs::decision_name_and_art(definitions, naming, decision)?,
             [NameKey::Code(words::WINDOW), title, picture] => {
                 let (title, _) = self.words(title)?;
                 let art = match optional_of(picture)? {
@@ -514,24 +519,21 @@ impl Context<'_> {
                 (localised.map_or_else(|| names.text(token), |localised| words(&localised)), Cell::Empty)
             }
             [NameKey::Code(words::STATE), NameKey::Id(state)] => (dataset::definitions::state_template_name(u32::try_from(*state).ok()?, names, definitions), Cell::Empty),
-            [NameKey::Code(words::CATEGORY), NameKey::Spelling(token)] => match feed_logs::decision_category(definitions, names, token) {
+            [NameKey::Code(words::CATEGORY), NameKey::Spelling(token)] => match feed_logs::decision_category(definitions, naming, token) {
                 Cell::Text(text) => (text, Cell::Empty),
                 _ => return None,
             },
-            [NameKey::Code(words::OPTION), option] => match feed_logs::option_cell(definitions, names, option)? {
+            [NameKey::Code(words::OPTION), option] => match feed_logs::option_cell(definitions, naming, option)? {
                 Cell::Text(text) => (text, Cell::Empty),
                 _ => return None,
             },
             [NameKey::Code(words::DESCRIPTION), NameKey::Spelling(token)] => {
-                (feed_logs::resolve_event(definitions, names, token).description.unwrap_or_else(|| TextValue::NotApplicable(reason(NO_DESCRIPTION))), Cell::Empty)
+                let window = key.list().get(3).unwrap_or(&feed_logs::WINDOW_UNSEEN);
+                let description = feed_logs::resolve_event_description(definitions, naming, token).unwrap_or_else(|| TextValue::NotApplicable(reason(NO_DESCRIPTION)));
+                (feed_logs::described(definitions, Some(token), description, window), Cell::Empty)
             }
             [NameKey::Code(words::NOT_OFFERED), NameKey::Spelling(token), NameKey::Id(ordinal), NameKey::Id(count)] => {
-                let shown = match feed_logs::resolve_event(definitions, names, token).options {
-                    Ok(authored) if authored.len() as u64 == *count => authored.into_iter().nth(usize::try_from(*ordinal).ok()?)?,
-                    Ok(authored) => TextValue::NotRecorded(reason(&format!("The recording's content gives this event {} options where its window was built with {count}", authored.len()))),
-                    Err(why) => TextValue::NotRecorded(reason(&why)),
-                };
-                (shown, Cell::Empty)
+                (feed_logs::resolve_event_option_at(definitions, naming, token, *ordinal, *count)?, Cell::Empty)
             }
             [NameKey::Code(words::PROVINCE), NameKey::Id(province), state, tag] => (self.province(u32::try_from(*province).ok()?, slot_of(state)?, tag)?, Cell::Empty),
             [NameKey::Code(words::GUARANTEE), rest @ ..] => (self.guaranteed(rest)?.1, Cell::Empty),
@@ -543,7 +545,7 @@ impl Context<'_> {
 pub fn hidden(facts: &Facts, key: &NameKey) -> bool {
     match key.list() {
         [_, said] => match said.list() {
-            [NameKey::Code(words::EVENT), token] => optional_of(token).flatten().is_some_and(|token| feed_logs::event_hidden(&facts.definitions, token)),
+            [NameKey::Code(words::EVENT), token, ..] => optional_of(token).flatten().is_some_and(|token| feed_logs::event_hidden(&facts.definitions, token)),
             _ => false,
         },
         _ => false,
@@ -552,9 +554,19 @@ pub fn hidden(facts: &Facts, key: &NameKey) -> bool {
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let [date, said] = key?.list() else { return None };
-    let context = Context { names: &facts.names, definitions: &facts.definitions, tenures: &facts.tenures };
+    let context = Context { names: &facts.names, scripted: &facts.scripted, definitions: &facts.definitions, tenures: &facts.tenures };
     let (text, art) = context.words(said)?;
     Some(Named::Cells(vec![Cell::Int(i64::from(context.date(date)?)), Cell::Text(text), art]))
+}
+
+pub fn named_shallow(facts: &Facts, cells: &[Cell], key: Option<&NameKey>) -> Option<Vec<Cell>> {
+    let is_news = matches!(cells.get(column::KIND), Some(Cell::Text(text)) if text.text().map(Text::as_str) == Some("News event"));
+    if is_news {
+        return None;
+    }
+    let [date, _] = key?.list() else { return None };
+    let context = Context { names: &facts.names, scripted: &facts.scripted, definitions: &facts.definitions, tenures: &facts.tenures };
+    Some(vec![Cell::Int(i64::from(context.date(date)?)), Cell::Empty, Cell::Empty])
 }
 
 pub const CHILD_NAMED: &[&str] = &["event"];
@@ -564,7 +576,7 @@ pub fn child_columns(_: &NameKey) -> Option<&'static [&'static str]> {
 }
 
 pub fn child_named(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
-    let context = Context { names: &facts.names, definitions: &facts.definitions, tenures: &facts.tenures };
+    let context = Context { names: &facts.names, scripted: &facts.scripted, definitions: &facts.definitions, tenures: &facts.tenures };
     Some(vec![Cell::Text(context.words(key)?.0)])
 }
 
@@ -917,6 +929,9 @@ struct FeedFields {
     refusals: usize,
     failure: usize,
     presentation: usize,
+    window: usize,
+    scopes: usize,
+    numeric_target: usize,
 }
 
 impl FeedFields {
@@ -953,6 +968,9 @@ impl FeedFields {
             refusals: f("refusals"),
             failure: f("failure"),
             presentation: f("presentation"),
+            window: f("window"),
+            scopes: f("scopes"),
+            numeric_target: f("numeric_target"),
         }
     }
 }
@@ -1045,6 +1063,7 @@ impl DerivedFields {
 pub struct Feed {
     out: LogOut,
     names: Arc<Names>,
+    scripted: Arc<Scripted>,
     definitions: Arc<Definitions>,
     show_hidden: bool,
     tenures: Arc<Tenures>,
@@ -1148,6 +1167,7 @@ impl Feed {
         Self {
             out: LogOut::new(&FEED_LOG),
             names: Arc::clone(&facts.names),
+            scripted: Arc::clone(&facts.scripted),
             definitions: Arc::clone(&facts.definitions),
             show_hidden: facts.show_hidden,
             tenures: Arc::clone(&facts.tenures),
@@ -1194,7 +1214,7 @@ impl Feed {
     }
 
     fn context(&self) -> Context<'_> {
-        Context { names: &self.names, definitions: &self.definitions, tenures: &self.tenures }
+        Context { names: &self.names, scripted: &self.scripted, definitions: &self.definitions, tenures: &self.tenures }
     }
 
     fn within(&self, hour: i32, now: i32) -> bool {
@@ -1404,10 +1424,10 @@ impl Feed {
         match id {
             Some(id) => match self.holding.slots_of_id(id).find(|&slot| self.holding.held(slot)) {
                 Some(slot) => Party::Held(slot),
-                None => Party::Unheld(format!("No country held the recorded country {id} at this hour")),
+                None => Party::Unheld("This country was not held at this hour".to_owned()),
             },
             None => match slot.and_then(|slot| u32::try_from(slot).ok()) {
-                Some(slot) => Party::Unheld(format!("No country held slot {slot} at this hour")),
+                Some(_) => Party::Unheld("This country was not held at this hour".to_owned()),
                 None => Party::Unheld(none.to_owned()),
             },
         }
@@ -1416,7 +1436,7 @@ impl Feed {
     fn country(&self, country: Option<std::io::Result<EventFeedCountry>>, role: &str) -> Party {
         match country {
             None => Party::Unheld(format!("The {role} was not recorded")),
-            Some(Err(error)) => Party::Unheld(format!("The {role} does not decode: {error}")),
+            Some(Err(_)) => Party::Unheld(format!("The {role} could not be read from the recording")),
             Some(Ok(country)) if country.id == 0 => Party::Unheld(format!("The recording names no {role}")),
             Some(Ok(country)) => self.party(None, Some(i64::from(country.id)), role),
         }
@@ -1439,11 +1459,11 @@ impl Feed {
 
     fn project_name(&self, tokens: &In<'_>, definition: Option<u32>, owner_slot: Option<u32>, at_hour: i32) -> NameKey {
         let Some(def_id) = definition else {
-            return kept(&TextValue::NotRecorded(reason("The completed project's definition was not recorded at its completion read")));
+            return kept(&TextValue::NotRecorded(reason("This project's kind was not recorded when it was completed")));
         };
         let token = match self.lexicon.spelling(tokens, def_id) {
             Ok(Some(token)) => token,
-            Ok(None) => return kept(&TextValue::NotRecorded(reason(&format!("Project definition {def_id} is not recorded in LexicalTokens")))),
+            Ok(None) => return kept(&TextValue::NotRecorded(reason("This project's name was not recorded"))),
             Err(why) => return kept(&TextValue::NotRecorded(reason(&why))),
         };
         let owner_tag = owner_slot.and_then(|slot| self.holders.unique(slot, at_hour).or_else(|| self.held_tag(slot)));
@@ -1570,6 +1590,7 @@ impl Feed {
         parties_in: &In<'_>,
         history: &In<'_>,
         history_cache: &mut Option<Result<DecodedHistory, &'static str>>,
+        presented: &HashMap<u32, EventPresentation>,
     ) -> Occurrence {
         let f = &self.feed;
         let n = |column: usize| events.number(column, at);
@@ -1580,15 +1601,18 @@ impl Feed {
         let actor_id = n(f.actor_id).and_then(|id| u32::try_from(id).ok()).filter(|&id| id != 0);
         let mut details = Vec::new();
         let (event, parties) = if decision {
-            let aimed = match n(f.country_target).filter(|&id| id != 0) {
+            let country_target = n(f.country_target).filter(|&id| id != 0);
+            let title_target = country_target.map(|id| self.party(None, Some(id), "The recording names no target country").slot());
+            let aimed = match country_target {
                 Some(id) => self.party(None, Some(id), "The recording names no target country"),
                 None => target,
             };
             let aimed = if aimed.slot().is_some() && aimed == actor { Party::Nobody } else { aimed };
             let look = token.as_ref().map(|_| self.look.decision_look(&self.holding, appearance, parties_in, actor.slot(), actor_id));
-            let event = code(words::DECISION, [feed_logs::decision_key(token.as_deref(), look.as_ref())]);
+            let scope = feed_logs::decision_scope(&self.definitions, token.as_deref(), actor.slot(), title_target, n(f.numeric_target));
+            let event = code(words::DECISION, [feed_logs::decision_key(token.as_deref(), look.as_ref()), occurrence::decision_key(date, scope)]);
             if let Some(token) = &token {
-                details.push(Detail::named(date, "Decision category", code(words::CATEGORY, [spelling(token)])));
+                details.push(Detail::named(date, "Decision category", code(words::CATEGORY, [spelling(token), occurrence::country_key(date, actor.slot())])));
             }
             if matches!(kind, code::DECISION_SELECTED | code::MISSION_ACTIVATED)
                 && let Some(days) = n(f.days).filter(|&days| days > 0)
@@ -1629,14 +1653,18 @@ impl Feed {
             }
             (event, [actor, aimed])
         } else if kind == code::EVENT_OPTION {
-            details.push(Detail::named(date, "Chosen option", code(words::OPTION, [feed_logs::option_key(token.as_deref(), n(f.option))])));
-            (code(words::EVENT, [optional(token.as_deref())]), [actor, Party::Nobody])
+            let fired = occurrence::event_key(date, occurrence::scopes(events, f.scopes, at).as_deref(), &self.holding);
+            details.push(Detail::named(date, "Chosen option", code(words::OPTION, [feed_logs::option_key(token.as_deref(), n(f.option)), fired.clone()])));
+            (code(words::EVENT, [optional(token.as_deref()), fired]), [target, Party::Nobody])
         } else {
+            let fired = occurrence::event_key(date, occurrence::scopes(events, f.scopes, at).as_deref(), &self.holding);
             if let Some(token) = &token {
-                details.push(Detail::named(date, "Description", code(words::DESCRIPTION, [spelling(token)])));
+                let shown = n(f.instance).and_then(|instance| u32::try_from(instance).ok()).and_then(|instance| presented.get(&instance)).and_then(|shown| feed_logs::window_shown(shown, Some(token)));
+                let window = shown.unwrap_or_else(|| feed_logs::window_decided(n(f.window).and_then(|verdict| u32::try_from(verdict).ok())));
+                details.push(Detail::named(date, "Description", code(words::DESCRIPTION, [spelling(token), fired.clone(), window])));
             }
             let receiver = if target == Party::Nobody { actor } else { target };
-            (code(words::EVENT, [optional(token.as_deref())]), [receiver, Party::Nobody])
+            (code(words::EVENT, [optional(token.as_deref()), fired]), [receiver, Party::Nobody])
         };
         let involved = involved(parties.iter().map(Party::slot));
         Occurrence { details, ..Occurrence::new(date, label(kind).unwrap_or("Recorded event"), category(kind), event, parties, involved) }
@@ -1649,7 +1677,7 @@ impl Feed {
         let mut details = Vec::new();
         let event = match events.opaque::<Option<EventPresentation>>(f.presentation, at) {
             None | Some(Ok(None)) => kept(&TextValue::NotRecorded(reason(NO_PRESENTATION))),
-            Some(Err(error)) => kept(&TextValue::NotRecorded(reason(&format!("The window's content does not decode: {error}")))),
+            Some(Err(_)) => kept(&TextValue::NotRecorded(reason("This event window could not be read from the recording"))),
             Some(Ok(Some(shown))) => {
                 details.push(Detail::text(
                     date,
@@ -1684,7 +1712,7 @@ impl Feed {
                         }
                         if let Some(token) = token.as_deref() {
                             for ordinal in (0..shown.option_count).filter(|&ordinal| !options.iter().any(|shown| shown.ordinal == Some(ordinal))) {
-                                details.push(Detail::named(date, "Option not offered", code(words::NOT_OFFERED, [spelling(token), NameKey::Id(u64::from(ordinal)), NameKey::Id(u64::from(shown.option_count))])));
+                                details.push(Detail::named(date, "Option not offered", code(words::NOT_OFFERED, [spelling(token), NameKey::Id(u64::from(ordinal)), NameKey::Id(u64::from(shown.option_count)), occurrence::unscoped_key(date)])));
                             }
                         }
                     }
@@ -1692,7 +1720,7 @@ impl Feed {
                 }
                 let title = match (&shown.title, &token) {
                     (Recorded::Value(title), _) if utf8(title).is_some() => kept(&words(utf8(title).unwrap_or_default())),
-                    (_, Some(token)) => code(words::EVENT, [optional(Some(token))]),
+                    (_, Some(token)) => code(words::EVENT, [optional(Some(token)), occurrence::unscoped_key(date)]),
                     _ => kept(&TextValue::NotRecorded(reason("The window's title was not recorded"))),
                 };
                 let picture = match &shown.picture {
@@ -1708,10 +1736,10 @@ impl Feed {
 
     fn weapon(&self, tokens: &In<'_>, nuke_type: Option<i64>) -> NameKey {
         let Some(ordinal) = nuke_type.and_then(|ordinal| u32::try_from(ordinal).ok()) else { return kept(&TextValue::NotRecorded(reason("The strike's nuclear type was not recorded"))) };
-        let Some(token) = game_model::nukes::type_token(ordinal) else { return kept(&TextValue::NotRecorded(reason(&format!("Nuclear type {ordinal} is not one the game names")))) };
+        let Some(token) = game_model::nukes::type_token(ordinal) else { return kept(&TextValue::NotRecorded(reason("This nuclear weapon is not one the game names"))) };
         match self.lexicon.spelling(tokens, token) {
             Ok(Some(spelled)) => code(words::WEAPON, [spelling(spelled)]),
-            Ok(None) => kept(&TextValue::NotRecorded(reason(&format!("Nuclear type {ordinal}'s token has no recorded spelling")))),
+            Ok(None) => kept(&TextValue::NotRecorded(reason("This nuclear weapon's name was not recorded"))),
             Err(why) => kept(&TextValue::NotRecorded(reason(&why))),
         }
     }
@@ -1738,17 +1766,17 @@ impl Feed {
         let refused = |part: NuclearStrikePart, words: &str| -> Option<String> {
             match &refusals {
                 None => Some(format!("The strike's refusals were not recorded, so its {words} cannot be proven complete")),
-                Some(Err(error)) => Some(format!("The strike's refusals do not decode: {error}")),
+                Some(Err(_)) => Some("The strike could not be read from the recording".to_owned()),
                 Some(Ok(list)) => {
                     let found: Vec<String> = list.iter().filter(|refusal| refusal.part == part).map(|refusal| format!("{} ({}×)", String::from_utf8_lossy(&refusal.reason), refusal.count)).collect();
-                    (!found.is_empty()).then(|| format!("The strike's {words} were not recorded in full: {}", found.join("; ")))
+                    (!found.is_empty()).then(|| format!("The strike's {words} were not recorded in full"))
                 }
             }
         };
         let decoded = |what: &str, value: Option<std::io::Result<i64>>| -> Cell {
             match value {
                 None => unrecorded(&format!("The strike's {what} were not recorded")),
-                Some(Err(error)) => unrecorded(&format!("The strike's {what} do not decode: {error}")),
+                Some(Err(_)) => unrecorded(&format!("The strike's {what} could not be read from the recording")),
                 Some(Ok(sum)) => Cell::Value(Value::known(Fixed::from(sum))),
             }
         };
@@ -1766,7 +1794,7 @@ impl Feed {
                     let lost: i64 = units.iter().map(|unit| unit.manpower_before.saturating_sub(unit.manpower_after)).chain(wings.iter().map(|wing| wing.manpower_before.saturating_sub(wing.manpower_after))).fold(0i64, i64::saturating_add);
                     figure(Fixed::from(lost))
                 }
-                (Some(Err(error)), _) | (_, Some(Err(error))) => unrecorded(&format!("The strike's units or air crews do not decode: {error}")),
+                (Some(Err(_)), _) | (_, Some(Err(_))) => unrecorded("The strike's units or air crews could not be read from the recording"),
                 _ => unrecorded("The strike's units or air crews were not recorded"),
             },
         };
@@ -1778,7 +1806,7 @@ impl Feed {
                     let raw = losses.iter().map(|loss| loss.amount_raw).fold(0i64, i64::saturating_add);
                     Fixed::from_i64(raw, 5).map_or_else(|_| unrecorded("The strike's equipment losses are too large to give exactly"), figure)
                 }
-                Some(Err(error)) => unrecorded(&format!("The strike's equipment losses do not decode: {error}")),
+                Some(Err(_)) => unrecorded("The strike's equipment losses could not be read from the recording"),
                 None => unrecorded("The strike's equipment losses were not recorded"),
             },
         };
@@ -1790,7 +1818,7 @@ impl Feed {
                     let raw = changes.iter().map(|change| change.after_raw.saturating_sub(change.before_raw)).fold(0i64, i64::saturating_add);
                     Fixed::from_i64(raw, 3).map_or_else(|_| unrecorded("The strike's war support change is too large to give exactly"), figure)
                 }
-                Some(Err(error)) => unrecorded(&format!("The strike's war support changes do not decode: {error}")),
+                Some(Err(_)) => unrecorded("The strike's war support changes could not be read from the recording"),
                 None => unrecorded("The strike's war support changes were not recorded"),
             },
         };
@@ -1803,7 +1831,7 @@ impl Feed {
                     Fixed::new(raw, nuclear_strikes::BUILDING_LEVEL_SCALE)
                         .map_or_else(|_| unrecorded("The strike's building damage is too large to give exactly"), figure)
                 }
-                Some(Err(error)) => unrecorded(&format!("The strike's building damage does not decode: {error}")),
+                Some(Err(_)) => unrecorded("The strike's building damage could not be read from the recording"),
                 None => unrecorded("The strike's building damage was not recorded"),
             },
         };
@@ -1851,13 +1879,20 @@ impl Feed {
             fresh.push((at, key, kind, read));
         }
         let mut history_cache = None;
+        let mut presented = HashMap::new();
+        for &(at, _, kind, _) in &fresh {
+            if kind == FeedEventRow::WINDOW_PRESENTED
+                && let Some(Ok(Some(shown))) = events.opaque::<Option<EventPresentation>>(self.feed.presentation, at)
+            {
+                presented.entry(shown.instance).or_insert(shown);
+            }
+        }
         for (at, key, kind, read) in fresh {
             let f = &self.feed;
             let date = events.number(f.hour, at).and_then(|hour| i32::try_from(hour).ok()).map_or(at_hour, |hour| hour.min(at_hour));
             let occurrence = match kind {
                 FeedEventRow::WINDOWS_UNRECORDED => {
-                    let failure = events.text(f.failure, at).and_then(utf8).unwrap_or("no reason recorded");
-                    dark.push(format!("Event windows were not recorded from this hour on: {failure}"));
+                    dark.push("Event windows were not recorded from this hour on".to_owned());
                     continue;
                 }
                 0..=7 => {
@@ -1874,7 +1909,7 @@ impl Feed {
                     occurrence
                 }
                 FeedEventRow::CEASED_TO_EXIST | FeedEventRow::GUARANTEE_GRANTED => self.derived(events, at, kind, read, at_hour),
-                code::SCRIPT_EVENT..=code::DECISION_COMPLETED => self.scripted(events, at, key, kind, date, read, appearance, parties_in, history, &mut history_cache),
+                code::SCRIPT_EVENT..=code::DECISION_COMPLETED => self.scripted(events, at, key, kind, date, read, appearance, parties_in, history, &mut history_cache, &presented),
                 FeedEventRow::WINDOW_PRESENTED => self.window(events, at, date),
                 _ => continue,
             };
@@ -1906,13 +1941,13 @@ impl Feed {
     fn war_rows(&mut self, wars: &In<'_>, countries: &In<'_>, links: &In<'_>, at_hour: i32, first: i32, born: &mut Vec<BornEntry>, dark: &mut Vec<String>) {
         let (wars_ok, countries_ok, links_ok) = (wars.complete(), countries.complete(), links.complete());
         if !wars_ok {
-            dark.push(format!("War relations are not known at this hour: {}", wars.refusal(TableId::WarRelations)));
+            dark.push(wars.refused("War relations are"));
         }
         if !countries_ok {
-            dark.push(format!("Countries are not known at this hour: {}", countries.refusal(TableId::Countries)));
+            dark.push(countries.refused("Countries are"));
         }
         if !links_ok {
-            dark.push(format!("Country links are not known at this hour: {}", links.refusal(TableId::CountryLinks)));
+            dark.push(links.refused("Countries are"));
         }
         if wars_ok && links_ok {
             let scan = if (wars.whole && !wars.resumed) || !self.war_starts_synced || wars.moved || links.moved { wars.rows() } else { wars.touched() };
@@ -1929,7 +1964,7 @@ impl Feed {
                 let a_slot = resolve_side(start.attacking);
                 let d_slot = resolve_side(start.defending);
                 let Some([a_miss, d_miss]) = war_transitions::war_start_missing(&a_slot, &d_slot) else {
-                    dark.push(format!("A war start at hour {date} names no country with a resolved link and holder"));
+                    dark.push("This war's start names no country the recording knows".to_owned());
                     continue;
                 };
                 let attacking = match a_slot {
@@ -2029,7 +2064,7 @@ impl Feed {
                 |party| curr.slot_of(party),
             );
             if step.ambiguous {
-                dark.push(format!("A peace at hour {at_hour} could not be proven because an active war has an unresolved country link"));
+                dark.push("This peace could not be confirmed because a country at war is not known".to_owned());
             }
             for end in step.ends {
                 if war_transitions::superseded_by_native(&end, &self.native_war_ends).is_some_and(|observed| observed <= at_hour) {
@@ -2041,7 +2076,7 @@ impl Feed {
                         Some(MissingParty::NoLink) => Party::Unheld(NO_LINK.to_owned()),
                         Some(MissingParty::NoCountry) => Party::Unheld(NO_COUNTRY.to_owned()),
                         None => match wp.slot {
-                            Some(slot) => Party::Unheld(format!("No country held slot {slot} at the previous hour")),
+                            Some(_) => Party::Unheld("This country was not held at the previous hour".to_owned()),
                             None => Party::Unheld(NO_LINK.to_owned()),
                         },
                     },
@@ -2067,7 +2102,7 @@ impl Feed {
     fn capitulation_rows(&mut self, caps: &In<'_>, links: &In<'_>, at_hour: i32, first: i32, born: &mut Vec<BornEntry>, dark: &mut Vec<String>) {
         if !caps.complete() {
             self.caps_synced = false;
-            dark.push(format!("Capitulations are not known at this hour: {}", caps.refusal(TableId::Capitulation)));
+            dark.push(caps.refused("Capitulations are"));
             return;
         }
         if !links.complete() {
@@ -2085,7 +2120,7 @@ impl Feed {
             let date = event.hour.min(at_hour);
             let slot = self.link(links, event.country).filter(|&slot| self.slot_held_at(slot, date));
             let Some(slot) = slot else {
-                dark.push(format!("A capitulation at hour {date} names no country with a resolved link and holder"));
+                dark.push("This capitulation names no country the recording knows".to_owned());
                 continue;
             };
             born.push(BornEntry {
@@ -2100,10 +2135,10 @@ impl Feed {
     fn faction_rows(&mut self, factions: &In<'_>, members: &In<'_>, links: &In<'_>, tokens: &In<'_>, holders_changed: bool, at_hour: i32, born: &mut Vec<BornEntry>, dark: &mut Vec<String>) {
         let (factions_ok, members_ok) = (factions.complete(), members.complete());
         if !factions_ok {
-            dark.push(format!("Factions are not known at this hour: {}", factions.refusal(TableId::Factions)));
+            dark.push(factions.refused("Factions are"));
         }
         if !members_ok {
-            dark.push(format!("Faction members are not known at this hour: {}", members.refusal(TableId::FactionMembers)));
+            dark.push(members.refused("Faction members are"));
         }
         if !factions_ok || !members_ok {
             self.prev_factions = None;
@@ -2194,7 +2229,7 @@ impl Feed {
     fn subject_rows(&mut self, subjects_in: &In<'_>, links: &In<'_>, at_hour: i32, first: i32, born: &mut Vec<BornEntry>, dark: &mut Vec<String>) {
         if !subjects_in.complete() {
             self.subjects_synced = false;
-            dark.push(format!("Subject relations are not known at this hour: {}", subjects_in.refusal(TableId::Subjects)));
+            dark.push(subjects_in.refused("Subject relations are"));
             return;
         }
         let scan = if (subjects_in.whole && !subjects_in.resumed) || !self.subjects_synced || subjects_in.moved || links.moved { subjects_in.rows() } else { subjects_in.touched() };
@@ -2216,7 +2251,7 @@ impl Feed {
                     .or_else(|| self.holding.slots_of_id(raw).find(|&slot| self.holding.held(slot)))
             };
             let (Some(sub_slot), Some(over_slot)) = (resolve(start.subject), resolve(start.overlord)) else {
-                dark.push(format!("A subject relation at hour {date} names a country without a resolved link and holder"));
+                dark.push("This subject relation names a country the recording does not know".to_owned());
                 continue;
             };
             let mut involved = vec![sub_slot, over_slot];
@@ -2281,7 +2316,7 @@ impl Feed {
             self.history_synced = true;
         } else {
             self.history_synced = false;
-            dark.push(format!("Special project history is not known at this hour: {}", history.refusal(TableId::ProjectHistory)));
+            dark.push(history.refused("Special project history is"));
         }
 
         if projects.complete() {
@@ -2314,12 +2349,12 @@ impl Feed {
             self.projects_synced = true;
         } else {
             self.projects_synced = false;
-            dark.push(format!("Special projects are not known at this hour: {}", projects.refusal(TableId::Projects)));
+            dark.push(projects.refused("Special projects are"));
         }
 
         if !slices.complete() {
             self.slices_synced = false;
-            dark.push(format!("Project read hours are not known at this hour: {}", slices.refusal(TableId::SliceReads)));
+            dark.push(slices.refused("Special projects are"));
             return;
         }
         let scan_all = (slices.whole && !slices.resumed) || !self.slices_synced || history_recovered;
@@ -2368,11 +2403,11 @@ impl Feed {
                     let actor = if links_ok {
                         match self.link(links, owner) {
                             Some(slot) if self.slot_held_at(slot, date) => Party::Held(slot),
-                            Some(slot) => Party::Unheld(format!("No country held slot {slot} at hour {date}")),
-                            None => self.party(None, Some(i64::from(owner)), &format!("Raw owner {owner} had no country link at this hour")),
+                            Some(_) => Party::Unheld("This country was not held on this date".to_owned()),
+                            None => self.party(None, Some(i64::from(owner)), "This owner's country is not known at this hour"),
                         }
                     } else {
-                        self.party(None, Some(i64::from(owner)), "Country links were not recorded at this hour")
+                        self.party(None, Some(i64::from(owner)), "Countries were not recorded at this hour")
                     };
                     let event = self.project_name(tokens, completion.definition, actor.slot(), date);
                     let involved: Vec<u32> = actor.slot().into_iter().collect();
@@ -2461,6 +2496,10 @@ impl Feed {
 }
 
 impl Stream for Feed {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
         self.keyed.clear();
@@ -2492,7 +2531,7 @@ impl Stream for Feed {
         self.lexicon.hour(&tokens);
         self.look.update_parties(&parties);
         if let Some(why) = self.holding.refused() {
-            let reason = format!("Who holds each tag is not known at this hour: {why}");
+            let reason = why.to_owned();
             self.invalidate_step_state();
             self.out.dark(Dark::Blind(Arc::from(reason)));
             return;
@@ -2503,12 +2542,12 @@ impl Stream for Feed {
         if events.complete() {
             self.feed_rows(&events, &appearance, &parties, &history, at.hour, first, &mut born, &mut amended, &mut dark);
         } else {
-            dark.push(format!("Feed events are not known at this hour: {}", events.refusal(TableId::FeedEvents)));
+            dark.push(events.refused("Events are"));
         }
         if strikes.complete() {
             self.strike_rows(&strikes, &tokens, at.hour, &mut born);
         } else {
-            dark.push(format!("Nuclear strikes are not known at this hour: {}", strikes.refusal(TableId::NuclearStrikes)));
+            dark.push(strikes.refused("Nuclear strikes are"));
         }
         self.war_rows(&wars, &countries, &links, at.hour, first, &mut born, &mut dark);
         self.capitulation_rows(&caps, &links, at.hour, first, &mut born, &mut dark);

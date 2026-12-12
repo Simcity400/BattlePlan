@@ -29,11 +29,11 @@ pub const COL_LEAD_TAG: usize = 7;
 pub const COL_LIVE_SPANS: usize = 8;
 pub const COL_OPEN_FROM: usize = 9;
 
-const MULTIPLE_LEAD_TAGS: &str = "More than one tag held the attacker's slot at this hour";
+const MULTIPLE_LEAD_TAGS: &str = "More than one country held the attacker's place at this hour, so which one attacked is not known";
 
 pub static BATTLE_LINKS: Descriptor = Descriptor {
     name: "land.battle-links",
-    version: 1,
+    version: 3,
     title: "Land battle links",
     shape: Shape::Log,
     key: "One occurrence per land battle incarnation (land:<combat>:<start> or land:<combat>:<start>:<written>) in each stretch, indexed by combat handle for O(log T) lookup at any as-of hour",
@@ -348,6 +348,10 @@ impl LandBattleLinksFold {
 }
 
 impl Stream for LandBattleLinksFold {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
         if at.fresh {
@@ -369,9 +373,9 @@ impl Stream for LandBattleLinksFold {
                 }
             }
             let why = if !battles.complete() {
-                battles.refusal(TableId::LandBattles)
+                battles.refusal()
             } else {
-                ends.refusal(TableId::LandBattleEnds)
+                ends.refusal()
             };
             self.out.dark(Dark::Blind(Arc::from(why)));
             return;
@@ -457,12 +461,12 @@ impl Stream for LandBattleLinksFold {
             if state.lead_tag.is_none() {
                 if state.lead_slot.is_none() {
                     if !sides.complete() {
-                        state.lead_missing = Some(sides.refusal(TableId::LandCombatSides));
+                        state.lead_missing = Some(sides.refusal());
                     } else if let Some(sr) = sides.find(u128::from(combat)) {
                         let primary = sides.u32s(self.fields.sides_attacker_primary, sr).and_then(Result::ok).unwrap_or_default();
                         if let Some(&raw_owner) = primary.first() {
                             if !links.complete() {
-                                state.lead_missing = Some(links.refusal(TableId::CountryLinks));
+                                state.lead_missing = Some(links.refusal());
                             } else if let Some(lr) = links.find(u128::from(raw_owner))
                                 && let Some(slot) = links
                                     .number(self.fields.link_slot, lr)
@@ -733,6 +737,10 @@ pub fn resolve_key_with(
         });
     }
 
+    let within_hour = key.result_only_hour.is_some()
+        && raw_spans.is_empty()
+        && end_hour == Some(key.start_hour)
+        && !dark_runs.iter().any(|run| run.contains(key.start_hour.saturating_sub(1)));
     Ok(LinkResolution::Linked(BattleLink {
         scope: scope.clone(),
         occurrence,
@@ -747,6 +755,7 @@ pub fn resolve_key_with(
         start_hour: key.start_hour,
         end_hour,
         end_seen,
+        within_hour,
     }))
 }
 
@@ -905,6 +914,19 @@ mod tests {
                     ..Default::default()
                 });
             }
+            if h == 4 {
+                ends.push(LandBattleEndRow {
+                    combat: 9,
+                    start_hour: 4,
+                    result_only: true,
+                    kind: LandBattleEndRow::RESULT_ONLY,
+                    end_hour: 4,
+                    province: 20,
+                    result_read: true,
+                    winners: Recorded::Value(2),
+                    ..Default::default()
+                });
+            }
             if h == 12 {
                 ends.push(LandBattleEndRow {
                     combat: 7,
@@ -964,6 +986,7 @@ mod tests {
         let occ_res_8 = find_occ(LandBattleKey { combat: 7, start_hour: 8, result_only_hour: Some(8) });
         let occ_res_12 = find_occ(LandBattleKey { combat: 7, start_hour: 8, result_only_hour: Some(12) });
         let occ_cross_gap = find_occ(LandBattleKey { combat: 5, start_hour: 14, result_only_hour: None });
+        let occ_after_dark = find_occ(LandBattleKey { combat: 9, start_hour: 4, result_only_hour: Some(4) });
 
         let LinkResolution::Linked(link_b1) = resolve_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_b1, 24).unwrap() else {
             panic!("b1 should link");
@@ -1005,9 +1028,17 @@ mod tests {
         assert_eq!(sel_res_8.end_hour, Some(8));
         assert_eq!(sel_res_8.map_tab_refusal(), None);
         assert_eq!(sel_res_8.selection_at(8), Err(BATTLE_NOT_RECORDED_AT_HOUR));
+        assert!(sel_res_8.within_hour, "a result with no live reading, its hour before read, began and ended within its hour");
+        assert!(!sel_b1.within_hour && !sel_reused.within_hour);
+        let sel_after_dark = select_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_after_dark, 24, branch_span).unwrap().unwrap();
+        assert!(!sel_after_dark.within_hour, "the hour before was not read, so the battle may have run through it");
+        let opening = HourSpan { first: 8, last: 24 };
+        let sel_opening = select_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_res_8, 24, opening).unwrap().unwrap();
+        assert!(!sel_opening.within_hour, "a result in a history's first hour follows no hour of that history");
 
         let sel_res_12 = select_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_res_12, 24, branch_span).unwrap().unwrap();
         assert_eq!(sel_res_12.end_hour, Some(12));
+        assert!(!sel_res_12.within_hour, "a result whose end is not its start hour did not begin and end within one hour");
 
         let LinkResolution::Unlinked { reason, .. } = resolve_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_res_12, 10).unwrap() else {
             panic!("result-only written at 12 must not resolve at as_of_hour 10");

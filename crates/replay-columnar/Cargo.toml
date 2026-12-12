@@ -17,6 +17,7 @@ memory-labels = ["engine-allocation/memory-labels"]
 blake3.workspace = true
 engine-allocation = { workspace = true, features = ["zstd"] }
 foldhash = "0.2"
+hashbrown = { version = "0.17.1", default-features = false }
 replay-spool.workspace = true
 zstd = "0.13"
 

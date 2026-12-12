@@ -1,6 +1,5 @@
 [package]
 name = "viewer"
-default-run = "viewer"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -120,6 +119,7 @@ viewer-engagements = { workspace = true, features = ["test-support"] }
 viewer-foundation = { workspace = true, features = ["test-support"] }
 viewer-gpu = { workspace = true, features = ["test-support"] }
 viewer-native-gui = { workspace = true, features = ["test-support"] }
+viewer-chrome.workspace = true
 viewer-tooltip.workspace = true
 viewer-runtime = { workspace = true, features = ["test-support"] }
 viewer-unit-reads = { workspace = true, features = ["test-support"] }

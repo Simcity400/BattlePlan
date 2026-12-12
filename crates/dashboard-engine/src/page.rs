@@ -22,7 +22,9 @@ pub enum Input {
     Release(Point, Button),
     Wheel { at: Point, delta: Point, step: widget_core::Step },
     Key { nav: Nav, mods: Mods, time_ms: u64 },
+    Tab { back: bool },
     Focus(bool),
+    Opened(Option<widget_core::FrameControl>),
 }
 
 pub struct Placement {
@@ -152,6 +154,7 @@ pub struct Page {
     costs: Vec<(u64, u64)>,
     spawn: Option<Spawn>,
     measure: Option<crate::hosted::Measure>,
+    analytics_updating: Option<(Option<String>, String)>,
 }
 
 fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
@@ -164,7 +167,7 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
         Shape::History | Shape::Log => 0,
         Shape::Series | Shape::Table => 1u32 << rect.width().max(1.0).log2().round().clamp(0.0, 30.0) as u32,
     };
-    let log = view.program.log().map(|program| views::LogAsk { offset: 0, limit: views::log::ROWS, filter: views::log::asked(&program, options, &views::Beside::NONE) });
+    let log = view.program.log().map(|program| views::LogAsk { offset: 0, limit: views::log::ROWS, filter: views::log::asked(&program, view.options, options, &views::Beside::NONE), shallow: false });
     Some(Scope { trailing, px, zoom: None, log })
 }
 
@@ -223,7 +226,7 @@ fn side_scope(instance: &Instance) -> Option<Scope> {
     match instance.descriptor.shape {
         Shape::Table | Shape::Series => None,
         Shape::History => Some(Scope { trailing: None, px: 0, zoom: None, log: None }),
-        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None }) }),
+        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: true }) }),
     }
 }
 
@@ -241,7 +244,7 @@ const OUTSIDE: &str = "The hour is outside the recording";
 const UNREASONED: &str = "The recording gives no reason";
 
 fn refusal(body: &Body) -> Option<Body> {
-    matches!(body, Body::NotOverTime { .. } | Body::NotShown { .. }).then(|| body.clone())
+    matches!(body, Body::NotOverTime { .. } | Body::NotShown { .. } | Body::NotUpToDate { .. }).then(|| body.clone())
 }
 
 fn side(decision: &Decision) -> Option<Sided> {
@@ -256,6 +259,7 @@ fn side(decision: &Decision) -> Option<Sided> {
         Body::OutsideRecording { .. } => without(OUTSIDE),
         Body::Unavailable { message } => without(message),
         Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail),
+        Body::NotUpToDate { reason } => without(reason),
         Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
         _ => None,
     }
@@ -269,6 +273,7 @@ fn window_side(decision: &Decision) -> Option<WindowSided> {
         Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
         Body::OutsideRecording { .. } => without(OUTSIDE),
         Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail),
+        Body::NotUpToDate { reason } => without(reason),
         Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
         _ => None,
     }
@@ -313,7 +318,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: std::collections::HashSet::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None, measure: None };
+        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: std::collections::HashSet::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None, measure: None, analytics_updating: None };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -353,6 +358,7 @@ impl Page {
                     }
                     widget.set_spawn(self.spawn.clone());
                     widget.set_measure(self.measure.clone());
+                    widget.set_analytics_updating(self.analytics_updating.clone());
                     if let Some(reading) = self.engine.held(source).filter(|_| !hidden) {
                         widget.offer(reading);
                     }
@@ -460,6 +466,10 @@ impl Page {
         self.widgets[widget].set_views(views);
     }
 
+    pub fn set_offering(&mut self, widget: usize, offering: bool) {
+        self.widgets[widget].set_offering(offering);
+    }
+
     pub fn set_presentation(&mut self, widget: usize, presentation: crate::hosted::Presentation) {
         self.widgets[widget].set_presentation(presentation);
     }
@@ -545,6 +555,14 @@ impl Page {
         &*self.widgets[widget]
     }
 
+    pub fn hosted_mut(&mut self, widget: usize) -> &mut dyn Hosted {
+        &mut *self.widgets[widget]
+    }
+
+    pub fn quiet(&mut self, widget: usize, quiet: bool) {
+        self.widgets[widget].quiet(quiet);
+    }
+
     pub fn probe(&mut self, widget: usize, probe: &Ctx<'_>, live: &Ctx<'_>) -> Option<Vec<scene_marks::Painted>> {
         Some(self.widgets.get_mut(widget)?.probe(probe, live))
     }
@@ -600,6 +618,25 @@ impl Page {
 
     pub fn retry(&mut self, widget: usize) -> bool {
         self.engine.retry(self.widgets[widget].source())
+    }
+
+    pub fn set_analytics_updating(&mut self, updating: Option<(Option<String>, String)>) {
+        if self.analytics_updating == updating {
+            return;
+        }
+        self.analytics_updating = updating.clone();
+        for widget in &mut self.widgets {
+            widget.set_analytics_updating(updating.clone());
+        }
+    }
+
+    pub fn retry_not_up_to_date(&mut self) -> bool {
+        let sources: Vec<SourceId> = self.engine.live().collect();
+        let mut cleared = false;
+        for source in sources {
+            cleared |= self.engine.retry_not_up_to_date(source);
+        }
+        cleared
     }
 
     pub fn input(&mut self, widget: usize, cx: &Ctx<'_>, input: Input) -> Handled {
@@ -835,7 +872,7 @@ impl Page {
             let Some(scope) = self.engine.scope(widget.source()) else { continue };
             checked += 1;
             let (reads, sides): (Vec<views::Read>, Vec<Side>) = placement.view.sides().into_iter().zip(widget.sides()).filter_map(|(read, source)| self.held_side(*source).map(|sided| (read, sided.side.clone()))).unzip();
-            let wanted = views::log::asked(&program, &placement.options, &views::Beside::new(&reads, &sides));
+            let wanted = views::log::asked(&program, placement.view.options, &placement.options, &views::Beside::new(&reads, &sides));
             if scope.log.as_ref().is_some_and(|ask| ask.filter != wanted) {
                 moved.push((i, Scope { log: scope.log.map(|ask| views::LogAsk { offset: 0, filter: wanted, ..ask }), ..scope }));
             }
@@ -860,6 +897,7 @@ impl Page {
 
     pub fn update_on(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
         let Ctx { tokens, styles, revision, withheld, collected, family, .. } = *cx;
+        let look = cx.text.look;
         let Pool { text, art } = pool;
         let motion = self.motion(clock);
         let budget = self.budget;
@@ -868,7 +906,7 @@ impl Page {
             let allow_late = !playing;
             let room = if playing { budget } else { u64::MAX };
             let run_one = |task: Task<'_>, collect_after: bool| {
-                let cx = Ctx { tokens, styles, text, art, revision, withheld, collected, family };
+                let cx = Ctx { tokens, styles, text: widget_core::ctx::Measure::with_look(text, look), art, revision, withheld, collected, family };
                 let collect = collect_after && task.heavy && task.admitted;
                 task.widget.set_room(room);
                 let out = if task.admitted { task.run(&cx, fades, due) } else { task.defer(&cx, allow_late) };

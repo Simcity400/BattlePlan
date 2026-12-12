@@ -94,7 +94,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(Training::with_definitions(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
-pub const UNPLACED: &str = "Some training orders are not listed: their country has no recorded link, or no slot holds it, at this hour";
+pub const UNPLACED: &str = "Some training orders are not listed because their country is not known at this hour";
 const NO_MAXIMUM: &str = "Maximum training not recorded";
 pub const ZERO_MAXIMUM: &str = "The game holds this division's maximum training at zero at this hour";
 pub const NO_LOCATION: &str = "The game holds no deployment province for this order";
@@ -351,7 +351,7 @@ impl Training {
 
     fn manpower_of(&self, manpower: &In<'_>, line: u64) -> (Value, Value) {
         if !manpower.complete() {
-            let why = format!("Training manpower was not read whole: {}", manpower.refusal(TableId::DeploymentManpower));
+            let why = String::from("Training manpower was not read in full");
             return (Value::NotRecorded(reason(&why)), Value::NotRecorded(reason(&why)));
         }
         let entries = self.manpower.get(&line);
@@ -381,7 +381,7 @@ impl Training {
     fn template_need(&self, at: &Hour<'_>, template: u64) -> Result<BTreeMap<String, i128>, String> {
         let (links, icons, local, lexical) = (at.input(LINKS), at.input(ICONS), at.input(LOCAL_SUBUNITS), at.input(LEXICAL));
         if !icons.complete() {
-            return Err(format!("Template composition was not read: {}", icons.refusal(TableId::DivisionTemplateIcons)));
+            return Err(String::from("Template composition was not read"));
         }
         let Some(row) = icons.find(u128::from(template)) else {
             return Err(format!("Template {template} composition was not recorded"));
@@ -391,7 +391,7 @@ impl Training {
         }
         let subunits = match icons.opaque::<Vec<TemplateSubunit>>(self.icon_subunits, row) {
             Some(Ok(subunits)) => subunits,
-            Some(Err(why)) => return Err(format!("Template sub-units are unreadable: {why}")),
+            Some(Err(_)) => return Err("Template sub-units could not be read from the recording".to_owned()),
             None => return Err("Template sub-units were not recorded".to_owned()),
         };
         let mut need: BTreeMap<String, i128> = BTreeMap::new();
@@ -404,19 +404,19 @@ impl Training {
                 let country_raw = icons
                     .number(self.icon_country, row)
                     .and_then(|raw| u32::try_from(raw).ok())
-                    .ok_or_else(|| format!("Template {template} country was not recorded for its local sub-units"))?;
+                    .ok_or_else(|| "A template's country was not recorded for its local sub-units".to_owned())?;
                 let canonical_slot = self
                     .link_slot(&links, country_raw)
-                    .ok_or_else(|| format!("Template {template} country {country_raw} names no country for its local sub-units"))?;
+                    .ok_or_else(|| "A template's country is not known for its local sub-units".to_owned())?;
                 if let Some(entries) = self.local_requirements(&links, &local, country_raw, canonical_slot, entry.token) {
-                    let entries = entries.map_err(|why| format!("Local sub-unit {spelling} requirements are unreadable: {why}"))?;
+                    let entries = entries.map_err(|_| "A local sub-unit's equipment needs could not be read from the recording".to_owned())?;
                     let mut out = Vec::with_capacity(entries.len());
                     for req in entries {
                         let req_spelling = template::literal(&lexical, self.literal, req.archetype_token)?;
                         let archetype = self
                             .definitions
                             .equipment_archetype(&req_spelling)?
-                            .ok_or_else(|| format!("Local sub-unit {spelling} requirement {req_spelling} is not authored equipment"))?;
+                            .ok_or_else(|| "A local sub-unit needs equipment the recording's game content does not define".to_owned())?;
                         out.push((archetype, req.amount_raw));
                     }
                     out
@@ -426,7 +426,7 @@ impl Training {
                         .ok_or_else(|| format!("Sub-unit {spelling} is not defined in the recording's content"))?
                         .requirements
                 } else {
-                    return Err(format!("Local sub-unit requirements were not read whole: {}", local.refusal(TableId::CountryLocalSubunits)));
+                    return Err(String::from("Local sub-unit equipment needs were not read in full"));
                 }
             } else {
                 self.definitions
@@ -445,15 +445,15 @@ impl Training {
     fn held_of(&self, at: &Hour<'_>, line: u64) -> Result<Amounts, String> {
         let (equip, variants, lexical) = (at.input(EQUIPMENT_ROWS), at.input(VARIANTS), at.input(LEXICAL));
         if !equip.complete() {
-            return Err(format!("Held equipment was not read whole: {}", equip.refusal(TableId::DeploymentEquipment)));
+            return Err(String::from("Held equipment was not read in full"));
         }
         let mut held = Amounts::new();
         if let Some(entries) = self.equipment.get(&line) {
             if !variants.complete() {
-                return Err(format!("Equipment designs were not read whole: {}", variants.refusal(TableId::VariantDefinitions)));
+                return Err(String::from("Equipment designs were not read in full"));
             }
             if !lexical.complete() {
-                return Err(format!("Equipment tokens were not read whole: {}", lexical.refusal(TableId::LexicalTokens)));
+                return Err(String::from("Equipment names were not read in full"));
             }
             for &(variant, amount_raw) in entries.values() {
                 let token = variants.find(u128::from(variant)).and_then(|row| variants.number(self.variant_equipment, row)).and_then(|v| u32::try_from(v).ok()).ok_or(UNRESOLVED_DESIGN)?;
@@ -509,7 +509,7 @@ impl Training {
         match self.definitions.gui_button_tooltip(CONVEYOR_VIEW, button) {
             Ok(Some(key)) => self.names.text(&key),
             Ok(None) => TextValue::NotRecorded(reason(&format!("Deployment priority {button} has no tooltip in {CONVEYOR_VIEW}"))),
-            Err(why) => TextValue::NotRecorded(reason(&format!("Deployment priority name unavailable: {why}"))),
+            Err(_) => TextValue::NotRecorded(reason("This deployment priority's name is not known")),
         }
     }
 
@@ -573,12 +573,12 @@ impl Training {
                         members.sort_unstable();
                         let template_need = (!members.is_empty()).then(|| self.template_need(at, template));
                         let name_group: Result<Option<Vec<u8>>, String> = if !icons.complete() {
-                            Err(format!("Template settings were not read: {}", icons.refusal(TableId::DivisionTemplateIcons)))
+                            Err(String::from("Template settings were not read"))
                         } else if let Some(icon_row) = icons.find(u128::from(template)) {
                             match icons.opaque::<Option<Arc<TemplateSettings>>>(self.icon_settings, icon_row) {
                                 Some(Ok(Some(settings))) => Ok(settings.names_group.clone()),
                                 Some(Ok(None)) | None => Ok(None),
-                                Some(Err(why)) => Err(format!("Template settings are unreadable: {why}")),
+                                Some(Err(_)) => Err("Template settings could not be read from the recording".to_owned()),
                             }
                         } else {
                             Ok(None)
@@ -673,7 +673,7 @@ impl Training {
                                 .and_then(|slot| u32::try_from(slot).ok())
                                 .filter(|&slot| held.holding().held(slot))
                                 .and_then(|slot| held.country(slot))
-                                .map_or_else(|| Cell::Text(TextValue::NotRecorded(reason("The government in exile's country is held by no slot at this hour"))), |exiled| exiled.cells[3].clone()),
+                                .map_or_else(|| Cell::Text(TextValue::NotRecorded(reason("The government in exile's country is not known at this hour"))), |exiled| exiled.cells[3].clone()),
                         };
                         let province = number(7).and_then(|raw| u32::try_from(raw).ok()).filter(|&province| province != 0);
                         match province {
@@ -750,7 +750,7 @@ impl Fold for Training {
             [(links, TableId::CountryLinks), (orders, TableId::DeploymentConveyors), (lines, TableId::DeploymentLines)]
                 .into_iter()
                 .find(|(table, _)| !table.complete())
-                .map(|(table, id)| format!("The training queue is not known at this hour: {}", table.refusal(id)))
+                .map(|(table, _)| table.refused("The training queue is"))
         });
         if let Some(why) = why {
             if !self.refused || links.moved || orders.moved || lines.moved || holders.moved {

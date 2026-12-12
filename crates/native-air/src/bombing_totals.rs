@@ -5,6 +5,7 @@ use dataset::banked::Banked;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
+use dataset::uncounted::Uncounted;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::{BombingTotalRow, BuildingBombingDamageCause, TableId};
 
@@ -32,15 +33,15 @@ pub const DEALT_COL: ColumnSpec = ColumnSpec::new(
 
 pub static BOMBING_TOTALS: Descriptor = Descriptor {
     name: "air.bombing-totals",
-    version: 1,
+    version: 6,
     title: "Bombing damage totals by country",
     shape: Shape::Table,
-    key: "The holder's tag and recorded slot (TAG#slot); one row per country with recorded aircraft bombing totals at the hour",
+    key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded aircraft bombing totals",
     columns: &[NAME, PAINT, ART, TAG, TAKEN_COL, DEALT_COL],
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "The hour is refused while TagHolders or BombingTotals is not complete; unattributed bombing totals (slot = u32::MAX) mark every country's affected totals as at-least lower bounds (with Population.refused); an unsupported bombing cause marks affected totals as at-least lower bounds with its named reason; an overflowed or unrecorded total cell is not recorded; countries with no aircraft bombing totals are absent, never zero. The recorder counts BombingTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once BuildingBombingDamage has been complete in the branch, a gap, the hours a load missed, or an hour BuildingBombingDamage is not complete (as the partial interval after a load) leaves its events uncounted, so every total from then on is an at-least lower bound",
+    missing: "The hour is refused while TagHolders or BombingTotals is not complete; unattributed bombing totals (slot = u32::MAX) mark every country's affected totals as at-least lower bounds (with Population.refused); an unsupported bombing cause marks affected totals as at-least lower bounds with its named reason; an overflowed or unrecorded total cell is not recorded; a held country with no aircraft bombing totals bombed and was bombed by nothing the recorder counted, so its totals are zero. The recorder counts BombingTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once BuildingBombingDamage has been complete in the branch, a gap, the hours a load missed, or an hour BuildingBombingDamage is not complete (as the partial interval after a load) leaves its events uncounted, so every total from then on is an at-least lower bound whose reason names what it may miss and when: a load whose run starts at its parent's last hour (only what was done while the game sat paused there when the run is handed the parent's reading of that hour, ADR 0904), hours not recorded, or hours read only in part",
 };
 
 const FIELDS: [&str; 2] = ["dealt", "taken"];
@@ -59,11 +60,12 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(BombingTotals::new(), facts, DATASET.inputs),
 };
 
-pub const ABSENT: &str = "BombingTotals holds no aircraft bombing damage for this country at this hour";
+pub const ABSENT: &str = "Bombing damage was not recorded for this country at this hour";
 
 const SCALARS: u8 = handover::OWN;
 const RAW: u8 = handover::OWN + 1;
 const BANK: u8 = handover::OWN + 2;
+const UNCOUNTED: u8 = BANK + Banked::<RawKey, 4>::PARTS;
 
 type RawKey = (u32, u32, u8);
 pub const UNATTRIBUTED_TAKEN: &str = "Some bombing damage since the totals' start has no recorded victim; this country's share of it is not known";
@@ -105,7 +107,7 @@ fn join_reasons(first: Option<&'static str>, second: Option<&'static str>) -> Op
     join_all(&[first, second])
 }
 
-fn join_all(reasons: &[Option<&'static str>]) -> Option<String> {
+fn join_all(reasons: &[Option<&str>]) -> Option<String> {
     let given: Vec<&str> = reasons.iter().flatten().copied().collect();
     (!given.is_empty()).then(|| given.join("; "))
 }
@@ -215,6 +217,7 @@ pub struct BombingTotals {
     by_holder: HashMap<(u32, u32), HolderTotals>,
     bank: Banked<RawKey, 4>,
     banked: HashMap<(u32, u32), HolderTotals>,
+    uncounted: Uncounted,
     told: handover::Scalars,
     fields: [usize; 2],
     seen_holders: u64,
@@ -238,6 +241,7 @@ impl BombingTotals {
             by_holder: HashMap::new(),
             bank: Banked::default(),
             banked: HashMap::new(),
+            uncounted: Uncounted::new(),
             told: handover::Scalars::default(),
             fields: FIELDS.map(|f| fold::column(TableId::BombingTotals, f)),
             seen_holders: u64::MAX,
@@ -332,13 +336,17 @@ impl BombingTotals {
         (taken, dealt, unsupported)
     }
 
-    fn emit_row(&mut self, slot: u32, holders: &Holders, global: (bool, bool, bool)) {
-        let (Some(totals), Some(country)) = (self.active_totals(holders, slot), holders.country(slot)) else {
+    fn missed(&self) -> Option<String> {
+        self.bank.missed().then(|| self.uncounted.reason().unwrap_or_else(|| MISSED_HOURS.to_owned()))
+    }
+
+    fn emit_row(&mut self, slot: u32, holders: &Holders, global: (bool, bool, bool), missed: Option<&str>) {
+        let held = holders.holding().held(slot).then(HolderTotals::default);
+        let (Some(totals), Some(country)) = (self.active_totals(holders, slot).or(held), holders.country(slot)) else {
             self.shown.remove(slot);
             return;
         };
         let unsupported = global.2 || totals.unsupported_rows > 0;
-        let missed = self.bank.missed().then_some(MISSED_HOURS);
         let taken_why = join_all(&[global.0.then_some(UNATTRIBUTED_TAKEN), unsupported.then_some(UNSUPPORTED_CAUSE), missed]);
         let dealt_why = join_all(&[global.1.then_some(UNATTRIBUTED_DEALT), unsupported.then_some(UNSUPPORTED_CAUSE), missed]);
         let mut cells = Vec::with_capacity(6);
@@ -394,6 +402,7 @@ impl Fold for BombingTotals {
             self.events_read = true;
         } else if self.events_read {
             all |= self.bank.miss();
+            all |= self.uncounted.missed(at.hour);
         }
         if !table.complete() {
             self.raw_rows.clear();
@@ -445,7 +454,7 @@ impl Fold for BombingTotals {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!table.complete()).then(|| format!("Bombing totals are not known at this hour: {}", table.refusal(TableId::BombingTotals))));
+            .or_else(|| (!table.complete()).then(|| table.refused("Bombing totals are")));
         if let Some(why) = why {
             if !self.refused || at.fresh || table.moved || holders_in.moved {
                 self.shown.clear();
@@ -468,6 +477,9 @@ impl Fold for BombingTotals {
             all = true;
         }
 
+        if all || holders_moved {
+            touched.extend(held.slots());
+        }
         if all {
             touched.extend(self.shown.ids());
             touched.extend(self.by_holder.keys().chain(self.banked.keys()).filter_map(|&(slot, _)| (slot != BombingTotalRow::NONE).then_some(slot)));
@@ -476,22 +488,30 @@ impl Fold for BombingTotals {
         let touched: Vec<u32> = touched.into_iter().collect();
 
         if !touched.is_empty() || holders_moved || all {
+            let missed = self.missed();
             for &slot in &touched {
-                self.emit_row(slot, held, global);
+                self.emit_row(slot, held, global, missed.as_deref());
             }
             let population = self.population(held, global);
             self.shown.populate(population);
         }
     }
 
+    fn gap_at(&mut self, hour: i32, why: &str) {
+        if self.events_read {
+            self.uncounted.gap(hour);
+        }
+        self.gap(why);
+    }
+
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        let (mut bank, banked, events_read) = (std::mem::take(&mut self.bank), std::mem::take(&mut self.banked), self.events_read);
+        let (mut bank, banked, uncounted, events_read) = (std::mem::take(&mut self.bank), std::mem::take(&mut self.banked), std::mem::take(&mut self.uncounted), self.events_read);
         if events_read {
             bank.miss();
         }
         *self = BombingTotals::new();
-        (self.bank, self.banked, self.events_read) = (bank, banked, events_read);
+        (self.bank, self.banked, self.uncounted, self.events_read) = (bank, banked, uncounted, events_read);
         shown.clear();
         shown.populate(Population::default());
         shown.refuse(Some(Arc::from(why)));
@@ -502,34 +522,48 @@ impl Fold for BombingTotals {
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.raw_rows.settle();
         self.bank.settle();
+        self.uncounted.settle();
         self.shown.take(out)
     }
 
     fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
         self.raw_rows.settle();
         self.bank.settle();
+        self.uncounted.settle();
         self.shown.take_changed(out)
     }
 
     fn settle(&mut self) -> bool {
         self.raw_rows.settle();
         self.bank.settle();
+        self.uncounted.settle();
         self.shown.settle()
     }
 
-    fn joined(&mut self, missed: bool) {
-        self.bank.joined(missed);
+    fn takes_up_load_hour(&self) -> bool {
+        true
+    }
+
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.uncounted.joined(seam);
+        if self.bank.is_stale() {
+            self.uncounted.read_in_part(seam.last);
+        }
+        for hour in seam.last.saturating_add(1)..seam.first {
+            self.uncounted.gap(hour);
+        }
+        self.bank.joined(seam.missed());
         self.rebank();
         self.stale = true;
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.raw_rows.export(RAW, out, put_raw) && self.bank.export(BANK, out)
+        self.shown.export(handover::SHOWN, out) && self.raw_rows.export(RAW, out, put_raw) && self.bank.export(BANK, out) && self.uncounted.export(UNCOUNTED, out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, RAW, BANK, BANK + 1, BANK + 2])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, RAW, BANK, BANK + 1, BANK + 2, UNCOUNTED, UNCOUNTED + 1])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the bombing totals' loose fields are not one record".to_owned());
@@ -540,6 +574,7 @@ impl Fold for BombingTotals {
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.bank.import(BANK, records)?;
+        self.uncounted.import(UNCOUNTED, records)?;
         let mut raw: Kept<RawKey, RawEntry> = Kept::new();
         raw.import(RAW, records, raw_of)?;
         self.by_holder.clear();
@@ -557,7 +592,8 @@ impl Fold for BombingTotals {
         let shown = self.shown.changed(handover::SHOWN, out);
         let raw = self.raw_rows.changed(RAW, out, put_raw);
         let bank = self.bank.changed(BANK, out);
-        scalars && shown && raw && bank
+        let uncounted = self.uncounted.changed(UNCOUNTED, out);
+        scalars && shown && raw && bank && uncounted
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

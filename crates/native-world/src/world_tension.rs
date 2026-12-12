@@ -22,13 +22,13 @@ pub const WORLD_SLOT: u64 = 0;
 pub const WORLD_SCALE_FACTOR: i64 = 100;
 pub const FIXED5: u8 = 5;
 
-pub const ABSENT: &str = "ThreatCountryAggregates holds no row for this country at this hour";
+pub const ABSENT: &str = "World tension was not recorded for this country at this hour";
 pub const CONTRIBUTION_MISSING: &str = "The country's threat contribution was not recorded at this hour";
 pub const TOTAL_MISSING: &str = "World tension was not recorded at this hour";
-pub const NO_WORLD_ROW: &str = "WorldTension held no row at this hour";
+pub const NO_WORLD_ROW: &str = "World tension was not recorded at this hour";
 pub const OVERFLOW: &str = "World tension overflows the stored percentage-point scale";
 pub const SUM_UNKNOWN: &str = "The sum of threat contributions was not recorded at this hour";
-pub const NO_SUM_ROW: &str = "ThreatTotals held no row at this hour";
+pub const NO_SUM_ROW: &str = "World tension totals were not recorded at this hour";
 pub const NO_SHARE: &str = "Threat contributions sum to zero or less at this hour, so no share is defined";
 pub const SHARE_OVERFLOW: &str = "The country's share of world tension overflows the stored percentage-point scale";
 const NOT_SERIES_STATE: &str = "This race reads a series at the playhead, and its table holds no series keys";
@@ -51,7 +51,7 @@ pub const SHARE: ColumnSpec = ColumnSpec::new("share", CellKind::Value, "The cou
 
 pub static TENSION: Descriptor = Descriptor {
     name: "world.tension",
-    version: 1,
+    version: 2,
     title: "World tension and country contributions",
     shape: Shape::Series,
     key: "(slot << 32) | part: part 0 is a country's signed threat contribution keyed by holder slot (the slot of world.holders and world.countries); part 1 on slot 0 is the capped world tension total; part 2 is the country's share of world tension, keyed like part 0",
@@ -150,7 +150,7 @@ impl WorldTensionStream {
 
     fn set_world(&mut self, world: &In<'_>) {
         self.total = if !world.complete() {
-            Err(Arc::from(world.refusal(TableId::WorldTension)))
+            Err(Arc::from(world.refusal()))
         } else {
             match one_row(world) {
                 None => Err(Arc::from(NO_WORLD_ROW)),
@@ -169,7 +169,7 @@ impl WorldTensionStream {
 
     fn set_sum(&mut self, totals: &In<'_>) {
         self.sum = if !totals.complete() {
-            Err(Arc::from(totals.refusal(TableId::ThreatTotals)))
+            Err(Arc::from(totals.refusal()))
         } else {
             match one_row(totals) {
                 None => Err(Arc::from(NO_SUM_ROW)),
@@ -192,7 +192,7 @@ impl Stream for WorldTensionStream {
         let world = at.input(1);
         let totals = at.input(2);
         if !agg.complete() {
-            self.out.dark(Dark::Blind(Arc::from(agg.refusal(TableId::ThreatCountryAggregates))));
+            self.out.dark(Dark::Blind(Arc::from(agg.refusal())));
             self.contributions.clear();
             return;
         }
@@ -395,12 +395,12 @@ fn step_threat_birth(
     Some(MarkerEntry { key: format!("threat:{hour}:{id}"), hour, title, detail, art, paint: Some(threat_paint(delta)) })
 }
 
-fn lines_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn lines_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let markers = threat_markers(options, slice, beside, hour);
     series::chart_marked(&LINES_LOOK, &Lines::part(options, beside, PART_CONTRIBUTION), slice, hour, &markers)
 }
 
-fn lines_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn lines_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let lines = Lines::part(options, beside, PART_CONTRIBUTION);
     let filter = allowed_slots(options, &lines.labels);
     series::step_with_log_markers(
@@ -414,32 +414,32 @@ fn lines_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut
         gains,
         hour,
         |at, birth| step_threat_birth(at, birth, &lines.labels, filter.as_ref()),
-    )
+    ).map_err(views::not_recorded)
 }
 
 fn stack_lines(options: &Options, beside: &Beside<'_>) -> Lines {
     Lines::part(options, beside, PART_SHARE).with_other(series::OTHER).unit(UNIT)
 }
 
-fn stack_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn stack_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let mut model = series::chart(&SHARE_LOOK, &stack_lines(options, beside), slice, hour)?.into_model();
     model.spec.0.form = Form::Stacked;
     model.spec.0.area = true;
     model.spec.0.axis.full = Some(Fixed::integer(FULL_TENSION));
-    Valid::new(model).map_err(|e| e.to_string())
+    Valid::new(model).map_err(views::not_built)
 }
 
-fn stack_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn stack_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step(&SHARE_LOOK, &stack_lines(options, beside), slice, model, gains, hour)
 }
 
-pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
     let t = &state.table;
-    let key_col = t.column(KEY).ok_or(NOT_SERIES_STATE)?;
-    let val_col = t.column(CONTRIBUTION.key).ok_or(NOT_SERIES_STATE)?;
+    let key_col = t.column(KEY).ok_or(NOT_SERIES_STATE).map_err(views::not_recorded)?;
+    let val_col = t.column(CONTRIBUTION.key).ok_or(NOT_SERIES_STATE).map_err(views::not_recorded)?;
     let mut by_slot: BTreeMap<u64, Value> = BTreeMap::new();
     for row in t.rows() {
         let Some(raw) = row.cells[key_col].int().map(|k| k as u64) else { continue };
@@ -492,7 +492,7 @@ pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Besi
     let slots: Vec<u64> = if chosen.is_empty() {
         by_slot
             .iter()
-            .filter(|&(&slot, val)| !labels.vacant(slot) && !labels.shared(slot) && (Some(slot) == followed_slot || !matches!(val.measured(), Some(n) if n.is_zero())))
+            .filter(|&(&slot, val)| !labels.vacant(slot) && !labels.shared(slot) && (Some(slot) == followed_slot || !val.is_nothing()))
             .map(|(&slot, _)| slot)
             .collect()
     } else {
@@ -521,7 +521,7 @@ pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Besi
         let total = Value::sum(shared.iter()).unwrap_or_else(|_| Value::NotRecorded(reason(CONTRIBUTION_MISSING)));
         b.row(series::UNATTRIBUTED_KEY, BarWho::unpainted(series::unattributed_name()), total);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static LINES: View = View {
@@ -644,19 +644,19 @@ mod tests {
         assert_eq!(series.at(2, part_key(4, PART_SHARE)), Held::Value(736_000), "1.6M of a 1.25M sum, scaled to 575k of world tension");
         assert_eq!(series.at(2, part_key(1, PART_SHARE)), Held::Value(-161_000));
         assert_eq!(series.at(2, part_key(2, PART_SHARE)), Held::Value(0));
-        assert!(matches!(series.at(3, part_key(4, PART_SHARE)), Held::Missing(why) if why.contains("Threat totals not recorded")), "{:?}", series.at(3, part_key(4, PART_SHARE)));
+        assert!(matches!(series.at(3, part_key(4, PART_SHARE)), Held::Missing(why) if why.ends_with("not recorded at this hour")), "{:?}", series.at(3, part_key(4, PART_SHARE)));
         assert_eq!(series.at(3, part_key(4, PART_CONTRIBUTION)), Held::Value(1_650_000), "a missing sum withholds only the share");
         assert!(matches!(series.at(4, part_key(1, PART_SHARE)), Held::Missing(why) if why.as_ref() == SUM_UNKNOWN));
-        assert!(matches!(series.at(5, part_key(4, PART_SHARE)), Held::Missing(why) if why.contains("World tension not recorded")));
+        assert!(matches!(series.at(5, part_key(4, PART_SHARE)), Held::Missing(why) if why.ends_with("not recorded at this hour")));
         assert_eq!(series.at(8, part_key(4, PART_SHARE)), Held::Value(1_900_000), "shares come back once every input is recorded");
 
         assert_eq!(series.dark(5), None, "missing WorldTension does not blind country contributions");
         assert_eq!(series.at(5, part_key(4, PART_CONTRIBUTION)), Held::Value(1_750_000));
-        assert!(matches!(series.at(5, part_key(WORLD_SLOT, PART_TOTAL)), Held::Missing(why) if why.contains("World tension not recorded")));
+        assert!(matches!(series.at(5, part_key(WORLD_SLOT, PART_TOTAL)), Held::Missing(why) if why.ends_with("not recorded at this hour")));
 
         assert!(matches!(series.at(6, part_key(WORLD_SLOT, PART_TOTAL)), Held::Missing(why) if why.as_ref() == OVERFLOW));
 
-        assert!(matches!(series.dark(7), Some(Dark::Blind(why)) if why.contains("Threat country aggregates not recorded")), "incomplete ThreatCountryAggregates blinds the hour: {:?}", series.dark(7));
+        assert!(matches!(series.dark(7), Some(Dark::Blind(why)) if why.ends_with("not recorded at this hour")), "incomplete ThreatCountryAggregates blinds the hour: {:?}", series.dark(7));
 
         assert_eq!(series.at(11, part_key(2, PART_CONTRIBUTION)), Held::Absent, "deleted country row becomes absent");
         assert_eq!(series.at(11, part_key(2, PART_SHARE)), Held::Absent, "its share goes with it");
@@ -833,7 +833,7 @@ mod tests {
                     },
                 ),
             }],
-            gaps: vec![dataset::log::Run { first: 0, last: 2, dark: Dark::Blind(Arc::from("Threat sources not recorded")) }],
+            gaps: vec![dataset::log::Run::new(0, 2, Dark::Blind(Arc::from("Threat sources not recorded")))],
             light: None,
             cost: dataset::log_read::Cost::default(),
         };

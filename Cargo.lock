@@ -504,6 +504,7 @@ dependencies = [
  "replay-identity",
  "scene-marks",
  "test-unify",
+ "viewer-chrome",
  "viewer-playback",
  "viewer-scene-base",
  "viewer-tooltip",
@@ -549,6 +550,7 @@ dependencies = [
  "replay-identity",
  "replay-recording",
  "rustc-hash 2.1.3",
+ "scene-controls",
  "scene-marks",
  "scene-render",
  "scene-style",
@@ -641,6 +643,7 @@ dependencies = [
  "replay-settings",
  "rfd",
  "same-file",
+ "scene-controls",
  "scene-marks",
  "scene-render",
  "scene-style",
@@ -772,6 +775,7 @@ dependencies = [
  "video-export",
  "viewer",
  "viewer-audio",
+ "viewer-chrome",
  "viewer-playback",
  "viewer-runtime",
  "viewer-scene-base",
@@ -1249,6 +1253,8 @@ name = "branch-links"
 version = "0.1.0"
 dependencies = [
  "engine-allocation",
+ "recording-format",
+ "replay-columnar",
  "replay-data",
  "replay-frame",
  "replay-identity",
@@ -1441,7 +1447,6 @@ dependencies = [
  "egui",
  "either",
  "getrandom 0.4.3",
- "hashbrown 0.17.1",
  "lock_api",
  "once_cell",
  "parking_lot",
@@ -5669,6 +5674,16 @@ dependencies = [
  "viewer-layers-forces",
  "viewer-layers-infrastructure",
  "viewer-layers-political",
+ "widget-core",
+]
+
+[[package]]
+name = "dev-dylib-details"
+version = "0.1.0"
+dependencies = [
+ "app-details",
+ "dashboard-engine",
+ "dev-dylib-catalogue",
 ]
 
 [[package]]
@@ -5696,11 +5711,8 @@ dependencies = [
 name = "dev-dylib-runtime"
 version = "0.1.0"
 dependencies = [
- "app-details",
  "app-runtime",
- "dashboard-engine",
- "dev-dylib-catalogue",
- "widget-core",
+ "dev-dylib-details",
 ]
 
 [[package]]
@@ -9715,6 +9727,7 @@ name = "recorder-forms"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "branch-links",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -9750,6 +9763,7 @@ dependencies = [
  "native-research",
  "native-wars",
  "native-world",
+ "platform",
  "proptest",
  "rayon",
  "recorder-derive-framework",
@@ -10600,6 +10614,7 @@ dependencies = [
 name = "recorder-oracle-game-score"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11972,6 +11987,7 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "replay-recording",
+ "scene-marks",
  "smallvec",
  "test-unify",
  "widget-core",
@@ -11989,7 +12005,6 @@ dependencies = [
  "replay-data",
  "replay-identity",
  "test-unify",
- "zstd",
 ]
 
 [[package]]
@@ -12180,6 +12195,7 @@ dependencies = [
  "blake3",
  "engine-allocation",
  "foldhash 0.2.0",
+ "hashbrown 0.17.1",
  "replay-spool",
  "test-unify",
  "zstd",
@@ -12280,7 +12296,6 @@ dependencies = [
  "engagement-fold",
  "engine-executable",
  "engine-native-land",
- "recorder-derive",
  "recorder-derive-framework",
  "recording-format",
  "replay",
@@ -12970,7 +12985,6 @@ version = "0.1.0"
 dependencies = [
  "fontdb",
  "harfrust",
- "hashbrown 0.17.1",
  "icu_normalizer",
  "icu_properties",
  "log",
@@ -13546,6 +13560,7 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "foldhash 0.2.0",
+ "hashbrown 0.17.1",
  "libc",
  "memchr",
  "num-traits",
@@ -14045,6 +14060,7 @@ dependencies = [
  "viewer-audio",
  "viewer-borders",
  "viewer-buildings",
+ "viewer-chrome",
  "viewer-combat",
  "viewer-corpus",
  "viewer-counter-kit",
@@ -14132,6 +14148,50 @@ dependencies = [
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "viewer-app"
+version = "0.1.0"
+dependencies = [
+ "content-reader-abilities",
+ "content-reader-focus",
+ "content-reader-gui",
+ "content-reader-layers",
+ "content-reader-map",
+ "content-reader-mesh",
+ "content-reader-naval-combat-defines",
+ "content-reader-politics",
+ "content-reader-script",
+ "content-reader-sound",
+ "content-reader-weather",
+ "dataset",
+ "egui-winit",
+ "engagement-fold",
+ "engine-executable",
+ "engine-heap",
+ "engine-native-land",
+ "getrandom 0.4.3",
+ "once_cell",
+ "platform",
+ "recorder-derive-framework",
+ "replay",
+ "replay-capture-spool",
+ "replay-files",
+ "replay-identity",
+ "test-unify",
+ "tracing",
+ "uuid",
+ "viewer",
+ "viewer-chrome",
+ "viewer-playback",
+ "viewer-scene-base",
+ "widget-models",
+ "windows",
+ "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
+ "winit",
+ "x11rb",
 ]
 
 [[package]]
@@ -14233,6 +14293,37 @@ dependencies = [
  "viewer-models",
  "viewer-runtime",
  "viewer-scene-base",
+ "wgpu",
+ "windows",
+ "windows-core",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "viewer-chrome"
+version = "0.1.0"
+dependencies = [
+ "ahash",
+ "chrome-controls",
+ "content-reader-gui",
+ "content-reader-map",
+ "content-reader-mesh",
+ "content-reader-politics",
+ "dashboard-text",
+ "egui",
+ "engine-executable",
+ "engine-native-land",
+ "getrandom 0.4.3",
+ "once_cell",
+ "replay-capture-spool",
+ "replay-derive",
+ "replay-identity",
+ "scene-style",
+ "shader-pipeline",
+ "test-unify",
+ "thiserror 2.0.20",
+ "uuid",
+ "viewer-runtime",
  "wgpu",
  "windows",
  "windows-core",
@@ -14766,6 +14857,7 @@ dependencies = [
  "replay-data",
  "replay-frame",
  "replay-identity",
+ "scene-marks",
  "serde",
  "serde_json",
  "sha2",
@@ -15358,6 +15450,7 @@ dependencies = [
  "replay-derive",
  "replay-frame",
  "replay-identity",
+ "scene-marks",
  "shader-pipeline",
  "synthetic-game",
  "test-unify",
@@ -15677,6 +15770,7 @@ name = "viewer-runtime"
 version = "0.1.0"
 dependencies = [
  "ahash",
+ "chrome-controls",
  "content-reader-defines",
  "content-reader-gui",
  "content-reader-key-names",
@@ -15706,6 +15800,7 @@ dependencies = [
  "replay-derive",
  "replay-frame",
  "replay-identity",
+ "scene-style",
  "shader-pipeline",
  "test-unify",
  "thiserror 2.0.20",

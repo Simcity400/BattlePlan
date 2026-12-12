@@ -163,7 +163,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
         Ctl::Page(at) => match side.and_then(|side| side.pages.get(at)) {
             Some(page) => Named::button(page.label.clone()).with(|n| {
                 n.selected = Some(page.current);
-                n.description = Some(format!("{} widgets", page.count));
+                n.description = Some(if page.unsaved { format!("{} widgets, {}", page.count, crate::chrome::PAGE_NOT_SAVED) } else { format!("{} widgets", page.count) });
             }),
             None => Named::button(String::new()),
         },
@@ -172,19 +172,21 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
         Ctl::Line(at) => match side.and_then(|side| side.library.get(at)) {
             Some(LibLine::Row(row)) => Named::button(row.spoken.clone()).with(|n| n.selected = Some(row.current)),
             Some(LibLine::Action(label, _)) => Named::button(label.clone()),
-            Some(LibLine::Note(text)) => Named::button(text.clone()).with(|n| n.role = Role::Label),
+            Some(LibLine::Note(text, reason)) => Named::button(text.clone()).with(|n| {
+                n.role = Role::Label;
+                n.description.clone_from(reason);
+            }),
             None => Named::button(String::new()),
         },
         Ctl::Close(at) => match side.and_then(|side| side.library.get(at)) {
             Some(LibLine::Row(row)) => Named::button(row.close.as_ref().map(|(_, name)| name.clone()).unwrap_or_default()),
             _ => Named::button(String::new()),
         },
-        Ctl::Retry(_) => Named::button(crate::chrome::TRY_AGAIN),
         Ctl::Settings => Named::button(crate::chrome::SETTINGS).with(|n| n.selected = side.map(|side| side.settings_current)),
         Ctl::Update => Named::button(String::new()),
         Ctl::Rail => Named::button(crate::chrome::RESIZE_SIDEBAR).with(|n| {
             n.role = Role::Splitter;
-            n.numeric = laid.side.map(|side| (f64::from(side.width()), f64::from(crate::chrome::sidebar_widths().0), f64::from(crate::chrome::sidebar_widths().1)));
+            n.numeric = laid.side.zip(side).map(|(shown, side)| (f64::from(shown.width()), f64::from(side.range.0), f64::from(side.range.1)));
         }),
         Ctl::Collapse => Named::button(collapse_name(model, laid)),
         Ctl::Scrim => Named::button(CLOSE_SIDEBAR).with(|n| n.role = Role::GenericContainer),
@@ -212,15 +214,12 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
                 });
             }
         }),
-        Ctl::Speed => Named::button(SPEED).with(|n| {
+        Ctl::Speed => Named::button(bar.transport.as_ref().map_or(SPEED, |t| t.speed_name)).with(|n| {
             n.role = Role::ComboBox;
             n.value = bar.transport.as_ref().map(|t| t.speed.clone());
             n.expanded = bar.transport.as_ref().map(|t| t.speed_open);
         }),
-        Ctl::Edit => Named::button(crate::arrange::EDIT).with(|n| n.description = model.bar.page_actions.held_back(Ctl::Edit).map(str::to_owned)),
-        Ctl::ExportPage => Named::button(EXPORT_PAGE),
-        Ctl::AddWidget => Named::button(crate::arrange::ADD_WIDGET),
-        Ctl::ResetLayout => Named::button(crate::arrange::CONFIRM_RESET),
+        Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout => Named::button(super::action_word(bar, ctl)),
         Ctl::Discard => Named::button(crate::arrange::DISCARD),
         Ctl::Done => Named::button(crate::arrange::DONE),
         Ctl::DoneMenu => Named::button(SAVE_OPTIONS).with(|n| n.expanded = Some(kit_ui::popover_is_open(ctx, done_menu_id()))),
@@ -245,11 +244,13 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             }
         }),
         Ctl::Date => Named::button(SHOW_PLAYHEAD).with(|n| n.value = model.timeline.as_ref().and_then(date_value)),
-        Ctl::Tool(Tool::Mute) if bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true)) => Named::button(crate::chrome::UNMUTE),
-        Ctl::Tool(Tool::PopOut) if bar.tools.as_ref().is_some_and(|tools| tools.popout == Some(true)) => Named::button(crate::map::BRING_BACK).with(|n| n.selected = Some(true)),
-        Ctl::Tool(tool) => Named::button(tool_name(tool)).with(|n| {
+        Ctl::Tool(Tool::PopOut) if bar.tools.as_ref().is_some_and(|tools| tools.popout == Some(true)) => Named::button(super::action_word(bar, ctl)).with(|n| n.selected = Some(true)),
+        Ctl::Tool(tool) => Named::button(super::action_word(bar, ctl)).with(|n| {
             if let (Tool::Camera(at), Some(tools)) = (tool, &bar.tools) {
                 n.selected = tools.camera.map(|(mode, _)| mode == at);
+            }
+            if tool == Tool::FullScreen {
+                n.description = bar.tools.as_ref().and_then(|tools| tools.pane_cut.clone());
             }
         }),
         Ctl::Minimise => Named::button(MINIMISE),
@@ -327,13 +328,85 @@ impl Playhead {
 }
 
 fn tooltip(ctl: Ctl) -> bool {
-    matches!(ctl, Ctl::Collapse | Ctl::AddPage | Ctl::AddRecording | Ctl::Close(_) | Ctl::Retry(_) | Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout | Ctl::More | Ctl::Notices | Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Tool(_) | Ctl::Minimise | Ctl::Maximise | Ctl::CloseWindow | Ctl::Play)
+    matches!(ctl, Ctl::Collapse | Ctl::AddPage | Ctl::AddRecording | Ctl::Close(_) | Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout | Ctl::More | Ctl::Notices | Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Tool(_) | Ctl::Minimise | Ctl::Maximise | Ctl::CloseWindow | Ctl::Play | Ctl::Speed)
 }
 
-fn sense(ctl: Ctl) -> egui::Sense {
+fn sense(model: &Model, ctl: Ctl, page_stop: Option<usize>) -> egui::Sense {
     match ctl {
+        Ctl::Page(at) if page_stop != Some(at) => egui::Sense::CLICK | egui::Sense::DRAG,
         Ctl::Timeline | Ctl::Rail | Ctl::Page(_) | Ctl::Date => egui::Sense::click_and_drag(),
+        Ctl::Search => egui::Sense::CLICK,
+        Ctl::Line(at) if matches!(model.side.as_ref().and_then(|side| side.library.get(at)), Some(LibLine::Note(_, None))) => egui::Sense::hover(),
         _ => egui::Sense::click(),
+    }
+}
+
+fn page_stop(ctx: &egui::Context, model: &Model, laid: &Laid) -> Option<usize> {
+    let shown: Vec<usize> = laid
+        .controls()
+        .filter(|(.., rect, clip)| clip.map_or(*rect, |clip| super::layout::intersect(*rect, clip)).height() >= 1.0)
+        .filter_map(|(_, ctl, ..)| match ctl {
+            Ctl::Page(at) => Some(at),
+            _ => None,
+        })
+        .collect();
+    let focused = shown.iter().copied().find(|at| ctx.memory(|memory| memory.has_focus(id_of(Ctl::Page(*at)))));
+    let current = model.side.as_ref().and_then(|side| side.pages.iter().position(|page| page.current)).filter(|at| shown.contains(at));
+    focused.or(current).or_else(|| shown.first().copied())
+}
+
+pub fn page_step(at: usize, count: usize, key: egui::Key) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    match key {
+        egui::Key::ArrowUp => Some(at.saturating_sub(1)),
+        egui::Key::ArrowDown => Some((at + 1).min(last)),
+        egui::Key::Home => Some(0),
+        egui::Key::End => Some(last),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    Frame,
+    Over,
+    Tools,
+    Camera,
+    Overlays,
+}
+
+struct Stop {
+    ctl: Ctl,
+    rect: Rect,
+    side: bool,
+    owner: Owner,
+    sense: egui::Sense,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Band {
+    Side,
+    Title,
+    Line,
+}
+
+#[derive(Clone, Copy)]
+struct Reading(Band, f32, f32);
+
+impl Reading {
+    fn cmp_reading(self, other: Reading) -> std::cmp::Ordering {
+        self.0.cmp(&other.0).then(self.1.total_cmp(&other.1)).then(self.2.total_cmp(&other.2))
+    }
+}
+
+impl Stop {
+    fn reading(&self, line: Option<Rect>) -> Reading {
+        if self.side {
+            let y = if self.ctl == Ctl::Rail { f32::INFINITY } else { self.rect.y0 };
+            return Reading(Band::Side, y, self.rect.x0);
+        }
+        let below = line.is_some_and(|line| f32::midpoint(self.rect.y0, self.rect.y1) >= line.y0);
+        Reading(if below { Band::Line } else { Band::Title }, 0.0, self.rect.x0)
     }
 }
 
@@ -368,7 +441,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     caption_drag(ui, &laid, model, acts);
     let mut responses: Vec<(Ctl, egui::Response)> = Vec::new();
     let span = laid.controls().filter(|(_, ctl, ..)| matches!(ctl, Ctl::Tool(_) | Ctl::More)).map(|(.., rect, _)| rect).reduce(|a, b| Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1)));
-    let tools = span.map(|tools| {
+    let mut tools = span.map(|tools| {
         let mut group = ui.new_child(egui::UiBuilder::new().id_salt("frame map tools").max_rect(egui_rect(tools)));
         ctx.accesskit_node_builder(group.unique_id(), |node| {
             node.set_role(Role::Toolbar);
@@ -386,7 +459,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         });
         (group, camera, overlays)
     });
-    let over = laid.scrim.map(|(full, _)| full).or(laid.side.filter(|_| laid.peeking)).map(|covered| {
+    let mut over = laid.scrim.map(|(full, _)| full).or(laid.side.filter(|_| laid.peeking)).map(|covered| {
         let id = egui::Id::new("frame sidebar over");
         let covered = egui_rect(covered);
         egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(covered.min).show(&ctx, |area| {
@@ -394,42 +467,64 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         });
         ui.new_child(egui::UiBuilder::new().layer_id(egui::LayerId::new(egui::Order::Foreground, id)).max_rect(ui.max_rect()))
     });
+    let page_stop = page_stop(&ctx, model, &laid);
+    let mut stops: Vec<Stop> = Vec::new();
     for (at, ctl, skin, rect, clip) in laid.controls() {
         let shown_rect = clip.map_or(rect, |clip| super::layout::intersect(rect, clip));
         if shown_rect.width() < 1.0 || shown_rect.height() < 1.0 {
             continue;
         }
-        let owner = match (ctl, &tools, &over) {
-            (_, _, Some(over)) if laid.items[at].zone == super::layout::Zone::Side => over,
-            (Ctl::Tool(Tool::Camera(_)), Some((_, camera, _)), _) => camera,
-            (Ctl::Tool(Tool::Overlays), Some((.., overlays)), _) => overlays,
-            (Ctl::Tool(_) | Ctl::More, Some((group, ..)), _) => group,
-            _ => &*ui,
+        let side = laid.items[at].zone == super::layout::Zone::Side;
+        let owner = match (ctl, side) {
+            (_, true) if over.is_some() => Owner::Over,
+            (Ctl::Tool(Tool::Camera(_)), _) => Owner::Camera,
+            (Ctl::Tool(Tool::Overlays), _) => Owner::Overlays,
+            (Ctl::Tool(_) | Ctl::More, _) => Owner::Tools,
+            _ => Owner::Frame,
         };
-        let response = owner.interact(egui_rect(shown_rect), id_of(ctl), sense(ctl));
         if skin.hover == super::layout::Hover::Glow {
             glowing.push(ctl);
         }
-        responses.push((ctl, response));
+        stops.push(Stop { ctl, rect: shown_rect, side, owner, sense: sense(model, ctl, page_stop) });
     }
     for placed in &laid.items {
         if let Kind::Hidden(ctl) = placed.kind {
             let rect = placed.clip.map_or(placed.rect, |clip| super::layout::intersect(placed.rect, clip));
             if rect.width() >= 1.0 && rect.height() >= 1.0 {
-                let owner = over.as_ref().filter(|_| placed.zone == super::layout::Zone::Side).unwrap_or(&*ui);
-                responses.push((ctl, owner.interact(egui_rect(rect), id_of(ctl), egui::Sense::click())));
+                let side = placed.zone == super::layout::Zone::Side;
+                stops.push(Stop { ctl, rect, side, owner: if side && over.is_some() { Owner::Over } else { Owner::Frame }, sense: egui::Sense::click() });
             }
         }
     }
-    if let (Some(timeline), Some(tl)) = (&model.timeline, laid.line) {
-        let geometry = Geometry::of(c, tl, frame.view(timeline), timeline.position);
-        let knob = geometry.knob_rect(c, tl, 1.0);
-        responses.push((Ctl::Date, ui.interact(egui_rect(knob), id_of(Ctl::Date), sense(Ctl::Date))));
-        timeline_loads(ui, kit, timeline, tl, &geometry);
+    let geometry = model.timeline.as_ref().zip(laid.line).map(|(timeline, tl)| (Geometry::of(c, tl, frame.view(timeline), timeline.position), timeline, tl));
+    if let Some((geometry, _, tl)) = &geometry {
+        stops.push(Stop { ctl: Ctl::Date, rect: geometry.knob_rect(c, *tl, 1.0), side: false, owner: Owner::Frame, sense: sense(model, Ctl::Date, page_stop) });
     }
     if let Some(rail) = rail(&laid, c.rail_width) {
-        responses.push((Ctl::Rail, ui.interact(egui_rect(rail), id_of(Ctl::Rail), sense(Ctl::Rail)).on_hover_cursor(egui::CursorIcon::ResizeHorizontal)));
+        stops.push(Stop { ctl: Ctl::Rail, rect: rail, side: true, owner: Owner::Frame, sense: sense(model, Ctl::Rail, page_stop) });
     }
+    stops.sort_by(|a, b| a.reading(laid.line).cmp_reading(b.reading(laid.line)));
+    for stop in stops {
+        let owner: &mut egui::Ui = match (stop.owner, &mut tools, &mut over) {
+            (Owner::Over, _, Some(over)) => over,
+            (Owner::Camera, Some((_, camera, _)), _) => camera,
+            (Owner::Overlays, Some((.., overlays)), _) => overlays,
+            (Owner::Tools, Some((group, ..)), _) => group,
+            _ => &mut *ui,
+        };
+        let response = owner.interact(egui_rect(stop.rect), id_of(stop.ctl), stop.sense);
+        let response = if stop.ctl == Ctl::Rail { response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal) } else { response };
+        responses.push((stop.ctl, response));
+        if stop.ctl == Ctl::Search
+            && let Some(rect) = laid.slot(Slot::Search)
+        {
+            crate::chrome::search_slot(owner, kit, egui_rect(rect), shown.app, search, acts);
+        }
+    }
+    if let Some((geometry, timeline, tl)) = &geometry {
+        timeline_loads(ui, kit, timeline, *tl, geometry);
+    }
+    page_note(ui, kit, model, &laid);
     for (ctl, response) in &responses {
         if response.hovered() {
             look.hovered = Some(*ctl);
@@ -483,7 +578,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     let mut hover_owner: Option<Ctl> = None;
     for (ctl, response) in responses {
         let flying = model.bar.aircraft.as_ref().is_some_and(|chip| chip.open);
-        let opened = (ctl == Ctl::More && (kit_ui::popover_is_open(&ctx, more_id()) || (laid.aircraft_folded && flying))) || (ctl == Ctl::Aircraft && flying) || (ctl == Ctl::Notices && kit_ui::popover_is_open(&ctx, notices_id()));
+        let opened = (ctl == Ctl::More && laid.aircraft_folded && flying) || (ctl == Ctl::Aircraft && flying);
         let tip = match ctl {
             Ctl::Aircraft => model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()),
             Ctl::Exporting => Some(SHOW_EXPORT.to_owned()),
@@ -492,20 +587,22 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
                 Some(_) => app_state::speeds::NO_LEVELS.to_owned(),
                 None => t.steps.hovers[usize::from(k.clamp(1, super::STEPS) - 1)].clone(),
             }),
-            _ => tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label),
+            _ => match super::cue(model, &laid, ctl) {
+                Some(cut) => Some(format!("{} · {cut}", name(&ctx, model, &laid, ctl, frame).label)),
+                None => tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label),
+            },
         }
         .filter(|_| !opened);
-        let response = match (tip, model.bar.page_actions.held_back(ctl)) {
-            (Some(tip), Some(why)) if !tip.is_empty() => kit_ui::on_hover_tooltip(response, kit, &format!("{tip} · {why}"), true),
-            (Some(tip), None) if !tip.is_empty() && enabled(model, ctl) => kit_ui::on_hover_tooltip(response, kit, &tip, true),
+        let response = match tip {
+            Some(tip) if !tip.is_empty() && enabled(model, ctl) => kit_ui::on_hover_tooltip(response, kit, &tip, true),
             _ => response,
         };
-        if matches!(ctl, Ctl::Close(_) | Ctl::Retry(_)) && response.hovered() {
+        if matches!(ctl, Ctl::Close(_)) && response.hovered() {
             hover_owner = Some(ctl);
         }
         act(ui, frame, &laid, model, shown, kit, ctl, &response, acts, &mut look);
     }
-    if let Some(Ctl::Close(at) | Ctl::Retry(at)) = hover_owner {
+    if let Some(Ctl::Close(at)) = hover_owner {
         look.hovered = Some(Ctl::Line(at));
     }
     if kit_ui::popover_is_open(&ctx, page_menu_id())
@@ -515,17 +612,197 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         look.hovered = Some(Ctl::Page(at));
     }
     sidebar_over_keys(ui, model, &laid);
+    body_stops(ui, kit, shown, &laid, acts);
     match over {
-        Some(mut over) => slots(&mut over, &laid, model, shown, kit, search, acts, &mut look),
-        None => slots(ui, &laid, model, shown, kit, search, acts, &mut look),
+        Some(mut over) => slots(&mut over, &laid, model, shown, kit, acts, &mut look),
+        None => slots(ui, &laid, model, shown, kit, acts, &mut look),
     }
     map_settings(&ctx, kit, shown, acts);
+    crate::chrome::failed_saves_over(&ctx, kit, shown.app, acts);
     scroll(ui, frame, &laid);
     let rate = if kit.reduced { 1.0 } else { (ctx.input(|input| input.stable_dt) / std::time::Duration::from_millis(u64::from(c.side_glow_ms)).as_secs_f32().max(f32::EPSILON)).max(0.0) };
     if look.step_glow(&glowing, rate) {
         ctx.request_repaint();
     }
     frame.look = look;
+}
+
+fn hand_on(ctx: &egui::Context, to: Ctl) {
+    if kit_ui::keyboard_led(ctx) {
+        ctx.memory_mut(|memory| memory.request_focus(id_of(to)));
+    }
+}
+
+pub fn widget_stop_id(placement: app_state::layout::PlacementId) -> egui::Id {
+    egui::Id::new(("frame widget stop", placement.0))
+}
+
+pub fn map_stop_id() -> egui::Id {
+    egui::Id::new("frame map stop")
+}
+
+fn body_stops(ui: &egui::Ui, kit: &Kit, shown: &Shown<'_>, laid: &Laid, acts: &mut Vec<Act>) {
+    use app_state::input::Surface;
+    use app_state::map::MapSurface;
+    let app = shown.app;
+    let ctx = ui.ctx();
+    let mut stops: Vec<(Surface, egui::Rect, &str)> = match app.location() {
+        Location::Analytics if crate::arrange::editing(app).is_none() && app.campaigns().shown().is_some() => {
+            let mut spots: Vec<_> = shown.spots.iter().map(|spot| (Surface::Widget(spot.placement), spot.rect, spot.title.as_str())).collect();
+            spots.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()).then(a.1.left().total_cmp(&b.1.left())));
+            spots
+        }
+        Location::Map if app.map_place() == Some(MapSurface::Page) => vec![(Surface::Map(0), egui_rect(laid.main), crate::chrome::CAMPAIGN_MAP)],
+        _ => Vec::new(),
+    };
+    stops.retain(|(_, rect, _)| rect.is_positive());
+    let held = match (app.input().focus(), app.map_place()) {
+        (Surface::Map(_), Some(MapSurface::Widget(placement))) => Some(Surface::Widget(placement)),
+        (Surface::Map(_), Some(MapSurface::Page)) => Some(Surface::Map(0)),
+        (Surface::Map(_) | Surface::Dashboard, _) => None,
+        (surface, _) => Some(surface),
+    };
+    let back = ctx.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } if modifiers.shift)));
+    for (surface, rect, title) in &stops {
+        let id = stop_id(*surface);
+        let response = ui.interact(*rect, id, egui::Sense::focusable_noninteractive());
+        ctx.accesskit_node_builder(id, |node| {
+            node.set_role(Role::Group);
+            node.set_label(*title);
+        });
+        if response.gained_focus() && held != Some(*surface) {
+            acts.push(Act::KeysInto { into: *surface, back });
+        }
+    }
+    let step = ctx.input_mut(|input| {
+        if input.consume_key(egui::Modifiers::SHIFT, egui::Key::F6) || input.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::F6) {
+            Some(true)
+        } else {
+            (input.consume_key(egui::Modifiers::NONE, egui::Key::F6) || input.consume_key(egui::Modifiers::CTRL, egui::Key::F6)).then_some(false)
+        }
+    });
+    if let Some(back) = step {
+        region_step(ctx, laid, &stops, back, acts);
+    }
+    let opened = (app.location(), app.pages().document().shown.clone());
+    let fresh_id = egui::Id::new("frame page opened");
+    let pointed = ctx.input(|input| input.pointer.any_pressed());
+    let fresh = ctx.data_mut(|data| {
+        let (seen, fresh) = data.get_temp::<(Option<(Location, app_state::layout::PageId)>, bool)>(fresh_id).unwrap_or((None, false));
+        let fresh = if seen.as_ref() != Some(&opened) { true } else { fresh && !pointed };
+        data.insert_temp(fresh_id, (Some(opened), fresh));
+        fresh
+    });
+    let tabbed = ctx.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } if modifiers.is_none())));
+    let inside = ctx.memory(|memory| memory.focused()).is_some_and(|id| stops.iter().any(|(surface, ..)| stop_id(*surface) == id));
+    if fresh && tabbed && !inside && step.is_none() && !kit_ui::any_popover_open(ctx)
+        && let Some((into, ..)) = stops.first()
+    {
+        ctx.memory_mut(|memory| {
+            memory.move_focus(egui::FocusDirection::None);
+            memory.request_focus(stop_id(*into));
+        });
+        ctx.data_mut(|data| data.insert_temp(fresh_id, (Some((app.location(), app.pages().document().shown.clone())), false)));
+        acts.push(Act::KeysInto { into: *into, back: false });
+    }
+    if let Some(surface) = held.filter(|surface| stops.iter().any(|(stop, ..)| stop == surface)) {
+        let id = stop_id(surface);
+        if !ctx.memory(|memory| memory.has_focus(id)) {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+        }
+    }
+    let map_held = held == Some(Surface::Map(0)) || matches!((held, app.map_place()), (Some(Surface::Widget(placement)), Some(MapSurface::Widget(tile))) if placement == tile);
+    if map_held && kit_ui::keyboard_led(ctx) {
+        let area = match app.map_place() {
+            Some(MapSurface::Widget(_)) => shown.map_tile.unwrap_or_else(|| egui_rect(laid.main)),
+            _ => egui_rect(laid.main),
+        };
+        match shown.map_ring {
+            Some(control) => map_ring(ctx, kit, control, area),
+            None if held == Some(Surface::Map(0)) => {
+                let layer = egui::LayerId::new(egui::Order::Foreground, map_stop_id());
+                ctx.layer_painter(layer).extend(chrome_controls::focus::ring_shapes(&kit.tokens, area, egui::CornerRadius::ZERO, true));
+            }
+            None => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Region {
+    Sidebar,
+    TitleBar,
+    Page,
+}
+
+pub fn next_region(regions: &[Region], current: Option<Region>, back: bool) -> Option<Region> {
+    let count = regions.len();
+    if count == 0 {
+        return None;
+    }
+    let at = current.and_then(|current| regions.iter().position(|region| *region == current));
+    let next = match (at, back) {
+        (None, false) => 0,
+        (None, true) => count - 1,
+        (Some(at), false) => (at + 1) % count,
+        (Some(at), true) => (at + count - 1) % count,
+    };
+    Some(regions[next])
+}
+
+fn region_step(ctx: &egui::Context, laid: &Laid, stops: &[(app_state::input::Surface, egui::Rect, &str)], back: bool, acts: &mut Vec<Act>) {
+    let first = |area: egui::Rect, across: bool| {
+        laid.controls()
+            .filter(|(_, _, _, rect, _)| area.contains(egui_rect(*rect).center()))
+            .min_by(|a, b| if across { a.3.x0.total_cmp(&b.3.x0) } else { a.3.y0.total_cmp(&b.3.y0).then(a.3.x0.total_cmp(&b.3.x0)) })
+            .map(|(_, ctl, ..)| ctl)
+    };
+    let side = laid.side.map(egui_rect).filter(|side| side.is_positive());
+    let bar = egui_rect(laid.bar).union(laid.line.map_or(egui::Rect::NOTHING, egui_rect));
+    let sidebar = side.and_then(|side| first(side, false));
+    let title = first(egui_rect(laid.bar), true);
+    let regions: Vec<Region> = [(Region::Sidebar, sidebar.is_some()), (Region::TitleBar, title.is_some()), (Region::Page, !stops.is_empty())]
+        .into_iter()
+        .filter_map(|(region, shown)| shown.then_some(region))
+        .collect();
+    let current = ctx.memory(|memory| memory.focused()).and_then(|id| {
+        if stops.iter().any(|(surface, ..)| stop_id(*surface) == id) {
+            return Some(Region::Page);
+        }
+        let at = ctx.read_response(id)?.rect.center();
+        if side.is_some_and(|side| side.contains(at)) {
+            Some(Region::Sidebar)
+        } else if bar.contains(at) {
+            Some(Region::TitleBar)
+        } else {
+            Some(Region::Page)
+        }
+    });
+    match next_region(&regions, current, back) {
+        Some(Region::Sidebar) => ctx.memory_mut(|memory| memory.request_focus(id_of(sidebar.expect("a sidebar region has a control")))),
+        Some(Region::TitleBar) => ctx.memory_mut(|memory| memory.request_focus(id_of(title.expect("a title region has a control")))),
+        Some(Region::Page) => {
+            let (into, ..) = stops[0];
+            ctx.memory_mut(|memory| memory.request_focus(stop_id(into)));
+            acts.push(Act::KeysInto { into, back: false });
+        }
+        None => {}
+    }
+}
+
+pub fn map_ring(ctx: &egui::Context, kit: &Kit, control: egui::Rect, area: egui::Rect) {
+    let from = Rect::new(control.left(), control.top(), control.right(), control.bottom());
+    let [_, outer] = scene_controls::paint::ring_bands(&kit.tokens, from, 0.0, 1.0, false);
+    let reach = egui::Rect::from_min_max(egui::pos2(outer.rect.x0, outer.rect.y0), egui::pos2(outer.rect.x1, outer.rect.y1));
+    let layer = egui::LayerId::new(egui::Order::Foreground, map_stop_id().with("control"));
+    ctx.layer_painter(layer).with_clip_rect(area).extend(chrome_controls::focus::ring_shapes(&kit.tokens, control, egui::CornerRadius::ZERO, !area.contains_rect(reach)));
+}
+
+fn stop_id(surface: app_state::input::Surface) -> egui::Id {
+    match surface {
+        app_state::input::Surface::Widget(placement) => widget_stop_id(placement),
+        _ => map_stop_id(),
+    }
 }
 
 fn sidebar_over_keys(ui: &mut egui::Ui, model: &Model, laid: &Laid) {
@@ -543,6 +820,22 @@ fn sidebar_over_keys(ui: &mut egui::Ui, model: &Model, laid: &Laid) {
         if let Some(ctl) = target {
             ctx.memory_mut(|memory| memory.request_focus(id_of(ctl)));
         }
+    }
+}
+
+fn page_note(ui: &egui::Ui, kit: &Kit, model: &Model, laid: &Laid) {
+    let (Some(note), Some(placed)) = (&model.bar.note, laid.items.iter().find(|p| p.kind == Kind::Region(super::layout::Region::Note))) else { return };
+    let response = ui.interact(egui_rect(placed.rect), egui::Id::new("frame page note"), egui::Sense::hover());
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(Role::Status);
+        node.set_live(egui::accesskit::Live::Polite);
+        node.set_label(note.title.as_str());
+        if let Some(value) = &note.value {
+            node.set_value(value.as_str());
+        }
+    });
+    if let Some(value) = &note.value {
+        let _ = kit_ui::on_hover_tooltip(response, kit, value, true);
     }
 }
 
@@ -573,7 +866,7 @@ fn enabled(model: &Model, ctl: Ctl) -> bool {
         Ctl::Speed => transport.is_some_and(|t| t.open),
         Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Timeline | Ctl::Date => model.timeline.as_ref().is_some_and(|t| t.enabled),
         Ctl::ResetLayout => matches!(model.bar.page_actions, PageActions::Arranging { reset: true, .. }),
-        _ => model.bar.page_actions.held_back(ctl).is_none(),
+        _ => true,
     }
 }
 
@@ -677,13 +970,6 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
                 app(acts, AppEvent::Campaign(*role, CampaignEvent::Close));
             }
         }
-        Ctl::Retry(at) if clicked => {
-            if let Some(LibLine::Row(row)) = model.side.as_ref().and_then(|side| side.library.get(at))
-                && let Some(role) = row.retry
-            {
-                app(acts, AppEvent::Campaign(role, CampaignEvent::Retry));
-            }
-        }
         Ctl::Settings if clicked => app(acts, AppEvent::Go(Location::Settings(Section::Folders))),
         Ctl::Rail => rail_input(ui, laid, kit, response, acts, app_ref),
         Ctl::Collapse if clicked && model.narrow => set_sidebar_over(&ctx, !sidebar_over(&ctx)),
@@ -713,12 +999,15 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
                 kit_ui::popover_toggle(&ctx, speed_id(), Some(response.id));
             }
             if transport.is_some_and(|t| t.open) && kit_ui::popover_is_open(&ctx, speed_id()) {
-                crate::popovers::speed_popover(&ctx, kit, app_ref.playback().speed(), speed_id(), AnchorRect::of(response.rect), kit_ui::PopoverAlign::Centre, acts);
+                crate::popovers::speed_popover(&ctx, kit, app_ref.playback().speed(), app_ref.speed_surface().speed_name(), speed_id(), AnchorRect::of(response.rect), kit_ui::PopoverAlign::Centre, acts);
             } else if !transport.is_some_and(|t| t.open) && kit_ui::popover_is_open(&ctx, speed_id()) {
                 kit_ui::popover_close(&ctx, speed_id(), false);
             }
         }
-        Ctl::Edit if clicked => app(acts, AppEvent::Pages(PagesEvent::Edit)),
+        Ctl::Edit if clicked => {
+            app(acts, AppEvent::Pages(PagesEvent::Edit));
+            hand_on(&ctx, Ctl::Done);
+        }
         Ctl::Exporting if clicked => app(acts, AppEvent::Export(app_state::export::ExportEvent::Show)),
         Ctl::Agent if clicked => acts.push(Act::AgentStop),
         Ctl::Notices => {
@@ -732,8 +1021,14 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
         Ctl::ExportPage if clicked => app(acts, AppEvent::ExportOf(app_state::export::Target::Page(app_ref.pages().shown().clone()))),
         Ctl::AddWidget if clicked => app(acts, AppEvent::Pages(PagesEvent::Picker)),
         Ctl::ResetLayout if clicked => app(acts, AppEvent::Pages(PagesEvent::Reset)),
-        Ctl::Discard if clicked => app(acts, AppEvent::Pages(PagesEvent::Discard)),
-        Ctl::Done if clicked => app(acts, AppEvent::Pages(PagesEvent::Done)),
+        Ctl::Discard if clicked => {
+            app(acts, AppEvent::Pages(PagesEvent::Discard));
+            hand_on(&ctx, Ctl::Edit);
+        }
+        Ctl::Done if clicked => {
+            app(acts, AppEvent::Pages(PagesEvent::Done));
+            hand_on(&ctx, Ctl::Edit);
+        }
         Ctl::DoneMenu => {
             if clicked {
                 kit_ui::popover_toggle(&ctx, done_menu_id(), Some(response.id));
@@ -946,6 +1241,14 @@ fn page(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, (model, app_ref): (&M
         if down {
             app(acts, AppEvent::Pages(PagesEvent::MovePage(page.id.clone(), Shift::Down)));
         }
+        let moved = ui.input_mut(|input| [egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::Home, egui::Key::End].into_iter().find(|key| input.consume_key(egui::Modifiers::NONE, *key)));
+        if let Some(to) = moved.and_then(|key| page_step(at, side.pages.len(), key)) {
+            reveal_page(frame, laid, &kit.c, to);
+            ctx.memory_mut(|memory| {
+                memory.move_focus(egui::FocusDirection::None);
+                memory.request_focus(id_of(Ctl::Page(to)));
+            });
+        }
     }
     if let Some(anchor) = anchor {
         ctx.data_mut(|data| data.insert_temp(menu.with("page"), (page.id.clone(), anchor)));
@@ -986,8 +1289,10 @@ fn library_line(ui: &mut egui::Ui, model: &Model, at: usize, response: &egui::Re
             &row.enter
         }
         LibLine::Action(_, enter) => enter,
-        LibLine::Note(text) => {
-            let _ = response.clone().on_hover_text(text.as_str());
+        LibLine::Note(text, reason) => {
+            if let Some(reason) = reason.as_deref().and_then(|reason| chrome_controls::tip::adds(Some(text), reason)) {
+                let _ = response.clone().on_hover_text(reason);
+            }
             return;
         }
     };
@@ -1003,6 +1308,12 @@ fn library_line(ui: &mut egui::Ui, model: &Model, at: usize, response: &egui::Re
         Enter::Setup => app(acts, AppEvent::Go(Location::Settings(Section::Folders))),
         Enter::EditsRetry => app(acts, AppEvent::Edits(app_state::library::EditsEvent::Retry)),
         Enter::EditsDismiss => app(acts, AppEvent::Edits(app_state::library::EditsEvent::Dismiss)),
+        Enter::ClearSearch => {
+            ui.ctx().data_mut(|data| data.insert_temp(crate::chrome::clear_search_id(), true));
+            ui.ctx().memory_mut(|memory| memory.request_focus(crate::chrome::search_id()));
+            ui.ctx().request_repaint();
+        }
+        Enter::Campaign(role, event) => app(acts, AppEvent::Campaign(*role, event.clone())),
         Enter::Detail(detail) => acts.push(Act::ShowDetail((**detail).clone())),
         Enter::More => ui.ctx().data_mut(|data| {
             let shelf = data.get_temp::<usize>(crate::chrome::shelf_id()).unwrap_or(app_state::library::FIRST_SHELF);
@@ -1013,9 +1324,12 @@ fn library_line(ui: &mut egui::Ui, model: &Model, at: usize, response: &egui::Re
 
 fn rail_input(ui: &mut egui::Ui, laid: &Laid, kit: &Kit, response: &egui::Response, acts: &mut Vec<Act>, app_ref: &app_state::app::App) {
     let Some(side) = laid.side else { return };
-    let (least, most) = crate::chrome::sidebar_widths();
+    let factor = app_ref.settings().value().typography.factor();
+    let (least, most) = crate::chrome::sidebar_widths(factor);
+    let grown = crate::chrome::sidebar_growth(factor);
     let commit = |acts: &mut Vec<Act>, wanted: f32| {
-        let wanted = wanted.clamp(least, most).round() as u16;
+        let widths = app_state::settings::SIDEBAR_WIDTHS;
+        let wanted = (wanted / grown).round().clamp(f32::from(*widths.start()), f32::from(*widths.end())) as u16;
         if wanted != app_ref.settings().value().sidebar.width {
             acts.push(crate::chrome::changed_settings(app_ref, |settings| settings.sidebar.width = wanted));
         }
@@ -1031,7 +1345,7 @@ fn rail_input(ui: &mut egui::Ui, laid: &Laid, kit: &Kit, response: &egui::Respon
         commit(acts, wanted);
     }
     if response.double_clicked() {
-        commit(acts, f32::from(app_state::settings::Settings::default().sidebar.width));
+        commit(acts, f32::from(app_state::settings::Settings::default().sidebar.width) * grown);
     }
     if response.clicked() {
         response.request_focus();
@@ -1248,14 +1562,10 @@ fn run_tool(shown: &Shown<'_>, tool: Tool, acts: &mut Vec<Act>) {
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "the egui slots inside the chrome take the layout and the shell's state")]
-fn slots(ui: &mut egui::Ui, laid: &Laid, model: &Model, shown: &Shown<'_>, kit: &Kit, search: &mut String, acts: &mut Vec<Act>, look: &mut Look) {
+fn slots(ui: &mut egui::Ui, laid: &Laid, model: &Model, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>, look: &mut Look) {
     let app_ref = shown.app;
-    if let Some(rect) = laid.slot(Slot::Search) {
-        crate::chrome::search_slot(ui, kit, egui_rect(rect), app_ref, search, acts);
-        if ui.memory(|memory| memory.has_focus(crate::chrome::search_id())) {
-            look.focused = Some(Ctl::Search);
-        }
+    if laid.slot(Slot::Search).is_some() && ui.memory(|memory| memory.has_focus(crate::chrome::search_id())) {
+        look.focused = Some(Ctl::Search);
     }
     if let Some(rect) = laid.slot(Slot::Update) {
         crate::update_entry::draw(ui, kit, egui_rect(rect), app_ref, acts);
@@ -1333,4 +1643,23 @@ pub fn reveal_page(frame: &mut Frame, laid: &Laid, c: &scene_style::ChromeStyle,
     let moved = (next - frame.scroll.pages).abs() > f32::EPSILON;
     frame.scroll.pages = next;
     moved
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Region, next_region};
+
+    #[test]
+    fn f6_cycles_the_sidebar_the_title_bar_and_the_page_and_shift_f6_goes_back() {
+        let all = [Region::Sidebar, Region::TitleBar, Region::Page];
+        assert_eq!(next_region(&all, None, false), Some(Region::Sidebar), "from nowhere F6 starts at the sidebar");
+        assert_eq!(next_region(&all, None, true), Some(Region::Page), "and Shift+F6 at the page");
+        assert_eq!(next_region(&all, Some(Region::Sidebar), false), Some(Region::TitleBar));
+        assert_eq!(next_region(&all, Some(Region::TitleBar), false), Some(Region::Page), "one key from the title bar reaches the first widget or the map");
+        assert_eq!(next_region(&all, Some(Region::Page), false), Some(Region::Sidebar), "and wraps");
+        assert_eq!(next_region(&all, Some(Region::Page), true), Some(Region::TitleBar));
+        let hidden = [Region::TitleBar, Region::Page];
+        assert_eq!(next_region(&hidden, Some(Region::Page), false), Some(Region::TitleBar), "a hidden sidebar is skipped");
+        assert_eq!(next_region(&[], None, false), None);
+    }
 }

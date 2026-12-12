@@ -446,8 +446,8 @@ impl Fold for Totals {
         self.emit();
     }
 
-    fn joined(&mut self, missed: bool) {
-        if missed {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        if seam.missed() {
             let ids: Vec<Id> = self.held.keys().copied().collect();
             for id in ids {
                 if let Some(held) = self.held.get_mut(&id) {

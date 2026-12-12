@@ -6,6 +6,7 @@ use dashboard_live::{Ask, Generation, Live, Refusal, WindowAsk};
 use dataset::log_read::{Page, Row as LogRow};
 use dataset::stream_replay::{HistoryReplay, Run};
 use dataset::{Descriptor, State};
+use native_politics::feed_log_views::{ChoiceState, choice_state};
 use native_politics::feed_logs::{CHOICES, DECISIONS, choice, decision};
 use views::series::Labels;
 use views::{Beside, Side};
@@ -70,6 +71,8 @@ pub const FIRED: &str = "Fired";
 pub const DESCRIPTION: &str = "Description";
 pub const CHOICE: &str = "Choice";
 pub const CHOSEN: &str = "Chosen";
+pub const EXPIRED: &str = "Expired";
+pub const EXPIRES: &str = "Expires";
 pub const OPTIONS_LABEL: &str = "Options";
 pub const OFFERED_LABEL: &str = "Offered Options";
 pub const EFFECTS_LABEL: &str = "Effects";
@@ -147,7 +150,7 @@ fn refusal_text(refusal: &Refusal) -> String {
 
 pub trait Source {
     fn tables(&self, descriptors: &[&'static Descriptor], hour: i32) -> Vec<Result<Arc<State>, String>>;
-    fn page(&self, descriptor: &'static Descriptor, hour: i32, offset: u64) -> Result<Page, String>;
+    fn page(&self, descriptor: &'static Descriptor, hour: i32, offset: u64, filter: Option<&dataset::log::Filter>) -> Result<Page, String>;
     fn spans(&self, descriptor: &'static Descriptor, hour: i32) -> Result<Vec<Run>, String>;
     fn through(&self) -> Option<i32>;
 }
@@ -158,8 +161,8 @@ impl Source for Live {
         self.answer(&asks, &Generation::new(0)).into_iter().map(|answer| answer.map(|answer| answer.state).map_err(|refusal| refusal_text(&refusal))).collect()
     }
 
-    fn page(&self, descriptor: &'static Descriptor, hour: i32, offset: u64) -> Result<Page, String> {
-        let log = views::LogAsk { offset: u32::try_from(offset).unwrap_or(u32::MAX), limit: 1, filter: None };
+    fn page(&self, descriptor: &'static Descriptor, hour: i32, offset: u64, filter: Option<&dataset::log::Filter>) -> Result<Page, String> {
+        let log = views::LogAsk { offset: u32::try_from(offset).unwrap_or(u32::MAX), limit: 1, filter: filter.cloned(), shallow: false };
         let scope = views::Scope { trailing: None, px: 0, zoom: None, log: Some(log) };
         let ask = WindowAsk { instance: descriptor.instance(descriptor.defaults()), at: self.at(hour), scope };
         let answer = self.windows(&[ask], &Generation::new(0)).into_iter().next().ok_or_else(|| NOT_IN_LOG.to_owned())?;
@@ -200,8 +203,8 @@ impl Source for Handle {
         self.live().tables(descriptors, hour)
     }
 
-    fn page(&self, descriptor: &'static Descriptor, hour: i32, offset: u64) -> Result<Page, String> {
-        self.live().page(descriptor, hour, offset)
+    fn page(&self, descriptor: &'static Descriptor, hour: i32, offset: u64, filter: Option<&dataset::log::Filter>) -> Result<Page, String> {
+        self.live().page(descriptor, hour, offset, filter)
     }
 
     fn spans(&self, descriptor: &'static Descriptor, hour: i32) -> Result<Vec<Run>, String> {
@@ -455,13 +458,14 @@ pub(super) fn text_of_tip(value: &TipValue) -> String {
 
 fn occurrence(source: &dyn Source, descriptor: &'static Descriptor, subject: &str, hour: i32) -> Result<LogRow, String> {
     let (born, id, position) = native_politics::feed_log_views::parse_subject(subject).ok_or_else(|| BAD_SUBJECT.to_owned())?;
+    let read = native_politics::feed_log_views::subject_filter(subject).ok_or_else(|| BAD_SUBJECT.to_owned())?;
     let wanted = |page: &Page| page.rows.iter().find(|row| (row.occurrence.born, row.occurrence.id) == (born, id)).cloned();
-    let newest = source.page(descriptor, hour, 0)?;
+    let newest = source.page(descriptor, hour, 0, read.as_ref())?;
     if let Some(found) = wanted(&newest) {
         return Ok(found);
     }
     let offset = newest.total.checked_sub(position + 1).ok_or_else(|| NOT_IN_LOG.to_owned())?;
-    wanted(&source.page(descriptor, hour, offset)?).ok_or_else(|| NOT_IN_LOG.to_owned())
+    wanted(&source.page(descriptor, hour, offset, read.as_ref())?).ok_or_else(|| NOT_IN_LOG.to_owned())
 }
 
 fn log_value(cell: &Cell) -> TipValue {
@@ -491,23 +495,33 @@ fn event(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, Strin
     let row = occurrence(source, &CHOICES, subject, hour)?;
     let labels = countries(source, hour);
     let cells = &row.occurrence.cells;
-    let choice_value = match &cells[choice::OPTION] {
-        Cell::Value(Value::NotApplicable(_)) => TipValue::Text(native_politics::feed_logs::AWAITING.to_owned()),
-        other => log_value(other),
+    let state = choice_state(cells);
+    let choice_value = match &state {
+        ChoiceState::Awaiting { .. } => TipValue::Text(native_politics::feed_logs::AWAITING.to_owned()),
+        ChoiceState::Expired { .. } => TipValue::Text(native_politics::feed_logs::EXPIRED.to_owned()),
+        ChoiceState::Offers(TextValue::NotApplicable(not)) => TipValue::Text(not.as_str().to_owned()),
+        _ => log_value(&cells[choice::OPTION]),
     };
-    let rows = vec![
+    let resolved = match state {
+        ChoiceState::Expired { .. } => EXPIRED,
+        _ => CHOSEN,
+    };
+    let mut rows = vec![
         TipRow::new(COUNTRY, party(&labels, &cells[choice::RECEIVER])),
         TipRow::new(FROM, party(&labels, &cells[choice::SENDER])),
         TipRow::new(KIND, log_value(&cells[choice::KIND])),
         TipRow::new(FIRED, date(&cells[choice::DATE])),
         TipRow::new(DESCRIPTION, log_value(&cells[choice::DESCRIPTION])),
         TipRow::new(CHOICE, choice_value),
-        TipRow::new(CHOSEN, date(&cells[choice::RESOLVED])),
+        TipRow::new(resolved, date(&cells[choice::RESOLVED])),
+    ];
+    rows.extend(cells.get(choice::EXPIRES).map(|due| TipRow::new(EXPIRES, date(due))));
+    rows.extend([
         refused(OPTIONS_LABEL, OPTIONS),
         refused(OFFERED_LABEL, OFFERED),
         refused(EFFECTS_LABEL, EFFECTS),
         refused(KEY_LABEL, EVENT_KEY),
-    ];
+    ]);
     let title = text_of(&cells[choice::NAME]).unwrap_or_else(|| title(EVENT).unwrap_or(EVENT).to_owned());
     Ok(Tooltip::new(title, Some(hour), rows, NOWHERE))
 }
@@ -781,12 +795,38 @@ mod tests {
         runs: Vec<(&'static str, Vec<Run>)>,
     }
 
+    struct Filtered {
+        filter: dataset::log::Filter,
+        page: Page,
+    }
+
+    impl Source for Filtered {
+        fn tables(&self, _: &[&'static Descriptor], _: i32) -> Vec<Result<Arc<State>, String>> {
+            Vec::new()
+        }
+
+        fn page(&self, _: &'static Descriptor, _: i32, offset: u64, filter: Option<&dataset::log::Filter>) -> Result<Page, String> {
+            match filter {
+                Some(asked) if *asked == self.filter && offset == 0 => Ok(self.page.clone()),
+                _ => Ok(Page { rows: Vec::new(), total: 40, ..self.page.clone() }),
+            }
+        }
+
+        fn spans(&self, _: &'static Descriptor, _: i32) -> Result<Vec<Run>, String> {
+            Err(NOT_HISTORY.to_owned())
+        }
+
+        fn through(&self) -> Option<i32> {
+            None
+        }
+    }
+
     impl Source for Fake {
         fn tables(&self, descriptors: &[&'static Descriptor], _: i32) -> Vec<Result<Arc<State>, String>> {
             descriptors.iter().map(|descriptor| self.tables.iter().find(|(name, _)| *name == descriptor.name).map(|(_, state)| Arc::clone(state)).ok_or_else(|| NO_ROW.to_owned())).collect()
         }
 
-        fn page(&self, _: &'static Descriptor, _: i32, _: u64) -> Result<Page, String> {
+        fn page(&self, _: &'static Descriptor, _: i32, _: u64, _: Option<&dataset::log::Filter>) -> Result<Page, String> {
             self.page.clone().ok_or_else(|| NOT_IN_LOG.to_owned())
         }
 
@@ -857,12 +897,38 @@ mod tests {
         assert!(shown.iter().any(|(label, _)| label == NEGATIVE), "a negative amount is listed apart");
         assert_eq!(facts.rows.iter().filter(|row| row.indent).count(), 2, "only this holder's sources");
 
-        let awaiting = page(vec![known(5), text("Spring Floods"), text("Country event"), Cell::Int(7), Cell::Value(Value::NotApplicable(why("awaiting"))), Cell::Value(Value::NotApplicable(why("awaiting"))), Cell::Int(7), Cell::Value(Value::NotApplicable(why("none"))), text("Waters rise."), Cell::Empty], Vec::new());
+        let waiting = || Cell::Text(TextValue::NotApplicable(why(native_politics::feed_logs::AWAITING)));
+        let awaiting = page(
+            vec![
+                known(5),
+                text("Spring Floods"),
+                text("Country event"),
+                Cell::Int(7),
+                waiting(),
+                Cell::Value(Value::NotApplicable(why(native_politics::feed_logs::AWAITING))),
+                Cell::Int(7),
+                Cell::Value(Value::NotApplicable(why("none"))),
+                text("Waters rise."),
+                Cell::Empty,
+                waiting(),
+                text("synth_event_flood"),
+                Cell::Int(40),
+            ],
+            Vec::new(),
+        );
+        let awaiting_page = awaiting.clone();
         let facts = read(&Fake { tables: Vec::new(), page: Some(awaiting), runs: Vec::new() }, EVENT, "3-9@0", 20);
         assert_eq!(facts.title, "Spring Floods");
         let shown = values(&facts);
-        assert!(shown.contains(&(CHOICE.to_owned(), native_politics::feed_logs::AWAITING.to_owned())) && shown.contains(&(CHOSEN.to_owned(), dash.clone())));
+        assert!(shown.contains(&(CHOICE.to_owned(), native_politics::feed_logs::AWAITING.to_owned())) && shown.contains(&(CHOSEN.to_owned(), dash.clone())), "{shown:?}");
+        assert!(shown.contains(&(EXPIRES.to_owned(), widget_data::date::format_date_time(40))), "the hour the game lets it expire: {shown:?}");
         assert!(shown.contains(&(DESCRIPTION.to_owned(), "Waters rise.".to_owned())));
+        let mut chosen = awaiting_page;
+        chosen.ask.filter = Some(dataset::log::Filter::one(choice::COUNTRY as u8, 7));
+        let row = &chosen.rows[0];
+        let subject = native_politics::feed_log_views::subject(row, chosen.ask.filter.as_ref());
+        let facts = read(&Filtered { filter: dataset::log::Filter::one(choice::COUNTRY as u8, 7), page: chosen }, EVENT, &subject, 20);
+        assert_eq!(facts.title, "Spring Floods", "a row of a table read for one country opens its own event, found in the log that table read");
 
         let decided = page(
             vec![Cell::Int(3), text("Build Bridge"), text("Infrastructure"), Cell::Int(7), Cell::Value(Value::NotApplicable(why("none"))), text(native_politics::feed_logs::ACTIVE), known(30), Cell::Int(3), Cell::Int(7), known(50), Cell::Value(Value::NotApplicable(why("none"))), Cell::Empty],

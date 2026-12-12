@@ -17,14 +17,14 @@ pub struct MapAssets {
     pub heightmap: Arc<IndexedImage>,
     pub post: Arc<PostAssets>,
     pub shadow_blur: Arc<shader_pipeline::library::Effect>,
-    pub spawn_city: Arc<Vec<bool>>,
+    pub spawn_city: Arc<viewer_gpu::province_map::BitMask>,
     pub sight: std::sync::OnceLock<viewer_gpu::terrain_sight::TerrainSight>,
 }
 
 pub struct LoadMasks {
-    pub rivers: IndexedImage,
-    pub trees: IndexedImage,
-    pub perm_snow: Box<[bool]>,
+    pub rivers: Arc<IndexedImage>,
+    pub trees: Arc<IndexedImage>,
+    pub perm_snow: Arc<[bool]>,
 }
 
 pub struct SceneSources {
@@ -38,7 +38,7 @@ pub struct TerrainReader {
     pub terrain: String,
     pub heightmap_is_default: bool,
     pub atlas_of_palette: [u8; 256],
-    pub terrain_ids: Option<Arc<Vec<u8>>>,
+    pub terrain_indices: Option<content_reader_image::Bytes>,
     pub quality: u8,
     pub decode: content_reader_image::native::Decode,
 }
@@ -62,7 +62,8 @@ pub struct TerrainSources {
     pub ice_noise: dds::Texture,
     pub fow_noise: dds::Texture,
     pub world_normal: Rgba8Image,
-    pub terrain_ids: Vec<u8>,
+    pub terrain_indices: content_reader_image::Bytes,
+    pub atlas_of_palette: [u8; 256],
     pub padded_heights: Option<([u32; 2], Vec<u8>)>,
 }
 

@@ -8,6 +8,7 @@ mod drive;
 pub mod engaged;
 pub mod logs;
 pub mod named;
+mod batch;
 pub mod rebuild;
 mod save;
 pub mod streams;
@@ -160,6 +161,7 @@ pub(crate) struct Recorded {
     pub(crate) bytes: Vec<u8>,
     pub(crate) carry: Option<CarryWriter>,
     pub(crate) reseed: bool,
+    pub(crate) at_load: Option<AtLoad>,
     pub(crate) idle_hours: u16,
     pub(crate) slept_hours: u16,
     pub(crate) freeze_after: u16,
@@ -249,6 +251,11 @@ impl Recorded {
     }
 }
 
+pub(crate) struct AtLoad {
+    fold: Folding,
+    parent: branch_links::Counters,
+}
+
 pub struct RecordedForms {
     facts: Facts,
     datasets: Vec<Recorded>,
@@ -305,6 +312,7 @@ impl RecordedForms {
                     freeze_mode: FreezeMode::Probe,
                     batches_since_probe: 0,
                     prepared: Prepared::default(),
+                    at_load: None,
                 });
             }
         }
@@ -457,6 +465,33 @@ impl RecordedForms {
         }
     }
 
+    pub(crate) fn prepare_at_load(dataset: &Recorded, (file, parent): (&RecordingFile, &Replayer), first: Hour, read: Hour, facts: &Facts) -> Option<AtLoad> {
+        let through = parent.dir().through;
+        if through != first || read == first || !dataset.fold.takes_up_load_hour() {
+            return None;
+        }
+        let counters = branch_links::run_counters(file, parent.dir(), first)?;
+        let (handed, hour) = carry::parent_records_at(file, parent.dir(), &dataset.name, dataset.fold.reach(), first).ok()?;
+        let mut fold = Folding::open(dataset.registration, &dataset.instance, facts);
+        match handed {
+            carry::Handed::Whole(records) => fold.import(&records).ok()?,
+            carry::Handed::Kept(kept) => {
+                fold.import_kept(&kept.records).ok()?;
+                parent.replay_batch(facts, vec![ReplayJob { registration: dataset.registration, fold: &mut fold, from: kept.from, through: hour }]).ok()?;
+            }
+        }
+        fold.joined(dataset::fold::Seam { last: through, first, handed: hour });
+        Some(AtLoad { fold, parent: counters })
+    }
+
+    pub(crate) fn take_up_at_load(dataset: &mut Recorded, seen: Option<branch_links::Counters>) {
+        if let Some(at) = dataset.at_load.take()
+            && seen.is_some_and(|seen| branch_links::follows(&at.parent, &seen))
+        {
+            dataset.fold = at.fold;
+        }
+    }
+
     pub(crate) fn inherit_non_series(dataset: &mut Recorded, tables: &mut FormTables<'_>, (file, parent): (&RecordingFile, &Replayer), join: &Join, read: Hour, first: Hour) -> Result<(), String> {
         let gaps = carry::gaps(read, first);
         let (carry, seed) = (dataset.decl.carry, seed_of(dataset.registration));
@@ -468,7 +503,7 @@ impl RecordedForms {
             }
             Writer::Log(_) => {
                 let (reader, _) = parent.opened();
-                let form = reader.form(&dataset.name).ok_or_else(|| format!("the earlier session wrote no {}", dataset.name))?;
+                let form = carry::parent_form(&reader, &dataset.name)?;
                 let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed, dataset.registration.descriptor().version);
                 let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
                 let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields, logs::keyed(dataset.decl))));
@@ -657,6 +692,47 @@ impl RecordedForms {
         Ok(())
     }
 
+    pub(crate) fn inherit_history_in_memory(dataset: &mut Recorded, read: Hour, first: Hour, spans: std::collections::HashMap<u64, (Hour, u64, i64, bool)>) {
+        if carry::gaps(read, first).is_empty()
+            && let Writer::History(history) = &mut dataset.writer
+        {
+            history.carry_spans(spans);
+        }
+    }
+
+    pub(crate) fn inherit_log_in_memory(dataset: &mut Recorded, tables: &mut FormTables<'_>, parent: recording_format::RunId, read: Hour, known: logs::KnownLogs) {
+        if !matches!(dataset.writer, Writer::Log(_)) {
+            return;
+        }
+        let (carry, seed) = (dataset.decl.carry, seed_of(dataset.registration));
+        let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed, dataset.registration.descriptor().version);
+        let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
+        let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields, logs::keyed(dataset.decl))));
+        dataset.tables.push((table, true));
+        if let Writer::Log(log) = &mut dataset.writer {
+            log.inherit_known(parent, read, table, known);
+        }
+    }
+
+    pub(crate) fn end(dataset: &mut Recorded, tables: &mut FormTables<'_>, last: Hour) -> io::Result<()> {
+        if dataset.withheld.is_some() {
+            return Ok(());
+        }
+        let Recorded { fold, writer, bytes, carry, .. } = &mut *dataset;
+        let (Folding::Stream(stream), Writer::Log(log)) = (&mut *fold, writer) else { return Ok(()) };
+        if !stream.ended(last) {
+            return Ok(());
+        }
+        bytes.clear();
+        stream.take(bytes);
+        log.hour(tables, last, bytes, stream.keys_mut().map(|keys| &*keys))?;
+        stream.closed(&mut |born: i32, id: u64| log.close(born, id));
+        if let Some(carry) = carry {
+            carry.write(tables, fold, false);
+        }
+        Ok(())
+    }
+
     pub(crate) fn write(dataset: &mut Recorded, tables: &mut FormTables<'_>, hour: Hour, first: bool) -> io::Result<()> {
         let Recorded { fold, writer, bytes, name, decl, reseed, .. } = &mut *dataset;
         let fault = match (fold, writer) {
@@ -808,7 +884,7 @@ impl Forms for RecordedForms {
                         if let Some(carry) = dataset.carry.as_mut() {
                             carry.reaches(dataset.fold.reach());
                         }
-                        dataset.fold.joined(!gaps.is_empty());
+                        dataset.fold.joined(dataset::fold::Seam { last: read, first: begin.start.first, handed: read });
                         for hour in gaps.clone() {
                             dataset.fold.gap(hour);
                         }
@@ -834,17 +910,18 @@ impl Forms for RecordedForms {
                                 });
                                 match opened {
                                     Ok((reader, _)) => {
-                                        if let Some(form) = reader.form(&dataset.name) {
-                                            let (carry_kind, seed) = (dataset.decl.carry, seed_of(dataset.registration));
-                                            let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry_kind, seed, dataset.registration.descriptor().version);
-                                            let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
-                                            let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields, logs::keyed(dataset.decl))));
-                                            dataset.tables.push((table, true));
-                                            if let Writer::Log(log) = &mut dataset.writer {
-                                                log.inherit(file.read_at(), logs::Inherited { parent: join.parent, read, form, table });
+                                        match carry::parent_form(reader, &dataset.name) {
+                                            Ok(form) => {
+                                                let (carry_kind, seed) = (dataset.decl.carry, seed_of(dataset.registration));
+                                                let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry_kind, seed, dataset.registration.descriptor().version);
+                                                let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
+                                                let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields, logs::keyed(dataset.decl))));
+                                                dataset.tables.push((table, true));
+                                                if let Writer::Log(log) = &mut dataset.writer {
+                                                    log.inherit(file.read_at(), logs::Inherited { parent: join.parent, read, form, table });
+                                                }
                                             }
-                                        } else {
-                                            outcome = Err(format!("the earlier session wrote no {}", dataset.name));
+                                            Err(why) => outcome = Err(why),
                                         }
                                     }
                                     Err(why) => outcome = Err(why.clone()),
@@ -888,6 +965,7 @@ impl Forms for RecordedForms {
             dataset.withheld = None;
             dataset.reseed = false;
             dataset.reset_hibernation();
+            dataset.at_load = None;
             dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
             let Some(carry) = dataset.carry.as_mut() else { continue };
             carry.reaches(dataset.fold.reach());
@@ -941,9 +1019,9 @@ impl Forms for RecordedForms {
                     for &idx in &carried_indices {
                         if let Some(Ok(read)) = outcomes[idx] {
                             let dataset = &mut self.datasets[idx];
-                            let gaps = carry::gaps(read, begin.start.first);
-                            dataset.fold.joined(!gaps.is_empty());
-                            for hour in gaps {
+                            dataset.fold.joined(dataset::fold::Seam { last: parent.dir().through, first: begin.start.first, handed: read });
+                            dataset.at_load = Self::prepare_at_load(dataset, (file, &parent), begin.start.first, read, facts);
+                            for hour in carry::gaps(read, begin.start.first) {
                                 dataset.fold.gap(hour);
                             }
                             if let Some(series_name) = Self::series_name(dataset) {
@@ -970,6 +1048,7 @@ impl Forms for RecordedForms {
                             Some(Err(why)) => {
                                 let dataset = &mut self.datasets[idx];
                                 dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
+                                dataset.at_load = None;
                                 Err(why)
                             }
                             None => Ok(()),
@@ -1003,6 +1082,12 @@ impl Forms for RecordedForms {
             dataset.thaw_writer(None).map_err(|why| {
                 save::invalid(format!("{} cannot resume at hour {}: {why}", dataset.name, hour.hour))
             })?;
+        }
+        if hour.first {
+            let seen = branch_links::store_counters(hour.store);
+            for dataset in &mut self.datasets {
+                Self::take_up_at_load(dataset, seen);
+            }
         }
         let engaged = &mut self.engaged;
         let datasets = &mut self.datasets;
@@ -1164,7 +1249,14 @@ impl Forms for RecordedForms {
     }
 
     fn end_run(&mut self, last: Hour, tables: &mut FormTables<'_>) -> io::Result<()> {
-        let _ = tables;
+        for dataset in &mut self.datasets {
+            if dataset.withheld.is_none() && kind_of(dataset.decl, dataset.registration) == FormKind::Log {
+                let kept = dataset.carry.as_ref().filter(|carry| !carry.is_blind()).map(CarryWriter::kept);
+                dataset.fold.thaw(dataset.registration, &dataset.instance, &self.facts, kept).map_err(save::invalid)?;
+                dataset.thaw_writer(None).map_err(save::invalid)?;
+                Self::end(dataset, tables, last)?;
+            }
+        }
         self.last_ended = self.current_run.take().map(|run| (run, last));
         self.last = None;
         Ok(())
@@ -1451,6 +1543,12 @@ impl Forms for RecordedForms {
     ) -> io::Result<()> {
         let lexicon = recorded_file.lexicon(recorded_dir).map_err(io::Error::from)?;
         let facts = &self.facts;
+        if from == run_first && self.datasets.iter().any(|dataset| dataset.at_load.is_some()) {
+            let seen = branch_links::run_counters(recorded_file, recorded_dir, run_first);
+            for dataset in &mut self.datasets {
+                Self::take_up_at_load(dataset, seen);
+            }
+        }
         let jobs = batch_jobs(&self.datasets);
         let len = (through - from + 1).max(0) as usize;
         let was_resumed = self.resumed;
@@ -1468,8 +1566,8 @@ impl Forms for RecordedForms {
         let next_spill = if finalizing { None } else { SpillStore::new().ok().map(Arc::new) };
         let run_job = |mut active: Vec<Recorded>,
                        mut lane: recording_format::TableLane,
-                       job_keys: &rebuild::SparseKeyCache,
-                       job_chunks: &rebuild::ChunkCache,
+                       job_keys: &batch::SparseKeyCache,
+                       job_chunks: &batch::ChunkCache,
                        freeze_threshold: usize,
                        spill: Option<&Arc<SpillStore>>|
          -> JobDone {
@@ -1479,11 +1577,11 @@ impl Forms for RecordedForms {
                 let mut batch_driver = Driver::new_serial(&regs, facts);
                 let mut bs = {
                     let _ls = engine_allocation::labels::enter(engine_allocation::labels::owner("fold_store"), engine_allocation::labels::Kind::Operator);
-                    rebuild::BatchStore::new(batch_driver.tables(), if from > run_first { from - 1 } else { from })
+                    batch::BatchStore::new(batch_driver.tables(), if from > run_first { from - 1 } else { from })
                 };
                 let batch_chunks = {
                     let _le = engine_allocation::labels::enter(engine_allocation::labels::owner("fold_extract"), engine_allocation::labels::Kind::Operator);
-                    rebuild::extract_batch_with_prev(
+                    batch::extract_batch_with_prev(
                         recorded_file,
                         recorded_dir,
                         batch_driver.tables(),
@@ -1647,8 +1745,8 @@ impl Forms for RecordedForms {
             .iter()
             .filter_map(|(&t, &count)| (count >= 2).then_some(t))
             .collect();
-        let held_keys = rebuild::SparseKeyCache::default();
-        let held_chunks = rebuild::ChunkCache::with_shared_tables(self.driver.tables(), &shared_tables);
+        let held_keys = batch::SparseKeyCache::default();
+        let held_chunks = batch::ChunkCache::with_shared_tables(self.driver.tables(), &shared_tables);
         if (finalizing || job_priority::is_packing_foreground()) && job_priority::is_background_thread() {
             let _ = job_priority::worker(false);
         }
@@ -1786,7 +1884,7 @@ impl Forms for RecordedForms {
         }
         end_res?;
 
-        let (listings, statuses) = rebuild::build_driver_held(recorded_file, recorded_dir, self.driver.tables(), through, &lexicon)?;
+        let (listings, statuses) = batch::build_driver_held(recorded_file, recorded_dir, self.driver.tables(), through, &lexicon)?;
         self.driver.set_held(listings, statuses);
         if !finalizing {
             engine_allocation::collect_now();
@@ -1987,7 +2085,7 @@ fn batch_jobs(datasets: &[Recorded]) -> Vec<BatchJob> {
             mod_paired.push(idx);
         } else if has_heavy_raw_input(ds) {
             heavy.push(idx);
-        } else if rebuild::HEAVY_FAMILIES.contains(&ds.decl.name) {
+        } else if batch::HEAVY_FAMILIES.contains(&ds.decl.name) {
             medium.push(idx);
         } else {
             light.push(idx);

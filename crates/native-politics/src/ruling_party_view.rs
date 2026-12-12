@@ -11,14 +11,16 @@ use crate::government_changes::{self, COL_COUNTRY, COL_DATE, COL_IDEOLOGY, GOVER
 use crate::parties::{ABSENT, PARTIES, TOKEN};
 use crate::ruling_parties::{RULING_PARTIES, run_part, run_slot};
 
-const LOOK: Look = Look { measure: "Party Popularity", format: Format::RecordedPercent, decimals: 5, step: true, absent: ABSENT };
+const POPULARITY_GAME_DECIMALS: u8 = 2;
+
+const LOOK: Look = Look { measure: "Party Popularity", format: Format::RecordedPercent(POPULARITY_GAME_DECIMALS), decimals: 5, step: true, absent: ABSENT };
 
 const PARTS: Parts = Parts { names: Names::Labels(&PARTIES), form: Form::Share, area: true, drawn: &[] };
 
 pub const UNIT: &str = "Popularity";
-pub const NOT_LISTED: &str = "The parties table holds no ideology with this token at this hour, so the game's own key is shown";
-pub const ELECTION: &str = "Election markers: the recording keeps each country's last election (Politics.last_election), which no dataset keeps as a history; politics.elections holds the next election";
-pub const LEADER_CHANGE: &str = "Leader change markers: the recording keeps each country's leader (CountryAppearance.leader_character), which no dataset reads";
+pub const NOT_LISTED: &str = "This ideology was not recorded at this hour, so its game name is shown";
+pub const ELECTION: &str = "Election markers are not drawn because the recording keeps only each country's last election";
+pub const LEADER_CHANGE: &str = "Leader change markers are not drawn because the recording does not keep leaders over time";
 pub const REFUSED: [&str; 2] = [ELECTION, LEADER_CHANGE];
 pub const RULING: &str = "Ruling Party";
 const RESTEPPED: &str = "A government change enters the chosen country's chart, so the chart is projected again";
@@ -100,7 +102,7 @@ pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     MarkerSet { markers: out, gaps }
 }
 
-fn charted(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn charted(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     if series::single_country_tag(options).is_some() {
         for refused in REFUSED {
             widget_data::missing::met(refused, None, None);
@@ -109,14 +111,14 @@ fn charted(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     let mut model = series::chart_marked(&LOOK, &lines(options, beside), slice, hour, &markers(options, slice, beside, hour))?.into_model();
     model.spec.0.ruled = true;
     model.spec.0.soft = true;
-    Valid::new(model).map_err(|e| e.to_string())
+    Valid::new(model).map_err(views::not_built)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let held = model.markers.len();
     let now = markers(options, slice, beside, hour);
     if now.markers.len() != held {
-        return Err(RESTEPPED.to_owned());
+        return Err(views::not_recorded(RESTEPPED));
     }
     series::step(&LOOK, &lines(options, beside), slice, model, gains, hour)
 }

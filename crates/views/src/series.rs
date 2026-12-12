@@ -9,6 +9,7 @@ use dataset::level::{Bucket, Held, RECORDED, bucket_start};
 use widget_models::bars::{BarsBuilder, BarsModel, PartSpec, Who as BarWho};
 use widget_data::model::series::{Exact, Summary, flag};
 use widget_data::model::{Cell, Column, Paint, Row, RowKey, Table, TableDelta, Valid};
+use widget_data::series::slot_of;
 use widget_data::{Art, Bound, Direction, Fixed, Format, Scale, Text, TextValue, Value};
 use dataset::stream::Dark;
 use widget_models::time_chart::{Darkness, Form, Role, TimeChartBuilder, TimeChartModel, Who};
@@ -70,13 +71,24 @@ pub enum Names {
     Arted(&'static Descriptor, &'static [&'static str]),
     Painted(&'static Descriptor, &'static [(u32, Paint)]),
     Labels(&'static Descriptor),
+    LabelsOr(&'static Descriptor, &'static Descriptor),
     Family(&'static Descriptor),
+}
+
+impl Names {
+    fn labels(self, beside: &Beside<'_>) -> Option<Labels> {
+        match self {
+            Names::Labels(source) => Some(Labels::from(beside, source)),
+            Names::LabelsOr(source, fallback) => Some(Labels::from(beside, source).or_else(Labels::from(beside, fallback))),
+            Names::Columns(_) | Names::Arted(..) | Names::Painted(..) | Names::Family(_) => None,
+        }
+    }
 }
 
 fn painted(names: Names, part: u32) -> Option<Paint> {
     match names {
         Names::Painted(_, paints) => paints.iter().find(|(p, _)| *p == part).map(|(_, paint)| *paint),
-        Names::Columns(_) | Names::Arted(..) | Names::Labels(_) | Names::Family(_) => None,
+        Names::Columns(_) | Names::Arted(..) | Names::Labels(_) | Names::LabelsOr(..) | Names::Family(_) => None,
     }
 }
 
@@ -166,7 +178,7 @@ fn value_column(descriptor: &Descriptor) -> Column {
         Some(spec) => {
             let label = if spec.label.is_empty() { spec.key } else { spec.label };
             let format = match spec.unit {
-                Some("%") => Format::RecordedPercent,
+                Some("%") => Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS),
                 _ if spec.scale == Scale::ONE => Format::Integer,
                 _ => Format::Decimal1,
             };
@@ -355,6 +367,7 @@ pub struct MixLook {
     pub names: Names,
     pub absent: &'static str,
     pub parts: &'static [u32],
+    pub presence: &'static [u32],
 }
 
 const NOT_SERIES_STATE: &str = "This mix reads a series at the playhead, and its table holds no series keys";
@@ -383,25 +396,21 @@ pub fn bar_who(labels: &Labels, slot: u64) -> BarWho {
 const PART_NOT_NAMED: &str = "Not Recorded";
 
 fn part_specs(look: &MixLook, parts: &[u32], beside: &Beside<'_>) -> Vec<PartSpec> {
-    let part_labels = match look.names {
-        Names::Labels(source) => Some(Labels::from(beside, source)),
-        Names::Columns(_) | Names::Arted(..) | Names::Painted(..) | Names::Family(_) => None,
-    };
+    let part_labels = look.names.labels(beside);
     let family = match look.names {
         Names::Family(source) => Some(Family::of(beside, source)),
-        Names::Columns(_) | Names::Arted(..) | Names::Painted(..) | Names::Labels(_) => None,
+        Names::Columns(_) | Names::Arted(..) | Names::Painted(..) | Names::Labels(_) | Names::LabelsOr(..) => None,
     };
-    let colours = paints(&parts.iter().map(|&p| u64::from(p)).collect::<Vec<u64>>());
     parts
         .iter()
-        .zip(colours)
-        .map(|(&part, fallback)| {
+        .map(|&part| (part, slot_of(u64::from(part))))
+        .map(|(part, fallback)| {
             let (label, paint): (Arc<str>, Paint) = match look.names {
                 Names::Columns(descriptor) | Names::Arted(descriptor, _) | Names::Painted(descriptor, _) => {
                     let label = descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map_or_else(|| Arc::from(PART_NOT_NAMED), |c| Arc::from(if c.label.is_empty() { c.key } else { c.label }));
                     (label, painted(look.names, part).unwrap_or(fallback))
                 }
-                Names::Labels(_) => {
+                Names::Labels(_) | Names::LabelsOr(..) => {
                     let (name, paint, _) = part_labels.as_ref().expect("part labels").who(u64::from(part));
                     let label = name.text().map_or_else(|| Arc::from(PART_NOT_NAMED), |t| Arc::from(t.as_str()));
                     (label, data_paint(paint).unwrap_or(fallback))
@@ -417,18 +426,22 @@ fn part_specs(look: &MixLook, parts: &[u32], beside: &Beside<'_>) -> Vec<PartSpe
         .collect()
 }
 
-pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, crate::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(crate::not_recorded(why));
     }
     let t = &state.table;
-    let key_col = t.column(KEY).ok_or(NOT_SERIES_STATE)?;
-    let val_col = t.columns().iter().position(|c| ![dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, SLOT, PART, KEY].contains(&&*c.key)).ok_or(NOT_SERIES_STATE)?;
+    let key_col = t.column(KEY).ok_or(NOT_SERIES_STATE).map_err(crate::not_recorded)?;
+    let val_col = t.columns().iter().position(|c| ![dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, SLOT, PART, KEY].contains(&&*c.key)).ok_or(NOT_SERIES_STATE).map_err(crate::not_recorded)?;
     let mut by_country: BTreeMap<u64, BTreeMap<u32, Value>> = BTreeMap::new();
     let mut seen_parts: BTreeSet<u32> = BTreeSet::new();
     for row in t.rows() {
         let Some(raw) = row.cells[key_col].int().map(|k| k as u64) else { continue };
         let (slot, part) = split(raw);
+        if look.presence.contains(&part) {
+            by_country.entry(slot).or_default();
+            continue;
+        }
         if !look.parts.is_empty() && !look.parts.contains(&part) {
             continue;
         }
@@ -481,7 +494,7 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
             followed_key = Some(resolved);
         }
     }
-    let slots: Vec<u64> = if chosen.is_empty() { by_country.keys().copied().collect() } else { kept_slots.into_iter().collect() };
+    let slots: Vec<u64> = if chosen.is_empty() { by_country.iter().filter(|(slot, parts)| !parts.is_empty() || kept_slots.contains(slot)).map(|(&slot, _)| slot).collect() } else { kept_slots.into_iter().collect() };
     let mut b = match look.form {
         MixForm::Shares => BarsBuilder::shares(hour, look.measure, look.format.clone(), &specs),
         MixForm::Stacked => BarsBuilder::stacked(hour, look.measure, look.format.clone(), &specs),
@@ -551,7 +564,7 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
         let empty = specs.iter().map(|s| (s.key.clone(), val.clone())).collect::<Vec<_>>();
         b.share_row(&tag, who, val, empty).country(&tag);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -599,12 +612,12 @@ pub struct Lines {
     facts: &'static [Fact],
     named: Option<&'static Named>,
     family: Option<Arc<Family>>,
-    empty: Option<Arc<str>>,
+    empty: Option<widget_data::body::Empty>,
     other: Option<&'static str>,
 }
 
 const UNCHOSEN: &str = "This chart shows the parts of one country, and no country is chosen.";
-const NOBODY: &str = "No single country held this line's slot at these hours, so these values are not given to a country.";
+const NOBODY: &str = "No single country held this line at these hours, so these values are not given to a country.";
 pub const UNATTRIBUTED_KEY: &str = "unattributed";
 pub const OTHER_KEY: &str = "other";
 pub const OTHER: &str = "Other";
@@ -616,6 +629,12 @@ const REATTRIBUTED: &str = "A slot held by more than one country reads a value a
 
 pub fn unattributed_name() -> TextValue {
     Text::new(UNATTRIBUTED_NAME).map_or_else(|_| TextValue::NotRecorded(reason(UNATTRIBUTED)), |text| TextValue::Partial { text, reason: reason(UNATTRIBUTED), bound: Bound::Partial })
+}
+
+fn none_held(lines: &Lines, whole: bool, measure: &str) -> Option<String> {
+    let Keys::Parts { tag: Ok(tag), .. } = &lines.keys else { return None };
+    let name = lines.labels.tag_name(tag).filter(|_| whole)?;
+    Some(format!("{name} has no {}", measure.to_lowercase()))
 }
 
 pub fn nothing_of(measure: &str) -> String {
@@ -661,17 +680,6 @@ fn joined(name: TextValue, part: Option<&str>) -> TextValue {
     }
 }
 
-fn shared_paints(ranks: &[u64]) -> Vec<(Paint, u8)> {
-    let mut distinct: Vec<u64> = Vec::new();
-    for rank in ranks {
-        if !distinct.contains(rank) {
-            distinct.push(*rank);
-        }
-    }
-    let colours = strokes(&distinct);
-    ranks.iter().map(|rank| colours[distinct.iter().position(|d| d == rank).unwrap_or(0)]).collect()
-}
-
 fn part_of(id: &str) -> Option<(u32, Option<&str>)> {
     let rest = id.strip_prefix("part")?;
     match rest.split_once('@') {
@@ -715,8 +723,16 @@ impl Lines {
         self
     }
 
-    pub fn nothing(self, why: &str) -> Lines {
-        Lines { empty: Some(Arc::from(why)), ..self }
+    pub fn nothing(self, label: &str) -> Lines {
+        Lines { empty: Some(widget_data::body::Empty::new(label)), ..self }
+    }
+
+    pub fn offering(self, pick: widget_data::body::Pick) -> Lines {
+        Lines { empty: self.empty.map(|empty| empty.offering(Some(pick))), ..self }
+    }
+
+    pub fn nothing_because(self, label: &str, why: &str) -> Lines {
+        Lines { empty: Some(widget_data::body::Empty::because(label, why)), ..self }
     }
 
     fn family_part(&self, part: u32) -> bool {
@@ -830,10 +846,7 @@ impl Lines {
                 }
             }
         };
-        let names = match parts.names {
-            Names::Labels(source) => Labels::from(beside, source),
-            Names::Columns(_) | Names::Arted(..) | Names::Painted(..) | Names::Family(_) => Labels::default(),
-        };
+        let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
         Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, overlay: None, facts: &[], named: None, family, empty: None, other: None }
     }
@@ -841,7 +854,7 @@ impl Lines {
     fn family_of(beside: &Beside<'_>, parts: &Parts) -> Option<Arc<Family>> {
         match parts.names {
             Names::Family(source) => Some(Arc::new(Family::of(beside, source))),
-            Names::Columns(_) | Names::Arted(..) | Names::Painted(..) | Names::Labels(_) => None,
+            Names::Columns(_) | Names::Arted(..) | Names::Painted(..) | Names::Labels(_) | Names::LabelsOr(..) => None,
         }
     }
 
@@ -854,10 +867,7 @@ impl Lines {
             (Some(tag), None, Some(tenancy)) if tenancy.countries(tag).is_empty() => Err(Arc::from(format!("world.holders holds no country {tag} up to this hour, so its parts cannot be found."))),
             (Some(tag), None, Some(_)) => Ok(Arc::from(tag)),
         };
-        let names = match parts.names {
-            Names::Labels(source) => Labels::from(beside, source),
-            Names::Columns(_) | Names::Arted(..) | Names::Painted(..) | Names::Family(_) => Labels::default(),
-        };
+        let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
         Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag, lone }, overlay: None, facts: &[], named: None, family, empty: None, other: None }
     }
@@ -987,16 +997,16 @@ impl Lines {
 
     fn top_keys(&self, values: Option<&BTreeMap<u64, i64>>) -> BTreeSet<u64> {
         let top = usize::try_from(self.top.unwrap_or(0)).unwrap_or(usize::MAX);
-        let mut ranked: Vec<(i64, u64)> = values
+        let mut ranked: Vec<(Value, u64)> = values
             .into_iter()
             .flatten()
             .filter(|(key, _)| **key != RECORDED && !self.is_overlay_key(**key) && self.admits(**key) && self.ranking(**key) == **key && !self.labels.vacant(self.owner(**key)) && !self.labels.shared(self.owner(**key)))
-            .map(|(&key, &value)| (value, key))
+            .map(|(&key, &value)| (Value::known(Fixed::integer(i128::from(value))), key))
             .collect();
-        if !ranked.iter().any(|&(value, _)| value < 0) {
-            ranked.retain(|&(value, _)| value != 0);
+        if !widget_data::value::ranks_zero(Direction::Descending, ranked.iter().map(|(value, _)| value)) {
+            ranked.retain(|(value, _)| widget_data::value::holds_place([value]));
         }
-        ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        ranked.sort_unstable_by(|a, b| a.0.compare(&b.0, Direction::Descending).then(a.1.cmp(&b.1)));
         ranked.into_iter().take(top).map(|(_, key)| key).collect()
     }
 
@@ -1198,12 +1208,12 @@ impl Lines {
         }
     }
 
-    fn paints_of(&self, planned: &[Planned]) -> Vec<(Paint, u8)> {
-        let mut colours = self.colours(&planned.iter().map(|line| line.rank.0).collect::<Vec<u64>>());
+    fn paints_of(&self, planned: &[Planned]) -> Vec<Paint> {
+        let mut colours: Vec<Paint> = planned.iter().map(|line| slot_of(line.rank.0)).collect();
         for (line, colour) in planned.iter().zip(colours.iter_mut()) {
             match each_of(&line.id) {
-                Some((_, dataset::parts::UNSPLIT)) if self.family.is_some() => *colour = (dataset::army::UNORDERED, 0),
-                Some((_, part)) if self.family_part(part) => *colour = (Paint::Series(u8::try_from(line.rank.2 & u64::from(u32::MAX)).unwrap_or(u8::MAX)), 0),
+                Some((_, dataset::parts::UNSPLIT)) if self.family.is_some() => *colour = dataset::army::UNORDERED,
+                Some((_, part)) if self.family_part(part) => *colour = Paint::Series(u8::try_from(line.rank.2 & u64::from(u32::MAX)).unwrap_or(u8::MAX)),
                 _ => {}
             }
         }
@@ -1263,8 +1273,8 @@ impl Lines {
                 return (name, paint, art, role);
             }
             return match parts.names {
-                Names::Labels(_) if names.tenancy().is_some() => (TextValue::NotRecorded(reason(NOBODY)), None, None, role),
-                Names::Labels(_) => {
+                Names::Labels(_) | Names::LabelsOr(..) if names.tenancy().is_some() => (TextValue::NotRecorded(reason(NOBODY)), None, None, role),
+                Names::Labels(_) | Names::LabelsOr(..) => {
                     let (name, paint, art) = names.who(u64::from(part));
                     (name, paint, art, role)
                 }
@@ -1298,23 +1308,16 @@ impl Lines {
     fn part_label(&self, parts: &Parts, names: &Labels, part: u32) -> Option<String> {
         match parts.names {
             Names::Columns(descriptor) | Names::Arted(descriptor, _) | Names::Painted(descriptor, _) => descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map(|c| if c.label.is_empty() { c.key.to_owned() } else { c.label.to_owned() }),
-            Names::Labels(_) => names.who(u64::from(part)).0.text().map(|t| t.as_str().to_owned()),
+            Names::Labels(_) | Names::LabelsOr(..) => names.who(u64::from(part)).0.text().map(|t| t.as_str().to_owned()),
             Names::Family(_) => self.family.as_ref().and_then(|family| family.look(part).0.text().map(|t| t.as_str().to_owned())),
         }
     }
 
-    fn colours(&self, ranks: &[u64]) -> Vec<(Paint, u8)> {
-        match self.keys {
-            Keys::Each { .. } | Keys::Ranked { .. } | Keys::Paired { .. } => shared_paints(ranks),
-            _ => strokes(ranks),
-        }
-    }
-
-    fn who(&self, id: &str, fallback: (Paint, u8)) -> Who {
+    fn who(&self, id: &str, fallback: Paint) -> Who {
         let (name, paint, art, role) = self.look(id);
         let who = match paint {
             Some(paint) => Who::new(name, paint),
-            None => Who::new(name, fallback.0).stroke(fallback.1),
+            None => Who::new(name, fallback),
         }
         .role(role);
         match art {
@@ -1372,35 +1375,6 @@ pub fn value_scaled(look: &Look, scale: Scale, held: &Held) -> Value {
         Held::Dark(dark) => Value::NotRecorded(reason(dark.reason())),
         Held::Absent => Value::NotApplicable(reason(look.absent)),
     }
-}
-
-const PALETTE: u8 = 20;
-
-pub fn paints(keys: &[u64]) -> Vec<Paint> {
-    strokes(keys).into_iter().map(|(paint, _)| paint).collect()
-}
-
-pub fn strokes(keys: &[u64]) -> Vec<(Paint, u8)> {
-    let size = usize::from(PALETTE);
-    let mut taken = vec![false; size];
-    let mut used = 0;
-    let mut reuse = 0u8;
-    keys.iter()
-        .map(|&key| {
-            if used == size {
-                taken.fill(false);
-                used = 0;
-                reuse = reuse.saturating_add(1);
-            }
-            let mut slot = usize::try_from(key % u64::from(PALETTE)).unwrap_or(0);
-            while taken[slot] {
-                slot = (slot + 1) % size;
-            }
-            taken[slot] = true;
-            used += 1;
-            (Paint::Series(u8::try_from(slot).unwrap_or(0)), reuse)
-        })
-        .collect()
 }
 
 const BREAKS: u8 = flag::BREAK_BEFORE | flag::BREAK_AFTER;
@@ -2123,10 +2097,7 @@ pub fn log_marker_gaps(page: &dataset::log_read::Page) -> Vec<(i32, Option<i32>,
     let mut out: Vec<(i32, Option<i32>, Darkness, Arc<str>)> = page
         .gaps
         .iter()
-        .map(|run| {
-            let (kind, why) = explained(&run.dark);
-            (run.first, Some(run.last), kind, why)
-        })
+        .map(|run| (run.first, Some(run.last), run.darkness(), said(run.dark.reason())))
         .collect();
     if let Some(dark) = &page.light {
         let (kind, why) = explained(dark);
@@ -2180,38 +2151,38 @@ fn normalized_gaps(gaps: &[(i32, Option<i32>, Darkness, Arc<str>)], first: i32, 
     out
 }
 
-pub fn empty_chart(look: &Look, slice: &Slice, hour: i32, why: &str) -> Result<Valid<TimeChartModel>, String> {
-    let origin = origin(read_of(slice)?);
+pub fn empty_chart(look: &Look, slice: &Slice, hour: i32, empty: &widget_data::body::Empty) -> Result<Valid<TimeChartModel>, crate::Blocked> {
+    let origin = origin(read_of(slice).map_err(crate::not_recorded)?);
     let mut b = TimeChartBuilder::lines(origin, hour.min(slice.through).max(origin), look.measure, look.format.clone());
-    b.empty(why);
-    b.build().map_err(|e| e.to_string())
+    b.empty_state(empty.clone());
+    b.build().map_err(crate::not_built)
 }
 
-pub fn chart(look: &Look, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+pub fn chart(look: &Look, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     chart_with(look, Axis::Fitted, lines, slice, hour)
 }
 
-pub fn chart_marked(look: &Look, lines: &Lines, slice: &Slice, hour: i32, markers: &MarkerSet) -> Result<Valid<TimeChartModel>, String> {
+pub fn chart_marked(look: &Look, lines: &Lines, slice: &Slice, hour: i32, markers: &MarkerSet) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     chart_scaled_marked(look, Scale::Decimal(look.decimals), Axis::Fitted, lines, slice, hour, Some(markers))
 }
 
 const AXIS_EMPTY: &str = "The view declares a fixed axis whose top is not above its bottom";
 
-pub fn chart_with(look: &Look, axis: Axis, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+pub fn chart_with(look: &Look, axis: Axis, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     chart_scaled(look, Scale::Decimal(look.decimals), axis, lines, slice, hour)
 }
 
-pub fn chart_with_marked(look: &Look, axis: Axis, lines: &Lines, slice: &Slice, hour: i32, markers: &MarkerSet) -> Result<Valid<TimeChartModel>, String> {
+pub fn chart_with_marked(look: &Look, axis: Axis, lines: &Lines, slice: &Slice, hour: i32, markers: &MarkerSet) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     chart_scaled_marked(look, Scale::Decimal(look.decimals), axis, lines, slice, hour, Some(markers))
 }
 
-pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     chart_scaled_marked(look, scale, axis, lines, slice, hour, None)
 }
 
-pub fn chart_scaled_marked(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice: &Slice, hour: i32, markers: Option<&MarkerSet>) -> Result<Valid<TimeChartModel>, String> {
-    lines.check()?;
-    let read = read_of(slice)?;
+pub fn chart_scaled_marked(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice: &Slice, hour: i32, markers: Option<&MarkerSet>) -> Result<Valid<TimeChartModel>, crate::Blocked> {
+    lines.check().map_err(crate::not_recorded)?;
+    let read = read_of(slice).map_err(crate::not_recorded)?;
     let asked = Asked { look, scale, axis, lines, slice, read, hour: hour.min(slice.through), markers };
     match slice.window.kept().filter(|_| read.shift != 0) {
         Some(kept) => slice.window.opened(read, asked.hour, |opened| charted(&asked, opened, Closed::of(read, scale, Some(&**kept)))),
@@ -2233,7 +2204,7 @@ struct Asked<'a> {
     markers: Option<&'a MarkerSet>,
 }
 
-fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result<Valid<TimeChartModel>, String> {
+fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     let Asked { look, scale, axis, lines, slice, read, hour, markers } = *asked;
     let shift = read.shift;
     let origin = origin(read);
@@ -2277,7 +2248,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
                 b.min(lo);
                 b.max(hi);
             }
-            _ => return Err(AXIS_EMPTY.to_owned()),
+            _ => return Err(crate::not_recorded(AXIS_EMPTY)),
         },
     }
     if area {
@@ -2293,12 +2264,16 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     if let Keys::Parts { tag: Ok(tag), .. } = &lines.keys {
         b.subject(tag);
     }
-    if let Some(why) = &lines.empty {
-        b.empty(why);
+    if let Some(empty) = &lines.empty {
+        b.empty_state(empty.clone());
     } else if lines.top.is_some() {
         b.empty("No Country Above Zero");
     } else {
-        b.empty(&nothing_of(look.measure));
+        let nothing = nothing_of(look.measure);
+        match none_held(&lines, spans.is_empty(), look.measure) {
+            Some(why) => b.empty_because(&nothing, &why),
+            None => b.empty(&nothing),
+        };
     }
     for (first, last, kind, why) in &spans {
         b.gap(*first, *last, *kind, why);
@@ -2410,8 +2385,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
         }
     }
     if !plan.unattributed.is_empty() {
-        let paint = lines.colours(&plan.lines.iter().map(|line| line.rank.0).chain(std::iter::once(u64::MAX)).collect::<Vec<u64>>()).pop().unwrap_or((Paint::Series(0), 0));
-        window.summed(&mut b, UNATTRIBUTED_KEY, Who::new(unattributed_name(), paint.0).stroke(paint.1), &plan.unattributed);
+        window.summed(&mut b, UNATTRIBUTED_KEY, Who::new(unattributed_name(), slot_of(u64::MAX)), &plan.unattributed);
     }
     if let Some(name) = lines.other.filter(|_| !plan.other.is_empty()) {
         window.summed(&mut b, OTHER_KEY, Who::new(TextValue::from_option(Some(name), reason(NO_NAME)), Paint::Role(widget_data::ColourRole::TextTertiary)), &plan.other);
@@ -2440,7 +2414,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
             }
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }
 
 #[cfg(test)]
@@ -2462,12 +2436,12 @@ const REHELD: &str = "A slot changes holder at this hour, so the chart is projec
 const REMARKED: &str = "The chart's markers changed in a way that needs a fresh projection";
 const NAMED: &str = "A named fact enters at this hour, so the chart is projected again";
 
-pub fn step(look: &Look, lines: &Lines, slice: &Slice, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+pub fn step(look: &Look, lines: &Lines, slice: &Slice, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), crate::Blocked> {
     step_scaled(look, Scale::Decimal(look.decimals), lines, slice, model, gains, hour)
 }
 
-pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    step_scaled_with(look, scale, lines, slice, model, gains, hour, |_, _, _| Ok(()))
+pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), crate::Blocked> {
+    step_scaled_with(look, scale, lines, slice, model, gains, hour, |_, _, _| Ok(())).map_err(crate::not_recorded)
 }
 
 #[expect(clippy::too_many_arguments, reason = "stepping a marked time chart updates both the primary series and its companion marker log in one delta")]
@@ -2537,7 +2511,7 @@ where
                     }
                     for entry in entries {
                         match entry {
-                            dataset::log::Entry::Seed | dataset::log::Entry::Amend(_) => return Err(REMARKED.to_owned()),
+                            dataset::log::Entry::Seed | dataset::log::Entry::Amend(_) | dataset::log::Entry::Load => return Err(REMARKED.to_owned()),
                             dataset::log::Entry::Dark(dark) => {
                                 let before = bands.last().cloned();
                                 coverage_changes(&mut bands, *at, &Held::Dark(dark.clone()));
@@ -2739,22 +2713,21 @@ fn step_scaled_with(
             }
             let paint_column = u32::try_from(widget_models::time_chart::LOOK_COLS.paint).unwrap_or(u32::MAX);
             let stroke_column = u32::try_from(widget_models::time_chart::LOOK_COLS.stroke).unwrap_or(u32::MAX);
-            let colours = strokes(&all.iter().map(|(rank, ..)| rank.0).collect::<Vec<u64>>());
-            for ((_, id, new), (colour, stroke)) in all.iter().zip(colours) {
+            for (rank, id, new) in &all {
+                let colour = slot_of(rank.0);
                 let row = RowKey::new(&**id);
                 if *new {
                     let (name, paint, art, role) = lines.look(id);
                     if role != Role::Primary {
                         return Err(ROLED.to_owned());
                     }
-                    let (paint, stroke) = paint.map_or((colour, stroke), |paint| (paint, 0));
-                    looks.inserted.push(Row::new(row, vec![Cell::Text(name), Cell::Paint(paint), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0), Cell::Int(i64::from(stroke))]));
+                    looks.inserted.push(Row::new(row, vec![Cell::Text(name), Cell::Paint(paint.unwrap_or(colour)), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0), Cell::Int(0)]));
                 } else if lines.look(id).1.is_none() {
                     if model.paint(&row) != colour {
                         looks.cells.push((row.clone(), paint_column, Cell::Paint(colour)));
                     }
-                    if model.stroke(&row) != stroke {
-                        looks.cells.push((row, stroke_column, Cell::Int(i64::from(stroke))));
+                    if model.stroke(&row) != 0 {
+                        looks.cells.push((row, stroke_column, Cell::Int(0)));
                     }
                 }
             }

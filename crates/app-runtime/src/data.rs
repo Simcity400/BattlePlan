@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use app_agent::envelope::{self, Reasons, State as CellState};
-use app_agent::Failure;
+use app_agent::{Failure, SCHEMA_VERSION};
 use dashboard_engine::{Content, Found, Request};
 use dataset::log_read::Page;
 use dataset::stream::Dark;
@@ -179,6 +179,7 @@ fn refusal(instance: &Instance, hour: i32, found: Found) -> Failure {
         Found::Outside => Failure::usage("hour.outside", format!("Hour {} {OUTSIDE}", dated(hour))),
         Found::Gap(gap) => Failure::failed("data.notRecorded", gap.reason.to_string()),
         Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) => Failure::failed(if why.contains("was written without") { "facts.notGiven" } else { "data.unreadable" }, why),
+        Found::NotUpToDate(reason) => Failure::failed("data.notUpToDate", reason),
     }
 }
 
@@ -206,7 +207,7 @@ pub fn table_at(store: &mut dyn Reads, instance: &Instance, hour: i32) -> Result
     let side = match store.ask(&holders(), &request(hour, 0, None)) {
         Found::Reading { content: Content::Table(held), .. } => Side::Read(held),
         Found::Nothing => Side::Without(Arc::from("world.holders was not recorded at this hour, so who held each slot is not known.")),
-        Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) => Side::Without(Arc::from(why)),
+        Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) | Found::NotUpToDate(why) => Side::Without(Arc::from(why)),
         Found::Gap(gap) => Side::Without(gap.reason),
         Found::Outside | Found::Reading { .. } => Side::Without(Arc::from("world.holders gave no table at this hour.")),
     };
@@ -223,8 +224,12 @@ fn named_by_holders(descriptor: &Descriptor, state: &State) -> bool {
 }
 
 pub fn log_page(store: &mut dyn Reads, instance: &Instance, hour: i32, offset: u64, limit: u32, generation: u64) -> Result<Page, Failure> {
+    log_page_shallow(store, instance, hour, offset, limit, generation, false)
+}
+
+pub fn log_page_shallow(store: &mut dyn Reads, instance: &Instance, hour: i32, offset: u64, limit: u32, generation: u64, shallow: bool) -> Result<Page, Failure> {
     let offset = u32::try_from(offset).map_err(|_| Failure::failed("data.unreadable", format!("{instance} holds more occurrences after the hours asked than the store's log read can skip ({offset})")))?;
-    let scope = Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset, limit, filter: None }) };
+    let scope = Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset, limit, filter: None, shallow }) };
     match store.ask(instance, &request(hour, generation, Some(scope))) {
         Found::Reading { shows, content: Content::Window(slice), .. } if shows == hour => match &slice.window.base {
             Base::Log(page) => Ok(page.as_ref().clone()),
@@ -362,17 +367,60 @@ fn check_columns(instance: &Instance, ask: &Ask) -> Result<(), Failure> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PageAsk {
+    pub limit: usize,
+    pub after: usize,
+}
+
+impl PageAsk {
+    fn end(self) -> usize {
+        if self.limit == 0 { usize::MAX } else { self.after.saturating_add(self.limit) }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StreamSummary {
+    pub readings: usize,
+    pub rows: usize,
+}
+
+#[derive(Debug)]
+pub enum StreamError {
+    BeforeOutput(Failure),
+    MidStream(Failure),
+}
+
+impl StreamError {
+    pub fn into_failure(self) -> Failure {
+        match self {
+            StreamError::BeforeOutput(failure) | StreamError::MidStream(failure) => failure,
+        }
+    }
+}
+
+fn write_failure(error: io::Error) -> Failure {
+    Failure::failed("write.failed", error.to_string())
+}
+
 pub fn read(store: &mut dyn Reads, instance: &Instance, ask: &Ask, head: &Header, progress: &dyn Fn(usize, usize)) -> Result<Value, Failure> {
+    read_paged(store, instance, ask, head, PageAsk::default(), progress)
+}
+
+pub fn read_paged(store: &mut dyn Reads, instance: &Instance, ask: &Ask, head: &Header, page_ask: PageAsk, progress: &dyn Fn(usize, usize)) -> Result<Value, Failure> {
     check_columns(instance, ask)?;
     let mut reasons = Reasons::default();
     let mut out = header(instance, ask, head);
-    match instance.descriptor.shape {
-        Shape::Table | Shape::Series => tables(store, instance, ask, &mut reasons, &mut out, progress)?,
-        Shape::Log => log(store, instance, ask, &mut reasons, &mut out)?,
-        Shape::History => history(store, instance, ask, &mut reasons, &mut out)?,
-    }
+    let cut = match instance.descriptor.shape {
+        Shape::Table | Shape::Series => tables_paged(store, instance, ask, page_ask, &mut reasons, &mut out, progress)?,
+        Shape::Log => log_paged(store, instance, ask, page_ask, &mut reasons, &mut out)?,
+        Shape::History => history_paged(store, instance, ask, page_ask, &mut reasons, &mut out)?,
+    };
     out.insert("reasons".into(), reasons.into_json());
-    out.insert("truncated".into(), json!(false));
+    out.insert("truncated".into(), json!(cut));
+    if cut {
+        out.insert("next".into(), json!(format!("r{}", page_ask.end())));
+    }
     Ok(Value::Object(out))
 }
 
@@ -434,28 +482,26 @@ fn sort_rows(rows: &mut [Value], at: usize, desc: bool) {
     });
 }
 
-fn tables(store: &mut dyn Reads, instance: &Instance, ask: &Ask, reasons: &mut Reasons, out: &mut Map<String, Value>, progress: &dyn Fn(usize, usize)) -> Result<(), Failure> {
-    let descriptor = instance.descriptor;
-    let specs: Vec<&ColumnSpec> = reading_specs(descriptor).into_iter().filter(|spec| ask.keeps_column(spec.key, spec.family, Shape::Table)).collect();
-    let mut columns: Vec<(String, Value)> = specs.iter().map(|spec| (spec.key.to_owned(), spec_json(spec))).collect();
-    let hours = ask.hours();
-    let mut readings = Vec::with_capacity(hours.len());
-    for (done, hour) in hours.iter().copied().enumerate() {
-        progress(done, hours.len());
-        let read = match table_at(store, instance, hour)? {
-            Table::Read(read) => read,
-            Table::Nothing(why) => {
-                readings.push(json!({ "hour": hour, "date": date(hour), "notRecorded": reasons.index(&why) }));
-                continue;
-            }
-        };
-        let state = &read.state;
-        let table = &state.table;
-        let mut rows = Vec::with_capacity(table.rows().len());
-        for at in 0..table.rows().len() {
+#[expect(clippy::too_many_arguments, reason = "building one paged reading updates shared columns, reasons, row cursor and truncation flag")]
+fn build_table_reading(
+    descriptor: &Descriptor,
+    ask: &Ask,
+    hour: i32,
+    read: &TableReading,
+    columns: &mut Vec<(String, Value)>,
+    reasons: &mut Reasons,
+    seen: &mut usize,
+    after: usize,
+    end: usize,
+    cut: &mut bool,
+) -> Option<(Value, usize)> {
+    let state = &read.state;
+    let table = &state.table;
+    let matching: Vec<usize> = (0..table.rows().len())
+        .filter(|&at| {
             let row = written(descriptor, table, at);
             if !ask.keeps_key(&row.key) {
-                continue;
+                return false;
             }
             for (column, _) in &row.cells {
                 let family = descriptor.columns.iter().any(|spec| spec.family && column.starts_with(spec.key));
@@ -463,36 +509,110 @@ fn tables(store: &mut dyn Reads, instance: &Instance, ask: &Ask, reasons: &mut R
                     columns.push(((*column).to_owned(), json!({ "key": column, "label": column, "kind": "value", "unit": null, "decimals": 0 })));
                 }
             }
-            let mut cells = vec![Value::String(row.key.clone()), name_of(state, at, reasons)];
-            for (key, _) in &columns {
+            true
+        })
+        .collect();
+    let count = matching.len();
+    let first = *seen;
+    *seen += count;
+    if first + count <= after && count > 0 {
+        return None;
+    }
+    if first >= end {
+        *cut = true;
+        return None;
+    }
+    let keep_from = after.saturating_sub(first);
+    let keep_to = (end - first).min(count);
+    if keep_to < count {
+        *cut = true;
+    }
+    let rows = if ask.sort.is_some() {
+        let mut built = Vec::with_capacity(count);
+        for at in matching {
+            let row = written(descriptor, table, at);
+            let mut cells = vec![Value::String(row.key), name_of(state, at, reasons)];
+            for (key, _) in columns.iter() {
                 cells.push(row.cells.iter().find(|(column, _)| column == key).map_or(Value::Null, |(_, found)| cell(found, reasons)));
             }
-            rows.push(Value::Array(cells));
+            built.push(Value::Array(cells));
         }
         if let Some(sort) = &ask.sort
             && let Some(at) = columns.iter().position(|(key, _)| key == sort)
         {
-            sort_rows(&mut rows, at + 2, ask.desc);
+            sort_rows(&mut built, at + 2, ask.desc);
         }
-        let mut reading = Map::new();
-        reading.insert("hour".into(), json!(hour));
-        reading.insert("date".into(), json!(date(hour)));
-        reading.insert("shownDate".into(), shown_date(hour));
-        reading.insert("shows".into(), json!(read.shows));
-        reading.insert("quality".into(), json!(quality(read.quality)));
-        let notes = notes(state, reasons);
-        if !notes.is_empty() {
-            reading.insert("notes".into(), Value::Object(notes));
+        built.drain(keep_from.min(count)..keep_to).collect::<Vec<_>>()
+    } else {
+        let slice = &matching[keep_from.min(count)..keep_to];
+        let mut built = Vec::with_capacity(slice.len());
+        for &at in slice {
+            let row = written(descriptor, table, at);
+            let mut cells = vec![Value::String(row.key), name_of(state, at, reasons)];
+            for (key, _) in columns.iter() {
+                cells.push(row.cells.iter().find(|(column, _)| column == key).map_or(Value::Null, |(_, found)| cell(found, reasons)));
+            }
+            built.push(Value::Array(cells));
         }
-        reading.insert("rows".into(), Value::Array(rows));
-        readings.push(Value::Object(reading));
+        built
+    };
+    let kept = rows.len();
+    let mut reading = Map::new();
+    reading.insert("hour".into(), json!(hour));
+    reading.insert("date".into(), json!(date(hour)));
+    reading.insert("shownDate".into(), shown_date(hour));
+    reading.insert("shows".into(), json!(read.shows));
+    reading.insert("quality".into(), json!(quality(read.quality)));
+    let notes = notes(state, reasons);
+    if !notes.is_empty() {
+        reading.insert("notes".into(), Value::Object(notes));
+    }
+    reading.insert("rows".into(), Value::Array(rows));
+    Some((Value::Object(reading), kept))
+}
+
+fn tables_paged(
+    store: &mut dyn Reads,
+    instance: &Instance,
+    ask: &Ask,
+    page_ask: PageAsk,
+    reasons: &mut Reasons,
+    out: &mut Map<String, Value>,
+    progress: &dyn Fn(usize, usize),
+) -> Result<bool, Failure> {
+    let descriptor = instance.descriptor;
+    let specs: Vec<&ColumnSpec> = reading_specs(descriptor).into_iter().filter(|spec| ask.keeps_column(spec.key, spec.family, Shape::Table)).collect();
+    let mut columns: Vec<(String, Value)> = specs.iter().map(|spec| (spec.key.to_owned(), spec_json(spec))).collect();
+    let hours = ask.hours();
+    let after = page_ask.after;
+    let end = page_ask.end();
+    let mut seen = 0usize;
+    let mut cut = false;
+    let mut readings = Vec::new();
+    for (done, hour) in hours.iter().copied().enumerate() {
+        progress(done, hours.len());
+        match table_at(store, instance, hour)? {
+            Table::Read(read) => {
+                if let Some((reading, _)) = build_table_reading(descriptor, ask, hour, &read, &mut columns, reasons, &mut seen, after, end, &mut cut) {
+                    readings.push(reading);
+                }
+                if cut {
+                    break;
+                }
+            }
+            Table::Nothing(why) => {
+                if seen >= after && seen < end {
+                    readings.push(json!({ "hour": hour, "date": date(hour), "notRecorded": reasons.index(&why) }));
+                }
+            }
+        }
     }
     if descriptor.shape == Shape::Series && descriptor.columns.len() > 1 {
         out.insert("note".into(), json!(SERIES_ROW));
     }
     out.insert("columns".into(), Value::Array(columns.into_iter().map(|(_, spec)| spec).collect()));
     out.insert("readings".into(), Value::Array(readings));
-    Ok(())
+    Ok(cut)
 }
 
 fn dark(dark: &Dark) -> (&'static str, &str) {
@@ -502,62 +622,96 @@ fn dark(dark: &Dark) -> (&'static str, &str) {
     }
 }
 
-fn log(store: &mut dyn Reads, instance: &Instance, ask: &Ask, reasons: &mut Reasons, out: &mut Map<String, Value>) -> Result<(), Failure> {
+struct LogBounds {
+    before: u64,
+    total: u64,
+    start_pos: u64,
+    end_pos: u64,
+    cut: bool,
+    gaps: Vec<dataset::log::Run>,
+    generation: u64,
+}
+
+fn log_bounds(store: &mut dyn Reads, instance: &Instance, ask: &Ask, page_ask: PageAsk) -> Result<LogBounds, Failure> {
     let (from, to) = (ask.from, ask.to);
     let mut generation = 0u64;
-    let mut page = |hour: i32, offset: u64, limit: u32| {
+    let mut probe = |hour: i32, offset: u64, limit: u32| {
         generation += 1;
-        log_page(store, instance, hour, offset, limit, generation)
+        log_page_shallow(store, instance, hour, offset, limit, generation, true)
     };
-    let first = match page(from - 1, 0, 1) {
+    let first = match probe(from - 1, 0, 1) {
         Ok(read) => read.total,
         Err(refused) if refused.class == app_agent::Class::Usage || refused.message.contains(OUTSIDE) => 0,
         Err(refused) => return Err(Failure { message: format!("{instance} before hour {from}: {}", refused.message), ..refused }),
     };
-    let total = page(to, 0, 1)?.total;
+    let head_page = probe(to, 0, 1)?;
+    let total = head_page.total;
     let before = first.min(total);
+    let start_pos = before.saturating_add(page_ask.after as u64).min(total);
+    let end_pos = if page_ask.limit == 0 { total } else { start_pos.saturating_add(page_ask.limit as u64).min(total) };
+    let cut = end_pos < total;
+    let mut gaps = if total == 0 {
+        head_page.gaps
+    } else {
+        probe(to, total - 1, 1)?.gaps
+    };
+    gaps.retain(|gap| gap.last >= from && gap.first <= to);
+    gaps.sort_by_key(|gap| (gap.first, gap.last));
+    Ok(LogBounds { before, total, start_pos, end_pos, cut, gaps, generation })
+}
+
+fn log_count_json(count: u64, gaps: &[dataset::log::Run], reasons: &mut Reasons) -> Value {
+    if gaps.is_empty() {
+        json!(count)
+    } else if gaps.iter().all(|gap| matches!(gap.dark, Dark::Blind(_))) {
+        envelope::cell(CellState::AtLeast, Some(json!(count)), reasons.index("Some hours asked were read only in part, so occurrences born in them may be missing"))
+    } else {
+        envelope::cell(CellState::AtLeast, Some(json!(count)), reasons.index("Some hours asked were not recorded, so occurrences born in them are not known"))
+    }
+}
+
+fn log_gaps_json(gaps: &[dataset::log::Run], reasons: &mut Reasons) -> Value {
+    Value::Array(
+        gaps.iter()
+            .map(|gap| {
+                let (kind, why) = dark(&gap.dark);
+                json!({ "first": time(gap.first), "last": time(gap.last), "kind": kind, "reason": reasons.index(why) })
+            })
+            .collect(),
+    )
+}
+
+fn log_paged(store: &mut dyn Reads, instance: &Instance, ask: &Ask, page_ask: PageAsk, reasons: &mut Reasons, out: &mut Map<String, Value>) -> Result<bool, Failure> {
+    let to = ask.to;
+    let mut bounds = log_bounds(store, instance, ask, page_ask)?;
     let columns: Vec<(usize, &ColumnSpec)> = instance.descriptor.columns.iter().enumerate().filter(|(_, spec)| ask.keeps_column(spec.key, spec.family, Shape::Log)).collect();
     let cells = |all: &[Cell], reasons: &mut Reasons| columns.iter().map(|(at, _)| all.get(*at).map_or(Value::Null, |found| cell(found, reasons))).collect::<Vec<_>>();
-    let mut gaps: Vec<dataset::log::Run> = Vec::new();
     let mut occurrences = Vec::new();
-    let mut at = before.saturating_sub(1);
-    loop {
-        let end = at.saturating_add(u64::from(PAGE)).min(total);
+    let mut at = bounds.start_pos;
+    while at < bounds.end_pos {
+        let end = at.saturating_add(u64::from(PAGE)).min(bounds.end_pos);
         let limit = u32::try_from(end - at).unwrap_or(PAGE);
-        let read = page(to, total - end, limit.max(1))?;
-        for gap in &read.gaps {
-            if !gaps.contains(gap) {
-                gaps.push(gap.clone());
-            }
-        }
-        let mut rows: Vec<&dataset::log_read::Row> = read.rows.iter().filter(|row| row.position >= before && row.position < end).collect();
+        bounds.generation += 1;
+        let read = log_page(store, instance, to, bounds.total - end, limit, bounds.generation)?;
+        let mut rows: Vec<&dataset::log_read::Row> = read.rows.iter().filter(|row| row.position >= at && row.position < end).collect();
         rows.sort_by_key(|row| row.position);
         for row in rows {
             let o = &row.occurrence;
             let children: Vec<Value> = o.children.iter().map(|child| json!({ "hour": child.hour, "date": date(child.hour), "cells": cells(&child.cells, reasons) })).collect();
             occurrences.push(json!({ "position": row.position, "born": o.born, "date": date(o.born), "id": o.id, "amended": o.amended, "cells": cells(&o.cells, reasons), "children": children }));
         }
-        if end >= total {
-            break;
-        }
         at = end;
     }
-    gaps.retain(|gap| gap.last >= from && gap.first <= to);
-    gaps.sort_by_key(|gap| (gap.first, gap.last));
-    let count = total - before;
-    let count = if gaps.is_empty() { json!(count) } else { envelope::cell(CellState::AtLeast, Some(json!(count)), reasons.index("Some hours asked were not recorded, so occurrences born in them are not known")) };
+    let count = log_count_json(bounds.total - bounds.before, &bounds.gaps, reasons);
     out.insert("columns".into(), Value::Array(columns.iter().map(|(_, spec)| spec_json(spec)).collect()));
     out.insert("asOf".into(), time(to));
     out.insert("occurrences".into(), Value::Array(occurrences));
-    out.insert("gaps".into(), Value::Array(gaps.iter().map(|gap| {
-        let (kind, why) = dark(&gap.dark);
-        json!({ "first": time(gap.first), "last": time(gap.last), "kind": kind, "reason": reasons.index(why) })
-    }).collect()));
+    out.insert("gaps".into(), log_gaps_json(&bounds.gaps, reasons));
     out.insert("count".into(), count);
-    Ok(())
+    Ok(bounds.cut)
 }
 
-fn history(store: &mut dyn Reads, instance: &Instance, ask: &Ask, reasons: &mut Reasons, out: &mut Map<String, Value>) -> Result<(), Failure> {
+fn history_slice(store: &mut dyn Reads, instance: &Instance, ask: &Ask) -> Result<(Vec<dataset::stream_replay::Run>, Vec<widget_models::timeline::Gap>), Failure> {
     let (from, to) = (ask.from, ask.to);
     let scope = Scope { trailing: None, px: 0, zoom: None, log: None };
     let slice = match store.ask(instance, &request(to, 1, Some(scope))) {
@@ -568,18 +722,505 @@ fn history(store: &mut dyn Reads, instance: &Instance, ask: &Ask, reasons: &mut 
     let (runs, gaps, _) = views::history::runs(&slice, to).map_err(|why| Failure::failed("data.unreadable", format!("{instance} {why}")))?;
     let runs: Vec<_> = runs.into_iter().filter(|run| run.start <= to && run.end.is_none_or(|end| end >= from)).filter(|run| ask.keeps_key(&run.key.to_string())).collect();
     let gaps: Vec<_> = gaps.into_iter().filter(|gap| gap.first <= to && gap.last.is_none_or(|last| last >= from)).collect();
-    let darkness = |kind: widget_core::model::Darkness| match kind {
+    Ok((runs, gaps))
+}
+
+fn darkness_name(kind: widget_core::model::Darkness) -> &'static str {
+    match kind {
         widget_core::model::Darkness::Gap => "gap",
         widget_core::model::Darkness::Blind => "blind",
         widget_core::model::Darkness::Varies => "varies",
-    };
+        widget_core::model::Darkness::Load => "load",
+    }
+}
+
+fn history_paged(store: &mut dyn Reads, instance: &Instance, ask: &Ask, page_ask: PageAsk, reasons: &mut Reasons, out: &mut Map<String, Value>) -> Result<bool, Failure> {
+    let to = ask.to;
+    let (runs, gaps) = history_slice(store, instance, ask)?;
+    let total = runs.len();
+    let start = page_ask.after.min(total);
+    let end = page_ask.end().min(total);
+    let cut = end < total;
+    let slice = &runs[start..end];
     out.insert("asOf".into(), time(to));
     out.insert("runFields".into(), json!(["key", "lane", "id", "start", "end", "heldBefore", "unseen"]));
-    out.insert("runs".into(), Value::Array(runs.iter().map(|run| json!([run.key, run.lane, run.id, run.start, run.end, run.held_before, run.unseen])).collect()));
-    out.insert("runDates".into(), Value::Array(runs.iter().map(|run| json!([date(run.start), run.end.and_then(date)])).collect()));
-    out.insert("gaps".into(), Value::Array(gaps.iter().map(|gap| json!({ "first": time(gap.first), "last": gap.last.map(time), "kind": darkness(gap.kind), "reason": reasons.index(gap.reason.as_str()) })).collect()));
-    out.insert("count".into(), json!(runs.len()));
+    out.insert("runs".into(), Value::Array(slice.iter().map(|run| json!([run.key, run.lane, run.id, run.start, run.end, run.held_before, run.unseen])).collect()));
+    out.insert("runDates".into(), Value::Array(slice.iter().map(|run| json!([date(run.start), run.end.and_then(date)])).collect()));
+    out.insert("gaps".into(), Value::Array(gaps.iter().map(|gap| json!({ "first": time(gap.first), "last": gap.last.map(time), "kind": darkness_name(gap.kind), "reason": reasons.index(gap.reason.as_str()) })).collect()));
+    out.insert("count".into(), json!(total));
+    Ok(cut)
+}
+
+fn write_json_value(out: &mut dyn Write, value: &Value, pretty: bool) -> io::Result<()> {
+    if pretty {
+        serde_json::to_writer_pretty(out, value).map_err(io::Error::other)
+    } else {
+        serde_json::to_writer(out, value).map_err(io::Error::other)
+    }
+}
+
+fn write_json_field(out: &mut dyn Write, comma: &mut bool, key: &str, value: &Value, pretty: bool) -> io::Result<()> {
+    if *comma {
+        out.write_all(b",")?;
+    }
+    *comma = true;
+    serde_json::to_writer(&mut *out, key).map_err(io::Error::other)?;
+    out.write_all(b":")?;
+    write_json_value(out, value, pretty)
+}
+
+fn open_json_array(out: &mut dyn Write, comma: &mut bool, key: &str) -> io::Result<()> {
+    if *comma {
+        out.write_all(b",")?;
+    }
+    *comma = true;
+    serde_json::to_writer(&mut *out, key).map_err(io::Error::other)?;
+    out.write_all(b":[")
+}
+
+fn write_stream_head(out: &mut dyn Write, comma: &mut bool, instance: &Instance, ask: &Ask, head: &Header, envelope_command: Option<&str>, pretty: bool) -> io::Result<()> {
+    if let Some(command) = envelope_command {
+        out.write_all(b"{\"schemaVersion\":")?;
+        write!(out, "{SCHEMA_VERSION}")?;
+        out.write_all(b",\"ok\":true,\"command\":")?;
+        serde_json::to_writer(&mut *out, command).map_err(io::Error::other)?;
+        if command.starts_with("dev ") {
+            out.write_all(b",\"unstable\":true")?;
+        }
+        out.write_all(b",\"result\":{")?;
+    } else {
+        out.write_all(b"{")?;
+    }
+    for (key, value) in header(instance, ask, head) {
+        write_json_field(out, comma, &key, &value, pretty)?;
+    }
     Ok(())
+}
+
+fn write_stream_tail(out: &mut dyn Write, comma: &mut bool, reasons: Reasons, cut: bool, end: usize, envelope: bool, pretty: bool) -> io::Result<()> {
+    write_json_field(out, comma, "reasons", &reasons.into_json(), pretty)?;
+    write_json_field(out, comma, "truncated", &json!(cut), pretty)?;
+    if cut {
+        write_json_field(out, comma, "next", &json!(format!("r{end}")), pretty)?;
+    }
+    out.write_all(if envelope { b"}}\n" } else { b"}" })
+}
+
+#[expect(clippy::too_many_arguments, reason = "streaming JSON writes one reading or page at a time with optional CLI envelope and paging")]
+pub fn stream_json(
+    store: &mut dyn Reads,
+    instance: &Instance,
+    ask: &Ask,
+    head: &Header,
+    page_ask: PageAsk,
+    envelope_command: Option<&str>,
+    pretty: bool,
+    out: &mut dyn Write,
+    progress: &dyn Fn(usize, usize),
+) -> Result<StreamSummary, StreamError> {
+    check_columns(instance, ask).map_err(StreamError::BeforeOutput)?;
+    let mut reasons = Reasons::default();
+    let mut writer = BufWriter::with_capacity(64 << 10, out);
+    let mut comma = false;
+    let mut summary = StreamSummary::default();
+    let end = page_ask.end();
+    let envelope = envelope_command.is_some();
+
+    let cut = match instance.descriptor.shape {
+        Shape::Table | Shape::Series => {
+            let descriptor = instance.descriptor;
+            let specs: Vec<&ColumnSpec> = reading_specs(descriptor).into_iter().filter(|spec| ask.keeps_column(spec.key, spec.family, Shape::Table)).collect();
+            let mut columns: Vec<(String, Value)> = specs.iter().map(|spec| (spec.key.to_owned(), spec_json(spec))).collect();
+            let hours = ask.hours();
+            let first_table = hours.first().copied().map(|hour| {
+                progress(0, hours.len());
+                table_at(store, instance, hour)
+            }).transpose().map_err(StreamError::BeforeOutput)?;
+
+            write_stream_head(&mut writer, &mut comma, instance, ask, head, envelope_command, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            open_json_array(&mut writer, &mut comma, "readings").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            let after = page_ask.after;
+            let mut seen = 0usize;
+            let mut cut = false;
+            let mut first_item = true;
+            for (done, hour) in hours.iter().copied().enumerate() {
+                let table = if done == 0 {
+                    first_table.as_ref().expect("first hour preloaded").as_ref_or_owned()
+                } else {
+                    progress(done, hours.len());
+                    match table_at(store, instance, hour) {
+                        Ok(table) => TableRef::Owned(table),
+                        Err(failure) => return Err(StreamError::MidStream(failure)),
+                    }
+                };
+                match table.as_ref() {
+                    Table::Read(read) => {
+                        if let Some((reading, kept)) = build_table_reading(descriptor, ask, hour, read, &mut columns, &mut reasons, &mut seen, after, end, &mut cut) {
+                            if !first_item {
+                                writer.write_all(b",").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+                            }
+                            first_item = false;
+                            write_json_value(&mut writer, &reading, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+                            summary.readings += 1;
+                            summary.rows += kept;
+                        }
+                        if cut {
+                            break;
+                        }
+                    }
+                    Table::Nothing(why) => {
+                        if seen >= after && seen < end {
+                            let item = json!({ "hour": hour, "date": date(hour), "notRecorded": reasons.index(why) });
+                            if !first_item {
+                                writer.write_all(b",").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+                            }
+                            first_item = false;
+                            write_json_value(&mut writer, &item, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+                            summary.readings += 1;
+                        }
+                    }
+                }
+            }
+            writer.write_all(b"]").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            if descriptor.shape == Shape::Series && descriptor.columns.len() > 1 {
+                write_json_field(&mut writer, &mut comma, "note", &json!(SERIES_ROW), pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            }
+            write_json_field(&mut writer, &mut comma, "columns", &Value::Array(columns.into_iter().map(|(_, spec)| spec).collect()), pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            cut
+        }
+        Shape::Log => {
+            let to = ask.to;
+            let mut bounds = log_bounds(store, instance, ask, page_ask).map_err(StreamError::BeforeOutput)?;
+            let columns: Vec<(usize, &ColumnSpec)> = instance.descriptor.columns.iter().enumerate().filter(|(_, spec)| ask.keeps_column(spec.key, spec.family, Shape::Log)).collect();
+            let cells = |all: &[Cell], reasons: &mut Reasons| columns.iter().map(|(at, _)| all.get(*at).map_or(Value::Null, |found| cell(found, reasons))).collect::<Vec<_>>();
+
+            write_stream_head(&mut writer, &mut comma, instance, ask, head, envelope_command, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            write_json_field(&mut writer, &mut comma, "columns", &Value::Array(columns.iter().map(|(_, spec)| spec_json(spec)).collect()), pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            write_json_field(&mut writer, &mut comma, "asOf", &time(to), pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            open_json_array(&mut writer, &mut comma, "occurrences").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+
+            let mut first_item = true;
+            let mut at = bounds.start_pos;
+            while at < bounds.end_pos {
+                let chunk_end = at.saturating_add(u64::from(PAGE)).min(bounds.end_pos);
+                let limit = u32::try_from(chunk_end - at).unwrap_or(PAGE);
+                bounds.generation += 1;
+                let read = log_page(store, instance, to, bounds.total - chunk_end, limit, bounds.generation).map_err(StreamError::MidStream)?;
+                let mut rows: Vec<&dataset::log_read::Row> = read.rows.iter().filter(|row| row.position >= at && row.position < chunk_end).collect();
+                rows.sort_by_key(|row| row.position);
+                for row in rows {
+                    let o = &row.occurrence;
+                    let children: Vec<Value> = o.children.iter().map(|child| json!({ "hour": child.hour, "date": date(child.hour), "cells": cells(&child.cells, &mut reasons) })).collect();
+                    let item = json!({ "position": row.position, "born": o.born, "date": date(o.born), "id": o.id, "amended": o.amended, "cells": cells(&o.cells, &mut reasons), "children": children });
+                    if !first_item {
+                        writer.write_all(b",").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+                    }
+                    first_item = false;
+                    write_json_value(&mut writer, &item, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+                    summary.rows += 1;
+                }
+                at = chunk_end;
+            }
+            writer.write_all(b"]").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            let count_val = log_count_json(bounds.total - bounds.before, &bounds.gaps, &mut reasons);
+            let gaps_val = log_gaps_json(&bounds.gaps, &mut reasons);
+            write_json_field(&mut writer, &mut comma, "gaps", &gaps_val, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            write_json_field(&mut writer, &mut comma, "count", &count_val, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            bounds.cut
+        }
+        Shape::History => {
+            let to = ask.to;
+            let (runs, gaps) = history_slice(store, instance, ask).map_err(StreamError::BeforeOutput)?;
+            let total = runs.len();
+            let start = page_ask.after.min(total);
+            let stop = end.min(total);
+            let cut = stop < total;
+            let slice = &runs[start..stop];
+            summary.rows = slice.len();
+
+            write_stream_head(&mut writer, &mut comma, instance, ask, head, envelope_command, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            write_json_field(&mut writer, &mut comma, "asOf", &time(to), pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            write_json_field(&mut writer, &mut comma, "runFields", &json!(["key", "lane", "id", "start", "end", "heldBefore", "unseen"]), pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            open_json_array(&mut writer, &mut comma, "runs").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            for (idx, run) in slice.iter().enumerate() {
+                if idx > 0 {
+                    writer.write_all(b",").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+                }
+                let item = json!([run.key, run.lane, run.id, run.start, run.end, run.held_before, run.unseen]);
+                write_json_value(&mut writer, &item, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            }
+            writer.write_all(b"]").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            open_json_array(&mut writer, &mut comma, "runDates").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            for (idx, run) in slice.iter().enumerate() {
+                if idx > 0 {
+                    writer.write_all(b",").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+                }
+                let item = json!([date(run.start), run.end.and_then(date)]);
+                write_json_value(&mut writer, &item, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            }
+            writer.write_all(b"]").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            let gaps_val = Value::Array(gaps.iter().map(|gap| json!({ "first": time(gap.first), "last": gap.last.map(time), "kind": darkness_name(gap.kind), "reason": reasons.index(gap.reason.as_str()) })).collect());
+            write_json_field(&mut writer, &mut comma, "gaps", &gaps_val, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            write_json_field(&mut writer, &mut comma, "count", &json!(total), pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            cut
+        }
+    };
+
+    write_stream_tail(&mut writer, &mut comma, reasons, cut, end, envelope, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+    writer.flush().map_err(|e| StreamError::MidStream(write_failure(e)))?;
+    Ok(summary)
+}
+
+enum TableRef<'a> {
+    Borrowed(&'a Table),
+    Owned(Table),
+}
+
+impl TableRef<'_> {
+    fn as_ref(&self) -> &Table {
+        match self {
+            TableRef::Borrowed(t) => t,
+            TableRef::Owned(t) => t,
+        }
+    }
+}
+
+impl Table {
+    fn as_ref_or_owned(&self) -> TableRef<'_> {
+        TableRef::Borrowed(self)
+    }
+}
+
+fn csv_cell_direct(found: &Cell) -> (String, String) {
+    match found {
+        Cell::Empty => (String::new(), "empty".into()),
+        Cell::Value(Number::Known(n)) => (n.get().to_string(), "recorded".into()),
+        Cell::Value(Number::Zero) => ("0".into(), "recorded".into()),
+        Cell::Value(Number::Partial { value, reason, bound: b }) => (value.to_string(), format!("{}: {}", bound(*b).name(), reason.as_str())),
+        Cell::Value(Number::NotRecorded(reason)) | Cell::Text(TextValue::NotRecorded(reason)) => ("notRecorded".into(), format!("notRecorded: {}", reason.as_str())),
+        Cell::Value(Number::NotApplicable(reason)) | Cell::Text(TextValue::NotApplicable(reason)) => ("notApplicable".into(), format!("notApplicable: {}", reason.as_str())),
+        Cell::Value(Number::Pending(reason)) | Cell::Text(TextValue::Pending(reason)) => ("pending".into(), format!("pending: {}", reason.as_str())),
+        Cell::Text(TextValue::Known(t)) => (t.as_str().to_owned(), "recorded".into()),
+        Cell::Text(TextValue::Partial { text: t, reason, bound: b }) => (t.as_str().to_owned(), format!("{}: {}", bound(*b).name(), reason.as_str())),
+        Cell::Art(art) => (art.handle.to_string(), "recorded".into()),
+        Cell::Paint(p) => (paint(*p), "recorded".into()),
+        Cell::Key(key) => (key.as_str().to_owned(), "recorded".into()),
+        Cell::Int(n) => (n.to_string(), "recorded".into()),
+    }
+}
+
+fn csv_name_of(state: &State, row: usize) -> String {
+    match state.table.column(dataset::NAME.key) {
+        Some(column) => csv_cell_direct(state.table.cell(row, column)).0,
+        None => "notApplicable".into(),
+    }
+}
+
+pub fn stream_csv(
+    store: &mut dyn Reads,
+    instance: &Instance,
+    ask: &Ask,
+    page_ask: PageAsk,
+    out: &mut dyn Write,
+    progress: &dyn Fn(usize, usize),
+) -> Result<StreamSummary, StreamError> {
+    check_columns(instance, ask).map_err(StreamError::BeforeOutput)?;
+    let mut writer = BufWriter::with_capacity(64 << 10, out);
+    let mut summary = StreamSummary::default();
+    let end = page_ask.end();
+    let date_text = |hour: i32| date(hour).unwrap_or_else(|| "not a date".to_owned());
+
+    match instance.descriptor.shape {
+        Shape::Table | Shape::Series => {
+            let descriptor = instance.descriptor;
+            let specs: Vec<&ColumnSpec> = reading_specs(descriptor).into_iter().filter(|spec| ask.keeps_column(spec.key, spec.family, Shape::Table)).collect();
+            let mut columns: Vec<(String, Value)> = specs.iter().map(|spec| (spec.key.to_owned(), spec_json(spec))).collect();
+            let hours = ask.hours();
+            let first_table = hours.first().copied().map(|hour| {
+                progress(0, hours.len());
+                table_at(store, instance, hour)
+            }).transpose().map_err(StreamError::BeforeOutput)?;
+
+            writeln!(writer, "hour,date,shows,key,name,column,value,state").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            let after = page_ask.after;
+            let mut seen = 0usize;
+            let mut cut = false;
+            for (done, hour) in hours.iter().copied().enumerate() {
+                let table = if done == 0 {
+                    first_table.as_ref().expect("first hour preloaded").as_ref_or_owned()
+                } else {
+                    progress(done, hours.len());
+                    match table_at(store, instance, hour) {
+                        Ok(table) => TableRef::Owned(table),
+                        Err(failure) => return Err(StreamError::MidStream(failure)),
+                    }
+                };
+                match table.as_ref() {
+                    Table::Nothing(why) => {
+                        if seen >= after && seen < end {
+                            let lead = format!("{hour},{},", csv_field(&date_text(hour)));
+                            let state = format!("notRecorded: {why}");
+                            writeln!(writer, "{lead},*,*,*,not recorded,{}", csv_field(&state)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+                            summary.readings += 1;
+                        }
+                    }
+                    Table::Read(read) => {
+                        let lead = format!("{hour},{},{}", csv_field(&date_text(hour)), read.shows);
+                        if ask.sort.is_some() {
+                            let mut reasons = Reasons::default();
+                            if let Some((reading, kept)) = build_table_reading(descriptor, ask, hour, read, &mut columns, &mut reasons, &mut seen, after, end, &mut cut) {
+                                let reasons_arr = match reasons.into_json() {
+                                    Value::Array(arr) => arr,
+                                    _ => Vec::new(),
+                                };
+                                for (note, said) in reading["notes"].as_object().into_iter().flatten() {
+                                    let (shown, state) = csv_cell(said, &reasons_arr);
+                                    writeln!(writer, "{lead},*,*,{note},{},{}", csv_field(&shown), csv_field(&state)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+                                }
+                                for row in reading["rows"].as_array().into_iter().flatten() {
+                                    let row = row.as_array().cloned().unwrap_or_default();
+                                    let key = row.first().and_then(Value::as_str).unwrap_or_default().to_owned();
+                                    let (name, _) = csv_cell(row.get(1).unwrap_or(&Value::Null), &reasons_arr);
+                                    for ((column, _), found) in columns.iter().zip(row.iter().skip(2)) {
+                                        let (shown, state) = csv_cell(found, &reasons_arr);
+                                        writeln!(writer, "{lead},{},{},{},{},{}", csv_field(&key), csv_field(&name), csv_field(column), csv_field(&shown), csv_field(&state)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+                                    }
+                                }
+                                summary.readings += 1;
+                                summary.rows += kept;
+                            }
+                        } else {
+                            let state = &read.state;
+                            let tbl = &state.table;
+                            let matching: Vec<usize> = (0..tbl.rows().len())
+                                .filter(|&at| {
+                                    let row = written(descriptor, tbl, at);
+                                    if !ask.keeps_key(&row.key) {
+                                        return false;
+                                    }
+                                    for (column, _) in &row.cells {
+                                        let family = descriptor.columns.iter().any(|spec| spec.family && column.starts_with(spec.key));
+                                        if *column != dataset::NAME.key && family && ask.keeps_column(column, true, Shape::Table) && !columns.iter().any(|(key, _)| key == column) {
+                                            columns.push(((*column).to_owned(), json!({ "key": column, "label": column, "kind": "value", "unit": null, "decimals": 0 })));
+                                        }
+                                    }
+                                    true
+                                })
+                                .collect();
+                            let count = matching.len();
+                            let first = seen;
+                            seen += count;
+                            if first + count <= after && count > 0 {
+                                continue;
+                            }
+                            if first >= end {
+                                break;
+                            }
+                            let keep_from = after.saturating_sub(first);
+                            let keep_to = (end - first).min(count);
+                            if keep_to < count {
+                                cut = true;
+                            }
+                            let mut note_reasons = Reasons::default();
+                            let note_map = notes(state, &mut note_reasons);
+                            if !note_map.is_empty() {
+                                let reasons_arr = match note_reasons.into_json() {
+                                    Value::Array(arr) => arr,
+                                    _ => Vec::new(),
+                                };
+                                for (note, said) in &note_map {
+                                    let (shown, st) = csv_cell(said, &reasons_arr);
+                                    writeln!(writer, "{lead},*,*,{note},{},{}", csv_field(&shown), csv_field(&st)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+                                }
+                            }
+                            let slice = &matching[keep_from.min(count)..keep_to];
+                            for &at in slice {
+                                let row = written(descriptor, tbl, at);
+                                let name = csv_name_of(state, at);
+                                for (column, _) in &columns {
+                                    let (shown, st) = row.cells.iter().find(|(col, _)| col == column).map_or_else(|| (String::new(), "empty".into()), |(_, found)| csv_cell_direct(found));
+                                    writeln!(writer, "{lead},{},{},{},{},{}", csv_field(&row.key), csv_field(&name), csv_field(column), csv_field(&shown), csv_field(&st)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+                                }
+                            }
+                            summary.readings += 1;
+                            summary.rows += slice.len();
+                        }
+                        if cut {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Shape::Log => {
+            let to = ask.to;
+            let mut bounds = log_bounds(store, instance, ask, page_ask).map_err(StreamError::BeforeOutput)?;
+            let columns: Vec<(usize, &ColumnSpec)> = instance.descriptor.columns.iter().enumerate().filter(|(_, spec)| ask.keeps_column(spec.key, spec.family, Shape::Log)).collect();
+            writeln!(writer, "record,position,born,id,hour,date,column,value,state").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            let mut at = bounds.start_pos;
+            while at < bounds.end_pos {
+                let chunk_end = at.saturating_add(u64::from(PAGE)).min(bounds.end_pos);
+                let limit = u32::try_from(chunk_end - at).unwrap_or(PAGE);
+                bounds.generation += 1;
+                let read = log_page(store, instance, to, bounds.total - chunk_end, limit, bounds.generation).map_err(StreamError::MidStream)?;
+                let mut rows: Vec<&dataset::log_read::Row> = read.rows.iter().filter(|row| row.position >= at && row.position < chunk_end).collect();
+                rows.sort_by_key(|row| row.position);
+                for row in rows {
+                    let o = &row.occurrence;
+                    let born_date = date_text(o.born);
+                    for (col_at, spec) in &columns {
+                        let (shown, st) = o.cells.get(*col_at).map_or_else(|| (String::new(), "empty".into()), csv_cell_direct);
+                        writeln!(writer, "occurrence,{},{},{},{},{},{},{},{}", row.position, o.born, o.id, o.born, csv_field(&born_date), csv_field(spec.key), csv_field(&shown), csv_field(&st)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+                    }
+                    for child in &o.children {
+                        let child_date = date_text(child.hour);
+                        for (col_at, spec) in &columns {
+                            let (shown, st) = child.cells.get(*col_at).map_or_else(|| (String::new(), "empty".into()), csv_cell_direct);
+                            writeln!(writer, "child,{},{},{},{},{},{},{},{}", row.position, o.born, o.id, child.hour, csv_field(&child_date), csv_field(spec.key), csv_field(&shown), csv_field(&st)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+                        }
+                    }
+                    summary.rows += 1;
+                }
+                at = chunk_end;
+            }
+            for gap in &bounds.gaps {
+                let (kind, why) = dark(&gap.dark);
+                let st = format!("notRecorded: {why}");
+                writeln!(writer, "{kind},*,*,*,{},{},until,{},{}", gap.first, csv_field(&date_text(gap.first)), gap.last, csv_field(&st)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            }
+            let count = bounds.total - bounds.before;
+            let (shown, st) = if bounds.gaps.is_empty() {
+                (count.to_string(), "recorded".to_owned())
+            } else if bounds.gaps.iter().all(|gap| matches!(gap.dark, Dark::Blind(_))) {
+                (count.to_string(), "atLeast: Some hours asked were read only in part, so occurrences born in them may be missing".to_owned())
+            } else {
+                (count.to_string(), "atLeast: Some hours asked were not recorded, so occurrences born in them are not known".to_owned())
+            };
+            writeln!(writer, "count,*,*,*,{to},{},occurrences,{},{}", csv_field(&date_text(to)), csv_field(&shown), csv_field(&st)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+        }
+        Shape::History => {
+            let (runs, gaps) = history_slice(store, instance, ask).map_err(StreamError::BeforeOutput)?;
+            let total = runs.len();
+            let start = page_ask.after.min(total);
+            let stop = end.min(total);
+            let slice = &runs[start..stop];
+            summary.rows = slice.len();
+            writeln!(writer, "record,key,lane,id,start,start_date,end,end_date,held_before,unseen,state").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            for run in slice {
+                let end_str = run.end.map_or_else(|| "open".to_owned(), |e| e.to_string());
+                let end_date = run.end.and_then(date).unwrap_or_else(|| "open".to_owned());
+                writeln!(writer, "run,{},{},{},{},{},{end_str},{},{},{},recorded", run.key, run.lane, run.id, run.start, csv_field(&date_text(run.start)), csv_field(&end_date), run.held_before, run.unseen).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            }
+            for gap in &gaps {
+                let last_str = gap.last.map_or_else(|| "open".to_owned(), |l| l.to_string());
+                let last_date = gap.last.and_then(date).unwrap_or_else(|| "open".to_owned());
+                let st = format!("notRecorded: {}", gap.reason.as_str());
+                writeln!(writer, "{},*,*,*,{},{},{last_str},{},*,*,{}", darkness_name(gap.kind), gap.first, csv_field(&date_text(gap.first)), csv_field(&last_date), csv_field(&st)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            }
+        }
+    }
+    writer.flush().map_err(|e| StreamError::MidStream(write_failure(e)))?;
+    Ok(summary)
 }
 
 fn list_of(value: &Value) -> Option<&'static str> {

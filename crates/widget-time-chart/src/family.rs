@@ -15,6 +15,10 @@ use crate::months::{self, MonthsPlace};
 
 pub struct TimeChart;
 
+fn missing_year(model: &TimeChartModel, state: &ChartState) -> Option<i32> {
+    state.root.filter(|year| !years_of(model).contains(year))
+}
+
 impl Family for TimeChart {
     type Model = TimeChartModel;
     type State = ChartState;
@@ -38,10 +42,14 @@ impl Family for TimeChart {
         layout::relayout(model, next, state, body, cx, previous)
     }
 
+    fn natural(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState) -> Option<widget_core::natural::Natural> {
+        (missing_year(model, state).is_none() && !marks::says_nothing(layout)).then_some(widget_core::natural::Natural::FILLS)
+    }
+
     fn marks(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
-        if let Some(year) = state.root.filter(|year| !years_of(model).contains(year)) {
+        if let Some(year) = missing_year(model, state) {
             let text = format!("{year} {}", months::NOT_IN_RECORDING);
-            let said = widget_core::states::Nothing { said: Some(&text), ranked: false };
+            let said = widget_core::states::Nothing { said: Some(&text), why: None, pick: None, ranked: false };
             widget_core::states::nothing("time-chart", model.hour(), &said, layout.body, cx, out);
             return;
         }
@@ -83,6 +91,10 @@ impl Family for TimeChart {
         model.spec().moved.as_deref()
     }
 
+    fn stops(_: &TimeChartModel, layout: &ChartLayout) -> Vec<(ChartTarget, Rect)> {
+        layout.readout.as_ref().map(|r| (ChartTarget::Readout, r.rect)).into_iter().chain(layout.legend.as_ref().map(|(_, _, hits)| hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_) | ChartTarget::LegendMore | ChartTarget::Unread)).cloned().collect::<Vec<_>>()).unwrap_or_default()).collect()
+    }
+
     fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget, posed: Option<Rect>) -> Option<Tooltip> {
         if layout.months.is_some() || layout.panels.is_some() {
             return tooltip(model, layout, target);
@@ -92,7 +104,7 @@ impl Family for TimeChart {
         }
         let tip = tooltip(model, layout, target)?;
         Some(match (target, posed) {
-            (ChartTarget::Gap(_) | ChartTarget::MarkerGap(_) | ChartTarget::Marker(_) | ChartTarget::Legend(_) | ChartTarget::Label(_), Some(anchor)) => Tooltip { anchor, ..tip },
+            (ChartTarget::Gap(_) | ChartTarget::MarkerGap(_) | ChartTarget::Marker(_) | ChartTarget::Legend(_) | ChartTarget::LegendMore | ChartTarget::Unread | ChartTarget::Label(_), Some(anchor)) => Tooltip { anchor, ..tip },
             _ => tip,
         })
     }
@@ -102,7 +114,7 @@ impl Family for TimeChart {
     }
 
     fn empty(_: &TimeChartModel, layout: &ChartLayout) -> bool {
-        layout.panels.is_none() && layout.months.is_none() && layout.lines.is_empty() && layout.gaps.is_empty()
+        layout.readout.is_none() && layout.panels.is_none() && layout.months.is_none() && layout.lines.is_empty() && layout.gaps.is_empty()
     }
 
     fn root_of(_: Option<&Self::Model>, state: &ChartState) -> Vec<String> {
@@ -135,6 +147,10 @@ impl Family for TimeChart {
 
     fn pinned(state: &ChartState, target: &ChartTarget) -> bool {
         state.pinned.as_ref().is_some_and(|p| p.target() == *target)
+    }
+
+    fn part_not_recorded(model: &TimeChartModel) -> Option<std::sync::Arc<str>> {
+        layout::part_not_recorded(model)
     }
 
     fn drawn(model: &TimeChartModel, layout: &ChartLayout) -> Vec<widget_core::Drawn> {
@@ -246,11 +262,12 @@ fn drawn(l: &ChartLayout, t: &ChartTarget) -> bool {
         ChartTarget::Plot => true,
         ChartTarget::Hour(_) => false,
         ChartTarget::Legend(k) => legend(t) || l.panels.as_ref().is_some_and(|p| p.entries.iter().any(|e| e.id.as_deref() == Some(k.as_str()))),
-        ChartTarget::LegendMore => legend(t),
+        ChartTarget::LegendMore | ChartTarget::Unread => legend(t),
         ChartTarget::Label(k) => l.labels.iter().any(|e| &e.key == k),
         ChartTarget::Marker(k) => l.markers.iter().any(|m| &m.key == k),
         ChartTarget::MarkerGap(k) => l.marker_gaps.iter().any(|g| &g.key == k),
         ChartTarget::Gap(k) => l.gaps.iter().any(|g| &g.key == k),
+        ChartTarget::Readout => l.readout.is_some(),
     }
 }
 
@@ -379,6 +396,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
             let pressed = s.drag.take().and_then(|d| d.pin);
             match over.as_ref().map(|h| &h.target) {
                 Some(ChartTarget::LegendMore) => s.legend_open = !s.legend_open,
+                Some(ChartTarget::Readout) => intents.push(Intent::Control(widget_core::frame::FrameControl::Expand)),
                 Some(ChartTarget::Legend(k)) => {
                     let entries = l.legend.as_ref().map(|(_, e, _)| e.as_slice()).or_else(|| l.panels.as_ref().map(|p| p.entries.as_slice())).unwrap_or_default();
                     intents.extend(widget_core::legend_toggle::intent(&model.spec().hidden, &widget_core::legend_toggle::ids(entries), k.as_str()));
@@ -407,7 +425,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                         }
                     }
                 }
-                Some(ChartTarget::Hour(_) | ChartTarget::MarkerGap(_)) | None => {}
+                Some(ChartTarget::Hour(_) | ChartTarget::MarkerGap(_) | ChartTarget::Unread) | None => {}
             }
         }
         Input::Release { .. } => {}
@@ -588,7 +606,7 @@ pub const PART_UNREAD: &str = "A part of this layer is not recorded at this hour
 pub const UNHELD_AT_HOUR: &str = "Nothing of this part is held at this hour.";
 pub const PART_RANGED: &str = "This layer adds parts known here only as ranges; its value waits for the hour's exact readings.";
 
-fn part_rows(model: &TimeChartModel, key: &RowKey, hour: i32, (count, other): (usize, scene_style::ColourRole)) -> Vec<TipRow> {
+fn part_rows(model: &TimeChartModel, paints: &crate::paints::Paints, key: &RowKey, hour: i32, (count, other): (usize, scene_style::ColourRole)) -> Vec<TipRow> {
     let parts: Vec<&RowKey> = model.parts_of(key).filter(|part| !matches!(model.answer(part, hour), None | Some(Answer::Absent { .. }))).collect();
     let mut named: Vec<(String, Paint, Vec<&RowKey>)> = Vec::new();
     for part in &parts {
@@ -598,18 +616,7 @@ fn part_rows(model: &TimeChartModel, key: &RowKey, hour: i32, (count, other): (u
             None => named.push((name, model.paint(part), vec![part])),
         }
     }
-    let many = named.len() > count + 1;
-    let mut layers: Vec<(String, Paint, Vec<&RowKey>)> = Vec::new();
-    for (i, (name, paint, keys)) in named.into_iter().enumerate() {
-        if many && i >= count {
-            if layers.len() == count {
-                layers.push((crate::panels::OTHER.to_owned(), Paint::Role(other), Vec::new()));
-            }
-            layers[count].2.extend(keys);
-        } else {
-            layers.push((name, paint, keys));
-        }
-    }
+    let layers: Vec<(String, Paint, Vec<&RowKey>)> = paints.layers(named, count, Paint::Role(other)).into_iter().map(|(name, paint, keys)| (name, paint, keys.into_iter().flatten().collect())).collect();
     layers
         .into_iter()
         .filter_map(|(name, paint, keys)| {
@@ -630,6 +637,7 @@ fn part_rows(model: &TimeChartModel, key: &RowKey, hour: i32, (count, other): (u
 
 pub const YEAR_PART_UNREAD: &str = "Not recorded in some months of this year.";
 pub const OUTSIDE: &str = "Not a country in this time.";
+pub const MARKERS: &str = "Events";
 
 fn at_least(row: TipRow) -> TipRow {
     match row.value {
@@ -643,7 +651,7 @@ fn unread(why: &'static str) -> Value {
     Value::NotRecorded(widget_core::value::Reason::new(why).expect("fixed reason"))
 }
 
-fn year_rows(model: &TimeChartModel, col: &months::MonthCol) -> Vec<TipRow> {
+fn year_rows(model: &TimeChartModel, l: &ChartLayout, col: &months::MonthCol) -> Vec<TipRow> {
     model
         .keys()
         .filter_map(|key| {
@@ -654,7 +662,7 @@ fn year_rows(model: &TimeChartModel, col: &months::MonthCol) -> Vec<TipRow> {
                 None => return None,
             };
             let name = crate::facts::name_of(model.name(key)).drawn;
-            Some(at_least(TipRow::of(name, &formatted(&value, model))).swatch(model.paint(key)).art(model.art(key).cloned()))
+            Some(at_least(TipRow::of(name, &formatted(&value, model))).swatch(l.paints.line(model, key)).art(model.art(key).cloned()))
         })
         .collect()
 }
@@ -668,18 +676,18 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
     let mut total = Some(Fixed::ZERO);
     let cols = &m.cols[s.cols.0..=s.cols.1];
     if cols.iter().all(|c| c.outside) {
-        let rows = model.keys().map(|key| TipRow::new(crate::facts::name_of(model.name(key)).drawn, TipValue::NotApplicable(widget_core::value::Reason::from(OUTSIDE))).swatch(model.paint(key)).art(model.art(key).cloned())).collect();
+        let rows = model.keys().map(|key| TipRow::new(crate::facts::name_of(model.name(key)).drawn, TipValue::NotApplicable(widget_core::value::Reason::from(OUTSIDE))).swatch(l.paints.line(model, key)).art(model.art(key).cloned())).collect();
         return Some(Tooltip::new(title, Some(at), rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)));
     }
     if m.columns == months::Columns::Years && !s.folded() {
-        rows = year_rows(model, last);
+        rows = year_rows(model, l, last);
         total = last.total();
     } else {
         for key in model.keys() {
             if model.answer(key, at).is_some_and(|answer| months::earlier(&answer, last.last)) {
                 total = None;
                 let name = crate::facts::name_of(model.name(key)).drawn;
-                rows.push(TipRow::of(name, &formatted(&unread(MONTH_PART_UNREAD), model)).swatch(model.paint(key)).art(model.art(key).cloned()));
+                rows.push(TipRow::of(name, &formatted(&unread(MONTH_PART_UNREAD), model)).swatch(l.paints.line(model, key)).art(model.art(key).cloned()));
                 continue;
             }
             let Some(said) = said_at(model, key, at) else { continue };
@@ -688,7 +696,7 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
                 None if !matches!(model.answer(key, at), Some(Answer::Absent { .. })) => total = None,
                 None => {}
             }
-            rows.push(said.row().swatch(model.paint(key)).art(model.art(key).cloned()));
+            rows.push(said.row().swatch(l.paints.line(model, key)).art(model.art(key).cloned()));
             rows.extend(fact_rows(model, key.as_str(), at, true));
         }
         rows.extend(fact_rows(model, "", at, false));
@@ -724,7 +732,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
                 Some(share) => with_share(s.row(), share),
                 None => s.row(),
             };
-            row.swatch(model.paint(key)).art(model.art(key).cloned())
+            row.swatch(l.paints.line(model, key)).art(model.art(key).cloned())
         })
         .collect();
     let px = l.hover.as_ref().map_or(l.plot.x1, |x| x.px);
@@ -748,8 +756,8 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
         rows.push(if focused { row.strong() } else { row });
         if focused {
             let parts = match exact.map(|e| &e.read) {
-                Some(Ok(read)) if read.has_line(key) => part_rows(read, key, h, l.parts),
-                _ => part_rows(model, key, h, l.parts),
+                Some(Ok(read)) if read.has_line(key) => part_rows(read, &l.paints, key, h, l.parts),
+                _ => part_rows(model, &l.paints, key, h, l.parts),
             };
             rows.extend(parts);
         }
@@ -772,17 +780,38 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
         }
         ChartTarget::Legend(k) | ChartTarget::Label(k) => {
             let said = said_last(model, k)?;
-            let rows = vec![TipRow::of(said.label, &said.text).swatch(model.paint(k)).at(said.at)];
+            let rows = vec![TipRow::of(said.label, &said.text).swatch(l.paints.line(model, k)).at(said.at)];
             Some(Tooltip::new(said.name.drawn, Some(said.at), rows, l.plot).art(model.art(k).cloned()))
         }
-        ChartTarget::LegendMore | ChartTarget::Plot => None,
+        ChartTarget::LegendMore => l.legend.as_ref().and_then(|(rect, entries, _)| widget_core::paint::more_tip(entries, *rect)),
+        ChartTarget::Readout => None,
+        ChartTarget::Unread => {
+            let m = l.months.as_ref()?;
+            let anchor = l.legend.as_ref().and_then(|(_, _, hits)| hits.iter().find(|(t, _)| t == target).map(|(_, r)| *r)).unwrap_or(l.plot);
+            let rows = m
+                .slots
+                .iter()
+                .filter(|s| m.unread(s) || m.short(s))
+                .map(|s| {
+                    let sum = m.cols[s.cols.0].parts.iter().try_fold(Fixed::ZERO, |a, p| a.checked_add(p.value).ok());
+                    let value = match sum.filter(|_| m.short(s)) {
+                        Some(sum) => Value::partial(sum, widget_core::value::Reason::new(months::PART_UNREAD).expect("fixed reason"), widget_core::Bound::AtLeast),
+                        None => unread(MONTH_PART_UNREAD),
+                    };
+                    at_least(TipRow::of(m.slot_title(s), &formatted(&value, model)))
+                })
+                .collect();
+            Some(Tooltip::new(months::UNREAD_KEY.to_owned(), None, rows, anchor).note(Some(months::UNREAD_NOTE.to_owned())))
+        }
+        ChartTarget::Plot => None,
         ChartTarget::Gap(k) => {
             let g = model.gap(k)?;
             let last = g.last.unwrap_or(model.hour()).min(model.hour());
             widget_core::missing::met(&g.reason, None, Some(g.first));
             let anchor = l.gaps.iter().find(|p| &p.key == k).map_or(l.plot, |p| Rect::new(l.to_px(p.x0), l.plot.y0, l.to_px(p.x1), l.plot.y1));
-            let title = format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_date_range(g.first, last));
-            Some(Tooltip::new(title, Some(g.first), Vec::new(), anchor))
+            let title = format!("{} \u{b7} {}", g.kind.label(), widget_core::date::format_date_range(g.first, last));
+            let why = g.kind.gives_reason().then(|| g.reason.clone());
+            Some(Tooltip::new(title, Some(g.first), Vec::new(), anchor).note(why))
         }
         ChartTarget::MarkerGap(k) => {
             let g = model.marker_gap(k)?;
@@ -802,13 +831,25 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let shown = |c: &str| {
                 cell_text(c).map(|value| match value {
                     TextValue::Known(text) | TextValue::Partial { text, .. } => text.as_str().to_owned(),
-                    TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
+                    TextValue::NotApplicable(_) => widget_core::format::NOT_APPLICABLE_LABEL.to_owned(),
+                    TextValue::NotRecorded(reason) | TextValue::Pending(reason) => {
                         widget_core::missing::met_reason(reason, hour);
                         widget_core::missing::DASH.to_owned()
                     }
                 })
             };
-            Some(Tooltip::new(shown(col::TITLE).unwrap_or_default(), hour, Vec::new(), anchor).note(shown(col::DETAIL)))
+            let folded = placed.map_or(&[][..], |m| m.folded.as_slice());
+            if folded.is_empty() {
+                return Some(Tooltip::new(shown(col::TITLE).unwrap_or_default(), hour, Vec::new(), anchor).note(shown(col::DETAIL)));
+            }
+            let row_of = |key: &RowKey| {
+                let i = t.position(key)?;
+                let title = crate::facts::name_of(t.column(col::TITLE).and_then(|c| t.get(i, c)).and_then(|cell| cell.text())).drawn;
+                let at = t.column(col::HOUR).and_then(|c| t.get(i, c)).and_then(|cell| cell.int()).and_then(|h| i32::try_from(h).ok())?;
+                Some(TipRow::new(title, TipValue::Text(widget_core::date::format_day(at))).at(at))
+            };
+            let rows: Vec<TipRow> = std::iter::once(k).chain(folded).filter_map(row_of).collect();
+            Some(Tooltip::new(format!("{} {}", rows.len(), MARKERS), hour, rows, anchor))
         }
     }
 }

@@ -28,7 +28,7 @@ use widget_models::bars::{BarsModel, Bind};
 use widget_data::model::Valid;
 
 pub use dataset;
-pub use options::{Choices, CountryScope, Drilled, Follow, FollowIn, Followed, Is, Look, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
+pub use options::{Choices, CountryScope, Drilled, Follow, FollowIn, Followed, Is, Lead, Look, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
 pub use window::{Base, Gain, LogAsk, Scope, Slice, Window};
 
 pub const MEASURE: &str = "Measure";
@@ -171,11 +171,21 @@ impl<'a> Beside<'a> {
     }
 }
 
-pub type PerHour<M> = fn(&Options, &State, &Population, &Beside<'_>, i32) -> Result<Valid<M>, String>;
+pub use widget_data::body::{Ask, Blocked};
+
+pub fn not_recorded(reason: impl fmt::Display) -> Blocked {
+    Blocked::NotRecorded(reason.to_string())
+}
+
+pub fn not_built(why: impl fmt::Display) -> Blocked {
+    Blocked::NotRecorded(why.to_string())
+}
+
+pub type PerHour<M> = fn(&Options, &State, &Population, &Beside<'_>, i32) -> Result<Valid<M>, Blocked>;
 
 pub struct Stepping<M> {
-    pub project: fn(&Options, &Slice, &Beside<'_>, i32) -> Result<Valid<M>, String>,
-    pub step: fn(&Options, &Slice, &Beside<'_>, &mut Valid<M>, &[(i32, Gain)], i32) -> Result<(), String>,
+    pub project: fn(&Options, &Slice, &Beside<'_>, i32) -> Result<Valid<M>, Blocked>,
+    pub step: fn(&Options, &Slice, &Beside<'_>, &mut Valid<M>, &[(i32, Gain)], i32) -> Result<(), Blocked>,
     pub trailing: fn(&Options) -> Option<u32>,
 }
 
@@ -368,8 +378,9 @@ impl View {
         let choose = self.choose?;
         let set = |spec: &OptionSpec| options.row(spec.name).is_some() || !options.rows(spec.name).is_empty();
         let follows = |spec: &OptionSpec| spec.kind.choices().is_some_and(|choices| choices.unset.follows());
+        let leads = |spec: &OptionSpec| spec.kind.choices().is_some_and(|choices| matches!(choices.unset, Unset::Lead(_))) && options.country(common::COUNTRY.name).is_some();
         let open = match self.options.iter().find(|spec| spec.name == choose.option) {
-            Some(spec) if spec.kind.choices().is_some() => !set(spec),
+            Some(spec) if spec.kind.choices().is_some() => !set(spec) && !leads(spec),
             _ => options.country(choose.option).is_none() && !self.options.iter().any(|spec| follows(spec) && set(spec)),
         };
         open.then_some(choose)
@@ -379,7 +390,7 @@ impl View {
         let choose = self.unbound(options)?;
         let choices = self.options.iter().find(|spec| spec.name == choose.option).and_then(|spec| spec.kind.choices());
         Some(match choices {
-            Some(choices) => widget_data::body::Choice::Row { prompt: choose.prompt.to_owned(), action: choices.choose },
+            Some(choices) => widget_data::body::Choice::Row { prompt: None, action: choices.choose },
             None => widget_data::body::Choice::Country { prompt: Some(choose.prompt.to_owned()) },
         })
     }

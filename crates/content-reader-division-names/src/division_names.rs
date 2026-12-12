@@ -512,12 +512,11 @@ pub fn read_directories<N: crate::DiagnosticMessage>(
     }
     let product = layers.recorded_product("division name groups", 1, &parameters, |layers| {
         if directories == DIRECTORIES {
-            content_reader_layers::disk_cache::cached_content(
-                layers,
+            layers.cached_content(
                 "combat",
                 "division_names",
                 1,
-                || read_name_directories(layers, directories),
+                |layers| read_name_directories(layers, directories),
             )
         } else {
             read_name_directories(layers, directories)

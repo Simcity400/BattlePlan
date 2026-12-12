@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use dataset::fold::{Dataset, Fold, Hour, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
@@ -9,7 +9,7 @@ use game_model::calendar::{month_first_hour, month_index, month_last_hour};
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
-use crate::months::{Amount, CLAIMED, COUNTED_LATE, Counting, FIRST_FREE, INPUTS, KEPT_CLAIMED, MONTHS, SCOPE, Scope, Tally};
+use crate::months::{Amount, CLAIMED, COUNTED_LATE, Counting, FIRST_FREE, INPUTS, KEPT_CLAIMED, MONTHS, REPAIR, SCOPE, Scope};
 
 pub const SLOT: ColumnSpec = ColumnSpec::new(views::months::SLOT, CellKind::Value, "The holder's slot (the slot of world.countries' TAG#slot rows)").label("Slot");
 pub const MONTH: ColumnSpec = ColumnSpec::new(views::months::MONTH, CellKind::Value, "The calendar month, counted as year × 12 + month − 1 on the game's calendar").label("Month");
@@ -32,15 +32,15 @@ pub const COLUMNS: [ColumnSpec; 4] = [SLOT, MONTH, PART, AMOUNT];
 
 pub static MONTH_TOTALS: Descriptor = Descriptor {
     name: "production.spending-month-totals",
-    version: 1,
+    version: 5,
     title: "Production spending of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month the branch has read and part, and one row per slot and month with an empty part that says whether the whole month is recorded",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
-    content: false,
+    content: true,
     params: &[SCOPE],
-    missing: "The hour is refused while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete, and in a gap; the months already read are kept behind the refusal. Every slot held at an hour has a row with an empty part for that hour's month: 0 when the month is counted from its first hour; at least 0, naming the day it was counted from, in the recording's first month when the recording began after the month's first hour, whose parts are at least what was spent from then; otherwise not recorded with its reason (a stretch after a gap began after the month began, a carried load that missed no hour continuing it, the recording began or restarted counting during it, spending at the end of the month before was not recorded, or the recording marks spending unknown), and a month whose last hour was not read is not recorded so. A month not recorded keeps no part rows, never a partial sum. A part is not recorded with its reason as production.spending-months names it; a part with no spending has no row and spent nothing in a recorded month. A month is final at its last hour; months the branch never read are not listed",
+    missing: "The hour is refused while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete, and in a gap; the months already read are kept behind the refusal. Every slot held at an hour has a row with an empty part for that hour's month: 0 when the month is counted from its first hour; a stretch and its counting that began at the game's first hour, NGame.START_DATE, miss no hour before them; at least 0, naming the day it was counted from, in the recording's first month when the recording began after the month's first hour and after the game's first hour, whose parts are at least what was spent from then; otherwise not recorded with its reason (a stretch after a gap began after the month began, a carried load that missed no hour continuing it, the recording began or restarted counting during it, spending at the end of the month before was not recorded, or the recording marks spending unknown), and a month whose last hour was not read is not recorded so. A month holding the first hour of a run after a load that was not handed the parent's reading of that hour (the save-counter fallback, or a run that starts the hour after its parent's last) has a whole-month row of at least 0 and parts, repairs excepted, of at least what was counted, naming those hours. A month not recorded keeps no part rows, never a partial sum. A part is not recorded with its reason as production.spending-months names it; a part with no spending has no row and spent nothing in a recorded month. A month is final at its last hour; months the branch never read are not listed",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -49,7 +49,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::BranchStart,
     series: false,
-    open: |instance, _| Box::new(MonthTotals::new(Scope::of(instance))),
+    open: |instance, facts| Box::new(MonthTotals::new(Scope::of(instance), facts.definitions.game_start().ok())),
 };
 
 const STRETCH_LATE: &str = "This stretch of the recording began after the month began, so the month's total is not known";
@@ -86,6 +86,17 @@ impl Standing {
     }
 }
 
+fn short(value: Value, why: Option<&Arc<str>>) -> Value {
+    let Some(why) = why else { return value };
+    match value {
+        Value::Partial { value, reason: was, bound: Bound::AtLeast } => Value::partial(value, reason(&format!("{was}; {why}")), Bound::AtLeast),
+        value => match value.exact() {
+            Some(exact) => Value::partial(exact, reason(why), Bound::AtLeast),
+            None => value,
+        },
+    }
+}
+
 fn from_hour(value: Value, from: i32) -> Value {
     match value.exact() {
         Some(value) => Value::Partial { value, reason: reason(&format!("From {}, when the recording began", widget_data::date::format_day(from))), bound: Bound::AtLeast },
@@ -119,6 +130,18 @@ fn part_key(part: u32) -> &'static str {
     usize::try_from(part).ok().and_then(|at| MONTHS.columns.get(at)).map_or("", |column| column.key)
 }
 
+fn part_cell(part: u32) -> Cell {
+    static CELLS: OnceLock<Vec<Cell>> = OnceLock::new();
+    let cells = CELLS.get_or_init(|| {
+        MONTHS
+            .columns
+            .iter()
+            .map(|column| Text::new(column.key).map_or(Cell::Empty, |text| Cell::Text(TextValue::Known(text))))
+            .collect()
+    });
+    usize::try_from(part).ok().and_then(|at| cells.get(at)).cloned().unwrap_or(Cell::Empty)
+}
+
 pub struct MonthTotals {
     counting: Counting,
     shown: Shown<Id>,
@@ -131,10 +154,11 @@ pub struct MonthTotals {
     refused: bool,
     kept_open: bool,
     told: Scalars,
+    game_start: Option<i32>,
 }
 
 impl MonthTotals {
-    fn new(scope: Scope) -> Self {
+    fn new(scope: Scope, game_start: Option<i32>) -> Self {
         Self {
             counting: Counting::new(scope),
             shown: Shown::new(COLUMNS.iter().map(|c| Column::new(c.key, c.label)).collect()),
@@ -147,14 +171,19 @@ impl MonthTotals {
             refused: false,
             kept_open: false,
             told: Scalars::default(),
+            game_start,
         }
     }
 
-    fn set(&mut self, (slot, month, part): Id, amount: Value) {
+    fn build_row((slot, month, part): Id, amount: Value) -> (RowKey, Vec<Cell>) {
         let key = part_key(part);
-        let text = Text::new(key).map_or(Cell::Empty, |text| Cell::Text(TextValue::Known(text)));
-        let cells = vec![whole_value(i64::from(slot)), whole_value(i64::from(month)), text, Cell::Value(amount)];
-        self.shown.set((slot, month, part), RowKey::new(format!("s{slot}/m{month}/{key}")), cells);
+        let cells = vec![whole_value(i64::from(slot)), whole_value(i64::from(month)), part_cell(part), Cell::Value(amount)];
+        (RowKey::new(format!("s{slot}/m{month}/{key}")), cells)
+    }
+
+    fn set(&mut self, id: Id, amount: Value) {
+        let (row, cells) = Self::build_row(id, amount);
+        self.shown.set(id, row, cells);
     }
 
     fn close_before(&mut self, month: i32) {
@@ -176,54 +205,101 @@ impl MonthTotals {
     }
 
     fn standing(&self, month: i32) -> Standing {
-        let late = self.from.filter(|&from| from > month_first_hour(month));
+        let from_start = |hour: i64| self.game_start.is_some_and(|start| hour <= i64::from(start));
+        let late = self.from.filter(|&from| from > month_first_hour(month) && !from_start(i64::from(from)));
         if self.gapped && late.is_some() {
             return Standing::Unknown(Arc::from(STRETCH_LATE));
         }
         if let Some(why) = self.counting.month_unknown() {
             return Standing::Unknown(why);
         }
-        match (late, self.counting.counted_late()) {
+        match (late, self.counting.counted_late().filter(|&since| !from_start(since))) {
             (None, None) => Standing::Whole,
             (Some(from), since) if since.is_none_or(|since| since <= i64::from(from)) => Standing::From(from),
             _ => Standing::Unknown(Arc::from(COUNTED_LATE)),
         }
     }
 
-    fn publish(&mut self, hour: i32, tally: &Tally) {
+    fn publish(&mut self, hour: i32) {
         let month = month_index(hour);
         if self.closed.is_some_and(|closed| closed >= month) {
             return;
         }
         let standing = self.standing(month);
-        let holding = self.counting.holding();
-        let mut rows: BTreeMap<Id, Value> = holding.slots().filter(|&slot| holding.held(slot)).map(|slot| ((slot, month, WHOLE), standing.whole_row())).collect();
-        if !matches!(standing, Standing::Unknown(_)) {
-            rows.extend(tally.iter().map(|(&(slot, part), amount)| ((slot, month, part), standing.part(ic(amount)))));
-        }
-        let stale: Vec<Id> = self.open.keys().filter(|id| !rows.contains_key(id)).copied().collect();
-        for id in stale {
-            self.open.remove(&id);
-            self.shown.remove(id);
-        }
         let closing = month_last_hour(month) == hour;
-        for (id, amount) in rows {
-            let unchanged = self.open.get(&id) == Some(&amount);
+        let unknown = matches!(standing, Standing::Unknown(_));
+        let missed = self.counting.short();
+        let whole_val = short(standing.whole_row(), missed.as_ref());
+        let mut live_count = 0usize;
+        let mut updates: Vec<(Id, Value)> = Vec::new();
+        for slot in self.counting.holding().slots() {
+            if !self.counting.holding().held(slot) {
+                continue;
+            }
+            live_count += 1;
+            let id = (slot, month, WHOLE);
+            let unchanged = self.open.get(&id) == Some(&whole_val);
             if closing {
                 if self.closed_told {
-                    self.closed_dirty.push((id, amount.clone()));
+                    self.closed_dirty.push((id, whole_val.clone()));
                 }
                 if !unchanged {
-                    self.set(id, amount);
+                    updates.push((id, whole_val.clone()));
                 }
             } else if !unchanged {
-                self.open.insert(id, amount.clone());
-                self.set(id, amount);
+                self.open.insert(id, whole_val.clone());
+                updates.push((id, whole_val.clone()));
+            }
+        }
+        if !unknown {
+            for (&(slot, part), amount) in self.counting.cached_tally() {
+                live_count += 1;
+                let id = (slot, month, part);
+                let val = short(standing.part(ic(amount)), missed.as_ref().filter(|_| part != REPAIR));
+                let unchanged = self.open.get(&id) == Some(&val);
+                if closing {
+                    if self.closed_told {
+                        self.closed_dirty.push((id, val.clone()));
+                    }
+                    if !unchanged {
+                        updates.push((id, val));
+                    }
+                } else if !unchanged {
+                    self.open.insert(id, val.clone());
+                    updates.push((id, val));
+                }
             }
         }
         if closing {
+            let holding = self.counting.holding();
+            let tally = self.counting.cached_tally();
+            let stale: Vec<Id> = self
+                .open
+                .keys()
+                .copied()
+                .filter(|&(slot, m, part)| m != month || if part == WHOLE { !holding.held(slot) } else { unknown || !tally.contains_key(&(slot, part)) })
+                .collect();
+            for id in stale {
+                self.shown.remove(id);
+            }
             self.open.clear();
             self.closed = Some(month);
+        } else if self.open.len() > live_count {
+            let holding = self.counting.holding();
+            let tally = self.counting.cached_tally();
+            let stale: Vec<Id> = self
+                .open
+                .keys()
+                .copied()
+                .filter(|&(slot, m, part)| m != month || if part == WHOLE { !holding.held(slot) } else { unknown || !tally.contains_key(&(slot, part)) })
+                .collect();
+            for id in stale {
+                self.open.remove(&id);
+                self.shown.remove(id);
+            }
+        }
+        for (id, amount) in updates {
+            self.set(id, amount);
         }
     }
 
@@ -265,16 +341,11 @@ impl Fold for MonthTotals {
                 self.refused = true;
                 self.shown.refuse(Some(why));
             }
-            Ok((tally, changed)) => {
+            Ok((_, changed)) => {
                 self.refused = false;
                 self.shown.refuse(None);
-                let tally_owned = (need_publish || changed).then(|| tally.clone());
-                let now_unknown = tally_owned.is_none().then(|| self.standing(month));
-                if let Some(tally) = tally_owned {
-                    self.publish(at.hour, &tally);
-                } else if prev_unknown != now_unknown {
-                    let tally = self.counting.cached_tally().clone();
-                    self.publish(at.hour, &tally);
+                if need_publish || changed || prev_unknown != Some(self.standing(month)) {
+                    self.publish(at.hour);
                 }
             }
         }
@@ -364,8 +435,12 @@ impl Fold for MonthTotals {
         Ok(())
     }
 
-    fn joined(&mut self, missed: bool) {
-        self.counting.joined(missed);
+    fn takes_up_load_hour(&self) -> bool {
+        true
+    }
+
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.counting.joined(seam);
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

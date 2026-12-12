@@ -102,6 +102,10 @@ impl Slide {
         self.open
     }
 
+    pub fn rest(&mut self, open: bool) {
+        *self = Self { open, start: None };
+    }
+
     pub fn toggle(&mut self, now: f32, duration: f32) {
         let progress = match self.start {
             None => 0.0,
@@ -226,6 +230,27 @@ pub fn outline(footprint: [[f32; 2]; 5], map: [i32; 2], image: [i32; 4]) -> Opti
         wrap_top: horizontal(middle_x + shift, shown_top),
         wrap_bottom: horizontal(middle_x + shift, shown_bottom),
     })
+}
+
+pub fn footprint(content: &super::content::Content, extent: [f32; 2]) -> io::Result<[i32; 2]> {
+    let viewport = extent.map(|value| value as i32);
+    let windows = content.window_cache.at(extent.map(|value| value as u32))?;
+    let root = gui::template(&windows, WINDOW).map_err(super::invalid)?;
+    let frame = native_gui::container_frame(root, Some(viewport)).map_err(super::invalid)?;
+    Ok([viewport[0] - frame.at[0], viewport[1] - frame.at[1]])
+}
+
+pub fn beside([width, height]: [i32; 2], shift: f32) -> [i32; 2] {
+    [width - shift.round() as i32, height]
+}
+
+pub fn crowds([width, height]: [i32; 2], [across, down]: [i32; 2]) -> bool {
+    width * 2 > across || height * 3 > down
+}
+
+pub fn meets([x, y, w, h]: [f32; 4], [width, height]: [i32; 2], [across, down]: [i32; 2]) -> bool {
+    let (left, top) = ((across - width) as f32, (down - height) as f32);
+    w > 0.0 && h > 0.0 && x + w > left && y + h > top && x < across as f32 && y < down as f32
 }
 
 pub fn handle_shortcut(content: &super::content::Content, extent: [f32; 2]) -> io::Result<Option<String>> {
@@ -566,6 +591,43 @@ mod tests {
         assert_eq!(world_point([150.0, 0.0], image, MAP)[1], 2048.0);
         assert_eq!(world_point([150.0, 400.0], image, MAP)[1], 0.0);
         assert_eq!(world_point([150.0, 50.0], image, MAP)[1], 2048.0);
+    }
+
+    #[test]
+    fn the_minimap_rests_closed_only_where_open_it_would_crowd_the_view() {
+        let footprint = [343, 98];
+        for (viewport, crowded) in [
+            ([310, 180], true),
+            ([947, 277], true),
+            ([640, 328], true),
+            ([792, 515], false),
+            ([1048, 675], false),
+            ([1688, 955], false),
+        ] {
+            assert_eq!(crowds(footprint, viewport), crowded, "{viewport:?}");
+        }
+    }
+
+    #[test]
+    fn the_minimap_beside_a_grown_cluster_is_measured_where_it_is_drawn() {
+        let anchored = [343, 98];
+        let moved = beside(anchored, -18.75);
+        assert_eq!(moved, [362, 98], "the cluster grew by 19 points, so the open minimap reaches 19 points further left");
+        assert_eq!(beside(anchored, 0.0), anchored, "at the default size it is where the game puts it");
+        assert!(!crowds(anchored, [700, 515]) && crowds(moved, [700, 515]), "a view the anchored minimap fits in can be crowded by the moved one");
+        let window = [0.0, 0.0, 340.0, 515.0];
+        assert!(!meets(window, anchored, [700, 515]) && meets(window, moved, [700, 515]), "and a window clear of the old corner meets the minimap where it is drawn");
+    }
+
+    #[test]
+    fn an_open_game_window_meets_the_open_minimap_only_where_they_overlap() {
+        let footprint = [343, 98];
+        let view = [792, 515];
+        assert!(meets([0.0, 0.0, 567.0, 617.0], footprint, view), "the battle window fitted into the 1024x640 map view reaches the minimap's corner");
+        assert!(!meets([0.0, 0.0, 455.0, 400.0], footprint, view), "a window clear of its corner does not");
+        assert!(!meets([0.0, 0.0, 448.0, 617.0], footprint, view), "nor one that ends just left of it");
+        assert!(meets([449.0, 0.0, 10.0, 418.0], footprint, view), "one pixel into it does");
+        assert!(!meets([0.0, 0.0, 0.0, 0.0], footprint, view), "no window meets nothing");
     }
 
     #[test]

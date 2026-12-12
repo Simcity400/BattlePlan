@@ -105,7 +105,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(Refits::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
-pub const UNPLACED: &str = "Some refit lines are not listed: their country has no recorded link or daily line record, or no slot holds it, at this hour";
+pub const UNPLACED: &str = "Some refit lines are not listed because their country or daily output is not known at this hour";
 pub const NO_COST: &str = "Refit cost not recorded";
 pub const NO_PROGRESS: &str = "Refit progress not recorded";
 pub const NO_REMAINING: &str = "Remaining cost not recorded";
@@ -214,7 +214,7 @@ impl Refits {
             let on_line = if linked.complete() {
                 Value::known(Fixed::integer(ships_of.get(&handle).map_or(0, Vec::len) as i128))
             } else {
-                Value::NotRecorded(reason(&linked.refusal(TableId::NavalRefitShips)))
+                Value::NotRecorded(reason(&linked.refusal()))
             };
             let value = match (cost, done) {
                 (Some(cost), Some(done)) => ships::share(done, cost).unwrap_or_else(|| Value::NotRecorded(reason(NO_COST))),
@@ -266,7 +266,7 @@ impl Refits {
             why.push(UNPLACED.to_owned());
         }
         if !linked.complete() {
-            why.push(format!("The ships on each refit line are not listed: {}", linked.refusal(TableId::NavalRefitShips)));
+            why.push(String::from("The ships on each refit line are not listed"));
         }
         let refused = (!why.is_empty()).then(|| reason(&why.join("; ")));
         Population { refused, unplaced, breakdown: None }
@@ -282,7 +282,7 @@ impl Fold for Refits {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| inputs.iter().find(|(input, _)| !input.complete()).map(|(input, table)| format!("Refits are not known at this hour: {}", input.refusal(*table))));
+            .or_else(|| inputs.iter().find(|(input, _)| !input.complete()).map(|(input, _)| input.refused("Refits are")));
         if let Some(why) = why {
             if !self.refused || holders_in.moved || inputs.iter().any(|(input, _)| input.moved) {
                 self.refuse(&why);

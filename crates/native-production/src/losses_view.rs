@@ -25,6 +25,7 @@ pub const LAND_SOURCE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("destruction", "Every Destruction"), ("combat-log", "Game's Combat Log")], default: "destruction" },
 };
 
+const NONE_LOST: &str = "This country has lost no equipment up to this date";
 const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Option(LAND_SOURCE.name))] }];
 const CHOOSE: &str = "Choose a country to see its equipment losses.";
 const NONE: &str = "Equipment losses hold no country";
@@ -99,17 +100,17 @@ fn factory_of(branch: &str) -> &'static str {
     }
 }
 
-pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
     let owners: Vec<&RowKey> = t.rows().iter().map(|r| &r.key).filter(|k| !k.as_str().contains('/') && k.as_str().split('#').next() == Some(tag)).collect();
     let owner = match owners.as_slice() {
-        [] => return Err(format!("{NONE} {tag} at this hour")),
+        [] => return Err(views::not_recorded(format!("{NONE} {tag} at this hour"))),
         [one] => one.as_str().to_owned(),
-        many => return Err(format!("{tag} is held by {} at this hour; choose one of them", many.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(" and "))),
+        _ => return Err(views::common::shared_tag()),
     };
     let (name_col, value_col, art_col, ic_col) = (t.column(NAME.key), t.column(VALUE), t.column(ART.key), t.column(IC.key));
     let names: HashMap<&str, String> = t.rows().iter().enumerate().filter_map(|(i, r)| text(t, i, name_col).map(|n| (r.key.as_str(), n))).collect();
@@ -264,20 +265,21 @@ pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result
     let mut out = Parts::new(format, whole);
     out.parts = parts;
     out.count_label = Some((UNITS, Some(AVERAGE_COST)));
+    out.why = Some(NONE_LOST.to_owned());
     let hierarchy = if by_cause { "cause" } else { "branch" };
     let basis = format!("{tag}:{scope}:{}", options.choice(LAND_SOURCE.name));
     breakdown::build(&LOOK, &Setup { form, basis: &basis, hierarchy }, options, out, hour)
 }
 
-fn parts_form(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn parts_form(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     losses(Form::Parts, options, state, hour)
 }
 
-fn ring_form(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn ring_form(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     losses(Form::Ring, options, state, hour)
 }
 
-fn mosaic_form(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn mosaic_form(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     losses(Form::Mosaic, options, state, hour)
 }
 

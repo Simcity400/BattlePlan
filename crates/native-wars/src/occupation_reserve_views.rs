@@ -1,13 +1,11 @@
 use views::common::COUNTRY;
-use std::sync::Arc;
 
-use dataset::State;
-use views::series::{self, Fact, HOLDERS, LABELS, Lines, Look, MixForm, MixLook, Names, OPTIONS, PART, Parts, mix};
+use views::series::{self, Fact, HOLDERS, LABELS, Lines, Look, MixForm, MixLook, Names, OPTIONS, Parts, mix};
 use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Slice, Stepping, View};
 
 const BREAKDOWN_OPTIONS: &[OptionSpec] = &[COUNTRY, views::chart::FROM, views::chart::TO];
 use widget_data::Format;
-use widget_data::model::{Table, Valid};
+use widget_data::model::Valid;
 use widget_models::time_chart::{Form, TimeChartModel};
 
 use crate::occupation_reserve::{ABSENT, NEGATIVE, OCCUPATION_RESERVE, TOTAL};
@@ -25,10 +23,10 @@ fn held_slots(state: &dataset::State) -> std::collections::BTreeSet<u64> {
     table.rows().iter().filter_map(|row| row.cells[key].int()).map(|raw| series::split(raw as u64).0).collect()
 }
 
-fn main_bars(options: &Options, state: &dataset::State, beside: &Beside<'_>, hour: i32) -> Result<Valid<widget_models::bars::BarsModel>, String> {
-    let model = mix(&MAIN_LOOK, options, &sources_only(state), beside, hour)?;
+fn main_bars(options: &Options, state: &dataset::State, beside: &Beside<'_>, hour: i32) -> Result<Valid<widget_models::bars::BarsModel>, views::Blocked> {
+    let model = mix(&MAIN_LOOK, options, state, beside, hour)?;
     let held = held_slots(state);
-    widget_models::bars::linked(model, DETAIL, |key| holder_slot(key.as_str()).is_some_and(|slot| held.contains(&slot))).map_err(|refusal| refusal.to_string())
+    widget_models::bars::linked(model, DETAIL, |key| holder_slot(key.as_str()).is_some_and(|slot| held.contains(&slot))).map_err(views::not_built)
 }
 
 pub const BREAKDOWN_LOOK: Look = Look { measure: "Reserve Manpower", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
@@ -43,11 +41,11 @@ fn breakdown(options: &Options, beside: &Beside<'_>) -> Lines {
     Lines::parts(options, beside, &BREAKDOWN_PARTS).with_facts(BREAKDOWN_FACTS)
 }
 
-fn project_breakdown(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project_breakdown(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     series::chart(&BREAKDOWN_LOOK, &breakdown(options, beside), slice, hour)
 }
 
-fn step_breakdown(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step_breakdown(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step(&BREAKDOWN_LOOK, &breakdown(options, beside), slice, model, gains, hour)
 }
 
@@ -71,20 +69,8 @@ const MAIN_LOOK: MixLook = MixLook {
     names: Names::Labels(&dataset::countries::COUNTRIES),
     absent: ABSENT,
     parts: &[],
+    presence: &[TOTAL, NEGATIVE],
 };
-
-fn sources_only(state: &State) -> State {
-    let table = &state.table;
-    let Some(part) = table.column(PART) else { return state.clone() };
-    let mut kept = Table::new(table.columns().to_vec());
-    for row in table.rows() {
-        if row.cells[part].int().is_some_and(|p| p == i64::from(TOTAL) || p == i64::from(NEGATIVE)) {
-            continue;
-        }
-        let _ = kept.push(row.key.clone(), row.cells.clone());
-    }
-    State { table: kept, missing: state.missing.as_ref().map(Arc::clone), population: state.population.clone() }
-}
 
 pub static MAIN: View = View {
     kind: "occupation-reserve-manpower",
@@ -96,7 +82,7 @@ pub static MAIN: View = View {
     reads: &[Read { dataset: &OCCUPATION_RESERVE, params: &[] }, LABELS],
     options: OPTIONS,
     choose: None,
-    program: Program::Stamped(views::Stamped::Bars(|o, s, _, b, h| main_bars(o, s, b, h))),
+    program: Program::Stamped(views::Stamped::Bars(|o, s, _, b, h| main_bars(o, s, b, h).map_err(views::not_recorded))),
 };
 
 #[cfg(test)]
@@ -198,12 +184,13 @@ mod tests {
         assert_eq!(read.at(75, part_key(1, 4)), Held::Absent, "a source's part sums only its positive entries");
         assert_eq!(read.at(75, part_key(1, NEGATIVE)), Held::Value(-50), "negative recorded amounts are kept honestly, as their own sum");
         assert_eq!(read.at(75, part_key(1, TOTAL)), Held::Value(0), "a holder whose entries are all negative holds no reserve");
-        assert!(matches!(read.at(22, part_key(1, TOTAL)), Held::Missing(ref why) if why.contains(&format!("country {UNLINKED}"))), "an unlinked source leaves the reserve held not recorded");
+        assert!(matches!(read.at(22, part_key(1, TOTAL)), Held::Missing(ref why) if why.contains("A source country is not known")), "an unlinked source leaves the reserve held not recorded");
         assert_eq!(read.at(10, part_key(5, 2)), Held::Absent, "a country with zero owned states is excluded");
-        assert!(matches!(read.at(22, part_key(1, UNLINKED_SOURCE)), Held::Missing(ref why) if why.contains(&format!("country {UNLINKED}"))), "an unlinked source marks a missing reading on the holder");
+        assert_eq!((read.at(10, part_key(2, TOTAL)), read.at(10, part_key(5, TOTAL))), (Held::Value(0), Held::Absent), "a holder that owns states and holds no entry holds no reserve: zero, while a holder of no state is still left out");
+        assert!(matches!(read.at(22, part_key(1, UNLINKED_SOURCE)), Held::Missing(ref why) if why.contains("A source country is not known")), "an unlinked source marks a missing reading on the holder");
         assert_eq!(read.at(30, part_key(1, UNLINKED_SOURCE)), Held::Absent, "the missing source clears once absent");
         assert!(matches!(read.dark(42), Some(Dark::Gap(_))), "gap hours are dark");
-        assert!(matches!(read.dark(81), Some(Dark::Blind(why)) if why.contains("reserve") || why.contains("Occupation")), "blind hours carry the table refusal: {:?}", read.dark(81));
+        assert!(matches!(read.dark(81), Some(Dark::Blind(why)) if why.ends_with("at this hour")), "blind hours carry the table refusal: {:?}", read.dark(81));
         assert_eq!(read.at(90, part_key(0, 2)), Held::Value(2100), "readings recover after blind hours");
     }
 
@@ -267,11 +254,25 @@ mod tests {
 
         let m22 = main_at_hour(22).unwrap();
         let r1 = m22.rows.position(&RowKey::from("R01#1")).unwrap();
-        assert!(matches!(m22.rows.cell(r1, whole_col), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(&format!("country {UNLINKED}"))), "unlinked source makes holder total NotRecorded");
+        assert!(matches!(m22.rows.cell(r1, whole_col), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("A source country is not known")), "unlinked source makes holder total NotRecorded");
 
         assert!(m10.rows.columns().iter().all(|c| !c.key.starts_with(&format!("{}{}", col::PART, TOTAL)) && !c.key.starts_with(&format!("{}{}", col::PART, NEGATIVE))), "the reserve held and the negative entries are never stacked as a source");
         let m75 = main_at_hour(75).unwrap();
         assert_eq!(m75.rows.position(&RowKey::from("R01#1")), None, "a holder whose only entry is negative has no source to stack");
+        let followed = {
+            let mut held = BTreeMap::new();
+            for k in [part_key(0, 2), part_key(0, 3), part_key(0, TOTAL), part_key(2, TOTAL)] {
+                held.insert(k, read.at(10, k));
+            }
+            let sides = [Side::Read(Arc::new(countries[&10].clone()))];
+            let beside = Beside::new(MAIN.beside(), &sides);
+            let labeled = label_state(&series_state(&OCCUPATION_RESERVE, &held), &beside);
+            let pop = dataset::rows::population(&labeled);
+            main_at(&MAIN.options(vec![("follow".into(), OptionValue::Country(Some(Arc::from("R02"))))]).unwrap(), &labeled, &pop, &beside, 10).unwrap()
+        };
+        let r2 = followed.rows.position(&RowKey::from("R02#2")).expect("the followed holder of no reserve has its bar");
+        assert_eq!(followed.rows.cell(r2, whole_col).value(), Some(&Value::known(Fixed::ZERO)), "a followed country that holds no reserve reads zero, never Not recorded");
+        assert_eq!(followed.rows.len(), 2, "other holders of no reserve stay off the chart");
         assert!(main_at_hour(81).is_err(), "blind hour refuses");
 
         let Program::TimeChart(stepping) = BREAKDOWN.program else { panic!("breakdown is TimeChart") };

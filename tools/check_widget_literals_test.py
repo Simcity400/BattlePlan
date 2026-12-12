@@ -25,6 +25,7 @@ pub fn layout<'a>(tokens: &'a Tokens, rows: &[Row]) -> f32 {
     let first = rows.len().min(1) as f32 + 0.0 + 1.0 + 0_f32 + 0x0;
     let pair = (pad, gap);
     let c = 'x';
+    let shape: [f32; 4] = [0.0; 4];
     // a comment with 44 and #ffffff
     /* a block with 3 /* nested 7 */ */
     for i in 0..rows.len() {}
@@ -55,7 +56,7 @@ class Findings(unittest.TestCase):
             (7, "colour #e9edf3"),
             (8, "colour rgba("),
             (8, "number 9"),
-            (15, "number 1e3"),
+            (16, "number 1e3"),
         ])
 
     def test_a_colour_role_path_outside_tests_is_reported_and_a_binding_read_is_not(self):
@@ -92,29 +93,26 @@ class Ratchet(unittest.TestCase):
             code = wl.main(["--root", str(root), *args])
         return code, out.getvalue()
 
-    def fixture_root(self, temp, ratchet):
+    def fixture_root(self, temp):
         root = Path(temp)
         registry(root)
         source = root / "crates" / "widget-demo" / "src"
         source.mkdir(parents=True)
         (source / "lib.rs").write_text(FIXTURE, encoding="utf-8")
-        (root / "tools").mkdir()
-        (root / "tools" / "widget-literals-ratchet.json").write_text(json.dumps(ratchet), encoding="utf-8")
         return root
 
-    def test_a_new_literal_fails_and_the_ratchet_only_falls(self):
+    def test_every_literal_fails_and_none_is_allowed_by_a_list(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = self.fixture_root(temp, {})
+            root = self.fixture_root(temp)
+            (root / "tools").mkdir()
+            (root / "tools" / "widget-literals-ratchet.json").write_text(json.dumps({"crates/widget-demo/src/lib.rs": 7}), encoding="utf-8")
             code, out = self.run_in(root)
-            self.assertEqual(code, 1)
-            self.assertIn("crates/widget-demo/src/lib.rs:4: number 12.0", out)
-            self.assertEqual(self.run_in(root, "--write")[0], 1)
-            (root / "tools" / "widget-literals-ratchet.json").write_text(json.dumps({"crates/widget-demo/src/lib.rs": 9}), encoding="utf-8")
-            code, out = self.run_in(root)
-            self.assertEqual(code, 1)
-            self.assertIn("below the ratchet's 9", out)
-            self.assertEqual(self.run_in(root, "--write")[0], 0)
-            self.assertEqual(json.loads((root / "tools" / "widget-literals-ratchet.json").read_text()), {"crates/widget-demo/src/lib.rs": 7})
+            self.assertEqual(code, 1, "a leftover ratchet file allows nothing")
+            self.assertIn("crates/widget-demo/src/lib.rs:4: number 12.0: take the value from", out)
+            self.assertEqual(out.count("crates/widget-demo/src/lib.rs:"), 7)
+            with self.assertRaises(SystemExit):
+                self.run_in(root, "--write")
+            (root / "crates" / "widget-demo" / "src" / "lib.rs").write_text("pub fn none() -> f32 { 0.0 }\n", encoding="utf-8")
             self.assertEqual(self.run_in(root)[0], 0)
 
     def test_a_non_visual_module_is_left_out_until_it_draws_or_disappears(self):
@@ -124,8 +122,6 @@ class Ratchet(unittest.TestCase):
             registry(root)
             source = root / "crates" / "widget-data" / "src"
             source.mkdir(parents=True)
-            (root / "tools").mkdir()
-            (root / "tools" / "widget-literals-ratchet.json").write_text("{}", encoding="utf-8")
             for listed in wl.NON_VISUAL:
                 (root / listed).parent.mkdir(parents=True, exist_ok=True)
                 (root / listed).write_text("pub fn digits() -> u32 { 3 }\n", encoding="utf-8")
@@ -134,7 +130,7 @@ class Ratchet(unittest.TestCase):
             code, out = self.run_in(root)
             self.assertEqual(code, 1)
             self.assertIn(f"{name}:1: names Rect, so it draws and is checked", out)
-            self.assertIn(f"{name}: 1 literal(s), the ratchet allows 0", out)
+            self.assertIn(f"{name}:1: number 3.0", out)
             (root / name).unlink()
             code, out = self.run_in(root)
             self.assertEqual(code, 1)
@@ -142,7 +138,7 @@ class Ratchet(unittest.TestCase):
 
     def test_new_file_in_registered_crate_takes_colour_from_design(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = self.fixture_root(temp, {"crates/widget-demo/src/lib.rs": 7})
+            root = self.fixture_root(temp)
             file = root / "crates/demo-ui/src/new_page.rs"
             file.parent.mkdir(parents=True)
             file.write_text('const COLOUR: &str = "#123456";')
@@ -196,27 +192,42 @@ class Controls(unittest.TestCase):
         for name in ["crates/app-ui/src/popovers.rs", "crates/recorder-app/src/view.rs", "crates/app-details-ui/src/battle_paint.rs", "crates/app-details/src/details/army.rs", "crates/widget-frame/src/lib.rs"]:
             self.assertTrue(wl.control_checked(Path(name)), name)
 
-    def test_a_new_control_outside_the_kit_fails_and_the_baseline_only_falls(self):
+    def test_a_control_outside_the_kit_fails_and_write_cannot_allow_it(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             registry(root)
             source = root / "crates" / "recorder-app" / "src"
             source.mkdir(parents=True)
             (source / "view.rs").write_text(CONTROLS, encoding="utf-8")
-            (root / "tools").mkdir()
-            (root / "tools" / "widget-literals-ratchet.json").write_text("{}", encoding="utf-8")
             run = lambda *args: Ratchet.run_in(self, root, *args)
             code, out = run()
             self.assertEqual(code, 1)
-            self.assertIn("crates/recorder-app/src/view.rs:5: egui control ui.checkbox", out)
-            self.assertIn("5 found, the ratchet allows 0", out)
-            self.assertEqual(run("--write")[0], 1, "--write never raises the baseline")
-            (root / "tools" / "controls-ratchet.json").write_text(json.dumps({"crates/recorder-app/src/view.rs": 6}), encoding="utf-8")
+            self.assertIn("crates/recorder-app/src/view.rs:5: egui control ui.checkbox: draw it with the controls kit", out)
+            self.assertIn("crates/recorder-app/src/view.rs:8: control look Kind::Switch", out)
+            (source / "view.rs").write_text("pub fn row() {}\n", encoding="utf-8")
+            self.assertEqual(run()[0], 0)
+
+    def test_a_bindable_key_or_the_installed_speeds_in_code_fail_outside_the_keymap_and_tests(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            registry(root)
+            source = root / "crates" / "app-details" / "src"
+            source.mkdir(parents=True)
+            (source / "keys.rs").write_text("pub fn shortcut(key: Key) -> bool { key == Key::F5 }\n"
+                                            "#[cfg(test)]\nmod tests { const HELD: Key = Key::F9; }\n", encoding="utf-8")
+            (source / "speed.rs").write_text("pub fn rate(loader: &Loader) -> f32 { loader.defines().speed }\n", encoding="utf-8")
+            homes = root / "crates" / "app-state" / "src"
+            homes.mkdir(parents=True)
+            (homes / "keys.rs").write_text("pub const REFRESH: Key = Key::F5;\n", encoding="utf-8")
+            run = lambda *args: Ratchet.run_in(self, root, *args)
             code, out = run()
             self.assertEqual(code, 1)
-            self.assertIn("below the ratchet's 6", out)
-            self.assertEqual(run("--write")[0], 0)
-            self.assertEqual(json.loads((root / "tools" / "controls-ratchet.json").read_text()), {"crates/recorder-app/src/view.rs": 5})
+            self.assertIn("crates/app-details/src/keys.rs:1: Key::F5: a bindable key written as code", out)
+            self.assertNotIn("Key::F9", out)
+            self.assertNotIn("crates/app-state/src/keys.rs", out)
+            self.assertIn("crates/app-details/src/speed.rs:1: loader.defines(): the playback rate reads the installed game's defines", out)
+            (source / "keys.rs").write_text("pub fn region(key: Key) -> bool { key == Key::F6 }\n", encoding="utf-8")
+            (source / "speed.rs").write_text("pub fn rate() {}\n", encoding="utf-8")
             self.assertEqual(run()[0], 0)
 
 

@@ -1,3 +1,4 @@
+use widget_core::Resolve;
 use std::sync::Arc;
 
 use scene_marks::motion::Decimal;
@@ -17,6 +18,7 @@ pub use crate::facts::{Piece, Raw, name_of, split, uneven};
 use crate::facts::{said_hovered, said_last};
 use crate::model::{Answer, Form, Interpolation, Role, Scale, Span, TimeChartModel, col};
 use crate::months::{self, MonthsPlace};
+use crate::paints::Paints;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ChartTarget {
@@ -28,6 +30,8 @@ pub enum ChartTarget {
     MarkerGap(RowKey),
     Gap(RowKey),
     LegendMore,
+    Unread,
+    Readout,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -172,6 +176,7 @@ pub struct LinePlace {
     pub head: Option<Head>,
     pub now: Option<Answer>,
     pub spoken: Spoken,
+    pub top: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -191,10 +196,17 @@ pub struct ThresholdPlace {
     pub label_text: Option<Arc<str>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sample {
+    Solid,
+    Dashed((f32, f32)),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct EndLabel {
     pub key: RowKey,
     pub colour: Color,
+    pub sample: Option<Sample>,
     pub art: Option<Art>,
     pub unshown: Option<Arc<str>>,
     pub full_name: String,
@@ -207,6 +219,7 @@ pub struct EndLabel {
     pub name_room: f32,
     pub reading: Option<Answer>,
     pub printed: String,
+    pub drawn: String,
     pub who: Stamp,
     pub stamp: Stamp,
 }
@@ -273,6 +286,8 @@ pub struct MarkerPlace {
     pub label: Option<ShapedText>,
     pub ink: Color,
     pub rule: Vec<(f32, f32, Color)>,
+    pub folded: Vec<RowKey>,
+    pub count: Option<ShapedText>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -360,9 +375,28 @@ pub struct ChartLayout {
     pub months: Option<MonthsPlace>,
     pub playback: Option<(i32, f32)>,
     pub parts: (usize, scene_style::ColourRole),
+    pub paints: Paints,
     pub panels: Option<crate::panels::PanelsPlace>,
     pub value_slot: (Vec<String>, f32),
+    pub stacked: Plot,
+    pub under: Option<Box<ChartLayout>>,
+    pub readout: Option<Readout>,
     pub stamps: Stamps,
+}
+
+#[derive(Clone, Debug)]
+pub struct Readout {
+    pub rect: Rect,
+    pub figure: ShapedText,
+    pub said: ShapedText,
+    pub spoken: String,
+    pub stamp: Stamp,
+}
+
+impl PartialEq for Readout {
+    fn eq(&self, o: &Self) -> bool {
+        (self.rect, &self.figure, &self.said, &self.spoken) == (o.rect, &o.figure, &o.said, &o.spoken)
+    }
 }
 
 pub fn chunk_origin(l: &ChartLayout, chunk: u64) -> u64 {
@@ -376,7 +410,7 @@ pub(crate) fn merge_tolerance(domain: &Domain, plot: Rect, width: f32) -> f32 {
 }
 
 fn value_texts(form: Form, format: &widget_core::Format, (lo, hi): (f64, f64)) -> Vec<String> {
-    let mut texts = vec![widget_core::missing::DASH.to_owned()];
+    let mut texts = vec![widget_core::missing::DASH.to_owned(), widget_core::format::NOT_APPLICABLE_LABEL.to_owned()];
     if form == Form::Share {
         texts.extend(widget_core::format::share_samples());
     } else {
@@ -405,10 +439,37 @@ pub fn axis_key() -> AxisKey {
     AxisKey(Key::of("time-chart-domain"))
 }
 
-fn fills_at(model: &TimeChartModel, lines: &[LinePlace], hour: i32, y_px: impl Fn(f32) -> f32, cx: &Ctx<'_>) -> Vec<(f32, f32, Color)> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Plot {
+    pub ns: &'static str,
+    pub dates: bool,
+    pub legend: bool,
+    pub form: Option<Form>,
+    pub margins: (f32, f32),
+}
+
+impl Plot {
+    pub const ONLY: Plot = Plot { ns: "tc", dates: true, legend: true, form: None, margins: (0.0, 0.0) };
+    pub const ABOVE: Plot = Plot { ns: "tc", dates: false, legend: true, form: None, margins: (0.0, 0.0) };
+    pub const UNDER: Plot = Plot { ns: "tc-under", dates: true, legend: false, form: Some(Form::Stacked), margins: (0.0, 0.0) };
+
+    fn aligned(self, l: &ChartLayout, body: Rect) -> Self {
+        Plot { margins: (l.plot.x0 - body.x0, body.x1 - l.plot.x1), ..self }
+    }
+
+    pub fn interactive(self) -> bool {
+        self.ns == Self::ONLY.ns
+    }
+
+    pub fn domain(self) -> AxisKey {
+        if self.interactive() { axis_key() } else { AxisKey(Key::of(("time-chart-domain", self.ns))) }
+    }
+}
+
+fn fills_at(model: &TimeChartModel, share: bool, lines: &[LinePlace], hour: i32, y_px: impl Fn(f32) -> f32, cx: &Ctx<'_>) -> Vec<(f32, f32, Color)> {
     let panel = cx.ink(scene_style::ColourRole::GlassPanelFlat);
     let opacity = cx.styles.time_chart.stack_fill_opacity;
-    bands_at(model, hour, true)
+    bands_at(model, share, hour, true)
         .into_iter()
         .zip(lines)
         .filter_map(|(band, line)| {
@@ -530,29 +591,119 @@ pub(crate) fn shift_for(hours_per_px: f32) -> u32 {
     s
 }
 
-fn line_look(model: &TimeChartModel, key: &RowKey, state: &ChartState, cx: &Ctx<'_>) -> (Color, f32, f32, bool) {
+pub fn lit(state: &ChartState) -> Option<&RowKey> {
+    match &state.over {
+        Some(ChartTarget::Legend(k) | ChartTarget::Label(k)) => Some(k),
+        _ => state.focus.as_ref().or(state.line.as_ref()),
+    }
+}
+
+fn on_top(model: &TimeChartModel, key: &RowKey, state: &ChartState) -> bool {
+    let spec = model.spec();
+    lit(state) == Some(key) || (spec.emphasis && spec.followed.as_ref() == Some(key))
+}
+
+fn line_look(model: &TimeChartModel, paints: &Paints, key: &RowKey, state: &ChartState, cx: &Ctx<'_>) -> (Color, f32, f32, bool) {
     let st = &cx.styles.time_chart;
     let spec = model.spec();
     let role = model.role(key);
     let colour = match role {
         Role::Tail => cx.ink(st.tail_mark),
-        _ => softened(model.paint(key), spec.soft, cx),
+        _ => softened(paints.line(model, key), spec.soft, cx),
     };
-    let emphasised = spec.emphasis && spec.followed.as_ref() == Some(key);
-    let followed = spec.followed.as_ref() == Some(key) || state.focus.as_ref() == Some(key) || state.line.as_ref() == Some(key);
-    let width = cx.stroke(if emphasised || state.focus.as_ref() == Some(key) || state.line.as_ref() == Some(key) {
+    let lit = lit(state);
+    let followed = spec.followed.as_ref() == Some(key) || lit == Some(key);
+    let width = cx.stroke(if on_top(model, key, state) {
         st.focus_stroke
     } else if spec.form != Form::Lines && role == Role::Ceiling {
         st.overlay_stroke
     } else {
         st.series_stroke
     });
-    let mut opacity = if role == Role::Comparison || (spec.form == Form::Lines && role == Role::Ceiling) { st.secondary_opacity } else { 1.0 };
-    if state.focus.as_ref().is_some_and(|f| f != key) {
+    let mut opacity = 1.0;
+    if lit.is_some_and(|f| f != key) {
         opacity *= st.dim_opacity;
+    } else if lit.is_none() && spec.emphasis && spec.form == Form::Lines && spec.followed.as_ref().is_some_and(|f| model.has_line(f) && !follows(model, f, key)) {
+        opacity *= st.follow_rest_opacity;
     }
     let area = spec.area && (spec.followed.is_none() || followed);
     (colour, width, opacity, area)
+}
+
+fn readout_of(model: &TimeChartModel, body: Rect, cx: &Ctx<'_>) -> Option<Readout> {
+    let st = &cx.styles.time_chart;
+    let spec = model.spec();
+    let size = |k: &RowKey| valued(model.answer(k, model.hour()), Scale::Linear).map_or(f32::NEG_INFINITY, |(_, v)| v.abs());
+    let key = spec.followed.as_ref().filter(|f| model.has_line(f)).or_else(|| model.keys().filter(|k| !matches!(model.role(k), Role::Tail | Role::Part)).max_by(|a, b| size(a).total_cmp(&size(b))))?;
+    let printed = said_last(model, key).map_or_else(|| widget_core::missing::NOT_RECORDED.to_owned(), |s| s.node().0);
+    let words = format!("{} \u{b7} {}", name_of(model.name(key)).drawn, spec.measure);
+    let figure = cx.shape(&printed, st.readout_figure_font, None);
+    let said = cx.fit_label(&words, st.readout_name_font, (body.width() - figure.width - st.end_label_offset).max(0.0));
+    let spoken = format!("{words}, {printed}");
+    Some(Readout { rect: body, figure, said, spoken, stamp: Stamp::fresh() })
+}
+
+fn drawn_in(model: &TimeChartModel, key: &RowKey, (lo, hi): (f32, f32)) -> bool {
+    let Some(trace) = model.trace(key) else { return false };
+    let held = trace.scaled(Scale::Linear).range(lo.max(0.0) as u64, (hi.max(0.0) as u64).saturating_add(1), 0);
+    held.has_value() && (held.drawn_min() != 0.0 || held.drawn_max() != 0.0)
+}
+
+fn since(model: &TimeChartModel) -> Option<String> {
+    let parts: Vec<&RowKey> = model.keys().filter(|k| !matches!(model.role(k), Role::Tail | Role::Ceiling | Role::Part)).collect();
+    let whole = |k: &RowKey| valued(model.answer(k, model.hour()), Scale::Linear).is_some_and(|(_, v)| v != 0.0);
+    let [held] = parts.iter().copied().filter(|k| whole(k)).collect::<Vec<_>>()[..] else { return None };
+    let covered = model.covered();
+    let mut from = 0u64;
+    for trace in parts.iter().filter(|k| **k != held).filter_map(|k| model.trace(k)) {
+        let quiet = |a: u64| {
+            let s = trace.scaled(Scale::Linear).range(a, covered, 0);
+            !s.has_value() || (s.drawn_min() == 0.0 && s.drawn_max() == 0.0)
+        };
+        let (mut lo, mut hi) = (0u64, covered);
+        while lo < hi {
+            let mid = lo.midpoint(hi);
+            if quiet(mid) { hi = mid } else { lo = mid + 1 }
+        }
+        from = from.max(lo);
+    }
+    (from > 0 && from < model.covered()).then(|| widget_core::date::clock(model.hour_of(from)).map(|d| format!("{} {SINCE} {}", name_of(model.name(held)).drawn, widget_core::date::format_date(d))))?
+}
+
+fn follows(model: &TimeChartModel, followed: &RowKey, key: &RowKey) -> bool {
+    key == followed || matches!(model.role(key), Role::Comparison | Role::Ceiling) && model.paint(key) == model.paint(followed)
+}
+
+fn stroke_key(model: &TimeChartModel, cx: &Ctx<'_>) -> Vec<LegendEntry> {
+    if !paired(model) {
+        return Vec::new();
+    }
+    let st = &cx.styles.time_chart;
+    let ink = cx.ink(cx.styles.legend.ink);
+    let meaning = |second: bool| {
+        let mut ends = model.keys().filter(|k| !matches!(model.role(k), Role::Tail | Role::Part) && matches!(model.role(k), Role::Comparison | Role::Ceiling) == second).map(|k| name_of(model.name(k)).drawn.rsplit_once(" \u{b7} ").map(|(_, end)| end.to_owned()));
+        let first = ends.next().flatten()?;
+        ends.all(|e| e.as_deref() == Some(first.as_str())).then_some(first)
+    };
+    let Some(dashed) = meaning(true) else { return Vec::new() };
+    let solid = meaning(false).map(|solid| LegendEntry { pattern: widget_core::paint::Pattern::Stroke, ..LegendEntry::new(solid, ink) });
+    solid.into_iter().chain(std::iter::once(LegendEntry { dash: Some((st.paired_dash, st.paired_gap)), ..LegendEntry::new(dashed, ink) })).collect()
+}
+
+fn stroked(model: &TimeChartModel, paints: &Paints) -> bool {
+    paired(model) || model.spec().form == Form::Lines && model.keys().any(|k| model.role(k) != Role::Tail && paints.stroke(model, k) > 0)
+}
+
+fn paired(model: &TimeChartModel) -> bool {
+    model.spec().form == Form::Lines && model.keys().any(|k| matches!(model.role(k), Role::Comparison | Role::Ceiling))
+}
+
+fn line_dash(model: &TimeChartModel, paints: &Paints, key: &RowKey, cx: &Ctx<'_>) -> Option<(f32, f32)> {
+    let st = &cx.styles.time_chart;
+    match model.role(key) {
+        Role::Comparison | Role::Ceiling if model.spec().form == Form::Lines => Some((st.paired_dash, st.paired_gap)),
+        _ => crate::model::dash(paints.stroke(model, key), st),
+    }
 }
 
 fn spoken(model: &TimeChartModel, key: &RowKey, name: Option<String>) -> Spoken {
@@ -568,6 +719,7 @@ fn spoken(model: &TimeChartModel, key: &RowKey, name: Option<String>) -> Spoken 
 }
 
 pub const SHARE_OF: &str = "Share Of";
+pub const SINCE: &str = "Since";
 pub const LOG_REFUSED: &str = "Log scale needs a value above zero, and no value shown is, so the value axis is linear.";
 pub const LOG_SCALE: &str = "Log Scale";
 fn log_shown(model: &TimeChartModel, zoom: Option<Zoom>) -> bool {
@@ -578,6 +730,19 @@ fn log_shown(model: &TimeChartModel, zoom: Option<Zoom>) -> bool {
     let window = window_of(model, zoom);
     let shift = shift_for(window.1 - window.0).max(model.floor());
     crate::facts::positive_extent(model, window, shift).is_some()
+}
+
+pub fn part_not_recorded(model: &TimeChartModel) -> Option<Arc<str>> {
+    if model.spec().months.is_some() {
+        return None;
+    }
+    let hour = model.hour();
+    let at = model.keys().filter(|key| !model.hidden(key)).filter_map(|key| match model.answer(key, hour)? {
+        Answer::At { value, .. } | Answer::Listed { value, .. } => Some(value),
+        Answer::Absent { .. } | Answer::Dark { .. } | Answer::Held { .. } => None,
+    });
+    let at: Vec<widget_core::Value> = at.collect();
+    widget_core::frame::part_not_recorded(&at)
 }
 
 pub fn foot(model: &TimeChartModel, state: &ChartState) -> widget_core::frame::Foot {
@@ -593,7 +758,10 @@ pub fn foot(model: &TimeChartModel, state: &ChartState) -> widget_core::frame::F
     }
     match spec.form {
         Form::Stacked => Foot::total(Some(Total { value: crate::facts::stack_total(model), format: spec.format.clone(), unit: spec.unit.clone(), out: None })),
-        Form::Share => Foot { scope: unit.and_then(|u| scope(format!("{SHARE_OF} {u}"))), ..Foot::default() },
+        Form::Share => {
+            let words: Vec<String> = unit.map(|u| format!("{SHARE_OF} {u}")).into_iter().chain(since(model)).collect();
+            Foot { scope: (!words.is_empty()).then(|| words.join(" \u{b7} ")).and_then(scope), ..Foot::default() }
+        }
         Form::Lines => {
             let words: Vec<&str> = unit.into_iter().chain(log_shown(model, state.zoom).then_some(LOG_SCALE)).collect();
             Foot { scope: (!words.is_empty()).then(|| words.join(" \u{b7} ")).and_then(scope), ..Foot::default() }
@@ -606,6 +774,11 @@ fn valued(answer: Option<Answer>, scale: Scale) -> Option<(i32, f32)> {
         Answer::At { hour, value } => Some((hour, scale.point(value.measured()?.plotted())?)),
         Answer::Listed { .. } | Answer::Absent { .. } | Answer::Dark { .. } | Answer::Held { .. } => None,
     }
+}
+
+fn last_drawn(model: &TimeChartModel, key: &RowKey) -> Option<f32> {
+    let held = model.trace(key)?.scaled(Scale::Linear).range(0, model.covered(), 0);
+    held.has_value().then_some(held.last)
 }
 
 fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, shift: u32, shown: Option<Shown>, scale: Scale) -> Option<Head> {
@@ -630,11 +803,38 @@ fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, 
 }
 
 pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>) -> ChartLayout {
-    layout_from(model, next, state, body, cx, None)
+    stack(model, next, state, body, cx, None)
 }
 
 pub fn relayout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, TimeChart>) -> ChartLayout {
-    layout_from(model, next, state, body, cx, Some(previous))
+    stack(model, next, state, body, cx, Some(previous))
+}
+
+pub fn stacks(model: &TimeChartModel, body: Rect, cx: &Ctx<'_>) -> bool {
+    let spec = model.spec();
+    let frame = &cx.styles.frame;
+    spec.form == Form::Share && !spec.split && spec.months.is_none() && body.height() >= frame.state_page_ratio * frame.fit_tile_height
+}
+
+fn stack(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TimeChart>>) -> ChartLayout {
+    if !stacks(model, body, cx) {
+        return layout_from(model, next, state, body, cx, previous, Plot::ONLY);
+    }
+    let half = f32::midpoint(cx.styles.frame.body_pad_top, 0.0);
+    let mid = (body.y0 + f32::midpoint(body.height(), 0.0)).round();
+    let (high, low) = (Rect::new(body.x0, body.y0, body.x1, mid - half), Rect::new(body.x0, mid + half, body.x1, body.y1));
+    let mut above = layout_from(model, next, state, high, cx, previous, Plot::ABOVE);
+    let mut under = layout_from(model, next, state, low, cx, None, Plot::UNDER);
+    let widest = |a: &ChartLayout, b: &ChartLayout| ((a.plot.x0 - body.x0).max(b.plot.x0 - body.x0), (body.x1 - a.plot.x1).max(body.x1 - b.plot.x1));
+    let margins = widest(&above, &under);
+    if Plot::ABOVE.aligned(&above, body).margins != margins {
+        above = layout_from(model, next, state, high, cx, None, Plot { margins, ..Plot::ABOVE });
+    }
+    if Plot::UNDER.aligned(&under, body).margins != margins {
+        under = layout_from(model, next, state, low, cx, None, Plot { margins, ..Plot::UNDER });
+    }
+    above.under = Some(Box::new(under));
+    above
 }
 
 struct Prior<'p> {
@@ -647,7 +847,8 @@ struct Prior<'p> {
 }
 
 #[expect(clippy::too_many_lines, reason = "the layout places every part of the chart from one set of measurements, in painter's order, and carries forward what the previous layout already made")]
-fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TimeChart>>) -> ChartLayout {
+fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TimeChart>>, stacked: Plot) -> ChartLayout {
+    let paints = Paints::of(model, cx.tokens);
     let prior = previous.map(|p| {
         let (extends, still) = model.steps_from(p.model);
         let next_same = match (p.next, next) {
@@ -661,7 +862,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let jump = prior.as_ref().is_none_or(|p| jumped(p.model, model, cx.tokens.followers.rank_cue.jump_hour_count));
     let st: &TimeChartStyle = &cx.styles.time_chart;
     let spec = model.spec();
-    if spec.split && spec.form == Form::Lines && spec.months.is_none() && model.has_parts() {
+    let form = stacked.form.unwrap_or(spec.form);
+    if spec.split && form == Form::Lines && spec.months.is_none() && model.has_parts() {
         return crate::panels::layout(model, state, body, cx, prior.map(|p| p.layout), jump);
     }
     let small = body.width() <= st.small_width || body.height() <= st.small_height;
@@ -674,7 +876,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let marker_gap_spans = model.marker_gap_spans();
     let lane_h = if marker_gap_spans.is_empty() && (markers_all.is_empty() || spec.ruled) { 0.0 } else if small { st.marker_lane_small } else { st.marker_lane };
     let columns = months::Columns::of(model, state.drill);
-    let axis_rows = spec.months.map_or(1, |_| months::rows(columns, cx));
+    let axis_rows = if stacked.dates { spec.months.map_or(1, |_| months::rows(columns, cx)) } else { 0 };
     let axis_top = body.y1 - st.x_axis_height * f32::from(axis_rows);
     let bottom = axis_top - lane_h;
 
@@ -695,15 +897,27 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let mut labels: Vec<EndLabel> = Vec::new();
     let in_view = window.1 >= head;
     if spec.end_labels && in_view && spec.months.is_none() {
-        let bands = bands_at(model, model.hour(), false);
-        let shares = if spec.form == Form::Share { crate::facts::share_texts(model) } else { Vec::new() };
+        let bands = bands_at(model, form == Form::Share, model.hour(), false);
+        let shares = if form == Form::Share { crate::facts::share_texts(model) } else { Vec::new() };
+        let ends = keys.iter().filter(|k| model.role(k) != Role::Tail).filter_map(|k| match model.answer(k, model.hour()) {
+            Some(Answer::At { value, .. }) => value.measured(),
+            _ => None,
+        });
+        let shared = widget_core::format::shared_form(ends, &spec.format, true);
         for (i, k) in keys.iter().enumerate() {
             if model.role(k) == Role::Tail {
                 continue;
             }
             let p = model.answer(k, model.hour());
-            let Some((_, v)) = valued(p.clone(), Scale::Linear) else { continue };
-            let anchor_now = match spec.form {
+            let v = match (valued(p.clone(), Scale::Linear), &p) {
+                (Some((_, v)), _) => v,
+                (None, Some(Answer::Listed { .. } | Answer::Absent { .. })) if form == Form::Lines => match last_drawn(model, k) {
+                    Some(v) => v,
+                    None => continue,
+                },
+                _ => continue,
+            };
+            let anchor_now = match form {
                 Form::Lines => v,
                 Form::Stacked | Form::Share if model.role(k) == Role::Ceiling => v,
                 Form::Stacked | Form::Share => {
@@ -711,130 +925,41 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                     f32::midpoint(a, z)
                 }
             };
-            let gliding = (spec.form == Form::Lines || model.role(k) == Role::Ceiling) && spec.interpolation == Interpolation::Linear;
+            let gliding = (form == Form::Lines || model.role(k) == Role::Ceiling) && spec.interpolation == Interpolation::Linear;
             let next_v = next.filter(|n| gliding && glides(model, n, k)).and_then(|n| valued(n.answer(k, n.hour()), Scale::Linear)).map_or(anchor_now, |(_, y)| y);
             let before = prior.as_ref().filter(|p| p.extends).and_then(|p| p.layout.labels.iter().find(|e| &e.key == k));
             let printed = shares.iter().find(|(key, _)| key == k).map_or_else(|| spokens[i].printed.clone(), |(_, share)| share.clone());
-            let (value, value_ink) = match before.filter(|e| e.reading == p && e.printed == printed) {
+            let drawn = match &p {
+                Some(Answer::At { value, .. }) if form != Form::Share => match widget_core::format::format_value(value, &spec.format, &widget_core::format::FormatOptions { compact: true, ..Default::default() }) {
+                    Ok(f) if f.look.is_missing() || f.look == widget_core::Look::Zero => f.drawn,
+                    Ok(f) => value.measured().and_then(|m| widget_core::format::format_shared(m, &spec.format, &shared).ok()).unwrap_or(f.drawn),
+                    Err(_) => printed.clone(),
+                },
+                _ => printed.clone(),
+            };
+            let (value, value_ink) = match before.filter(|e| e.reading == p && e.printed == printed && e.drawn == drawn) {
                 Some(e) => (e.value.clone(), e.value_ink),
-                None => {
-                    let negative = v < 0.0;
-                    let drawn = match &p {
-                        Some(Answer::At { value, .. }) if spec.form != Form::Share => widget_core::format::format_value(value, &spec.format, &widget_core::format::FormatOptions { compact: true, ..Default::default() }).map_or_else(|_| printed.clone(), |f| f.drawn),
-                        _ => printed.clone(),
-                    };
-                    (cx.shape(&drawn, TypeRole::Data, None), cx.ink(if negative { st.negative_value_ink } else { st.value_ink }))
-                }
+                None => (cx.shape(&drawn, TypeRole::Data, None), cx.ink(if v < 0.0 { st.negative_value_ink } else { st.value_ink })),
             };
             let art = model.art(k).cloned();
             let unshown = art.as_ref().and_then(|a| widget_core::art::unshown(a, cx));
-            let art_w = if art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap };
-            let show_name = art.is_none() || (spec.form != Form::Lines && !small);
+            let sample = stroked(model, &paints).then(|| line_dash(model, &paints, k, cx).map_or(Sample::Solid, Sample::Dashed));
+            let art_w = if art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap } + if sample.is_some() { st.end_label_sample + st.end_label_inner_gap } else { 0.0 };
+            let show_name = art.is_none() || if form == Form::Lines { body.width() >= st.end_label_named_width } else { !small };
             let full_name = before.map_or_else(|| name_of(model.name(k)).drawn, |e| e.full_name.clone());
             let name = show_name.then(|| named(before, &full_name, f32::INFINITY).unwrap_or_else(|| cx.shape(&full_name, st.end_label_font, None)));
             let name_w = name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap);
-            let colour = line_look(model, k, state, cx).0;
-            labels.push(EndLabel { key: k.clone(), colour, art, unshown, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0, shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: f32::INFINITY, reading: p, printed, who: Stamp::fresh(), stamp: Stamp::fresh() });
+            let colour = line_look(model, &paints, k, state, cx).0;
+            labels.push(EndLabel { key: k.clone(), colour, sample, art, unshown, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0, shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: f32::INFINITY, reading: p, printed, drawn, who: Stamp::fresh(), stamp: Stamp::fresh() });
         }
         for l in &mut labels {
             l.width += l.value.width;
         }
     }
-    let fit = |top: f32| capacity((top - f32::midpoint(st.end_label_height, 0.0), bottom.max(top + 1.0) + st.end_label_overhang), st.end_label_height, st.end_label_gap);
-    let placed = spec.placed.shown(widget_core::paint::wide(body, cx));
-    let side_w = cx.styles.legend.side_width.min(body.width());
-    let side_gap = cx.styles.legend.entry_gap;
-    let legend_space = if placed == LegendAt::Side { (side_w, body.height()) } else { (body.width(), body.height()) };
-    let legend_for = |keys: &[RowKey]| -> (Vec<ChartTarget>, Vec<LegendEntry>, f32, Option<Shown>) {
-        let all: Vec<&RowKey> = keys.iter().filter(|k| model.role(k) != Role::Tail).collect();
-        let n = all.len();
-        if n == 0 {
-            return (Vec::new(), Vec::new(), 0.0, None);
-        }
-        let entries: Vec<LegendEntry> = all.iter().map(|k| LegendEntry { dash: crate::model::dash(model.stroke(k), &cx.styles.time_chart), ..LegendEntry::new(name_of(model.name(k)).drawn, line_look(model, k, state, cx).0) }.toggles(k.0.clone(), &spec.hidden)).collect();
-        let row_h = cx.styles.legend.row_height;
-        let rows = |e: &[LegendEntry]| legend_rows_at(e, legend_space.0, None, placed, cx).len();
-        let most = widget_core::paint::legend_lines(placed, legend_space.1, cx);
-        let short = (spec.months.is_some() && narrow).then(|| usize::try_from(st.month_legend_narrow_count).unwrap_or(usize::MAX).max(1));
-        let entries = widget_core::paint::legend_fold(entries, legend_space.0, (most, state.legend_open), short, None, placed, cx);
-        let folds = entries.last().is_some_and(|e| e.id.as_deref().is_some_and(widget_core::legend_toggle::is_more));
-        let shown = if folds { entries.len() - 1 } else { n };
-        let hidden = (shown < n).then(|| Shown::of(crate::facts::hidden(n - shown).look));
-        let targets: Vec<ChartTarget> = all.iter().take(shown).map(|k| ChartTarget::Legend((*k).clone())).chain(folds.then_some(ChartTarget::LegendMore)).collect();
-        let cap = if state.legend_open { ((legend_space.1 / row_h).floor() as usize).max(1) } else { most };
-        let h = rows(&entries).min(cap) as f32 * row_h;
-        (targets, entries, h, hidden)
-    };
-    let lead = st.plot_pad_top;
-    let shows_legend = spec.legend || (!spec.end_labels && spec.months.is_none()) || (spec.form == Form::Lines && labels.len() > fit(body.y0 + lead));
-    let legend_inputs = |s: &ChartState| (s.focus.clone(), s.line.clone(), s.legend_open);
-    let carried = prior
-        .as_mut()
-        .filter(|p| shows_legend && p.extends && p.layout.body == body && legend_inputs(p.state) == legend_inputs(state))
-        .and_then(|p| Some((p.layout.legend.take()?, p.layout.legend_hidden)));
-    let (legend_keys, entries, legend_h, legend_hidden, mut carried) = match carried {
-        Some(((rect, entries, hits), hidden)) => (Vec::new(), entries, rect.height(), hidden, Some(hits)),
-        None if shows_legend => {
-            let listed: Vec<RowKey> = model.listed().filter(|k| model.role(k) != Role::Part).cloned().collect();
-            let (k, e, h, hidden) = legend_for(&listed);
-            (k, e, h, hidden, None)
-        }
-        None => (Vec::new(), Vec::new(), 0.0, None, None),
-    };
-    let shown_legend = !entries.is_empty();
-    let full = body;
-    let (body, legend_rect) = match placed {
-        LegendAt::Side if shown_legend => (Rect::new(full.x0, full.y0, (full.x1 - side_w - side_gap).max(full.x0), full.y1), Rect::new(full.x1 - side_w, full.y0 + lead, full.x1, full.y0 + lead + legend_h)),
-        LegendAt::Bottom if shown_legend => (Rect::new(full.x0, full.y0, full.x1, full.y1 - legend_h), Rect::new(full.x0, full.y1 - legend_h, full.x1, full.y1)),
-        _ => (full, Rect::new(full.x0, full.y0, full.x1, full.y0 + legend_h)),
-    };
-    let lifted = full.y1 - body.y1;
-    let axis_top = axis_top - lifted;
-    let bottom = bottom - lifted;
-    let fit = |top: f32| capacity((top - f32::midpoint(st.end_label_height, 0.0), bottom.max(top + 1.0) + st.end_label_overhang), st.end_label_height, st.end_label_gap);
-    let top = body.y0 + if placed == LegendAt::Top || !shown_legend { legend_h } else { 0.0 } + lead;
-    let room = fit(top);
-    if spec.form == Form::Lines && labels.len() > room {
-        let first = |e: &EndLabel| [spec.followed.as_ref().filter(|_| spec.emphasis), state.focus.as_ref(), state.line.as_ref()].contains(&Some(&e.key));
-        let mut order: Vec<usize> = (0..labels.len()).collect();
-        order.sort_by_key(|&i| !first(&labels[i]));
-        let mut keep = vec![false; labels.len()];
-        for &i in order.iter().take(room) {
-            keep[i] = true;
-        }
-        let mut k = keep.iter();
-        labels.retain(|_| k.next().copied().unwrap_or(false));
-    }
-    let named = labels.iter().map(|l| l.width - l.value.width).fold(0.0f32, f32::max);
-    let labelled = !labels.is_empty();
-    let column_for = |value: f32| {
-        if !labelled {
-            return st.plot_right_pad;
-        }
-        let ratio = if narrow { st.end_label_narrow_ratio } else { st.end_label_column_ratio };
-        let cap = st.end_label_max_column.max((body.width() * ratio).floor());
-        cap.min(st.end_label_min_column.max((st.end_label_offset + named + value + st.end_label_pad).ceil()))
-    };
-    let span = window.1 - window.0;
-    let floor = model.floor().max(next.map_or(0, TimeChartModel::floor));
-    let shift_at = |left: f32, column: f32| shift_for(span / ((body.x1 - column).max(left + 1.0) - left).max(f32::MIN_POSITIVE)).max(floor);
-    let guess = shift_at(body.x0 + st.y_axis_min_width.ceil(), column_for(0.0));
-    let glide = (window.0.min(window_next.0), window.1.max(window_next.1));
-    let log_asked = spec.log && spec.form == Form::Lines && spec.axis.full.is_none() && spec.months.is_none();
-    let log_on = log_asked && positive_extent(model, glide, guess).is_some();
-    let measure = |shift: u32| {
-        let both = |a: Option<(f64, f64)>, b: Option<(f64, f64)>| match (a, b) {
-            (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
-            (a, b) => a.or(b),
-        };
-        let extent = |m: &TimeChartModel, w: (f32, f32)| if log_on { positive_extent(m, w, shift) } else { data_extent(m, w, shift) };
-        let all = both(extent(model, glide), next.and_then(|n| extent(n, window_next)));
-        (all, all)
-    };
     let month_colours: Vec<(Color, f32)> = if spec.months.is_some() {
         keys.iter()
             .map(|k| {
-                let (colour, _, opacity, _) = line_look(model, k, state, cx);
+                let (colour, _, opacity, _) = line_look(model, &paints, k, state, cx);
                 (colour, opacity)
             })
             .collect()
@@ -863,6 +988,124 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             months::Columns::Months | months::Columns::Year(_) => (monthly, None),
         }
     });
+    let unread_key = month_cols.as_ref().is_some_and(|(cols, _)| cols.iter().any(months::MonthCol::hatched));
+    let fit = |top: f32| capacity((top - f32::midpoint(st.end_label_height, 0.0), bottom.max(top + 1.0) + st.end_label_overhang), st.end_label_height, st.end_label_gap);
+    let placed = spec.placed.shown(widget_core::paint::wide(body, cx));
+    let side_w = cx.styles.legend.side_width.min(body.width());
+    let side_gap = cx.styles.legend.entry_gap;
+    let legend_space = if placed == LegendAt::Side { (side_w, body.height()) } else { (body.width(), body.height()) };
+    let legend_for = |keys: &[RowKey]| -> (Vec<ChartTarget>, Vec<LegendEntry>, f32, Option<Shown>) {
+        let all: Vec<&RowKey> = keys.iter().filter(|k| model.role(k) != Role::Tail).collect();
+        let n = all.len();
+        if n == 0 {
+            return (Vec::new(), Vec::new(), 0.0, None);
+        }
+        let size = |k: &RowKey| valued(model.answer(k, model.hour()), Scale::Linear).map(|(_, v)| f64::from(v.abs()));
+        let stroked = paired(model);
+        let entries: Vec<LegendEntry> = all
+            .iter()
+            .map(|k| {
+                let dash = line_dash(model, &paints, k, cx);
+                let pattern = if stroked && dash.is_none() { widget_core::paint::Pattern::Stroke } else { widget_core::paint::Pattern::Solid };
+                LegendEntry { dash, pattern, ..LegendEntry::new(name_of(model.name(k)).drawn, line_look(model, &paints, k, state, cx).0) }.toggles(k.0.clone(), &spec.hidden).sized(size(k))
+            })
+            .collect();
+        let row_h = cx.styles.legend.row_height;
+        let rows = |e: &[LegendEntry]| legend_rows_at(e, legend_space.0, None, placed, cx).len();
+        let keyed: Vec<LegendEntry> = unread_key.then(|| months::unread_entry(cx)).into_iter().chain(stroke_key(model, cx)).collect();
+        let (fold_w, fold_h) = match (keyed.is_empty(), placed) {
+            (false, LegendAt::Side) => (legend_space.0, legend_space.1 - row_h * keyed.len() as f32),
+            (false, _) => {
+                let taken: f32 = legend_places(&keyed, Rect::new(0.0, 0.0, f32::MAX, row_h), None, LegendAt::Top, cx).iter().map(|r| r.width() + cx.styles.legend.entry_gap).sum();
+                (legend_space.0 - taken, legend_space.1)
+            }
+            (true, _) => legend_space,
+        };
+        let most = widget_core::paint::legend_lines(placed, fold_h, cx);
+        let short = (spec.months.is_some() && narrow).then(|| usize::try_from(st.month_legend_narrow_count).unwrap_or(usize::MAX).max(1));
+        let mut entries = widget_core::paint::legend_fold(entries, fold_w, widget_core::paint::Fold { lines: most, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, short, None, placed, cx);
+        for entry in &mut entries {
+            entry.size = None;
+        }
+        let folds = entries.last().is_some_and(|e| e.id.as_deref().is_some_and(widget_core::legend_toggle::is_more));
+        let shown = if folds { entries.len() - 1 } else { n };
+        let hidden = (shown < n).then(|| Shown::of(crate::facts::hidden(n - shown).look));
+        let targets: Vec<ChartTarget> = entries.iter().take(shown).filter_map(|e| e.id.clone()).map(|id| ChartTarget::Legend(RowKey(id))).chain(folds.then_some(ChartTarget::LegendMore)).chain(unread_key.then_some(ChartTarget::Unread)).collect();
+        let side_key = if placed == LegendAt::Side { keyed.len() } else { 0 };
+        entries.extend(keyed);
+        let cap = if state.legend_open { ((legend_space.1 / row_h).floor() as usize).max(1) } else { most + side_key };
+        let h = rows(&entries).min(cap) as f32 * row_h;
+        (targets, entries, h, hidden)
+    };
+    let lead = st.plot_pad_top;
+    let unlabelled = form != Form::Lines && keys.iter().any(|k| !matches!(model.role(k), Role::Tail | Role::Ceiling) && !labels.iter().any(|l| &l.key == k) && drawn_in(model, k, window));
+    let shows_legend = stacked.legend && (spec.legend || unread_key || paired(model) || unlabelled || (!spec.end_labels && spec.months.is_none()) || labels.len() > fit(body.y0 + lead));
+    let legend_inputs = |s: &ChartState| (s.focus.clone(), s.line.clone(), s.legend_open);
+    let carried = prior
+        .as_mut()
+        .filter(|p| shows_legend && p.extends && p.layout.body == body && legend_inputs(p.state) == legend_inputs(state) && p.layout.legend.as_ref().is_some_and(|(_, e, _)| e.iter().any(months::is_unread_entry) == unread_key && !e.iter().any(|e| e.id.as_deref().is_some_and(widget_core::legend_toggle::is_more))))
+        .and_then(|p| Some((p.layout.legend.take()?, p.layout.legend_hidden)));
+    let (legend_keys, entries, legend_h, legend_hidden, mut carried) = match carried {
+        Some(((rect, entries, hits), hidden)) => (Vec::new(), entries, rect.height(), hidden, Some(hits)),
+        None if shows_legend => {
+            let listed: Vec<RowKey> = model.listed().filter(|k| model.role(k) != Role::Part).cloned().collect();
+            let (k, e, h, hidden) = legend_for(&listed);
+            (k, e, h, hidden, None)
+        }
+        None => (Vec::new(), Vec::new(), 0.0, None, None),
+    };
+    let shown_legend = !entries.is_empty();
+    let full = body;
+    let (body, legend_rect) = match placed {
+        LegendAt::Side if shown_legend => (Rect::new(full.x0, full.y0, (full.x1 - side_w - side_gap).max(full.x0), full.y1), Rect::new(full.x1 - side_w, full.y0 + lead, full.x1, full.y0 + lead + legend_h)),
+        LegendAt::Bottom if shown_legend => (Rect::new(full.x0, full.y0, full.x1, full.y1 - legend_h), Rect::new(full.x0, full.y1 - legend_h, full.x1, full.y1)),
+        _ => (full, Rect::new(full.x0, full.y0, full.x1, full.y0 + legend_h)),
+    };
+    let lifted = full.y1 - body.y1;
+    let axis_top = axis_top - lifted;
+    let bottom = bottom - lifted;
+    let fit = |top: f32| capacity((top - f32::midpoint(st.end_label_height, 0.0), bottom.max(top + 1.0) + st.end_label_overhang), st.end_label_height, st.end_label_gap);
+    let top = body.y0 + if placed == LegendAt::Top || !shown_legend { legend_h } else { 0.0 } + lead;
+    let room = fit(top);
+    if labels.len() > room {
+        let first = |e: &EndLabel| [spec.followed.as_ref(), state.focus.as_ref(), state.line.as_ref()].contains(&Some(&e.key));
+        let size = |e: &EndLabel| if form == Form::Lines { 0.0 } else { valued(e.reading.clone(), Scale::Linear).map_or(0.0, |(_, v)| v.abs()) };
+        let mut order: Vec<usize> = (0..labels.len()).collect();
+        let read = |e: &EndLabel| valued(e.reading.clone(), Scale::Linear).is_some();
+        order.sort_by(|&a, &b| first(&labels[b]).cmp(&first(&labels[a])).then(read(&labels[b]).cmp(&read(&labels[a]))).then(size(&labels[b]).total_cmp(&size(&labels[a]))));
+        let mut keep = vec![false; labels.len()];
+        for &i in order.iter().take(room) {
+            keep[i] = true;
+        }
+        let mut k = keep.iter();
+        labels.retain(|_| k.next().copied().unwrap_or(false));
+    }
+    let named = labels.iter().map(|l| l.width - l.value.width).fold(0.0f32, f32::max);
+    let labelled = !labels.is_empty();
+    let column_for = |value: f32| {
+        if !labelled {
+            return st.plot_right_pad;
+        }
+        let ratio = if narrow { st.end_label_narrow_ratio } else { st.end_label_column_ratio };
+        let cap = st.end_label_max_column.max((body.width() * ratio).floor());
+        cap.min(st.end_label_min_column.max((st.end_label_offset + named + value + st.end_label_pad).ceil()))
+    };
+    let span = window.1 - window.0;
+    let floor = model.floor().max(next.map_or(0, TimeChartModel::floor));
+    let shift_at = |left: f32, column: f32| shift_for(span / ((body.x1 - column).max(left + 1.0) - left).max(f32::MIN_POSITIVE)).max(floor);
+    let guess = shift_at(body.x0 + st.y_axis_min_width.ceil(), column_for(0.0));
+    let glide = (window.0.min(window_next.0), window.1.max(window_next.1));
+    let log_asked = spec.log && form == Form::Lines && spec.axis.full.is_none() && spec.months.is_none();
+    let log_on = log_asked && positive_extent(model, glide, guess).is_some();
+    let measure = |shift: u32| {
+        let both = |a: Option<(f64, f64)>, b: Option<(f64, f64)>| match (a, b) {
+            (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
+            (a, b) => a.or(b),
+        };
+        let extent = |m: &TimeChartModel, w: (f32, f32)| if log_on { positive_extent(m, w, shift) } else { data_extent(m, form, w, shift) };
+        let all = both(extent(model, glide), next.and_then(|n| extent(n, window_next)));
+        (all, all)
+    };
     let month_extent = month_cols.as_ref().map(|(cols, _)| months::extent(cols));
     let (data, data_next) = match month_extent {
         Some(e) => (e, e),
@@ -879,27 +1122,28 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             l.anchor = Tween::new(scale.point(l.anchor.from).unwrap_or(floor), scale.point(l.anchor.to).unwrap_or(floor));
         }
     }
-    let tick_format = if spec.form == Form::Share { widget_core::Format::Share } else { spec.format.clone() };
-    let ticks_kept = prior.as_ref().is_some_and(|p| p.extends && p.layout.y_ticks.iter().map(|t| t.0).eq(axis.ticks.iter().copied()));
+    let tick_format = if form == Form::Share { widget_core::Format::Share } else { spec.format.clone() };
+    let shown_ticks = apart(&axis.ticks, |v| scale.y(v), (axis.lo, axis.hi), bottom.max(top + 1.0) - top, cx.ty(st.tick_font).line_height);
+    let ticks_kept = prior.as_ref().is_some_and(|p| p.extends && p.layout.y_ticks.iter().map(|t| t.0).eq(shown_ticks.iter().copied()));
     let y_ticks: Vec<(Decimal, ShapedText)> = match prior.as_mut().filter(|_| ticks_kept) {
         Some(p) => std::mem::take(&mut p.layout.y_ticks),
         None => {
-            let labels = tick_labels(&axis.ticks, &tick_format);
-            axis.ticks.iter().zip(labels).map(|(d, label)| (*d, cx.shape(&label, st.tick_font, None))).collect()
+            let labels = tick_labels(&shown_ticks, &tick_format);
+            shown_ticks.iter().zip(labels).map(|(d, label)| (*d, cx.shape(&label, st.tick_font, None))).collect()
         }
     };
     let widest = y_ticks.iter().map(|(_, t)| t.width).fold(0.0f32, f32::max);
     let value_slot = if !labelled {
         (Vec::new(), 0.0)
     } else {
-        let texts = value_texts(spec.form, &spec.format, (axis.lo, axis.hi));
+        let texts = value_texts(form, &spec.format, (axis.lo, axis.hi));
         let kept = prior.as_ref().filter(|p| p.layout.value_slot.0 == texts).map(|p| p.layout.value_slot.1);
         let width = kept.unwrap_or_else(|| widest_value(&texts, cx));
         (texts, width)
     };
     let column = column_for(value_slot.1);
-    let left = body.x0 + st.y_axis_min_width.max(widest + st.plot_gap).ceil();
-    let right = (body.x1 - column).max(left + 1.0);
+    let left = body.x0 + st.y_axis_min_width.max(widest + st.plot_gap).ceil().max(stacked.margins.0);
+    let right = (body.x1 - column.max(stacked.margins.1)).max(left + 1.0);
     let plot = Rect::new(left, top, right, bottom.max(top + 1.0));
     let px_per_hour = plot.width() / span;
     let months = month_cols.map(|(cols, monthly)| months::place(model, columns, cols, monthly, month_colours, &months::Room { plot, narrow }, month_before.take(), cx));
@@ -917,19 +1161,22 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     };
     let target = positive((axis.lo as f32, axis.hi as f32));
     let as32 = |d: Option<(f64, f64)>| d.map_or(target, |(a, b)| positive((scale.y(a as f32), scale.y(b as f32))));
-    let domain = Domain { key: axis_key(), target, data: Tween::new(as32(data), as32(data_next.or(data))) };
+    let domain = Domain { key: stacked.domain(), target, data: Tween::new(as32(data), as32(data_next.or(data))) };
     let reach = span.max(window_next.1 - window_next.0).max(1.0) as u64;
     let grain = u64::from(BLOCK_HOURS).max(reach.next_power_of_two());
     let x_origin = ((window.0.max(0.0) as u64) / grain * grain) as f32;
     let label_x = plot.x1 + st.end_label_offset;
     let budget = (body.x1 - label_x).max(0.0);
+    let flagged = |l: &EndLabel| l.art.as_ref().is_some_and(widget_core::Art::is_flag);
+    let room_of = |l: &EndLabel| l.name.as_ref().map_or(0.0, |n| (budget - (l.width - n.width - st.end_label_inner_gap) - st.end_label_inner_gap).max(0.0));
+    let set = widget_core::ctx::FlagSet::all(labels.iter().filter(|l| flagged(l) && l.name.is_some()).all(|l| l.width <= budget || cx.shows_a_word(&l.full_name, st.end_label_font, room_of(l))));
     for l in &mut labels {
-        if l.width > budget
+        if (l.width > budget || (flagged(l) && set == widget_core::ctx::FlagSet::Bare))
             && let Some(n) = l.name.take()
         {
             l.width -= n.width + st.end_label_inner_gap;
             let room = (budget - l.width - st.end_label_inner_gap).max(0.0);
-            l.name = cx.fit_words(&l.full_name, st.end_label_font, room);
+            l.name = cx.fit_beside(&l.full_name, st.end_label_font, room, flagged(l), set);
             l.name_room = if l.name.is_some() { room } else { 0.0 };
             l.width += l.name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap);
         }
@@ -940,7 +1187,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             label_stamps(model, p.model, l, e);
         }
     }
-    if spec.form != Form::Lines {
+    if form != Form::Lines {
         labels.retain(|l| l.name.is_some() || l.art.is_some());
     }
     let label_lane = (top - f32::midpoint(st.end_label_height, 0.0), plot.y1 + st.end_label_overhang);
@@ -956,8 +1203,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         .enumerate()
         .map(|(index, key)| {
             let role = model.role(key);
-            let unstacked = spec.form == Form::Lines || role == Role::Ceiling;
-            let (colour, width, opacity, area) = line_look(model, key, state, cx);
+            let unstacked = form == Form::Lines || role == Role::Ceiling;
+            let (colour, width, opacity, area) = line_look(model, &paints, key, state, cx);
             let spoken = std::mem::take(&mut spokens[index]);
             let head_val = if unstacked && in_view { head_of(model, next, key, shift, spoken.shown, scale) } else { None };
             let now = model.answer(key, model.hour());
@@ -993,12 +1240,12 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             } else {
                 None
             };
-            LinePlace { index, key: key.clone(), role, lineage: model.lineage(key).unwrap_or_default(), colour, width, dash: crate::model::dash(model.stroke(key), &cx.styles.time_chart), opacity, area, sparse, points, tail, stamp: Stamp::fresh(), head: head_val, now, spoken }
+            LinePlace { index, key: key.clone(), role, lineage: model.lineage(key).unwrap_or_default(), colour, width, dash: line_dash(model, &paints, key, cx), opacity, area, sparse, points, tail, stamp: Stamp::fresh(), head: head_val, now, spoken, top: on_top(model, key, state) }
         })
         .collect();
     let stack_key = Key::of((
         "stack",
-        spec.form == Form::Share,
+        form == Form::Share,
         lines.iter().filter(|l| l.role != Role::Ceiling).map(|l| (l.lineage, l.colour.0, l.opacity.to_bits())).collect::<Vec<_>>(),
     ))
     .0;
@@ -1054,7 +1301,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let z = z.max(a + min_w);
             widget_core::missing::met(&g.reason, None, Some(g.first));
             let known = prior.as_ref().filter(|p| p.extends).and_then(|p| p.layout.gaps.iter().find(|x| x.key == g.key && x.reason == g.reason)).map(|x| x.words.clone());
-            let words = known.unwrap_or_else(|| cx.shape(widget_core::missing::RECORDING_GAP, TypeRole::Micro, None));
+            let words = known.unwrap_or_else(|| cx.shape(g.kind.label(), TypeRole::Micro, None));
             let label = ((z - a) * px_per_hour >= words.width + st.gap_label_gap).then(|| words.clone());
             Some(GapPlace { key: g.key, x0: a, x1: z, reason: g.reason, label, words })
         })
@@ -1095,24 +1342,45 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         mt.column(col::PAINT).unwrap_or_default(),
     );
     let text_opts = widget_core::format::FormatOptions::default();
-    let mut last_icon = f32::NEG_INFINITY;
+    let edge_gap = (st.marker_icon_gap - st.marker_icon).max(0.0);
+    let drawn_w = |a: &Art| {
+        let tag = (widget_core::art::missing(a, cx) && !a.short.is_empty()).then(|| cx.shape(&a.short, cx.styles.missing.tag_font, None).width).filter(|w| *w <= st.marker_icon + cx.styles.missing.gap);
+        tag.unwrap_or(0.0).max(st.marker_icon)
+    };
+    let mut last_right = f32::NEG_INFINITY;
+    let mut last_icon: Option<usize> = None;
     let mut label_end = f32::NEG_INFINITY;
     let (lo, hi) = domain.shown_at_rest();
     let y_px = |v: f32| if hi > lo { plot.y1 - (v - lo) / (hi - lo) * plot.height() } else { plot.y1 };
     let on_fill = |fill: Color| widget_core::ctx::readable_on(fill, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
-    let markers: Vec<MarkerPlace> = markers_all
-        .into_iter()
-        .filter_map(|m| {
+    let mut markers: Vec<MarkerPlace> = Vec::new();
+    for m in markers_all {
+        {
             let at = off(m.hour);
             if at < window.0 || at > window.1.min(head) {
-                return None;
+                continue;
             }
-            let row = mt.row_at(m.row)?;
+            let Some(row) = mt.row_at(m.row) else { continue };
             let px = plot.x0 + (at - window.0) * px_per_hour;
             let art = row.cells[art_c].art().cloned().filter(|_| !spec.ruled);
-            let icon = art.filter(|_| lane_h >= st.marker_lane && px - last_icon >= st.marker_icon_gap);
+            let wide = art.as_ref().map_or(st.marker_tick, drawn_w);
+            let lane = lane_h >= st.marker_lane && !spec.ruled;
+            if lane && px - f32::midpoint(wide, 0.0) < last_right + edge_gap
+                && let Some(at) = last_icon
+            {
+                let into = &mut markers[at];
+                into.folded.push(row.key.clone());
+                let count = cx.shape(&format!("+{}", into.folded.len()), st.band_label_font, None);
+                let centre = into.hit.centre().x;
+                into.hit.x1 = into.hit.x1.max(centre + f32::midpoint(st.marker_icon, 0.0) + edge_gap + count.width);
+                last_right = last_right.max(into.hit.x1);
+                into.count = Some(count);
+                continue;
+            }
+            let icon = art.filter(|_| lane);
             if icon.is_some() {
-                last_icon = px;
+                last_right = px + f32::midpoint(wide, 0.0);
+                last_icon = Some(markers.len());
             }
             let size = if icon.is_some() { st.marker_icon } else if lane_h >= st.marker_lane { st.marker_tick } else { st.marker_tick_small };
             let title_shown = row.cells[title_c].text().map_or(Shown::Missing, |t| Shown::of(widget_core::format::format_text(t, &text_opts).look));
@@ -1138,21 +1406,23 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 if let Some(t) = &label {
                     label_end = px + st.rule_label_gap + t.width + st.rule_label_gap;
                 }
-                let fills = if spec.form == Form::Lines { Vec::new() } else { fills_at(model, &lines, m.hour, y_px, cx) };
+                let fills = if form == Form::Lines { Vec::new() } else { fills_at(model, form == Form::Share, &lines, m.hour, y_px, cx) };
                 let bare = if shown == Shown::Missing { colour } else { cx.ink(st.marker_mark) };
                 let rule = rule_inks(&fills, (plot.y0, plot.y1), bare, on_fill);
                 let ink = label.as_ref().map_or(colour, |t| fill_at(&fills, plot.y0 + st.rule_label_gap + f32::midpoint(t.ascent, 0.0)).map_or_else(|| cx.ink(st.marker_label_ink), on_fill));
-                return Some(MarkerPlace { key: row.key.clone(), hour: m.hour, at, icon: None, unshown: None, colour, shown, hit: Rect::new(px - half, plot.y0, px + half, plot.y1), ruled: true, label, ink, rule });
+                markers.push(MarkerPlace { key: row.key.clone(), hour: m.hour, at, icon: None, unshown: None, colour, shown, hit: Rect::new(px - half, plot.y0, px + half, plot.y1), ruled: true, label, ink, rule, folded: Vec::new(), count: None });
+                continue;
             }
+            let half = half.max(f32::midpoint(wide, 0.0));
             let hit = Rect::new(px - half, marker_lane.y0, px + half, marker_lane.y1);
-            Some(MarkerPlace { key: row.key.clone(), hour: m.hour, at, icon, unshown, colour, shown, hit, ruled: false, label: None, ink: colour, rule: Vec::new() })
-        })
-        .collect();
+            markers.push(MarkerPlace { key: row.key.clone(), hour: m.hour, at, icon, unshown, colour, shown, hit, ruled: false, label: None, ink: colour, rule: Vec::new(), folded: Vec::new(), count: None });
+        }
+    }
 
     let axis_band = Rect::new(plot.x0, axis_top, plot.x1, body.y1);
     let tick_font = cx.ty(st.tick_font);
     let measured = prior.as_mut().map(|p| std::mem::take(&mut p.layout.tick_widths)).unwrap_or_default();
-    let (fresh_ticks, tick_widths) = if months.is_some() { (Vec::new(), measured) } else { time_ticks(model.origin().saturating_add(window.0.floor() as i32), model.origin().saturating_add(window.1.ceil() as i32), plot.width(), cx, &measured) };
+    let (fresh_ticks, tick_widths) = if months.is_some() || !stacked.dates { (Vec::new(), measured) } else { time_ticks(model.origin().saturating_add(window.0.floor() as i32), model.origin().saturating_add(window.1.ceil() as i32), plot.width(), cx, &measured) };
     let same_ticks = prior.as_ref().is_some_and(|p| p.layout.time_ticks.iter().map(|x| &x.0).eq(fresh_ticks.iter()));
     let time_ticks: Vec<(TimeTick, Option<ShapedText>)> = match prior.as_mut().filter(|_| same_ticks) {
         Some(p) => std::mem::take(&mut p.layout.time_ticks),
@@ -1200,10 +1470,10 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let mark_ring = cx.ink(st.mark_ring);
     if let Some(p) = &prior {
         let b = &p.layout;
-        let styled = |x: &LinePlace, y: &LinePlace| x.key == y.key && x.role == y.role && x.lineage == y.lineage && x.colour == y.colour && x.width == y.width && x.opacity == y.opacity && x.area == y.area;
+        let styled = |x: &LinePlace, y: &LinePlace| x.key == y.key && x.role == y.role && x.lineage == y.lineage && x.colour == y.colour && x.width == y.width && x.opacity == y.opacity && x.area == y.area && x.top == y.top;
         let styles = b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(x, y)| styled(x, y));
         let same_gaps = b.gaps == gaps && b.last_gap_end == last_gap_end && b.origin == model.origin();
-        let line_base = p.extends && b.plot == plot && b.form == spec.form && b.scale == scale;
+        let line_base = p.extends && b.plot == plot && b.form == form && b.scale == scale;
         let merged_alike = |o: &LinePlace, n: &LinePlace| merge_tolerance(&b.domain, b.plot, o.width) == merge_tolerance(&domain, plot, n.width);
         let lit = if b.hold == hold { Vec::new() } else { lit_gaps(model) };
         if line_base && b.lines.len() == lines.len() {
@@ -1221,7 +1491,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             }
         }
         let history = line_base && b.shift == shift && b.chunk == chunk && b.grain == grain && b.step == step && b.stack_key == stack_key && styles && b.lines.iter().zip(&lines).all(|(o, n)| merged_alike(o, n));
-        let chunked_quiet = spec.form == Form::Lines && same_gaps && b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(o, n)| n.sparse || (!o.sparse && o.points == n.points && o.tail == n.tail && n.tail.is_some()));
+        let chunked_quiet = form == Form::Lines && same_gaps && b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(o, n)| n.sparse || (!o.sparse && o.points == n.points && o.tail == n.tail && n.tail.is_some()));
         let cap = |l: &LinePlace| l.tail.map(|t| t.bucket);
         let capped_alike = |c: u64| {
             let hi = (c + 1) * chunk - 1;
@@ -1258,7 +1528,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         if same_ticks && b.axis_band == axis_band && b.origin == model.origin() && b.x_origin == x_origin && b.plot == plot {
             stamps.tlabels = b.stamps.tlabels;
         }
-        let drawn = |m: &MarkerPlace| (m.key.clone(), m.at, m.icon.clone(), m.colour, m.shown, m.hit.width(), m.hit.y0, m.hit.y1, m.label.as_ref().map(|t| t.width.to_bits()), m.ink, m.rule.clone());
+        let drawn = |m: &MarkerPlace| (m.key.clone(), m.at, m.icon.clone(), m.colour, m.shown, m.hit.width(), m.hit.y0, m.hit.y1, m.label.as_ref().map(|t| t.width.to_bits()), m.ink, (m.rule.clone(), m.folded.clone(), m.hit.x0.to_bits()));
         if b.markers.len() == markers.len() && b.markers.iter().map(drawn).eq(markers.iter().map(drawn)) && b.marker_gaps == marker_gaps && b.x_origin == x_origin && b.px_per_hour == px_per_hour {
             stamps.markers = b.stamps.markers;
         }
@@ -1280,7 +1550,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         body,
         plot,
         small,
-        form: spec.form,
+        form,
+        stacked,
+        under: None,
         origin: model.origin(),
         hour: model.hour(),
         covered: model.covered(),
@@ -1327,14 +1599,19 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         months,
         playback,
         parts: (usize::try_from(st.part_count).unwrap_or(usize::MAX), st.other_part_mark),
+        paints,
         panels: None,
         value_slot,
+        readout: (plot.height() < st.readout_plot_min && spec.months.is_none() && !state.legend_open).then(|| readout_of(model, full, cx)).flatten().map(|r| match prior.as_ref().and_then(|p| p.layout.readout.as_ref()).filter(|was| **was == r) {
+            Some(was) => Readout { stamp: was.stamp, ..r },
+            None => r,
+        }),
         stamps,
     };
     if layout.months.is_some() {
         layout.stamps.chunks.clear();
     }
-    let seams_hold = prior.as_ref().filter(|p| p.extends && p.layout.shift == shift && p.layout.chunk == chunk && p.layout.form == spec.form && p.layout.step == step && p.layout.stack_key == layout.stack_key);
+    let seams_hold = prior.as_ref().filter(|p| p.extends && p.layout.shift == shift && p.layout.chunk == chunk && p.layout.form == form && p.layout.step == step && p.layout.stack_key == layout.stack_key);
     let seams: Vec<u64> = layout
         .stamps
         .chunks
@@ -1401,4 +1678,19 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
     let chip = Some(date_chip(hour, px, l, prior, cx));
     let held = HoverPlace::held(model, state, hour);
     Some(HoverPlace { hour, at, px, nearest, dots, chip, exact, held })
+}
+
+fn apart(ticks: &[Decimal], at: impl Fn(f32) -> f32, (lo, hi): (f64, f64), height: f32, line: f32) -> Vec<Decimal> {
+    let span = (hi - lo) as f32;
+    if span <= 0.0 {
+        return ticks.to_vec();
+    }
+    let y = |d: &Decimal| (at(d.to_f64() as f32) - lo as f32) / span * height;
+    let mut kept: Vec<Decimal> = Vec::with_capacity(ticks.len());
+    for d in ticks {
+        if kept.last().is_none_or(|last| (y(d) - y(last)).abs() >= line) {
+            kept.push(*d);
+        }
+    }
+    kept
 }

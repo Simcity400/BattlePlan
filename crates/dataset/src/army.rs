@@ -45,7 +45,7 @@ pub const PARTS_OF: &[(&str, &str)] = &[("battalions", "line"), ("support", "sup
 
 pub static ARMY: Descriptor = Descriptor {
     name: "land.army",
-    version: 1,
+    version: 3,
     title: "Army size by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds army totals for at the hour; the part columns are those the parts param names; the companion series keys each measure by (slot << 32) | measure (0 line battalions, 1 divisions, 2 manpower, 3 strength, 4 support companies, 5 equipment value in hundred-thousandths of IC), and each part the slot holds of the measure the parts param names by (slot << 32) | the series id of the part column's key (2^31 and above)",
@@ -66,7 +66,7 @@ pub static ARMY: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[COUNT, PARTS],
-    missing: "A measure the recording does not hold is not recorded with its reason, never zero: line battalions and support companies while a sub-unit's class or count is unknown, the equipment value while any division's equipment was not read or any held design's cost is not recorded; a part without a recorded split is not recorded for that row, and why is kept in its composition cell",
+    missing: "A measure the recording does not hold is not recorded with its reason, never zero: line battalions and support companies while a sub-unit's class or count is unknown, the equipment value while any division's equipment was not read or any held design's cost is not recorded; a part without a recorded split is not recorded for that row, and why is kept in its composition cell; for a measure the game keeps per division (fielded manpower, divisions and strength) the composition cell is not applicable, saying so",
 };
 
 const TOTAL_COLUMNS: [&str; 8] = [
@@ -190,14 +190,14 @@ const NO_SUB_UNITS: &str = "The sub-units of the divisions were not recorded at 
 const NO_DIVISIONS: &str = "divisions was not recorded at this hour";
 const NO_MANPOWER: &str = "fielded manpower was not recorded at this hour";
 const NO_STRENGTH: &str = "army strength was not recorded at this hour";
-const UNSCALED_STRENGTH: &str = "The recorded army strength does not fit a number the table can show";
+const UNSCALED_STRENGTH: &str = "This army strength is too large to show";
 const UNPLACED_WHY: &str = "Some army totals could not be placed on a country because who holds a tag is not known at this hour";
 pub const NO_PARTS: &str = "Fielded manpower, divisions and strength are recorded per division, not per unit group or equipment type, so they have no parts";
 const UNREAD_EQUIPMENT: &str = "Divisions whose equipment was not read were not counted at this hour";
-const UNLINKED: &str = "A division's country has no recorded link, so its equipment cannot be counted for a country";
+const UNLINKED: &str = "A division's country is not known, so its equipment is not counted for any country";
 const NO_DESIGN: &str = "A division holds equipment whose design is not recorded";
 const NOT_HELD: &str = "The items a division holds of a design were not recorded at this hour";
-const TOO_LARGE: &str = "The equipment value does not fit a number the table can show";
+const TOO_LARGE: &str = "This equipment value is too large to show";
 const UNCLASSIFIED_KEY: &str = ":unclassified";
 const UNCLASSIFIED_LABEL: &str = "Unclassified Equipment";
 
@@ -373,7 +373,7 @@ pub struct Army {
 
 const FIGURES: usize = 4;
 
-pub const ABSENT: &str = "ArmyTotals holds no row for this slot at this hour";
+pub const ABSENT: &str = "Army figures were not recorded for this country at this hour";
 
 fn series_reading(value: Result<i64, Arc<str>>) -> crate::stream::Reading {
     match value {
@@ -515,8 +515,8 @@ impl Army {
         if held.is_empty() && total != 0 {
             return (Err(Arc::from(NOT_SPLIT)), Err(Arc::from(NOT_SPLIT)), held);
         }
-        if let Some(why) = held.iter().find_map(|(part, _)| part.support.as_ref().err()) {
-            let why: Arc<str> = Arc::from(format!("Line battalions and support companies cannot be told apart: {why}"));
+        if let Some(_) = held.iter().find_map(|(part, _)| part.support.as_ref().err()) {
+            let why: Arc<str> = Arc::from("Line battalions and support companies cannot be told apart at this hour".to_owned());
             return (Err(Arc::clone(&why)), Err(why), held);
         }
         let sum = |support: bool| held.iter().filter(|(part, _)| part.support == Ok(support)).try_fold(0i64, |sum, (_, value)| sum.checked_add((*value)?)).ok_or_else(|| Arc::from(NOT_COUNTED));
@@ -754,7 +754,8 @@ impl Army {
                 }
             }
         };
-        cells.push(missing.as_ref().map_or(Cell::Empty, |why| Cell::Text(TextValue::NotRecorded(reason(why)))));
+        let partless = matches!(self.measure, Split::Without(_));
+        cells.push(missing.as_ref().map_or(Cell::Empty, |why| Cell::Text(if partless { TextValue::NotApplicable(reason(why)) } else { TextValue::NotRecorded(reason(why)) })));
         for value in values {
             let cell = match value {
                 Some(raw) => Fixed::new(raw, decimals).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known),
@@ -1007,28 +1008,28 @@ impl Fold for Army {
             shape = true;
             all = true;
         }
-        let mix_refused = (!mix.complete()).then(|| Arc::from(mix.refusal(TableId::ArmyMix)));
+        let mix_refused = (!mix.complete()).then(|| Arc::from(mix.refusal()));
         if mix_refused != self.mix_refused {
             self.mix_refused = mix_refused;
             all = true;
             shape = true;
         }
-        let equipment_refused = [(&inputs.counts, TableId::DivisionEquipmentCounts, "Division equipment was not recorded at this hour"), (&inputs.designs, TableId::DivisionEquipmentByDesign, "The designs divisions hold were not recorded at this hour"), (&inputs.stats, TableId::VariantStats, "Design costs were not recorded at this hour")]
+        let equipment_refused = [(&inputs.counts, "Division equipment was"), (&inputs.designs, "The designs divisions hold were"), (&inputs.stats, "Design costs were")]
             .into_iter()
-            .find(|(table, _, _)| !table.complete())
-            .map(|(table, id, what)| Arc::from(format!("{what}: {}", table.refusal(id))));
+            .find(|(table, _)| !table.complete())
+            .map(|(table, what)| Arc::from(table.refused(what)));
         if equipment_refused != self.equipment_refused {
             self.equipment_refused = equipment_refused;
             all = true;
             shape = true;
         }
-        let why = held.holding().refused().map(str::to_owned).or_else(|| (!totals.complete()).then(|| totals.refusal(TableId::ArmyTotals)));
+        let why = held.holding().refused().map(str::to_owned).or_else(|| (!totals.complete()).then(|| totals.refusal()));
         let reopened = why.is_none() && self.refused;
         all |= reopened;
         shape |= reopened;
         let mut figured: HashMap<u32, Figures> = HashMap::new();
         if !totals.complete() {
-            self.series.dark(crate::stream::Dark::Blind(Arc::from(totals.refusal(TableId::ArmyTotals))));
+            self.series.dark(crate::stream::Dark::Blind(Arc::from(totals.refusal())));
         } else {
             let relist = self.series.lit() || all;
             if relist {

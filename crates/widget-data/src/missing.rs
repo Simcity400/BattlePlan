@@ -7,6 +7,30 @@ pub const DASH: &str = "\u{2014}";
 pub const BUSY: &str = "\u{2026}";
 pub const NOT_RECORDED: &str = "Not recorded";
 pub const RECORDING_GAP: &str = "Recording Gap";
+pub const READ_IN_PART: &str = "Read In Part";
+pub const SAVE_LOADED: &str = "Save Loaded";
+pub const NAME_NOT_RECORDED: &str = "Name Not Recorded";
+
+pub const AT_HOUR_NOT_RECORDED: &str = "not recorded at this hour";
+pub const AT_HOUR_IN_PART: &str = "read only in part at this hour";
+pub const AT_HOUR_NOT_AVAILABLE: &str = "not available at this hour";
+pub const HOUR_NOT_RECORDED: &str = "This hour was not recorded";
+pub const NAME_NOT_HELD: &str = "This recording does not hold this name";
+
+pub fn unrecorded_part(kind: scene_marks::Unrecorded) -> &'static str {
+    kind.reason()
+}
+
+pub fn made_before(what: &str) -> String {
+    format!("This recording was made before the recorder kept {what}")
+}
+
+pub fn named(name: crate::format::Formatted) -> crate::format::Formatted {
+    if name.drawn != DASH && !name.drawn.trim().is_empty() {
+        return name;
+    }
+    crate::format::Formatted { drawn: NAME_NOT_RECORDED.to_owned(), unabbreviated: NAME_NOT_RECORDED.to_owned(), exact: NAME_NOT_RECORDED.to_owned(), spoken: NAME_NOT_RECORDED.to_owned(), ..name }
+}
 
 thread_local! {
     static SUBJECT: RefCell<String> = const { RefCell::new(String::new()) };

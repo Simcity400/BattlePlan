@@ -5,7 +5,8 @@ use widget_core::date::format_day;
 use widget_core::fit::sample_widest_with;
 use widget_core::model::{Cell, RowKey, Table};
 use widget_core::stamp::{At, row_stamp, unchanged};
-use widget_core::{Ctx, ListState, Previous, Rows};
+use widget_core::ctx::FlagSet;
+use widget_core::{Art, Ctx, ListState, Previous, Rows};
 
 use crate::draw::{self, HeroDrawn, Mark, Spoken};
 use crate::facts::{Cols, Meters, RowFacts, cell, compose, hero, kind, look, profile_of, text_of, words};
@@ -126,6 +127,8 @@ pub struct Geo {
     pub meter_room: f32,
     pub meter_figure: f32,
     pub item_meter_figure: f32,
+    pub tile_names: FlagSet,
+    pub meter_names: FlagSet,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -150,7 +153,7 @@ impl Geo {
         let st = &cx.styles.card;
         let size = Size::of(body, cx);
         let x0 = (body.x0 + st.pad_x).min(body.x1);
-        let x1 = (body.x1 - st.pad_x).max(x0);
+        let x1 = (body.x1 - st.pad_x).max(x0).min(x0 + st.row_max_width);
         let total = (x1 - x0).max(0.0);
         let item_height = match spec.art {
             Some(ArtShape::Icon) => st.item_short_height,
@@ -177,7 +180,8 @@ impl Geo {
         let meter_w = if has.1 && !stacked { take(true, st.item_meter_width + st.gap + figures.1) } else { 0.0 };
         let gutter = (x0, if spec.gutter { (x0 + st.gutter_width).min(x1) } else { x0 });
         let span = (if spec.gutter { (x0 + st.gutter_width + st.gutter_gap).min(x1) } else { x0 }, x1);
-        let meter_room = if spec.gutter { (body.width() - st.gutter_width - st.gutter_gap).max(0.0) } else { body.width() };
+        let lane_w = body.width().min(total + st.pad_x + st.pad_x);
+        let meter_room = if spec.gutter { (lane_w - st.gutter_width - st.gutter_gap).max(0.0) } else { lane_w };
         Geo {
             size,
             x0,
@@ -197,6 +201,8 @@ impl Geo {
             meter_room,
             meter_figure: figures.0,
             item_meter_figure: figures.1,
+            tile_names: FlagSet::Named,
+            meter_names: FlagSet::Named,
         }
     }
 
@@ -278,6 +284,7 @@ pub struct CardLayout {
     pub visible: Vec<Placed>,
     pub folding: bool,
     pub arrived: Vec<Key>,
+    pub natural: widget_core::natural::Natural,
 }
 
 impl CardLayout {
@@ -561,7 +568,7 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
     let st = &cx.styles.card;
     let size = Size::of(body, cx);
     let left = (body.x0 + st.pad_x).min(body.x1);
-    let right = (body.x1 - st.pad_x).max(left);
+    let right = (body.x1 - st.pad_x).max(left).min(left + st.row_max_width);
     let profiled = profile_of(&model.head);
     let has_meter = profiled.as_ref().is_some_and(|p| p.meter.is_some());
     let heroes = &model.spec.0.heroes;
@@ -641,7 +648,7 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
     let st = &cx.styles.card;
     let spec = &model.spec.0;
     let left = (body.x0 + st.pad_x).min(body.x1);
-    let right = (body.x1 - st.pad_x).max(left);
+    let right = (body.x1 - st.pad_x).max(left).min(left + st.row_max_width);
     let profiled = profile_of(&model.head);
     let before = prior.map(|p| &p.head);
     let parts = if profiled.is_some() {
@@ -705,6 +712,31 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
         })
         .collect();
     Head { height: parts.height, flag, flag_marks, flag_stamp, profile, profile_stamp, heroes }
+}
+
+fn tile_names(model: &CardModel, cols: &Cols, geo: &Geo, tops: &[Slot], meters: &Meters<'_>, cx: &Ctx<'_>) -> FlagSet {
+    let st = &cx.styles.card;
+    let t = &model.rows;
+    let marked = |i: usize| look(t, cols, i) == ItemLook::Mark || geo.size == Size::Tiny;
+    let tiles = (0..t.len()).filter(|&i| kind(t, cols, i) == RowKind::Item && look(t, cols, i).tiled() && !marked(i));
+    let flagged: Vec<(String, f32)> = tiles
+        .filter_map(|i| match compose(t, cols, i, meters) {
+            RowFacts::Item(it) if it.flag.is_some_and(Art::is_flag) => Some((text_of(it.title, "Name").drawn, tops[i].x1 - tops[i].x0 - st.item_flag_w - st.tile_gap - st.tile_gap)),
+            _ => None,
+        })
+        .collect();
+    cx.flag_set(flagged.iter().map(|(n, room)| (n.as_str(), *room)), st.list_font)
+}
+
+fn meter_names(model: &CardModel, cols: &Cols, geo: &Geo, tops: &[Slot], meters: &Meters<'_>, cx: &Ctx<'_>) -> FlagSet {
+    let t = &model.rows;
+    FlagSet::all((0..t.len()).filter(|&i| kind(t, cols, i) == RowKind::Meter).all(|i| match compose(t, cols, i, meters) {
+        RowFacts::Meter(r) => {
+            let columns = draw::meter_columns(&r.meter, &model.meters.spec.0, geo, tops[i].height, cx);
+            crate::meter::row::flagged_name(&r.meter).is_none_or(|n| crate::meter::row::name_fits(n, columns.name, cx))
+        }
+        _ => true,
+    }))
 }
 
 fn slots(model: &CardModel, cols: &Cols, state: &CardState, geo: &Geo, start: f32, cx: &Ctx<'_>) -> (Vec<Slot>, f32) {
@@ -782,9 +814,11 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let start = head_top + head.height;
     let (mut tops, end) = slots(model, &cols, state, &base_geo, start, cx);
     let viewport = body.height().max(0.0);
+    let natural = widget_core::natural::Natural::tall(end + st.pad_bottom);
     let extent = {
         let mut spans: Vec<(f32, f32)> = tops.iter().map(|s| (s.top, s.height)).collect();
-        let (extent, _) = widget_core::list::stack(&mut spans, end + st.pad_bottom, viewport, cx.styles.frame.row_tighten);
+        let frame = &cx.styles.frame;
+        let (extent, _) = widget_core::list::stack(&mut spans, end + st.pad_bottom, viewport, frame.row_tighten, Some((widget_core::natural::Rules::of(frame), base_geo.item_height)));
         for (slot, (top, height)) in tops.iter_mut().zip(spans) {
             (slot.top, slot.height) = (top, height);
         }
@@ -801,6 +835,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let mut facts: Vec<(usize, RowFacts<'_>)> = shown.iter().map(|&i| (i, compose(t, &cols, i, &meters))).collect();
     let figures = (widest(&facts, RowKind::Meter, st.meter_figure, cx), widest(&facts, RowKind::Item, st.item_meter_figure, cx));
     let geo = Geo { meter_figure: figures.0, item_meter_figure: figures.1, ..base_geo };
+    let geo = Geo { tile_names: tile_names(model, &cols, &geo, &tops, &meters, cx), meter_names: meter_names(model, &cols, &geo, &tops, &meters, cx), ..geo };
 
     let next_cols = next.map(|n| crate::meter::Cols::of(&n.meters.rows));
     let next_meters = next.zip(next_cols.as_ref()).map(|(n, c)| Meters { model: &n.meters, cols: c });
@@ -850,5 +885,5 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
         visible.push(Placed { index: i, key: key.clone(), kind: row_kind, slot, focused, hovered, folded, ruled, marks: row.marks, spoken: row.spoken, unshown: row.unshown, date, ids: Ids::row(key), stamp: Stamp::fresh() });
     }
     let arrived = read_on.map(|was| visible.iter().filter(|p| was.rows.position(&p.key).is_none()).map(|p| p.ids.slot).collect()).unwrap_or_default();
-    CardLayout { body, cols, meter_cols, geo, head, head_top, tops, viewport, window, extent, scroll, visible, folding, arrived }
+    CardLayout { body, cols, meter_cols, geo, head, head_top, tops, viewport, window, extent, scroll, visible, folding, arrived, natural }
 }

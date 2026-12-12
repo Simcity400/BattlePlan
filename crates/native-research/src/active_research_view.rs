@@ -94,18 +94,18 @@ fn days_note(days: &Value) -> TextValue {
     }
 }
 
-pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
     if let Some(Side::Read(labels)) = beside.of(LABELS.dataset)
         && labels.missing.is_none()
         && holders(&labels.table, tag).next().is_none()
     {
-        return Err(format!("No country holds {tag} at this hour."));
+        return Err(views::common::country_absent());
     }
-    let c = Columns::of(state)?;
+    let c = Columns::of(state).map_err(views::not_recorded)?;
     let chosen_folders = if options.rows(FOLDERS_OPTION.name).is_empty() {
         None
     } else {
@@ -128,14 +128,14 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
             }
             None => {
                 if let Some(TextValue::NotRecorded(why)) = cells[c.status].text() {
-                    return Err(why.as_str().to_owned());
+                    return Err(views::not_recorded(why.as_str().to_owned()));
                 }
             }
         }
     }
     slot_rows.sort_by_key(|(index, key, _)| (*index, *key));
 
-    let mut b = MeterBuilder::new(hour, "Progress", Format::RecordedPercent);
+    let mut b = MeterBuilder::new(hour, "Progress", Format::RecordedPercent(crate::slots::PROGRESS_GAME_DECIMALS));
     b.pictures().max_label("Complete").note_label("Estimate");
 
     let mut researching = 0usize;
@@ -199,12 +199,12 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                 b.meter(key, who, Value::NotRecorded(why.clone()), Value::NotRecorded(why.clone())).sub(slot_label);
             }
             _ => {
-                let why = reason("Research slot status was not recorded");
+                let why = reason("This research slot's status was not recorded");
                 b.meter(key, Who::new(TextValue::NotRecorded(why.clone())), Value::NotRecorded(why.clone()), Value::NotRecorded(why)).sub(slot_label);
             }
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {
@@ -260,9 +260,9 @@ mod tests {
         };
         let project_at = |tag: Option<&str>, hour: i32| project_with(tag, Vec::new(), hour);
 
-        assert_eq!(project_at(None, start).unwrap_err(), CHOOSE);
-        assert!(project_at(Some("KZZ"), start).unwrap_err().contains("No country holds KZZ"));
-        assert_eq!(project_at(Some("KQB"), start).unwrap_err(), NO_COVERAGE);
+        assert_eq!(project_at(None, start).unwrap_err(), views::common::choose_country());
+        assert!(project_at(Some("KZZ"), start).unwrap_err() == views::common::country_absent());
+        assert_eq!(project_at(Some("KQB"), start).unwrap_err(), views::not_recorded(NO_COVERAGE));
 
         let m0 = project_at(Some("KQA"), start).unwrap();
         let keys: Vec<&str> = m0.rows.rows().iter().map(|r| r.key.as_str()).collect();
@@ -288,7 +288,7 @@ mod tests {
         assert_eq!(f_keys, ["researching", "KQA#0/s/0"]);
         let filtered_other = project_with(Some("KQA"), vec!["zz_chassis_folder"], start).unwrap();
         assert_eq!(filtered_other.rows.len(), 1);
-        assert!(project_with(Some("KQA"), vec!["zz_nonexistent"], start).unwrap_err().contains("zz_nonexistent"));
+        assert!(project_with(Some("KQA"), vec!["zz_nonexistent"], start).unwrap_err() == views::choices::chosen_gone(&FOLDERS_OPTION, true), "folders the recording lacks are gone, with the folder chooser");
 
         let m24 = project_at(Some("KQA"), start + 24).unwrap();
         let row0 = m24.rows.position(&RowKey::from("KQA#0/s/0")).unwrap();

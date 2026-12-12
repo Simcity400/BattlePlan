@@ -439,6 +439,7 @@ pub struct Build {
     pub(crate) fresh: Vec<u32>,
     pub(crate) groups: u32,
     pub(crate) kept: u32,
+    pub(crate) bound: Option<u64>,
     pub(crate) dropped: Vec<Key>,
     refused_slots: Vec<(Key, FaultKind)>,
     refused_clips: Vec<[u32; 4]>,
@@ -495,6 +496,7 @@ impl Build {
         self.fresh.clear();
         self.groups = 0;
         self.kept = 0;
+        self.bound = None;
         self.dropped.clear();
         self.refused_slots.clear();
         self.refused_clips.clear();
@@ -624,6 +626,7 @@ pub struct SceneBuilder {
     bodies: u32,
     undo: Vec<(u16, Transform, u32)>,
     committed: KeyMap<Committed>,
+    committed_to: Option<u64>,
     pending: KeyMap<Committed>,
     committed_clips: Vec<Rect>,
     declared: Vec<(Key, Transform)>,
@@ -1018,7 +1021,7 @@ impl SceneBuilder {
         let clips = self.build.clips.len();
         let context = self.context();
         let kept = match self.committed.get(&key).copied().filter(|_| !duplicate) {
-            Some(c) if c.keepable && !(context.slot_refused || context.clip_refused || context.parent_refused) && c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && !self.claimed.contains_key(&key) && self.uses_hold(&c) && self.replay_fits(&c) && self.prefix_holds(clips) => Some(c),
+            Some(c) if self.build.bound.is_some() && c.keepable && !(context.slot_refused || context.clip_refused || context.parent_refused) && c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && !self.claimed.contains_key(&key) && self.uses_hold(&c) && self.replay_fits(&c) && self.prefix_holds(clips) => Some(c),
             _ => None,
         };
         let b = &mut self.build;
@@ -1206,8 +1209,17 @@ impl SceneBuilder {
         }
     }
 
+    pub fn bind(&mut self, scene: &crate::Scene) {
+        let received = scene.received();
+        if self.committed_to != Some(received) {
+            self.forget();
+        }
+        self.build.bound = Some(received);
+    }
+
     pub fn forget(&mut self) {
         self.committed.clear();
+        self.committed_to = None;
         self.committed_clips.clear();
         self.committed_declared.clear();
         self.committed_uses.clear();
@@ -1253,8 +1265,9 @@ impl SceneBuilder {
         &mut self.build
     }
 
-    pub(crate) fn commit(&mut self) {
+    pub(crate) fn commit(&mut self, received: u64) {
         std::mem::swap(&mut self.committed, &mut self.pending);
+        self.committed_to = Some(received);
         self.committed_clips.clear();
         self.committed_clips.extend_from_slice(&self.build.clips);
         std::mem::swap(&mut self.committed_declared, &mut self.declared);
@@ -1271,6 +1284,7 @@ impl SceneBuilder {
         }
         self.build_no += 1;
         self.clear();
+        self.build.bound = Some(received);
     }
 
     fn item(&mut self) {
@@ -1391,10 +1405,20 @@ impl SceneBuilder {
     pub fn text(&mut self, key: Key, origin: impl Into<Tween<Point>>, text: &ShapedText, color: Color) {
         let o = origin.into();
         self.begin_mark(key, true, laid_box(text));
-        for g in &text.glyphs {
+        let faded = |c: Color| Color::rgba(c.r(), c.g(), c.b(), ((u16::from(c.a()) * u16::from(color.a()) + 127) / 255) as u8);
+        for pill in &text.pills {
+            let Some(g) = text.glyphs.get(pill.first as usize).filter(|_| pill.first < pill.end && pill.end as usize <= text.glyphs.len()) else { continue };
+            let (x0, y0) = (g.x as f32 + pill.lead, g.y as f32 - text.ascent);
+            let (x1, y1) = (x0 + pill.width, g.y as f32 + text.descent);
+            let at = |p: Point| [p.x + x0, p.y + y0, p.x + x1, p.y + y1];
+            let (a, f, two) = Self::two(at(o.to), at(o.from));
+            self.push(Record { a, f, b: [pill.radius, 0.0, 0.0, 0.0], kind: kind::RECT, flags: two | Corners::ROUND.0, color: faded(pill.plate).0, color2: Color::TRANSPARENT.0, ..Record::default() });
+        }
+        for (i, g) in text.glyphs.iter().enumerate() {
             let (dx, dy) = (g.x as f32, g.y as f32);
             let (a, f, two) = Self::two([o.to.x, o.to.y, dx, dy], [o.from.x, o.from.y, dx, dy]);
-            self.push(Record { a, f, kind: kind::GLYPH, flags: two, color: color.0, color2: g.id.0, ..Record::default() });
+            let ink = text.pills.iter().find(|p| (p.first as usize..p.end as usize).contains(&i)).map_or(color, |p| faded(p.ink));
+            self.push(Record { a, f, kind: kind::GLYPH, flags: two, color: ink.0, color2: g.id.0, ..Record::default() });
         }
     }
 
@@ -1614,11 +1638,11 @@ impl SceneBuilder {
 
     pub fn node(&mut self, node: Node) -> NodeId {
         let parent = node.parent.map_or(Parent::Active, Parent::Index);
-        self.push_node(Node { parent: None, ..node }, parent)
+        self.push_node(Node { parent: None, ..node.spoken() }, parent)
     }
 
     pub fn node_in(&mut self, node: Node, parent: Key) -> NodeId {
-        self.push_node(Node { parent: None, ..node }, Parent::Key(parent))
+        self.push_node(Node { parent: None, ..node.spoken() }, Parent::Key(parent))
     }
 
     fn push_node(&mut self, node: Node, parent: Parent) -> NodeId {

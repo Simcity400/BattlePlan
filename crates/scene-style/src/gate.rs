@@ -44,6 +44,7 @@ pub(crate) struct GateDesign {
     pub marks: f64,
     pub cvd_target: f64,
     pub normal_floor: f64,
+    pub series_apart: f64,
     pub chroma_floor: f64,
     pub lightness_band: [(f64, f64); 2],
     pub pairings: &'static [Pairing],
@@ -200,6 +201,47 @@ impl PanelSurfaces {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarkGround {
+    every: Option<[Span; 3]>,
+    floor: f64,
+    lighter: bool,
+    band: (f64, f64),
+    apart: f64,
+}
+
+impl MarkGround {
+    pub(crate) fn on(design: &GateDesign, mode: Mode, get: impl Fn(ColourRole) -> Colour) -> Self {
+        let every = PanelSurfaces::over(&Panel::of(design, get)).ok().map(|s| s.every);
+        Self { every, floor: design.marks, lighter: mode == Mode::Dark, band: design.lightness_band[mode.index()], apart: design.series_apart }
+    }
+
+    pub fn floored(&self, srgb: Srgb8) -> Srgb8 {
+        self.every.and_then(|spans| crate::theme::solve_mark(srgb, Against::new(&spans), self.floor, self.lighter)).unwrap_or(srgb)
+    }
+
+    pub fn steps(&self, base: Srgb8) -> Vec<Srgb8> {
+        let lch = base.oklch();
+        let (lo, hi) = self.band;
+        let gap = self.apart / 100.0;
+        let count = if gap > 0.0 && hi > lo { ((hi - lo) / gap).floor() as usize + 1 } else { 1 };
+        let mut at: Vec<f64> = (0..count).map(|i| if count > 1 { lo + (hi - lo) * i as f64 / (count - 1) as f64 } else { lch.l }).collect();
+        at.sort_by(|a, b| (a - lch.l).abs().total_cmp(&(b - lch.l).abs()).then(b.total_cmp(a)));
+        let mut out: Vec<Srgb8> = Vec::with_capacity(count);
+        for l in at {
+            let step = self.floored(colour::Oklch { l, ..lch }.srgb());
+            if out.iter().all(|&o| distance(o, step, Vision::Normal) >= self.apart) {
+                out.push(step);
+            }
+        }
+        out
+    }
+
+    pub fn contrast(&self, srgb: Srgb8) -> f32 {
+        self.every.map_or(f32::MAX, |spans| Against::new(&spans).worst(Colour::opaque(srgb)) as f32)
+    }
+}
+
 pub(crate) struct Layered {
     every: [Span; 3],
     unsaturated: [Span; 2],
@@ -247,6 +289,18 @@ fn in_range(name: impl FnOnce() -> String, c: Colour) -> Result<(), ThemeError> 
         return Ok(());
     }
     Err(ThemeError::AlphaOutOfRange { colour: name(), alpha: c.alpha })
+}
+
+pub(crate) fn fill_inks(inks: [Colour; 2], floor: f64) -> Result<f64, ThemeError> {
+    if let Some(ink) = inks.iter().find(|ink| ink.alpha < 1.0) {
+        return Err(ThemeError::FillInkTranslucent { alpha: ink.alpha });
+    }
+    let [a, b] = inks.map(|ink| luminance_encoded(ink.srgb.encoded()) + 0.05);
+    let worst = (a.max(b) / a.min(b)).sqrt();
+    if worst < floor {
+        return Err(ThemeError::FillInksBelowGate { ratio: worst as f32, min: floor as f32 });
+    }
+    Ok(worst)
 }
 
 pub(crate) fn fill_contrast(panel: &Panel, floor: f64, fill: Colour) -> Result<f32, ThemeError> {
@@ -357,6 +411,7 @@ pub(crate) struct Gate<'a> {
     pub series: &'a [Colour],
     pub palette: PaletteRules,
     pub pending: Vec<(&'static str, f64)>,
+    pub fill_inks: [Colour; 2],
 }
 
 impl<'a> Gate<'a> {
@@ -387,6 +442,7 @@ impl<'a> Gate<'a> {
             series,
             palette: design.palette(mode),
             pending: design.pending.to_vec(),
+            fill_inks: [ColourRole::FillInkLight, ColourRole::FillInkDark].map(|role| colours.get(role)),
         }
     }
 }
@@ -413,6 +469,7 @@ pub(crate) fn check(gate: &Gate) -> Result<GateReport, ThemeError> {
         pending.push(PendingFigure { name, worst: w as f32, min: floor as f32 });
         Ok(true)
     };
+    fill_inks(gate.fill_inks, gate.text_floor)?;
     let mut text = Vec::with_capacity(gate.text.len());
     for ink in &gate.text {
         let [w, unsaturated, calm] = measure(&grounds, ink);

@@ -1,4 +1,3 @@
-pub mod controls;
 pub mod army;
 pub mod battle;
 pub mod battle_layout;
@@ -75,14 +74,6 @@ pub fn withheld(native: bool) -> &'static [&'static str] {
 
 pub fn withheld_from_rows(native: bool) -> &'static [&'static str] {
     if native { &[] } else { &NATIVE_ONLY }
-}
-
-pub fn panel(b: &mut scene_marks::SceneBuilder, key: scene_marks::Key, rect: scene_marks::Rect, radius: f32, stroke: f32, tokens: &scene_style::Tokens) {
-    use scene_marks::{Color, RectStyle};
-    use scene_style::ColourRole;
-    let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
-    b.rect(key.child("ground"), rect, &RectStyle::fill(ink(ColourRole::SurfaceCanvas)).radius(radius));
-    b.rect(key, rect, &RectStyle::fill(ink(ColourRole::GlassPanelFlat)).radius(radius).stroke(stroke, ink(ColourRole::HairlineStrong)));
 }
 
 pub fn on_page(local: scene_marks::Rect, widget: scene_marks::Rect) -> scene_marks::Rect {

@@ -125,6 +125,7 @@ const UNREAD: u32 = 10;
 fn templates_campaign() -> Campaign {
     let recording = recording(1, |s, h| {
         holders!(s);
+        s.unavailable_unwritten(&[TableId::SubunitDesigns], format!("SubunitDesigns {}", replay_data::scope::NOT_IN_SESSION).as_bytes()).unwrap();
         snapshot(s, TableId::LexicalTokens, &[literal(7, "zq_inf"), literal(8, "zq_eng"), literal(9, "zq_rec"), literal(11, "zq_odd")]);
         if h != REFUSED {
             let named = |template: u64, owner: u32, name: &str, key: Option<&str>| DivisionTemplateRow { template, owner, name: name.as_bytes().to_vec(), name_key: key.map_or(Recorded::NotRecorded, |k| Recorded::Value(k.as_bytes().to_vec())), ..Default::default() };
@@ -217,7 +218,7 @@ fn the_template_table_lists_the_chosen_countrys_templates_in_roster_order_with_o
     assert_eq!(keys[3..3 + designer.len()], designer[..], "the designer's stats follow the name, led by production cost, soft and hard attack, breakthrough and organisation");
     assert_eq!(keys[3 + designer.len()..], ["fielded", "width", "manpower", "training-time"], "the composition is not a column");
     let stat = model.columns().iter().position(|c| &*c.key == "soft-attack").unwrap();
-    assert!(matches!(model.rows().cell(0, stat).value(), Some(Value::NotRecorded(why)) if why.as_str().contains("SubunitDesigns")), "a stat whose inputs the recording does not hold is not recorded, naming the missing table");
+    assert!(matches!(model.rows().cell(0, stat).value(), Some(Value::NotRecorded(why)) if why.as_str() == "This recording was made before the recorder kept division designer stats"), "a recording without the designer's inputs says it was made before they were recorded");
     assert!(model.look(model.columns().iter().position(|c| &*c.key == "defense").unwrap()).optional, "every other stat is in the columns menu");
     let detail = model.rows().info(0).detail.as_ref().expect("a template row opens the division designer");
     let shown = crate::template_view::TemplateShown::of(&detail.subject).expect("the row names its template");
@@ -455,7 +456,7 @@ fn division_equipment_lists_each_type_the_divisions_hold_or_need_with_its_design
     assert_eq!(text(cell(h1, "s0/t7/v1001", "parent")).as_deref(), Some("s0/t7"));
     assert!(matches!(cell(h1, "s0/t7/v1001", "art"), Cell::Art(_)));
     assert_eq!(value(cell(h1, "s0/t7/v1002", "held")), &whole(2_345));
-    assert_eq!(text(cell(h1, "s0/unclassified", "name")).as_deref(), Some("Unclassified equipment"));
+    assert_eq!(text(cell(h1, "s0/unclassified", "name")).as_deref(), Some("Unclassified Equipment"));
     assert!(why(cell(h1, "s0/unclassified", "needed")).contains("Need not recorded"), "an unrecorded need is missing, never zero");
     assert!(why(cell(h1, "s0/unclassified", "short")).contains("Need not recorded"));
     assert!(why(cell(h1, "s0/unclassified/vnone", "name")).contains("names no equipment design"));
@@ -467,9 +468,9 @@ fn division_equipment_lists_each_type_the_divisions_hold_or_need_with_its_design
     assert_eq!(value(cell(h3, "s0/t7", "unknown")), &whole(2), "and the type's row counts the divisions whose equipment went unread");
     assert!(matches!(value(cell(h3, "s0/t7", "fill")), Value::Partial { .. }));
     assert_eq!(value(cell(h3, "s0/t7", "held")), &whole(12_345), "holdings stay whole while some divisions are not compared");
-    assert!(by_hour[&(NO_TYPES as i32)].missing.as_deref().is_some_and(|why| why.contains("Division equipment was not recorded")));
+    assert!(by_hour[&(NO_TYPES as i32)].missing.as_deref().is_some_and(|why| why.contains("Division equipment was")));
     let h6 = &by_hour[&(NO_DESIGNS as i32)];
-    assert!(why(cell(h6, "s0/t7", "designs")).contains("Designs held were not recorded"), "designs not recorded are named on the type's row");
+    assert!(why(cell(h6, "s0/t7", "designs")).contains("Designs held were"), "designs not recorded are named on the type's row");
     assert!(row(h6, "s0/t7/v1001").is_none());
     assert!(by_hour[&7].missing.is_some(), "an hour without a session is refused");
     assert_eq!(value(cell(&by_hour[&9], "s0/t7", "held")), &whole(12_345), "a new stretch lists the equipment again");
@@ -665,11 +666,11 @@ fn the_training_queue_lists_each_order_with_the_divisions_training_under_it() {
     assert_eq!(value(cell(h3, "o9001", "divisions")), &whole(1));
     assert_eq!(value(cell(h3, "o9001", "manpower")), &whole(1_000));
     let h4 = &by_hour[&(NO_MANPOWER as i32)];
-    assert!(why(cell(h4, "o9001/l2/ezq_rifle_kit", "held")).contains("not read whole"), "held equipment not recorded is missing beside the recorded need");
+    assert!(why(cell(h4, "o9001/l2/ezq_rifle_kit", "held")).contains("not read in full"), "held equipment not recorded is missing beside the recorded need");
     assert_eq!(value(cell(h4, "o9001/l2/ezq_rifle_kit", "need")), &fixed(20_000_000));
-    assert!(why(cell(h4, "o9001/l2", "manpower")).contains("not read whole"), "manpower not recorded is missing, never zero");
+    assert!(why(cell(h4, "o9001/l2", "manpower")).contains("not read in full"), "manpower not recorded is missing, never zero");
     assert!(why(cell(h4, "o9001", "manpower")).contains("manpower was not read whole"));
-    assert!(why(cell(h4, "o9001/l2", "equipment")).contains("not read whole"), "equipment not recorded is missing, never zero");
+    assert!(why(cell(h4, "o9001/l2", "equipment")).contains("not read in full"), "equipment not recorded is missing, never zero");
     assert!(by_hour[&(NO_LINES as i32)].missing.as_deref().is_some_and(|why| why.contains("training queue")), "an hour without the lines is refused, naming them");
     assert!(by_hour[&7].missing.is_some());
     assert_eq!(value(cell(&by_hour[&9], "o9001", "divisions")), &whole(1), "a new stretch lists the queue again");

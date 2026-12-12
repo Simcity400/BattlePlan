@@ -299,12 +299,11 @@ impl Catalog {
     }
 
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
-        content_reader_layers::disk_cache::cached_content(
-            layers,
+        layers.cached_content(
             "raids",
             "special_projects",
             1,
-            || Self::read_uncached(layers),
+            |layers| Self::read_uncached(layers),
         )
     }
 

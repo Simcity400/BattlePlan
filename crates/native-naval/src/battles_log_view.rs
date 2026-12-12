@@ -162,7 +162,7 @@ fn status_cell(cell: &Cell) -> (Status, bool) {
     }
 }
 
-pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn battles_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
@@ -175,9 +175,7 @@ pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour:
     let result = t.status("result", "Result").id();
     t.title(BATTLES_LOG.title);
 
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
 
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
@@ -242,9 +240,10 @@ pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour:
     t.counted(page.total, "Battle", "Battles");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(EMPTY, None);
+        let why = views::log::none(options, COUNTRY.name, beside, page, |name| format!("No ship of {name} has fought a naval battle"), "No naval battle has been fought");
+        t.empty(EMPTY, why.as_deref());
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
 pub static NAVAL_BATTLES: View = View {

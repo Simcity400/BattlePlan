@@ -22,6 +22,7 @@ pub const TOP_REGIONS: OptionSpec = OptionSpec {
 
 pub const RATIO: OptionSpec = views::chart::RATIO;
 
+const NO_AIR_ACTIVITY: &str = "No Air Activity";
 pub const READS: &[Read] = &[
     Read { dataset: &STATISTICS, params: &[] },
     LABELS,
@@ -42,24 +43,24 @@ struct Viewer {
     paint: Option<Paint>,
 }
 
-fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<Viewer, String> {
+fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<Viewer, views::Blocked> {
     let Some(tag) = options.country(COUNTRY.name) else {
-        return Err(CHOOSE_PROMPT.to_owned());
+        return Err(views::common::choose_country());
     };
     match beside.of(&dataset::countries::COUNTRIES) {
-        None => return Err(NO_COUNTRIES_READ.to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
+        None => return Err(views::not_recorded(NO_COUNTRIES_READ)),
+        Some(Side::Without(why)) => return Err(views::not_recorded(why)),
         Some(Side::Read(countries)) => {
             if let Some(why) = &countries.missing {
-                return Err(why.to_string());
+                return Err(views::not_recorded(why));
             }
         }
     }
     let labels = Labels::of(beside);
     let slot = match labels.slots(tag).as_slice() {
-        [] => return Err(format!("world.countries holds no country for {tag} at this hour.")),
-        [one] => u32::try_from(*one).map_err(|_| format!("world.countries slot {one} does not fit a country slot"))?,
-        [first, second, ..] => return Err(format!("More than one country holds {tag} at this hour (slots {first} and {second}).")),
+        [] => return Err(views::common::country_absent()),
+        [one] => u32::try_from(*one).map_err(|_| format!("world.countries slot {one} does not fit a country slot")).map_err(views::not_recorded)?,
+        [_, _, ..] => return Err(views::common::shared_tag()),
     };
     let (_, paint, _) = labels.who(u64::from(slot));
     let paint = match paint {
@@ -95,19 +96,19 @@ struct Entry {
     enemy: Value,
 }
 
-pub fn project(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+pub fn project(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
     let viewer = resolve_viewer(options, beside)?;
     let picked_channel = views::choices::one(options, beside, &CHANNEL)?;
-    let pair: usize = picked_channel.key.parse::<usize>().ok().filter(|&p| p < PAIRS).ok_or_else(|| format!("Unknown air statistics channel {:?}", picked_channel.key))?;
+    let pair: usize = picked_channel.key.parse::<usize>().ok().filter(|&p| p < PAIRS).ok_or_else(|| format!("Unknown air statistics channel {:?}", picked_channel.key)).map_err(views::not_recorded)?;
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("air.statistics is missing column {name}"));
-    let viewer_col = col(COL_VIEWER)?;
-    let region_col = col(COL_REGION)?;
-    let name_col = col(COL_NAME)?;
-    let ours_col = col(CHANNEL_COLS[pair])?;
-    let enemy_col = col(CHANNEL_COLS[pair + PAIRS])?;
+    let viewer_col = col(COL_VIEWER).map_err(views::not_recorded)?;
+    let region_col = col(COL_REGION).map_err(views::not_recorded)?;
+    let name_col = col(COL_NAME).map_err(views::not_recorded)?;
+    let ours_col = col(CHANNEL_COLS[pair]).map_err(views::not_recorded)?;
+    let enemy_col = col(CHANNEL_COLS[pair + PAIRS]).map_err(views::not_recorded)?;
 
     let mut entries = Vec::new();
     for row in 0..state.table.len() {
@@ -117,7 +118,7 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
         let Some(region) = u32_cell(state.table.cell(row, region_col)) else { continue };
         let name = match state.table.cell(row, name_col) {
             Cell::Text(text) => text.clone(),
-            _ => TextValue::NotRecorded(reason("The air.statistics table holds no region name for this row")),
+            _ => TextValue::NotRecorded(reason("This recording does not hold this region's name")),
         };
         let ours = non_negative(state.table.cell(row, ours_col));
         let enemy = non_negative(state.table.cell(row, enemy_col));
@@ -125,7 +126,7 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
         entries.push(Entry { region, name, activity, ours, enemy });
     }
     let chosen = picked(options);
-    if let Some(within) = regions_of_chosen(options, beside)? {
+    if let Some(within) = regions_of_chosen(options, beside).map_err(views::not_recorded)? {
         entries.retain(|entry| within.contains(&entry.region));
     }
     if !chosen.is_empty() {
@@ -146,6 +147,11 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
     let right_header = state.table.columns()[enemy_col].label.as_ref();
     let format = Format::Number(NumberFormat::new(2));
     let mut b = BarsBuilder::butterfly(hour, left_header, right_header, format);
+    let viewer_name = views::series::Labels::of(beside).who(u64::from(viewer.slot)).0.text().map(|name| name.as_str().to_owned());
+    match viewer_name.filter(|_| chosen.is_empty() && population.refused.is_none()) {
+        Some(name) => b.empty_because(NO_AIR_ACTIVITY, &format!("No region has seen air combat involving {name} at this date")),
+        None => b.empty(NO_AIR_ACTIVITY),
+    };
     if options.toggle(RATIO.name) {
         b.ratio(RatioTone::Neutral, views::chart::RATIO_DECIMALS);
     }
@@ -161,7 +167,7 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
         };
         b.sides_row(&entry.region.to_string(), who, entry.ours, entry.enemy);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

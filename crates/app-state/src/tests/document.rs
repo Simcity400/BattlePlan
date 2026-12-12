@@ -12,10 +12,10 @@ pub fn unknown_version_is_refused_by_name<T: crate::document::Document>(value: T
     let text = serde_json::to_string(&Stored(value.clone())).unwrap();
     assert!(text.starts_with(&format!("{{\"version\":{},\"document\":", T::VERSION)), "{text}");
     assert_eq!(serde_json::from_str::<Stored<T>>(&text).unwrap(), Stored(value));
-    for version in [0, 2, 16, 99] {
+    for version in [0, 1, 2, 3, 16, 99].into_iter().filter(|version| *version != T::VERSION && !T::CONVERTS.contains(version)) {
         let other = text.replacen(&format!("\"version\":{}", T::VERSION), &format!("\"version\":{version}"), 1);
         let refused = serde_json::from_str::<Stored<T>>(&other).unwrap_err().to_string();
-        assert!(refused.starts_with(&format!("The {} file is version {version}, which this BattlePlan cannot read", T::NAME)), "an older or newer version is refused by name, never migrated: {refused}");
+        assert!(refused.starts_with(&format!("The {} file is version {version}, which this BattlePlan cannot read", T::NAME)), "a version the document neither writes nor converts is refused by name: {refused}");
         assert_eq!(restored::<T>(Ok(Version { version }), || unreachable!("an unknown version is never parsed")), Restored::Unreadable(Unreadable::UnknownVersion(version)));
     }
     let unversioned = serde_json::from_str::<Stored<T>>("{\"document\":{}}").unwrap_err().to_string();
@@ -50,6 +50,10 @@ fn a_persisted_document_keeps_the_newest_value_and_never_sticks() {
             }
             if let Save::Failed { value, disk, .. } = slot.state() {
                 assert_ne!(value, disk, "a failure that matches the disk is nothing failed: {slot:?}");
+                assert!(slot.failures() > 0, "a failed document counts its failed writes: {slot:?}");
+            }
+            if let Save::Saved { .. } = slot.state() {
+                assert_eq!(slot.failures(), 0, "a saved document has nothing failed to count: {slot:?}");
             }
         },
     }
@@ -61,15 +65,18 @@ fn a_failed_write_keeps_the_value_for_retry_and_a_newer_value_supersedes_it() {
     let mut slot = Persisted::loaded(notes(0));
     let [SaveEffect::Write { token: first, .. }] = slot.step(SaveEvent::Change(notes(1))).effects()[..] else { panic!() };
     assert_eq!(slot.step(SaveEvent::Change(notes(2))), Outcome::none());
+    assert_eq!((slot.failures(), slot.retrying()), (0, false), "a first write is not a retry");
     let rewrite = slot.step(SaveEvent::NotWritten(first, "full".into())).effects();
     let [SaveEffect::Write { token: second, ref document }] = rewrite[..] else { panic!("{rewrite:?}") };
     assert_eq!(document.0, notes(2));
+    assert_eq!((slot.failures(), slot.retrying()), (1, true), "the newer value written after a failure is writing again");
     slot.step(SaveEvent::NotWritten(second, "full".into()));
-    assert_eq!((slot.status(), slot.value()), (WriteStatus::Failed, &notes(2)));
+    assert_eq!((slot.status(), slot.value(), slot.failures()), (WriteStatus::Failed, &notes(2), 2));
     assert_eq!(slot.step(SaveEvent::Written(first)), Outcome::Ignored(Ignored::Stale));
     let [SaveEffect::Write { token: third, .. }] = slot.step(SaveEvent::Retry).effects()[..] else { panic!() };
+    assert!(slot.retrying(), "a retry in flight shows as one");
     slot.step(SaveEvent::Written(third));
-    assert_eq!(slot.status(), WriteStatus::Saved);
+    assert_eq!((slot.status(), slot.failures(), slot.retrying()), (WriteStatus::Saved, 0, false), "a write that lands clears the count");
 }
 
 #[test]

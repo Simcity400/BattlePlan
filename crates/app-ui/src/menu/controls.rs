@@ -323,7 +323,7 @@ impl Menu<'_> {
         let c = self.kit.c;
         let button = self.kit.button(ButtonSize::Small);
         let glyph = self.kit.icon_button().glyph;
-        let style = Style { size: Size { width: width.map_or(auto(), length), height: length(button.height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(button.pad_x, 0.0), flex_shrink: 1.0, ..row(c.edit_button_gap) };
+        let style = Style { size: Size { width: auto(), height: length(button.height) }, min_size: Size { width: length(width.unwrap_or(0.0)), height: auto() }, padding: pad(button.pad_x, 0.0), flex_shrink: 1.0, ..row(c.edit_button_gap) };
         let (trigger, ()) = self.hit(id, Look::Button(ButtonKind::Secondary), Sense::click(), style, |m, _| {
             m.label(shown, c.button_font, c.button_ink, false);
             if warn.is_some() {
@@ -531,11 +531,26 @@ impl Menu<'_> {
     }
 
     fn labelled_as<R>(&mut self, label: &str, role: TypeRole, ink: ColourRole, control: impl FnOnce(&mut Self) -> R) -> R {
+        self.labelled_lines(label, role, ink, None, control)
+    }
+
+    pub fn labelled_noted<R>(&mut self, label: &str, note: &str, control: impl FnOnce(&mut Self) -> R) -> R {
+        let (role, ink) = (self.kit.row().label, self.kit.c.overlay_ink);
+        self.labelled_lines(label, role, ink, Some(note), control)
+    }
+
+    fn labelled_lines<R>(&mut self, label: &str, role: TypeRole, ink: ColourRole, sub: Option<&str>, control: impl FnOnce(&mut Self) -> R) -> R {
         let c = self.kit.c;
         let gap = self.kit.row().gap;
-        self.row(gap, |m| {
-            m.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..grow(row(0.0)) }, |m| m.label(label, role, ink, false));
-            m.boxed(Style { justify_content: JustifyContent::FLEX_END, flex_shrink: 0.0, ..row(c.button_gap) }, control)
+        let lines = Style { flex_wrap: FlexWrap::Wrap, gap: Size { width: length(gap), height: length(self.kit.menu.compact_pad) }, ..row(gap) };
+        self.boxed(lines, |m| {
+            m.boxed(Style { flex_grow: 1.0, flex_shrink: 1.0, ..column(c.menu_item_gap) }, |m| {
+                m.wrapped(label, role, ink);
+                if let Some(sub) = sub {
+                    m.wrapped(sub, TypeRole::Label, c.overlay_quiet_ink);
+                }
+            });
+            m.boxed(Style { flex_grow: 1.0, flex_shrink: 1.0, justify_content: JustifyContent::FLEX_END, ..row(c.button_gap) }, control)
         })
     }
 
@@ -611,21 +626,10 @@ impl Menu<'_> {
     }
 
     pub fn setting_row_sub<R>(&mut self, label: &str, sub: Option<&str>, height: Height, control: impl FnOnce(&mut Self) -> R) -> R {
-        let c = self.kit.c;
+        let ink = self.kit.c.overlay_ink;
         let style = self.row_style(height);
         let role = if height == Height::Form { TypeRole::Body } else { self.kit.row().label };
-        let gap = self.kit.row().gap;
-        self.boxed(style, |m| {
-            m.row(gap, |m| {
-                m.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..grow(column(c.menu_item_gap)) }, |m| {
-                    m.label(label, role, c.overlay_ink, false);
-                    if let Some(sub) = sub {
-                        m.label(sub, TypeRole::Label, c.overlay_quiet_ink, false);
-                    }
-                });
-                m.boxed(Style { justify_content: JustifyContent::FLEX_END, flex_shrink: 0.0, ..row(c.button_gap) }, control)
-            })
-        })
+        self.boxed(style, |m| m.labelled_lines(label, role, ink, sub, control))
     }
 
     pub fn setting_row_with<L, R>(&mut self, id: Id, label: &str, part: bool, lead: impl FnOnce(&mut Self) -> L, control: impl FnOnce(&mut Self) -> R) -> (L, R) {
@@ -701,6 +705,21 @@ impl Menu<'_> {
     pub fn icon_button(&mut self, id: Id, icon: Icon, label: &str, danger: bool, availability: Availability<'_>) -> Response {
         let size = self.kit.icon_button();
         self.icon_button_sized(id, icon, label, size, danger, availability)
+    }
+
+    pub fn icon_button_cued(&mut self, id: Id, icon: Icon, label: &str, cue: Option<&str>) -> Response {
+        let Some(cue) = cue else { return self.icon_button(id, icon, label, false, Availability::Open) };
+        let size = self.kit.icon_button();
+        let (response, ()) = self.hit(id, Look::Ghost { danger: false }, Sense::click(), centred(fixed(size.hit, size.hit)), |m, response| {
+            let live = chrome_controls::scene::Live { hovered: response.hovered(), pressed: response.is_pointer_button_down_on(), ring: focus::ring(response), held: false };
+            let ink = chrome_controls::scene::icon_ink(&m.kit.c, false, live);
+            m.icon(icon, size.glyph, ink, false);
+            let dot = m.kit.c.speed_dot_size;
+            let corner = Style { position: Position::Absolute, inset: taffy::Rect { left: auto(), right: length(0.0), top: length(0.0), bottom: auto() }, size: sq(dot, dot), ..Default::default() };
+            m.add(corner, Kind::Fill { role: m.kit.c.speed_dot_mark, radius: dot, opacity: 1.0 });
+        });
+        access::button(&response, label, Availability::Open);
+        kit_ui::on_hover_tooltip(response, &self.kit, &format!("{label} · {cue}"), false)
     }
 
     pub fn icon_button_sized(&mut self, id: Id, icon: Icon, label: &str, size: chrome_controls::metrics::IconButton, danger: bool, availability: Availability<'_>) -> Response {
@@ -808,7 +827,7 @@ impl Menu<'_> {
         let holding = !text.is_empty();
         let style = Style { size: Size { width: auto(), height: length(c.catalogue_search_height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(c.catalogue_search_pad_x, 0.0), flex_shrink: 0.0, ..row(c.catalogue_search_gap) };
         let at = self.keyed(hit, style, Kind::Hit { id: hit, look: Look::Search { holding }, live: Live::default() });
-        let band = self.interact(hit, Sense::click());
+        let band = self.interact(hit, Sense::CLICK);
         let slot = id.with("slot");
         let width = self.prev_rect(slot).map_or(0.0, |rect| rect.width());
         let edit = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(self.kit.font(c.field_font)).text_color(self.kit.ink(c.overlay_ink)).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(width.max(0.0));
@@ -864,9 +883,8 @@ impl Menu<'_> {
 
     pub fn focus_ring(&mut self, response: &Response, radius: f32) {
         if focus::ring(response) {
-            let c = self.kit.c;
             let inset = taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(0.0) };
-            self.add(Style { position: Position::Absolute, inset, ..Default::default() }, Kind::Plate { fill: None, line: Some((c.focus_line, 1.0)), width: c.focus_stroke, radius });
+            self.add(Style { position: Position::Absolute, inset, ..Default::default() }, Kind::Focus { radius });
         }
     }
 

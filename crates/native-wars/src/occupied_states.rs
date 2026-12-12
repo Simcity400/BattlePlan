@@ -69,7 +69,7 @@ const RESISTANCE_AT: usize = 2;
 const STATES_AT: usize = 3;
 const LINKS_AT: usize = 4;
 const JOINS_AT: [usize; 6] = [5, 6, 7, 8, 9, 10];
-const UNSCALED: &str = "The recorded figure does not fit a number the table can show";
+const UNSCALED: &str = "This figure is too large to show";
 
 pub use dataset::definitions::{state_name, state_template_name};
 
@@ -126,8 +126,8 @@ const KNOWN_STRENGTH: i64 = 0;
 const DEFAULT_LAW: &str = "The occupier's default law applies to this state where its admission rules allow it, and those name conditions other than the recorded DLC set and the occupier's government, which are not evaluated here";
 const NO_GOVERNMENT: &str = "The occupier's default law is admitted by its government, and its ruling party is not recorded at this hour";
 const NO_DEFAULT: &str = "The occupier set no law for this occupied country and its default law was not recorded";
-const UNRESOLVED_KEY: &str = "The controller or occupied-country link is unresolved; the state's occupation-law key cannot be established";
-const NO_GARRISON: &str = "The game keeps no garrison for this state at this hour: its occupier's complete garrison records hold none for it";
+const UNRESOLVED_KEY: &str = "This state's occupation law is not known because its controller or occupied country is not known";
+const NO_GARRISON: &str = "The game keeps no garrison for this state at this hour";
 const GARRISON_UNREAD: &str = "The state's garrison figure was not recorded at this hour";
 
 type Key = (u32, u32, u32);
@@ -158,8 +158,8 @@ fn canonical(links: &In<'_>, f: &Fields, raw: Option<i64>) -> Option<u32> {
     links.number(f.canonical, row).and_then(|slot| u32::try_from(slot).ok())
 }
 
-fn missing(table: &In<'_>, id: TableId) -> Option<String> {
-    (!table.complete()).then(|| table.refusal(id))
+fn unread(table: &In<'_>) -> Option<String> {
+    (!table.complete()).then(|| table.refusal())
 }
 
 fn high(key: u128) -> u128 {
@@ -175,12 +175,12 @@ impl Joins {
         let [laws, settings, garrisons, strengths, assigned, parties] = tables;
         let slot = |raw: u128| canonical(links, f, i64::try_from(raw).ok());
         let mut joins = Joins {
-            overrides_missing: missing(laws, TableId::StateOccupationLaws),
-            settings_missing: missing(settings, TableId::OccupationSettings),
-            garrisons_missing: missing(garrisons, TableId::StateGarrisons),
-            strengths_missing: missing(strengths, TableId::GarrisonStrengths),
-            assigned_missing: missing(assigned, TableId::StateAssignedManpower),
-            governments_missing: missing(parties, TableId::PoliticalParties),
+            overrides_missing: unread(laws),
+            settings_missing: unread(settings),
+            garrisons_missing: unread(garrisons),
+            strengths_missing: unread(strengths),
+            assigned_missing: unread(assigned),
+            governments_missing: unread(parties),
             ..Joins::default()
         };
         for (row, key) in parties.rows() {
@@ -195,13 +195,13 @@ impl Joins {
         for (row, key) in settings.rows() {
             let Some(controller) = slot(key) else { continue };
             if !joins.settled.insert(controller) {
-                joins.failures.insert(controller, "Occupation settings hold two rows for one country".to_owned());
+                joins.failures.insert(controller, "This country's occupation settings were recorded twice, so which applies is not known".to_owned());
                 continue;
             }
             let fallback = match settings.recorded(f.fallback, row).then(|| settings.opaque::<Option<Vec<u8>>>(f.fallback, row)).flatten() {
                 Some(Ok(Some(bytes))) => Ok(bytes),
-                Some(Ok(None)) => Err("The native database fallback-law capture failed".to_owned()),
-                Some(Err(_)) | None => Err("The native database fallback law is not recorded".to_owned()),
+                Some(Ok(None)) => Err("The default occupation law could not be read".to_owned()),
+                Some(Err(_)) | None => Err("The default occupation law was not recorded".to_owned()),
             };
             joins.fallbacks.insert(controller, fallback);
             let default = (settings.number(f.default_present, row) == Some(1)).then(|| settings.text(f.default_law, row).unwrap_or_default().to_vec()).filter(|law| !law.is_empty());
@@ -209,7 +209,7 @@ impl Joins {
             let laws = match settings.recorded(f.group_laws, row).then(|| settings.opaque::<Option<Vec<OccupationGroupLaw>>>(f.group_laws, row)).flatten() {
                 Some(Ok(Some(laws))) => laws,
                 Some(Ok(None)) => {
-                    joins.failures.insert(controller, "The occupied-country law inventory capture failed".to_owned());
+                    joins.failures.insert(controller, "The occupation laws for this country could not be read".to_owned());
                     continue;
                 }
                 Some(Err(_)) | None => {
@@ -219,11 +219,11 @@ impl Joins {
             };
             for group in laws {
                 let Some(occupied) = slot(u128::from(group.occupied)) else {
-                    joins.failures.insert(controller, "The occupied-country law inventory has an unresolved country link".to_owned());
+                    joins.failures.insert(controller, "The occupation laws name a country that is not known".to_owned());
                     continue;
                 };
                 if joins.groups.insert((controller, occupied), group.law).is_some() {
-                    joins.failures.insert(controller, "The occupied-country law inventory has duplicate canonical country links".to_owned());
+                    joins.failures.insert(controller, "The occupation laws name one country twice, so which applies is not known".to_owned());
                 }
             }
         }
@@ -252,7 +252,7 @@ impl Joins {
     fn law(&self, key: Option<Key>, names: &Names, definitions: &Definitions) -> TextValue {
         let token = |bytes: &[u8]| match std::str::from_utf8(bytes) {
             Ok(token) => names.text(token),
-            Err(_) => TextValue::NotRecorded(reason("The recorded occupation-law key is not UTF-8")),
+            Err(_) => TextValue::NotRecorded(reason("This occupation law's name could not be read from the recording")),
         };
         let not = |why: &str| TextValue::NotRecorded(reason(why));
         let Some(key @ (controller, occupied, _)) = key else { return not(UNRESOLVED_KEY) };
@@ -290,9 +290,9 @@ impl Joins {
                         },
                         (None, _) => not(DEFAULT_LAW),
                     },
-                    Ok(Ok(None)) => not("The occupier's default law is not defined in the recording's content"),
+                    Ok(Ok(None)) => not("The occupier's default law is not in the recording's game content"),
                     Ok(Err(why)) => not(&why),
-                    Err(_) => not("The recorded occupation-law key is not UTF-8"),
+                    Err(_) => not("This occupation law's name could not be read from the recording"),
                 },
                 Some(None) => not(NO_DEFAULT),
                 None => not("The occupier's occupation settings are missing"),
@@ -304,7 +304,7 @@ impl Joins {
         let not = |why: &str| Cell::Value(Value::NotRecorded(reason(why)));
         let assigned = match (&self.assigned_missing, key) {
             (Some(why), _) => not(why),
-            (None, Some((_, _, state))) if self.unresolved_assigned.contains(&state) => not("An assigned manpower row names a country with no recorded country link"),
+            (None, Some((_, _, state))) if self.unresolved_assigned.contains(&state) => not("Some assigned manpower names a country that is not known"),
             (None, Some(key)) => Cell::Value(Value::known(Fixed::from(self.assigned.get(&key).copied().unwrap_or_default()))),
             (None, None) => not(UNRESOLVED_KEY),
         };
@@ -321,7 +321,7 @@ impl Joins {
         let strength = match (&self.strengths_missing, self.strengths.get(&(raw, key.2))) {
             (Some(why), _) => not(why),
             (None, Some(&(Some(strength), reason))) if reason.is_none_or(|reason| reason == KNOWN_STRENGTH) => percent_cell(strength.checked_mul(100), "The garrison's strength was not recorded at this hour"),
-            (None, Some(_)) => not("Garrison strength needs complete equipment operands, assigned manpower and the recorded content strength factors"),
+            (None, Some(_)) => not("Garrison strength needs the garrison's equipment and manpower, which were not recorded in full"),
             (None, None) => not("The recording holds no garrison strength for this state at this hour"),
         };
         let fixed = |raw: Option<i64>, decimals: u8| match raw {
@@ -426,14 +426,14 @@ impl OccupiedStates {
             return missing(why);
         }
         let Some(slot) = slot else {
-            return missing(&format!("The {role} names no recorded country link"));
+            return missing(&format!("The {role} is not known"));
         };
         match held.country(slot) {
             Some(country) => {
                 let key = Text::new(country.key.as_str()).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds no tag for this country")), TextValue::Known);
                 [country.cells[0].clone(), country.cells[2].clone(), Cell::Text(key)]
             }
-            None => missing(&format!("No country holds the {role}'s slot at this hour")),
+            None => missing(&format!("The {role} was not held at this hour")),
         }
     }
 
@@ -501,16 +501,16 @@ impl Fold for OccupiedStates {
     fn hour(&mut self, at: &Hour<'_>) {
         let held = at.holders();
         let (resistance, states, links) = (at.input(RESISTANCE_AT), at.input(STATES_AT), at.input(LINKS_AT));
-        let inputs = [(&resistance, TableId::StateResistance), (&states, TableId::States), (&links, TableId::CountryLinks)];
-        if let Some((table, id)) = inputs.iter().find(|(table, _)| !table.complete()) {
-            if !self.refused || inputs.iter().any(|(table, _)| table.moved) {
-                self.refuse(&format!("Occupied states are not known at this hour: {}", table.refusal(*id)));
+        let inputs = [&resistance, &states, &links];
+        if let Some(table) = inputs.iter().find(|table| !table.complete()) {
+            if !self.refused || inputs.iter().any(|table| table.moved) {
+                self.refuse(&table.refused("Occupied states are"));
             }
             return;
         }
         let unheld = held.holding().refused().map(str::to_owned);
         let mut all = self.refused || unheld != self.unheld || held.whole() || held.renamed() || !held.changed().is_empty();
-        all |= inputs.iter().any(|(table, _)| table.whole || table.moved) || !links.quiet();
+        all |= inputs.iter().any(|table| table.whole || table.moved) || !links.quiet();
         let joined = JOINS_AT.map(|index| at.input(index));
         if all || joined.iter().any(|table| table.whole || table.moved || !table.quiet()) {
             self.joins = Joins::read(&self.fields, &links, &joined);

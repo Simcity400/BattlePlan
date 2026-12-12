@@ -93,7 +93,7 @@ impl Viewer {
 
     pub(super) fn confirmation_keys(
         &mut self,
-        ui: &egui::Ui,
+        ctx: &egui::Context,
         document: &Document,
         extent: [f32; 2],
         filter: &super::CameraKeyFilter,
@@ -104,7 +104,7 @@ impl Viewer {
         let Ok(shortcuts) = Confirmation::shortcuts(&document.combat, extent) else {
             return;
         };
-        let pressed = ui.input(|input| {
+        let pressed = ctx.input(|input| {
             input.events.iter().any(|event| match event {
                 egui::Event::Key {
                     key,

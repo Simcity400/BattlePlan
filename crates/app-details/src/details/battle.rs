@@ -46,6 +46,8 @@ pub const SHOW_PANEL: &str = "Show Panel";
 pub const BATTLE_WINDOW: &str = "Battle Window";
 pub const ATTACKER_WON: &str = "Attacker Won";
 pub const DEFENDER_WON: &str = "Defender Won";
+pub const WITHIN_HOUR: &str = "Fought Within The Hour";
+pub const NO_GAME_WINDOW: &str = "The game began and ended this battle within the hour, so it has no battle window to show.";
 pub const NOT_A_LOG: &str = "The battle links were not read as a log";
 pub const LAND_COURSE_MISSING: &str = "The recording has no course rows for this battle at this date.";
 pub const NAVAL_DETAIL_MISSING: &str = "The recording has no detail rows for this naval battle at this date.";
@@ -303,7 +305,7 @@ pub const NO_ANSWER: &str = "The recording gave no answer for this battle's log"
 pub fn read_log(logs: &Logs, descriptor: &'static dataset::Descriptor, hour: i32, ask: Ask) -> Result<Page, String> {
     let instance = descriptor.instance(descriptor.defaults());
     let limit = ask.limit;
-    let log = views::LogAsk { offset: u32::try_from(ask.offset).unwrap_or(u32::MAX), limit, filter: ask.filter };
+    let log = views::LogAsk { offset: u32::try_from(ask.offset).unwrap_or(u32::MAX), limit, filter: ask.filter, shallow: false };
     let request = dashboard_live::Request { source: 0, hour, generation: 0, serial: 0, window: Some(views::Scope { trailing: None, px: 0, zoom: None, log: Some(log) }) };
     let wanted = dashboard_live::Wanted::of([request.serial]);
     let delivery = logs.deliver(&[(instance, request)], &wanted).into_iter().next().ok_or(NO_ANSWER)?;
@@ -315,7 +317,7 @@ pub fn read_log(logs: &Logs, descriptor: &'static dataset::Descriptor, hour: i32
         dashboard_live::Found::Reading { .. } => Err(NOT_A_LOG.to_owned()),
         dashboard_live::Found::Nothing | dashboard_live::Found::Outside => Err(game_model::battle_link::BATTLE_NOT_RECORDED_AT_HOUR.to_owned()),
         dashboard_live::Found::Gap(gap) => Err(gap.reason.to_string()),
-        dashboard_live::Found::Failed(why) | dashboard_live::Found::NotOverTime(why) | dashboard_live::Found::NotShown(why) => Err(why),
+        dashboard_live::Found::Failed(why) | dashboard_live::Found::NotOverTime(why) | dashboard_live::Found::NotShown(why) | dashboard_live::Found::NotUpToDate(why) => Err(why),
     }
 }
 
@@ -506,9 +508,11 @@ pub fn gaps(selection: &BattleSelection) -> Vec<HourSpan> {
         }
         at = at.max(live.last + 1);
     }
+    let ended = selection.end_hour == Some(span.last) && (!selection.live_spans.is_empty() || selection.within_hour);
     let end = match (selection.kind, selection.result) {
         (BattleKind::Naval, Some(result)) => result.from_hour - 1,
         (BattleKind::Naval, None) if selection.end_seen => span.last - 1,
+        (BattleKind::Land, _) if ended => span.last - 1,
         _ => span.last,
     };
     if at <= end.min(span.last)
@@ -907,9 +911,21 @@ impl Held {
         };
         let Some(hour) = self.shown_hour() else { return Some(crate::missing::NOT_RECORDED.into()) };
         match selection.battle_tab_refusal(hour) {
+            Some(_) if selection.within_hour => Some(NO_GAME_WINDOW.to_owned()),
             Some(_) if selection.selection_at(hour).is_err() => Some(crate::missing::HOUR_MISSING.to_owned()),
             Some(_) => Some(crate::missing::NOT_RECORDED.to_owned()),
             None => self.note.clone(),
+        }
+    }
+
+    pub fn hour_text(&self, hour: i32) -> String {
+        let date = widget_data::date::format_date_time(hour);
+        if in_gap(&self.gaps, hour) {
+            format!("{date} · {}", crate::missing::RECORDING_GAP)
+        } else if self.selection().is_some_and(|selection| selection.within_hour) {
+            format!("{date} · {WITHIN_HOUR}")
+        } else {
+            date
         }
     }
 
@@ -1759,10 +1775,6 @@ impl Look<'_> {
     }
 }
 
-pub fn hour_text(hour: i32, gaps: &[HourSpan]) -> String {
-    let date = widget_data::date::format_date_time(hour);
-    if in_gap(gaps, hour) { format!("{date} · {}", crate::missing::RECORDING_GAP) } else { date }
-}
 
 pub type LayFn = fn(&Look<'_>, (f32, f32), f32, &Tokens, &dyn TextMeasure) -> (scene_marks::Build, Laid);
 
@@ -1800,6 +1812,7 @@ mod tests {
             as_of_hour: 200,
             playback_span: HourSpan::new(100, 131),
             initial_hour: 100,
+            within_hour: false,
         }
     }
 
@@ -1851,14 +1864,41 @@ mod tests {
         let chosen = selection(BattleKind::Land);
         let mut held = Held::new(BattleKind::Land, "land:42:100@100.7".into());
         held.linked(Ok(chosen));
-        assert_eq!(held.gaps, vec![HourSpan { first: 111, last: 115 }, HourSpan { first: 131, last: 131 }]);
+        assert_eq!(held.gaps, vec![HourSpan { first: 111, last: 115 }], "the hour the battle ended is its end, not a gap");
         held.clock.as_mut().unwrap().seek(113.0);
         assert!(in_gap(&held.gaps, 113));
         assert_eq!(held.battle_note().as_deref(), Some(crate::missing::HOUR_MISSING));
         assert!(!held.wants_view(), "no read is asked for an hour the battle was not recorded");
-        assert_eq!(hour_text(113, &held.gaps), format!("{} · {}", widget_data::date::format_date_time(113), crate::missing::RECORDING_GAP));
+        assert_eq!(held.hour_text(113), format!("{} · {}", widget_data::date::format_date_time(113), crate::missing::RECORDING_GAP));
+        assert_eq!(held.hour_text(131), widget_data::date::format_date_time(131));
         held.clock.as_mut().unwrap().seek(120.0);
         assert!(held.wants_view());
+        let mut unread = selection(BattleKind::Land);
+        unread.end_hour = None;
+        unread.playback_span = HourSpan::new(100, 135);
+        held.linked(Ok(unread));
+        assert_eq!(held.gaps, vec![HourSpan { first: 111, last: 115 }, HourSpan { first: 131, last: 135 }], "hours after the last reading with no recorded end stay unread");
+    }
+
+    #[test]
+    fn a_battle_fought_within_the_hour_says_so_and_asks_for_no_hour_it_never_had() {
+        let mut chosen = selection(BattleKind::Land);
+        chosen.live_spans = Vec::new();
+        chosen.start_hour = 131;
+        chosen.end_hour = Some(131);
+        chosen.playback_span = HourSpan::new(131, 131);
+        chosen.initial_hour = 131;
+        chosen.within_hour = true;
+        let mut held = Held::new(BattleKind::Land, "land:42:131:131@131.7".into());
+        held.linked(Ok(chosen.clone()));
+        assert!(held.gaps.is_empty(), "the recording read the battle's only hour and the one before it");
+        assert_eq!(held.hour_text(131), format!("{} · {WITHIN_HOUR}", widget_data::date::format_date_time(131)));
+        assert_eq!(held.battle_note().as_deref(), Some(NO_GAME_WINDOW), "the game area says why the game has no window, never that data is missing");
+        assert!(!held.wants_view());
+        chosen.within_hour = false;
+        held.linked(Ok(chosen));
+        assert_eq!(held.gaps, vec![HourSpan { first: 131, last: 131 }], "a result after an hour the recording did not read is not known to be short");
+        assert_eq!(held.battle_note().as_deref(), Some(crate::missing::HOUR_MISSING));
     }
 
     #[test]

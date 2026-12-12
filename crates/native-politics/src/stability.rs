@@ -12,7 +12,9 @@ use views::series::part_key;
 pub const STABILITY_PART: u32 = 0;
 pub const WAR_SUPPORT_PART: u32 = 1;
 
-pub const ABSENT: &str = "CountryStability holds no row for this country at this hour";
+pub const GAME_DECIMALS: u8 = 0;
+
+pub const ABSENT: &str = "Stability was not recorded for this country at this hour";
 
 pub const STABILITY_COL: ColumnSpec = ColumnSpec::new(
     "stability",
@@ -133,7 +135,7 @@ impl Stream for Stability {
         if !rows.complete() {
             self.readings.clear();
             self.stale = true;
-            self.out.dark(Dark::Blind(Arc::from(rows.refusal(TableId::CountryStability))));
+            self.out.dark(Dark::Blind(Arc::from(rows.refusal())));
             return;
         }
         if rows.whole || self.stale {

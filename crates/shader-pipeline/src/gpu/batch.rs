@@ -50,7 +50,7 @@ pub(super) fn instanced(
     compiled: &Compiled,
     pass: &super::Pass,
     label: &str,
-) -> Option<Arc<batch_shader::Instanced>> {
+) -> Option<batch_shader::Instanced> {
     let mask = pass.instanced;
     let retain = |reason: String| {
         eprintln!("native per-draw constants retained {label}: {reason}");
@@ -79,7 +79,7 @@ pub(super) fn instanced(
     if shader.pixel.is_some() && shader.varying >= limits.max_inter_stage_shader_variables {
         return retain("carrying the instance index exceeds the device's stage interface".into());
     }
-    Some(Arc::new(shader))
+    Some(shader)
 }
 
 pub(super) fn rows_layout() -> wgpu::BindGroupLayoutEntry {

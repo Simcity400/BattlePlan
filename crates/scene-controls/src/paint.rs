@@ -26,13 +26,33 @@ impl Live {
     }
 }
 
+pub fn canvas(tokens: &Tokens) -> scene_style::Colour {
+    tokens.colour(ColourRole::SurfaceCanvas)
+}
+
+pub fn roles_drawing(tokens: &Tokens, inks: [u32; 2]) -> Vec<ColourRole> {
+    let mut out = Vec::new();
+    for ink in inks.into_iter().filter(|ink| Color(*ink).a() > 0) {
+        for role in ColourRole::ALL {
+            if Color::from(tokens.colour(role)).0 == ink && !out.contains(&role) {
+                out.push(role);
+            }
+        }
+    }
+    out
+}
+
 fn faded(color: Color, opacity: f32) -> Color {
     color.with_alpha(f32::from(color.a()) / f32::from(u8::MAX) * opacity)
 }
 
 impl Paint<'_> {
     pub fn ink(&self, role: ColourRole) -> Color {
-        faded(self.tokens.colour(role).into(), self.opacity)
+        self.layered(&[role])
+    }
+
+    fn layered(&self, roles: &[ColourRole]) -> Color {
+        roles.iter().map(|role| self.tokens.colour(*role)).reduce(|under, over| over.over(under)).map_or(Color::TRANSPARENT, |colour| faded(colour.into(), self.opacity))
     }
 
     fn held(self, live: Live) -> Self {
@@ -48,10 +68,30 @@ impl Paint<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RingBand {
+    pub rect: Rect,
+    pub radius: f32,
+    pub width: f32,
+    pub colour: ColourRole,
+}
+
+pub fn ring_bands(tokens: &Tokens, rect: Rect, radius: f32, scale: f32, inset: bool) -> [RingBand; 2] {
+    let f = &tokens.focus_ring;
+    let width = f.width * scale;
+    let outer = if inset { 0.0 } else { f.offset * scale + width };
+    let inner = outer - width;
+    let grown = |by: f32| Rect::new(rect.x0 - by, rect.y0 - by, rect.x1 + by, rect.y1 + by);
+    [
+        RingBand { rect: grown(inner), radius: (radius + inner).max(0.0), width: f.gap * scale, colour: f.gap_colour },
+        RingBand { rect: grown(outer), radius: (radius + outer).max(0.0), width, colour: f.colour },
+    ]
+}
+
 pub fn ring(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, radius: f32, inset: bool) {
-    let w = p.c.focus_stroke * p.scale;
-    let (rect, radius) = if inset { (rect, radius) } else { (Rect::new(rect.x0 - w, rect.y0 - w, rect.x1 + w, rect.y1 + w), radius + w) };
-    b.rect(key.child("focus"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(w, p.ink(p.c.focus_line)));
+    for (n, band) in ring_bands(p.tokens, rect, radius, p.scale, inset).into_iter().enumerate() {
+        b.rect(key.child(("focus", n)), band.rect, &RectStyle::fill(Color::TRANSPARENT).radius(band.radius).stroke(band.width, p.ink(band.colour)));
+    }
 }
 
 pub fn switch(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, value: Toggle, live: Live) {
@@ -59,7 +99,8 @@ pub fn switch(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, value: 
     let shown = p.held(live);
     let round = f32::midpoint(rect.height(), 0.0);
     let style = if value == Toggle::On {
-        RectStyle::fill(shown.ink(c.switch_on_band))
+        let band = if live.active() { shown.layered(&[c.switch_on_band, c.button_hover_band]) } else { shown.ink(c.switch_on_band) };
+        RectStyle::fill(band)
     } else {
         let band = if live.active() { c.button_hover_band } else { c.switch_band };
         RectStyle::fill(shown.ink(band)).stroke(p.line(), shown.ink(c.switch_line))
@@ -203,14 +244,15 @@ pub fn row(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, selected: 
     }
 }
 
-pub fn field(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, refused: bool, focused: bool) {
+pub fn field(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, refused: bool, focused: bool, hovered: bool) {
     let c = p.c;
     let (width, line) = match (refused, focused) {
         (true, _) => (c.focus_stroke, c.negative_ink),
         (false, true) => (c.focus_stroke, c.focus_line),
         (false, false) => (c.control_stroke, c.control_line),
     };
-    b.rect(key, rect, &RectStyle::fill(p.ink(c.button_band)).radius(p.chip()).stroke(width * p.scale, p.ink(line)));
+    let band = if hovered && !focused { c.button_hover_band } else { c.button_band };
+    b.rect(key, rect, &RectStyle::fill(p.ink(band)).radius(p.chip()).stroke(width * p.scale, p.ink(line)));
 }
 
 pub fn search(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, holding: bool, live: Live) {
@@ -300,4 +342,33 @@ pub fn keycap_field(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, r
     let c = p.c;
     let line = if refused { c.negative_ink } else { c.focus_line };
     b.rect(key, rect, &RectStyle::fill(p.ink(c.button_band)).radius(p.chip()).stroke(c.focus_stroke * p.scale, p.ink(line)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drawn(paint: impl FnOnce(&mut SceneBuilder, &Paint<'_>)) -> String {
+        let scale = scene_style::Scale::ONE;
+        let tokens = Tokens::resolve(scene_style::Theme::dark(), scale);
+        let c = scene_style::FamilyStyles::at(scale).chrome;
+        let p = Paint { c: &c, tokens: &tokens, scale: 1.0, opacity: 1.0 };
+        let mut b = SceneBuilder::new();
+        paint(&mut b, &p);
+        format!("{:?}", b.finish())
+    }
+
+    #[test]
+    fn a_switch_that_is_on_and_a_field_show_the_hover_every_actionable_control_shows() {
+        let rect = Rect::new(0.0, 0.0, 40.0, 22.0);
+        let hovered = Live { hovered: true, ..Live::default() };
+        for value in [Toggle::On, Toggle::Off] {
+            let rest = drawn(|b, p| switch(b, p, Key::of("switch"), rect, value, Live::default()));
+            assert_ne!(rest, drawn(|b, p| switch(b, p, Key::of("switch"), rect, value, hovered)), "{value:?}: a hovered switch looks hovered");
+            let held = drawn(|b, p| switch(b, p, Key::of("switch"), rect, value, Live { held: true, ..Live::default() }));
+            assert_eq!(held, drawn(|b, p| switch(b, p, Key::of("switch"), rect, value, Live { held: true, ..hovered })), "{value:?}: a held one does not answer the pointer");
+        }
+        let field = |hovered| drawn(|b, p| super::field(b, p, Key::of("field"), rect, false, false, hovered));
+        assert_ne!(field(false), field(true), "a hovered field looks hovered");
+    }
 }

@@ -27,7 +27,6 @@ pub enum Ctl {
     Search,
     Line(usize),
     Close(usize),
-    Retry(usize),
     Settings,
     Update,
     Rail,
@@ -106,6 +105,8 @@ pub enum Enter {
     More,
     EditsRetry,
     EditsDismiss,
+    ClearSearch,
+    Campaign(Role, app_state::session::CampaignEvent),
     Detail(Box<crate::chrome::FailureDetail>),
 }
 
@@ -118,7 +119,6 @@ pub struct Row {
     pub current: bool,
     pub enter: Enter,
     pub close: Option<(Role, String)>,
-    pub retry: Option<Role>,
     pub edit: Option<crate::library_controls::Row>,
     pub renaming: bool,
 }
@@ -126,7 +126,7 @@ pub struct Row {
 #[derive(Clone, Debug, PartialEq)]
 pub enum LibLine {
     Row(Box<Row>),
-    Note(String),
+    Note(String, Option<String>),
     Action(String, Enter),
 }
 
@@ -136,6 +136,7 @@ pub struct PageRow {
     pub icon: Icon,
     pub label: String,
     pub count: usize,
+    pub unsaved: bool,
     pub current: bool,
     pub renaming: bool,
 }
@@ -150,6 +151,7 @@ pub struct CampaignChip {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Side {
     pub width: f32,
+    pub range: (f32, f32),
     pub shown: f32,
     pub float: Float,
     pub campaign: Option<CampaignChip>,
@@ -191,6 +193,7 @@ pub struct Transport {
     pub can_play: bool,
     pub open: bool,
     pub speed: String,
+    pub speed_name: &'static str,
     pub speed_open: bool,
     pub paused_by: f32,
     pub speed_was: Option<(String, f32)>,
@@ -212,7 +215,7 @@ pub fn speed_parts(label: &str) -> (&str, &str) {
     label.split_once(' ').unwrap_or((label, ""))
 }
 
-pub use app_base::chrome_host::{AircraftChip, Dot};
+pub use app_base::chrome_host::{AircraftChip, Dot, PageNote};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportChip {
@@ -230,6 +233,7 @@ pub struct Bar {
     pub history: Option<String>,
     pub page_actions: PageActions,
     pub aircraft: Option<AircraftChip>,
+    pub note: Option<PageNote>,
     pub exporting: Option<ExportChip>,
     pub agent: Option<String>,
     pub tools: Option<Tools>,
@@ -241,17 +245,13 @@ pub struct Bar {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageActions {
     None,
-    View { narrow: bool },
+    View,
     Arranging { reset: bool, dirty: bool },
 }
 
 impl PageActions {
     pub fn arranging(self) -> bool {
         matches!(self, PageActions::Arranging { .. })
-    }
-
-    pub fn held_back(self, ctl: Ctl) -> Option<&'static str> {
-        (ctl == Ctl::Edit && self == PageActions::View { narrow: true }).then_some(app_state::layout::WIDEN_TO_EDIT)
     }
 }
 
@@ -277,6 +277,16 @@ pub struct Tools {
     pub overlays: bool,
     pub export: bool,
     pub muted: Option<bool>,
+    pub pane_cut: Option<String>,
+}
+
+pub(super) fn cue<'a>(model: &'a Model, laid: &layout::Laid, ctl: Ctl) -> Option<&'a str> {
+    let cued = match ctl {
+        Ctl::Tool(Tool::FullScreen) => true,
+        Ctl::More => laid.folded.contains(&Tool::FullScreen),
+        _ => false,
+    };
+    model.bar.tools.as_ref().and_then(|tools| tools.pane_cut.as_deref()).filter(|_| cued)
 }
 
 impl Tools {
@@ -314,6 +324,20 @@ impl Tools {
             Tool::Mute => self.muted == Some(true),
             _ => false,
         }
+    }
+}
+
+pub fn action_word(bar: &Bar, ctl: Ctl) -> &'static str {
+    let tools = bar.tools.as_ref();
+    match ctl {
+        Ctl::Edit => crate::arrange::EDIT,
+        Ctl::ExportPage => input::EXPORT_PAGE,
+        Ctl::AddWidget => crate::arrange::ADD_WIDGET,
+        Ctl::ResetLayout => crate::arrange::CONFIRM_RESET,
+        Ctl::Tool(Tool::Mute) if tools.is_some_and(|tools| tools.muted == Some(true)) => crate::chrome::UNMUTE,
+        Ctl::Tool(Tool::PopOut) if tools.is_some_and(|tools| tools.popout == Some(true)) => crate::map::BRING_BACK,
+        Ctl::Tool(tool) => input::tool_name(tool),
+        _ => "",
     }
 }
 
@@ -427,7 +451,7 @@ impl Frame {
         self.view = Some((timeline.key, goal, shown));
     }
 
-    pub fn ease(&mut self, timeline: &Timeline, keep: f64, least: f64, follow: (f64, f64)) -> bool {
+    pub fn ease(&mut self, timeline: &Timeline, keep: f64, least: f64, follow: (f64, f64), snap: f64) -> bool {
         let mut goal = self.goal(timeline).within(timeline.extent, least);
         let (ahead, behind) = follow;
         let ahead_of = timeline.position > goal.from + goal.span() * ahead && goal.to < timeline.extent.last;
@@ -435,7 +459,7 @@ impl Frame {
             let span = goal.span();
             goal = line::View { from: timeline.position - span * behind, to: timeline.position - span * behind + span }.within(timeline.extent, least);
         }
-        let shown = self.view(timeline).within(timeline.extent, least).eased(goal, keep);
+        let shown = self.view(timeline).within(timeline.extent, least).eased(goal, keep, snap);
         self.view = Some((timeline.key, goal, shown));
         shown != goal
     }

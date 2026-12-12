@@ -107,11 +107,11 @@ fn the_peace_log_holds_each_captured_settlement_once_with_its_terms_named_and_it
     assert!(page.rows[2].occurrence.children.is_empty());
     let failed = &page.rows[1].occurrence;
     assert_eq!(shown(&failed.cells[KIND]), Some(NOT_CAPTURED));
-    assert!(why(&failed.cells[TERMS]).contains("conference vanished"), "a failed capture names why: {:?}", failed.cells[TERMS]);
+    assert!(why(&failed.cells[TERMS]).contains("not recorded in full"), "a failed capture names why: {:?}", failed.cells[TERMS]);
     let last = &page.rows[0].occurrence.children[0];
     assert_eq!(
         (shown(&last.cells[TERMS]), why(&last.cells[TERMS])),
-        (Some("State 13"), "State 13 is absent from the recording's content definitions".to_owned()),
+        (Some("State 13"), "This state is not in the recording's game content".to_owned()),
         "a state the content does not name is shown by its id, partial"
     );
 
@@ -136,6 +136,9 @@ fn the_peace_deals_view_lists_settlements_newest_first_with_their_sides_terms_ga
     assert!(at("1-1") > at("2-2"), "an older settlement is drawn below a newer one: {drawn:?}");
     let sides = widget_table::exact_text(&model, first, model.column("sides").unwrap());
     assert!(sides.contains("Qarn Union") && sides.contains("Bexmark"), "both sides named: {sides}");
+    let (kind, terms) = (model.column("kind").unwrap(), model.column("terms").unwrap());
+    let white = (0..model.rows().len()).find(|&r| widget_table::exact_text(&model, r, kind) == crate::peace_log::WHITE_PEACE).expect("a white peace");
+    assert_eq!(widget_table::exact_text(&model, white, terms), "No Terms", "a white peace says it hands nothing over, never the dash of a reading not recorded");
     assert_eq!(model.spec().gaps.len(), 2);
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 Peace Deals"), "{:?}", model.spec().end_note);
     let chosen = DEFAULT.options([("countries".to_owned(), views::OptionValue::Countries(vec![Arc::from("KQC#3"), Arc::from("KQA#1")]))]).unwrap();

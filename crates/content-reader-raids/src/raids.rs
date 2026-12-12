@@ -875,7 +875,7 @@ pub fn parse(
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Catalog> {
     let cached = layers.retained_product("raids-catalog-v1", 1, &[], |layers| {
-        content_reader_layers::disk_cache::cached_content(layers, "raids", "catalog", 1, || {
+        layers.cached_content("raids", "catalog", 1, |layers| {
             read_uncached(layers)
         })
     })?;

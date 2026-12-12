@@ -445,9 +445,9 @@ impl FromReader<'_> {
             Key::Object => vec![(cells.table, cells.source), (holders, held_by)],
         };
         let mut standings = Vec::with_capacity(tables.len());
-        for &(table, source) in &tables {
+        for &(table, _) in &tables {
             match on.standings(table, from, through, self.generation) {
-                Ok(s) => standings.push(pieces_of(&s, source)),
+                Ok(s) => standings.push(pieces_of(&s)),
                 Err(why) => return refused(why),
             }
         }
@@ -755,11 +755,12 @@ impl Buckets for FromReader<'_> {
 }
 
 pub fn log(on: &OnReader, decl: &'static Decl, registration: Registration, instance: &Instance, scope: &Scope, hour: i32, generation: &Generation, span: Span, prev: Option<&forms::LogCursor>) -> Result<(Charted, forms::LogCursor), Refusal> {
-    let Some(ask) = scope.log.as_ref().map(views::LogAsk::ask) else {
+    let Some(log_ask) = scope.log.as_ref() else {
         return Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page")));
     };
+    let ask = log_ask.ask();
     let form = forms::log_form(on.reader(), decl, registration, instance, on.facts()).map_err(refusal)?;
-    let cursor = forms::page_with_cursor(on.reader(), on.line(), generation, &form, hour, &ask, prev).map_err(refusal)?;
+    let cursor = forms::page_with_cursor_shallow(on.reader(), on.line(), generation, &form, hour, &ask, prev, !log_ask.shallow).map_err(refusal)?;
     on.counted(4, 0, 0);
     let first = span.first();
     let window = Window::new(Base::Log(Box::new(cursor.page.clone())), first, hour, Vec::new());
@@ -879,7 +880,7 @@ fn raw_births(on: &OnReader, registration: Registration, instance: &Instance, lo
 fn raw_counted(on: &OnReader, name: &str, lit_hours: &[(i32, i32)], filter: &dataset::log::Filter, generation: &Generation) -> Result<Option<u64>, Refusal> {
     let [value] = filter.values() else { return Ok(None) };
     let (reader, line) = (on.reader(), on.line());
-    let counts = reader.form(&format!("{name}{}", recorder_forms::COUNTS)).ok_or_else(|| refused(forms::FILTER_NOT_STORED, format!("{name} is read through a filter, and the recording keeps no count of its occurrences by the value filtered on")))?;
+    let counts = recorder_forms::back::companion_of(reader, &format!("{name}{}", recorder_forms::COUNTS)).map_err(refusal)?.ok_or_else(|| refused(forms::FILTER_NOT_STORED, format!("{name} is read through a filter, and the recording keeps no count of its occurrences by the value filtered on")))?;
     let mut through: Vec<(recording::RunId, i32)> = Vec::new();
     for stretch in line.stretches.iter() {
         let Some(last) = lit_hours.iter().filter(|&&(first, last)| first <= stretch.last && last >= stretch.first).map(|&(_, last)| last.min(stretch.last)).max() else { continue };
@@ -915,16 +916,14 @@ fn raw_filtered(on: &OnReader, registration: Registration, instance: &Instance, 
         tables.push((TableId::from(held_by), held_by));
     }
     let head = line.stretches.first().map_or(hour, |stretch| stretch.first);
-    let standings: Vec<Vec<Piece>> = tables.iter().map(|&(table, src)| taken(&name, on.standings(table, head, hour, generation)).map(|s| pieces_of(&s, src))).collect::<Result<_, _>>()?;
+    let standings: Vec<Vec<Piece>> = tables.iter().map(|&(table, _)| taken(&name, on.standings(table, head, hour, generation)).map(|s| pieces_of(&s))).collect::<Result<_, _>>()?;
     let sets: Vec<&[Piece]> = standings.iter().map(Vec::as_slice).collect();
     let mut all_gaps: Vec<dataset::log::Run> = Vec::new();
     let mut lit_hours: Vec<(i32, i32)> = Vec::new();
+    let loads = on.reader().loads(on.line());
     for (first, last, kinds) in &joint(&sets) {
         match light_of(kinds, true) {
-            Some(dark) => match all_gaps.last_mut() {
-                Some(held) if held.last + 1 == *first && held.dark == dark => held.last = *last,
-                _ => all_gaps.push(dataset::log::Run { first: *first, last: *last, dark }),
-            },
+            Some(dark) => dataset::log::dark_run(&mut all_gaps, *first, *last, dark, &loads),
             None => lit_hours.push((*first, *last)),
         }
     }
@@ -1029,17 +1028,15 @@ fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour
         if hour == prev.hour {
             return Ok(RawLogCursor { hour: prev.hour, page: prev.page.clone(), gaps: prev.gaps.clone(), head: prev.head });
         }
-        let delta_standings: Vec<Vec<Piece>> = tables.iter().map(|&(table, src)| taken(&name, on.standings(table, prev.hour + 1, hour, generation)).map(|s| pieces_of(&s, src))).collect::<Result<_, _>>()?;
+        let delta_standings: Vec<Vec<Piece>> = tables.iter().map(|&(table, _)| taken(&name, on.standings(table, prev.hour + 1, hour, generation)).map(|s| pieces_of(&s))).collect::<Result<_, _>>()?;
         let sets: Vec<&[Piece]> = delta_standings.iter().map(Vec::as_slice).collect();
         let pieces = joint(&sets);
         let mut gaps = prev.gaps.clone();
         let mut lit_delta: Vec<(i32, i32)> = Vec::new();
+        let loads = on.reader().loads(on.line());
         for (first, last, kinds) in &pieces {
             match light_of(kinds, true) {
-                Some(dark) => match gaps.last_mut() {
-                    Some(held) if held.last + 1 == *first && held.dark == dark => held.last = *last,
-                    _ => gaps.push(dataset::log::Run { first: *first, last: *last, dark }),
-                },
+                Some(dark) => dataset::log::dark_run(&mut gaps, *first, *last, dark, &loads),
                 None => lit_delta.push((*first, *last)),
             }
         }
@@ -1130,17 +1127,15 @@ fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour
         on.counted(4, hours.len() as u64, hours.len() as u64);
         return Ok(RawLogCursor { hour, page, gaps, head: prev.head });
     }
-    let standings: Vec<Vec<Piece>> = tables.iter().map(|&(table, src)| taken(&name, on.standings(table, head, hour, generation)).map(|s| pieces_of(&s, src))).collect::<Result<_, _>>()?;
+    let standings: Vec<Vec<Piece>> = tables.iter().map(|&(table, _)| taken(&name, on.standings(table, head, hour, generation)).map(|s| pieces_of(&s))).collect::<Result<_, _>>()?;
     let sets: Vec<&[Piece]> = standings.iter().map(Vec::as_slice).collect();
     let pieces = joint(&sets);
     let mut all_gaps: Vec<dataset::log::Run> = Vec::new();
     let mut lit: Vec<(i32, i32)> = Vec::new();
+    let loads = on.reader().loads(on.line());
     for (first, last, kinds) in &pieces {
         match light_of(kinds, true) {
-            Some(dark) => match all_gaps.last_mut() {
-                Some(held) if held.last + 1 == *first && held.dark == dark => held.last = *last,
-                _ => all_gaps.push(dataset::log::Run { first: *first, last: *last, dark }),
-            },
+            Some(dark) => dataset::log::dark_run(&mut all_gaps, *first, *last, dark, &loads),
             None => lit.push((*first, *last)),
         }
     }

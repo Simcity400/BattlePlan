@@ -120,7 +120,7 @@ impl ModifierBook {
         self.features = None;
         self.refused = None;
         if !definitions.complete() {
-            self.refused = Some(format!("The game's modifier definitions are not known at this hour: {}", definitions.refusal(TableId::ModifierDefinitions)));
+            self.refused = Some(definitions.refused("Modifiers are"));
             return true;
         }
         if features.complete() {

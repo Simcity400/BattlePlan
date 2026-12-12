@@ -1,7 +1,7 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::hash::Hash;
 
-use scene_marks::{Color, Glass, GlassSource, Key, Node, Point, Rect, RectStyle, Role, Shadow};
+use scene_marks::{Color, Glass, GlassSource, Key, Node, Point, Rect, RectStyle, Role, Shadow, ShapedText};
 use scene_style::{FrameStyle, GlassSurface, GlassTier, RadiusRole, TypeRole};
 use widget_core::art::{self, art};
 use widget_core::ctx::{Ctx, baseline, mix};
@@ -16,7 +16,54 @@ pub fn install() {
     widget_core::frame::register(FrameImpl {
         layout,
         marks: marks_erased,
+        ring: key_ring,
+        tag: art_tag,
+        foot_word,
+        rail: scroll_rail,
     });
+}
+
+fn scroll_rail(key: Key, (track, thumb): (Rect, Rect), cx: &Ctx<'_>, out: &mut Out<()>) {
+    let f = &cx.styles.frame;
+    let radius = f32::midpoint(f.rail_width, 0.0);
+    let (rail, mark) = (cx.ink(f.rail_track), cx.ink(f.rail_mark));
+    out.b.rect(key.child("track"), track, &RectStyle::fill(rail).radius(radius));
+    out.b.rect(key.child("thumb"), thumb, &RectStyle::fill(mark).radius(radius));
+}
+
+fn foot_word(key: Key, at: Point, text: &ShapedText, cx: &Ctx<'_>, out: &mut Out<()>) {
+    out.b.text(key, at, text, cx.ink(cx.styles.frame.foot_ink));
+}
+
+fn art_tag(key: Key, rect: Rect, tag: &str, cx: &Ctx<'_>, out: &mut Out<()>) {
+    let st = &cx.styles.missing;
+    let text = cx.shape(tag, st.tag_font, None);
+    if text.width <= rect.width() + st.gap {
+        let x = (rect.x0 + f32::midpoint(rect.width(), -text.width)).round();
+        out.b.text(key, Point::new(x, baseline(rect.y0, rect.height(), &text)), &text, cx.ink(st.tag_ink));
+    }
+}
+
+fn key_ring(l: &FrameLayout, stop: widget_core::frame::KeyStop, at: Option<Rect>, cx: &Ctx<'_>, out: &mut Out<()>) {
+    use widget_core::frame::KeyStop;
+    let chip = cx.radius(RadiusRole::Chip);
+    let (rect, radius, inset) = match stop {
+        KeyStop::Panel => (Rect::new(0.0, 0.0, l.width, l.height), cx.radius(cx.styles.frame.panel_radius), true),
+        KeyStop::Control(FrameControl::Back) => match l.back {
+            Some(rect) => (rect, chip, false),
+            None => return,
+        },
+        KeyStop::Control(control) => match l.measure.iter().chain(&l.controls).find(|placed| placed.control == control) {
+            Some(placed) => (placed.rect, chip, false),
+            None => return,
+        },
+        KeyStop::Body(_) => match at {
+            Some(rect) => (rect, chip, false),
+            None => return,
+        },
+    };
+    let paint = scene_controls::paint::Paint { c: &cx.styles.chrome, tokens: cx.tokens, scale: 1.0, opacity: 1.0 };
+    scene_controls::paint::ring(&mut out.b, &paint, Key::of(("frame", "key focus")), rect, radius, inset);
 }
 
 fn marks_erased(content: &FrameContent, l: &FrameLayout, hover: Option<FrameControl>, lit: bool, reduced: bool, cx: &Ctx<'_>, out: &mut Out<()>) {
@@ -63,11 +110,17 @@ fn country_art_size(c: &CountryChip, form: Form, cx: &Ctx<'_>) -> Option<(f32, f
 
 fn mark_size(mark: Mark, f: &FrameStyle) -> f32 {
     match mark {
-        Mark::Dot | Mark::Ring => f.live_dot_size,
-        Mark::Clock => f.time_icon_size,
+        Mark::Dot => f.live_dot_size,
+        Mark::Glyph(_) => f.time_icon_size,
+        Mark::LiveClock => f.time_icon_size + f32::midpoint(f.time_gap, 0.0) + f.live_dot_size,
         Mark::Spinner => f.spinner_size,
         Mark::None => 0.0,
     }
+}
+
+fn mark_slot(t: &TimeChip, busy: bool, form: Form, f: &FrameStyle) -> f32 {
+    let rest = mark_size(t.mark_in(false, form), f);
+    if busy && rest > 0.0 { rest } else { mark_size(t.mark_in(busy, form), f) }
 }
 
 struct Measure<'a, 'b> {
@@ -110,10 +163,6 @@ impl Measure<'_, '_> {
         (self.measure_chrome() + self.w(label, chip_slot.font)).ceil()
     }
 
-    fn measure_icon(&self) -> f32 {
-        (self.measure_chrome() + scene_controls::chip::widget(self.cx.tokens, &self.cx.styles.frame).glyph).ceil()
-    }
-
     fn time_label(&self, t: &TimeChip, label: &str, form: Form) -> f32 {
         let f = &self.cx.styles.frame;
         match time_date(t, form) {
@@ -131,7 +180,7 @@ impl Measure<'_, '_> {
                 return chip_slot.height;
             }
             let mut parts: Vec<f32> = Vec::new();
-            let ms = mark_size(t.mark_in(busy, form), f);
+            let ms = mark_slot(t, busy, form, f);
             if ms > 0.0 {
                 parts.push(ms);
             }
@@ -142,7 +191,7 @@ impl Measure<'_, '_> {
             return (f.time_gap + parts.iter().sum::<f32>() + gaps + f.time_gap).ceil();
         }
         let mut parts: Vec<f32> = Vec::new();
-        let ms = mark_size(t.mark_in(busy, form), f);
+        let ms = mark_slot(t, busy, form, f);
         if ms > 0.0 {
             parts.push(ms);
         }
@@ -162,10 +211,9 @@ enum DropStage {
     NoSummary,
     Compact,
     Tight,
-    MeasureIcon,
+    MeasureFolded,
     ViewIcon,
     Icons,
-    MeasureFolded,
     ViewFolded,
 }
 
@@ -180,28 +228,39 @@ struct Stage {
 }
 
 pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx: &Ctx<'_>) -> FrameLayout {
-    if let Some(shown) = content.exported {
+    if let Some(shown) = content.exported.or(content.pane.then_some(Exported { title: true, country: false })) {
         return exported_layout(content, shown, width, height, cx);
     }
-    let expand = expand_of(content).is_some();
-    if width < cx.styles.frame.fold_time_width && (content.time.is_some() || expand) {
-        let timed = content.time.is_some();
-        let folded = FrameContent { time: None, expand: None, ..content.clone() };
-        let mut l = laid(&folded, width, height, show_summary, cx);
-        let whole = cx.text.width(&shown_title(content), &cx.ty(cx.styles.frame.title_font));
-        if folded.icon.is_some() && l.title.as_ref().is_some_and(|(_, t)| t.width + cx.styles.frame.fit_slack < whole) {
-            l = laid(&FrameContent { icon: None, ..folded }, width, height, show_summary, cx);
+    let f = &cx.styles.frame;
+    let whole = cx.text.width(&shown_title(content), &cx.ty(f.title_font));
+    let cut = |l: &FrameLayout| l.title.as_ref().is_some_and(|(_, t)| t.width + f.fit_slack < whole);
+    let timed = content.time.is_some() || expand_of(content).is_some();
+    let narrow = width < f.fold_time_width && timed;
+    let steps = [
+        (!narrow).then(|| content.clone()),
+        timed.then(|| FrameContent { time: None, expand: None, ..content.clone() }),
+        content.icon.is_some().then(|| FrameContent { time: None, expand: None, icon: None, ..content.clone() }),
+        content.country.is_some().then(|| FrameContent { time: None, expand: None, icon: None, country: None, ..content.clone() }),
+    ];
+    let mut tried = steps.into_iter().flatten().map(|shown| (laid(&shown, width, height, show_summary, cx), shown)).peekable();
+    let (mut l, shown) = loop {
+        let step = tried.next().expect("the header always lays out its own content");
+        if !cut(&step.0) || tried.peek().is_none() {
+            break step;
         }
-        if timed {
-            l.folded.push(FrameControl::Time);
-            l.stage = TIME_FOLDED;
-        }
-        if expand {
-            l.folded.push(FrameControl::Expand);
-        }
-        return l;
+    };
+    if shown.time.is_none() && content.time.is_some() {
+        l.folded.push(FrameControl::Time);
+        l.stage = TIME_FOLDED;
     }
-    laid(content, width, height, show_summary, cx)
+    if shown.expand.is_none() && expand_of(content).is_some() {
+        l.folded.push(FrameControl::Expand);
+    }
+    if shown.country.is_none() && content.country.is_some() {
+        l.folded.push(FrameControl::Country);
+        l.stage = COUNTRY_FOLDED;
+    }
+    l
 }
 
 fn expand_of(content: &FrameContent) -> Option<widget_core::Expand> {
@@ -209,6 +268,7 @@ fn expand_of(content: &FrameContent) -> Option<widget_core::Expand> {
 }
 
 pub const TIME_FOLDED: u8 = DropStage::ViewFolded as u8 + 1;
+pub const COUNTRY_FOLDED: u8 = TIME_FOLDED + 1;
 
 fn laid(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx: &Ctx<'_>) -> FrameLayout {
     let f = &cx.styles.frame;
@@ -242,8 +302,7 @@ fn laid(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx:
         let summary = if s.summary && has_summary { gap + summary_w } else { 0.0 };
         let measure = match (content.measure.as_deref(), s.measure) {
             (Some(label), Some(Form::Full)) if drilled => (m.measure_chrome() + f.drilled_measure_width.min(m.w(label, chip_slot.font))).ceil() + gap,
-            (Some(label), Some(Form::Full)) => m.measure(label) + gap,
-            (Some(_), Some(Form::Compact | Form::Icon)) => m.measure_icon() + gap,
+            (Some(label), Some(_)) => m.measure(label) + gap,
             _ => 0.0,
         };
         let view = s.view.map_or(0.0, view_w);
@@ -256,11 +315,10 @@ fn laid(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx:
     let no_summary = Stage { kind: DropStage::NoSummary, summary: false, time: live_time, ..full };
     let compact = Stage { kind: DropStage::Compact, country: Form::Compact, ..no_summary };
     let tight = Stage { kind: DropStage::Tight, time: Form::Compact, ..compact };
-    let measure_icon = Stage { kind: DropStage::MeasureIcon, measure: Some(Form::Icon), ..tight };
-    let view_icon = Stage { kind: DropStage::ViewIcon, view: Some(Form::Icon), ..measure_icon };
+    let measure_folded = Stage { kind: DropStage::MeasureFolded, measure: None, ..tight };
+    let view_icon = Stage { kind: DropStage::ViewIcon, view: Some(Form::Icon), ..measure_folded };
     let icons = Stage { kind: DropStage::Icons, country: Form::Icon, time: Form::Icon, ..view_icon };
-    let measure_folded = Stage { kind: DropStage::MeasureFolded, measure: None, ..icons };
-    let view_folded = Stage { kind: DropStage::ViewFolded, view: None, ..measure_folded };
+    let view_folded = Stage { kind: DropStage::ViewFolded, view: None, ..icons };
     let floor = if width < f.compact_width {
         DropStage::Icons
     } else if drilled && width < f.drilled_flag_width {
@@ -268,7 +326,7 @@ fn laid(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx:
     } else {
         DropStage::Full
     };
-    let st = [full, no_summary, compact, tight, measure_icon, view_icon, icons, measure_folded, view_folded]
+    let st = [full, no_summary, compact, tight, measure_folded, view_icon, icons, view_folded]
         .into_iter()
         .filter(|s| s.kind >= floor && (s.kind != DropStage::NoSummary || has_summary))
         .find(fits)
@@ -328,23 +386,16 @@ fn laid(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx:
     let room = (controls_left - left).max(0.0);
     let measure_room = content.measure.as_deref().zip(st.measure).map(|(label, form)| match form {
         Form::Full if drilled && title_w + header_gap + m.measure(label) > room => (m.measure_chrome() + f.drilled_measure_width.min(m.w(label, chip_slot.font))).ceil(),
-        Form::Full => m.measure(label),
-        Form::Compact | Form::Icon => m.measure_icon(),
+        _ => m.measure(label),
     });
     let title_room = measure_room.map_or(room, |w| (room - w - header_gap).max(0.0));
     let title = cx.shape(&shown, f.title_font, Some(title_room));
     let mut cursor = left + title.width;
-    let measure = content.measure.as_deref().zip(measure_room).zip(st.measure).map(|((label, w), form)| {
+    let measure = content.measure.as_deref().zip(measure_room).zip(st.measure).map(|((label, w), _)| {
         let rect = Rect::from_size(cursor + header_gap, (header.centre().y - f32::midpoint(chip_slot.height, 0.0)).round(), w, chip_slot.height).round();
         cursor = rect.x1;
-        let look = match form {
-            Form::Full => Look::Chip { text: Some(cx.shape(label, chip_slot.font, Some((w - m.measure_chrome()).max(0.0) + f.fit_slack))), flag: None, chevron: true, mark: None, glyph: None, date: None },
-            Form::Compact | Form::Icon => {
-                let glyph = Rect::from_size(rect.x0 + f.measure_pad_x, (rect.centre().y - f32::midpoint(chip_slot.glyph, 0.0)).round(), chip_slot.glyph, chip_slot.glyph);
-                Look::Chip { text: None, flag: None, chevron: true, mark: None, glyph: Some((glyph, Icon::Sliders)), date: None }
-            }
-        };
-        Placed { control: FrameControl::Measure, rect, hit: hit_of(rect, f.hit_target, f.header_height), look, name: format!("{}: measure, {label}", content.title) }
+        let look = Look::Chip { text: Some(cx.shape(label, chip_slot.font, Some((w - m.measure_chrome()).max(0.0) + f.fit_slack))), flag: None, chevron: true, mark: None, glyph: None, date: None };
+        Placed { control: FrameControl::Measure, rect, hit: hit_of(rect, f.hit_target, f.header_height), look, name: format!("{}: measure, {label}", content.title), label: None }
     });
     let folded: Vec<FrameControl> = [(content.measure.is_some() && st.measure.is_none(), FrameControl::Measure), (content.views.as_ref().is_some_and(|v| v.choices.len() > 1) && st.view.is_none(), FrameControl::ViewMenu)]
         .into_iter()
@@ -401,7 +452,7 @@ fn exported_layout(content: &FrameContent, shown: Exported, width: f32, height: 
         let rect = Rect::new((right - w).round(), (mid - f32::midpoint(chip_slot.height, 0.0)).round(), right, (mid + f32::midpoint(chip_slot.height, 0.0)).round());
         let flag = flag.map(|(fw, fh)| Rect::from_size(rect.x0, (rect.centre().y - f32::midpoint(fh, 0.0)).round(), fw, fh));
         right = rect.x0 - f.title_gap;
-        out.controls.push(Placed { control: FrameControl::Country, rect, hit: rect, name: c.label.clone(), look: Look::Chip { text: Some(text), flag, chevron: false, mark: None, glyph: None, date: None } });
+        out.controls.push(Placed { control: FrameControl::Country, rect, hit: rect, name: c.label.clone(), look: Look::Chip { text: Some(text), flag, chevron: false, mark: None, glyph: None, date: None }, label: Some(c.label.clone()) });
     }
     if shown.title {
         let t = cx.shape(&shown_title(content), f.title_font, Some((right - left).max(0.0)));
@@ -432,24 +483,26 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
             } else {
                 (Some(cx.shape(&current, chip_slot.font, None)), None)
             };
-            Placed { control, rect, hit, name: format!("{}: {current}", v.label), look: Look::Chip { text, flag: None, chevron: true, mark: None, glyph, date: None } }
+            let label = text.as_ref().map(|_| current.clone());
+            Placed { control, rect, hit, name: format!("{}: {current}", v.label), look: Look::Chip { text, flag: None, chevron: true, mark: None, glyph, date: None }, label }
         }
         FrameControl::Country => {
             let c = content.country.as_ref().expect("country chip");
             let compact = st.country != Form::Full;
             let flag = country_art_size(c, st.country, cx).map(|(w, h)| centred_box(rect.x0 + f.country_pad_left, w, h));
             let glyph = (st.country == Form::Icon && flag.is_none()).then(|| (centred_box(rect.x0 + f.country_pad_left, chip_slot.glyph, chip_slot.glyph), Icon::Flag));
-            let text = match (compact && (flag.is_some() || glyph.is_some()), c.count) {
-                (false, _) => Some(cx.shape(&c.label, chip_slot.font, None)),
-                (true, Some(n)) => Some(cx.shape(&n.to_string(), chip_slot.font, None)),
+            let label = match (compact && (flag.is_some() || glyph.is_some()), c.count) {
+                (false, _) => Some(c.label.clone()),
+                (true, Some(n)) => Some(n.to_string()),
                 (true, None) => None,
             };
-            Placed { control, rect, hit, name: format!("{title}: choose countries"), look: Look::Chip { text, flag, chevron: true, mark: None, glyph, date: None } }
+            let text = label.as_deref().map(|label| cx.shape(label, chip_slot.font, None));
+            Placed { control, rect, hit, name: format!("{title}: choose countries"), look: Look::Chip { text, flag, chevron: true, mark: None, glyph, date: None }, label }
         }
         FrameControl::Time => {
             let t = content.time.expect("time chip");
             let label = time_text(&t, content.window.as_deref(), st.time);
-            let size = mark_size(t.mark_in(content.busy, st.time), f);
+            let size = mark_slot(&t, content.busy, st.time, f);
             let is_static = t.is_static();
             let mark = (size > 0.0).then(|| {
                 let x = if is_static && label.is_empty() {
@@ -459,17 +512,18 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
                 } else {
                     rect.x0 + f.time_pad_left
                 };
-                centred_box(x, size, size)
+                let tall = if t.mark_in(content.busy, st.time) == Mark::LiveClock { f.time_icon_size } else { size };
+                centred_box(x, size, tall)
             });
             let dated = time_date(&t, st.time);
             let text = (!label.is_empty()).then(|| cx.shape(dated.as_ref().map_or(label.as_str(), |(lead, _)| lead.as_str()), f.time_font, None));
             let date = dated.map(|(_, hour)| states::slotted_date(hour, true, f.time_font, cx, None));
             let name = if content.busy { format!("{title}: time, {}, {}", t.label(), READING.to_lowercase()) } else { format!("{title}: time, {}", t.label()) };
-            Placed { control, rect, hit, name, look: Look::Chip { text, flag: None, chevron: !is_static, mark, glyph: None, date } }
+            Placed { control, rect, hit, name, look: Look::Chip { text, flag: None, chevron: !is_static, mark, glyph: None, date }, label: None }
         }
-        FrameControl::Menu => Placed { control, rect, hit, name: format!("Configure {title}"), look: Look::Menu },
-        FrameControl::Expand => Placed { control, rect, hit, name: format!("{} {title}", expand_of(content).map_or(widget_core::frame::EXPAND, widget_core::Expand::label)), look: Look::Menu },
-        FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Measure | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total | FrameControl::Scope => Placed { control, rect, hit, name: title.clone(), look: Look::Menu },
+        FrameControl::Menu => Placed { control, rect, hit, name: format!("Configure {title}"), look: Look::Menu, label: None },
+        FrameControl::Expand => Placed { control, rect, hit, name: format!("{} {title}", expand_of(content).map_or(widget_core::frame::EXPAND, widget_core::Expand::label)), look: Look::Menu, label: None },
+        FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Measure | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total | FrameControl::Scope => Placed { control, rect, hit, name: title.clone(), look: Look::Menu, label: None },
     }
 }
 
@@ -486,7 +540,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
     let full = cx.tokens.glass(GlassTier::Full, GlassSurface::Panel);
     let flat = cx.tokens.glass(GlassTier::Flat, GlassSurface::Panel);
     let radius = cx.radius(f.panel_radius);
-    for (i, layer) in full.shadow.iter().enumerate() {
+    for (i, layer) in full.shadow.iter().enumerate().filter(|_| !content.pane) {
         out.b.shadow(
             Key::of(("frame", "shadow", i)),
             panel,
@@ -494,24 +548,26 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             &Shadow { dx: layer.x, dy: layer.y, blur: layer.blur, spread: layer.spread, color: layer.colour.into() },
         );
     }
-    out.b.glass(
-        Key::of(("frame", "glass")),
-        panel,
-        radius,
-        &Glass {
-            tint: cx.tokens.colour(f.panel_tint).into(),
-            flat_tint: flat.tint.into(),
-            highlight: cx.ink(f.panel_highlight),
-            edge: cx.ink(f.panel_edge),
-            edge_width: full.edge_width,
-            blur: cx.styles.frame.panel_blur,
-            source: GlassSource::Backdrop,
-        },
-    );
+    if !content.pane {
+        out.b.glass(
+            Key::of(("frame", "glass")),
+            panel,
+            radius,
+            &Glass {
+                tint: cx.tokens.colour(f.panel_tint).into(),
+                flat_tint: flat.tint.into(),
+                highlight: cx.ink(f.panel_highlight),
+                edge: cx.ink(f.panel_edge),
+                edge_width: full.edge_width,
+                blur: cx.styles.frame.panel_blur,
+                source: GlassSource::Backdrop,
+            },
+        );
+    }
     let root = Key::of(("frame", "region"));
     out.b.node(Node::new(root, Role::Region, panel).name(content.title.clone()));
     out.set_root(root);
-    let bare = content.exported.is_some();
+    let bare = content.exported.is_some() || content.pane;
     if f.show_header_rule && content.exported.is_none_or(|e| e.title || e.country) {
         out.b.rect(Key::of(("frame", "header", "rule")), Rect::new(0.0, f.header_height - cx.hairline(), l.width, f.header_height), &RectStyle::fill(cx.ink(f.header_rule)));
     }
@@ -595,9 +651,10 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             Look::Chip { text, flag, chevron, mark, glyph, date } => {
                 let is_static_time = p.control == FrameControl::Time && content.time.is_some_and(TimeChip::is_static);
                 let held = p.control == FrameControl::Time && content.time.is_some_and(|t| matches!(t.unwrapped(), TimeChip::Held { .. }));
-                if !is_static_time && !bare {
+                let lifted = hovered || held;
+                if !is_static_time && !bare && scene_controls::chip::plated(&chip_slot, lifted) {
                     let pill_radius = chip_slot.radius.min(f32::midpoint(p.rect.height(), 0.0));
-                    chip(out, key, p.rect, pill_radius, hovered || held, cx);
+                    chip(out, key, p.rect, pill_radius, lifted, cx);
                 }
                 let (pad_left, part_gap, chevron_gap) = match p.control {
                     FrameControl::Country if bare => (0.0, f.country_gap, 0.0),
@@ -617,20 +674,32 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 {
                     if let Some(icon) = Icon::from_handle(&a.handle) {
                         icons::draw(out, key.child("icon"), *r, icon, cx.ink(f.time_mark));
-                    } else {
+                    } else if text.is_some() {
                         art::flag(out, key.child("flag"), *r, a, cx);
+                    } else {
+                        art::flag_alone(out, key.child("flag"), *r, a, cx);
                     }
                     x = r.x1 + if text.is_some() { part_gap } else { chevron_gap };
                 }
                 if let Some((r, icon)) = glyph {
-                    let ink = if p.control == FrameControl::ViewMenu { f.view_menu_ink } else { f.time_mark };
+                    let ink = if p.control == FrameControl::ViewMenu { scene_controls::chip::label_ink(&chip_slot, lifted, held) } else { f.time_mark };
                     icons::draw(out, key.child("glyph"), *r, *icon, cx.ink(ink));
                     x = r.x1 + if text.is_some() { part_gap } else { chevron_gap };
                 }
                 if let Some(r) = mark {
-                    let form = if l.width < f.compact_width { Form::Icon } else { Form::Full };
-                    match content.time.map(|t| t.mark_in(content.busy, form)) {
-                        Some(Mark::Dot) => {
+                    let form = if text.is_none() { Form::Icon } else { Form::Full };
+                    let mark = content.time.map(|t| t.mark_in(content.busy, form));
+                    if mark == Some(Mark::LiveClock) {
+                        icons::draw(out, key.child("mark"), Rect::from_size(r.x0, r.y0, f.time_icon_size, f.time_icon_size), Icon::Clock, cx.ink(f.time_mark));
+                    }
+                    let dot = match mark {
+                        Some(Mark::LiveClock) => Some(Rect::from_size(r.x1 - f.live_dot_size, (r.centre().y - f32::midpoint(f.live_dot_size, 0.0)).round(), f.live_dot_size, f.live_dot_size)),
+                        Some(Mark::Dot) => Some(*r),
+                        _ => None,
+                    };
+                    match mark {
+                        Some(Mark::Dot | Mark::LiveClock) => {
+                            let r = &dot.expect("a live mark has its dot");
                             let dot_ink = cx.ink(if hovered && !is_static_time { f.live_hover_mark } else { f.live_mark });
                             if f.show_live_pulse && content.time.is_some_and(|t| matches!(t.unwrapped(), TimeChip::Live { playing: true })) {
                                 let halo = r.inset(-f.live_pulse_inset);
@@ -647,19 +716,12 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                             }
                             out.b.rect(key.child("dot"), *r, &RectStyle::fill(dot_ink).radius(r.width()));
                         }
-                        Some(Mark::Ring) => {
-                            out.b.rect(
-                                key.child("ring"),
-                                *r,
-                                &RectStyle::fill(Color::TRANSPARENT).radius(r.width()).stroke(f.pinned_dot_stroke, cx.ink(f.time_mark)),
-                            );
-                        }
-                        Some(Mark::Clock) => {
-                            icons::draw(out, key.child("clock"), *r, Icon::Clock, cx.ink(f.time_mark));
+                        Some(Mark::Glyph(icon)) => {
+                            icons::draw(out, key.child("mark"), *r, icon, cx.ink(f.time_mark));
                         }
                         Some(Mark::Spinner) => {
                             let c = r.centre();
-                            let outer = f32::midpoint(r.width(), 0.0);
+                            let outer = f32::midpoint(f.spinner_size, 0.0);
                             let turn = if reduced { 0.0 } else { widget_core::pose::seconds(f.spinner_turn_ms) };
                             out.b.turning_arc(key.child("spinner"), c, (outer - f.spinner_stroke, outer), PI + FRAC_PI_2, turn, cx.ink(f.spinner_mark));
                         }
@@ -669,9 +731,8 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 }
                 if let Some(t) = text {
                     let ink = match p.control {
-                        FrameControl::ViewMenu => f.view_menu_ink,
                         FrameControl::Time if is_static_time => f.summary_ink,
-                        _ => scene_controls::chip::label_ink(&chip_slot, held),
+                        _ => scene_controls::chip::label_ink(&chip_slot, lifted, held),
                     };
                     out.b.text(key.child("text"), Point::new(x.round(), baseline(p.rect.y0, p.rect.height(), t)), t, cx.ink(ink));
                     x += t.width;
@@ -698,6 +759,10 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                     _ => Icon::Settings,
                 };
                 icons::draw(out, key, p.rect.centred(f.icon_size, f.icon_size), glyph, cx.ink(ink));
+                if p.control == FrameControl::Expand && content.expand_note.is_some() {
+                    let dot = Rect::new(p.rect.x1 - f.live_dot_size, p.rect.y0, p.rect.x1, p.rect.y0 + f.live_dot_size);
+                    out.b.rect(key.child("cue"), dot, &RectStyle::fill(cx.ink(f.live_mark)).radius(dot.width()));
+                }
             }
         }
         let is_static_time = p.control == FrameControl::Time && content.time.is_some_and(TimeChip::is_static);
@@ -707,7 +772,10 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             out.hit_frame(p.control, p.hit);
             let mut node = Node::new(node_of(p.control), Role::Button, p.rect).name(p.name.clone());
             if let (FrameControl::Country, Some(c)) = (p.control, &content.country) {
-                node = node.value(c.label.clone(), c.label.clone());
+                node = node.value(c.label.clone(), c.spoken());
+            }
+            if let Some(label) = &p.label {
+                node = node.label(label.clone());
             }
             out.node(node);
         }

@@ -5,6 +5,8 @@ use eframe::egui;
 use std::sync::{Arc, Weak};
 use viewer_native_gui::native_gui::pointer::Input;
 use viewer_combat::picker::{self, Control, ModeButton, Open, Toggles};
+use viewer_combat::focus::Held;
+use viewer_combat::stack::{Pane, Stack};
 use viewer_map_modes::map_mode::{MapMode, Stock};
 
 pub const DEFAULT_SLOTS: [Stock; 11] = [
@@ -43,6 +45,7 @@ struct PickerCacheKey {
     mode: String,
     toggles: Toggles,
     extent: [u32; 2],
+    text: u32,
     hovers: bool,
     four: bool,
     open: Open,
@@ -51,6 +54,7 @@ struct PickerCacheKey {
     slide: i32,
     ping: Option<bool>,
     shortcuts: Vec<(usize, Option<String>)>,
+    stack: Stack,
 }
 
 struct PickerCache {
@@ -73,6 +77,8 @@ pub struct PickerState {
     pub minimap: super::minimap::MinimapState,
     pub find: super::find_view::FindState,
     pub shortcuts: Vec<(usize, Option<String>)>,
+    pub stack: Stack,
+    pub hints: Vec<(String, String)>,
 }
 
 impl Default for PickerState {
@@ -92,6 +98,8 @@ impl Default for PickerState {
             cached: None,
             minimap: Default::default(),
             find: Default::default(),
+            stack: Stack::default(),
+            hints: Vec::new(),
         }
     }
 }
@@ -99,6 +107,43 @@ impl Default for PickerState {
 impl PickerState {
     pub fn holding(&self) -> bool {
         self.picker.holding() || self.minimap.holding() || self.find.view.holding()
+    }
+
+    pub fn mode_names(&self) -> (Vec<String>, Vec<(String, String)>) {
+        self.labels.as_ref().map_or_else(Default::default, |labels| {
+            (labels.slots.iter().map(|button| button.name.clone()).collect(), labels.modes.iter().map(|button| (button.token.clone(), button.name.clone())).collect())
+        })
+    }
+
+    pub fn held(&self, control: &Control, selected: &str, toggles: Toggles, dimmed: bool) -> Option<Held> {
+        let dimmed_only = || dimmed.then(|| Held::Unavailable(String::new()));
+        let labels = self.labels.as_ref();
+        let button = match control {
+            Control::Slot(slot) => labels.and_then(|labels| labels.slots.get(*slot)),
+            Control::Entry(token) => labels.and_then(|labels| labels.modes.iter().find(|button| button.token == *token)),
+            Control::Toggle(name) => {
+                return Some(match toggles.get(name) {
+                    Some(on) if !dimmed => Held::Toggled(on),
+                    _ => Held::Unavailable(String::new()),
+                });
+            }
+            _ => return dimmed_only(),
+        };
+        let Some(button) = button else { return dimmed_only() };
+        Some(match &button.unavailable {
+            Some(why) => Held::Unavailable(why.clone()),
+            None if dimmed => Held::Unavailable(String::new()),
+            None => Held::Selected(button.token == selected),
+        })
+    }
+
+    pub fn mode_line(&self, token: &str) -> Option<String> {
+        let labels = self.labels.as_ref()?;
+        let button = labels.modes.iter().chain(&labels.slots).find(|button| button.token == token)?;
+        Some(match button.unavailable.as_ref().or(button.hint.as_ref()) {
+            Some(why) => format!("Map mode: {}. {why}", button.name),
+            None => format!("Map mode: {}", button.name),
+        })
     }
 
     pub fn pointing(&self) -> bool {
@@ -115,6 +160,7 @@ impl PickerState {
         mode: &MapMode,
         toggles: Toggles,
         extent: [f32; 2],
+        text: viewer_combat::TextScale,
         hovers: bool,
         time: f32,
         advance: bool,
@@ -128,7 +174,13 @@ impl PickerState {
         {
             self.labels = Some(PickerLabels::new(document, &self.slots, four));
         }
+        if let Some(labels) = self.labels.as_mut() {
+            for button in labels.slots.iter_mut().chain(labels.modes.iter_mut()) {
+                button.hint = self.hints.iter().find(|(token, _)| *token == button.token).map(|(_, hint)| hint.clone());
+            }
+        }
         let selected = mode.token();
+        let find: Vec<[f32; 4]> = self.find.rect.filter(|_| self.find.open).into_iter().collect();
         let labels = self.labels.as_ref().unwrap();
         let state = picker::State {
             four_buttons: four,
@@ -143,6 +195,8 @@ impl PickerState {
             all_tooltip: &labels.all_tooltip,
             default_tooltip: &labels.default_tooltip,
             shortcuts: &self.shortcuts,
+            over_root: find.as_slice(),
+            over_modes: if self.stack.above(Pane::Find, Some(Pane::Modes)) { find.as_slice() } else { &[] },
         };
         let fingerprint = {
             use std::hash::{Hash, Hasher};
@@ -153,6 +207,7 @@ impl PickerState {
             self.open.hash(&mut hasher);
             toggles.hash(&mut hasher);
             self.shortcuts.hash(&mut hasher);
+            self.hints.hash(&mut hasher);
             hasher.finish()
         };
         self.picker
@@ -161,6 +216,7 @@ impl PickerState {
                 &state,
                 fingerprint,
                 extent,
+                text,
                 hovers,
                 time,
                 advance,
@@ -189,17 +245,20 @@ pub(crate) fn dump(
     document: &Document,
     options: &crate::Options,
 ) -> Result<picker::PickerDrawn, String> {
-    PickerState::default().draw(
+    let mut drawn = PickerState::default().draw(
         document,
         &options.map_mode,
         dump_toggles(document, options),
         viewer_gpu::ui_scale::extent(options.size, options.ui_scale.unwrap_or(1.0)),
+        viewer_combat::TextScale::default(),
         false,
         options.presentation_time,
         true,
         None,
         four_buttons(document),
-    )
+    )?;
+    drawn.stack(&[Pane::Modes]);
+    Ok(drawn)
 }
 
 struct PickerLabels {
@@ -250,6 +309,29 @@ fn localised(document: &Document, key: &str) -> String {
         .unwrap_or_else(|_| key.to_owned())
 }
 
+pub const RESOURCES_HIDDEN: &str = "Zoom in to see resources";
+pub const NO_RAIDS: &str = "No raids are under way";
+pub const RAIDS_FAR: &str = "Zoom in to see raids";
+pub const RAIDS_NEAR: &str = "Zoom out to see raids";
+
+pub fn quiet_hint(mode: &MapMode, quiet: map_display_data::landscape::Quiet, country: &str) -> (String, String) {
+    let words = match quiet {
+        map_display_data::landscape::Quiet::Occupies { .. } => format!("{country} occupies no states"),
+        map_display_data::landscape::Quiet::Networks { .. } => format!("{country} has no intelligence networks"),
+    };
+    (mode.token(), words)
+}
+
+pub fn zoom_hints(document: &Document, camera: Option<viewer_gpu::camera::Placement>) -> Vec<(String, String)> {
+    let resources = MapMode::Stock(Stock::Resources);
+    let hidden = camera.filter(|camera| camera.pose == viewer_gpu::camera::Pose::Map).is_some_and(|camera| {
+        document.resource_icons.as_ref().is_ok_and(|icons| {
+            viewer_map_icons::resource_icons::shown(&viewer_map_modes::map_mode::visibility::of(&resources), camera.height, &icons.defines).is_none()
+        })
+    });
+    if hidden { vec![(resources.token(), RESOURCES_HIDDEN.to_owned())] } else { Vec::new() }
+}
+
 pub fn mode_button(document: &Document, mode: &MapMode) -> ModeButton {
     match mode {
         MapMode::Stock(stock) => ModeButton {
@@ -260,6 +342,7 @@ pub fn mode_button(document: &Document, mode: &MapMode) -> ModeButton {
             name: localised(document, &format!("{}_NAME", stock.key())),
             tooltip: localised(document, stock.key()),
             description: localised(document, &format!("{}_DESCRIPTION", stock.key())),
+            hint: None,
         },
         MapMode::Scripted(name) => {
             let key = format!("MAPMODE_{}", name.to_ascii_uppercase());
@@ -271,6 +354,7 @@ pub fn mode_button(document: &Document, mode: &MapMode) -> ModeButton {
                 name: localised(document, &format!("{key}_NAME")),
                 tooltip: localised(document, &format!("{name}_tooltip")),
                 description: localised(document, &format!("{name}_tooltip_delayed")),
+                hint: None,
             }
         }
     }
@@ -363,6 +447,17 @@ pub fn mode_hover(
         },
         MapMode::Scripted(name) => ModeHover::Scripted(name.clone()),
     }
+}
+
+pub fn mode_hover_tables(mode: &MapMode) -> &'static [replay_data::rows::TableId] {
+    if matches!(
+        mode,
+        MapMode::Stock(Stock::Factions | Stock::Players | Stock::Raids | Stock::Terrain)
+    ) {
+        return &[];
+    }
+    let sample = mode_hover(mode, false, [0, 0], || Ok(0));
+    viewer_counter_products::map::province_tooltips::tables_for(&sample)
 }
 
 pub fn picks_region(kind: Option<content_reader_map::map::ProvinceKind>, region: Option<u32>) -> bool {
@@ -671,6 +766,25 @@ impl Viewer {
         };
         let four = self.head_rows.four_buttons(super::head_rows::head(super::live_of(&self.playhead_map)), document);
         self.refresh_find_view(document);
+        self.settle_stack();
+        self.picker.hints = zoom_hints(document, self.camera);
+        let shown = self.hour_on_screen(document).1;
+        self.picker.hints.extend(self.live_map().and_then(|side| side.quiet_on_screen()).filter(|(mode, _, _, hour)| *mode == self.map_mode && *hour == shown).map(|(mode, quiet, country, _)| quiet_hint(mode, *quiet, country)));
+        let raids = MapMode::Stock(Stock::Raids);
+        if self.map_mode == raids
+            && let Some((icons, _)) = self.live_map().and_then(|side| side.raids_on_screen()).filter(|(_, hour)| *hour == shown)
+        {
+            let height = self.last_view.as_ref().filter(|view| view.camera.pose == viewer_gpu::camera::Pose::Map).map(|view| view.camera.height);
+            let span = viewer_raids::map::raids::windows::reach(&document.map_defines, Some(viewer_foundation::mode_visibility::RaidReach::RaidMode));
+            let words = if icons.none_under_way() {
+                Some(NO_RAIDS)
+            } else if !icons.icons.is_empty() && let (Some(height), Some(span)) = (height, span) && !span.contains(&height) {
+                Some(if height > *span.end() { RAIDS_FAR } else { RAIDS_NEAR })
+            } else {
+                None
+            };
+            self.picker.hints.extend(words.map(|words| (raids.token(), words.to_owned())));
+        }
         self.picker.shortcuts = (0..DEFAULT_SLOTS.len()).filter_map(|slot| self.keys.given(&crate::keys::slot_id(slot)).map(|chords| (slot, chords.first().map(|chord| chord.game.clone())))).collect();
         let idle_input = input.as_ref().is_none_or(|input| {
             input.place.is_none() && input.buttons.is_empty() && !input.held
@@ -679,6 +793,7 @@ impl Viewer {
             && !self.picker.find.open
             && !self.picker.holding()
             && !self.picker.pointing()
+            && !self.picker.picker.animating()
             && !self.options.window_dump;
         let cache_key = cacheable.then(|| {
             let slide = document
@@ -690,6 +805,7 @@ impl Viewer {
                 mode: self.map_mode.token(),
                 toggles,
                 extent: [extent[0].to_bits(), extent[1].to_bits()],
+                text: self.text_scale.0.to_bits(),
                 hovers,
                 four,
                 open: self.picker.open,
@@ -698,6 +814,7 @@ impl Viewer {
                 slide,
                 ping: self.picker.minimap.ping,
                 shortcuts: self.picker.shortcuts.clone(),
+                stack: self.picker.stack.clone(),
             }
         });
         if let Some(key) = &cache_key
@@ -712,6 +829,7 @@ impl Viewer {
             &self.map_mode,
             toggles,
             extent,
+            self.text_scale,
             hovers,
             time,
             advance,
@@ -720,6 +838,7 @@ impl Viewer {
         );
         Some(drawn.map(|mut drawn| {
             self.draw_map_windows(document, extent, hovers, time, advance, input, &mut drawn);
+            drawn.stack(self.picker.stack.order());
             if let Some(key) = cache_key {
                 self.picker.cached = Some(PickerCache { key, drawn: drawn.clone() });
             } else {
@@ -727,6 +846,15 @@ impl Viewer {
             }
             drawn
         }))
+    }
+
+    pub(crate) fn settle_stack(&mut self) {
+        let open = [
+            (Pane::Window, self.combat_painted.any(|_| true)),
+            (Pane::Modes, !self.picker.hidden && self.picker.open != Open::None),
+            (Pane::Find, !self.picker.hidden && self.picker.find.open),
+        ];
+        self.picker.stack.settle(|pane| open.iter().any(|(held, open)| *held == pane && *open));
     }
 
     pub(crate) fn picker_click(&mut self, document: &Document, control: &Control, secondary: bool) {
@@ -824,20 +952,20 @@ impl Viewer {
 
     pub(crate) fn picker_keys(
         &mut self,
-        ui: &egui::Ui,
+        ctx: &egui::Context,
         document: &Document,
         extent: [f32; 2],
         filter: &super::CameraKeyFilter,
     ) {
         if !self.picker.hidden
-            && self.find_view_keys(ui, document, extent, self.picker_now(), filter)
+            && self.find_view_keys(ctx, document, extent, self.picker_now(), filter)
         {
             return;
         }
         let minimap_text = viewer_combat::minimap::handle_shortcut(&document.combat, extent).ok().flatten();
         let minimap = minimap_text.as_deref().and_then(authored_chord);
         let keys = &self.keys;
-        let toggles = ui.input(|input| {
+        let toggles = ctx.input(|input| {
             input.events.iter().any(|event| {
                 matches!(event, egui::Event::Key { key, physical_key, .. } if !filter.blocks(physical_key.unwrap_or(*key)))
                     && keys.pressed_or_authored(crate::keys::MINIMAP, minimap.as_ref(), event)
@@ -853,7 +981,7 @@ impl Viewer {
         };
         let authored: Vec<(Control, Option<String>, Option<crate::keys::Chord>)> = shortcuts.iter().map(|(control, text)| (control.clone(), control_id(control), authored_chord(text))).collect();
         let keys = &self.keys;
-        let pressed: Vec<Control> = ui.input(|input| {
+        let pressed: Vec<Control> = ctx.input(|input| {
             input
                 .events
                 .iter()
@@ -899,6 +1027,49 @@ mod tests {
             &options(true, Some("strategic_air")),
             &options(true, None)
         ));
+    }
+
+    #[test]
+    fn a_map_control_holds_the_state_the_picker_draws_and_a_mode_change_reads_its_reason() {
+        let button = |token: &str, name: &str, unavailable: Option<&str>, hint: Option<&str>| ModeButton {
+            token: token.to_owned(),
+            frame: None,
+            sprite_name: None,
+            unavailable: unavailable.map(str::to_owned),
+            name: name.to_owned(),
+            tooltip: String::new(),
+            description: String::new(),
+            hint: hint.map(str::to_owned),
+        };
+        let shown = button("first", "First", None, Some("Zoom in to see it"));
+        let refused = button("second", "Second", Some("Not in this recording"), None);
+        let state = PickerState {
+            labels: Some(PickerLabels {
+                content: Weak::new(),
+                configured: Vec::new(),
+                four_buttons: false,
+                slots: vec![shown.clone(), refused.clone()],
+                modes: vec![shown, refused, button("third", "Third", None, None)],
+                click_info: String::new(),
+                click_info_assign: String::new(),
+                all_tooltip: String::new(),
+                default_tooltip: String::new(),
+            }),
+            ..PickerState::default()
+        };
+        let toggles = Toggles { fog: Some(true), radar: Some(false), ..Toggles::default() };
+        let held = |control: Control, dimmed: bool| state.held(&control, "first", toggles, dimmed);
+        assert_eq!(held(Control::Slot(0), false), Some(Held::Selected(true)));
+        assert_eq!(held(Control::Slot(1), true), Some(Held::Unavailable("Not in this recording".to_owned())));
+        assert_eq!(held(Control::Entry("third".to_owned()), false), Some(Held::Selected(false)));
+        assert_eq!(held(Control::Toggle("button_fog"), false), Some(Held::Toggled(true)));
+        assert_eq!(held(Control::Toggle("button_radar"), false), Some(Held::Toggled(false)));
+        assert_eq!(held(Control::Toggle("day_night_toggle"), true), Some(Held::Unavailable(String::new())), "a switch the host does not offer");
+        assert_eq!(held(Control::FindView, false), None);
+        assert_eq!(held(Control::Default, true), Some(Held::Unavailable(String::new())));
+        assert_eq!(state.mode_line("first").as_deref(), Some("Map mode: First. Zoom in to see it"));
+        assert_eq!(state.mode_line("second").as_deref(), Some("Map mode: Second. Not in this recording"));
+        assert_eq!(state.mode_line("third").as_deref(), Some("Map mode: Third"));
     }
 
     #[test]
@@ -978,18 +1149,24 @@ mod tests {
     }
 
     #[test]
-    fn a_hosted_map_shows_its_technical_overlay_when_the_host_says_so() {
-        let mut standalone = viewer();
-        standalone.diagnostics = true;
-        assert!(standalone.diagnostics_shown());
-        let mut hosted = viewer();
-        hosted.dashboard_map = true;
-        hosted.diagnostics = true;
-        assert!(!hosted.diagnostics_shown(), "a hosted map's own Ctrl+F3 does not decide");
-        hosted.host_diagnostics(true);
-        assert!(hosted.diagnostics_shown());
-        hosted.host_diagnostics(false);
-        assert!(!hosted.diagnostics_shown());
+    fn every_map_shows_its_diagnostics_exactly_when_the_host_says_so() {
+        for dashboard_map in [false, true] {
+            let mut map = viewer();
+            map.dashboard_map = dashboard_map;
+            assert!(!map.diagnostics_shown(), "a map starts without them unless launched with --diagnostics");
+            map.set_diagnostics(true);
+            assert!(map.diagnostics_shown(), "the setting shows them on the page map, the widget and the pop-out alike (dashboard map: {dashboard_map})");
+            map.set_diagnostics(false);
+            assert!(!map.diagnostics_shown(), "and turning it off hides them (dashboard map: {dashboard_map})");
+        }
+        let launched = Viewer::create(
+            crate::Config::default(),
+            crate::Options { diagnostics: true, ..Default::default() },
+            None,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            None,
+        );
+        assert!(launched.diagnostics_shown(), "--diagnostics is the starting value");
     }
 
     #[test]
@@ -1072,6 +1249,29 @@ mod tests {
         viewer.picker_toggle("button_allied_plans");
         assert!(toggles(&mut viewer).is_empty());
         assert_eq!(shown(&viewer), before);
+    }
+
+    #[test]
+    fn an_exported_frame_is_lit_by_its_own_hour_under_the_games_speed_rule() {
+        use video_export::schedule::frame_plan::MotionIntent;
+        use viewer_gpu::frame::DayNight;
+        let mut viewer = viewer();
+        viewer.graphics.day_night = true;
+        viewer.speed = 0.0;
+        let speeds = Ok(viewer_gpu::frame::GameSpeeds::test());
+        let motion = |playing, hours_per_second| MotionIntent { playing, reset_continuity: false, hours_per_second, reduced_motion: false };
+        let first = 60_828_396;
+        viewer.exported = Some((0.0, motion(true, 5.0)));
+        viewer.frame_light(first, 1.0, &speeds);
+        let (_, later) = viewer.frame_light(first + 12, 1.2, &speeds);
+        assert_eq!(later, DayNight::at_hour(first + 12), "twelve hours on, the light is the later hour's, not the first frame's");
+        viewer.exported = Some((0.5, motion(true, 5.0)));
+        let (_, between) = viewer.frame_light(first + 12, 1.21, &speeds);
+        assert_eq!(between.hour_fraction, ((first + 12).rem_euclid(24) as f32 + 0.5) / 24.0, "a frame between hours is lit between them");
+        viewer.exported = Some((0.0, motion(true, 1000.0)));
+        assert_eq!(viewer.frame_light(first, 1.3, &speeds).1.strength, 0.0, "a video at the game's fastest speed hides the cycle, as the game does while playing at it");
+        viewer.exported = Some((0.0, motion(false, 1000.0)));
+        assert_eq!(viewer.frame_light(first, 1.4, &speeds).1.strength, 1.0, "a picture is a paused map");
     }
 
     #[test]

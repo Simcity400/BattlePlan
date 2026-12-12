@@ -67,12 +67,14 @@ fn controls(semantics: &[scene_marks::Node], rect: egui::Rect, title: &str, ppp:
                 } else if node.name == country_name {
                     controls.country = Some(mapped);
                     controls.country_label = node.value.as_ref().map(|v| v.spoken.clone());
+                    controls.country_shown.clone_from(&node.label);
                 } else if let Some(rest) = node.name.strip_prefix(&time_prefix) {
                     controls.time = Some(mapped);
                     controls.time_label = Some(rest.to_owned());
                 } else if let Some(rest) = node.name.strip_prefix(&view_prefix) {
                     controls.view_menu = Some(mapped);
                     controls.view_label = Some(rest.to_owned());
+                    controls.view_shown.clone_from(&node.label);
                 } else if let Some(rest) = node.name.strip_prefix(&measure_prefix) {
                     controls.measure = Some(mapped);
                     controls.measure_label = Some(rest.to_owned());
@@ -166,7 +168,7 @@ impl Seen {
             }
         }
         let open = match app.frames() {
-            app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::Settings, .. } => Some(*placement),
+            app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::Settings | app_state::frame::Popover::View, .. } => Some(*placement),
             _ => None,
         };
         let had_open = self.spots_open.is_some();
@@ -189,7 +191,8 @@ impl Seen {
                     });
                     let drilled = (open == Some(widget.placement)).then(|| dashboard.drilled(at)).flatten();
                     let kept = if open == Some(widget.placement) { dashboard.held(at) } else { Vec::new() };
-                    Some(Spot { placement: widget.placement, title: widget.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table, drilled, held: kept })
+                    let drawn_view = (open == Some(widget.placement)).then(|| dashboard.drawn_view(at)).flatten();
+                    Some(Spot { placement: widget.placement, title: widget.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table, drilled, held: kept, drawn_view })
                 })
                 .collect();
         }

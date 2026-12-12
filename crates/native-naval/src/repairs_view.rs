@@ -9,7 +9,7 @@ use crate::repairs::REPAIRS;
 use crate::yards_view::{SHIP_KEYS, absent, bar_figure, chosen, columns, number, plural, ship_tips, text, tree, value, who, withheld};
 
 pub const CHOOSE: &str = "Choose a country to see its dockyards.";
-const MISSING: &str = "The dataset holds no repair ports";
+const MISSING: &str = "Repair ports were not recorded";
 
 fn summary(waiting: Option<i128>, used: Option<i128>, limit: Option<i128>) -> Option<String> {
     let mut parts = Vec::new();
@@ -22,11 +22,11 @@ fn summary(waiting: Option<i128>, used: Option<i128>, limit: Option<i128>) -> Op
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-pub fn table(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+pub fn table(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
-    let c = columns(t, &["country", "parent", "name", "art", "strength", "priority", "dockyards", "limit", "waiting"], MISSING)?;
-    let ship = columns(t, &SHIP_KEYS, MISSING)?;
+    let c = columns(t, &["country", "parent", "name", "art", "strength", "priority", "dockyards", "limit", "waiting"], MISSING).map_err(views::not_recorded)?;
+    let ship = columns(t, &SHIP_KEYS, MISSING).map_err(views::not_recorded)?;
     let mine = chosen(t, c[0], tag)?;
     let is_country = |row: usize| !t.rows()[row].key.as_str().contains('/');
     let rows = tree(t, &mine, c[1], |row| !is_country(row));
@@ -68,10 +68,10 @@ pub fn table(options: &Options, state: &State, population: &Population, hour: i3
         };
         r.country(tag);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn program(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn program(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     table(options, state, population, hour)
 }
 

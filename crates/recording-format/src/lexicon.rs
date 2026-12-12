@@ -8,6 +8,7 @@ use crate::refused::Refused;
 
 #[derive(Clone, Debug, Default)]
 pub struct LexiconWriter {
+    base: Option<Arc<HashMap<Box<str>, StringId>>>,
     index: HashMap<Box<str>, StringId>,
     count: u32,
     pending: Vec<Box<str>>,
@@ -20,19 +21,33 @@ impl LexiconWriter {
     }
 
     pub fn resumed(lexicon: &Lexicon) -> LexiconWriter {
-        let mut index = HashMap::with_capacity(lexicon.strings.len());
+        Self::resumed_with_extra(lexicon, &[])
+    }
+
+    pub fn resumed_with_extra(lexicon: &Lexicon, extra: &[Box<str>]) -> LexiconWriter {
+        let mut base = HashMap::with_capacity(lexicon.strings.len() + extra.len());
         for (at, text) in lexicon.strings.iter().enumerate() {
-            index.entry(text.clone()).or_insert(StringId(at as u32));
+            base.entry(text.clone()).or_insert(StringId(at as u32));
         }
-        LexiconWriter { index, count: lexicon.strings.len() as u32, pending: Vec::new(), shared: None }
+        let base_len = lexicon.strings.len() as u32;
+        for (offset, text) in extra.iter().enumerate() {
+            base.entry(text.clone()).or_insert(StringId(base_len + offset as u32));
+        }
+        LexiconWriter { base: Some(Arc::new(base)), index: HashMap::new(), count: base_len + extra.len() as u32, pending: Vec::new(), shared: None }
     }
 
     pub fn shared_view(parent: Arc<Mutex<LexiconWriter>>) -> LexiconWriter {
-        let count = parent.lock().unwrap_or_else(PoisonError::into_inner).count;
-        LexiconWriter { index: HashMap::new(), count, pending: Vec::new(), shared: Some(parent) }
+        let (base, count) = {
+            let guard = parent.lock().unwrap_or_else(PoisonError::into_inner);
+            (guard.base.clone(), guard.count)
+        };
+        LexiconWriter { base, index: HashMap::new(), count, pending: Vec::new(), shared: Some(parent) }
     }
 
     pub fn id(&mut self, text: &str) -> StringId {
+        if let Some(&id) = self.base.as_deref().and_then(|base| base.get(text)) {
+            return id;
+        }
         if let Some(&id) = self.index.get(text) {
             return id;
         }
@@ -57,18 +72,30 @@ impl LexiconWriter {
         self.count == 0
     }
 
+    pub fn take_pending(&mut self) -> Vec<Box<str>> {
+        std::mem::take(&mut self.pending)
+    }
+
+    pub fn encode_block(first: u32, strings: &[Box<str>]) -> Option<Vec<u8>> {
+        if strings.is_empty() {
+            return None;
+        }
+        let mut out = Out::new();
+        out.varint(u64::from(first));
+        out.varint(strings.len() as u64);
+        for text in strings {
+            out.blob(text.as_bytes());
+        }
+        Some(section(SectionKind::Lexicon, &out.bytes))
+    }
+
     pub fn take_block(&mut self) -> Option<Vec<u8>> {
         if self.pending.is_empty() {
             return None;
         }
         let first = self.count - self.pending.len() as u32;
-        let mut out = Out::new();
-        out.varint(u64::from(first));
-        out.varint(self.pending.len() as u64);
-        for text in self.pending.drain(..) {
-            out.blob(text.as_bytes());
-        }
-        Some(section(SectionKind::Lexicon, &out.bytes))
+        let pending = std::mem::take(&mut self.pending);
+        Self::encode_block(first, &pending)
     }
 }
 

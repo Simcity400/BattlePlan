@@ -24,18 +24,18 @@ pub const STORED: ColumnSpec = ColumnSpec::new("stored", CellKind::Value, "Total
 pub const PRODUCED: ColumnSpec = ColumnSpec::new("produced", CellKind::Value, "Daily units the production lines making this equipment type complete, the military, naval, refit and railway-gun lines alike as the lines table counts them (sum of speed_raw * 100,000 / cost_raw, five decimals); ships and railway guns are deployed rather than stored, and a refit remakes a unit it already holds")
     .label("Output Per Day At Line Speed")
     .decimals(5);
-pub const NEED: ColumnSpec = ColumnSpec::new("need", CellKind::Value, "Daily equipment need from LogisticsEquipment (available_raw or stock_raw.max(0) minus balance_raw, five decimals)")
-    .label("Need / Day")
+pub const NEED: ColumnSpec = ColumnSpec::new("need", CellKind::Value, "The game's logistics need for this equipment type (LOGISTICS_NEEDS_LABEL): the equipment its deployments, reinforcements, garrisons, air requirements and outgoing lend-lease call for, an amount rather than a rate (LogisticsEquipment available_raw, or stock_raw.max(0), minus balance_raw, five decimals)")
+    .label("Need")
     .decimals(5);
-pub const BALANCE: ColumnSpec = ColumnSpec::new("balance", CellKind::Value, "Daily equipment surplus or shortage from LogisticsEquipment.balance_raw (five decimals)")
-    .label("Balance / Day")
+pub const BALANCE: ColumnSpec = ColumnSpec::new("balance", CellKind::Value, "The game's logistics balance for this equipment type (LOGISTICS_BALANCE_LABEL): the equipment available once the need is met, negative for a shortage, an amount the game records once a day rather than a rate (LogisticsEquipment.balance_raw, five decimals)")
+    .label("Balance")
     .decimals(5);
 
 const COLUMNS: [ColumnSpec; 6] = [NAME, ART, STORED, PRODUCED, NEED, BALANCE];
 
 pub static STOCKPILE: Descriptor = Descriptor {
     name: "production.stockpile",
-    version: 1,
+    version: 4,
     title: "Equipment stockpile",
     shape: Shape::Table,
     key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token); the companion series is keyed by (slot << 32) | token and holds units stored in hundred-thousandths",
@@ -43,7 +43,7 @@ pub static STOCKPILE: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag is not known or none of StockByVariant, ProductionLines and LogisticsEquipment is complete. Missing StockByVariant marks Stored not recorded and the companion series dark; missing ProductionLines or CountryLinks marks Produced not recorded; missing LogisticsEquipment marks Need and Balance not recorded. AI countries have no LogisticsEquipment rows and show the AI refusal for Need and Balance. Untyped designs with stock or production mark resolved types' Stored and Produced not recorded with that reason. Equipment type names come from LexicalTokens and the recording's localisation",
+    missing: "The hour is refused, naming the table, while who holds each tag is not known or none of StockByVariant, ProductionLines and LogisticsEquipment is complete. Missing StockByVariant marks Stored not recorded and the companion series dark; missing ProductionLines or CountryLinks marks Produced not recorded; missing LogisticsEquipment marks Need and Balance not recorded. AI countries have no LogisticsEquipment rows: the game computes no need for them, so Need and Balance are not applicable, saying so, as they are for a type the country's logistics lists for none of its needs. Untyped designs with stock or production mark resolved types' Stored and Produced not recorded with that reason. Equipment type names come from LexicalTokens and the recording's localisation",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -96,7 +96,7 @@ const NEED_UNAVAILABLE: &str = "Need unavailable.";
 const UNTYPED_HOLDS: &str = "Designs with no recorded type hold or make some of this; its total may miss them.";
 const STOCK_UNRECORDED: &str = "A design's stock was not recorded at this hour.";
 const NON_POSITIVE_COST: &str = "A line making it has no positive cost, so its output a day is unknown.";
-const TYPE_NOT_RECORDED: &str = "Equipment type not recorded";
+const TYPE_NOT_RECORDED: &str = "Equipment Type Not Recorded";
 const TOO_LARGE: &str = "The figure is too large to show";
 const UNPLACED: &str = "Some stockpile entries could not be placed on a country because no tag holds their country at this hour";
 
@@ -213,7 +213,7 @@ impl Stockpile {
         }
         match spell_token(lexical, self.fields.literal, token) {
             Ok(Some(spelled)) => self.names.text(&spelled),
-            Ok(None) => TextValue::NotRecorded(reason(&format!("Lexical tokens lack equipment type token {token}"))),
+            Ok(None) => TextValue::NotRecorded(reason("This equipment type's name was not recorded")),
             Err(why) => TextValue::NotRecorded(reason(&why)),
         }
     }
@@ -232,18 +232,18 @@ impl Stockpile {
         let holders = at.holders();
         let (archetypes, lexical, links, stock, lines, logistics) =
             (at.input(ARCHETYPES), at.input(LEXICAL), at.input(LINKS), at.input(STOCK), at.input(PROD_LINES), at.input(LOGISTICS));
-        let stock_refusal = (!stock.complete()).then(|| stock.refusal(TableId::StockByVariant));
+        let stock_refusal = (!stock.complete()).then(|| stock.refusal());
         let lines_refusal = if !lines.complete() {
-            Some(lines.refusal(TableId::ProductionLines))
+            Some(lines.refusal())
         } else if !links.complete() {
-            Some(links.refusal(TableId::CountryLinks))
+            Some(links.refusal())
         } else {
             None
         };
         let logistics_refusal = if !logistics.complete() {
-            Some(logistics.refusal(TableId::LogisticsEquipment))
+            Some(logistics.refusal())
         } else if !links.complete() {
-            Some(links.refusal(TableId::CountryLinks))
+            Some(links.refusal())
         } else {
             None
         };
@@ -375,9 +375,9 @@ impl Stockpile {
                 let (need_val, balance_val) = if let Some(why) = logistics_refusal.as_deref() {
                     (Value::NotRecorded(reason(why)), Value::NotRecorded(reason(why)))
                 } else if !is_player {
-                    (Value::NotRecorded(reason(AI_NEED)), Value::NotRecorded(reason(AI_NEED)))
+                    (Value::NotApplicable(reason(AI_NEED)), Value::NotApplicable(reason(AI_NEED)))
                 } else if acc.logistics.is_empty() {
-                    (Value::NotRecorded(reason(NO_LOGISTICS)), Value::NotRecorded(reason(NO_LOGISTICS)))
+                    (Value::NotApplicable(reason(NO_LOGISTICS)), Value::NotApplicable(reason(NO_LOGISTICS)))
                 } else {
                     let (mut bal_sum, mut need_sum, mut need_why) = (0_i128, 0_i128, None);
                     for &(bal, stk, avail) in &acc.logistics {
@@ -451,7 +451,7 @@ impl Fold for Stockpile {
         }
         let (stock, lines, logistics) = (at.input(STOCK), at.input(PROD_LINES), at.input(LOGISTICS));
         if !stock.complete() && !lines.complete() && !logistics.complete() {
-            let why = stock.refusal(TableId::StockByVariant);
+            let why = stock.refusal();
             self.series.dark(Dark::Blind(Arc::from(why.as_str())));
             return self.refuse(&why);
         }

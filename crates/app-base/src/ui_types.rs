@@ -14,10 +14,12 @@ pub fn app_name() -> &'static str {
     "BattlePlan"
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct UpdatingRecording {
     pub quantity: String,
     pub hover: Option<String>,
+    pub progress: Option<f32>,
+    pub waiting: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -112,33 +114,34 @@ pub struct Preview {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grid {
-    pub columns: u16,
-    pub width: f32,
-    pub metrics: app_state::layout::GridMetrics,
+    pub page: app_state::layout::Room,
     pub origin: egui::Pos2,
 }
 
 impl Grid {
-    pub fn at(&self, point: egui::Pos2) -> (u16, u16) {
-        app_state::layout::cell_at((point.x - self.origin.x, point.y - self.origin.y), self.columns, self.width, self.metrics)
-    }
-
-    pub fn span(&self, size: egui::Vec2) -> (u16, u16) {
-        app_state::layout::span_at((size.x, size.y), self.columns, self.width, self.metrics)
-    }
-
     pub fn rect(&self, cell: Cell) -> egui::Rect {
-        let r = app_state::layout::cell_rect(cell, self.columns, self.width, self.metrics);
+        let r = self.page.rect(cell);
         egui::Rect::from_min_size(self.origin + egui::Vec2::new(r.x, r.y), egui::Vec2::new(r.w, r.h))
     }
 
-    pub fn half_cell(&self) -> egui::Vec2 {
-        let one = self.rect(Cell { x: 0, y: 0, w: 1, h: 1 });
-        one.center() - one.min
+    pub fn share_at(&self, x: f32) -> f32 {
+        self.page.share_at(x - self.origin.x)
+    }
+
+    pub fn right_share_at(&self, x: f32) -> f32 {
+        self.page.share_at(x - self.origin.x + self.page.metrics.gap)
+    }
+
+    pub fn row_at(&self, y: f32) -> u16 {
+        self.page.row_at(y - self.origin.y + self.page.metrics.row / 2.0)
+    }
+
+    pub fn rows_in(&self, h: f32) -> u16 {
+        self.page.rows_in(h)
     }
 
     pub fn content_origin(&self) -> egui::Pos2 {
-        self.origin - egui::Vec2::splat(self.metrics.gap)
+        self.origin - egui::Vec2::splat(self.page.metrics.gap)
     }
 
     pub fn relative(&self, rect: egui::Rect) -> Rect {
@@ -179,6 +182,8 @@ pub struct SpotControls {
     pub expand: Option<egui::Rect>,
     pub icon: Option<egui::Rect>,
     pub country_label: Option<String>,
+    pub country_shown: Option<String>,
+    pub view_shown: Option<String>,
     pub time_label: Option<String>,
     pub view_label: Option<String>,
     pub measure_label: Option<String>,
@@ -200,6 +205,7 @@ pub struct Spot {
     pub table: Option<widget_models::table::Menu>,
     pub drilled: Option<(Vec<String>, String)>,
     pub held: Vec<widget_data::HeldOption>,
+    pub drawn_view: Option<widget_data::ViewDrawn>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -372,6 +378,7 @@ pub enum Act {
     ActivateWidget { placement: PlacementId, key: scene_marks::Key, stamp: u64 },
     StaleActivation,
     FocusWidget { placement: PlacementId },
+    KeysInto { into: app_state::input::Surface, back: bool },
     MapAccess(egui::accesskit::ActionRequest),
     ActivateDetail { id: app_state::details::DetailId, key: scene_marks::Key },
     StepDetail { id: app_state::details::DetailId, key: scene_marks::Key, by: i32 },
@@ -406,7 +413,9 @@ pub struct PopOutShown<'a> {
     pub app: &'a app_state::app::App,
     pub map: Option<&'a app_state::map::MapView>,
     pub loading: Option<String>,
+    pub pane_cut: Option<String>,
     pub access: Option<crate::access::MapTree<'a>>,
+    pub ring: Option<egui::Rect>,
     pub map_inputs: MapGearInputs<'a>,
     pub flag: Option<widget_data::art::Art>,
     pub full_screen: bool,

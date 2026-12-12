@@ -4,11 +4,12 @@ use app_state::playback::{PlaybackEvent, Step};
 use app_state::settings::{OverlayPlace, PLACE_WHOLE};
 use egui::accesskit::Role;
 use egui::{Pos2, Rect, Sense, Vec2};
-use scene_style::{RadiusRole, TypeRole};
+use scene_style::{ChromeStyle, RadiusRole, TypeRole};
 use taffy::prelude::*;
 
 use crate::chrome::{Act, WindowAsk};
 use crate::components::{self as kit_ui, AnchorRect, Kit, PopoverAlign, PopoverScope};
+use crate::frame::half;
 use crate::frame::line::{Extent, View};
 use crate::frame::paint::Geometry;
 use crate::icons::Icon;
@@ -17,14 +18,6 @@ use crate::menu::{Look, Menu, build};
 pub const FULL_SCREEN_CONTROLS: &str = "Full Screen Controls";
 pub const CAMPAIGN_TIMELINE: &str = "Campaign Timeline";
 pub const LOADED_A_SAVE: &str = "Loaded A Save";
-pub const HOT_EDGE: f32 = 4.0;
-pub const TOP_GAP: f32 = 12.0;
-pub const REVEAL_MARGIN: f32 = 12.0;
-pub const HIDE_AFTER: f64 = 1.5;
-pub const SCRUBBER_WIDTH: f32 = 240.0;
-pub const KNOB: f32 = 12.0;
-pub const KNOB_HELD: f32 = 16.0;
-pub const DROP: f32 = 8.0;
 
 fn room(screen: Rect, plate: Vec2, edge: f32) -> Rect {
     let min = screen.min + Vec2::splat(edge);
@@ -36,12 +29,12 @@ pub fn clamped(top_left: Pos2, screen: Rect, plate: Vec2, edge: f32) -> Pos2 {
     room(screen, plate, edge).clamp(top_left)
 }
 
-pub fn default_at(screen: Rect, plate: Vec2, edge: f32) -> Pos2 {
-    clamped(Pos2::new(screen.center().x - plate.x / 2.0, screen.top() + TOP_GAP), screen, plate, edge)
+pub fn default_at(screen: Rect, plate: Vec2, edge: f32, top: f32) -> Pos2 {
+    clamped(Pos2::new(screen.center().x - half(plate.x), screen.top() + top), screen, plate, edge)
 }
 
-pub fn at(place: Option<OverlayPlace>, screen: Rect, plate: Vec2, edge: f32) -> Pos2 {
-    let Some(place) = place else { return default_at(screen, plate, edge) };
+pub fn at(place: Option<OverlayPlace>, screen: Rect, plate: Vec2, edge: f32, top: f32) -> Pos2 {
+    let Some(place) = place else { return default_at(screen, plate, edge, top) };
     let room = room(screen, plate, edge);
     let share = |part: u16| f32::from(part.min(PLACE_WHOLE)) / f32::from(PLACE_WHOLE);
     Pos2::new(room.left() + room.width() * share(place.x), room.top() + room.height() * share(place.y))
@@ -94,9 +87,9 @@ impl Reveal {
         self.left_at = None;
     }
 
-    pub fn step(&mut self, now: f64, sensed: &Sensed) -> bool {
-        let near = sensed.pointer.is_some_and(|at| sensed.plate.expand(REVEAL_MARGIN).contains(at));
-        let edge = sensed.pointer.is_some_and(|at| at.y <= sensed.screen.top() + HOT_EDGE && sensed.screen.x_range().contains(at.x));
+    pub fn step(&mut self, now: f64, sensed: &Sensed, c: &ChromeStyle) -> bool {
+        let near = sensed.pointer.is_some_and(|at| sensed.plate.expand(c.overlay_reveal_margin).contains(at));
+        let edge = sensed.pointer.is_some_and(|at| at.y <= sensed.screen.top() + c.overlay_hot_edge && sensed.screen.x_range().contains(at.x));
         if sensed.escape && self.shown && !sensed.held {
             self.set(false, now);
             self.dismissed = true;
@@ -111,7 +104,7 @@ impl Reveal {
         }
         if self.shown {
             let left = *self.left_at.get_or_insert(now);
-            if now - left >= HIDE_AFTER {
+            if now - left >= hide_after(c).as_secs_f64() {
                 self.set(false, now);
             }
         }
@@ -248,7 +241,7 @@ impl Overlay {
         if let Some((at, _)) = self.drag {
             return clamped(at, screen, self.size, edge);
         }
-        let goal = at(place, screen, self.size, edge);
+        let goal = at(place, screen, self.size, edge, kit.c.overlay_top_gap);
         let Some(glide) = self.glide else { return goal };
         let settle = kit.tokens.motion.settle;
         let elapsed = (now - glide.start).max(0.0) as f32;
@@ -265,7 +258,7 @@ impl Overlay {
         let screen = ctx.content_rect();
         let place = shown.app.settings().value().map.overlay;
         if self.size == Vec2::ZERO {
-            self.size = Vec2::new(SCRUBBER_WIDTH * 3.0, kit.c.bar_row_height);
+            self.size = Vec2::new(kit.c.overlay_plate_width, kit.c.bar_row_height);
         }
         let top_left = self.plate_at(ctx, kit, place, screen, now);
         let plate = Rect::from_min_size(top_left, self.size);
@@ -273,7 +266,7 @@ impl Overlay {
         let held = popover_open(ctx) || self.scrubbing || self.drag.is_some();
         let sensed = Sensed { pointer: ctx.pointer_latest_pos(), plate, screen, held, escape };
         let was = self.reveal.shown();
-        let showing = self.reveal.step(now, &sensed);
+        let showing = self.reveal.step(now, &sensed, &kit.c);
         if was != showing {
             ctx.request_repaint();
         }
@@ -295,12 +288,13 @@ impl Overlay {
                 return;
             }
         }
-        let dy = if showing { -DROP * (1.0 - progress) } else { -DROP * progress };
+        let drop = kit.c.overlay_drop;
+        let dy = if showing { -drop * (1.0 - progress) } else { -drop * progress };
         if !showing && !held {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(HIDE_AFTER));
+            ctx.request_repaint_after(hide_after(&kit.c));
         }
-        if showing && self.reveal.left_at_pending() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        if showing && let Some(left) = self.reveal.hides_in(now, &kit.c) {
+            ctx.request_repaint_after(left);
         }
         let surface = crate::menu::Surface {
             id: plate_id(),
@@ -386,7 +380,7 @@ impl Overlay {
             speed_steps(m, &transport.steps, transport.open, acts);
             let id = plate_id().with("speed");
             let open = kit_ui::popover_is_open(&m.ctx(), speed_id());
-            let response = m.quiet_trigger(id, crate::frame::input::SPEED, &transport.speed, TypeRole::Data, open, kit_ui::Availability::held_if(!transport.open, ""));
+            let response = m.quiet_trigger(id, transport.speed_name, &transport.speed, TypeRole::Data, open, kit_ui::Availability::held_if(!transport.open, ""));
             if response.clicked() && transport.open {
                 kit_ui::popover_toggle(&response.ctx, speed_id(), Some(response.id));
             }
@@ -413,7 +407,7 @@ impl Overlay {
         m.row(c.menu_item_gap, |m| {
             m.text(&edges(timeline.extent.first), TypeRole::Label, c.overlay_quiet_ink);
             m.slot(scrubber_id(), |ui| {
-                let (rect, response) = ui.allocate_exact_size(Vec2::new(SCRUBBER_WIDTH, kit.button(kit_ui::Size::Small).height.max(KNOB_HELD + 4.0)), Sense::click_and_drag());
+                let (rect, response) = ui.allocate_exact_size(Vec2::new(c.overlay_scrubber_width, kit.button(kit_ui::Size::Small).height.max(c.overlay_knob_held_size + c.focus_stroke + c.focus_stroke)), Sense::click_and_drag());
                 let now = ui.input(|input| input.time);
                 let scrub = Scrub { rect, extent: timeline.extent, c: &c };
                 let hour_at = |x: f32| scrub.hour_at(x);
@@ -548,7 +542,7 @@ impl Overlay {
         if kit_ui::popover_is_open(ctx, speed_id())
             && let Some(rect) = anchors.speed
         {
-            crate::popovers::speed_popover(ctx, kit, shown.app.playback().speed(), speed_id(), aside(rect), PopoverAlign::Start, acts);
+            crate::popovers::speed_popover(ctx, kit, shown.app.playback().speed(), shown.app.speed_surface().speed_name(), speed_id(), aside(rect), PopoverAlign::Start, acts);
         }
         if kit_ui::popover_is_open(ctx, gear_id())
             && let Some(rect) = anchors.gear
@@ -559,9 +553,13 @@ impl Overlay {
 }
 
 impl Reveal {
-    fn left_at_pending(&self) -> bool {
-        self.left_at.is_some()
+    fn hides_in(&self, now: f64, c: &ChromeStyle) -> Option<std::time::Duration> {
+        self.left_at.map(|left| hide_after(c).saturating_sub(std::time::Duration::from_secs_f64((now - left).max(0.0))))
     }
+}
+
+fn hide_after(c: &ChromeStyle) -> std::time::Duration {
+    std::time::Duration::from_millis(u64::from(c.overlay_hide_ms))
 }
 
 #[derive(Default)]
@@ -608,8 +606,9 @@ impl Scrub<'_> {
     }
 
     pub fn tip(&self, timeline: &crate::frame::Timeline, hour: f64, x: f32, held: bool) -> String {
-        let reach = f64::from(self.c.line_mark_width.max(KNOB) / 2.0) / f64::from(self.rect.width().max(1.0)) * self.extent.span();
-        let mark = timeline.loads.iter().find(|(a, _)| (a - hour).abs() <= reach && (self.x_of(*a) - x).abs() <= KNOB);
+        let knob = self.c.overlay_knob_size;
+        let reach = f64::from(half(self.c.line_mark_width.max(knob))) / f64::from(self.rect.width().max(1.0)) * self.extent.span();
+        let mark = timeline.loads.iter().find(|(a, _)| (a - hour).abs() <= reach && (self.x_of(*a) - x).abs() <= knob);
         let hour = hour.floor() as i32;
         match mark {
             Some((_, label)) if !held => label.clone(),
@@ -624,7 +623,7 @@ impl Scrub<'_> {
         let g = self.geometry(position);
         let painter = ui.painter();
         let y = self.rect.center().y;
-        let thin = c.line_track_height / 2.0;
+        let thin = half(c.line_track_height);
         let x0 = self.rect.left() + g.left;
         let x1 = self.rect.left() + g.right;
         let px = (self.rect.left() + g.playhead).clamp(x0, x1);
@@ -634,22 +633,22 @@ impl Scrub<'_> {
         painter.rect_filled(Rect::from_min_max(egui::pos2(x0, y - thin), egui::pos2(px, y + thin)), thin, played);
         for (a, _) in &timeline.loads {
             let x = self.x_of(*a).clamp(x0, x1);
-            painter.circle_filled(egui::pos2(x, y), c.line_gap_height / 2.0, kit.ink(c.warning_mark));
+            painter.circle_filled(egui::pos2(x, y), half(c.line_gap_height), kit.ink(c.warning_mark));
         }
         if hovered && !held
             && let Some(at) = ui.input(|input| input.pointer.hover_pos())
         {
             let x = at.x.clamp(x0, x1);
-            painter.line_segment([egui::pos2(x, y - c.line_gap_height), egui::pos2(x, y + c.line_gap_height)], egui::Stroke::new(c.line_mark_width / 2.0, kit.ink(c.shell_quiet_ink)));
+            painter.line_segment([egui::pos2(x, y - c.line_gap_height), egui::pos2(x, y + c.line_gap_height)], egui::Stroke::new(half(c.line_mark_width), kit.ink(c.shell_quiet_ink)));
         }
-        let size = if held { KNOB_HELD } else { KNOB };
+        let size = if held { c.overlay_knob_held_size } else { c.overlay_knob_size };
         let accent = kit.ink(c.primary_band);
         if held {
-            painter.circle_filled(egui::pos2(px, y), size / 2.0 + c.focus_stroke * 2.0, accent.gamma_multiply(0.25));
+            painter.circle_filled(egui::pos2(px, y), half(size) + c.focus_stroke + c.focus_stroke, accent.gamma_multiply(c.overlay_knob_halo_opacity));
         }
-        painter.circle(egui::pos2(px, y), size / 2.0 - c.focus_stroke / 2.0, kit.ink(c.overlay_plate), egui::Stroke::new(c.focus_stroke, accent));
+        painter.circle(egui::pos2(px, y), half(size) - half(c.focus_stroke), kit.ink(c.overlay_plate), egui::Stroke::new(c.focus_stroke, accent));
         if focused {
-            painter.circle_stroke(egui::pos2(px, y), size / 2.0 + c.focus_stroke * 2.0, egui::Stroke::new(c.focus_stroke, kit.ink(c.focus_line)));
+            painter.extend(chrome_controls::focus::ring_shapes(&kit.tokens, egui::Rect::from_center_size(egui::pos2(px, y), egui::Vec2::splat(size)), egui::CornerRadius::same(half(size).round() as u8), false));
         }
     }
 }
@@ -661,22 +660,28 @@ mod tests {
     const SCREEN: Rect = Rect { min: Pos2::new(0.0, 0.0), max: Pos2::new(1920.0, 1080.0) };
     const PLATE: Vec2 = Vec2::new(760.0, 44.0);
     const EDGE: f32 = 8.0;
+    const TOP: f32 = 12.0;
+
+    fn chrome() -> ChromeStyle {
+        scene_style::FamilyStyles::at(scene_style::Scale::ONE).chrome
+    }
 
     #[test]
     fn the_plate_starts_at_the_top_centre_and_a_dropped_place_survives_a_resolution_change_and_stays_on_screen() {
-        let start = at(None, SCREEN, PLATE, EDGE);
-        assert_eq!(start, Pos2::new(580.0, TOP_GAP), "top centre, 12 px from the top");
+        assert_eq!(chrome().overlay_top_gap, TOP);
+        let start = at(None, SCREEN, PLATE, EDGE, TOP);
+        assert_eq!(start, Pos2::new(580.0, TOP), "top centre, 12 px from the top");
         let dropped = place(Pos2::new(1912.0 - 760.0, 1072.0 - 44.0), SCREEN, PLATE, EDGE);
         assert_eq!(dropped, OverlayPlace { x: PLACE_WHOLE, y: PLACE_WHOLE }, "the bottom-right corner of the room");
         let smaller = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
-        assert_eq!(at(Some(dropped), smaller, PLATE, EDGE), Pos2::new(1280.0 - 8.0 - 760.0, 720.0 - 8.0 - 44.0), "relative to the screen, it stays in the corner at another resolution");
+        assert_eq!(at(Some(dropped), smaller, PLATE, EDGE, TOP), Pos2::new(1280.0 - 8.0 - 760.0, 720.0 - 8.0 - 44.0), "relative to the screen, it stays in the corner at another resolution");
         let middle = place(Pos2::new(580.0, 518.0), SCREEN, PLATE, EDGE);
-        let back = at(Some(middle), SCREEN, PLATE, EDGE);
+        let back = at(Some(middle), SCREEN, PLATE, EDGE, TOP);
         assert!((back - Pos2::new(580.0, 518.0)).length() < 0.2, "a place reads back where it was dropped: {back:?}");
         let off = clamped(Pos2::new(-400.0, 5000.0), SCREEN, PLATE, EDGE);
         assert_eq!(off, Pos2::new(8.0, 1080.0 - 8.0 - 44.0), "a plate dragged off the screen is clamped fully on it");
         let narrow = Rect::from_min_size(Pos2::new(1920.0, 0.0), Vec2::new(640.0, 480.0));
-        let squeezed = at(Some(dropped), narrow, PLATE, EDGE);
+        let squeezed = at(Some(dropped), narrow, PLATE, EDGE, TOP);
         assert_eq!(squeezed.x, 1928.0, "a monitor narrower than the plate pins it to the left edge of that monitor");
     }
 
@@ -688,30 +693,30 @@ mod tests {
     #[test]
     fn the_overlay_shows_on_its_spot_or_the_top_edge_hides_after_a_second_and_a_half_and_never_while_held() {
         let mut reveal = Reveal::default();
-        assert!(!reveal.step(0.0, &sensed(Some(Pos2::new(100.0, 900.0)), false, false)), "hidden until the pointer comes near");
-        assert!(reveal.step(0.1, &sensed(Some(Pos2::new(900.0, 2.0)), false, false)), "the top-edge hot zone brings it back at its remembered spot");
-        assert!(reveal.step(0.2, &sensed(Some(Pos2::new(900.0, 420.0)), false, false)), "on the plate it stays");
-        assert!(reveal.step(0.3, &sensed(Some(Pos2::new(100.0, 900.0)), false, false)), "just left: still shown");
-        assert!(reveal.step(1.79, &sensed(Some(Pos2::new(100.0, 900.0)), false, false)));
-        assert!(!reveal.step(1.81, &sensed(Some(Pos2::new(100.0, 900.0)), false, false)), "hidden 1.5 s after the pointer left");
-        assert!(reveal.step(2.0, &sensed(Some(Pos2::new(570.0, 395.0)), false, false)), "the plate's spot plus a margin reveals it");
-        assert!(reveal.step(3.0, &sensed(Some(Pos2::new(100.0, 900.0)), true, false)), "a popover, scrubbing or a drag holds it");
-        assert!(reveal.step(9.0, &sensed(Some(Pos2::new(100.0, 900.0)), true, false)));
-        assert!(reveal.step(9.1, &sensed(Some(Pos2::new(100.0, 900.0)), false, false)), "released, the clock starts again");
-        assert!(!reveal.step(10.7, &sensed(Some(Pos2::new(100.0, 900.0)), false, false)));
-        reveal.step(11.0, &sensed(Some(Pos2::new(900.0, 420.0)), false, false));
-        assert!(reveal.step(11.1, &sensed(Some(Pos2::new(900.0, 420.0)), true, true)), "Esc while a popover is open closes the popover, not the overlay");
-        assert!(!reveal.step(11.2, &sensed(Some(Pos2::new(900.0, 420.0)), false, true)), "then Esc hides it");
-        assert!(!reveal.step(11.3, &sensed(Some(Pos2::new(900.0, 420.0)), false, false)), "and the pointer resting on its spot does not bring it straight back");
-        assert!(!reveal.step(11.4, &sensed(Some(Pos2::new(100.0, 900.0)), false, false)));
-        assert!(reveal.step(11.5, &sensed(Some(Pos2::new(900.0, 420.0)), false, false)), "coming back to it does");
+        assert!(!reveal.step(0.0, &sensed(Some(Pos2::new(100.0, 900.0)), false, false), &chrome()), "hidden until the pointer comes near");
+        assert!(reveal.step(0.1, &sensed(Some(Pos2::new(900.0, 2.0)), false, false), &chrome()), "the top-edge hot zone brings it back at its remembered spot");
+        assert!(reveal.step(0.2, &sensed(Some(Pos2::new(900.0, 420.0)), false, false), &chrome()), "on the plate it stays");
+        assert!(reveal.step(0.3, &sensed(Some(Pos2::new(100.0, 900.0)), false, false), &chrome()), "just left: still shown");
+        assert!(reveal.step(1.79, &sensed(Some(Pos2::new(100.0, 900.0)), false, false), &chrome()));
+        assert!(!reveal.step(1.81, &sensed(Some(Pos2::new(100.0, 900.0)), false, false), &chrome()), "hidden 1.5 s after the pointer left");
+        assert!(reveal.step(2.0, &sensed(Some(Pos2::new(570.0, 395.0)), false, false), &chrome()), "the plate's spot plus a margin reveals it");
+        assert!(reveal.step(3.0, &sensed(Some(Pos2::new(100.0, 900.0)), true, false), &chrome()), "a popover, scrubbing or a drag holds it");
+        assert!(reveal.step(9.0, &sensed(Some(Pos2::new(100.0, 900.0)), true, false), &chrome()));
+        assert!(reveal.step(9.1, &sensed(Some(Pos2::new(100.0, 900.0)), false, false), &chrome()), "released, the clock starts again");
+        assert!(!reveal.step(10.7, &sensed(Some(Pos2::new(100.0, 900.0)), false, false), &chrome()));
+        reveal.step(11.0, &sensed(Some(Pos2::new(900.0, 420.0)), false, false), &chrome());
+        assert!(reveal.step(11.1, &sensed(Some(Pos2::new(900.0, 420.0)), true, true), &chrome()), "Esc while a popover is open closes the popover, not the overlay");
+        assert!(!reveal.step(11.2, &sensed(Some(Pos2::new(900.0, 420.0)), false, true), &chrome()), "then Esc hides it");
+        assert!(!reveal.step(11.3, &sensed(Some(Pos2::new(900.0, 420.0)), false, false), &chrome()), "and the pointer resting on its spot does not bring it straight back");
+        assert!(!reveal.step(11.4, &sensed(Some(Pos2::new(100.0, 900.0)), false, false), &chrome()));
+        assert!(reveal.step(11.5, &sensed(Some(Pos2::new(900.0, 420.0)), false, false), &chrome()), "coming back to it does");
     }
 
     #[test]
     fn the_scrubber_maps_the_pointer_and_load_marks_as_the_shell_timeline_does_for_the_same_span() {
         let c = scene_style::FamilyStyles::at(scene_style::Scale::new(1.0).expect("a unit scale")).chrome;
         let extent = Extent { first: 0.0, last: 64_000.0 };
-        let rect = Rect::from_min_size(Pos2::new(300.0, 20.0), Vec2::new(SCRUBBER_WIDTH, 24.0));
+        let rect = Rect::from_min_size(Pos2::new(300.0, 20.0), Vec2::new(c.overlay_scrubber_width, 24.0));
         let scrub = Scrub { rect, extent, c: &c };
         let timeline = Geometry::of(&c, scene_marks::Rect::new(300.0, 20.0, 540.0, 44.0), View::whole(extent), 0.0);
         for x in [300.0, 320.5, 420.0, 539.0] {

@@ -348,6 +348,10 @@ impl<T: Scalar> Value<T> {
         self.exact().is_some_and(|value| value.is_zero())
     }
 
+    pub fn is_nothing(&self) -> bool {
+        self.measured().is_some_and(|value| value.is_zero())
+    }
+
     pub fn is_below_zero(&self) -> bool {
         self.measured().is_some_and(|value| value < T::ZERO)
     }
@@ -623,6 +627,15 @@ pub enum TextValue {
 }
 
 impl TextValue {
+    pub fn relabelled(&self, shown: String) -> TextValue {
+        let Ok(text) = Text::new(shown) else { return self.clone() };
+        match self {
+            TextValue::Known(_) => TextValue::Known(text),
+            TextValue::Partial { reason, bound, .. } => TextValue::Partial { text, reason: reason.clone(), bound: *bound },
+            other => other.clone(),
+        }
+    }
+
     pub fn same_storage(&self, other: &TextValue) -> bool {
         match (self, other) {
             (TextValue::Known(a), TextValue::Known(b)) => Arc::ptr_eq(&a.0, &b.0),
@@ -675,12 +688,73 @@ pub fn ranks_zero<'a, T: Scalar + 'a>(direction: Direction, values: impl IntoIte
     direction != Direction::Descending || values.into_iter().any(|value| value.is_below_zero())
 }
 
+pub fn holds_place<'a, T: Scalar + 'a>(shown: impl IntoIterator<Item = &'a Value<T>>) -> bool {
+    shown.into_iter().any(|value| !value.is_nothing())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place<T: Scalar = Fixed> {
+    Holds,
+    Nothing(Value<T>),
+}
+
+impl<T: Scalar> Place<T> {
+    pub fn of<'a>(shown: impl IntoIterator<Item = &'a Value<T>>) -> Place<T>
+    where
+        T: 'a,
+    {
+        let mut said: Option<&Value<T>> = None;
+        for value in shown {
+            if !value.is_nothing() {
+                return Place::Holds;
+            }
+            if said.is_none_or(|s| s.reason().is_none()) {
+                said = Some(value);
+            }
+        }
+        Place::Nothing(said.cloned().unwrap_or(Value::Zero))
+    }
+}
+
+pub fn keep_places<P, T: Scalar>(rows: &mut Vec<P>, own: &str, followed: impl Fn(&P) -> bool, place: impl Fn(&P) -> Place<T>) -> Option<crate::body::Empty> {
+    let mut dropped: Vec<Value<T>> = Vec::new();
+    let mut held = false;
+    rows.retain(|row| match place(row) {
+        Place::Holds => {
+            held = true;
+            true
+        }
+        Place::Nothing(value) => {
+            let keep = followed(row);
+            dropped.push(value);
+            keep
+        }
+    });
+    if held || dropped.is_empty() {
+        return None;
+    }
+    rows.clear();
+    Some(crate::body::nothing(own, &dropped))
+}
+
 pub fn compare_rows<T: Scalar, K: Ord>(
     a: (&Value<T>, &str, &K),
     b: (&Value<T>, &str, &K),
     direction: Direction,
 ) -> Ordering {
-    a.0.compare(b.0, direction)
+    compare_shown((std::iter::once(a.0), a.1, a.2), (std::iter::once(b.0), b.1, b.2), direction)
+}
+
+pub fn compare_shown<'a, T: Scalar + 'a, K: Ord>(
+    a: (impl IntoIterator<Item = &'a Value<T>>, &str, &K),
+    b: (impl IntoIterator<Item = &'a Value<T>>, &str, &K),
+    direction: Direction,
+) -> Ordering {
+    a.0.into_iter()
+        .zip(b.0)
+        .map(|(x, y)| x.compare(y, direction))
+        .find(|order| order.is_ne())
+        .unwrap_or(Ordering::Equal)
         .then_with(|| compare_tie(a.1, a.2, b.1, b.2))
 }
 

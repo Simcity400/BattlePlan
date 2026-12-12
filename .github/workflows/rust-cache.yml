@@ -31,17 +31,32 @@ jobs:
       matrix:
         cache: [rust-clippy, rust-linux, rust-linux-clippy, rust-test, group-rust]
     steps:
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", $env:RUNNER_TEMP
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libasound2-dev pkg-config
-      - run: rustup toolchain install
+        shell: bash
+        run: |
+          rustup toolchain install &
+          pid_rust=$!
+          sudo apt-get update && sudo apt-get install --no-install-recommends -y libasound2-dev pkg-config mold
+          wait "$pid_rust"
+      - if: runner.os != 'Linux'
+        run: rustup toolchain install
       - uses: actions/cache/restore@v6
         with:
           path: |

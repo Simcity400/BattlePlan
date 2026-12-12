@@ -64,6 +64,7 @@ pub enum Notice {
     ArtMissing { detail: String },
     MapOnly { omits: String },
     EventLoss { after: i32, hour: i32 },
+    Analytics { detail: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,7 +116,7 @@ pub enum Campaign {
     Empty,
     Opening { path: PathBuf, joins: Joins, token: Token, branch: Option<u64> },
     Open { recording: Recording, branch: u64, joins: Joins, moving: Option<Moving>, lost: bool, following: Option<Following> },
-    Failed { path: PathBuf, joins: Joins, why: String },
+    Failed { path: PathBuf, joins: Joins, why: String, gone: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,11 +149,18 @@ pub enum CampaignEvent {
     Rejoin(Joins),
     Moved(Vec<PathBuf>),
     Opened { token: Token, recording: Recording },
-    NotOpened { token: Token, why: String },
+    NotOpened {
+        token: Token,
+        why: String,
+        #[serde(default)]
+        gone: bool,
+    },
     Repointed { token: Token, to: PathBuf },
     NotRepointed { token: Token, why: String },
     #[serde(skip)]
     Superseded { revision: String, hour: Option<i32> },
+    #[serde(skip)]
+    AnalyticsUpdated { from_revision: String, recording: Recording },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,6 +187,7 @@ impl Kind for CampaignEvent {
             CampaignEvent::Repointed { .. } => "repointed",
             CampaignEvent::NotRepointed { .. } => "not-repointed",
             CampaignEvent::Superseded { .. } => "superseded",
+            CampaignEvent::AnalyticsUpdated { .. } => "analytics-updated",
         }
     }
 }
@@ -319,6 +328,8 @@ impl Machine for Slot {
         "following", "choose-branch" => "following";
         "following", "choose-join" => "opening" ["release", "open"];
         "following", "rejoin" => "opening" ["release", "open"];
+        "open", "analytics-updated" => "open";
+        "moving", "analytics-updated" => "open";
     };
     const RESTING: &'static [&'static str] = &["empty", "open", "failed"];
 
@@ -353,14 +364,14 @@ impl Machine for Slot {
                 let branch = back.filter(|id| recording.branch(*id).is_some()).or_else(|| recording.default_branch().map(|branch| branch.id));
                 let joins = joins.clone();
                 self.state = match (recording.check(), branch) {
-                    (Err(why), _) => Campaign::Failed { path: path.clone(), joins, why },
+                    (Err(why), _) => Campaign::Failed { path: path.clone(), joins, why, gone: false },
                     (Ok(()), Some(branch)) => Campaign::Open { recording, branch, joins, moving: None, lost: false, following: None },
-                    (Ok(()), None) => Campaign::Failed { path: path.clone(), joins, why: NO_HOURS.into() },
+                    (Ok(()), None) => Campaign::Failed { path: path.clone(), joins, why: NO_HOURS.into(), gone: false },
                 };
                 Outcome::none()
             }
-            (Campaign::Opening { path, joins, .. }, CampaignEvent::NotOpened { why, .. }) => {
-                self.state = Campaign::Failed { path: path.clone(), joins: joins.clone(), why };
+            (Campaign::Opening { path, joins, .. }, CampaignEvent::NotOpened { why, gone, .. }) => {
+                self.state = Campaign::Failed { path: path.clone(), joins: joins.clone(), why, gone };
                 Outcome::none()
             }
             (Campaign::Open { recording: held, branch, joins, following: Some(Following { hour, .. }), .. }, CampaignEvent::Opened { recording, .. }) => {
@@ -372,18 +383,18 @@ impl Machine for Slot {
                         Outcome::none()
                     }
                     Ok(()) => {
-                        self.state = Campaign::Failed { path, joins, why: NOT_IN_NEWEST.into() };
+                        self.state = Campaign::Failed { path, joins, why: NOT_IN_NEWEST.into(), gone: false };
                         Outcome::one(release)
                     }
                     Err(why) => {
-                        self.state = Campaign::Failed { path, joins, why };
+                        self.state = Campaign::Failed { path, joins, why, gone: false };
                         Outcome::one(release)
                     }
                 }
             }
-            (Campaign::Open { recording, joins, following: Some(_), .. }, CampaignEvent::NotOpened { why, .. }) => {
+            (Campaign::Open { recording, joins, following: Some(_), .. }, CampaignEvent::NotOpened { why, gone, .. }) => {
                 let release = CampaignEffect::Release { recording: recording.id.clone() };
-                self.state = Campaign::Failed { path: recording.path.clone(), joins: joins.clone(), why };
+                self.state = Campaign::Failed { path: recording.path.clone(), joins: joins.clone(), why, gone };
                 Outcome::one(release)
             }
             (Campaign::Open { recording, moving: None, lost: false, following: None, .. }, CampaignEvent::Superseded { revision, hour }) => {
@@ -445,6 +456,14 @@ impl Machine for Slot {
                 if let Campaign::Open { moving, lost, .. } = &mut self.state {
                     (*moving, *lost) = (None, true);
                 }
+                Outcome::none()
+            }
+            (Campaign::Open { recording: held, branch, joins, following: None, .. }, CampaignEvent::AnalyticsUpdated { from_revision, recording }) => {
+                if held.revision != from_revision || held.id != recording.id || recording.check().is_err() || recording.branch(*branch).is_none() {
+                    return Outcome::Ignored(Ignored::Stale);
+                }
+                let (branch, joins) = (*branch, joins.clone());
+                self.state = Campaign::Open { recording, branch, joins, moving: None, lost: false, following: None };
                 Outcome::none()
             }
             _ => Outcome::Ignored(Ignored::NotNow),

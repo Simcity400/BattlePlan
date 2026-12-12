@@ -1,10 +1,10 @@
 use crate::{Config, Options, app, render, renderer_host};
-use eframe::{App as _, egui, egui_wgpu, wgpu};
+use eframe::{egui, egui_wgpu, wgpu};
 use shader_pipeline::gpu::stats::CountedPasses as _;
 use std::{
     ffi::OsString,
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -233,6 +233,7 @@ pub struct View {
     pub scrubbing: bool,
     pub apart: bool,
     pub reveal: f32,
+    pub text: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -271,6 +272,7 @@ pub struct Output {
     pub extent: Option<Extent>,
     pub shown: Option<Shown>,
     pub loading: Option<Vec<&'static str>>,
+    pub pane_cut: Option<String>,
     pub clock_refused: Option<String>,
     pub layers_refused: Option<String>,
     pub changes: Vec<Change>,
@@ -281,6 +283,7 @@ pub struct Output {
     pub repaint: Option<Duration>,
     pub grab: Option<bool>,
     pub close: bool,
+    pub focus_ring: Option<egui::Rect>,
     pub platform: egui::PlatformOutput,
 }
 
@@ -293,6 +296,7 @@ struct Painting {
 struct Held {
     ctx: egui::Context,
     viewer: app::Viewer,
+    pending: Option<PathBuf>,
     frame: eframe::Frame,
     state: egui_wgpu::RenderState,
     failure: Arc<Mutex<Option<String>>>,
@@ -303,6 +307,14 @@ struct Held {
     apart: Option<Painting>,
     canvas: Option<egui::Color32>,
     loaded: Loaded,
+}
+
+impl Held {
+    fn request_picture(&mut self) {
+        if let Some(path) = self.pending.take() {
+            self.viewer.open(path, &self.ctx, None);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -384,7 +396,8 @@ impl Map {
         ctx.set_request_repaint_callback(move |info| wake(info.delay));
         let mut frame = eframe::Frame::_new_kittest();
         frame.wgpu_render_state = Some(state.clone());
-        let Setup { config, options, error, replay, settings } = setup;
+        let Setup { config, mut options, error, replay, settings } = setup;
+        let pending = options.replay.take();
         let loaded = Loaded::of(settings.as_ref());
         let mut viewer = {
             let _generation = content_reader_layers::content::Generation::enter();
@@ -394,6 +407,7 @@ impl Map {
         Self(Some(Held {
             ctx,
             viewer,
+            pending,
             frame,
             state,
             failure,
@@ -427,6 +441,26 @@ impl Map {
 
     pub fn input(&mut self, event: egui::Event) {
         self.held().events.push(event);
+    }
+
+    #[must_use]
+    pub fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) -> bool {
+        let held = self.held();
+        let kept = held.viewer.map_key(key, modifiers);
+        if kept {
+            held.ctx.request_repaint();
+        }
+        kept
+    }
+
+    pub fn holds_focus(&self) -> bool {
+        self.0.as_ref().is_some_and(|held| held.viewer.map_keys.holds())
+    }
+
+    pub fn enter(&mut self, back: bool) {
+        let held = self.held();
+        held.viewer.map_enter(back);
+        held.ctx.request_repaint();
     }
 
     #[must_use]
@@ -488,7 +522,7 @@ impl Map {
 
     pub fn diagnostics(&mut self, shown: bool) {
         let held = self.held();
-        held.viewer.host_diagnostics(shown);
+        held.viewer.set_diagnostics(shown);
         held.ctx.request_repaint();
     }
 
@@ -573,6 +607,7 @@ impl Map {
 
     fn frame_at(&mut self, view: View, time: f64) -> Output {
         let held = self.held();
+        held.request_picture();
         let rect = view.area.points(view.pixels_per_point);
         let mut raw = egui::RawInput {
             screen_rect: Some(rect),
@@ -590,16 +625,13 @@ impl Map {
         held.viewer.chrome_apart = view.apart;
         held.viewer.host_canvas = held.canvas;
         held.viewer.reveal_seconds = view.reveal;
+        held.viewer.text_scale = viewer_combat::TextScale(view.text);
         if let Some(sample) = view.sample {
             held.viewer.follow_sample(sample);
         }
         let aircraft = held.viewer.poll_fly_aircraft(&held.ctx);
         held.viewer.raw_input_hook(&held.ctx, &mut raw);
-        let (viewer, frame) = (&mut held.viewer, &mut held.frame);
-        let output = held.ctx.run_ui(raw, |ui| {
-            viewer.logic(ui.ctx(), frame);
-            viewer.ui(ui, frame);
-        });
+        let output = held.viewer.run_turn(&held.ctx, raw, &mut held.frame);
         let playing = held.viewer.playing();
         let head = held.viewer.head().map(|head| Head { branch: head.branch, hour: head.hour, fraction: head.fraction, playing });
         let (camera_mode, overlays) = held.viewer.camera_mode();
@@ -609,6 +641,7 @@ impl Map {
             extent: held.viewer.extent(),
             shown: held.viewer.shown().map(|(branch, hour, stale)| Shown { branch, hour, stale }),
             loading: held.viewer.map_loading().then(|| held.viewer.loading_parts()),
+            pane_cut: held.viewer.pane_cut().map(str::to_owned),
             clock_refused: held.viewer.clock_refused().map(str::to_owned),
             layers_refused: held.viewer.layers_refused().map(str::to_owned),
             changes: held.viewer.take_changes(),
@@ -616,6 +649,7 @@ impl Map {
             place: held.viewer.placed().filter(|placed| placed.pose == viewer_gpu::camera::Pose::Map).map(|placed| Place { x: placed.center[0], z: placed.center[1], height: placed.height }),
             captured,
             aircraft,
+            focus_ring: held.viewer.map_keys.ring_rect(),
             platform: output.platform_output,
             ..Output::default()
         };
@@ -818,6 +852,7 @@ impl Map {
             return refused(&failure);
         }
         let held = self.held();
+        held.request_picture();
         held.painting = None;
         match held.viewer.export_line(branch) {
             None => return picture(),
@@ -837,10 +872,13 @@ impl Map {
             Some(Exported::Failed(names)) => return Readiness::Failed(names.into_iter().map(|name| Failed { placement: Some(placement), name }).collect()),
             Some(Exported::Cancelled) => return Readiness::Cancelled,
         };
-        self.held().viewer.chrome_hidden = true;
+        let held = self.held();
+        held.viewer.chrome_hidden = true;
+        held.viewer.exported = Some((fraction, sample.motion));
         self.frame_at(View { sample: None, ..view }, frame.virtual_time.elapsed_seconds);
         let held = self.held();
         held.viewer.chrome_hidden = false;
+        held.viewer.exported = None;
         if !held.viewer.export_painted(branch, hour, generation, fraction) {
             held.painting = None;
             return picture();

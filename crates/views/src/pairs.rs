@@ -38,7 +38,7 @@ fn end(cell: &Cell) -> Option<u64> {
 }
 
 pub fn column(state: &State, key: &str) -> Result<usize, String> {
-    state.table.column(key).ok_or_else(|| format!("The pairs table holds no column {key}"))
+    state.table.column(key).ok_or_else(|| "This was not recorded".to_owned())
 }
 
 pub fn value(state: &State, row: usize, column: usize, unread: &str) -> Value {

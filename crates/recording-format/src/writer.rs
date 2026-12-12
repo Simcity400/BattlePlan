@@ -1506,6 +1506,8 @@ impl PendingValue {
 
 const KEPT_PENDING_CELLS: usize = 64;
 const KEPT_PENDING_BYTES: usize = 4096;
+const SNAPSHOT_FLUSH_BYTES: usize = 256 << 10;
+const PART_FLUSH_BYTES: usize = 2 * SNAPSHOT_FLUSH_BYTES;
 
 #[derive(Clone, Copy, Debug)]
 struct SparseNum {
@@ -2843,6 +2845,17 @@ impl ColumnWriter {
         }
     }
 
+    fn maybe_flush_part(&mut self, hour: Hour) -> Option<Piece> {
+        let open = self.open.as_ref()?;
+        let snap_bytes = open.snapshot.capacity();
+        let run_bytes = open.run.buffered_bytes();
+        if snap_bytes >= SNAPSHOT_FLUSH_BYTES || (snap_bytes + run_bytes >= PART_FLUSH_BYTES && (snap_bytes > 0 || !open.run.is_empty())) {
+            self.commit(hour)
+        } else {
+            None
+        }
+    }
+
     fn trim_chunks(&mut self, may_freeze: bool, tight: bool, current_hour: Option<Hour>) {
         if !self.pending.is_empty() {
             return;
@@ -3191,6 +3204,7 @@ pub struct StateTable {
     dirty_cols: Vec<usize>,
     col_next_settle: Vec<Hour>,
     next_settle: Hour,
+    flush_parts: bool,
     lookups_since_commit: u32,
     hours_dirty_since_commit: u16,
     last_touched: Hour,
@@ -3200,7 +3214,7 @@ pub struct StateTable {
 }
 
 impl StateTable {
-    fn new(index: u32, spec: TableSpec, rules: &CloseRules) -> StateTable {
+    fn new(index: u32, spec: TableSpec, rules: &CloseRules, flush_parts: bool) -> StateTable {
         let columns: Vec<ColumnWriter> = spec.columns.iter().map(|column| ColumnWriter::new(column.kind, rules.of(column.class))).collect();
         let col_count = columns.len();
         let read = spec.column(Field::Read);
@@ -3239,6 +3253,7 @@ impl StateTable {
             dirty_cols: Vec::with_capacity(col_count),
             col_next_settle: vec![Hour::MIN; col_count],
             next_settle: Hour::MIN,
+            flush_parts,
             lookups_since_commit: 1,
             hours_dirty_since_commit: 0,
             last_touched: Hour::MIN,
@@ -3675,6 +3690,11 @@ impl StateTable {
                 if let Some(piece) = self.columns[col].settle(hour, live, keys) {
                     out.push(Pending::Epoch { table: self.index, column: col as u32, piece });
                 }
+                if self.flush_parts
+                    && let Some(piece) = self.columns[col].maybe_flush_part(hour)
+                {
+                    out.push(Pending::Epoch { table: self.index, column: col as u32, piece });
+                }
                 let col_next = self.columns[col].next_settle_hour(live);
                 self.col_next_settle[col] = col_next;
                 self.next_settle = self.next_settle.min(col_next);
@@ -3694,6 +3714,11 @@ impl StateTable {
                     && column.open.as_ref().is_none_or(|o| o.applied != 0))
             {
                 if let Some(piece) = column.settle(hour, live, keys) {
+                    out.push(Pending::Epoch { table: self.index, column: at as u32, piece });
+                }
+                if self.flush_parts
+                    && let Some(piece) = column.maybe_flush_part(hour)
+                {
                     out.push(Pending::Epoch { table: self.index, column: at as u32, piece });
                 }
                 let col_next = column.next_settle_hour(live);
@@ -3978,6 +4003,9 @@ impl LogTable {
             self.amend.push(hour, row, field, cell.as_cell());
         }
         self.amends = amends;
+        if self.amend.len() >= 16_384 {
+            self.flush_amend(out);
+        }
     }
 
     fn close_block(&mut self, out: &mut Vec<Pending>) {
@@ -3987,14 +4015,19 @@ impl LogTable {
         out.push(Pending::Rows { table: self.index, first_row: block.first_row(), rows: block.rows() as u32, first, last, raw: block.encode() });
     }
 
-    fn flush(&mut self, out: &mut Vec<Pending>) {
-        self.close_block(out);
+    fn flush_amend(&mut self, out: &mut Vec<Pending>) {
         self.amend.settle();
         if let Some((first, last, low, high)) = self.amend.span() {
             let count = self.amend.len() as u32;
             let raw = self.amend.encode(&self.kinds);
             out.push(Pending::Amend { table: self.index, first, last, low, high, count, raw });
+            self.amend = AmendWriter::default();
         }
+    }
+
+    fn flush(&mut self, out: &mut Vec<Pending>) {
+        self.close_block(out);
+        self.flush_amend(out);
     }
 }
 
@@ -4025,6 +4058,7 @@ pub struct RunWriter {
     directory: Option<Extent>,
     last_page: Option<Extent>,
     directory_year: u32,
+    streaming: bool,
     disk: Option<DiskReader>,
 }
 
@@ -4041,6 +4075,7 @@ impl RunWriter {
             directory: None,
             last_page: None,
             directory_year: 0,
+            streaming: false,
             disk,
         }
     }
@@ -4077,14 +4112,14 @@ impl RunWriter {
         let index = self.tables.len() as u32;
         self.tables.push(match spec.shape {
             Shape::State => {
-                let mut st = StateTable::new(index, spec.clone(), &self.rules);
+                let mut st = StateTable::new(index, spec.clone(), &self.rules, self.streaming);
                 st.set_disk(self.disk.clone());
                 TableWriter::State(Box::new(st))
             }
             Shape::Log => TableWriter::Log(Box::new(LogTable::new(index, spec.clone()))),
         });
         self.dir.tables.push(TableDir::new(spec.clone()));
-        self.delta(index).spec = Some(spec);
+        self.track_delta(index, |delta| delta.spec = Some(spec));
         index
     }
 
@@ -4112,6 +4147,12 @@ impl RunWriter {
 
     pub fn lexicon(&mut self) -> &mut LexiconWriter {
         &mut self.lexicon
+    }
+
+    fn track_delta(&mut self, table: u32, update: impl FnOnce(&mut TableDelta)) {
+        if !self.streaming {
+            update(self.delta(table));
+        }
     }
 
     fn delta(&mut self, table: u32) -> &mut TableDelta {
@@ -4174,8 +4215,8 @@ impl RunWriter {
             Pending::Epoch { table, column, piece: Piece::Head { first, through, keys, changes, closed, .. } } => {
                 let part = EpochPart { after: first, through, changes, extent };
                 let entry = EpochEntry { first, last: through, closed, keys, changes, parts: EpochParts::from_one(part) };
-                self.dir.tables[table as usize].columns[column as usize].recent.push(entry.clone());
-                self.delta(table).epochs.push((column, entry));
+                self.track_delta(table, |delta| delta.epochs.push((column, entry.clone())));
+                self.dir.tables[table as usize].columns[column as usize].recent.push(entry);
             }
             Pending::Epoch { table, column, piece: Piece::Part { first, after, through, changes, closed, .. } } => {
                 let part = placed.map(|extent| EpochPart { after, through, changes, extent });
@@ -4186,26 +4227,27 @@ impl RunWriter {
                         entry.parts.shrink_to_fit();
                     }
                 }
-                self.delta(table).continued.push(Continued { column, first, part, through, closed });
+                self.track_delta(table, |delta| delta.continued.push(Continued { column, first, part, through, closed }));
             }
             Pending::Keys { table, first, count, .. } => {
                 let entry = KeyBlockEntry { first, count, extent };
                 let held = &mut self.dir.tables[table as usize];
                 held.key_blocks.push(entry);
                 held.keys = first + count;
-                let delta = self.delta(table);
-                delta.key_blocks.push(entry);
-                delta.keys = first + count;
+                self.track_delta(table, |delta| {
+                    delta.key_blocks.push(entry);
+                    delta.keys = first + count;
+                });
             }
             Pending::Rows { table, first_row, rows, first, last, .. } => {
                 let entry = LogBlockEntry { first_row, rows, first, last, extent };
                 self.dir.tables[table as usize].log_blocks.push(entry);
-                self.delta(table).log_blocks.push(entry);
+                self.track_delta(table, |delta| delta.log_blocks.push(entry));
             }
             Pending::Amend { table, first, last, low, high, count, .. } => {
                 let entry = AmendEntry { first, last, low, high, count, extent };
                 self.dir.tables[table as usize].amendments.push(entry);
-                self.delta(table).amendments.push(entry);
+                self.track_delta(table, |delta| delta.amendments.push(entry));
             }
             Pending::Lexicon { .. } => {
                 self.dir.lexicon.push(extent);
@@ -4223,7 +4265,7 @@ impl RunWriter {
             let standings = self.tables[at].take_standings();
             if !standings.is_empty() {
                 self.dir.tables[at].standings.extend(&standings);
-                self.delta(at as u32).standings.extend(standings);
+                self.track_delta(at as u32, |delta| delta.standings.extend(standings));
             }
         }
     }
@@ -4245,27 +4287,92 @@ impl RunWriter {
     }
 }
 
+pub trait SharedShardSink: Sync {
+    fn append_extent(&self, bytes: &[u8]) -> io::Result<u64>;
+}
+
+struct LockedSink<'a, S: Sink + Send>(std::sync::Mutex<&'a mut S>);
+
+impl<S: Sink + Send> SharedShardSink for LockedSink<'_, S> {
+    fn append_extent(&self, bytes: &[u8]) -> io::Result<u64> {
+        let mut guard = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let offset = guard.len();
+        guard.append(bytes)?;
+        Ok(offset)
+    }
+}
+
 pub struct FormShard {
     pub bytes: Vec<u8>,
+    pub placed: bool,
     pub forms: Vec<FormDecl>,
     pub tables: Vec<TableDir>,
 }
 
-pub struct ShardWriter {
-    sink: Vec<u8>,
+enum ShardSink<'a> {
+    Memory(Vec<u8>),
+    Shared(&'a (dyn SharedShardSink + 'a)),
+}
+
+impl ShardSink<'_> {
+    fn write(&mut self, codec: Codec, raw: Vec<u8>) -> io::Result<Extent> {
+        let raw_length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
+        let (codec, stored) = codec.compress(raw);
+        let offset = match self {
+            Self::Memory(buf) => {
+                let offset = buf.len() as u64;
+                buf.extend_from_slice(&stored);
+                offset
+            }
+            Self::Shared(shared) => shared.append_extent(&stored)?,
+        };
+        Ok(Extent { offset, stored: stored.len() as u32, raw: raw_length, codec, check: check(&stored) })
+    }
+}
+
+fn place_year_pages(table: &mut TableDir, first: Hour, mut place: impl FnMut(usize, usize, Vec<u8>) -> io::Result<Option<Extent>>) -> io::Result<()> {
+    for (col_idx, col) in table.columns.iter_mut().enumerate() {
+        let mut by_year: std::collections::BTreeMap<usize, Vec<EpochEntry>> = std::collections::BTreeMap::new();
+        for entry in std::mem::take(&mut col.recent) {
+            by_year.entry(year_of(first, entry.first) as usize).or_default().push(entry);
+        }
+        for (year, epochs) in by_year {
+            if col.years.len() <= year {
+                col.years.resize(year + 1, None);
+            }
+            col.years[year] = place(col_idx, year, YearPage { epochs }.encode())?;
+        }
+    }
+    Ok(())
+}
+
+pub struct ShardWriter<'a> {
+    sink: ShardSink<'a>,
     codec: Codec,
     forms: Vec<FormDecl>,
     run: RunWriter,
 }
 
-impl ShardWriter {
-    pub fn new(run_id: RunId, start: RunStart, shared_lexicon: std::sync::Arc<std::sync::Mutex<LexiconWriter>>) -> ShardWriter {
-        let mut run = RunWriter::new(run_id, start, CloseRules::START, None);
+impl<'a> ShardWriter<'a> {
+    pub fn new(run_id: RunId, start: RunStart, shared_lexicon: std::sync::Arc<std::sync::Mutex<LexiconWriter>>) -> ShardWriter<'a> {
+        let mut run = RunWriter::new(run_id, start, CloseRules::LIVE, None);
         run.lexicon = LexiconWriter::shared_view(shared_lexicon);
-        ShardWriter { sink: Vec::new(), codec: CHOSEN, forms: Vec::new(), run }
+        ShardWriter { sink: ShardSink::Memory(Vec::new()), codec: CHOSEN, forms: Vec::new(), run }
     }
 
-    pub fn with_codec(mut self, codec: Codec) -> ShardWriter {
+    pub fn streaming(
+        run_id: RunId,
+        start: RunStart,
+        shared_lexicon: std::sync::Arc<std::sync::Mutex<LexiconWriter>>,
+        sink: &'a (dyn SharedShardSink + 'a),
+    ) -> ShardWriter<'a> {
+        let mut run = RunWriter::new(run_id, start, CloseRules::LIVE, None);
+        run.streaming = true;
+        run.lexicon = LexiconWriter::shared_view(shared_lexicon);
+        ShardWriter { sink: ShardSink::Shared(sink), codec: CHOSEN, forms: Vec::new(), run }
+    }
+
+    pub fn with_codec(mut self, codec: Codec) -> ShardWriter<'a> {
         self.codec = codec;
         self
     }
@@ -4288,10 +4395,7 @@ impl ShardWriter {
                 Pending::Epoch { piece: Piece::Part { raw, .. }, .. } => raw.take(),
                 Pending::Keys { raw, .. } | Pending::Rows { raw, .. } | Pending::Amend { raw, .. } | Pending::Lexicon { raw } => Some(std::mem::take(raw)),
             };
-            let extent = match raw {
-                Some(raw) => Some(put(&mut self.sink, codec, raw)?),
-                None => None,
-            };
+            let extent = raw.map(|bytes| self.sink.write(codec, bytes)).transpose()?;
             self.run.place(item, extent);
         }
         Ok(())
@@ -4304,7 +4408,18 @@ impl ShardWriter {
         self.run.take_standings();
         self.run.dir.through = through;
         self.run.dir.extend_open(through);
-        Ok(FormShard { bytes: self.sink, forms: self.forms, tables: self.run.dir.tables })
+        let mut dir = self.run.dir;
+        drop(self.run.tables);
+        if self.run.streaming {
+            for table in &mut dir.tables {
+                place_year_pages(table, dir.start.first, |_, _, raw| self.sink.write(self.codec, raw).map(Some))?;
+            }
+        }
+        let (bytes, placed) = match self.sink {
+            ShardSink::Memory(bytes) => (bytes, false),
+            ShardSink::Shared(_) => (Vec::new(), true),
+        };
+        Ok(FormShard { bytes, placed, forms: self.forms, tables: dir.tables })
     }
 }
 
@@ -4414,8 +4529,13 @@ pub struct FormRegistry<'a>(&'a mut Vec<FormDecl>);
 impl FormRegistry<'_> {
     pub fn form(&mut self, decl: FormDecl) -> FormId {
         if let Some(at) = self.0.iter().position(|held| held.name == decl.name) {
-            self.0[at].version = decl.version;
-            self.0[at].derived = decl.derived;
+            let held = &mut self.0[at];
+            if held.derived && decl.derived && held.version != decl.version {
+                held.version = 0;
+            } else {
+                held.version = decl.version;
+                held.derived = decl.derived;
+            }
             return FormId(at as u16);
         }
         self.0.push(decl);
@@ -5975,6 +6095,14 @@ impl<S: Sink> FileWriter<S> {
         self.finish_rebuilt()
     }
 
+    pub fn with_shared_sink<R>(&mut self, f: impl FnOnce(&dyn SharedShardSink) -> R) -> R
+    where
+        S: Send,
+    {
+        let locked = LockedSink(std::sync::Mutex::new(&mut self.sink));
+        f(&locked)
+    }
+
     pub fn append_rebuilt_run(
         &mut self,
         src: &crate::file::RecordingFile,
@@ -6171,8 +6299,13 @@ impl<S: Sink> FileWriter<S> {
 
         let first = src_dir.start.first;
         for shard in shards {
-            let base = self.sink.len();
-            self.sink.append(&shard.bytes)?;
+            let base = if shard.placed {
+                0
+            } else {
+                let base = self.sink.len();
+                self.sink.append(&shard.bytes)?;
+                base
+            };
             let form_map: Vec<FormId> = shard.forms.into_iter().map(|decl| self.form(decl)).collect();
             for mut table in shard.tables {
                 table.spec.table = match table.spec.table {
@@ -6180,20 +6313,14 @@ impl<S: Sink> FileWriter<S> {
                     TableId::Carry(id) => TableId::Carry(form_map[usize::from(id.0)]),
                     TableId::Recorded(id) => TableId::Recorded(id),
                 };
-                shift_table_dir(&mut table, base);
-                let tidx = tables.len();
-                for (col_idx, col) in table.columns.iter_mut().enumerate() {
-                    let mut by_year: std::collections::BTreeMap<u32, Vec<EpochEntry>> = std::collections::BTreeMap::new();
-                    for entry in col.recent.drain(..) {
-                        by_year.entry(year_of(first, entry.first)).or_default().push(entry);
-                    }
-                    for (year, epochs) in by_year {
-                        if col.years.len() <= year as usize {
-                            col.years.resize(year as usize + 1, None);
-                        }
-                        pending_pages.push((tidx, col_idx, year as usize, YearPage { epochs }.encode()));
-                    }
+                if !shard.placed {
+                    shift_table_dir(&mut table, base);
                 }
+                let tidx = tables.len();
+                place_year_pages(&mut table, first, |column, year, raw| {
+                    pending_pages.push((tidx, column, year, raw));
+                    Ok(None)
+                })?;
                 tables.push(table);
             }
         }
@@ -6349,6 +6476,7 @@ fn compress_pool() -> &'static CompressPool {
                     let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("compress_pool"), engine_allocation::labels::Kind::Seal);
                     let pool = worker_pool;
                     let mut last = 0u64;
+                    let mut idle_released = true;
                     loop {
                         let job = {
                             let mut guard = pool.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6358,9 +6486,25 @@ fn compress_pool() -> &'static CompressPool {
                                 {
                                     break std::sync::Arc::clone(job);
                                 }
-                                guard = pool.work_ready.wait(guard).unwrap_or_else(std::sync::PoisonError::into_inner);
+                                if idle_released {
+                                    guard = pool.work_ready.wait(guard).unwrap_or_else(std::sync::PoisonError::into_inner);
+                                } else {
+                                    let (next, waited) = pool
+                                        .work_ready
+                                        .wait_timeout(guard, std::time::Duration::from_secs(1))
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                    guard = next;
+                                    if waited.timed_out() && guard.job.as_ref().is_none_or(|job| job.generation == last) {
+                                        drop(guard);
+                                        crate::codec::release_encoder();
+                                        engine_allocation::collect();
+                                        idle_released = true;
+                                        guard = pool.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                    }
+                                }
                             }
                         };
+                        idle_released = false;
                         last = job.generation;
                         run_compress_job(&job);
                         drop(job);

@@ -256,6 +256,25 @@ fn a_faction_goal_s_name_description_and_term_are_read_from_the_recording_s_own_
 }
 
 #[test]
+fn a_decision_s_category_keeps_the_spelling_its_localisation_is_keyed_by() {
+    let root = std::env::temp_dir().join(format!("recording-facts-decision-categories-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (file, text) in [
+        ("common/decisions/categories/zz.txt", "ZZA_the_long_war = { }"),
+        ("common/decisions/zz.txt", "ZZA_the_long_war = { zz_mobilise = { } }"),
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let held = Held { layers: content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap(), tables: Some(content_reader_script::test_game::tables()), localisation: None };
+    let decision = crate::definitions::Decoded::default().decision(&held, "zz_mobilise");
+    std::fs::remove_dir_all(&root).unwrap();
+    let decision = decision.expect("the recording's decisions are read").expect("the decision is defined");
+    assert_eq!(decision.category, "ZZA_the_long_war", "the game names a category by its token as written, so its lowercased identity finds no localisation");
+}
+
+#[test]
 fn a_focus_with_an_alternate_icon_is_drawn_with_the_icon_the_focus_window_shows_by_default() {
     let root = std::env::temp_dir().join(format!("recording-facts-focus-icons-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

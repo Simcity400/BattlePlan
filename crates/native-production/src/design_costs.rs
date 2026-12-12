@@ -2,13 +2,14 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 
 use dataset::banked::Banked;
-use dataset::fold::{self, Hour, In, Input};
+use dataset::fold::{self, Hour, In, Input, Seam};
 use dataset::handover::Kept;
 use dataset::rows::reason;
+use dataset::uncounted::Uncounted;
 use game_model::production_detail::PURPOSE_NEW;
 use replay_data::rows::{EquipmentLossTotalRow, ProductionCoverageRow, TableId};
 use widget_data::model::{CodecError, Reader, Writer};
-use widget_data::{Bound, Fixed, Value};
+use widget_data::{Bound, Fixed, Reason, Value};
 
 const TOTAL_FIELDS: [&str; 3] = ["units", "inexact_rows", "spent"];
 const COVERAGE_FIELDS: [&str; 2] = ["units_unknown_from", "spending_unknown_from"];
@@ -21,6 +22,7 @@ pub const NO_COST: &str = "Neither production nor a build cost of this design is
 const SOME_UNPRICED: &str = "Some of this design's production has no recorded IC, so its average cost counts only the production whose IC was recorded.";
 const INEXACT: &str = "Some of this design's produced units were not read exactly, so its average cost is approximate.";
 const MISSED: &str = "Production in hours the recording did not read, at a gap or a load, is not in this average cost.";
+const MISSED_THEN: &str = "This average cost may leave out what was produced in those hours";
 const COVERAGE_PARTIAL: &str = "Production output or spending was not read at some hours, so this average cost counts only what was read.";
 const TOO_LARGE: &str = "The production cost is too large to show";
 
@@ -32,11 +34,11 @@ const SCALE: u8 = 5;
 
 type Tally = [i64; 4];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Cost {
     units: i128,
     spent: i128,
-    partial: Option<&'static str>,
+    partial: Option<Reason>,
 }
 
 #[derive(Default)]
@@ -59,18 +61,20 @@ pub(crate) struct DesignCosts {
     rows: HashMap<u128, (u32, Tally)>,
     run: HashMap<u32, (Tally, u32)>,
     bank: Banked<u32, 4>,
+    uncounted: Uncounted,
+    missed_why: Option<Reason>,
     unread: Option<String>,
     coverage_partial: bool,
     rebuild: bool,
     first_cost: Kept<u32, i64>,
     rescan: bool,
-    last_cost: HashMap<u32, Option<(i128, i128, Option<&'static str>)>>,
+    last_cost: HashMap<u32, Option<Cost>>,
 }
 
-fn same_cost(a: Option<(i128, i128, Option<&'static str>)>, b: Option<(i128, i128, Option<&'static str>)>) -> bool {
+fn same_cost(a: &Option<Cost>, b: &Option<Cost>) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some((u1, s1, p1)), Some((u2, s2, p2))) => p1 == p2 && u1.checked_mul(s2).zip(u2.checked_mul(s1)).is_some_and(|(x, y)| x == y),
+        (Some(a), Some(b)) => a.partial == b.partial && a.units.checked_mul(b.spent).zip(b.units.checked_mul(a.spent)).is_some_and(|(x, y)| x == y),
         _ => false,
     }
 }
@@ -104,6 +108,8 @@ impl DesignCosts {
             rows: HashMap::new(),
             run: HashMap::new(),
             bank: Banked::default(),
+            uncounted: Uncounted::new(),
+            missed_why: None,
             unread: None,
             coverage_partial: false,
             rebuild: true,
@@ -213,7 +219,7 @@ impl DesignCosts {
         let totals = at.input(totals);
         if !totals.complete() {
             self.bank.stale();
-            let why = totals.refusal(TableId::ProductionTotals);
+            let why = totals.refusal();
             if self.unread.as_ref() != Some(&why) {
                 self.unread = Some(why);
                 self.last_cost.clear();
@@ -257,8 +263,8 @@ impl DesignCosts {
                     self.bank.release(&design);
                 }
             }
-            let now = self.cost_one(design).ok().map(|c| (c.units, c.spent, c.partial));
-            let unchanged = self.last_cost.get(&design).is_some_and(|&prev| same_cost(prev, now));
+            let now = self.cost_one(design).ok();
+            let unchanged = self.last_cost.get(&design).is_some_and(|prev| same_cost(prev, &now));
             self.last_cost.insert(design, now);
             if !unchanged || convoys.contains(&design) {
                 effective.insert(design);
@@ -268,15 +274,15 @@ impl DesignCosts {
         changed
     }
 
-    fn partial(&self, tally: &Tally) -> Option<&'static str> {
+    fn partial(&self, tally: &Tally) -> Option<Reason> {
         if tally[UNPRICED] > 0 {
-            Some(SOME_UNPRICED)
+            Some(reason(SOME_UNPRICED))
         } else if tally[INEXACT_ROWS] > 0 {
-            Some(INEXACT)
+            Some(reason(INEXACT))
         } else if self.bank.missed() {
-            Some(MISSED)
+            Some(self.missed_why.clone().unwrap_or_else(|| reason(MISSED)))
         } else if self.coverage_partial {
-            Some(COVERAGE_PARTIAL)
+            Some(reason(COVERAGE_PARTIAL))
         } else {
             None
         }
@@ -315,46 +321,63 @@ impl DesignCosts {
         Ok(Cost { units: i128::from(tally[UNITS]), spent: i128::from(tally[SPENT]), partial: self.partial(&tally) })
     }
 
-    pub(crate) fn joined(&mut self, missed: bool) {
-        self.bank.joined(missed);
+    pub(crate) fn joined(&mut self, seam: Seam) {
+        let short = self.uncounted.restarted(seam, self.bank.is_stale());
+        self.bank.joined(short);
         self.last_cost.clear();
+        self.name_missed();
+    }
+
+    fn name_missed(&mut self) {
+        self.missed_why = self.uncounted.reason().map(|words| reason(&format!("{words}. {MISSED_THEN}")));
     }
 
     pub(crate) fn settle(&mut self) {
         self.bank.settle();
         self.first_cost.settle();
+        self.uncounted.settle();
     }
 
-    pub(crate) const PARTS: u8 = Banked::<u32, 4>::PARTS + 1;
+    const FIRST_COST: u8 = Banked::<u32, 4>::PARTS;
+    const UNCOUNTED: u8 = Self::FIRST_COST + 1;
+    pub(crate) const PARTS: u8 = Self::UNCOUNTED + Uncounted::PARTS;
 
     pub(crate) fn export(&self, first: u8, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.bank.export(first, out) && self.first_cost.export(first + Banked::<u32, 4>::PARTS, out, put_cost)
+        self.bank.export(first, out) && self.first_cost.export(first + Self::FIRST_COST, out, put_cost) && self.uncounted.export(first + Self::UNCOUNTED, out)
     }
 
     pub(crate) fn import(&mut self, first: u8, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         self.bank.import(first, records)?;
-        self.first_cost.import(first + Banked::<u32, 4>::PARTS, records, cost_of)
+        self.first_cost.import(first + Self::FIRST_COST, records, cost_of)?;
+        self.uncounted.import(first + Self::UNCOUNTED, records)?;
+        self.name_missed();
+        Ok(())
     }
 
     pub(crate) fn changed(&mut self, first: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let bank = self.bank.changed(first, out);
-        let first_cost = self.first_cost.changed(first + Banked::<u32, 4>::PARTS, out, put_cost);
-        bank && first_cost
+        let first_cost = self.first_cost.changed(first + Self::FIRST_COST, out, put_cost);
+        let uncounted = self.uncounted.changed(first + Self::UNCOUNTED, out);
+        bank && first_cost && uncounted
     }
 
     pub(crate) fn export_kept(&self, first: u8, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.bank.export_kept(first, out) && self.first_cost.export_by_key(first + Banked::<u32, 4>::PARTS, out, put_cost)
+        self.bank.export_kept(first, out) && self.first_cost.export_by_key(first + Self::FIRST_COST, out, put_cost) && self.uncounted.export_packed(first + Self::UNCOUNTED, out)
     }
 
     pub(crate) fn import_kept(&mut self, first: u8, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         self.bank.import_kept(first, records)?;
-        self.first_cost.import_by_key(first + Banked::<u32, 4>::PARTS, records, cost_of)
+        self.first_cost.import_by_key(first + Self::FIRST_COST, records, cost_of)?;
+        self.uncounted.import_packed(first + Self::UNCOUNTED, records)?;
+        self.name_missed();
+        Ok(())
     }
 
     pub(crate) fn changed_kept(&mut self, first: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let bank = self.bank.changed_kept(first, out);
-        let first_cost = self.first_cost.changed_by_key(first + Banked::<u32, 4>::PARTS, out, put_cost);
-        bank && first_cost
+        let first_cost = self.first_cost.changed_by_key(first + Self::FIRST_COST, out, put_cost);
+        let uncounted = self.uncounted.changed_packed(first + Self::UNCOUNTED, out);
+        bank && first_cost && uncounted
     }
 }
 
@@ -363,7 +386,7 @@ fn rounded(numerator: i128, denominator: i128) -> Option<i128> {
     if numerator >= 0 { numerator.checked_add(half)?.checked_div(denominator) } else { numerator.checked_sub(half)?.checked_div(denominator) }
 }
 
-pub(crate) fn priced(lost: &Value, cost: Result<Cost, &str>) -> Value {
+pub(crate) fn priced(lost: &Value, cost: Result<&Cost, &str>) -> Value {
     let (measured, lost_bound) = match lost {
         Value::Known(v) => (v.get(), None),
         Value::Zero => (Fixed::ZERO, None),
@@ -380,8 +403,8 @@ pub(crate) fn priced(lost: &Value, cost: Result<Cost, &str>) -> Value {
         .and_then(|denominator| rounded(measured.units().checked_mul(cost.spent)?, denominator))
         .and_then(|raw| Fixed::new(raw, SCALE).ok());
     let Some(ic) = ic else { return Value::NotRecorded(reason(TOO_LARGE)) };
-    match (cost.partial, lost_bound) {
-        (Some(why), _) => Value::partial(ic, reason(why), Bound::Partial),
+    match (&cost.partial, lost_bound) {
+        (Some(why), _) => Value::partial(ic, why.clone(), Bound::Partial),
         (None, Some((why, bound))) => Value::partial(ic, why, bound),
         (None, None) => Value::known(ic),
     }
@@ -393,7 +416,7 @@ mod tests {
 
     #[test]
     fn lost_units_are_priced_at_the_average_rounded_to_five_decimals() {
-        let cost = Ok(Cost { units: 3, spent: 1_000_000, partial: None });
+        let cost = Ok(&Cost { units: 3, spent: 1_000_000, partial: None });
         assert_eq!(priced(&Value::known(Fixed::new(200_000, 5).unwrap()), cost), Value::known(Fixed::new(666_667, 5).unwrap()), "2 units at 10 IC for 3 is 6.66667 IC");
         assert_eq!(priced(&Value::NotRecorded(reason("unread")), cost), Value::NotRecorded(reason("unread")), "losses not recorded stay so");
         assert_eq!(priced(&Value::known(Fixed::new(100_000, 5).unwrap()), Err(NO_COST)), Value::NotRecorded(reason(NO_COST)));

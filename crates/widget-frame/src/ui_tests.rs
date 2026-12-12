@@ -33,17 +33,21 @@ fn content() -> FrameContent {
         title: "Army size".into(),
         icon: Some(Art::new("icon:army", "A")),
         summary: Some("Ranked by divisions".into()),
-        country: Some(CountryChip { label: "Arvenia".into(), art: Some(Art::new("flag:ARV", "ARV")), count: None }),
-        views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Army size view".into(), choices: vec!["Race".into(), "Mix".into()], current: 0 }),
+        country: Some(CountryChip { label: "Arvenia".into(), art: Some(Art::new("flag:ARV", "ARV")), count: None, shown: None }),
+        views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Army size view".into(), choices: vec!["Race".into(), "Mix".into()], ids: Vec::new(), current: 0 }),
         time: Some(TimeChip::Live { playing: true }),
         editing: false,
         expand_key: None,
+        expand_note: None,
         measure: None,
         busy: false,
         window: None,
         back: None,
         exported: None,
         expand: None,
+        counted: None,
+        campaign: None,
+        pane: false,
     }
 }
 
@@ -76,13 +80,13 @@ fn the_header_collapses_in_its_four_stages_as_it_narrows() {
     sorted.sort_unstable();
     assert_eq!(stages, sorted, "stages only grow as the width falls");
     assert_eq!(stages.first(), Some(&0));
-    assert_eq!(stages.last(), Some(&crate::TIME_FOLDED));
-    let tight = frame::layout(&c, 240.0, 300.0, true, &cx);
+    assert_eq!(stages.last(), Some(&crate::COUNTRY_FOLDED), "at the narrowest the country folds too, before the title is cut");
+    let tight = frame::layout(&c, 260.0, 300.0, true, &cx);
     let controls: Vec<FrameControl> = tight.controls.iter().map(|p| p.control).collect();
     assert_eq!(controls, vec![FrameControl::Country, FrameControl::Time, FrameControl::Menu], "the last full stage keeps the country and time icons and moves the view into the gear");
     assert_eq!(tight.folded, vec![FrameControl::ViewMenu], "the gear offers what the header folded away");
     assert_eq!(tight.icon.unwrap().x0, k.styles.frame.tight_pad_left, "the last stage tightens left padding to 8");
-    assert_eq!(tight.controls.last().unwrap().rect.x1, 240.0 - k.styles.frame.tight_pad_right, "the last stage tightens right padding to 4");
+    assert_eq!(tight.controls.last().unwrap().rect.x1, 260.0 - k.styles.frame.tight_pad_right, "the last stage tightens right padding to 4");
     let tiny = frame::layout(&c, 200.0, 300.0, true, &cx);
     assert_eq!(tiny.controls.iter().map(|p| p.control).collect::<Vec<_>>(), vec![FrameControl::Country, FrameControl::Menu], "below 230 px the time folds into the gear too");
     assert_eq!(tiny.folded, vec![FrameControl::ViewMenu, FrameControl::Time], "the gear offers the folded time");
@@ -90,6 +94,47 @@ fn the_header_collapses_in_its_four_stages_as_it_narrows() {
     let long = FrameContent { title: "Military Factory Spending".into(), ..content() };
     let squeezed = frame::layout(&long, 200.0, 300.0, true, &cx);
     assert!(squeezed.icon.is_none(), "the icon gives way only so that the title is not cut");
+}
+
+#[test]
+fn a_pane_is_headed_by_its_title_alone_and_sits_on_its_widgets_plate() {
+    crate::install();
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let draw = |c: &FrameContent| {
+        let l = frame::layout(c, 900.0, 300.0, true, &cx);
+        let mut out: Out<()> = Out::new();
+        frame::marks(c, &l, None, true, false, &cx, &mut out);
+        let (build, _) = out.finish();
+        let mut scene = Scene::new();
+        scene.reconcile(build, Fades::NONE);
+        (l, scene)
+    };
+    let widget = FrameContent { expand: Some(widget_core::Expand::Expand), ..content() };
+    let (l, scene) = draw(&widget);
+    assert!(!l.controls.is_empty() && scene.painted_bounds(scene_marks::Key::of(("frame", "glass"))).is_some(), "a widget has its controls and its plate");
+    let pane = FrameContent { pane: true, ..widget };
+    let (l, scene) = draw(&pane);
+    assert!(l.title.is_some(), "a pane is headed by its title");
+    assert!(l.controls.is_empty() && l.grip.is_none(), "and carries no control of its own: {:?}", l.controls.iter().map(|p| p.control).collect::<Vec<_>>());
+    assert!(scene.semantics().iter().all(|n| n.role != Role::Button), "nothing in it is a button");
+    assert_eq!(scene.painted_bounds(scene_marks::Key::of(("frame", "glass"))), None, "it draws no plate of its own, so it sits on its widget's");
+}
+
+#[test]
+fn a_widget_that_starts_or_stops_reading_keeps_its_header_layout() {
+    crate::install();
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let boxes = |l: &frame::FrameLayout| (l.stage, l.title.as_ref().map(|(x, t)| (*x, t.width)), l.icon, l.controls.iter().map(|p| (p.control, p.rect)).collect::<Vec<_>>(), l.folded.clone());
+    for time in [TimeChip::Live { playing: true }, TimeChip::Pinned { hour: Some(24 * 365 * 4) }, TimeChip::Campaign] {
+        for w in (160..=900).step_by(10) {
+            let resting = FrameContent { time: Some(time), ..content() };
+            let reading = FrameContent { busy: true, ..resting.clone() };
+            let (at_rest, busy) = (frame::layout(&resting, w as f32, 300.0, true, &cx), frame::layout(&reading, w as f32, 300.0, true, &cx));
+            assert_eq!(boxes(&busy), boxes(&at_rest), "at {w} px a {time:?} chip that spins while reading moves nothing in the header");
+        }
+    }
 }
 
 #[test]
@@ -111,7 +156,10 @@ fn the_expand_button_sits_just_left_of_the_gear_clear_of_every_chip_down_to_230_
                 assert!(l.folded.contains(&FrameControl::Expand), "the gear offers it with the folded controls: {w} px {:?}", l.folded);
                 continue;
             }
-            assert!(!l.folded.contains(&FrameControl::Expand), "at {w} px the button is in the header, so the gear does not offer it");
+            if l.folded.contains(&FrameControl::Expand) {
+                assert!(at.is_none() && (c.time.is_none() || l.folded.contains(&FrameControl::Time)), "at {w} px Expand folds with the time, and only so the title is not cut: {:?}", l.folded);
+                continue;
+            }
             let at = at.unwrap_or_else(|| panic!("at {w} px the header keeps its Expand button"));
             let (button, gear) = (&l.controls[at], &l.controls[at + 1]);
             assert_eq!(gear.control, FrameControl::Menu, "at {w} px Expand is the last control before the gear");
@@ -137,7 +185,7 @@ fn the_expand_button_sits_just_left_of_the_gear_clear_of_every_chip_down_to_230_
 }
 
 #[test]
-fn the_header_keeps_its_title_whole_and_compacts_the_measure_then_the_view_before_folding_them_into_the_gear() {
+fn the_header_keeps_its_title_whole_and_folds_the_measure_into_the_gear_before_the_view_compacts() {
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
@@ -149,16 +197,19 @@ fn the_header_keeps_its_title_whole_and_compacts_the_measure_then_the_view_befor
         let view = l.controls.iter().find(|p| p.control == FrameControl::ViewMenu).map(|p| matches!(&p.look, frame::Look::Chip { text: Some(_), .. }));
         let (_, title) = l.title.as_ref().expect("a title");
         if let Some(frame::Look::Chip { text: Some(t), .. }) = l.measure.as_ref().map(|p| &p.look) {
-            assert!(!t.truncated, "at {w} px the measure is named in full or shown as its icon, never cut");
+            assert!(!t.truncated, "at {w} px the measure is named in full or folded into the gear, never cut");
         }
-        if let Some(frame::Look::Chip { text: None, glyph, chevron, .. }) = l.measure.as_ref().map(|p| &p.look) {
-            assert!(glyph.is_some() && *chevron, "at {w} px a compact measure is an icon and a chevron");
-        }
+        assert_ne!(measure, Some(false), "at {w} px the measure is never a second icon beside the gear: it is named or it is in the gear");
         if title.truncated {
             assert!(measure.is_none() && view.is_none(), "at {w} px the title is cut only once the measure and view are in the gear");
+            assert!(l.icon.is_none() && l.controls.iter().all(|p| p.control == FrameControl::Menu), "at {w} px the title is cut only once the time, the icon and the country have gone too: {:?}", l.controls.iter().map(|p| p.control).collect::<Vec<_>>());
+            assert!(l.folded.contains(&FrameControl::Time) && l.folded.contains(&FrameControl::Country), "at {w} px the gear offers the folded time and country: {:?}", l.folded);
+        }
+        if !l.folded.contains(&FrameControl::Country) {
+            assert!(l.controls.iter().any(|p| p.control == FrameControl::Country), "at {w} px a country that has not folded stays in the header");
         }
         if view != Some(true) {
-            assert_ne!(measure, Some(true), "at {w} px the measure compacts before the view does");
+            assert!(measure.is_none(), "at {w} px the measure folds into the gear before the view compacts");
         }
         if view.is_none() {
             assert!(measure.is_none(), "at {w} px the measure folds into the gear before the view does");
@@ -167,12 +218,41 @@ fn the_header_keeps_its_title_whole_and_compacts_the_measure_then_the_view_befor
         assert_eq!(l.folded.contains(&FrameControl::ViewMenu), view.is_none(), "at {w} px and the view likewise");
         seen.push((measure, view));
     }
-    for want in [(Some(true), Some(true)), (Some(false), Some(true)), (Some(false), Some(false)), (None, Some(false)), (None, None)] {
+    for want in [(Some(true), Some(true)), (None, Some(true)), (None, Some(false)), (None, None)] {
         assert!(seen.contains(&want), "the header passes through {want:?} as it narrows: {seen:?}");
     }
     let compact = frame::layout(&FrameContent { title: "Army Size".into(), measure: Some("Fielded Manpower".into()), ..content() }, 340.0, 300.0, true, &cx);
-    assert!(matches!(compact.measure.as_ref().map(|p| &p.look), Some(frame::Look::Chip { text: None, glyph: Some(_), .. })), "a short title at 340 px keeps its measure as icon and chevron");
+    assert!(compact.measure.is_none() && compact.folded.contains(&FrameControl::Measure), "at 340 px the measure has no room for its name, so the gear offers it");
     assert!(!compact.title.as_ref().is_some_and(|(_, t)| t.truncated), "and its title whole");
+}
+
+#[test]
+fn a_live_time_chip_with_no_room_for_its_words_is_a_clock_with_the_live_dot_never_a_bare_dot() {
+    crate::install();
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let c = FrameContent { title: "Casualties Between Countries".into(), time: Some(TimeChip::Live { playing: true }), ..content() };
+    let mut folded = 0;
+    for w in (200..=1000).rev().step_by(20) {
+        let l = frame::layout(&c, w as f32, 300.0, true, &cx);
+        let Some(p) = l.controls.iter().find(|p| p.control == FrameControl::Time) else { continue };
+        let frame::Look::Chip { text, mark, .. } = &p.look else { panic!("the time chip is a chip") };
+        if text.is_none() {
+            folded += 1;
+            let r = mark.expect("a folded time chip keeps a mark");
+            assert!(r.width() > k.styles.frame.time_icon_size && r.height() == k.styles.frame.time_icon_size, "at {w} px the folded live chip is a clock beside its dot, not a {}-point dot alone", r.width());
+            let mut out: Out<()> = Out::new();
+            frame::marks(&c, &l, None, false, true, &cx, &mut out);
+            let (build, _) = out.finish();
+            let mut scene = Scene::new();
+            scene.reconcile(build, Fades::NONE);
+            let key = scene_marks::Key::of(("frame", FrameControl::Time));
+            assert!(scene.painted_bounds(key.child("dot")).is_some(), "at {w} px the live dot is drawn");
+            let clock = (0..4_usize).any(|i| scene.painted_bounds(key.child("mark").child(i)).is_some() || (0..4_usize).any(|j| scene.painted_bounds(key.child("mark").child(i).child(j)).is_some()));
+            assert!(clock, "at {w} px the clock is drawn with the live dot as its state");
+        }
+    }
+    assert!(folded > 0, "some width folds the live chip's words away");
 }
 
 #[test]
@@ -180,7 +260,7 @@ fn the_view_switch_is_one_chip_naming_the_current_view_for_any_number_of_views_a
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
-    let with = |choices: &[&str]| FrameContent { views: Some(ViewSwitch { icon: widget_core::Icon::ChartLine, label: "Army size view".into(), choices: choices.iter().map(|c| (*c).to_owned()).collect(), current: 1 }), ..content() };
+    let with = |choices: &[&str]| FrameContent { views: Some(ViewSwitch { icon: widget_core::Icon::ChartLine, label: "Army size view".into(), choices: choices.iter().map(|c| (*c).to_owned()).collect(), ids: Vec::new(), current: 1 }), ..content() };
     let views = |c: &FrameContent, width: f32| frame::layout(c, width, 300.0, true, &cx).controls.into_iter().filter(|p| matches!(p.control, FrameControl::ViewMenu)).collect::<Vec<_>>();
     for choices in [&["Race", "Lines"][..], &["Race", "Lines", "Mix"], &["Race", "Lines", "Mix", "Table"]] {
         for width in [900.0, 420.0, 380.0] {
@@ -206,7 +286,7 @@ fn below_the_compact_width_every_header_chip_is_an_icon() {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let held = FrameContent { time: Some(TimeChip::Held { hour: 24 * 365 * 4 }), ..content() };
-    let absent = FrameContent { country: Some(CountryChip { label: "Arvenia · Not at this date".into(), art: None, count: None }), time: Some(TimeChip::Reading { hour: 24 * 365 * 4, spinner: false }), ..content() };
+    let absent = FrameContent { country: Some(CountryChip { label: "Arvenia · Not at this date".into(), art: None, count: None, shown: None }), time: Some(TimeChip::Reading { hour: 24 * 365 * 4, spinner: false }), ..content() };
     for c in [content(), held, absent] {
         let wide = frame::layout(&c, 900.0, 300.0, true, &cx);
         assert!(wide.controls.iter().any(|p| matches!(&p.look, frame::Look::Chip { text: Some(_), .. })), "wide, the chips are named");
@@ -235,7 +315,7 @@ fn a_compact_country_chip_whose_flag_is_missing_keeps_the_country_name() {
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0).with_art(&Withheld);
-    let chip = |art: Art| FrameContent { measure: Some("Land".into()), country: Some(CountryChip { label: "Arvenia · Pinned".into(), art: Some(art), count: None }), ..content() };
+    let chip = |art: Art| FrameContent { measure: Some("Land".into()), country: Some(CountryChip { label: "Arvenia · Pinned".into(), art: Some(art), count: None, shown: None }), ..content() };
     let country = |c: &FrameContent, width: f32| frame::layout(c, width, 300.0, true, &cx).controls.into_iter().find(|p| p.control == FrameControl::Country).expect("a country chip").look;
     let flagged = chip(Art::new("flag:ARV", "ARV"));
     let compacted = (k.styles.frame.compact_width as i32..=900).rev().step_by(10).map(|w| w as f32).find(|w| frame::layout(&flagged, *w, 300.0, true, &cx).stage >= 2).expect("a width where the header compacts");
@@ -257,6 +337,12 @@ fn time_chip_labels_name_the_hour_the_figures_belong_to() {
     assert!(TimeChip::Reading { hour, spinner: true }.label().starts_with("Reading · "));
     assert_eq!(TimeChip::Pinned { hour: None }.label(), "Pinned");
     assert_eq!(TimeChip::Range { span: None }.label(), "Date range");
+    let modes = [TimeChip::Live { playing: false }, TimeChip::Campaign, TimeChip::Pinned { hour: Some(hour) }, TimeChip::Range { span: Some((hour, hour + 24)) }, TimeChip::Held { hour }];
+    let folded: Vec<frame::Mark> = modes.iter().map(|t| t.mark_in(false, frame::Form::Icon)).chain([modes[0].mark_in(true, frame::Form::Icon)]).collect();
+    for (at, mark) in folded.iter().enumerate() {
+        assert!(*mark != frame::Mark::None, "a folded chip always draws its mode's symbol");
+        assert!(folded[at + 1..].iter().all(|other| other != mark), "live, whole campaign, pinned, range, held and loading each fold to their own symbol");
+    }
 }
 
 #[test]
@@ -284,12 +370,14 @@ fn frame_controls_carry_hit_targets_and_spoken_names_that_map_to_actions() {
 }
 
 fn state(body: &Body) -> (Vec<String>, Vec<Target<()>>, bool) {
+    drawn(|cx, rect, out| states::marks(body, &body.text(&subject()), rect, cx, out))
+}
+
+fn drawn(draw: impl FnOnce(&Ctx<'_>, Rect, &mut Out<()>)) -> (Vec<String>, Vec<Target<()>>, bool) {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let mut out: Out<()> = Out::new();
-    let text = body.text(&subject());
-    let rect = Rect::new(12.0, 38.0, 588.0, 390.0);
-    states::marks(body, &text, rect, &cx, &mut out);
+    draw(&cx, Rect::new(12.0, 38.0, 588.0, 390.0), &mut out);
     let (build, picture) = out.finish();
     let mut scene = Scene::new();
     scene.reconcile(build, Fades::NONE);
@@ -313,13 +401,13 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     assert!(hatched, "a recording gap hatches the body");
 
     let missing = [
-        Body::NotRecorded { reason: Some("spy table absent".into()), span: None },
-        Body::Refused { refusal: Refusal { subject: Some("convoy routes".into()), cause: None, reason: "Routes are drawn only for vanilla seas.".into(), detail: "sea zone table".into() } },
+        (Body::NotRecorded { reason: Some("spy table absent".into()), span: None }, "spy table absent"),
+        (Body::Refused { refusal: Refusal { subject: Some("convoy routes".into()), cause: None, reason: "Routes are drawn only for vanilla seas.".into(), detail: "sea zone table".into() } }, "Routes are drawn only for vanilla seas."),
     ];
-    for body in missing {
+    for (body, why) in missing {
         let (spoken, targets, hatched) = state(&body);
-        assert_eq!(spoken, vec![widget_core::body::STATE_NOT_RECORDED.to_owned(), "Change Time".to_owned()], "{body:?}");
-        assert_eq!(targets, vec![Target::Action(Action::ChangeTime)], "a pinned widget offers only to change time: {body:?}");
+        assert_eq!(spoken, vec![format!("{} {why}", widget_core::body::STATE_NOT_RECORDED), "Change Time".to_owned()], "an unread reading says Not Recorded and its reason: {body:?}");
+        assert_eq!(targets, vec![Target::Action(Action::ChangeTime)], "a pinned widget offers only to change time; its reason is on screen, so no hover repeats it: {body:?}");
         assert!(!hatched, "missing data is never a hatched box: {body:?}");
     }
 
@@ -334,16 +422,46 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     assert_eq!(spoken, vec![widget_core::body::NOTHING_SHOWN.to_owned()], "not applicable is the ordinary empty sentence");
     assert!(targets.is_empty() && !hatched, "an empty state offers nothing and hatches nothing");
 
-    let (spoken, _, hatched) = state(&Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None, partial: true } });
+    let (spoken, targets, hatched) = state(&Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None, why: None } });
     assert_eq!(spoken, vec!["No Battles Yet".to_owned()]);
+    assert!(targets.is_empty(), "an empty state with no reason offers no hover");
     assert!(!hatched, "an empty period draws no partial swatch");
+    let why = "The total score multiplier is 0 in this recording, so the game gives every country a total score of 0.";
+    let (spoken, targets, _) = state(&Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: Some("Every Country Scores 0".into()), why: Some(why.into()) } });
+    assert_eq!(spoken, vec![format!("Every Country Scores 0 {why}")], "an empty state with a reason speaks it after its label");
+    assert!(targets.is_empty(), "a reason shown whole has no hover card repeating it");
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut out: Out<()> = Out::new();
+    let body = Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: Some("Every Country Scores 0".into()), why: Some(why.into()) } };
+    states::marks(&body, &body.text(&subject()), Rect::new(0.0, 0.0, 300.0, 60.0), &cx, &mut out);
+    let (_, short) = out.finish();
+    assert_eq!(short.targets.values().cloned().collect::<Vec<Target<()>>>(), vec![Target::Note(why.into())], "a body too short to say the reason offers it on hover");
+    let pick = widget_core::body::Pick::new("rankBy", "land", "Rank By Land");
+    let said = states::Nothing { said: Some("Every Country Scores 0"), why: Some(why), pick: Some(&pick), ranked: false };
+    let (spoken, targets, _) = drawn(|cx, rect, out| states::nothing("bars", 0, &said, rect, cx, out));
+    assert_eq!(spoken, vec![format!("Every Country Scores 0 {why}"), "Rank By Land".to_owned()], "a family's empty state that offers a choice speaks it as its one button");
+    assert_eq!(targets, vec![Target::Action(Action::Pick(pick.clone()))], "and the button carries the option it sets");
+
+    let gone = "The chosen war is not in this recording at this hour.";
+    let (spoken, targets, hatched) = state(&widget_core::body::Blocked::Gone(widget_core::body::Ask::titled("Chosen War Not Found").because(gone).offering(Action::Choose("Choose A War"))).body());
+    assert_eq!(spoken, vec![format!("Chosen War Not Found {gone}"), "Choose A War".to_owned()], "a blocked state speaks its label, its reason, then its one control");
+    assert_eq!(targets, vec![Target::Action(Action::Choose("Choose A War"))], "the control is a button; the reason is on its face, so no hover repeats it");
+    assert!(!hatched, "a choice the user can make is never hatched as a gap");
 
     let (spoken, targets, _) = state(&Body::Choose { choice: widget_core::body::Choice::Country { prompt: None } });
     assert_eq!(spoken, vec!["Choose Country".to_owned()], "the body is its one action, never a sentence repeating it");
     assert!(targets.contains(&Target::Action(Action::ChooseCountry)));
 
     let (spoken, targets, _) = state(&Body::Loading { label: widget_core::body::LoadingLabel::Loading, label_shown: true });
-    assert!(spoken.is_empty() && targets.is_empty(), "loading says no word: {spoken:?}");
+    assert!(spoken.is_empty() && targets.is_empty(), "loading with nothing named says no word: {spoken:?}");
+    let reading = Subject { loading_label: Some(TimeChip::Reading { hour: 24, spinner: true }.label()), ..subject() };
+    let named = Body::Loading { label: widget_core::body::LoadingLabel::Loading, label_shown: true };
+    assert_eq!(named.text(&reading).title, reading.loading_label, "a long wait says what it reads, in the time chip's words");
+    let early = Body::Loading { label: widget_core::body::LoadingLabel::Loading, label_shown: false };
+    assert_eq!(early.text(&reading).title, None, "a brief wait is only the dots");
+    let late = states::said_after(&early, true);
+    assert_eq!(late, Some(named), "the wording comes once the wait passes the loading label delay");
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     for label_shown in [false, true] {
@@ -546,6 +664,42 @@ fn frame_controls_and_state_actions_answer_only_a_primary_click() {
 }
 
 #[test]
+fn tab_reaches_the_panel_then_each_header_control_in_reading_order_and_enter_opens_the_one_it_rests_on() {
+    use widget_core::panel::KeyStop;
+    crate::install();
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut panel: Panel<Dot> = Panel::new(content(), subject(), (600.0, 400.0));
+    panel.set_body(Body::Failed { failure: Failure { reason: None, detail: "socket closed".into() }, retry: Retry::Stream });
+    panel.rebuild(&cx, Fades::NONE);
+    panel.focus(&cx, true);
+    let rings = |panel: &mut Panel<Dot>| {
+        panel.rebuild(&cx, Fades::NONE);
+        panel.scene().draw_list().len()
+    };
+    let at_rest = rings(&mut panel);
+    let mut forward = Vec::new();
+    while panel.tab(false) {
+        forward.push(panel.keyed().expect("each tab that stays in the panel rests on a stop"));
+        assert!(rings(&mut panel) > at_rest, "the stop at {:?} is ringed", forward.last());
+    }
+    let controls = [FrameControl::Country, FrameControl::ViewMenu, FrameControl::Time, FrameControl::Menu];
+    assert_eq!(forward, std::iter::once(KeyStop::Panel).chain(controls.map(KeyStop::Control)).collect::<Vec<_>>(), "the panel first, then its header controls left to right");
+    let xs: Vec<f32> = controls.iter().map(|control| point_on(&panel, &Target::Frame(*control)).x).collect();
+    assert!(xs.windows(2).all(|pair| pair[0] < pair[1]), "that order is the order they are drawn in: {xs:?}");
+    assert_eq!((panel.keyed(), rings(&mut panel)), (None, at_rest), "a tab past the last control leaves the panel to the page, unringed");
+    assert!(panel.tab(true), "shift-tab comes back in at the last control");
+    assert_eq!(panel.keyed(), Some(KeyStop::Control(FrameControl::Menu)));
+    assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), vec![Intent::Control(FrameControl::Menu)], "enter on the gear opens it as a click does");
+    assert!(panel.key(&cx, Nav::Down, Mods::default(), 0).is_empty(), "arrows on a header control do not reach the body");
+    panel.press(&cx, Point::new(300.0, 300.0), Button::Primary);
+    assert_eq!((panel.keyed(), rings(&mut panel)), (None, at_rest), "a pointer press puts the keyboard stop away");
+    assert!(panel.tab(false));
+    panel.focus(&cx, false);
+    assert_eq!(panel.keyed(), None, "losing focus forgets the stop");
+}
+
+#[test]
 fn the_menu_is_drawn_while_the_panel_is_pointed_at_or_focused_and_is_always_reachable() {
     crate::install();
     let k = kit();
@@ -590,12 +744,12 @@ fn header_widget_icon_right_click_time_marks_and_pills_match_spec() {
         panic!("expected country chip with flag");
     }
     let time = l.controls.iter().find(|p| p.control == FrameControl::Time).unwrap();
-    assert!(matches!(&time.look, frame::Look::Chip { mark: Some(m), chevron: true, .. } if m.width() == 7.0), "pinned time chip carries a 7px ring and chevron");
+    assert!(matches!(&time.look, frame::Look::Chip { mark: Some(m), chevron: true, .. } if m.width() == 12.0), "pinned time chip carries a 12px pin and chevron");
 
     c.time = Some(TimeChip::Campaign);
     let lc = frame::layout(&c, 600.0, 300.0, true, &cx);
     let time_c = lc.controls.iter().find(|p| p.control == FrameControl::Time).unwrap();
-    assert!(matches!(&time_c.look, frame::Look::Chip { mark: Some(m), chevron: true, .. } if m.width() == 12.0), "campaign time chip carries a 12px clock and chevron");
+    assert!(matches!(&time_c.look, frame::Look::Chip { mark: Some(m), chevron: true, .. } if m.width() == 12.0), "campaign time chip carries a 12px history mark and chevron");
 
     let mut panel: Panel<Dot> = Panel::new(c, subject(), (600.0, 300.0));
     panel.rebuild(&cx, Fades::NONE);
@@ -1322,16 +1476,18 @@ fn an_eased_mark_rides_its_row_and_trails_its_recorded_shape_by_a_nudge_that_sna
 }
 
 #[test]
-fn a_label_on_a_fill_takes_the_light_ink_whenever_it_clears_the_mark_floor() {
+fn a_label_on_a_fill_takes_the_light_ink_only_where_it_reads_as_text() {
     crate::install();
     use scene_marks::Color;
     let srgb = |c: Color| scene_style::Srgb8 { r: c.r(), g: c.g(), b: c.b() };
     let (light, dark) = (Color::rgba(255, 255, 255, 245), Color::rgba(24, 24, 27, 224));
     let mid = Color::rgba(0x4a, 0x9a, 0x4a, 255);
     let (on_light, on_dark) = (scene_style::contrast_ratio(srgb(light), srgb(mid)), scene_style::contrast_ratio(srgb(dark), srgb(mid)));
-    assert!(on_light >= scene_style::mark_floor() && on_dark > on_light, "a mid-tone fill where dark ink wins by contrast yet light ink still clears 3:1: {on_light} and {on_dark}");
-    assert_eq!(widget_core::ctx::readable_on(mid, light, dark), light, "so every bar in a row of mid-tone fills keeps the same light ink");
-    assert_eq!(widget_core::ctx::readable_on(Color::rgba(0xc8, 0xe6, 0xc8, 255), light, dark), dark, "below the floor the stronger ink wins");
+    assert!(on_light >= scene_style::mark_floor() && on_light < scene_style::text_floor() && on_dark > on_light, "a mid-tone fill where light ink clears 3:1 but not 4.5:1, and dark ink reads better: {on_light} and {on_dark}");
+    assert_eq!(widget_core::ctx::readable_on(mid, light, dark), dark, "so a label on it takes the dark ink, for a label is text");
+    let deep = Color::rgba(0x1f, 0x4f, 0x8f, 255);
+    assert_eq!(widget_core::ctx::readable_on(deep, light, dark), light, "a fill light ink reads on as text keeps it");
+    assert_eq!(widget_core::ctx::readable_on(Color::rgba(0xc8, 0xe6, 0xc8, 255), light, dark), dark, "a pale fill takes the dark ink");
 }
 
 #[test]
@@ -1515,8 +1671,11 @@ fn every_declaration_through_out_survives_a_kept_group() {
     for (name, _) in &listed {
         assert!(methods.iter().any(|m| m == name), "{name} is listed but Out has no such method");
     }
-    let draw = |out: &mut Out<u8>, stamp: Stamp| {
+    let draw = |out: &mut Out<u8>, stamp: Stamp, scene: Option<&Scene>| {
         out.begin();
+        if let Some(scene) = scene {
+            out.b.bind(scene);
+        }
         out.group(Key::of("g"), stamp, |out| {
             for (_, declare) in declarations() {
                 declare(out);
@@ -1527,11 +1686,11 @@ fn every_declaration_through_out_survives_a_kept_group() {
     let stamp = Stamp::fresh();
     let mut kept: Out<u8> = Out::new();
     let mut scene = Scene::new();
-    draw(&mut kept, stamp);
+    draw(&mut kept, stamp, None);
     scene.reconcile_from(&mut kept.b, Fades::NONE);
-    draw(&mut kept, stamp);
+    draw(&mut kept, stamp, Some(&scene));
     let mut fresh: Out<u8> = Out::new();
-    draw(&mut fresh, stamp);
+    draw(&mut fresh, stamp, None);
     let (a, b) = (kept.picture(), fresh.picture());
     assert_eq!(a.moving, b.moving, "moving");
     assert_eq!(a.axes, b.axes, "axis");
@@ -1684,7 +1843,7 @@ fn a_narrow_reading_chip_without_a_spinner_still_shows_a_mark() {
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
-    let mut c = content();
+    let mut c = FrameContent { title: "Army".into(), ..content() };
     c.time = Some(TimeChip::Reading { hour: 24 * 365 * 4, spinner: false });
     let l = frame::layout(&c, cx.styles.frame.fold_time_width, 300.0, true, &cx);
     let chip = l.controls.iter().find(|p| p.control == FrameControl::Time).expect("time chip");
@@ -1961,9 +2120,9 @@ fn a_widget_reports_each_dash_and_plain_partial_it_draws_to_the_recording_once_u
     assert_eq!(drawn, vec![widget_core::missing::DASH.to_owned(), "Arvenia".to_owned()], "a missing name is a dash and a partial one is plain");
     let mut met: Vec<(String, Vec<String>)> = recording.groups().into_iter().map(|g| (g.reason, g.data.into_iter().map(|(data, _)| data).collect())).collect();
     met.sort();
-    let both = || vec!["Name".to_owned(), "naval losses".to_owned()];
+    let both = || vec!["Army size".to_owned(), "Name".to_owned()];
     let expected: Vec<(String, Vec<String>)> = ["name read late at hour 1", "name read late at hour 2", "no name at hour 1", "no name at hour 2"].into_iter().map(|r| (r.to_owned(), both())).collect();
-    assert_eq!(met, expected, "each distinct reason once, under the widget's subject and the figure's label, and nothing after the recording is left");
+    assert_eq!(met, expected, "each distinct reason once, under the widget's title and the figure's label, and nothing after the recording is left");
 }
 
 struct Stilled;
@@ -2829,6 +2988,17 @@ fn activating_a_state_prompt_by_keyboard_or_semantic_key_emits_the_same_intent_a
     let details = semantics.iter().find(|n| n.role == Role::Button && n.name == "Details").expect("Details button");
     assert_eq!(panel.activate(&cx, details.key), vec![Intent::State(Action::Details { technical: "missing unit".into() })]);
     assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), vec![Intent::State(Action::Retry(Retry::Stream))]);
+
+    let toggle = Action::Pick(widget_core::body::Pick::toggle("showFactories", true, "Show Factories"));
+    panel.set_body(widget_core::body::Blocked::Choose(widget_core::body::Ask::titled("No Columns Chosen").offering(toggle.clone())).body());
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), vec![Intent::State(toggle.clone())], "a blocked state's one control is reached by keys");
+    let shown = panel.semantics().into_iter().find(|n| n.role == Role::Button && n.name == "Show Factories").expect("the toggle is a button");
+    assert_eq!(panel.activate(&cx, shown.key), vec![Intent::State(toggle)], "and by its semantic key, as a click");
+
+    panel.set_body(widget_core::body::Blocked::Gone(widget_core::body::Ask::titled("Level Not Found").offering(Action::Back("Leave Panther".into()))).body());
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), Vec::<Intent>::new(), "leaving a level is the panel's own step, never sent to the app");
 }
 
 struct Opener;
@@ -2899,6 +3069,36 @@ fn pointer_keyboard_and_screen_reader_open_the_same_detail_from_the_same_mark() 
 }
 
 #[test]
+fn a_header_chip_rests_without_its_plate_and_takes_it_while_hovered_or_while_its_menu_is_open() {
+    crate::install();
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let c = content();
+    let plate = scene_marks::Key::of(("frame", FrameControl::ViewMenu));
+    let l = frame::layout(&c, 900.0, 300.0, true, &cx);
+    let drawn = |hover: Option<FrameControl>| {
+        let mut out: Out<()> = Out::new();
+        frame::marks(&c, &l, hover, true, false, &cx, &mut out);
+        let mut scene = Scene::new();
+        scene.reconcile(out.finish().0, Fades::NONE);
+        scene.painted_bounds(plate).map(|(rect, _)| rect)
+    };
+    assert_eq!(drawn(None), None, "a resting header chip is its value and chevron, with no plate");
+    assert!(drawn(Some(FrameControl::ViewMenu)).is_some(), "a hovered chip takes its plate");
+    let mut p: Panel<Opener> = Panel::new(c.clone(), subject(), (900.0, 300.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let before = p.scene().painted_bounds(plate).map(|(rect, _)| rect);
+    p.set_opened(Some(FrameControl::ViewMenu));
+    p.rebuild(&cx, Fades::NONE);
+    let open = p.scene().painted_bounds(plate).map(|(rect, _)| rect);
+    p.set_opened(None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!((before.is_some(), open.is_some(), p.scene().painted_bounds(plate).map(|(rect, _)| rect).is_some()), (false, true, false), "the chip keeps its plate while its menu is open, with the pointer elsewhere");
+}
+
+#[test]
 fn static_single_mode_time_chip_has_no_chevron_no_plate_and_is_not_clickable() {
     crate::install();
     let k = kit();
@@ -2949,6 +3149,10 @@ fn axis_ticks_drop_decimals_only_when_every_tick_is_whole() {
     assert_eq!(widget_core::paint::tick_labels(&at(&[0, 5, 10, 15, 20], 0), &two), ["0", "5", "10", "15", "20"], "5, not 5.00");
     let mixed = widget_core::paint::tick_labels(&at(&[0, 25, 50], 1), &two);
     assert!(mixed.iter().any(|l| l.contains('.')), "a fractional tick keeps every tick's decimals so they line up: {mixed:?}");
+    assert_eq!(widget_core::paint::tick_labels(&at(&[0, 5, 10], 1), &widget_core::Format::Integer), ["0", "0.5", "1"], "a label that rounding would repeat takes the precision that tells it apart");
+    let days = widget_core::paint::tick_labels(&at(&[0, 12, 24], 0), &widget_core::Format::Date);
+    let named: Vec<&String> = days.iter().filter(|l| !l.is_empty()).collect();
+    assert!(named.iter().enumerate().all(|(i, l)| !named[..i].contains(l)), "a label no precision tells apart is left off its tick, never repeated: {days:?}");
 }
 
 #[test]

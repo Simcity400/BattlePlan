@@ -15,7 +15,7 @@ use widget_data::model::{Cell, Table, Valid};
 
 use crate::nuclear_types::NUCLEAR_TYPES;
 
-pub const ABSENT: &str = "CountryNukeTotals holds no row for this country at this hour";
+pub const ABSENT: &str = "Nuclear weapons were not recorded for this country at this hour";
 
 pub const NUKES: ColumnSpec = ColumnSpec::new("nukes", CellKind::Value, "Nuclear weapons the country holds").label("Nuclear Weapons").unit("Nukes");
 
@@ -63,7 +63,7 @@ fn with_types(totals: &Table, types: &State) -> Table {
     joined
 }
 
-fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let types = match beside.of(&NUCLEAR_TYPES) {
         Some(Side::Read(types)) => Some(Arc::clone(types)),
         _ => None,
@@ -76,7 +76,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         bind.facts = table.columns().iter().filter(|c| c.key.starts_with(PART)).map(|c| Arc::clone(&c.key)).collect();
     }
     let Population { refused, unplaced, breakdown } = population.clone();
-    widget_models::bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_models::bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
+    widget_models::bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_models::bars::Population { refused, unplaced, breakdown }, hour).map_err(views::not_built)
 }
 
 pub static RACE: View = View {

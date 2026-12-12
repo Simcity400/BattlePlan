@@ -68,7 +68,7 @@ impl Fold for RegionWings {
                 self.shown.clear();
                 self.stale = true;
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(format!("Air wings by region are not known at this hour: {}", table.refusal(TableId::AirRegionWings)))));
+                self.shown.refuse(Some(Arc::from(table.refused("Air wings by region are"))));
             }
             return;
         }

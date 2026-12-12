@@ -1,11 +1,20 @@
 use std::sync::Arc;
 
-use app_state::layout::{Catalogue, Cell, DefaultPage, Is, OptionEntry, OptionKind, OptionValue, PageId, Size, TimeKind, Unset, ViewEntry, ViewRef, When};
+use app_state::layout::{Catalogue, Cell, DefaultPage, Is, OptionEntry, OptionKind, OptionValue, PageId, Share, Size, TimeKind, Unset, ViewEntry, ViewRef, When};
 use widget_data::icons::Icon;
 
-const SIZE: Size = Size { w: 4, h: 10 };
-const MATRIX_SIZE: Size = Size { h: 13, ..SIZE };
-const MIN: Size = Size { w: 3, h: 6 };
+const ACROSS: u32 = 3;
+const ROWS: u16 = 10;
+const MATRIX_ROWS: u16 = 13;
+const LEAST_ROWS: u16 = 7;
+const CARD_LEAST_ROWS: u16 = 5;
+const MAP_LEAST_ROWS: u16 = 8;
+
+const ONE_READING: &[&str] = &["national-focus", "general-career"];
+
+fn least_rows(view: &views::View) -> u16 {
+    if view.family == views::Family::Card && ONE_READING.contains(&view.kind) { CARD_LEAST_ROWS } else { LEAST_ROWS }
+}
 
 fn option(spec: &views::OptionSpec) -> OptionEntry {
     let kind = match spec.kind.plain() {
@@ -35,7 +44,7 @@ fn option(spec: &views::OptionSpec) -> OptionEntry {
 
 fn unset(choices: &views::Choices) -> Unset {
     match choices.unset {
-        views::Unset::Follow(_) | views::Unset::Scoped(views::Scoped { follow: Some(_), .. }) => Unset::Follow,
+        views::Unset::Follow(_) | views::Unset::Lead(_) | views::Unset::Scoped(views::Scoped { follow: Some(_), .. }) => Unset::Follow,
         views::Unset::Choose | views::Unset::Scoped(views::Scoped { follow: None, .. }) => Unset::Choose,
         views::Unset::Every => Unset::Every,
     }
@@ -122,7 +131,7 @@ pub fn view_ref(view: &views::View) -> ViewRef {
 }
 
 const CATEGORIES: &[(&str, &[&str])] = &[
-    ("Overview", &["map", "event-feed", "scoreboard", "game-score", "eapm", "campaign-clock", "clock-changes"]),
+    ("Overview", &["map", "event-feed", "scoreboard", "eapm", "campaign-clock", "clock-changes", "game-score"]),
     (
         "Politics",
         &[
@@ -237,7 +246,7 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("decryption", &["ciphers", "matrix"]),
     ("division-equipment", &["equipment", "template"]),
     ("dockyard-spending", &["parts", "ring", "mosaic", "months"]),
-    ("eapm", &["graph", "table", "players"]),
+    ("eapm", &["table", "graph", "players"]),
     ("equipment-losses", &["parts", "ring", "mosaic"]),
     ("equipment-produced", &["race", "lines", "mix", "table"]),
     ("equipment-stockpile", &["bars", "time"]),
@@ -497,6 +506,7 @@ pub fn switch(view: &ViewRef, title: &str) -> Option<widget_data::ViewSwitch> {
     (kin.len() > 1).then(|| widget_data::ViewSwitch {
         label: format!("{title} view"),
         choices: kin.iter().map(|other| view_label(other).to_owned()).collect(),
+        ids: kin.iter().map(|other| other.view).collect(),
         current: u16::try_from(current).unwrap_or(u16::MAX),
         icon: view_icon(kin[current]),
     })
@@ -539,8 +549,8 @@ fn map_entry() -> ViewEntry {
         view: map_view(),
         title: MAP_TITLE.to_owned(),
         category: category("map", "Overview").to_owned(),
-        min: Size { w: 3, h: 8 },
-        size: Size { w: 7, h: 11 },
+        least_rows: MAP_LEAST_ROWS,
+        size: Size { w: Share::new(7, 12), h: 11 },
         options: Vec::new(),
         times: vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin],
         totals: None,
@@ -557,15 +567,15 @@ pub fn build() -> Catalogue {
             view: view_ref(view),
             title: view.title.to_owned(),
             category: category(view.kind, view.group).to_owned(),
-            min: MIN,
-            size: if view.family == views::Family::HeatMatrix { MATRIX_SIZE } else { SIZE },
+            least_rows: least_rows(view),
+            size: Size { w: Share::new(1, ACROSS), h: if view.family == views::Family::HeatMatrix { MATRIX_ROWS } else { ROWS } },
             options: view.options.iter().map(option).chain(view.looks().into_iter().map(option)).collect(),
             times: time_kinds(view),
             totals: view.options.iter().any(|spec| spec.name == views::flow::PERIOD.name).then(|| views::flow::PERIOD.name.to_owned()),
             map: false,
         }))
         .collect();
-    let columns = app_state::layout::COLUMNS / SIZE.w;
+    let columns = u16::try_from(ACROSS).unwrap_or(u16::MAX);
     let mut pages: Vec<DefaultPage> = Vec::new();
     for entry in views.iter().filter(|entry| !entry.map) {
         let at = match pages.iter().position(|page| page.label == entry.category) {
@@ -582,7 +592,7 @@ pub fn build() -> Catalogue {
             Some(y) => y,
             None => page.views.iter().map(|(_, c)| c.y + c.h).max().unwrap_or(0),
         };
-        page.views.push((entry.view.clone(), Cell { x: n % columns * SIZE.w, y, w: SIZE.w, h: entry.size.h }));
+        page.views.push((entry.view.clone(), Cell { x: Share::new(u32::from(n % columns), ACROSS), y, w: entry.size.w, h: entry.size.h }));
     }
     Catalogue { views, presets: crate::presets::static_presets(), pages, widgets: Default::default() }
 }
@@ -612,6 +622,13 @@ fn follows_and_pins(view: &views::View) -> bool {
 
 fn ranged(view: &views::View) -> bool {
     RANGED.contains(&view.kind) && !FOLLOW_AND_PIN_VIEWS.contains(&(view.kind, view.view))
+}
+
+pub fn companion(view: &ViewRef) -> Option<ViewRef> {
+    let kin = kin(&view.kind);
+    let shown = kin.iter().find(|other| other.view == view.view)?;
+    let over_time = spans_time(shown.program);
+    kin.iter().find(|other| spans_time(other.program) != over_time).map(|other| view_ref(other))
 }
 
 fn spans_time(program: views::Program) -> bool {
@@ -654,6 +671,10 @@ pub fn unavailable() -> std::collections::BTreeMap<ViewRef, String> {
 }
 
 pub const NO_SOURCE: &str = "This view reads no recorded table, so the dashboard can’t host it.";
+
+pub fn accepts_every_country(view: &ViewRef, option: &str) -> bool {
+    option == app_state::layout::COUNTRY_OPTION && find(view).is_some_and(|found| found.choose.is_none_or(|choose| choose.option != option))
+}
 
 pub fn find(view: &ViewRef) -> Option<&'static views::View> {
     catalogue::view(&view.kind, &view.view)
@@ -727,6 +748,39 @@ mod tests {
         let chosen = std::collections::BTreeMap::from([("leader".to_owned(), OptionValue::Row(Some("2671469662825".into())))]);
         assert_eq!(super::header_rows_label(&dossier, &chosen, |_| None, None).as_deref(), Some(widget_data::missing::NOT_RECORDED));
         assert_eq!(super::header_rows_label(&dossier, &chosen, |_| Some("Fedor von Bock".to_owned()), None).as_deref(), Some("Fedor von Bock"));
+    }
+
+    #[test]
+    fn a_views_companion_is_its_kinds_first_view_across_the_line_between_one_hour_and_over_time() {
+        use app_state::layout::ViewRef;
+        let of = |kind: &str, view: &str| super::companion(&ViewRef { kind: kind.to_owned(), view: view.to_owned() }).map(|v| (v.kind, v.view));
+        let pair = |kind: &str, view: &str| Some((kind.to_owned(), view.to_owned()));
+        assert_eq!(of("air-superiority", "region"), pair("air-superiority", "timeline"), "a reading by region has its timeline below it");
+        assert_eq!(of("air-superiority", "timeline"), pair("air-superiority", "region"), "and a timeline has the reading at the hour");
+        assert_eq!(of("faction-strength", "race"), pair("faction-strength", "lines"));
+        assert_eq!(of("dockyard-spending", "parts"), pair("dockyard-spending", "months"), "a breakdown with months has them");
+        assert_eq!(of("war-contribution", "sides"), None, "a kind whose views are all at the hour has none");
+        assert_eq!(of("political-power-spending-breakdown", "parts"), None, "a mosaic is the same hour laid otherwise, not more of the reading");
+        assert_eq!(of("campaign-clock", "default"), None, "a kind of one view has none");
+    }
+
+    #[test]
+    fn the_default_pages_sit_three_thirds_across_and_every_list_and_chart_holds_three_rows_at_its_least() {
+        use app_state::layout::Share;
+        let built = super::build();
+        for entry in &built.views {
+            assert!(entry.least_rows <= if entry.map { 8 } else { 7 }, "{:?} is no taller at least than three rows need", entry.view);
+        }
+        let least = |kind: &str, view: &str| built.views.iter().find(|e| &*e.view.kind == kind && &*e.view.view == view).map(|e| e.least_rows);
+        assert_eq!((least("division-log", "default"), least("scoreboard", "default"), least("factories", "lines"), least("factories", "race")), (Some(7), Some(7), Some(7), Some(7)), "a log, a table, a chart and a race show three rows or a readable plot at their least height");
+        assert_eq!(least("national-focus", "default"), Some(5), "a card holds its one reading in five rows");
+        assert_eq!((least("national-spirits", "default"), least("war-goals", "default"), least("faction-upgrades", "default"), least("special-projects", "live")), (Some(7), Some(7), Some(7), Some(7)), "a card that lists its readings shows three of them at its least, as any other list does");
+        for page in &built.pages {
+            for (view, cell) in &page.views {
+                assert!(cell.w == Share::new(1, 3) && [0, 1, 2].map(|k| Share::new(k, 3)).contains(&cell.x), "{view:?} on {:?} sits a third wide: {cell:?}", page.id);
+            }
+        }
+        assert_eq!(super::kin("eapm").first().map(|v| v.view), Some("table"), "eAPM opens on the table, which answers who plays fastest; the graph's hourly rates of every country are a second view");
     }
 
     #[test]
@@ -814,7 +868,7 @@ mod tests {
                 })
                 .collect();
             assert!(places.is_sorted(), "{}: its views follow the old order of their kinds, then their names", page.label);
-            let cells: std::collections::BTreeSet<(u16, u16)> = page.views.iter().map(|(_, cell)| (cell.x, cell.y)).collect();
+            let cells: std::collections::BTreeSet<(app_state::layout::Share, u16)> = page.views.iter().map(|(_, cell)| (cell.x, cell.y)).collect();
             assert_eq!(cells.len(), page.views.len(), "{}: no two views share a cell", page.label);
         }
         assert_eq!(built.pages.iter().map(|page| page.views.len()).sum::<usize>(), built.views.iter().filter(|entry| !entry.map).count(), "every view is placed once");
@@ -864,6 +918,14 @@ mod tests {
         let chosen = std::collections::BTreeMap::from([("mode".to_owned(), OptionValue::Choice("top-bar".to_owned()))]);
         assert_eq!(super::measure_label(&race("factories"), &chosen), Some("Top Bar"));
         assert_eq!(super::measure(&ViewRef { kind: "ruling-party".into(), view: "default".into() }), None, "a view without a measure has no dropdown");
+    }
+
+    #[test]
+    fn a_view_that_draws_every_country_offers_every_country_and_one_that_needs_a_country_does_not() {
+        let view = |kind: &str, view: &str| app_state::layout::ViewRef { kind: kind.into(), view: view.into() };
+        assert!(super::accepts_every_country(&view("naval-battles", "default"), "country"), "a log filtered by country can show every country, so Clear Filter can be undone");
+        assert!(!super::accepts_every_country(&view("national-focus", "default"), "country"), "a view that needs a country asks for one instead");
+        assert!(!super::accepts_every_country(&view("naval-battles", "default"), "follow"), "only the widget's own country");
     }
 
     #[test]

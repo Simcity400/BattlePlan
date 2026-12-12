@@ -63,7 +63,7 @@ impl Fold for ResourceNames {
         let (defs_in, tokens_in) = (at.input(0), at.input(1));
         let changed = self.defs.update(&defs_in, &tokens_in);
         if !defs_in.complete() {
-            self.refuse(format!("Resource definitions are not known at this hour: {}", defs_in.refusal(TableId::ResourceDefinitions)));
+            self.refuse(defs_in.refused("Resources are"));
             return;
         }
         if !changed && self.refused.is_none() {

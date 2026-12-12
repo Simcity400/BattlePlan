@@ -11,6 +11,7 @@ use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population,
 use widget_models::bars::{BarsBuilder, BarsModel, Who};
 use widget_data::date::format_day;
 use widget_data::model::{Cell, Paint, RowKey, Valid};
+use widget_data::value::{Direction, Place, compare_shown, keep_places, ranks_zero};
 use widget_data::{Art, Bound, Format, Text, TextValue, Value};
 use widget_models::heat::{Entry, Head, MatrixBuilder, MatrixModel, Part, Scale};
 
@@ -18,8 +19,8 @@ use crate::casualty_pairs::{CASUALTY_PAIRS, DEALT, FROM, NOT_AT_WAR, TO};
 use crate::casualty_totals::LAST_HOUR;
 
 pub const NOT_READ: &str = "This country's casualties were not read at this hour";
-pub const UNHELD: &str = "No country holds this tag at this hour.";
-pub const NONE_YET: &str = "No casualties between these countries yet.";
+pub const UNHELD: &str = "This country was not held at this hour.";
+pub const NONE_YET: &str = "No country has taken war casualties from another yet";
 pub const OUTSIDE_SELECTION: &str = "Outside selected group";
 pub const NO_COUNTRY: &str = "Choose a country to see its casualties with each opponent";
 pub const NO_OPPONENT: &str = "No Casualties Yet";
@@ -134,15 +135,6 @@ fn matches_owner(owner: &Owner, want: &str) -> bool {
     owner.tag.split_once('#').map_or(owner.tag.as_str(), |(base, _)| base) == want
 }
 
-fn with_label(original: &TextValue, shown: String) -> TextValue {
-    let Ok(text) = Text::new(shown) else { return original.clone() };
-    match original {
-        TextValue::Known(_) => TextValue::Known(text),
-        TextValue::Partial { reason: why, bound, .. } => TextValue::Partial { text, reason: why.clone(), bound: *bound },
-        other => other.clone(),
-    }
-}
-
 fn base_label(owner: &Owner) -> String {
     owner.name.text().map_or_else(|| owner.tag.clone(), |t| t.as_str().to_owned())
 }
@@ -184,6 +176,20 @@ fn totals_by_entity(pairs: &BTreeMap<(u64, u64), Value>) -> (HashMap<u64, Value>
     (dealt, taken)
 }
 
+fn topped(mut candidates: Vec<u64>, owners: &BTreeMap<u64, Owner>, (dealt, taken): (&HashMap<u64, Value>, &HashMap<u64, Value>), limit: Option<u32>) -> (Vec<u64>, Option<widget_data::body::Empty>) {
+    let Some(limit) = limit else { return (candidates, None) };
+    let side = |totals: &HashMap<u64, Value>, entity: &u64| totals.get(entity).cloned().unwrap_or(Value::Zero);
+    let both = |entity: &u64| [side(dealt, entity), side(taken, entity)];
+    let ranked: Vec<Value> = candidates.iter().map(|e| side(dealt, e)).collect();
+    let mut nothing = None;
+    if !ranks_zero(Direction::Descending, &ranked) {
+        nothing = keep_places(&mut candidates, widget_data::body::NOTHING_RANKED, |_| false, |e| Place::of(&both(e)));
+    }
+    candidates.sort_by(|a, b| compare_shown((&both(a), owners[a].tag.as_str(), &owners[a].key), (&both(b), owners[b].tag.as_str(), &owners[b].key), Direction::Descending));
+    candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    (candidates, nothing)
+}
+
 #[derive(Clone)]
 enum Axis {
     Entity(u64),
@@ -200,15 +206,15 @@ struct AxisEnd {
     dealt: Value,
 }
 
-fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
-    let read = read_pairs(state)?;
-    let (dealt_totals, _) = totals_by_entity(&read.pairs);
+fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, views::Blocked> {
+    let read = read_pairs(state).map_err(views::not_recorded)?;
+    let (dealt_totals, taken_totals) = totals_by_entity(&read.pairs);
     let everyone: BTreeSet<u64> = read.pairs.keys().flat_map(|&(a, b)| [a, b]).filter(|id| read.owners.contains_key(id)).collect();
     let chosen_tags = options.countries(COUNTRIES.name);
     let between_only = options.choice(BETWEEN.name) == "between";
-    let dealt = |entity: u64| dealt_totals.get(&entity).map_or(0, size);
 
     let mut shown: BTreeSet<u64> = BTreeSet::new();
+    let mut nothing = None;
     let mut unheld_tags: BTreeSet<Arc<str>> = BTreeSet::new();
     let resolve_tag = |tag: &str, entities: &mut BTreeSet<u64>, missing: &mut BTreeSet<Arc<str>>| {
         let matched: Vec<u64> = read.owners.values().filter(|owner| matches_owner(owner, tag)).map(|owner| owner.entity).collect();
@@ -220,20 +226,19 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
     };
     if chosen_tags.is_empty() {
         if everyone.is_empty() {
-            return Err(NONE_YET.to_owned());
+            let mut b = MatrixBuilder::new(hour, scale());
+            b.empty_because(NO_OPPONENT, NONE_YET);
+            return b.build().map_err(views::not_built);
         }
-        let mut candidates: Vec<u64> = everyone.iter().copied().collect();
-        if let Some(limit) = options.count(TOP.name) {
-            candidates.sort_by(|a, b| dealt(*b).cmp(&dealt(*a)).then_with(|| read.owners[a].tag.cmp(&read.owners[b].tag)).then_with(|| read.owners[a].key.cmp(&read.owners[b].key)));
-            candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        }
-        shown.extend(candidates);
+        let (kept, empty) = topped(everyone.iter().copied().collect(), &read.owners, (&dealt_totals, &taken_totals), options.count(TOP.name));
+        shown.extend(kept);
+        nothing = empty;
     } else {
         for tag in chosen_tags {
             resolve_tag(tag, &mut shown, &mut unheld_tags);
         }
     }
-    if let Some(tag) = options.country(FOLLOW.name) {
+    if let Some(tag) = options.country(FOLLOW.name).filter(|_| nothing.is_none()) {
         resolve_tag(tag, &mut shown, &mut unheld_tags);
     }
 
@@ -248,7 +253,7 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
         };
         ends.push(AxisEnd { key: owner.key.as_str().to_owned(), axis: Axis::Entity(entity), tag: owner.tag.clone(), base_name: owner.name.clone(), art: owner.art.clone(), last_hour: owner.last_hour, dealt: total });
     }
-    ends.sort_by(|a, b| size(&b.dealt).cmp(&size(&a.dealt)).then_with(|| a.tag.cmp(&b.tag)).then_with(|| a.key.cmp(&b.key)));
+    ends.sort_by(|a, b| a.dealt.compare(&b.dealt, Direction::Descending).then_with(|| a.tag.cmp(&b.tag)).then_with(|| a.key.cmp(&b.key)));
     for tag in unheld_tags {
         ends.push(AxisEnd { key: format!("unheld:{tag}"), axis: Axis::Unheld, tag: tag.to_string(), base_name: TextValue::from_option(Some(&*tag), reason(UNHELD)), art: None, last_hour: None, dealt: Value::NotRecorded(reason(UNHELD)) });
     }
@@ -263,7 +268,7 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
         .iter()
         .zip(&labels)
         .map(|(end, label)| {
-            let mut head = Head::new(with_label(&end.base_name, label.clone())).short(&end.tag);
+            let mut head = Head::new(end.base_name.relabelled(label.clone())).short(&end.tag);
             if let Some(art) = &end.art {
                 head = head.art(art.clone());
             }
@@ -274,10 +279,13 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
 
     let manual = !options.rows(ORDER.name).is_empty();
     let tied = views::matrix::ties(&ends, |e| match e.axis {
-        Axis::Entity(_) if !manual => Some(size(&e.dealt) as f64),
+        Axis::Entity(_) if !manual => e.dealt.measured().map(|v| v.trunc() as f64),
         _ => None,
     });
     let mut b = MatrixBuilder::new(hour, scale());
+    if let Some(nothing) = nothing {
+        b.empty_state(nothing);
+    }
     b.margin(TOTAL, Format::Integer).figure(PAIR).drill(TITLE, CASUALTIES, CASUALTIES).legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if let Some(key) = options.country(FOLLOW.name).and_then(|tag| views::matrix::followed(ends.iter().filter(|e| e.tag == tag).map(|e| e.key.as_str()))) {
         b.follow(key);
@@ -319,28 +327,28 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
             }
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-pub(crate) fn resolve_subject(owners: &BTreeMap<u64, Owner>, tag: &str) -> Result<u64, String> {
+pub(crate) fn resolve_subject(owners: &BTreeMap<u64, Owner>, tag: &str) -> Result<u64, views::Blocked> {
     if let Some(owner) = owners.values().find(|o| o.key.as_str() == tag) {
         return Ok(owner.entity);
     }
     let matched: Vec<&Owner> = owners.values().filter(|o| matches_owner(o, tag)).collect();
     if matched.is_empty() {
-        return Err(format!("No country holds {tag} at this hour"));
+        return Err(views::common::country_absent());
     }
     let live: Vec<&Owner> = matched.iter().copied().filter(|o| o.last_hour.is_none()).collect();
     match live.as_slice() {
         [one] => return Ok(one.entity),
-        many if many.len() > 1 => return Err(format!("{tag} names more than one country at this hour, so its opponents cannot be told apart")),
+        many if many.len() > 1 => return Err(views::common::shared_tag()),
         _ => {}
     }
     let latest_hour = matched.iter().filter_map(|o| o.last_hour).max();
     let latest: Vec<&Owner> = matched.into_iter().filter(|o| o.last_hour == latest_hour).collect();
     match latest.as_slice() {
         [one] => Ok(one.entity),
-        _ => Err(format!("{tag} names more than one departed country, so its opponents cannot be told apart")),
+        _ => Err(views::not_recorded(format!("{tag} names more than one departed country, so its opponents cannot be told apart"))),
     }
 }
 
@@ -361,9 +369,9 @@ fn format_integer(value: i128) -> String {
     out
 }
 
-pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or(NO_COUNTRY)?;
-    let read = read_pairs(state)?;
+pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
+    let read = read_pairs(state).map_err(views::not_recorded)?;
     let subject = resolve_subject(&read.owners, tag)?;
     let opponents: BTreeSet<u64> = read
         .pairs
@@ -373,8 +381,11 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
         .collect();
     if opponents.is_empty() {
         let mut b = BarsBuilder::butterfly(hour, TAKEN_SIDE, DEALT_SIDE, Format::Integer);
-        b.empty(NO_OPPONENT);
-        return b.build().map_err(|e| e.to_string());
+        match read.owners.get(&subject).and_then(|owner| owner.name.text()) {
+            Some(name) => b.empty_because(NO_OPPONENT, &format!("{} has taken and dealt no war casualties yet", name.as_str())),
+            None => b.empty(NO_OPPONENT),
+        };
+        return b.build().map_err(views::not_built);
     }
     let side = |from: u64, to: u64| read.pairs.get(&(from, to)).cloned().unwrap_or_else(|| Value::NotApplicable(reason(NOT_AT_WAR)));
     let mut rows: Vec<(&Owner, Value, Value)> = opponents.into_iter().map(|id| (&read.owners[&id], side(id, subject), side(subject, id))).collect();
@@ -395,7 +406,7 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
         b.caption(TextValue::Known(text), None);
     }
     for ((owner, taken, dealt), label) in rows.into_iter().zip(labels) {
-        let name = with_label(&owner.name, label);
+        let name = owner.name.relabelled(label);
         let who = match data_paint(owner.paint) {
             Some(paint) => Who::new(name, paint),
             None => Who::unpainted(name),
@@ -406,7 +417,7 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
         };
         b.sides_row(owner.key.as_str(), who, taken, dealt).country(owner.tag.split_once('#').map_or(owner.tag.as_str(), |(base, _)| base));
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static MATRIX: View = View {

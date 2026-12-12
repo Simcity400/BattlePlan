@@ -45,8 +45,8 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(GameScores::new(), facts, DATASET.inputs),
 };
 
-const UNPLACED_WHY: &str = "Some scores could not be placed on a country because who holds a tag is not known at this hour";
-const UNSCALED: &str = "The recorded score does not fit a number the table can show";
+const UNPLACED_WHY: &str = "Some scores could not be placed on a country at this hour";
+const UNSCALED: &str = "This score is too large to show";
 
 pub type Part = Result<i64, u8>;
 
@@ -61,7 +61,7 @@ pub fn cell(column: &ColumnSpec, part: Part) -> Cell {
             let score = column.key;
             let why = CountryGameScoreRow::REASONS.get(usize::from(code)).filter(|why| !why.is_empty());
             Value::NotRecorded(reason(&match why {
-                Some(why) => format!("The {score} score was not recorded: {why}"),
+                Some(_) => format!("The {score} score was not recorded"),
                 None => format!("The {score} score was not recorded at this hour"),
             }))
         }
@@ -152,7 +152,7 @@ impl Fold for GameScores {
                 ids.insert(key as u32);
             }
         }
-        let why = holding.refused().map(str::to_owned).or_else(|| (!table.complete()).then(|| format!("Game scores are not known at this hour: {}", table.refusal(TableId::CountryGameScores))));
+        let why = holding.refused().map(str::to_owned).or_else(|| (!table.complete()).then(|| table.refused("Game scores are")));
         if let Some(why) = why {
             if !self.refused || table.moved || holders.moved {
                 self.refuse(&why);

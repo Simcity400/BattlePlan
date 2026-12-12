@@ -1919,7 +1919,7 @@ fn the_recorder_s_sections_the_census_and_the_spool_branch_come_through_one_open
     assert_eq!(census.total(), bytes.len() as u64, "every byte of the file is counted once");
     assert_eq!(Some(census), RecordingFile::open(Arc::new(bytes)).ok().and_then(|file| file.census().ok()), "the census is the file crate's own");
     assert_eq!(reader.branches().runs[0].spool_branch, Some(77));
-    let form = reader.form(TIMINGS).expect("the recorder's timings");
+    let form = reader.form(TIMINGS, 0).current().expect("the recorder's timings");
     let line = reader.line(0, &Choices::default()).expect("the session's line");
     let generation = Generation::new(0);
     for hour in 0..=40 {
@@ -2180,6 +2180,7 @@ fn two_choices_of_a_load_s_parent_cut_at_different_hours_are_two_lines_and_each_
     let stretches = |line: &Line| line.stretches.iter().map(|stretch| (stretch.run.0, stretch.first, stretch.last)).collect::<Vec<_>>();
     assert_eq!(stretches(&at_30), [(0, 0, 29), (1, 30, 60)]);
     assert_eq!(stretches(&at_27), [(0, 0, 26), (1, 30, 60)]);
+    assert_eq!((reader.loads(&at_30), reader.loads(&at_27)), (vec![30], vec![30]), "each line's save load is the hour its loaded session begins");
     assert_eq!(reader.place(&at_30, 28), Place::Recorded { run: 0, ordinal: 28 }, "the line cut at 30 holds hour 28 after the line cut at 27 was resolved");
     assert!(matches!(reader.place(&at_27, 28), Place::Gap(gap) if (gap.first, gap.last) == (27, 29)), "the line cut at 27 does not hold hour 28");
     assert_ne!(at_30.id, at_27.id, "the same sessions cut at another hour are another line");

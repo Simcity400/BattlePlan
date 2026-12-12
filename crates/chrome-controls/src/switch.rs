@@ -14,7 +14,8 @@ pub fn paint(ui: &Ui, c: &ChromeStyle, tokens: &Tokens, rect: Rect, value: Toggl
     let round = CornerRadius::same((rect.height() / 2.0).round().clamp(0.0, f32::from(u8::MAX)) as u8);
     let painter = ui.painter();
     if value == Toggle::On {
-        painter.rect_filled(rect, round, ink(c.switch_on_band));
+        let band = if !live.held && (live.hovered || live.ring) { ink(c.switch_on_band).blend(ink(c.button_hover_band)) } else { ink(c.switch_on_band) };
+        painter.rect_filled(rect, round, band);
     } else {
         let band = if !live.held && (live.hovered || live.ring) { c.button_hover_band } else { c.switch_band };
         painter.rect_filled(rect, round, ink(band));
@@ -28,7 +29,7 @@ pub fn paint(ui: &Ui, c: &ChromeStyle, tokens: &Tokens, rect: Rect, value: Toggl
     };
     painter.circle_filled(egui::pos2(x, rect.center().y), knob, ink(c.switch_knob_tint));
     if live.ring {
-        focus::paint_ring(ui, c, tokens, rect, round);
+        focus::paint_ring(ui, tokens, rect, round, false);
     }
 }
 

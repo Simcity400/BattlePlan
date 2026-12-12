@@ -402,6 +402,7 @@ struct OverlayBurner {
     context: egui::Context,
     renderer: egui_wgpu::Renderer,
     card_texture: Option<(wgpu::Texture, wgpu::TextureView, [u32; 2])>,
+    look: viewer_runtime::export_marks::Look,
 }
 
 impl OverlayBurner {
@@ -419,6 +420,7 @@ impl OverlayBurner {
             context,
             renderer,
             card_texture: None,
+            look: viewer_runtime::export_marks::Look::default(),
         }
     }
 
@@ -428,11 +430,15 @@ impl OverlayBurner {
         queue: &wgpu::Queue,
         target: &wgpu::TextureView,
         size: [u32; 2],
-        clear: Option<wgpu::Color>,
-        paint: impl FnMut(&mut egui::Ui),
+        marks: &viewer_runtime::export_marks::Marks<'_>,
     ) {
         let [width, height] = size;
-        let mut output = self.context.run_ui(
+        let clear = marks.ground().map(|ground| {
+            let [r, g, b, a] = ground.to_array().map(|channel| f64::from(channel) / 255.0);
+            wgpu::Color { r, g, b, a }
+        });
+        let mut output = viewer_runtime::export_marks::paint(
+            &self.context,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -440,7 +446,7 @@ impl OverlayBurner {
                 )),
                 ..Default::default()
             },
-            paint,
+            marks,
         );
         let jobs = self.context.tessellate(output.shapes, output.pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor {
@@ -506,96 +512,17 @@ impl OverlayBurner {
             .ok_or_else(|| io::Error::other("Map target unavailable for overlay burn-in"))?;
         let size = targets.size();
         let scale = (size[1] as f32 / 1080.0).clamp(0.65, 2.5);
-        self.draw_on_target(device, queue, targets.output_view(), size, None, |ui| {
-            let painter = ui.painter();
-            if let Some(text) = unverified {
-                let galley = painter.layout(
-                    format!("UNVERIFIED CONTENT\n{text}"),
-                    egui::FontId::proportional(16.0 * scale),
-                    egui::Color32::BLACK,
-                    (size[0] as f32 - 24.0 * scale).max(1.0),
-                );
-                painter.rect_filled(
-                    egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(size[0] as f32, galley.size().y + 20.0 * scale),
-                    ),
-                    0.0,
-                    egui::Color32::from_rgb(238, 173, 49),
-                );
-                painter.galley(
-                    egui::pos2(12.0 * scale, 10.0 * scale),
-                    galley,
-                    egui::Color32::BLACK,
-                );
-            }
-            if let Some(date) = date_text {
-                let font = egui::FontId::proportional(20.0 * scale);
-                let galley = painter.layout_no_wrap(
-                    date.to_owned(),
-                    font,
-                    egui::Color32::from_rgb(240, 243, 248),
-                );
-                let pad_x = 14.0 * scale;
-                let pad_y = 8.0 * scale;
-                let margin = 18.0 * scale;
-                let pill_size = egui::vec2(galley.size().x + pad_x * 2.0, galley.size().y + pad_y * 2.0);
-                let top_left = egui::pos2(
-                    (size[0] as f32 - pill_size.x - margin).max(margin),
-                    margin + if unverified.is_some() { 54.0 * scale } else { 0.0 },
-                );
-                let rect = egui::Rect::from_min_size(top_left, pill_size);
-                painter.rect_filled(
-                    rect,
-                    6.0 * scale,
-                    egui::Color32::from_rgba_unmultiplied(15, 19, 26, 212),
-                );
-                painter.rect_stroke(
-                    rect,
-                    6.0 * scale,
-                    egui::Stroke::new(1.0 * scale, egui::Color32::from_rgba_unmultiplied(140, 160, 190, 110)),
-                    egui::StrokeKind::Inside,
-                );
-                painter.galley(
-                    egui::pos2(rect.min.x + pad_x, rect.min.y + pad_y),
-                    galley,
-                    egui::Color32::from_rgb(240, 243, 248),
-                );
-            }
-            if let Some(cut) = cut_banner {
-                let label = format!(
-                    "Unrecorded gap skipped · {} -> {} ({} h omitted)",
-                    format_campaign_date(cut.from_hour),
-                    format_campaign_date(cut.to_hour),
-                    cut.omitted_hours,
-                );
-                let galley = painter.layout_no_wrap(
-                    label,
-                    egui::FontId::proportional(17.0 * scale),
-                    egui::Color32::from_rgb(246, 232, 196),
-                );
-                let pad_x = 16.0 * scale;
-                let pad_y = 8.0 * scale;
-                let pill_size = egui::vec2(galley.size().x + pad_x * 2.0, galley.size().y + pad_y * 2.0);
-                let rect = egui::Rect::from_min_size(
-                    egui::pos2(
-                        ((size[0] as f32 - pill_size.x) * 0.5).max(12.0),
-                        size[1] as f32 - pill_size.y - 24.0 * scale,
-                    ),
-                    pill_size,
-                );
-                painter.rect_filled(
-                    rect,
-                    6.0 * scale,
-                    egui::Color32::from_rgba_unmultiplied(24, 20, 14, 224),
-                );
-                painter.galley(
-                    egui::pos2(rect.min.x + pad_x, rect.min.y + pad_y),
-                    galley,
-                    egui::Color32::from_rgb(246, 232, 196),
-                );
-            }
+        let cut = cut_banner.map(|cut| {
+            format!(
+                "Unrecorded gap skipped · {} -> {} ({} h omitted)",
+                format_campaign_date(cut.from_hour),
+                format_campaign_date(cut.to_hour),
+                cut.omitted_hours,
+            )
         });
+        let look = self.look;
+        let marks = viewer_runtime::export_marks::Marks::Plates { look: &look, size, scale, unverified, date: date_text, cut: cut.as_deref() };
+        self.draw_on_target(device, queue, targets.output_view(), size, &marks);
         Ok(())
     }
 
@@ -631,49 +558,11 @@ impl OverlayBurner {
             self.card_texture = Some((texture, view, size));
         }
         let scale = (size[1] as f32 / 1080.0).clamp(0.65, 2.5);
-        let clear = Some(wgpu::Color {
-            r: 0.055,
-            g: 0.068,
-            b: 0.09,
-            a: 1.0,
-        });
         let (_, view, _) = self.card_texture.as_ref().expect("allocated above");
         let view = view.clone();
-        self.draw_on_target(device, queue, &view, size, clear, |ui| {
-            let painter = ui.painter();
-            let max_w = (size[0] as f32 * 0.72).max(200.0);
-            let h_galley = painter.layout(
-                heading.to_owned(),
-                egui::FontId::proportional(34.0 * scale),
-                egui::Color32::from_rgb(240, 243, 248),
-                max_w,
-            );
-            let d_galley = painter.layout(
-                dates.to_owned(),
-                egui::FontId::proportional(24.0 * scale),
-                egui::Color32::from_rgb(198, 212, 232),
-                max_w,
-            );
-            let b_galley = painter.layout(
-                detail.to_owned(),
-                egui::FontId::proportional(18.0 * scale),
-                egui::Color32::from_rgb(154, 168, 188),
-                max_w,
-            );
-            let gap = 14.0 * scale;
-            let total_h = h_galley.size().y + d_galley.size().y + b_galley.size().y + gap * 2.0;
-            let mut y = ((size[1] as f32 - total_h) * 0.5).max(20.0);
-            for (galley, color) in [
-                (h_galley, egui::Color32::from_rgb(240, 243, 248)),
-                (d_galley, egui::Color32::from_rgb(198, 212, 232)),
-                (b_galley, egui::Color32::from_rgb(154, 168, 188)),
-            ] {
-                let x = ((size[0] as f32 - galley.size().x) * 0.5).max(16.0);
-                let h = galley.size().y;
-                painter.galley(egui::pos2(x, y), galley, color);
-                y += h + gap;
-            }
-        });
+        let look = self.look;
+        let marks = viewer_runtime::export_marks::Marks::Card { look: &look, size, scale, heading, dates, detail };
+        self.draw_on_target(device, queue, &view, size, &marks);
         let (texture, _, _) = self.card_texture.as_ref().expect("allocated above");
         read_texture(device, queue, texture, 4)
     }

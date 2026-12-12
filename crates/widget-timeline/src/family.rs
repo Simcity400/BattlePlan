@@ -130,8 +130,16 @@ impl Family for Timeline {
         state.list.pinned.as_ref() == Some(target)
     }
 
+    fn natural(_: &TimelineModel, layout: &TimelineLayout, _: &TimelineState) -> Option<widget_core::natural::Natural> {
+        layout.empty.is_none().then_some(layout.natural)
+    }
+
     fn drawn(_model: &TimelineModel, layout: &TimelineLayout) -> Vec<Drawn> {
         layout.drawn()
+    }
+
+    fn stops(_: &TimelineModel, layout: &TimelineLayout) -> Vec<(TimelineTarget, Rect)> {
+        layout.legend_stops.clone()
     }
 
     fn tooltip(model: &TimelineModel, layout: &TimelineLayout, target: &TimelineTarget, posed: Option<Rect>) -> Option<Tooltip> {
@@ -230,6 +238,9 @@ fn panned(model: &TimelineModel, state: &TimelineState, by: i32) -> Option<Zoom>
 pub const ONGOING_SINCE: &str = "Ongoing since";
 
 pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarget) -> Option<Tooltip> {
+    if let TimelineTarget::Legend(id) = target {
+        return l.legend.as_ref().filter(|_| widget_core::legend_toggle::is_more(id.as_str())).and_then(|(rect, entries, _)| widget_core::paint::more_tip(entries, *rect));
+    }
     let i = model.lanes.position(target.lane())?;
     let line = l.line_of(target.lane(), model)?;
     let mut lane = facts::lane(&model.lanes, i);
@@ -270,7 +281,7 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
             }
             let title = lane.title();
             let _: Arc<str> = Arc::from(key.as_str());
-            Some(Tooltip::new(title, Some(model.hour), rows, band))
+            Some(Tooltip::new(title, Some(model.hour), rows, band).note(lane.note().map(str::to_owned)))
         }
     }
 }

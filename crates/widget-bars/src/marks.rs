@@ -1,7 +1,6 @@
 use scene_marks::{ClipId, Key, Node, Point, Reach, Rect, RectStyle, Role, Tween};
 use widget_core::out::{TickLabel, Ticks};
-use scene_style::TypeRole;
-use widget_core::art::flag;
+use widget_core::art::{flag, flag_alone};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Axis, AxisKey, Eased, Moving, Out, Phases, Ranked};
 use widget_core::legend_at::LegendAt;
@@ -50,7 +49,7 @@ pub fn axis_key(i: usize) -> AxisKey {
 pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let spec = &model.spec.0;
     if l.visible.is_empty() {
-        let said = Nothing { said: spec.empty.as_deref(), ranked: spec.top.is_some() };
+        let said = Nothing::of(spec.empty.as_ref(), spec.top.is_some());
         nothing("bars", model.hour, &said, l.body, cx, out);
         return;
     }
@@ -71,7 +70,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     }
     out.clock(model.hour);
     let mut node = Node::new(list_key(), Role::List, Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom)).clocked();
-    let named: Vec<String> = spec.caption.iter().map(|c| crate::layout::name_of(c).spoken).collect();
+    let named: Vec<String> = spec.caption.iter().map(|c| crate::layout::name_of(c).spoken).chain(spec.caption_right.iter().map(|r| r.to_string())).collect();
     if !named.is_empty() {
         node = node.name(named.join(", "));
     }
@@ -90,6 +89,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         if let Some(rect) = p.selected {
             out.moving(Moving { key: p.ids.slot.child("selected"), x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
             band(out, p.ids.slot.child("selected band"), rect, st.selected_band, cx);
+            out.b.rect(p.ids.slot.child("selected edge"), Rect::new(rect.x0, rect.y0, rect.x0 + st.selected_edge, rect.y1), &RectStyle::fill(cx.ink(st.selected_edge_mark)));
         }
         let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
         let mut bars = [None::<Key>, None];
@@ -133,6 +133,9 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);
+    if let Some(rail) = widget_core::list::rail(Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_top + l.viewport), (l.scroll, l.window, l.extent), &cx.styles.frame) {
+        widget_core::frame::rail(Key::of(("bars", "rail")), (rail, l.chrome), cx, out);
+    }
 
     let note = spec.readout_header.as_deref().filter(|_| spec.form == Form::Race && l.geo.show_readout);
     if let Some(band) = l.legend_note {
@@ -166,17 +169,21 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
                     .collect();
                 legend(out, Key::of(("bars", "pair-legend")), Rect::new(l.geo.name_x, c.y0, c.x1, c.y1), &entries, None, cx);
             }
-            _ => {
-                if let Some(text) = &spec.caption {
-                    let f = crate::layout::name_of(text);
-                    let t = cx.shape(&f.drawn, TypeRole::Data, Some(c.width()));
-                    out.b.text(Key::of(("bars", "caption")), Point::new(c.x0, baseline(row.0, row.1, &t)), &t, if f.look.is_missing() { muted } else { ink });
+            _ if let Some(laid) = &l.caption_text => {
+                let line = if laid.stacked { st.caption_height } else { row.1 };
+                if let (Some(text), Some(t)) = (&spec.caption, &laid.left) {
+                    let missing = crate::layout::name_of(text).look.is_missing();
+                    out.b.text(Key::of(("bars", "caption")), Point::new(c.x0, baseline(row.0, line, t)), t, if missing { muted } else { ink });
                 }
-                if let Some(text) = &spec.caption_right {
-                    let t = cx.shape(text, TypeRole::Label, None);
-                    out.b.text(Key::of(("bars", "caption-right")), Point::new((c.x1 - t.width).round(), baseline(row.0, row.1, &t)), &t, muted);
+                if let Some(t) = &laid.right {
+                    let at = if laid.stacked { Point::new(c.x0, baseline(row.0 + line, line, t)) } else { Point::new((c.x1 - t.width).round(), baseline(row.0, line, t)) };
+                    out.b.text(Key::of(("bars", "caption-right")), at, t, muted);
+                }
+                if laid.cut {
+                    out.area(BarTarget::Caption, c);
                 }
             }
+            _ => {}
         }
     }
 
@@ -246,7 +253,8 @@ fn plain(out: &mut Out<BarTarget>, rk: &str, n: &mut u32, m: &Mark, cx: &Ctx<'_>
         Mark::Band { rect, role } => band(out, next_key("band"), *rect, *role, cx),
         Mark::Focus { rect } => focus_ring(out, next_key("focus"), *rect, cx),
         Mark::Rule { rect, role } => out.b.rect(next_key("rule"), *rect, &RectStyle::fill(cx.ink(*role))),
-        Mark::Art { rect, art: a } => flag(out, next_key("art"), *rect, a, cx),
+        Mark::Art { rect, art: a, alone: false } => flag(out, next_key("art"), *rect, a, cx),
+        Mark::Art { rect, art: a, alone: true } => flag_alone(out, next_key("art"), *rect, a, cx),
         Mark::Text { axis: None, origin, text, ink } => out.b.text(next_key("text"), *origin, text, *ink),
         _ => {}
     }

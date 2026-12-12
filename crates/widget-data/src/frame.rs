@@ -24,6 +24,8 @@ impl Drill {
 
 pub const TOTAL: &str = "Total";
 const TOTAL_NOT_RECORDED: &str = "Not Recorded";
+pub const PART_NOT_RECORDED: &str = "Part Not Recorded";
+pub const NOT_RECORDED_KEY: &str = "\u{2014} Not Recorded";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Total {
@@ -74,6 +76,83 @@ pub struct Foot {
     pub scope: Option<Scope>,
     pub total: Option<Total>,
     pub share: Option<String>,
+    pub part: Option<std::sync::Arc<str>>,
+    pub dash: Option<std::sync::Arc<str>>,
+}
+
+pub fn part_not_recorded<'a>(shown: impl IntoIterator<Item = &'a crate::Value>) -> Option<std::sync::Arc<str>> {
+    part_reasons(shown.into_iter().filter_map(|value| match value {
+        crate::Value::Partial { reason, .. } => Some(reason),
+        _ => None,
+    }))
+}
+
+pub fn part_reasons<'a>(met: impl IntoIterator<Item = &'a crate::Reason>) -> Option<std::sync::Arc<str>> {
+    let mut reasons: Vec<&crate::Reason> = Vec::new();
+    for reason in met {
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
+    }
+    (!reasons.is_empty()).then(|| reasons.iter().map(|r| r.as_str()).collect::<Vec<_>>().join("\n").into())
+}
+
+pub fn not_recorded<'a>(shown: impl IntoIterator<Item = &'a crate::Value>) -> Option<std::sync::Arc<str>> {
+    let mut reasons: Vec<&crate::Reason> = Vec::new();
+    for value in shown {
+        if let crate::Value::NotRecorded(reason) = value
+            && !reasons.contains(&reason)
+        {
+            reasons.push(reason);
+        }
+    }
+    (!reasons.is_empty()).then(|| reasons.iter().map(|r| r.as_str()).collect::<Vec<_>>().join("\n").into())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keyed<'a> {
+    pub own: &'a str,
+    pub dash: bool,
+    pub part: bool,
+}
+
+pub fn keyed(text: &str) -> Keyed<'_> {
+    fn strip<'t>(text: &'t str, key: &str) -> Option<&'t str> {
+        if text == key { Some("") } else { text.strip_suffix(key).and_then(|t| t.strip_suffix(" \u{b7} ")) }
+    }
+    let (own, part) = strip(text, PART_NOT_RECORDED).map_or((text, false), |own| (own, true));
+    let (own, dash) = strip(own, NOT_RECORDED_KEY).map_or((own, false), |own| (own, true));
+    Keyed { own, dash, part }
+}
+
+pub fn counted_scope(scope: Option<&Scope>, counted: Option<&Scope>) -> Option<Scope> {
+    match (scope, counted) {
+        (scope, None) => scope.cloned(),
+        (None, Some(counted)) => Some(counted.clone()),
+        (Some(scope), Some(counted)) => Some(Scope {
+            text: format!("{} \u{b7} {}", scope.text, counted.text),
+            note: match (&scope.note, &counted.note) {
+                (Some(own), Some(said)) => Some(format!("{own}\n{said}")),
+                (own, said) => own.clone().or_else(|| said.clone()),
+            },
+        }),
+    }
+}
+
+pub fn said_scope(scope: Option<&Scope>, dash: Option<&str>, part: Option<&str>, total: Option<&Total>) -> Option<Scope> {
+    let part = part.filter(|_| total.is_none_or(|t| t.lower().is_none()));
+    let keys: Vec<(&str, &str)> = dash.map(|why| (NOT_RECORDED_KEY, why)).into_iter().chain(part.map(|why| (PART_NOT_RECORDED, why))).collect();
+    if keys.is_empty() {
+        return scope.cloned();
+    }
+    let text = scope.map(|s| s.text.as_str()).into_iter().chain(keys.iter().map(|(key, _)| *key)).collect::<Vec<_>>().join(" \u{b7} ");
+    let mut lines: Vec<&str> = scope.and_then(|s| s.note.as_deref()).map(|own| own.lines().collect()).unwrap_or_default();
+    for line in keys.iter().flat_map(|(_, why)| why.lines()) {
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    Some(Scope { text, note: Some(lines.join("\n")) })
 }
 
 impl Foot {
@@ -92,6 +171,30 @@ impl Foot {
     pub fn with_total(self, total: Option<Total>) -> Self {
         Self { total, ..self }
     }
+
+    pub fn rows(&self) -> usize {
+        usize::from(self.scope.is_some() || self.total.is_some() || self.part.is_some() || self.dash.is_some())
+    }
+}
+
+pub const SHOWN: &str = "Shown";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct InView {
+    pub first: usize,
+    pub last: usize,
+}
+
+impl InView {
+    pub fn words(self) -> String {
+        let range = if self.first == self.last { count_words(self.first) } else { format!("{}\u{2013}{}", count_words(self.first), count_words(self.last)) };
+        format!("{range} {SHOWN}")
+    }
+}
+
+pub fn count_words(n: usize) -> String {
+    let whole = crate::Fixed::integer(i128::try_from(n).unwrap_or(i128::MAX));
+    crate::format::format_shown(whole, &crate::Format::Integer).unwrap_or_else(|_| n.to_string())
 }
 
 impl Total {
@@ -100,6 +203,15 @@ impl Total {
     }
 
     pub fn words(&self, compact: bool) -> Vec<(String, bool)> {
+        let mut out = self.figure_words(compact);
+        if !compact && self.lower().is_some() {
+            out.push(("\u{b7}".to_owned(), false));
+            out.push((PART_NOT_RECORDED.to_owned(), false));
+        }
+        out
+    }
+
+    pub fn figure_words(&self, compact: bool) -> Vec<(String, bool)> {
         let mut out = vec![(TOTAL.to_owned(), false)];
         match &self.out {
             None => {
@@ -195,14 +307,53 @@ pub struct CountryChip {
     pub label: String,
     pub art: Option<Art>,
     pub count: Option<u32>,
+    pub shown: Option<u32>,
+}
+
+impl CountryChip {
+    pub fn drawing(&self, shown: u32) -> Self {
+        Self { label: format!("Top {shown}"), shown: Some(shown), ..self.clone() }
+    }
+
+    pub fn spoken(&self) -> String {
+        match (self.count, self.shown) {
+            (Some(chosen), Some(shown)) => format!("{} \u{b7} {}", self.label, shown_more(chosen, shown)),
+            _ => self.label.clone(),
+        }
+    }
+}
+
+pub fn shown_more(chosen: u32, shown: u32) -> String {
+    format!("Top {chosen} chosen, and {shown} are shown while there is room")
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewSwitch {
     pub label: String,
     pub choices: Vec<String>,
+    pub ids: Vec<&'static str>,
     pub current: u16,
     pub icon: Icon,
+}
+
+impl ViewSwitch {
+    pub fn drawing(&self, drawn: &ViewDrawn) -> Self {
+        let current = self.ids.iter().position(|id| Some(*id) == drawn.view).and_then(|at| u16::try_from(at).ok()).unwrap_or(self.current);
+        Self { current, ..self.clone() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewDrawn {
+    pub view: Option<&'static str>,
+    pub refused: Vec<(&'static str, &'static str)>,
+    pub shown: Option<u32>,
+}
+
+impl ViewDrawn {
+    pub fn refused(&self, view: &str) -> Option<&'static str> {
+        self.refused.iter().find(|(id, _)| *id == view).map(|&(_, why)| why)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -313,7 +464,8 @@ impl TimeChip {
 
     pub fn mark_in(&self, busy: bool, form: Form) -> TimeMark {
         match self.shown_mark(busy) {
-            TimeMark::None if form == Form::Icon => TimeMark::Clock,
+            TimeMark::None if form == Form::Icon => TimeMark::Glyph(crate::icons::Icon::Clock),
+            TimeMark::Dot if form != Form::Full => TimeMark::LiveClock,
             mark => mark,
         }
     }
@@ -321,8 +473,10 @@ impl TimeChip {
     pub fn mark(&self) -> TimeMark {
         match self.unwrapped() {
             TimeChip::Live { .. } => TimeMark::Dot,
-            TimeChip::Pinned { .. } => TimeMark::Ring,
-            TimeChip::Campaign | TimeChip::Range { .. } | TimeChip::Held { .. } => TimeMark::Clock,
+            TimeChip::Pinned { .. } => TimeMark::Glyph(crate::icons::Icon::Pin),
+            TimeChip::Range { .. } => TimeMark::Glyph(crate::icons::Icon::Calendar),
+            TimeChip::Campaign => TimeMark::Glyph(crate::icons::Icon::History),
+            TimeChip::Held { .. } => TimeMark::Glyph(crate::icons::Icon::Clock),
             TimeChip::Reading { spinner: true, .. } => TimeMark::Spinner,
             TimeChip::Reading { spinner: false, .. } => TimeMark::None,
             TimeChip::Static(_) => unreachable!(),
@@ -341,8 +495,8 @@ pub enum Form {
 pub enum TimeMark {
     None,
     Dot,
-    Ring,
-    Clock,
+    LiveClock,
+    Glyph(crate::icons::Icon),
     Spinner,
 }
 
@@ -362,6 +516,10 @@ pub struct FrameContent {
     pub exported: Option<Exported>,
     pub expand: Option<Expand>,
     pub expand_key: Option<String>,
+    pub expand_note: Option<String>,
+    pub counted: Option<Scope>,
+    pub campaign: Option<String>,
+    pub pane: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -383,5 +541,69 @@ mod tests {
         let said = |compact| total.words(compact).into_iter().map(|(text, _)| text).collect::<Vec<_>>();
         assert_eq!(said(false), ["Total", "1,941,537", "IC"]);
         assert_eq!(said(true), ["Total", "1.94M", "IC"], "a narrow foot shortens the figure and keeps the word Total");
+        let bounded = Total { value: crate::Value::partial(crate::Fixed::ZERO, crate::Reason::new("Bombing in hours the recording missed is not counted").unwrap(), crate::Bound::AtLeast), format: crate::Format::Integer, unit: Some("Building Levels".into()), out: None };
+        let said = |compact| bounded.words(compact).into_iter().map(|(text, _)| text).collect::<Vec<_>>();
+        assert_eq!(said(false), ["Total", "\u{2265} 0", "Building Levels", "\u{b7}", "Part Not Recorded"], "a lower bound keeps its exact figure and says beside it in plain words that part was not recorded");
+        assert_eq!(said(true), ["Total", "\u{2265} 0", "Building Levels"], "a narrow foot keeps the bound and its marker, and the words stay in its spoken text");
+        assert_eq!(bounded.said(), "Total \u{2265} 0 Building Levels \u{b7} Part Not Recorded");
+    }
+
+    #[test]
+    fn a_foot_says_once_that_part_of_what_it_shows_was_not_recorded() {
+        use super::{Scope, part_not_recorded, said_scope};
+        let why = |text: &str| crate::Reason::new(text).unwrap();
+        let gaps = "Bombing in hours the recording missed is not counted";
+        let bound = crate::Value::partial(crate::Fixed::ZERO, why(gaps), crate::Bound::AtLeast);
+        let part = crate::Value::partial(crate::Fixed::integer(4), why("Two days unread"), crate::Bound::Partial);
+        let whole = [crate::Value::known(crate::Fixed::integer(3)), crate::Value::Zero, crate::Value::NotRecorded(why("Not read")), crate::Value::NotApplicable(why("No war"))];
+        assert_eq!(part_not_recorded(&whole), None, "whole figures, zeros and readings that say their own state are no part");
+        let note = part_not_recorded([&whole[0], &bound, &part, &bound]);
+        assert_eq!(note.as_deref(), Some(format!("{gaps}\nTwo days unread").as_str()), "each reason once, in the order met");
+
+        let scope = Scope { text: "Top 10 By Damage Inflicted \u{b7} 1\u{2013}6 Shown".into(), note: None };
+        let said = said_scope(Some(&scope), None, note.as_deref(), None).unwrap();
+        assert_eq!(said.text, "Top 10 By Damage Inflicted \u{b7} 1\u{2013}6 Shown \u{b7} Part Not Recorded", "said once, after the scope, in the Total's words");
+        assert_eq!(said.note.as_deref(), note.as_deref(), "with the reason on the foot's note");
+        assert_eq!(said_scope(None, None, Some(gaps), None), Some(Scope { text: "Part Not Recorded".into(), note: Some(gaps.into()) }), "a foot with nothing else to say still says it");
+        assert_eq!(said_scope(Some(&scope), None, None, None), Some(scope.clone()), "and says nothing when every shown figure is whole");
+
+        let total = |value| Total { value, format: crate::Format::Integer, unit: None, out: None };
+        assert_eq!(said_scope(Some(&scope), None, Some(gaps), Some(&total(bound.clone()))), Some(scope.clone()), "a Total that already says it is not repeated");
+        assert!(said_scope(Some(&scope), None, Some(gaps), Some(&total(crate::Value::known(crate::Fixed::integer(9))))).is_some_and(|s| s.text.ends_with("Part Not Recorded")), "a whole Total does not say it for the rows");
+
+        let noted = Scope { text: "Since 1 Jan 1936".into(), note: Some(format!("Counted from the first save\n{gaps}")) };
+        assert_eq!(said_scope(Some(&noted), None, Some(gaps), None).and_then(|s| s.note), noted.note, "a reason the scope's note already gives is not given twice");
+
+        let unread = "This country is in no war at this hour";
+        let dashes = super::not_recorded(&whole);
+        assert_eq!(dashes.as_deref(), Some("Not read"), "a reading drawn as a dash is keyed, and only such a reading");
+        assert_eq!(super::not_recorded([&whole[0], &bound, &whole[3]]), None, "a figure, a bound and a reading that does not apply draw no dash");
+        let keyed = said_scope(Some(&scope), Some(unread), note.as_deref(), None).unwrap();
+        assert_eq!(keyed.text, "Top 10 By Damage Inflicted \u{b7} 1\u{2013}6 Shown \u{b7} \u{2014} Not Recorded \u{b7} Part Not Recorded", "a dash in the tile is keyed in its foot, beside the part key");
+        assert_eq!(keyed.note.as_deref(), Some(format!("{unread}\n{gaps}\nTwo days unread").as_str()), "with every reason once on the foot's note");
+        assert_eq!(said_scope(Some(&scope), Some(unread), Some(gaps), Some(&total(bound))).map(|s| s.text), Some("Top 10 By Damage Inflicted \u{b7} 1\u{2013}6 Shown \u{b7} \u{2014} Not Recorded".to_owned()), "a bounded Total says the part, never the dash");
+        assert_eq!(super::keyed(&keyed.text), super::Keyed { own: "Top 10 By Damage Inflicted \u{b7} 1\u{2013}6 Shown", dash: true, part: true }, "a cut foot keeps its keys apart from its own words");
+        assert_eq!(super::keyed(super::NOT_RECORDED_KEY), super::Keyed { own: "", dash: true, part: false });
+    }
+
+    #[test]
+    fn where_counting_began_is_said_once_after_the_scope_with_its_note() {
+        use super::{Scope, counted_scope};
+        let counted = Scope { text: "Counted Since 14 Apr 1939".into(), note: Some("The recording began on 14 Apr 1939".into()) };
+        assert_eq!(counted_scope(None, None), None);
+        assert_eq!(counted_scope(None, Some(&counted)), Some(counted.clone()), "a foot with no scope of its own says it alone");
+        let scope = Scope { text: "Top 10".into(), note: None };
+        assert_eq!(counted_scope(Some(&scope), None), Some(scope.clone()), "nothing is added when counting began with the campaign");
+        assert_eq!(counted_scope(Some(&scope), Some(&counted)), Some(Scope { text: "Top 10 \u{b7} Counted Since 14 Apr 1939".into(), note: counted.note.clone() }));
+        let noted = Scope { text: "Top 10".into(), note: Some("Two days unread".into()) };
+        assert_eq!(counted_scope(Some(&noted), Some(&counted)).and_then(|s| s.note).as_deref(), Some("Two days unread\nThe recording began on 14 Apr 1939"));
+    }
+
+    #[test]
+    fn rows_in_view_name_their_range_and_group_their_thousands() {
+        use super::InView;
+        assert_eq!(InView { first: 1, last: 2 }.words(), "1\u{2013}2 Shown");
+        assert_eq!(InView { first: 3, last: 3 }.words(), "3 Shown");
+        assert_eq!(InView { first: 1_494, last: 1_500 }.words(), "1,494\u{2013}1,500 Shown");
     }
 }

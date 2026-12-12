@@ -30,7 +30,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(STATES);
 
 pub static TERRITORY_REGIONS: Descriptor = Descriptor {
     name: "world.territory-regions",
-    version: 1,
+    version: 2,
     title: "Territory by strategic region",
     shape: Shape::Table,
     key: "A parts table with one owner, the world (owner world): its whole is the world's territory, level 1 is each country by its holder slot (TAG#slot, #slot while unnamed, or ~unheld for land no country holds), and level 2 is each strategic region id (or ~region when unrecorded, or ~unread when reconciled from TerritoryTotals)",
@@ -90,11 +90,11 @@ const SOME_UNREAD: &str = "States were not recorded in some strategic regions at
 const UNSUMMED: &str = "This country's regional amounts cannot be added exactly, so its recorded total is shown whole";
 const ROUNDED: &str = "Shown to six decimal places: this state share is not an exact decimal";
 const NO_TERRITORY: &str = "No territory recorded at this hour";
-const NO_WORLD: &str = "Territory by strategic region holds no whole-world row at this hour";
-const UNHELD_NAME: &str = "Held by no country";
-const NO_REGION_NAME: &str = "Region not recorded";
-const UNREAD_NAME: &str = "Regions not read";
-const UNSUMMED_NAME: &str = "Regions not added up";
+const NO_WORLD: &str = "Territory for the whole world was not recorded at this hour";
+const UNHELD_NAME: &str = "Held By No Country";
+const NO_REGION_NAME: &str = "Region Not Recorded";
+const UNREAD_NAME: &str = "Regions Not Read";
+const UNSUMMED_NAME: &str = "Regions Not Added Up";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Ratio {
@@ -215,7 +215,7 @@ fn resolve_region_name(region: u32, names: &Names, definitions: &Definitions) ->
             TextValue::Known(text) => TextValue::Known(text),
             TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => partial_region_name(region, reason.as_str()),
         },
-        Ok(None) => partial_region_name(region, &format!("Strategic region {region} is absent from the recording's content definitions")),
+        Ok(None) => partial_region_name(region, "This strategic region is not in the recording's game content"),
         Err(why) => partial_region_name(region, &why),
     }
 }
@@ -506,7 +506,7 @@ impl Fold for TerritoryRegions {
         let reg = at.input(2);
         let tot = at.input(3);
         if !reg.complete() {
-            let why = format!("Territory by strategic region is not known at this hour: {}", reg.refusal(TableId::TerritoryRegionTotals));
+            let why = reg.refused("Territory by strategic region is");
             if self.refusal.as_deref() != Some(why.as_str()) {
                 self.refuse(&why);
             }

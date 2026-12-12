@@ -21,7 +21,7 @@ pub fn formatted(v: &Value, model: &TimeChartModel) -> Formatted {
 
 pub fn name_of(t: Option<&TextValue>) -> Formatted {
     let fallback = TextValue::NotRecorded(widget_core::value::Reason::new(crate::model::NO_NAME).expect("fixed reason"));
-    format_text(t.unwrap_or(&fallback), &FormatOptions { figure: Some("Name"), ..FormatOptions::default() })
+    widget_core::missing::named(format_text(t.unwrap_or(&fallback), &FormatOptions { figure: Some("Name"), ..FormatOptions::default() }))
 }
 
 pub const UNREAD: &str = "No reading is recorded in the hours this chart shows.";
@@ -66,7 +66,7 @@ fn held_text(model: &TimeChartModel, sum: &Summary, exact: Option<(widget_core::
         if let Some(r) = &reason {
             widget_core::missing::met_reason(r, None);
         }
-        return Some((Formatted { look: Look::Figure, drawn, unabbreviated, exact: range.clone(), spoken: range, reason }, lo.exact != hi.exact));
+        return Some((Formatted { look: Look::Figure, drawn, unabbreviated, exact: range.clone(), spoken: range, reason, at_least: false }, lo.exact != hi.exact));
     }
     let (recorded, text) = match (partly, missing, absent) {
         (true, true, _) => (true, PARTLY_MISSING),
@@ -90,10 +90,11 @@ pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option
             let why = Reason::new(format!("{} {} {}.", reason.as_str(), crate::family::LEFT_WITHIN, widget_core::date::format_date_range(a, z))).unwrap_or(reason);
             (a, None, value(&Value::NotApplicable(why)), None, false)
         }
-        Answer::Dark { first, last, kind: Darkness::Gap, reason } => {
+        Answer::Dark { first, last, kind: kind @ (Darkness::Gap | Darkness::Blind), reason } => {
             widget_core::missing::met_reason(&reason, Some(first));
-            let words = format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_hour_span(first, last));
-            let text = Formatted { look: widget_core::format::Look::NotRecorded, drawn: widget_core::missing::DASH.to_owned(), unabbreviated: widget_core::missing::DASH.to_owned(), exact: words.clone(), spoken: words, reason: Some(reason) };
+            let words = format!("{} \u{b7} {}", kind.label(), widget_core::date::format_hour_span(first, last));
+            let spoken = if kind.gives_reason() { format!("{words}. {}", reason.as_str()) } else { words.clone() };
+            let text = Formatted { look: widget_core::format::Look::NotRecorded, drawn: widget_core::missing::DASH.to_owned(), unabbreviated: widget_core::missing::DASH.to_owned(), exact: words, spoken, reason: Some(reason), at_least: false };
             return Some(Said { name: name_of(model.name(key)), at: first, span: None, label: &spec.measure, text, measured: None, gap: true, range: false });
         }
         Answer::Dark { first, kind, reason, .. } => (first, None, value(&Value::NotRecorded(Reason::new(format!("{}. {}", kind.words(), reason.as_str())).unwrap_or(reason))), None, false),
@@ -197,7 +198,7 @@ pub fn runs_hold_alike(model: &TimeChartModel, key: &RowKey, gaps: &[(u64, u64)]
     runs <= 1 && !gaps.iter().any(|&(ga, gz)| inside(ga) || inside(gz))
 }
 
-pub fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Option<(f64, f64)> {
+pub fn data_extent(model: &TimeChartModel, form: Form, window: (f32, f32), shift: u32) -> Option<(f64, f64)> {
     let covered = model.covered();
     let ((w0, w1), (b0, b1), head) = measured(model, window, shift)?;
     let headf = head as f32;
@@ -205,7 +206,7 @@ pub fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Op
     let lines: Vec<(&RowKey, Trace<'_>)> = model.keys().filter(|k| model.role(k) != Role::Part).filter_map(|k| Some((k, model.trace(k)?))).collect();
     let ranges: Vec<Summary> = lines.iter().map(|(_, t)| t.range(lo, hi, shift)).collect();
     let valued = || ranges.iter().filter(|r| r.has_value());
-    match model.spec().form {
+    match form {
         Form::Lines => {
             let step = model.spec().interpolation == Interpolation::Step;
             let mut ext: Option<(f64, f64)> = None;
@@ -386,7 +387,7 @@ pub fn glides(model: &TimeChartModel, next: &TimeChartModel, key: &RowKey) -> bo
     matches!(here, Some(Answer::At { .. })) && next.answer(key, at) == here && matches!(next.answer(key, na), Some(Answer::At { .. })) && next.change_hour(key, at, true).is_none_or(|c| c >= na)
 }
 
-pub fn bands_at(model: &TimeChartModel, hour: i32, drawn: bool) -> Vec<Option<(f32, f32)>> {
+pub fn bands_at(model: &TimeChartModel, share: bool, hour: i32, drawn: bool) -> Vec<Option<(f32, f32)>> {
     let none = vec![None; model.keys().filter(|k| model.role(k) != Role::Part).count()];
     let mut values: Vec<Option<f64>> = Vec::with_capacity(none.len());
     for key in model.keys().filter(|k| model.role(k) != Role::Part) {
@@ -402,7 +403,6 @@ pub fn bands_at(model: &TimeChartModel, hour: i32, drawn: bool) -> Vec<Option<(f
             Some(Answer::Listed { .. } | Answer::Dark { .. } | Answer::Held { .. }) => return none,
         }
     }
-    let share = model.spec().form == Form::Share;
     if share && values.iter().flatten().any(|v| *v < 0.0) {
         return none;
     }

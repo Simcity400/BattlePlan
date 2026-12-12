@@ -90,6 +90,18 @@ impl Family for Meters {
         state.list.pinned.as_ref() == Some(target)
     }
 
+    fn natural(_: &MeterModel, layout: &MeterLayout, _: &MeterState) -> Option<widget_core::natural::Natural> {
+        (!layout.visible.is_empty()).then_some(layout.natural)
+    }
+
+    fn part_not_recorded(model: &MeterModel) -> Option<std::sync::Arc<str>> {
+        widget_core::frame::part_not_recorded(model.rows.values())
+    }
+
+    fn not_recorded(model: &MeterModel) -> Option<std::sync::Arc<str>> {
+        crate::family::dashes(model.rows.rows().iter().flat_map(|row| row.cells.iter()))
+    }
+
     fn drawn(_model: &MeterModel, layout: &MeterLayout) -> Vec<Drawn> {
         layout.visible.iter().flat_map(|p| p.row.drawn(&p.key.0)).collect()
     }

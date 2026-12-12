@@ -54,7 +54,7 @@ const TOO_LARGE: &str = "The sum is too large to show";
 pub(crate) type Id = (u32, u64, u64, u64);
 
 pub(crate) fn known_text(text: &str) -> TextValue {
-    Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds blank text here")), TextValue::Known)
+    Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
 }
 
 pub(crate) fn ic(raw: i128) -> Value {
@@ -114,6 +114,7 @@ pub(crate) struct Sum {
     measured: u32,
     missing: Option<Reason>,
     partial: Option<Reason>,
+    lower: Option<Reason>,
 }
 
 impl Sum {
@@ -190,13 +191,25 @@ impl Sum {
         self.missing.get_or_insert_with(|| reason(why));
     }
 
+    pub(crate) fn at_least_unless_partial(&mut self, why: &Reason) {
+        self.lower.get_or_insert_with(|| why.clone());
+    }
+
+    pub(crate) fn at_least_if_measured(&mut self, why: &Reason) {
+        if self.measured > 0 {
+            self.missing.get_or_insert_with(|| why.clone());
+        }
+    }
+
     pub(crate) fn value(&self) -> Value {
         let total = self.total.unwrap_or(Fixed::ZERO);
-        match (&self.missing, &self.partial) {
-            (Some(why), _) if self.measured == 0 || self.total.is_none() => Value::NotRecorded(why.clone()),
-            (Some(why), _) => Value::partial(total, why.clone(), Bound::AtLeast),
-            (None, Some(why)) => Value::partial(total, why.clone(), Bound::Partial),
-            (None, None) => Value::known(total),
+        match (&self.missing, &self.partial, &self.lower) {
+            (Some(why), ..) if self.measured == 0 || self.total.is_none() => Value::NotRecorded(why.clone()),
+            (Some(why), ..) => Value::partial(total, why.clone(), Bound::AtLeast),
+            (None, Some(why), _) => Value::partial(total, why.clone(), Bound::Partial),
+            (None, None, Some(why)) if self.measured == 0 || self.total.is_none() => Value::NotRecorded(why.clone()),
+            (None, None, Some(why)) => Value::partial(total, why.clone(), Bound::AtLeast),
+            (None, None, _) => Value::known(total),
         }
     }
 }
@@ -329,6 +342,7 @@ pub(crate) struct Tree {
     whole: Sum,
     whole_ic: Option<Sum>,
     unpriced: &'static str,
+    bound: Option<Reason>,
     tops: BTreeMap<u64, Branch>,
     names: Option<Arc<Names>>,
     palette: Option<Arc<CategoryPalette>>,
@@ -412,10 +426,23 @@ impl Tree {
     }
 
     pub(crate) fn at_least(&mut self, why: &str) {
-        self.whole.at_least(why);
-        if let Some(whole) = &mut self.whole_ic {
-            whole.at_least(why);
+        fn bound(level: &mut BTreeMap<u64, Branch>, why: &Reason) {
+            for branch in level.values_mut() {
+                branch.sum.at_least_if_measured(why);
+                branch.ic.at_least_unless_partial(why);
+                bound(&mut branch.kids, why);
+            }
         }
+        let why = self.bound.get_or_insert_with(|| reason(why)).clone();
+        self.whole.at_least(why.as_str());
+        if let Some(whole) = &mut self.whole_ic {
+            whole.at_least_unless_partial(&why);
+        }
+        bound(&mut self.tops, &why);
+    }
+
+    pub(crate) fn bound(&self) -> Option<&Reason> {
+        self.bound.as_ref()
     }
 
     pub(crate) fn whole(&self) -> &Sum {

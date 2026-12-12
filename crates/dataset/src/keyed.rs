@@ -182,6 +182,14 @@ pub struct SharedKey {
     bytes: Arc<[u8]>,
 }
 
+impl PartialEq for SharedKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes == other.bytes
+    }
+}
+
+impl Eq for SharedKey {}
+
 impl SharedKey {
     pub fn new(key: NameKey) -> Arc<Self> {
         Arc::new(Self { bytes: Arc::from(key.bytes()) })
@@ -214,6 +222,8 @@ struct PackedKeyed {
     val_id: u32,
 }
 
+const MAX_INTERNED_KEYS: usize = 2_048;
+
 #[derive(Default)]
 pub struct Keyed {
     keys: Kept<u128, PackedKeyed>,
@@ -227,6 +237,7 @@ pub struct Keyed {
     val_idx: HashMap<u64, u32, FastHash>,
     val_overflow: Vec<(u64, u32)>,
     changed: BTreeSet<RowKey>,
+    intern: HashMap<NameKey, Arc<SharedKey>>,
 }
 
 fn val_hash(bytes: &[u8]) -> u64 {
@@ -361,6 +372,18 @@ fn row_str_from<'a>(hot: &'a [u8], cold: Option<&'a [u8]>, entry: PackedKeyed) -
 }
 
 impl Keyed {
+    pub fn intern(&mut self, key: NameKey) -> Arc<SharedKey> {
+        if let Some(held) = self.intern.get(&key) {
+            return Arc::clone(held);
+        }
+        if self.intern.len() >= MAX_INTERNED_KEYS {
+            self.intern.clear();
+        }
+        let shared = SharedKey::new(key.clone());
+        self.intern.insert(key, Arc::clone(&shared));
+        shared
+    }
+
     fn intern_val(&mut self, bytes: &[u8]) -> u32 {
         intern_val_into(&mut self.val_heap, &mut self.val_spans, &mut self.val_idx, &mut self.val_overflow, bytes)
     }
@@ -490,6 +513,7 @@ impl Keyed {
     pub fn clear(&mut self) {
         self.keys.clear();
         self.changed.clear();
+        self.intern.clear();
         self.cold_val_cache = None;
         if !self.keys.is_tracking() {
             self.row_heap.clear();

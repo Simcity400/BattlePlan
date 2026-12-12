@@ -69,6 +69,7 @@ pub struct FindState {
     battle: Option<Battle>,
     pending_battle: Option<Battle>,
     focused: Option<u32>,
+    pub rect: Option<[f32; 4]>,
 }
 
 impl FindState {
@@ -115,6 +116,7 @@ impl FindState {
     pub fn close(&mut self) {
         self.open = false;
         self.field.focused = false;
+        self.rect = None;
     }
 
     pub fn click(&mut self, control: Control) {
@@ -139,7 +141,8 @@ impl FindState {
                 }
             }
             Control::Back => self.close(),
-            Control::Field | Control::Window => {}
+            Control::Field => self.field.focused = true,
+            Control::Window => {}
         }
     }
 
@@ -239,6 +242,24 @@ fn victory_point_entries(
         .collect()
 }
 
+pub(crate) fn viewing_capital(frame: &DecodedFrame, ours: u32) -> Result<Option<u32>, String> {
+    let raw = frame
+        .complete::<tables::Countries>()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .find(|row| row.canonical_slot == ours)
+        .map(|row| row.id);
+    Ok(match raw {
+        Some(raw) => frame
+            .complete::<tables::Politics>()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .find(|row| row.country == raw && row.capital > 0)
+            .map(|row| row.capital as u32),
+        None => None,
+    })
+}
+
 fn build(
     document: &Document,
     frame: &DecodedFrame,
@@ -258,21 +279,7 @@ fn build(
             refused.insert(why.to_owned(), 1);
         }
     }
-    let raw = frame
-        .complete::<tables::Countries>()
-        .map_err(|e| e.to_string())?
-        .iter()
-        .find(|row| row.canonical_slot == ours)
-        .map(|row| row.id);
-    let capital = match raw {
-        Some(raw) => frame
-            .complete::<tables::Politics>()
-            .map_err(|e| e.to_string())?
-            .iter()
-            .find(|row| row.country == raw && row.capital > 0)
-            .map(|row| row.capital as u32),
-        None => None,
-    };
+    let capital = viewing_capital(frame, ours)?;
     let table = match document.content.tables {
         Some(tables) => tables.folding.as_ref().map_err(ToString::to_string),
         None => Err("diacritic folding table withheld: the recording's executable tables are not loaded".to_owned()),
@@ -376,7 +383,7 @@ impl Viewer {
 
     pub(super) fn find_view_keys(
         &mut self,
-        ui: &egui::Ui,
+        ctx: &egui::Context,
         document: &Document,
         extent: [f32; 2],
         now: f32,
@@ -390,7 +397,7 @@ impl Viewer {
             .into_iter()
             .filter_map(|(control, text)| Some((control, super::picker::parse_shortcut(&text)?)))
             .collect();
-        let events = ui.input(|input| input.events.clone());
+        let events = ctx.input(|input| input.events.clone());
         let find = &mut self.picker.find;
         let typing = find.field.focused;
         for event in events {

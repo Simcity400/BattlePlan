@@ -1325,6 +1325,10 @@ impl Instance {
             .map_or([0; 2], |window| window.position)
     }
 
+    pub fn resting(&self) -> [i32; 2] {
+        self.nodes[0].window.map_or([0; 2], |window| window.target)
+    }
+
     pub fn take_held(&mut self) -> Vec<Held> {
         std::mem::take(&mut self.held)
     }

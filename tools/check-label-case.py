@@ -19,11 +19,14 @@ The sites read, in every crates/**/*.rs outside test code (tests/ and benches/ f
 - the `label` and `title` argument of each call to a `const fn` the same file declares, as a
   helper that builds a column or an option does;
 - the `find` field of a `Choices` literal, the `title` of an `EmptyState`, the search label and
-  placeholder of a `PickerConfig`, and every `commit_label` field;
+  placeholder of a `PickerConfig`, the `discard` and `keep` buttons of a leave `Prompt` (whose
+  question title is a sentence), and every `commit_label` field;
 - in the crates that build what the user sees (`native-*`, `views`, `app-shell`, `app-ui`), the label
   argument of the calls in CALLS (table columns, card sections and figures, butterfly sides,
   buttons, menu items, picker entries, search fields and the placeholder of a menu field, the head
-  of a catalogue card's match line, a table's counted end note, a widget's empty state) and of every
+  of a catalogue card's match line, a table's counted end note, a widget's empty state, a breakdown
+  part's name (a `PartSpec` or a `Part::named`), and a short label of two to five words the app itself writes into a cell with
+  `known_text` or `template::known`, never a key or a sentence) and of every
   `.unit(...)`, the `empty` state of a `TableLook`, and the name a `WidgetInfo::labeled` gives a
   button; in the crates of TABLES also a status's `.action(...)` and `.quantity(...)`;
 - in every crate, the status names of ALWAYS: the title of a `Status::new` or `Status::failed`, the
@@ -71,6 +74,7 @@ FIELDS = {
     "EmptyState": ("title",),
     "PickerConfig": ("search_label", "search_placeholder"),
     "TableLook": ("empty",),
+    "Prompt": ("discard", "keep"),
 }
 ANY_FIELDS = frozenset(("commit_label",))
 CALLS = {
@@ -90,6 +94,10 @@ CALLS = {
     (".", "field"): (3,),
     (".", "field_with"): (3,),
     (".", "empty"): (0,),
+    ("PartSpec", "new"): (1,),
+    ("Part", "named"): (2,),
+    (None, "known_text"): (0,),
+    ("template", "known"): (0,),
 }
 CRATE_CALLS = {
     "recorder-app": {
@@ -113,12 +121,13 @@ ALWAYS = {
     ("status", "failure"): (0, 1),
     (".", "show_pill"): (0,),
 }
+CELL_WORDS = frozenset(("known_text label", "known label"))
 NAMED_WHEN = {("WidgetInfo", "labeled"): (2, "Button")}
 PENDING = {}
 TABLES = frozenset(("app-ui",))
 NAMED = frozenset(("label", "title"))
 OWNED = ("into", "to_owned", "to_string")
-SITE = re.compile(r"\bStatus\s*::\s*(?:new|failed)\b|\bstatus\s*::\s*failure\b|\.(?:show_pill|action|quantity)\s*\(|\bWidgetInfo\s*::\s*labeled\b|&\s*\[\s*\(|\b(?:OptionSpec|View|StaticPreset|Choices)\s*\{|::\s*Choice\s*\{|\bbetween\s*\(|\bColumnSpec\s*::\s*new\b|\bstruct\s+\w+\s*\{|\bconst\s+fn\b|\bcommit_label\b|\bColumn\s*::\s*new\b|\bNamed\s*::\s*button\b|\b(?:unset_entry|butterfly|section|figure|stock|unit|counted)\s*\(|\bMenuItem\s*::\s*new\b|\b(?:EmptyState|PickerConfig)\s*\{|\.field(?:_with)?\s*\(")
+SITE = re.compile(r"\bStatus\s*::\s*(?:new|failed)\b|\bstatus\s*::\s*failure\b|\.(?:show_pill|action|quantity)\s*\(|\bWidgetInfo\s*::\s*labeled\b|&\s*\[\s*\(|\b(?:OptionSpec|View|StaticPreset|Choices)\s*\{|::\s*Choice\s*\{|\bbetween\s*\(|\bColumnSpec\s*::\s*new\b|\bstruct\s+\w+\s*\{|\bconst\s+fn\b|\bcommit_label\b|\bColumn\s*::\s*new\b|\bNamed\s*::\s*button\b|\b(?:unset_entry|butterfly|section|figure|stock|unit|counted)\s*\(|\bMenuItem\s*::\s*new\b|\b(?:EmptyState|PickerConfig)\s*\{|\.field(?:_with)?\s*\(|\bPartSpec\s*::\s*new\b|\bPart\s*::\s*named\b|\bknown_text\s*\(|\btemplate\s*::\s*known\s*\(")
 CHOICE_OWNERS = ("OptionKind", "Plain")
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 WORD = re.compile(r"[^\s/-]+")
@@ -491,6 +500,12 @@ def tables(tokens):
     return out
 
 
+def cell_word(text):
+    """Whether a text the app writes into a cell is a short label (two to five words, no full stop)
+    rather than a key (one lowercase word) or a sentence."""
+    return 2 <= len(text.split()) <= 5 and "." not in text
+
+
 def sites(tokens, calls=True, tables_too=False):
     """(token, site) for each label string in a Title Case site; the CALLS sites are read only
     when calls is set, and the label tables only when tables_too is."""
@@ -558,8 +573,11 @@ def sites(tokens, calls=True, tables_too=False):
     return out
 
 
-def lowercase_word(label):
-    """The first word of a label that breaks Title Case, or None."""
+def lowercase_word(label, site=None):
+    """The first word of a label that breaks Title Case, or None; a cell's text is read only when
+    it is a short label, not a key or a sentence."""
+    if site in CELL_WORDS and not cell_word(label):
+        return None
     for word in WORD.findall(label):
         letters = word.lstrip("(\"'“‘[«")
         if not letters or not letters[0].isalpha() or letters[0].isupper():
@@ -595,7 +613,7 @@ def refusals(text, calls=True, tables_too=False):
         if offset in done or any(a <= offset < b for a, b in skip):
             continue
         done.add(offset)
-        word = lowercase_word(label)
+        word = lowercase_word(label, site)
         if word:
             out.append((text.count("\n", 0, offset) + 1, site, label, word))
     return sorted(out)
@@ -634,7 +652,7 @@ def _analyze_file(text, calls, tables_too, crate_key):
             if offset in local_done or any(a <= offset < b for a, b in skip):
                 continue
             local_done.add(offset)
-            word = lowercase_word(label)
+            word = lowercase_word(label, site)
             if word:
                 entries.append(["lit", offset, text.count("\n", 0, offset) + 1, site, label, word])
         else:
@@ -739,7 +757,7 @@ def scan(root):
                 if found_label is None:
                     continue
                 done.add(offset)
-                word = lowercase_word(found_label)
+                word = lowercase_word(found_label, site)
                 if word:
                     out.append((line, site, found_label, word))
         for line, site, label, word in sorted(out):

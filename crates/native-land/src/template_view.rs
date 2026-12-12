@@ -21,9 +21,9 @@ pub const DETAIL: &str = "game:division-designer";
 pub const SUBJECT: &str = "template:";
 
 const CHOOSE: &str = "Choose a country to see its templates.";
-const MISSING: &str = "The dataset holds no division templates";
-const OBSOLETE: &str = "Summary row for obsolete templates";
-const UNKNOWN: &str = "Summary row for templates with unrecorded status";
+const MISSING: &str = "Division templates were not recorded";
+const OBSOLETE: &str = "A group of obsolete templates has no stats of its own";
+const UNKNOWN: &str = "A group of templates whose status was not recorded has no stats of its own";
 pub const NO_DESIGNER_STATS: &str = "The recording holds no division designer stats for templates";
 const PRIORITY_SPRITE: &str = "GFX_division_priority_icon_strip";
 const DEFAULT_PRIORITY: i128 = 1;
@@ -169,13 +169,13 @@ impl TemplateShown {
     }
 }
 
-pub fn templates(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    let tag = chosen::tag(options, CHOOSE)?;
+pub fn templates(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = chosen::tag(options)?;
     let t = &state.table;
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
-    let (country, name, counter, fielded, width, priority, ordinal, obsolete, manpower) = (at("country")?, at("name")?, at("counter")?, at("fielded")?, at("width")?, at("priority")?, at("ordinal")?, at("obsolete")?, at("manpower")?);
-    let (rank, training) = (at("priority-level")?, at("training-time")?);
-    let details = DETAILS.map(|(key, _)| at(key)).into_iter().collect::<Result<Vec<_>, _>>()?;
+    let (country, name, counter, fielded, width, priority, ordinal, obsolete, manpower) = (at("country").map_err(views::not_recorded)?, at("name").map_err(views::not_recorded)?, at("counter").map_err(views::not_recorded)?, at("fielded").map_err(views::not_recorded)?, at("width").map_err(views::not_recorded)?, at("priority").map_err(views::not_recorded)?, at("ordinal").map_err(views::not_recorded)?, at("obsolete").map_err(views::not_recorded)?, at("manpower").map_err(views::not_recorded)?);
+    let (rank, training) = (at("priority-level").map_err(views::not_recorded)?, at("training-time").map_err(views::not_recorded)?);
+    let details = DETAILS.map(|(key, _)| at(key)).into_iter().collect::<Result<Vec<_>, _>>().map_err(views::not_recorded)?;
     let designer: Vec<Option<usize>> = DESIGNER_STATS.iter().map(|(key, _)| t.column(key)).collect();
     let format_of = |column: Option<usize>| column.map_or(Format::Decimal1, |column| t.columns()[column].format.clone());
     let mut rows = chosen::rows(t, country, tag)?;
@@ -183,7 +183,11 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
     let mut b = TableBuilder::new(hour);
     b.noun("Template", "Templates");
     let who = b.who("template", "Template").pinned().hint("Sorted by the game\u{2019}s roster order").id();
-    let badge = b.mark("priority", "Priority").id();
+    let default_name = rows.iter().find(|&&row| chosen::number(t, row, rank) == Some(DEFAULT_PRIORITY)).and_then(|&row| chosen::text(t, row, priority).text().map(|name| name.as_str().to_owned()));
+    let badge = match &default_name {
+        Some(name) => b.mark("priority", "Priority").inapplicable(name).id(),
+        None => b.mark("priority", "Priority").id(),
+    };
     let stat_cols: Vec<_> = DESIGNER_STATS
         .iter()
         .zip(&designer)
@@ -276,10 +280,10 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
     };
     summary(&mut b, "status-unknown", "Status Not Recorded", unknown_why.as_deref().unwrap_or(UNKNOWN), &unknown);
     summary(&mut b, "obsolete", "Obsolete", OBSOLETE, &old);
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn program(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn program(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     templates(options, state, population, hour)
 }
 

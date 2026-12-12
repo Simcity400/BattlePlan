@@ -54,10 +54,7 @@ impl Sheeted<'_> {
         let fade = |colour: scene_style::Colour| scene_style::Colour { alpha: colour.alpha * self.opacity, ..colour };
         material.tint = fade(tokens.colour(c.overlay_plate));
         material.flat_tint = material.tint;
-        material.edge = match self.elevation {
-            Some(_) => fade(tokens.colour(c.modal_edge_line).with_alpha(tokens.colour(c.modal_edge_line).alpha * c.modal_edge_opacity)),
-            None => fade(tokens.colour(c.overlay_edge)),
-        };
+        material.edge = fade(tokens.colour(c.overlay_edge));
         material.highlight = fade(tokens.colour(c.overlay_highlight));
         material.radius = self.corner.map_or(0.0, |role| self.radius(role));
         if self.opacity < 1.0 {
@@ -93,8 +90,8 @@ impl Sheeted<'_> {
                 let face = scene::Live { hovered: true, pressed: shown.pressed || shown.hovered || open, ring: shown.ring || open, held: shown.held };
                 scene::icon_face(b, &kit, key, rect, f32::midpoint(rect.height(), 0.0), false, face);
             }
-            Look::Field => scene::field(b, &kit, key, rect, false, live.focused || live.lit),
-            Look::Refused => scene::field(b, &kit, key, rect, true, live.focused),
+            Look::Field => scene::field(b, &kit, key, rect, false, live.focused || live.lit, active && !live.dim),
+            Look::Refused => scene::field(b, &kit, key, rect, true, live.focused, active && !live.dim),
             Look::Slider => {
                 if shown.ring {
                     self.ring(b, key, rect, f32::midpoint(rect.height(), 0.0), false);
@@ -298,7 +295,7 @@ impl Painter<'_> {
             }
             let at = Sheeted { p: self, opacity: sheet.opacity, origin: sheet.origin, corner: sheet.radius, elevation: sheet.elevation };
             if let Some(scrim) = sheet.scrim {
-                out.b.rect(Key::of(("menu scrim", n)), at.r(scrim.translate(-sheet.origin.0, -sheet.origin.1)), &RectStyle::fill(faded(at.ink(self.c.scrim_band), self.c.scrim_opacity)));
+                out.b.rect(Key::of(("menu scrim", n)), at.r(scrim.translate(-sheet.origin.0, -sheet.origin.1)), &RectStyle::fill(at.ink(self.c.scrim_light_band)));
             }
             self.sheet(&mut out, n, &at, sheet);
         }
@@ -381,6 +378,7 @@ impl Painter<'_> {
                     let radius = if *round { half } else { 0.0 };
                     out.b.rect(key, Rect::new(x0, y - half, x1.max(x0 + self.s), y + half), &RectStyle::fill(at.ink(*role)).radius(radius));
                 }
+                Kind::Focus { radius } => at.ring(&mut out.b, key, rect, radius * self.s, false),
                 Kind::Ring { left, role } => {
                     let centre = Point::new(f32::midpoint(rect.x0, rect.x1), f32::midpoint(rect.y0, rect.y1));
                     let width = c.focus_stroke * self.s;
@@ -399,6 +397,14 @@ impl Painter<'_> {
             if clip.is_some() {
                 out.b.set_clip(ClipId::WIDGET);
             }
+        }
+        let f = &self.cx.styles.frame;
+        for (k, scrolled) in sheet.laid.scrolls.iter().enumerate() {
+            let rows = Rect::new(scrolled.view.x0, scrolled.view.y0, scrolled.view.x1 - f.rail_gap - f.rail_width, scrolled.view.y1);
+            let Some((track, thumb)) = widget_core::list::rail(rows, (scrolled.offset, scrolled.view.height(), scrolled.content), f) else { continue };
+            let radius = f32::midpoint(f.rail_width, 0.0) * self.s;
+            out.b.rect(Key::of(("menu", n, "rail", k)), at.r(track), &RectStyle::fill(at.ink(f.rail_track)).radius(radius));
+            out.b.rect(Key::of(("menu", n, "rail thumb", k)), at.r(thumb), &RectStyle::fill(at.ink(f.rail_mark)).radius(radius));
         }
     }
 }

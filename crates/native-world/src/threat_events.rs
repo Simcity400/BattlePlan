@@ -27,20 +27,20 @@ pub const FIXED5: u8 = 5;
 pub const EMPTY: &str = "No Matching Threat Events";
 pub const STILL_LISTED: &str = "Still listed";
 pub const NO_COUNTRY: &str = "This threat source names no country";
-pub const NO_SLOT: &str = "No holder slot holds this country id at this hour";
-pub const MANY_SLOTS: &str = "More than one holder slot holds this country id at this hour";
+pub const NO_SLOT: &str = "This country is not known at this hour";
+pub const MANY_SLOTS: &str = "More than one country matches this one at this hour, so which is meant is not known";
 pub const MISSING_DATE: &str = "The threat source's creation date was not recorded";
 pub const MISSING_AMOUNT: &str = "The threat source's contribution was not recorded";
 pub const UNSCALED: &str = "The recorded threat contribution does not fit the stored scale";
 pub const MISSING_REASON: &str = "The threat source's reason was not recorded";
-pub const INVALID_UTF8: &str = "The threat source's reason is not valid UTF-8";
-pub const UNSUPPORTED_CONTROL: &str = "The threat source's reason holds formatting control bytes that plain text cannot show";
+pub const INVALID_UTF8: &str = "This threat's cause could not be read from the recording";
+pub const UNSUPPORTED_CONTROL: &str = "This threat's cause holds characters that cannot be shown";
 pub const BLANK_REASON: &str = "The threat source's reason is blank after stripping formatting codes";
-const NOT_A_FIGURE: &str = "The threat log holds no figure here";
+const NOT_A_FIGURE: &str = "Not recorded";
 
 pub static THREAT_EVENTS: Descriptor = Descriptor {
     name: "world.threat-events",
-    version: 1,
+    version: 3,
     title: "Threat events",
     shape: Shape::Log,
     key: "One occurrence for each threat source incarnation recorded in ThreatSources, born when first listed and amended when its final contribution changes or it leaves the list",
@@ -295,6 +295,10 @@ fn amount_cell(raw: Option<i64>) -> Cell {
 }
 
 impl Stream for ThreatEvents {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
         if at.fresh {
@@ -304,7 +308,7 @@ impl Stream for ThreatEvents {
         let sources = at.input(2);
         if !sources.complete() {
             self.blind_since.get_or_insert(at.hour);
-            self.out.dark(Dark::Blind(sources.refusal(TableId::ThreatSources).into()));
+            self.out.dark(Dark::Blind(sources.refusal().into()));
             return;
         }
         self.out.lit();
@@ -491,7 +495,7 @@ fn until_text(cell: &Cell) -> TextValue {
     }
 }
 
-pub fn events_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn events_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let added_fmt = Format::Number(NumberFormat::new(FIXED5).signed().percent(Percent::Points));
     let mut t = TableBuilder::log(hour, None);
@@ -501,9 +505,7 @@ pub fn events_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) ->
     let added = t.figure("added", "Adds", added_fmt).id();
     let until = t.text("until", "Listed Until").id();
     t.title(THREAT_EVENTS.title);
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);
@@ -520,9 +522,10 @@ pub fn events_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) ->
     t.counted(page.total, "Threat Event", "Threat Events");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(EMPTY, None);
+        let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("No event involving {name} has changed world tension"), "No event has changed world tension");
+        t.empty(EMPTY, why.as_deref());
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
 pub static EVENTS: View = View {

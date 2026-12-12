@@ -259,6 +259,12 @@ impl Default for Typography {
     }
 }
 
+impl Typography {
+    pub fn factor(&self) -> f32 {
+        f32::from(self.size) / f32::from(Self::default().size)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Icon {
     Named(String),
@@ -454,6 +460,15 @@ pub enum GalleryColumns {
     Three,
 }
 
+impl GalleryColumns {
+    pub fn count(self) -> usize {
+        match self {
+            Self::Two => 2,
+            Self::Three => 3,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CatalogueView {
@@ -489,6 +504,25 @@ impl Default for Settings {
 pub type Range = std::ops::RangeInclusive<f32>;
 pub const TEXT_SIZE: Range = 12.0..=20.0;
 pub const INTERFACE_SCALE: Range = 50.0..=300.0;
+pub const INTERFACE_SCALES: [u16; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
+pub type Room = [u32; 2];
+
+pub const SMALLEST_LAYOUT: Room = [800, 600];
+
+pub fn interface_fits(scale: u16, room: [u32; 2]) -> bool {
+    scale <= 100 || room.iter().zip(SMALLEST_LAYOUT).all(|(have, least)| u64::from(*have) * 100 >= u64::from(least) * u64::from(scale))
+}
+
+pub fn interface_needs(scale: u16) -> Room {
+    SMALLEST_LAYOUT.map(|least| u32::try_from((u64::from(least) * u64::from(scale)).div_ceil(100)).unwrap_or(u32::MAX))
+}
+
+pub fn fitted_scale(chosen: u16, room: [u32; 2]) -> u16 {
+    if interface_fits(chosen, room) {
+        return chosen;
+    }
+    INTERFACE_SCALES.into_iter().filter(|step| *step < chosen && interface_fits(*step, room)).max().unwrap_or(100)
+}
 pub const MAP_SCALE: Range = 50.0..=300.0;
 pub const FRAME_LIMIT: Range = 1.0..=1000.0;
 

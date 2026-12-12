@@ -394,10 +394,16 @@
                       "body": {
                         "type": "string"
                       },
+                      "control": {
+                        "type": "string"
+                      },
                       "n": {
                         "type": "integer"
                       },
                       "reason": {
+                        "type": "string"
+                      },
+                      "says": {
                         "type": "string"
                       },
                       "title": {
@@ -893,6 +899,36 @@
       ],
       "result": {
         "properties": {
+          "analytics": {
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "staleGroups": {
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "current",
+                  "updating",
+                  "stale",
+                  "thisSessionOnly",
+                  "stillRecording",
+                  "notUpdated"
+                ]
+              },
+              "totalGroups": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
           "branches": {
             "type": "integer"
           },
@@ -1033,11 +1069,12 @@
           "span",
           "branches",
           "mainBranch",
-          "contentVerified"
+          "contentVerified",
+          "analytics"
         ],
         "type": "object"
       },
-      "summary": "Describes one recording: format, campaign, game build, mod stack, DLC, sessions and recorded span.",
+      "summary": "Describes one recording: format, campaign, game build, mod stack, DLC, sessions, recorded span and whether its analytics are up to date.",
       "unstable": false
     },
     {
@@ -3899,6 +3936,9 @@
           "body": {
             "type": "string"
           },
+          "control": {
+            "type": "string"
+          },
           "expanded": {
             "type": "boolean"
           },
@@ -3943,6 +3983,9 @@
             "type": "boolean"
           },
           "reason": {
+            "type": "string"
+          },
+          "says": {
             "type": "string"
           },
           "settled": {

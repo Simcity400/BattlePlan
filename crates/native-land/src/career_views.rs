@@ -29,8 +29,8 @@ pub const CHOOSE: &str = "Choose a country, or choose a commander";
 const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
 const NOT_SERVING: &str = "This commander is not serving at this hour";
-const MISSING_CAREER: &str = "land.leader-career is missing a required column";
-const NO_NAMES_TABLE: &str = "Formation and trait names (land.leader-command-names) were not read";
+const MISSING_CAREER: &str = "This commander's career was not read";
+const NO_NAMES_TABLE: &str = "Formation and trait names were not read";
 const UNNAMED_FORMATION: &str = "The formation's name was not recorded";
 const UNNAMED_TRAIT: &str = "The trait's name was not recorded";
 pub const BEFORE: &str = "before";
@@ -217,27 +217,23 @@ fn grouped(n: i64) -> String {
     if n < 0 { format!("{}{out}", widget_data::format::MINUS) } else { out }
 }
 
-fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
+fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
     let picked = match views::choices::one_followed(options, beside, &COMMANDER_OPTION)? {
         views::Followed::Row(picked) => picked,
-        views::Followed::Absent(why) => {
-            let mut b = CardBuilder::new(hour, "Experience", Format::Integer);
-            b.empty(&why);
-            return b.build().map_err(|e| e.to_string());
-        }
+        views::Followed::Absent(why) => return Err(views::choices::not_here(&COMMANDER_OPTION, &why)),
     };
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
     let t = &state.table;
     let at = |k: &str| t.column(k).ok_or_else(|| MISSING_CAREER.to_owned());
     let (parent_c, kind_c, name_c, art_c, rank_c, flag_c, lkind_c, skill_c, max_skill_c) =
-        (at(PARENT.key)?, at(ROW_KIND.key)?, at(NAME.key)?, at(ART.key)?, at(RANK.key)?, at(FLAG.key)?, at(LEADER_KIND.key)?, at(SKILL.key)?, at(MAX_SKILL.key)?);
+        (at(PARENT.key).map_err(views::not_recorded)?, at(ROW_KIND.key).map_err(views::not_recorded)?, at(NAME.key).map_err(views::not_recorded)?, at(ART.key).map_err(views::not_recorded)?, at(RANK.key).map_err(views::not_recorded)?, at(FLAG.key).map_err(views::not_recorded)?, at(LEADER_KIND.key).map_err(views::not_recorded)?, at(SKILL.key).map_err(views::not_recorded)?, at(MAX_SKILL.key).map_err(views::not_recorded)?);
     let (attack_c, defense_c, third_c, fourth_c, xp_c, req_c, fought_c, won_c, lost_c) =
-        (at(ATTACK.key)?, at(DEFENSE.key)?, at(THIRD.key)?, at(FOURTH.key)?, at(EXPERIENCE.key)?, at(REQUIRED.key)?, at(FOUGHT.key)?, at(WON.key)?, at(LOST.key)?);
-    let (dkind_c, dhour_c, traits_status_c, training_status_c) = (at(DATE_KIND.key)?, at(DATE_HOUR.key)?, at(TRAITS_STATUS.key)?, at(TRAINING_STATUS.key)?);
+        (at(ATTACK.key).map_err(views::not_recorded)?, at(DEFENSE.key).map_err(views::not_recorded)?, at(THIRD.key).map_err(views::not_recorded)?, at(FOURTH.key).map_err(views::not_recorded)?, at(EXPERIENCE.key).map_err(views::not_recorded)?, at(REQUIRED.key).map_err(views::not_recorded)?, at(FOUGHT.key).map_err(views::not_recorded)?, at(WON.key).map_err(views::not_recorded)?, at(LOST.key).map_err(views::not_recorded)?);
+    let (dkind_c, dhour_c, traits_status_c, training_status_c) = (at(DATE_KIND.key).map_err(views::not_recorded)?, at(DATE_HOUR.key).map_err(views::not_recorded)?, at(TRAITS_STATUS.key).map_err(views::not_recorded)?, at(TRAINING_STATUS.key).map_err(views::not_recorded)?);
     let Some(row) = t.position(&RowKey::from(picked.key.as_str())) else {
-        return Err(NOT_SERVING.to_owned());
+        return Err(views::choices::not_here(&COMMANDER_OPTION, NOT_SERVING));
     };
     let (leaders, trait_table, skill_table, labels) = (read(beside, &LEADERS), read(beside, &TRAIT_VALUES), read(beside, &SKILL_VALUES), read(beside, views::series::LABELS.dataset));
     let category = t.column(CATEGORY.key).and_then(|c| whole_i64(t.cell(row, c)));
@@ -372,7 +368,7 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
             }
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 fn darkness(dark: &Dark) -> Darkness {
@@ -517,19 +513,15 @@ fn timeline_heading(picked: &views::choices::Picked<'_>, career: &Career) -> (Te
     (name, art, sub)
 }
 
-fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
+fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
     if !matches!(slice.window.base, Base::History { .. }) {
-        return Err(NOT_HISTORY.to_owned());
+        return Err(views::not_recorded(NOT_HISTORY));
     }
     let picked = match views::choices::one_followed(options, beside, &COMMANDER_OPTION)? {
         views::Followed::Row(picked) => picked,
-        views::Followed::Absent(why) => {
-            let mut b = TimelineBuilder::new(hour, slice.window.first);
-            b.empty(Text::new(why.as_str()).map_err(|e| e.to_string())?);
-            return b.build().map_err(|e| e.to_string());
-        }
+        views::Followed::Absent(why) => return Err(views::choices::not_here(&COMMANDER_OPTION, &why)),
     };
-    let leader: u64 = picked.key.parse().map_err(|_| format!("Leader key {:?} is not a valid 64-bit reference", picked.key))?;
+    let leader: u64 = picked.key.parse().map_err(|_| format!("Leader key {:?} is not a valid 64-bit reference", picked.key)).map_err(views::not_recorded)?;
     let first = slice.window.first;
     let hour = hour.min(slice.through).max(first);
 
@@ -578,8 +570,8 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
     let mut b = TimelineBuilder::new(hour, first);
     b.placed(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     b.legend(known_text("Command"), Some(Paint::Series(0)))
-        .legend(known_text("Gained trait"), Some(Paint::Series(1)))
-        .legend(known_text("Held trait"), Some(Paint::Series(2)));
+        .legend(known_text("Gained Trait"), Some(Paint::Series(1)))
+        .legend(known_text("Held Trait"), Some(Paint::Series(2)));
     for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
         b.gap(g.first.max(first), g.last.map(|l| l.min(hour).max(g.first.max(first))), g.kind, g.reason);
     }
@@ -643,10 +635,10 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
         }
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn step_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let first = slice.window.first;
     let target = hour.min(slice.through).max(first);
     let base = model.hour;
@@ -675,7 +667,7 @@ fn step_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &
         });
     if quiet {
         let delta = TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() };
-        return model.apply(&delta).map_err(|e| e.to_string());
+        return model.apply(&delta).map_err(views::not_built);
     }
     *model = project_timeline(options, slice, beside, target)?;
     Ok(())

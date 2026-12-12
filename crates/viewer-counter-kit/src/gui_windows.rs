@@ -1394,49 +1394,27 @@ pub fn window_assets(
         .filter(|name| registry.sprite(name.as_bytes()).is_some())
         .map(|name| name.as_bytes().to_vec()),
     );
-    let (prefix, suffix) = (
-        templates::UNIT_PREFIX.as_bytes(),
-        templates::UNIT_SUFFIX.as_bytes(),
-    );
-    assets
-        .sprites
-        .extend(sprites_with_prefix(registry, prefix, suffix));
-    assets.sprites.extend(sprites_with_prefix(
-        registry,
-        FACILITY_SPRITE_PREFIX.as_bytes(),
-        b"",
-    ));
-    assets.sprites.extend(sprites_with_prefix(
-        registry,
-        STRATEGIC_LOCATION_SPRITE_PREFIX.as_bytes(),
-        b"",
-    ));
-    if let Some(background) = windows
+    let combat_prefix = windows
         .gui_type(LAND_COMBAT_WINDOW.as_bytes())
         .and_then(|root| root.find(native::Kind::Button, "bg_btn"))
-        && let native::Fields::Button(button) = &background.fields
-    {
-        let mut prefix = button.sprite.clone();
-        prefix.push(b'_');
-        assets
-            .sprites
-            .extend(sprites_with_prefix(registry, &prefix, b""));
-    }
+        .and_then(|background| match &background.fields {
+            native::Fields::Button(button) => {
+                let mut prefix = button.sprite.clone();
+                prefix.push(b'_');
+                Some(prefix)
+            }
+            _ => None,
+        });
+    registry.for_each_visible_sprite_summary(|name, _| {
+        if (name.starts_with(templates::UNIT_PREFIX.as_bytes())
+            && name.ends_with(templates::UNIT_SUFFIX.as_bytes()))
+            || name.starts_with(FACILITY_SPRITE_PREFIX.as_bytes())
+            || name.starts_with(STRATEGIC_LOCATION_SPRITE_PREFIX.as_bytes())
+            || name.ends_with(EMBLEM_SUFFIX.as_bytes())
+            || combat_prefix.as_ref().is_some_and(|prefix| name.starts_with(prefix))
+        {
+            assets.sprites.insert(name.to_vec());
+        }
+    });
     assets
-        .sprites
-        .extend(sprites_with_prefix(registry, b"", EMBLEM_SUFFIX.as_bytes()));
-    assets
-}
-
-fn sprites_with_prefix<'a>(
-    registry: &'a native::resources::Registry,
-    prefix: &'a [u8],
-    suffix: &'a [u8],
-) -> impl Iterator<Item = Vec<u8>> + 'a {
-    registry
-        .files
-        .iter()
-        .flat_map(|(_, file)| &file.sprites)
-        .filter(move |sprite| sprite.name.starts_with(prefix) && sprite.name.ends_with(suffix))
-        .map(|sprite| sprite.name.clone())
 }

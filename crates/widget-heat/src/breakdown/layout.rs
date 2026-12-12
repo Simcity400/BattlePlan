@@ -1,16 +1,18 @@
+use widget_core::Resolve;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use scene_marks::{Color, Corners, Key, Point, Rect, ShapedText, Stamp};
 use scene_style::TypeRole;
-use widget_core::ctx::{Ctx, baseline, mix, readable_on};
+use widget_core::ctx::{Ctx, baseline, readable_on};
 use widget_core::model::RowKey;
 use widget_core::{Art, ListState, Previous, Rows, Shown as Seen, Value};
 
 use crate::breakdown::facts;
 use crate::breakdown::family::Breakdown;
 use crate::breakdown::level::{self, Colour, Level, Memory, Piece, Room, Rules, Shade, Shown, Step, Tree};
-use crate::breakdown::model::{BreakdownModel, Detail, Form, col};
+use crate::breakdown::model::{BreakdownModel, BreakdownSpec, Detail, Form, Kind, col};
+use widget_core::model::Spec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Size {
@@ -111,6 +113,7 @@ pub struct ListArea {
     pub scroll: f32,
     pub whole: f32,
     pub rows: Vec<ListRow>,
+    pub cut: Vec<Piece>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -136,12 +139,20 @@ pub struct BreakdownLayout {
     pub drilled: Option<Drilled>,
     pub fresh: bool,
     pub missing_root: Option<String>,
+    pub refused: Vec<Form>,
     pub tip_parts: usize,
+    pub more: Option<widget_core::paint::LegendEntry>,
+    pub natural: widget_core::natural::Natural,
+    pub cut: Vec<Piece>,
 }
 
 pub const NOT_IN_RECORDING: &str = "Is Not In This Recording";
 
 impl BreakdownLayout {
+    pub fn shows_whole(&self, piece: &Piece) -> bool {
+        !self.cut.iter().chain(self.list.iter().flat_map(|l| &l.cut)).any(|p| p == piece)
+    }
+
     pub fn rows(&self) -> EntryRows<'_> {
         EntryRows { layout: self }
     }
@@ -215,7 +226,7 @@ impl Ink {
 
 pub fn resolve(c: Colour, cx: &Ctx<'_>) -> Color {
     match c {
-        Colour::Recorded(col) => col,
+        Colour::Recorded(col) => widget_core::model::Paint::Recorded(col).resolve(cx.tokens),
         Colour::Slot(s) => widget_core::model::Paint::Series(s).resolve(cx.tokens),
         Colour::Other => cx.ink(cx.styles.breakdown.other_mark),
         Colour::Hatch => cx.ink(cx.styles.missing.hatch_ground),
@@ -224,11 +235,7 @@ pub fn resolve(c: Colour, cx: &Ctx<'_>) -> Color {
 
 pub fn colour_of(s: &Shown, cx: &Ctx<'_>) -> Color {
     match s.shade {
-        Some(Shade { base, step }) => {
-            let panel: Color = cx.tokens.glass(scene_style::GlassTier::Flat, scene_style::GlassSurface::Panel).tint.into();
-            let steps = &cx.styles.breakdown.shade_ratios;
-            mix(resolve(base, cx), panel.with_alpha(1.0), steps[usize::from(step) % steps.len()])
-        }
+        Some(Shade { base, step }) => level::shades(base, Rules::of(&cx.styles.breakdown, cx.tokens), cx.tokens).get(usize::from(step)).copied().unwrap_or_else(|| resolve(Colour::Other, cx)),
         None => resolve(s.colour, cx),
     }
 }
@@ -236,6 +243,18 @@ pub fn colour_of(s: &Shown, cx: &Ctx<'_>) -> Color {
 pub fn on_fill(fill: Color, cx: &Ctx<'_>) -> Color {
     let st = &cx.styles.breakdown;
     readable_on(fill, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark))
+}
+
+pub fn ground(cx: &Ctx<'_>) -> Color {
+    cx.ink(scene_style::ColourRole::GlassPanelFlat)
+}
+
+pub fn drawn_over(fill: Color, dim: bool, under: Color, cx: &Ctx<'_>) -> Color {
+    widget_core::ctx::over(dimmed(fill, dim, cx), under)
+}
+
+pub fn ink_on(fill: Color, dim: bool, cx: &Ctx<'_>) -> Color {
+    on_fill(drawn_over(fill, dim, ground(cx), cx), cx)
 }
 
 pub fn dimmed(c: Color, on: bool, cx: &Ctx<'_>) -> Color {
@@ -275,6 +294,7 @@ pub struct Cx<'a, 'b> {
     pub cx: &'a Ctx<'b>,
     pub size: Size,
     pub level: Level,
+    pub form: Form,
 }
 
 impl Cx<'_, '_> {
@@ -322,35 +342,115 @@ pub fn relayout(model: &BreakdownModel, _next: Option<&BreakdownModel>, state: &
     layout_from(model, state, body, cx, Some(prior))
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CHECKED: std::cell::RefCell<Vec<Form>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct Fitting<'a, 'b> {
+    model: &'a BreakdownModel,
+    sizing: &'a BreakdownModel,
+    tree: &'a Tree,
+    memory: Memory<'a>,
+    rows: usize,
+    size: Size,
+    small: bool,
+    rules: Rules,
+    body: Rect,
+    cx: &'a Ctx<'b>,
+}
+
+impl Fitting<'_, '_> {
+    fn room(&self, named: usize) -> Room<'_> {
+        let st = &self.cx.styles.breakdown;
+        Room { sub_rows: self.rows.max(st.min_sub_row_count as usize), small: self.small, rules: Rules { named, ..self.rules }, tokens: self.cx.tokens }
+    }
+
+    fn fit(&self, state: &BreakdownState, form: Form) -> (usize, Option<widget_core::natural::Natural>) {
+        let (sizing, size) = (self.sizing, self.size);
+        let mut named = self.rules.colours;
+        let mut given_up = None;
+        loop {
+            let level = level::level(sizing, self.tree, &state.path, &self.memory, &self.room(named));
+            let c = Cx { model: sizing, state, cx: self.cx, size, level: fit_small(level, self.rows, size), form };
+            let laid = form_layout(&c, self.body);
+            let folds = |s: &&Shown| match s.piece {
+                Piece::Other { .. } => true,
+                Piece::Row(_) => s.row.is_some_and(|i| level::kind_of(&sizing.rows, i) == Kind::Part),
+                _ => false,
+            };
+            let shown = c.level.parts.iter().filter(folds).filter(|s| matches!(s.piece, Piece::Row(_))).count();
+            let cut = c.level.parts.iter().filter(folds).filter(|s| !laid.shows_whole(&s.piece)).count();
+            let other = c.level.parts.iter().any(|s| matches!(s.piece, Piece::Other { .. }));
+            let next = shown.saturating_sub(cut).max(1);
+            if cut == 0 || (cut == 1 && !other) || next >= named.min(shown) {
+                return (named, given_up);
+            }
+            given_up = Some(laid.natural);
+            named = next;
+        }
+    }
+
+    fn listed(&self, state: &BreakdownState, form: Form, named: Option<usize>) -> bool {
+        #[cfg(test)]
+        CHECKED.with(|checked| checked.borrow_mut().push(form));
+        let shut = match named.filter(|_| !state.legend_open) {
+            Some(named) => named,
+            None => self.fit(&BreakdownState { legend_open: false, ..state.clone() }, form).0,
+        };
+        outweighs(&level::level(self.model, self.tree, &state.path, &self.memory, &self.room(shut)), self.model)
+    }
+}
+
+fn fitting<R>(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &Ctx<'_>, tree: &Tree, then: impl FnOnce(&Fitting<'_, '_>) -> R) -> R {
+    let size = Size::of(body, cx);
+    let fresh = fresh_memory(model, state, cx.tokens.followers.rank_cue.jump_hour_count);
+    let memory = if fresh { Memory { colours: &[], opened: &state.opened } } else { Memory { colours: &state.colours, opened: &state.opened } };
+    let unhidden = (!model.spec.0.hidden.is_empty()).then(|| BreakdownModel { spec: Spec(BreakdownSpec { hidden: Vec::new(), ..model.spec.0.clone() }), ..model.clone() });
+    let small = size != Size::Tiny;
+    then(&Fitting { model, sizing: unhidden.as_ref().unwrap_or(model), tree, memory, rows: room_rows(body, cx), size, small, rules: Rules::of(&cx.styles.breakdown, cx.tokens), body, cx })
+}
+
+fn missing_root(model: &BreakdownModel, state: &BreakdownState, tree: &Tree) -> bool {
+    state.root > 0 && level::resolve(model, tree, &state.path).depth < state.root
+}
+
+pub fn refused_others(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &Ctx<'_>) -> Vec<Form> {
+    let tree = Tree::of(&model.rows);
+    if missing_root(model, state, &tree) {
+        return Vec::new();
+    }
+    let chosen = model.spec.0.form;
+    fitting(model, state, body, cx, &tree, |f| [Form::Ring, Form::Mosaic].into_iter().filter(|&form| form != chosen && f.listed(state, form, None)).collect())
+}
+
 fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &Ctx<'_>, prior: Option<BreakdownLayout>) -> BreakdownLayout {
     let tree = Tree::of(&model.rows);
-    if state.root > 0 && level::resolve(model, &tree, &state.path).depth < state.root {
-        let level = level::level(model, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown) });
-        let c = Cx { model, state, cx, size: Size::of(body, cx), level };
+    if missing_root(model, state, &tree) {
+        let level = level::level(model, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown, cx.tokens), tokens: cx.tokens });
+        let c = Cx { model, state, cx, size: Size::of(body, cx), level, form: model.spec.0.form };
         let mut l = empty_layout(&c, body);
         l.missing_root = Some(format!("{} {NOT_IN_RECORDING}", state.root_label.as_deref().unwrap_or("This Part")));
         return l;
     }
-    let size = Size::of(body, cx);
+    let chosen = model.spec.0.form;
     let fresh = fresh_memory(model, state, cx.tokens.followers.rank_cue.jump_hour_count);
-    let memory = if fresh { Memory { colours: &[], opened: &state.opened } } else { Memory { colours: &state.colours, opened: &state.opened } };
-    let rows = room_rows(body, cx);
-    let small = match size {
-        Size::Wide | Size::Medium => true,
-        Size::Compressed => true,
-        Size::Tiny => false,
-    };
-    let st = &cx.styles.breakdown;
-    let level = level::level(model, &tree, &state.path, &memory, &Room { sub_rows: rows.max(st.min_sub_row_count as usize), small, rules: Rules::of(st) });
-    let level = fit_small(level, rows, size);
-    let c = Cx { model, state, cx, size, level };
-    let drilled = drilled(&c);
-    let mut l = match model.spec.0.form {
-        Form::Parts => crate::breakdown::parts::layout(&c, body),
-        Form::Ring => crate::breakdown::ring::layout(&c, body),
-        Form::Mosaic => crate::breakdown::mosaic::layout(&c, body),
-    };
-    l.drilled = drilled;
+    let (mut l, c_drilled, given_up, listed) = fitting(model, state, body, cx, &tree, |f| {
+        let (named, given_up) = f.fit(state, chosen);
+        let listed = f.listed(state, chosen, Some(named));
+        let level = level::level(model, &tree, &state.path, &f.memory, &f.room(named));
+        let c = match listed {
+            false => Cx { model, state, cx, size: f.size, level: fit_small(level, f.rows, f.size), form: chosen },
+            true => {
+                let every = Room { rules: Rules { every: true, ..f.rules }, ..f.room(named) };
+                Cx { model, state, cx, size: f.size, level: fit_small(level::level(model, &tree, &state.path, &f.memory, &every), f.rows, f.size), form: Form::Parts }
+            }
+        };
+        (form_layout(&c, body), drilled(&c), given_up, listed)
+    });
+    l.refused = if listed && chosen != Form::Parts { vec![chosen] } else { Vec::new() };
+    l.natural = given_up.unwrap_or(l.natural);
+    l.drilled = c_drilled;
     l.fresh = fresh;
     l.index = l.entries.iter().enumerate().map(|(i, e)| (e.piece.clone(), i)).collect();
     l.picture_stamp = match &prior {
@@ -365,6 +465,20 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
         }
     }
     l
+}
+
+fn outweighs(level: &Level, model: &BreakdownModel) -> bool {
+    let named = level.parts.iter().filter(|s| s.row.is_some_and(|i| level::kind_of(&model.rows, i) == Kind::Part)).filter_map(|s| s.amount);
+    let smallest = named.fold(f64::INFINITY, f64::min);
+    level.parts.iter().any(|s| matches!(s.piece, Piece::Other { .. }) && s.amount.is_some_and(|a| a > smallest))
+}
+
+fn form_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
+    match c.form {
+        Form::Parts => crate::breakdown::parts::layout(c, body),
+        Form::Ring => crate::breakdown::ring::layout(c, body),
+        Form::Mosaic => crate::breakdown::mosaic::layout(c, body),
+    }
 }
 
 fn fit_small(mut level: Level, rows: usize, size: Size) -> Level {
@@ -410,7 +524,7 @@ pub fn shown_whole<'a>(model: &'a BreakdownModel, level: &'a Level) -> &'a Value
     if level.depth > 0 { &level.whole } else { &model.spec.0.whole }
 }
 
-fn drawn_whole(model: &BreakdownModel, level: &Level) -> Value {
+pub(crate) fn drawn_whole(model: &BreakdownModel, level: &Level) -> Value {
     let whole = shown_whole(model, level).clone();
     let hidden = &model.spec.0.hidden;
     level
@@ -422,14 +536,18 @@ fn drawn_whole(model: &BreakdownModel, level: &Level) -> Value {
 }
 
 pub fn foot_of(model: &BreakdownModel, state: &BreakdownState, cx: &Ctx<'_>) -> widget_core::frame::Foot {
-    use widget_core::frame::{Foot, Scope, Total};
-    let spec = &model.spec.0;
     let tree = Tree::of(&model.rows);
     if state.root > 0 && level::resolve(model, &tree, &state.path).depth < state.root {
-        return Foot::default();
+        return widget_core::frame::Foot::default();
     }
-    let level = level::level(model, &tree, &state.path, &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown) });
-    let total = Total { value: drawn_whole(model, &level), format: spec.format.clone(), unit: spec.unit.clone(), out: None };
+    let level = level::level(model, &tree, &state.path, &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown, cx.tokens), tokens: cx.tokens });
+    foot_from(model, state, &level)
+}
+
+pub fn foot_from(model: &BreakdownModel, state: &BreakdownState, level: &Level) -> widget_core::frame::Foot {
+    use widget_core::frame::{Foot, Scope, Total};
+    let spec = &model.spec.0;
+    let total = Total { value: drawn_whole(model, level), format: spec.format.clone(), unit: spec.unit.clone(), out: None };
     let drilled = state.path.len() > state.root && level.depth > state.root;
     let scope = if drilled {
         None
@@ -438,8 +556,8 @@ pub fn foot_of(model: &BreakdownModel, state: &BreakdownState, cx: &Ctx<'_>) -> 
     } else {
         spec.since.as_ref().map(|(date, why)| Scope { text: format!("{SINCE} {date}"), note: Some(why.to_string()) })
     };
-    let share = drilled.then(|| drilled_share(model, &level)).flatten().map(facts::share_text);
-    Foot { scope, total: Some(total), share }
+    let share = drilled.then(|| drilled_share(model, level)).flatten().map(facts::share_text);
+    Foot { scope, total: Some(total), share, part: None, dash: None }
 }
 
 pub const SINCE: &str = "Since";
@@ -518,18 +636,49 @@ pub fn list_rows<'a>(c: &'a Cx<'_, '_>) -> Vec<RowSpec<'a>> {
     out
 }
 
-pub fn art_of(c: &Cx<'_, '_>, s: &Shown) -> Option<(Art, bool)> {
-    art_of_row(c.model, s)
+pub fn flag_of(c: &Cx<'_, '_>, s: &Shown) -> Option<Art> {
+    art_of_row(c.model, s).filter(|_| s.row.is_some_and(|i| level::is_country(&c.model.rows, i)))
 }
 
-pub fn art_of_row(model: &BreakdownModel, s: &Shown) -> Option<(Art, bool)> {
+pub fn art_of_row(model: &BreakdownModel, s: &Shown) -> Option<Art> {
     let i = s.row?;
     let t = &model.rows;
-    let art = t.column(col::ART).and_then(|k| match t.cell(i, k) {
+    t.column(col::ART).and_then(|k| match t.cell(i, k) {
         widget_core::model::Cell::Art(a) => Some(a.clone()),
         _ => None,
-    })?;
-    Some((art, level::is_country(t, i)))
+    })
+}
+
+pub fn wide_floor(cx: &Ctx<'_>) -> f32 {
+    cx.styles.breakdown.wide_min - cx.styles.frame.body_pad_x - cx.styles.frame.body_pad_x
+}
+
+pub fn list_natural(c: &Cx<'_, '_>, cols: &Columns) -> (f32, f32) {
+    let cx = c.cx;
+    let st = &cx.styles.breakdown;
+    let specs = list_rows(c);
+    let value_w = specs
+        .iter()
+        .filter(|s| s.shown.amount.is_some() || s.shown.missing())
+        .map(|s| {
+            let font = if s.shown.missing() { st.share_font } else if s.sub { st.sub_value_font } else { st.value_font };
+            cx.text.width(&c.amount_text(s.shown).drawn, &cx.ty(font))
+        })
+        .fold(0.0f32, f32::max);
+    let figures = if cols.amount { st.value_gap + value_w } else { 0.0 } + if cols.share { st.share_width + f32::midpoint(st.value_gap, 0.0) } else { 0.0 };
+    let name_w = specs
+        .iter()
+        .map(|s| {
+            let indent = if s.sub { st.sub_indent } else { 0.0 };
+            let art = flag_of(c, s.shown).map_or(0.0, |_| st.flag_w + st.art_gap);
+            let partial = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::partial_name).is_some();
+            let dot = if partial { st.dot_size + st.dot_gap } else { 0.0 };
+            let font = if s.bold { st.open_name_font } else { st.name_font };
+            indent + st.swatch + st.swatch_gap + art + cx.text.width(&s.shown.name, &cx.ty(font)) + dot
+        })
+        .fold(0.0f32, f32::max);
+    let height = specs.iter().map(|s| if s.sub { st.sub_row_height } else { st.row_height }).sum();
+    ((name_w + figures).ceil(), height)
 }
 
 pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>) {
@@ -544,7 +693,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         tops.push((y, h));
         y += h;
     }
-    let (extent, _) = widget_core::list::stack(&mut tops, y, rect.height(), cx.styles.frame.row_tighten);
+    let (extent, _) = widget_core::list::stack(&mut tops, y, rect.height(), cx.styles.frame.row_tighten, None);
     let (scroll, whole) = {
         let track = widget_core::list::spans(&tops, extent, rect.height());
         let scroll = track.clamp(c.state.list.scroll.at());
@@ -554,7 +703,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
     let amounts: Vec<String> = specs.iter().map(|s| c.amount_text(s.shown).drawn).collect();
     let value_w = amounts.iter().zip(&specs).filter(|(_, s)| s.shown.amount.is_some()).map(|(a, s)| cx.text.width(a, &cx.ty(if s.sub { st.sub_value_font } else { st.value_font }))).fold(0.0f32, f32::max);
     let _ = format;
-    let share_x1 = rect.x1;
+    let share_x1 = (rect.x0 + list_natural(c, cols).0).min(rect.x1);
     let share_w = if cols.share { st.share_width } else { 0.0 };
     let amount_x1 = if cols.share { share_x1 - share_w - f32::midpoint(st.value_gap, 0.0) } else { share_x1 };
     let count_label = c.model.spec.0.count_label.as_deref();
@@ -562,16 +711,14 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
     let mut entries = Vec::with_capacity(specs.len());
     let first_visible = tops.partition_point(|(t, h)| t + h < scroll);
     let last_visible = tops.partition_point(|(t, _)| *t < scroll + whole);
+    let mut pending = Vec::with_capacity(specs.len());
     for (n, (s, &(top, h))) in specs.iter().zip(&tops).enumerate() {
         entries.push(Entry { piece: s.shown.piece.clone(), name: s.shown.name.clone(), span: (top, h) });
-        if n < first_visible.saturating_sub(1) || n > last_visible {
-            continue;
-        }
         let mut marks = Vec::new();
         let p = &s.shown.piece;
         marks.push(Mark::Area { piece: p.clone(), rect: Rect::new(rect.x0, 0.0, rect.x1, h) });
         if c.hover() == Some(p) {
-            marks.push(Mark::Band { key: key("band", p), rect: Rect::new(rect.x0 - st.hover_band_outset, 0.0, rect.x1 + st.hover_band_outset, h), colour: cx.ink(st.hover_band), radius: cx.radius(scene_style::RadiusRole::Control) });
+            marks.push(Mark::Band { key: key("band", p), rect: Rect::new(rect.x0 - st.hover_band_outset, 0.0, share_x1 + st.hover_band_outset, h), colour: cx.ink(st.hover_band), radius: cx.radius(scene_style::RadiusRole::Control) });
         }
         let mut x = rect.x0 + if s.sub { st.sub_indent } else { 0.0 };
         let sw = st.swatch;
@@ -581,17 +728,11 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         } else {
             marks.push(Mark::Fill { key: key("swatch", p), rect: sr, colour: colour_of(s.shown, cx), radius: st.swatch_radius, corners: Corners::ROUND });
         }
-        x = sr.x1 + st.swatch_gap;
-        if let Some((art, country)) = art_of(c, s.shown) {
-            let (w, ah) = if country { (st.flag_w, st.flag_h) } else { (st.art_w, st.art_h) };
-            let ar = Rect::from_size(x.round(), (f32::midpoint(h, 0.0) - f32::midpoint(ah, 0.0)).round(), w, ah);
-            marks.push(Mark::Art { key: key("art", p), rect: ar, art, radius: if country { widget_core::art::flag_radius(c.cx) } else { 0.0 } });
-            x = ar.x1 + st.art_gap;
-        }
+        x += sw + st.swatch_gap;
         let amount = &amounts[n];
         let missing = s.shown.missing();
         let value_font = if s.sub { st.sub_value_font } else { st.value_font };
-        let mut right_edge = rect.x1;
+        let mut right_edge = share_x1;
         let mut figures: Vec<Mark> = Vec::new();
         if cols.share
             && let Some(sh) = share_drawn(s.shown).filter(|_| !missing)
@@ -621,11 +762,25 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
                 figures.push(text_mark(key("units", p), ux, 0.0, h, t, ink.tertiary));
             }
         }
-        let name_room = (right_edge - st.value_gap - x).max(0.0);
-        let partial = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::partial_name).is_some() || facts::lower(&s.shown.value).is_some();
+        let partial = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::partial_name).is_some();
         let dot_room = if partial { st.dot_size + st.dot_gap } else { 0.0 };
         let font = if s.bold { st.open_name_font } else { st.name_font };
-        let t = cx.fit_label(&s.shown.name, font, (name_room - dot_room).max(0.0));
+        let flagged = flag_of(c, s.shown).is_some();
+        if let Some(art) = flag_of(c, s.shown) {
+            let ar = Rect::from_size(x.round(), (f32::midpoint(h, 0.0) - f32::midpoint(st.flag_h, 0.0)).round(), st.flag_w, st.flag_h);
+            marks.push(Mark::Art { key: key("art", p), rect: ar, art, radius: widget_core::art::flag_radius(c.cx) });
+            x += st.flag_w + st.art_gap;
+        }
+        let name_room = (right_edge - st.value_gap - x - dot_room).max(0.0);
+        pending.push((n, s, top, h, marks, figures, x, name_room, font, flagged, partial, amount));
+    }
+    let names = widget_core::ctx::FlagSet::all(pending.iter().filter(|r| r.9).all(|r| cx.flag_set([(r.1.shown.name.as_str(), r.7)], r.8).named()));
+    for (n, s, top, h, mut marks, figures, x, name_room, font, flagged, partial, amount) in pending {
+        if n < first_visible.saturating_sub(1) || n > last_visible {
+            continue;
+        }
+        let p = &s.shown.piece;
+        let t = cx.fit_name(&s.shown.name, font, name_room, flagged, names);
         let unnamed = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::unnamed).is_some();
         let name_ink = if unnamed { ink.tertiary } else if s.sub { ink.secondary } else { ink.primary };
         let nw = t.width;
@@ -649,7 +804,17 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
             place: u32::try_from(n).unwrap_or(u32::MAX),
         });
     }
-    (ListArea { rect, extent, scroll, whole, rows }, entries)
+    let mut cut: Vec<Piece> = Vec::new();
+    let mut owner = None;
+    for (s, &(top, h)) in specs.iter().zip(&tops) {
+        if !s.sub {
+            owner = Some(&s.shown.piece);
+        }
+        if let Some(o) = owner.filter(|o| top + h - rect.height() > f32::EPSILON && cut.last() != Some(*o)) {
+            cut.push(o.clone());
+        }
+    }
+    (ListArea { rect, extent, scroll, whole, rows, cut }, entries)
 }
 
 pub fn missing_whole(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>) {
@@ -669,6 +834,10 @@ pub fn missing_whole(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>) {
         marks.push(Mark::Area { piece: Piece::Whole, rect: dr });
         marks.push(text_mark(Key::of(("breakdown", "whole missing details")), dx, line.y0, line.height(), d, ink.tertiary));
     }
+}
+
+pub fn says_nothing_in(model: &BreakdownModel, l: &BreakdownLayout) -> bool {
+    l.missing_root.is_some() || says_nothing(model)
 }
 
 pub fn says_nothing(model: &BreakdownModel) -> bool {
@@ -703,7 +872,7 @@ pub fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     BreakdownLayout {
         body,
         size: c.size,
-        form: c.model.spec.0.form,
+        form: c.form,
         level: c.level.clone(),
         picture: Vec::new(),
         picture_stamp: Stamp::fresh(),
@@ -715,7 +884,11 @@ pub fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         drilled: None,
         fresh: false,
         missing_root: None,
+        refused: Vec::new(),
         tip_parts: c.cx.styles.breakdown.tip_parts_count as usize,
+        more: None,
+        natural: widget_core::natural::Natural::FILLS,
+        cut: Vec::new(),
     }
 }
 

@@ -19,14 +19,16 @@ const AVAILABLE: &str = "all.available";
 const BUILT: &str = "all.built";
 const TOP_BAR: &str = "all.top-bar";
 const ABSENT: &str = "The recording holds no figure for this country at this hour.";
-const MISSING: &str = "The scoreboard's tables hold no such column";
+const MISSING: &str = "This column is not on the scoreboard";
 const NO_NAME: &str = "The recording holds no name for this country.";
-const NO_COLUMNS: &str = "Choose at least one column to show on the scoreboard.";
+pub const NO_COLUMNS: &str = "No Columns Chosen";
+pub const SHOW_FIRST: &str = "Show Factories";
 
 const READS: &[Read] = &[
     Read { dataset: &SCOREBOARD, params: &[] },
     Read { dataset: &dataset::factories::FACTORIES, params: &[] },
     Read { dataset: &CASUALTY_TOTALS, params: &[] },
+    views::series::LABELS,
 ];
 
 pub const RANK_BY: OptionSpec = OptionSpec {
@@ -236,7 +238,7 @@ fn join(state: &State, beside: &Beside<'_>) -> Result<State, String> {
     columns.push(Column::new(FACTORIES, "Factories").format(Format::Integer));
     columns.push(Column::new(FACTORIES_BUILT, "Factories Built").format(Format::Integer));
     columns.push(Column::new(FACTORIES_TOPBAR, "Factories In Top Bar").format(Format::Integer));
-    columns.extend(MEASURES.iter().map(|c| Column::new(c.key, c.label).format(scoreboard::format(c))));
+    columns.extend(MEASURES.iter().map(|c| Column::new(c.key, c.label).format(scoreboard::shown(c))));
     columns.extend([casualty_totals::DEALT, casualty_totals::TAKEN].iter().map(|c| Column::new(c.key, c.label).format(Format::Integer)));
     let mut out = Table::new(columns);
     let mut seen: HashSet<&str> = HashSet::with_capacity(state.table.len());
@@ -247,7 +249,7 @@ fn join(state: &State, beside: &Beside<'_>) -> Result<State, String> {
         cells.extend(factories.cells(key));
         cells.extend(measures.iter().map(|&column| state.table.cell(at, column).clone()));
         cells.extend(casualties.cells(key));
-        out.push(row.key.clone(), cells).map_err(|e| format!("The scoreboard could not join its tables: {e:?}"))?;
+        out.push(row.key.clone(), cells).map_err(|_| "The scoreboard could not be put together at this hour".to_owned())?;
         seen.insert(key);
     }
     let mut extra: Vec<&str> = factories.rows.keys().chain(casualties.rows.keys()).copied().filter(|key| !seen.contains(key)).collect();
@@ -258,7 +260,7 @@ fn join(state: &State, beside: &Beside<'_>) -> Result<State, String> {
         cells.extend(factories.cells(key));
         cells.extend(std::iter::repeat_n(Cell::Empty, measures.len()));
         cells.extend(casualties.cells(key));
-        out.push(RowKey::from(key), cells).map_err(|e| format!("The scoreboard could not join its tables: {e:?}"))?;
+        out.push(RowKey::from(key), cells).map_err(|_| "The scoreboard could not be put together at this hour".to_owned())?;
     }
     Ok(State::new(out))
 }
@@ -287,12 +289,12 @@ fn row_who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art
     who
 }
 
-pub fn board(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    let joined = join(state, beside)?;
+pub fn board(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let joined = join(state, beside).map_err(views::not_recorded)?;
     let t = &joined.table;
     let shown: Vec<&ColumnDef> = COLUMNS.iter().filter(|def| options.toggle(def.toggle.name)).collect();
     if shown.is_empty() {
-        return Err(NO_COLUMNS.to_owned());
+        return Err(views::Blocked::Choose(views::Ask::titled(NO_COLUMNS).offering(widget_data::body::Action::Pick(widget_data::body::Pick::toggle(SHOW_FACTORIES.name, true, SHOW_FIRST)))));
     }
     let rank_key = match options.choice(RANK_BY.name) {
         "" => FACTORIES,
@@ -303,7 +305,7 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
     let first = b.who("country", "Country").pinned().id();
     let mut built: Vec<(usize, &'static str, Col<kind::Figure>)> = Vec::with_capacity(shown.len() + 1);
     for def in &shown {
-        let at = t.column(def.key).ok_or_else(|| MISSING.to_owned())?;
+        let at = t.column(def.key).ok_or_else(|| MISSING.to_owned()).map_err(views::not_recorded)?;
         let spec = &t.columns()[at];
         let id = b.figure(def.key, def.toggle.label, spec.format.clone()).hint(def.hint).bars().absent(absent.clone()).id();
         built.push((at, def.key, id));
@@ -311,8 +313,8 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
     let sort_col = match built.iter().find(|(_, k, _)| *k == rank_key).map(|(_, _, id)| *id) {
         Some(id) => id,
         None => {
-            let def = COLUMNS.iter().find(|def| def.key == rank_key).ok_or_else(|| MISSING.to_owned())?;
-            let at = t.column(def.key).ok_or_else(|| MISSING.to_owned())?;
+            let def = COLUMNS.iter().find(|def| def.key == rank_key).ok_or_else(|| MISSING.to_owned()).map_err(views::not_recorded)?;
+            let at = t.column(def.key).ok_or_else(|| MISSING.to_owned()).map_err(views::not_recorded)?;
             let spec = &t.columns()[at];
             let id = b.figure(&format!("sort:{}", def.key), def.toggle.label, spec.format.clone()).hidden().keep().unsortable().absent(absent.clone()).id();
             built.push((at, def.key, id));
@@ -348,8 +350,8 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
         r.country(key.split_once('#').map_or(key, |(tag, _)| tag));
     }
     for tag in &found.missing {
-        let none = reason(&format!("The recording holds no single row for {tag} at this hour."));
-        let mut r = b.row(tag).who(first, Who::new(TextValue::from_option(Some(&**tag), none.clone())));
+        let none = reason(&format!("More than one country is listed for {tag} at this hour."));
+        let mut r = b.row(tag).who(first, views::common::unheld_who(beside, tag, &none));
         for &(_, _, id) in &built {
             r = r.value(id, Value::NotRecorded(none.clone()));
         }
@@ -358,7 +360,7 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
     if found.rows.is_empty() && found.missing.is_empty() {
         b.empty("No Countries", None);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static TABLE: View = View {
@@ -476,6 +478,6 @@ mod tests {
                 ("showShips".to_owned(), OptionValue::Toggle(false)),
             ])
             .unwrap();
-        assert!(program(&none, &board, &Population::default(), &beside, 10).is_err_and(|e| e.contains("at least one column")));
+        assert!(program(&none, &board, &Population::default(), &beside, 10).is_err_and(|e| matches!(e, views::Blocked::Choose(ask) if ask.title.as_deref() == Some(super::NO_COLUMNS) && ask.control.as_ref().map(widget_data::body::Action::label) == Some(super::SHOW_FIRST))));
     }
 }

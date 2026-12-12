@@ -122,27 +122,80 @@ pub(super) fn uncovered(clip: egui::Rect, bounds: egui::Rect, cover: egui::Rect)
     sides.into_iter().filter(|side| side.is_positive()).max_by(|a, b| a.intersect(shown).area().total_cmp(&b.intersect(shown).area())).filter(|side| side.intersect(shown).is_positive()).unwrap_or(egui::Rect::NOTHING)
 }
 
-pub fn cover(ctx: &egui::Context) {
+pub fn cover(ctx: &egui::Context, scrim: egui::Color32) {
     let shown = sheets(ctx);
     if shown.is_empty() {
         return;
     }
-    let viewport = ctx.content_rect();
+    let keep = 1.0 - f32::from(scrim.a()) / f32::from(u8::MAX);
     let mut layers = vec![egui::LayerId::background()];
     layers.extend(ctx.memory(|memory| memory.layer_ids().filter(|layer| *layer != egui::LayerId::background()).collect::<Vec<_>>()));
     ctx.graphics_mut(|graphics| {
         for (at, sheet) in shown.iter().enumerate() {
-            let over = if sheet.scrim.is_some() { viewport } else { super::egui_rect(sheet.rect()) };
+            let over = super::egui_rect(sheet.rect());
+            let dim = sheet.scrim.is_some();
             let above: Vec<egui::LayerId> = shown[at..].iter().map(|later| later.layer).collect();
             for layer in layers.iter().filter(|layer| layer.order <= sheet.layer.order && !above.contains(layer)) {
                 let Some(list) = graphics.get_mut(*layer) else { continue };
                 let clips: Vec<egui::Rect> = list.all_entries().map(|clipped| uncovered(clipped.clip_rect, clipped.shape.visual_bounding_rect(), over)).collect();
                 for (index, clip) in clips.into_iter().enumerate() {
-                    list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| clipped.clip_rect = clip);
+                    list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| {
+                        clipped.clip_rect = clip;
+                        if dim {
+                            darken(&mut clipped.shape, keep);
+                        }
+                    });
                 }
             }
         }
     });
+}
+
+fn darkened(colour: egui::Color32, keep: f32) -> egui::Color32 {
+    let [r, g, b, a] = colour.to_array();
+    let scaled = |channel: u8| (f32::from(channel) * keep).round() as u8;
+    egui::Color32::from_rgba_premultiplied(scaled(r), scaled(g), scaled(b), a)
+}
+
+fn darken(shape: &mut egui::Shape, keep: f32) {
+    use egui::epaint::ColorMode;
+    let dim = |colour: &mut egui::Color32| *colour = darkened(*colour, keep);
+    let dim_mode = |mode: &mut ColorMode| {
+        if let ColorMode::Solid(colour) = mode {
+            *colour = darkened(*colour, keep);
+        }
+    };
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter_mut().for_each(|shape| darken(shape, keep)),
+        egui::Shape::Circle(circle) => {
+            dim(&mut circle.fill);
+            dim(&mut circle.stroke.color);
+        }
+        egui::Shape::Ellipse(ellipse) => {
+            dim(&mut ellipse.fill);
+            dim(&mut ellipse.stroke.color);
+        }
+        egui::Shape::LineSegment { stroke, .. } => dim(&mut stroke.color),
+        egui::Shape::Path(path) => {
+            dim(&mut path.fill);
+            dim_mode(&mut path.stroke.color);
+        }
+        egui::Shape::Rect(rect) => {
+            dim(&mut rect.fill);
+            dim(&mut rect.stroke.color);
+        }
+        egui::Shape::Text(text) => text.opacity_factor *= keep,
+        egui::Shape::Mesh(mesh) => std::sync::Arc::make_mut(mesh).vertices.iter_mut().for_each(|vertex| dim(&mut vertex.color)),
+        egui::Shape::QuadraticBezier(curve) => {
+            dim(&mut curve.fill);
+            dim_mode(&mut curve.stroke.color);
+        }
+        egui::Shape::CubicBezier(curve) => {
+            dim(&mut curve.fill);
+            dim_mode(&mut curve.stroke.color);
+        }
+        egui::Shape::Noop | egui::Shape::Callback(_) => {}
+    }
 }
 
 fn spot_id() -> Id {
@@ -268,6 +321,35 @@ pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: 
     Hosted { inner, rect, scope, layer, laid, origin }
 }
 
+enum Tabbed {
+    Walked,
+    Left,
+}
+
+fn tabbed(ctx: &egui::Context, layer: egui::LayerId) -> Option<Tabbed> {
+    let back = ctx.input(|input| {
+        input.events.iter().find_map(|event| match event {
+            egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } if !modifiers.ctrl && !modifiers.alt && !modifiers.command => Some(modifiers.shift),
+            _ => None,
+        })
+    })?;
+    let focused = ctx.memory(|memory| memory.focused());
+    let held = focused.and_then(|id| ctx.read_response(id)).map(|response| response.layer_id);
+    if let Some(held) = held.filter(|held| *held != layer)
+        && ctx.memory(|memory| memory.layer_ids().skip_while(|at| *at != layer).any(|at| at == held))
+    {
+        return None;
+    }
+    let stops: Vec<Id> = ctx.viewport(|viewport| viewport.prev_pass.widgets.get_layer(layer).filter(|widget| widget.enabled && widget.sense.is_focusable()).map(|widget| widget.id).collect());
+    let Some(at) = focused.filter(|_| held == Some(layer)).and_then(|id| stops.iter().position(|stop| *stop == id)) else { return Some(Tabbed::Left) };
+    let to = if back { (at + stops.len() - 1) % stops.len() } else { (at + 1) % stops.len() };
+    ctx.memory_mut(|memory| {
+        memory.move_focus(egui::FocusDirection::None);
+        memory.request_focus(stops[to]);
+    });
+    Some(Tabbed::Walked)
+}
+
 pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> PopoverResponse<R> {
     let kit = kit.floating().compact();
     let c = kit.c;
@@ -310,6 +392,7 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         let base = kit_ui::popover_placement(&c, config.anchor, estimated, viewport, config.align);
         egui::pos2(base.x, base.y + offset_y)
     };
+    let walked = if just_opened { None } else { tabbed(ctx, egui::LayerId::new(config.order, config.id)) };
     let Hosted { inner, rect, scope, .. } = surface(ctx, &kit, &shape, scope, opacity, place, add);
     let escape = !scope.escape_consumed && ctx.input(|input| input.key_pressed(egui::Key::Escape));
     let outside_click = !just_opened && !scope.keep_open && ctx.input(|input| input.pointer.any_pressed() && input.pointer.interact_pos().is_some_and(|pt| !rect.contains(pt) && !config.anchor.rect.contains(pt)));
@@ -319,6 +402,8 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         Some(CloseReason::Escape)
     } else if outside_click {
         Some(CloseReason::OutsideClick)
+    } else if matches!(walked, Some(Tabbed::Left)) {
+        Some(CloseReason::TabbedAway)
     } else {
         None
     };
@@ -326,7 +411,10 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
     if closed {
         ctx.data_mut(|data| data.remove::<Session>(session_key));
         kit_ui::record_active_popover(ctx, config.id, false);
-        if close_reason != Some(CloseReason::OutsideClick)
+        if close_reason == Some(CloseReason::TabbedAway) {
+            kit_ui::forget_opener(ctx, config.id);
+        }
+        if matches!(close_reason, Some(CloseReason::Escape | CloseReason::Programmatic))
             && kit_ui::keyboard_led(ctx)
             && let Some(target) = opener
         {

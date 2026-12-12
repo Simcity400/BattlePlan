@@ -25,7 +25,7 @@ pub const ROLE: OptionSpec = OptionSpec {
     label: "Country Role",
     kind: OptionKind::Choice { choices: &[("owner", "Owner"), ("target", "Target"), ("either", "Either")], default: "owner" },
 };
-const NOT_TEXT: &str = "The operations log holds no text here";
+const NOT_TEXT: &str = "Not recorded";
 
 fn filter(options: &Options) -> Option<Filter> {
     let column = match options.choice(ROLE.name) {
@@ -147,7 +147,7 @@ fn progress_text(cells: &[Cell], hour: i32) -> TextValue {
     }
 }
 
-pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
@@ -158,9 +158,7 @@ pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hou
     let state = t.status("status", "Status").id();
     let outcome = t.text("outcome", "Outcome").id();
     t.title(OPERATIONS_LOG.title);
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);
@@ -189,9 +187,14 @@ pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hou
     t.counted(page.total, "Operation", "Operations");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(EMPTY, None);
+        let why = match options.choice(ROLE.name) {
+            "target" => views::log::none(options, CHOSEN.name, beside, page, |name| format!("No espionage operation has targeted {name}"), "No espionage operation has been run"),
+            "either" => views::log::none(options, CHOSEN.name, beside, page, |name| format!("No espionage operation involves {name}"), "No espionage operation has been run"),
+            _ => views::log::none(options, CHOSEN.name, beside, page, |name| format!("{name} has run no espionage operation"), "No espionage operation has been run"),
+        };
+        t.empty(EMPTY, why.as_deref());
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

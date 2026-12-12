@@ -12,7 +12,7 @@ use crate::equipment::DIVISION_EQUIPMENT;
 use crate::template_equipment::TEMPLATE_EQUIPMENT;
 
 const CHOOSE: &str = "Choose a country to see its division equipment.";
-const MISSING: &str = "The dataset holds no division equipment";
+const MISSING: &str = "Division equipment was not recorded";
 const NONE: &str = "No Divisions";
 const UNREAD: &str = "Divisions not recorded";
 const STOCKPILE: &str = "In stockpile";
@@ -63,10 +63,10 @@ fn type_tips(t: &Table, row: usize, c: &[usize], rows: &[usize]) -> Vec<TipLine>
     tips
 }
 
-pub fn by_equipment(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    let tag = chosen::tag(options, CHOOSE)?;
+pub fn by_equipment(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = chosen::tag(options)?;
     let t = &state.table;
-    let c = columns(state, &["country", "parent", "name", "art", "designs", "held", "needed", "missing", "fill", "short", "unknown", "stock", "stock-hour"])?;
+    let c = columns(state, &["country", "parent", "name", "art", "designs", "held", "needed", "missing", "fill", "short", "unknown", "stock", "stock-hour"]).map_err(views::not_recorded)?;
     let rows = chosen::rows(t, c[0], tag)?;
     let mut b = TableBuilder::new(hour);
     b.noun("Equipment Type", "Equipment Types");
@@ -108,13 +108,13 @@ pub fn by_equipment(options: &Options, state: &State, population: &Population, h
         }
         r.country(tag);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-pub fn by_template(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    let tag = chosen::tag(options, CHOOSE)?;
+pub fn by_template(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = chosen::tag(options)?;
     let t = &state.table;
-    let c = columns(state, &["country", "name", "counter", "divisions", "manpower", "strength", "fill", "short", "unknown"])?;
+    let c = columns(state, &["country", "name", "counter", "divisions", "manpower", "strength", "fill", "short", "unknown"]).map_err(views::not_recorded)?;
     let rows = chosen::rows(t, c[0], tag)?;
     let mut b = TableBuilder::new(hour);
     b.noun("Template", "Templates");
@@ -141,14 +141,14 @@ pub fn by_template(options: &Options, state: &State, population: &Population, ho
         }
         r.value(short, chosen::value(t, row, c[7])).country(tag);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn equipment(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn equipment(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     by_equipment(options, state, population, hour)
 }
 
-fn templates(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn templates(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     by_template(options, state, population, hour)
 }
 

@@ -81,11 +81,15 @@ fn draw_date_chip(key: Key, chip: &DateChip, plate: Color, ink: Color, edged: bo
     }
 }
 
+pub fn says_nothing(model: &LanesModel, l: &LanesLayout) -> bool {
+    l.visible.is_empty() && model.spec.0.gaps.is_empty() && model.lanes.is_empty()
+}
+
 pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
     let g = &l.geo;
     let st = &cx.styles.heat_lanes;
-    if l.visible.is_empty() && model.spec.0.gaps.is_empty() && model.lanes.is_empty() {
-        let said = Nothing { said: model.spec.0.empty.as_deref(), ranked: false };
+    if says_nothing(model, l) {
+        let said = Nothing::of(model.spec.0.empty.as_ref(), false);
         nothing("heat-lanes", model.hour, &said, g.body, cx, out);
         return;
     }
@@ -169,7 +173,7 @@ fn chrome(l: &LanesLayout, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
         let key = Key::of(("heat-lanes", "legend-entry", &**id));
         out.area(LaneTarget::Legend(id.clone()), *rect);
         let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or(if *hidden { widget_core::paint::MORE } else { widget_core::paint::FEWER }, |e| e.label.as_str());
-        out.node(widget_core::legend_toggle::node(key, *rect, label, *hidden));
+        out.node(widget_core::legend_toggle::node(key, *rect, &l.legend_marks.spoken(label, id), *hidden));
     }
     let grid = cx.ink(st.grid_rule);
     for (i, x) in l.grid.iter().enumerate() {
@@ -219,7 +223,6 @@ fn draw_tile(out: &mut Out<LaneTarget>, key: Key, t: &PlacedTile, track: Rect, l
         TileLook::Ramp { t: at } => {
             out.b.rect(key, rect, &RectStyle::paint(Paint::Ramp { ramp: ramp_id(kind), t: (*at).into(), alpha: 1.0 }).radius(radius).corners(corners));
         }
-        TileLook::Shade(ramp, at) => out.b.rect(key, rect, &legend::shade(*ramp, *at, cx).radius(radius).corners(corners)),
         TileLook::Hatch => out.b.hatch(key, rect, &hatch(cx, 0.0)),
         TileLook::Missing => {
             out.b.rect(key, rect, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius).corners(corners));
@@ -238,7 +241,7 @@ fn tile_marks(out: &mut Out<LaneTarget>, key: Key, slot: Key, t: &PlacedTile, tr
         }
         _ => {
             let shade = match t.look {
-                TileLook::Ramp { t } | TileLook::Shade(_, t) => Tween::from(t),
+                TileLook::Ramp { t } => Tween::from(t),
                 _ => Tween::from(0.0),
             };
             out.eased(Eased { shade, ..Eased::rect(key.child("eased"), slot, rect) });
@@ -334,6 +337,9 @@ fn under(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, 
         let Some(t) = t.as_ref().filter(|t| widget_core::Rows::position(&rows, t).is_some()) else { continue };
         if let Some(r) = t.lane().and_then(|lane| row_band(model, l, lane)) {
             out.b.rect(Key::of(("heat-lanes", "band", n)), r, &RectStyle::fill(cx.ink(*role)).radius(st.row_band_radius));
+            if n == 0 {
+                out.b.rect(Key::of(("heat-lanes", "selected edge")), Rect::new(r.x0, r.y0, r.x0 + st.selected_edge, r.y1), &RectStyle::fill(cx.ink(st.selected_edge_mark)));
+            }
         }
     }
     select(out, body_slot(), None);

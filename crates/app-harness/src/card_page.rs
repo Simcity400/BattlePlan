@@ -301,6 +301,10 @@ pub fn frame(kind: CardKind, playing: bool) -> FrameContent {
         exported: None,
         expand: None,
         expand_key: None,
+        expand_note: None,
+        counted: None,
+        campaign: None,
+        pane: false,
     }
 }
 

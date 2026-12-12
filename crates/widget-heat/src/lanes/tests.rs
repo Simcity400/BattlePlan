@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use game_base::calendar::first_hour_of_month;
 use proptest::prelude::*;
-use scene_marks::{Fades, Point, Rect, Role};
+use scene_marks::{Color, Fades, Point, Rect, Role};
 use widget_core::model::{Codec, Model, Paint, RowKey, Valid};
 use widget_core::testing::{Expected, KeptKit, Names, Poke, Refused, Step, expected_facts_hold, kept_matches_full};
 use widget_core::tooltip::TipValue;
@@ -33,7 +33,7 @@ fn level(v: Value) -> Tile {
 fn convoy(hour: i32) -> Valid<LanesModel> {
     let s = jan_1936();
     let mut b = LanesBuilder::new(s + hour, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)).unit("%"));
-    b.gap(s + 48, s + 71, reason("The collector was paused."));
+    b.gap(s + 48, s + 71, widget_core::model::Darkness::Gap, reason("The collector was paused."));
     b.lane("10", LaneHead::named("English Channel"));
     b.lane("11", LaneHead::named("Northern France"));
     b.run("10", s, Some(s + 47), level(known(70)));
@@ -71,7 +71,7 @@ fn lanes_draw_each_run_plain_hatch_recording_gaps_and_leave_hours_without_activi
     assert_eq!(shown_in(&m, &d.layout, "10", "readout"), Some(Shown::Exact));
     let other = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Readout(RowKey::from("11"))).unwrap();
     assert_eq!(other.rows[0].value, TipValue::Text(crate::lanes::facts::IDLE.into()), "an hour no run covers reads as no activity");
-    assert_eq!(d.layout.placed(&RowKey::from("11")).unwrap().spoken.1, crate::lanes::facts::IDLE_MARK, "and its value column shows a dash");
+    assert_eq!(d.layout.placed(&RowKey::from("11")).unwrap().spoken.1, "None", "and its value column says None, never the dash of a reading not recorded");
     assert!(d.layout.legend.states.iter().any(|e| e.label == crate::legend::NO_ACTIVITY), "the legend keys the empty track");
     let nodes = d.scene.semantics();
     let item = nodes.iter().find(|n| n.role == Role::ListItem && n.name == "English Channel").expect("a lane node");
@@ -231,6 +231,50 @@ fn a_categorical_lane_takes_its_legend_from_the_model() {
     let lane = &d.layout.visible[0];
     assert!(lane.done.iter().any(|t| matches!(t.look, TileLook::Fill(_))));
     assert!(lane.live.iter().any(|t| t.look == TileLook::Track), "a category with no colour of its own shows the track");
+
+    let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer));
+    for (k, label, slot) in [("rain", "Rain", 0), ("snow", "Snow", 0), ("mud", "Mud", 2), ("sleet", "Sleet", 8)] {
+        b.category(Category::new(k, label, Some(Paint::Series(slot))));
+    }
+    b.lane("r", LaneHead::named("Ardennes")).run("r", s, Some(s + 9), Tile::Category("rain".into())).run("r", s + 10, None, Tile::Category("snow".into()));
+    let m = b.build().unwrap();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(600.0, 200.0));
+    let keyed: Vec<(&str, Color)> = d.layout.legend.entries.iter().filter_map(|e| if let crate::legend::Sample::Fill(c) = e.look { Some((e.label.as_str(), c)) } else { None }).collect();
+    assert_eq!(keyed.len(), 4, "{keyed:?}");
+    let apart = |a: Color, b: Color| scene_style::series_apart(scene_style::Srgb8::new(a.r(), a.g(), a.b()), scene_style::Srgb8::new(b.r(), b.g(), b.b()));
+    for (n, (a, ca)) in keyed.iter().enumerate() {
+        assert!(keyed[n + 1..].iter().all(|(_, cb)| apart(*ca, *cb)), "{a} looks like another category: {keyed:?}");
+    }
+    let tiles: Vec<Color> = d.layout.visible[0].done.iter().chain(&d.layout.visible[0].live).filter_map(|t| if let TileLook::Fill(c) = t.look { Some(c) } else { None }).collect();
+    assert_eq!(tiles, [keyed[0].1, keyed[1].1], "each tile is drawn in its category's key colour");
+
+    for mode in [scene_style::Mode::Dark, scene_style::Mode::Light] {
+        let kit = Kit::of(mode);
+        let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer));
+        b.category(Category::on_ramp("contested", "Contested Control", crate::Ramp::Diverging, Fixed::from_i64(5, 1).unwrap()));
+        b.lane("r", LaneHead::named("North Sea")).run("r", s, None, Tile::Category("contested".into()));
+        let d = draw::<HeatLanes>(&kit, &b.build().unwrap(), None, &LanesState::default(), body(600.0, 200.0));
+        let tile = d.layout.visible[0].done.iter().chain(&d.layout.visible[0].live).find_map(|t| if let TileLook::Fill(c) = t.look { Some(c) } else { None });
+        let colour = tile.unwrap_or_else(|| panic!("{mode:?}: a category on a ramp is one colour, not a shade of the ramp: {:?}", d.layout.visible[0].live));
+        let at = kit.tokens.marks.contrast(scene_style::Srgb8::new(colour.r(), colour.g(), colour.b()));
+        assert!(at >= scene_style::mark_floor(), "{mode:?}: the contested fill clears only {at:.2} against the panel");
+        assert!(matches!(d.layout.legend.entries[0].look, crate::legend::Sample::Fill(c) if c == colour), "{mode:?}: its swatch is the same colour");
+    }
+    for mode in [scene_style::Mode::Dark, scene_style::Mode::Light] {
+        let kit = Kit::of(mode);
+        let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer));
+        let ramp = |k: &str, label: &str, ramp: crate::Ramp, per_mille: i64| Category::on_ramp(k, label, ramp, Fixed::from_i64(per_mille, 3).unwrap());
+        b.category(ramp("clear", "Clear", crate::Ramp::Diverging, 500)).category(ramp("drizzle", "Drizzle", crate::Ramp::Sequential, 350));
+        for (k, slot) in [("downpour", 9), ("flurry", 14), ("floe", 16), ("dust", 3), ("whiteout", 7), ("other", 0)] {
+            b.category(Category::new(k, k, Some(Paint::Series(slot))));
+        }
+        b.lane("r", LaneHead::named("North Sea")).run("r", s, None, Tile::Category("clear".into()));
+        let d = draw::<HeatLanes>(&kit, &b.build().unwrap(), None, &LanesState::default(), body(900.0, 200.0));
+        let keyed: Vec<(&str, Color)> = d.layout.legend.entries.iter().filter_map(|e| if let crate::legend::Sample::Fill(c) = e.look { Some((e.label.as_str(), c)) } else { None }).collect();
+        for (n, (a, ca)) in keyed.iter().enumerate() {
+            assert!(keyed[n + 1..].iter().all(|(_, cb)| apart(*ca, *cb)), "{mode:?}: {a} looks like another category, a ramp's included: {keyed:?}");
+        }
+    }
 }
 
 #[test]
@@ -287,6 +331,34 @@ fn a_narrow_lane_name_shows_whole_or_cut_after_a_whole_word_and_never_inside_one
         }
     }
     assert!(cut > 0, "some width is narrow enough to shorten a name");
+    let mut flagged = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+    for (tag, name) in [("GDW", "Grand Duchy of the Western Marches and the Northern Coastal Isles"), ("VES", "Vessin")] {
+        flagged.lane(tag, LaneHead::named(name).art(widget_core::Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag)));
+        flagged.run(tag, s, None, level(known(40)));
+    }
+    let flagged = flagged.build().unwrap();
+    let mut bare = 0;
+    for w in [520.0, 360.0, 300.0, 280.0, 250.0, 220.0, 200.0, 180.0] {
+        let d = draw::<HeatLanes>(&kit, &flagged, None, &LanesState::default(), body(w, 220.0));
+        let named: Vec<String> = d.layout.visible.iter().filter_map(|p| p.name.as_ref()).map(|(_, _, t, _)| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()).collect();
+        let long = "Grand Duchy of the Western Marches and the Northern Coastal Isles";
+        for t in &named {
+            let kept = t.trim_end_matches('\u{2026}');
+            assert!(t.is_empty() || t == long || t == "Vessin" || (t.ends_with('\u{2026}') && long.starts_with(&format!("{kept} "))), "at {w} px a country's name {t:?} is whole or cut after a whole word");
+        }
+        assert!(named.iter().all(String::is_empty) || named.iter().all(|t| !t.is_empty()), "at {w} px one lane is named and another shows its flag alone: {named:?}");
+        bare += usize::from(named.iter().any(|t| t.ends_with('\u{2026}')));
+    }
+    assert!(bare > 0, "some width shortens the long name rather than dropping Vessin's with it");
+    let tile = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(520.0, 220.0)).layout.geo.name_x1;
+    let wide = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(1600.0, 600.0));
+    for p in &wide.layout.visible {
+        let Some((_, _, t, _)) = &p.name else { continue };
+        let t: String = t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect();
+        assert!(names.contains(&t.as_str()), "a wide frame has room for every lane's whole name: {t:?}");
+    }
+    assert!(wide.layout.geo.plot.width() >= kit.styles.frame.plot_keep_width, "and its plot keeps its reading width");
+    assert!(tile > body(520.0, 220.0).x0 + kit.styles.heat_lanes.name_width, "a tile's name column grows past its standard width toward its longest name while the plot keeps its least");
 }
 
 #[test]
@@ -350,7 +422,7 @@ fn gap_hours_have_no_run_target() {
     let paused = "The collector was paused.";
     let at = |hour: i32| {
         let mut b = LanesBuilder::new(s + hour, (s, s + 9), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
-        b.gap(s + 4, s + 5, reason(paused));
+        b.gap(s + 4, s + 5, widget_core::model::Darkness::Gap, reason(paused));
         b.lane("a", LaneHead::named("A")).run("a", s, None, level(known(70)));
         b.build().unwrap()
     };
@@ -369,6 +441,15 @@ fn gap_hours_have_no_run_target() {
     let ro = crate::lanes::family::tooltip(&inside, &d.layout, &LaneTarget::Readout(RowKey::from("a"))).unwrap();
     assert_eq!(ro.rows[0].value, TipValue::NotRecorded(paused.into()), "the displayed hour inside a gap reads as the gap");
     assert_eq!(d.layout.visible[0].spoken.1, widget_core::missing::RECORDING_GAP);
+    let part = "Air superiority was read in part at a load.";
+    let mut b = LanesBuilder::new(s + 5, (s, s + 9), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+    b.gap(s + 4, s + 5, widget_core::model::Darkness::Blind, reason(part));
+    b.lane("a", LaneHead::named("A")).run("a", s, None, level(known(70)));
+    let m = b.build().unwrap();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 300.0));
+    let tip = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Hole(RowKey::from("a"), s + 4)).unwrap();
+    assert!(tip.rows[0].label == widget_core::missing::READ_IN_PART && matches!(&tip.rows[0].value, TipValue::Text(t) if t.ends_with(part)), "hours read in part are no gap and say why: {:?}", tip.rows[0]);
+    assert_eq!((d.layout.visible[0].spoken.1.as_str(), d.layout.visible[0].spoken.2.clone()), (widget_core::missing::READ_IN_PART, format!("{}. {part}", widget_core::missing::READ_IN_PART)));
 }
 
 #[test]
@@ -457,7 +538,7 @@ fn model_of(s: &Spec) -> Valid<LanesModel> {
         b.category(Category::new(k, &k.to_uppercase(), (i < 3).then_some(Paint::Series(i as u8))));
     }
     if s.gap {
-        b.gap(o + 100, o + 130, reason("The collector was paused."));
+        b.gap(o + 100, o + 130, widget_core::model::Darkness::Gap, reason("The collector was paused."));
     }
     if s.section {
         b.section("head", "Your regions");
@@ -894,7 +975,7 @@ fn walking_across_a_lane_at_sub_pixel_steps_always_picks_a_tile_under_the_pointe
     b.category(Category::new("dry", "Dry", Some(Paint::Series(0))))
         .category(Category::new("calm", "Calm", None))
         .category(Category::new("wind", "Wind", Some(Paint::Series(1))));
-    b.gap(s + 40, s + 59, reason("The collector was paused."));
+    b.gap(s + 40, s + 59, widget_core::model::Darkness::Gap, reason("The collector was paused."));
     b.lane("l", LaneHead::named("Sector Alpha"));
     let share = |n: i128| Value::known(Fixed::new(n, 2).unwrap());
     b.run("l", s, Some(s + 19), level(known(35)))
@@ -959,9 +1040,9 @@ fn holes_and_gaps(n: i32) -> Valid<LanesModel> {
     let hour = s + 8 * n;
     let mut b = LanesBuilder::new(hour, (s, hour), Scale::sequential(Format::Integer));
     for i in 0..n {
-        b.gap(s + 4 * i + 2, s + 4 * i + 2, reason("The collector was paused."));
+        b.gap(s + 4 * i + 2, s + 4 * i + 2, widget_core::model::Darkness::Gap, reason("The collector was paused."));
         if i == n - 1 {
-            b.gap(s + 4 * i + 3, s + 4 * i + 3, reason("The game was saved."));
+            b.gap(s + 4 * i + 3, s + 4 * i + 3, widget_core::model::Darkness::Gap, reason("The game was saved."));
         }
     }
     b.lane("r", LaneHead::named("Region"));
@@ -1028,7 +1109,7 @@ fn playhead_and_hover_date_chips_clear_axis_ticks_and_parts_readout_splits_share
     let mut b = LanesBuilder::new(e, (s, e), Scale::sequential(Format::Integer));
     b.category(Category::new("blue", "Side A", Some(Paint::Series(0))))
         .category(Category::new("red", "Side B", Some(Paint::Series(1))));
-    b.gap(gap_a, gap_b, reason("Recording paused."));
+    b.gap(gap_a, gap_b, widget_core::model::Darkness::Gap, reason("Recording paused."));
     let share = |n: i128| Value::known(Fixed::new(n, 2).unwrap());
     let parts = || Tile::Parts(Arc::from([(Arc::from("blue"), share(78)), (Arc::from("red"), share(22))]));
     b.lane("n", LaneHead::named("Sector North")).lane("s", LaneHead::named("Sector South"));
@@ -1065,8 +1146,9 @@ fn empty_lanes_draws_sentence_instead_of_blank_canvas() {
     let mut b = LanesBuilder::new(s + 24, (s, s + 24), Scale::sequential(Format::Integer));
     b.empty("No air regions active yet at this date.");
     let m = b.build().unwrap();
-    assert_eq!(LanesModel::from_bytes(&m.to_bytes()).unwrap().spec.0.empty.as_deref(), Some("No air regions active yet at this date."));
+    assert_eq!(LanesModel::from_bytes(&m.to_bytes()).unwrap().spec.0.empty.as_ref().map(|e| e.label()), Some("No air regions active yet at this date."));
     let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 200.0));
+    assert_eq!(HeatLanes::natural(&m, &d.layout, &LanesState::default()), None, "a body that says nothing reports no natural size, so its sentence keeps the interface's size");
     let nodes = d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == scene_marks::Role::Status && n.name == "No air regions active yet at this date."), "empty lanes states why: {nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == scene_marks::Role::List), "empty lanes omits empty list: {nodes:?}");
@@ -1180,7 +1262,7 @@ fn a_legend_entry_hides_its_category_and_the_last_one_shown_cannot_be_hidden() {
     let d = draw::<HeatLanes>(&kit, &hidden, None, &LanesState::default(), body(640.0, 200.0));
     let lane = d.layout.placed(&RowKey::from("a")).unwrap();
     assert!(lane.live.iter().all(|t| t.look == TileLook::Track), "its data leaves the chart");
-    assert_eq!(lane.spoken.1, crate::lanes::facts::IDLE_MARK);
+    assert_eq!(lane.spoken.1, widget_core::legend_toggle::HIDDEN, "a hidden series says so, never the dash of a reading not recorded");
     assert!(d.layout.legend.entries.iter().any(|e| e.label == "Snow" && e.hidden), "and the entry stays in the legend, dimmed");
     assert_eq!(click(&model(&["snow"]), "rain"), Vec::<Intent>::new(), "the last entry shown cannot be hidden");
     assert_eq!(click(&model(&["snow"]), "snow"), [Intent::Rows { option: widget_core::legend_toggle::OPTION.into(), keys: Vec::new() }], "clicking it again shows it");
@@ -1382,6 +1464,28 @@ fn a_drilled_region_rises_while_the_others_slide_out_and_the_detail_grows_from_i
     p.set_model(regions(true), None);
     p.rebuild(&cx, fades);
     p.pose(&cx, &widget_core::Clock { reduced: true, ..step });
-    assert_eq!(y(&p, "2"), top, "reduced motion snaps");
+    assert_eq!(y(&p, "2"), top.round(), "reduced motion snaps to the top, on the whole pixel every slide is drawn at");
     assert_eq!(p.scene().transform(detail).unwrap().scale.y, 1.0);
+}
+
+#[test]
+fn a_lane_name_column_grows_to_its_longest_name_before_the_plot_shrinks_below_its_least() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let names = ["Western Marrowfen Approaches", "Eastern Vessin Gulf", "Bay of Lunmark"];
+    let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+    for (i, n) in names.iter().enumerate() {
+        let k = i.to_string();
+        b.lane(&k, LaneHead::named(n));
+        b.run(&k, s, None, level(known(40)));
+    }
+    let m = b.build().unwrap();
+    let st = &kit.styles.heat_lanes;
+    for w in [560.0, 420.0, 360.0] {
+        let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(w, 220.0));
+        let plot = d.layout.geo.plot.width();
+        let cut: Vec<String> = d.layout.visible.iter().filter_map(|p| p.name.as_ref()).map(|(_, _, t, _)| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()).filter(|t| t.ends_with('\u{2026}')).collect();
+        assert!(cut.is_empty() || plot <= st.plot_min + 1.0, "at {w} px a name is cut ({cut:?}) while the plot keeps {plot} pt, more than its least {}", st.plot_min);
+        assert!(plot >= st.plot_min - 1.0 || d.layout.geo.stacked, "at {w} px the plot keeps its least width: {plot}");
+    }
 }

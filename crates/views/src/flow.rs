@@ -152,6 +152,16 @@ pub struct FlowLook {
     pub tint: Tint,
     pub drill: Option<&'static str>,
     pub legend: bool,
+    pub none: &'static str,
+}
+
+fn nothing_flows(look: &FlowLook, chosen: &Chosen, labels: &Labels) -> Option<String> {
+    let mut named: Vec<Arc<str>> = chosen.countries.clone();
+    named.extend(chosen.follow.iter().filter(|tag| !chosen.countries.contains(tag)).cloned());
+    if named.is_empty() {
+        return Some(look.none.to_owned());
+    }
+    labels.names_of(&named).map(|names| format!("Nothing flows to or from {names} at this date"))
 }
 
 pub fn parts_of(state: &State, prefix: &str) -> Vec<usize> {
@@ -209,15 +219,15 @@ fn drill_into(labels: &Labels, end: u64, suffix: &str) -> Option<DrillInto> {
     Some(DrillInto { ids: vec![Arc::from(tag.as_str())], title: Arc::from(format!("{name} {suffix}")), name: Arc::from(name) })
 }
 
-fn drilled_slot(labels: &Labels, tag: &str) -> Result<u64, String> {
+fn drilled_slot(labels: &Labels, tag: &str) -> Result<u64, crate::Blocked> {
     match labels.slots(tag).as_slice() {
         [slot] => Ok(*slot),
-        [] => Err(format!("No country holds {tag} at this hour.")),
-        many => Err(format!("{tag} is held by {} countries at this hour.", many.len())),
+        [] => Err(crate::common::country_absent()),
+        _ => Err(crate::common::shared_tag()),
     }
 }
 
-pub fn project(look: &FlowLook, chosen: &Chosen, mut flows: Flows, beside: &crate::Beside<'_>, hour: i32, unit: &str) -> Result<Valid<FlowModel>, String> {
+pub fn project(look: &FlowLook, chosen: &Chosen, mut flows: Flows, beside: &crate::Beside<'_>, hour: i32, unit: &str) -> Result<Valid<FlowModel>, crate::Blocked> {
     let labels = Labels::from(beside, look.names);
     hide(&mut flows, &chosen.hidden);
     let drilled = match (&chosen.drilled, look.drill) {
@@ -239,6 +249,12 @@ pub fn project(look: &FlowLook, chosen: &Chosen, mut flows: Flows, beside: &crat
         None => b.headers(heads.left, heads.right).verbs(heads.out, heads.into),
     };
     b.unit(unit).tint(look.tint).hidden(chosen.hidden.clone()).legend(chosen.legend, look.legend);
+    if pairs.is_empty() && flows.unlinked.is_empty() {
+        match nothing_flows(look, chosen, &labels) {
+            Some(why) => b.none_because(widget_models::flow::NOTHING_FLOWS, &why),
+            None => b.none(widget_models::flow::NOTHING_FLOWS),
+        };
+    }
     if let (Some(top), None) = (chosen.top, drilled) {
         b.top(top);
     }
@@ -318,5 +334,5 @@ pub fn project(look: &FlowLook, chosen: &Chosen, mut flows: Flows, beside: &crat
         let sum = |v: Vec<&Value>| Value::sum(v).unwrap_or_else(|_| Value::NotRecorded(reason("The total is too large to show")));
         b.foot(sum(into), sum(out), flows.format.clone());
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }

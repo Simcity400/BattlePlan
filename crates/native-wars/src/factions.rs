@@ -35,7 +35,7 @@ const MEMBERS_AT: usize = 2;
 const LINKS_AT: usize = 3;
 const FACTIONS_AT: usize = 4;
 const LEXICON_AT: usize = 5;
-const NO_ROW: &str = "Factions holds no row for this faction at this hour, so it is shown by its id";
+const NO_ROW: &str = "This faction's name was not recorded at this hour, so it is shown by number";
 
 pub fn key(faction: u64) -> String {
     format!("faction#{faction}")
@@ -105,10 +105,10 @@ impl Factions {
             Some(token) => match self.lexicon.spelling(tokens, token) {
                 Ok(Some(spelling)) => match self.definitions.faction_template(spelling, &mut self.lexicon, tokens) {
                     Ok(Some(name)) => Ok(Some(name)),
-                    Ok(None) => Err(format!("Faction template {spelling} is not in the recording's content, so it is shown by its id")),
+                    Ok(None) => Err(dataset::faction_names::UNDEFINED_WHY.to_owned()),
                     Err(why) => Err(why),
                 },
-                Ok(None) => Err(format!("Faction template token {token} has no recorded spelling, so it is shown by its id")),
+                Ok(None) => Err(dataset::faction_names::UNSPELLED_WHY.to_owned()),
                 Err(why) => Err(why),
             },
         });
@@ -133,21 +133,21 @@ impl Fold for Factions {
         if !factions.quiet() || factions.moved || !tokens.quiet() || tokens.moved {
             self.named.clear();
         }
-        let inputs = [(&members, TableId::FactionMembers), (&links, TableId::CountryLinks), (&factions, TableId::Factions)];
-        if let Some((table, id)) = inputs.iter().find(|(table, _)| !table.complete()) {
-            if !self.refused || inputs.iter().any(|(table, _)| table.moved) {
-                self.refuse(&format!("Faction memberships are not known at this hour: {}", table.refusal(*id)));
+        let inputs = [&members, &links, &factions];
+        if let Some(table) = inputs.iter().find(|table| !table.complete()) {
+            if !self.refused || inputs.iter().any(|table| table.moved) {
+                self.refuse(&table.refused("Faction memberships are"));
             }
             return;
         }
-        if let Some(why) = held.holding().refused() {
-            let why = format!("Faction memberships are not known at this hour: {why}");
+        if held.holding().refused().is_some() {
+            let why = "Faction memberships are not known at this hour".to_owned();
             if self.shown.missing() != Some(why.as_str()) {
                 self.refuse(&why);
             }
             return;
         }
-        let quiet = inputs.iter().all(|(table, _)| table.quiet() && !table.moved) && tokens.quiet() && !tokens.moved && !held.whole() && !held.renamed() && held.changed().is_empty();
+        let quiet = inputs.iter().all(|table| table.quiet() && !table.moved) && tokens.quiet() && !tokens.moved && !held.whole() && !held.renamed() && held.changed().is_empty();
         if quiet && !self.refused {
             return;
         }
@@ -246,13 +246,13 @@ pub fn of_country<'s>(members: &'s State, tag: &str) -> Result<Option<Membership
     let t = &members.table;
     let Some(row) = dataset::rows::holder(t, tag)? else {
         return match &members.population.refused {
-            Some(why) => Err(format!("Whether {tag} is in a faction is not known at this hour: {}", why.as_str())),
+            Some(_) => Err("Whether this country is in a faction is not known at this hour".to_owned()),
             None => Ok(None),
         };
     };
     let cell = |key: &str| t.column(key).map(|c| t.cell(row, c));
     let Some(Cell::Text(TextValue::Known(faction))) = cell(FACTION.key) else {
-        return Err("The faction members dataset holds no faction for this country".to_owned());
+        return Err("This country's faction was not recorded".to_owned());
     };
     let name = match cell(FACTION_NAME.key) {
         Some(Cell::Text(name)) => name.clone(),

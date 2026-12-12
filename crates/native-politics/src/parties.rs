@@ -38,16 +38,16 @@ pub fn party_part(definitions: &Definitions, token: &str) -> u32 {
     }
 }
 
-pub const ABSENT: &str = "PoliticalParties holds no row for this country and party at this hour";
+pub const ABSENT: &str = "This party was not recorded for this country at this hour";
 const POPULARITY_NOT_RECORDED: &str = "Party popularity was not recorded at this hour";
-const TOKEN_NOT_RECORDED: &str = "Political party token was not recorded at this hour";
-const TOKEN_INVALID_UTF8: &str = "Political party token is not valid UTF-8";
+const TOKEN_NOT_RECORDED: &str = "This party's name was not recorded at this hour";
+const TOKEN_INVALID_UTF8: &str = "This party's name could not be read from the recording";
 
 pub const TOKEN: ColumnSpec = ColumnSpec::new("token", CellKind::Text, "The recorded ideology group token").label("Token");
 
 pub static PARTIES: Descriptor = Descriptor {
     name: "politics.parties",
-    version: 1,
+    version: 2,
     title: "Political party popularity by country and ideology",
     shape: Shape::Table,
     key: "Table rows are keyed by #<part> (one row per active ideology group token with its localised name and recorded ideology colour from the recording's content); the series is keyed by (slot << 32) | part where slot is the holder slot and part is 1 + the ideology's authored order when defined, or a high-bit hash fallback for uncatalogued tokens (0 for unnamed/invalid tokens)",
@@ -170,9 +170,9 @@ impl Parties {
                         }
                         std::collections::btree_map::Entry::Occupied(mut slot_entry) => {
                             if slot_entry.get().1.as_deref() == Some(token.as_str()) {
-                                slot_entry.get_mut().0 = Reading::Missing(Arc::from(format!("Duplicate political party token {token} at this hour")));
+                                slot_entry.get_mut().0 = Reading::Missing(Arc::from("This party is listed twice at this hour".to_owned()));
                             } else {
-                                slot_entry.insert((Reading::Missing(Arc::from(format!("Two political party tokens collide on part id {part}"))), None));
+                                slot_entry.insert((Reading::Missing(Arc::from("Two parties could not be told apart at this hour".to_owned())), None));
                             }
                         }
                     }
@@ -241,8 +241,8 @@ impl Parties {
                 ),
                 Ok(None) | Err(_) => (self.names.text(only), Cell::Empty, token_cell(only)),
             },
-            many => (
-                TextValue::NotRecorded(reason(&format!("Political party tokens ({}) collide on part id {part}", many.join(", ")))),
+            _ => (
+                TextValue::NotRecorded(reason("Two parties could not be told apart at this hour")),
                 Cell::Empty,
                 Cell::Empty,
             ),
@@ -298,7 +298,7 @@ impl Fold for Parties {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!table.complete()).then(|| table.refusal(TableId::PoliticalParties)));
+            .or_else(|| (!table.complete()).then(|| table.refusal()));
         if let Some(why) = why {
             self.series.dark(Dark::Blind(Arc::from(why.as_str())));
             self.emitted_slot_parts.clear();

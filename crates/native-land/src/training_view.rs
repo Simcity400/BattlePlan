@@ -11,7 +11,7 @@ use crate::equipment_view::fraction;
 use crate::training::TRAINING_QUEUE;
 
 const CHOOSE: &str = "Choose a country to see its training queue.";
-const MISSING: &str = "The dataset holds no training queue";
+const MISSING: &str = "The training queue was not recorded";
 const PARALLEL: &str = "Parallel divisions in training";
 const WAVES: &str = "Serial waves remaining";
 const CONTINUOUS: &str = "Continuous";
@@ -23,10 +23,10 @@ const YES: &str = "Yes";
 pub const EQUIPMENT: &str = "Equipment";
 pub const NEEDED: &str = "needed";
 
-pub fn queue(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    let tag = chosen::tag(options, CHOOSE)?;
+pub fn queue(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = chosen::tag(options)?;
     let t = &state.table;
-    let c: Vec<usize> = ["country", "parent", "name", "counter", "divisions", "training", "equipment", "manpower", "needed", "priority", "ordinal", "waves", "closed", "exile", "location", "held", "need"].iter().map(|key| t.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<_, _>>()?;
+    let c: Vec<usize> = ["country", "parent", "name", "counter", "divisions", "training", "equipment", "manpower", "needed", "priority", "ordinal", "waves", "closed", "exile", "location", "held", "need"].iter().map(|key| t.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<_, _>>().map_err(views::not_recorded)?;
     let chosen_rows = chosen::rows(t, c[0], tag)?;
     let parent_of = |row: usize| chosen::text(t, row, c[1]).text().map(|p| p.as_str().to_owned());
     let place = |row: usize| (chosen::number(t, row, c[10]).is_none(), chosen::number(t, row, c[10]), t.rows()[row].key.as_str().to_owned());
@@ -48,11 +48,13 @@ pub fn queue(options: &Options, state: &State, population: &Population, hour: i3
     let priority = b.text("priority", "Priority").hidden().id();
     b.sort(training, Direction::Descending);
     b.density(widget_models::table::Density::Comfortable);
-    if let Some(why) = chosen::withheld(population, "training order") {
-        b.warn(&why);
+    let withheld = chosen::withheld(population, "training order");
+    if let Some(why) = &withheld {
+        b.warn(why);
     }
     if rows.is_empty() {
-        b.empty("No Divisions In Training", None);
+        let why = views::series::Labels::of(beside).tag_name(tag).filter(|_| withheld.is_none()).map(|name| format!("{name} trains no division at this hour"));
+        b.empty("No Divisions In Training", why.as_deref());
     }
     let mut first = true;
     let progress_bar = |value: Value| match &value {
@@ -93,7 +95,7 @@ pub fn queue(options: &Options, state: &State, population: &Population, hour: i3
         }
         r.country(tag);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 fn order_tips(t: &Table, row: usize, c: &[usize], priority: &TextValue) -> Vec<TipLine> {
@@ -144,8 +146,8 @@ fn division_tips(t: &Table, needs: &[usize], c: &[usize], fill: &Value) -> Vec<T
     tips
 }
 
-fn program(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    queue(options, state, population, hour)
+fn program(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    queue(options, state, population, beside, hour)
 }
 
 pub static TABLE: View = View {
@@ -155,7 +157,7 @@ pub static TABLE: View = View {
     group: "Army",
     label: "Table",
     family: Family::Table,
-    reads: &[Read { dataset: &TRAINING_QUEUE, params: &[] }],
+    reads: &[Read { dataset: &TRAINING_QUEUE, params: &[] }, views::series::HOLDERS],
     options: &[COUNTRY],
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
     program: Program::Stamped(views::Stamped::Table(program)),

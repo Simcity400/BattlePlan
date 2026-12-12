@@ -85,18 +85,18 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(WarGoals::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
-pub const UNPLACED: &str = "Some war goals are not shown because no slot holds their owning country at this hour";
-pub const TARGET_UNHELD: &str = "No slot holds the target country at this hour";
+pub const UNPLACED: &str = "Some war goals are not shown because their country is not known at this hour";
+pub const TARGET_UNHELD: &str = "The target country is not known at this hour";
 pub const KIND_NOT_RECORDED: &str = "The war goal's kind was not recorded at this hour";
-pub const KIND_UNSPELLED: &str = "The recording holds no spelling for this war goal's kind";
-pub const ACTOR_UNHELD: &str = "The war goal's localised name takes its actor's name, and no slot holds the actor at this hour, so its kind is shown by its key";
-pub const TARGET_UNNAMED: &str = "The war goal's localised name takes its target's name, and no slot holds the target at this hour, so its kind is shown by its key";
+pub const KIND_UNSPELLED: &str = "This war goal's kind was not recorded";
+pub const ACTOR_UNHELD: &str = "This war goal's name needs its owner's name, which is not known at this hour, so its game name is shown";
+pub const TARGET_UNNAMED: &str = "This war goal's name needs its target's name, which is not known at this hour, so its game name is shown";
 pub const TARGETS_INCOMPLETE: &str = "The war goal's target list is incomplete at this hour";
 pub const NO_EXPIRY: &str = "The war goal's expiry was not recorded";
 pub const NEVER_EXPIRES: &str = "Never expires: the game expires only a war goal with an expiry date, and this one has none";
 pub const NO_COMPLETION: &str = "The game holds neither an end date nor a daily cost for this justification, so it sets no completion";
 pub const POWER_NOT_RECORDED: &str = "The country's political power is not recorded at this hour";
-pub const ROW_NOT_RECORDED: &str = "This war goal's row is not fully recorded at this hour";
+pub const ROW_NOT_RECORDED: &str = "This war goal was not recorded in full at this hour";
 
 pub fn table_columns() -> Vec<Column> {
     WAR_GOALS
@@ -274,7 +274,7 @@ impl Hourly<'_> {
 
     fn kind(&self, fields: &Fields, token: Option<i64>, actor: u32, target: u32) -> TextValue {
         if !self.tokens.complete() {
-            return TextValue::NotRecorded(reason(&format!("The war goal's kind is not known at this hour: {}", self.tokens.refusal(TableId::LexicalTokens))));
+            return TextValue::NotRecorded(reason(&self.tokens.refused("The war goal's kind is")));
         }
         let Some(token) = token.and_then(|token| u32::try_from(token).ok()) else { return TextValue::NotRecorded(reason(KIND_NOT_RECORDED)) };
         let Some(literal) = self.tokens.find(u128::from(token)).and_then(|at| self.tokens.text(fields.literal, at)).and_then(|literal| std::str::from_utf8(literal).ok()).filter(|literal| !literal.is_empty()) else {
@@ -312,7 +312,7 @@ impl Hourly<'_> {
 
     fn power(&self, fields: &Fields, country: u32) -> Result<Option<i64>, String> {
         if !self.countries.complete() {
-            return Err(self.countries.refusal(TableId::Countries));
+            return Err(self.countries.refusal());
         }
         Ok(self.countries.find(u128::from(country)).and_then(|at| self.countries.number(fields.power, at)))
     }
@@ -384,7 +384,7 @@ impl WarGoals {
 
     fn wars(&self, rows: &In<'_>, holders: &Holders) -> Result<HashSet<(u32, u32, u32)>, String> {
         if !rows.complete() {
-            return Err(format!("Whether the two countries are at war is not known at this hour: {}", rows.refusal(TableId::WarOwnedRelations)));
+            return Err(rows.refused("Whether the two countries are at war is"));
         }
         let [first, second, retired] = self.fields.war;
         let slot = |raw: Option<i64>| id(raw).and_then(|id| holders.holding().slots_of_id(id).find(|&slot| holders.country(slot).is_some()));
@@ -422,10 +422,10 @@ impl Fold for WarGoals {
             self.refuse(why.to_owned());
             return;
         }
-        for (i, table) in [(GOALS, TableId::CountryWargoals), (JUSTIFICATIONS, TableId::WargoalJustifications), (TARGETS, TableId::WargoalTargets)] {
+        for i in [GOALS, JUSTIFICATIONS, TARGETS] {
             let rows = &inputs[i - GOALS];
             if !rows.complete() {
-                self.refuse(format!("War goals are not known at this hour: {}", rows.refusal(table)));
+                self.refuse(rows.refused("War goals are"));
                 return;
             }
         }
@@ -498,9 +498,9 @@ impl Fold for WarGoals {
             let (target, art) = hourly.target(row.recipient);
             let paused = match hourly.power(&fields, justification.country) {
                 Ok(power) => count(justification_paused(row.pay_upfront != 0, row.daily_cost_raw, power).map(i64::from), Some(POWER_NOT_RECORDED), None),
-                Err(why) => match justification_paused(row.pay_upfront != 0, row.daily_cost_raw, None) {
+                Err(_) => match justification_paused(row.pay_upfront != 0, row.daily_cost_raw, None) {
                     Some(answer) => flag(answer),
-                    None => Cell::Value(Value::NotRecorded(reason(&format!("{POWER_NOT_RECORDED}: {why}")))),
+                    None => Cell::Value(Value::NotRecorded(reason(POWER_NOT_RECORDED))),
                 },
             };
             let cells = vec![
@@ -678,7 +678,7 @@ pub(crate) mod tests {
         assert_eq!(shown(first, "KQA#0/goal/0", NAME).as_deref(), Some("Claim Land"));
         assert!(matches!(cell(first, "KQA#0/goal/0", TARGET_ART), Cell::Art(_)), "a held target has its flag");
         assert_eq!(shown(first, "KQA#0/goal/0", PLACE).as_deref(), Some("Upper Varn · Lowfen · State 13"), "a state by its custom name, else by its name in the recording's content, else by its id");
-        assert_eq!(why(first, "KQA#0/goal/0", PLACE), "State 13 is absent from the recording's content definitions", "a state the content does not name is partial");
+        assert_eq!(why(first, "KQA#0/goal/0", PLACE), "This state is not in the recording's game content", "a state the content does not name is partial");
         assert_eq!(number(first, "KQA#0/goal/0", EXPIRES), Some(i128::from(EXPIRY)));
         assert_eq!(number(first, "KQA#0/goal/0", AVAILABLE), Some(1), "a goal listed as unused is available");
         assert_eq!(number(first, "KQA#0/goal/0", AT_WAR), Some(0));
@@ -700,10 +700,10 @@ pub(crate) mod tests {
 
         assert_eq!(number(&states[1], "KQB#1/justify/0", PAUSED), Some(0));
         assert_eq!(number(&states[1], "KQB#1/justify/0", COMPLETION), Some(1 + 40 * 24), "a completion without a recorded end follows the hour");
-        assert!(states[2].missing.as_deref().is_some_and(|m| m.starts_with("War goals are not known at this hour")), "got {:?}", states[2].missing);
+        assert!(states[2].missing.as_deref().is_some_and(|m| m.starts_with("War goals are")), "got {:?}", states[2].missing);
         assert_eq!(states[3].missing, None);
         assert_eq!(number(&states[3], "KQA#0/goal/1", AT_WAR), Some(1));
-        assert!(why(&states[4], "KQA#0/goal/1", AT_WAR).starts_with("Whether the two countries are at war is not known"), "war relations not recorded");
+        assert!(why(&states[4], "KQA#0/goal/1", AT_WAR).starts_with("Whether the two countries are at war is"), "war relations not recorded");
         assert!(states[5].missing.is_some(), "a gap hour is refused");
         assert_eq!(states[6].missing, None);
         assert_eq!(why(&states[6], "KQA#0/goal/1", TARGET), TARGET_UNHELD);

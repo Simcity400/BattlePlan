@@ -509,7 +509,7 @@ fn owner_of(state: &State, parts: &Parts) -> String {
     parts.whole_row.and_then(|r| state.table.rows().get(r)).map(|r| r.key.as_str().to_owned()).unwrap_or_default()
 }
 
-pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     let scope = options.choice(SCOPE.name);
     let count = options.toggle_or(COUNT_CONVERSIONS.name, true);
     let keep = |g: Group| count || !matches!(g, Group::Converted | Group::Refit);
@@ -523,7 +523,7 @@ pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>
     if scope == "all" {
         match beside.of(&SPENDING) {
             Some(Side::Read(s)) => {
-                let air = breakdown::read(&FACTORY, options, s).unwrap_or_else(|why| Parts::unrecorded(first.format.clone(), &why));
+                let air = breakdown::read(&FACTORY, options, s).unwrap_or_else(|why| Parts::unrecorded(first.format.clone(), &why.to_string()));
                 let air_owner = owner_of(s, &air);
                 regroup(&air, &Source::of(s, &air_owner, false), &keep, Group::Converted, &mut open, &mut cats);
                 whole = if whole.measured().is_some() { air.whole.clone() } else { whole };
@@ -543,7 +543,7 @@ pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>
     breakdown::build(&FACTORY, &Setup { form, basis: &basis, hierarchy: scope }, options, out, hour)
 }
 
-pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     let count = options.toggle_or(COUNT_REFITS.name, true);
     let keep = |g: Group| count || g != Group::Refit;
     let built = breakdown::read(&DOCKYARD, options, state)?;
@@ -659,19 +659,19 @@ fn text_cell(t: &widget_data::model::Table, row: usize, column: Option<usize>) -
     }
 }
 
-fn civilian_parts(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<(Parts, String), String> {
+fn civilian_parts(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<(Parts, String), views::Blocked> {
     use dataset::parts::{NAME, PAINT, PARENT, PART};
     let t = &state.table;
-    let tag = options.country(COUNTRY.name).ok_or(BUILDING_CHOOSE)?;
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let slot = match views::series::Labels::of(beside).slots(tag).as_slice() {
         [slot] => *slot,
-        [] => return Err(format!("No country holds {tag} at this hour")),
-        many => return Err(format!("{tag} is held by {} countries at this hour; choose one of them", many.len())),
+        [] => return Err(views::common::country_absent()),
+        _ => return Err(views::common::shared_tag()),
     };
     let (to, part, parent, name, paint) = (t.column(views::pairs::TO), t.column(PART.key), t.column(PARENT.key), t.column(NAME.key), t.column(PAINT.key));
     let rows: Vec<usize> = (0..t.len()).filter(|&i| to.and_then(|c| t.cell(i, c).value()).and_then(Value::measured).is_some_and(|v| v.trunc() == i128::from(slot))).collect();
     if rows.is_empty() {
-        return Err(format!("The recording holds no civilian factory use for {tag} at this hour"));
+        return Err(views::not_recorded(format!("The recording holds no civilian factory use for {tag} at this hour")));
     }
     let held = format!("{tag}#{slot}");
     let who = |row: usize| {
@@ -720,7 +720,7 @@ fn construction_ic(options: &Options, beside: &Beside<'_>) -> Detail {
                     work.children.iter().map(move |ty| vec![DetailCell::Text(ty.who.name.clone()), DetailCell::Text(work_name.clone()), DetailCell::Figure(ty.value.clone())])
                 })
                 .collect(),
-            Err(why) => vec![vec![DetailCell::Text(TextValue::NotRecorded(reason(&why)))]],
+            Err(why) => vec![vec![DetailCell::Text(TextValue::NotRecorded(reason(&why.to_string())))]],
         },
         Some(views::Side::Without(why)) => vec![vec![DetailCell::Text(TextValue::NotRecorded(reason(why)))]],
         None => vec![vec![DetailCell::Text(TextValue::NotRecorded(reason("This view reads no construction spending at this hour")))]],
@@ -728,7 +728,7 @@ fn construction_ic(options: &Options, beside: &Beside<'_>) -> Detail {
     Detail::Table(DetailTable { title: CONSTRUCTION_IC_TITLE.into(), columns: vec![head("Building", false, None), head("Work", false, None), head("Used", true, Some("IC"))], rows, note: None, roomy: true })
 }
 
-pub fn building(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+pub fn building(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     let (mut parts, owner) = civilian_parts(options, state, beside, hour)?;
     let mut listed = projects(beside, &owner, hour);
     if let Ok(listed) = &mut listed {
@@ -761,13 +761,13 @@ pub fn building(form: Form, options: &Options, state: &State, beside: &Beside<'_
 
 macro_rules! forms {
     ($parts:ident, $ring:ident, $mosaic:ident, $call:expr) => {
-        fn $parts(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+        fn $parts(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
             $call(Form::Parts, options, state, beside, hour)
         }
-        fn $ring(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+        fn $ring(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
             $call(Form::Ring, options, state, beside, hour)
         }
-        fn $mosaic(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+        fn $mosaic(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
             $call(Form::Mosaic, options, state, beside, hour)
         }
     };

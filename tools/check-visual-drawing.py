@@ -1,8 +1,6 @@
 """Keep new desktop drawing in the editable dev-app packages (ADR 1416)."""
 
 import argparse
-from collections import Counter
-import json
 from pathlib import Path
 import re
 import shutil
@@ -10,11 +8,30 @@ import subprocess
 import sys
 
 from check_support import blank_keep_newlines, mask_rust
-from dev_visual import production_source, separate_crates, visual_crates
+from dev_visual import production_source, separate_crates, visual_crates, workspace_graph
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BASELINE = "tools/visual-drawing-ratchet.json"
+PRIMITIVES = {
+    "scene-style": "the tokens and family styles every mark is drawn from",
+    "scene-marks": "the marks and the scene builder every leaf emits",
+    "scene-text": "the text shaping and measuring every text mark uses",
+    "scene-render": "the renderer that rasterises a scene's marks",
+    "scene-controls": "the controls kit's faces, metrics, timings and steps, without egui (ADR 1423)",
+    "chrome-controls": "the controls kit's egui painters, egui style, focus ring and accessible roles (ADR 1423)",
+    "widget-core": "the widget frame, panel, states, flags, icons, drawing context and paints every family draws with",
+}
+FOUNDATIONS = {
+    "widget-data": "the values, formats and models a mark shows; it draws nothing and reads no dataset",
+    "game-base": "the game's calendar and plain value types",
+    "unheld": "the held-option type widget values carry",
+    "replay-spool": "the encoding game-base's value types derive; it opens no recording",
+    "replay-spool-derive": "the derive macro of that encoding",
+}
+SCREENS = ("SETTINGS", "CAMPAIGN_MAP", "ANALYTICS", "CAMPAIGNS", "COUNTRIES", "LIBRARY")
+SCREEN_SOURCE = "crates/app-ui/src/chrome.rs"
+DESIGN_COPY = {"crates/scene-style/src/generated.rs": "design.py's copy of the design sources, whose notes say where each role is drawn"}
+STRING = re.compile(r'"[ \n]*"')
 MARK = (r"(?:rect|gradient|radial|text|art(?:_lifted)?|line|dashed|area|tiled_area|band|sector|"
         r"turning_arc|arc|image|hatch|shadow|glass|group)")
 SIGNALS = {
@@ -98,28 +115,68 @@ def candidates(root):
             and compact.search("".join((root / path).read_text(encoding="utf-8").split()))]
 
 
-def check(root, paths, visual, baseline, separate=frozenset()):
+def screens(root):
+    source = (root / SCREEN_SOURCE).read_text(encoding="utf-8") if (root / SCREEN_SOURCE).is_file() else ""
+    titles = {}
+    for name in SCREENS:
+        found = re.search(rf"\bpub const {name}: &str = \"([^\"]+)\";", source)
+        if not found:
+            raise SystemExit(f"{SCREEN_SOURCE}: name the screen title {name}, which {Path(__file__).name} reads")
+        titles[name] = found[1]
+    return titles
+
+
+def strings(text):
+    code = mask(mask_rust(text), test_items(mask_rust(text)))
+    for match in STRING.finditer(code):
+        yield code.count("\n", 0, match.start()) + 1, text[match.start() + 1:match.end() - 1]
+
+
+def primitive_problems(root, graph, visual, separate, titles, primitives=PRIMITIVES, foundations=FOUNDATIONS):
+    problems = []
+    allowed = set(primitives) | set(foundations)
+    for name in sorted(set(primitives) | set(foundations)):
+        if name not in graph:
+            problems.append(f"{name}: named in {Path(__file__).name} but no workspace crate has that name")
+    for name in sorted(primitives):
+        if name in visual or name in separate:
+            problems.append(f"{name}: a drawing primitive is not also a registered visual leaf or a separate binary")
+        if name not in graph:
+            continue
+        pending, seen = [(name, [name])], {name}
+        while pending:
+            crate, path = pending.pop()
+            for dependency in sorted(graph[crate]):
+                if dependency in seen:
+                    continue
+                seen.add(dependency)
+                if dependency not in allowed:
+                    problems.append(f"{' -> '.join(path + [dependency])}: a drawing primitive depends only on primitives and foundations, "
+                                    f"so it holds no view logic and reads no dataset; move what needs {dependency} out of {name}")
+                    continue
+                pending.append((dependency, path + [dependency]))
+        folder = root / "crates" / name
+        for source in sorted(folder.rglob("*.rs")) if folder.is_dir() else ():
+            relative = source.relative_to(root)
+            if not production_source(relative) or relative.as_posix() in DESIGN_COPY:
+                continue
+            for line, literal in strings(source.read_text(encoding="utf-8")):
+                for title in titles.values():
+                    if re.search(rf"(?<!\w){re.escape(title)}(?!\w)", literal):
+                        problems.append(f"{relative.as_posix()}:{line}: names the screen {title!r}; a drawing primitive names no product screen")
+    return problems
+
+
+def check(root, paths, visual, separate=frozenset(), primitives=frozenset()):
     problems = []
     for path in sorted(paths):
         if len(path.parts) < 3 or path.parts[0] != "crates" or not production_source(path):
             continue
-        name = path.as_posix()
-        if path.parts[1] in visual or path.parts[1] in separate:
-            if name in baseline:
-                kind = "registered visual crate" if path.parts[1] in visual else "separate binary"
-                problems.append(f"{name}: {kind}; remove the obsolete entry from {BASELINE}")
+        if path.parts[1] in visual or path.parts[1] in separate or path.parts[1] in primitives:
             continue
         text = (root / path).read_text(encoding="utf-8") if (root / path).is_file() else ""
-        found = sites(text) if SITE.search(text) else []
-        counts = Counter()
-        for kind, line, signal in found:
-            operation = "".join(signal.split())
-            counts[operation] += 1
-            if counts[operation] > baseline.get(name, {}).get(operation, 0):
-                problems.append(f"{name}:{line}: {kind} drawing {' '.join(signal.split())!r}; move the drawing to a registered visual leaf")
-        for operation, allowed in baseline.get(name, {}).items():
-            if counts[operation] < allowed:
-                problems.append(f"{name}: {counts[operation]} {operation!r} sites remain; lower {BASELINE} from {allowed}")
+        for kind, line, signal in sites(text) if SITE.search(text) else []:
+            problems.append(f"{path.as_posix()}:{line}: {kind} drawing {' '.join(signal.split())!r}; move the drawing to a registered visual leaf")
     return problems
 
 
@@ -128,13 +185,14 @@ def main():
     parser.add_argument("files", nargs="*", type=Path, help="repository source paths (default: the whole workspace)")
     args = parser.parse_args()
     visual = visual_crates(ROOT)
-    baseline = json.loads((ROOT / BASELINE).read_text(encoding="utf-8"))
-    paths = set(args.files) if args.files else set(candidates(ROOT)) | {Path(name) for name in baseline}
+    paths = set(args.files) if args.files else set(candidates(ROOT))
     separate = separate_crates(ROOT)
-    errors = check(ROOT, paths, visual, baseline, separate)
+    graph, _ = workspace_graph(ROOT)
+    errors = primitive_problems(ROOT, graph, visual, separate, screens(ROOT))
+    errors += check(ROOT, paths, visual, separate, set(PRIMITIVES))
     if errors:
         sys.exit("\n".join(errors))
-    print(f"PASS: desktop drawing stays within the {len(visual)} registered visual crates and the recorded sites.")
+    print(f"PASS: desktop drawing stays within the {len(visual)} registered visual crates, the {len(PRIMITIVES)} drawing primitives and the separate binaries.")
 
 
 if __name__ == "__main__":

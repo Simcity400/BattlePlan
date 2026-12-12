@@ -175,7 +175,7 @@ impl Fold {
     fn mark_cells_of(&mut self, id: u32) {
         let content = Arc::clone(&self.content);
         for &cell in content.cells.province_cells(id) {
-            if !content.on_boundary[cell] && self.cell_dirty.mark(cell as u32, self.frame) {
+            if !content.on_boundary[cell as usize] && self.cell_dirty.mark(cell, self.frame) {
                 self.marked[1] += 1;
             }
         }

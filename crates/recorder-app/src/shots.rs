@@ -142,22 +142,13 @@ fn shoot(gpu: &mut Gpu, kit: &Kit, scene: &Scene, path: &Path) {
     ctx.set_fonts(kit::fonts());
     ctx.set_global_style(kit.style());
     ctx.enable_accesskit();
-    let width = panel::WIDTH as f32;
+    let width = panel::width(kit.type_factor) as f32;
     let mut pictures = Pictures::default();
     let mut height = if matches!(scene, Scene::Panel(..)) { panel::OPENING_HEIGHT as f32 } else { 40.0 };
     let frame = |ctx: &egui::Context, height: f32, pictures: &mut Pictures, events: Vec<egui::Event>| {
         let mut used = height;
         let output = ctx.run_ui(input(width, height, events), |ui| match scene {
-            Scene::Panel(model, _) => {
-                let frame = kit.panel();
-                let response = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    view::draw(ui, kit, model, NOW, pictures);
-                    ui.min_rect().height()
-                });
-                kit.rim(&ui.ctx().layer_painter(response.response.layer_id), response.response.rect);
-                used = (response.inner + frame.total_margin().sum().y).ceil();
-            }
+            Scene::Panel(model, _) => used = view::panel(ui, kit, model, NOW, pictures).1,
             Scene::Tooltip(text) => {
                 let frame = egui::Frame::new().fill(kit.ink(kit.c.overlay_plate)).stroke(egui::Stroke::new(1.0, kit.ink(kit.c.overlay_edge))).inner_margin(8_i8);
                 let response = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
@@ -346,7 +337,12 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     let mut failed = model(recording());
     failed.act(Act::ToggleAsk, 1);
     failed.reply(Reply::Prompt { result: Err(os(32, r"spool retained at C:\Recordings\sessions\7")), retry: Retry::Stop { discard: false, session_key: 3 } });
+    let mut retrying = model(recording());
+    retrying.act(Act::ToggleAsk, 1);
+    retrying.reply(Reply::Prompt { result: Err(os(32, r"spool retained at C:\Recordings\sessions\7")), retry: Retry::Stop { discard: false, session_key: 3 } });
+    retrying.act(Act::Retry(Retry::Stop { discard: false, session_key: 3 }), 1);
     scenes.push(("13-save-failed", panel_of(failed)));
+    scenes.push(("13a-save-retrying", panel_of(retrying)));
     scenes.push(("14-popup-hours-not-recorded", with_problem(recording(), words::dropped_hours(2, 2, "queue full at hour 59001232"))));
     scenes.push(("15-popup-stopped-early", with_problem(Snapshot { phase: Phase::Unsaved, spool_bytes: Some(1069 * MB), ..recording() }, words::stopped_early("collector detached: the game closed its pipe"))));
     scenes.push(("16-popup-folder-unwritable", with_problem(recording(), words::trouble(Trouble::NotStarted, r"Recordings folder D:\BattlePlan Recordings: Access is denied. (os error 5)"))));
@@ -406,6 +402,26 @@ fn scenes() -> Vec<(&'static str, Scene)> {
         settings.update = Some(state);
         scenes.push((name, panel_of(settings)));
     }
+    let long = |state: UpdateState| UpdateState { current_version: "0.1.412-nightly.20261210+7f3c2a1", available_version: state.available_version.as_ref().map(|_| "0.1.418-nightly.20261214+c41d9e0".to_owned()), downloaded_version: state.downloaded_version.as_ref().map(|_| "0.1.418-nightly.20261214+c41d9e0".to_owned()), ..state };
+    for (name, state) in [
+        ("36a-settings-unread", None),
+        ("36b-settings-checking", Some(update(Status::Checking, None, None))),
+        ("36c-settings-downloading-0", Some(UpdateState { download_percent: Some(0.0), ..update(Status::Downloading, Some("0.1.418"), None) })),
+        ("36d-settings-downloading-100", Some(UpdateState { download_percent: Some(100.0), ..update(Status::Downloading, Some("0.1.418"), None) })),
+        ("36e-settings-blocked", Some(UpdateState { install_blocked: Some("BattlePlan Recorder is recording. Stop the recording, then restart.".into()), ..update(Status::Available, Some("0.1.418"), Some("0.1.418")) })),
+        ("36f-settings-download-failed", Some(UpdateState { status: Status::Error, error_context: Some(app_update::Action::Download), message: Some("Update 0.1.418 couldn’t be downloaded: the connection was reset.".into()), ..update(Status::Available, Some("0.1.418"), None) })),
+        ("36g-settings-updates-off", Some(UpdateState { enabled: false, ..update(Status::UpToDate, None, None) })),
+        ("36h-settings-long-up-to-date", Some(long(update(Status::UpToDate, None, None)))),
+        ("36i-settings-long-available", Some(long(update(Status::Available, Some("x"), None)))),
+        ("36j-settings-long-downloading", Some(long(update(Status::Downloading, Some("x"), None)))),
+        ("36k-settings-long-switch", Some(UpdateState { downgrade: true, ..long(update(Status::Available, Some("x"), Some("x"))) })),
+        ("36l-settings-long-blocked", Some(UpdateState { install_blocked: Some("BattlePlan Recorder is recording. Stop the recording, then restart.".into()), ..long(update(Status::Available, Some("x"), Some("x"))) })),
+    ] {
+        let mut settings = model(recording());
+        settings.view = View::Settings;
+        settings.update = state;
+        scenes.push((name, panel_of(settings)));
+    }
     let mut check_failed = model(recording());
     check_failed.view = View::Settings;
     check_failed.update = Some(UpdateState { status: Status::Error, error_context: Some(app_update::Action::Check), message: Some("error sending request for url (https://example.invalid/feed.json): connection refused (os error 10061)".into()), ..update(Status::UpToDate, None, None) });
@@ -420,6 +436,7 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     scenes.push(("41-long-temporary-name-error", with_problem(long_temporary, words::dropped_hours(2, 2, "queue full at hour 59001232"))));
     scenes.push(("42-not-recording-long-name", panel_of(model(Snapshot { phase: Phase::NotRecording, ..long.clone() }))));
     scenes.push(("43-saved-long-name", panel_of(model(Snapshot { phase: Phase::Saved, ..long.clone() }))));
+    scenes.push(("44-not-recording-late-date", panel_of(model(Snapshot { phase: Phase::NotRecording, hour: Some(hour(1943, 9, 28) + 23), ..long.clone() }))));
     scenes.push(("tooltip-recording", Scene::Tooltip(tray::tooltip(&long))));
     scenes.push(("tooltip-question", Scene::Tooltip(tray::tooltip(&Snapshot { prompt: Some(Prompt { id: 1, quitting: true, discarding: false, session_key: 3 }), ..recording() }))));
     scenes.push(("tooltip-error", Scene::Tooltip(tray::tooltip(&Snapshot { problem: Some(words::dropped_hours(2, 2, "")), ..recording() }))));
@@ -451,12 +468,15 @@ fn icons(folder: &Path) {
 fn panel_shots() {
     let out = std::env::var_os("BATTLEPLAN_RECORDER_SHOTS").expect("set BATTLEPLAN_RECORDER_SHOTS to a scratch folder");
     let mut gpu = Gpu::new();
+    let largest = app_state::settings::Typography { size: app_state::settings::TEXT_SIZE.end().round() as u8, ..app_state::settings::Typography::default() };
     for (mode, name) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
-        let kit = Kit::new(&kit::theme(&app_state::settings::Settings::default(), mode), false);
-        let folder = Path::new(&out).join(name);
-        std::fs::create_dir_all(&folder).expect("the shot folder");
-        for (scene, built) in scenes() {
-            shoot(&mut gpu, &kit, &built, &folder.join(format!("{scene}.png")));
+        for (typography, suffix) in [(app_state::settings::Typography::default(), ""), (largest, "-largest-text")] {
+            let kit = Kit::new(&kit::theme(&app_state::settings::Settings::default(), mode), false, typography.factor());
+            let folder = Path::new(&out).join(format!("{name}{suffix}"));
+            std::fs::create_dir_all(&folder).expect("the shot folder");
+            for (scene, built) in scenes() {
+                shoot(&mut gpu, &kit, &built, &folder.join(format!("{scene}.png")));
+            }
         }
     }
     let folder = Path::new(&out).join("icons");

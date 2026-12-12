@@ -12,7 +12,7 @@ use crate::faction_strength::{COUNT_PARAM, FACTORIES, FACTION_STRENGTH, MEASURE_
 use crate::factions::FACTION_NAMES;
 
 const NO_FACTIONS: &str = "This view reads faction names (wars.faction-names), and it was not read";
-const NO_VALUE: &str = "The dataset holds no value for this faction at this hour";
+const NO_VALUE: &str = "Not recorded for this faction at this hour";
 pub const AREA_NOTE: &str = "Map area exaggerates territory near the poles.";
 
 pub const MEASURE: OptionSpec = OptionSpec {
@@ -69,13 +69,13 @@ fn faction_labels(beside: &Beside<'_>) -> Labels {
     }
 }
 
-fn race(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn race(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
     let table = &state.table;
-    let key_col = table.column(KEY).ok_or("wars.faction-strength holds no series key column")?;
-    let val_col = table.column(FACTORIES.key).ok_or("wars.faction-strength holds no value column")?;
+    let key_col = table.column(KEY).ok_or("wars.faction-strength holds no series key column").map_err(views::not_recorded)?;
+    let val_col = table.column(FACTORIES.key).ok_or("wars.faction-strength holds no value column").map_err(views::not_recorded)?;
     let names = faction_labels(beside);
     let shown = chosen(options);
     let mut b = BarsBuilder::race(hour, shown.label, Format::Integer);
@@ -96,7 +96,7 @@ fn race(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         };
         b.row(&faction_id.to_string(), Who::new(name, paint), value);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static RACE: View = View {
@@ -173,7 +173,7 @@ mod tests {
         assert_eq!(ember_row, 0, "known faction ranks before missing faction");
         assert!(matches!(m85.rows.cell(grey_row, val_col), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(&tag(5))));
 
-        assert!(at_hour(101).unwrap_err().contains("action members"), "blind hour refuses with the table's reason");
+        assert!(at_hour(101).unwrap_err().to_string().ends_with("at this hour"), "blind hour refuses with the table's reason");
         assert_eq!(m10.spec.0.info, None, "no note under a factory count");
 
         let territory = |measure: &str| {

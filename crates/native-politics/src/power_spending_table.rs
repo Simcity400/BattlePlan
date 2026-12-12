@@ -10,10 +10,11 @@ use widget_models::table::{Icon, Kind, TableBuilder, TableModel, Who};
 use crate::power_spending::{GAINED, LAST, LOST_AT_CAP, POWER_SPENDING};
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
-const POLITICAL_READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Fixed("political"))] }];
-const COMMAND_READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Fixed("command"))] }];
+const POLITICAL_READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Fixed("political"))] }, views::series::HOLDERS];
+const COMMAND_READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Fixed("command"))] }, views::series::HOLDERS];
 const NOT_PARTS: &str = "The dataset is not a power spending table";
 const NO_SHARE_WHOLE: &str = "No share where the whole is not known";
+const NOTHING_SPENT: &str = "Nothing was spent, so there is no share to take";
 const SHARE_OF_COUNTED: &str = "A share of the spending counted, not of all spending";
 const CHILD_SHARE: &str = "A share is shown for each category";
 const DATE_NOT_RECORDED: &str = "Date not recorded";
@@ -24,6 +25,7 @@ struct TableSpec {
     show_lost_at_cap: bool,
     choose: &'static str,
     none: &'static str,
+    spent: &'static str,
 }
 
 const POLITICAL_SPEC: TableSpec = TableSpec {
@@ -31,6 +33,7 @@ const POLITICAL_SPEC: TableSpec = TableSpec {
     show_lost_at_cap: false,
     choose: "Choose a country to see its political power spending.",
     none: "The recording holds no political power spending for",
+    spent: "political power",
 };
 
 const COMMAND_SPEC: TableSpec = TableSpec {
@@ -38,6 +41,7 @@ const COMMAND_SPEC: TableSpec = TableSpec {
     show_lost_at_cap: true,
     choose: "Choose a country to see its command power spending.",
     none: "The recording holds no command power spending for",
+    spent: "command power",
 };
 
 fn text<'t>(t: &'t Table, row: usize, column: usize) -> Option<&'t str> {
@@ -100,7 +104,7 @@ fn rescale(f: Fixed, scale: u8) -> Option<i128> {
 fn share_of(part: &Value, whole: &Value) -> Value {
     match whole {
         Value::NotRecorded(why) | Value::NotApplicable(why) | Value::Pending(why) => return Value::NotRecorded(why.clone()),
-        Value::Zero => return Value::NotRecorded(reason(NO_SHARE_WHOLE)),
+        Value::Zero => return Value::NotApplicable(reason(NOTHING_SPENT)),
         Value::Known(_) | Value::Partial { .. } => {}
     }
     let Some(w) = whole.measured().filter(|f| f.units() > 0) else {
@@ -124,9 +128,10 @@ fn share_of(part: &Value, whole: &Value) -> Value {
     };
     let tenths = (pu.saturating_mul(1_000).saturating_add(wu / 2)) / wu;
     let Ok(share) = Fixed::new(tenths, 1) else { return Value::NotRecorded(reason(NO_SHARE_WHOLE)) };
-    match whole.reason().or_else(|| part.reason()) {
-        Some(why) => Value::partial(share, reason(&format!("{SHARE_OF_COUNTED}: {}", why.as_str())), Bound::Partial),
-        None => Value::known(share),
+    if whole.reason().or_else(|| part.reason()).is_some() {
+        Value::partial(share, reason(SHARE_OF_COUNTED), Bound::Partial)
+    } else {
+        Value::known(share)
     }
 }
 
@@ -139,18 +144,18 @@ fn withheld(population: &Population) -> Option<String> {
     }
 }
 
-fn project(spec: TableSpec, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or(spec.choose)?;
+fn project(spec: TableSpec, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| NOT_PARTS.to_owned());
     let (owner_col, part_col, parent_col, name_col, value_col, comp_col, last_col) = (
-        column(OWNER.key)?,
-        column(PART.key)?,
-        column(PARENT.key)?,
-        column(NAME.key)?,
-        column(VALUE)?,
-        column(COMPOSITION.key)?,
-        column(LAST.key)?,
+        column(OWNER.key).map_err(views::not_recorded)?,
+        column(PART.key).map_err(views::not_recorded)?,
+        column(PARENT.key).map_err(views::not_recorded)?,
+        column(NAME.key).map_err(views::not_recorded)?,
+        column(VALUE).map_err(views::not_recorded)?,
+        column(COMPOSITION.key).map_err(views::not_recorded)?,
+        column(LAST.key).map_err(views::not_recorded)?,
     );
     let paint_col = t.column(PAINT.key);
     let art_source = t.column(ART.key);
@@ -162,9 +167,9 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
     owners.sort_unstable();
     owners.dedup();
     match owners.as_slice() {
-        [] => return Err(format!("{} {tag} at this hour", spec.none)),
+        [] => return Err(views::not_recorded(format!("{} {tag} at this hour", spec.none))),
         [_] => {}
-        many => return Err(format!("{tag} is held by {} at this hour; choose one of them", many.join(" and "))),
+        _ => return Err(views::common::shared_tag()),
     }
 
     let whole_idx = rows.iter().copied().find(|&i| text(t, i, part_col).is_none());
@@ -221,7 +226,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
     if tops.is_empty() {
         match &whole_val {
             Value::NotRecorded(why) => {
-                return Err(why.as_str().to_owned());
+                return Err(views::not_recorded(why.as_str().to_owned()));
             }
             Value::NotApplicable(why) | Value::Pending(why) => {
                 b.unavailable(why.as_str());
@@ -230,10 +235,11 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
                 b.empty("No Spending Recorded", Some(why.as_str()));
             }
             Value::Zero | Value::Known(_) => {
-                b.empty("Nothing Spent Yet", None);
+                let why = views::series::Labels::of(beside).tag_name(tag).map(|name| format!("{name} has spent no {} yet", spec.spent));
+                b.empty("Nothing Spent Yet", why.as_deref());
             }
         }
-        return b.build().map_err(|e| e.to_string());
+        return b.build().map_err(views::not_built);
     }
 
     if let Some(why) = whole_val.reason() {
@@ -276,15 +282,15 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
         }
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn political_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    project(POLITICAL_SPEC, options, state, population, hour)
+fn political_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    project(POLITICAL_SPEC, options, state, population, beside, hour)
 }
 
-fn command_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    project(COMMAND_SPEC, options, state, population, hour)
+fn command_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    project(COMMAND_SPEC, options, state, population, beside, hour)
 }
 
 pub static POLITICAL: View = View {
@@ -312,3 +318,14 @@ pub static COMMAND: View = View {
     choose: Some(Choose { option: COUNTRY.name, prompt: COMMAND_SPEC.choose }),
     program: Program::Stamped(views::Stamped::Table(command_table)),
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_share_of_a_whole_known_to_be_nothing_does_not_apply() {
+        assert!(matches!(share_of(&Value::Zero, &Value::Zero), Value::NotApplicable(why) if why.as_str() == NOTHING_SPENT), "no spending at all leaves no share to take, which is not a reading missed");
+        assert!(matches!(share_of(&Value::Zero, &Value::NotRecorded(reason("Spending was not recorded at this hour"))), Value::NotRecorded(_)), "a whole not recorded leaves the share not recorded");
+    }
+}

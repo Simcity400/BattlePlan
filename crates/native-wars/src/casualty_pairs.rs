@@ -26,7 +26,7 @@ pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "On an own
 
 pub static CASUALTY_PAIRS: Descriptor = Descriptor {
     name: "wars.casualty-pairs",
-    version: 1,
+    version: 2,
     title: "Casualties between countries",
     shape: Shape::Table,
     key: "On an owner row, TAG#slot (while live) or TAG#slot@last (when departed), carrying its identity cells and entity id in from; on a pair row, from>to for the casualties one witnessed identity dealt another (including departed identities)",
@@ -286,8 +286,8 @@ impl Fold for CasualtyPairs {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!lives.complete()).then(|| format!("Casualties between countries are not known at this hour: {}", lives.refusal(TableId::CasualtyLifetimes))))
-            .or_else(|| (!totals.complete()).then(|| format!("Casualties between countries are not known at this hour: {}", totals.refusal(TableId::CasualtyTotals))));
+            .or_else(|| (!lives.complete()).then(|| lives.refused("Casualties between countries are")))
+            .or_else(|| (!totals.complete()).then(|| totals.refused("Casualties between countries are")));
         if let Some(why) = why {
             self.refuse(why);
             return;

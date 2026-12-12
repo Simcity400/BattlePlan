@@ -305,7 +305,7 @@ mod tests {
             session: app_state::settings::Folders::default(),
             set_aside: app_state::settings::Folders::default(),
             paths: app_state::settings::PathSyntax::Unix,
-            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0 },
+            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0, least: 300.0 },
         })
         .0
     }

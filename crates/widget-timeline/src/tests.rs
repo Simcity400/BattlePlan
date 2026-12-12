@@ -1,3 +1,4 @@
+use widget_core::Resolve;
 use std::sync::Arc;
 
 use proptest::prelude::*;
@@ -86,6 +87,54 @@ fn wars(hour: i32) -> TimelineModel {
     b.run("winter", "w", FIRST + 100 * DAY, Some(FIRST + 200 * DAY)).label(text("Winter War")).paint(Paint::Series(0));
     b.run("summer", "s", FIRST + 300 * DAY, None).label(text("Summer War")).paint(Paint::Series(1));
     b.build().unwrap().into_model()
+}
+
+#[test]
+fn a_wide_frame_gives_long_lane_labels_and_outcomes_the_room_they_need_while_a_tile_keeps_its_plot() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let st = &kit.styles.timeline;
+    let sub = "Invader 0% · Cavalry Leader 0% · Urban Assault Specialist 19% · Skilled Staffer 53%";
+    let outcome = "241 fought · 99 won · 142 lost";
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.lane("career", text("Training")).sub(text(sub)).outcome(text(outcome));
+    b.lane("command", text("Command"));
+    b.run("command", "c", FIRST + 100 * DAY, None).label(text("Army 1")).paint(Paint::Series(0));
+    let m = b.build().unwrap().into_model();
+    let wide = draw(&kit, &m, 1600.0, 600.0).layout.geo;
+    let sub_w = cx.text.width(sub, &cx.ty(st.sub_font));
+    let outcome_w = cx.text.width(outcome, &cx.ty(st.outcome_font));
+    assert!(wide.label.1 - wide.label.0 >= sub_w, "a wide frame shows the lane's whole line: {:?} for {sub_w}", wide.label);
+    assert!(wide.outcome.is_some_and(|o| o.1 - o.0 >= outcome_w), "and its whole outcome: {:?} for {outcome_w}", wide.outcome);
+    assert!(wide.plot.1 - wide.plot.0 >= kit.styles.frame.plot_keep_width, "while the plot keeps its reading width: {:?}", wide.plot);
+    let tile = draw(&kit, &m, 540.0, 300.0).layout.geo;
+    assert!(tile.label.1 - tile.label.0 <= (540.0 * st.label_grow_ratio).floor() && tile.plot.1 - tile.plot.0 + tile.outcome.map_or(0.0, |o| o.1 - o.0 + st.outcome_gap) >= 540.0 * (1.0 - st.label_grow_ratio) - st.plot_gap - 1.0, "a tile's label column grows toward its widest line but never past its share, so the plot keeps half: {:?} {:?}", tile.label, tile.plot);
+}
+
+#[test]
+fn a_lane_line_too_long_for_its_column_wraps_into_the_height_a_fitted_body_gives_it() {
+    let kit = Kit::new();
+    let scale = Scale::new(2.4).unwrap();
+    let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale).type_capped(Scale::ONE, kit.styles.frame.title_font, kit.styles.frame.fit_type_title_ratio);
+    let styles = FamilyStyles::at(scale);
+    let fitted = Ctx::new(&tokens, &styles, &kit.text, 0);
+    let sub = "Invader 0% · Cavalry Leader 0% · Urban Assault Specialist 19% · Skilled Staffer 53% · Ranger 47%";
+    let outcome = "241 fought · 99 won · 142 lost";
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.lane("career", text("Training")).sub(text(sub)).outcome(text(outcome));
+    b.run("career", "c", FIRST + 100 * DAY, None).label(text("Army 1")).paint(Paint::Series(0));
+    let m = b.build().unwrap().into_model();
+    let said = |cx: &Ctx<'_>, w: f32, h: f32| {
+        let d = draw_with(&kit, cx, &m, None, &TimelineState::default(), Rect::new(0.0, 0.0, w, h));
+        let p = d.layout.placed(&RowKey::from("career")).unwrap();
+        p.head.iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()) } else { None }).collect::<Vec<_>>()
+    };
+    let lines = said(&fitted, 1500.0, 700.0);
+    assert!(lines.iter().filter(|l| sub.contains(l.as_str())).count() >= 2, "the line wraps instead of being cut: {lines:?}");
+    assert_eq!(lines.iter().filter(|l| sub.contains(l.as_str())).cloned().collect::<Vec<_>>().join(" "), sub, "and reads whole: {lines:?}");
+    assert!(lines.iter().filter(|l| outcome.contains(l.as_str())).cloned().collect::<Vec<_>>().join(" ") == outcome, "the outcome reads whole too: {lines:?}");
+    let tile = said(&kit.cx(), 540.0, 300.0);
+    assert!(tile.iter().any(|l| l.ends_with('\u{2026}')), "a tile lane at one keeps one line, cut after a word: {tile:?}");
 }
 
 #[test]
@@ -219,6 +268,24 @@ fn gapped(hour: i32, since: Since, until: Until) -> TimelineModel {
     b.run("slot", "a", FIRST, Some(FIRST + 200 * DAY)).label(text("Civilian Economy")).since(since).until(until);
     b.run("slot", "b", FIRST + 250 * DAY, Some(FIRST + 260 * DAY)).label(text("War Economy"));
     b.build().unwrap().into_model()
+}
+
+#[test]
+fn hours_read_in_part_are_no_gap_and_say_so_with_their_reason() {
+    let kit = Kit::new();
+    let why = "The ideas were read in part in the hour of a load.";
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.gap(FIRST + 150 * DAY, Some(FIRST + 150 * DAY), crate::Darkness::Blind, reason(why));
+    b.lane("slot", text("Economy law"));
+    b.run("slot", "a", FIRST, Some(FIRST + 200 * DAY)).label(text("Civilian Economy"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 200.0);
+    let p = d.layout.placed(&RowKey::from("slot")).unwrap();
+    assert!(p.cache[0].speech.contains(widget_core::missing::READ_IN_PART) && p.cache[0].speech.contains(why) && !p.cache[0].speech.contains(widget_core::missing::RECORDING_GAP), "{}", p.cache[0].speech);
+    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::READ_IN_PART && matches!(&r.value, TipValue::Text(said) if said.ends_with(why))), "{:?}", tip.rows);
+    let keys: Vec<String> = crate::layout::legend_entries(&m, &crate::layout::series_of(&m, &kit.tokens), &[], &kit.cx()).into_iter().filter(|e| e.hatched).map(|e| e.label).collect();
+    assert_eq!(keys, [widget_core::missing::READ_IN_PART], "the key names what the hatching is");
 }
 
 #[test]
@@ -782,9 +849,9 @@ fn a_name_inside_a_span_takes_the_ink_that_reads_on_its_fill_in_both_themes() {
                         Mark::Text { ink, .. } => {
                             let f = fill.expect("a name inside a span follows the span");
                             let ground = widget_core::ctx::mix(cx.ink(scene_style::ColourRole::GlassPanelFlat), Color::rgba(f.r(), f.g(), f.b(), u8::MAX), f32::from(f.a()) / f32::from(u8::MAX));
-                            let reads = |c: Color| scene_style::contrast_ratio(srgb(c), srgb(ground));
-                            let wanted = if reads(light) >= scene_style::mark_floor() || reads(light) >= reads(dark) { light } else { dark };
-                            assert_eq!(*ink, wanted, "{mode:?}: lane {} takes light ink where it clears the mark floor on {ground:?}, else the ink that reads more", p.key.as_str());
+                            let reads = |c: Color| scene_style::contrast_ratio(srgb(widget_core::ctx::over(c, ground)), srgb(ground));
+                            let wanted = if reads(light) >= scene_style::text_floor() || reads(light) >= reads(dark) { light } else { dark };
+                            assert_eq!(*ink, wanted, "{mode:?}: lane {} takes light ink where it reads as text on {ground:?}, else the ink that reads more", p.key.as_str());
                             checked += 1;
                         }
                         _ => {}
@@ -1024,8 +1091,9 @@ fn clicking_a_timeline_run_label_seeks_to_that_run() {
     texts.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
     let bar = |run: &str| placed.runs.iter().zip(placed.runs.iter().skip(1)).find_map(|(own, mk)| match (own, mk) {
         (Mark::Own(Some(TimelineTarget::Run(_, k))), Mark::Rect { rect, .. }) if k == &run_key("l", run) => Some(l.to_panel(placed, rect.from, true)),
+        (Mark::Own(Some(TimelineTarget::Run(_, k))), Mark::Line { ends, .. }) if k == &run_key("l", run) => Some(l.to_panel(placed, Rect::new(ends.from.0.x, ends.from.0.y, ends.from.1.x, ends.from.1.y), true)),
         _ => None,
-    }).unwrap();
+    }).unwrap_or_else(|| panic!("run {run} draws a bar or, shorter than a tick, a line"));
     let point_on = |(origin, text): &(Point, scene_marks::ShapedText)| {
         let at = l.to_panel(placed, Rect::new(origin.x, origin.y, origin.x, origin.y), true);
         Point::new(at.x0 + text.glyphs[0].x as f32 + 2.0, at.y0 - f32::midpoint(0.0, text.ascent))
@@ -1089,6 +1157,7 @@ fn an_empty_timeline_says_so() {
     let kit = Kit::new();
     let m = TimelineBuilder::new(FIRST + 10, FIRST).build().unwrap().into_model();
     let d = draw(&kit, &m, 400.0, 200.0);
+    assert_eq!(Timeline::natural(&m, &d.layout, &TimelineState::default()), None, "a body that says nothing reports no natural size, so its sentence keeps the interface's size");
     assert_eq!(shown_as(&d.layout, "timeline", "lanes"), Some(Shown::Withheld));
     assert!(d.scene.semantics().iter().any(|n| n.role == scene_marks::Role::Status && n.name == crate::model::NOTHING_YET));
 }
@@ -1851,7 +1920,8 @@ fn group_header_spans_plot_and_long_lane_labels_expand_or_ellipsize_with_full_ac
     let lane_name = "Ruritanian Timber & Guild Merchants";
     let very_long = "Extraordinarily Long Special Project Engineering Directorate Name";
     let mut b = TimelineBuilder::new(FIRST + 400, FIRST);
-    b.group("grp", text(group_name)).opens(true);
+    let note = "The game has no name for this kind of grouping; its key is ZQ_GROUPING";
+    b.group("grp", text(group_name)).opens(true).note(text(note));
     b.lane("child", text(lane_name)).within("grp");
     b.run("child", "r1", FIRST, Some(FIRST + 200)).label(text(lane_name));
     b.lane("long", text(very_long)).within("grp");
@@ -1869,6 +1939,9 @@ fn group_header_spans_plot_and_long_lane_labels_expand_or_ellipsize_with_full_ac
         })
         .expect("group header drawn");
     assert_eq!(grp_text, group_name, "run-less group header should span past label column without clipping");
+    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("grp"))).unwrap();
+    assert_eq!(tip.note.as_deref(), Some(note), "a heading's note is said on its hover");
+    assert!(grp.spoken.2.contains(note), "and to a screen reader: {}", grp.spoken.2);
     assert!(d.layout.geo.label.1 - d.layout.geo.label.0 > 180.0, "label column should expand into available room");
 
     let long_row = d.layout.placed.iter().find(|p| p.key == RowKey::from("long")).unwrap();
@@ -1892,6 +1965,18 @@ fn group_header_spans_plot_and_long_lane_labels_expand_or_ellipsize_with_full_ac
     assert_eq!(node.name, very_long);
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("long"))).unwrap();
     assert_eq!(tip.title, very_long);
+
+    let mut b = TimelineBuilder::new(FIRST + 400, FIRST);
+    b.lane("long", text(very_long)).flag(widget_core::Art::new(format!("{}LNG", widget_core::art::FLAG_PREFIX), "LNG"));
+    b.run("long", "r2", FIRST, Some(FIRST + 200)).label(text(very_long));
+    let flagged = b.build().unwrap().into_model();
+    let d = draw(&kit, &flagged, 420.0, 260.0);
+    let row = d.layout.placed.iter().find(|p| p.key == RowKey::from("long")).unwrap();
+    let drawn: Vec<String> = row.head.iter().filter_map(|mk| match mk {
+        crate::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+        _ => None,
+    }).collect();
+    assert!(drawn.len() == 1 && drawn[0].ends_with('\u{2026}') && very_long.starts_with(&format!("{} ", drawn[0].trim_end_matches('\u{2026}'))), "a country lane whose name does not fit whole beside its flag keeps its whole words that fit and the ellipsis: {drawn:?}");
 }
 
 #[test]
@@ -1938,4 +2023,137 @@ fn a_compact_five_year_timeline_keeps_a_year_label_for_each_year_it_has_room_for
     let step = d.layout.axis_step.map(|(_, s)| s).unwrap();
     let labelled: Vec<String> = crate::axis::ticks(d.layout.window, step, d.layout.geo.plot, true, &kit.cx()).into_iter().filter(|t| t.labelled).map(|t| t.text).collect();
     assert!(labelled.len() >= 3, "a five-year span keeps enough short year labels to read the span at 340 px, not one: step {step:?}, {labelled:?}");
+}
+
+#[test]
+fn no_two_keyed_colours_one_timeline_draws_look_alike_and_each_run_is_drawn_in_its_key() {
+    let kit = Kit::new();
+    let apart = |a: Color, b: Color| scene_style::series_apart(scene_style::Srgb8::new(a.r(), a.g(), a.b()), scene_style::Srgb8::new(b.r(), b.g(), b.b()));
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    for (k, name, slot) in [("a", "Puppet", 0u8), ("b", "Dominion", 2), ("c", "Colony", 8)] {
+        b.lane(k, text(name));
+        b.run(k, "r", FIRST + 10 * DAY, None).label(text(name)).paint(Paint::Series(slot));
+        b.legend(text(name), Some(Paint::Series(slot)));
+    }
+    let d = draw(&kit, &b.build().unwrap().into_model(), 640.0, 240.0);
+    let keyed: Vec<(String, Color)> = d.layout.legend.as_ref().expect("a key").1.iter().map(|e| (e.label.clone(), e.colour)).collect();
+    assert_eq!(keyed.len(), 3, "{keyed:?}");
+    for (n, (a, ca)) in keyed.iter().enumerate() {
+        assert!(keyed[n + 1..].iter().all(|(_, cb)| apart(*ca, *cb)), "{a} looks like another key: {keyed:?}");
+    }
+    let inks: Vec<Color> = d.layout.placed.iter().flat_map(|p| p.runs.iter().chain(&p.live)).filter_map(|m| if let Mark::Rect { ink, .. } = m { Some(ink.with_alpha(1.0)) } else { None }).collect();
+    assert!(keyed.iter().all(|(_, c)| inks.contains(&c.with_alpha(1.0))), "each run is drawn in its key's colour: {keyed:?} {inks:?}");
+}
+
+#[test]
+fn lane_names_and_pair_names_show_whole_or_cut_after_whole_words_and_flags_alone_only_when_no_word_fits() {
+    let kit = Kit::new();
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.lane("a", text("Civil war in Arvenia")).flag(flag("ARV")).pair(text("Arvenia"), Some(flag("ARW")));
+    b.lane("b", text("Civil war in the Grand Duchy of the Western Marches")).flag(flag("GDW")).pair(text("Grand Duchy of the Western Marches"), Some(flag("GDX")));
+    for k in ["a", "b"] {
+        b.run(k, "r", FIRST + 10 * DAY, Some(FIRST + 100 * DAY)).label(text("War"));
+    }
+    let m = b.build().unwrap().into_model();
+    let whole = ["Civil war in Arvenia", "Civil war in the Grand Duchy of the Western Marches", "Arvenia", "Grand Duchy of the Western Marches"];
+    let cx = kit.cx();
+    let mut cut = 0;
+    for w in [1400.0, 900.0, 640.0, 480.0] {
+        let d = draw_with(&kit, &cx, &m, None, &TimelineState::default(), Rect::new(0.0, 0.0, w, 200.0));
+        for k in ["a", "b"] {
+            let said: Vec<String> = d.layout.placed(&RowKey::from(k)).unwrap().head.iter().filter_map(|mk| match mk {
+                Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+                _ => None,
+            }).filter(|t| t.chars().any(char::is_alphabetic)).collect();
+            assert!(!said.is_empty(), "at {w} px lane {k} keeps a word of its name beside its flag: {said:?}");
+            for t in &said {
+                let kept = t.trim_end_matches('\u{2026}');
+                assert!(whole.contains(&t.as_str()) || (t.ends_with('\u{2026}') && whole.iter().any(|n| n.starts_with(&format!("{kept} ")))), "at {w} px {t:?} is whole or cut after a whole word with the ellipsis");
+                cut += usize::from(t.ends_with('\u{2026}'));
+            }
+        }
+        if w >= 1400.0 {
+            let a: Vec<String> = d.layout.placed(&RowKey::from("a")).unwrap().head.iter().filter_map(|mk| match mk { Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()), _ => None }).collect();
+            assert!(a.contains(&"Civil war in Arvenia".to_owned()), "a short title stays whole beside a long one: {a:?}");
+        }
+    }
+    assert!(cut > 0, "some width shortens the long names after whole words");
+}
+
+#[test]
+fn two_sides_the_game_paints_alike_are_told_apart_by_stripes_on_the_later_ones_runs_and_key() {
+    let kit = Kit::new();
+    let red = |rgb: u32| Paint::Recorded(scene_marks::Color::hex(rgb));
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.legend(text("Arvenia"), Some(red(0xc0_2020)));
+    b.legend(text("Belmont"), Some(red(0xc4_2424)));
+    b.legend(text("Cordia"), Some(red(0x20_60c0)));
+    for (lane, paint) in [("a", red(0xc0_2020)), ("b", red(0xc4_2424)), ("c", red(0x20_60c0))] {
+        b.lane(lane, text("Sky over Marrowfen"));
+        b.run(lane, "r", FIRST + 10 * DAY, Some(FIRST + 200 * DAY)).label(text("Held")).paint(paint);
+    }
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 900.0, 300.0);
+    let striped = |k: &str| d.layout.placed(&RowKey::from(k)).unwrap().runs.iter().any(|mk| matches!(mk, Mark::Stripes { .. }));
+    assert!(!striped("a"), "the first of two look-alike sides keeps its plain fill");
+    assert!(striped("b"), "the later one is striped, so the two read apart without colour");
+    assert!(!striped("c"), "a side whose colour stands apart stays plain");
+    let per_px = 1.0 / crate::window::hours_px(d.layout.window, d.layout.geo.plot) as f32;
+    let runs = &d.layout.placed(&RowKey::from("b")).unwrap().runs;
+    let label = runs.iter().find_map(|mk| match mk {
+        Mark::Text { origin, text, .. } if text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>() == "Held" => Some((origin.from.x + text.glyphs[0].x as f32 * per_px, origin.from.x + (text.glyphs[0].x as f32 + text.width) * per_px)),
+        _ => None,
+    }).expect("the later side's run carries its label inside");
+    let stripes: Vec<Rect> = runs.iter().filter_map(|mk| if let Mark::Stripes { rect, .. } = mk { Some(rect.from) } else { None }).collect();
+    assert!(stripes.iter().all(|r| r.x1 <= label.0 || r.x0 >= label.1), "the stripes stop clear of the label's box, so the label reads on the plain fill: {stripes:?} against {label:?}");
+    assert!(stripes.iter().any(|r| r.x0 >= label.1), "and stripe the rest of the run");
+    let keys = crate::layout::legend_entries(&m, &d.layout.series, &d.layout.alike, &kit.cx());
+    let pattern = |label: &str| keys.iter().find(|e| e.label == label).map(|e| e.pattern);
+    assert_eq!((pattern("Arvenia"), pattern("Belmont"), pattern("Cordia")), (Some(widget_core::paint::Pattern::Solid), Some(widget_core::paint::Pattern::Striped), Some(widget_core::paint::Pattern::Solid)), "the key shows the stripes beside the later side's name");
+}
+
+#[test]
+fn war_titles_beside_their_flags_take_the_plots_spare_room_and_show_whole_at_the_default_size() {
+    let kit = Kit::new();
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let titles = ["Civil war in Arvenia", "Civil war in Free Belmont", "Civil war in Nationalist Cordia"];
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    for (i, t) in titles.iter().enumerate() {
+        let k = i.to_string();
+        b.lane(&k, text(t)).flag(flag(&format!("A{i}"))).pair(text("Rebels"), Some(flag(&format!("B{i}")))).sub(text("Won by Arvenia · 2 sides"));
+        b.run(&k, "r", FIRST + 10 * DAY, Some(FIRST + 100 * DAY)).label(text("War"));
+    }
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 540.0, 300.0);
+    for (i, t) in titles.iter().enumerate() {
+        let said: Vec<String> = d.layout.placed(&RowKey::from(i.to_string().as_str())).unwrap().head.iter().filter_map(|mk| match mk {
+            Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+            _ => None,
+        }).collect();
+        assert!(said.iter().any(|s| s == t), "at the default size {t:?} shows whole: {said:?}");
+    }
+    assert!(d.layout.geo.plot.1 - d.layout.geo.plot.0 > 200.0, "and the plot keeps room to read: {:?}", d.layout.geo.plot);
+}
+
+#[test]
+fn a_compact_timeline_gives_its_names_room_from_the_plot_before_its_flags_stand_alone() {
+    let kit = Kit::new();
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    for (i, t) in ["Civil war in Arvenia", "Civil war in Free Belmont"].iter().enumerate() {
+        let k = i.to_string();
+        b.lane(&k, text(t)).flag(flag(&format!("A{i}"))).pair(text("Rebels"), Some(flag(&format!("B{i}"))));
+        b.run(&k, "r", FIRST + 10 * DAY, Some(FIRST + 100 * DAY)).label(text("War"));
+    }
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 330.0, 220.0);
+    assert!(d.layout.geo.compact, "330 points is the compact size");
+    for k in ["0", "1"] {
+        let said: Vec<String> = d.layout.placed(&RowKey::from(k)).unwrap().head.iter().filter_map(|mk| match mk {
+            Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+            _ => None,
+        }).filter(|t| t.starts_with("Civil")).collect();
+        assert!(!said.is_empty(), "at the compact size lane {k} keeps a word of its title: {said:?}");
+    }
 }

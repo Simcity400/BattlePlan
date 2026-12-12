@@ -1,11 +1,15 @@
+use widget_core::Resolve;
 use std::borrow::Cow;
 use std::hash::Hash;
+use std::sync::Arc;
 
 use scene_marks::{Color, Corners, GradientStyle, Hatch, Key, Point, Rect, RectStyle, ShapedText, Tween};
 use scene_style::{ColourRole, RampKind, StrokeRole};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::format::format_compact;
-use widget_core::missing::{NOT_RECORDED, RECORDING_GAP};
+use widget_core::model::Paint;
+use widget_core::series::{Dealt, SeriesColours};
+use widget_core::missing::{NOT_RECORDED, READ_IN_PART, RECORDING_GAP};
 use widget_core::paint::{hatch, ramp_id, swatch};
 use widget_core::{Fact, Format, Look, Out, Shown, Value};
 
@@ -65,6 +69,30 @@ pub fn kind_of(ramp: Ramp) -> RampKind {
     }
 }
 
+pub fn categories(all: &[crate::scale::Category], tokens: &scene_style::Tokens) -> Dealt<Arc<str>> {
+    let held = all.iter().filter_map(|c| match c.ramp_at() {
+        Some((Ramp::Status, _)) => None,
+        Some((ramp, t)) => Some((c.key.clone(), Paint::Recorded(tokens.ramp(kind_of(ramp)).at(t).into()))),
+        None => c.paint.map(|p| (c.key.clone(), p)),
+    });
+    SeriesColours::new(tokens).deal(held.collect::<Vec<_>>())
+}
+
+pub fn category_paint(c: &crate::scale::Category, series: &Dealt<Arc<str>>) -> Option<Paint> {
+    c.paint.and_then(|p| series.paint(&c.key, p))
+}
+
+pub fn category_colour(c: &crate::scale::Category, series: &Dealt<Arc<str>>, cx: &Ctx<'_>) -> Option<Color> {
+    let colour = match (c.ramp_at(), c.paint) {
+        (Some((Ramp::Status, t)), _) => status_colour(t, cx),
+        (Some((ramp, t)), _) => cx.tokens.ramp(kind_of(ramp)).at(t).into(),
+        (None, Some(_)) => return Some(category_paint(c, series).map_or_else(|| cx.ink(cx.styles.breakdown.other_mark), |p| p.resolve(cx.tokens))),
+        (None, None) => return None,
+    };
+    let floored = cx.tokens.marks.floored(scene_style::Srgb8::new(colour.r(), colour.g(), colour.b()));
+    Some(Color::rgba(floored.r, floored.g, floored.b, colour.a()))
+}
+
 pub fn status_colour(t: f32, cx: &Ctx<'_>) -> Color {
     let middle = cx.styles.heat_lanes.status_warn_ratio.clamp(f32::EPSILON, 1.0 - f32::EPSILON);
     let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
@@ -111,6 +139,9 @@ pub fn states(seen: &Seen, idle: bool) -> Vec<Entry> {
     }
     if seen.gap {
         entries.push(Entry::key(RECORDING_GAP, Sample::Hatch));
+    }
+    if seen.read_in_part {
+        entries.push(Entry::key(READ_IN_PART, Sample::Hatch));
     }
     entries
 }
@@ -234,6 +265,31 @@ pub struct Placed {
     pub marks: Vec<Mark>,
     pub ramp: bool,
     pub hits: Vec<(Rect, std::sync::Arc<str>, bool)>,
+    pub more: Option<widget_core::paint::LegendEntry>,
+}
+
+impl Placed {
+    pub fn more_tip(&self) -> Option<widget_core::Tooltip> {
+        let rect = self.hits.iter().find(|(_, id, hidden)| *hidden && widget_core::legend_toggle::is_more(id)).map(|(r, ..)| *r)?;
+        widget_core::paint::more_tip(self.more.as_slice(), rect)
+    }
+
+    pub fn spoken(&self, label: &str, id: &str) -> String {
+        match &self.more {
+            Some(more) if widget_core::legend_toggle::is_more(id) && label != widget_core::paint::FEWER => widget_core::legend_toggle::spoken(more),
+            _ => label.to_owned(),
+        }
+    }
+}
+
+fn more_key(all: &[Item<'_>], shown: usize, cx: &Ctx<'_>) -> Option<widget_core::paint::LegendEntry> {
+    let names: Vec<&str> = all.get(shown..)?.iter().filter_map(|i| if let Item::Entry(e) = i { Some(e.label.as_str()) } else { None }).collect();
+    let cap = usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX);
+    let mut listed: Vec<String> = names.iter().take(cap).map(|&n| n.to_owned()).collect();
+    if names.len() > cap {
+        listed.push(more(names.len() - cap));
+    }
+    (shown < all.len()).then(|| widget_core::paint::legend_more(all.len() - shown, listed))
 }
 
 struct Pen<'a, 'c> {
@@ -325,7 +381,7 @@ pub fn place(legend: &Legend, rect: Rect, max_lines: usize, step: f32, ramp_radi
             pen.hits.push((Rect::new(x, band.0, end, band.0 + band.1), more_id(), true));
         }
     }
-    Placed { marks: pen.marks, ramp, hits: pen.hits }
+    Placed { marks: pen.marks, ramp, hits: pen.hits, more: more_key(&all, shown, cx) }
 }
 
 pub fn place_column(legend: &Legend, rect: Rect, row_h: f32, step: f32, ramp_radius: f32, cx: &Ctx<'_>) -> Placed {
@@ -350,7 +406,7 @@ pub fn place_column(legend: &Legend, rect: Rect, row_h: f32, step: f32, ramp_rad
         let end = pen.text(rect.x0, band, &said, rect.width(), muted);
         pen.hits.push((Rect::new(rect.x0, band.0, end, band.0 + band.1), more_id(), hidden > 0));
     }
-    Placed { marks: pen.marks, ramp, hits: pen.hits }
+    Placed { marks: pen.marks, ramp, hits: pen.hits, more: more_key(&all, shown, cx) }
 }
 
 pub fn missing_hatch<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: impl Into<Tween<Rect>>, radius: f32, cx: &Ctx<'_>) {

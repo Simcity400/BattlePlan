@@ -16,7 +16,7 @@ pub const CHOOSE: &str = "Choose a country to see its faction's rules";
 const NO_NAME: &str = "The recording holds no name for this entry";
 const NO_SINCE: &str = "When this rule or upgrade began was not recorded";
 pub const LEAD: &str = "__faction";
-const READS: &[Read] = &[Read { dataset: &FACTION_RULES, params: &[] }, Read { dataset: &FACTIONS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &FACTION_RULES, params: &[] }, Read { dataset: &FACTIONS, params: &[] }, views::series::HOLDERS];
 const OPTIONS: &[OptionSpec] = &[COUNTRY, FACTION_OPTION];
 
 fn text_cell(cell: &Cell, fallback: &str) -> TextValue {
@@ -56,21 +56,17 @@ fn status_reason(state: &State, key: &str, name_col: usize) -> Option<TextValue>
     }
 }
 
-fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
+fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
     let faction = match pick_faction(options, beside)? {
         views::Followed::Row(faction) => faction,
-        views::Followed::Absent(why) => {
-            let mut b = CardBuilder::new(hour, "Since", Format::Integer);
-            b.empty(&why);
-            return b.build().map_err(|e| e.to_string());
-        }
+        views::Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
     };
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
     let t = &state.table;
     let at = |k: &str| t.column(k).ok_or_else(|| format!("wars.faction-rules holds no {k} column"));
-    let (fac_col, sec_col, name_col, sub_col, since_col) = (at(FACTION.key)?, at(SECTION.key)?, at(NAME.key)?, at(SUBTITLE.key)?, at(SINCE.key)?);
+    let (fac_col, sec_col, name_col, sub_col, since_col) = (at(FACTION.key).map_err(views::not_recorded)?, at(SECTION.key).map_err(views::not_recorded)?, at(NAME.key).map_err(views::not_recorded)?, at(SUBTITLE.key).map_err(views::not_recorded)?, at(SINCE.key).map_err(views::not_recorded)?);
 
     let rules_unread = status_reason(state, RULES_STATUS_KEY, name_col);
     let upgrades_unread = status_reason(state, UPGRADES_STATUS_KEY, name_col);
@@ -137,7 +133,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         b.list("__upgrades-unread", None, Vec::new(), why);
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {
@@ -177,9 +173,13 @@ mod tests {
     use super::*;
     use crate::faction_rules::{DATASET, SINCE_BEFORE, SINCE_UNRECORDED};
 
-    struct UpgradeDefs;
+    struct UpgradeDefs(Option<i32>);
 
     impl DefinitionSource for UpgradeDefs {
+        fn game_start(&self) -> Result<i32, String> {
+            self.0.ok_or_else(|| "NGame.START_DATE is not defined".to_owned())
+        }
+
         fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
         fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
         fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
@@ -304,7 +304,7 @@ mod tests {
         names.insert("ZZ_UPG_STEEL_NAME", "Hardened Steel");
         names.insert("ZZ_UPG_PLATE_NAME", "Composite Plate");
         names.insert("ZZ_GRP_ARMOR_NAME", "Armor Corps");
-        let facts = Facts { names: Arc::new(names), definitions: Arc::new(Definitions::with_source(Arc::new(UpgradeDefs))), ..Facts::default() };
+        let facts = Facts { names: Arc::new(names), definitions: Arc::new(Definitions::with_source(Arc::new(UpgradeDefs(None)))), ..Facts::default() };
         let first = if second_minimum_first.is_some() { 5 } else { 0 };
         Campaign { facts, recording, stretches: vec![(0, first, 29), (0, 35, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
     }
@@ -340,6 +340,15 @@ mod tests {
         assert!(states[&65].table.position(&RowKey::from(format!("{fk}/rule#0").as_str())).is_some());
 
         dataset_fixtures::shapes::property(&camp, registration, &instance, 16).unwrap();
+
+        let started = Campaign { facts: Facts { definitions: Arc::new(Definitions::with_source(Arc::new(UpgradeDefs(Some(0))))), ..camp.facts }, ..campaign() };
+        let states = dataset_fixtures::states(&started, registration, &instance);
+        let since = |h: i32, row: &str| {
+            let t = &states[&h].table;
+            t.cell(t.position(&RowKey::from(row)).unwrap(), t.column("since").unwrap()).clone()
+        };
+        assert_eq!(since(5, &format!("{fk}/rule#0")), Cell::Value(Value::known(widget_data::Fixed::from(0))), "a rule held at the game's first hour, NGame.START_DATE, was held from it: nothing precedes it");
+        assert!(matches!(since(40, &format!("{fk}/rule#0")), Cell::Value(Value::NotRecorded(why)) if why.as_str() == SINCE_BEFORE), "a stretch after a gap still cannot date what it found held");
     }
 
     #[test]
@@ -406,8 +415,6 @@ mod tests {
         assert!(m61.rows.position(&RowKey::from("__rules-unread")).is_some(), "unread rules shows named list row");
         assert!(m61.rows.position(&RowKey::from(format!("{fk}/doctrine#0").as_str())).is_some(), "upgrades still show when rules are unread");
 
-        let alone = build(15, "U02").unwrap();
-        assert!(alone.rows.is_empty(), "a country in no faction has no upgrades to list");
-        assert_eq!(alone.spec.0.empty.as_deref(), Some(crate::faction_goals_table::NO_FACTION), "the absence is said as a fact, not as missing data");
+        assert_eq!(build(15, "U02").unwrap_err(), views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, crate::faction_goals_table::NO_FACTION), "a country in no faction is said as a fact, not as missing data, with the faction chooser");
     }
 }

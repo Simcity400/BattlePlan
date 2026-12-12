@@ -118,16 +118,16 @@ pub static MIX: View = View {
 
 const NO_COUNTRY: &str = "Choose a country to see its factories";
 
-fn one_country(o: &Options, state: &State, _: &crate::Population, _: &crate::Beside<'_>, hour: i32) -> Result<widget_data::model::Valid<BarsModel>, String> {
-    let tag = o.country(COUNTRY.name).ok_or(NO_COUNTRY)?;
+fn one_country(o: &Options, state: &State, _: &crate::Population, _: &crate::Beside<'_>, hour: i32) -> Result<widget_data::model::Valid<BarsModel>, crate::Blocked> {
+    let tag = o.country(COUNTRY.name).ok_or_else(crate::common::choose_country)?;
     let table = &state.table;
-    let row = dataset::rows::holder(table, tag)?.ok_or_else(|| format!("The recording holds no factories for {tag} at this hour"))?;
+    let row = dataset::rows::holder(table, tag).map_err(|_| crate::common::shared_tag())?.ok_or_else(|| format!("The recording holds no factories for {tag} at this hour")).map_err(crate::not_recorded)?;
     let mode = o.choice(MODE.name);
-    let total = table.column(&format!("all.{mode}")).ok_or("The dataset holds no factory totals")?;
+    let total = table.column(&format!("all.{mode}")).ok_or("Factory totals were not recorded").map_err(crate::not_recorded)?;
     let spec = &table.columns()[total];
     let mut b = BarsBuilder::race(hour, &spec.label, spec.format.clone());
     for (slot, group) in FACTORY_GROUPS.iter().enumerate() {
-        let column = table.column(&format!("{group}.{mode}")).ok_or("The dataset holds no factory group")?;
+        let column = table.column(&format!("{group}.{mode}")).ok_or("This factory group was not recorded").map_err(crate::not_recorded)?;
         let label = &table.columns()[column].label;
         let name = TextValue::from_option(Some(&**label).filter(|label| *label != DASH), Reason::new("The recording holds no name for this factory group.").expect("fixed reason"));
         let value = table.cell(row, column).value().cloned().unwrap_or_else(|| Value::NotRecorded(Reason::new("not recorded").expect("fixed reason")));
@@ -137,7 +137,7 @@ fn one_country(o: &Options, state: &State, _: &crate::Population, _: &crate::Bes
         b.caption(name.clone(), None);
     }
     b.sorted(Direction::Descending);
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }
 
 pub static COUNTRY_VIEW: View = View {

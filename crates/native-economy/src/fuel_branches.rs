@@ -8,7 +8,7 @@ use replay_data::rows::TableId;
 use crate::sub_series::SubSeries;
 
 pub const SHARE_DECIMALS: u8 = 4;
-pub const ABSENT: &str = "CountryFuelConsumers holds no row of this branch for this country at this hour";
+pub const ABSENT: &str = "This branch has no share of fuel received at this hour because it requested none or its request was not recorded";
 pub const NOT_RECORDED: &str = "The fuel this branch requested or received was not recorded at this hour";
 pub const NO_REQUEST: &str = "This branch requested no fuel at this hour, so it has no share received";
 const OUT_OF_RANGE: &str = "The recorded fuel share is out of range";
@@ -20,7 +20,7 @@ pub const SHARE: ColumnSpec = ColumnSpec::new("received-share", CellKind::Value,
 
 pub static FUEL_BRANCHES: Descriptor = Descriptor {
     name: "economy.fuel-branches",
-    version: 1,
+    version: 3,
     title: "Fuel received by branch over time",
     shape: Shape::Series,
     key: "(slot << 32) | branch: the holder's slot (the slot of world.holders' rows) and the branch's consumer index (the branch#index row of economy.fuel-consumers)",
@@ -28,7 +28,7 @@ pub static FUEL_BRANCHES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "A branch that requested no fuel, or whose request or receipt is not recorded, is not recorded with its reason; a branch without a row is absent, never zero; the hour is dark while who holds each tag or CountryFuelConsumers is not known",
+    missing: "A branch whose request or receipt is not recorded is not recorded with its reason; a branch that requested no fuel has no share to receive, and like a branch without a row it is absent, never zero; the hour is dark while who holds each tag or CountryFuelConsumers is not known",
 };
 
 pub const CONSUMERS: Input = Input { table: TableId::CountryFuelConsumers, columns: &["requested_raw", "received_raw"], keyed: false };
@@ -48,9 +48,13 @@ pub fn received_share(requested: i64, received: i64) -> Result<i64, &'static str
     i64::try_from(i128::from(received) * 1_000_000 / i128::from(requested)).map_err(|_| OUT_OF_RANGE)
 }
 
-fn share(rows: &In<'_>, row: u32, columns: &[usize]) -> Reading {
-    let (Some(requested), Some(received)) = (rows.number(columns[0], row), rows.number(columns[1], row)) else { return Reading::Missing(Arc::from(NOT_RECORDED)) };
-    received_share(requested, received).map_or_else(|why| Reading::Missing(Arc::from(why)), Reading::Value)
+fn share(rows: &In<'_>, row: u32, columns: &[usize]) -> Option<Reading> {
+    let (Some(requested), Some(received)) = (rows.number(columns[0], row), rows.number(columns[1], row)) else { return Some(Reading::Missing(Arc::from(NOT_RECORDED))) };
+    match received_share(requested, received) {
+        Ok(share) => Some(Reading::Value(share)),
+        Err(NO_REQUEST) => None,
+        Err(why) => Some(Reading::Missing(Arc::from(why))),
+    }
 }
 
 pub struct FuelBranches(SubSeries);

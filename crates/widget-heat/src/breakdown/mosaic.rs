@@ -93,22 +93,22 @@ pub fn ordered<'a>(parts: &'a [Shown]) -> Vec<&'a Shown> {
     out
 }
 
-fn tile_label(c: &Cx<'_, '_>, s: &Shown, rect: Rect, fill: scene_marks::Color, marks: &mut Vec<Mark>) {
+fn tile_label(c: &Cx<'_, '_>, s: &Shown, rect: Rect, fill: scene_marks::Color, under: scene_marks::Color, marks: &mut Vec<Mark>) -> bool {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
-    let ink = on_fill(fill, cx);
+    let ink = on_fill(layout::drawn_over(fill, c.dim(&s.piece), under, cx), cx);
     let pad = st.tile_pad;
     let room = rect.width() - pad - pad;
     let name_h = cx.ty(st.tile_name_font).line_height;
     if room <= 0.0 || rect.height() < name_h + pad {
-        return;
+        return false;
     }
-    let Some(t) = fitted(cx, &s.name, st.tile_name_font, room) else { return };
+    let Some(t) = fitted(cx, &s.name, st.tile_name_font, room) else { return false };
     let p = &s.piece;
-    marks.push(text_mark(key("tile name", p), rect.x0 + pad, rect.y0 + pad * st.tile_top_ratio, name_h, t, dimmed(ink, c.dim(p), cx)));
+    marks.push(text_mark(key("tile name", p), rect.x0 + pad, rect.y0 + pad * st.tile_top_ratio, name_h, t, ink));
     let value_h = cx.ty(st.tile_value_font).line_height;
     if c.size == Size::Tiny || rect.height() < name_h + value_h + pad + pad {
-        return;
+        return true;
     }
     let amount = c.amount_text(s).drawn;
     let line = match layout::share_drawn(s) {
@@ -117,8 +117,9 @@ fn tile_label(c: &Cx<'_, '_>, s: &Shown, rect: Rect, fill: scene_marks::Color, m
     };
     let v = cx.shape(&line, st.tile_value_font, None);
     if v.width <= room {
-        marks.push(text_mark(key("tile value", p), rect.x0 + pad, rect.y0 + pad * st.tile_top_ratio + name_h + st.tile_line_gap, value_h, v, dimmed(ink, c.dim(p), cx)));
+        marks.push(text_mark(key("tile value", p), rect.x0 + pad, rect.y0 + pad * st.tile_top_ratio + name_h + st.tile_line_gap, value_h, v, ink));
     }
+    true
 }
 
 fn fitted(cx: &Ctx<'_>, text: &str, font: scene_style::TypeRole, room: f32) -> Option<scene_marks::ShapedText> {
@@ -130,14 +131,18 @@ fn fitted(cx: &Ctx<'_>, text: &str, font: scene_style::TypeRole, room: f32) -> O
     (kept >= cx.styles.breakdown.tile_name_min_count as usize).then_some(t)
 }
 
-fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMap<Piece, Rect>) {
+fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMap<Piece, Rect>) -> Vec<Piece> {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let parts = ordered(&c.level.parts);
     let weights: Vec<f64> = parts.iter().map(|s| if hidden(c.model, s) { 0.0 } else { s.amount.unwrap_or(0.0) }).collect();
     let rects = squarify(&weights, area, st.mosaic_gap, st.tile_min);
+    let mut cut = Vec::new();
     for (s, r) in parts.iter().zip(rects) {
-        let Some(r) = r else { continue };
+        let Some(r) = r else {
+            cut.push(s.piece.clone());
+            continue;
+        };
         let p = &s.piece;
         anchors.insert(p.clone(), r);
         marks.push(Mark::Own(Some(p.clone())));
@@ -153,7 +158,9 @@ fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMa
         marks.push(Mark::Area { piece: p.clone(), rect: r });
         let grouped = !s.own.is_empty() && r.width() > st.group_min_w && r.height() > st.group_min_h;
         if !grouped {
-            tile_label(c, s, r, fill, marks);
+            if !tile_label(c, s, r, fill, layout::ground(cx), marks) {
+                cut.push(p.clone());
+            }
             continue;
         }
         let head = Rect::new(r.x0, r.y0, r.x1, r.y0 + st.group_height);
@@ -161,8 +168,9 @@ fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMa
             Some(sh) => format!("{} \u{b7} {sh}", s.name),
             None => s.name.clone(),
         };
-        if let Some(t) = fitted(cx, &text, st.group_font, head.width() - st.tile_pad - st.tile_pad) {
-            marks.push(text_mark(key("group name", p), head.x0 + st.tile_pad, head.y0, head.height(), t, dimmed(on_fill(fill, cx), c.dim(p), cx)));
+        match fitted(cx, &text, st.group_font, head.width() - st.tile_pad - st.tile_pad) {
+            Some(t) => marks.push(text_mark(key("group name", p), head.x0 + st.tile_pad, head.y0, head.height(), t, layout::ink_on(fill, c.dim(p), cx))),
+            None => cut.push(p.clone()),
         }
         let inner = Rect::new(r.x0 + st.mosaic_gap, head.y1, r.x1 - st.mosaic_gap, r.y1 - st.mosaic_gap);
         let own = ordered(&s.own);
@@ -179,13 +187,16 @@ fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMa
                 marks.push(Mark::Fill { key: key("tile", q), rect: rr, colour: dimmed(f, c.dim(q), cx), radius: st.mosaic_child_radius, corners: Corners::ROUND });
                 marks.push(Mark::Own(None));
                 marks.push(Mark::Area { piece: q.clone(), rect: rr });
-                tile_label(c, o, rr, f, marks);
+                if !tile_label(c, o, rr, f, layout::drawn_over(fill, c.dim(p), layout::ground(cx), cx), marks) && cut.last() != Some(p) {
+                    cut.push(p.clone());
+                }
                 continue;
             }
             marks.push(Mark::Own(None));
             marks.push(Mark::Area { piece: q.clone(), rect: rr });
         }
     }
+    cut
 }
 
 fn toggle_id(piece: &Piece) -> Option<std::sync::Arc<str>> {
@@ -204,24 +215,26 @@ pub(crate) fn hidden(model: &crate::breakdown::model::BreakdownModel, s: &Shown)
     toggle_id(&s.piece).is_some_and(|id| widget_core::legend_toggle::is_hidden(&model.spec.0.hidden, &id))
 }
 
-fn legend(c: &Cx<'_, '_>, area: Rect, room: f32, at: LegendAt, marks: &mut Vec<Mark>) -> f32 {
+fn legend(c: &Cx<'_, '_>, area: Rect, room: f32, at: LegendAt, marks: &mut Vec<Mark>, more: &mut Option<LegendEntry>) -> f32 {
     let cx = c.cx;
     let l = &cx.styles.legend;
     let radius = cx.radius(l.swatch_radius).min(l.swatch_radius_max);
     let (ink, hidden_ink) = (Ink::of(cx).secondary, cx.ink(l.hidden_ink));
     let parts = &c.level.parts;
-    let entries: Vec<LegendEntry> = parts.iter().map(|s| LegendEntry { id: toggle_id(&s.piece), hidden: hidden(c.model, s), hatched: s.colour == Colour::Hatch, ..LegendEntry::new(s.name.clone(), colour_of(s, cx)) }).collect();
-    let entries = legend_fit(entries, area.width(), (legend_lines(at, room, cx), c.state.legend_open), None, at, cx);
+    let entries: Vec<LegendEntry> = parts.iter().map(|s| LegendEntry { id: toggle_id(&s.piece), hidden: hidden(c.model, s), hatched: s.colour == Colour::Hatch, ..LegendEntry::new(s.name.clone(), colour_of(s, cx)) }.sized(s.amount)).collect();
+    let entries = legend_fit(entries, area.width(), widget_core::paint::Fold { lines: legend_lines(at, room, cx), open: c.state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, None, at, cx);
     let rows = legend_rows_at(&entries, area.width(), None, at, cx).len();
     let rect = Rect::new(area.x0, area.y0, area.x1, area.y0 + rows as f32 * l.row_height);
     let places = legend_places(&entries, rect, None, at, cx);
-    for ((e, place), s) in entries.iter().zip(&places).zip(parts.iter().map(Some).chain(std::iter::repeat(None))) {
+    let part_of = |e: &LegendEntry| parts.iter().find(|s| toggle_id(&s.piece) == e.id && (e.id.is_some() || s.name == e.label));
+    for (e, place) in entries.iter().zip(&places) {
         let (y, row_h) = (place.y0, place.height());
-        let Some(s) = s.filter(|_| e.pattern != Pattern::Words) else {
+        let Some(s) = part_of(e).filter(|_| e.pattern != Pattern::Words) else {
             let t = cx.shape(&e.label, l.font, None);
             marks.push(text_mark(Key::of(("breakdown", "legend more")), place.x0, y, row_h, t, hidden_ink));
             marks.push(Mark::Area { piece: Piece::Legend(RowKey(std::sync::Arc::from(widget_core::legend_toggle::MORE_ID))), rect: *place });
-            marks.push(Mark::Toggle { key: Key::of(("breakdown", "legend more toggle")), rect: *place, name: e.label.clone(), hidden: e.hidden });
+            marks.push(Mark::Toggle { key: Key::of(("breakdown", "legend more toggle")), rect: *place, name: widget_core::legend_toggle::spoken(e), hidden: e.hidden });
+            *more = Some(e.clone());
             continue;
         };
         let sw = Rect::from_size(place.x0.round(), (y + f32::midpoint(row_h, -l.swatch)).round(), l.swatch, l.swatch);
@@ -279,21 +292,21 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         let area = match at {
             _ if c.size == Size::Tiny => upper,
             LegendAt::Top => {
-                let top = legend(c, upper, upper.height(), at, &mut marks);
+                let top = legend(c, upper, upper.height(), at, &mut marks, &mut l.more);
                 Rect::new(upper.x0, upper.y0 + top, upper.x1, upper.y1)
             }
             LegendAt::Bottom => {
-                let h = legend(c, upper, upper.height(), at, &mut Vec::new());
-                legend(c, Rect::new(upper.x0, (upper.y1 - h).max(upper.y0), upper.x1, upper.y1), upper.height(), at, &mut marks);
+                let h = legend(c, upper, upper.height(), at, &mut Vec::new(), &mut None);
+                legend(c, Rect::new(upper.x0, (upper.y1 - h).max(upper.y0), upper.x1, upper.y1), upper.height(), at, &mut marks, &mut l.more);
                 Rect::new(upper.x0, upper.y0, upper.x1, (upper.y1 - h).max(upper.y0))
             }
             LegendAt::Side => {
                 let side = cx.styles.legend.side_width.min(upper.width());
-                legend(c, Rect::new(upper.x1 - side, upper.y0, upper.x1, upper.y1), upper.height(), at, &mut marks);
+                legend(c, Rect::new(upper.x1 - side, upper.y0, upper.x1, upper.y1), upper.height(), at, &mut marks, &mut l.more);
                 Rect::new(upper.x0, upper.y0, (upper.x1 - side - st_gap(cx)).max(upper.x0), upper.y1)
             }
         };
-        tiles(c, area, &mut marks, &mut anchors);
+        l.cut = tiles(c, area, &mut marks, &mut anchors);
         l.entries = c.level.parts.iter().flat_map(|p| std::iter::once(p).chain(p.own.iter())).filter(|s| anchors.contains_key(&s.piece)).map(|s| Entry { piece: s.piece.clone(), name: s.name.clone(), span: (0.0, 0.0) }).collect();
     }
     let _ = cx;

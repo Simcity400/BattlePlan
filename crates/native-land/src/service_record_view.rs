@@ -17,7 +17,7 @@ use crate::service_record::{self, KIND_REMOVED, SERVICE_RECORD};
 use crate::template;
 
 pub const CHOOSE: &str = "Choose Division";
-const MISSING_CELL: &str = "The service record holds no reading here";
+const MISSING_CELL: &str = "Not recorded at this hour";
 const MISSING_SUMMARY: &str = "land.division-choices is missing a required column";
 
 pub const SHOW_OPTION: OptionSpec = OptionSpec {
@@ -35,7 +35,7 @@ const READS: &[Read] = &[
     HOLDERS,
 ];
 
-const OPTIONS: &[OptionSpec] = &[DIVISION_OPTION, SHOW_OPTION];
+const OPTIONS: &[OptionSpec] = &[views::common::COUNTRY, DIVISION_OPTION, SHOW_OPTION];
 
 fn filter(options: &Options) -> Option<Filter> {
     let column = match options.choice(SHOW_OPTION.name) {
@@ -88,7 +88,7 @@ fn entry_status(cell: &Cell) -> Status {
     let word = text_of(cell);
     let (mark, tone) = match word.text().map(Text::as_str) {
         Some("Awarded" | "Cited") => (StatusMark::Dot, Tone::Positive),
-        Some("Took part") => (StatusMark::Outline, Tone::Plain),
+        Some(game_model::division_career::STATUS_TOOK_PART) => (StatusMark::Outline, Tone::Plain),
         Some("Destroyed" | "Overrun" | "Lost") => (StatusMark::Fill, Tone::Negative),
         Some(_) => (StatusMark::Outline, Tone::Grey),
         None => (StatusMark::Outline, Tone::Grey),
@@ -122,25 +122,25 @@ fn summary_figures_text(medals: &Value, killed: &Value, casualties: &Value) -> T
     }
 }
 
-pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let picked = views::choices::one(options, beside, &DIVISION_OPTION)?;
     let st = &picked.state.table;
     let col = |k: &str| st.column(k).ok_or_else(|| MISSING_SUMMARY.to_owned());
     let (name_c, art_c, country_c, flag_c, template_c, serving_c, removed_c, last_seen_c, medals_c, xp_c, level_name_c, casualties_c, killed_c, awards_c) = (
-        col(NAME.key)?,
-        col(ART.key)?,
-        col(COUNTRY.key)?,
-        col(FLAG.key)?,
-        col(TEMPLATE.key)?,
-        col(SERVING.key)?,
-        col(REMOVED.key)?,
-        col(LAST_SEEN.key)?,
-        col(MEDALS.key)?,
-        col(EXPERIENCE.key)?,
-        col(LEVEL_NAME.key)?,
-        col(CASUALTIES.key)?,
-        col(KILLED.key)?,
-        col(AWARDS.key)?,
+        col(NAME.key).map_err(views::not_recorded)?,
+        col(ART.key).map_err(views::not_recorded)?,
+        col(COUNTRY.key).map_err(views::not_recorded)?,
+        col(FLAG.key).map_err(views::not_recorded)?,
+        col(TEMPLATE.key).map_err(views::not_recorded)?,
+        col(SERVING.key).map_err(views::not_recorded)?,
+        col(REMOVED.key).map_err(views::not_recorded)?,
+        col(LAST_SEEN.key).map_err(views::not_recorded)?,
+        col(MEDALS.key).map_err(views::not_recorded)?,
+        col(EXPERIENCE.key).map_err(views::not_recorded)?,
+        col(LEVEL_NAME.key).map_err(views::not_recorded)?,
+        col(CASUALTIES.key).map_err(views::not_recorded)?,
+        col(KILLED.key).map_err(views::not_recorded)?,
+        col(AWARDS.key).map_err(views::not_recorded)?,
     );
 
     let r = picked.row;
@@ -213,9 +213,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
         .status(status, summary_status)
         .tips(tips);
 
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);
@@ -261,7 +259,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
     if page.total == 0 {
         t.empty("No Service Record Entries", None);
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

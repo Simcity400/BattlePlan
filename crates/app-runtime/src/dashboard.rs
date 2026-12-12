@@ -12,39 +12,7 @@ use dataset::Instance;
 use playback_clock::{Extent, Sample};
 use scene_marks::{Fades, Patch, Rect};
 use scene_render::{Layer, Renderer, WidgetId};
-#[derive(Clone, Default, PartialEq, Debug)]
-struct EmptyModel;
-
-impl widget_core::model::Codec for EmptyModel {
-    fn encode(&self, _: &mut widget_core::model::Writer) {}
-    fn decode(_: &mut widget_core::model::Reader<'_>) -> Result<Self, widget_core::model::CodecError> {
-        Ok(Self)
-    }
-}
-
-impl widget_core::Model for EmptyModel {
-    type Delta = EmptyModel;
-    fn diff(&self, _: &Self) -> Self::Delta { EmptyModel }
-    fn change(&mut self, _: &Self::Delta) -> Result<(), widget_core::model::DeltaError> { Ok(()) }
-    fn check(&self) -> Result<(), widget_core::Refusal> { Ok(()) }
-    fn admits(&self, _: &Self::Delta) -> Result<(), widget_core::Refusal> { Ok(()) }
-}
-
-struct EmptyFamily;
-
-impl widget_core::Family for EmptyFamily {
-    type Model = EmptyModel;
-    type State = ();
-    type Layout = ();
-    type Target = ();
-    type Hover = ();
-    fn layout(_: &Self::Model, _: Option<&Self::Model>, _: &(), _: Rect, _: &Ctx<'_>) {}
-    fn marks(_: &Self::Model, _: &(), _: &(), _: &Ctx<'_>, _: &mut widget_core::Out<()>) {}
-    fn reduce(_: &Self::Model, _: &(), _: &(), _: &widget_core::Input<()>, _: &Ctx<'_>) -> ((), Vec<Intent>) { ((), Vec::new()) }
-    fn pointed(_: &Self::Model, _: &(), _: &()) -> Option<()> { None }
-    fn drawn(_: &Self::Model, _: &()) -> Vec<widget_core::Drawn> { Vec::new() }
-    fn tooltip(_: &Self::Model, _: &(), _: &(), _: Option<Rect>) -> Option<widget_core::Tooltip> { None }
-}
+use widget_core::empty::Family as EmptyFamily;
 use widget_core::body::Subject;
 use widget_core::{Body, Ctx, FrameContent, Intent, Panel};
 
@@ -192,6 +160,7 @@ struct Inputs {
     countries: Option<Arc<[crate::header::Country]>>,
     editing: bool,
     expanded: Option<PlacementId>,
+    cut: Option<PlacementId>,
     groups: BTreeMap<Role, crate::groups::Held>,
     group_hours: Vec<Option<i32>>,
     compared: Vec<Track>,
@@ -210,6 +179,7 @@ pub struct Shown<'a> {
     pub countries: Option<&'a Arc<[crate::header::Country]>>,
     pub editing: bool,
     pub expanded: Option<PlacementId>,
+    pub cut: Option<PlacementId>,
     pub groups: &'a BTreeMap<Role, crate::groups::Held>,
     pub group_hours: Vec<Option<i32>>,
     pub compared: Vec<Track>,
@@ -262,6 +232,10 @@ pub struct Dashboard {
     inputs: Option<Inputs>,
     turn: Turn,
     solo: Option<(PlacementId, f32)>,
+    read: Option<widget_core::page_read::PageRead>,
+    note: Option<widget_core::page_read::PageNote>,
+    bar_occupied: bool,
+    updating_by_role: BTreeMap<Role, usize>,
 }
 
 #[derive(Default)]
@@ -341,7 +315,7 @@ fn time_chip(time: app_state::layout::TimeMode) -> widget_core::TimeChip {
 }
 
 fn held(title: &str, presentation: &dashboard_engine::Presentation, body: Body, rect: Rect) -> Panel<EmptyFamily> {
-    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), editing: presentation.editing, expand: presentation.expand.filter(|_| !presentation.editing), expand_key: presentation.expand_key.clone(), ..FrameContent::default() };
+    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), editing: presentation.editing, expand: presentation.expand.filter(|_| !presentation.editing), expand_key: presentation.expand_key.clone(), expand_note: presentation.expand_note.clone(), counted: presentation.counted.clone(), ..FrameContent::default() };
     let mut panel = Panel::new(frame, subject(title), (rect.width(), rect.height()));
     panel.set_zoom(f32::from(presentation.zoom) / 100.0);
     panel.set_body(body);
@@ -434,6 +408,12 @@ pub fn is_preview(placement: PlacementId) -> bool {
     placement.0 > u32::MAX - PREVIEWS
 }
 
+pub const COMPANION: PlacementId = PlacementId(u32::MAX - PREVIEWS);
+
+pub fn is_companion(placement: PlacementId) -> bool {
+    placement == COMPANION
+}
+
 impl Dashboard {
     pub fn detached(spawn: dashboard_engine::Spawn, text: Arc<dyn scene_marks::TextMeasure + Send + Sync>) -> Self {
         Self { spawn: Some(spawn), text: Some(text), ..Self::default() }
@@ -466,6 +446,34 @@ impl Dashboard {
 
     pub fn ask_again(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
+    }
+
+    pub fn set_analytics_updating(&mut self, role: Role, updating: Option<(Option<String>, String)>) {
+        if self.content.as_ref().is_some_and(|content| content.role == role)
+            && let Some(page) = &mut self.page
+        {
+            page.set_analytics_updating(updating.clone());
+        }
+        for part in &mut self.parts {
+            if part.track.role == role {
+                part.page.set_analytics_updating(updating.clone());
+            }
+        }
+    }
+
+    pub fn refresh_not_up_to_date(&mut self, role: Role) -> bool {
+        let mut retried = false;
+        if self.content.as_ref().is_some_and(|content| content.role == role)
+            && let Some(page) = &mut self.page
+        {
+            retried |= page.retry_not_up_to_date();
+        }
+        for part in &mut self.parts {
+            if part.track.role == role {
+                retried |= part.page.retry_not_up_to_date();
+            }
+        }
+        retried
     }
 
     pub fn generation(&self) -> u64 {
@@ -504,16 +512,15 @@ impl Dashboard {
         for widget in self.widgets.drain(..) {
             let _ = renderer.remove_widget(widget.id);
         }
-        self.page = None;
-        self.parts.clear();
-        if self.content.take().is_some() {
-            self.generation += 1;
-        }
+        self.forget();
     }
 
     pub fn forget(&mut self) {
         self.turn = Turn::default();
         self.widgets.clear();
+        self.hovered = None;
+        self.inputs = None;
+        self.waiting.clear();
         self.page = None;
         self.parts.clear();
         if self.content.take().is_some() {
@@ -566,6 +573,7 @@ impl Dashboard {
         let mut kept: BTreeMap<PlacementId, WidgetId> = BTreeMap::new();
         let mut gone: Vec<(PlacementId, WidgetId)> = Vec::new();
         let unchanged: std::collections::BTreeSet<PlacementId> = self.content.iter().filter(|_| turning).flat_map(|held| &held.placements).filter(|old| content.placements.iter().any(|new| new.id == old.id && new.view == old.view && new.options == old.options)).map(|old| old.id).collect();
+        let hovered = self.hovered.take().and_then(|at| self.widgets.get(at)).map(|widget| widget.id);
         for widget in self.widgets.drain(..) {
             if !matches!(widget.drawn, Drawn::Alone(_)) {
                 kept.insert(widget.placement, widget.id);
@@ -611,6 +619,9 @@ impl Dashboard {
             };
             let label = crate::catalogue::find(&placement.view).map(|view| view.label).filter(|label| !label.is_empty());
             let name = label.map_or_else(|| title.clone(), |label| format!("{title} · {label}"));
+            if hovered == Some(id) {
+                self.hovered = Some(self.widgets.len());
+            }
             self.widgets.push(Widget { placement: placement.id, title, name, rect, drawn, id, faults: None, patches: 0, seen: u64::MAX, hidden: false, excluded: false, map });
         }
         for (placement, id) in gone.into_iter().chain(kept) {
@@ -637,6 +648,7 @@ impl Dashboard {
             && inputs.player.as_deref() == shown.player
             && inputs.editing == shown.editing
             && inputs.expanded == shown.expanded
+            && inputs.cut == shown.cut
             && countries
             && same_groups(&inputs.groups, shown.groups)
             && inputs.group_hours == shown.group_hours
@@ -676,6 +688,7 @@ impl Dashboard {
             countries: shown.countries.map(Arc::clone),
             editing: shown.editing,
             expanded: shown.expanded,
+            cut: shown.cut,
             groups: shown.groups.clone(),
             group_hours: shown.group_hours.clone(),
             compared: shown.compared.clone(),
@@ -705,7 +718,7 @@ impl Dashboard {
     fn apply_solo(&mut self, renderer: &mut Renderer) {
         for widget in &mut self.widgets {
             let solo = match self.solo {
-                Some((expanded, others)) if widget.placement != expanded && !is_preview(widget.placement) => others,
+                Some((expanded, others)) if widget.placement != expanded && !is_preview(widget.placement) && !is_companion(widget.placement) => others,
                 _ => 1.0,
             };
             widget.excluded = solo <= 0.0;
@@ -973,6 +986,7 @@ impl Dashboard {
         }
         let left = || budget.saturating_sub(platform::meter::precise_thread_ns().saturating_sub(began));
         self.measure(cx);
+        self.hush();
         let mut failed = None;
         let ids: Vec<(Option<usize>, usize, usize, WidgetId)> = self.widgets.iter().enumerate().filter_map(|(shown, widget)| match widget.drawn {
             Drawn::Engine(at) => Some((None, at, shown, widget.id)),
@@ -1003,6 +1017,17 @@ impl Dashboard {
             part.page.set_reduced(reduced);
             part.page.set_budget(left());
             compared_bytes += part.page.update_on(cx, pool, &part.track.clock(clock), dt, fades, |_| true, |index, patch| apply(Some(at), index, patch)).patch_bytes;
+        }
+        if self.hush() {
+            if let Some(page) = self.page.as_mut() {
+                page.set_budget(left());
+                let extra = page.update_on(cx, pool, clock, 0.0, Fades::NONE, |_| true, |at, patch| apply(None, at, patch));
+                self.stats.patch_bytes += extra.patch_bytes;
+            }
+            for (at, part) in self.parts.iter_mut().enumerate() {
+                part.page.set_budget(left());
+                compared_bytes += part.page.update_on(cx, pool, &part.track.clock(clock), 0.0, Fades::NONE, |_| true, |index, patch| apply(Some(at), index, patch)).patch_bytes;
+            }
         }
         for widget in &mut self.widgets {
             let key = match widget.drawn {
@@ -1057,6 +1082,68 @@ impl Dashboard {
         failed.map_or(Ok(()), |(at, error)| Err(undrawn(&self.widgets[at].title, &error)))
     }
 
+    pub fn set_bar_occupied(&mut self, occupied: bool) {
+        self.bar_occupied = occupied;
+    }
+
+    pub fn updating_tiles(&self, role: Role) -> usize {
+        self.updating_by_role.get(&role).copied().unwrap_or(0)
+    }
+
+    fn hush(&mut self) -> bool {
+        use widget_core::page_read::{Read, Waiting};
+        let mut waiting: Vec<(usize, Waiting)> = Vec::new();
+        let mut updating_counts: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut updating_by_role: BTreeMap<Role, usize> = BTreeMap::new();
+        let mut updating_tiles: Vec<(usize, u32)> = Vec::new();
+        for (at, widget) in self.widgets.iter().enumerate().filter(|(_, widget)| !is_preview(widget.placement) && !widget.excluded && !widget.hidden) {
+            let track = match widget.drawn {
+                Drawn::Engine(_) => 0,
+                Drawn::Part(part, _) => u32::try_from(part).map_or(u32::MAX, |part| part.saturating_add(1)),
+                Drawn::Alone(_) => continue,
+            };
+            let Some(hosted) = self.hosted(at) else { continue };
+            if matches!(hosted.body(), Body::UpdatingAnalytics { .. }) {
+                *updating_counts.entry(track).or_default() += 1;
+                if let Some(role) = self.campaign_of(at) {
+                    *updating_by_role.entry(role).or_default() += 1;
+                }
+                updating_tiles.push((at, track));
+            } else if let Some(hour) = hosted.awaits() {
+                waiting.push((at, Waiting { read: Read { track, hour }, dataset: hosted.source(), long: hosted.waited_long() }));
+            }
+        }
+        self.updating_by_role = updating_by_role;
+        let waits: Vec<Waiting> = waiting.iter().map(|(_, wait)| *wait).collect();
+        (self.read, self.note) = widget_core::page_read::settle(self.read.take(), &waits, self.bar_occupied);
+        let mut flipped_updating = false;
+        for at in 0..self.widgets.len() {
+            let reading_quiet = self.read.as_ref().is_some_and(|read| waiting.iter().any(|(held, wait)| *held == at && read.quiets(wait.read)));
+            let updating_quiet = updating_tiles.iter().find(|(held, _)| *held == at).is_some_and(|(_, track)| updating_counts.get(track).copied().unwrap_or(0) >= 2);
+            let quiet = reading_quiet || updating_quiet;
+            let was_updating_quiet = match self.hosted(at).map(|hosted| hosted.body()) {
+                Some(Body::UpdatingAnalytics { quiet, .. }) => Some(*quiet),
+                _ => None,
+            };
+            let drawn = match self.widgets[at].drawn {
+                Drawn::Engine(index) => Drawn::Engine(index),
+                Drawn::Part(part, index) => Drawn::Part(part, index),
+                Drawn::Alone(_) => continue,
+            };
+            if let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &drawn) {
+                page.quiet(index, quiet);
+                if was_updating_quiet.is_some_and(|was| was != quiet) {
+                    flipped_updating = true;
+                }
+            }
+        }
+        flipped_updating
+    }
+
+    pub fn page_note(&self) -> Option<&widget_core::page_read::PageNote> {
+        self.note.as_ref()
+    }
+
     pub fn body(&self, at: usize) -> Option<&Body> {
         match &self.widgets.get(at)?.drawn {
             Drawn::Alone(panel) => Some(panel.body()),
@@ -1076,6 +1163,18 @@ impl Dashboard {
         self.hosted(at).map(|hosted| hosted.held()).unwrap_or_default()
     }
 
+    pub fn offer_views(&mut self, open: Option<PlacementId>) {
+        for widget in &self.widgets {
+            if let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &widget.drawn) {
+                page.set_offering(index, open == Some(widget.placement));
+            }
+        }
+    }
+
+    pub fn drawn_view(&self, at: usize) -> Option<widget_core::ViewDrawn> {
+        self.hosted(at)?.drawn_view()
+    }
+
     pub fn lanes_shown(&self, placement: PlacementId) -> Option<usize> {
         let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
         self.hosted(at)?.lanes_shown()
@@ -1086,11 +1185,11 @@ impl Dashboard {
     }
 
     fn table_saved(&self, at: usize) -> Option<(PlacementId, widget_models::table::Saved)> {
-        Some((self.widgets[at].placement, self.hosted(at)?.table_saved()?))
+        Some((self.widgets.get(at)?.placement, self.hosted(at)?.table_saved()?))
     }
 
     fn folds_saved(&self, at: usize) -> Option<(PlacementId, Vec<String>)> {
-        Some((self.widgets[at].placement, self.hosted(at)?.folded()?))
+        Some((self.widgets.get(at)?.placement, self.hosted(at)?.folded()?))
     }
 
     fn keep(&mut self, at: usize, before: (Option<(PlacementId, widget_models::table::Saved)>, Option<(PlacementId, Vec<String>)>)) {
@@ -1235,7 +1334,7 @@ impl Dashboard {
         }
         let Drawn::Alone(panel) = &widget.drawn else { return None };
         let shown = self.scrolled(widget.rect);
-        let body = panel.body_rect()?;
+        let body = panel.picture_rect()?;
         Some(Rect::new(shown.x0 + body.x0, shown.y0 + body.y0, shown.x0 + body.x1, shown.y0 + body.y1))
     }
 
@@ -1249,6 +1348,35 @@ impl Dashboard {
 
     pub fn offset(&self) -> f32 {
         self.offset
+    }
+
+    fn hosted_of_mut(&mut self, placement: PlacementId) -> Option<&mut dyn dashboard_engine::Hosted> {
+        let drawn = match &self.widgets.iter().find(|widget| widget.placement == placement)?.drawn {
+            Drawn::Engine(index) => (None, *index),
+            Drawn::Part(part, index) => (Some(*part), *index),
+            Drawn::Alone(_) => return None,
+        };
+        match drawn {
+            (None, index) => self.page.as_mut().map(|page| page.hosted_mut(index)),
+            (Some(part), index) => self.parts.get_mut(part).map(|part| part.page.hosted_mut(index)),
+        }
+    }
+
+    pub fn companion_room(&self, placement: PlacementId, gap: f32) -> Option<widget_core::natural::Reserve> {
+        let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
+        self.hosted(at)?.companion_room(gap)
+    }
+
+    pub fn set_reserve(&mut self, placement: PlacementId, reserve: Option<widget_core::natural::Reserve>) {
+        if let Some(hosted) = self.hosted_of_mut(placement) {
+            hosted.set_reserve(reserve);
+        }
+    }
+
+    pub fn band(&self, placement: PlacementId) -> Option<Rect> {
+        let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
+        let rect = self.widgets[at].rect;
+        self.hosted(at)?.band().map(|band| Rect::new(rect.x0 + band.x0, rect.y0 + band.y0, rect.x0 + band.x1, rect.y0 + band.y1))
     }
 
     pub fn raise(&self, placement: PlacementId, renderer: &mut Renderer) {
@@ -1273,13 +1401,12 @@ impl Dashboard {
     }
 
     pub fn widget_at(&self, at: [f32; 2]) -> Option<usize> {
-        self.widgets().iter().position(|widget| {
+        let under = |widget: &Widget| {
             let rect = self.shown_rect(widget);
-            if widget.excluded {
-                return false;
-            }
-            at[0] >= rect.x0 && at[0] < rect.x1 && at[1] >= rect.y0 && at[1] < rect.y1
-        })
+            !widget.excluded && at[0] >= rect.x0 && at[0] < rect.x1 && at[1] >= rect.y0 && at[1] < rect.y1
+        };
+        let widgets = self.widgets();
+        widgets.iter().position(|widget| is_companion(widget.placement) && under(widget)).or_else(|| widgets.iter().position(under))
     }
 
     pub fn page_point(&self, at: [f32; 2]) -> scene_marks::Point {
@@ -1297,6 +1424,9 @@ impl Dashboard {
         let Some(widget) = self.widgets.get_mut(at) else { return dashboard_engine::Handled { intents: Vec::new(), used: false } };
         match &mut widget.drawn {
             Drawn::Alone(panel) => {
+                if let Input::Tab { back } = input {
+                    return dashboard_engine::Handled { intents: Vec::new(), used: panel.tab(back) };
+                }
                 let rect = widget.rect;
                 let local = |p: scene_marks::Point| scene_marks::Point::new(p.x - rect.x0, p.y - rect.y0);
                 let intents = match input {
@@ -1307,6 +1437,11 @@ impl Dashboard {
                     Input::Wheel { at: p, delta, step } => panel.wheel(cx, local(p), delta, step),
                     Input::Key { nav, mods, time_ms } => panel.key(cx, nav, mods, time_ms),
                     Input::Focus(on) => panel.focus(cx, on),
+                    Input::Opened(control) => {
+                        panel.set_opened(control);
+                        Vec::new()
+                    }
+                    Input::Tab { .. } => Vec::new(),
                 };
                 let used = !intents.is_empty();
                 dashboard_engine::Handled { intents, used }

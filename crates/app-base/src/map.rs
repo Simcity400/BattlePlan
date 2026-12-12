@@ -12,6 +12,16 @@ pub const IN_BATTLE: &str = "In The Battle Window";
 pub const IN_TILE: &str = "In Another Tile";
 pub const BRING_BACK: &str = "Bring Map Back";
 pub const LOADING_MAP: &str = "Loading Map";
+pub const PANE_CUT: &str = "The open game window doesn’t fit here";
+pub const EXPAND_TO_INSPECT: &str = "Expand To Inspect";
+
+fn shown_name(name: &str) -> &str {
+    if name.is_empty() { "The open game window" } else { name }
+}
+
+pub fn cut_note(name: &str) -> String {
+    if name.is_empty() { PANE_CUT.to_owned() } else { format!("{name} doesn’t fit here") }
+}
 pub const SHOW_HERE: &str = "Show Map Here";
 pub const POP_OUT: &str = "Pop Out Map";
 pub const NEXT_MONITOR: &str = "Move To Next Monitor";
@@ -21,12 +31,33 @@ pub const NOT_MOVED: &str = "Couldn’t move the pop-out map";
 pub const POPOUT_TITLE: &str = "BattlePlan Map";
 pub const STOPPED: &str = "The map stopped";
 pub const COULD_NOT_OPEN: &str = "Map Couldn’t Open";
+pub const OPEN_FOLDER_SETTINGS: &str = "Open Folder Settings";
 pub const BATTLE_MAP_FAILED: &str = "The campaign map couldn’t open, so the battle window can’t show the game";
-pub const DEVICE_LOST: &str = "The graphics device was lost, so the map was closed. Try again to reopen it.";
+pub const DEVICE_LOST: &str = "The graphics device was reset, so the map closed.";
 pub const NO_MAP_OPEN: &str = "No map is open to export";
 pub const NO_SELECTION: &str = "The map wasn’t given this campaign’s chosen history, so it shows none rather than another";
 
 const LOADING_PARTS_SHOWN: usize = 6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recovery {
+    Folders,
+    Retry,
+}
+
+impl Recovery {
+    pub fn label(self) -> &'static str {
+        match self {
+            Recovery::Folders => OPEN_FOLDER_SETTINGS,
+            Recovery::Retry => crate::chrome_host::TRY_AGAIN,
+        }
+    }
+}
+
+pub fn recovery(game_set: bool, why: &str) -> Recovery {
+    use dashboard_core::config::{MISSING_GAME, MISSING_USER};
+    if !game_set || why.contains(MISSING_GAME) || why.contains(MISSING_USER) { Recovery::Folders } else { Recovery::Retry }
+}
 
 pub fn loading_parts(parts: &[&str]) -> String {
     let title = |part: &str| part.split(' ').map(|word| {
@@ -91,11 +122,13 @@ struct Held {
     camera: Camera,
     shown: Option<embed::Shown>,
     loading: Option<Vec<&'static str>>,
+    pane_cut: Option<String>,
     followed: bool,
     sent: Option<dashboard_core::protocol::MapOptions>,
     moving: Option<Place>,
     placed: Option<Place>,
     access: Option<(egui::accesskit::TreeUpdate, f32)>,
+    ring: Option<egui::Rect>,
     settings: dashboard_core::protocol::ResolvedMapSettings,
     host: Host,
 }
@@ -192,7 +225,7 @@ impl MapView {
         apply(&mut map, &camera);
         map.context().enable_accesskit();
         self.opened += 1;
-        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: None, followed: false, sent: None, moving: kept.place, placed: kept.place, access: None, settings: settings.clone(), host });
+        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: None, pane_cut: None, followed: false, sent: None, moving: kept.place, placed: kept.place, access: None, ring: None, settings: settings.clone(), host });
         Ok(())
     }
 
@@ -312,10 +345,41 @@ impl MapView {
         self.held.as_ref().and_then(|held| held.loading.as_deref())
     }
 
+    pub fn pane_cut(&self) -> bool {
+        self.held.as_ref().is_some_and(|held| held.pane_cut.is_some())
+    }
+
+    pub fn pane_cut_note(&self) -> Option<String> {
+        self.held.as_ref()?.pane_cut.as_deref().map(cut_note)
+    }
+
+    pub fn pane_cut_foot(&self) -> Option<String> {
+        self.held.as_ref()?.pane_cut.as_deref().map(|name| format!("{} · {EXPAND_TO_INSPECT}", shown_name(name)))
+    }
+
     pub fn input(&mut self, event: egui::Event) {
         if let Some(held) = &mut self.held {
             held.map.input(event);
         }
+    }
+
+    #[must_use]
+    pub fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) -> bool {
+        self.held.as_mut().is_some_and(|held| held.map.key(key, modifiers))
+    }
+
+    pub fn enter(&mut self, back: bool) {
+        if let Some(held) = &mut self.held {
+            held.map.enter(back);
+        }
+    }
+
+    pub fn holds_focus(&self) -> bool {
+        self.held.as_ref().is_some_and(|held| held.map.holds_focus())
+    }
+
+    pub fn focus_ring(&self) -> Option<egui::Rect> {
+        self.held.as_ref().and_then(|held| held.ring)
     }
 
     pub fn release_input(&mut self) {
@@ -336,6 +400,8 @@ impl MapView {
             held.shown = output.shown;
         }
         held.loading = output.loading;
+        held.pane_cut = output.pane_cut.take();
+        held.ring = output.focus_ring;
         if let Some(tree) = output.platform.accesskit_update.take() {
             held.access = Some((tree, view.pixels_per_point));
         }

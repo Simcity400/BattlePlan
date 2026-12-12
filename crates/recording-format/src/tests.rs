@@ -564,6 +564,16 @@ fn a_long_run_reads_back_across_years_from_its_finished_file_and_from_commits_pa
             assert!(dir.tables[0].columns.iter().all(|column| column.recent.is_empty()), "a finished run keeps every epoch in a year page");
         }
         let keys = file.keys(&dir.tables[0]).expect("the keys read");
+        for entry in epochs_of(&file, &dir, 0, 1) {
+            let mut cursor = crate::epoch::EpochCursor::default();
+            let mut sink = crate::epoch::EpochBuild::default();
+            file.reopen_streaming(&entry, &mut cursor, &mut sink).unwrap();
+            while !cursor.done() {
+                let hour = cursor.next_change().expect("an unfinished column has another hour to visit");
+                file.advance_streaming(&entry, &mut cursor, hour, &mut sink).unwrap();
+                assert_eq!(cursor.current_cell(0), value(0, hour).as_cell());
+            }
+        }
         let mut hours: Vec<Hour> = (0..HOURS).step_by(37).collect();
         hours.extend([0, 4_999, 5_000, 8_759, 8_760, 8_761, 11_999, 12_000, 17_519, 17_520, 17_521, HOURS - 1]);
         for hour in hours.into_iter().filter(|&hour| hour <= dir.through) {
@@ -952,13 +962,25 @@ fn the_current_format_round_trips_form_cache_metadata() {
     writer.finish_run(RUN).expect("run finishes");
     let bytes = writer.into_sink();
 
-    let file = RecordingFile::open(Arc::new(bytes)).expect("the current format opens");
+    let file = RecordingFile::open(Arc::new(bytes.clone())).expect("the current format opens");
     assert_eq!(file.format(), crate::FORMAT);
     assert_eq!(file.root().forms.len(), 2);
     assert!(!file.root().forms[0].derived);
     assert_eq!(file.root().forms[0].version, 0);
     assert!(file.root().forms[1].derived);
     assert_eq!(file.root().forms[1].version, 7);
+
+    let declared_after = |version: u32| {
+        let mut resumed = FileWriter::resume(bytes.clone(), &file, Codec::Packed, CloseRules::START).expect("a later session takes the file up");
+        resumed.form(FormDecl::derived("world.countries".into(), FormKind::Points, Carry::Local, Seed::Run, false, version));
+        resumed.form(FormDecl::derived("world.countries".into(), FormKind::Points, Carry::Local, Seed::Run, false, version));
+        resumed.commit().expect("the later session commits");
+        let again = RecordingFile::open(Arc::new(resumed.into_sink())).expect("the file opens again");
+        let decl = again.root().forms[1].clone();
+        (decl.derived, decl.version)
+    };
+    assert_eq!(declared_after(7), (true, 7), "a later session of the same version keeps the form's version");
+    assert_eq!(declared_after(8), (true, 0), "a later session of another version never stamps the earlier sessions' bytes with its own version: the form reads stale to every version until it is rebuilt");
 }
 
 #[test]

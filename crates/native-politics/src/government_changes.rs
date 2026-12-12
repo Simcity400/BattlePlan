@@ -20,7 +20,7 @@ pub const NO_IDEOLOGY: &str = "The new ruling ideology was not recorded";
 
 pub static GOVERNMENT_CHANGES: Descriptor = Descriptor {
     name: "politics.government-changes",
-    version: 1,
+    version: 3,
     title: "Government changes",
     shape: Shape::Log,
     key: "One occurrence for each government change the recording keeps in GovernmentChanges (each country's change sequence in each epoch), first witnessed in the stretch",
@@ -101,7 +101,7 @@ impl GovernmentChanges {
 
     fn country(&self, links: &In<'_>, raw: u32) -> (Cell, Option<u64>) {
         if !links.complete() {
-            return (Cell::Text(TextValue::NotRecorded(reason(&links.refusal(TableId::CountryLinks)))), None);
+            return (Cell::Text(TextValue::NotRecorded(reason(&links.refusal()))), None);
         }
         match links.find(u128::from(raw)).and_then(|row| links.number(self.slot, row)).and_then(|slot| u64::try_from(slot).ok()) {
             Some(slot) => (Cell::Int(i64::try_from(slot).unwrap_or(i64::MAX)), Some(slot)),
@@ -113,7 +113,7 @@ impl GovernmentChanges {
         let Some(token) = token.and_then(|t| u32::try_from(t).ok()) else { return Cell::Text(TextValue::NotRecorded(reason(NO_IDEOLOGY))) };
         Cell::Text(match self.lexicon.spelling(tokens, token) {
             Ok(Some(spelling)) => known(spelling, NO_IDEOLOGY),
-            Ok(None) => TextValue::NotRecorded(reason(&format!("Ideology token {token} is absent from LexicalTokens"))),
+            Ok(None) => TextValue::NotRecorded(reason("This ideology's name was not recorded")),
             Err(why) => TextValue::NotRecorded(reason(&why)),
         })
     }
@@ -134,6 +134,10 @@ impl GovernmentChanges {
 }
 
 impl Stream for GovernmentChanges {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
         let changes = at.input(CHANGES_AT);
@@ -141,7 +145,7 @@ impl Stream for GovernmentChanges {
         let tokens = at.input(LEXICON_AT);
         self.lexicon.hour(&tokens);
         if !changes.complete() {
-            self.out.dark(Dark::Blind(Arc::from(changes.refusal(TableId::GovernmentChanges))));
+            self.out.dark(Dark::Blind(Arc::from(changes.refusal())));
             return;
         }
         self.out.lit();

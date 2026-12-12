@@ -94,6 +94,13 @@ pub enum Dot {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct PageNote {
+    pub title: String,
+    pub value: Option<String>,
+    pub progress: Option<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct AircraftChip {
     pub title: String,
     pub spoken: String,
@@ -130,6 +137,8 @@ pub struct Shown<'a> {
     pub map: Option<&'a app_state::map::MapView>,
     pub map_refused: Option<&'a str>,
     pub map_loading: Option<String>,
+    pub page_note: Option<PageNote>,
+    pub map_pane_cut: Option<String>,
     pub pin_calendar: Option<&'a crate::ui_types::PinCalendar>,
     pub updating: Option<&'a UpdatingRecording>,
     pub map_tile: Option<egui::Rect>,
@@ -152,6 +161,7 @@ pub struct Shown<'a> {
     pub pointer: Option<egui::Pos2>,
     pub announcement: Option<&'a str>,
     pub map_access: Option<crate::access::MapTree<'a>>,
+    pub map_ring: Option<egui::Rect>,
     pub details: &'a [crate::access::Window],
     pub aircraft: Option<AircraftView<'a>>,
     pub recording: Option<RecordingMeta>,
@@ -199,6 +209,7 @@ pub struct Inspected {
 pub trait ChromeHost: PreparedPass {
     fn replace_device(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat);
     fn restyle(&mut self, tokens: &Tokens, styles: &FamilyStyles, reduced: bool);
+    fn pop_out(&self, device: &wgpu::Device, format: wgpu::TextureFormat) -> Box<dyn ChromeHost>;
     fn refont(&mut self, families: &scene_text::Families);
     fn measure_with(&mut self, text: Arc<dyn scene_marks::TextMeasure + Send + Sync>);
     fn context(&self) -> &egui::Context;
@@ -220,15 +231,15 @@ pub trait ChromeHost: PreparedPass {
     fn tree(&self) -> Vec<crate::ui_types::A11y>;
     fn causes(&self) -> &[String];
     fn run(&mut self, shown: &Shown<'_>, events: Vec<egui::Event>, size: Pixels, pixels_per_point: f32, zoom: f32, dt: f64, focused: bool) -> Out;
-    fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: Pixels, pixels_per_point: f32, focused: bool) -> Out;
+    fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: Pixels, scale: (f32, f32), focused: bool) -> Out;
     fn main_rect(&self) -> Option<scene_marks::Rect>;
-    fn build_frame(&mut self, cx: &widget_data::Ctx<'_>, dt: f64, reduced: bool, s: f32, tier: scene_style::GlassTier) -> Option<BuiltFrame>;
+    fn build_frame(&mut self, cx: &widget_core::Ctx<'_>, dt: f64, reduced: bool, s: f32, tier: scene_style::GlassTier) -> Option<BuiltFrame>;
     fn has_menus(&self) -> bool;
     fn drawn_bounds(&self) -> Option<scene_marks::Rect>;
     fn campaign_flag(&self) -> Option<widget_data::art::Art>;
-    fn build_menus(&self, cx: &widget_data::Ctx<'_>, s: f32) -> (scene_marks::Build, Vec<(Arc<str>, scene_marks::ArtSize)>);
-    fn probe_frame(&self, cx: &widget_data::Ctx<'_>, s: f32, tier: scene_style::GlassTier) -> Vec<(FramePlane, scene_marks::Build)>;
-    fn probe_menus(&self, cx: &widget_data::Ctx<'_>, s: f32) -> scene_marks::Build;
+    fn build_menus(&self, cx: &widget_core::Ctx<'_>, s: f32) -> (scene_marks::Build, Vec<(Arc<str>, scene_marks::ArtSize)>);
+    fn probe_frame(&self, cx: &widget_core::Ctx<'_>, s: f32, tier: scene_style::GlassTier) -> Vec<(FramePlane, scene_marks::Build)>;
+    fn probe_menus(&self, cx: &widget_core::Ctx<'_>, s: f32) -> scene_marks::Build;
     fn usage_ask(&self) -> Option<UsageAsk>;
     fn inspect_ask(&self) -> Option<InspectAsk>;
     fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) -> Vec<wgpu::CommandBuffer>;

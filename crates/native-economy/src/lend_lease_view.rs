@@ -6,6 +6,7 @@ use widget_data::model::Valid;
 use widget_models::table::TableModel;
 
 use crate::lend_lease::LEND_LEASE;
+use crate::lend_lease_balance_view::AMOUNT_DECIMALS;
 
 const READS: &[Read] = &[Read { dataset: &LEND_LEASE, params: &[] }];
 
@@ -16,22 +17,24 @@ const LOOK: TableLook = TableLook {
         Shown::Who { name: "receiver", art: "receiver-art" },
         Shown::Who { name: "equipment", art: "equipment-art" },
         Shown::Figure("monthly"),
-        Shown::Figure("delivered"),
-        Shown::Figure("lost"),
+        Shown::Fixed { key: "delivered", decimals: AMOUNT_DECIMALS },
+        Shown::Fixed { key: "lost", decimals: AMOUNT_DECIMALS },
         Shown::Date("last"),
         Shown::Date("since"),
     ],
     sort: Some(("delivered", Direction::Descending)),
     ranked: false,
-    absent: "The recording holds no lend-lease agreement for this row at this hour.",
+    absent: "This lend-lease agreement was not recorded at this hour",
     missing: "The dataset holds no lend-lease agreements",
     empty: "No Active Lend-Lease Agreements",
     hints: &[],
     noun: Some(("Agreement", "Agreements")),
+    words: &[("monthly", "Not Monthly")],
+    why: Some("No country gives lend-lease to another at this date"),
 };
 
-fn lend_lease_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    table(&LOOK, options, state, population, hour)
+fn lend_lease_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    table(&LOOK, options, state, population, beside, hour)
 }
 
 pub static LEND_LEASE_VIEW: View = View {

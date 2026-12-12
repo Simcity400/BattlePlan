@@ -13,7 +13,7 @@ use widget_models::bars::{BarsModel, Bind, Parts};
 use widget_data::model::{Cell, Table, Valid};
 
 pub const DETAIL: &str = "naval:management";
-pub const ABSENT: &str = "NavyTotals holds no row for this country at this hour";
+pub const ABSENT: &str = "Navy figures were not recorded for this country at this hour";
 pub const DECIMALS: u8 = 5;
 
 pub const SHIPS: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "The chosen navy measure, ships or current hull strength (HP), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to; held in hundred-thousandths, so a ship count is whole").label("Ships").unit("Ships").decimals(DECIMALS);
@@ -122,12 +122,12 @@ fn with_classes(table: &Table, beside: &Beside<'_>) -> Table {
     merged
 }
 
-fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
     let population = widget_models::bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    widget_models::bars::project_population(&views::common::followed(race_bind(options), options, beside), &with_classes(&state.table, beside), &population, hour).map_err(|e| e.to_string())
+    widget_models::bars::project_population(&views::common::followed(race_bind(options), options, beside), &with_classes(&state.table, beside), &population, hour).map_err(views::not_built)
 }
 
 const RACE_PARAMS: &[(&str, Param)] = &[PARAMS[0], PARAMS[1], (crate::navy_classes::GROUPING_PARAM.name, Param::Option(crate::navy_classes::GROUPING.name))];

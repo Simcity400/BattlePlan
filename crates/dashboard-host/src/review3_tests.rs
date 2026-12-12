@@ -238,7 +238,14 @@ fn r3_6_a_held_reading_that_cannot_be_drawn_keeps_what_was_drawn_and_the_chip_sa
         if drawn {
             assert_eq!(shown, (Body::Held { since: 23 }, Some(TimeChip::Held { hour: 23 }), Some(23)), "the hour-23 model is lost to a tentative reading");
         } else {
-            assert_eq!(shown, (Body::Waiting, Some(TimeChip::Reading { hour: 48, spinner: true }), None), "the chip still says Held from hour 47 over an empty widget");
+            assert_eq!(shown, (Body::Waiting, Some(TimeChip::Live { playing: false }), None), "the chip still says Held from hour 47 over an empty widget");
+            assert!(panel.frame().busy, "the live chip keeps its place and spins while the widget reads");
+            assert_eq!(panel.subject().loading_label, Some(TimeChip::Reading { hour: 48, spinner: true }.label()), "the body is told what the widget reads, in the chip's old words");
+            assert_eq!(page.hosted(0).awaits(), Some(48), "a tile with nothing drawn waits on the hour its decision reads, whatever its resting chip shows");
+            page.quiet(0, true);
+            assert_eq!(page.panel(0).subject().loading_label, None, "a tile whose read the page names says no words of its own");
+            page.quiet(0, false);
+            assert_eq!(page.panel(0).subject().loading_label, Some(TimeChip::Reading { hour: 48, spinner: true }.label()), "a tile the page no longer speaks for says its own words again");
         }
     }
 }
@@ -259,10 +266,10 @@ fn r3_21_an_unbound_selection_asks_for_a_choice_instead_of_saying_not_recorded()
     assert_eq!(*page.panel(0).body(), Body::Choose { choice: widget_core::body::Choice::Country { prompt: Some(prompt.to_owned()) } });
 }
 
-fn by_hour(_: &views::Options, _: &State, _: &dataset::rows::Population, _: &views::Beside<'_>, hour: i32) -> Result<widget_core::model::Valid<BarsModel>, String> {
+fn by_hour(_: &views::Options, _: &State, _: &dataset::rows::Population, _: &views::Beside<'_>, hour: i32) -> Result<widget_core::model::Valid<BarsModel>, views::Blocked> {
     let mut b = BarsBuilder::race(hour, "Hour", Format::Integer);
     b.row("AAA", Who::named("Hour", Paint::Series(0)), Value::known(Fixed::from(i64::from(hour))));
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(|e| e.to_string()).map_err(views::not_recorded)
 }
 
 static BY_HOUR: View = View {

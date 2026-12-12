@@ -102,7 +102,7 @@ pub fn event_feed(reply: &EventFeedReply) -> Result<Valid<TableModel>, BuildErro
     let open = t.action("open", "").id();
     t.dropped(reply.before).title("Event feed");
     for (first, last, why) in &reply.gaps {
-        t.gap(*first, *last, reason(why));
+        t.gap(*first, *last, widget_core::model::Darkness::Gap, reason(why));
     }
     for e in &reply.events {
         let mut r = t.row(&e.id).at(date, e.hour).mark(kind, MarkCell::Glyph(Glyph::Place)).label(event, &e.title).detail("event", &e.id).action(open, "View");
@@ -263,6 +263,10 @@ pub fn frame(kind: TableKind, playing: bool) -> FrameContent {
         exported: None,
         expand: None,
         expand_key: None,
+        expand_note: None,
+        counted: None,
+        campaign: None,
+        pane: false,
     }
 }
 

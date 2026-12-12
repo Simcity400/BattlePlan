@@ -76,7 +76,7 @@ fn a_text_shows_only_for_its_target_at_the_presented_hour() {
     let key = |what: What, sources: [usize; 4], seen: (u32, bool)| Key { seen, ..Key::new(what, sources, (false, false)) };
     let made = key(What::Mines(7), [1, 10, 2, 3], (5, true));
     let mut hover = Hover::new(Family::Naval);
-    hover.keep(Made { key: made.clone(), frame: 0, text: Some(Arc::default()), branch: 1, hour: 5, missed: Vec::new() });
+    hover.keep(Made { key: made.clone(), frame: 0, text: Some(Arc::default()), branch: 1, hour: 5, missed: Vec::new(), complete: true });
     assert!(hover.shown_for(&made, Some((1, 5))).is_some());
     assert!(hover.shown_for(&made, Some((1, 6))).is_none(), "made at another hour");
     assert!(hover.shown_for(&made, Some((2, 5))).is_none(), "made on another branch");
@@ -89,12 +89,36 @@ fn a_text_shows_only_for_its_target_at_the_presented_hour() {
 }
 
 #[test]
+fn a_hover_is_built_with_the_recording_in_scope_where_it_was_asked_for() {
+    use super::{Family, Job, Key, Posted, What, Worker};
+    use replay_frame::frame::DecodedFrame;
+    static RECORDING: &str = "the recording's tables";
+    let frame = Arc::new(DecodedFrame { branch: 1, hour: 5, tables: std::array::from_fn(|_| replay_frame::frame::not_selected()), metrics: Default::default() });
+    let job = job_priority::with_context(Some(&RECORDING), || {
+        Job::new(
+            Box::new(|_, _| {
+                let seen = job_priority::context().and_then(|context| context.downcast_ref::<&str>()).copied();
+                Arc::new(viewer_foundation::tooltip_text::Tooltip { title: seen.unwrap_or("nothing in scope").to_owned(), ..Default::default() })
+            }),
+            Arc::new(|| {}),
+        )
+    });
+    let worker = Worker::spawn(Family::Province).unwrap();
+    let key = Key::new(What::Location(7), [0; 4], (false, false));
+    worker.post(Posted { key, frame: 0, rows: frame, at_head: false, job });
+    let made = worker.wait(|_| true, None).expect("the worker builds the text");
+    drop(worker);
+    super::HoverRows::join(Family::Province);
+    assert_eq!(made.text.unwrap().title, RECORDING, "the worker builds within the scope the hover was asked in, so the recording's executable tables are read");
+}
+
+#[test]
 fn texts_made_ahead_wait_for_their_hour() {
     use super::{Family, Hover, Key, Made, What};
     let key = Key::new(What::Mines(7), [1, 10, 2, 3], (false, false));
     let mut hover = Hover::new(Family::Naval);
     for hour in [6, 7, 8] {
-        hover.keep(Made { key: key.clone(), frame: hour as usize, text: Some(Arc::default()), branch: 1, hour, missed: Vec::new() });
+        hover.keep(Made { key: key.clone(), frame: hour as usize, text: Some(Arc::default()), branch: 1, hour, missed: Vec::new(), complete: true });
     }
     for hour in [6, 7, 8] {
         assert!(hover.shown_for(&key, Some((1, hour))).is_some(), "hour {hour}'s text is kept");
@@ -131,4 +155,69 @@ fn played_fast_each_presented_hour_has_its_text_when_presented() {
     assert_eq!(next_hour(5, &[], |_| false), Some(5));
     assert_eq!(next_hour(5, &[], |_| true), None);
     assert_eq!(next_hour(5, &[6, 7, 8], |hour| hour == 6), Some(7));
+}
+
+#[test]
+fn a_progressive_hover_shows_reading_lines_immediately_and_replaces_them_once_complete() {
+    use super::{Family, Hover, Job, Key, Posted, What, make};
+    use replay_data::rows::tables;
+    use replay_frame::frame::{DecodedFrame, TableView, not_declared};
+    use viewer_foundation::tooltip_text::Tooltip;
+
+    let key = Key::new(What::Location(7), [0; 4], (false, false));
+    let mut partial_frame = DecodedFrame {
+        branch: 1,
+        hour: 5,
+        tables: std::array::from_fn(|at| not_declared(TableId::ALL[at])),
+        metrics: Default::default(),
+    };
+    partial_frame.tables[TableId::Provinces.index()] = replay_frame::frame::SharedView::from(TableView::Complete(replay_data::rows::TableRows::Provinces(Vec::new())));
+    let mut posted = Posted {
+        key: key.clone(),
+        frame: 1,
+        rows: Arc::new(partial_frame),
+        at_head: true,
+        job: Job::new(
+            Box::new(|frame, _| {
+                let mut out = Tooltip { title: "Porto".to_owned(), ..Default::default() };
+                if frame.complete::<tables::States>().is_err() {
+                    out.title.push_str("\nReading...");
+                } else {
+                    out.title.push_str("\nOwner: Spain");
+                }
+                Arc::new(out)
+            }),
+            Arc::new(|| {}),
+        )
+        .progressive(),
+    };
+    let retry: super::Retry = Arc::new(|| {});
+    let first = make(&mut posted, &retry);
+    assert!(!first.complete, "missing States keeps the build incomplete");
+    assert_eq!(first.missed, vec![TableId::States]);
+    assert_eq!(first.text.as_ref().map(|t| t.title.as_str()), Some("Porto\nReading..."));
+
+    let mut hover = Hover::new(Family::Province);
+    hover.keep(first);
+    assert_eq!(hover.shown_for(&key, Some((1, 5))).as_ref().map(|t| t.title.as_str()), Some("Porto\nReading..."));
+    assert!(hover.shown_matching(&key, Some((1, 5)), true).is_none(), "waiters still wait for a complete tooltip");
+    assert!(!hover.made_at(&key, 1, 5), "incomplete tooltip does not satisfy lookahead");
+
+    let mut full_frame = DecodedFrame {
+        branch: 1,
+        hour: 5,
+        tables: std::array::from_fn(|at| not_declared(TableId::ALL[at])),
+        metrics: Default::default(),
+    };
+    full_frame.tables[TableId::Provinces.index()] = replay_frame::frame::SharedView::from(TableView::Complete(replay_data::rows::TableRows::Provinces(Vec::new())));
+    full_frame.tables[TableId::States.index()] = replay_frame::frame::SharedView::from(TableView::Complete(replay_data::rows::TableRows::States(Vec::new())));
+    posted.frame = 2;
+    posted.rows = Arc::new(full_frame);
+    let second = make(&mut posted, &retry);
+    assert!(second.complete);
+    assert!(second.missed.is_empty());
+    hover.keep(second);
+    assert_eq!(hover.shown_for(&key, Some((1, 5))).as_ref().map(|t| t.title.as_str()), Some("Porto\nOwner: Spain"));
+    assert_eq!(hover.shown_matching(&key, Some((1, 5)), true).as_ref().map(|t| t.title.as_str()), Some("Porto\nOwner: Spain"));
+    assert!(hover.made_at(&key, 1, 5));
 }

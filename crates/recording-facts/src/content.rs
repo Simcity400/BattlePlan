@@ -58,6 +58,10 @@ impl<T> CacheSlot<T> {
         Self { init: Mutex::new(()), value: RwLock::new(None) }
     }
 
+    fn is_loaded(&self) -> bool {
+        self.value.read().unwrap_or_else(PoisonError::into_inner).is_some()
+    }
+
     fn clear(&self) {
         *self.value.write().unwrap_or_else(PoisonError::into_inner) = None;
     }
@@ -283,6 +287,13 @@ impl Content {
 
     pub(crate) fn has_caches(&self) -> bool {
         self.holding.load(Ordering::Acquire)
+            || self.ideas.is_loaded()
+            || self.characters.is_loaded()
+            || self.static_ideas.is_loaded()
+            || self.static_characters.is_loaded()
+            || self.names.is_loaded()
+            || self.events.is_loaded()
+            || self.stack.is_loaded()
     }
 
     pub(crate) fn release_caches(&self) {
@@ -296,6 +307,13 @@ impl Content {
         if let Some(loading) = loading {
             loading.finish();
         }
+        self.ideas.clear();
+        self.characters.clear();
+        self.static_ideas.clear();
+        self.static_characters.clear();
+        self.events.clear();
+        self.names.clear();
+        self.stack.clear();
         if let Some(Ok(opened)) = self.opened.get_cloned() {
             opened.content.layers.release_caches();
         }

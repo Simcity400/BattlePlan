@@ -99,7 +99,7 @@ const NOT_COUNTED: &str = "The ships of a class were not recorded at this hour";
 const NO_TOTAL: &str = "The ship count was not recorded at this hour";
 const NO_STRENGTH: &str = "The hull strength was not recorded at this hour";
 const TOO_LARGE: &str = "The hull strength is too large to show";
-const UNPLACED_WHY: &str = "Some navy totals could not be placed on a country because who holds a tag is not known at this hour";
+const UNPLACED_WHY: &str = "Some navy totals could not be placed on a country at this hour";
 pub(crate) const UNAVAILABLE: &str = "Ship class name unavailable";
 
 fn part_words(key: &str) -> Option<String> {
@@ -405,7 +405,7 @@ impl Fold for NavyClasses {
             shape = true;
             all = true;
         }
-        let why = held.holding().refused().map(str::to_owned).or_else(|| (!totals.complete()).then(|| format!("Navy totals are not known at this hour: {}", totals.refusal(TableId::NavyTotals))));
+        let why = held.holding().refused().map(str::to_owned).or_else(|| (!totals.complete()).then(|| totals.refused("Navy totals are")));
         if let Some(why) = why {
             if !self.refused || self.shown.missing() != Some(why.as_str()) {
                 self.shown.clear();
@@ -427,7 +427,7 @@ impl Fold for NavyClasses {
             all = true;
             shape = true;
         }
-        let mix_refused = (!classes_in.complete()).then(|| classes_in.refusal(TableId::NavyClasses)).or_else(|| (!tokens.complete()).then(|| tokens.refusal(TableId::LexicalTokens)));
+        let mix_refused = (!classes_in.complete()).then(|| classes_in.refusal()).or_else(|| (!tokens.complete()).then(|| tokens.refusal()));
         if mix_refused != self.mix_refused {
             self.mix_refused = mix_refused;
             all = true;

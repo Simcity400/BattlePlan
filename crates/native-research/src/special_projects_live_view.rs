@@ -79,18 +79,18 @@ fn scientist_text(cell: &Cell) -> TextValue {
     }
 }
 
-pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
     if let Some(Side::Read(labels)) = beside.of(LABELS.dataset)
         && labels.missing.is_none()
         && holders(&labels.table, tag).next().is_none()
     {
-        return Err(format!("No country holds {tag} at this hour."));
+        return Err(views::common::country_absent());
     }
-    let c = Columns::of(state)?;
+    let c = Columns::of(state).map_err(views::not_recorded)?;
     let table = &state.table;
 
     let mut running: Vec<(i64, String, String, &[Cell])> = Vec::new();
@@ -103,7 +103,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
         let cells = table.rows()[at].cells.as_slice();
         if whole(&cells[c.owner]).is_none() || whole(&cells[c.local]).is_none() {
             if let Some(TextValue::NotRecorded(why)) = cells[c.state].text() {
-                return Err(why.as_str().to_owned());
+                return Err(views::not_recorded(why.as_str().to_owned()));
             }
             continue;
         }
@@ -131,7 +131,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
     dated.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
     undated.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
-    let mut b = CardBuilder::new(hour, "Progress", Format::RecordedPercent);
+    let mut b = CardBuilder::new(hour, "Progress", Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS));
     b.art_shape(ArtShape::Square).strong_titles().plated_art();
     let hundred = Value::known(Fixed::integer(100));
 
@@ -215,7 +215,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
         b.list("none", None, Vec::new(), known(NONE));
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static LIVE: View = View {
@@ -261,9 +261,9 @@ mod tests {
             project(&options, &states[&hour], &Population::default(), &beside, hour)
         };
 
-        assert_eq!(project_at(None, 10).unwrap_err(), CHOOSE);
-        assert!(project_at(Some("KZZ"), 10).unwrap_err().contains("No country holds KZZ"));
-        assert_eq!(project_at(Some("KQB"), 10).unwrap_err(), NOT_RECORDED_AT_DATE);
+        assert_eq!(project_at(None, 10).unwrap_err(), views::common::choose_country());
+        assert!(project_at(Some("KZZ"), 10).unwrap_err() == views::common::country_absent());
+        assert_eq!(project_at(Some("KQB"), 10).unwrap_err(), views::not_recorded(NOT_RECORDED_AT_DATE));
 
         let m10 = project_at(Some("KQA"), 10).unwrap();
         let keys10: Vec<&str> = m10.rows.rows().iter().map(|r| r.key.as_str()).collect();

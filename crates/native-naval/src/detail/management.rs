@@ -58,19 +58,19 @@ pub const ANY_CLASS: &str = "Any class";
 pub const REPAIR_POLICY: &str = "NAVY_REPAIR_POLICY_";
 pub const DOCKYARD_POLICY: &str = "NAVY_DOCKYARD_REPAIR_POLICY_";
 
-pub const NO_BUDGET: &str = "NavalRepairCountries holds no row for the country at this hour";
-pub const NO_SETTINGS: &str = "NavalRepairTaskForces holds no row for the task force at this hour";
-pub const NO_FLEET_SETTING: &str = "NavalRepairFleets holds no row for the fleet at this hour";
-pub const NO_LINE: &str = "ProductionLines holds no daily record of the refit line";
+pub const NO_BUDGET: &str = "Naval repairs were not recorded for this country at this hour";
+pub const NO_SETTINGS: &str = "Repairs were not recorded for this task force at this hour";
+pub const NO_FLEET_SETTING: &str = "Repairs were not recorded for this fleet at this hour";
+pub const NO_LINE: &str = "This refit line's daily output was not recorded";
 pub const NO_NAME: &str = "The name is not recorded";
 pub const NOT_TEXT: &str = "The recorded name is not text";
-pub const NO_TOKEN: &str = "LexicalTokens holds no spelling for the token";
+pub const NO_TOKEN: &str = "This name was not recorded";
 pub const NO_DESIGN: &str = "The design is not recorded";
 pub const NOT_A_SHIP: &str = "This ship is not recorded at this hour";
 pub const NO_MAXIMUM: &str = "Maximum ship strength not recorded";
-const UNPLACED: &str = "Some fleets, task forces or ports belong to a country no slot holds at this hour; they are left out";
+const UNPLACED: &str = "Some fleets, task forces or ports are left out because their country is not known at this hour";
 const OUT_OF_RANGE: &str = "The recorded amount is out of range";
-const NOT_HERE: &str = "Not on this row";
+const NOT_HERE: &str = "Not shown here";
 
 pub static NAVAL_MANAGEMENT: Descriptor = Descriptor {
     name: "naval.management",
@@ -280,8 +280,8 @@ fn found(input: &In<'_>, key: u128) -> Option<u32> {
     input.find(key).filter(|&row| input.witnessed(row))
 }
 
-fn absent(input: &In<'_>, table: TableId, why: &str) -> String {
-    if input.complete() { why.to_owned() } else { input.refusal(table) }
+fn absent(input: &In<'_>, why: &str) -> String {
+    if input.complete() { why.to_owned() } else { input.refusal() }
 }
 
 struct Row {
@@ -382,7 +382,7 @@ impl Management {
         match tokens.find(u128::from(token)).and_then(|row| tokens.text(self.c.literal, row)) {
             Some(bytes) => std::str::from_utf8(bytes).map_or_else(|_| TextValue::NotRecorded(reason(NOT_TEXT)), |spelling| localised(&self.names, spelling)),
             None if tokens.complete() => TextValue::NotRecorded(reason(NO_TOKEN)),
-            None => TextValue::NotRecorded(reason(&tokens.refusal(TableId::LexicalTokens))),
+            None => TextValue::NotRecorded(reason(&tokens.refusal())),
         }
     }
 
@@ -401,7 +401,7 @@ impl Management {
     fn task_name(&self, names: &In<'_>, task: u64) -> TextValue {
         match found(names, u128::from(task)) {
             Some(row) => opaque_name(names, self.c.task_name, row),
-            None => TextValue::NotRecorded(reason(&absent(names, TableId::TaskForceCounterInputs, NO_NAME))),
+            None => TextValue::NotRecorded(reason(&absent(names, NO_NAME))),
         }
     }
 
@@ -443,7 +443,7 @@ impl Management {
                 let home = fleets.number(self.c.fleet[1], row).and_then(|province| u32::try_from(province).ok());
                 out.text(PLACE, home.map_or_else(|| TextValue::NotRecorded(reason(NO_NAME)), |province| self.places.port(at, held, &self.designs, province)));
                 let setting = found(&fleet_settings, u128::from(id));
-                out.value(AUTOMATIC, number_of(&fleet_settings, self.c.automated, setting, &absent(&fleet_settings, TableId::NavalRepairFleets, NO_FLEET_SETTING)));
+                out.value(AUTOMATIC, number_of(&fleet_settings, self.c.automated, setting, &absent(&fleet_settings, NO_FLEET_SETTING)));
                 rows.insert(Id::Fleet(slot, id), (RowKey::new(format!("{slot}/f{id}")), out.cells));
             }
         }
@@ -483,9 +483,9 @@ impl Management {
                 listed.insert(slot);
                 *task_count.entry(slot).or_default() += 1;
                 let mut out = Row::new(self.task_name(&names, task), TASK_FORCE);
-                out.value(SHIPS, if ships_in.complete() { whole(i64::from(counts.get(&task).copied().unwrap_or(0))) } else { Value::NotRecorded(reason(&ships_in.refusal(TableId::Ships))) });
+                out.value(SHIPS, if ships_in.complete() { whole(i64::from(counts.get(&task).copied().unwrap_or(0))) } else { Value::NotRecorded(reason(&ships_in.refusal())) });
                 let setting = found(&settings, u128::from(task));
-                let why = absent(&settings, TableId::NavalRepairTaskForces, NO_SETTINGS);
+                let why = absent(&settings, NO_SETTINGS);
                 let columns = self.c.setting;
                 let field = |at: usize| setting.and_then(|row| settings.number(columns[at], row));
                 match setting {
@@ -541,9 +541,9 @@ impl Management {
                         continue;
                     }
                     let mut out = Row::new(self.ship_name(at, held, ship), REFIT);
-                    out.value(PROGRESS, done.map_or_else(|| Value::NotRecorded(reason(&progress.refusal(TableId::NavalRefitProgress))), exact));
+                    out.value(PROGRESS, done.map_or_else(|| Value::NotRecorded(reason(&progress.refusal())), exact));
                     let daily = found(&lines, u128::from(line));
-                    let why = absent(&lines, TableId::ProductionLines, NO_LINE);
+                    let why = absent(&lines, NO_LINE);
                     let columns = self.c.line;
                     let line_field = |at: usize| daily.and_then(|row| lines.number(columns[at], row));
                     let target = match line_field(1) {
@@ -586,7 +586,7 @@ impl Management {
                     let mut out = Row::new(self.ship_name(at, held, ship), QUEUED);
                     out.value(POSITION, whole(rules::position(ordinal) as i64));
                     let hull = found(&ships_in, u128::from(ship)).and_then(|row| ships_in.number(self.c.strength, row));
-                    out.value(HULL, hull.map_or_else(|| Value::NotRecorded(reason(&absent(&ships_in, TableId::Ships, NOT_A_SHIP))), exact));
+                    out.value(HULL, hull.map_or_else(|| Value::NotRecorded(reason(&absent(&ships_in, NOT_A_SHIP))), exact));
                     let maximum = match found(&models, u128::from(ship)).map(|row| models.opaque::<Option<ShipCounterInputs>>(self.c.counter, row)) {
                         Some(Some(Ok(Some(counter)))) => Some(ship_maximum(counter.maximum_strength)),
                         _ => None,
@@ -601,7 +601,7 @@ impl Management {
         for slot in listed {
             let mut out = Row::new(TextValue::NotApplicable(reason(NOT_HERE)), COUNTRY);
             let budget = budget_of.get(&slot).map(|&(_, row)| row);
-            let why = absent(&budgets, TableId::NavalRepairCountries, NO_BUDGET);
+            let why = absent(&budgets, NO_BUDGET);
             out.value(FACTORIES, number_of(&budgets, self.c.budget[0], budget, &why));
             out.value(LIMIT, number_of(&budgets, self.c.budget[1], budget, &why));
             out.value(USED, number_of(&budgets, self.c.budget[2], budget, &why));
@@ -609,10 +609,10 @@ impl Management {
                 Ok(()) => whole(count.copied().unwrap_or(0)),
                 Err(why) => Value::NotRecorded(reason(&why)),
             };
-            let complete = |input: &In<'_>, table: TableId| if input.complete() { Ok(()) } else { Err(input.refusal(table)) };
-            out.value(FLEETS, collection(complete(&fleets, TableId::Fleets), fleet_count.get(&slot)));
-            out.value(TASK_FORCES, collection(complete(&tasks, TableId::TaskForces), task_count.get(&slot)));
-            out.value(PORTS, collection(complete(&bases, TableId::NavalBases).and(complete(&repairs, TableId::NavalRepairBases)), port_count.get(&slot)));
+            let complete = |input: &In<'_>| if input.complete() { Ok(()) } else { Err(input.refusal()) };
+            out.value(FLEETS, collection(complete(&fleets), fleet_count.get(&slot)));
+            out.value(TASK_FORCES, collection(complete(&tasks), task_count.get(&slot)));
+            out.value(PORTS, collection(complete(&bases).and(complete(&repairs)), port_count.get(&slot)));
             rows.insert(Id::Country(slot), (country_key(slot), out.cells));
         }
 
@@ -632,7 +632,7 @@ impl Fold for Management {
         let held = at.holders();
         let holding = held.holding();
         let links = at.input(DESIGNS + 3);
-        let why = holding.refused().map(str::to_owned).or_else(|| (!links.complete()).then(|| links.refusal(TableId::CountryLinks)));
+        let why = holding.refused().map(str::to_owned).or_else(|| (!links.complete()).then(|| links.refusal()));
         if let Some(why) = why {
             if !self.refused || at.input(0).moved || links.moved {
                 self.refuse(&why);

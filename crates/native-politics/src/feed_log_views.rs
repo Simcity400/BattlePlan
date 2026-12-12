@@ -18,6 +18,9 @@ pub const NO_CHOICES: &str = "No Matching Events";
 pub const EVENT_DETAIL: &str = "politics:event";
 pub const DECISION_DETAIL: &str = "politics:decision";
 pub const VIEW: &str = "View";
+pub const SINCE_FIRED: &str = "Since Fired";
+pub const EXPIRES: &str = "Expires";
+const UNDER_A_DAY: &str = "Under a day";
 const NOT_A_READING: &str = "The log holds no reading here";
 const HOURS_PER_DAY: i64 = 24;
 
@@ -104,14 +107,26 @@ fn status(cell: &Cell) -> Status {
     Status { word, mark, tone }
 }
 
-pub fn subject(row: &dataset::log_read::Row) -> String {
-    format!("{}-{}@{}", row.occurrence.born, row.occurrence.id, row.position)
+pub fn subject(row: &dataset::log_read::Row, read: Option<&Filter>) -> String {
+    let at = format!("{}-{}@{}", row.occurrence.born, row.occurrence.id, row.position);
+    match read {
+        Some(filter) => format!("{at}~{}:{}", filter.column, filter.values().iter().map(u64::to_string).collect::<Vec<_>>().join(",")),
+        None => at,
+    }
 }
 
 pub fn parse_subject(subject: &str) -> Option<(i32, u64, u64)> {
-    let (occurrence, position) = subject.split_once('@')?;
+    let at = subject.split_once('~').map_or(subject, |(at, _)| at);
+    let (occurrence, position) = at.split_once('@')?;
     let (born, id) = occurrence.rsplit_once('-')?;
     Some((born.parse().ok()?, id.parse().ok()?, position.parse().ok()?))
+}
+
+pub fn subject_filter(subject: &str) -> Option<Option<Filter>> {
+    let Some((_, read)) = subject.split_once('~') else { return Some(None) };
+    let (column, values) = read.split_once(':')?;
+    let values = values.split(',').map(str::parse).collect::<Result<Vec<u64>, _>>().ok()?;
+    Some(Some(Filter::new(column.parse().ok()?, values)))
 }
 
 fn timer_share(row: &[Cell], hour: i32) -> Option<Value> {
@@ -149,6 +164,13 @@ fn days_text(days: i64) -> String {
     if days == 1 { "1 day".to_owned() } else { format!("{days} days") }
 }
 
+fn since(from: i32, hour: i32) -> String {
+    match (i64::from(hour) - i64::from(from)).div_euclid(HOURS_PER_DAY) {
+        days if days < 1 => UNDER_A_DAY.to_owned(),
+        days => days_text(days),
+    }
+}
+
 fn known(words: &str) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason(NOT_A_READING)), TextValue::Known)
 }
@@ -163,6 +185,51 @@ fn token_tip(cell: &Cell) -> Option<TipLine> {
         Cell::Text(token @ TextValue::Known(_)) => Some(TipLine::text("Content Identity", token.clone())),
         _ => None,
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChoiceState {
+    Chosen { at: i32 },
+    Awaiting { due: Option<i32> },
+    Expired { at: i32 },
+    Offers(TextValue),
+}
+
+fn int_hour(cell: Option<&Cell>) -> Option<i32> {
+    match cell {
+        Some(Cell::Int(at)) => i32::try_from(*at).ok(),
+        _ => None,
+    }
+}
+
+pub fn choice_state(cells: &[Cell]) -> ChoiceState {
+    let resolved = int_hour(cells.get(choice::RESOLVED));
+    match (text(&cells[choice::OPTION]), resolved) {
+        (TextValue::NotApplicable(why), _) if why.as_str() == feed_logs::AWAITING => ChoiceState::Awaiting { due: int_hour(cells.get(choice::EXPIRES)) },
+        (TextValue::NotApplicable(why), Some(at)) if why.as_str() == feed_logs::EXPIRED => ChoiceState::Expired { at },
+        (TextValue::Known(_) | TextValue::Partial { .. }, Some(at)) => ChoiceState::Chosen { at },
+        (TextValue::NotRecorded(why), Some(at)) if why.as_str() == feed_logs::NO_OPTION => ChoiceState::Chosen { at },
+        (other, _) => ChoiceState::Offers(other),
+    }
+}
+
+pub fn choice_words(state: &ChoiceState, option: TextValue) -> TextValue {
+    match state {
+        ChoiceState::Awaiting { .. } => known(feed_logs::AWAITING),
+        ChoiceState::Expired { .. } => known(feed_logs::EXPIRED),
+        ChoiceState::Offers(value) => value.clone(),
+        ChoiceState::Chosen { .. } => option,
+    }
+}
+
+pub fn expiry(due: i32, hour: i32) -> String {
+    let left = day_of(due) - day_of(hour);
+    let when = match left {
+        left if left < 0 => "at the next daily check".to_owned(),
+        0 => "today".to_owned(),
+        left => format!("in {}", days_text(left)),
+    };
+    format!("{} \u{b7} {when}", format_day(due))
 }
 
 fn lettered(letter: &Cell, option: TextValue) -> TextValue {
@@ -271,7 +338,7 @@ fn decision_tips(o: &dataset::log::Occurrence, hour: i32) -> Vec<TipLine> {
     tips
 }
 
-pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
@@ -286,9 +353,7 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
     let spent = t.text("cost", "Cost").id();
     let view = t.action("view", VIEW).id();
     t.title(DECISIONS.title);
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);
@@ -314,7 +379,7 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
             .figure(left, Figure { bar, ..Figure::of(left_value) })
             .text(spent, cost(&cells[decision::PP_COST], &cells[decision::CP_COST]))
             .action(view, VIEW)
-            .detail(DECISION_DETAIL, &subject(row))
+            .detail(DECISION_DETAIL, &subject(row, page.ask.filter.as_ref()))
             .tips(decision_tips(o, hour));
         if !o.children.is_empty() {
             r.branch();
@@ -337,12 +402,14 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
     t.counted(page.total, "Decision", "Decisions");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(NO_DECISIONS, None);
+        let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("{name} has taken no decision"), "No decision has been taken");
+        t.empty(NO_DECISIONS, why.as_deref());
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
-pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+
+pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
@@ -351,13 +418,11 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let kind = t.who("kind", "Kind").id();
     let country = t.flags("country", "Country").id();
     let option = t.text("choice", "Choice").id();
-    let resolved = t.date("resolved", "Resolved").absent(reason(feed_logs::AWAITING)).id();
-    let description = t.text("description", "Description").id();
+    let resolved = t.date("resolved", "Resolved").absent(reason(feed_logs::NO_CHOICE)).id();
+    let description = t.text("description", "Description").inapplicable(feed_logs::NOT_WRITTEN_WORD).id();
     let view = t.action("view", VIEW).id();
     t.title(CHOICES.title);
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);
@@ -366,19 +431,23 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
         let mut parties = Vec::new();
         parties.extend(who(&labels, &cells[choice::RECEIVER]));
         parties.extend(who(&labels, &cells[choice::SENDER]));
-        let chosen = match &cells[choice::RESOLVED] {
-            Cell::Int(at) => Some(i32::try_from(*at).unwrap_or(when)),
-            _ => None,
+        let state = choice_state(cells);
+        let picked = choice_words(&state, text(&cells[choice::OPTION]));
+        let timing = |at: i32, what: &str| {
+            let days = day_of(at) - day_of(when);
+            let after = if days > 0 { days_text(days) } else { "same day".to_owned() };
+            TipLine::text("Timing", known(&format!("{} \u{2192} {what} {} \u{b7} {after}", format_day(when), format_day(at))))
         };
-        let picked = text(&cells[choice::OPTION]);
-        let mut tips = match (chosen, &picked) {
-            (Some(at), _) => {
-                let days = day_of(at) - day_of(when);
-                let after = if days > 0 { days_text(days) } else { "same day".to_owned() };
-                vec![TipLine::text("Timing", known(&format!("{} \u{2192} chosen {} \u{b7} {after}", format_day(when), format_day(at))))]
+        let mut tips = match &state {
+            ChoiceState::Chosen { at } => vec![timing(*at, "chosen")],
+            ChoiceState::Expired { at } => vec![timing(*at, "expired")],
+            ChoiceState::Awaiting { due } => {
+                let mut tips = vec![TipLine::text(SINCE_FIRED, known(&since(when, hour)))];
+                tips.extend(due.map(|due| TipLine::text(EXPIRES, known(&expiry(due, hour)))));
+                tips
             }
-            (None, TextValue::NotApplicable(_)) => vec![TipLine::text("Status", known(&format!("Awaiting choice \u{b7} {} open", days_text((day_of(hour) - day_of(when)).max(0)))))],
-            (None, _) => Vec::new(),
+            ChoiceState::Offers(TextValue::NotApplicable(_)) => Vec::new(),
+            ChoiceState::Offers(_) => vec![TipLine::text(SINCE_FIRED, known(&since(when, hour)))],
         };
         tips.extend(token_tip(&cells[choice::TOKEN]));
         let r = t
@@ -388,15 +457,15 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             .who(name, Who::new(text(&cells[choice::NAME])))
             .who(kind, who_item(text(&cells[choice::KIND]), art_of(&cells[choice::ART]).filter(|_| artwork)))
             .flags(country, parties)
-            .text(option, lettered(&cells[choice::LETTER], picked.clone()))
+            .text(option, lettered(&cells[choice::LETTER], picked))
             .text(description, text(&cells[choice::DESCRIPTION]))
             .action(view, VIEW)
-            .detail(EVENT_DETAIL, &subject(row))
+            .detail(EVENT_DETAIL, &subject(row, page.ask.filter.as_ref()))
             .tips(tips);
-        let r = match (chosen, &picked) {
-            (Some(at), _) => r.at(resolved, at),
-            (None, TextValue::NotRecorded(why)) => r.date(resolved, Value::NotRecorded(why.clone())),
-            (None, _) => r,
+        let r = match (&state, &cells[choice::RESOLVED]) {
+            (ChoiceState::Chosen { at } | ChoiceState::Expired { at }, _) => r.at(resolved, *at),
+            (_, Cell::Value(absent)) => r.date(resolved, absent.clone()),
+            _ => r,
         };
         if !o.children.is_empty() {
             r.branch();
@@ -416,9 +485,10 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     t.counted(page.total, "Event", "Events");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(NO_CHOICES, None);
+        let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("No event has fired for {name}"), "No event has fired");
+        t.empty(NO_CHOICES, why.as_deref());
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
 pub static DECISIONS_VIEW: View = View {
@@ -444,5 +514,5 @@ pub static CHOICES_VIEW: View = View {
     reads: CHOICE_READS,
     options: &[CHOSEN, ARTWORK],
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: choices_table, filter: choice_filter })),
+    program: Program::Log(LogProgram { project: choices_table, filter: choice_filter }),
 };

@@ -288,7 +288,7 @@ impl Fold for Exiles {
                 touched.extend(holding.slots_of_id(id));
             }
         }
-        let next_deployed_refusal = (!deployed.complete()).then(|| deployed.refusal(TableId::CountryDeployedManpower));
+        let next_deployed_refusal = (!deployed.complete()).then(|| deployed.refusal());
         let deployed_refusal_changed = next_deployed_refusal != self.deployed_refusal;
         self.deployed_refusal = next_deployed_refusal;
         if deployed.whole || deployed.moved {
@@ -316,7 +316,7 @@ impl Fold for Exiles {
         if deployed_refusal_changed {
             all = true;
         }
-        let next_slice_refusal = (!slices.complete()).then(|| slices.refusal(TableId::SliceReads));
+        let next_slice_refusal = (!slices.complete()).then(|| slices.refusal());
         if next_slice_refusal != self.slice_refusal {
             self.slice_refusal = next_slice_refusal;
             all = true;
@@ -347,7 +347,7 @@ impl Fold for Exiles {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!stability.complete()).then(|| format!("Exile status is not known at this hour: {}", stability.refusal(TableId::CountryStabilityInputs))));
+            .or_else(|| (!stability.complete()).then(|| stability.refused("Exile status is")));
         if let Some(why) = why {
             if !self.refused || stability.moved || holders.moved {
                 self.shown.clear();

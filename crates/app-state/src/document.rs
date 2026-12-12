@@ -10,9 +10,14 @@ use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Refusa
 pub trait Document: Serialize + DeserializeOwned + Clone + PartialEq + fmt::Debug {
     const NAME: &'static str;
     const VERSION: u32;
+    const CONVERTS: &'static [u32] = &[];
 
     fn check(&self) -> Result<(), Refusal> {
         Ok(())
+    }
+
+    fn converted(document: serde_json::Value, _from: u32) -> serde_json::Value {
+        document
     }
 }
 
@@ -29,7 +34,7 @@ impl fmt::Display for UnknownVersion {
 }
 
 pub fn known<T: Document>(version: u32) -> Result<(), UnknownVersion> {
-    if version == T::VERSION { Ok(()) } else { Err(UnknownVersion { document: T::NAME, version }) }
+    if version == T::VERSION || T::CONVERTS.contains(&version) { Ok(()) } else { Err(UnknownVersion { document: T::NAME, version }) }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,7 +73,12 @@ impl<'de, T: Document> Visitor<'de> for Read<T> {
         let version: u32 = map.next_value()?;
         known::<T>(version).map_err(de::Error::custom)?;
         opens(map.next_key()?, "document")?;
-        let document: T = map.next_value()?;
+        let document: T = if version == T::VERSION {
+            map.next_value()?
+        } else {
+            let older: serde_json::Value = map.next_value()?;
+            serde_json::from_value(T::converted(older, version)).map_err(de::Error::custom)?
+        };
         if map.next_key::<de::IgnoredAny>()?.is_some() {
             return Err(de::Error::custom(format!("The {} file holds more than its document", T::NAME)));
         }
@@ -94,6 +104,7 @@ pub enum Save<T> {
 pub struct Persisted<T> {
     state: Save<T>,
     mint: Mint,
+    failures: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -138,7 +149,15 @@ impl<T> Kind for SaveEffect<T> {
 
 impl<T: Document> Persisted<T> {
     pub fn loaded(value: T) -> Self {
-        Persisted { state: Save::Saved { value }, mint: Mint::default() }
+        Persisted { state: Save::Saved { value }, mint: Mint::default(), failures: 0 }
+    }
+
+    pub fn failures(&self) -> u32 {
+        self.failures
+    }
+
+    pub fn retrying(&self) -> bool {
+        self.failures > 0 && matches!(self.state, Save::Saving { .. })
     }
 
     pub fn value(&self) -> &T {
@@ -178,8 +197,10 @@ impl<T: Document> Persisted<T> {
         let Save::Saving { writing, newest, disk, .. } = &self.state else { unreachable!("settle runs only while saving") };
         let (writing, newest) = (writing.clone(), newest.clone());
         let disk = if failed.is_none() { writing.clone() } else { disk.clone() };
+        self.failures = if failed.is_some() { self.failures.saturating_add(1) } else { 0 };
         if newest == disk {
             self.state = Save::Saved { value: disk };
+            self.failures = 0;
             return Outcome::none();
         }
         if writing != newest {
@@ -231,6 +252,7 @@ impl<T: Document> Machine for Persisted<T> {
                     }
                     Save::Failed { disk, .. } if *disk == value => {
                         self.state = Save::Saved { value };
+                        self.failures = 0;
                         Outcome::none()
                     }
                     Save::Saved { value: disk } | Save::Failed { disk, .. } => {

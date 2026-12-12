@@ -45,7 +45,6 @@ pub const THREE_PER_ROW: &str = "Three Per Row";
 pub const NEEDS_WIDER: &str = "Needs A Wider Window";
 pub use app_base::ui_types::{MAP_DRAWING, MAP_LIVE_ON_PAGE, MAP_NO_STILL, MAP_STILL};
 const MAP_LABEL: &str = "Map";
-const SHOWN_VIEWS: usize = 3;
 
 pub struct Card<'a> {
     pub kind: &'a str,
@@ -112,19 +111,19 @@ impl<'a> Card<'a> {
         (!figures.is_empty()).then_some(Found::Figure(figures))
     }
 
-    pub fn line(&self, found: Option<&Found>) -> (String, usize) {
+    pub fn line(&self, found: Option<&Found>, shown: usize) -> (String, usize) {
         match found {
             Some(Found::Measure(names)) => matched_line(MEASURE_LINE, names),
             Some(Found::Figure(names)) => matched_line(FIGURE_LINE, names),
-            Some(Found::Named) | None => (self.views_line(), 0),
+            Some(Found::Named) | None => (self.views_line(shown), 0),
         }
     }
 
-    pub fn views_line(&self) -> String {
+    pub fn views_line(&self, shown: usize) -> String {
         let labels: Vec<&str> = self.views.iter().map(|entry| view_label(entry)).collect();
-        let mut line = labels.iter().take(SHOWN_VIEWS).copied().collect::<Vec<_>>().join(" · ");
-        if labels.len() > SHOWN_VIEWS {
-            line.push_str(&format!(" · {} More", labels.len() - SHOWN_VIEWS));
+        let mut line = labels.iter().take(shown).copied().collect::<Vec<_>>().join(" · ");
+        if labels.len() > shown {
+            line.push_str(&format!(" · {} More", labels.len() - shown));
         }
         line
     }
@@ -301,15 +300,14 @@ fn shaped(kit: &Kit, viewport: egui::Rect) -> Shape {
     Shape { side, details, size, list: if details { c.catalogue_list_width } else { main }, body: size.y - c.catalogue_head_height, main }
 }
 
-fn flashing(at: Option<f64>, now: f64, ms: u32) -> bool {
-    at.is_some_and(|at| now - at < f64::from(ms) / 1000.0)
+fn flash_left(at: f64, now: f64, ms: u32) -> Option<std::time::Duration> {
+    let lasts = std::time::Duration::from_millis(u64::from(ms));
+    let gone = now - at;
+    (gone < lasts.as_secs_f64()).then(|| lasts.saturating_sub(std::time::Duration::from_secs_f64(gone.max(0.0))))
 }
 
 fn wanted(chosen: GalleryColumns) -> usize {
-    match chosen {
-        GalleryColumns::Two => 2,
-        GalleryColumns::Three => 3,
-    }
+    chosen.count()
 }
 
 pub fn fitting(width: f32, kit: &Kit) -> usize {
@@ -333,7 +331,7 @@ pub struct ColumnFace {
 
 pub fn column_faces(chosen: GalleryColumns, fits: usize) -> Vec<ColumnFace> {
     let shown = wanted(chosen).min(fits);
-    let one = (fits < 2).then_some(ColumnFace { text: ONE, name: ONE_PER_ROW, choice: None, fits: true, shown: true });
+    let one = (fits < GalleryColumns::Two.count()).then_some(ColumnFace { text: ONE, name: ONE_PER_ROW, choice: None, fits: true, shown: true });
     one.into_iter()
         .chain([(TWO, TWO_PER_ROW, GalleryColumns::Two), (THREE, THREE_PER_ROW, GalleryColumns::Three)].map(|(text, name, choice)| {
             let count = wanted(choice);
@@ -360,7 +358,8 @@ pub struct Offer<'a> {
 fn cover_uv(image: [u32; 2], frame: Vec2) -> egui::Rect {
     let (image, frame) = (image[0].max(1) as f32 / image[1].max(1) as f32, frame.x.max(1.0) / frame.y.max(1.0));
     let (w, h) = if image > frame { (frame / image, 1.0) } else { (1.0, image / frame) };
-    egui::Rect::from_center_size(egui::pos2(0.5, 0.5), Vec2::new(w, h))
+    let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+    egui::Rect::from_center_size(whole.center(), Vec2::new(w, h))
 }
 
 pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Option<&ViewRef>, offer: &Offer<'_>, acts: &mut Vec<Act>) {
@@ -394,10 +393,12 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     if !compact || selected.is_none() {
         session.pane = Pane::List;
     }
-    let added_kind = session.added.as_ref().filter(|(_, at)| flashing(Some(*at), now, kit.c.catalogue_added_ms)).map(|(kind, _)| kind.clone());
-    let readied = session.readied.as_ref().filter(|(_, at)| flashing(Some(*at), now, kit.c.catalogue_added_ms)).map(|(preset, _)| preset.clone());
-    if added_kind.is_some() || readied.is_some() {
-        ctx.request_repaint_after(std::time::Duration::from_millis(u64::from(kit.c.catalogue_added_ms / 4)));
+    let added_left = session.added.as_ref().and_then(|(_, at)| flash_left(*at, now, kit.c.catalogue_added_ms));
+    let readied_left = session.readied.as_ref().and_then(|(_, at)| flash_left(*at, now, kit.c.catalogue_added_ms));
+    let added_kind = session.added.as_ref().filter(|_| added_left.is_some()).map(|(kind, _)| kind.clone());
+    let readied = session.readied.as_ref().filter(|_| readied_left.is_some()).map(|(preset, _)| preset.clone());
+    if let Some(left) = added_left.into_iter().chain(readied_left).min() {
+        ctx.request_repaint_after(left);
     }
     let slot = |kind: &str| all.iter().position(|card| card.kind == kind).map_or(0, |at| u32::try_from(at + 1).unwrap_or(u32::MAX));
 
@@ -558,7 +559,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
             m.boxed(Style { size: Size { width: auto(), height: length(height) }, align_items: AlignItems::STRETCH, ..row(0.0) }, |m| {
                 let in_place = compact && pane == Pane::Details;
                 if !in_place {
-                    let list = Style { size: Size { width: if shape.details { length(shape.list) } else { auto() }, height: auto() }, flex_grow: if shape.details { 0.0 } else { 1.0 }, flex_shrink: 0.0, ..column(0.0) };
+                    let list = if shape.details { Style { size: Size { width: length(shape.list), height: auto() }, flex_shrink: 0.0, ..column(0.0) } } else { grow(column(0.0)) };
                     m.boxed(list, |m| {
                         m.scroll(id.with("cards"), height, |m| {
                             let inner = Style { padding: taffy::Rect { left: length(c.catalogue_list_pad_left), right: length(c.catalogue_list_pad_right), top: length(c.catalogue_list_pad_y), bottom: length(c.catalogue_list_pad_y) }, ..column(c.catalogue_card_gap) };
@@ -866,7 +867,7 @@ pub const ON_THIS_PAGE_SHORT: &str = "On Page";
 
 fn sub_line(m: &mut Menu<'_>, card: &Card<'_>, query: &str, found: Option<&Found>) {
     let c = m.kit.c;
-    let (line, from) = card.line(found);
+    let (line, from) = card.line(found, c.catalogue_card_views_count as usize);
     if query.trim().is_empty() {
         m.label(&line, TypeRole::Label, c.overlay_quiet_ink, false);
     } else {
@@ -996,7 +997,8 @@ mod tests {
         let army = all.iter().find(|card| card.kind == "army-size").expect("army size is a widget");
         let order: Vec<&str> = army.views.iter().map(|entry| entry.view.view.as_str()).collect();
         assert_eq!(order, ["race", "lines", "mix", "breakdown", "table"], "views follow the catalogue's view order");
-        assert!(army.views_line().ends_with(" · 2 More"), "{}", army.views_line());
+        let shown = scene_style::FamilyStyles::at(scene_style::Scale::ONE).chrome.catalogue_card_views_count as usize;
+        assert!(army.views_line(shown).ends_with(" · 2 More"), "{}", army.views_line(shown));
         let mut seen = BTreeSet::new();
         for card in &all {
             assert!(seen.insert(card.kind), "{} has one card", card.kind);
@@ -1034,15 +1036,16 @@ mod tests {
         let measure = army.found("manpower");
         assert_eq!(measure, Some(Found::Measure(vec!["Fielded Manpower"])), "a measure name finds its widget");
         assert!(listing(&all, "manpower", &Filter::Category("Army".into()), &[]).iter().flat_map(|(_, list)| list).any(|card| card.kind == "army-size"));
-        let (line, from) = army.line(measure.as_ref());
+        let (line, from) = army.line(measure.as_ref(), scene_style::FamilyStyles::at(scene_style::Scale::ONE).chrome.catalogue_card_views_count as usize);
         assert_eq!((line.as_str(), &line[from..]), ("Measure: Fielded Manpower", "Fielded Manpower"), "the match takes the views line's place");
         assert_eq!(marks(&line[from..], "manpower").first(), Some(&(8..16)));
 
         let exiles = all.iter().find(|card| card.kind == "governments-in-exile").expect("governments in exile is a widget");
         let figure = exiles.found("manpower cap");
         assert_eq!(figure, Some(Found::Figure(vec!["Manpower Cap"])), "a figure name from the datasets it reads finds its widget");
-        assert_eq!(exiles.line(figure.as_ref()).0, "Figure: Manpower Cap");
-        assert_eq!(exiles.line(Some(&Found::Named)).0, exiles.views_line(), "a name or view match keeps the views line");
+        let shown = scene_style::FamilyStyles::at(scene_style::Scale::ONE).chrome.catalogue_card_views_count as usize;
+        assert_eq!(exiles.line(figure.as_ref(), shown).0, "Figure: Manpower Cap");
+        assert_eq!(exiles.line(Some(&Found::Named), shown).0, exiles.views_line(shown), "a name or view match keeps the views line");
         let names = crate::catalogue::names("governments-in-exile").expect("every kind is indexed");
         assert!(names.figures.iter().all(|name| !name.contains('-') && name.chars().next().is_some_and(char::is_uppercase)), "figures are labels, never column keys: {:?}", names.figures);
         assert_eq!(crumb("casualt", &Filter::Category("Army".into())), "Results For “casualt”");

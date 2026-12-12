@@ -93,7 +93,7 @@ pub fn press(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, density: Density, bu
     }
     painter.galley(egui::pos2(left, rect.center().y - galley.size().y / 2.0), galley, ink);
     if ring {
-        focus::paint_ring(ui, c, tokens, rect, corner);
+        focus::paint_ring(ui, tokens, rect, corner, false);
     }
     match button.kind {
         Kind::Link => access::link(&response, button.label),
@@ -121,7 +121,7 @@ pub fn icon_button(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, size: metrics:
     };
     glyph::paint(painter, Rect::from_center_size(rect.center(), Vec2::splat(size.glyph)), icon, ink);
     if ring {
-        focus::paint_ring(ui, c, tokens, rect, corner);
+        focus::paint_ring(ui, tokens, rect, corner, false);
     }
     access::button(&response, name, availability);
     response
@@ -148,7 +148,7 @@ pub fn caption(ui: &Ui, c: &ChromeStyle, tokens: &Tokens, rect: Rect, icon: Icon
     let ink = if hovered && close { c.shell_close_tint } else { ColourRole::TextSecondary };
     glyph::paint(painter, Rect::from_center_size(rect.center(), Vec2::splat(metrics::caption(c).glyph)), icon, colour(tokens, ink));
     if ring {
-        focus::paint_ring(ui, c, tokens, rect, corner);
+        focus::paint_ring(ui, tokens, rect, corner, true);
     }
     access::button(&response, name, Availability::Open);
     response

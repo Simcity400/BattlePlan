@@ -6,35 +6,53 @@ use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
 use dataset::{Cadence, Descriptor, Instance, Shape, handover};
 use game_model::civil_wars::is_at_war;
+use replay_data::event_feed_rows::EventFeedSource;
 use replay_data::rows::TableId;
 
 pub static CIVIL_WARS: Descriptor = Descriptor {
     name: "diplomacy.civil-wars",
-    version: 1,
+    version: 2,
     title: "Civil wars",
     shape: Shape::History,
-    key: "Unordered held country slot pair (low_slot << 32 | high_slot) with lane low_slot for each active civil-war pair listed in CountryCivilWars while at least one side owns a state in CountryCounterInputs",
+    key: "Unordered held country slot pair (low_slot << 32 | high_slot) with lane low_slot and id 1 (annexations read) for each active civil-war pair listed in CountryCivilWars while at least one side owns a state in CountryCounterInputs; an annexation FeedEvents read at the hour between two slots that were sides of a listing at the hour or the hour before, keyed (1 << 63 | annexed_slot << 32 | annexer_slot) with lane annexer_slot, a run of that one hour",
     columns: &[],
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "An hour the recording does not cover, or covers with CountryCivilWars or who holds each tag not complete, or with active civil-war listings while CountryCounterInputs is not complete, or holds an unreadable target or state count, ends every run unseen and is a gap in the history; a listing whose endpoint no held slot holds at the hour has no run then",
+    missing: "An hour the recording does not cover, or covers with CountryCivilWars or who holds each tag not complete, or with active civil-war listings while CountryCounterInputs is not complete, or holds an unreadable target or state count, ends every run unseen and is a gap in the history; so does an hour a listing ends while FeedEvents is not complete, since its annexations are not known; a listing whose endpoint no held slot holds at the hour has no run then",
 };
 
-const INPUTS: [Input; 4] = [
+const FEED_FIELDS: [&str; 4] = ["read_hour", "kind", "actor_slot", "target_slot"];
+
+const INPUTS: [Input; 5] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     Input { table: TableId::CountryCivilWars, columns: &["target"], keyed: false },
     Input { table: TableId::CountryCounterInputs, columns: &["owned_state_count"], keyed: false },
+    Input { table: TableId::FeedEvents, columns: &FEED_FIELDS, keyed: false },
 ];
 
 pub static DATASET: StreamDataset = StreamDataset { descriptor: &CIVIL_WARS, inputs: &INPUTS, kind: Kind::History, seed: Seed::HourBefore, open };
 
-pub const UNREADABLE_WAR: &str = "CountryCivilWars holds a listing whose target is not recorded at this hour";
-pub const UNREADABLE_STATES: &str = "CountryCounterInputs holds a country whose owned state count is not recorded at this hour";
+pub const UNREADABLE_WAR: &str = "The country a civil war targets was not recorded at this hour";
+pub const UNREADABLE_STATES: &str = "A country's owned states were not recorded at this hour";
 
 fn open(_: &Instance, _: &Facts) -> Box<dyn Stream> {
     Box::new(CivilWars::default())
+}
+
+pub const READS_ANNEXATIONS: i64 = 1;
+const ANNEXATION: u64 = 1 << 63;
+
+pub const fn annexation_key(annexer: u32, annexed: u32) -> u64 {
+    ANNEXATION | ((annexed as u64) << 32) | annexer as u64
+}
+
+pub const fn annexation_of(key: u64) -> Option<(u32, u32)> {
+    if key & ANNEXATION == 0 {
+        return None;
+    }
+    Some((key as u32, ((key & !ANNEXATION) >> 32) as u32))
 }
 
 pub const fn civil_war_key(a: u32, b: u32) -> u64 {
@@ -53,6 +71,7 @@ pub const fn civil_war_b(key: u64) -> u32 {
 pub struct CivilWars {
     out: HistoryOut,
     cols: [usize; 2],
+    feed: [usize; 4],
     holding: Holding,
     seen_holding: u64,
     wars: BTreeMap<u128, (u32, u32)>,
@@ -60,6 +79,7 @@ pub struct CivilWars {
     owned: BTreeMap<u32, i64>,
     owned_complete: bool,
     placed: BTreeSet<u64>,
+    annexed: BTreeSet<u64>,
 }
 
 impl Default for CivilWars {
@@ -70,6 +90,7 @@ impl Default for CivilWars {
                 fold::column(TableId::CountryCivilWars, "target"),
                 fold::column(TableId::CountryCounterInputs, "owned_state_count"),
             ],
+            feed: FEED_FIELDS.map(|field| fold::column(TableId::FeedEvents, field)),
             holding: Holding::default(),
             seen_holding: u64::MAX,
             wars: BTreeMap::new(),
@@ -77,6 +98,7 @@ impl Default for CivilWars {
             owned: BTreeMap::new(),
             owned_complete: false,
             placed: BTreeSet::new(),
+            annexed: BTreeSet::new(),
         }
     }
 }
@@ -88,7 +110,29 @@ impl CivilWars {
         self.owned.clear();
         self.owned_complete = false;
         self.placed.clear();
+        self.annexed.clear();
         self.out.dark(dark);
+    }
+
+    fn sides(&self) -> BTreeSet<u32> {
+        self.placed.iter().flat_map(|&key| [civil_war_a(key), civil_war_b(key)]).collect()
+    }
+
+    fn annexations(&mut self, events: &In<'_>, hour: i32, sides: &BTreeSet<u32>) {
+        let [read, kind, actor, target] = self.feed;
+        let source = if events.whole && !events.resumed { events.rows() } else { events.touched() };
+        for (slot, _) in source {
+            if events.number(kind, slot) != Some(i64::from(EventFeedSource::Annex as u8)) || events.number(read, slot) != Some(i64::from(hour)) {
+                continue;
+            }
+            let side = |column: usize| events.number(column, slot).and_then(|v| u32::try_from(v).ok()).filter(|slot| sides.contains(slot));
+            let (Some(annexer), Some(annexed)) = (side(actor), side(target)) else { continue };
+            if annexer != annexed && annexed < 1 << 31 {
+                let key = annexation_key(annexer, annexed);
+                self.out.present(key, u64::from(annexer), 0, true);
+                self.annexed.insert(key);
+            }
+        }
     }
 
     fn update_wars(&mut self, wars_in: &In<'_>, listing: bool) -> Result<bool, &'static str> {
@@ -179,7 +223,7 @@ impl CivilWars {
         for &key in &next {
             let lane = u64::from(civil_war_a(key));
             let began = !was_dark && !self.placed.contains(&key);
-            self.out.present(key, lane, 0, began);
+            self.out.present(key, lane, READS_ANNEXATIONS, began);
         }
         self.placed = next;
     }
@@ -192,7 +236,7 @@ impl Stream for CivilWars {
         let wars_in = at.input(2);
         let owned_in = at.input(3);
         if !wars_in.complete() {
-            self.dark(Dark::Blind(Arc::from(wars_in.refusal(TableId::CountryCivilWars))));
+            self.dark(Dark::Blind(Arc::from(wars_in.refusal())));
             return;
         }
         if let Some(why) = self.holding.refused() {
@@ -201,6 +245,11 @@ impl Stream for CivilWars {
             return;
         }
         let was_dark = self.out.lit();
+        for key in std::mem::take(&mut self.annexed) {
+            self.out.absent(key);
+        }
+        let before = self.sides();
+        let placed_before = self.placed.clone();
         let holders_changed = self.holding.version() != self.seen_holding;
         self.seen_holding = self.holding.version();
         let wars_changed = match self.update_wars(&wars_in, was_dark) {
@@ -213,27 +262,36 @@ impl Stream for CivilWars {
         if self.wars.is_empty() {
             self.owned.clear();
             self.owned_complete = false;
-            if !self.placed.is_empty() {
-                for &gone in &self.placed {
-                    self.out.absent(gone);
-                }
-                self.placed.clear();
+            for &gone in &self.placed {
+                self.out.absent(gone);
             }
-            return;
-        }
-        if !owned_in.complete() {
-            self.dark(Dark::Blind(Arc::from(owned_in.refusal(TableId::CountryCounterInputs))));
-            return;
-        }
-        let owned_changed = match self.update_owned(&owned_in, was_dark) {
-            Ok(changed) => changed,
-            Err(why) => {
-                self.dark(Dark::Blind(Arc::from(why)));
+            self.placed.clear();
+        } else {
+            if !owned_in.complete() {
+                self.dark(Dark::Blind(Arc::from(owned_in.refusal())));
                 return;
             }
-        };
-        if was_dark || holders_changed || wars_changed || owned_changed {
-            self.place(was_dark);
+            let owned_changed = match self.update_owned(&owned_in, was_dark) {
+                Ok(changed) => changed,
+                Err(why) => {
+                    self.dark(Dark::Blind(Arc::from(why)));
+                    return;
+                }
+            };
+            if was_dark || holders_changed || wars_changed || owned_changed {
+                self.place(was_dark);
+            }
+        }
+        let mut sides = before;
+        sides.extend(self.sides());
+        if sides.is_empty() {
+            return;
+        }
+        let events = at.input(4);
+        if events.complete() {
+            self.annexations(&events, at.hour, &sides);
+        } else if !placed_before.is_subset(&self.placed) {
+            self.dark(Dark::Blind(Arc::from(events.refused("The annexations that ended this civil war are"))));
         }
     }
 
@@ -259,7 +317,7 @@ impl Stream for CivilWars {
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[handover::HISTORY])?;
         self.out.import(handover::HISTORY, records)?;
-        self.placed = self.out.open().map(|(key, _)| key).collect();
+        (self.annexed, self.placed) = self.out.open().map(|(key, _)| key).partition(|&key| annexation_of(key).is_some());
         Ok(())
     }
 
@@ -275,7 +333,7 @@ mod tests {
     use dataset::stream::Decoder;
     use dataset::stream_replay::HistoryReplay;
     use dataset::testing::{holder, snapshot};
-    use replay_data::rows::{CountryCivilWarRow, CountryCounterInputRow, TableId, TagNameRow};
+    use replay_data::rows::{CountryCivilWarRow, CountryCounterInputRow, FeedEventRow, Recorded, TableId, TagNameRow};
 
     fn cw(country: u32, ordinal: u32, target: u32) -> CountryCivilWarRow {
         CountryCivilWarRow { country, ordinal, target }
@@ -283,6 +341,10 @@ mod tests {
 
     fn states(country: u32, owned_state_count: i32) -> CountryCounterInputRow {
         CountryCounterInputRow { country, owned_state_count, ..CountryCounterInputRow::default() }
+    }
+
+    fn annexed(sequence: u64, hour: i32, annexer: u32, target: u32) -> FeedEventRow {
+        FeedEventRow { generation: 1, sequence, hour, read_hour: hour, kind: EventFeedSource::Annex as u8, actor_slot: Recorded::Value(annexer), target_slot: Recorded::Value(target), ..FeedEventRow::default() }
     }
 
     #[test]
@@ -303,6 +365,8 @@ mod tests {
                 _ => Vec::new(),
             };
             snapshot(s, TableId::CountryCivilWars, &war_rows);
+            let feed = if h == 2 { vec![annexed(1, 2, 3, 2), annexed(2, 2, 3, 7), annexed(3, 1, 1, 2)] } else { Vec::new() };
+            snapshot(s, TableId::FeedEvents, &feed);
             if h != 5 {
                 let state_rows = match h {
                     0 => vec![states(101, 3), states(102, 2), states(103, 0)],
@@ -340,7 +404,11 @@ mod tests {
         assert_eq!(p13.len(), 1);
         assert_eq!((p13[0].start, p13[0].end, p13[0].held_before), (7, None, true));
 
-        assert!(runs.iter().all(|r| civil_war_b(r.key) != 999), "unheld targets are omitted");
+        assert!(runs.iter().all(|r| annexation_of(r.key).is_some() || civil_war_b(r.key) != 999), "unheld targets are omitted");
+        assert!(runs.iter().filter(|r| annexation_of(r.key).is_none()).all(|r| r.id == READS_ANNEXATIONS), "every listing says its annexations were read");
+
+        let annexations: Vec<_> = runs.iter().filter_map(|r| annexation_of(r.key).map(|pair| (pair, r.lane, r.start, r.end))).collect();
+        assert_eq!(annexations, [((3, 2), 3, 2, Some(2))], "the annexation of side 2 by side 3 is one run at the hour it was read; one of no side, and one read at another hour, are not kept");
 
     }
 }

@@ -5,15 +5,13 @@ use dataset::fold::{self, Holding, Hour, In, Input};
 use dataset::handover;
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
-use replay_data::rows::TableId;
 use views::series::{part_key, split};
 
-pub type Read = fn(&In<'_>, u32, &[usize]) -> Reading;
+pub type Read = fn(&In<'_>, u32, &[usize]) -> Option<Reading>;
 
 pub struct SubSeries {
     out: SeriesOut,
     holding: Holding,
-    table: TableId,
     what: &'static str,
     read: Read,
     columns: Vec<usize>,
@@ -25,7 +23,7 @@ pub struct SubSeries {
 impl SubSeries {
     pub fn new(absent: &str, input: &Input, what: &'static str, read: Read) -> Self {
         let columns = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
-        Self { out: SeriesOut::new(absent), holding: Holding::default(), table: input.table, what, read, columns, rows: HashMap::new(), complete: false, shown: BTreeMap::new() }
+        Self { out: SeriesOut::new(absent), holding: Holding::default(), what, read, columns, rows: HashMap::new(), complete: false, shown: BTreeMap::new() }
     }
 
     fn dark(&mut self, dark: Dark) {
@@ -60,8 +58,13 @@ impl SubSeries {
         } else if table.whole || table.moved || !self.complete {
             self.rows.clear();
             for (row, key) in table.rows() {
-                self.rows.entry((key >> 32) as u32).or_default().insert(key as u32, (self.read)(&table, row, &self.columns));
+                let subs = self.rows.entry((key >> 32) as u32).or_default();
+                match (self.read)(&table, row, &self.columns) {
+                    Some(reading) => subs.insert(key as u32, reading),
+                    None => subs.remove(&(key as u32)),
+                };
             }
+            self.rows.retain(|_, subs| !subs.is_empty());
             self.complete = true;
             all = true;
         } else if !table.quiet() {
@@ -77,7 +80,14 @@ impl SubSeries {
             }
             for (row, key) in table.touched() {
                 let id = (key >> 32) as u32;
-                self.rows.entry(id).or_default().insert(key as u32, (self.read)(&table, row, &self.columns));
+                let subs = self.rows.entry(id).or_default();
+                match (self.read)(&table, row, &self.columns) {
+                    Some(reading) => subs.insert(key as u32, reading),
+                    None => subs.remove(&(key as u32)),
+                };
+                if subs.is_empty() {
+                    self.rows.remove(&id);
+                }
                 ids.insert(id);
             }
         }
@@ -87,7 +97,7 @@ impl SubSeries {
             return;
         }
         if !table.complete() {
-            let why = format!("{} are not known at this hour: {}", self.what, table.refusal(self.table));
+            let why = format!("{} are not known at this hour: {}", self.what, table.refusal());
             self.dark(Dark::Blind(Arc::from(why)));
             return;
         }

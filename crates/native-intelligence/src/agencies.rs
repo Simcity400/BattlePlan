@@ -11,7 +11,7 @@ use widget_data::{Fixed, Format, Reason, Text, TextValue, Value};
 
 pub static AGENCIES: Descriptor = Descriptor {
     name: "intelligence.agencies",
-    version: 3,
+    version: 4,
     title: "Intelligence agencies",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag with an intelligence agency row at the hour, created or not, a created one before one not created",
@@ -100,18 +100,19 @@ pub static DATASET: Dataset = Dataset {
 
 pub const NO_IDENTITY: u8 = 1;
 const NO_UPGRADE: &str = "No agency upgrade is in progress at this hour";
-const UPGRADE_NOT_RECORDED: &str = "The upgrade in progress is not recorded: the recording predates this reading";
-const UPGRADE_KEY_MISSING: &str = "The upgrade in progress has no key in the recorded lexicon";
+const NO_AGENCY_YET: &str = "No intelligence agency yet";
+pub const UPGRADE_NOT_RECORDED: &str = "This recording was made before the recorder kept agency upgrades";
+const UPGRADE_KEY_MISSING: &str = "The upgrade in progress has no recorded name";
 const UPGRADE_LEVEL_MISSING: &str = "The level of the upgrade in progress was not read because the agency's acquired upgrades were not";
-const UPGRADE_TIME_MISSING: &str = "The holder's agency_upgrade_time modifier was not readable at this hour";
+const UPGRADE_TIME_MISSING: &str = "This country's agency upgrade time could not be read at this hour";
 const DAYS_DEFINE: (&str, &str) = ("NOperatives", "AGENCY_UPGRADE_DAYS");
 const SHARING_DEFINE: (&str, &str) = ("NFactions", "FACTION_INTELLIGENCE_SHARING_BONUS");
-const RATE_NOT_RECORDED: &str = "The upgrade's daily rate is not recorded: the recording predates this reading";
-const FACTORY_USE_MISSING: &str = "The holder's civilian_factory_use modifier was not readable at this hour";
-const AVAILABLE_MISSING: &str = "The holder's civilian factories available to projects were not readable at this hour";
+pub const RATE_NOT_RECORDED: &str = "This recording was made before the recorder kept the pace of agency upgrades";
+const FACTORY_USE_MISSING: &str = "This country's civilian factory use could not be read at this hour";
+const AVAILABLE_MISSING: &str = "This country's civilian factories free for projects could not be read at this hour";
 const SHARED_MISSING: &str = "The faction intelligence sharing that speeds the upgrade was not readable at this hour";
 const DAYS_LEFT_RANGE: &str = "The upgrade's days left are out of the range the game computes in";
-const BLOCKED: &str = "The upgrade makes no progress: the holder has none of the civilian factories it needs, which the game shows as blocked";
+const BLOCKED: &str = "The upgrade makes no progress because the country has none of the civilian factories it needs, which the game shows as blocked";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Rate {
@@ -155,17 +156,19 @@ pub fn upgrade_days_left(cost_days: i64, progress_raw: i64, daily_rate_raw: i64)
 }
 
 const AUTHENTICATED: u8 = 0;
-const UNPLACED_WHY: &str = "Some intelligence agencies could not be placed on a country because who holds a tag is not known at this hour";
+const UNPLACED_WHY: &str = "Some intelligence agencies could not be placed on a country at this hour";
 const NAME_NOT_RECORDED: &str = "The agency name was not recorded at this hour";
 const NAME_NOT_TEXT: &str = "The stored agency name has bytes that are not text";
-const NAME_CONTROL_CODE: &str = "The stored agency name holds control codes that plain text cannot show";
+const NAME_CONTROL_CODE: &str = "This agency's name holds characters that cannot be shown";
 const NAME_BLANK: &str = "The agency has no recorded name at this hour";
 const UNAUTHENTICATED_UPGRADES: &str = "Acquired agency levels contain unauthenticated identities";
 const BAD_ORDINALS: &str = "Acquired agency list has missing or repeated ordinals";
 const DEFENSE_KEY: &str = "AGENCY_DEFENSE_LEVEL";
+const DEFENSE_UNNAMED: &str = "The recording's names do not hold how the game writes a defense level";
+const DEFENSE_UNREAD: &str = "The game's defense level text could not be read from the recording";
 const DEFENSE_MARKER: &str = "\u{e000}";
 const DEFENSE_NOT_RECORDED: &str = "Counter-intelligence level was not recorded at this hour";
-const DEFENSE_BLANK: &str = "AGENCY_DEFENSE_LEVEL rendered an empty value";
+const DEFENSE_BLANK: &str = "The game wrote this agency's defense level as blank text";
 const ACTIVE_NOT_RECORDED: &str = "Active operative count was not recorded at this hour";
 const MAXIMUM_NOT_RECORDED: &str = "Maximum operative count was not recorded at this hour";
 const DEFAULT_NAME_KEY: &str = "AGENCY_NAME";
@@ -189,32 +192,32 @@ impl DefenseTemplate {
     fn load(names: &Names) -> Result<Self, String> {
         match names.get(DEFENSE_KEY) {
             Ok(Some(_)) => {}
-            Ok(None) => return Err(format!("{DEFENSE_KEY}: required agency defence localisation key missing from the recorded content stack")),
+            Ok(None) => return Err(DEFENSE_UNNAMED.to_owned()),
             Err(why) => return Err(why),
         }
         let Some(text) = names.format(DEFENSE_KEY, &[("LEVEL", Arg::Text(DEFENSE_MARKER))])? else {
-            return Err(format!("{DEFENSE_KEY}: required agency defence localisation key missing from the recorded content stack"));
+            return Err(DEFENSE_UNNAMED.to_owned());
         };
         let count = text.matches(DEFENSE_MARKER).count();
         if count != 1 {
-            return Err(format!("{DEFENSE_KEY}: the template must render LEVEL once to separate its label and number; it rendered {count}"));
+            return Err(DEFENSE_UNREAD.to_owned());
         }
         let (prefix, suffix) = text.split_once(DEFENSE_MARKER).expect("one marker");
         let label = format!("{prefix}{suffix}").trim_matches(|character: char| character.is_whitespace() || matches!(character, ':' | '：')).to_owned();
         if label.is_empty() {
-            return Err(format!("{DEFENSE_KEY}: the template has no label apart from LEVEL"));
+            return Err(DEFENSE_UNREAD.to_owned());
         }
         Ok(Self { prefix: prefix.to_owned(), suffix: suffix.to_owned(), label })
     }
 
     fn format(&self, names: &Names, raw: i64) -> Result<String, String> {
         let Some(text) = names.format(DEFENSE_KEY, &[("LEVEL", Arg::Fixed5(raw))])? else {
-            return Err(format!("{DEFENSE_KEY}: required agency defence localisation key missing from the recorded content stack"));
+            return Err(DEFENSE_UNNAMED.to_owned());
         };
         text.strip_prefix(&self.prefix)
             .and_then(|rest| rest.strip_suffix(&self.suffix))
             .map(str::to_owned)
-            .ok_or_else(|| format!("{DEFENSE_KEY}: the rendered number's boundaries differ from its fixed-point output"))
+            .ok_or_else(|| DEFENSE_UNREAD.to_owned())
     }
 }
 
@@ -330,8 +333,8 @@ impl Agencies {
         let defense_label = defense.as_ref().map_or("Counter-Intelligence", |t| t.label.as_str()).to_owned();
         Self {
             names,
-            days: definitions.define_i32(DAYS_DEFINE.0, DAYS_DEFINE.1).map_err(|why| format!("{}.{}: {why}", DAYS_DEFINE.0, DAYS_DEFINE.1)),
-            sharing: definitions.define_fixed5(SHARING_DEFINE.0, SHARING_DEFINE.1).map_err(|why| format!("{}.{}: {why}", SHARING_DEFINE.0, SHARING_DEFINE.1)),
+            days: definitions.define_i32(DAYS_DEFINE.0, DAYS_DEFINE.1).map_err(|_| "The game's agency upgrade time could not be read from the recording's game content".to_owned()),
+            sharing: definitions.define_fixed5(SHARING_DEFINE.0, SHARING_DEFINE.1).map_err(|_| "The game's faction intelligence sharing bonus could not be read from the recording's game content".to_owned()),
             lexicon: Lexicon::default(),
             defense,
             shown: Shown::new(columns(&defense_label)),
@@ -398,10 +401,13 @@ impl Agencies {
                 Cell::Value(value),
             ]
         };
+        if !agency.created {
+            return all(TextValue::NotApplicable(reason(NO_AGENCY_YET)), Value::NotApplicable(reason(NO_AGENCY_YET)));
+        }
         let (token, branch, level, time, rate) = match &agency.upgrade {
             InProgress::NotRecorded => return all(TextValue::NotRecorded(reason(UPGRADE_NOT_RECORDED)), Value::NotRecorded(reason(UPGRADE_NOT_RECORDED))),
-            InProgress::Refused(status) => {
-                let why = reason(&format!("The recorder refused the identity of the upgrade in progress (agency upgrade identity status {status})"));
+            InProgress::Refused(_) => {
+                let why = reason("The upgrade in progress could not be identified");
                 return all(TextValue::NotRecorded(why.clone()), Value::NotRecorded(why));
             }
             InProgress::None => return all(TextValue::NotApplicable(reason(NO_UPGRADE)), Value::NotApplicable(reason(NO_UPGRADE))),
@@ -588,7 +594,7 @@ impl Fold for Agencies {
                 touched.extend(holding.slots_of_id(id));
             }
         }
-        let next_levels_refusal = (!levels.complete()).then(|| levels.refusal(TableId::AgencyUpgradeLevels));
+        let next_levels_refusal = (!levels.complete()).then(|| levels.refusal());
         let levels_refusal_changed = next_levels_refusal != self.levels_refusal;
         self.levels_refusal = next_levels_refusal;
         if levels.whole || levels.moved {
@@ -631,7 +637,7 @@ impl Fold for Agencies {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!agencies.complete()).then(|| format!("Intelligence agencies are not known at this hour: {}", agencies.refusal(TableId::IntelligenceAgencies))));
+            .or_else(|| (!agencies.complete()).then(|| agencies.refused("Intelligence agencies are")));
         if let Some(why) = why {
             if !self.refused || agencies.moved || holders.moved {
                 self.shown.clear();

@@ -16,10 +16,10 @@ use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 pub static RAID_LOG: Descriptor = Descriptor {
     name: "intelligence.raid-log",
-    version: 1,
+    version: 5,
     title: "Raid log",
     shape: Shape::Log,
-    key: "One occurrence for every raid episode observed in Raids within a stretch; a change of raider or backwards phase starts a new episode",
+    key: "One occurrence for every raid episode observed in Raids, across a load too by the game's raid id, which the save keeps; a change of raider or backwards phase starts a new episode",
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The raid's current milestone game hour: first seen while active, end hour when ended, or disappearance hour when no longer seen").label("Date"),
         ColumnSpec::new("raid-type", CellKind::Text, "The raid type's localised name from RaidTargets.raid_type, LexicalTokens and raid_type_<spelling> in recorded names; partial or not recorded naming why").label("Raid"),
@@ -27,13 +27,13 @@ pub static RAID_LOG: Descriptor = Descriptor {
         ColumnSpec::new("victim", CellKind::Value, "The target country's canonical holder slot from completion_country, fixed building_country, leader_country, or target province/state controller; not recorded naming why when absent").label("Target"),
         ColumnSpec::new("place", CellKind::Text, "The target province, state or strategic region name from the recording's place tables and definitions; partial with its numeric id and reason when unavailable").label("Place"),
         ColumnSpec::new("preparation", CellKind::Value, "Recorded preparation hours while preparing or ready to launch; not applicable once under way or ended; not recorded when absent").label("Preparation").unit("Hours"),
-        ColumnSpec::new("status", CellKind::Text, "Assembling, Preparing, Ready to launch, In progress, Succeeded, Critical success, Limited success, Failed, Cancelled, or not recorded naming why").label("Status"),
+        ColumnSpec::new("status", CellKind::Text, "Assembling, Preparing, Ready To Launch, In Progress, Succeeded, Critical Success, Limited Success, Failed, Cancelled, or not recorded naming why").label("Status"),
         ColumnSpec::new("country", CellKind::Value, "The raider and target country holder slots known when the raid was born: the indexed column a view filters on").indexed(),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour where Raids is not complete, or that no session recorded, is dark and placed as a gap; raids open while Raids is blind become not recorded until seen again or closed as outcome not recorded; raids open when a session ends keep their last state beside the gap and begin again in the next session",
+    missing: "An hour where Raids is not complete, or that no session recorded, is dark and placed as a gap; raids open while Raids is blind become not recorded until seen again or closed as outcome not recorded; a raid open when a session joins the one before it goes on in its own episode when the joining session reads the same raid, and ends with its outcome not recorded when it does not; raids open across hours no session recorded begin again after them",
 };
 
 pub const DATE: usize = 0;
@@ -56,12 +56,12 @@ pub const OUTCOME_CANCELED: i32 = 5;
 
 pub const STATUS_ASSEMBLING: &str = "Assembling";
 pub const STATUS_PREPARING: &str = "Preparing";
-pub const STATUS_PREPARED: &str = "Ready to launch";
-pub const STATUS_IN_PROGRESS: &str = "In progress";
+pub const STATUS_PREPARED: &str = "Ready To Launch";
+pub const STATUS_IN_PROGRESS: &str = "In Progress";
 pub const STATUS_FAILED: &str = "Failed";
-pub const STATUS_LIMITED_SUCCESS: &str = "Limited success";
+pub const STATUS_LIMITED_SUCCESS: &str = "Limited Success";
 pub const STATUS_SUCCEEDED: &str = "Succeeded";
-pub const STATUS_CRITICAL_SUCCESS: &str = "Critical success";
+pub const STATUS_CRITICAL_SUCCESS: &str = "Critical Success";
 pub const STATUS_CANCELLED: &str = "Cancelled";
 
 const TYPE_NOT_RECORDED: &str = "The raid's type is not recorded";
@@ -102,7 +102,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     descriptor: &RAID_LOG,
     inputs: &INPUTS,
     kind: Kind::Log,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     open: |_, facts| Box::new(RaidLog::new(facts)),
 };
 
@@ -183,7 +183,7 @@ fn raid_type_cell(names: &Names, key: &NameKey) -> Option<Cell> {
                     },
                 }
             }
-            Spelled::Unspelled(token) => Cell::Text(TextValue::NotRecorded(reason(&format!("Lexical tokens lack raid type token {token}")))),
+            Spelled::Unspelled(_) => Cell::Text(TextValue::NotRecorded(reason("This raid type's name was not recorded"))),
             Spelled::Unread(why) => Cell::Text(TextValue::NotRecorded(reason(why))),
         },
     })
@@ -328,12 +328,16 @@ impl RaidLog {
         handover::bytes(|w| w.u64(self.next_id))
     }
 
-    fn reset(&mut self) {
+    fn forget_world(&mut self) {
         self.lexicon.forget();
         self.links.clear();
         self.links_complete = false;
         self.live_raids.clear();
         self.raids_complete = false;
+    }
+
+    fn reset(&mut self) {
+        self.forget_world();
         for (_, ep) in self.open.iter() {
             self.out.close(ep.born, ep.log_id);
         }
@@ -514,7 +518,7 @@ impl RaidLog {
                 } else {
                     (None, None, None)
                 };
-                let provinces_refusal = (!provinces.complete()).then(|| provinces.refusal(TableId::Provinces));
+                let provinces_refusal = (!provinces.complete()).then(|| provinces.refusal());
                 let query = PlaceQuery {
                     province: p,
                     rename: rename.map(<[u8]>::to_vec),
@@ -603,6 +607,10 @@ impl RaidLog {
 }
 
 impl Stream for RaidLog {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }
@@ -611,7 +619,7 @@ impl Stream for RaidLog {
         self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
-            self.reset();
+            self.forget_world();
         }
         let holding = at.holders().holding();
         let links_in = at.input(2);
@@ -627,7 +635,7 @@ impl Stream for RaidLog {
         self.update_raids(&raids);
 
         if !self.raids_complete {
-            let why = format!("Raids are not known at this hour: {}", raids.refusal(TableId::Raids));
+            let why = raids.refused("Raids are");
             self.out.dark(Dark::Blind(Arc::from(why.as_str())));
             let mut keys: Vec<u128> = self.open.keys().copied().collect();
             keys.sort_unstable();

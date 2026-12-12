@@ -6,7 +6,7 @@ use replay_data::rows::TableId;
 use dataset::fold::Input;
 use dataset::testing::Recording;
 
-const GAP_REASON: &str = "No session of this branch was recorded at this hour";
+const GAP_REASON: &str = "This hour was not recorded";
 
 fn push_run(runs: &mut Vec<(i32, Placement)>, hour: i32, placement: Placement) {
     if runs.last().is_some_and(|(at, _)| *at == hour) {
@@ -37,10 +37,10 @@ fn resolve_placements(recording: &Recording, stretches: &[(u32, i32, i32)], raws
                 let placement = if links.complete() {
                     match links.find(u128::from(raw)).and_then(|slot| links.number(col, slot)).and_then(|n| u32::try_from(n).ok()) {
                         Some(slot) => Placement::Placed(slot),
-                        None => Placement::Unplaced(format!("Country {raw} has no country link at this hour")),
+                        None => Placement::Unplaced("This country is not known at this hour".to_owned()),
                     }
                 } else {
-                    Placement::Unplaced(links.refusal(TableId::CountryLinks))
+                    Placement::Unplaced(links.refused("Countries were"))
                 };
                 push_run(entry, hour, placement);
             }

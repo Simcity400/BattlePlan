@@ -11,7 +11,7 @@ use widget_data::{Fixed, Value};
 
 use super::*;
 use crate::resources::{COL_EXPORTED, COL_IMPORTED, COL_NET, COL_PRODUCED, COL_PRODUCTION, COL_PROJECTS, DATASET, RESOURCES};
-use crate::resources_view::{BARS_VIEW, NO_COUNTRY, NO_ROW};
+use crate::resources_view::{BARS_VIEW, NO_ROW};
 
 const RES_GONE: u32 = 10;
 const DEFS_GONE: u32 = 12;
@@ -131,7 +131,7 @@ fn resource_balance_shows_the_trade_screens_whole_figures_for_each_country_and_r
     assert_eq!(cell(h0, "r:2", "name"), &known("Zeqq Cobalt"));
     assert_eq!(cell(h0, "r:3", "name"), &known("Zeqq Amber (2)"));
     assert_eq!(cell(h0, "r:3", "art"), &Cell::Art(art::resource("zq_amber", 2, "zq_amber")));
-    assert!(says(cell(h0, "r:4", "name"), "no recorded spelling"));
+    assert!(says(cell(h0, "r:4", "name"), "name was not recorded"));
     assert_eq!(cell(h0, "r:4", "art"), &Cell::Empty);
     assert!(matches!(cell(h0, "r:5", "name"), Cell::Text(t) if t.text().is_some_and(|t| t.as_str() == "PRODUCTION_MATERIALS_ZQ_QUARTZ")), "a resource the recording does not name shows its localisation key: {:?}", cell(h0, "r:5", "name"));
     assert_eq!(cell(h0, "r:5", "art"), &Cell::Art(art::resource("zq_quartz", 1, "zq_quartz")));
@@ -148,17 +148,17 @@ fn resource_balance_shows_the_trade_screens_whole_figures_for_each_country_and_r
     assert_eq!(screen_of(h4, "0/1"), [14, 3, -6, 1, -5, 5].map(whole));
 
     let no_res = at(&states, RES_GONE);
-    assert!(no_res.missing.as_deref().is_some_and(|why| why.starts_with("Resources are not known at this hour")));
+    assert!(no_res.missing.as_deref().is_some_and(|why| why.starts_with("Resources are")));
     assert!(no_res.table.is_empty());
     assert_eq!(cell(at(&states, RES_GONE + 1), "0/1", COL_NET), &whole(5));
 
     let no_defs = at(&states, DEFS_GONE);
-    assert!(no_defs.missing.as_deref().is_some_and(|why| why.starts_with("Resource definitions are not known at this hour")));
+    assert!(no_defs.missing.as_deref().is_some_and(|why| why.starts_with("Resources are")));
     assert!(no_defs.table.is_empty());
 
     let no_tokens = at(&states, TOKENS_GONE);
     assert_eq!(no_tokens.missing, None);
-    assert!(says(cell(no_tokens, "r:1", "name"), "spelling was not recorded"), "missing lexical tokens never reuse stale spellings");
+    assert!(says(cell(no_tokens, "r:1", "name"), "name was not recorded"), "missing lexical tokens never reuse stale spellings");
     assert_eq!(cell(no_tokens, "r:1", "art"), &Cell::Empty);
     assert_eq!(cell(no_tokens, "0/1", COL_NET), &whole(5));
     assert_eq!(cell(at(&states, TOKENS_GONE + 1), "r:1", "name"), &known("Zeqq Amber"));
@@ -181,10 +181,10 @@ fn resource_balance_bars_view_shows_the_whole_net_in_out_of_the_named_figures_so
     let beside = Beside::new(BARS_VIEW.beside(), &sides);
 
     let unbound = BARS_VIEW.options(Vec::new()).unwrap();
-    assert_eq!(program(&unbound, h0, &h0.population, &beside, 0).unwrap_err(), NO_COUNTRY);
+    assert_eq!(program(&unbound, h0, &h0.population, &beside, 0).unwrap_err(), views::common::choose_country());
 
     let missing_tag = BARS_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("ZZZ"))))]).unwrap();
-    assert!(program(&missing_tag, h0, &h0.population, &beside, 0).unwrap_err().contains("No country holds ZZZ"));
+    assert!(program(&missing_tag, h0, &h0.population, &beside, 0).unwrap_err() == views::common::country_absent());
 
     let krr = BARS_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
     let model = program(&krr, h0, &h0.population, &beside, 0).unwrap();

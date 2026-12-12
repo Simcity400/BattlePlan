@@ -7,7 +7,9 @@ use crate::machine::Refusal;
 use crate::session::Role;
 use crate::widget_defaults::{bound, Key};
 
-pub const COLUMNS: u16 = 12;
+pub use crate::share::Share;
+
+const V1_COLUMNS: u32 = 12;
 pub const ZOOMS: std::ops::RangeInclusive<u16> = 50..=200;
 pub const COUNTRY_OPTION: &str = "country";
 pub const FOLLOW_OPTION: &str = "follow";
@@ -15,6 +17,7 @@ pub const FOLLOW_OPTION: &str = "follow";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoundCountry {
     Unset,
+    Every,
     Following(String),
     Pinned(String),
     Gone(String),
@@ -24,7 +27,7 @@ impl BoundCountry {
     pub fn tag(&self) -> Option<&str> {
         match self {
             BoundCountry::Following(tag) | BoundCountry::Pinned(tag) => Some(tag),
-            BoundCountry::Unset | BoundCountry::Gone(_) => None,
+            BoundCountry::Unset | BoundCountry::Every | BoundCountry::Gone(_) => None,
         }
     }
 }
@@ -78,15 +81,21 @@ pub enum RowChoice {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cell {
-    pub x: u16,
+    pub x: Share,
     pub y: u16,
-    pub w: u16,
+    pub w: Share,
     pub h: u16,
+}
+
+impl Cell {
+    pub fn right(self) -> Share {
+        self.x.plus(self.w)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Size {
-    pub w: u16,
+    pub w: Share,
     pub h: u16,
 }
 
@@ -245,7 +254,7 @@ pub struct ViewEntry {
     pub view: ViewRef,
     pub title: String,
     pub category: String,
-    pub min: Size,
+    pub least_rows: u16,
     pub size: Size,
     pub options: Vec<OptionEntry>,
     pub times: Vec<TimeKind>,
@@ -330,14 +339,14 @@ pub const UNSUPPORTED_TIME: &str = "This widget doesn’t offer that time mode. 
 pub const UNOFFERED: &str = "That value isn’t one this widget offers.";
 pub const GROUP_UNAVAILABLE: &str = "This widget was saved showing only a group of countries, which this view can’t choose, so it shows nothing rather than every country. Its saved settings are retained.";
 
-pub const OFF_THE_GRID: &str = "A widget must sit inside the grid, at least one cell wide and tall.";
+pub const OFF_THE_GRID: &str = "A widget must sit inside the page, with some width and at least one row.";
 pub const ZOOM_RANGE: &str = "Zoom runs from 50% to 200%.";
 pub const RANGE_ORDER: &str = "A date range ends after it starts.";
 
 impl Placement {
     pub fn check(&self) -> Result<(), Refusal> {
         let cell = self.cell;
-        if cell.w == 0 || cell.h == 0 || cell.x + cell.w > COLUMNS {
+        if cell.w.is_zero() || cell.h == 0 || cell.right() > Share::WHOLE {
             return Err(Refusal::new(OFF_THE_GRID));
         }
         if !ZOOMS.contains(&self.zoom) {
@@ -435,7 +444,7 @@ impl Catalogue {
 
     pub fn default_cell(&self, view: &ViewRef) -> Option<Cell> {
         let size = self.view(view)?.size;
-        Some(Cell { x: 0, y: 0, w: size.w.clamp(1, COLUMNS), h: size.h.max(1) })
+        Some(Cell { x: Share::ZERO, y: 0, w: whole_width(size.w), h: size.h.max(1) })
     }
 
     pub fn placement(&self, view: &ViewRef, id: PlacementId, cell: Option<Cell>) -> Option<Placement> {
@@ -534,13 +543,10 @@ impl Catalogue {
         if option.when.is_some() && !Self::shown(entry, &placement.options).contains(&option) {
             return None;
         }
-        let pinned = match placement.options.get(&option.name) {
-            Some(OptionValue::Country(Some(tag))) => Some(tag.clone()),
-            _ => None,
-        };
-        let bound = match pinned {
-            Some(tag) => BoundCountry::Pinned(tag),
-            None => following(header, player),
+        let bound = match placement.options.get(&option.name) {
+            Some(OptionValue::Country(Some(tag))) => BoundCountry::Pinned(tag.clone()),
+            Some(OptionValue::NoCountry) => BoundCountry::Every,
+            _ => following(header, player),
         };
         Some(ResolvedCountry { option: option.name.clone(), bound })
     }
@@ -600,16 +606,16 @@ impl Catalogue {
         options
     }
 
-    pub fn minimum(&self, view: &ViewRef) -> Size {
-        self.view(view).map_or(Size { w: 1, h: 4 }, |entry| Size { w: entry.min.w.clamp(1, COLUMNS), h: entry.min.h.max(1) })
+    pub fn least_rows(&self, view: &ViewRef) -> u16 {
+        self.view(view).map_or(1, |entry| entry.least_rows.max(1))
     }
 
     fn fitted(&self, mut placement: Placement) -> Placement {
-        let min = self.minimum(&placement.view);
+        let rows = self.least_rows(&placement.view);
         let cell = &mut placement.cell;
-        cell.w = cell.w.clamp(min.w, COLUMNS);
-        cell.h = cell.h.max(min.h);
-        cell.x = cell.x.min(COLUMNS - cell.w);
+        cell.w = whole_width(cell.w);
+        cell.h = cell.h.max(rows);
+        cell.x = cell.x.min(Share::WHOLE.minus(cell.w));
         placement
     }
 
@@ -787,7 +793,25 @@ impl Catalogue {
 
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
+    const CONVERTS: &'static [u32] = &[1];
+
+    fn converted(mut document: serde_json::Value, from: u32) -> serde_json::Value {
+        if from != 1 {
+            return document;
+        }
+        let pages = document.get_mut("pages").and_then(serde_json::Value::as_array_mut).into_iter().flatten();
+        let layouts = pages.filter_map(|page| page.get_mut("layouts").and_then(serde_json::Value::as_array_mut)).flatten();
+        let placements = layouts.filter_map(|layout| layout.get_mut("placements").and_then(serde_json::Value::as_array_mut)).flatten();
+        for cell in placements.filter_map(|placement| placement.get_mut("cell").and_then(serde_json::Value::as_object_mut)) {
+            for key in ["x", "w"] {
+                if let Some(twelfths) = cell.get(key).and_then(serde_json::Value::as_u64).and_then(|n| u32::try_from(n).ok()) {
+                    cell.insert(key.to_owned(), serde_json::Value::String(Share::new(twelfths, V1_COLUMNS).to_string()));
+                }
+            }
+        }
+        document
+    }
 
     fn check(&self) -> Result<(), Refusal> {
         let broken = |what: &str| Err(Refusal(format!("The pages and layouts document is inconsistent: {what}.")));
@@ -826,13 +850,11 @@ impl Document for PagesDocument {
     }
 }
 
-pub const BREAKPOINTS: [(u32, u16); 4] = [(1280, 12), (850, 12), (520, 6), (0, 2)];
-pub const WIDEN_TO_EDIT: &str = "Widen the window to edit this layout. A narrow window shows it stacked.";
-
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GridMetrics {
     pub row: f32,
     pub gap: f32,
+    pub least: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -843,61 +865,138 @@ pub struct Rect {
     pub h: f32,
 }
 
-pub fn cell_rect(cell: Cell, columns: u16, width: f32, metrics: GridMetrics) -> Rect {
-    let GridMetrics { row, gap } = metrics;
-    let columns = f32::from(columns.max(1));
-    let column = (width - gap * (columns - 1.0)) / columns;
-    let span = |cells: u16, size: f32| size * f32::from(cells) + gap * f32::from(cells.saturating_sub(1));
-    Rect {
-        x: ((column + gap) * f32::from(cell.x)).round(),
-        y: ((row + gap) * f32::from(cell.y)).round(),
-        w: span(cell.w, column).round(),
-        h: span(cell.h, row).round(),
-    }
-}
-
-fn stride(columns: u16, width: f32, metrics: GridMetrics) -> Option<(f32, f32)> {
-    let columns = f32::from(columns.max(1));
-    let column = (width - metrics.gap * (columns - 1.0)) / columns;
-    let (across, down) = (column + metrics.gap, metrics.row + metrics.gap);
-    (column.is_finite() && column > 0.0 && across.is_finite() && down.is_finite() && across > 0.0 && down > 0.0).then_some((across, down))
-}
-
-fn index_at(at: f32, stride: f32, last: u16) -> u16 {
-    if !(at > 0.0) {
-        return 0;
-    }
-    let origin = |index: u16| (stride * f32::from(index)).round();
-    let mut index = (at / stride).min(f32::from(last)) as u16;
-    while index < last && origin(index + 1) <= at {
-        index += 1;
-    }
-    while index > 0 && origin(index) > at {
-        index -= 1;
-    }
-    index
-}
-
 pub const ROWS: u16 = u16::MAX / 2;
 
-pub fn cell_at(point: (f32, f32), columns: u16, width: f32, metrics: GridMetrics) -> (u16, u16) {
-    let Some((across, down)) = stride(columns, width, metrics) else { return (0, 0) };
-    (index_at(point.0, across, columns.max(1) - 1), index_at(point.1, down, ROWS - 1))
+fn whole_width(w: Share) -> Share {
+    if w.is_zero() { Share::WHOLE } else { w.min(Share::WHOLE) }
 }
 
-pub fn span_at(size: (f32, f32), columns: u16, width: f32, metrics: GridMetrics) -> (u16, u16) {
-    let Some((across, down)) = stride(columns, width, metrics) else { return (1, 1) };
-    let cells = |size: f32, stride: f32, most: u16| {
-        let cells = ((size + metrics.gap) / stride).round();
-        if cells >= f32::from(most) {
-            most
-        } else if cells >= 1.0 {
-            cells as u16
-        } else {
-            1
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    pub width: f32,
+    pub metrics: GridMetrics,
+}
+
+impl Room {
+    pub fn new(width: f32, metrics: GridMetrics) -> Room {
+        Room { width: if width.is_finite() { width.max(0.0) } else { 0.0 }, metrics }
+    }
+
+    fn span(self) -> f32 {
+        self.width + self.metrics.gap
+    }
+
+    fn edge(self, at: Share) -> f32 {
+        at.of(self.span())
+    }
+
+    pub fn points(self, w: Share) -> f32 {
+        self.edge(w) - self.metrics.gap
+    }
+
+    pub fn holds(self, w: Share) -> bool {
+        self.points(w) + 0.5 >= self.metrics.least
+    }
+
+    pub fn across(self) -> u32 {
+        let fit = self.span() / (self.metrics.least.max(1.0) + self.metrics.gap);
+        if fit.is_finite() && fit >= 1.0 { fit.min(self.span().max(1.0)) as u32 } else { 1 }
+    }
+
+    pub fn rect(self, cell: Cell) -> Rect {
+        let GridMetrics { row, gap, .. } = self.metrics;
+        let x = self.edge(cell.x);
+        Rect {
+            x: x.round(),
+            y: ((row + gap) * f32::from(cell.y)).round(),
+            w: (self.edge(cell.right()) - x - gap).round(),
+            h: (row * f32::from(cell.h) + gap * f32::from(cell.h.saturating_sub(1))).round(),
         }
-    };
-    (cells(size.0, across, columns.max(1)), cells(size.1, down, ROWS))
+    }
+
+    pub fn share_at(self, x: f32) -> f32 {
+        let share = x / self.span();
+        if share.is_finite() { share } else { 0.0 }
+    }
+
+    pub fn row_at(self, y: f32) -> u16 {
+        let down = self.metrics.row + self.metrics.gap;
+        if !(y > 0.0) || !(down > 0.0) || !down.is_finite() {
+            return 0;
+        }
+        let origin = |index: u16| (down * f32::from(index)).round();
+        let last = ROWS - 1;
+        let mut index = (y / down).min(f32::from(last)) as u16;
+        while index < last && origin(index + 1) <= y {
+            index += 1;
+        }
+        while index > 0 && origin(index) > y {
+            index -= 1;
+        }
+        index
+    }
+
+    pub fn rows_in(self, h: f32) -> u16 {
+        let down = self.metrics.row + self.metrics.gap;
+        let rows = ((h + self.metrics.gap) / down).round();
+        if !(rows >= 1.0) { 1 } else if rows >= f32::from(ROWS) { ROWS } else { rows as u16 }
+    }
+
+    pub fn stops(self, others: &[Cell]) -> Vec<Share> {
+        let across = self.across();
+        let divisions = (1..=across).flat_map(|n| (0..=n).map(move |k| Share::new(k, n)));
+        let mut all: Vec<Share> = divisions.chain(others.iter().flat_map(|cell| [cell.x, cell.right()])).filter(|at| *at <= Share::WHOLE).collect();
+        all.sort();
+        all.dedup();
+        let mut kept: Vec<Share> = Vec::with_capacity(all.len());
+        for at in all {
+            match kept.last_mut() {
+                Some(last) if self.edge(at) - self.edge(*last) < self.metrics.gap => {
+                    if at.denominator() < last.denominator() {
+                        *last = at;
+                    }
+                }
+                _ => kept.push(at),
+            }
+        }
+        kept
+    }
+
+    pub fn landing(self, others: &[Cell], w: Share, at: f32) -> Share {
+        let last = Share::WHOLE.minus(w);
+        let stops = self.stops(others).into_iter().filter(|x| *x <= last).chain([last]);
+        nearest(stops, at).unwrap_or(Share::ZERO)
+    }
+
+    pub fn reach(self, others: &[Cell], x: Share, at: f32) -> Share {
+        let widths = self.stops(others).into_iter().filter(|right| *right > x).map(|right| right.minus(x)).filter(|w| self.holds(*w));
+        nearest(widths.map(|w| (w, x.plus(w))), at).map_or_else(|| self.least(), |(w, _)| w)
+    }
+
+    pub fn least(self) -> Share {
+        Share::new(1, self.across())
+    }
+}
+
+trait Near {
+    fn at(&self) -> Share;
+}
+
+impl Near for Share {
+    fn at(&self) -> Share {
+        *self
+    }
+}
+
+impl Near for (Share, Share) {
+    fn at(&self) -> Share {
+        self.1
+    }
+}
+
+fn nearest<T: Near>(candidates: impl Iterator<Item = T>, at: f32) -> Option<T> {
+    let at = if at.is_finite() { at } else { 0.0 };
+    candidates.min_by(|a, b| (a.at().to_f32() - at).abs().total_cmp(&(b.at().to_f32() - at).abs()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -909,40 +1008,51 @@ pub struct Arranged {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Arrangement {
-    pub columns: u16,
+    pub derived: bool,
     pub widgets: Vec<Arranged>,
     pub height: f32,
 }
 
-pub fn columns_at(width: u32) -> u16 {
-    BREAKPOINTS.iter().find(|(from, _)| width >= *from).map_or(2, |(_, columns)| *columns)
+pub fn drawn(placements: &[Placement], width: u32, metrics: GridMetrics) -> Arrangement {
+    laid(placements.iter().map(|placement| (placement.id, placement.cell)).collect(), false, Room::new(width as f32, metrics))
 }
 
-pub fn narrow(width: u32) -> bool {
-    columns_at(width) < COLUMNS
+pub fn arranged(placements: &[Placement], width: u32, metrics: GridMetrics, least: impl Fn(&Placement) -> u16) -> Arrangement {
+    let page = Room::new(width as f32, metrics);
+    let tall = |placement: &Placement| placement.cell.h.max(least(placement));
+    if placements.iter().all(|placement| page.holds(placement.cell.w)) {
+        if placements.iter().all(|placement| placement.cell.h >= tall(placement)) {
+            return drawn(placements, width, metrics);
+        }
+        let lifted = placements.iter().map(|placement| Placement { cell: Cell { h: tall(placement), ..placement.cell }, ..placement.clone() }).collect();
+        return laid(pushed(lifted).into_iter().map(|placement| (placement.id, placement.cell)).collect(), true, page);
+    }
+    let across = page.across();
+    let mut order: Vec<&Placement> = placements.iter().collect();
+    order.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
+    let (mut x, mut top, mut floor) = (0u32, 0u16, 0u16);
+    let wrapped: Vec<Placement> = order
+        .into_iter()
+        .map(|placement| {
+            let units = placement.cell.w.ceil_times(across).clamp(1, across);
+            if x + units > across {
+                (x, top) = (0, floor);
+            }
+            let h = tall(placement);
+            let cell = Cell { x: Share::new(x, across), y: placed_at(top, h), w: Share::new(units, across), h };
+            floor = floor.max(bottom(cell));
+            x += units;
+            Placement { cell, ..placement.clone() }
+        })
+        .collect();
+    laid(compact(wrapped).into_iter().map(|placement| (placement.id, placement.cell)).collect(), true, page)
 }
 
-pub fn arranged(placements: &[Placement], width: u32, metrics: GridMetrics) -> Arrangement {
-    let columns = columns_at(width);
-    let cells: Vec<(PlacementId, Cell)> = if columns == COLUMNS {
-        placements.iter().map(|placement| (placement.id, placement.cell)).collect()
-    } else {
-        let mut order: Vec<&Placement> = placements.iter().collect();
-        order.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
-        let mut y = 0;
-        order
-            .into_iter()
-            .map(|placement| {
-                let cell = Cell { x: 0, y: placed_at(y, placement.cell.h), w: columns, h: placement.cell.h };
-                y = y.saturating_add(placement.cell.h);
-                (placement.id, cell)
-            })
-            .collect()
-    };
+fn laid(cells: Vec<(PlacementId, Cell)>, derived: bool, page: Room) -> Arrangement {
     let rows = cells.iter().map(|(_, cell)| bottom(*cell)).max().unwrap_or(0);
-    let height = if rows == 0 { 0.0 } else { cell_rect(Cell { x: 0, y: 0, w: 1, h: rows }, columns, width as f32, metrics).h };
-    let widgets = cells.into_iter().map(|(id, cell)| Arranged { id, cell, rect: cell_rect(cell, columns, width as f32, metrics) }).collect();
-    Arrangement { columns, widgets, height }
+    let height = if rows == 0 { 0.0 } else { page.rect(Cell { x: Share::ZERO, y: 0, w: Share::WHOLE, h: rows }).h };
+    let widgets = cells.into_iter().map(|(id, cell)| Arranged { id, cell, rect: page.rect(cell) }).collect();
+    Arrangement { derived, widgets, height }
 }
 
 pub fn fresh_placement(placements: &[Placement]) -> PlacementId {
@@ -950,11 +1060,11 @@ pub fn fresh_placement(placements: &[Placement]) -> PlacementId {
 }
 
 fn overlaps(a: Cell, b: Cell) -> bool {
-    a.x < b.x + b.w && b.x < a.x + a.w && a.y < bottom(b) && b.y < bottom(a)
+    columns_meet(a, b) && a.y < bottom(b) && b.y < bottom(a)
 }
 
 fn columns_meet(a: Cell, b: Cell) -> bool {
-    a.x < b.x + b.w && b.x < a.x + a.w
+    a.x < b.right() && b.x < a.right()
 }
 
 fn bottom(cell: Cell) -> u16 {
@@ -970,6 +1080,22 @@ pub fn compact(mut placements: Vec<Placement>) -> Vec<Placement> {
     let mut placed: Vec<Placement> = Vec::with_capacity(placements.len());
     for mut placement in placements {
         placement.cell.y = placed_at(placed.iter().filter(|above| columns_meet(above.cell, placement.cell)).map(|above| bottom(above.cell)).max().unwrap_or(0), placement.cell.h);
+        placed.push(placement);
+    }
+    placed
+}
+
+fn pushed(mut placements: Vec<Placement>) -> Vec<Placement> {
+    placements.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
+    let mut placed: Vec<Placement> = Vec::with_capacity(placements.len());
+    for mut placement in placements {
+        while let Some(below) = placed.iter().filter(|above| overlaps(above.cell, placement.cell)).map(|above| bottom(above.cell)).max() {
+            let next = placed_at(below, placement.cell.h);
+            if next == placement.cell.y {
+                break;
+            }
+            placement.cell.y = next;
+        }
         placed.push(placement);
     }
     placed
@@ -991,17 +1117,21 @@ pub fn settle(placements: Vec<Placement>, moved: PlacementId) -> Vec<Placement> 
     compact(fixed)
 }
 
-pub fn first_free(placements: &[Placement], w: u16, h: u16) -> Cell {
-    let (w, h) = (w.clamp(1, COLUMNS), h.max(1));
+pub fn first_free(placements: &[Placement], w: Share, h: u16) -> Cell {
+    let (w, h) = (whole_width(w), h.max(1));
+    let last = Share::WHOLE.minus(w);
     let mut rows: Vec<u16> = placements.iter().map(|placed| bottom(placed.cell)).collect();
     rows.push(0);
     rows.sort_unstable();
     rows.dedup();
+    let mut lefts: Vec<Share> = placements.iter().map(|placed| placed.cell.right()).chain([Share::ZERO]).filter(|x| *x <= last).collect();
+    lefts.sort();
+    lefts.dedup();
     let free = |cell: Cell| placements.iter().all(|placed| !overlaps(placed.cell, cell));
     rows.iter()
         .filter(|&&y| y.checked_add(h).is_some())
-        .find_map(|&y| (0..=COLUMNS - w).map(|x| Cell { x, y, w, h }).find(|&cell| free(cell)))
-        .unwrap_or(Cell { x: 0, y: placed_at(rows.last().copied().unwrap_or(0), h), w, h })
+        .find_map(|&y| lefts.iter().map(|&x| Cell { x, y, w, h }).find(|&cell| free(cell)))
+        .unwrap_or(Cell { x: Share::ZERO, y: placed_at(rows.last().copied().unwrap_or(0), h), w, h })
 }
 
 pub fn add(mut placements: Vec<Placement>, mut placement: Placement) -> Vec<Placement> {
@@ -1010,11 +1140,11 @@ pub fn add(mut placements: Vec<Placement>, mut placement: Placement) -> Vec<Plac
     placements
 }
 
-pub fn beside(placements: &[Placement], source: Cell, w: u16, h: u16) -> Cell {
-    let (w, h) = (w.clamp(1, COLUMNS), h.max(1));
-    let free = |cell: Cell| cell.x + cell.w <= COLUMNS && placements.iter().all(|placed| !overlaps(placed.cell, cell));
-    let right = Cell { x: source.x + source.w, y: source.y, w, h };
-    let below = Cell { x: source.x.min(COLUMNS - w), y: bottom(source), w, h };
+pub fn beside(placements: &[Placement], source: Cell, w: Share, h: u16) -> Cell {
+    let (w, h) = (whole_width(w), h.max(1));
+    let free = |cell: Cell| cell.right() <= Share::WHOLE && placements.iter().all(|placed| !overlaps(placed.cell, cell));
+    let right = Cell { x: source.right(), y: source.y, w, h };
+    let below = Cell { x: source.x.min(Share::WHOLE.minus(w)), y: bottom(source), w, h };
     [right, below].into_iter().find(|&cell| free(cell)).unwrap_or_else(|| first_free(placements, w, h))
 }
 
@@ -1024,11 +1154,11 @@ pub fn add_beside(mut placements: Vec<Placement>, mut placement: Placement, sour
     placements
 }
 
-pub fn arrange(placements: Vec<Placement>, id: PlacementId, cell: Cell, min: Size) -> Option<Vec<Placement>> {
+pub fn arrange(placements: Vec<Placement>, id: PlacementId, cell: Cell, least_rows: u16) -> Option<Vec<Placement>> {
     let mut placements = placements;
     let placement = placements.iter_mut().find(|placement| placement.id == id)?;
-    let w = cell.w.clamp(min.w, COLUMNS);
-    placement.cell = Cell { x: cell.x.min(COLUMNS - w), y: cell.y, w, h: cell.h.max(min.h) };
+    let w = whole_width(cell.w);
+    placement.cell = Cell { x: cell.x.min(Share::WHOLE.minus(w)), y: cell.y, w, h: cell.h.max(least_rows.max(1)) };
     Some(settle(placements, id))
 }
 

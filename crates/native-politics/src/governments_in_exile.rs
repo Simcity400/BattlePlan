@@ -10,9 +10,9 @@ use widget_models::table::{Figure, Kind, TableBuilder, TableModel, TipLine, Who}
 use crate::exiles::EXILES;
 
 const OPTIONS: &[OptionSpec] = &[COUNTRIES];
-const READS: &[Read] = &[Read { dataset: &EXILES, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &EXILES, params: &[] }, views::series::HOLDERS];
 const ABSENT: &str = "The recording holds no exile reading for this country at this hour.";
-const MISSING: &str = "The dataset holds no exile readings";
+const MISSING: &str = "Governments in exile were not recorded";
 const EMPTY: &str = "No Governments In Exile";
 const NO_NAME: &str = "The recording holds no name for this country.";
 
@@ -53,11 +53,11 @@ fn last_read(read: &Value, hour: i32) -> Vec<TipLine> {
     Text::new(format_day(at)).map(|day| vec![TipLine::text("Resources last read", TextValue::Known(day))]).unwrap_or_default()
 }
 
-fn exiles_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn exiles_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
-    let (host, host_art, host_tag) = (column("host")?, t.column("host-art"), t.column("host-tag"));
-    let (legitimacy, manpower, cap, air, leaders) = (column("legitimacy")?, column("manpower")?, column("manpower-cap")?, column("air-crews")?, column("leaders")?);
+    let (host, host_art, host_tag) = (column("host").map_err(views::not_recorded)?, t.column("host-art"), t.column("host-tag"));
+    let (legitimacy, manpower, cap, air, leaders) = (column("legitimacy").map_err(views::not_recorded)?, column("manpower").map_err(views::not_recorded)?, column("manpower-cap").map_err(views::not_recorded)?, column("air-crews").map_err(views::not_recorded)?, column("leaders").map_err(views::not_recorded)?);
     let (name, paint, art, tag) = (t.column(NAME.key), t.column(PAINT.key), t.column(ART.key), t.column(TAG.key));
     let read_hour = t.column("read-hour");
     let label = |c: usize| t.columns()[c].label.to_string();
@@ -98,9 +98,14 @@ fn exiles_table(options: &Options, state: &State, population: &Population, _: &B
         shown += 1;
     }
     if shown == 0 {
-        b.empty(EMPTY, None);
+        let why = match chosen {
+            [] => Some("No country has a government in exile at this date".to_owned()),
+            tags => views::series::Labels::of(beside).names_of(tags).map(|names| format!("No government in exile belongs to or is hosted by {names} at this date")),
+        }
+        .filter(|_| withheld(population).is_none());
+        b.empty(EMPTY, why.as_deref());
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

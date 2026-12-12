@@ -15,7 +15,7 @@ use crate::market::FIXED5;
 const READS: &[Read] = &[Read { dataset: &LEDGER, params: &[] }, LABELS];
 
 pub const EMPTY: &str = "No Matching Market Contracts";
-const NOT_A_FIGURE: &str = "The ledger holds no figure here";
+const NOT_A_FIGURE: &str = "Not recorded at this hour";
 
 fn filter(options: &Options) -> Option<Filter> {
     views::log::countries(&LEDGER, "country", options, CHOSEN.name)
@@ -81,7 +81,7 @@ fn signed(paid: Value, buyer: bool) -> Value {
     }
 }
 
-pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let chosen = filter(options);
     let amount = Format::Number(NumberFormat::new(FIXED5));
@@ -93,9 +93,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     let paid = t.figure("paid", "Paid", amount).unit("CIC").id();
     let state = t.status("status", "Status").id();
     t.title(LEDGER.title);
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);
@@ -146,9 +144,10 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     t.counted(page.total, "Contract", "Contracts");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(EMPTY, None);
+        let why = views::log::none_among(options, CHOSEN.name, beside, page, |names| format!("No market contract involves {names}"), "No market contract has been made");
+        t.empty(EMPTY, why.as_deref());
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
 pub static LEDGER_VIEW: View = View {

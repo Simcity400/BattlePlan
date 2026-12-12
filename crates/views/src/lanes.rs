@@ -55,7 +55,7 @@ pub struct LanesLook {
 
 const NOT_SERIES: &str = "These lanes read a series window, and their source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
-const UNSCALED: &str = "The stored value does not fit the lane's number at this scale.";
+const UNSCALED: &str = "This figure is too large to show at this scale.";
 const RECOVERED: &str = "The recording's coverage changes at this hour, so the lanes are projected again";
 const NEW_LANE: &str = "A lane enters at this hour, so the lanes are projected again";
 const BACKWARD: &str = "The lanes are stepped only forward";
@@ -73,7 +73,7 @@ fn known(look: &LanesLook, v: i64) -> Tile {
         Tiles::Level(_) => Tile::Level(Fixed::new(i128::from(v), look.decimals).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known)),
         Tiles::Category(codes) => match codes.iter().find(|c| c.value == v) {
             Some(code) => Tile::Category(Arc::from(code.key)),
-            None => Tile::Level(Value::NotRecorded(reason(&format!("The recording holds the code {v}, which these lanes do not name.")))),
+            None => Tile::Level(Value::NotRecorded(reason("This recording holds a value these lanes do not name."))),
         },
     }
 }
@@ -183,8 +183,8 @@ fn scale(look: &LanesLook) -> Scale {
     }
 }
 
-pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, only: Option<&[u64]>, legend: widget_data::legend_at::LegendAt, hidden: &[Arc<str>]) -> Result<Valid<LanesModel>, String> {
-    let read = read_of(slice)?;
+pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, only: Option<&[u64]>, legend: widget_data::legend_at::LegendAt, hidden: &[Arc<str>]) -> Result<Valid<LanesModel>, crate::Blocked> {
+    let read = read_of(slice).map_err(crate::not_recorded)?;
     let shift = read.shift;
     let origin = series::origin(read);
     let hour = hour.min(slice.through).max(origin);
@@ -230,8 +230,8 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, on
             b.category(category(code));
         }
     }
-    for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
-        b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
+    for (start, last, kind, why) in bands.iter().filter(|band| band.0 <= hour) {
+        b.gap(*start, last.map_or(hour, |l| l.min(hour)), *kind, reason(why));
     }
     let only = only.unwrap_or_default();
     let mut order: Vec<u64> = Vec::with_capacity(lanes.len().max(only.len()));
@@ -257,14 +257,14 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, on
     for (start, key, end, tile) in runs {
         b.run(&lane_key(key), start, end, tile);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }
 
-const UNHELD: &str = "No single country held this slot at these hours, so these readings are not given to a country.";
+const UNHELD: &str = "No single country held this at these hours, so these readings are not given to a country.";
 const REHELD: &str = "A slot changes holder at this hour, so the lanes are projected again";
 
 #[expect(clippy::too_many_arguments, reason = "one lanes picture: its look, names, holders, window read, keys, gains, gaps and hours")]
-fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, keys: &BTreeSet<u64>, gains: &[(i32, Gain)], bands: &[(i32, Option<i32>, widget_models::time_chart::Darkness, Arc<str>)], first: i32, hour: i32, through: i32) -> Result<Valid<LanesModel>, String> {
+fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, keys: &BTreeSet<u64>, gains: &[(i32, Gain)], bands: &[(i32, Option<i32>, widget_models::time_chart::Darkness, Arc<str>)], first: i32, hour: i32, through: i32) -> Result<Valid<LanesModel>, crate::Blocked> {
     let shift = read.shift;
     let mut segs: BTreeMap<String, (u64, Vec<(u64, i32, i32)>)> = BTreeMap::new();
     for &key in keys {
@@ -286,8 +286,8 @@ fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, 
             b.category(category(code));
         }
     }
-    for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
-        b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
+    for (start, last, kind, why) in bands.iter().filter(|band| band.0 <= hour) {
+        b.gap(*start, last.map_or(hour, |l| l.min(hour)), *kind, reason(why));
     }
     let mut runs: Vec<(i32, String, Option<i32>, Tile)> = Vec::new();
     for (_, id) in order {
@@ -300,7 +300,7 @@ fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, 
             let end = i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX);
             let tile = match held.iter().find(|(_, a, z)| *a <= start && *z >= end) {
                 Some((key, ..)) => read.closed.bucket_at(i, *key).as_ref().and_then(|b| summarised(look, b)),
-                None if held.iter().any(|(_, a, z)| *a <= end && *z >= start) => Some(Tile::Level(Value::NotRecorded(reason("A slot changed holder within these hours; a finer zoom shows whose each reading is.")))),
+                None if held.iter().any(|(_, a, z)| *a <= end && *z >= start) => Some(Tile::Level(Value::NotRecorded(reason("Another country took this place within these hours; a finer zoom shows whose each reading is.")))),
                 None => None,
             };
             lane.at(start, tile);
@@ -348,7 +348,7 @@ fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, 
     for (start, id, end, tile) in runs {
         b.run(&id, start, end, tile);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }
 
 enum Open {
@@ -356,22 +356,22 @@ enum Open {
     Added(usize),
 }
 
-pub fn step_beside(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32, only: Option<&[u64]>) -> Result<(), String> {
+pub fn step_beside(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32, only: Option<&[u64]>) -> Result<(), crate::Blocked> {
     let names = Labels::from(beside, look.names);
     if let Some(tenancy) = names.tenancy() {
         let base = model.hour;
         if tenancy.changes_in(base, hour) || gains.iter().any(|(at, g)| *at > base && *at <= hour && matches!(g, Gain::Series(chart_read::Gain::Hour { .. }))) {
-            return Err(REHELD.to_owned());
+            return Err(crate::not_recorded(REHELD));
         }
     }
     step(look, slice, model, gains, hour, only)
 }
 
-pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32, only: Option<&[u64]>) -> Result<(), String> {
+pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32, only: Option<&[u64]>) -> Result<(), crate::Blocked> {
     let base = model.hour;
     let hour = hour.min(slice.through);
     if hour < base {
-        return Err(BACKWARD.to_owned());
+        return Err(crate::not_recorded(BACKWARD));
     }
     let through = slice.through.max(hour);
     let held = &model.spec.0;
@@ -400,14 +400,14 @@ pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gain
         }
         for (key, held) in changes {
             if *key == RECORDED {
-                return Err(RECOVERED.to_owned());
+                return Err(crate::not_recorded(RECOVERED));
             }
             if only.is_some_and(|only| !only.contains(key)) {
                 continue;
             }
             let lane = RowKey::new(lane_key(*key));
             if model.lanes.position(&lane).is_none() {
-                return Err(NEW_LANE.to_owned());
+                return Err(crate::not_recorded(NEW_LANE));
             }
             let now = tile(look, held);
             let was = match open.get(&lane) {
@@ -434,7 +434,7 @@ pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gain
         }
     }
     let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, runs, ..LanesDelta::default() };
-    model.apply(&delta).map_err(|e| e.to_string())
+    model.apply(&delta).map_err(crate::not_built)
 }
 
 pub const fn order(choices: &'static crate::Choices) -> crate::OptionSpec {
@@ -678,17 +678,13 @@ impl ScoreSteps {
     }
 }
 
-pub fn drilled_region(options: &crate::Options) -> Result<Option<(u32, bool, String)>, String> {
+pub fn drilled_region(options: &crate::Options) -> Result<Option<(u32, bool, String)>, crate::Blocked> {
     let Some(drill) = options.drill() else { return Ok(None) };
     let label = drill.label.as_deref().map(str::to_owned).or_else(|| drill.path.last().map(|id| id.to_string())).unwrap_or_default();
     match drill.path.first().map(|id| id.parse::<u32>()) {
         Some(Ok(region)) => Ok(Some((region, drill.root > 0, label))),
-        _ => Err(not_found(&label)),
+        _ => Err(crate::common::drill_gone(&label)),
     }
-}
-
-pub fn not_found(label: &str) -> String {
-    format!("This recording has no {label}.")
 }
 
 pub fn region_into(region: u32, name: &widget_data::TextValue, title: &str) -> widget_data::drill::Into {

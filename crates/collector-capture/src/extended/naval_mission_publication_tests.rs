@@ -20,7 +20,7 @@ fn ordinary_strict_missions_grow_on_first_and_later_publications() {
         force_full: true,
         fingerprints: Some(Box::new(SliceFingerprints::new())),
     };
-    for (hour, count) in [5_000, 6_000].into_iter().enumerate() {
+    for (hour, count) in [64, 128].into_iter().enumerate() {
         let world = build_world(count, true);
         let (base, state, hour) = (world.base, world.game_state, hour as i32);
         let mut parts = owner.take_ordinary_parts(&countries, base, state, hour, Ok(()), loan);

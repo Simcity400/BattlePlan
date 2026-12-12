@@ -14,7 +14,7 @@ use widget_models::heat::{Entry, MatrixModel};
 
 use super::*;
 use crate::trade::{COL_DELIVERED, COL_IC, DATASET, FACTORIES_UNRECORDED, NOT_RECORDED, TRADE};
-use crate::trade_view::{FLOW_VIEW, MATRIX_VIEW, NO_COUNTRY, TABLE_VIEW};
+use crate::trade_view::{FLOW_VIEW, MATRIX_VIEW, TABLE_VIEW};
 
 const FLOWS_GONE: u32 = 10;
 const DEFS_GONE: u32 = 12;
@@ -205,7 +205,7 @@ fn trade_flows_aggregate_deals_by_slot_pair_with_resource_parts_refusals_and_gap
     assert_eq!(cell(at(&states, AMOUNT_MOVED), "0>1", COL_DELIVERED), &value(1_100_000, 5));
 
     let refused = at(&states, FLOWS_GONE);
-    assert!(refused.missing.as_deref().is_some_and(|why| why.starts_with("Trade flows are not known at this hour")));
+    assert!(refused.missing.as_deref().is_some_and(|why| why.starts_with("Trade flows are")));
     assert!(refused.table.is_empty());
     assert_eq!(cell(at(&states, FLOWS_GONE + 1), "0>1", COL_DELIVERED), &value(1_100_000, 5));
 
@@ -255,14 +255,14 @@ fn trade_flows_price_each_deal_at_the_importers_civilian_factory_output() {
     assert!(says(cell(h0, "2>0", COL_IC), FACTORIES_UNRECORDED));
 
     let unpriced = cell(h0, "1>2", COL_IC);
-    assert!(matches!(unpriced, Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("CountryProductionModifiers")), "an importer without recorded production modifiers is not priced: {unpriced:?}");
+    assert!(matches!(unpriced, Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("civilian factory output was not recorded")), "an importer without recorded production modifiers is not priced: {unpriced:?}");
     assert_eq!(cell(h0, "1>2", "ic:zq_amber"), &Cell::Value(Value::Zero), "no factories paid is no IC, priced or not");
 
     let mut bare = trade_campaign();
     bare.facts.definitions = Arc::new(Definitions::unavailable("zq content withheld"));
     let bare_states = dataset_fixtures::states(&bare, Registration::Chain(&DATASET), &instance);
     let no_defines = cell(at(&bare_states, 0), "0>1", COL_IC);
-    assert!(matches!(no_defines, Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("BASE_FACTORY_SPEED")), "missing defines name the define: {no_defines:?}");
+    assert!(matches!(no_defines, Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("factory speed")), "missing defines name the define: {no_defines:?}");
     assert_eq!(cell(at(&bare_states, 0), "0>1", COL_DELIVERED), &value(850_000, 5), "units delivered need no defines");
 }
 
@@ -327,7 +327,7 @@ fn trade_flow_view_projects_exporters_importers_and_resource_parts_and_keeps_mis
     let keys: Vec<&str> = drilled.nodes.rows().iter().map(|r| r.key.as_str()).collect();
     assert!(keys.contains(&"c:0") && keys.contains(&"l:1") && keys.contains(&"r:1"), "its suppliers on the left, its customers on the right: {keys:?}");
     let foot = drilled.spec.0.foot.as_ref().expect("the drilled foot totals what came in and went out");
-    let words: Vec<String> = foot.words(false).into_iter().map(|(w, _)| w).collect();
+    let words: Vec<String> = foot.figure_words(false).into_iter().map(|(w, _)| w).collect();
     assert_eq!(words.first().map(String::as_str), Some("Total"));
     assert!(words.iter().any(|w| w == "In") && words.iter().any(|w| w == "Out") && words.last().map(String::as_str) == Some("Units Per Day"), "Total In n, Out n and the unit: {words:?}");
 
@@ -361,10 +361,10 @@ fn trade_table_view_shows_signed_net_by_partner_and_resource_for_the_chosen_coun
     let beside = Beside::new(TABLE_VIEW.beside(), &sides);
 
     let unbound = TABLE_VIEW.options(Vec::new()).unwrap();
-    assert_eq!(program(&unbound, h0, &h0.population, &beside, 0).unwrap_err(), NO_COUNTRY);
+    assert_eq!(program(&unbound, h0, &h0.population, &beside, 0).unwrap_err(), views::common::choose_country());
 
     let unknown = TABLE_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("ZZZ"))))]).unwrap();
-    assert!(program(&unknown, h0, &h0.population, &beside, 0).unwrap_err().contains("No country holds ZZZ"));
+    assert!(program(&unknown, h0, &h0.population, &beside, 0).unwrap_err() == views::common::country_absent());
 
     let krr = TABLE_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
     let model = program(&krr, h0, &h0.population, &beside, 0).unwrap();
@@ -473,7 +473,7 @@ fn trade_matrix_view_projects_directed_deliveries_zero_absent_pairs_and_missing_
 
     let with_unheld = MATRIX_VIEW.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("ZZZ")]))]).unwrap();
     let unheld_model = program(&with_unheld, h0, &h0.population, &beside, 0).unwrap();
-    assert!(matches!(matrix_entry(&unheld_model, "KRR#0", "unheld:ZZZ"), Entry::Value(Value::NotRecorded(why)) if why.as_str().contains("No country holds")));
+    assert!(matches!(matrix_entry(&unheld_model, "KRR#0", "unheld:ZZZ"), Entry::Value(Value::NotRecorded(why)) if why.as_str().contains("not held")));
 
     let refused = at(&states, FLOWS_GONE);
     assert!(program(&all, refused, &refused.population, &beside, i32::try_from(FLOWS_GONE).unwrap()).is_err());
@@ -484,6 +484,9 @@ fn trade_matrix_view_projects_directed_deliveries_zero_absent_pairs_and_missing_
 fn trade_totals_count_each_hours_paid_ic_across_the_branch_and_a_range_subtracts_its_start() {
     use crate::totals::{ic_at, ic_between};
     let states = states(&trade_campaign(), &crate::trade::TOTALS_DATASET);
+    let registration = Registration::Chain(&crate::trade::TOTALS_DATASET);
+    let descriptor = registration.descriptor();
+    dataset_fixtures::read_again_at_a_load(&trade_campaign(), registration, &descriptor.instance(descriptor.defaults()), (0, 0), 6, 12);
     let total = |hour: u32| {
         let state = at(&states, hour);
         ic_at(state, row(state, "0>1"), COL_IC, i32::try_from(hour).unwrap())

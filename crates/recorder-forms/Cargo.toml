@@ -11,6 +11,7 @@ doctest = false
 
 [dependencies]
 blake3.workspace = true
+branch-links.workspace = true
 dataset.workspace = true
 engine-allocation.workspace = true
 engagement-fold.workspace = true
@@ -28,6 +29,7 @@ native-production.workspace = true
 native-research.workspace = true
 native-wars.workspace = true
 native-world.workspace = true
+platform.workspace = true
 recording.workspace = true
 recording-format.workspace = true
 recording-writer.workspace = true

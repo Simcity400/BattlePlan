@@ -29,9 +29,9 @@ const CHANNEL_FIELDS: [&str; CHANNEL_COUNT] = [
 ];
 
 pub const STAT_MISSING: &str = "The air statistics value was not recorded at this hour";
-pub const SHARED_SLOT: &str = "More than one of this country's link ids holds air statistics in this region at this hour, so which reading is the country's is not known";
-pub const UNSCALED: &str = "The recorded air statistics value does not fit a number the table can show";
-const UNPLACED_WHY: &str = "Some air statistics belong to a country id with no CountryLinks row at this hour, so they cannot be placed on a country";
+pub const SHARED_SLOT: &str = "This country has more than one air statistics reading in this region at this hour, so which is its own is not known";
+pub const UNSCALED: &str = "This air statistic is too large to show";
+const UNPLACED_WHY: &str = "Some air statistics could not be placed on a country at this hour";
 
 const COLUMNS: [ColumnSpec; 3 + CHANNEL_COUNT] = [
     ColumnSpec::new(COL_VIEWER, CellKind::Value, "The country's canonical holder slot (matching #slot in world.countries)").label("Country"),
@@ -302,9 +302,9 @@ impl Fold for AirStatistics {
         let links = at.input(LINKS_AT);
 
         let why = if !stats.complete() {
-            Some(format!("Air statistics are not known at this hour: {}", stats.refusal(TableId::AirStatistics)))
+            Some(stats.refused("Air statistics are"))
         } else if !links.complete() {
-            Some(format!("Air statistics cannot be placed on countries at this hour: {}", links.refusal(TableId::CountryLinks)))
+            Some(String::from("Air statistics cannot be placed on countries at this hour"))
         } else {
             None
         };

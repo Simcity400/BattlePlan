@@ -8,7 +8,7 @@ use replay_data::rows::TableId;
 
 use crate::sub_series::SubSeries;
 
-pub const ABSENT: &str = "CountryResources holds no row of this resource for this country at this hour";
+pub const ABSENT: &str = "This resource was not recorded for this country at this hour";
 pub const NOT_RECORDED: &str = "The resource's figures after special projects or its production demand were not recorded at this hour";
 
 pub const NET: ColumnSpec = ColumnSpec::new("net", CellKind::Value, "Signed whole units a day the game shows as the resource's balance: special_total plus production_demand, rounded half away from zero")
@@ -17,7 +17,7 @@ pub const NET: ColumnSpec = ColumnSpec::new("net", CellKind::Value, "Signed whol
 
 pub static RESOURCE_SERIES: Descriptor = Descriptor {
     name: "economy.resource-series",
-    version: 1,
+    version: 2,
     title: "Resource balance over time",
     shape: Shape::Series,
     key: "(slot << 32) | resource: the holder's slot (the slot of world.holders' rows) and the resource's recorded id (ResourceDefinitions.id, the #id row of economy.resource-names)",
@@ -38,9 +38,9 @@ pub static DATASET: StreamDataset = StreamDataset {
     open: |_, _| Box::new(ResourceSeries(SubSeries::new(ABSENT, &RESOURCES, "Resources", net))),
 };
 
-fn net(rows: &In<'_>, row: u32, columns: &[usize]) -> Reading {
-    let (Some(special_total), Some(production_demand)) = (rows.number(columns[0], row), rows.number(columns[1], row)) else { return Reading::Missing(Arc::from(NOT_RECORDED)) };
-    Reading::Value(screen(ResourceRow { produced: 0, adjustment: 0, imported: 0, used: 0, special_total, production_demand, to_export: 0 }, 0).net)
+fn net(rows: &In<'_>, row: u32, columns: &[usize]) -> Option<Reading> {
+    let (Some(special_total), Some(production_demand)) = (rows.number(columns[0], row), rows.number(columns[1], row)) else { return Some(Reading::Missing(Arc::from(NOT_RECORDED))) };
+    Some(Reading::Value(screen(ResourceRow { produced: 0, adjustment: 0, imported: 0, used: 0, special_total, production_demand, to_export: 0 }, 0).net))
 }
 
 pub struct ResourceSeries(SubSeries);

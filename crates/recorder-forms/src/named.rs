@@ -5,7 +5,8 @@ use dataset::{CellKind, Descriptor, Facts, Identities, Identity};
 use widget_data::TextValue;
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 
-pub const UNRESOLVED: &str = "names not resolved";
+pub const UNRESOLVED: &str = widget_data::missing::NAME_NOT_HELD;
+const COUNTRY_UNNAMED: &str = "This recording does not hold this country's name at that hour";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
@@ -44,6 +45,7 @@ pub struct Country {
 }
 
 pub type Resolve = fn(&Facts, &str, Option<&NameKey>, i32) -> Option<Named>;
+pub type ShallowResolve = fn(&Facts, &[Cell], Option<&NameKey>) -> Option<Vec<Cell>>;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Resolver {
@@ -77,49 +79,52 @@ pub struct Naming {
     pub country: Option<Country>,
     pub rest: &'static str,
     pub resolver: Option<Resolver>,
+    pub shallow: Option<ShallowResolve>,
     pub child: Option<ChildNaming>,
     pub hides: Option<Hides>,
     pub numbered: Option<Numbered>,
 }
 
-const BREAKDOWN_PARTS: &str = "An enemy row is named by the hour the enemy last fought, and this row keeps no such hour";
-const CAPITULATED: &str = "A capitulated country is named by who held its slot at the hour its row was first seen, and this row keeps no such hour";
-const WAR_LABEL: &str = "A war's label is made from its name rule and the names of its sides, whose keys the recorder does not keep in this format";
-const FACTION_NAME: &str = "A faction's name is its stored name or its template's, and this row keeps neither";
-const FACTION_RULE: &str = "A faction rule, doctrine, programme or upgrade is named by its token, and this row keeps none";
-const LEADER: &str = "A commander is named, pictured and ranked by its character token and kind, which the recorder does not keep per row in this format";
-const DIVISION: &str = "A division is named and pictured by its name parts, template and icon fields, which the recorder does not keep per row in this format";
-const COMMAND: &str = "A formation or trait is named by its token, which the recorder does not keep per row in this format";
-const FOCUS: &str = "A focus is named and pictured by its token, which the recorder does not keep per row in this format";
-const IDEA: &str = "An idea is named and pictured by its token, character, category and slot, which the recorder does not keep per row in this format";
-const TECHNOLOGY: &str = "A technology is named and pictured by its token and database index, and the recorder keeps only the token in this format";
-const PROJECT: &str = "A special project is named and pictured by its definition token, which the recorder does not keep per row in this format";
-const ACE: &str = "An ace's name, portrait, aircraft and killer come from its recorded names, presentation, wing and death, which the recorder does not keep in this format";
-const MARKET: &str = "A market entry's equipment is named and pictured by its design, whose variant id the recorder does not keep per row in this format";
-const OPERATION: &str = "An operation is named, pictured and described by its definition token and its completion, which the recorder does not keep per row in this format";
-const RAID: &str = "A raid's type and place are named by its raid type token and its target's province, state or region id, which the recorder does not keep per row in this format";
-const LAND_PLACE: &str = "A battle's place and terrain are named from its province through the recording's place tables, map definitions and localisation, and this occurrence keeps no place query";
-const LAND_LOG_PLACE: &str = "A battle's place is named from its province through the recording's place tables, and this occurrence keeps none";
-const SEA_PLACE: &str = "A naval battle's place is named from its sea zone's province through the recording's strategic regions and localisation; the battles log does not keep that province";
-const SEA_DETAIL_PLACE: &str = "A naval battle's place is named from its kept province and port strike through the recording's strategic regions and localisation, which the reader does not look up yet";
-const SINKING: &str = "A sunk ship's name, class, picture, sea zone and cause come from its recorded name, class token, province and killer, which the recorder does not keep per row in this format";
-const DECISION: &str = "A decision, its category and its place are named by its token and state target with the deciding country's tag, cosmetic tag and ruling group at the hour, which the recorder does not keep per row in this format";
-const EVENT: &str = "An event's title, option, option letter, description and picture are named by its event token and option, which the recorder does not keep per row in this format";
-const CONSTRUCTION: &str = "A project's building and place are named by its building type token and state ids, which the recorder does not keep per row in this format";
-const MONTH_PART: &str = "A month's part is named from its source, its army group's recorded name or its equipment type, which this row keeps no key of";
-const SERVICE: &str = "A service record entry's title, picture and place come from its kind, medal token and province or state id, which the recorder does not keep per row in this format";
-const UNPLACED: &str = "This ace's country is not placed, and the reason is not kept in this format";
-const EQUIPMENT_PART: &str = "An equipment type, design or cause is named from its token, design or cause, which this row keeps none of";
-const PEACE: &str = "A peace settlement's countries and states are named by the tags that held its sides at the hour it was read and its states' recorded names, which this occurrence keeps none of";
-const FEED: &str = "A feed event's date, item and details are named from their kept keys: the event, decision, window, weapon, faction, project, state or province each names and, for a guarantee or strike dated before its session, who held its countries' tags then";
-const SPENT: &str = "A spending category, kind or item is named from its cause, tokens, definitions and target country, which this row keeps none of";
-const BUILT: &str = "A spending source, purpose, equipment type, design or building type is named from its tokens, definitions and localisation, which this row keeps none of";
-const LINE: &str = "A production line's design, its category and its organisation's icon are named and pictured from the design's definition and the organisation's sprites, which this row keeps none of";
-const PRODUCED_TYPE: &str = "An equipment type is named and pictured from its token's spelling, which this row keeps none of";
-const PRODUCED_MODEL: &str = "A produced design and its type are named and pictured from the design's definition and its type token's spelling, which this row keeps none of";
-const LICENSED_DESIGN: &str = "A licensed design is named and pictured from its kept design key, which this row keeps none of";
-const CIVILIAN_PART: &str = "A civilian factory use part is named from its fixed name, its building token's spelling or the game's source key and localisation, which this row keeps none of";
-const BOMBED: &str = "A bombed building type or state is named from its building token or state id and names, which this row keeps none of";
+const BREAKDOWN_PARTS: &str = "This recording does not hold this enemy's name";
+const CAPITULATED: &str = "This recording does not hold this country's name";
+const WAR_LABEL: &str = "This recording does not hold this war's name";
+const FACTION_NAME: &str = "This recording does not hold this faction's name";
+const FACTION_RULE: &str = "This recording does not hold the name of this rule, doctrine, programme or upgrade";
+const LEADER: &str = "This recording does not hold this commander's name, picture or rank";
+const DIVISION: &str = "This recording does not hold this division's name or picture";
+const COMMAND: &str = "This recording does not hold this formation's or trait's name";
+const FOCUS: &str = "This recording does not hold this focus's name or picture";
+const IDEA: &str = "This recording does not hold this idea's name or picture";
+const TECHNOLOGY: &str = "This recording does not hold this technology's name or picture";
+const PROJECT: &str = "This recording does not hold this special project's name or picture";
+const ACE: &str = "This recording does not hold this ace's name, portrait, aircraft or killer";
+const MARKET: &str = "This recording does not hold this equipment's name or picture";
+const OPERATION: &str = "This recording does not hold this operation's name, picture or description";
+const RAID: &str = "This recording does not hold this raid's type or place";
+const LAND_PLACE: &str = "This recording does not hold this battle's place or terrain";
+const LAND_LOG_PLACE: &str = "This recording does not hold this battle's place";
+const SEA_PLACE: &str = "This recording does not hold this naval battle's place";
+const SEA_DETAIL_PLACE: &str = "This naval battle's place is not looked up from the recording yet";
+const SINKING: &str = "This recording does not hold this ship's name, class, picture, sea zone or cause";
+const DECISION: &str = "This recording does not hold this decision's name, category or place";
+const EVENT: &str = "This recording does not hold this event's title, option, description or picture";
+const CONSTRUCTION: &str = "This recording does not hold this project's building or place";
+const MONTH_PART: &str = "This recording does not hold this part's name";
+const SERVICE: &str = "This recording does not hold this entry's title, picture or place";
+const UNPLACED: &str = "This recording does not hold this ace's country";
+const EQUIPMENT_PART: &str = "This recording does not hold this equipment's or cause's name";
+const PEACE: &str = "This recording does not hold the names of this peace settlement's countries and states";
+const FEED: &str = "This recording does not hold this event's date, item or details";
+const SPENT: &str = "This recording does not hold this spending's category, kind or item";
+const BUILT: &str = "This recording does not hold this spending's source, purpose or item";
+const LINE: &str = "This recording does not hold this production line's design, type, category or organisation";
+const CONVERSION: &str = "This recording does not hold this conversion's designs, type or category";
+const REFIT: &str = "This recording does not hold this refit's designs, type or category";
+const PRODUCED_TYPE: &str = "This recording does not hold this equipment type's name or picture";
+const PRODUCED_MODEL: &str = "This recording does not hold this design's or its type's name or picture";
+const LICENSED_DESIGN: &str = "This recording does not hold this licensed design's name or picture";
+const CIVILIAN_PART: &str = "This recording does not hold this civilian factory use's name";
+const BOMBED: &str = "This recording does not hold this building's or state's name";
 
 fn every_row(_: &str) -> Row {
     Row::Country
@@ -158,7 +163,11 @@ const fn country(row: fn(&str) -> Row, refused: &'static str, part: Part, hour: 
 }
 
 const fn naming(dataset: &'static str, country: Option<Country>, rest: &'static str) -> Naming {
-    Naming { dataset, country, rest, resolver: None, child: None, hides: None, numbered: None }
+    Naming { dataset, country, rest, resolver: None, shallow: None, child: None, hides: None, numbered: None }
+}
+
+const fn shallow_resolved(naming: Naming, shallow: ShallowResolve) -> Naming {
+    Naming { shallow: Some(shallow), ..naming }
 }
 
 const fn numbered(naming: Naming, numbered: Numbered) -> Naming {
@@ -234,6 +243,7 @@ pub const NAMINGS: &[Naming] = &[
         ),
         native_politics::ideas::hidden,
     ),
+    resolved(naming("production.type-names", None, PRODUCED_TYPE), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_production::type_names::named),
     varying(
         naming("research.technologies", None, TECHNOLOGY),
         Some(dataset::NAME.key),
@@ -300,7 +310,10 @@ pub const NAMINGS: &[Naming] = &[
         native_diplomacy::peace_log::child_named,
     ),
     with_children(
-        hiding(resolved(naming("politics.feed", None, FEED), Some("event"), &["date", "event", "art"], native_politics::feed::named), native_politics::feed::hidden),
+        shallow_resolved(
+            hiding(resolved(naming("politics.feed", None, FEED), Some("event"), &["date", "event", "art"], native_politics::feed::named), native_politics::feed::hidden),
+            native_politics::feed::named_shallow,
+        ),
         native_politics::feed::child_columns,
         native_politics::feed::child_named,
     ),
@@ -312,7 +325,9 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("production.construction", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &PARTS, native_production::construction::named),
     resolved(naming("production.civilian-use", None, CIVILIAN_PART), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::PAINT.key], native_production::civilian_use::named),
     resolved(naming("air.bombing", country(owner_or_part, BOMBED, Part::Key, When::Asked, true), BOMBED), Some(dataset::NAME.key), &PARTS, native_air::bombing::named),
-    resolved(naming("production.lines", None, LINE), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key, "factory", "category", "category-art", "category-key", "mio-art"], native_production::lines::named),
+    resolved(naming("production.lines", None, LINE), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key, "equipment", "factory", "category", "category-art", "category-key", "mio-art", "mio"], native_production::lines::named),
+    resolved(naming("production.conversions", None, CONVERSION), Some("to"), &native_production::conversions::NAMED_COLUMNS, native_production::conversions::named),
+    resolved(naming("naval.refit-history", None, REFIT), Some("to"), &native_naval::refit_history::NAMED_COLUMNS, native_naval::refit_history::named),
     resolved(naming("production.produced-types", None, PRODUCED_TYPE), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key, "factory", "category", "category-art", "category-key", "type-key"], native_production::produced_types::named),
     resolved(
         naming("production.produced-models", country(country_or_model, PRODUCED_MODEL, Part::Last, When::Asked, true), PRODUCED_MODEL),
@@ -397,7 +412,7 @@ impl Naming {
 }
 
 pub fn refused_cell(kind: CellKind, why: &str) -> Cell {
-    let why = dataset::fold::reason(&format!("{UNRESOLVED}: {why}"));
+    let why = dataset::fold::reason(if why.is_empty() { UNRESOLVED } else { why });
     match kind {
         CellKind::Text => Cell::Text(TextValue::NotRecorded(why)),
         CellKind::Value => Cell::Value(widget_data::Value::NotRecorded(why)),
@@ -405,8 +420,14 @@ pub fn refused_cell(kind: CellKind, why: &str) -> Cell {
     }
 }
 
-fn unnamed(tag: &str, why: &str) -> [Cell; 3] {
-    Identity::unknown(tag, &format!("{UNRESOLVED}: {why}")).cells()
+fn unnamed(tag: &str) -> [Cell; 3] {
+    Identity::unknown(tag, COUNTRY_UNNAMED).cells()
+}
+
+const UNNAMED_WHYS: &[&str] = &[ACE, BOMBED, BREAKDOWN_PARTS, BUILT, CAPITULATED, CIVILIAN_PART, COMMAND, CONSTRUCTION, CONVERSION, COUNTRY_UNNAMED, DECISION, DIVISION, EQUIPMENT_PART, EVENT, FACTION_NAME, FACTION_RULE, FEED, FOCUS, IDEA, LAND_LOG_PLACE, LAND_PLACE, LEADER, LICENSED_DESIGN, LINE, MARKET, MONTH_PART, OPERATION, PEACE, PRODUCED_MODEL, PRODUCED_TYPE, PROJECT, RAID, REFIT, SEA_DETAIL_PLACE, SEA_PLACE, SERVICE, SINKING, SPENT, TECHNOLOGY, UNPLACED, UNRESOLVED, WAR_LABEL];
+
+pub fn unresolved(reason: &str) -> bool {
+    UNNAMED_WHYS.contains(&reason)
 }
 
 fn hour_of(cell: &Cell) -> Option<i32> {
@@ -516,6 +537,24 @@ impl Columns {
         }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "a shallow row fill checks the shallow resolver before falling back to full naming")]
+    pub fn fill_shallow(&self, naming: &Naming, key: &str, name_key: Option<&NameKey>, cells: &mut [Cell], asked: i32, facts: &Facts, shared: Option<&dyn Shared>) {
+        if let Some(shallow) = naming.shallow
+            && let Some(found) = shallow(facts, cells, name_key)
+        {
+            for (at, cell) in &self.refused {
+                cells[*at] = cell.clone();
+            }
+            for (at, cell) in self.resolved.iter().zip(found) {
+                if let Some(at) = at {
+                    cells[*at] = cell;
+                }
+            }
+            return;
+        }
+        self.fill(naming, key, name_key, cells, asked, facts, shared);
+    }
+
     #[expect(clippy::too_many_arguments, reason = "a row is filled from its key, its kept name key, its cells, the hour asked, the recording's facts and the countries held at that hour together")]
     pub fn fill(&self, naming: &Naming, key: &str, name_key: Option<&NameKey>, cells: &mut [Cell], asked: i32, facts: &Facts, shared: Option<&dyn Shared>) {
         for (at, cell) in &self.refused {
@@ -579,7 +618,7 @@ impl Columns {
                     }
                 }
                 let tag = part.split_once('#').map_or("", |(tag, _)| tag);
-                let named = named(&part, hour, asked, naming.needs_countries(), &facts.identities, shared).unwrap_or_else(|why| unnamed(tag, &why));
+                let named = named(&part, hour, asked, naming.needs_countries(), &facts.identities, shared).unwrap_or_else(|_| unnamed(tag));
                 for (at, cell) in [self.name, self.paint, self.art].into_iter().zip(named) {
                     if let Some(at) = at {
                         cells[at] = cell;
@@ -626,15 +665,15 @@ impl Columns {
             Part::AfterColon => key.split_once(':').map(|(_, part)| part),
             Part::Cell(_) => self.part.and_then(|at| text_of(&cells[at])),
         };
-        let Some(part) = part else { return unnamed("", UNPLACED) };
+        let Some(part) = part else { return Identity::unknown("", UNPLACED).cells() };
         let tag = part.split_once('#').map_or("", |(tag, _)| tag);
         let hour = match country.hour {
             When::Asked => Some(asked),
             When::Cell(_) => self.hour.and_then(|at| hour_of(&cells[at])),
             When::AtMost(_) => self.hour.and_then(|at| hour_of(&cells[at])).map(|hour| hour.min(asked)),
         };
-        let Some(hour) = hour else { return unnamed(tag, "The hour this country is named at is not recorded in this row") };
-        named(part, hour, asked, country.slots, identities, shared).unwrap_or_else(|why| unnamed(tag, &why))
+        let Some(hour) = hour else { return unnamed(tag) };
+        named(part, hour, asked, country.slots, identities, shared).unwrap_or_else(|_| unnamed(tag))
     }
 }
 

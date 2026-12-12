@@ -14,9 +14,7 @@ pub type Carried = Box<dyn Any + Send>;
 
 pub type Measure = Arc<dyn Fn(&mut dyn FnMut(&Ctx<'_>)) + Send + Sync>;
 
-pub type Detached<M> = Arc<dyn Fn(&Options, &Content, &views::Beside<'_>, i32) -> Result<(M, Option<Carried>), String> + Send + Sync>;
-
-pub const PENDING: &str = "A projection for this picture is being made off the frame thread";
+pub type Detached<M> = Arc<dyn Fn(&Options, &Content, &views::Beside<'_>, i32) -> Result<(M, Option<Carried>), views::Blocked> + Send + Sync>;
 pub const UNSIDED: &str = "A read beside this view's first read has not answered yet.";
 
 static PROJECTORS: OnceLock<Mutex<Vec<Weak<rayon::ThreadPool>>>> = OnceLock::new();
@@ -96,14 +94,49 @@ pub struct Presentation {
     pub exported: Option<widget_core::Exported>,
     pub expand: Option<widget_core::Expand>,
     pub expand_key: Option<String>,
+    pub expand_note: Option<String>,
+    pub counted: Option<widget_core::frame::Scope>,
+    pub campaign: Option<String>,
     pub root: Vec<String>,
     pub drill: Vec<String>,
     pub folded: Vec<String>,
+    pub pane: bool,
+}
+
+impl Presentation {
+    pub fn zoom_scale(&self) -> f32 {
+        f32::from(self.zoom) / 100.0
+    }
+}
+
+pub const DETACHED_JOBS: usize = 2;
+const INLINE_BUDGET_NS: u64 = 400_000;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Cost {
+    ns: u64,
+    hours: i32,
+}
+
+impl Cost {
+    pub fn measured(held: Option<Cost>, ns: u64, hours: i32) -> Cost {
+        let hours = hours.max(1);
+        Cost { ns: held.map_or(ns, |held| ns.max(held.over(hours) / 4 * 3)), hours }
+    }
+
+    pub fn over(self, hours: i32) -> u64 {
+        let scaled = u128::from(self.ns) * u128::from(hours.max(1).unsigned_abs()) / u128::from(self.hours.max(1).unsigned_abs());
+        u64::try_from(scaled).unwrap_or(u64::MAX)
+    }
+
+    pub fn fits_inline(self, room: u64) -> bool {
+        self.ns <= room.min(INLINE_BUDGET_NS)
+    }
 }
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, expand: None, expand_key: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new() }
+        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, expand: None, expand_key: None, expand_note: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false }
     }
 }
 
@@ -124,6 +157,18 @@ pub trait Hosted: Send {
 
     fn set_presentation(&mut self, presentation: Presentation);
 
+    fn companion_room(&self, _gap: f32) -> Option<widget_core::natural::Reserve> {
+        None
+    }
+
+    fn set_reserve(&mut self, _reserve: Option<widget_core::natural::Reserve>) {}
+
+    fn band(&self) -> Option<Rect> {
+        None
+    }
+
+    fn set_analytics_updating(&mut self, _updating: Option<(Option<String>, String)>) {}
+
     fn retune(&mut self, options: views::Options);
 
     fn drilled(&self) -> Option<(Vec<String>, String)>;
@@ -131,6 +176,14 @@ pub trait Hosted: Send {
     fn folded(&self) -> Option<Vec<String>>;
 
     fn held(&self) -> Vec<widget_core::HeldOption>;
+
+    fn drawn_view(&self) -> Option<widget_core::ViewDrawn> {
+        None
+    }
+
+    fn set_offering(&mut self, offering: bool) {
+        let _ = offering;
+    }
 
     fn moved(&self) -> Option<&str>;
 
@@ -155,6 +208,12 @@ pub trait Hosted: Send {
     fn in_flight(&self) -> bool;
 
     fn waiting(&self) -> bool;
+
+    fn quiet(&mut self, quiet: bool);
+
+    fn waited_long(&self) -> bool;
+
+    fn awaits(&self) -> Option<i32>;
 
     fn takes(&self, reading: &Reading) -> bool;
 

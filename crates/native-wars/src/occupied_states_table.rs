@@ -8,13 +8,16 @@ use widget_models::table::TableModel;
 
 use crate::occupied_states::OCCUPIED_STATES;
 
+const RESISTANCE_GAME_DECIMALS: u8 = 0;
+const COMPLIANCE_GAME_DECIMALS: u8 = 2;
+
 const LOOK: TableLook = TableLook {
     who: "State",
     countries: false,
     shown: &[
         Shown::Who { name: "owner", art: "owner-art" },
-        Shown::Figure("resistance"),
-        Shown::Figure("compliance"),
+        Shown::Percent { key: "resistance", decimals: RESISTANCE_GAME_DECIMALS },
+        Shown::Percent { key: "compliance", decimals: COMPLIANCE_GAME_DECIMALS },
         Shown::Text("law"),
         Shown::Who { name: "occupier", art: "occupier-art" },
         Shown::Figure("garrison"),
@@ -26,6 +29,8 @@ const LOOK: TableLook = TableLook {
     empty: "No Occupied States",
     hints: &[],
     noun: Some(("State", "States")),
+    words: &[],
+    why: None,
 };
 
 const TIPS: &[&str] = &["resistance-speed", "compliance-speed", "required-manpower", "assigned-manpower", "garrison-strength", "occupied"];
@@ -63,8 +68,8 @@ pub fn chosen(options: &Options, state: &State) -> Result<State, String> {
     Ok(State { table: kept, missing: state.missing.clone(), population: state.population.clone() })
 }
 
-fn states(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    tipped(&LOOK, TIPS, options, &chosen(options, state)?, population, hour)
+fn states(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    tipped(&LOOK, TIPS, options, &chosen(options, state).map_err(views::not_recorded)?, population, beside, hour)
 }
 
 pub static TABLE: View = View {

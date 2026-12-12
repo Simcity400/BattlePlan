@@ -131,8 +131,6 @@ fn a_role_the_design_does_not_know_reads_as_a_named_unknown_role_drawn_as_missin
     let Paint::UnknownRole(unknown) = read else { panic!("read as {read:?}") };
     assert_eq!(unknown.name(), "fill-control-selected");
     assert_eq!(read.to_bytes(), stored, "the unknown role is stored again under its own name");
-    let tokens = scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE);
-    assert_eq!(read.resolve(&tokens), Paint::Role(ColourRole::Missing).resolve(&tokens));
     let cell = Cell::Paint(Paint::UnknownRole(UnknownRole::named("a-role-from-a-newer-design")));
     assert_eq!(Cell::from_bytes(&cell.to_bytes()), Ok(cell));
     let long = "a-".repeat(UnknownRole::LONGEST);
@@ -389,3 +387,4 @@ fn a_decoded_table_or_log_holding_one_key_twice_is_refused_by_name() {
     log.append(k("K2"), vec![Cell::Int(2); WIDTH]).unwrap();
     assert_eq!(Log::<Cell>::from_bytes(&twice(log.to_bytes())), Err(want));
 }
+

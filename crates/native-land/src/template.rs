@@ -42,11 +42,11 @@ pub fn tag(holders: &Holders, slot: u32) -> Option<&str> {
 
 pub fn literal(lexical: &In<'_>, column: usize, token: u32) -> Result<String, String> {
     if !lexical.complete() {
-        return Err(lexical.refusal(TableId::LexicalTokens));
+        return Err(lexical.refusal());
     }
     let literal = lexical.find(u128::from(token)).and_then(|slot| lexical.text(column, slot)).map(|bytes| bytes.split(|&b| b == 0).next().unwrap_or_default()).filter(|bytes| !bytes.is_empty());
-    let literal = literal.ok_or_else(|| format!("Lexical tokens lack definition token {token}"))?;
-    std::str::from_utf8(literal).map(str::to_owned).map_err(|_| format!("Definition token {token} is not text"))
+    let literal = literal.ok_or_else(|| "A name this template uses was not recorded".to_owned())?;
+    std::str::from_utf8(literal).map(str::to_owned).map_err(|_| "A name this template uses could not be read from the recording".to_owned())
 }
 
 pub fn share(part: Option<i64>, whole: Option<i64>, why: &str) -> Value {
@@ -95,7 +95,7 @@ impl Look {
         match templates.find(u128::from(template)) {
             Some(slot) if templates.complete() => name(names, tag, templates.text(self.name[0], slot), templates.text(self.name[1], slot)),
             None if templates.complete() => TextValue::NotRecorded(reason(NO_TEMPLATE)),
-            _ => TextValue::NotRecorded(reason(&format!("The division's template is not known at this hour: {}", templates.refusal(TableId::DivisionTemplates)))),
+            _ => TextValue::NotRecorded(reason(&templates.refused("The division's template is"))),
         }
     }
 

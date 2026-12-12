@@ -9,10 +9,10 @@ use widget_models::table::{Col, TableBuilder, TableModel, Who, kind};
 use crate::missions::{MISSIONS, WINGS};
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
-const READS: &[Read] = &[Read { dataset: &MISSIONS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &MISSIONS, params: &[] }, views::series::HOLDERS];
 const CHOOSE: &str = "Choose a country to see its air missions.";
-const MISSING: &str = "The dataset holds no air mission readings";
-const ABSENT: &str = "The dataset holds no value here for this region at this hour.";
+const MISSING: &str = "Air missions were not recorded";
+const ABSENT: &str = "Not recorded for this region at this hour";
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(text)
@@ -33,11 +33,11 @@ fn region_text(t: &Table, row: usize, column: usize) -> TextValue {
     }
 }
 
-pub fn missions_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+pub fn missions_table(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
-    let name_col = t.column(dataset::NAME.key).ok_or_else(|| MISSING.to_owned())?;
-    let wings_col = t.column(WINGS.key).ok_or_else(|| MISSING.to_owned())?;
+    let name_col = t.column(dataset::NAME.key).ok_or_else(|| MISSING.to_owned()).map_err(views::not_recorded)?;
+    let wings_col = t.column(WINGS.key).ok_or_else(|| MISSING.to_owned()).map_err(views::not_recorded)?;
 
     let rows: Vec<usize> = (0..t.len())
         .filter(|&row| tag_of(owner_of(t.rows()[row].key.as_str())) == tag)
@@ -46,7 +46,7 @@ pub fn missions_table(options: &Options, state: &State, _: &Population, _: &Besi
     owners.sort_unstable();
     owners.dedup();
     if owners.len() > 1 {
-        return Err(format!("{tag} is held by {} at this hour; choose one of them", owners.join(" and ")));
+        return Err(views::common::shared_tag());
     }
 
     let mission_indices: Vec<usize> = (0..MISSION_COUNT)
@@ -81,8 +81,9 @@ pub fn missions_table(options: &Options, state: &State, _: &Population, _: &Besi
         let wings_val = t.cell(row, wings_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
         r.value(wings_id, wings_val);
     }
-    b.empty("No Active Air Missions", None);
-    b.build().map_err(|e| e.to_string())
+    let why = views::series::Labels::of(beside).tag_name(tag).map(|name| format!("No air wing of {name} flies a mission at this hour"));
+    b.empty("No Active Air Missions", why.as_deref());
+    b.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

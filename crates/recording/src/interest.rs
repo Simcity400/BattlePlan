@@ -59,9 +59,14 @@ impl Interests {
         }
     }
 
-    pub fn withdraw(&mut self, asker: u64) {
-        self.declare(asker, std::iter::empty());
-        self.kept_askers.remove(&asker);
+    pub fn withdraw(&mut self, asker: u64) -> Vec<ColumnId> {
+        let kept = self.kept_askers.remove(&asker);
+        let mut columns = self.askers.remove(&asker).unwrap_or_default();
+        for &column in &columns {
+            self.less(column, kept);
+        }
+        columns.retain(|column| kept && !self.kept(column));
+        columns
     }
 
     pub fn contains(&self, column: &ColumnId) -> bool {

@@ -187,7 +187,7 @@ fn a_score_part_not_recorded_keeps_its_reason_and_the_other_parts_their_values()
     let cells: Vec<Cell> = PARTS.iter().zip(parts).map(|(column, part)| cell(column, part)).collect();
     assert_eq!(cells[0].value().and_then(widget_data::Value::measured), Some(Fixed::new(12_345_000, 5).unwrap()), "a recorded score is in points, from hundred-thousandths");
     assert_eq!(cells[1].value().and_then(widget_data::Value::measured), Some(Fixed::new(400_000, 5).unwrap()), "a recorded value is shown, as the score's line shows it");
-    assert_eq!(not_recorded(&cells[2]).as_deref(), Some("The navy score was not recorded: no link resolves the country, so its air bases' registrations cannot be joined"), "a part not recorded says why, from the row's own reason");
+    assert_eq!(not_recorded(&cells[2]).as_deref(), Some("The navy score was not recorded"), "a part not recorded says why, from the row's own reason");
     assert_eq!(not_recorded(&cells[3]).as_deref(), Some("The air score was not recorded at this hour"), "a part not recorded without a reason says so");
     assert_eq!(not_recorded(&cells[4]).as_deref(), Some("The industry score was not recorded at this hour"), "a reason this version does not know is not invented");
     assert_eq!(cells[5].value().and_then(widget_data::Value::measured), Some(Fixed::new(0, 5).unwrap()), "a zero score is a value, not missing");
@@ -223,7 +223,7 @@ fn the_game_score_table_ranks_countries_by_total_and_shows_a_part_not_recorded_w
     let row = |key: &str| model.rows().position(&RowKey::from(key)).unwrap();
     assert_eq!(model.rows().cell(row("KBB#5"), total).value().and_then(widget_data::Value::measured), Some(Fixed::new(50_000_000, 5).unwrap()), "the total in points");
     let navy = model.rows().cell(row("KBB#5"), model.column("navy").unwrap()).value().cloned();
-    assert!(matches!(&navy, Some(widget_data::Value::NotRecorded(why)) if why.as_str().contains("no link resolves the country")), "a part not recorded keeps its reason, never zero: {navy:?}");
+    assert!(matches!(&navy, Some(widget_data::Value::NotRecorded(why)) if why.as_str() == "The navy score was not recorded"), "a part not recorded keeps its reason, never zero: {navy:?}");
     assert_eq!(model.len(), 3);
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KCC")]))]).unwrap();
     let model = program(&only, &scores_state(), &views::Population::default(), &views::Beside::NONE, 9).unwrap();
@@ -532,11 +532,11 @@ fn territory_share_is_the_world_whole_and_each_countrys_part_a_function_of_the_r
     assert!(vacant.table.rows().iter().all(|row| !row.key.as_str().ends_with("#11")), "a dynamic slot the game has not given a country is no part of the world, named or not");
     let worldless = dataset_fixtures::states(&campaign(12, 120, Variant { world: false, ..ORDINARY }), registration, &instance);
     let (_, _, whole) = part_of(&worldless[&10], None).expect("the whole stays without a world row");
-    assert!(not_recorded(&whole).is_some_and(|why| why.contains("whole-world row")), "no world row leaves the whole not recorded, never a sum: {whole:?}");
+    assert!(not_recorded(&whole).is_some_and(|why| why.contains("whole world was not recorded")), "no world row leaves the whole not recorded, never a sum: {whole:?}");
     let fixed = dataset_fixtures::fixed_campaign();
     let blind = dataset_fixtures::states(&fixed, registration, &instance);
     let recorded = &blind[&fixed.stretches[0].1];
-    assert!(recorded.missing.as_deref().is_some_and(|why| why.starts_with("Territory totals are not known at this hour")), "missing TerritoryTotals refuses the hour by name: {:?}", recorded.missing);
+    assert!(recorded.missing.as_deref().is_some_and(|why| why.starts_with("Territory totals are")), "missing TerritoryTotals refuses the hour by name: {:?}", recorded.missing);
     rekeyed_by_holder_slot(registration);
 }
 
@@ -842,12 +842,12 @@ fn air_force_parts_groups_variants_by_archetype_checks_reconciliation_and_is_pin
     let no_parts = dataset_fixtures::states(&air_mix_campaign(12, 24, ORDINARY, false), registration, &instance);
     let unsplit = &no_parts[&10];
     assert_eq!(unsplit.missing, None, "missing AirForceParts keeps the country totals");
-    assert!(unsplit.population.breakdown.as_ref().is_some_and(|why| why.as_str().contains("Air force parts not recorded")), "missing AirForceParts refuses the breakdown by name: {:?}", unsplit.population.breakdown);
+    assert!(unsplit.population.breakdown.as_ref().is_some_and(|why| why.as_str() == "This was not recorded at this hour"), "missing AirForceParts refuses the breakdown by name: {:?}", unsplit.population.breakdown);
     assert!(unsplit.table.columns().iter().all(|c| !c.key.starts_with(dataset::catalogue::PART)), "refused breakdown emits no part columns");
     let fixed = dataset_fixtures::fixed_campaign();
     let blind = dataset_fixtures::states(&fixed, registration, &instance);
     let recorded = &blind[&fixed.stretches[0].1];
-    assert!(recorded.missing.as_deref().is_some_and(|why| why.starts_with("Air force totals are not known at this hour")));
+    assert!(recorded.missing.as_deref().is_some_and(|why| why.starts_with("Air force totals are")));
     let rekeyed = dataset_fixtures::folded(&air_mix_campaign(12, 120, Variant { ids: 7000, ..ORDINARY }, true), registration, &instance);
     assert_eq!(rekeyed, dataset_fixtures::folded(&ordinary, registration, &instance), "air.force-parts is keyed by holder slot");
 }
@@ -932,7 +932,7 @@ fn air_force_manpower_and_equipment_value_are_read_per_country_and_say_by_name_w
 
     let manpower = read(&mix, "manpower", "roster");
     assert_eq!(integer(&cell(&manpower, "K00#0", "planes")), Some(1_000), "the air force's manpower, as CountryDeployedManpower.air records it");
-    assert!(says(&manpower, "K02#2", "CountryDeployedManpower holds no row"));
+    assert!(says(&manpower, "K02#2", "Deployed manpower was not recorded"));
     assert!(manpower.table.columns().iter().all(|c| !c.key.starts_with(dataset::catalogue::PART)), "manpower has no parts");
     assert_eq!(manpower.population.breakdown.as_ref().map(|why| why.as_str()), Some(crate::air_force_parts::MANPOWER_PARTS), "and the views are told why by name");
     assert!(says(&read(&mix, "manpower", "effective"), "K00#0", crate::air_force_parts::MANPOWER_FIGHTS_FOR));
@@ -1210,12 +1210,12 @@ fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
     let no_classes = dataset_fixtures::states(&navy_mix_campaign(12, 24, ORDINARY, false), registration, &instance);
     let unsplit = &no_classes[&10];
     assert_eq!(unsplit.missing, None);
-    assert!(unsplit.population.breakdown.as_ref().is_some_and(|why| why.as_str().contains("Navy classes not recorded")), "{:?}", unsplit.population.breakdown);
+    assert!(unsplit.population.breakdown.as_ref().is_some_and(|why| why.as_str() == "This was not recorded at this hour"), "{:?}", unsplit.population.breakdown);
     assert!(unsplit.table.columns().iter().all(|c| !c.key.starts_with(dataset::catalogue::PART)));
     let fixed = dataset_fixtures::fixed_campaign();
     let blind = dataset_fixtures::states(&fixed, registration, &instance);
     let recorded = &blind[&fixed.stretches[0].1];
-    assert!(recorded.missing.as_deref().is_some_and(|why| why.starts_with("Navy totals are not known at this hour")));
+    assert!(recorded.missing.as_deref().is_some_and(|why| why.starts_with("Navy totals are")));
     let rekeyed = dataset_fixtures::folded(&navy_mix_campaign(12, 120, Variant { ids: 7000, ..ORDINARY }, true), registration, &instance);
     assert_eq!(rekeyed, dataset_fixtures::folded(&ordinary, registration, &instance), "naval.navy-classes is keyed by holder slot");
 }
@@ -1337,12 +1337,12 @@ fn nuclear_types_groups_by_ordinal_keys_by_holder_slot_and_is_pinned() {
     let no_tokens = dataset_fixtures::states(&nuclear_mix_campaign(12, 24, ORDINARY, false), registration, &instance);
     let unsplit = &no_tokens[&10];
     assert_eq!(unsplit.missing, None);
-    assert!(unsplit.population.breakdown.as_ref().is_some_and(|why| why.as_str().contains("Lexical tokens not recorded")), "{:?}", unsplit.population.breakdown);
+    assert!(unsplit.population.breakdown.as_ref().is_some_and(|why| why.as_str() == "This was not recorded at this hour"), "{:?}", unsplit.population.breakdown);
     assert!(unsplit.table.columns().iter().all(|c| !c.key.starts_with(dataset::catalogue::PART)));
     let fixed = dataset_fixtures::fixed_campaign();
     let blind = dataset_fixtures::states(&fixed, registration, &instance);
     let recorded = &blind[&fixed.stretches[0].1];
-    assert!(recorded.missing.as_deref().is_some_and(|why| why.starts_with("Nuclear stockpiles are not known at this hour")));
+    assert!(recorded.missing.as_deref().is_some_and(|why| why.starts_with("Nuclear stockpiles are")));
     let rekeyed = dataset_fixtures::folded(&nuclear_mix_campaign(12, 120, Variant { ids: 7000, ..ORDINARY }, true), registration, &instance);
     let base = dataset_fixtures::folded(&ordinary, registration, &instance);
     assert_eq!(rekeyed, base, "world.nuclear-types is keyed by holder slot");
@@ -1655,7 +1655,13 @@ fn territory_measures_and_rules_work_across_series_race_lines_and_share_with_res
 
 #[test]
 fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views() {
-    let state = scores_state();
+    use crate::game_scores::{PARTS, cell};
+    let mut state = scores_state();
+    let total = PARTS.iter().find(|c| c.key == "total").unwrap();
+    let at = state.table.column("total").unwrap();
+    for row in 0..state.table.rows().len() {
+        state.table.set(row, at, cell(total, Ok(0)));
+    }
     let multipliers = |raw: [i64; 6]| {
         let mut t = Table::new(crate::score_multipliers::MULTIPLIERS.iter().map(|c| Column::new(c.key, c.label)).collect());
         t.push(RowKey::from("multipliers"), raw.iter().map(|&r| Cell::Value(widget_data::Value::known(Fixed::new(i128::from(r), 5).unwrap()))).collect::<Vec<_>>()).unwrap();
@@ -1664,29 +1670,78 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
     assert_eq!(crate::game_score::LINES.hosted(), Ok(()));
     let race = &crate::game_score::RACE;
     let table = &crate::game_score::TABLE;
-    let (Program::Stamped(views::Stamped::Bars(race_fn)), Program::Stamped(views::Stamped::Table(table_fn))) = (race.program, table.program) else { panic!("game-score race and table are stamped") };
+    let lines = &crate::game_score::LINES;
+    let (Program::Stamped(views::Stamped::Bars(race_fn)), Program::Stamped(views::Stamped::Table(table_fn)), Program::TimeChart(stepping)) = (race.program, table.program, lines.program) else { panic!("game-score race and table are stamped, lines a time chart") };
+    let mut source = score_part_hours(9);
+    let s = slice(&mut source, 9);
+    let holders = views::Side::Read(Arc::new(dataset::testing::holders_of(&labels(), 0)));
     let one = 100_000;
     let mod_zeroing_four = [one, 0, 0, 0, 0, 10_000];
-    let cases: [([i64; 6], &str, bool); 8] = [
-        (mod_zeroing_four, "total", true),
-        (mod_zeroing_four, "industry", true),
-        (mod_zeroing_four, "land", false),
-        ([one, 0, one, 0, 0, one], "total", false),
-        ([one, 0, one, 0, 0, one], "army", true),
-        ([0, one, one, one, one, one], "total", true),
-        ([0; 6], "total", true),
-        ([one; 6], "total", false),
+    let cases: [([i64; 6], &str, Option<(&str, Option<&str>)>); 8] = [
+        (mod_zeroing_four, "total", Some(("Every Country Scores 0", Some("land")))),
+        (mod_zeroing_four, "industry", Some(("Every Industry Score Is 0", Some("land")))),
+        (mod_zeroing_four, "land", None),
+        ([one, 0, one, 0, 0, one], "total", None),
+        ([one, 0, one, 0, 0, one], "army", Some(("Every Army Score Is 0", Some("total")))),
+        ([0, one, one, one, one, one], "total", Some(("Every Country Scores 0", Some("army")))),
+        ([0; 6], "total", Some(("Every Country Scores 0", None))),
+        ([one; 6], "total", None),
     ];
     for (raw, by, zeroed) in cases {
         let sides = [views::Side::Read(multipliers(raw))];
         let rank = [("rankBy".to_owned(), OptionValue::Choice(Arc::from(by)))];
+        let multiplier = match (by, raw[0]) {
+            ("total", 0) => "This campaign multiplies the total score by 0".to_owned(),
+            ("total", _) => "This campaign multiplies army, navy and air scores by 0".to_owned(),
+            (part, _) => format!("This campaign multiplies {part} scores by 0"),
+        };
+        let said = |empty: Option<&widget_data::body::Empty>| {
+            let label = empty.map(|e| e.label().to_owned());
+            assert!(label.as_deref().is_none_or(|l| !l.contains("No Current") && !l.contains("Not Recorded")), "a known zero never reads as missing: {label:?}");
+            match zeroed {
+                None => assert!(empty.is_none_or(|e| !e.label().starts_with("Every ") && e.pick().is_none()), "ranked by {by} under {raw:?} the score is live, so it is never said to be 0: {empty:?}"),
+                Some((words, offer)) => {
+                    let empty = empty.unwrap_or_else(|| panic!("ranked by {by} under {raw:?} every score is 0 and the view says so"));
+                    assert_eq!(empty.label(), words, "the state states the fact");
+                    assert_eq!(empty.why(), Some(multiplier.as_str()), "and its one short reason names the recorded multiplier in the player's words");
+                    let pick = empty.pick().map(|p| (p.option.as_ref(), match &p.set { widget_data::body::Set::Choice(choice) => choice.as_ref(), _ => "" }));
+                    assert_eq!(pick, offer.map(|o| ("rankBy", o)), "it offers ranking by the part the game does score, and nothing when none is");
+                }
+            }
+        };
         let bars = race_fn(&race.options(rank.clone()).unwrap(), &state, &views::Population::default(), &views::Beside::new(race.beside(), &sides), 9).unwrap();
-        let named = |empty: Option<&str>| (empty == Some(crate::game_score::NO_SCORE)) == zeroed;
-        let empty = bars.spec.0.empty.as_deref().map(str::to_owned);
-        assert!(named(empty.as_deref()), "the race ranked by {by} under {raw:?} says there is no current score only when the multipliers zero it: {empty:?}");
-        assert!(!zeroed || bars.rows.len() == 0, "with no current score the race draws no bars at all, not a lone zero bar: {} rows", bars.rows.len());
+        said(bars.spec.0.empty.as_ref());
+        assert!(zeroed.is_none() || bars.rows.len() == 0, "with every score 0 the race draws no bars at all, not a row of zero bars: {} rows", bars.rows.len());
+        let line_sides = [holders.clone(), views::Side::Read(multipliers(raw))];
+        let chart = (stepping.project)(&lines.options(rank.clone()).unwrap(), &s, &views::Beside::new(lines.beside(), &line_sides), 9).unwrap();
+        said(chart.spec().empty.as_ref());
         let rows = table_fn(&table.options(rank).unwrap(), &state, &views::Population::default(), &views::Beside::new(table.beside(), &sides), 9).unwrap();
-        let empty = rows.spec().empty.as_ref().map(|e| e.message.to_string());
-        assert!(named(empty.as_deref()), "and so does the table ranked by {by} under {raw:?}: {empty:?}");
+        assert_eq!(rows.rows().len(), 3, "the table always lists every scored country with the scores the game gives it");
+        let keys = ["total", "army", "navy", "air", "industry", "land"];
+        let zero = |key: &str| {
+            let i = keys.iter().position(|k| *k == key).unwrap();
+            raw[i] == 0 || key == "total" && raw[1..4].iter().all(|r| *r == 0)
+        };
+        for column in rows.columns().iter().filter(|c| keys.contains(&&*c.key)) {
+            assert_eq!(column.label.ends_with(" \u{d7}0"), zero(&column.key), "a column the campaign multiplies by 0 says so at its head, and only such a column: {} under {raw:?}", column.label);
+        }
+        let sorted = rows.spec().sort.map(|(c, _)| rows.columns()[usize::from(c)].key.to_string());
+        match zeroed {
+            None => {
+                assert_eq!((rows.spec().empty.as_ref(), rows.spec().end_note.as_deref(), rows.spec().end_why.as_deref()), (None, None, None), "a live score keeps the ordinary state and foot");
+                assert_eq!(sorted.as_deref(), Some(by), "and its chosen ranking");
+            }
+            Some((words, offer)) => {
+                let ranked = offer.map(|o| format!("Ranked By {}", rows.columns().iter().find(|c| &*c.key == o).map(|c| c.label.trim_end_matches(" \u{d7}0").to_owned()).unwrap()));
+                assert_eq!(rows.spec().end_note.as_deref(), Some(ranked.as_deref().unwrap_or(words)), "the foot says what the table is ranked by while the chosen score is 0, or that every score is 0");
+                assert!(rows.spec().end_why.as_deref().is_some_and(|w| w.starts_with(&multiplier)), "and its note says why: {:?}", rows.spec().end_why);
+                let empty = rows.spec().empty.as_ref().map(|e| (e.message.to_string(), e.why.as_deref().is_some_and(|w| w.starts_with(&multiplier))));
+                assert_eq!(empty, Some((words.to_owned(), true)), "and so does the body if a top count leaves no row above 0");
+                assert_eq!(sorted.as_deref(), Some(offer.unwrap_or(by)), "tied zeros are ordered by the part the game does score");
+                let hint = rows.look(rows.column(by).unwrap()).hint.as_deref().map(str::to_owned);
+                assert!(hint.is_some_and(|h| h.contains(&multiplier)), "the zeroed column's head says why it is 0");
+                assert_eq!(rows.spec().ranks, widget_models::table::Ranks::Off, "tied zeros are not ranked");
+            }
+        }
     }
 }

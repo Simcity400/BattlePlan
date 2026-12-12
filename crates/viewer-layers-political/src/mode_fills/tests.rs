@@ -87,7 +87,7 @@ impl Paint for Painter {
         }
         let field = || ProvinceField(Arc::new(Storage::Dense(Arc::new(Vec::new()))));
         let regions = Regions { country_of: field(), owner_of: field(), state_of: field(), country_colors: Default::default(), warnings: Vec::new(), strategic_attributes: Default::default(), mode: None };
-        Ok(Fill { mode: mode.clone(), regions: Arc::new(regions), zone: map_display_data::retained::Retained::new(Default::default()), classes: Default::default(), highlighted: Default::default() })
+        Ok(Fill { mode: mode.clone(), regions: Arc::new(regions), zone: map_display_data::retained::Retained::new(Default::default()), classes: Default::default(), highlighted: Default::default(), quiet: None })
     }
 }
 

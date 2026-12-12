@@ -21,7 +21,7 @@ pub static INVENTORY: Descriptor = Descriptor {
         ColumnSpec::new("equipment", CellKind::Text, "The listed design's name, from the recording's own design definitions and localisation; not recorded with the reason when the recording does not name it").label("Equipment"),
         ColumnSpec::new("equipment-art", CellKind::Art, "The listed design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools over the creator's recorded ruling party, culture, faction and capital continent; a named placeholder when no picture matches or a fact is not recorded").label("Equipment Icon"),
         ColumnSpec::new("amount", CellKind::Value, "Units listed on the market (recorded in hundred-thousandths)").label("On Market").decimals(5),
-        ColumnSpec::new("level", CellKind::Text, "The seller's price level for this design: Low, Normal or High; not recorded when the seller lists no level for it or a level this app does not know").label("Price Level"),
+        ColumnSpec::new("level", CellKind::Text, "The seller's price level for this design: Low, Normal or High; Normal when the seller lists no level for it, as the game prices it; not recorded for a level this app does not know").label("Price Level"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -42,7 +42,6 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(Market::new(Inventory::new(), facts.names.clone(), facts.definitions.clone()), facts, DATASET.inputs),
 };
 
-pub const NO_LEVEL: &str = "The seller lists no price level for this design at this hour";
 pub const LEVELS_NOT_RECORDED: &str = "The seller's price levels were not recorded at this hour";
 
 pub struct Inventory {
@@ -88,7 +87,7 @@ impl Rows for Inventory {
             variants.push(item.variant);
             let design = cx.design(item.variant);
             let level = match &levels {
-                Some(Ok(levels)) => levels.iter().find(|level| level.variant == item.variant).map_or_else(|| market::not_recorded(NO_LEVEL), |level| market::price_level(level.level)),
+                Some(Ok(levels)) => market::price_level(levels.iter().find(|level| level.variant == item.variant).map_or(market::UNLISTED_LEVEL, |level| level.level)),
                 Some(Err(error)) => market::not_recorded(&format!("The seller's price levels do not decode: {error}")),
                 None => market::not_recorded(LEVELS_NOT_RECORDED),
             };

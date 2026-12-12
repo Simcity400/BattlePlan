@@ -110,27 +110,27 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(Operatives::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
-const UNPLACED_WHY: &str = "Some operatives could not be placed on their roster country because no slot holds it at this hour";
+const UNPLACED_WHY: &str = "Some operatives could not be placed on their country at this hour";
 const NAME_NOT_RECORDED: &str = "The operative's name was not recorded at this hour";
 const NAME_NOT_TEXT: &str = "The stored operative name has bytes that are not text";
-const NAME_CONTROL: &str = "The stored operative name holds control codes that plain text cannot show";
+const NAME_CONTROL: &str = "This operative's name holds characters that cannot be shown";
 const UNNAMED: &str = "Unnamed operative";
 const SKILL_NOT_RECORDED: &str = "The operative's skill was not recorded at this hour";
-const CAPTURE_TEXT: &str = "The capture line formats the capturer's name into OPERATIVE_CAPTURED_BY, which the recording's names cannot format";
-const OPERATION_TEXT: &str = "The operation's name comes from its definition in the content, which the recording's facts do not hold";
+const CAPTURE_TEXT: &str = "Who captured this operative cannot be written out from the recording's names";
+const OPERATION_TEXT: &str = "This recording does not hold this operation's name";
 const COOLDOWN_NOT_RECORDED: &str = "The cooldown's kind was not recorded at this hour";
 const NO_COOLDOWN_TEXT: &str = "This cooldown has no status text";
-const TARGET_UNHELD: &str = "No slot holds the target country at this hour";
+const TARGET_UNHELD: &str = "The target country is not known at this hour";
 const NO_LINKED_CHARACTER: &str = "No character is linked to this operative at this hour";
 const MULTIPLE_CHARACTERS: &str = "Multiple characters are linked to this operative at this hour";
 const NO_TRAITS: &str = "No traits";
-const NO_OPERATION_ID: &str = "The operation id was not recorded for this operative at this hour";
-const NO_CAPTURE_DATE: &str = "Captured duration has no recorded capture date";
+const NO_OPERATION_ID: &str = "This operative's operation was not recorded at this hour";
+const NO_CAPTURE_DATE: &str = "How long this operative has been captured is not known because the capture date was not recorded";
 const CAPTURER_NOT_RECORDED: &str = "The capturer country was not recorded at this hour";
-const CAPTURER_UNHELD: &str = "No slot holds the capturer country at this hour";
+const CAPTURER_UNHELD: &str = "The capturing country is not known at this hour";
 const AT_HIGHEST_SKILL: &str = "The operative is at the highest skill level";
 const EXPERIENCE_NOT_RECORDED: &str = "The operative's experience was not recorded at this hour";
-const SKILL_LINE_ABSENT: &str = "The skill line is absent from recorded names";
+const SKILL_LINE_ABSENT: &str = "The recording's names do not hold how the game writes an operative's skill";
 const COOLDOWN_DATES_NOT_RECORDED: &str = "The cooldown's kind or dates were not recorded at this hour";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -324,7 +324,7 @@ impl Operatives {
         let reference = at.number(reference, slot).map(|v| v as u64)?;
         let traits = match at.u32s(traits, slot) {
             Some(Ok(list)) => Ok(list),
-            Some(Err(err)) => Err(format!("Character trait definitions could not be decoded: {err}")),
+            Some(Err(_)) => Err("Character traits could not be read from the recording".to_owned()),
             None => Ok(Vec::new()),
         };
         Some((reference, traits))
@@ -378,7 +378,7 @@ impl Operatives {
                     }
                 },
                 Ok(None) => {
-                    first_why.get_or_insert_with(|| format!("Trait {ordinal} is absent from recorded leader traits"));
+                    first_why.get_or_insert_with(|| "A trait is not in the recording's game content".to_owned());
                 }
                 Err(why) => {
                     first_why.get_or_insert(why);
@@ -402,18 +402,18 @@ impl Operatives {
             return TextValue::NotRecorded(reason(why));
         }
         let Some(slot) = operations.find(u128::from(op_id)) else {
-            return TextValue::NotRecorded(reason(&format!("Operations lacks operation {op_id} at this hour")));
+            return TextValue::NotRecorded(reason("This operation was not recorded at this hour"));
         };
         let Some(def_token) = operations.number(self.operation_field, slot).and_then(|v| u32::try_from(v).ok()) else {
-            return TextValue::NotRecorded(reason(&format!("Operation {op_id} has no recorded definition token")));
+            return TextValue::NotRecorded(reason("This operation's kind was not recorded"));
         };
         match self.lexicon.spelling(tokens, def_token) {
             Ok(Some(spelling)) => match self.definitions.operation(spelling) {
                 Ok(Some(def)) => self.names.text(&def.name_key),
-                Ok(None) => TextValue::NotRecorded(reason(&format!("Operation {spelling} is absent from recorded content"))),
+                Ok(None) => TextValue::NotRecorded(reason("This operation is not in the recording's game content")),
                 Err(why) => TextValue::NotRecorded(reason(&why)),
             },
-            Ok(None) => TextValue::NotRecorded(reason(&format!("Lexical tokens lack operation definition token {def_token}"))),
+            Ok(None) => TextValue::NotRecorded(reason("This operation's name was not recorded")),
             Err(why) => TextValue::NotRecorded(reason(&why)),
         }
     }
@@ -435,7 +435,7 @@ impl Operatives {
             partial_why = why;
             match self.names.format("OPERATIVE_CAPTURED_BY", &[("CAPTURER", Arg::Text(&name))]) {
                 Ok(Some(rendered)) if !rendered.trim().is_empty() => Ok(rendered),
-                Ok(_) => Err("OPERATIVE_CAPTURED_BY is absent from recorded names".to_owned()),
+                Ok(_) => Err("The recording's names do not hold how the game writes who captured an operative".to_owned()),
                 Err(err) => Err(err),
             }
         });
@@ -448,7 +448,7 @@ impl Operatives {
                         let (remaining, _) = capture_progress(captured_hour, at_hour, *days);
                         match self.names.format("DURATION_DAYS", &[("NUM", Arg::Int(remaining))]) {
                             Ok(Some(rendered)) if !rendered.trim().is_empty() => Ok(rendered),
-                            Ok(_) => Err("DURATION_DAYS is absent from recorded names".to_owned()),
+                            Ok(_) => Err("The recording's names do not hold how the game writes a number of days".to_owned()),
                             Err(err) => Err(err),
                         }
                     }
@@ -550,7 +550,7 @@ impl Operatives {
         };
         let shown = remaining.and_then(|days| match self.names.format("DURATION_DAYS", &[("NUM", Arg::Int(days))]) {
             Ok(Some(rendered)) if !rendered.trim().is_empty() => Ok(rendered),
-            Ok(_) => Err("DURATION_DAYS is absent from recorded names".to_owned()),
+            Ok(_) => Err("The recording's names do not hold how the game writes a number of days".to_owned()),
             Err(why) => Err(why),
         });
         Cell::Text(shown.map_or_else(|why| TextValue::NotRecorded(reason(&why)), |days| text(&days)))
@@ -670,15 +670,15 @@ impl Fold for Operatives {
             all = true;
         }
 
-        let characters_refusal = (!characters.complete()).then(|| characters.refusal(TableId::CharacterOperatives));
+        let characters_refusal = (!characters.complete()).then(|| characters.refusal());
         if characters_refusal != self.characters_refusal {
             self.characters_refusal = characters_refusal;
             all = true;
         }
         let refusal = if !characters.complete() {
-            Some(characters.refusal(TableId::CharacterOperatives))
+            Some(characters.refusal())
         } else if !portraits.complete() {
-            Some(portraits.refusal(TableId::CharacterPortraits))
+            Some(portraits.refusal())
         } else {
             None
         };
@@ -686,7 +686,7 @@ impl Fold for Operatives {
             self.portraits_refusal = refusal;
             all = true;
         }
-        let ops_refusal = (!operations.complete()).then(|| operations.refusal(TableId::Operations));
+        let ops_refusal = (!operations.complete()).then(|| operations.refusal());
         let ops_changed = ops_refusal != self.operations_refusal || !operations.quiet() || operations.moved || !tokens.quiet() || tokens.moved;
         self.operations_refusal = ops_refusal;
 
@@ -702,7 +702,7 @@ impl Fold for Operatives {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!members.complete()).then(|| format!("Operatives are not known at this hour: {}", members.refusal(TableId::OperativeMemberships))));
+            .or_else(|| (!members.complete()).then(|| members.refused("Operatives are")));
         if let Some(why) = why {
             if !self.refused || members.moved || holders.moved {
                 self.shown.clear();

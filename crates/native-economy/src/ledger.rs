@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::designs::{self, Designs};
-use dataset::fold::{self, Holders, Hour, In, Input, Seed};
+use dataset::fold::{self, Holders, Hour, In, Input, Seam, Seed};
 use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, IndexAdd, LogOut};
@@ -17,18 +17,18 @@ use crate::market::{self, BASE, FIXED5};
 
 pub static LEDGER: Descriptor = Descriptor {
     name: "economy.market-ledger",
-    version: 1,
+    version: 5,
     title: "Market ledger",
     shape: Shape::Log,
-    key: "One occurrence for every market contract or request the recording saw begin, from its first event; its child rows are the contract's dated events",
+    key: "One occurrence for every market contract or request the recording saw, from its first event or the first hour it read the contract's terms, whichever came first, and amended across a load too by the game's contract or request id, which the save keeps; its child rows are the contract's dated events",
     columns: &[
-        ColumnSpec::new("date", CellKind::Value, "The game hour the request was posted or the contract accepted; the hour of its first recorded event when neither was seen. On a child row, the hour the event happened").label("Date"),
+        ColumnSpec::new("date", CellKind::Value, "The game hour the request was posted or the contract accepted; when neither was seen, the hour its terms were first read or of its first recorded event, whichever came first. On a child row, the hour the event happened").label("Date"),
         ColumnSpec::new("equipment", CellKind::Text, "The first design the contract's terms list, else the first design delivered, from the recording's own design definitions and localisation, followed by +N when the terms and deliveries name N other designs; on a child row the event's design or what the event was").label("Equipment"),
         ColumnSpec::new("equipment-art", CellKind::Art, "The design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools over the creator's recorded ruling party, culture, faction and capital continent; a named placeholder when no picture matches or a fact is not recorded").label("Equipment Icon"),
         ColumnSpec::new("seller", CellKind::Value, "The seller's holder slot when the contract began; not recorded with the reason when the recording names no country").label("Seller"),
-        ColumnSpec::new("buyer", CellKind::Value, "The buyer's holder slot, from the first event naming one; not applicable while a request has no buyer").label("Buyer"),
+        ColumnSpec::new("buyer", CellKind::Value, "The buyer's holder slot, from its terms or the first event naming one; not applicable while a request has no buyer").label("Buyer"),
         ColumnSpec::new("delivered", CellKind::Value, "Units delivered by the hour: each design's latest certified cumulative total plus the deliveries witnessed after it; a lower bound with the reason while a delivery was refused or events were not recorded; on a child row the delivery's own amount").label("Delivered").decimals(5),
-        ColumnSpec::new("contracted", CellKind::Value, "Units the terms contract, read at the contract's first event; not recorded when the terms were not").label("Contracted").decimals(5),
+        ColumnSpec::new("contracted", CellKind::Value, "Units the terms contract, read at the contract's first event or the first hour its terms were read, else copied from its terms when it ended; not recorded when the terms were not").label("Contracted").decimals(5),
         ColumnSpec::new("paid", CellKind::Value, "Civilian industry paid by the hour, summed from witnessed payments; a lower bound with the reason when a payment's amount or events were not recorded; on a child row the payment's own amount").label("Paid").unit("CIC").decimals(5),
         ColumnSpec::new("status", CellKind::Text, "Request posted, contract started, contract ended or request ended, by the latest event; not recorded with the reason while events were not recorded since the last one").label("Status"),
         ColumnSpec::new("events", CellKind::Value, "The contract's events recorded by the hour, each a child row").label("Events"),
@@ -37,7 +37,7 @@ pub static LEDGER: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour whose market events are not complete, or that no session recorded, is dark: the log places it as a gap, and inside a session every open contract's status becomes not recorded until its next event, and its delivered and paid figures become lower bounds naming the hours; events that do not record their own hour, or whether a removal ended a request or a contract, are left out; a contract open when a session ends keeps the figures and status it last had, beside the placed gap, and is not carried into the next session, which begins it again as started before its first recorded event",
+    missing: "An hour whose market events are not complete, or that no session recorded, is dark: the log places it as a gap, and inside a session every open contract's status becomes not recorded until its next event, and its delivered and paid figures become lower bounds naming the hours; events that do not record their own hour, or whether a removal ended a request or a contract, are left out; a contract or request open when a session joins the one before it goes on in its own occurrence when the joining session's first complete read of the contract terms holds the same id, its delivered and paid figures becoming lower bounds when the load's own hour was not read, and its status becomes not recorded, naming the load, when that read does not hold it; a contract open across hours no session recorded keeps the figures and status it last had, beside the placed gap, and the next session begins it again from its terms at its first hour as started before it was read; a request or contract that began and ended between two reads takes its terms from the copy the recorder made as it ended, and holds none in a recording made before that copy was made",
 };
 
 pub const DATE: usize = 0;
@@ -53,7 +53,7 @@ pub const EVENTS: usize = 9;
 pub const COUNTRY: usize = 10;
 
 const EVENT_FIELDS: [&str; 12] = ["occurrence", "hour", "agreement", "country", "receiver", "kind", "mode", "ordinal", "variant", "amount_raw", "total_raw", "flags"];
-const TERMS_FIELDS: [&str; 1] = ["equipment"];
+const TERMS_FIELDS: [&str; 2] = ["buyer", "equipment"];
 const OWN: usize = BASE.len();
 
 const INPUTS: [Input; 16] = [
@@ -75,7 +75,7 @@ const INPUTS: [Input; 16] = [
     Input { table: TableId::MarketContractTerms, columns: &TERMS_FIELDS, keyed: true },
 ];
 
-pub static DATASET: StreamDataset = StreamDataset { descriptor: &LEDGER, inputs: &INPUTS, kind: Kind::Log, seed: Seed::RunStart, open };
+pub static DATASET: StreamDataset = StreamDataset { descriptor: &LEDGER, inputs: &INPUTS, kind: Kind::Log, seed: Seed::BranchStart, open };
 
 fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
     Box::new(Ledger::new(facts))
@@ -93,13 +93,14 @@ pub const NO_CONTRACT: &str = "The contract of this event was not recorded";
 pub const NO_DESIGN: &str = "A delivery's design was not recorded";
 pub const NO_AMOUNT: &str = "A delivery's amount was not recorded";
 pub const NO_PAYMENT_AMOUNT: &str = "A payment's amount was not recorded";
-pub const NO_EQUIPMENT: &str = "Contract equipment was not recorded";
+pub const NO_EQUIPMENT: &str = "The equipment in this contract was not recorded";
 pub const NO_TERMS: &str = "The contract's terms were not recorded at its start";
 pub const NO_DELIVERIES: &str = "No deliveries yet";
 pub const NO_PAYMENTS: &str = "No payments yet";
 pub const NO_BUYER: &str = "The request names no buyer yet";
 pub const NOT_A_CONTRACT: &str = "Not applicable to a contract event";
 const CERTIFIED_TOTAL: i64 = 0x80;
+const TERMS_ITEM: u8 = 35;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Status {
@@ -307,6 +308,7 @@ fn child(hour: i32, what: Cell, art: Cell, delivered: Cell, paid: Cell, status: 
 struct Fields {
     event: [usize; 12],
     equipment: usize,
+    buyer: usize,
 }
 
 const HOUR: usize = 1;
@@ -348,13 +350,17 @@ pub struct Ledger {
     ended: HashMap<(Option<i64>, u64), u64>,
     next: u64,
     dark: Option<(i32, Arc<str>)>,
+    joined: Option<Seam>,
     told: Scalars,
     keyed: Keyed,
+    itemised: HashSet<u64>,
+    known: Kept<u128, ()>,
 }
 
 const SCALARS: u8 = handover::OWN;
 const CONTRACTS: u8 = handover::OWN + 1;
 const OPEN: u8 = handover::OWN + 2;
+const KNOWN: u8 = handover::OWN + 3;
 
 fn small(r: &mut Reader<'_>) -> Result<i32, CodecError> {
     i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
@@ -516,7 +522,11 @@ impl Ledger {
     pub fn new(facts: &Facts) -> Self {
         Self {
             out: LogOut::new(&LEDGER),
-            fields: Fields { event: EVENT_FIELDS.map(|name| fold::column(TableId::MarketEvents, name)), equipment: fold::column(TableId::MarketContractTerms, TERMS_FIELDS[0]) },
+            fields: Fields {
+                event: EVENT_FIELDS.map(|name| fold::column(TableId::MarketEvents, name)),
+                equipment: fold::column(TableId::MarketContractTerms, "equipment"),
+                buyer: fold::column(TableId::MarketContractTerms, "buyer"),
+            },
             designs: Designs::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), fold::HOLDER_TABLES.len()),
             seen: u64::MAX,
             contracts: Kept::new(),
@@ -524,8 +534,11 @@ impl Ledger {
             ended: HashMap::new(),
             next: 0,
             dark: None,
+            joined: None,
             told: Scalars::default(),
             keyed: Keyed::default(),
+            itemised: HashSet::new(),
+            known: Kept::new(),
         }
     }
 
@@ -536,6 +549,11 @@ impl Ledger {
                 w.i64(i64::from(*hour));
                 w.str(why);
             });
+            w.opt(&self.joined, |w, seam| {
+                w.i64(i64::from(seam.last));
+                w.i64(i64::from(seam.first));
+                w.i64(i64::from(seam.handed));
+            });
         })
     }
 
@@ -545,11 +563,42 @@ impl Ledger {
         }
         self.contracts.clear();
         self.open.clear();
+        self.known.clear();
         self.ended.clear();
         self.next = 0;
         self.dark = None;
+        self.joined = None;
+        self.forget_world();
+    }
+
+    fn forget_world(&mut self) {
+        self.known.clear();
         self.designs.forget();
         self.seen = u64::MAX;
+    }
+
+    fn take_up(&mut self, seam: Seam, terms: &In<'_>) {
+        let held: HashSet<u128> = terms.rows().into_iter().map(|(_, key)| key).collect();
+        let ended = seam.unseen("Ended");
+        let missed = seam.same_hour().then(|| seam.unseen("Deliveries and payments may be missed"));
+        let open: Vec<(Opened, u64)> = self.open.iter().map(|(&opened, &id)| (opened, id)).collect();
+        for (opened, id) in open {
+            let Opened(seller, agreement, request) = opened;
+            let Some(contract) = self.contracts.get_mut(&id).filter(|contract| contract.born < seam.first) else { continue };
+            let key = seller.and_then(|seller| u32::try_from(seller).ok()).map(|seller| (u128::from(seller) << 72) | (u128::from(agreement) << 8) | u128::from(u8::from(!request)));
+            if key.is_some_and(|key| held.contains(&key)) {
+                if let Some(missed) = &missed {
+                    contract.uncovered.get_or_insert_with(|| missed.clone());
+                    contract.touched = true;
+                }
+                continue;
+            }
+            if key.is_some() && contract.unread.is_none() {
+                contract.unread = Some(ended.clone());
+                contract.touched = true;
+            }
+            self.open.remove(&opened);
+        }
     }
 
     fn darken(&mut self, hour: i32, dark: Dark) {
@@ -656,6 +705,31 @@ impl Ledger {
         id
     }
 
+    fn read_terms(&mut self, at: &Hour<'_>, holders: &Holders, terms: &In<'_>) {
+        if !terms.complete() {
+            return;
+        }
+        let rows = terms.rows();
+        let present: HashSet<u128> = rows.iter().map(|&(_, key)| key).collect();
+        let gone: Vec<u128> = self.known.keys().filter(|key| !present.contains(key)).copied().collect();
+        for key in gone {
+            self.known.remove(&key);
+        }
+        for (slot, key) in rows {
+            if self.known.contains_key(&key) {
+                continue;
+            }
+            self.known.insert(key, ());
+            let (seller, agreement, request) = (i64::from((key >> 72) as u32), (key >> 8) as u64, key as u8 == 0);
+            if self.still_open(Opened(Some(seller), agreement, request)).is_some() {
+                continue;
+            }
+            let buyer = terms.number(self.fields.buyer, slot);
+            let read = Event { hour: at.hour, agreement: Some(agreement), seller: Some(seller), buyer, kind: if request { 10 } else { 0 }, variant: None, amount: None, total: None, flags: None, ordinal: None };
+            self.begin(at, holders, terms, &read, request);
+        }
+    }
+
     fn still_open(&self, key: Opened) -> Option<u64> {
         self.open.get(&key).copied().filter(|id| self.contracts.contains_key(id))
     }
@@ -663,7 +737,7 @@ impl Ledger {
     fn read(&self, events: &In<'_>, slot: u32) -> Option<Event> {
         let n = |field: usize| events.number(self.fields.event[field], slot);
         let kind = u8::try_from(n(KIND)?).ok()?;
-        if !matches!(kind, 10 | 11 | 12 | 20 | 21 | 34) || (kind == 34 && n(MODE) != Some(20)) {
+        if !matches!(kind, 10 | 11 | 12 | 20 | 21 | 34 | TERMS_ITEM) || (kind == 34 && n(MODE) != Some(20)) {
             return None;
         }
         Some(Event {
@@ -691,6 +765,17 @@ impl Ledger {
             self.delivery(at, holders, id, event);
             return;
         };
+        if event.kind == TERMS_ITEM {
+            let request = match event.flags {
+                Some(0) => true,
+                Some(1) => false,
+                _ => return,
+            };
+            if let Some(id) = self.still_open(Opened(event.seller, agreement, request)) {
+                self.terms_item(at, holders, id, event);
+            }
+            return;
+        }
         let id = match event.kind {
             10 | 11 => self.begin(at, holders, terms, event, event.kind == 10),
             12 => {
@@ -727,6 +812,27 @@ impl Ledger {
                 contract.touched = true;
             }
         }
+    }
+
+    fn terms_item(&mut self, at: &Hour<'_>, holders: &Holders, id: u64, event: &Event) {
+        let (Some(variant), Some(ordinal)) = (event.variant, event.ordinal) else { return };
+        let Some(contract) = self.contracts.get(&id) else { return };
+        let starts = ordinal == 0 && contract.contracted.is_none();
+        if !starts && !self.itemised.contains(&id) {
+            return;
+        }
+        let listed = contract.contracted.iter().flatten().any(|&(held, _)| held == variant);
+        let design = (variant != 0 && !listed && contract.designs.is_empty()).then(|| self.design(at, holders, variant));
+        let Some(contract) = self.contracts.get_mut(&id) else { return };
+        if starts {
+            self.itemised.insert(id);
+        }
+        let items = contract.contracted.get_or_insert_with(Vec::new);
+        if variant != 0 {
+            items.push((variant, event.amount.unwrap_or(0)));
+        }
+        with_design(&mut contract.named, design);
+        contract.touched = true;
     }
 
     fn lifecycle(&mut self, id: u64, event: &Event) {
@@ -825,15 +931,21 @@ impl Ledger {
 }
 
 impl Stream for Ledger {
+    fn joined(&mut self, seam: Seam) {
+        self.out.joined(seam);
+        self.joined = Some(seam);
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }
 
     fn hour(&mut self, at: &Hour<'_>) {
         self.keyed.clear();
+        self.itemised.clear();
         self.out.begin(at.hour);
         if at.fresh {
-            self.reset();
+            self.forget_world();
         }
         self.ended.clear();
         let holders = at.holders();
@@ -844,7 +956,7 @@ impl Stream for Ledger {
         let events = at.input(OWN);
         let terms = at.input(OWN + 1);
         if !events.complete() {
-            let why = format!("Market events are not known at this hour: {}", events.refusal(TableId::MarketEvents));
+            let why = events.refused("Market events are");
             self.darken(at.hour, Dark::Blind(Arc::from(why)));
             self.settle();
             return;
@@ -856,6 +968,12 @@ impl Stream for Ledger {
             if let Some(event) = self.read(&events, slot) {
                 self.event(at, holders, &terms, &event);
             }
+        }
+        self.read_terms(at, holders, &terms);
+        if terms.complete()
+            && let Some(seam) = self.joined.take()
+        {
+            self.take_up(seam, &terms);
         }
         self.settle();
     }
@@ -869,6 +987,7 @@ impl Stream for Ledger {
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.contracts.settle();
         self.open.settle();
+        self.known.settle();
         self.out.take(out)
     }
 
@@ -878,22 +997,26 @@ impl Stream for Ledger {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.out.export(handover::LOG, out) && self.contracts.export(CONTRACTS, out, put_contract) && self.open.export(OPEN, out, put_id)
+        self.out.export(handover::LOG, out) && self.contracts.export(CONTRACTS, out, put_contract) && self.open.export(OPEN, out, put_id) && self.known.export(KNOWN, out, |_, _| {})
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::LOG, CONTRACTS, OPEN])?;
+        handover::claimed(records, &[SCALARS, handover::LOG, CONTRACTS, OPEN, KNOWN])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the market ledger's loose fields are not one record".to_owned());
         };
-        let (next, dark) = handover::read("market ledger's fields", bytes, |r| Ok((r.u64()?, r.opt(|r| Ok((small(r)?, r.str()?)))?)))?;
+        let (next, dark, joined) = handover::read("market ledger's fields", bytes, |r| {
+            Ok((r.u64()?, r.opt(|r| Ok((small(r)?, r.str()?)))?, r.opt(|r| Ok(Seam { last: small(r)?, first: small(r)?, handed: small(r)? }))?))
+        })?;
         self.next = next;
         self.dark = dark;
+        self.joined = joined;
         self.told.import();
         self.out.import(handover::LOG, records)?;
         self.contracts.import(CONTRACTS, records, contract_of)?;
-        self.open.import(OPEN, records, id_of)
+        self.open.import(OPEN, records, id_of)?;
+        self.known.import(KNOWN, records, |_| Ok(()))
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -901,7 +1024,8 @@ impl Stream for Ledger {
         let log = self.out.changed(handover::LOG, out);
         let contracts = self.contracts.changed(CONTRACTS, out, put_contract);
         let open = self.open.changed(OPEN, out, put_id);
-        scalars && log && contracts && open
+        let known = self.known.changed(KNOWN, out, |_, _| {});
+        scalars && log && contracts && open && known
     }
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {

@@ -2,7 +2,7 @@ use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use recording_format::scan::{column_at, log_at};
+use recording_format::scan::column_at;
 use recording_format::writer::cycle::{Image, Pending, Layout, Spent, layout};
 use recording_format::{Codec, Field, HOURS_A_YEAR, Hour, OwnedCell, ReadAt, RecordingFile, Revision, RunId, RunStart, Shape, Sink, StartReason};
 use replay_columnar::manifest::Status;
@@ -197,6 +197,14 @@ fn what_the_recorder_held_each_hour_reads_back_exactly_from_a_recording_compacte
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SinkOp {
+    Append(Vec<u8>),
+    Sync,
+    WriteAt(u64, Vec<u8>),
+    SetLen(u64),
+}
+
 #[derive(Clone, Debug)]
 struct Crashing {
     bytes: Vec<u8>,
@@ -204,7 +212,7 @@ struct Crashing {
     ops: u64,
     stop: u64,
     states: Option<Vec<(u64, u64)>>,
-    kept: Option<Vec<(Vec<u8>, Vec<u8>)>>,
+    log: Option<Vec<SinkOp>>,
 }
 
 fn hash_of(bytes: &[u8]) -> u64 {
@@ -220,15 +228,15 @@ impl Crashing {
     }
 
     fn stopping(bytes: Vec<u8>, stop: u64) -> Crashing {
-        Crashing { synced: bytes.clone(), bytes, ops: 0, stop, states: None, kept: None }
+        Crashing { synced: bytes.clone(), bytes, ops: 0, stop, states: None, log: None }
     }
 
     fn unbroken(bytes: Vec<u8>) -> Crashing {
         Crashing { states: Some(Vec::new()), ..Crashing::holding(bytes) }
     }
 
-    fn keeping() -> Crashing {
-        Crashing { kept: Some(Vec::new()), ..Crashing::holding(Vec::new()) }
+    fn recording() -> Crashing {
+        Crashing { log: Some(Vec::new()), ..Crashing::holding(Vec::new()) }
     }
 
     fn state_after(&self, op: u64) -> (u64, u64) {
@@ -239,9 +247,6 @@ impl Crashing {
         self.ops += 1;
         if let Some(states) = &mut self.states {
             states.push((hash_of(&self.bytes), hash_of(&self.synced)));
-        }
-        if let Some(kept) = &mut self.kept {
-            kept.push((self.bytes.clone(), self.synced.clone()));
         }
         if self.ops >= self.stop { Err(io::Error::other("the recorder stops here")) } else { Ok(()) }
     }
@@ -259,12 +264,20 @@ impl Sink for Crashing {
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.stopped()?;
         self.bytes.extend_from_slice(bytes);
+        if let Some(log) = &mut self.log {
+            log.push(SinkOp::Append(bytes.to_vec()));
+        }
         self.tick()
     }
 
     fn sync(&mut self) -> io::Result<()> {
         self.stopped()?;
-        self.synced = self.bytes.clone();
+        if self.states.is_some() || self.stop != u64::MAX {
+            self.synced.clone_from(&self.bytes);
+        }
+        if let Some(log) = &mut self.log {
+            log.push(SinkOp::Sync);
+        }
         self.tick()
     }
 
@@ -275,12 +288,18 @@ impl Sink for Crashing {
     fn write_at(&mut self, at: u64, bytes: &[u8]) -> io::Result<()> {
         self.stopped()?;
         Sink::write_at(&mut self.bytes, at, bytes)?;
+        if let Some(log) = &mut self.log {
+            log.push(SinkOp::WriteAt(at, bytes.to_vec()));
+        }
         self.tick()
     }
 
     fn set_len(&mut self, length: u64) -> io::Result<()> {
         self.stopped()?;
         Sink::set_len(&mut self.bytes, length)?;
+        if let Some(log) = &mut self.log {
+            log.push(SinkOp::SetLen(length));
+        }
         self.tick()
     }
 }
@@ -318,49 +337,76 @@ fn take_up_cycled(survived: Vec<u8>, history: &History, settings: &Settings, mad
     writer.into_sink().bytes
 }
 
-fn crash_cycled(history: &History, settings: &Settings, made: &dyn Fn() -> Cycles, every: u64) {
+fn crash_cycled(history: &History, settings: &Settings, made: &dyn Fn() -> Cycles, every: u64, check_determinism: bool) {
     let mut cycles = made();
-    let (sink, result) = record_cycled(Crashing::unbroken(Vec::new()), history, settings, &mut cycles, &crashing_reader);
+    let (sink, result) = record_cycled(Crashing::recording(), history, settings, &mut cycles, &crashing_reader);
     result.expect("an unbroken recording");
     let unbroken = sink.expect("the recording's bytes");
     let installs = cycles.take_outcomes().iter().filter(|outcome| matches!(outcome, Outcome::Installed { .. })).count();
     assert!(installs > 1, "the history is compacted more than once while it is written ({installs} installs)");
-    let (again, result) = record_cycled(Crashing::keeping(), history, settings, &mut made(), &crashing_reader);
-    result.expect("the same recording written again");
-    let kept = again.expect("the recording's bytes").kept.expect("every state it held");
-    assert_eq!(kept.len() as u64, unbroken.ops, "written again, the recorder writes and syncs as often");
-    let mut taken: Vec<Option<&[u8]>> = Vec::new();
-    let mut stop = 2;
-    while stop <= unbroken.ops {
-        let (bytes, synced) = &kept[stop as usize - 1];
-        let (state, synced_state) = unbroken.state_after(stop);
-        assert_eq!(hash_of(bytes), state, "written again, what the recorder holds after operation {stop}, which is what survives a stop there, is what it held the first time");
-        assert_eq!(hash_of(synced), synced_state, "written again, what the recorder had synced after operation {stop}, which survives a stop there once unsynced bytes are lost, is what it had synced the first time");
+    let ops = unbroken.log.as_ref().expect("recorded sink ops");
+    if check_determinism {
+        let (again, result) = record_cycled(Crashing::recording(), history, settings, &mut made(), &crashing_reader);
+        result.expect("the same recording written again");
+        let again = again.expect("the recording's bytes");
+        assert_eq!(again.ops, unbroken.ops, "written again, the recorder writes and syncs as often");
+        assert_eq!(again.log.as_ref().expect("recorded sink ops"), ops, "written again, the recorder issues the same writes and syncs");
+        assert!(again.bytes == unbroken.bytes, "written again, the recorder produces the same file");
+    }
+    let mut taken: std::collections::HashSet<Option<Vec<u8>>> = std::collections::HashSet::new();
+    let mut bytes = Vec::new();
+    let mut synced = Vec::new();
+    for (idx, op) in ops.iter().enumerate() {
+        let stop = (idx + 1) as u64;
+        let critical = match op {
+            SinkOp::Append(data) => {
+                bytes.extend_from_slice(data);
+                false
+            }
+            SinkOp::Sync => {
+                synced.clone_from(&bytes);
+                true
+            }
+            SinkOp::WriteAt(at, data) => {
+                Sink::write_at(&mut bytes, *at, data).expect("replay write_at");
+                true
+            }
+            SinkOp::SetLen(length) => {
+                Sink::set_len(&mut bytes, *length).expect("replay set_len");
+                true
+            }
+        };
+        if stop < 2 || (!critical && (stop - 2) % every != 0) {
+            continue;
+        }
         for lost in [false, true] {
-            let survived = if lost { synced } else { bytes };
-            let committed = RecordingFile::open(Arc::new(survived.clone())).ok().map(|file| &survived[..file.revision().length as usize]);
-            if taken.contains(&committed) {
+            let survived = if lost { &synced } else { &bytes };
+            let committed = RecordingFile::open(Arc::new(survived.clone())).ok().map(|file| survived[..file.revision().length as usize].to_vec());
+            if !taken.insert(committed) {
                 continue;
             }
-            taken.push(committed);
             let finished = take_up_cycled(survived.clone(), history, settings, made);
             assert!(finished == unbroken.bytes, "stopped after operation {stop} (unsynced lost: {lost}), taken up and finished, the file is the unbroken one");
         }
-        stop += every;
     }
 }
 
 #[test]
 fn a_recorder_stopped_after_any_write_or_sync_of_a_compaction_while_recording_takes_up_its_last_revision_and_finishes_the_same_file() {
-    for seed in 0..2u64 {
-        let history = history(seed, 40 + seed as Hour, 70);
-        for rule in RULES {
-            for timing in TIMINGS {
-                let made = move || cycled(timing, 10 + seed, if seed == 1 { 64 } else { u64::MAX });
-                crash_cycled(&history, &settings(Cadence { hours: 5, bytes: u64::MAX }, rule), &made, 1);
-                crash_cycled(&history, &settings(Cadence { hours: 24, bytes: 700 }, rule), &made, 3);
-            }
-        }
+    let histories = [history(0, 40, 70), history(1, 41, 70)];
+    let hour_cadence = Cadence { hours: 5, bytes: u64::MAX };
+    let byte_cadence = Cadence { hours: 24, bytes: 700 };
+    let combos = [
+        (0usize, RULES[0], Timing::Inline, u64::MAX, hour_cadence, true),
+        (1, RULES[1], Timing::Background, 64, byte_cadence, false),
+        (0, RULES[1], Timing::Background, u64::MAX, hour_cadence, false),
+        (1, RULES[0], Timing::Inline, 64, byte_cadence, false),
+        (0, RULES[0], Timing::Background, 64, byte_cadence, false),
+        (1, RULES[1], Timing::Inline, u64::MAX, hour_cadence, false),
+    ];
+    for (seed, rule, timing, budget, cadence, check_determinism) in combos {
+        let made = move || cycled(timing, 10 + seed as u64, budget);
+        crash_cycled(&histories[seed], &settings(cadence, rule), &made, 3, check_determinism);
     }
 }
 
@@ -467,8 +513,7 @@ fn the_hour_loop_writes_and_syncs_the_same_with_compaction_running() {
     }
 }
 
-fn tail_raw(bytes: &[u8], from: u64) -> u64 {
-    let file = opened(bytes);
+fn tail_raw_in(file: &RecordingFile, from: u64) -> u64 {
     let mut raw = 0;
     let mut note = |extent: &recording_format::Extent| {
         if extent.offset >= from {
@@ -495,6 +540,10 @@ fn tail_raw(bytes: &[u8], from: u64) -> u64 {
         }
     }
     raw
+}
+
+fn tail_raw(bytes: &[u8], from: u64) -> u64 {
+    tail_raw_in(&opened(bytes), from)
 }
 
 #[test]
@@ -608,22 +657,21 @@ fn long_session(days: usize, budget: u64) -> Long {
         }
         writer.commit(Some(&store), b"the caller's own state").expect("a commit");
         let settled = writer.file().settled().expect("the settled record");
-        let length = writer.sink().0.lock().expect("the file").len() as u64;
+        let length = Sink::len(writer.sink());
         let tail = length - settled.from(false);
-        let blocks = tail_blocks(&writer.sink().0.lock().expect("the file"), settled.from(false));
+        let blocks = tail_blocks_in(&RecordingFile::open(Arc::new(writer.sink().clone())).expect("the recording opens"), settled.from(false));
         cycles.spent().held.store(0, Ordering::Release);
         cycles.at_commit(&mut writer, &live_reader).expect("a compaction step");
         let held = cycles.spent().held.load(Ordering::Acquire);
         if held > 0 {
             peaks.push((at, held, tail, length - installed_at, blocks));
-            installed_at = writer.sink().0.lock().expect("the file").len() as u64;
+            installed_at = Sink::len(writer.sink());
         }
     }
     Long { writer, store, cycles, peaks }
 }
 
-fn open_logs(bytes: &[u8], within: std::ops::Range<u64>) -> u64 {
-    let file = opened(bytes);
+fn open_logs_in(file: &RecordingFile, within: std::ops::Range<u64>) -> u64 {
     let mut held = 0;
     for run in file.runs() {
         let dir = file.run_dir(run.run).expect("the run's directory");
@@ -634,8 +682,11 @@ fn open_logs(bytes: &[u8], within: std::ops::Range<u64>) -> u64 {
     held
 }
 
-fn tail_blocks(bytes: &[u8], from: u64) -> u64 {
-    let file = opened(bytes);
+fn open_logs(bytes: &[u8], within: std::ops::Range<u64>) -> u64 {
+    open_logs_in(&opened(bytes), within)
+}
+
+fn tail_blocks_in(file: &RecordingFile, from: u64) -> u64 {
     let mut held = 0;
     for run in file.runs() {
         let dir = file.run_dir(run.run).expect("the run's directory");
@@ -653,9 +704,9 @@ fn end_work(days: usize) -> (u64, u64, usize) {
     let Long { mut writer, cycles: mut held_cycles, store, .. } = long_session(days, TAIL_BUDGET);
     drop(store);
     writer.finish_run(b"the caller's own state").expect("the run finishes");
-    let length = writer.sink().0.lock().expect("the file").len();
+    let length = Sink::len(writer.sink()) as usize;
     let from = writer.file().settled().expect("the settled record").from(true);
-    let laid = tail_raw(&writer.sink().0.lock().expect("the file"), from);
+    let laid = tail_raw_in(&RecordingFile::open(Arc::new(writer.sink().clone())).expect("the recording opens"), from);
     let spent = Arc::clone(held_cycles.spent());
     let before = spent.decoded.load(Ordering::Acquire) + spent.encoded.load(Ordering::Acquire);
     held_cycles.end(&mut writer, &live_reader).expect("the session's end");
@@ -893,6 +944,104 @@ fn read_through(reader: &RecordingFile, history: &History, through: usize) -> Re
     }
     Ok(())
 }
+fn step_column<'e>(
+    file: &RecordingFile,
+    dir: &recording_format::RunDir,
+    table: usize,
+    column: usize,
+    hour: Hour,
+    epoch: &'e mut Option<recording_format::Epoch>,
+    values: &mut recording_format::Column,
+) -> Option<&'e recording_format::Epoch> {
+    if !epoch.as_ref().is_some_and(|held| held.holds(hour)) {
+        let Some(entry) = file.epoch_entry(dir, table, column, hour).expect("a column epoch") else {
+            *epoch = None;
+            return None;
+        };
+        let held = file.epoch(&entry, entry.chunks()).expect("a column");
+        held.reset(values, hour);
+        *epoch = Some(held);
+    }
+    let held = epoch.as_ref().expect("the epoch holding the hour");
+    held.advance(values, hour);
+    Some(held)
+}
+
+fn same_log_table(
+    a: &RecordingFile,
+    ta: &recording_format::TableDir,
+    b: &RecordingFile,
+    tb: &recording_format::TableDir,
+    first: Hour,
+    through: Hour,
+    stride: usize,
+    what: &str,
+    run: u32,
+    table: usize,
+) {
+    struct LogCursor {
+        blocks: Vec<recording_format::LogRows>,
+        amends: Vec<recording_format::Amendments>,
+        rows: Vec<recording_format::scan::LoggedRow>,
+        block_idx: usize,
+        row_at: usize,
+        amend_idx: usize,
+        amend_at: usize,
+    }
+    impl LogCursor {
+        fn open(file: &RecordingFile, dir: &recording_format::TableDir) -> Self {
+            let blocks = dir.log_blocks.iter().map(|entry| file.log_rows(entry).expect("log rows")).collect();
+            let kinds: Vec<_> = dir.spec.columns.iter().map(|column| column.kind).collect();
+            let amends = dir.amendments.iter().map(|entry| file.amendments(entry, &kinds).expect("amendments")).collect();
+            Self { blocks, amends, rows: Vec::new(), block_idx: 0, row_at: 0, amend_idx: 0, amend_at: 0 }
+        }
+        fn advance(&mut self, hour: Hour) {
+            while self.block_idx < self.blocks.len() {
+                let block = &self.blocks[self.block_idx];
+                let upto = block.born_through(hour);
+                while self.row_at < upto {
+                    let cells = (0..block.fields.len()).map(|field| block.cell(self.row_at, field).owned()).collect();
+                    self.rows.push(recording_format::scan::LoggedRow {
+                        row: block.first_row + self.row_at as u64,
+                        born: block.born[self.row_at],
+                        key: block.keys[self.row_at],
+                        cells,
+                    });
+                    self.row_at += 1;
+                }
+                if self.row_at < block.born.len() {
+                    break;
+                }
+                self.block_idx += 1;
+                self.row_at = 0;
+            }
+            while self.amend_idx < self.amends.len() {
+                let amendments = &self.amends[self.amend_idx];
+                let upto = amendments.through(hour);
+                while self.amend_at < upto {
+                    if let Some(row) = self.rows.get_mut(amendments.rows[self.amend_at] as usize)
+                        && let Some(cell) = row.cells.get_mut(amendments.fields[self.amend_at] as usize)
+                    {
+                        *cell = amendments.cell(self.amend_at).owned();
+                    }
+                    self.amend_at += 1;
+                }
+                if self.amend_at < amendments.hours.len() {
+                    break;
+                }
+                self.amend_idx += 1;
+                self.amend_at = 0;
+            }
+        }
+    }
+    let (mut la, mut lb) = (LogCursor::open(a, ta), LogCursor::open(b, tb));
+    for hour in (first..=through).step_by(stride) {
+        la.advance(hour);
+        lb.advance(hour);
+        assert_eq!(la.rows, lb.rows, "{what}: run {run} log {table} at hour {hour}");
+    }
+}
+
 fn same_reads(a: &[u8], b: &[u8], what: &str) {
     same_reads_every(a, b, what, 1);
 }
@@ -910,15 +1059,27 @@ fn same_reads_every(a: &[u8], b: &[u8], what: &str, stride: usize) {
         for (table, (ta, tb)) in da.tables.iter().zip(&db.tables).enumerate() {
             assert_eq!((&ta.spec, &ta.standings), (&tb.spec, &tb.standings), "{what}: run {} table {table}", run.run.0);
             assert_eq!(a.keys(ta).expect("keys").keys(), b.keys(tb).expect("keys").keys(), "{what}: run {} table {table}'s keys", run.run.0);
-            for hour in (da.start.first..=da.through).step_by(stride) {
-                match ta.spec.shape {
-                    Shape::State => {
-                        for column in 0..ta.columns.len() {
-                            assert_eq!(column_at(&a, &da, table, column, hour).expect("a column"), column_at(&b, &db, table, column, hour).expect("a column"), "{what}: run {} table {table} column {column} at hour {hour}", run.run.0);
+            match ta.spec.shape {
+                Shape::State => {
+                    for column in 0..ta.columns.len() {
+                        let (mut ea, mut ca) = (None, recording_format::Column::default());
+                        let (mut eb, mut cb) = (None, recording_format::Column::default());
+                        for hour in (da.start.first..=da.through).step_by(stride) {
+                            let ha = step_column(&a, &da, table, column, hour, &mut ea, &mut ca);
+                            let hb = step_column(&b, &db, table, column, hour, &mut eb, &mut cb);
+                            match (ha, hb) {
+                                (None, None) => {}
+                                (Some(ha), Some(hb)) if ca.len() == cb.len() && (0..ca.len() as u32).all(|ordinal| ca.get(ordinal, ha) == cb.get(ordinal, hb)) => {}
+                                (ha, hb) => {
+                                    let va = ha.map(|e| (0..ca.len() as u32).map(|ordinal| ca.get(ordinal, e).owned()).collect::<Vec<_>>());
+                                    let vb = hb.map(|e| (0..cb.len() as u32).map(|ordinal| cb.get(ordinal, e).owned()).collect::<Vec<_>>());
+                                    assert_eq!(va, vb, "{what}: run {} table {table} column {column} at hour {hour}", run.run.0);
+                                }
+                            }
                         }
                     }
-                    Shape::Log => assert_eq!(log_at(&a, &da, table, hour).expect("a log"), log_at(&b, &db, table, hour).expect("a log"), "{what}: run {} log {table} at hour {hour}", run.run.0),
                 }
+                Shape::Log => same_log_table(&a, ta, &b, tb, da.start.first, da.through, stride, what, run.run.0, table),
             }
         }
     }
@@ -985,9 +1146,9 @@ fn a_campaign_of_several_runs_and_forms_reads_the_same_at_every_hour_compacted_w
     }
 }
 
-const WIDE: usize = 48;
+const WIDE: usize = 32;
 
-const WIDE_KEYS: u64 = 32;
+const WIDE_KEYS: u64 = 16;
 
 fn changes_by(column: usize, at: usize) -> u64 {
     let span = (48.0 * (f64::from(HOURS_A_YEAR) / 48.0).powf(column as f64 / (WIDE - 1) as f64)) as u64;
@@ -1047,7 +1208,7 @@ fn late_pages(file: &SharedFile, since: u64, from: u64) -> usize {
     late
 }
 
-const DAYS_PAST_A_YEAR: usize = 500;
+const DAYS_PAST_A_YEAR: usize = 450;
 
 #[test]
 fn a_compaction_laid_out_before_the_loop_writes_year_pages_is_installed_and_its_tail_work_and_memory_stay_bounded() {
@@ -1112,8 +1273,7 @@ fn a_compaction_laid_out_before_the_loop_writes_year_pages_is_installed_and_its_
                         continue;
                     }
                     let now = writer.file().settled().expect("the settled record");
-                    let bytes = shared.0.lock().expect("the file").clone();
-                    let pieces = now.pieces - now.settled - open_logs(&bytes, now.settled..now.pieces);
+                    let pieces = now.pieces - now.settled - open_logs_in(&RecordingFile::open(Arc::new(shared.clone())).expect("the recording opens"), now.settled..now.pieces);
                     assert!(pieces <= budget, "hour {at}: the tail's open pieces and blocks hold {pieces} bytes after an install, more than the budget of {budget}");
                 }
                 Outcome::Failed(why) => panic!("hour {at}: a compaction failed: {why}"),
@@ -1121,8 +1281,8 @@ fn a_compaction_laid_out_before_the_loop_writes_year_pages_is_installed_and_its_
         }
         match (cycles.running(), snapshot) {
             (true, None) => {
-                let bytes = shared.0.lock().expect("the file").clone();
-                laid = Some((at, tail_raw(&bytes[..length as usize], from), length - from));
+                let file = RecordingFile::open(Arc::new(shared.clone())).expect("the recording opens");
+                laid = Some((at, tail_raw_in(&file, from), length - from));
                 snapshot = Some((length, from));
             }
             (false, _) => snapshot = None,

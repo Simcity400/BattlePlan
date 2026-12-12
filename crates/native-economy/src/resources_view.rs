@@ -12,7 +12,7 @@ use crate::resources::{COL_EXPORTED, COL_IMPORTED, COL_NET, COL_PRODUCED, COL_PR
 use crate::trade_view::chosen_slot;
 
 pub const NO_COUNTRY: &str = "Choose a country to see its resource balance";
-pub const NO_ROW: &str = "No row of this resource was recorded for this country at this hour";
+pub const NO_ROW: &str = "This resource was not recorded for this country at this hour";
 
 const NO_NAME: &str = "Resource name not recorded";
 const READS: &[Read] = &[Read { dataset: &RESOURCES, params: &[] }, LABELS];
@@ -59,15 +59,15 @@ fn summed(terms: &[&Value], sign: i128) -> Value {
     Value::known(Fixed::integer(sign * sum))
 }
 
-fn resource_bars(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn resource_bars(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
-    let (slot, _) = chosen_slot(options, beside, NO_COUNTRY)?;
+    let (slot, _) = chosen_slot(options, beside)?;
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| format!("economy.resources holds no {key} column"));
-    let (slot_col, res_col, name_col, paint_col, art_col) = (col(COL_SLOT)?, col(COL_RESOURCE)?, col(dataset::NAME.key)?, col(dataset::PAINT.key)?, col(dataset::ART.key)?);
-    let figure_cols = FIGURES.iter().map(|&(key, _)| col(key)).collect::<Result<Vec<usize>, String>>()?;
+    let (slot_col, res_col, name_col, paint_col, art_col) = (col(COL_SLOT).map_err(views::not_recorded)?, col(COL_RESOURCE).map_err(views::not_recorded)?, col(dataset::NAME.key).map_err(views::not_recorded)?, col(dataset::PAINT.key).map_err(views::not_recorded)?, col(dataset::ART.key).map_err(views::not_recorded)?);
+    let figure_cols = FIGURES.iter().map(|&(key, _)| col(key)).collect::<Result<Vec<usize>, String>>().map_err(views::not_recorded)?;
     let at = |key: &str| FIGURES.iter().position(|&(k, _)| k == key).unwrap_or(0);
     let (net_at, produced_at, imported_at, exported_at, projects_at, production_at) = (at(COL_NET), at(COL_PRODUCED), at(COL_IMPORTED), at(COL_EXPORTED), at(COL_PROJECTS), at(COL_PRODUCTION));
 
@@ -115,7 +115,7 @@ fn resource_bars(options: &Options, state: &State, population: &Population, besi
             row = row.fact_value(label, figures[i].clone(), net_fmt.clone());
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static BARS_VIEW: View = View {

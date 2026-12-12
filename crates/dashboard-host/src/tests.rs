@@ -359,12 +359,12 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
         Placement { key: 1, view: table, options: table.options(Vec::new()).unwrap(), rect },
     ];
     let mut page = Page::new(placements, timeline::Span::new(0, 1_000_000).unwrap()).unwrap();
-    assert_eq!(page.engine().sources(), 1);
+    assert_eq!(sources(&page), [ARMY_SOURCE, NAMES_SOURCE], "the race and the table share the army source, and the table also reads the recorded country names");
     let mut store = Fake { frontier: 1_000, reads: 0 };
     let paused = clock(700.0, 0.0, false, 0);
     page.read(&mut store, &paused);
     page.update(&cx, &paused, 0.0, Fades::NONE, |_, _| {});
-    assert_eq!(store.reads, 1);
+    assert_eq!(store.reads, 2, "each source once");
     assert_eq!(*page.panel(0).body(), Body::Picture);
 
     let bind = match race.program {
@@ -386,7 +386,7 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
         page.read(&mut store, &playing);
         page.update(&cx, &playing, 1.0 / 60.0, Fades::NONE, |_, _| {});
     }
-    assert_eq!(store.reads, 1 + 47, "the first playing frame is the paused hour, already read exactly");
+    assert_eq!(store.reads, 2 * (1 + 47), "each source once per reading: the first playing frame is the paused hour, already read exactly");
     assert_eq!(*page.hosted(1).body(), Body::Held { since: 1_000 });
 }
 
@@ -425,6 +425,17 @@ fn hosted(rect: Rect) -> Placement {
     Placement { key: key(view, &options), view, options, rect }
 }
 
+const ARMY_SOURCE: &str = "land.army?count=owner&parts=none";
+const NAMES_SOURCE: &str = "world.countries";
+
+fn sources(page: &Page) -> Vec<String> {
+    page.sources().map(|(_, instance)| instance.to_string()).collect()
+}
+
+fn asked(page: &Page, requests: &[Request]) -> Vec<String> {
+    requests.iter().map(|r| page.sources().find(|(id, _)| *id == r.source).map(|(_, instance)| instance.to_string()).unwrap_or_default()).collect()
+}
+
 fn exact_everywhere(page: &mut Page, clock: &Clock) -> Vec<Request> {
     let requests = page.requests(clock);
     for request in &requests {
@@ -454,18 +465,19 @@ fn a_resized_or_rearranged_widget_keeps_its_reading_and_a_removed_one_stops_read
 
     page.arrange(vec![placement("army-size", "table", small), hosted(wide), placement("army-size", "race", small)]).unwrap();
     assert_eq!(page.len(), 3);
-    assert_eq!(page.requests(&paused), [], "the new widget reads a source already answered for this hour");
+    let names = exact_everywhere(&mut page, &paused);
+    assert_eq!(asked(&page, &names), [NAMES_SOURCE], "the new widget reads its army source, already answered for this hour, again only for the country names it adds");
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(page.panel(2).model().cloned(), model, "the army race moved to the end with its reading");
     assert_eq!((page.rect(1), page.panel(1).body()), (wide, &Body::Picture));
     assert_eq!(page.hosted(0).body(), &Body::Picture, "a new widget on a source in hand draws at once");
 
     page.arrange(vec![placement("army-size", "race", small)]).unwrap();
-    assert_eq!(page.sources().map(|(_, i)| i.to_string()).collect::<Vec<_>>(), ["land.army?count=owner&parts=none"]);
+    assert_eq!(sources(&page), [ARMY_SOURCE]);
     let later = clock(800.0, 0.0, false, 0);
     assert_eq!(page.requests(&later).iter().map(|r| r.source).collect::<Vec<_>>(), [0], "a source no widget shows is not read");
     page.arrange(vec![hosted(small)]).unwrap();
-    assert_eq!(asks(&page.requests(&later)), [(2, 800, 0)], "a source shown again reads again, under an id never given before");
+    assert_eq!(asks(&page.requests(&later)), [(3, 800, 0)], "a source shown again reads again, under an id never given before");
 }
 
 #[test]
@@ -568,7 +580,7 @@ fn the_army_table_is_hosted_beside_the_bars_on_one_source_and_a_header_press_sor
     let kit = Kit::new();
     let rect = Rect::new(0.0, 0.0, 640.0, 360.0);
     let mut page = Page::new(vec![placement("army-size", "race", rect), placement("army-size", "table", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
-    assert_eq!(page.sources().count(), 1, "both families read one source");
+    assert_eq!(sources(&page), [ARMY_SOURCE, NAMES_SOURCE], "both families read one army source, and the table also reads the recorded country names");
     let paused = clock(700.0, 0.0, false, 0);
     for request in page.requests(&paused) {
         page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, content: Content::Table(army_parts(700)) } });
@@ -808,7 +820,11 @@ fn a_widget_placed_on_a_source_in_hand_is_offered_what_the_source_holds() {
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(page.hosted(0).body(), &Body::Held { since: 11 });
     page.arrange(vec![placement("army-size", "race", rect), placement("army-size", "table", rect)]).unwrap();
-    assert!(page.requests(&paused).is_empty(), "coverage has not moved, so nothing is asked again");
+    let names = page.requests(&paused);
+    assert_eq!(asked(&page, &names), [NAMES_SOURCE], "the army source's coverage has not moved, so only the table's country names are asked");
+    for request in names {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 11, quality: Quality::Beyond, content: Content::Table(army_parts(11)) } });
+    }
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(page.hosted(1).body(), &Body::Held { since: 11 }, "the table draws the reading its source holds");
 }
@@ -970,15 +986,15 @@ fn the_army_table_and_the_race_agree_that_a_chosen_country_without_a_reading_is_
 
 static PROJECTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-fn counted(_: &views::Options, state: &State, _: &dataset::rows::Population, _: &views::Beside<'_>, hour: i32) -> Result<widget_core::model::Valid<widget_table::TableModel>, String> {
+fn counted(_: &views::Options, state: &State, _: &dataset::rows::Population, _: &views::Beside<'_>, hour: i32) -> Result<widget_core::model::Valid<widget_table::TableModel>, views::Blocked> {
     PROJECTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut b = widget_table::TableBuilder::new(hour);
     let value = b.figure("value", "Battalions", widget_core::Format::Integer).id();
-    let total = state.table.column("battalions").ok_or("no totals")?;
+    let total = state.table.column("battalions").ok_or("no totals").map_err(views::not_recorded)?;
     for (i, row) in state.table.rows().iter().enumerate() {
-        b.row(row.key.as_str()).value(value, state.table.cell(i, total).value().cloned().ok_or("no value")?);
+        b.row(row.key.as_str()).value(value, state.table.cell(i, total).value().cloned().ok_or("no value").map_err(views::not_recorded)?);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(|e| e.to_string()).map_err(views::not_recorded)
 }
 
 static COUNTED: views::View = views::View {
@@ -1154,9 +1170,9 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
     let presentation = dashboard_engine::Presentation {
         title: Some("Frontline Force".into()),
         icon: None,
-        country: Some(CountryChip { label: "Following".into(), art: None, count: None }),
+        country: Some(CountryChip { label: "Following".into(), art: None, count: None, shown: None }),
         folded: Vec::new(),
-        views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Frontline Force view".into(), choices: vec!["Race".into(), "Lines".into()], current: 0 }),
+        views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Frontline Force view".into(), choices: vec!["Race".into(), "Lines".into()], ids: Vec::new(), current: 0 }),
         measure: None,
         window: None,
         zoom: 150,
@@ -1166,8 +1182,12 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
         exported: None,
         expand: None,
         expand_key: None,
+        expand_note: None,
+        counted: None,
+        campaign: None,
         root: Vec::new(),
         drill: Vec::new(),
+        pane: false,
     };
     page.set_presentation(0, presentation.clone());
     page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
@@ -1255,6 +1275,21 @@ fn stamped_at(page: &mut Page, kit: &Kit, hour: i32, army: &Arc<State>, side: &A
     ((stats.projections, stats.rows_visited(), page.hosted(0).body().clone(), shown), (stats.rebuilt, stats.placements_touched, patch))
 }
 
+fn lower_bound(state: Arc<State>) -> Arc<State> {
+    let mut table = Table::new(state.table.columns().to_vec());
+    let battalions = state.table.column("battalions").unwrap();
+    for (at, row) in state.table.rows().iter().enumerate() {
+        let cells: Vec<Cell> = (0..table.columns().len())
+            .map(|column| match state.table.cell(at, column) {
+                Cell::Value(value) if column == battalions => Cell::Value(Value::partial(value.measured().unwrap(), Reason::new("Part of the army was not read").unwrap(), widget_core::Bound::AtLeast)),
+                cell => cell.clone(),
+            })
+            .collect();
+        table.push(row.key.clone(), cells).unwrap();
+    }
+    Arc::new(State::new(table))
+}
+
 fn stamped_page() -> Page {
     Page::new(vec![Placement { key: 1, view: &STAMPED, options: STAMPED.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 640.0, 360.0) }], timeline::Span::new(0, 5_000).unwrap()).unwrap()
 }
@@ -1284,7 +1319,7 @@ fn a_quiet_hour_moves_only_the_stamp_and_its_tooltip_and_tree_read_as_a_full_reb
     use dashboard_engine::page::Input;
     let kit = Kit::new();
     let mut page = stamped_page();
-    let (first, second) = (army_parts(100), army_parts(172));
+    let (first, second) = (lower_bound(army_parts(100)), army_parts(172));
     let (alpha, renamed) = (labels("Alpha"), labels("Renamed"));
     let ((_, _, body, _), (rebuilt, touched, _)) = stamped_at(&mut page, &kit, 100, &first, &alpha);
     assert_eq!((body, rebuilt, touched), (Body::Picture, 1, 1));
@@ -1301,7 +1336,7 @@ fn a_quiet_hour_moves_only_the_stamp_and_its_tooltip_and_tree_read_as_a_full_reb
     for p in [&mut page, &mut direct] {
         p.input(0, &kit.cx(), Input::Move(row));
     }
-    let tip = page.hosted(0).tooltip().expect("a row tooltip");
+    let tip = page.hosted(0).tooltip().expect("a row whose figure is a lower bound has a card that says why");
     assert_eq!(Some(&tip), direct.hosted(0).tooltip().as_ref(), "the tooltip after a stamp is the tooltip of a full rebuild at that hour");
     assert_eq!(tip.hour, Some(124));
     let (_, moved) = stamped_at(&mut page, &kit, 148, &first, &renamed);
@@ -1449,7 +1484,7 @@ fn every_catalogued_view_draws_a_one_line_header_of_one_height_with_one_title_bo
     widget_frame::install();
     let kit = Kit::new();
     let cx = kit.cx();
-    let chip = widget_core::CountryChip { label: "Arvenia · Pinned".into(), art: None, count: None };
+    let chip = widget_core::CountryChip { label: "Arvenia · Pinned".into(), art: None, count: None, shown: None };
     let mut drawn: std::collections::BTreeMap<(u32, Vec<u32>), Vec<String>> = std::collections::BTreeMap::new();
     for view in ::catalogue::views() {
         for country in [None, Some(chip.clone())] {
@@ -1740,6 +1775,9 @@ fn a_colour_probe_reads_the_repainted_marks_and_leaves_the_scene_and_its_motion_
     assert_eq!(scene_marks::repainted(&before, &after), vec![scene_marks::Key::of("accent")], "the probe sees the mark painted in the swapped colour");
     assert_eq!(probed.scene().painted(), before, "the live scene comes back");
     assert!(probed.patch() == untouched.patch(), "and nothing it was easing jumps: the pending patch is the one an unprobed panel sends");
+    probed.set_model(widget_core::model::Valid::new(()).unwrap(), None);
+    assert!(probed.rebuild(&live, fading), "the next update after a probe rebuilds the scene that came back");
+    assert_eq!(probed.scene().painted(), before, "and paints it as before");
 }
 
 #[test]
@@ -1757,6 +1795,7 @@ fn show_batch_matches_sequential_show_and_quiets_hidden_sources() {
         ]
     };
     let c = clock(0.0, 0.0, false, 0);
+    let sides = views::army_size::TABLE.reads.len() - 1;
 
     let mut batched = Page::new(placements(), extent).unwrap();
     let mut sequential = Page::new(placements(), extent).unwrap();
@@ -1765,7 +1804,7 @@ fn show_batch_matches_sequential_show_and_quiets_hidden_sources() {
     sequential.show(1, false);
     sequential.show(2, true);
     let reqs = batched.frame(&c).requests;
-    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs.len(), 1 + sides);
     assert_eq!(reqs, sequential.frame(&c).requests);
 
     batched.show_batch([(2, false)]);
@@ -1783,6 +1822,43 @@ fn show_batch_matches_sequential_show_and_quiets_hidden_sources() {
 
     let c1 = clock(1.0, 0.0, false, 1);
     let reqs = batched.frame(&c1).requests;
-    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs.len(), 2 + sides);
     assert_eq!(reqs, sequential.frame(&c1).requests);
+}
+
+#[test]
+fn updating_analytics_shows_progress_and_retries_stale_widgets_without_reopen() {
+    crate::install();
+    widget_frame::install();
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+
+    page.set_analytics_updating(Some((None, "Updating analytics".into())));
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::NotUpToDate("stale form".into()) });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(*page.panel(0).body(), Body::UpdatingAnalytics { progress: None, reason: "Updating analytics".into(), quiet: false });
+    assert_eq!(page.panel(0).frame().time, Some(TimeChip::Live { playing: false }));
+    assert!(page.panel(0).frame().busy);
+
+    page.set_analytics_updating(Some((Some("12 Of 100 Hours".into()), "Updating analytics".into())));
+    assert_eq!(*page.panel(0).body(), Body::UpdatingAnalytics { progress: Some("12 Of 100 Hours".into()), reason: "Updating analytics".into(), quiet: false });
+
+    page.quiet(0, true);
+    assert_eq!(*page.panel(0).body(), Body::UpdatingAnalytics { progress: Some("12 Of 100 Hours".into()), reason: "Updating analytics".into(), quiet: true });
+    page.quiet(0, false);
+    assert_eq!(*page.panel(0).body(), Body::UpdatingAnalytics { progress: Some("12 Of 100 Hours".into()), reason: "Updating analytics".into(), quiet: false });
+
+    page.set_analytics_updating(None);
+    assert_eq!(*page.panel(0).body(), Body::NotUpToDate { reason: "stale form".into() });
+    assert!(!page.panel(0).frame().busy);
+    assert!(page.requests(&paused).is_empty());
+
+    assert!(page.retry_not_up_to_date());
+    assert!(!exact_everywhere(&mut page, &paused).is_empty());
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(*page.panel(0).body(), Body::Picture);
 }

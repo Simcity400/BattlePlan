@@ -32,7 +32,7 @@ static UNLISTED: View = View {
     family: Family::Table,
     reads: &[],
     options: &[],
-    program: Program::Table(|_, _, _, _, _| Err("an unlisted view draws nothing".to_owned())),
+    program: Program::Table(|_, _, _, _, _| Err(views::not_built("an unlisted view draws nothing"))),
     choose: None,
 };
 
@@ -52,7 +52,7 @@ static TWO: View = View {
     family: Family::Table,
     reads: &[views::Read { dataset: &dataset::catalogue::ARMY, params: &[] }, views::Read { dataset: &dataset::catalogue::FACTORIES, params: &[] }],
     options: &[],
-    program: Program::Table(|_, _, _, _, _| Err("a view of two reads draws nothing".to_owned())),
+    program: Program::Table(|_, _, _, _, _| Err(views::not_built("a view of two reads draws nothing"))),
     choose: None,
 };
 
@@ -126,4 +126,14 @@ fn every_leaf_crate_in_the_tree_has_its_line_in_the_list() {
         assert!(list.contains(&format!("{path}::VIEWS")) && list.contains(&format!("{path}::")), "{leaf} is in the tree but has no line in BATCHES");
     }
     assert!(!BATCHES.is_empty());
+}
+
+#[test]
+fn with_a_country_followed_only_the_views_that_must_ask_open_on_a_choice() {
+    let followed = |v: &'static View| {
+        let given = v.options.iter().any(|spec| spec.name == views::common::COUNTRY.name).then(|| (views::common::COUNTRY.name.to_owned(), views::OptionValue::Country(Some("KQA".into()))));
+        v.options(given).expect("a followed country is a valid option")
+    };
+    let asking: Vec<String> = views().filter(|v| v.unbound(&followed(v)).is_some()).map(View::id).collect();
+    assert_eq!(asking, Vec::<String>::new());
 }

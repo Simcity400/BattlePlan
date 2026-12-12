@@ -106,6 +106,8 @@ impl Plain {
 
 pub type Follow = fn(&str, &State) -> Result<Followed<String>, String>;
 
+pub type Lead = fn(&str, &State, &crate::Beside<'_>) -> Result<Followed<Vec<String>>, String>;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Followed<T> {
     Row(T),
@@ -115,6 +117,7 @@ pub enum Followed<T> {
 #[derive(Clone, Copy, Debug)]
 pub enum Unset {
     Follow(Follow),
+    Lead(Lead),
     Choose,
     Every,
     Scoped(Scoped),
@@ -150,7 +153,7 @@ impl CountryScope<'_> {
 
 impl Unset {
     pub fn follows(&self) -> bool {
-        matches!(self, Unset::Follow(_) | Unset::Scoped(Scoped { follow: Some(_), .. }))
+        matches!(self, Unset::Follow(_) | Unset::Lead(_) | Unset::Scoped(Scoped { follow: Some(_), .. }))
     }
 }
 
@@ -417,6 +420,14 @@ impl Options {
         }
     }
 
+    pub fn started(&self, name: &str, key: &str) -> Options {
+        let mut started = self.clone();
+        if let Some((_, value)) = started.0.iter_mut().find(|(held, value)| *held == name && matches!(value, OptionValue::Row(None))) {
+            *value = OptionValue::Row(Some(Arc::from(key)));
+        }
+        started
+    }
+
     pub fn row(&self, name: &str) -> Option<&str> {
         match self.get(name) {
             Some(OptionValue::Row(Some(key))) => Some(key),
@@ -441,6 +452,23 @@ impl Options {
             OptionValue::Countries(tags) => tags.as_slice(),
             _ => &[],
         }).filter(|tag| !tag.contains('#'))
+    }
+
+    pub(crate) fn named(&self) -> impl Iterator<Item = (&'static str, &OptionValue)> {
+        self.0.iter().map(|(name, value)| (*name, value))
+    }
+
+    pub(crate) fn cleared(&self, name: &str) -> Options {
+        let mut out = self.clone();
+        for (at, value) in &mut out.0 {
+            if *at == name {
+                *value = match value {
+                    OptionValue::Countries(_) => OptionValue::Countries(Vec::new()),
+                    _ => OptionValue::Country(None),
+                };
+            }
+        }
+        out
     }
 
     pub fn unranked(&self) -> Options {

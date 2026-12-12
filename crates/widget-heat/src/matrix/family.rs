@@ -271,6 +271,10 @@ impl Family for HeatMatrix {
         }
     }
 
+    fn natural(model: &MatrixModel, layout: &MatrixLayout, _: &MatrixState) -> Option<widget_core::natural::Natural> {
+        (!marks::says_nothing(model, layout)).then_some(layout.geo.natural)
+    }
+
     fn foot(model: &MatrixModel, state: &MatrixState, cx: &Ctx<'_>) -> widget_core::frame::Foot {
         drilled_model(model, state).map_or_else(widget_core::frame::Foot::default, |m| <Breakdown as Family>::foot(&m, &parts_state(state), cx))
     }
@@ -303,6 +307,23 @@ impl Family for HeatMatrix {
         }
     }
 
+    fn part_not_recorded(model: &MatrixModel) -> Option<std::sync::Arc<str>> {
+        use crate::matrix::model::Entry;
+        fn entry(e: &Entry) -> Option<&widget_core::Value> {
+            match e {
+                Entry::Value(v) => Some(v),
+                Entry::Word(_) | Entry::Category(_) => None,
+            }
+        }
+        let shown = model.rows.rows().iter().flat_map(|r| r.cells.iter()).flat_map(|c| match c {
+            MCell::Base(cell) => cell.value().into_iter().collect::<Vec<_>>(),
+            MCell::Entry(e) => entry(e).into_iter().collect(),
+            MCell::Entries(list) => list.iter().filter_map(|(_, e)| entry(e)).collect(),
+            MCell::Facts(_) | MCell::Parts(_) => Vec::new(),
+        });
+        widget_core::frame::part_not_recorded(shown)
+    }
+
     fn drawn(model: &MatrixModel, layout: &MatrixLayout) -> Vec<Drawn> {
         if let Some(d) = &layout.drilled {
             return <Breakdown as Family>::drawn(&d.model, &d.layout);
@@ -328,6 +349,10 @@ impl Family for HeatMatrix {
         out
     }
 
+    fn stops(_: &MatrixModel, layout: &MatrixLayout) -> Vec<(MatrixTarget, Rect)> {
+        layout.legend_marks.hits.iter().map(|(rect, id, _)| (MatrixTarget::Legend(id.clone()), *rect)).collect()
+    }
+
     fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget, posed: Option<Rect>) -> Option<Tooltip> {
         if let (Some(d), MatrixTarget::Part(p)) = (&layout.drilled, target) {
             return <Breakdown as Family>::tooltip(&d.model, &d.layout, p, posed);
@@ -349,6 +374,9 @@ fn said(text: &str) -> TipRow {
 
 pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget) -> Option<Tooltip> {
     let model = layout.model(model);
+    if let MatrixTarget::Legend(id) = target {
+        return layout.legend_marks.more_tip().filter(|_| widget_core::legend_toggle::is_more(id));
+    }
     if let MatrixTarget::Column(c) = target {
         let ci = model.columns.position(&RowKey(c.clone()))?;
         let head = facts::column_head(model, ci);
@@ -370,7 +398,7 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
             let rows = if cell.own {
                 vec![said(facts::OWN)]
             } else if cell.empty {
-                vec![said(facts::NOTHING)]
+                vec![said(facts::NONE_BETWEEN)]
             } else if matches!(cell.said, facts::Said::Category(_)) {
                 let tips = facts::cell_tips(model, i, c);
                 if tips.is_empty() { vec![cell.tip(VALUE)] } else { tips }

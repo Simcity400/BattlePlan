@@ -89,14 +89,14 @@ fn status(cell: &Cell) -> Status {
     let (mark, tone) = match word.text().map(|t| t.as_str()) {
         Some(division_log::CREATED_LABEL) => (StatusMark::Dot, Tone::Positive),
         Some("Destroyed" | "Overrun" | "Lost") => (StatusMark::Fill, Tone::Negative),
-        Some("Returned" | "Merged" | "HQ transferred" | "Volunteer transferred" | "Exile transferred") => (StatusMark::Outline, Tone::Plain),
+        Some("Returned" | "Merged" | "HQ Transferred" | "Volunteer Transferred" | "Exile Transferred") => (StatusMark::Outline, Tone::Plain),
         Some(_) => (StatusMark::Outline, Tone::Grey),
         None => (StatusMark::Outline, Tone::Grey),
     };
     Status { word, mark, tone }
 }
 
-pub fn division_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn division_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
@@ -106,9 +106,7 @@ pub fn division_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, 
     let event = t.status("event", "Event").id();
     let killer = t.flags("killer", "Removal").named().id();
     t.title(DIVISION_LOG.title);
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);
@@ -139,9 +137,15 @@ pub fn division_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, 
     t.counted(page.total, "Division Event", "Division Events");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(EMPTY, None);
+        let (of, all) = match options.choice(EVENTS.name) {
+            "created" => (" has raised no division", "No division has been raised"),
+            "lost" => (" has lost no division", "No division has been lost"),
+            _ => (" has raised and lost no division", "No division has been raised or lost"),
+        };
+        let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("{name}{of}"), all);
+        t.empty(EMPTY, why.as_deref());
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

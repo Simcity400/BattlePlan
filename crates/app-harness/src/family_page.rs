@@ -13,7 +13,8 @@ use widget_core::{Art, ArtAtlas, Body, Clock, CountryChip, Ctx, Fixed, Format, F
 use widget_time_chart::TimeChart;
 
 pub use crate::family_charts::{CAMPAIGN_END, CHARTS, Chart, Feed};
-pub use app_capture::{fades, look};
+pub use app_capture::look;
+pub use scene_controls::runtime::fades;
 use crate::Look;
 use crate::table_page::{TABLES, TableLive};
 use crate::page::{PageConfig, StepStats, flag_pixels};
@@ -213,11 +214,11 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
         icon: Some(icon.art()),
         summary: (!summary.is_empty()).then(|| summary.into()),
         country: match kind {
-            Kind::Race | Kind::Need => Some(CountryChip { label: NAMES[0].into(), art: Some(Art::new("flag:0", TAGS[0])), count: None }),
-            Kind::Chart(c) if c.countries() => Some(CountryChip { label: format!("{} Countries", c.lines()), art: Some(widget_core::Icon::Globe.art()), count: u32::try_from(c.lines()).ok() }),
+            Kind::Race | Kind::Need => Some(CountryChip { label: NAMES[0].into(), art: Some(Art::new("flag:0", TAGS[0])), count: None, shown: None }),
+            Kind::Chart(c) if c.countries() => Some(CountryChip { label: format!("{} Countries", c.lines()), art: Some(widget_core::Icon::Globe.art()), count: u32::try_from(c.lines()).ok(), shown: None }),
             _ => None,
         },
-        views: (kind == Kind::Race).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{title} view"), choices: vec!["Race".into(), "Mix".into()], current: 0 }),
+        views: (kind == Kind::Race).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{title} view"), choices: vec!["Race".into(), "Mix".into()], ids: Vec::new(), current: 0 }),
         time: Some(time),
         editing: false,
         measure: match kind {
@@ -231,6 +232,10 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
         exported: None,
         expand: None,
         expand_key: None,
+        expand_note: None,
+        counted: None,
+        campaign: None,
+        pane: false,
     }
 }
 
@@ -247,7 +252,7 @@ pub fn body(kind: Kind, hour: i32) -> Body {
                 refusal: Refusal { subject: Some("convoy routes".into()), cause: None, reason: "Routes are drawn only for seas this mod keeps.".into(), detail: "sea zone table v3".into() },
             },
             StateKind::Failed => Body::Failed { failure: Failure { reason: Some("The recording stopped answering.".into()), detail: "pipe closed".into() }, retry: Retry::Stream },
-            StateKind::Empty => Body::Empty { reason: EmptyReason::Nothing { message: None, partial: true } },
+            StateKind::Empty => Body::Empty { reason: EmptyReason::Nothing { message: None, why: None } },
             StateKind::Choose => Body::Choose { choice: Choice::Country { prompt: None } },
         },
         _ => Body::Picture,

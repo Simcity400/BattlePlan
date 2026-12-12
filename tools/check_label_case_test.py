@@ -83,6 +83,18 @@ const EMPTY: &str = "No Matching Raids";
 const LOOK: TableLook = TableLook { who: "Seller", empty: "No contracts at this date." };"""
         found = [(site, label) for _, site, label, _ in lc.refusals(empties)]
         self.assertEqual(found, [("empty label", "No raids match these settings."), ("TableLook empty", "No contracts at this date.")], "a widget's empty state is a short Title Case label, never a sentence")
+        words = """fn parts(o: &Options) -> Vec<PartSpec> { vec![PartSpec::new(MINE, "Ours and friends", paint), PartSpec::new(THEIRS, format!("{} and friends", name), paint)] }
+const NO_WING: &str = "No wing";
+fn wing(t: &Text) -> TextValue { if t.is_empty() { known_text(NO_WING) } else { known_text("Wing Of Five") } }
+fn kind() -> TextValue { known_text("leader") }
+fn why() -> TextValue { known_text("Grouped as this country's own war overview groups its wars.") }
+const TYPE_PART: &str = "Kind type not recorded";
+fn part() -> Part { Part::named(2, "~type", TYPE_PART, None) }
+fn named(name: &str) -> Part { Part::named(3, "~any", name, None) }
+fn removed() -> TextValue { template::known("Division removed") }
+fn kind() -> TextValue { template::known("battle") }"""
+        found = [(site, label) for _, site, label, _ in lc.refusals(words)]
+        self.assertEqual(found, [("new label", "Ours and friends"), ("known_text label", "No wing"), ("named label", "Kind type not recorded"), ("known label", "Division removed")], "a part's name and a short word the app writes into a cell are labels; a cell's key or sentence is not")
         found = [label for _, _, label, _ in lc.refusals('fn f(w: &mut Writer) { w.section("facts", "facts"); }', calls=False)]
         self.assertEqual(found, [])
         self.assertTrue(lc.product(Path("crates/native-land/src/view.rs")))
@@ -207,6 +219,11 @@ class StatusNames(unittest.TestCase):
         self.assertIn(("action label", "try again"), found(True, True))
         self.assertIn(("quantity label", "2 chosen"), found(True, True))
         self.assertNotIn(("action label", "view"), found(True, False), "elsewhere .action(...) takes keys")
+
+    def test_the_leave_prompts_buttons_are_read_where_the_state_names_them_and_its_question_is_not(self):
+        text = 'pub struct Prompt { pub title: &\'static str, pub discard: &\'static str, pub keep: &\'static str }\nfn ask() -> Prompt { Prompt { title: "Close without saving?", discard: "Discard and close", keep: "Keep exporting" } }\n'
+        found = [(line, site, label) for line, site, label, _ in lc.refusals(text, False, False)]
+        self.assertEqual(found, [(2, "Prompt discard", "Discard and close"), (2, "Prompt keep", "Keep exporting")])
 
 
 if __name__ == "__main__":

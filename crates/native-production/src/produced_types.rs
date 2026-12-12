@@ -8,6 +8,7 @@ use dataset::fold::{self, Dataset, Facts, Fold, Hour, In, Input, Seed, Stored};
 use dataset::handover;
 use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::rows::reason;
+use dataset::uncounted::Uncounted;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::{ProducedValueRow, ProductionTypeTotalRow, TableId};
 use widget_data::model::{Cell, Column, RowKey};
@@ -31,7 +32,7 @@ const LOOKED: usize = 7;
 
 pub static TYPES: Descriptor = Descriptor {
     name: "production.produced-types",
-    version: 1,
+    version: 5,
     title: "Equipment types produced",
     shape: Shape::Table,
     key: "t#token: one row for every equipment type some country has a non-zero production total of in the branch (ProducedValues units or IC, refits counted)",
@@ -39,7 +40,7 @@ pub static TYPES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[REFITS],
-    missing: "The hour is refused, naming the table, while ProducedValues is not complete; a type's units are not recorded with the recorded reason when some country's total of it is not recorded, in this run or one before a load; names come from the token's spelling in LexicalTokens, kept across loads, and the recording's localisation, the token's own spelling where the localisation has no entry. The recorder counts ProducedValues from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's, at least when the join missed hours",
+    missing: "The hour is refused, naming the table, while ProducedValues is not complete; a type's units are not recorded with the recorded reason when some country's total of it is not recorded, in this run or one before a load; names come from the token's spelling in LexicalTokens, kept across loads, and the recording's localisation, the token's own spelling where the localisation has no entry. The recorder counts ProducedValues from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's, at least, naming the hours, when the join missed hours or the run's first hour",
 };
 
 const FIELDS: [&str; 6] = ["units", "units_reason", "units_without_refits", "units_without_refits_reason", "ic", "ic_reason"];
@@ -58,7 +59,7 @@ pub static DATASET: Dataset = Dataset {
     open: |instance, facts| Box::new(ProducedTypes::new(instance.params.get(REFITS.name) == Some("with"), Arc::clone(&facts.names), Arc::clone(&facts.definitions))),
 };
 
-const TYPE_NOT_RECORDED: &str = "Equipment type not recorded";
+const TYPE_NOT_RECORDED: &str = "Equipment Type Not Recorded";
 pub const MISSED_AT_LOAD: &str = crate::produced::MISSED_AT_LOAD;
 const UNITS_NOT_RECORDED: &str = "Some country's units of this type were not recorded";
 const NO_TYPE: u8 = 2;
@@ -71,12 +72,14 @@ const IC_AT: usize = 3;
 
 const SCALARS: u8 = handover::OWN;
 const BANK: u8 = handover::OWN + 1;
+const UNCOUNTED: u8 = BANK + Banked::<(u32, u32), COUNTS>::PARTS;
 
 pub struct ProducedTypes {
     names: Arc<Names>,
     definitions: Arc<dataset::definitions::Definitions>,
     shown: Shown<u32>,
     bank: Banked<(u32, u32), COUNTS>,
+    uncounted: Uncounted,
     keyed: Keyed,
     told: handover::Scalars,
     units: usize,
@@ -124,8 +127,8 @@ fn look(names: &Names, definitions: &dataset::definitions::Definitions, key: &Na
                 let category = definitions.equipment_category(archetype).and_then(|token| Category::of_type(token.as_deref(), false));
                 (Cell::Text(name), Cell::Art(art), category)
             }
-            Spelled::Unspelled(token) => {
-                let why = format!("Lexical tokens lack equipment type token {token}");
+            Spelled::Unspelled(_) => {
+                let why = "This equipment type's name was not recorded".to_owned();
                 (Cell::Text(TextValue::NotRecorded(reason(&why))), Cell::Art(equipment(EquipmentIcon::Unresolved(TYPE_NOT_RECORDED), "Equipment")), Err(why))
             }
             Spelled::Unread(why) => (Cell::Text(TextValue::NotRecorded(reason(why))), Cell::Art(equipment(EquipmentIcon::Unresolved(why), "Equipment")), Err(why.to_owned())),
@@ -163,6 +166,7 @@ impl ProducedTypes {
             definitions,
             shown: Shown::new(columns()),
             bank: Banked::default(),
+            uncounted: Uncounted::new(),
             keyed: Keyed::default(),
             told: handover::Scalars::default(),
             units,
@@ -209,7 +213,7 @@ impl ProducedTypes {
         for (token, counts) in banked {
             types.entry(token).or_default().add(&counts);
         }
-        let missed = self.bank.missed();
+        let missed = self.bank.missed().then(|| reason(&self.uncounted.reason().unwrap_or_else(|| MISSED_AT_LOAD.to_owned())));
         self.shown.clear();
         let mut rows = BTreeSet::new();
         for (token, delivered) in types.into_iter().filter(|(_, delivered)| delivered.produced) {
@@ -225,8 +229,10 @@ impl ProducedTypes {
                 true => Value::NotRecorded(reason(UNITS_NOT_RECORDED)),
                 false => match delivered.units.checked_mul(i128::from(UNIT_SCALE)).and_then(|raw| Fixed::new(raw, 5).ok()) {
                     None => Value::NotRecorded(reason(UNITS_NOT_RECORDED)),
-                    Some(fixed) if missed => Value::partial(fixed, reason(MISSED_AT_LOAD), Bound::AtLeast),
-                    Some(fixed) => Value::known(fixed),
+                    Some(fixed) => match &missed {
+                        Some(why) => Value::partial(fixed, why.clone(), Bound::AtLeast),
+                        None => Value::known(fixed),
+                    },
                 },
             };
             rows.insert(row.as_str().to_owned());
@@ -244,6 +250,7 @@ impl ProducedTypes {
 
     fn settle_all(&mut self) {
         self.bank.settle();
+        self.uncounted.settle();
         self.keyed.settle();
     }
 }
@@ -253,7 +260,7 @@ impl Fold for ProducedTypes {
         let (values, lexical) = (at.input(VALUES), at.input(LEXICAL));
         if !values.complete() {
             self.bank.stale();
-            let why = values.refusal(TableId::ProducedValues);
+            let why = values.refusal();
             return self.refuse(&why);
         }
         self.bank.fresh();
@@ -314,18 +321,23 @@ impl Fold for ProducedTypes {
         self.shown.state()
     }
 
-    fn joined(&mut self, missed: bool) {
-        self.bank.joined(missed);
+    fn takes_up_load_hour(&self) -> bool {
+        true
+    }
+
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        let lost = self.uncounted.restarted(seam, self.bank.is_stale());
+        self.bank.joined(lost);
         self.refused = true;
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.bank.export(BANK, out) && self.keyed.export(out)
+        self.shown.export(handover::SHOWN, out) && self.bank.export(BANK, out) && self.uncounted.export(UNCOUNTED, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, handover::KEYS, BANK, BANK + 1, BANK + 2])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, handover::KEYS, BANK, BANK + 1, BANK + 2, UNCOUNTED, UNCOUNTED + 1])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the produced types' loose fields are not one record".to_owned());
@@ -334,6 +346,7 @@ impl Fold for ProducedTypes {
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.bank.import(BANK, records)?;
+        self.uncounted.import(UNCOUNTED, records)?;
         self.keyed.import(records)
     }
 
@@ -341,8 +354,9 @@ impl Fold for ProducedTypes {
         let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let bank = self.bank.changed(BANK, out);
+        let uncounted = self.uncounted.changed(UNCOUNTED, out);
         let keyed = self.keyed.changed(out);
-        scalars && shown && bank && keyed
+        scalars && shown && bank && uncounted && keyed
     }
 
     fn reach(&self) -> Option<u32> {
@@ -350,19 +364,21 @@ impl Fold for ProducedTypes {
     }
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.bank.export_kept(BANK, out) && self.keyed.export_by_key(out)
+        self.bank.export_kept(BANK, out) && self.uncounted.export_packed(UNCOUNTED, out) && self.keyed.export_by_key(out)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[BANK, BANK + 1, BANK + 2, handover::KEYS])?;
+        handover::claimed(records, &[BANK, BANK + 1, BANK + 2, UNCOUNTED, UNCOUNTED + 1, handover::KEYS])?;
         self.bank.import_kept(BANK, records)?;
+        self.uncounted.import_packed(UNCOUNTED, records)?;
         self.keyed.import_by_key(records)
     }
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let bank = self.bank.changed_kept(BANK, out);
+        let uncounted = self.uncounted.changed_packed(UNCOUNTED, out);
         let keyed = self.keyed.changed_by_key(out);
-        bank && keyed
+        bank && uncounted && keyed
     }
 
     fn keys(&self) -> Option<&Keyed> {

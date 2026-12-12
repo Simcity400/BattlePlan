@@ -116,10 +116,10 @@ impl Unsaved {
             return Prompt { title: RESTART_QUESTION, detail: RESTART_DETAIL.into(), discard: RESTART, keep: "Cancel", save: false, loses: false };
         }
         match (kind, export_only) {
-            (Leave::Close, true) => Prompt { title: "Cancel video export and close?", detail, discard: "Cancel export and close", keep: "Keep exporting", save: false, loses: true },
-            (Leave::Restart, true) => Prompt { title: "Cancel video export and restart?", detail, discard: "Cancel export and restart", keep: "Keep exporting", save: false, loses: true },
-            (Leave::Close, false) => Prompt { title: "Close BattlePlan without saving?", detail, discard: "Discard and close", keep: "Cancel", save: self.savable(), loses: true },
-            (Leave::Restart, false) => Prompt { title: "Restart to update without saving?", detail, discard: "Discard and restart", keep: "Cancel", save: self.savable(), loses: true },
+            (Leave::Close, true) => Prompt { title: "Cancel video export and close?", detail, discard: "Cancel Export And Close", keep: "Keep Exporting", save: false, loses: true },
+            (Leave::Restart, true) => Prompt { title: "Cancel video export and restart?", detail, discard: "Cancel Export And Restart", keep: "Keep Exporting", save: false, loses: true },
+            (Leave::Close, false) => Prompt { title: "Close BattlePlan without saving?", detail, discard: "Discard And Close", keep: "Cancel", save: self.savable(), loses: true },
+            (Leave::Restart, false) => Prompt { title: "Restart to update without saving?", detail, discard: "Discard And Restart", keep: "Cancel", save: self.savable(), loses: true },
         }
     }
 

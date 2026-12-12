@@ -37,6 +37,11 @@ pub trait Family {
 
     fn marks(model: &Self::Model, layout: &Self::Layout, state: &Self::State, cx: &Ctx<'_>, out: &mut Out<Self::Target>);
 
+    fn natural(model: &Self::Model, layout: &Self::Layout, state: &Self::State) -> Option<crate::natural::Natural> {
+        let _ = (model, layout, state);
+        Some(crate::natural::Natural::FILLS)
+    }
+
     fn reduce(
         model: &Self::Model,
         layout: &Self::Layout,
@@ -91,6 +96,26 @@ pub trait Family {
         crate::frame::Foot::default()
     }
 
+    fn part_not_recorded(model: &Self::Model) -> Option<std::sync::Arc<str>> {
+        let _ = model;
+        None
+    }
+
+    fn not_recorded(model: &Self::Model) -> Option<std::sync::Arc<str>> {
+        let _ = model;
+        None
+    }
+
+    fn in_view(model: &Self::Model, state: &Self::State, layout: &Self::Layout) -> Option<crate::frame::Foot> {
+        let _ = (model, state, layout);
+        None
+    }
+
+    fn stops(model: &Self::Model, layout: &Self::Layout) -> Vec<(Self::Target, Rect)> {
+        let _ = (model, layout);
+        Vec::new()
+    }
+
     fn empty(model: &Self::Model, layout: &Self::Layout) -> bool {
         let _ = (model, layout);
         false
@@ -112,6 +137,16 @@ pub trait Family {
 
     fn leave(state: &Self::State) -> Self::State {
         state.clone()
+    }
+
+    fn drawn_view(model: &Self::Model, layout: &Self::Layout) -> Option<crate::frame::ViewDrawn> {
+        let _ = (model, layout);
+        None
+    }
+
+    fn other_views_refused(model: &Self::Model, state: &Self::State, body: Rect, cx: &Ctx<'_>) -> Vec<(&'static str, &'static str)> {
+        let _ = (model, state, body, cx);
+        Vec::new()
     }
 
     fn held_options(model: &Self::Model, state: &Self::State) -> Vec<crate::hold::HeldOption> {

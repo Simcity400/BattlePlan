@@ -127,7 +127,7 @@ impl Pen<'_, '_> {
         let x = x - align.of(shaped.width);
         if self.visible(top, top + height) {
             let colour = self.ink(ink);
-            self.b.text(key, Point::new(x, widget_data::ctx::baseline(top, height, &shaped)), &shaped, colour);
+            self.b.text(key, Point::new(x, widget_core::ctx::baseline(top, height, &shaped)), &shaped, colour);
         }
         shaped.width
     }
@@ -364,7 +364,7 @@ pub fn lay(b: &mut SceneBuilder, rect: Rect, input: &Input<'_>, tokens: &Tokens,
         nodes: Vec::new(),
         wants: Vec::new(),
         card: None,
-        sides: app_details::details::land_battle::side_colours(tokens),
+        sides: crate::battle_paint::side_colours(tokens),
         overflow: held.overflow,
         expanded: &held.expanded,
         menu: None,
@@ -610,6 +610,13 @@ struct Plot {
     max: f64,
     min: f64,
     percent: bool,
+    only: Option<f64>,
+}
+
+fn only(all: &[Series]) -> Option<f64> {
+    let mut values = all.iter().flat_map(|s| s.points.iter().filter_map(|p| p.1));
+    let first = values.next()?;
+    values.all(|v| v == first).then_some(first)
 }
 
 #[derive(Clone)]
@@ -626,20 +633,18 @@ fn chart_frame(pen: &mut Pen<'_, '_>, key: u8, plot: &Plot) -> Rect {
     let foot = c.battle_row_height;
     let top = pen.y + c.battle_dot_size;
     let area = Rect::new(pen.x0 + axis, top, pen.x1, top + c.battle_plot_height);
-    let label = |value: f64| if plot.percent { format!("{}%", value.round() as i64) } else { compact(value) };
-    for (at, frac) in [0.0f32, half(1.0), 1.0].into_iter().enumerate() {
-        let value = plot.min + (plot.max - plot.min) * f64::from(frac);
+    for (at, (frac, label)) in value_labels(plot.min, plot.max, plot.percent, plot.only).into_iter().enumerate() {
         let y = area.y1 - area.height() * frac;
-        pen.put(Key::of(("battle chart y", key, at as u8)), &label(value), TypeRole::Label, ColourRole::TextTertiary, area.x0 - c.battle_dot_size, y - half(foot), foot, Align::End, Some(axis));
+        pen.put(Key::of(("battle chart y", key, at as u8)), &label, TypeRole::Label, ColourRole::TextTertiary, area.x0 - c.battle_dot_size, y - half(foot), foot, Align::End, Some(axis));
         if pen.visible(y, y + c.control_stroke) {
             let colour = pen.ink(ColourRole::Hairline);
             pen.b.rect(Key::of(("battle chart grid", key, at as u8)), Rect::new(area.x0, y, area.x1, y + c.control_stroke), &RectStyle::fill(colour));
         }
     }
-    let mid = i32::midpoint(plot.start, plot.end);
-    for (at, (hour, align)) in [(plot.start, Align::Start), (mid, Align::Middle), (plot.end, Align::End)].into_iter().enumerate() {
+    for (at, label) in day_labels(plot.start, plot.end) {
+        let align = [Align::Start, Align::Middle, Align::End][at];
         let x = area.x0 + align.of(area.width());
-        pen.put(Key::of(("battle chart x", key, at as u8)), &day(hour), TypeRole::Label, ColourRole::TextTertiary, x, area.y1, foot, align, None);
+        pen.put(Key::of(("battle chart x", key, at as u8)), &label, TypeRole::Label, ColourRole::TextTertiary, x, area.y1, foot, align, None);
     }
     pen.y = area.y1 + foot + c.battle_dot_size;
     area
@@ -728,7 +733,7 @@ fn course_chart(pen: &mut Pen<'_, '_>, course: &LandBattleCourse, rows: Option<&
         }
     };
     let max = if percent { PERCENT } else { nice(all.iter().flat_map(|s| s.points.iter().filter_map(|p| p.1)).fold(0.0, f64::max)) };
-    let plot = Plot { start: course.start_hour, end, max, min: 0.0, percent };
+    let plot = Plot { start: course.start_hour, end, max, min: 0.0, percent, only: only(&all) };
     let area = chart_frame(pen, Section::Course as u8, &plot);
     if percent {
         progress_bands(pen, area, &plot, &all[0].points);
@@ -894,7 +899,7 @@ fn forces(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: i
     let all: Vec<Series> = (0..2).map(|side| Series { colour: pen.sides[side], points: hours.iter().map(|held| (held.hour, held.sides.as_ref().ok().and_then(|sides| pick(&sides[side])))).collect() }).collect();
     let end = held.clock.as_ref().map_or(hour, |clock| clock.span().last).max(start + 1);
     let max = nice(all.iter().flat_map(|s| s.points.iter().filter_map(|p| p.1)).fold(0.0, f64::max));
-    let plot = Plot { start, end, max, min: 0.0, percent: false };
+    let plot = Plot { start, end, max, min: 0.0, percent: false, only: only(&all) };
     let area = chart_frame(pen, Section::Forces as u8, &plot);
     draw_lines(pen, Section::Forces as u8, area, &plot, &all);
     playhead(pen, Section::Forces as u8, area, &plot, hour);
@@ -1140,7 +1145,7 @@ fn ships_chart(pen: &mut Pen<'_, '_>, held: &Held, detail: &NavalBattleDetail, h
         .collect();
     let end = held.clock.as_ref().map_or(hour, |clock| clock.span().last).max(detail.start_hour + 1);
     let max = nice(all.iter().flat_map(|s| s.points.iter().filter_map(|p| p.1)).fold(0.0, f64::max));
-    let plot = Plot { start: detail.start_hour, end, max, min: 0.0, percent: false };
+    let plot = Plot { start: detail.start_hour, end, max, min: 0.0, percent: false, only: only(&all) };
     let area = chart_frame(pen, Section::Ships as u8, &plot);
     draw_lines(pen, Section::Ships as u8, area, &plot, &all);
     playhead(pen, Section::Ships as u8, area, &plot, hour);
@@ -1175,8 +1180,10 @@ fn damage_chart(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, n
     let side = usize::from(chosen);
     let hours: Vec<(i32, [i64; LANES])> = rows.naval.upto(hour).iter().filter_map(|held| held.sides.as_ref().ok().map(|sides| (held.hour, sides[side].received))).collect();
     let end = held.clock.as_ref().map_or(hour, |clock| clock.span().last).max(start + 1);
-    let max = nice(hours.iter().map(|(_, lanes)| fixed5_value(lanes.iter().sum::<i64>())).fold(0.0, f64::max));
-    let plot = Plot { start, end, max, min: 0.0, percent: false };
+    let totals: Vec<f64> = hours.iter().map(|(_, lanes)| fixed5_value(lanes.iter().sum::<i64>())).collect();
+    let max = nice(totals.iter().copied().fold(0.0, f64::max));
+    let one = totals.first().copied().filter(|first| totals.iter().all(|v| v == first));
+    let plot = Plot { start, end, max, min: 0.0, percent: false, only: one };
     let area = chart_frame(pen, Section::Damage as u8, &plot);
     let colours: Vec<Color> = LANE_SERIES.iter().map(|&slot| series(pen.tokens, slot).with_alpha(pen.stack_opacity)).collect();
     let edge = pen.ink(ColourRole::GlassPanelFlat);
@@ -1427,7 +1434,7 @@ fn fleet(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: i3
         })
         .collect();
     let end = held.clock.as_ref().map_or(hour, |clock| clock.span().last).max(start + 1);
-    let plot = Plot { start, end, max: PERCENT, min: 0.0, percent: true };
+    let plot = Plot { start, end, max: PERCENT, min: 0.0, percent: true, only: only(&all) };
     let area = chart_frame(pen, Section::Fleet as u8, &plot);
     draw_lines(pen, Section::Fleet as u8, area, &plot, &all);
     playhead(pen, Section::Fleet as u8, area, &plot, hour);
@@ -1493,7 +1500,7 @@ fn draw_card(pen: &mut Pen<'_, '_>, card: &Card, pane: Rect) {
         let k = Key::of(("battle card line", at as u16));
         match l {
             Line::Rule => {
-                let colour = pen.ink(c.overlay_line);
+                let colour = pen.ink(c.overlay_edge);
                 pen.b.rect(k, Rect::new(pen.x0, top + half(c.battle_dot_size), pen.x1, top + half(c.battle_dot_size) + c.control_stroke), &RectStyle::fill(colour));
                 top += c.battle_dot_size;
             }

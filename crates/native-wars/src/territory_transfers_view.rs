@@ -11,7 +11,7 @@ use crate::territory_transfers::{GAINED, LOST, NET, PARTIAL, TERRITORY_TRANSFERS
 pub const EMPTY: &str = "No Territory Transfers Yet";
 pub const EMPTY_PARTIAL: &str = "No Transfers Observed";
 const ABSENT: &str = "The recording holds no territory transfer figure for this country at this hour.";
-const MISSING: &str = "The dataset holds no territory transfers";
+const MISSING: &str = "Territory transfers were not recorded";
 const NO_NAME: &str = "The recording holds no name for this country.";
 
 pub const TOP: OptionSpec = OptionSpec {
@@ -20,7 +20,7 @@ pub const TOP: OptionSpec = OptionSpec {
     kind: OptionKind::Count { min: 1, max: 1_500, default: None },
 };
 
-const READS: &[Read] = &[Read { dataset: &TERRITORY_TRANSFERS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &TERRITORY_TRANSFERS, params: &[] }, views::series::HOLDERS];
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
 
 fn text_of(t: &Table, row: usize, column: usize) -> Option<TextValue> {
@@ -61,20 +61,20 @@ fn measured_int(t: &Table, row: usize, column: usize) -> Option<i128> {
     t.cell(row, column).value().and_then(Value::measured).map(|f| f.trunc())
 }
 
-pub fn transfers_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn transfers_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
-    let name_col = col(NAME.key)?;
-    let paint_col = col(PAINT.key)?;
-    let art_col = col(ART.key)?;
-    let tag_col = col(TAG.key)?;
-    let gained_col = col(GAINED.key)?;
-    let lost_col = col(LOST.key)?;
-    let net_col = col(NET.key)?;
-    let vp_col = col(VICTORY_POINTS.key)?;
+    let name_col = col(NAME.key).map_err(views::not_recorded)?;
+    let paint_col = col(PAINT.key).map_err(views::not_recorded)?;
+    let art_col = col(ART.key).map_err(views::not_recorded)?;
+    let tag_col = col(TAG.key).map_err(views::not_recorded)?;
+    let gained_col = col(GAINED.key).map_err(views::not_recorded)?;
+    let lost_col = col(LOST.key).map_err(views::not_recorded)?;
+    let net_col = col(NET.key).map_err(views::not_recorded)?;
+    let vp_col = col(VICTORY_POINTS.key).map_err(views::not_recorded)?;
 
     let partial = (0..t.len()).any(|row| matches!(t.cell(row, gained_col).value(), Some(Value::Partial { .. })))
         || population.refused.as_ref().is_some_and(|why| why.as_str() == PARTIAL);
@@ -160,11 +160,16 @@ pub fn transfers_table(options: &Options, state: &State, population: &Population
         if partial {
             b.empty(EMPTY_PARTIAL, Some(PARTIAL));
         } else {
-            b.empty(EMPTY, None);
+            let why = match chosen {
+                [] => Some("No state has changed hands".to_owned()),
+                tags => views::series::Labels::of(beside).names_of(tags).map(|names| format!("No state has passed to or from {names}")),
+            }
+            .filter(|_| population.refused.is_none());
+            b.empty(EMPTY, why.as_deref());
         }
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static TABLE: View = View {

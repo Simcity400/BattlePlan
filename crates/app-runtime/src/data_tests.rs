@@ -249,3 +249,168 @@ fn a_history_is_read_as_the_runs_open_at_an_hour_or_over_a_range_with_its_gaps()
     super::csv(&over, &mut csv).unwrap();
     assert_eq!(String::from_utf8(csv).unwrap().lines().filter(|line| line.starts_with("run,")).count(), 3);
 }
+
+struct CountingStore {
+    state: std::sync::Arc<dataset::State>,
+    asks: usize,
+}
+
+impl super::Reads for CountingStore {
+    fn ask(&mut self, instance: &dataset::Instance, request: &dashboard_engine::Request) -> dashboard_engine::Found {
+        if instance.name() != "land.army" {
+            return dashboard_engine::Found::Nothing;
+        }
+        self.asks += 1;
+        dashboard_engine::Found::Reading {
+            shows: request.hour,
+            quality: timeline::Quality::Exact,
+            content: dashboard_engine::Content::Table(std::sync::Arc::clone(&self.state)),
+        }
+    }
+}
+
+#[test]
+fn paged_range_read_stops_once_the_page_is_filled_without_reading_the_whole_range() {
+    use widget_core::model::Cell;
+    let known = |v: i64| Cell::Value(widget_core::Value::known(widget_core::Fixed::from(v)));
+    let state = army_table(&[("A", known(1)), ("B", known(2)), ("C", known(3))]);
+    let mut store = CountingStore { state: std::sync::Arc::clone(&state), asks: 0 };
+    let instance = super::instance("land.army", &[]).unwrap();
+    let ask = super::Ask { from: 1, to: 1000, ..Default::default() };
+    let value = super::read_paged(&mut store, &instance, &ask, &head(), super::PageAsk { limit: 4, after: 0 }, &|_, _| {}).unwrap();
+    assert_eq!(super::rows(&value), 4);
+    assert_eq!((value["truncated"].clone(), value["next"].clone()), (json!(true), json!("r4")));
+    assert!(store.asks <= 3, "a 4-row page over 1,000 hours must not read all {} hours", store.asks);
+
+    let mut streamed = Vec::new();
+    let mut store2 = CountingStore { state, asks: 0 };
+    let summary = super::stream_json(&mut store2, &instance, &ask, &head(), super::PageAsk { limit: 4, after: 0 }, Some("data read"), false, &mut streamed, &|_, _| {}).unwrap();
+    assert_eq!((summary.readings, summary.rows), (2, 4));
+    assert!(store2.asks <= 3, "streamed page also stops once filled");
+    let parsed: Json = serde_json::from_slice(&streamed).unwrap();
+    assert_eq!(parsed["ok"], json!(true));
+    assert_eq!(parsed["command"], json!("data read"));
+    assert_eq!(parsed["result"], value);
+}
+
+#[test]
+fn stream_json_and_csv_match_buffered_reads_and_stream_long_ranges_without_cap() {
+    use widget_core::model::Cell;
+    let known = |v: i64| Cell::Value(widget_core::Value::known(widget_core::Fixed::from(v)));
+    let missing = Cell::Value(widget_core::Value::NotRecorded(widget_core::Reason::new("not read").unwrap()));
+    let state = army_table(&[("A", known(1)), ("B", missing), ("C", Cell::Value(widget_core::Value::Zero))]);
+    let instance = super::instance("land.army", &[]).unwrap();
+    let ask = super::Ask { from: 1, to: 3, ..Default::default() };
+    let buffered = super::read_paged(&mut Store(vec![("land.army", std::sync::Arc::clone(&state))], vec![2]), &instance, &ask, &head(), super::PageAsk::default(), &|_, _| {}).unwrap();
+    let mut streamed_json = Vec::new();
+    super::stream_json(&mut Store(vec![("land.army", std::sync::Arc::clone(&state))], vec![2]), &instance, &ask, &head(), super::PageAsk::default(), None, false, &mut streamed_json, &|_, _| {}).unwrap();
+    let parsed: Json = serde_json::from_slice(&streamed_json).unwrap();
+    assert_eq!(parsed, buffered);
+
+    let mut expected_csv = Vec::new();
+    super::csv(&buffered, &mut expected_csv).unwrap();
+    let mut streamed_csv = Vec::new();
+    super::stream_csv(&mut Store(vec![("land.army", std::sync::Arc::clone(&state))], vec![2]), &instance, &ask, super::PageAsk::default(), &mut streamed_csv, &|_, _| {}).unwrap();
+    assert_eq!(String::from_utf8(streamed_csv).unwrap(), String::from_utf8(expected_csv).unwrap());
+
+    let long_hours = 10_000usize;
+    let huge_ask = super::Ask { from: 1, to: long_hours as i32, ..Default::default() };
+    let mut sink = std::io::sink();
+    let streamed_ok = super::stream_json(&mut CountingStore { state, asks: 0 }, &instance, &huge_ask, &head(), super::PageAsk::default(), Some("data read"), false, &mut sink, &|_, _| {}).unwrap();
+    assert_eq!(streamed_ok.readings, long_hours);
+    assert_eq!(streamed_ok.rows, long_hours * 3);
+}
+
+struct FakeLog {
+    rows: Vec<dataset::log_read::Row>,
+    gaps: Vec<dataset::log::Run>,
+    deep_asks: usize,
+}
+
+impl super::Reads for FakeLog {
+    fn ask(&mut self, _instance: &dataset::Instance, request: &dashboard_engine::Request) -> dashboard_engine::Found {
+        let log_ask = request.window.as_ref().and_then(|s| s.log.as_ref()).expect("log ask");
+        if !log_ask.shallow {
+            self.deep_asks += 1;
+        }
+        let matching: Vec<&dataset::log_read::Row> = self.rows.iter().filter(|r| r.occurrence.born <= request.hour).collect();
+        let total = matching.len() as u64;
+        let hi = total.saturating_sub(u64::from(log_ask.offset));
+        let lo = hi.saturating_sub(u64::from(log_ask.limit));
+        let rows: Vec<dataset::log_read::Row> = matching
+            .into_iter()
+            .filter(|r| r.position >= lo && r.position < hi)
+            .rev()
+            .cloned()
+            .collect();
+        let gaps = if lo == 0 { self.gaps.clone() } else { Vec::new() };
+        let page = dataset::log_read::Page {
+            hour: request.hour,
+            ask: log_ask.ask(),
+            total,
+            bounded: !gaps.is_empty(),
+            rows,
+            gaps,
+            light: None,
+            cost: dataset::log_read::Cost::default(),
+        };
+        let window = views::Window::new(views::Base::Log(Box::new(page)), 1, request.hour, Vec::new());
+        dashboard_engine::Found::Reading {
+            shows: request.hour,
+            quality: timeline::Quality::Exact,
+            content: dashboard_engine::Content::Window(views::Slice { window, through: request.hour }),
+        }
+    }
+}
+
+#[test]
+fn log_paged_and_streamed_reads_keep_exact_gaps_children_and_csv_without_fetching_whole_log() {
+    use widget_core::model::Cell;
+    let instance = super::instance("land.battles-log", &[]).unwrap();
+    let cols = instance.descriptor.columns.len();
+    let make_cells = |label: &str| {
+        let mut cells = vec![Cell::Empty; cols];
+        cells[0] = Cell::Text(widget_core::TextValue::Known(widget_core::Text::new(label).unwrap()));
+        cells
+    };
+    let rows: Vec<dataset::log_read::Row> = (0..10u64)
+        .map(|i| dataset::log_read::Row {
+            position: i,
+            occurrence: dataset::log::Occurrence {
+                born: 10 + i as i32,
+                id: 100 + i,
+                index: Vec::new(),
+                cells: make_cells(&format!("battle-{i}")),
+                children: vec![dataset::log::Child { hour: 10 + i as i32, cells: make_cells(&format!("child-{i}")), named: None }],
+                amended: None,
+            },
+        })
+        .collect();
+    let gaps = vec![dataset::log::Run { first: 12, last: 13, dark: dataset::stream::Dark::Gap(std::sync::Arc::from("gap")), load: false }];
+    let ask = super::Ask { from: 12, to: 19, ..Default::default() };
+
+    let mut full_store = FakeLog { rows: rows.clone(), gaps: gaps.clone(), deep_asks: 0 };
+    let full = super::read_paged(&mut full_store, &instance, &ask, &head(), super::PageAsk::default(), &|_, _| {}).unwrap();
+    assert_eq!(full["occurrences"].as_array().unwrap().len(), 8);
+    assert_eq!(full["gaps"].as_array().unwrap().len(), 1);
+
+    let mut paged_store = FakeLog { rows: rows.clone(), gaps: gaps.clone(), deep_asks: 0 };
+    let paged = super::read_paged(&mut paged_store, &instance, &ask, &head(), super::PageAsk { limit: 2, after: 1 }, &|_, _| {}).unwrap();
+    assert_eq!(paged_store.deep_asks, 1);
+    let mut expected_paged = full.clone();
+    super::page(&mut expected_paged, 2, 1);
+    assert_eq!(paged, expected_paged);
+
+    let mut streamed_json = Vec::new();
+    let mut stream_store = FakeLog { rows: rows.clone(), gaps: gaps.clone(), deep_asks: 0 };
+    super::stream_json(&mut stream_store, &instance, &ask, &head(), super::PageAsk::default(), None, false, &mut streamed_json, &|_, _| {}).unwrap();
+    let parsed: Json = serde_json::from_slice(&streamed_json).unwrap();
+    assert_eq!(parsed, full);
+
+    let mut expected_csv = Vec::new();
+    super::csv(&full, &mut expected_csv).unwrap();
+    let mut streamed_csv = Vec::new();
+    let mut csv_store = FakeLog { rows, gaps, deep_asks: 0 };
+    super::stream_csv(&mut csv_store, &instance, &ask, super::PageAsk::default(), &mut streamed_csv, &|_, _| {}).unwrap();
+    assert_eq!(String::from_utf8(streamed_csv).unwrap(), String::from_utf8(expected_csv).unwrap());
+}

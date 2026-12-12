@@ -93,7 +93,7 @@ pub fn line_of(branch: u64, tip: u32, stretches: &[(u32, i32, i32)]) -> LineId {
     LineId(u64::from_le_bytes(bytes))
 }
 
-pub const GAP: &str = "No session of this branch was recorded at this hour";
+pub const GAP: &str = widget_data::missing::HOUR_NOT_RECORDED;
 
 #[cfg(test)]
 mod tests {

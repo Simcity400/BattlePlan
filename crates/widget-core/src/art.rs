@@ -44,6 +44,17 @@ pub fn flag<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, 
     wanted(out, shown);
 }
 
+pub fn flag_alone<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, cx: &Ctx<'_>) {
+    art_alone(out, key, rect, art, flag_radius(cx), cx);
+}
+
+pub fn art_alone<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, radius: f32, cx: &Ctx<'_>) {
+    self::art(out, key, rect, art, radius, cx);
+    if !art.short.is_empty() && missing(art, cx) {
+        crate::frame::tag(key.child("tag"), rect, &art.short, cx, out);
+    }
+}
+
 pub fn flag_radius(cx: &Ctx<'_>) -> f32 {
     crate::flag::radius(&cx.styles.chrome)
 }
@@ -59,6 +70,10 @@ pub fn emblem<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art
     wanted(out, shown);
 }
 
+pub fn stand_in<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
+    crate::flag::not_recorded(&mut out.b, cx.tokens, cx.styles, key, rect, false);
+}
+
 pub fn not_recorded<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
-    crate::flag::not_recorded(&mut out.b, cx.tokens, cx.styles, key, rect);
+    crate::flag::not_recorded(&mut out.b, cx.tokens, cx.styles, key, rect, true);
 }

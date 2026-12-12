@@ -2,7 +2,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use widget_core::format::{FormatOptions, format_text};
-use widget_core::model::{Cell, Paint, RowKey, Table};
+use widget_core::model::{Cell, Paint, Row, RowKey, Table};
+use widget_core::series::{Dealt, SeriesColours};
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::Reason;
 use widget_core::{Art, Fact, Fixed, Format, Formatted, Look, Shown, TextValue, Value};
@@ -64,6 +65,7 @@ pub struct Cols {
     pub part_paint: usize,
     pub part_art: Option<usize>,
     pub why: Option<usize>,
+    pub series: Dealt<RowKey>,
 }
 
 impl Cols {
@@ -87,7 +89,18 @@ impl Cols {
             part_paint: m.parts.column(col::PART_PAINT).expect("a checked column"),
             part_art: m.parts.column(col::PART_ART),
             why: m.nodes.column(col::WHY),
+            series: Dealt::default(),
         }
+    }
+
+    pub fn dealt(mut self, m: &FlowModel, tokens: &scene_style::Tokens) -> Self {
+        let paint = self.part_paint;
+        self.series = SeriesColours::new(tokens).deal(self.parts.iter().map(|&(_, p)| &m.parts.rows()[p]).filter_map(|r| r.cells[paint].paint().map(|p| (r.key.clone(), p))));
+        self
+    }
+
+    pub fn part_paint(&self, part: &Row) -> Option<Paint> {
+        part.cells[self.part_paint].paint().and_then(|p| self.series.paint(&part.key, p))
     }
 }
 
@@ -279,7 +292,7 @@ pub fn compose_edge<'a>(m: &'a FlowModel, cols: &Cols, e: usize) -> EdgeFacts<'a
             Some(PartFact {
                 key: &part.key,
                 label: part.cells[cols.part_name].text().expect("a checked part name"),
-                paint: part.cells[cols.part_paint].paint(),
+                paint: cols.part_paint(part),
                 art: cols.part_art.and_then(|c| part.cells.get(c)).and_then(Cell::art),
                 amount: Fact::new(&t.columns()[c].label, Cow::Borrowed(v), &t.columns()[c].format).scaled(),
             })
@@ -393,7 +406,7 @@ impl EdgeFacts<'_> {
 
 pub fn ends_named(m: &FlowModel, cols: &Cols, e: &EdgeFacts<'_>) -> (Formatted, Formatted) {
     let name = |k: &RowKey| m.nodes.position(k).and_then(|i| m.nodes.cell(i, cols.name).text()).map(name_of);
-    let fallback = |k: &RowKey| Formatted { look: Look::Figure, drawn: k.as_str().to_owned(), unabbreviated: k.as_str().to_owned(), exact: k.as_str().to_owned(), spoken: k.as_str().to_owned(), reason: None };
+    let fallback = |k: &RowKey| Formatted { look: Look::Figure, drawn: k.as_str().to_owned(), unabbreviated: k.as_str().to_owned(), exact: k.as_str().to_owned(), spoken: k.as_str().to_owned(), reason: None, at_least: false };
     (name(e.from).unwrap_or_else(|| fallback(e.from)), name(e.to).unwrap_or_else(|| fallback(e.to)))
 }
 

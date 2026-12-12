@@ -50,7 +50,7 @@ fn usable(entry: &str) -> bool {
 }
 
 fn text(value: &str) -> TextValue {
-    Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds blank text here")), TextValue::Known)
+    Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
 }
 
 fn not_recorded(why: &str) -> TextValue {
@@ -560,10 +560,10 @@ impl Designs {
 
     fn originals(&self, appearance: &In<'_>, links: &In<'_>) -> Result<HashMap<u32, Vec<u8>>, String> {
         if !appearance.complete() {
-            return Err(format!("{}, so the equipment creator's original tag is unknown", appearance.refusal(TableId::CountryAppearance)));
+            return Err(format!("{}, so the equipment creator's original tag is unknown", appearance.refusal()));
         }
         if !links.complete() {
-            return Err(format!("{}, so the equipment creator's original tag is unknown", links.refusal(TableId::CountryLinks)));
+            return Err(format!("{}, so the equipment creator's original tag is unknown", links.refusal()));
         }
         let mut rows = appearance.rows();
         rows.sort_unstable_by_key(|&(_, key)| key);
@@ -603,7 +603,7 @@ impl Designs {
     fn name_query(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (NameQuery, Option<u32>, Option<(Option<u32>, Option<u32>)>) {
         let definitions = self.input(at, DEFINITIONS);
         if !definitions.complete() {
-            return (NameQuery::Failed(definitions.refusal(TableId::VariantDefinitions)), None, None);
+            return (NameQuery::Failed(definitions.refusal()), None, None);
         }
         let Some(slot) = definitions.find(u128::from(variant)) else {
             return (NameQuery::Failed(NOT_NAMED.to_owned()), None, None);
@@ -709,7 +709,7 @@ impl Designs {
     fn query(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (DesignQuery, Option<u32>, Option<(Option<u32>, Option<u32>)>, Option<u32>, Option<(u32, u32)>) {
         let definitions = self.input(at, DEFINITIONS);
         if !definitions.complete() {
-            return (DesignQuery::Missing(definitions.refusal(TableId::VariantDefinitions)), None, None, None, None);
+            return (DesignQuery::Missing(definitions.refusal()), None, None, None, None);
         }
         let Some(slot) = definitions.find(u128::from(variant)) else { return (DesignQuery::Missing(NOT_NAMED.to_owned()), None, None, None, None) };
         let variant_cols = self.variant;
@@ -763,9 +763,9 @@ impl Designs {
                 };
                 (Picked::Asked(Box::new(query)), designer_id, Some(owner_key_id))
             }
-            Err(why) => (
+            Err(_) => (
                 Picked::Unpictured {
-                    why: format!("The hour's country facts for equipment icons are unknown: {why}"),
+                    why: "Equipment icons are not known at this hour".to_owned(),
                     entry,
                     equipment,
                     capital: variant.flags & variant_icons::CAPITAL_FLAG != 0,
@@ -803,12 +803,12 @@ impl Designs {
     fn token_cached(&self, at: &Hour<'_>, token: u32) -> Result<String, String> {
         let lexical = self.input(at, LEXICAL);
         if !lexical.complete() {
-            return Err(lexical.refusal(TableId::LexicalTokens));
+            return Err(lexical.refusal());
         }
         let literal = lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|literal| !literal.is_empty());
         match literal {
-            Some(literal) => std::str::from_utf8(literal).map(str::to_owned).map_err(|_| "The equipment type token is not UTF-8".to_owned()),
-            None => Err(format!("Lexical tokens lack equipment type token {token}")),
+            Some(literal) => std::str::from_utf8(literal).map(str::to_owned).map_err(|_| "This equipment type's name could not be read from the recording".to_owned()),
+            None => Err("This equipment type's name was not recorded".to_owned()),
         }
     }
 
@@ -832,9 +832,9 @@ impl Designs {
 
 fn linked(links: &In<'_>, column: usize, raw: u32) -> Result<u32, String> {
     if !links.complete() {
-        return Err(links.refusal(TableId::CountryLinks));
+        return Err(links.refusal());
     }
-    links.find(u128::from(raw)).and_then(|slot| links.number(column, slot)).and_then(|slot| u32::try_from(slot).ok()).ok_or_else(|| format!("Country {raw} has no country link at this hour"))
+    links.find(u128::from(raw)).and_then(|slot| links.number(column, slot)).and_then(|slot| u32::try_from(slot).ok()).ok_or_else(|| "This country is not known at this hour".to_owned())
 }
 
 fn tag_of(holders: &Holders, slot: u32) -> Result<String, String> {
@@ -935,6 +935,14 @@ fn category_of(definitions: &Definitions, equipment: &str, capital: bool) -> Res
 
 pub fn design_of_key(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<Design> {
     DesignQuery::of_key(key).map(|query| design_of(names, definitions, &query))
+}
+
+pub fn equipment_of_key(names: &Names, key: &NameKey) -> Option<TextValue> {
+    Some(match DesignQuery::of_key(key)? {
+        DesignQuery::Missing(why) | DesignQuery::Read { picture: Picked::Unasked { why, .. }, .. } => not_recorded(&why),
+        DesignQuery::Read { picture: Picked::Asked(query), .. } => names.text(&query.equipment),
+        DesignQuery::Read { picture: Picked::Unpictured { equipment, .. }, .. } => names.text(&equipment),
+    })
 }
 
 const MISSING: u8 = 0;
@@ -1317,13 +1325,13 @@ mod tests {
         assert_eq!(design(h0, SUFFIXED).name, known("Korr pattern rifle Mk 2"), "the creator's tag picks the localised name, and the variant name is appended");
         assert_eq!(design(h0, SUFFIXED).art, art::equipment(EquipmentIcon::Sprite("GFX_zq_rifle"), "Korr pattern rifle Mk 2"));
         assert_eq!(design(h0, OWN_NAME).name, known("Lancer"), "a design's own name wins");
-        assert!(unresolved(design(h0, OWN_NAME), "country facts for equipment icons are unknown"), "a pool icon without the hour's country facts is a named placeholder: {:?}", design(h0, OWN_NAME).art);
+        assert!(unresolved(design(h0, OWN_NAME), "Equipment icons are not known at this hour"), "a pool icon without the hour's country facts is a named placeholder: {:?}", design(h0, OWN_NAME).art);
         assert!(says(&design(h0, UNDEFINED).name, "does not name this design"));
         assert_eq!(design(h0, UNDEFINED).art, art::equipment(EquipmentIcon::Unresolved(NOT_NAMED), "Equipment"));
         assert_eq!(design(h0, ORIGINAL_TAG).name, known("Korr pattern rifle"), "the creator's original tag names the design");
-        assert!(says(&design(h0, NO_TOKEN).name, "Lexical tokens lack equipment type token 9"));
+        assert!(says(&design(h0, NO_TOKEN).name, "This equipment type's name was not recorded"));
         assert_eq!(design(h0, ORIGIN).name, known("Zeqq field gun"), "an origin without its own localisation falls back to the generic name");
-        assert!(unresolved(design(h0, ORIGIN), "country facts for equipment icons are unknown"), "{:?}", design(h0, ORIGIN).art);
+        assert!(unresolved(design(h0, ORIGIN), "Equipment icons are not known at this hour"), "{:?}", design(h0, ORIGIN).art);
         assert!(says(&design(h0, NO_APPEARANCE).name, "Country appearance lacks the equipment creator's row"), "never the generic name when the naming country is unknown");
 
         assert!(h0.0.all);
@@ -1384,7 +1392,7 @@ mod tests {
             let h0 = &designs_with(false, icon_facts, definitions)[0];
             assert_eq!(design(h0, SUFFIXED).category, Ok(Some(Category::Land)), "icon facts {icon_facts}");
             assert_eq!(design(h0, NO_APPEARANCE).category, Ok(Some(Category::CapitalShips)), "a capital-classified design is a capital ship whatever its type");
-            assert!(design(h0, ORIGIN).category.as_ref().is_err_and(|why| why.contains("interface_category_upgrading")), "a category outside the six is refused by name");
+            assert!(design(h0, ORIGIN).category.as_ref().is_err_and(|why| why.contains("not one the production screen groups by")), "a category outside the six is refused by name");
             assert!(design(h0, NO_TOKEN).category.is_err(), "a design whose type is not recorded has no category");
         }
     }

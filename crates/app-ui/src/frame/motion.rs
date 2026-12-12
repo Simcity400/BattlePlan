@@ -3,8 +3,6 @@ use scene_style::{Motion as Curve, Motions};
 
 pub use app_base::ui_types::Expansion;
 
-const RETURN_DELAY: f32 = 0.020;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Tween {
     from: f32,
@@ -75,6 +73,7 @@ pub struct Goals {
     pub surface: u8,
     pub actions: super::PageActions,
     pub expanded: Option<PlacementId>,
+    pub return_delay: f32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -134,7 +133,7 @@ impl Motion {
         } else if was.is_some() {
             self.actions_was = was;
         }
-        self.aim_expanded(goals.expanded, m, snap || turned);
+        self.aim_expanded(goals.expanded, goals.return_delay, m, snap || turned);
         let switched = self.surface.replace(goals.surface).is_some_and(|was| was != goals.surface);
         self.level.aim(goals.level, if switched { m.page } else { m.hover }, snap);
         let was = std::mem::replace(&mut self.position, goals.position);
@@ -149,7 +148,7 @@ impl Motion {
         }
     }
 
-    fn aim_expanded(&mut self, goal: Option<PlacementId>, m: &Motions, quick: bool) {
+    fn aim_expanded(&mut self, goal: Option<PlacementId>, return_delay: f32, m: &Motions, quick: bool) {
         match (goal, self.expanded) {
             (Some(id), Some(held)) if id == held => {}
             (Some(id), held) => {
@@ -160,7 +159,7 @@ impl Motion {
             }
             (None, Some(_)) => {
                 self.grow.aim(0.0, m.layout, quick);
-                self.others.aim_after(1.0, m.enter, RETURN_DELAY, quick);
+                self.others.aim_after(1.0, m.enter, return_delay, quick);
                 return;
             }
             (None, None) => {
@@ -227,7 +226,7 @@ mod tests {
     }
 
     fn goals() -> Goals {
-        Goals { side: 1.0, over: 0.0, page: Some(0), playing: false, speed: "1 h/s".into(), position: Some(100.0), follow: false, editing: false, level: 1.0, surface: 0, actions: crate::frame::PageActions::View { narrow: false }, expanded: None }
+        Goals { side: 1.0, over: 0.0, page: Some(0), playing: false, speed: "1 h/s".into(), position: Some(100.0), follow: false, editing: false, level: 1.0, surface: 0, actions: crate::frame::PageActions::View, expanded: None, return_delay: std::time::Duration::from_millis(u64::from(scene_style::FamilyStyles::at(scene_style::Scale::ONE).chrome.widget_return_delay_ms)).as_secs_f32() }
     }
 
     fn changes() -> Vec<(&'static str, Goals)> {

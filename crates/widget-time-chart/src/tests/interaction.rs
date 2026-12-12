@@ -271,12 +271,13 @@ pub(super) fn names_only_what_is_displayed(panel: &widget_core::Panel<TimeChart>
     let legend = |t: &ChartTarget| l.legend.as_ref().is_some_and(|(_, _, hits)| hits.iter().any(|(x, _)| x == t));
     let drawn = match &s.over {
         None | Some(ChartTarget::Hour(_)) => true,
-        Some(t @ (ChartTarget::Legend(_) | ChartTarget::LegendMore)) => legend(t),
+        Some(t @ (ChartTarget::Legend(_) | ChartTarget::LegendMore | ChartTarget::Unread)) => legend(t),
         Some(ChartTarget::Label(k)) => l.labels.iter().any(|e| &e.key == k),
         Some(ChartTarget::Marker(k)) => l.markers.iter().any(|x| &x.key == k),
         Some(ChartTarget::MarkerGap(k)) => l.marker_gaps.iter().any(|x| &x.key == k),
         Some(ChartTarget::Gap(k)) => l.gaps.iter().any(|x| &x.key == k),
         Some(ChartTarget::Plot) => true,
+        Some(ChartTarget::Readout) => l.readout.is_some(),
     };
     if !drawn {
         return Err(format!("the pointer names {:?}, which is not drawn", s.over));
@@ -318,7 +319,7 @@ proptest! {
 
     #[test]
     fn interaction_state_names_only_what_is_displayed(script in arb_script(), edits in prop::collection::vec((arb_edit(), prop::collection::vec(arb_poke(), 0..4)), 1..14), w in 200.0f32..900.0, h in 140.0f32..520.0) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let steps = script_steps(script, &edits, false, (w, h));
         let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
         let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(widget_core::FrameContent::default(), subject, (w, h));

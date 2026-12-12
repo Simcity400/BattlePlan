@@ -5,11 +5,11 @@ exclude = ["crates/test-unify/host-linux", "crates/test-unify/host-windows", "ve
 
 [workspace.metadata.dev-app]
 visual = [
-    "app-details-ui", "app-ui", "dashboard-host", "viewer-tooltip", "widget-bars",
-    "widget-card", "widget-flow", "widget-frame", "widget-heat", "widget-table",
-    "widget-time-chart", "widget-timeline",
+    "app-details-ui", "app-ui", "dashboard-host", "viewer-chrome", "viewer-tooltip",
+    "widget-bars", "widget-card", "widget-flow", "widget-frame", "widget-heat",
+    "widget-table", "widget-time-chart", "widget-timeline",
 ]
-separate = ["recorder-app"]
+separate = ["app-harness", "recorder-app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -46,7 +46,6 @@ unify-ahash = { package = "ahash", version = "0.8.12", default-features = false,
 unify-egui-winit = { package = "egui-winit", version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
 unify-either = { package = "either", version = "1.18.0", default-features = false, features = ["default", "std", "use_std"] }
 unify-getrandom = { package = "getrandom", version = "0.4.3", default-features = false, features = ["std", "sys_rng"] }
-unify-hashbrown = { package = "hashbrown", version = "0.17.1", default-features = false, features = ["default-hasher", "inline-more"] }
 unify-lock_api = { package = "lock_api", version = "0.4.14", default-features = false, features = ["arc_lock", "atomic_usize", "default"] }
 unify-log = { package = "log", version = "0.4.34", default-features = false, features = ["alloc", "std"] }
 unify-naga = { package = "naga", version = "30.0.1", default-features = false, features = ["default", "glsl-out", "hlsl-out", "spv-in", "spv-out", "wgsl-in", "wgsl-out"] }
@@ -142,6 +141,7 @@ viewer-engagements = { path = "crates/viewer-engagements" }
 engagement-fold = { path = "crates/engagement-fold" }
 viewer-gpu = { path = "crates/viewer-gpu" }
 viewer-native-gui = { path = "crates/viewer-native-gui" }
+viewer-chrome = { path = "crates/viewer-chrome" }
 viewer-tooltip = { path = "crates/viewer-tooltip" }
 viewer-runtime = { path = "crates/viewer-runtime" }
 viewer-unit-reads = { path = "crates/viewer-unit-reads" }
@@ -505,6 +505,21 @@ lto = "off"
 [profile.dev.package."*"]
 opt-level = 1
 
+[profile.dev.package.recording-format]
+opt-level = 1
+
+[profile.dev.package.replay-columnar]
+opt-level = 1
+
+[profile.dev.package.scene-marks]
+opt-level = 1
+
+[profile.dev.package.scene-text]
+opt-level = 1
+
+[profile.dev.package.content-reader-image]
+opt-level = 1
+
 [profile.release]
 lto = "off"
 
@@ -565,6 +580,9 @@ opt-level = 0
 opt-level = 0
 
 [profile.dev-app.package.widget-timeline]
+opt-level = 0
+
+[profile.dev-app.package.viewer-chrome]
 opt-level = 0
 
 [profile.dev-app.package.viewer-tooltip]

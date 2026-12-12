@@ -13,7 +13,7 @@ use dashboard_engine::live::Generation;
 use dashboard_engine::{Live, Question, Reply};
 use scene_marks::Rect;
 use scene_render::{GlassTier, Renderer, RendererOptions};
-use scene_style::{ColourRole, FamilyStyles, Mode, Scale, Theme, Tokens};
+use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use video_export::readiness::{Readiness, Waiting};
 use video_export::schedule::frame_plan::{
@@ -283,7 +283,7 @@ pub fn presented<'f, 'g>(
         };
         effective_options.insert(placement.id, effective);
         let display_title = placement.title.as_deref().or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title)).unwrap_or(&placement.view.kind);
-        let chip = |label: String, art| Some(widget_core::CountryChip { label, art, count: None });
+        let chip = |label: String, art| Some(widget_core::CountryChip { label, art, count: None, shown: None });
         let country = match catalogue.resolve_country(placement, followed(placement), player).map(|resolved| resolved.bound) {
             Some(app_state::layout::BoundCountry::Following(tag)) => {
                 let (name, art, present) = lookup(&tag);
@@ -295,6 +295,7 @@ pub fn presented<'f, 'g>(
             }
             Some(app_state::layout::BoundCountry::Gone(tag)) => chip(format!("{} · Not at this date", lookup(&tag).0), None),
             Some(app_state::layout::BoundCountry::Unset) => chip(widget_core::body::Action::ChooseCountry.label().to_owned(), None),
+            Some(app_state::layout::BoundCountry::Every) => chip(crate::shell::EVERY_COUNTRY.to_owned(), Some(widget_core::Icon::Globe.art())),
             None => match placement.countries.group().filter(|_| catalogue.view(&placement.view).and_then(Catalogue::countries_option).is_some()) {
                 Some(group) => chip(crate::groups::label(group, held, hour, &|tag| lookup(tag).0), None),
                 None => crate::shell::multi_country_chip(catalogue, placement, lookup),
@@ -318,9 +319,13 @@ pub fn presented<'f, 'g>(
                 exported: None,
                 expand: None,
                 expand_key: None,
+                expand_note: None,
+                counted: None,
+                campaign: None,
                 root: placement.root.clone(),
                 folded: placement.folded.clone(),
                 drill: Vec::new(),
+                pane: false,
             },
         );
     }
@@ -431,7 +436,7 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
         _ => {
             let chosen = chosen_widgets(&inputs.placements, &job.framed.layout.widgets, config.shape);
             let width = (size[0] as f32 / reflow).floor().max(1.0);
-            let arrangement = app_state::layout::arranged(&chosen, width as u32, inputs.grid);
+            let arrangement = app_state::layout::arranged(&chosen, width as u32, inputs.grid, |placement| inputs.catalogue.least_rows(&placement.view));
             let fits = config.shape.widget_limit().is_some() || config.framing == Framing::FullPage;
             let scale = if fits && arrangement.height * reflow > room { room / arrangement.height } else { reflow };
             let left = (size[0] as f32 - width * scale).max(0.0) / 2.0;
@@ -826,7 +831,7 @@ impl Page {
     fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>, stamp: Option<&mut stamp::Stamp>) -> Result<(), String> {
         let texture = self.target.texture().clone();
         let target = DrawTarget { texture: &texture, layout: self.layout, frame: key };
-        let mut passes = DrawPasses { canvas_clear: Some(self.tokens.colour(ColourRole::SurfaceCanvas)), renderers: vec![&mut self.renderer], layers: vec![Layer::Scene { renderer: 0, backdrop: true, only: None, clip: None }] };
+        let mut passes = DrawPasses { canvas_clear: Some(scene_controls::paint::canvas(&self.tokens)), renderers: vec![&mut self.renderer], layers: vec![Layer::Scene { renderer: 0, backdrop: true, only: None, clip: None }] };
         if let Some(stamp) = stamp {
             passes.layers.push(stamp::Stamp::layer(passes.renderers.len()));
             passes.renderers.push(stamp.renderer());
@@ -1222,7 +1227,11 @@ impl Setup for Machine {
     }
 
     fn text(&mut self) -> Arc<TextSystem> {
-        Arc::new(TextSystem::new())
+        Arc::new(if std::env::var_os("BATTLEPLAN_BUNDLED_FONTS").is_some_and(|v| !v.is_empty()) {
+            TextSystem::bundled_only()
+        } else {
+            TextSystem::new()
+        })
     }
 
     fn art(&mut self, reader: &crate::io::Reader, settings: &Settings, cache: &Path) -> Option<Arc<dyn Loader>> {
@@ -1390,17 +1399,17 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
 mod layout_tests {
     use super::*;
     use app_state::export::Shape;
-    use app_state::layout::{Cell, Placement, ViewRef};
+    use app_state::layout::{Cell, Placement, Share, ViewRef};
 
-    fn placement(id: u32, x: u16, y: u16) -> Placement {
+    fn placement(id: u32, x: u32, y: u16) -> Placement {
         let catalogue = crate::catalogue::build();
         let view = catalogue.views.iter().find(|entry| !entry.map).map(|entry| entry.view.clone()).unwrap_or(ViewRef { kind: "bars".into(), view: "default".into() });
-        catalogue.placement(&view, PlacementId(id), Some(Cell { x, y, w: 4, h: 4 })).expect("a catalogue view places")
+        catalogue.placement(&view, PlacementId(id), Some(Cell { x: Share::new(x, 3), y, w: Share::new(1, 3), h: 4 })).expect("a catalogue view places")
     }
 
     #[test]
     fn a_tall_page_shows_its_first_two_widgets_in_page_order_and_never_more_than_the_shape_holds() {
-        let page = [placement(5, 4, 0), placement(2, 0, 0), placement(9, 0, 4), placement(7, 4, 4)];
+        let page = [placement(5, 1, 0), placement(2, 0, 0), placement(9, 0, 4), placement(7, 1, 4)];
         let ids = |chosen: Vec<Placement>| chosen.into_iter().map(|placement| placement.id.0).collect::<Vec<_>>();
         assert_eq!(ids(chosen_widgets(&page, &[], Shape::Tall)), [2, 5], "the first two in page order, top row left to right");
         assert_eq!(ids(chosen_widgets(&page, &[PlacementId(7), PlacementId(2), PlacementId(9), PlacementId(5)], Shape::Tall)), [2, 5, 9], "9:16 holds three");

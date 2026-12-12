@@ -13,10 +13,10 @@ doctest = false
 playback-clock.workspace = true
 scene-style.workspace = true
 serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [dev-dependencies]
 proptest.workspace = true
-serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [lints]
 workspace = true

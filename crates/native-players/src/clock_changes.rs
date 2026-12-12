@@ -6,11 +6,12 @@ use widget_data::model::{Cell, Valid};
 use widget_data::{Format, TextValue, Value};
 use widget_models::table::{TableBuilder, TableModel, Who};
 
-use crate::clock_log::{CHANGE, CLOCK_CHANGES, DATE, PLAYER, SLOT, TIME};
+use crate::clock_log::{CHANGE, CLOCK_CHANGES, DATE, PLAYER, SLOT, SPEED_UNRECORDED, TIME};
 
 pub const EMPTY: &str = "No Pause & Speed Changes In The Last Seven Days";
+pub const NO_PAUSES: &str = "No Pauses In The Last Seven Days";
 pub const EMPTY_DETAIL: &str = "This table lists the seven game days up to the hour shown. The Campaign Clock counts every pause and speed change since the stretch began.";
-const NOT_STORED: &str = "The table holds no value here";
+const NOT_STORED: &str = "Not recorded";
 
 const READS: &[Read] = &[Read { dataset: &CLOCK_CHANGES, params: &[] }, views::series::HOLDERS];
 
@@ -44,13 +45,13 @@ fn country(labels: &Labels, cell: &Cell, hour: i32) -> Who {
     }
 }
 
-pub fn clock_table(_: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn clock_table(_: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
     let table = &state.table;
     let at = |key: &str| table.column(key).ok_or_else(|| format!("the pause and speed changes hold no {key} column"));
-    let (date_at, time_at, change_at, player_at, slot_at) = (at(DATE.key)?, at(TIME.key)?, at(CHANGE.key)?, at(PLAYER.key)?, at(SLOT.key)?);
+    let (date_at, time_at, change_at, player_at, slot_at) = (at(DATE.key).map_err(views::not_recorded)?, at(TIME.key).map_err(views::not_recorded)?, at(CHANGE.key).map_err(views::not_recorded)?, at(PLAYER.key).map_err(views::not_recorded)?, at(SLOT.key).map_err(views::not_recorded)?);
     let labels = Labels::of(beside);
     let mut t = TableBuilder::new(hour);
     let date = t.date(DATE.key, DATE.label).id();
@@ -74,9 +75,17 @@ pub fn clock_table(_: &Options, state: &State, population: &Population, beside: 
     }
     t.noun("Change", "Changes");
     if table.is_empty() {
-        t.empty(EMPTY, Some(EMPTY_DETAIL));
+        match population.refused.as_ref().map(|why| why.as_str()) {
+            None => t.empty(EMPTY, Some(EMPTY_DETAIL)),
+            Some(why) if why.starts_with(SPEED_UNRECORDED) => t.empty(NO_PAUSES, Some(why)),
+            Some(why) => {
+                let seen = Value::partial(widget_data::Fixed::ZERO, reason(why), widget_data::Bound::AtLeast);
+                let said = widget_data::body::nothing(EMPTY, [&seen]);
+                t.empty(said.label(), said.why())
+            }
+        };
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

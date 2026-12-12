@@ -38,7 +38,7 @@ impl Family for Bars {
 
     fn reduce(model: &BarsModel, layout: &BarsLayout, state: &BarsState, input: &Input<BarTarget>, cx: &Ctx<'_>) -> (BarsState, Vec<Intent>) {
         let (mut list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
-        if matches!(list.focus, Some(BarTarget::Head(_) | BarTarget::Legend(_))) {
+        if matches!(list.focus, Some(BarTarget::Head(_) | BarTarget::Legend(_) | BarTarget::Caption)) {
             list.focus.clone_from(&state.list.focus);
         }
         let mut sort = state.sort;
@@ -80,8 +80,28 @@ impl Family for Bars {
         (BarsState { list, sort, legend_open }, intents)
     }
 
+    fn natural(_: &BarsModel, layout: &BarsLayout, _: &BarsState) -> Option<widget_core::natural::Natural> {
+        Some(layout.natural)
+    }
+
     fn foot(model: &BarsModel, _: &BarsState, _: &Ctx<'_>) -> widget_core::frame::Foot {
         layout::foot(model)
+    }
+
+    fn part_not_recorded(model: &BarsModel) -> Option<std::sync::Arc<str>> {
+        layout::part_not_recorded(model)
+    }
+
+    fn not_recorded(model: &BarsModel) -> Option<std::sync::Arc<str>> {
+        layout::not_recorded(model)
+    }
+
+    fn in_view(model: &BarsModel, _: &BarsState, layout: &BarsLayout) -> Option<widget_core::frame::Foot> {
+        layout::in_view(model, layout).map(|view| layout::foot_in_view(model, view))
+    }
+
+    fn stops(_: &BarsModel, layout: &BarsLayout) -> Vec<(BarTarget, Rect)> {
+        layout.legend_stops.clone()
     }
 
     fn empty(_: &BarsModel, layout: &BarsLayout) -> bool {
@@ -157,8 +177,17 @@ fn drill_of<'m>(model: &'m BarsModel, part: &str) -> Option<&'m widget_core::dri
 }
 
 pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {
+    if let BarTarget::Legend(id) = target {
+        return l.legend.as_ref().filter(|_| widget_core::legend_toggle::is_more(id)).and_then(|(rect, entries)| widget_core::paint::more_tip(entries, *rect));
+    }
     if let BarTarget::Head(which) = target {
         return l.heads.iter().find(|h| h.head == Some(*which) && !h.whole).map(|h| Tooltip::new(h.name.clone(), None, Vec::new(), h.rect));
+    }
+    if *target == BarTarget::Caption {
+        let spec = &model.spec.0;
+        let (rect, _) = l.caption.zip(l.caption_text.as_ref().filter(|c| c.cut))?;
+        let title = spec.caption.as_ref().map(|c| name_of(c).drawn).unwrap_or_default();
+        return Some(Tooltip::new(title, Some(model.hour), Vec::new(), rect).note(spec.caption_right.as_deref().map(str::to_owned)));
     }
     let t = &model.rows;
     let c = &l.cols;
@@ -184,11 +213,9 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         .map(|(about, row)| {
             let row = match &about {
                 facts::About::Part(k) => {
-                    let art = model.spec.0.part_art.iter().find(|(key, _)| key == k).map(|(_, art)| art.clone());
-                    let row = row.art(art);
                     match facts.part_paint(k) {
                         Some(paint) => row.swatch(paint),
-                        None => row,
+                        None => row.art(model.spec.0.part_art.iter().find(|(key, _)| key == k).map(|(_, art)| art.clone())),
                     }
                 }
                 _ => row,

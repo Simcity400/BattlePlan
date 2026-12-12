@@ -1,3 +1,4 @@
+use widget_core::Resolve;
 use std::sync::Arc;
 
 use scene_marks::{BandEdges, BandStyle, Color, Key, Node, Point, Rect, RectStyle, Role as NodeRole, ShapedText, Stamp, Tween};
@@ -11,6 +12,7 @@ use widget_core::paint::{LegendEntry, legend_at, legend_places, legend_rows_at};
 use widget_core::{Art, Domain, Out, Projection};
 
 use crate::axis::value_axis;
+use crate::paints::Paints;
 use crate::facts::{centre, name_of, said_at};
 use crate::layout::{ChartLayout, ChartState, ChartTarget, HoverPlace, Stamps, axis_key, shift_for, window_of};
 use crate::model::{AxisRule, Form, Role, Scale, TimeChartModel};
@@ -64,7 +66,7 @@ impl PanelsPlace {
     }
 }
 
-pub fn layers_of(model: &TimeChartModel, totals: &[RowKey], count: usize, cx: &Ctx<'_>) -> Vec<(Layer, Vec<String>)> {
+pub fn layers_of(model: &TimeChartModel, paints: &Paints, totals: &[RowKey], count: usize, cx: &Ctx<'_>) -> Vec<(Layer, Vec<String>)> {
     let mut named: Vec<(String, Paint)> = Vec::new();
     for total in totals {
         for part in model.parts_of(total) {
@@ -74,20 +76,12 @@ pub fn layers_of(model: &TimeChartModel, totals: &[RowKey], count: usize, cx: &C
             }
         }
     }
-    let many = named.len() > count + 1;
-    let mut out: Vec<(Layer, Vec<String>)> = Vec::new();
-    for (i, (name, paint)) in named.into_iter().enumerate() {
-        if many && i >= count {
-            if out.len() == count {
-                let paint = Paint::Role(cx.styles.time_chart.other_part_mark);
-                out.push((Layer { name: OTHER.to_owned(), paint, colour: paint.resolve(cx.tokens) }, Vec::new()));
-            }
-            out[count].1.push(name);
-        } else {
-            out.push((Layer { name: name.clone(), paint, colour: paint.resolve(cx.tokens) }, vec![name]));
-        }
-    }
-    out
+    let other = Paint::Role(cx.styles.time_chart.other_part_mark);
+    paints
+        .layers(named.into_iter().map(|(name, paint)| (name.clone(), paint, name)).collect(), count, other)
+        .into_iter()
+        .map(|(name, paint, names)| (Layer { name, paint, colour: paint.resolve(cx.tokens) }, names))
+        .collect()
 }
 
 pub fn layer_of(layers: &[(Layer, Vec<String>)], name: &str) -> Option<usize> {
@@ -112,7 +106,8 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
     let st = &cx.styles.time_chart;
     let spec = model.spec();
     let totals: Vec<RowKey> = model.keys().filter(|k| model.role(k) != Role::Part && model.role(k) != Role::Tail).cloned().collect();
-    let layers = layers_of(model, &totals, usize::try_from(st.part_count).unwrap_or(usize::MAX), cx);
+    let paints = Paints::of(model, cx.tokens);
+    let layers = layers_of(model, &paints, &totals, usize::try_from(st.part_count).unwrap_or(usize::MAX), cx);
     let entries: Vec<LegendEntry> = layers.iter().map(|(l, _)| LegendEntry::new(l.name.clone(), l.colour).toggles(Arc::from(l.name.as_str()), &spec.hidden)).collect();
     let placed = spec.placed.shown(widget_core::paint::wide(body, cx));
     let side_w = cx.styles.legend.side_width.min(body.width());
@@ -262,6 +257,8 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         plot,
         small: true,
         form: Form::Lines,
+        stacked: crate::layout::Plot::ONLY,
+        under: None,
         origin: model.origin(),
         hour: model.hour(),
         covered: model.covered(),
@@ -308,8 +305,10 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         months: None,
         playback,
         parts: (usize::try_from(st.part_count).unwrap_or(usize::MAX), st.other_part_mark),
+        paints,
         panels: Some(place),
         value_slot: (Vec::new(), 0.0),
+        readout: None,
         stamps,
     }
 }

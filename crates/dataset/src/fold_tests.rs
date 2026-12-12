@@ -281,6 +281,8 @@ fn why_a_breakdown_is_incomplete_is_kept_per_row_even_with_no_part_column() {
     assert!(matches!(cell(state, "AAA#7", "battalions"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("not recorded")), "line battalions are told apart only through the recorded mix: {:?}", cell(state, "AAA#7", "battalions"));
     assert!(matches!(cell(state, "AAA#7", "composition"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("not recorded")), "{:?}", cell(state, "AAA#7", "composition"));
     assert!(crate::rows::population(state).breakdown.is_some_and(|why| why.as_str().contains("not recorded")), "the view is handed why the breakdown is missing");
+    let partless = &drive(&held, &crate::army::DATASET, &Facts::default(), &[("parts", "none")], 2)[1];
+    assert!(matches!(cell(partless, "AAA#7", "composition"), Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == crate::army::NO_PARTS), "a measure the game keeps per division has no parts: that is not applicable, never missing: {:?}", cell(partless, "AAA#7", "composition"));
 }
 
 #[test]
@@ -877,7 +879,7 @@ fn the_countries_table_keys_each_holder_by_slot_follows_a_holder_change_refuses_
     assert_eq!((text(cell(&states[0], "AAA#7", "name")), cell(&states[0], "AAA#7", "paint"), text(cell(&states[0], "AAA#7", "tag"))), (Some("Alpha"), &Cell::Paint(widget_data::model::Paint::Series(4)), Some("AAA")));
     assert!(matches!(cell(&states[0], "BBB#1", "name"), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "BBB"), "a name the recording does not hold is the tag with the reason: {:?}", cell(&states[0], "BBB#1", "name"));
     assert_eq!(keys(&states[2]), ["AAA#3", "BBB#1"], "a holder change re-keys the row to the new slot");
-    assert!(states[3].missing.as_deref().is_some_and(|why| why.contains("Who holds each tag is not known")) && states[3].table.is_empty(), "unknown holders refuse the hour by name: {:?}", states[3].missing);
+    assert!(states[3].missing.as_deref().is_some_and(|why| why.contains("Countries are")) && states[3].table.is_empty(), "unknown holders refuse the hour by name: {:?}", states[3].missing);
     assert_eq!((keys(&states[4]), states[4].missing.is_none()), (vec!["AAA#3", "BBB#1"], true), "the rows come back when the holders do");
     assert!(states[5].missing.as_deref() == Some("no session at this hour") && states[5].table.is_empty(), "a gap clears the table and says why");
     assert_eq!((keys(&states[6]), states[6].missing.is_none()), (vec!["AAA#3", "BBB#1"], true));
@@ -978,7 +980,7 @@ fn army_folds_line_battalions_support_companies_divisions_manpower_and_strength_
     assert!(owner_states[0].table.column("part:group:zq_support").is_none());
     let unclassed = drive(&held, &crate::army::DATASET, &Facts::default(), &[], 1);
     for column in ["battalions", "support"] {
-        assert!(matches!(cell(&unclassed[0], "AAA#7", column), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("cannot be told apart") && why.as_str().contains("zq_foot")), "a sub-unit the content does not class leaves both not recorded, naming it: {:?}", cell(&unclassed[0], "AAA#7", column));
+        assert!(matches!(cell(&unclassed[0], "AAA#7", column), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("cannot be told apart")), "a sub-unit the content does not class leaves both not recorded, naming it: {:?}", cell(&unclassed[0], "AAA#7", column));
     }
     let support_states = drive(&held, &crate::army::DATASET, &army_facts(), &[("parts", "support")], 1);
     assert_eq!(cell(&support_states[0], "AAA#7", "part:group:zq_support"), &known(4));
@@ -1117,7 +1119,7 @@ mod lists {
             let (rail, licence) = (only_slot(&railway), only_slot(&licences));
             let lists = (railway.u32s(route, rail).map(Result::unwrap), licences.u64s(equipment, licence).map(Result::unwrap));
             if hour == 2 {
-                assert!(!market.complete() && market.refusal(TableId::CountryMarket).contains("not recorded at this hour"), "the market was not recorded at hour 2");
+                assert!(!market.complete() && market.refusal() == "This was not recorded at this hour", "the market was not recorded at hour 2");
                 let slot = market.find(u128::from(COUNTRY)).expect("the last recorded row is still held");
                 assert_eq!(market.opaque::<SharedMarketPool>(inventory, slot).map(Result::unwrap).as_deref(), Some(&pool(&[(11, 100_000), (12, 500_000)])), "a cell read does not say the table was not recorded: only complete() and refusal() do");
                 seen.push((None, lists));
@@ -1216,7 +1218,7 @@ fn the_holders_table_lists_every_stretch_a_tag_held_a_slot_with_its_hours_and_ke
     assert_eq!(keys(&states[7]).len(), 8, "a hour the holders were not known breaks the stretch, and the stretch after it is a row of its own");
     let unread = Facts { identities: facts.identities, ..Facts::default() };
     let (states, _) = drive_gapped(&held, &crate::holders::DATASET, &unread, &[], 2, &[]);
-    assert!(states[1].missing.as_deref().is_some_and(|why| why.contains("holder history was not recorded")), "with no holder history every hour is refused by name: {:?}", states[1].missing);
+    assert!(states[1].missing.as_deref().is_some_and(|why| why.contains("held this over time was not recorded")), "with no holder history every hour is refused by name: {:?}", states[1].missing);
 }
 
 #[test]

@@ -152,7 +152,7 @@ pub(super) fn present(
     output: egui::FullOutput,
     pixels: [u32; 2],
 ) -> io::Result<crate::renderer_host::Painted> {
-    let clear = <Viewer as eframe::App>::clear_color(viewer, &ctx.style_of(egui::Theme::Dark).visuals);
+    let clear = viewer.clear_color(&ctx.style_of(egui::Theme::Dark).visuals);
     let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
     let mut textures = output.textures_delta;
     surface

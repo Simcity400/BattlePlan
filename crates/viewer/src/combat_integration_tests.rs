@@ -272,6 +272,7 @@ fn combat_inline_air_and_close_tooltips_use_the_runtime_resources() {
             1,
             Selection::Naval(7),
             [0.0; 2],
+            None,
             false,
             &mut None,
             [640.0, 480.0],

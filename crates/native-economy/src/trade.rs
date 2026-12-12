@@ -24,7 +24,7 @@ pub const TRADE_UNREAD: &str = "Trade for this pair was not read at this hour";
 
 const OUT_OF_RANGE: &str = "The recorded trade amount is out of range";
 const OUTPUT_OUT_OF_RANGE: &str = "The importer's civilian factory output is out of range";
-const NO_MODIFIERS: &str = "CountryProductionModifiers holds no row for the importer at this hour, so its civilian factory output is not known";
+const NO_MODIFIERS: &str = "The importer's civilian factory output was not recorded at this hour";
 const ONE: i64 = 100_000;
 
 pub static TRADE: Descriptor = Descriptor {
@@ -49,7 +49,7 @@ pub static TRADE: Descriptor = Descriptor {
 
 pub static TRADE_TOTALS: Descriptor = Descriptor {
     name: "economy.trade-totals",
-    version: 1,
+    version: 2,
     title: "Trade paid in IC over time",
     shape: Shape::Table,
     key: "from>to for every directed trade pair the branch has held: the exporter's and the importer's canonical slots",
@@ -110,7 +110,7 @@ pub struct CivilianSpeed {
 
 impl CivilianSpeed {
     pub fn read(definitions: &Definitions) -> Result<Self, String> {
-        let define = |name: &str| definitions.define_fixed5("NProduction", name).map_err(|why| format!("NProduction.{name} could not be read from the recording's content: {why}"));
+        let define = |name: &str| definitions.define_fixed5("NProduction", name).map_err(|_| "The game's factory speed could not be read from the recording's game content".to_owned());
         Ok(Self { unpowered: define("BASE_FACTORY_SPEED")?, powered: define("POWERED_FACTORY_SPEED")? })
     }
 
@@ -142,12 +142,12 @@ pub(crate) fn civilian_output(speed: &Result<CivilianSpeed, Arc<str>>, mods_in: 
     let power = mods_in.number(power_col, slot).ok_or_else(|| Arc::from(format!("The {who}'s power share was not recorded at this hour")))?;
     let trees = match mods_in.opaque::<Vec<ProductionModifierTree>>(trees_col, slot) {
         Some(Ok(trees)) => trees,
-        Some(Err(why)) => return Err(Arc::from(format!("The {who}'s production modifiers could not be read: {why}"))),
+        Some(Err(_)) => return Err(Arc::from(format!("The {who}'s civilian factory output is not known"))),
         None => return Err(Arc::from(format!("The {who}'s production modifiers were not recorded at this hour"))),
     };
     let tree = trees.iter().find(|tree| tree.key == OUT_OF_POWER_IMPACT_FACTOR).ok_or_else(|| Arc::from(format!("The {who}'s power impact modifier was not recorded")))?;
     if !tree.failure.is_empty() {
-        return Err(Arc::from(format!("The {who}'s power impact modifier was not read: {}", String::from_utf8_lossy(&tree.failure))));
+        return Err(Arc::from(format!("The {who}'s civilian factory output is not known")));
     }
     let impact = tree.nodes.first().map_or(0, |node| node.value);
     speed.output(power, impact).ok_or_else(|| Arc::from(format!("The {who}'s civilian factory output is out of range")))
@@ -342,7 +342,7 @@ impl Trade {
             self.outputs.clear();
             self.raw_outputs.clear();
             self.raw_outputs_loaded = false;
-            self.outputs_refused = Some(Arc::from(mods_in.refusal(TableId::CountryProductionModifiers)));
+            self.outputs_refused = Some(Arc::from(mods_in.refusal()));
             return had_outputs || self.outputs_refused != earlier_refused;
         }
         if !links_in.complete() {
@@ -351,7 +351,7 @@ impl Trade {
             self.outputs.clear();
             self.raw_outputs.clear();
             self.raw_outputs_loaded = false;
-            self.outputs_refused = Some(Arc::from(links_in.refusal(TableId::CountryLinks)));
+            self.outputs_refused = Some(Arc::from(links_in.refusal()));
             return had_outputs || self.outputs_refused != earlier_refused;
         }
         let mut raw_changed = !was_read || self.outputs_refused.is_some();
@@ -415,7 +415,7 @@ impl Fold for Trade {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!flows_in.complete()).then(|| format!("Trade flows are not known at this hour: {}", flows_in.refusal(TableId::TradeFlows))));
+            .or_else(|| (!flows_in.complete()).then(|| flows_in.refused("Trade flows are")));
         if let Some(why) = why {
             self.refuse(why);
             return;
@@ -453,7 +453,7 @@ impl Fold for Trade {
         let next_parts: Vec<PartCol> = dealt
             .iter()
             .map(|&id| {
-                let res = resolved.get(&id).cloned().unwrap_or_else(|| unresolved_resource(id, &self.defs.missing_reason(id)));
+                let res = resolved.get(&id).cloned().unwrap_or_else(|| unresolved_resource(id, self.defs.missing_reason()));
                 PartCol { id, key: res.column_key(PART), ic_key: res.column_key(IC_PART), label: res.column_label(), paint: res.paint() }
             })
             .collect();

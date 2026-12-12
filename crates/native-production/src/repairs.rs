@@ -24,7 +24,7 @@ const COLUMNS: [ColumnSpec; 12] = tree::categorised(REPAIRED);
 
 pub static REPAIRS: Descriptor = Descriptor {
     name: "production.repairs",
-    version: 1,
+    version: 3,
     title: "Dockyard repairs",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the equipment type (TAG#slot/type) and the design under it (TAG#slot/type/design), with \"Unattributed\" for repair the recording did not split by design",
@@ -32,7 +32,7 @@ pub static REPAIRS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The sums run from the branch's first hour, across loads. A country is listed from the first hour its total repair rate is recorded in the branch. An hour whose total rate is not recorded, whose row is missing, whose DockyardRepairRates is not complete or that the recording does not cover (a gap, or hours missed at a load) is not counted, and from then on the country's repairs are partial with that reason and an \"Unrecorded hours\" part; repair the recording did not split by design is counted as unattributed and the designs are partial. A sum of hourly twenty-fourths that is not a whole number of hundred-thousandths of an IC is carried to the nearest millionth",
+    missing: "The sums run from the branch's first hour, across loads. A country is listed from the first hour its total repair rate is recorded in the branch. An hour whose total rate is not recorded, whose row is missing, whose DockyardRepairRates is not complete or that the recording does not cover (a gap, or hours missed at a load) is not counted, and from then on the country's repairs are partial with that reason and an \"Unrecorded Hours\" part; repair the recording did not split by design is counted as unattributed and the designs are partial. A sum of hourly twenty-fourths that is not a whole number of hundred-thousandths of an IC is carried to the nearest millionth",
 };
 
 const RATE_FIELDS: [&str; 2] = ["rate", "split_known"];
@@ -161,7 +161,7 @@ impl Repairs {
     fn count(&mut self, at: &Hour<'_>) -> BTreeSet<u32> {
         let rates = at.input(RATES);
         if !rates.complete() {
-            let why = rates.refusal(TableId::DockyardRepairRates);
+            let why = rates.refusal();
             return gap_all(&mut self.held, &why);
         }
         let mut dirty = BTreeSet::new();
@@ -273,7 +273,7 @@ impl Repairs {
         let whole = match &gap {
             Some(why) if tree.is_empty() => Whole { value: not_recorded(why), composition: Some(why.clone()) },
             Some(why) => {
-                tree.add(&[Part::named(2, "~unrecorded", "Unrecorded hours", None)], &not_recorded(why));
+                tree.add(&[Part::named(2, "~unrecorded", "Unrecorded Hours", None)], &not_recorded(why));
                 tree::whole_of(&tree, NOTHING)
             }
             None => tree::whole_of(&tree, NOTHING),

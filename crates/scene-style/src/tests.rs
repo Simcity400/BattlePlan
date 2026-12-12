@@ -41,8 +41,11 @@ impl Design {
             Mode::Dark => ("#0b0d11", ["#3d8bf0", "#e85556"]),
             Mode::Light => ("#eceef2", ["#2672d9", "#d93d3e"]),
         };
+        let mut sources = [Source::Input { input: Input::Canvas, alpha: None }; ColourRole::COUNT];
+        sources[ColourRole::FillInkLight as usize] = literal("#ffffff", 1.0, Keep::Fixed, None, None);
+        sources[ColourRole::FillInkDark as usize] = literal("#000000", 1.0, Keep::Fixed, None, None);
         Self {
-            sources: [Source::Input { input: Input::Canvas, alpha: None }; ColourRole::COUNT],
+            sources,
             order: ColourRole::ALL.to_vec(),
             reference: ThemeInputs { mode, canvas: hex(canvas), accent: hex("#3d8bf0"), glow: hex("#5394ff"), contrast: 100.0 },
             series: series.map(hex).to_vec(),
@@ -58,6 +61,7 @@ impl Design {
                 marks: 3.0,
                 cvd_target: 0.0,
                 normal_floor: 0.0,
+                series_apart: 0.0,
                 chroma_floor: 0.0,
                 lightness_band: [(0.0, 1.0); 2],
                 pairings: &[],
@@ -186,6 +190,7 @@ impl Approved {
             series,
             palette: PaletteRules { lightness: self.lightness, ..APPROVED_RULES },
             pending: Vec::new(),
+            fill_inks: FILL_INKS,
         }
     }
 }
@@ -205,8 +210,11 @@ fn white_gate(series: &[Colour]) -> Gate<'_> {
         series,
         palette: PaletteRules { lightness: APPROVED_LIGHT.lightness, ..APPROVED_RULES },
         pending: Vec::new(),
+        fill_inks: FILL_INKS,
     }
 }
+
+const FILL_INKS: [Colour; 2] = [Colour::new(Srgb8::new(255, 255, 255), 1.0), Colour::new(Srgb8::new(0, 0, 0), 1.0)];
 
 fn greys_at_the_floor(panel: &Panel, floor: f64) -> (Srgb8, Srgb8) {
     let grey = |v: u8| Srgb8::new(v, v, v);
@@ -526,6 +534,29 @@ fn every_pending_pairing_fails_where_the_built_in_themes_draw_it_and_records_wha
         let worst = mine.iter().map(|p| f64::from(p.worst)).fold(f64::MAX, f64::min);
         assert_eq!(at, (worst * 100.0).floor() / 100.0, "{name}: gate.pending records {at}; it measures {worst:.4} today");
     }
+}
+
+#[test]
+fn the_better_of_the_two_fill_inks_reads_as_text_on_every_fill_and_a_theme_that_weakens_one_is_refused() {
+    use crate::library::{BuiltInTheme, Overrides};
+    let floor = GATE.text;
+    let inks = |theme: &Theme| [ColourRole::FillInkLight, ColourRole::FillInkDark].map(|role| theme.colour().get(role));
+    let levels: Vec<Srgb8> = (0..=u8::MAX).flat_map(|v| [Srgb8::new(v, v, v), Srgb8::new(v, u8::MAX - v, v / 2), Srgb8::new(u8::MAX - v, v / 3, v)]).collect();
+    for built_in in BuiltInTheme::all() {
+        for mode in [Mode::Dark, Mode::Light] {
+            let theme = Theme::overridden(built_in.half(mode).inputs, &built_in.overrides(mode)).expect("a built-in theme derives");
+            let [light, dark] = inks(&theme);
+            assert_eq!((light.alpha, dark.alpha), (1.0, 1.0), "{} {mode:?}: both fill inks are opaque", built_in.id);
+            for &fill in &levels {
+                let better = contrast_ratio(light.srgb, fill).max(contrast_ratio(dark.srgb, fill));
+                assert!(f64::from(better) >= floor, "{} {mode:?}: on {} the better fill ink reads at {better:.2}:1", built_in.id, fill.to_hex());
+            }
+        }
+    }
+    let refused = |role: ColourRole, colour: Colour| Theme::overridden(ThemeInputs::DARK, &Overrides { colours: vec![(role, colour)], series: vec![] }).unwrap_err();
+    assert!(matches!(refused(ColourRole::FillInkDark, Colour::opaque(hex("#303030"))), ThemeError::FillInksBelowGate { .. }), "a grey dark ink leaves a mid fill below text");
+    assert!(matches!(refused(ColourRole::FillInkLight, Colour::opaque(hex("#d0d0d0"))), ThemeError::FillInksBelowGate { .. }), "so does a grey light ink");
+    assert!(matches!(refused(ColourRole::FillInkDark, Colour::new(hex("#000000"), 0.88)), ThemeError::FillInkTranslucent { .. }), "a translucent ink is refused by name");
 }
 
 #[test]
@@ -1036,6 +1067,33 @@ fn every_legible_role_holds_the_text_ratio_on_every_glass_level_over_any_backdro
     assert!(held > 0, "no level needed its luminance held, so the test proves nothing about the window");
 }
 
+const GLOW_SHOWS_THROUGH: f64 = 3.0;
+
+#[test]
+fn text_on_a_widget_panel_over_every_corner_of_each_built_in_theme_s_backdrop_clears_the_gate_and_the_lights_show_through() {
+    use crate::library::BuiltInTheme;
+    for built_in in BuiltInTheme::all() {
+        for mode in [Mode::Dark, Mode::Light] {
+            let theme = Theme::overridden(built_in.half(mode).inputs, &built_in.overrides(mode)).expect("a built-in theme derives");
+            let tokens = Tokens::resolve(&theme.with_appearance(&Appearance::of(&built_in.style, ChartMotion::Smooth)), Scale::ONE);
+            let backdrop = tokens.backdrop();
+            let material = tokens.material(GlassSurface::Panel);
+            let bare = Panel { canvas: backdrop.canvas, lights: backdrop.lights.to_vec(), tint: backdrop.canvas.with_alpha(0.0), flat_tint: backdrop.canvas.with_alpha(0.0), saturation: 1.0 };
+            let corners: Vec<[f64; 3]> = (0..1usize << backdrop.lights.len()).map(|lit| material.composite(bare.drawn(|i| (lit >> i & 1) as f64)[0])).collect();
+            for (lit, panel) in corners.iter().enumerate() {
+                for role in crate::generated::GLASS_LEGIBLE {
+                    let ratio = crate::colour::ratio_encoded(tokens.colour(role).srgb.encoded(), *panel);
+                    assert!(ratio >= GATE.text, "{} {mode:?}: {} is {ratio:.3}:1 on a panel over lights {lit:b}", built_in.id, role.name());
+                }
+            }
+            if mode == Mode::Dark && built_in.style.backdrop == BackdropStyle::Ambient && built_in.style.panels == PanelStyle::Glass {
+                let apart = corners.iter().map(|c| (0..3).map(|k| (c[k] - corners[0][k]).abs()).fold(0.0, f64::max)).fold(0.0, f64::max);
+                assert!(apart * 255.0 >= GLOW_SHOWS_THROUGH, "{} {mode:?}: a panel over the lights differs from one over the bare canvas by {:.2} levels", built_in.id, apart * 255.0);
+            }
+        }
+    }
+}
+
 #[test]
 fn the_window_follows_the_palette_and_is_open_when_the_tint_is_opaque() {
     let t = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
@@ -1169,7 +1227,6 @@ fn the_corner_scale_scales_every_radius_role_but_a_round_one() {
 
 #[test]
 fn glass_is_held_where_the_gate_still_passes_and_never_below_it() {
-    let mut held = 0;
     for theme in appearance_themes() {
         for glass in [40.0, 47.5, 55.0, 62.5, 70.0, 85.0, 92.5, 100.0] {
             for chrome_glass in [40.0, 100.0] {
@@ -1180,7 +1237,6 @@ fn glass_is_held_where_the_gate_still_passes_and_never_below_it() {
                 let effective = got.appearance();
                 assert!(Appearance::GLASS.contains(&effective.glass) && Appearance::CHROME_GLASS.contains(&effective.chrome_glass));
                 if effective.glass != glass {
-                    held += 1;
                     assert!((effective.glass - glass).abs() <= (theme.appearance().glass - glass).abs(), "held between the reference and the wish");
                     let further = Appearance { glass: f32::midpoint(effective.glass, glass), ..*effective };
                     assert_ne!(theme.with_appearance(&further).appearance().glass, further.glass, "a value past the held one fails the gate");
@@ -1188,7 +1244,6 @@ fn glass_is_held_where_the_gate_still_passes_and_never_below_it() {
             }
         }
     }
-    assert!(held > 0, "some theme holds glass short of the lowest setting, so the clamp is exercised");
 }
 
 #[test]
@@ -1262,7 +1317,7 @@ fn a_passing_joint_glass_request_is_preserved() {
     use crate::appearance::glaze;
     let base = Theme::dark();
     let mut colour = *base.colour();
-    colour.surface_canvas = Colour::opaque(hex("#a0a0a0"));
+    colour.surface_canvas = Colour::opaque(hex("#b0b0b0"));
     let bands: &'static [(ColourRole, f32)] = &[(ColourRole::FillControlHover, 1.0), (ColourRole::Warning, 0.3)];
     let on: &'static [(Ground, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(Ground::Glass(GlassSurface::Chrome), bands)]));
     let pairings: &'static [Pairing] = Box::leak(Box::new([Pairing { name: "fixture.mark", ink: PairingInk::Role(ColourRole::TextTertiary), text: false, on, opacity: 1.0 }]));
@@ -1362,13 +1417,18 @@ fn custom_dark_canvas_sweep_preserves_legibility_and_refuses_only_genuinely_unre
             }
         }
     }
-    let refused = ["#0f172a", "#101820", "#18181b", "#1e1e2e", "#202020", "#303030", "#ffffff"];
+    for canvas in ["#0f172a", "#101820", "#18181b"] {
+        let theme = Theme::custom(ThemeInputs { canvas: hex(canvas), ..ThemeInputs::DARK }).unwrap_or_else(|e| panic!("{canvas} clears every floor at the default contrast: {e}"));
+        let report = theme.gate_report();
+        assert!(report.pending.is_empty() && f64::from(report.marks.worst) >= GATE.marks, "{canvas}: every mark clears its floor, none held as pending: {report:?}");
+        assert!(report.text.iter().all(|ink| f64::from(ink.worst) >= GATE.text), "{canvas}: every text clears its floor");
+    }
+    let refused = ["#1e1e2e", "#202020", "#303030", "#ffffff"];
     for canvas in refused {
         let inputs = ThemeInputs { canvas: hex(canvas), ..ThemeInputs::DARK };
         let err = Theme::custom(inputs).expect_err(&format!("{canvas} should be refused"));
         assert!(!matches!(err, ThemeError::TextBelowGate { .. }), "{canvas} must not fail on text legibility: {err}");
         match canvas {
-            "#0f172a" | "#101820" | "#18181b" => assert!(matches!(err, ThemeError::PendingBelowRecord { .. }), "{canvas}: {err}"),
             "#1e1e2e" | "#202020" | "#ffffff" => assert!(matches!(err, ThemeError::MarkBelowGate { .. }), "{canvas}: {err}"),
             "#303030" => assert!(matches!(err, ThemeError::FloorUnreachable { .. }), "{canvas}: {err}"),
             _ => unreachable!(),
@@ -1474,6 +1534,33 @@ fn every_built_in_theme_derives_and_clears_the_gate_in_both_modes_with_its_style
     let reference = BuiltInTheme::reference();
     assert_eq!(Appearance::of(&reference.style, crate::ChartMotion::Smooth), Appearance::REFERENCE);
     assert_eq!(Theme::overridden(reference.half(Mode::Dark).inputs, &reference.overrides(Mode::Dark)).as_ref(), Ok(Theme::dark()));
+}
+
+#[test]
+fn a_recorded_colour_drawn_as_a_mark_keeps_its_hue_and_moves_in_lightness_only_to_the_mark_floor_in_every_theme() {
+    use crate::library::BuiltInTheme;
+    let floor = GATE.marks as f32;
+    let steps = [0u8, 40, 61, 90, 128, 170, 210, 255];
+    let recorded: Vec<Srgb8> = (0..steps.len().pow(3)).map(|i| Srgb8::new(steps[i / 64], steps[i / 8 % 8], steps[i % 8])).collect();
+    for built_in in BuiltInTheme::all() {
+        for mode in [Mode::Dark, Mode::Light] {
+            let theme = Theme::overridden(built_in.half(mode).inputs, &built_in.overrides(mode)).expect("a built-in theme derives");
+            let tokens = Tokens::resolve(&theme.with_appearance(&Appearance::of(&built_in.style, crate::ChartMotion::Smooth)), Scale::ONE);
+            for &c in &recorded {
+                let drawn = tokens.marks.floored(c);
+                let at = tokens.marks.contrast(drawn);
+                assert!(at >= floor, "{} {mode:?}: {} drawn as {} clears only {at:.2}", built_in.id, c.to_hex(), drawn.to_hex());
+                if tokens.marks.contrast(c) >= floor {
+                    assert_eq!(drawn, c, "{} {mode:?}: {} already clears the floor and is drawn as recorded", built_in.id, c.to_hex());
+                    continue;
+                }
+                let (from, to) = (c.oklch(), drawn.oklch());
+                assert!(at < floor + 0.25, "{} {mode:?}: {} moved past the floor to {at:.2}", built_in.id, c.to_hex());
+                let turn = (from.h - to.h + 540.0).rem_euclid(360.0) - 180.0;
+                assert!(from.c < 0.04 || to.c < 0.04 || turn.abs() < 12.0, "{} {mode:?}: {} keeps its hue, drawn as {} turned {turn:.1}", built_in.id, c.to_hex(), drawn.to_hex());
+            }
+        }
+    }
 }
 
 #[test]

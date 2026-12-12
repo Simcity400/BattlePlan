@@ -275,9 +275,9 @@ fn split_by_holder(countries: &Labels, run: &Run, through: i32) -> Vec<(String, 
         .collect()
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
     if !matches!(slice.window.base, Base::History { .. }) {
-        return Err(NOT_HISTORY.to_owned());
+        return Err(views::not_recorded(NOT_HISTORY));
     }
     let countries = Labels::of(beside);
     let selected = options.countries(COUNTRIES.name);
@@ -285,12 +285,12 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         None
     } else {
         match beside.of(HOLDERS.dataset) {
-            None => return Err(NO_HOLDERS.to_owned()),
-            Some(Side::Without(why)) => return Err(why.to_string()),
-            Some(Side::Read(state)) if state.missing.is_some() => return Err(state.missing.as_deref().unwrap_or(UNREASONED).to_owned()),
+            None => return Err(views::not_recorded(NO_HOLDERS)),
+            Some(Side::Without(why)) => return Err(views::not_recorded(why)),
+            Some(Side::Read(state)) if state.missing.is_some() => return Err(views::not_recorded(state.missing.as_deref().unwrap_or(UNREASONED).to_owned())),
             Some(Side::Read(_)) => {}
         }
-        let tenancy = countries.tenancy().ok_or(NO_HOLDERS)?;
+        let tenancy = countries.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
         Some(selected.iter().flat_map(|tag| tenancy.countries(tag).iter().copied()).collect())
     };
 
@@ -473,10 +473,10 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         }
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let first = slice.window.first;
     let target = hour.min(slice.through).max(first);
     let base = model.hour;
@@ -493,7 +493,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
         });
     if quiet {
         let delta = TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() };
-        return model.apply(&delta).map_err(|e| e.to_string());
+        return model.apply(&delta).map_err(views::not_built);
     }
     *model = project(options, slice, beside, target)?;
     Ok(())

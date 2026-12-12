@@ -136,9 +136,11 @@ pub enum AppEvent {
     MapBorrowed(bool),
     Visible(bool),
     Width(u32),
+    Room([u32; 2]),
     #[serde(skip)]
     TimelineSpan(Option<playback_clock::Extent>),
     Tick(f64),
+    RetryArt,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -157,6 +159,7 @@ pub enum AppEffect {
     Export(ExportEffect),
     Update(UpdateEffect),
     Input(InputEffect),
+    RetryArt,
     Exit,
 }
 
@@ -164,7 +167,7 @@ impl AppEvent {
     pub fn while_leaving(&self) -> bool {
         use crate::machine::Event;
         match self {
-            AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::RecordingKey(_) | AppEvent::GameKeys(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::TimelineSpan(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
+            AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::RecordingKey(_) | AppEvent::GameKeys(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::Room(_) | AppEvent::TimelineSpan(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
             AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) => true,
             AppEvent::Campaign(_, event) => event.reply().is_some(),
             AppEvent::Header(_, event) => event.reply().is_some(),
@@ -204,8 +207,10 @@ impl AppEvent {
             AppEvent::Details(_) | AppEvent::MapBorrowed(_) => "details",
             AppEvent::Visible(_) => "visibility",
             AppEvent::Width(_) => "width",
+            AppEvent::Room(_) => "window",
             AppEvent::TimelineSpan(_) => "timeline-span",
             AppEvent::Tick(_) => "tick",
+            AppEvent::RetryArt => "art",
         }
     }
 }
@@ -246,6 +251,7 @@ pub struct App {
     keys_from: crate::keys::Overrides,
     details: Details,
     width: u32,
+    room: [u32; 2],
     timeline_span: Option<playback_clock::Extent>,
     headers: BTreeMap<Role, (Option<RecordingId>, Header)>,
     map: Map,
@@ -327,7 +333,8 @@ impl App {
             game_keys: crate::keys::GameKeys::default(),
             keys_from: crate::keys::Overrides::new(),
             details: Details::default(),
-            width: crate::layout::BREAKPOINTS[0].0,
+            width: 1280,
+            room: [0, 0],
             timeline_span: None,
             headers: BTreeMap::new(),
             map: Map::default(),
@@ -701,11 +708,28 @@ impl App {
     }
 
     pub fn arrangement(&self) -> crate::layout::Arrangement {
-        crate::layout::arranged(self.pages.placements(), self.width, self.grid)
+        self.arranged(self.pages.placements())
     }
 
-    pub fn narrow(&self) -> bool {
-        crate::layout::narrow(self.width)
+    pub fn arranged(&self, placements: &[crate::layout::Placement]) -> crate::layout::Arrangement {
+        match self.pages.edit(self.pages.shown()) {
+            crate::pages::Edit::Editing { .. } => crate::layout::drawn(placements, self.width, self.grid),
+            crate::pages::Edit::Viewing => crate::layout::arranged(placements, self.width, self.grid, |placement| self.pages.catalogue().least_rows(&placement.view)),
+        }
+    }
+
+    pub fn room(&self) -> [u32; 2] {
+        self.room
+    }
+
+    pub fn interface_scale(&self) -> u16 {
+        crate::settings::fitted_scale(self.settings.value().map.interface_scale, self.room)
+    }
+
+    fn interface_step(&self, larger: bool) -> Option<u16> {
+        let applied = self.interface_scale();
+        let mut steps = crate::settings::INTERFACE_SCALES.into_iter().filter(|step| crate::settings::interface_fits(*step, self.room));
+        if larger { steps.find(|step| *step > applied) } else { steps.rfind(|step| *step < applied) }
     }
 
     pub fn unsaved(&self) -> Unsaved {
@@ -1187,7 +1211,6 @@ impl App {
             }
             AppEvent::Details(event) => self.detailed(event),
             AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::CommitAll) => Outcome::Ignored(Ignored::NotNow),
-            AppEvent::Pages(PagesEvent::Edit | PagesEvent::Move(..) | PagesEvent::Resize(..)) if self.narrow() => Outcome::refuse(crate::layout::WIDEN_TO_EDIT),
             AppEvent::Pages(event) => {
                 let restores = matches!(event, PagesEvent::Edit | PagesEvent::Picker | PagesEvent::Add(_) | PagesEvent::AddPreset(_) | PagesEvent::AddRooted { .. });
                 let page = self.pages.shown().clone();
@@ -1378,6 +1401,13 @@ impl App {
                 self.width = width;
                 Outcome::none()
             }
+            AppEvent::Room(room) => {
+                if self.room == room {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.room = room;
+                Outcome::none()
+            }
             AppEvent::TimelineSpan(span) => {
                 if self.timeline_span == span {
                     return Outcome::Ignored(Ignored::Unchanged);
@@ -1385,6 +1415,7 @@ impl App {
                 self.timeline_span = span;
                 Outcome::none()
             }
+            AppEvent::RetryArt => Outcome::Applied(vec![AppEffect::RetryArt]),
             AppEvent::Visible(true) => Outcome::Ignored(Ignored::Unchanged),
             AppEvent::Visible(false) => match (self.playback.step(PlaybackEvent::Pause).map(|never| match never {}), self.release_grab()) {
                 (paused, released) if released.is_empty() => paused,
@@ -1657,6 +1688,11 @@ impl App {
             }
             Action::Sidebar => next.sidebar.shown = !next.sidebar.shown,
             Action::Diagnostics => next.map.diagnostics = !next.map.diagnostics,
+            Action::InterfaceLarger | Action::InterfaceSmaller => match self.interface_step(shortcut == Action::InterfaceLarger) {
+                Some(step) => next.map.interface_scale = step,
+                None => return Vec::new(),
+            },
+            Action::InterfaceReset => next.map.interface_scale = 100,
             _ => return Vec::new(),
         }
         self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings).collect()

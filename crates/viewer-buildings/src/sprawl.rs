@@ -45,13 +45,18 @@ pub const SPRAWL_TILE: f32 = 64.0;
 
 pub type DistanceField = Vec<u16>;
 
-pub fn distance_to_edge(urban: &[bool], width: usize, height: usize, cap: u16) -> DistanceField {
+pub fn distance_to_edge(
+    urban: &viewer_gpu::province_map::BitMask,
+    width: usize,
+    height: usize,
+    cap: u16,
+) -> DistanceField {
     let mut distance = vec![0u16; urban.len()];
     let mut frontier = Vec::new();
     for y in 0..height {
         for x in 0..width {
             let index = y * width + x;
-            if !urban[index] {
+            if !urban.get(index).unwrap_or(false) {
                 continue;
             }
             let edge = (-1i64..=1).any(|dy| {
@@ -64,7 +69,7 @@ pub fn distance_to_edge(urban: &[bool], width: usize, height: usize, cap: u16) -
                     if nx < 0 || ny < 0 || nx >= width as i64 || ny >= height as i64 {
                         return true;
                     }
-                    !urban[ny as usize * width + nx as usize]
+                    !urban.get(ny as usize * width + nx as usize).unwrap_or(false)
                 })
             });
             if edge {
@@ -91,7 +96,7 @@ pub fn distance_to_edge(urban: &[bool], width: usize, height: usize, cap: u16) -
                         continue;
                     }
                     let neighbour = ny as usize * width + nx as usize;
-                    if urban[neighbour] && distance[neighbour] == 0 {
+                    if urban.get(neighbour).unwrap_or(false) && distance[neighbour] == 0 {
                         distance[neighbour] = step;
                         next.push(neighbour);
                     }
@@ -101,7 +106,7 @@ pub fn distance_to_edge(urban: &[bool], width: usize, height: usize, cap: u16) -
         frontier = next;
     }
     for (index, value) in distance.iter_mut().enumerate() {
-        if urban[index] && *value == 0 {
+        if urban.get(index).unwrap_or(false) && *value == 0 {
             *value = cap;
         }
     }
@@ -165,7 +170,7 @@ pub struct SprawlPlan {
 pub fn generate(
     cities: &Cities,
     style: &IndexedImage,
-    urban: &[bool],
+    urban: &viewer_gpu::province_map::BitMask,
     heights: &HeightField<'_>,
     provinces: &[u32],
     rivers: &IndexedImage,
@@ -192,7 +197,7 @@ pub fn generate(
     let step_z = sample_stride(cities.pixel_step_y);
     let index = |x: usize, z: usize| (height - 1 - z) * width + x;
     let eligible = |x: usize, z: usize| {
-        if !urban[index(x, z)] {
+        if !urban.get(index(x, z)).unwrap_or(false) {
             return false;
         }
         if step_x < x
@@ -211,7 +216,7 @@ pub fn generate(
         true
     };
     let mut plan = SprawlPlan {
-        urban_pixels: urban.iter().filter(|flag| **flag).count(),
+        urban_pixels: urban.count_ones(),
         bounds: province_boxes(&ProvinceMap {
             width: style.width,
             height: style.height,
@@ -1866,14 +1871,18 @@ mod tests {
         }
     }
 
-    fn mask(rows: &[&str]) -> (Vec<bool>, usize, usize) {
+    fn mask(rows: &[&str]) -> (viewer_gpu::province_map::BitMask, usize, usize) {
         let width = rows[0].len();
         let mut urban = Vec::new();
         for row in rows {
             assert_eq!(row.len(), width);
             urban.extend(row.bytes().map(|byte| byte == b'#'));
         }
-        (urban, width, rows.len())
+        (
+            viewer_gpu::province_map::BitMask::from_bools(&urban),
+            width,
+            rows.len(),
+        )
     }
 
     #[test]
@@ -2029,7 +2038,7 @@ city_group = {
         let error = generate(
             &cities,
             &indexed(&["##", "##"], 1),
-            &[false; 16],
+            &viewer_gpu::province_map::BitMask::from_bools(&[false; 16]),
             &heights,
             &[1; 16],
             &indexed(&["##", "##"], 254),

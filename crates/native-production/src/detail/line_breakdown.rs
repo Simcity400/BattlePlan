@@ -201,7 +201,7 @@ impl LineBreakdownFold {
 
     fn read_line_mods(&self, mods: &In<'_>, handle: u64) -> Result<LineModifiersInput, String> {
         if !mods.complete() {
-            return Err(mods.refusal(TableId::ProductionLineModifiers));
+            return Err(mods.refusal());
         }
         let Some(slot) = mods.find(u128::from(handle)) else {
             return Err(LINE_MODS_ABSENT.to_owned());
@@ -231,7 +231,7 @@ impl LineBreakdownFold {
 
     fn read_country_mods(&self, cmods: &In<'_>, raw_country: u32) -> Result<CountryModifiersInput, String> {
         if !cmods.complete() {
-            return Err(cmods.refusal(TableId::CountryProductionModifiers));
+            return Err(cmods.refusal());
         }
         let Some(slot) = cmods.find(u128::from(raw_country)) else {
             return Err(COUNTRY_MODS_ABSENT.to_owned());
@@ -376,10 +376,10 @@ impl Fold for LineBreakdownFold {
             let why = why.to_owned();
             return self.refuse(&why);
         }
-        for (input, table) in [(LINKS, TableId::CountryLinks), (PROD_LINES, TableId::ProductionLines)] {
+        for input in [LINKS, PROD_LINES] {
             let read = at.input(input);
             if !read.complete() {
-                let why = read.refusal(table);
+                let why = read.refusal();
                 return self.refuse(&why);
             }
         }
@@ -446,7 +446,7 @@ pub fn read_line_breakdown_inputs(state: &State, subject: &str, hour: i32) -> Re
     };
     let table = &state.table;
     let (Some(c_name), Some(c_mio), Some(c_payload)) = (table.column(NAME.key), table.column(MIO.key), table.column(PAYLOAD.key)) else {
-        return Err("The production-line-breakdown table lacks expected columns".to_owned());
+        return Err("This production line's breakdown was not read".to_owned());
     };
     let line_key = RowKey::new(format!("L/{subject}"));
     let Some(l_idx) = table.position(&line_key) else {

@@ -1,0 +1,450 @@
+use scene_marks::{Color, Part, Pill, PlacedGlyph, ShapedText, TextMeasure, holds_unrecorded, parts};
+
+use widget_data::art::{ArtAtlas, NoArt};
+use scene_style::{ColourRole, FamilyStyles, RadiusRole, SpaceRole, StrokeRole, Tokens, TypeFamily, TypeRole, TypeStyle};
+
+#[derive(Clone, Copy)]
+pub struct Ctx<'a> {
+    pub tokens: &'a Tokens,
+    pub styles: &'a FamilyStyles,
+    pub text: Measure<'a>,
+    pub art: &'a dyn ArtAtlas,
+    pub revision: u64,
+    pub withheld: &'a [&'a str],
+    pub collected: &'a [std::sync::Arc<str>],
+    pub family: Option<TypeFamily>,
+}
+
+pub const COLLECTED: char = '\u{1f}';
+
+pub fn collected_key(into: &str, option: &str, key: &str) -> String {
+    format!("{into}{COLLECTED}{option}{COLLECTED}{key}")
+}
+
+pub fn word_ends(text: &str) -> Vec<usize> {
+    let lettered = |end: usize| text[..end].split(|c: char| c.is_whitespace() || c == '-').any(|w| w.chars().find(|c| c.is_alphanumeric()).is_some_and(char::is_alphabetic));
+    ends(text).into_iter().filter(|&end| lettered(end)).collect()
+}
+
+pub fn first_end(text: &str) -> Option<usize> {
+    ends(text).first().copied()
+}
+
+fn ends(text: &str) -> Vec<usize> {
+    let kept = |end: usize| text[..end].trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':' | '.' | '\u{2026}' | '\u{b7}' | '-' | '\u{2013}' | '\u{2014}' | '/' | '&' | '+' | '(')).len();
+    let mut ends: Vec<usize> = text.char_indices().filter(|&(_, c)| c.is_whitespace() || c == '-').map(|(i, _)| kept(i)).filter(|&end| end > 0).collect();
+    ends.dedup();
+    ends
+}
+
+impl<'a> Ctx<'a> {
+    pub fn new(tokens: &'a Tokens, styles: &'a FamilyStyles, text: &'a dyn TextMeasure, revision: u64) -> Self {
+        Self { tokens, styles, text: Measure::new(text, tokens), art: &NoArt, revision, withheld: &[], collected: &[], family: None }
+    }
+
+    pub fn in_family(self, family: TypeFamily) -> Self {
+        Self { family: Some(family), ..self }
+    }
+
+    pub fn with_art(self, art: &'a dyn ArtAtlas) -> Self {
+        Self { art, ..self }
+    }
+
+    pub fn withholding(self, withheld: &'a [&'a str]) -> Self {
+        Self { withheld, ..self }
+    }
+
+    pub fn offers(&self, detail: &str) -> bool {
+        !self.withheld.contains(&detail)
+    }
+
+    pub fn collecting(self, collected: &'a [std::sync::Arc<str>]) -> Self {
+        Self { collected, ..self }
+    }
+
+    pub fn collects(&self, into: &str, option: &str, key: &str) -> bool {
+        let wanted = collected_key(into, option, key);
+        self.collected.iter().any(|held| **held == *wanted)
+    }
+
+    pub fn ink(&self, role: ColourRole) -> Color {
+        colour(self.tokens, role)
+    }
+
+    pub fn ty(&self, role: TypeRole) -> TypeStyle {
+        let style = self.tokens.type_scale.get(role);
+        match self.family {
+            Some(family) => style.in_family(family),
+            None => style,
+        }
+    }
+
+    pub fn shape(&self, text: &str, role: TypeRole, max_width: Option<f32>) -> ShapedText {
+        self.text.shape(text, &self.ty(role), max_width)
+    }
+
+    pub fn fit_label(&self, text: &str, role: TypeRole, max_width: f32) -> ShapedText {
+        let style = self.ty(role);
+        if text.is_empty() || max_width <= 0.0 {
+            return self.text.shape("", &style, Some(0.0));
+        }
+        self.text.shape(text, &style, Some(max_width))
+    }
+
+    pub fn fit_entire(&self, text: &str, role: TypeRole, max_width: f32) -> Option<ShapedText> {
+        let shaped = self.text.shape(text, &self.ty(role), None);
+        (!text.is_empty() && shaped.width <= max_width).then_some(shaped)
+    }
+
+    pub fn fit_words(&self, text: &str, role: TypeRole, max_width: f32) -> Option<ShapedText> {
+        let style = self.ty(role);
+        let whole = |s: &str| Some(self.text.shape(s, &style, None)).filter(|t| !s.is_empty() && t.width <= max_width);
+        if let Some(t) = whole(text) {
+            return Some(t);
+        }
+        let ends = word_ends(text);
+        let fits = ends.partition_point(|&end| self.text.width(&format!("{}\u{2026}", &text[..end]), &style) <= max_width);
+        let cut = |end: usize| whole(&format!("{}\u{2026}", &text[..end]));
+        fits.checked_sub(1).and_then(|n| cut(ends[n])).or_else(|| first_end(text).filter(|&end| ends.first().is_none_or(|&e| end < e)).and_then(cut))
+    }
+
+    pub fn shows_a_word(&self, name: &str, role: TypeRole, room: f32) -> bool {
+        name.is_empty() || self.fit_words(name, role, room).is_some()
+    }
+
+    pub fn flag_set<'t>(&self, flagged: impl IntoIterator<Item = (&'t str, f32)>, role: TypeRole) -> FlagSet {
+        FlagSet::all(flagged.into_iter().all(|(name, room)| self.shows_a_word(name, role, room)))
+    }
+
+    pub fn fit_beside(&self, text: &str, role: TypeRole, max_width: f32, flag: bool, set: FlagSet) -> Option<ShapedText> {
+        match (flag, set) {
+            (true, FlagSet::Bare) => None,
+            _ => self.fit_words(text, role, max_width),
+        }
+    }
+
+    pub fn fit_name(&self, text: &str, role: TypeRole, max_width: f32, flag: bool, set: FlagSet) -> ShapedText {
+        self.fit_beside(text, role, max_width, flag, set).unwrap_or_else(|| self.text.shape("", &self.ty(role), Some(0.0)))
+    }
+
+    pub fn fit_whole(&self, text: &str, role: TypeRole, max_width: f32) -> ShapedText {
+        self.fit_words(text, role, max_width).unwrap_or_else(|| self.text.shape("", &self.ty(role), Some(0.0)))
+    }
+
+    pub fn wrap_clamped(&self, text: &str, role: TypeRole, max_width: f32, max_lines: usize) -> Vec<ShapedText> {
+        if text.is_empty() || max_width <= 0.0 || max_lines == 0 {
+            return Vec::new();
+        }
+        if max_lines == 1 {
+            return self.fit_words(&text.split_whitespace().collect::<Vec<_>>().join(" "), role, max_width).into_iter().collect();
+        }
+        let paragraphs: Vec<&str> = text.lines().filter(|p| !p.trim().is_empty()).collect();
+        if paragraphs.len() > 1 {
+            let mut out = Vec::new();
+            for (k, p) in paragraphs.iter().enumerate() {
+                let left = max_lines - out.len();
+                if left == 0 {
+                    break;
+                }
+                let more = if left == 1 { paragraphs[k..].join(" ") } else { (*p).to_owned() };
+                out.extend(self.wrap_clamped(&more, role, max_width, left));
+                if left == 1 {
+                    break;
+                }
+            }
+            return out;
+        }
+        let style = self.ty(role);
+        let mut lines = Vec::new();
+        let mut current = String::new();
+        let mut iter = text.split_whitespace();
+        while let Some(word) = iter.next() {
+            if lines.len() + 1 == max_lines {
+                if !current.is_empty() {
+                    current.push(' ');
+                }
+                current.push_str(word);
+                for rest in iter {
+                    current.push(' ');
+                    current.push_str(rest);
+                }
+                break;
+            }
+            if current.is_empty() {
+                current.push_str(word);
+            } else {
+                let mut candidate = String::with_capacity(current.len() + 1 + word.len());
+                candidate.push_str(&current);
+                candidate.push(' ');
+                candidate.push_str(word);
+                if self.text.width(&candidate, &style) > max_width {
+                    lines.extend(self.fit_words(&current, role, max_width));
+                    current.clear();
+                    current.push_str(word);
+                    if lines.len() + 1 == max_lines {
+                        for rest in iter {
+                            current.push(' ');
+                            current.push_str(rest);
+                        }
+                        break;
+                    }
+                } else {
+                    current = candidate;
+                }
+            }
+        }
+        if !current.is_empty() {
+            lines.extend(self.fit_words(&current, role, max_width));
+        }
+        lines
+    }
+
+    pub fn space(&self, role: SpaceRole) -> f32 {
+        spacing(self.tokens, role)
+    }
+
+    pub fn radius(&self, role: RadiusRole) -> f32 {
+        rounding(self.tokens, role)
+    }
+
+    pub fn stroke(&self, role: StrokeRole) -> f32 {
+        self.tokens.stroke.get(role)
+    }
+
+    pub fn hairline(&self) -> f32 {
+        self.stroke(StrokeRole::Hairline)
+    }
+
+    fn wrap_lines(&self, text: &str, role: TypeRole, width: f32, most: usize) -> Vec<String> {
+        let style = self.ty(role);
+        if most <= 1 || self.text.width(text, &style) <= width {
+            return Vec::new();
+        }
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let (mut lines, mut line, mut at) = (Vec::new(), String::new(), 0);
+        while at < words.len() && lines.len() + 1 < most {
+            let longer = if line.is_empty() { words[at].to_owned() } else { format!("{line} {}", words[at]) };
+            if !line.is_empty() && self.text.width(&longer, &style) > width {
+                lines.push(std::mem::take(&mut line));
+            } else {
+                line = longer;
+                at += 1;
+            }
+        }
+        let rest = std::iter::once(line.as_str()).chain(words[at..].iter().copied()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+        lines.push(rest);
+        lines.retain(|l| !l.is_empty());
+        lines
+    }
+
+    pub fn wrap_within(&self, text: &str, role: TypeRole, width: f32, most: usize) -> Vec<ShapedText> {
+        let out: Vec<ShapedText> = self.wrap_lines(text, role, width, most).iter().filter_map(|l| self.fit_words(l, role, width)).collect();
+        if out.len() <= 1 { Vec::new() } else { out }
+    }
+
+    pub fn wrap_beside(&self, text: &str, role: TypeRole, width: f32, most: usize, flag: bool, set: FlagSet) -> Vec<ShapedText> {
+        if flag && set == FlagSet::Bare {
+            return Vec::new();
+        }
+        self.wrap_within(text, role, width, most)
+    }
+
+    pub fn wrap(&self, text: &str, role: TypeRole, max_width: f32) -> Vec<ShapedText> {
+        let style = self.ty(role);
+        let mut lines = Vec::new();
+        let mut line = String::new();
+        for word in text.split_whitespace() {
+            let candidate = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+            if !line.is_empty() && self.text.width(&candidate, &style) > max_width {
+                lines.push(self.text.shape(&line, &style, Some(max_width)));
+                line = word.to_owned();
+            } else {
+                line = candidate;
+            }
+        }
+        if !line.is_empty() {
+            lines.push(self.text.shape(&line, &style, Some(max_width)));
+        }
+        lines
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PillLook {
+    pub ink: Color,
+    pub plate: Color,
+    pub pad: f32,
+    pub radius: f32,
+}
+
+impl PillLook {
+    pub fn of(tokens: &Tokens) -> Self {
+        Self {
+            ink: colour(tokens, ColourRole::Missing),
+            plate: colour(tokens, ColourRole::MissingFill),
+            pad: spacing(tokens, SpaceRole::Xs),
+            radius: rounding(tokens, RadiusRole::Chip),
+        }
+    }
+}
+
+fn colour(tokens: &Tokens, role: ColourRole) -> Color {
+    tokens.colour(role).into()
+}
+
+fn spacing(tokens: &Tokens, role: SpaceRole) -> f32 {
+    tokens.space.get(role)
+}
+
+fn rounding(tokens: &Tokens, role: RadiusRole) -> f32 {
+    tokens.radius.get(role)
+}
+
+#[derive(Clone, Copy)]
+pub struct Measure<'a> {
+    inner: &'a dyn TextMeasure,
+    pub look: PillLook,
+}
+
+impl<'a> Measure<'a> {
+    pub fn new(inner: &'a dyn TextMeasure, tokens: &Tokens) -> Self {
+        Self { inner, look: PillLook::of(tokens) }
+    }
+
+    pub fn with_look(inner: &'a dyn TextMeasure, look: PillLook) -> Self {
+        Self { inner, look }
+    }
+
+    pub fn restyled(self, tokens: &Tokens) -> Self {
+        Self { look: PillLook::of(tokens), ..self }
+    }
+
+    pub fn shape(&self, text: &str, style: &TypeStyle, max_width: Option<f32>) -> ShapedText {
+        if !holds_unrecorded(text) {
+            return self.inner.shape(text, style, max_width);
+        }
+        let whole = self.lay(text, style);
+        let Some(max) = max_width.filter(|&max| whole.width > max) else { return whole };
+        let ends = scene_marks::cuts(text);
+        let fits = ends.partition_point(|&end| self.width(&format!("{}\u{2026}", &text[..end]), style) <= max);
+        match fits.checked_sub(1) {
+            Some(n) => ShapedText { truncated: true, ..self.lay(&format!("{}\u{2026}", &text[..ends[n]]), style) },
+            None => ShapedText { ascent: whole.ascent, descent: whole.descent, truncated: true, ..ShapedText::default() },
+        }
+    }
+
+    pub fn width(&self, text: &str, style: &TypeStyle) -> f32 {
+        if !holds_unrecorded(text) {
+            return self.inner.width(text, style);
+        }
+        parts(text)
+            .into_iter()
+            .map(|part| match part {
+                Part::Text(plain) => self.inner.width(plain, style),
+                Part::Unrecorded(kind) => self.inner.width(kind.word(), style) + self.look.pad + self.look.pad,
+            })
+            .sum()
+    }
+
+    fn lay(&self, text: &str, style: &TypeStyle) -> ShapedText {
+        let mut out = ShapedText::default();
+        let mut pen = 0.0f32;
+        for part in parts(text) {
+            let (shaped, pad) = match part {
+                Part::Text(plain) => (self.inner.shape(plain, style, None), 0.0),
+                Part::Unrecorded(kind) => (self.inner.shape(kind.word(), style, None), self.look.pad),
+            };
+            out.ascent = out.ascent.max(shaped.ascent);
+            out.descent = out.descent.max(shaped.descent);
+            let first = out.glyphs.len();
+            let dx = (pen + pad).round() as i32;
+            out.glyphs.extend(shaped.glyphs.iter().map(|g| PlacedGlyph { x: g.x + dx, ..*g }));
+            if let (true, Some(lead)) = (pad > 0.0, out.glyphs.get(first).map(|g| pen - g.x as f32)) {
+                out.pills.push(Pill {
+                    first: first as u32,
+                    end: out.glyphs.len() as u32,
+                    lead,
+                    width: shaped.width + pad + pad,
+                    radius: self.look.radius,
+                    ink: self.look.ink,
+                    plate: self.look.plate,
+                });
+            }
+            pen += shaped.width + pad + pad;
+        }
+        let round = f32::midpoint(out.ascent + out.descent, 0.0);
+        for pill in &mut out.pills {
+            pill.radius = pill.radius.min(round);
+        }
+        out.width = pen;
+        out
+    }
+}
+
+pub struct Pilled(pub std::sync::Arc<dyn TextMeasure + Send + Sync>, pub PillLook);
+
+impl TextMeasure for Pilled {
+    fn shape(&self, text: &str, style: &TypeStyle, max_width: Option<f32>) -> ShapedText {
+        Measure { inner: &*self.0, look: self.1 }.shape(text, style, max_width)
+    }
+
+    fn width(&self, text: &str, style: &TypeStyle) -> f32 {
+        Measure { inner: &*self.0, look: self.1 }.width(text, style)
+    }
+}
+
+impl TextMeasure for Measure<'_> {
+    fn shape(&self, text: &str, style: &TypeStyle, max_width: Option<f32>) -> ShapedText {
+        Measure::shape(self, text, style, max_width)
+    }
+
+    fn width(&self, text: &str, style: &TypeStyle) -> f32 {
+        Measure::width(self, text, style)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FlagSet {
+    #[default]
+    Named,
+    Bare,
+}
+
+impl FlagSet {
+    pub fn all(whole: bool) -> Self {
+        if whole { FlagSet::Named } else { FlagSet::Bare }
+    }
+
+    pub fn named(self) -> bool {
+        self == FlagSet::Named
+    }
+}
+
+pub fn baseline(top: f32, height: f32, text: &ShapedText) -> f32 {
+    (f32::midpoint(top, top + height) + f32::midpoint(text.ascent, -text.descent)).round()
+}
+
+pub fn shifted(mut text: ShapedText, dx: f32) -> ShapedText {
+    let d = dx.round() as i32;
+    for g in &mut text.glyphs {
+        g.x += d;
+    }
+    text
+}
+
+pub fn mix(a: Color, b: Color, t: f32) -> Color {
+    let ch = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    Color::rgba(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()), ch(a.a(), b.a()))
+}
+
+pub fn over(top: Color, under: Color) -> Color {
+    mix(Color::rgba(under.r(), under.g(), under.b(), u8::MAX), Color::rgba(top.r(), top.g(), top.b(), u8::MAX), f32::from(top.a()) / f32::from(u8::MAX))
+}
+
+pub fn readable_on(fill: Color, light: Color, dark: Color) -> Color {
+    let srgb = |c: Color| scene_style::Srgb8 { r: c.r(), g: c.g(), b: c.b() };
+    let f = srgb(fill);
+    let seen = |ink: Color| scene_style::contrast_ratio(srgb(over(ink, fill)), f);
+    let on_light = seen(light);
+    if on_light >= scene_style::text_floor() || on_light >= seen(dark) { light } else { dark }
+}

@@ -112,7 +112,36 @@ fn battle_counts_carry_across_a_load() {
     let missed = loaded_leaders(true);
     let career = dataset_fixtures::states(&missed, Registration::Chain(&crate::leader_career::DATASET), &crate::leader_career::LEADER_CAREER.instance(crate::leader_career::LEADER_CAREER.defaults()));
     let fought = cell(&career[&19], &one, "fought").value().cloned().unwrap();
-    assert!(matches!(&fought, Value::Partial { value, bound: widget_data::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == crate::leaders::MISSED_AT_LOAD), "hours missed at the load make the carried count a lower bound: {fought:?}");
+    let day = widget_data::date::format_day;
+    let missed_words = format!("An hour on {} was not recorded, so anything in it is not counted. An hour on {} was read only in part, so anything in it may not be counted", day(9), day(10));
+    assert!(matches!(&fought, Value::Partial { value, bound: widget_data::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == missed_words), "hours missed at the load make the carried count a lower bound naming them: {fought:?}");
+}
+
+#[test]
+fn battle_counts_handed_the_parents_reading_of_the_load_hour_count_it() {
+    let recording = dataset::testing::recording_runs(&[(0, 10), (9, 11)], |synthetic, run, ordinal| {
+        let fought = ordinal + u32::from(run == 0);
+        write_leaders(synthetic, 30 + ordinal, LeaderBattleTotalRow { leader: handle(1), fought, won: fought / 2, lost: fought / 5 });
+    });
+    let facts = Facts { names: Arc::new(names()), ..Facts::default() };
+    let campaign = Campaign { facts, recording, stretches: vec![(0, 0, 9), (1, 9, 19)], span: Span::new(0, 19).unwrap(), witnessed: BTreeMap::new() };
+    let one = handle(1).to_string();
+    for (registration, instance) in [
+        (Registration::Chain(&crate::leader_career::DATASET), crate::leader_career::LEADER_CAREER.instance(crate::leader_career::LEADER_CAREER.defaults())),
+        (Registration::Chain(&crate::leader_choices::DATASET), crate::leader_choices::LEADER_CHOICES.instance(crate::leader_choices::LEADER_CHOICES.defaults())),
+    ] {
+        let fought = |handed: i32| {
+            let state = dataset_fixtures::across_a_load(&campaign, registration, &instance, (0, 0), (1, 9, 19), handed).state.expect("a table");
+            cell(&state, &one, "fought").value().cloned()
+        };
+        assert_eq!(fought(9), Some(Value::known(Fixed::integer(20))), "handed the parent's reading of the hour of the load, the branch counts every battle an unbroken run would");
+        let load_hour = format!("Anything in the hour of the load on {}, or done while the game was paused there, was not recorded", widget_data::date::format_day(9));
+        assert_eq!(
+            fought(8),
+            Some(Value::partial(Fixed::integer(19), dataset::rows::reason(&load_hour), widget_data::Bound::AtLeast)),
+            "handed the hour before, the run counts again from its second hour and misses the battle the parent counted in the hour of the load, so the count is a lower bound naming that load"
+        );
+    }
 }
 
 fn force(name: &str) -> Instance {
@@ -154,6 +183,7 @@ fn whole(n: i128) -> Option<Fixed> {
 fn leaders_show_each_commander_of_the_force_with_its_traits_and_withhold_those_it_cannot_place() {
     let campaign = leaders_campaign(120);
     let army = dataset_fixtures::states(&campaign, Registration::Chain(&leaders::DATASET), &force("army"));
+    dataset_fixtures::read_again_at_a_load(&campaign, Registration::Chain(&leaders::DATASET), &force("army"), (0, 0), 40, 65);
     let (one, two) = (handle(1).to_string(), handle(2).to_string());
     let at = &army[&30];
     assert_eq!(known(cell(at, &one, "name")).as_deref(), Some("Varo Quill"), "the commander is named by its character's recorded name key");
@@ -190,7 +220,7 @@ fn leaders_show_each_commander_of_the_force_with_its_traits_and_withhold_those_i
 #[test]
 fn a_rank_or_name_the_table_cannot_give_says_why() {
     let names = names();
-    assert!(matches!(leaders::rank(&names, ARMY, 7), TextValue::NotRecorded(why) if why.as_str() == "Rank category 7 is not one this table names"));
+    assert!(matches!(leaders::rank(&names, ARMY, 7), TextValue::NotRecorded(why) if why.as_str() == "This rank is not one the game names"));
     assert!(matches!(leaders::rank(&names, NAVY, 0), TextValue::NotRecorded(_)), "a navy commander is never a field marshal");
     let person = |name: &'static [u8], token: &'static [u8]| leaders::person(&names, Some(leaders::Person { name, token }));
     assert!(matches!(person(b"", b""), TextValue::NotRecorded(why) if why.as_str().contains("character's definition")));
@@ -421,6 +451,11 @@ fn enemy_killed_carries_across_a_load() {
     let missed = dataset_fixtures::states(&loaded_divisions(true), Registration::Chain(&crate::division_choices::DATASET), &choices_instance);
     let killed = cell(&missed[&19], "1", "enemy-killed").value().cloned().unwrap();
     assert!(matches!(&killed, Value::Partial { value, bound: widget_data::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == crate::division_choices::MISSED_AT_LOAD), "hours missed at the load make the carried kills a lower bound: {killed:?}");
+
+    let recording = dataset::testing::recording_runs(&[(0, 10), (9, 11)], |synthetic, _, ordinal| write_divisions(synthetic, 30 + ordinal, Some(i64::from(ordinal + 1) * 100_000), false));
+    let at_the_last_hour = Campaign { facts: decorated_facts(), recording, stretches: vec![(0, 0, 9), (1, 9, 19)], span: Span::new(0, 19).unwrap(), witnessed: BTreeMap::new() };
+    let handed_before = dataset_fixtures::across_a_load(&at_the_last_hour, Registration::Chain(&crate::division_choices::DATASET), &choices_instance, (0, 0), (1, 9, 19), 8).state.expect("a table");
+    assert_eq!(cell(&handed_before, "1", "enemy-killed").value(), Some(&Value::known(Fixed::integer(20))), "a run loaded at its parent's last hour counts that hour's kills from the damage rows it reads there, so handed the hour before it counts every kill an unbroken run would, exactly");
 }
 
 #[test]
@@ -526,4 +561,47 @@ fn decorated_divisions_are_a_function_of_the_recording_and_pinned() {
     let instance = decorated_defaults();
     let campaign = decorated_campaign(120);
     dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
+}
+
+fn decorated_holders() -> Arc<State> {
+    use widget_data::model::{Column, Paint, Table};
+    let mut table = Table::new(dataset::holders::HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let num = |v: i64| Cell::Value(Value::known(Fixed::from(v)));
+    for slot in 0..4u32 {
+        let t = tag(slot);
+        let name = format!("Korrland Province {slot}");
+        table
+            .push(RowKey::new(format!("{t}#{slot}@0")), vec![Cell::Text(TextValue::Known(widget_data::Text::new(name.as_str()).unwrap())), Cell::Paint(Paint::Series(0)), Cell::Art(dataset::art::flag([t.as_str()], t.as_str())), Cell::Text(TextValue::Known(widget_data::Text::new(t.as_str()).unwrap())), num(i64::from(slot)), num(0), Cell::Empty])
+            .unwrap();
+    }
+    Arc::new(State::new(table))
+}
+
+#[test]
+fn a_decorated_divisions_country_is_named_from_the_recorded_holders_at_the_shown_hour_never_by_its_tag() {
+    let choices_instance = crate::division_choices::DIVISION_CHOICES_DESC.instance(crate::division_choices::DIVISION_CHOICES_DESC.defaults());
+    let choices = dataset_fixtures::states(&loaded_divisions(false), Registration::Chain(&crate::division_choices::DATASET), &choices_instance);
+    let decorated = dataset_fixtures::states(&loaded_divisions(false), Registration::Chain(&crate::decorated::DATASET), &decorated_defaults());
+    let view = &crate::decorated_view::TABLE;
+    let named = |sides: &[views::Side]| {
+        let model = program(view)(&view.options(Vec::new()).unwrap(), &decorated[&19], &decorated[&19].population, &views::Beside::new(view.reads, sides), 19).unwrap();
+        let col = model.column("country").unwrap();
+        (0..model.len())
+            .map(|row| match model.rows().cell(row, col) {
+                TableCell::Flags(widget_models::table::FlagList::Listed(items, _)) => items[0].name.clone(),
+                other => panic!("a flag list: {other:?}"),
+            })
+            .collect::<Vec<TextValue>>()
+    };
+    let with = [views::Side::Read(Arc::new(decorated[&19].clone())), views::Side::Read(Arc::new(choices[&19].clone())), views::Side::Read(decorated_holders())];
+    let names = named(&with);
+    assert!(!names.is_empty());
+    for n in &names {
+        let text = n.text().map(|t| t.as_str().to_owned()).unwrap_or_default();
+        assert!(text.starts_with("Korrland Province "), "a division's country is named as the recording names it at the shown hour, never by its tag: {n:?}");
+    }
+    let without = [views::Side::Read(Arc::new(decorated[&19].clone())), views::Side::Read(Arc::new(choices[&19].clone()))];
+    for n in named(&without) {
+        assert!(matches!(n, TextValue::NotRecorded(_)), "with no country names beside it, the country's name is not recorded, never its tag: {n:?}");
+    }
 }

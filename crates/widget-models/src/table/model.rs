@@ -151,6 +151,7 @@ pub struct Look {
     pub partial: Option<Reason>,
     pub sort_by: Option<u16>,
     pub subject: Option<Subject>,
+    pub inapplicable: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -183,12 +184,13 @@ impl Look {
             narrow: Narrow::Keep,
             width: Width::Auto,
             grow: kind.grows(),
-            names: kind == Kind::Who,
+            names: matches!(kind, Kind::Who | Kind::Flags),
             icon: None,
             missing: None,
             partial: None,
             sort_by: None,
             subject: None,
+            inapplicable: None,
         }
     }
 }
@@ -253,6 +255,7 @@ pub struct Pane {
 pub struct Gap {
     pub first: i32,
     pub last: i32,
+    pub kind: widget_data::model::Darkness,
     pub reason: Reason,
 }
 
@@ -274,7 +277,7 @@ pub const FEEDS: &[Feed] = &[Feed::Day, Feed::Cards];
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Empty {
     pub message: Arc<str>,
-    pub detail: Option<Arc<str>>,
+    pub why: Option<Arc<str>>,
     pub unavailable: bool,
 }
 
@@ -300,6 +303,7 @@ pub struct TableSpec {
     pub empty: Option<Empty>,
     pub refused: Option<Arc<str>>,
     pub end_note: Option<Arc<str>>,
+    pub end_why: Option<Arc<str>>,
     pub title: Option<Arc<str>>,
     pub paged: Option<Paged>,
     pub noun: Option<(Arc<str>, Arc<str>)>,
@@ -339,6 +343,7 @@ impl Default for TableSpec {
             empty: None,
             refused: None,
             end_note: None,
+            end_why: None,
             title: None,
             paged: None,
             noun: None,
@@ -475,7 +480,7 @@ pub struct Who {
     pub sub: Option<TextValue>,
 }
 
-pub const NO_NAME: &str = "The recording holds no name for this row.";
+pub const NO_NAME: &str = "This recording does not hold this name";
 
 impl Who {
     pub fn new(name: TextValue) -> Self {
@@ -792,6 +797,54 @@ impl TableCell {
         }
     }
 
+    pub fn applies(&self) -> bool {
+        let applies = |v: &Value| !matches!(v, Value::NotApplicable(_));
+        let says = |t: &TextValue| !matches!(t, TextValue::NotApplicable(_));
+        match self {
+            TableCell::Info(_) | TableCell::Blank => false,
+            TableCell::Figure(f) => applies(&f.value),
+            TableCell::Text(t, _) => says(t),
+            TableCell::Who(w) => says(&w.name),
+            TableCell::Status(s) => says(&s.word),
+            TableCell::Hour(v) | TableCell::Flags(FlagList::Absent(v)) | TableCell::Icons(Icons::Absent(v)) => applies(v),
+            TableCell::Pair(p) => applies(&p.a) || applies(&p.b),
+            TableCell::WinRate(w) => applies(&w.won) || applies(&w.lost),
+            TableCell::Flags(FlagList::Listed(..)) | TableCell::Icons(Icons::Listed(..)) | TableCell::Action(_) | TableCell::Mark(_) => true,
+        }
+    }
+
+    pub fn unrecorded(&self) -> Option<&Reason> {
+        fn unread(v: &Value) -> Option<&Reason> {
+            match v {
+                Value::NotRecorded(reason) => Some(reason),
+                _ => None,
+            }
+        }
+        match self {
+            TableCell::Figure(f) if f.of.as_ref().is_none_or(|of| unread(of).is_some()) && f.tips.is_empty() && f.note.is_none() && f.prefix.is_none() => unread(&f.value),
+            TableCell::Figure(_) => None,
+            TableCell::Text(TextValue::NotRecorded(reason), _) => Some(reason),
+            TableCell::Status(s) => match &s.word {
+                TextValue::NotRecorded(reason) => Some(reason),
+                _ => None,
+            },
+            TableCell::Hour(v) | TableCell::Flags(FlagList::Absent(v)) | TableCell::Icons(Icons::Absent(v)) => unread(v),
+            TableCell::Pair(p) => unread(&p.a).filter(|_| unread(&p.b).is_some()),
+            TableCell::WinRate(w) => unread(&w.won).filter(|_| unread(&w.lost).is_some()),
+            _ => None,
+        }
+    }
+
+    pub fn shown_values(&self) -> impl Iterator<Item = &Value> {
+        let (a, b) = match self {
+            TableCell::Figure(f) => (Some(&f.value), f.of.as_ref()),
+            TableCell::Pair(p) => (Some(&p.a), Some(&p.b)),
+            TableCell::WinRate(w) => (Some(&w.won), Some(&w.lost)),
+            _ => (None, None),
+        };
+        a.into_iter().chain(b)
+    }
+
     pub fn value(&self) -> Option<&Value> {
         match self {
             TableCell::Figure(f) => Some(&f.value),
@@ -1010,6 +1063,37 @@ impl TableModel {
         self.columns().iter().position(|c| &*c.key == key)
     }
 
+    pub fn heading(&self, row: usize) -> bool {
+        self.rows.info(row).branch && (INFO + 1..self.columns().len()).all(|c| matches!(self.look(c).kind, Kind::Who) || self.look(c).kind.decorative() || !self.rows.cell(row, c).applies())
+    }
+
+    fn readings(&self, column: usize) -> impl Iterator<Item = &TableCell> {
+        (0..self.rows.len()).filter(|&row| !self.rows.info(row).total && !self.heading(row)).map(move |row| self.rows.cell(row, column))
+    }
+
+    pub fn idle(&self, column: usize) -> bool {
+        let look = self.look(column);
+        if look.kind == Kind::Mark && look.inapplicable.is_some() {
+            return false;
+        }
+        let mut readings = self.readings(column).peekable();
+        readings.peek().is_some() && readings.all(|cell| !cell.applies())
+    }
+
+    pub fn unheld(&self, column: usize) -> Option<Vec<Reason>> {
+        if let Some(reason) = &self.look(column).missing {
+            return Some(vec![reason.clone()]);
+        }
+        let mut reasons: Vec<Reason> = Vec::new();
+        for cell in self.readings(column) {
+            let reason = cell.unrecorded()?;
+            if !reasons.contains(reason) {
+                reasons.push(reason.clone());
+            }
+        }
+        (!reasons.is_empty()).then_some(reasons)
+    }
+
     pub fn body(&self) -> Option<widget_data::Body> {
         use widget_data::body::{EmptyReason, Refusal};
         let spec = self.spec();
@@ -1025,8 +1109,7 @@ impl TableModel {
         if empty.is_some_and(|e| e.unavailable) {
             return Some(widget_data::Body::NotApplicable { reason: empty.map_or_else(String::new, |e| e.message.to_string()) });
         }
-        let partial = empty.is_some_and(|e| e.detail.is_some()) || !spec.warnings.is_empty();
-        Some(widget_data::Body::Empty { reason: EmptyReason::Nothing { message: empty.map(|e| e.message.to_string()), partial } })
+        Some(widget_data::Body::Empty { reason: EmptyReason::Nothing { message: empty.map(|e| e.message.to_string()), why: empty.and_then(|e| e.why.as_deref()).map(str::to_owned) } })
     }
 }
 
@@ -1214,6 +1297,7 @@ impl Codec for Look {
         w.opt(&self.partial, |w, m| m.encode(w));
         w.opt(&self.sort_by, |w, c| put_u16(w, *c));
         w.opt(&self.subject, |w, s| s.encode(w));
+        opt_str(w, &self.inapplicable);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1247,6 +1331,7 @@ impl Codec for Look {
             partial: r.opt(Reason::decode)?,
             sort_by: r.opt(u16_of)?,
             subject: r.opt(Subject::decode)?,
+            inapplicable: read_opt_str(r)?,
         })
     }
 }
@@ -1293,23 +1378,24 @@ impl Codec for Gap {
     fn encode(&self, w: &mut Writer) {
         put_i32(w, self.first);
         put_i32(w, self.last);
+        self.kind.encode(w);
         self.reason.encode(w);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Gap { first: i32_of(r)?, last: i32_of(r)?, reason: Reason::decode(r)? })
+        Ok(Gap { first: i32_of(r)?, last: i32_of(r)?, kind: widget_data::model::Darkness::decode(r)?, reason: Reason::decode(r)? })
     }
 }
 
 impl Codec for Empty {
     fn encode(&self, w: &mut Writer) {
         w.str(&self.message);
-        opt_str(w, &self.detail);
+        opt_str(w, &self.why);
         w.bool(self.unavailable);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Empty { message: r.str()?, detail: read_opt_str(r)?, unavailable: r.bool()? })
+        Ok(Empty { message: r.str()?, why: read_opt_str(r)?, unavailable: r.bool()? })
     }
 }
 
@@ -1341,6 +1427,7 @@ impl Codec for TableSpec {
         w.opt(&self.empty, |w, e| e.encode(w));
         opt_str(w, &self.refused);
         opt_str(w, &self.end_note);
+        opt_str(w, &self.end_why);
         opt_str(w, &self.title);
         w.opt(&self.paged, |w, p| {
             w.u64(p.newer);
@@ -1382,6 +1469,7 @@ impl Codec for TableSpec {
             empty: r.opt(Empty::decode)?,
             refused: read_opt_str(r)?,
             end_note: read_opt_str(r)?,
+            end_why: read_opt_str(r)?,
             title: read_opt_str(r)?,
             paged: r.opt(|r| Ok(Paged { newer: r.u64()?, older: r.u64()? }))?,
             noun: r.opt(|r| Ok((r.str()?, r.str()?)))?,

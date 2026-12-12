@@ -6,7 +6,7 @@ use widget_core::tooltip::{TipRow, TipValue, exact_of};
 use widget_core::value::Reason;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::RowKey;
-use widget_core::{Fact, Fixed, Format, Formatted, Look, Share, Shown, TextValue, Value};
+use widget_core::{Fact, Fixed, Format, Formatted, Look, Share, Shown, Text, TextValue, Value};
 
 use crate::layout::{Cols, Side, cell, name_of, unrecorded};
 use crate::model::{BarsModel, BarsSpec, Form};
@@ -153,7 +153,7 @@ fn text_at<'a>(t: &'a Table, i: usize, c: Option<usize>) -> Option<&'a TextValue
 }
 
 fn parts_of<'a>(t: &'a Table, cols: &Cols, i: usize) -> Vec<Part<'a>> {
-    let mut parts: Vec<Part<'a>> = cols.parts.iter().map(|&c| Part { key: t.columns()[c].key.clone(), paint: t.columns()[c].paint, count: fact_at(t, i, c), share: None }).collect();
+    let mut parts: Vec<Part<'a>> = cols.parts.iter().map(|&c| Part { key: t.columns()[c].key.clone(), paint: cols.part_paint(t, c), count: fact_at(t, i, c), share: None }).collect();
     if let Some(&first) = cols.other.first() {
         let values: Vec<Value> = cols.other.iter().map(|&c| t.cell(i, c).value().cloned().unwrap_or_else(unrecorded)).collect();
         let sum = Value::sum(values.iter()).unwrap_or_else(|_| Value::NotRecorded(fixed(UNSUMMED)));
@@ -183,7 +183,7 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &BarsSpec, i: usize) -> Fact
     let mut withheld = None;
     let shape = match form {
         Form::Race => {
-            let value = required(cols.value, &INTEGER);
+            let value = required(cols.value, &INTEGER).worded(text_at(t, i, cols.readout).and_then(TextValue::text).map(Text::as_str));
             let target = held(t, i, cols.target);
             let shortfall = target.as_ref().and_then(|n| {
                 let gap = n.value().difference(value.value()).ok()?;
@@ -349,6 +349,7 @@ impl Facts<'_> {
                 if let Some((r, decimals)) = ratio {
                     let value = match r {
                         Ratio::Of(_) => TipValue::Figure(r.text(*decimals)),
+                        Ratio::Bounded(_, why) => TipValue::Partial { figure: r.text(*decimals), reason: why.clone() },
                         Ratio::Undivided => TipValue::NotApplicable(fixed(ratio::UNDIVIDED)),
                         Ratio::Unknown(why) => TipValue::NotRecorded(why.clone()),
                     };

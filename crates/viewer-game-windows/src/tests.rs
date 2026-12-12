@@ -477,6 +477,7 @@ fn batch_bounds_covers_rotated_and_overhanging_quads() {
         exact: None,
         anchor: None,
         present: None,
+        zoom: None,
     });
     batch.quads.push(Quad {
         texture: 0,
@@ -503,6 +504,7 @@ fn batch_bounds_covers_rotated_and_overhanging_quads() {
         }),
         anchor: None,
         present: None,
+        zoom: None,
     });
     let bounds = batch_bounds(&batch).unwrap();
     assert_eq!(bounds, [5, 5, 40, 20]);
@@ -898,6 +900,7 @@ fn plate_batch(effect: Arc<Effect>, width: f32, height: f32) -> Batch {
         shade: 0.0,
         anchor: None,
         present: None,
+        zoom: None,
         exact: Some(Exact {
             native: Some(Arc::new(native)),
             corners: [[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]],

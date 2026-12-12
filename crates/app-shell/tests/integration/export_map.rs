@@ -1,0 +1,103 @@
+use std::path::PathBuf;
+use crate::common;
+
+use std::sync::Arc;
+
+use app_shell::map::{Folders, Host, MapView, NO_MAP_OPEN};
+use app_state::map::{Camera, Kept, Showing};
+use app_state::session::RecordingId;
+use replay::campaign::recorded::Recorded;
+use video_export::readiness::{Failed, Missing, Readiness};
+use video_export::schedule::frame_plan::{
+    Absence, EffectiveTimeMode, HourWindow, MotionIntent, ParticipantAbsence, ParticipantSample, ParticipantState, PlacementKey, PlannedFrame, PlannedParticipant, TrackId, ViewWindowPolicy, VirtualTime,
+};
+use video_export::schedule::{FrameKind, ScheduledFrame};
+use video_export::{FrameKey, FrameKeyKind, Work};
+use viewer::embed::{self, Area, Shot, View};
+
+const MAP: PlacementKey = PlacementKey(1);
+const POLLS: u32 = 40;
+
+struct Folder(PathBuf);
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn participant(recorded: &Recorded, branch: u64, hour: i32, next: Option<i32>, fraction: f64) -> PlannedParticipant {
+    let line = recorded.reader().line(branch, &recording::Choices::default()).unwrap();
+    let sample = ParticipantSample {
+        sample: playback_clock::Sample { branch: line.id.0, position: f64::from(hour) + fraction, playing: true, hours_per_second: 1.0, generation: 1 },
+        source_hour: hour,
+        requested_fraction: fraction,
+        requested_fraction_bits: fraction.to_bits(),
+        pose_fraction: fraction,
+        window: HourWindow { first: hour, last: hour },
+        next_pose_hour: next,
+        generation: 1,
+        stretch_index: Some(0),
+        motion: MotionIntent { playing: true, reset_continuity: true, hours_per_second: 1.0, reduced_motion: false },
+        crossed_gap: None,
+    };
+    PlannedParticipant { placement: MAP, track: TrackId(1), revision: recorded.reader().revision(), line: line.id, policy: ViewWindowPolicy::Moment, effective_mode: EffectiveTimeMode::Follow, state: ParticipantState::Ready(sample) }
+}
+
+fn frame(index: u64, hour: i32, fraction: f64, participants: Vec<PlannedParticipant>) -> PlannedFrame {
+    PlannedFrame {
+        key: FrameKey::new(Work { job: 9, generation: 1 }, index, FrameKeyKind::Recorded, Some(hour), fraction),
+        scheduled: ScheduledFrame { frame_index: index, kind: FrameKind::Recorded { hour, fraction, reset_continuity: index == 0, cut_banner: None }, presentation_time: index as f64 / 30.0, audio_frames: 0 },
+        virtual_time: VirtualTime { elapsed_seconds: index as f64 / 30.0, dt_seconds: 1.0 / 30.0 },
+        is_still: false,
+        audio_active: false,
+        participants,
+    }
+}
+
+fn view() -> View {
+    View { area: Area { x: 0, y: 0, width: 320, height: 200 }, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false, apart: true, reveal: 0.0, text: 1.0 }
+}
+
+#[test]
+fn a_map_export_accepts_no_frame_while_its_picture_is_outstanding_and_names_what_it_refuses() {
+    app_shell::install();
+    let folder = Folder(std::env::temp_dir().join(format!("bp-export-map-{}", std::process::id())));
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let path = folder.0.join("campaign.battleplan");
+    common::cached_fixture_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+    let recorded = Arc::new(Recorded::open_path(&path).unwrap());
+    let [branch] = recorded.reader().branches().branches.iter().map(|branch| branch.id).collect::<Vec<_>>()[..] else { panic!("the campaign is one history") };
+    let ten = frame(0, 10, 0.0, vec![participant(&recorded, branch, 10, None, 0.0)]);
+
+    let mut map = MapView::new(Arc::new(|_| {}));
+    assert_eq!(map.export(view(), &ten, MAP), Readiness::Failed(vec![Failed { placement: Some(MAP), name: NO_MAP_OPEN.to_owned() }]), "no map, no frame");
+
+    let instance = embed::instance();
+    let gpu = app_shell::shell::Gpu::new(&instance, None, None).expect("offscreen graphics device");
+    let on = Arc::new(embed::on_reader::OnReader::new(Arc::clone(&recorded), recording::Choices::default(), branch).unwrap());
+    let showing = Showing { recording: RecordingId("campaign".to_owned()), path, branch, revision: "rev".to_owned(), joins: Default::default() };
+    let token = app_state::machine::Mint::default().next();
+    map.create((token, 1), (Camera::default(), &Kept::default()), &showing, Some((on, "rev".to_owned())), &gpu.map, gpu.format, (&Folders { game: None, user: None }, &Default::default(), Host::default())).unwrap();
+
+    let half = frame(1, 10, 0.5, vec![participant(&recorded, branch, 10, Some(11), 0.5)]);
+    let mut accepted = 0;
+    let mut last = None;
+    for _ in 0..POLLS {
+        for asked in [&ten, &half] {
+            let answer = map.export(view(), asked, MAP);
+            accepted += u32::from(matches!(answer, Readiness::Ready(Shot::Picture(_))));
+            assert!(matches!(answer, Readiness::Waiting(_) | Readiness::Failed(_)), "without the game's folders no picture is reached, and none is accepted: {answer:?}");
+            last = Some(answer);
+        }
+    }
+    assert_eq!(accepted, 0, "no frame is accepted while the map's picture is outstanding");
+    if let Some(Readiness::Waiting(waits)) = &last {
+        assert!(waits.iter().all(|wait| wait.placement == MAP), "every wait names the map: {waits:?}");
+    }
+
+    let gap = frame(2, 13, 0.0, vec![PlannedParticipant { state: ParticipantState::Absent(ParticipantAbsence { source_hour: 13, absence: Absence::Gap { first: 13, last: 13 } }), ..participant(&recorded, branch, 13, None, 0.0) }]);
+    assert_eq!(map.export(view(), &gap, MAP), Readiness::Ready(Shot::Absent(Missing { placement: MAP, hour: 13, absence: Absence::Gap { first: 13, last: 13 } })), "a gap is a definite absence with its dates, and no map picture");
+    let nothing = frame(3, 10, 0.0, Vec::new());
+    assert_eq!(map.export(view(), &nothing, MAP), Readiness::Failed(vec![Failed { placement: None, name: embed::NO_MAP_IN_FRAME.to_owned() }]));
+}

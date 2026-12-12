@@ -15,10 +15,10 @@ use widget_data::{Text, TextValue, Value};
 
 pub static LOG: Descriptor = Descriptor {
     name: "production.construction-log",
-    version: 1,
+    version: 4,
     title: "Construction log",
     shape: Shape::Log,
-    key: "One occurrence for every construction project (a building or railway line in a construction queue, or one seen only through its output) the recording saw in a stretch, born at the hour it was first seen in the stretch and amended as it changes",
+    key: "One occurrence for every construction project (a building or railway line in a construction queue, or one seen only through its output) the recording saw in a stretch, born at the hour it was first seen and amended as it changes, across a load too, by the game's construction line",
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour the project was created, else the hour the recording first read it").label("Date"),
         ColumnSpec::new("building", CellKind::Text, "The building the project builds or repairs, from the recording's own building definitions and localisation").label("Building"),
@@ -32,7 +32,7 @@ pub static LOG: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour whose ConstructionProjects is not complete, or whose holders are not known, is dark: the log places it as a gap and the count becomes a lower bound; a project that left the record while construction was not recorded keeps its figures and its status becomes not recorded. A project open when a stretch begins is logged again in that stretch. A building, state or owner the recording does not name is not recorded with its reason; levels and factories the recording does not hold are not recorded",
+    missing: "An hour whose ConstructionProjects is not complete, or whose holders are not known, is dark: the log places it as a gap and the count becomes a lower bound; a project that left the record while construction was not recorded keeps its figures and its status becomes not recorded. A project open when a session joins the one before it goes on in its own occurrence when the joining session reads the same construction line, whose id the game keeps across a save, and ends with its status not recorded when the joining session does not; a project open across hours no session recorded is logged again after them. A building, state or owner the recording does not name is not recorded with its reason; levels and factories the recording does not hold are not recorded",
 };
 
 pub const DATE: usize = 0;
@@ -55,15 +55,15 @@ pub const COMPLETED: &str = "Completed";
 pub const REMOVED: &str = "Removed";
 pub const LEFT: &str = "Left the queue";
 
-const NO_OWNER: &str = "The construction line's owner is not recorded";
-const NOT_HELD: &str = "No tag holds the construction line's country at this hour";
+const NO_OWNER: &str = "This construction's owner was not recorded";
+const NOT_HELD: &str = "This construction's country is not known at this hour";
 const NO_BUILDING: &str = "Building type was not recorded";
 const NO_PLACE: &str = "Construction place was not recorded";
 const NO_LEVELS: &str = "Construction levels were not recorded at this hour";
 const NO_FACTORIES: &str = "Assigned factories were not recorded";
 const OUT_OF_QUEUE: &str = "No longer in queue";
 const NO_STATUS: &str = "Construction status was not recorded at this hour";
-const UNSEEN_END: &str = "The project left the record while construction was not recorded";
+const UNSEEN_END: &str = "This project ended while construction was not recorded";
 
 const FIELDS: [&str; 18] = [
     "kind",
@@ -95,7 +95,7 @@ const INPUTS: [Input; 4] = [
     Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
 ];
 
-pub static DATASET: StreamDataset = StreamDataset { descriptor: &LOG, inputs: &INPUTS, kind: Kind::Log, seed: Seed::RunStart, open };
+pub static DATASET: StreamDataset = StreamDataset { descriptor: &LOG, inputs: &INPUTS, kind: Kind::Log, seed: Seed::BranchStart, open };
 
 fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
     Box::new(ConstructionLog::new(facts))
@@ -141,8 +141,8 @@ fn building_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Op
         [NameKey::Spelling(spelling)] => spelling,
         [NameKey::Code(NO_TOKEN)] => return Some((missing(NO_BUILDING), Cell::Empty)),
         [NameKey::Code(UNREAD), NameKey::Recorded(why)] => return Some((missing(why), Cell::Empty)),
-        [NameKey::Code(NOT_UTF8)] => return Some((missing("The building type token is not UTF-8"), Cell::Empty)),
-        [NameKey::Code(UNSPELLED), NameKey::Id(token)] => return Some((missing(&format!("Lexical tokens lack building type token {token}")), Cell::Empty)),
+        [NameKey::Code(NOT_UTF8)] => return Some((missing("This building's name could not be read from the recording"), Cell::Empty)),
+        [NameKey::Code(UNSPELLED), NameKey::Id(_)] => return Some((missing("This building's name was not recorded"), Cell::Empty)),
         _ => return None,
     };
     Some(match definitions.building(spelling) {
@@ -162,7 +162,7 @@ fn state_text(names: &Names, definitions: &Definitions, id: Option<i64>) -> Opti
             Ok(key) => names.text(&key),
             Err(why) => TextValue::NotRecorded(reason(&why)),
         },
-        Ok(None) => TextValue::NotRecorded(reason(&format!("The recorded content defines no state {id}"))),
+        Ok(None) => TextValue::NotRecorded(reason("This state is not in the recording's game content")),
         Err(why) => TextValue::NotRecorded(reason(&why)),
     })
 }
@@ -250,7 +250,7 @@ impl ConstructionLog {
     fn building_key(&self, lexical: &In<'_>, token: Option<i64>) -> NameKey {
         let Some(token) = token.and_then(|t| u32::try_from(t).ok()) else { return NameKey::Code(NO_TOKEN) };
         if !lexical.complete() {
-            return NameKey::List(vec![NameKey::Code(UNREAD), NameKey::Recorded(Arc::from(lexical.refusal(TableId::LexicalTokens).as_str()))]);
+            return NameKey::List(vec![NameKey::Code(UNREAD), NameKey::Recorded(Arc::from(lexical.refusal().as_str()))]);
         }
         match lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|t| !t.is_empty()).map(std::str::from_utf8) {
             Some(Ok(spelling)) => NameKey::Spelling(Arc::from(spelling)),
@@ -353,6 +353,10 @@ impl ConstructionLog {
 }
 
 impl Stream for ConstructionLog {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }
@@ -361,14 +365,15 @@ impl Stream for ConstructionLog {
         self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
-            self.reset();
+            self.holding = Holding::default();
+            self.stale = true;
         }
         self.holding.update(&at.input(0), &at.input(1));
         let rows = at.input(PROJECTS);
-        let refused = self.holding.refused().map(str::to_owned).or_else(|| (!rows.complete()).then(|| rows.refusal(TableId::ConstructionProjects)));
-        if let Some(why) = refused {
+        let refused = self.holding.refused().map(str::to_owned).or_else(|| (!rows.complete()).then(|| rows.refusal()));
+        if let Some(_) = refused {
             self.stale = true;
-            self.out.dark(Dark::Blind(Arc::from(format!("Construction projects are not known at this hour: {why}"))));
+            self.out.dark(Dark::Blind(Arc::from("Construction projects are not known at this hour".to_owned())));
             return;
         }
         self.out.lit();

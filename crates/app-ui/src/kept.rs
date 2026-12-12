@@ -238,8 +238,8 @@ fn recorded_id() -> egui::Id {
 }
 
 fn marker(index: usize) -> Rect {
-    let y = -3.0e6 - index as f32;
-    Rect::from_min_max(egui::pos2(-3.0e6, y), egui::pos2(-3.0e6, y))
+    let at = egui::pos2(f32::NEG_INFINITY, index as f32);
+    Rect::from_min_max(at, at)
 }
 
 pub fn piece(ui: &egui::Ui, piece: Piece, now: Now) {
@@ -385,6 +385,18 @@ impl Header {
     }
 }
 
+fn map_tree(map: Option<&crate::access::MapTree<'_>>) -> Option<(Vec<(NodeId, Node)>, Option<egui::accesskit::Tree>, u32)> {
+    map.map(|map| (map.tree.nodes.clone(), map.tree.tree.clone(), map.scale.to_bits()))
+}
+
+fn map_tree_same(kept: Option<&(Vec<(NodeId, Node)>, Option<egui::accesskit::Tree>, u32)>, shown: Option<&crate::access::MapTree<'_>>) -> bool {
+    match (kept, shown) {
+        (Some((nodes, tree, scale)), Some(map)) => *scale == map.scale.to_bits() && *tree == map.tree.tree && *nodes == map.tree.nodes,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 fn spots_same(kept: &[crate::arrange::Spot], shown: &[crate::arrange::Spot], hover: Option<Pos2>) -> bool {
     kept.len() == shown.len()
         && kept.iter().zip(shown).all(|(kept, shown)| {
@@ -402,6 +414,8 @@ pub struct Inputs {
     map: Option<app_state::map::MapView>,
     map_refused: Option<String>,
     map_loading: Option<String>,
+    page_note: Option<app_base::chrome_host::PageNote>,
+    map_pane_cut: Option<String>,
     updating: Option<app_base::ui_types::UpdatingRecording>,
     map_tile: Option<Rect>,
     grid_height: f32,
@@ -412,6 +426,7 @@ pub struct Inputs {
     announcement: Option<String>,
     recording: Option<usize>,
     export: (Option<(egui::TextureId, [u32; 2])>, Option<(u64, f64)>, Option<String>),
+    map_access: Option<(Vec<(NodeId, Node)>, Option<egui::accesskit::Tree>, u32)>,
 }
 
 impl Inputs {
@@ -421,6 +436,8 @@ impl Inputs {
             map: _,
             map_refused: _,
             map_loading: _,
+            page_note: _,
+            map_pane_cut: _,
             pin_calendar,
             updating,
             map_tile: _,
@@ -442,7 +459,8 @@ impl Inputs {
             inspected,
             pointer: _,
             announcement: _,
-            map_access,
+            map_access: _,
+            map_ring,
             details,
             aircraft: _,
             recording: _,
@@ -456,7 +474,7 @@ impl Inputs {
             full_screen: _,
             agent,
         } = shown;
-        agent.is_none() && app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && updating.is_none() && pin_calendar.is_none() && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_access.is_none() && details.is_empty() && uses.is_empty() && inspected.is_none()
+        agent.is_none() && app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && updating.is_none() && pin_calendar.is_none() && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_ring.is_none() && details.is_empty() && uses.is_empty() && inspected.is_none()
     }
 
     pub fn of(shown: &Shown<'_>, frame: Frame) -> Self {
@@ -467,6 +485,8 @@ impl Inputs {
             map: shown.map.cloned(),
             map_refused: shown.map_refused.map(str::to_owned),
             map_loading: shown.map_loading.clone(),
+            page_note: shown.page_note.clone(),
+            map_pane_cut: shown.map_pane_cut.clone(),
             updating: shown.updating.cloned(),
             map_tile: shown.map_tile,
             grid_height: shown.grid_height,
@@ -477,6 +497,7 @@ impl Inputs {
             announcement: shown.announcement.map(str::to_owned),
             recording: shown.recording.as_ref().map(|reader| reader.reader_id),
             export: (shown.export.preview, shown.export.counts, shown.export.encoder.map(str::to_owned)),
+            map_access: map_tree(shown.map_access.as_ref()),
         }
     }
 
@@ -487,6 +508,8 @@ impl Inputs {
             && self.map.as_ref() == shown.map
             && self.map_refused.as_deref() == shown.map_refused
             && self.map_loading == shown.map_loading
+            && self.page_note == shown.page_note
+            && self.map_pane_cut == shown.map_pane_cut
             && self.updating.as_ref() == shown.updating
             && self.map_tile == shown.map_tile
             && self.grid_height == shown.grid_height
@@ -501,6 +524,7 @@ impl Inputs {
             && self.announcement.as_deref() == shown.announcement
             && self.recording == shown.recording.as_ref().map(|reader| reader.reader_id)
             && self.export == (shown.export.preview, shown.export.counts, shown.export.encoder.map(str::to_owned))
+            && map_tree_same(self.map_access.as_ref(), shown.map_access.as_ref())
     }
 }
 

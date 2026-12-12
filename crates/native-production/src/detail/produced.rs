@@ -31,7 +31,7 @@ pub const TYPE_KEY: ColumnSpec = ColumnSpec::new("type-key", CellKind::Text, "Th
 pub const FLAGS: ColumnSpec = ColumnSpec::new(
     "flags",
     CellKind::Value,
-    "Packed boolean flags (country: recorded|world_rockets|missed_at_load, the last set when a load missed hours so every total is at least its amount; model: type_recorded|rocket)",
+    "Packed boolean flags (country: recorded|world_rockets|missed_at_load, the last set when a load missed hours or the run's first hour so every total is at least its amount; model: type_recorded|rocket)",
 )
 .label("Flags");
 pub const PAYLOAD: ColumnSpec = ColumnSpec::new("payload", CellKind::Text, "Encoded production totals or coverage payload for this country or model; a model's totals run from the branch's start, across loads").label("Payload");
@@ -43,7 +43,7 @@ const UNNAMED: [Cell; NAMED] = [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Emp
 
 pub static PRODUCED_MODELS: Descriptor = Descriptor {
     name: "production.produced-models",
-    version: 1,
+    version: 5,
     title: "Equipment produced by model",
     shape: Shape::Table,
     key: "Country summary row C/TAG#slot and model rows M/TAG#slot/d:variant or M/TAG#slot/r:variant for every held country with recorded production in the branch",
@@ -51,7 +51,7 @@ pub static PRODUCED_MODELS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag, CountryLinks, or both ProductionTotals and ProductionCountryTotals are not complete. Missing RocketProductionOutput marks world rockets unavailable while keeping factory-produced designs. Missing design or equipment type names are marked not recorded with their reason without hiding recorded units or IC. The recorder counts ProductionTotals and RocketProductionOutput from zero at each run; a carried join hands this fold the branch's totals so far, with what the run's coverage left unknown, and they are added to the new run's; when the join missed hours the country row says so and every total is at least its amount. Designs and types are named from their kept keys when the file is read, so a design only an earlier run produced keeps its names",
+    missing: "The hour is refused, naming the table, while who holds each tag, CountryLinks, or both ProductionTotals and ProductionCountryTotals are not complete. Missing RocketProductionOutput marks world rockets unavailable while keeping factory-produced designs. Missing design or equipment type names are marked not recorded with their reason without hiding recorded units or IC. The recorder counts ProductionTotals and RocketProductionOutput from zero at each run; a carried join hands this fold the branch's totals so far, with what the run's coverage left unknown, and they are added to the new run's; when the join missed hours or the run's first hour the country row names them and every total is at least its amount. Designs and types are named from their kept keys when the file is read, so a design only an earlier run produced keeps its names",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -169,8 +169,8 @@ fn type_look(names: &Names, definitions: &Definitions, key: &NameKey) -> (TextVa
             };
             (names.text(&archetype), Text::new(archetype.as_str()).map_or_else(|_| TextValue::NotRecorded(reason(TYPE_UNRECORDED)), TextValue::Known))
         }
-        Some(Spelled::Unspelled(token)) => {
-            let why = TextValue::NotRecorded(reason(&format!("Lexical tokens lack equipment type token {token}")));
+        Some(Spelled::Unspelled(_)) => {
+            let why = TextValue::NotRecorded(reason("This equipment type's name was not recorded"));
             (why.clone(), why)
         }
         Some(Spelled::Unread(why)) => (TextValue::NotRecorded(reason(why)), TextValue::NotRecorded(reason(why))),
@@ -253,6 +253,7 @@ const HELD_REASONS: u8 = handover::OWN + 2;
 const LOOKS: u8 = handover::OWN + 3;
 const DESIGNS_BANK: u8 = handover::OWN + 4;
 const ROCKETS_BANK: u8 = DESIGNS_BANK + Banked::<DesignKey, 4>::PARTS;
+const UNCOUNTED: u8 = ROCKETS_BANK + Banked::<RocketKey, 3>::PARTS;
 
 fn put_reason(reason: &u8, w: &mut Writer) {
     w.u8(*reason);
@@ -280,6 +281,7 @@ pub struct ProducedModels {
     keyed: Keyed,
     designs_bank: Banked<DesignKey, 4>,
     rockets_bank: Banked<RocketKey, 3>,
+    uncounted: dataset::uncounted::Uncounted,
     reasons: Kept<DesignKey, u8>,
     held_reasons: Kept<DesignKey, u8>,
     looks: Kept<LookKey, NameKey>,
@@ -327,6 +329,7 @@ impl ProducedModels {
             shown: Shown::compact(table_columns()),
             keyed: Keyed::default(),
             designs_bank: Banked::default(),
+            uncounted: dataset::uncounted::Uncounted::new(),
             rockets_bank: Banked::default(),
             reasons: Kept::new(),
             held_reasons: Kept::new(),
@@ -466,7 +469,11 @@ impl ProducedModels {
         let c_key = RowKey::new(format!("C/{}", country.key.as_str()));
         let mut c_cells = vec![country.cells[0].clone()];
         c_cells.extend(UNNAMED.into_iter().skip(1));
-        c_cells.extend([Cell::Value(Value::known(Fixed::from(c_flags))), cov_cell]);
+        let flags = match missed {
+            true => Value::partial(Fixed::from(c_flags), reason(&self.uncounted.reason().unwrap_or_else(|| crate::produced::MISSED_AT_LOAD.to_owned())), widget_data::Bound::AtLeast),
+            false => Value::known(Fixed::from(c_flags)),
+        };
+        c_cells.extend([Cell::Value(flags), cov_cell]);
 
         let mut new_emitted: HashMap<(u8, u32, u8, u64), RowKey> = HashMap::new();
         let c_id = (0, slot, 0, 0);
@@ -738,6 +745,7 @@ impl ProducedModels {
     fn settle_all(&mut self) {
         self.designs_bank.settle();
         self.rockets_bank.settle();
+        self.uncounted.settle();
         self.reasons.settle();
         self.held_reasons.settle();
         self.looks.settle();
@@ -758,14 +766,14 @@ impl Fold for ProducedModels {
         }
         let links = at.input(LINKS);
         if !links.complete() {
-            let why = links.refusal(TableId::CountryLinks);
+            let why = links.refusal();
             self.unread();
             return self.refuse(&why);
         }
         let (totals, countries, coverage, rockets) = (at.input(TOTALS), at.input(COUNTRIES), at.input(COVERAGE), at.input(ROCKETS));
         if !totals.complete() && !countries.complete() {
             self.designs_bank.stale();
-            let why = totals.refusal(TableId::ProductionTotals);
+            let why = totals.refusal();
             return self.refuse(&why);
         }
         let targets_changed = self.targets.refresh(&at.input(DEFINITIONS), &at.input(LEXICAL), at.fresh || self.refused);
@@ -1047,7 +1055,11 @@ impl Fold for ProducedModels {
         self.shown.state()
     }
 
-    fn joined(&mut self, missed: bool) {
+    fn takes_up_load_hour(&self) -> bool {
+        true
+    }
+
+    fn joined(&mut self, seam: dataset::fold::Seam) {
         let held: Vec<(DesignKey, u8)> = self.held_reasons.iter().map(|(&key, &reason)| (key, reason)).collect();
         for (key, reason) in held {
             if self.reasons.get(&key).is_none() {
@@ -1055,8 +1067,9 @@ impl Fold for ProducedModels {
             }
         }
         self.held_reasons.clear();
-        self.designs_bank.joined(missed);
-        self.rockets_bank.joined(missed);
+        let lost = self.uncounted.restarted(seam, self.designs_bank.is_stale() || self.rockets_bank.is_stale());
+        self.designs_bank.joined(lost);
+        self.rockets_bank.joined(lost);
         self.refused = true;
     }
 
@@ -1069,10 +1082,11 @@ impl Fold for ProducedModels {
             && self.looks.export(LOOKS, out, put_look)
             && self.designs_bank.export(DESIGNS_BANK, out)
             && self.rockets_bank.export(ROCKETS_BANK, out)
+            && self.uncounted.export(UNCOUNTED, out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let parts: Vec<u8> = [SCALARS, handover::SHOWN, handover::KEYS, REASONS, HELD_REASONS, LOOKS].into_iter().chain(DESIGNS_BANK..ROCKETS_BANK + Banked::<RocketKey, 3>::PARTS).collect();
+        let parts: Vec<u8> = [SCALARS, handover::SHOWN, handover::KEYS, REASONS, HELD_REASONS, LOOKS].into_iter().chain(DESIGNS_BANK..UNCOUNTED + dataset::uncounted::Uncounted::PARTS).collect();
         handover::claimed(records, &parts)?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
@@ -1088,7 +1102,7 @@ impl Fold for ProducedModels {
         self.designs_bank.import(DESIGNS_BANK, records)?;
         self.rockets_bank.import(ROCKETS_BANK, records)?;
         self.kept_held_reasons = self.designs_bank.holds_unread();
-        Ok(())
+        self.uncounted.import(UNCOUNTED, records)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -1100,7 +1114,8 @@ impl Fold for ProducedModels {
         let looks = self.looks.changed(LOOKS, out, put_look);
         let designs = self.designs_bank.changed(DESIGNS_BANK, out);
         let rockets = self.rockets_bank.changed(ROCKETS_BANK, out);
-        scalars && shown && keyed && reasons && held_reasons && looks && designs && rockets
+        let uncounted = self.uncounted.changed(UNCOUNTED, out);
+        scalars && shown && keyed && reasons && held_reasons && looks && designs && rockets && uncounted
     }
 
     fn reach(&self) -> Option<u32> {
@@ -1113,16 +1128,18 @@ impl Fold for ProducedModels {
             && self.looks.export_by_key(LOOKS, out, put_look)
             && self.designs_bank.export_kept(DESIGNS_BANK, out)
             && self.rockets_bank.export_kept(ROCKETS_BANK, out)
+            && self.uncounted.export_packed(UNCOUNTED, out)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let parts: Vec<u8> = [REASONS, HELD_REASONS, LOOKS].into_iter().chain(DESIGNS_BANK..ROCKETS_BANK + Banked::<RocketKey, 3>::PARTS).collect();
+        let parts: Vec<u8> = [REASONS, HELD_REASONS, LOOKS].into_iter().chain(DESIGNS_BANK..UNCOUNTED + dataset::uncounted::Uncounted::PARTS).collect();
         handover::claimed(records, &parts)?;
         self.reasons.import_packed(REASONS, records, reason_of)?;
         self.held_reasons.import_packed(HELD_REASONS, records, reason_of)?;
         self.looks.import_by_key(LOOKS, records, look_of)?;
         self.designs_bank.import_kept(DESIGNS_BANK, records)?;
         self.rockets_bank.import_kept(ROCKETS_BANK, records)?;
+        self.uncounted.import_packed(UNCOUNTED, records)?;
         self.kept_held_reasons = self.designs_bank.holds_unread();
         Ok(())
     }
@@ -1132,9 +1149,10 @@ impl Fold for ProducedModels {
         let looks = self.looks.changed_by_key(LOOKS, out, put_look);
         let designs = self.designs_bank.changed_kept(DESIGNS_BANK, out);
         let rockets = self.rockets_bank.changed_kept(ROCKETS_BANK, out);
+        let uncounted = self.uncounted.changed_packed(UNCOUNTED, out);
         let unread = self.designs_bank.holds_unread();
         let was = std::mem::replace(&mut self.kept_held_reasons, unread);
-        if !(reasons && looks && designs && rockets) {
+        if !(reasons && looks && designs && rockets && uncounted) {
             return false;
         }
         if unread {
@@ -1203,7 +1221,7 @@ pub fn read_country_snapshot(state: &State, subject: &str, hour: i32, allow_tag_
     let (Some(c_name), Some(c_type), Some(c_flags), Some(c_payload)) =
         (table.column(NAME.key), table.column(TYPE_NAME.key), table.column(FLAGS.key), table.column(PAYLOAD.key))
     else {
-        return Err("The produced-models table lacks expected columns".to_owned());
+        return Err("Produced models were not read".to_owned());
     };
     let exact = RowKey::new(format!("C/{subject}"));
     let holder_row = if let Some(pos) = table.position(&exact) {

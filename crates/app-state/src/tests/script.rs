@@ -9,7 +9,7 @@ use crate::export::{ExportConfig, ExportEvent, Progress, Target};
 use crate::files::{FilesEvent, ImageUse, Job};
 use crate::frame::{FramesEvent, Popover};
 use crate::input::{Button, Field, InputEvent, Key, Mods, PointerId, Surface};
-use crate::layout::{Cell, Change, Countries, Group, OptionValue, PageId, PlacementId, PresetId, Reads, TimeMode};
+use crate::layout::{Cell, Change, Countries, Group, OptionValue, PageId, PlacementId, PresetId, Reads, Share, TimeMode};
 use crate::leaving::{Leave, LeavingEvent};
 use crate::library::{EditsEvent, Entry, Finished, Flags, Job as EditJob, LibraryEvent};
 use crate::machine::{Kind, Token};
@@ -80,7 +80,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             CampaignEvent::ChooseBranch(1),
             CampaignEvent::Moved(vec![PathBuf::from("/moved/one.battleplan")]),
             CampaignEvent::Opened { token: token(1), recording },
-            CampaignEvent::NotOpened { token: token(1), why: "Not a recording.".into() },
+            CampaignEvent::NotOpened { token: token(1), why: "Not a recording.".into(), gone: false },
             CampaignEvent::Repointed { token: token(1), to: PathBuf::from("/moved/one.battleplan") },
             CampaignEvent::NotRepointed { token: token(1), why: "Another revision.".into() },
         ]
@@ -223,8 +223,8 @@ fn every_sendable_event() -> Vec<AppEvent> {
             PagesEvent::Pick(view("bars")),
             PagesEvent::Add(view("bars")),
             PagesEvent::AddPreset(PresetId("bars:divisions".into())),
-            PagesEvent::Move(id, 3, 4),
-            PagesEvent::Resize(id, 6, 8),
+            PagesEvent::Move(id, Share::new(1, 4), 4),
+            PagesEvent::Resize(id, Share::new(1, 2), 8),
             PagesEvent::Remove(id),
             PagesEvent::Name("Armies".into()),
             PagesEvent::Save(SaveAs::Update),
@@ -233,7 +233,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
         ]
         .map(AppEvent::Pages),
     );
-    let placement = super::pages::catalogue().placement(&view("chart"), id, Some(Cell { x: 0, y: 0, w: 6, h: 6 })).unwrap();
+    let placement = super::pages::catalogue().placement(&view("chart"), id, Some(Cell { x: Share::ZERO, y: 0, w: Share::new(1, 2), h: 6 })).unwrap();
     let changes = [
         Change::View(view("bars")),
         Change::Option("count".into(), OptionValue::Count(Some(10))),
@@ -441,7 +441,7 @@ fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {
         AppEvent::Theme(event) => ("theme editor", event.kind()),
         AppEvent::Input(event) => ("input", event.kind()),
         AppEvent::Details(event) => ("detail windows", event.kind()),
-        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Launch(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::Assign(..) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) | AppEvent::MapHere(_) | AppEvent::Width(_) | AppEvent::TimelineSpan(_) | AppEvent::Tick(_) | AppEvent::Speeds(_) | AppEvent::Expand(_) | AppEvent::GameKeys(_) | AppEvent::RecordingKey(_) => return None,
+        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Launch(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::Assign(..) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) | AppEvent::MapHere(_) | AppEvent::Width(_) | AppEvent::Room(_) | AppEvent::TimelineSpan(_) | AppEvent::Tick(_) | AppEvent::Speeds(_) | AppEvent::Expand(_) | AppEvent::GameKeys(_) | AppEvent::RecordingKey(_) | AppEvent::RetryArt => return None,
     })
 }
 
@@ -545,7 +545,7 @@ fn the_snapshot_names_are_a_contract() {
     let keys = |value: &serde_json::Value| value.as_object().unwrap().keys().cloned().collect::<BTreeSet<String>>();
     let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<BTreeSet<String>>();
     assert_eq!(keys(&value), names(&["location", "shown", "campaigns", "library", "playback", "header_countries", "page", "pages", "map", "popout", "notices", "settings", "unsaved", "writes", "export", "update", "leaving", "theme_editor", "files", "input", "awaiting"]));
-    assert_eq!(keys(&value["page"]), names(&["id", "label", "state", "layout", "unsaved", "columns", "height", "widgets", "expanded"]));
+    assert_eq!(keys(&value["page"]), names(&["id", "label", "state", "layout", "unsaved", "derived", "height", "widgets", "expanded"]));
     assert_eq!(keys(&value["page"]["widgets"][0]), names(&["placement", "kind", "view", "title", "cell", "rect", "frame", "popover", "undo_seconds"]));
     assert_eq!(keys(&value["settings"]), names(&["folders", "session", "appearance", "map"]));
     assert_eq!(value["settings"]["appearance"]["theme"], serde_json::json!(crate::settings::DEFAULT_THEME));

@@ -133,7 +133,7 @@ impl Fold for SeaRegions {
             if !self.stale || !self.shown.is_missing() || table.moved {
                 self.forget();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(format!("Sea regions are not known at this hour: {}", table.refusal(TableId::WeatherRegions)))));
+                self.shown.refuse(Some(Arc::from(table.refused("Sea regions are"))));
             }
             return;
         }
@@ -276,7 +276,7 @@ mod tests {
         assert_eq!(second, ["4", "6", "9"], "a region gone from WeatherRegions leaves; one the definitions do not hold is kept, named as partial");
         assert!(matches!(name(1, "9"), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "Region 9"));
 
-        assert!(states[&2].missing.as_deref().is_some_and(|why| why.starts_with("Sea regions are not known at this hour")));
+        assert!(states[&2].missing.as_deref().is_some_and(|why| why.starts_with("Sea regions are")));
     }
 
     #[test]

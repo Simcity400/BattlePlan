@@ -182,7 +182,7 @@ fn frame(spec: &Spec, state: &State) -> FrameContent {
         title: spec.title.clone(),
         summary,
         icon: spec.icon.as_ref().map(|_| Art::new("look:icon", spec.title.chars().next().map(String::from).unwrap_or_default())),
-        views: (!spec.views.is_empty()).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{} view", spec.title), choices: spec.views.clone(), current }),
+        views: (!spec.views.is_empty()).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{} view", spec.title), choices: spec.views.clone(), ids: Vec::new(), current }),
         time: Some(TimeChip::Live { playing: false }),
         ..FrameContent::default()
     }
@@ -519,7 +519,7 @@ fn shoot_bars(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state:
     let mut panel: Panel<Bars> = Panel::new(frame(spec, state), subject, size);
     let built = bars_model(spec, cfg, state.missing, state.empty)?;
     let body = if state.empty {
-        Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: cfg.empty_message.clone(), partial: false } }
+        Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: cfg.empty_message.clone(), why: None } }
     } else {
         Body::Picture
     };
@@ -833,7 +833,7 @@ mod time_chart {
         FrameContent {
             title: spec.title.clone(),
             icon: spec.icon.as_ref().map(|_| Art::new("look:icon", spec.title.chars().next().map(String::from).unwrap_or_default())),
-            views: (!spec.views.is_empty()).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{} view", spec.title), choices: spec.views.clone(), current: 1.min(u16::try_from(spec.views.len()).unwrap_or(u16::MAX) - 1) }),
+            views: (!spec.views.is_empty()).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{} view", spec.title), choices: spec.views.clone(), ids: Vec::new(), current: 1.min(u16::try_from(spec.views.len()).unwrap_or(u16::MAX) - 1) }),
             time: Some(TimeChip::Live { playing: false }),
             ..FrameContent::default()
         }

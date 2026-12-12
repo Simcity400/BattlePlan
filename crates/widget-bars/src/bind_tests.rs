@@ -142,6 +142,29 @@ fn a_top_is_not_filled_with_zeros_and_a_nameless_row_never_wins_a_tie() {
     }
     let paired = Bind { top: Some(3), ..Bind::paired("received", "sent") };
     assert_eq!(keys(&project(&paired, &balance, 1).unwrap()), ["KQC#4", "KQB#3"], "a pair keeps a country that only sent: zero on the ranked side is a fact while the other side holds a value");
+
+    let at_least = |v: i64| Cell::Value(Value::partial(Fixed::integer(i128::from(v)), Reason::new("2 days unread").unwrap(), widget_core::Bound::AtLeast));
+    let mut bounded = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("received", "Received"), Column::new("sent", "Sent")]);
+    for (key, n, received, sent) in [("KQA#2", "Korr", 0, 0), ("KQB#3", "Vexx", 0, 2), ("KQC#4", "Qarr", 4, 0), ("KQD#5", "Abba", 0, 6)] {
+        bounded.push(RowKey::from(key), vec![name(n), Cell::Paint(Paint::Series(0)), Cell::Empty, at_least(received), at_least(sent)]).unwrap();
+    }
+    assert_eq!(keys(&project(&paired, &bounded, 1).unwrap()), ["KQC#4", "KQD#5", "KQB#3"], "a lower bound of zero on both sides holds no place, and rows tied on the ranked side follow the other side before the name");
+    let race = Bind { top: Some(3), ..Bind::race("received") };
+    assert_eq!(keys(&project(&race, &bounded, 1).unwrap()), ["KQC#4"], "a race keeps no row known only to be at least zero");
+    let followed = Bind { top: Some(3), followed: Some(RowKey::from("KQA#2")), ..Bind::race("received") };
+    let empty = |t: &Table| {
+        let m = project(&followed, t, 1).unwrap();
+        (keys(&m).len(), m.spec.0.empty.clone().map(|e| (e.label().to_owned(), e.why().map(str::to_owned))))
+    };
+    let received = |value: Cell| {
+        let mut t = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("received", "Received")]);
+        for (key, n) in [("KQA#2", "Korr"), ("KQB#3", "Vexx")] {
+            t.push(RowKey::from(key), vec![name(n), Cell::Paint(Paint::Series(0)), Cell::Empty, value.clone()]).unwrap();
+        }
+        t
+    };
+    assert_eq!(empty(&received(known(0))), (0, Some(("No Country Above Zero".to_owned(), None))), "with no row holding a place, the followed one included, the top says so instead of a lone zero");
+    assert_eq!(empty(&received(at_least(0))), (0, Some(("Nothing Seen".to_owned(), Some("2 days unread".to_owned())))), "a top of lower bounds of zero says what is known and why");
 }
 
 fn army_read() -> Table {
@@ -274,7 +297,7 @@ fn a_hidden_part_leaves_each_bar_and_its_total_and_the_bars_rank_by_what_is_left
     let mix = project(&Bind { hidden, ..Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))) }, &army(), 0).unwrap();
     assert_eq!(value_at(&mix, "FRA", col::WHOLE).measured(), Some(Fixed::integer(80)), "a share bar's whole is what is left");
 
-    let kept = i64::from(scene_style::FamilyStyles::at(scene_style::Scale::ONE).bars.part_count);
+    let kept = i64::try_from(widget_models::bars::parts::SHOWN).unwrap();
     let many: Vec<i64> = (0..kept + 2).map(|i| (kept + 2 - i) * 10).collect();
     let mut columns = vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")];
     columns.extend((0..many.len()).map(|i| Column::new(format!("part:p{i}").as_str(), format!("P{i}").as_str())));

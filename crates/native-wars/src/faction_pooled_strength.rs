@@ -16,8 +16,8 @@ pub const NO_COUNTRY: &str = "Choose a country to see its faction's pools";
 const NO_NAME: &str = "The recording holds no name for this entry.";
 pub const NO_MANPOWER: &str = "No Manpower Contributions";
 pub const NO_RESOURCES: &str = "This faction pools no resources yet";
-pub const NO_POOL: &str = "The recording holds no manpower pool for this faction at this hour: no contribution, and no record of whether the pool was unlocked";
-const READS: &[Read] = &[Read { dataset: &FACTION_POOLS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }];
+pub const NO_POOL: &str = "The faction's manpower pool was not recorded at this hour, nor whether it was unlocked";
+const READS: &[Read] = &[Read { dataset: &FACTION_POOLS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }, views::series::HOLDERS];
 const OPTIONS: &[OptionSpec] = &[COUNTRY, FACTION_OPTION];
 
 pub struct ChosenFaction {
@@ -25,17 +25,20 @@ pub struct ChosenFaction {
     pub name: TextValue,
 }
 
-pub fn pick_faction(options: &Options, beside: &Beside<'_>) -> Result<Followed<ChosenFaction>, String> {
+pub fn pick_faction(options: &Options, beside: &Beside<'_>) -> Result<Followed<ChosenFaction>, views::Blocked> {
     Ok(match views::choices::one_followed(options, beside, &FACTION_OPTION)? {
         Followed::Row(picked) => Followed::Row(ChosenFaction { name: picked.label(&FACTION_CHOICES), key: picked.key }),
         Followed::Absent(why) => Followed::Absent(why),
     })
 }
 
-pub(crate) fn no_pool(hour: i32, label: &str, why: &str) -> Result<Valid<BarsModel>, String> {
+pub(crate) fn no_pool(hour: i32, label: &str, said: &str, why: Option<&str>) -> Result<Valid<BarsModel>, views::Blocked> {
     let mut b = BarsBuilder::race(hour, label, Format::Integer);
-    b.empty(why);
-    b.build().map_err(|e| e.to_string())
+    match why {
+        Some(why) => b.empty_because(said, why),
+        None => b.empty(said),
+    };
+    b.build().map_err(views::not_built)
 }
 
 pub(crate) fn status_refusal(state: &State, status_key: &str, col: Option<usize>) -> Option<String> {
@@ -122,14 +125,14 @@ struct PoolSpec {
     empty: &'static str,
 }
 
-fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
     let t = &state.table;
     let (owner, kind, at) = (t.column(FACTION.key), t.column(POOL.key), t.column(spec.figure));
     if let Some(why) = status_refusal(state, spec.status_key, at) {
-        return Err(why);
+        return Err(views::not_recorded(why));
     }
     let total = total_key(&faction.key);
     let mut b = BarsBuilder::race(hour, spec.label, spec.format.clone());
@@ -147,17 +150,18 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
         rows.push((key, who(state, row), value(state, row, at)));
     }
     match (spec.wanted, &header) {
-        (MANPOWER_POOL, Some(Value::NotApplicable(why) | Value::NotRecorded(why))) => return Err(why.as_str().to_owned()),
+        (MANPOWER_POOL, Some(Value::NotApplicable(why) | Value::NotRecorded(why))) => return Err(views::not_recorded(why.as_str().to_owned())),
         (MANPOWER_POOL, None) => {
             if let Some(why) = status_refusal(state, UNLOCKS_STATUS_KEY, at) {
-                return Err(why);
+                return Err(views::not_recorded(why));
             }
-            return Err(NO_POOL.to_owned());
+            return Err(views::not_recorded(NO_POOL));
         }
         _ => {}
     }
     if rows.is_empty() {
-        return no_pool(hour, spec.label, spec.empty);
+        let why = (spec.wanted == MANPOWER_POOL).then(|| faction.name.text().map(|name| format!("No member shares manpower with {}", name.as_str()))).flatten();
+        return no_pool(hour, spec.label, spec.empty, why.as_deref());
     }
     let whole = header.as_ref().and_then(Value::measured);
     let summary = match spec.wanted {
@@ -187,22 +191,22 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
     }
     b.caption(faction.name.clone(), summary.as_deref());
     b.sorted(Direction::Descending);
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn manpower(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn manpower(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return no_pool(hour, "Pooled", &why),
+        Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
     };
     let spec = PoolSpec { wanted: MANPOWER_POOL, status_key: MANPOWER_STATUS_KEY, figure: MANPOWER.key, label: MANPOWER.label, format: Format::Integer, empty: NO_MANPOWER };
     pool(state, &faction, &spec, hour)
 }
 
-fn resources(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn resources(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return no_pool(hour, "Pooled", &why),
+        Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
     };
     let spec = PoolSpec {
         wanted: RESOURCE_POOL,

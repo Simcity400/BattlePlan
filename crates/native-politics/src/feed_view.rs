@@ -393,6 +393,13 @@ fn shown_text(text: &TextValue) -> Result<String, String> {
     }
 }
 
+fn described_text(text: &TextValue) -> Result<String, String> {
+    match text {
+        TextValue::NotApplicable(why) => Ok(why.as_str().to_owned()),
+        other => shown_text(other),
+    }
+}
+
 fn named_title(m: &Moment<'_>) -> TextValue {
     m.item.clone()
 }
@@ -508,14 +515,14 @@ pub fn count_occurrences<'a>(rows: impl IntoIterator<Item = &'a dataset::log::Oc
             }
         }
     }
-    let starts: Vec<(i32, Option<u64>, Vec<u64>)> = wars.iter().filter(|(_, k, ..)| *k == WAR_DECLARED || *k == WAR_STARTED).map(|(h, _, s, o)| (*h, *s, o.clone())).collect();
-    let declared: Vec<(i32, Option<u64>)> = wars.iter().filter(|(_, k, ..)| *k == WAR_DECLARED).map(|(h, _, s, _)| (*h, *s)).collect();
+    let starts: Vec<(i32, Option<u64>, &[u64])> = wars.iter().filter(|(_, kind, ..)| *kind == WAR_DECLARED || *kind == WAR_STARTED).map(|(hour, _, side, others)| (*hour, *side, others.as_slice())).collect();
+    let declared: std::collections::HashSet<(i32, Option<u64>)> = wars.iter().filter(|(_, kind, ..)| *kind == WAR_DECLARED).map(|(hour, _, side, _)| (*hour, *side)).collect();
     for (hour, kind, side, others) in &wars {
         let keep = match *kind {
             WAR_STARTED => !declared.contains(&(*hour, *side)),
-            JOINED => !starts.iter().any(|(sh, ss, so)| {
-                let at_war = |s: &u64| Some(*s) == *ss || so.contains(s);
-                *sh == *hour && side.as_ref().is_some_and(at_war) && others.iter().all(at_war)
+            JOINED => !starts.iter().any(|(start_hour, start_side, start_others)| {
+                let at_war = |s: &u64| Some(*s) == *start_side || start_others.contains(s);
+                *start_hour == *hour && side.as_ref().is_some_and(at_war) && others.iter().all(at_war)
             }),
             _ => true,
         };
@@ -543,7 +550,7 @@ fn counts(beside: &Beside<'_>) -> Option<Counts> {
     Some(counted)
 }
 
-fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut moments = moments(page);
     moments.retain(|m| switch_of(m.kind).is_some_and(|spec| options.toggle(spec.name)));
@@ -561,9 +568,7 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     if let Some(counted) = counts(beside) {
         t.counts(counted.iter().cloned());
     }
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for m in &moments {
         let named = title(m, &labels);
         let shown = match &m.art {
@@ -587,7 +592,7 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
                 news: m.class == Class::News,
                 offered: !m.offered.is_empty(),
                 title: shown_text(&named_title(m)),
-                description: m.description.as_ref().map_or_else(|| Err(NO_DESCRIPTION.to_owned()), shown_text),
+                description: m.description.as_ref().map_or_else(|| Err(NO_DESCRIPTION.to_owned()), described_text),
                 picture: picture_of(m.art.as_ref()),
                 options: offered_options(m).iter().map(|(option, picked)| (shown_text(option), *picked)).collect(),
                 seen: m.seen.iter().map(|&s| name(&labels, s).0).collect(),
@@ -598,16 +603,17 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let older = page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64));
     t.paged(page.ask.offset, older);
     if moments.is_empty() {
-        t.empty(NO_EVENTS, None);
+        let why = views::log::none_among(options, COUNTRIES.name, beside, page, |names| format!("No event has fired for {names}"), "No event has fired");
+        t.empty(NO_EVENTS, why.as_deref());
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
-pub fn feed_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn feed_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     table(Feed::Day, options, page, beside, hour)
 }
 
-pub fn feed_cards(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn feed_cards(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     table(Feed::Cards, options, page, beside, hour)
 }
 
@@ -636,3 +642,61 @@ pub static CARDS: View = View {
     choose: None,
     program: Program::Stamped(views::Stamped::Log(LogProgram { project: feed_cards, filter })),
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dataset::keyed::NameKey;
+    use dataset::log::Occurrence;
+    use dataset::log_read::{Ask, Cost, Row};
+
+    fn row(id: u64, born: i32, kind: &str, event: &str, actor: Option<i64>, target: Option<i64>) -> Row {
+        let mut cells = vec![Cell::Empty; 9];
+        cells[column::DATE] = Cell::Int(i64::from(born));
+        cells[column::KIND] = Cell::Text(known(kind));
+        cells[column::EVENT] = if event.is_empty() { Cell::Empty } else { Cell::Text(known(event)) };
+        if let Some(actor) = actor {
+            cells[column::ACTOR] = Cell::Int(actor);
+        }
+        if let Some(target) = target {
+            cells[column::TARGET] = Cell::Int(target);
+        }
+        Row { position: id, occurrence: Occurrence { born, id, index: Vec::new(), cells, children: Vec::new(), amended: None } }
+    }
+
+    #[test]
+    fn counted_kinds_match_moments_and_shallow_naming_skips_non_news() {
+        let rows = vec![
+            row(1, 10, COUNTRY_EVENT, "Event A", Some(1), None),
+            row(2, 10, COUNTRY_EVENT, "Event B", Some(2), None),
+            row(3, 12, NEWS_EVENT, "World News", Some(1), None),
+            row(4, 12, NEWS_EVENT, "World News", Some(2), None),
+            row(5, 12, NEWS_EVENT, "Other News", Some(1), None),
+            row(6, 15, OPTION_CHOSEN, "Event A", Some(1), None),
+            row(7, 15, EVENT_WINDOW, "Event A", Some(1), None),
+            row(8, 15, "Decision selected", "Build Roads", Some(1), None),
+            row(9, 20, WAR_DECLARED, "", Some(1), Some(2)),
+            row(10, 20, WAR_STARTED, "", Some(1), Some(2)),
+            row(11, 20, JOINED, "", Some(1), Some(2)),
+            row(12, 22, JOINED, "", Some(3), Some(2)),
+        ];
+        let page = Page { hour: 25, ask: Ask { offset: 0, limit: 100, filter: None }, total: rows.len() as u64, bounded: false, rows, gaps: Vec::new(), light: None, cost: Cost::default() };
+        let tallied = count_occurrences(page.rows.iter().map(|row| &row.occurrence));
+        let grouped = moments(&page);
+        let mut by_kind: HashMap<&str, u64> = HashMap::new();
+        for moment in &grouped {
+            *by_kind.entry(moment.kind).or_default() += 1;
+        }
+        let expected: Vec<(Arc<str>, u64)> = KINDS.iter().map(|(spec, kind)| (Arc::from(spec.name), by_kind.get(kind).copied().unwrap_or(0))).collect();
+        assert_eq!(&*tallied, expected.as_slice(), "shallow kind tally matches full moment grouping across events, news and wars");
+        assert_eq!(tallied.iter().map(|(_, n)| n).sum::<u64>(), grouped.len() as u64, "every grouped moment is of a counted kind");
+        assert!(!is_shown_kind(&Cell::Text(known(OPTION_CHOSEN))) && !is_shown_kind(&Cell::Text(known(EVENT_WINDOW))), "option-chosen and event-window rows are not counted as events");
+
+        let facts = dataset::Facts::default();
+        let key = NameKey::List(vec![NameKey::List(vec![NameKey::Hour(12)]), NameKey::Code(0)]);
+        let country_cells = &page.rows[0].occurrence.cells;
+        assert_eq!(crate::feed::named_shallow(&facts, country_cells, Some(&key)), Some(vec![Cell::Int(12), Cell::Empty, Cell::Empty]));
+        let news_cells = &page.rows[2].occurrence.cells;
+        assert!(crate::feed::named_shallow(&facts, news_cells, Some(&key)).is_none(), "news events fall through to full naming for title deduplication");
+    }
+}

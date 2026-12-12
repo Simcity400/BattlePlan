@@ -12,10 +12,12 @@ use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Art, Fixed, Format, TextValue, Value};
 
 pub const UNDATED: &str = "The focus was already complete when the list was first read, or was completed while the list was not recorded";
-pub const NO_ROW: &str = "No focus row was recorded for this country";
+pub const BEFORE_THE_GAME: &str = "The focus was complete when the game began, so it has no completion date";
+const BEGAN_COMPLETE: i32 = i32::MIN;
+pub const NO_ROW: &str = "No focus was recorded for this country";
 pub const INCOMPLETE: &str = "The country's completed focus list was not recorded whole";
-pub const UNREAD: &str = "The country's focus row was not recorded at this hour";
-pub const NONE_IN_PROGRESS: &str = "No focus is in progress; the game saves the progress made meanwhile, up to NFocus.MAX_SAVED_FOCUS_PROGRESS, for the next focus";
+pub const UNREAD: &str = "This country's focus was not recorded at this hour";
+pub const NONE_IN_PROGRESS: &str = "No focus is in progress; the game saves the progress made meanwhile, up to the game's limit, for the next focus";
 pub const NO_DURATION: &str = game_model::focus::NO_DURATION;
 pub const NO_GAIN: &str = game_model::focus::NO_GAIN;
 
@@ -25,7 +27,7 @@ pub const CONTINUOUS: i64 = 2;
 
 pub static FOCUS: Descriptor = Descriptor {
     name: "politics.focus",
-    version: 1,
+    version: 4,
     title: "National focus",
     shape: Shape::Table,
     key: "The holder's TAG#slot, then /current for the focus in progress (or the continuous focus, or none) and /done/<ordinal> for each completed focus in the order the recording lists them; a country with no focus row has no rows",
@@ -34,7 +36,7 @@ pub static FOCUS: Descriptor = Descriptor {
         ColumnSpec::new("role", CellKind::Value, "0 for a completed focus, 1 for the national focus in progress (or none), 2 for a continuous focus").label("Role"),
         ColumnSpec::new("progress", CellKind::Value, "Days of progress on the focus in progress, as recorded, or, with none in progress, the progress the game saves for the next focus; not recorded naming why; empty on a completed or continuous focus").label("Progress").unit("Days").decimals(5),
         ColumnSpec::new("paused", CellKind::Value, "1 where the focus in progress is paused, else 0; empty on a completed focus").label("Paused"),
-        ColumnSpec::new("completed", CellKind::Value, "The game hour a completed focus was first seen in the completed list after the list was read at the hour before: the hour by which it was completed, kept across gaps and carried across loads; not recorded naming why when its completion was not seen").label("Completed"),
+        ColumnSpec::new("completed", CellKind::Value, "The game hour a completed focus was first seen in the completed list after the list was read at the hour before: the hour by which it was completed, kept across gaps and carried across loads; not applicable for a focus already complete at the game's first hour, NGame.START_DATE, which has no completion date; not recorded naming why when its completion was not seen").label("Completed"),
         ColumnSpec::new("listed", CellKind::Value, "On /current, the number of completed focuses; not recorded naming why where the completed list was not recorded whole, and then no /done rows are given").label("Completed Focuses"),
         ColumnSpec::new("duration", CellKind::Value, "Duration of the national focus in progress in days from the recording's own focus cost and defines; not recorded naming why where absent; empty on a completed, continuous or empty focus").label("Duration").unit("Days").decimals(5),
         ColumnSpec::new("gain", CellKind::Value, "Observed daily progress gain of the focus in progress in days from its last contiguous positive progress step, or zero once its progress has stood still through a whole day; not recorded naming why before the first step; empty on a completed, continuous or empty focus").label("Daily Gain").unit("Days").decimals(5),
@@ -43,7 +45,7 @@ pub static FOCUS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while who holds each tag, Focus or CompletedFocuses is not complete; a country whose completed list does not match its recorded count keeps its /current row with listed not recorded and no /done rows; completion hours are known for focuses completed after the branch's first hour while the list was read hour by hour, and are kept across gaps and carried across loads; a focus already complete at the branch's first hour, or completed in hours not read, is not recorded naming why",
+    missing: "The hour is refused, naming why, while who holds each tag, Focus or CompletedFocuses is not complete; a country whose completed list does not match its recorded count keeps its /current row with listed not recorded and no /done rows; completion hours are known for focuses completed after the branch's first hour while the list was read hour by hour, and are kept across gaps and carried across loads; a focus already complete at the game's first hour was completed before the game began and has no date; a focus already complete at a later branch start, or completed in hours not read, is not recorded naming why",
 };
 
 pub const NAME_AT: usize = 0;
@@ -130,6 +132,7 @@ pub struct Focuses {
     seen: u64,
     told: Scalars,
     keyed: Keyed,
+    game_start: Option<i32>,
 }
 
 const SCALARS: u8 = handover::OWN;
@@ -315,6 +318,7 @@ impl Focuses {
             seen: u64::MAX,
             told: Scalars::default(),
             keyed: Keyed::default(),
+            game_start: facts.definitions.game_start().ok(),
         }
     }
 
@@ -481,6 +485,7 @@ impl Focuses {
     }
 
     fn date(&mut self, id: u32, hour: i32) {
+        let game_began = self.game_start.is_some_and(|start| hour <= start);
         let row = self.rows.get(&id);
         let range = (u128::from(id) << 32)..(u128::from(id) + 1) << 32;
         let listed: Vec<(u32, &String)> = self.done.range(range).map(|(&key, token)| (key as u32, token)).collect();
@@ -520,7 +525,8 @@ impl Focuses {
                 *count.entry(token.as_str()).or_default() += 1;
             }
             let before: HashMap<&str, Option<i32>> = dated.list.iter().map(|(token, at)| (token.as_str(), *at)).collect();
-            tokens.iter().map(|token| (token.clone(), if count.get(token.as_str()) == Some(&2) { before.get(token.as_str()).copied().flatten() } else { None })).collect()
+            let first_read = dated.list.is_empty() && game_began;
+            tokens.iter().map(|token| (token.clone(), if count.get(token.as_str()) == Some(&2) { before.get(token.as_str()).copied().flatten() } else { first_read.then_some(BEGAN_COMPLETE) })).collect()
         };
         let list_changed = !dated.whole || dated.list != list;
         dated.list = list;
@@ -586,7 +592,7 @@ impl Focuses {
                         Cell::Value(Value::known(Fixed::from(COMPLETED))),
                         Cell::Empty,
                         Cell::Empty,
-                        value(completed.map(i64::from), UNDATED),
+                        if *completed == Some(BEGAN_COMPLETE) { Cell::Value(Value::NotApplicable(reason(BEFORE_THE_GAME))) } else { value(completed.map(i64::from), UNDATED) },
                         Cell::Empty,
                         Cell::Empty,
                         Cell::Empty,
@@ -634,11 +640,11 @@ impl Fold for Focuses {
         }
         let (focus, done) = (at.input(2), at.input(3));
         if !focus.complete() {
-            self.refuse(format!("National focuses are not known at this hour: {}", focus.refusal(TableId::Focus)));
+            self.refuse(focus.refused("National focuses are"));
             return;
         }
         if !done.complete() {
-            self.refuse(format!("Completed national focuses are not known at this hour: {}", done.refusal(TableId::CompletedFocuses)));
+            self.refuse(done.refused("Completed national focuses are"));
             return;
         }
         let was_refused = self.refused.take().is_some();
@@ -679,7 +685,7 @@ impl Fold for Focuses {
         }
         let unplaced = self.rows.keys().filter(|&&id| holding.slots_of_id(id).all(|slot| !holding.held(slot))).count();
         let unplaced = u32::try_from(unplaced).unwrap_or(u32::MAX);
-        let refused = holding.unresolved().map(|why| reason(&why)).or_else(|| (unplaced > 0).then(|| reason("Some countries' focuses could not be placed on a holder slot at this hour")));
+        let refused = holding.unresolved().map(|why| reason(&why)).or_else(|| (unplaced > 0).then(|| reason("Some countries' focuses could not be placed on a country at this hour")));
         self.shown.populate(Population { refused, unplaced, breakdown: None });
     }
 
@@ -691,8 +697,8 @@ impl Fold for Focuses {
         self.refuse(why.to_owned());
     }
 
-    fn joined(&mut self, missed: bool) {
-        if missed {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        if seam.missed() {
             self.unseen();
         }
     }

@@ -24,6 +24,7 @@ use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Text, TextValue};
 
 use crate::battles_log::{ATTACKER_WON, DEFENDER_WON, ONGOING};
+use crate::combat_edges::{self, Count, Owners, Rosters};
 use crate::division_log::{PlaceQuery, PlaceTables, place_key, place_name, place_of_key, place_query};
 use crate::template;
 
@@ -59,10 +60,10 @@ const BUILD_COST_FIELD: &str = stringify!(values[9]);
 
 pub static BATTLE_DETAILS: Descriptor = Descriptor {
     name: "land.battle-details",
-    version: 1,
+    version: 5,
     title: "Land battle details",
     shape: Shape::Log,
-    key: "One occurrence per land battle incarnation (land:<combat>:<start> or land:<combat>:<start>:<written>) indexed by combat handle, with dated child rows for division/manpower runs, live or terminal casualty and equipment-design reads, and the attacker's progress derived from every participant's organisation",
+    key: "One occurrence per land battle incarnation (land:<combat>:<start> or land:<combat>:<start>:<written>) indexed by combat handle, with dated child rows for division/manpower runs, live or terminal casualty and equipment-design reads, and the attacker's progress derived from every participant's organisation; a battle seen only by its result takes its sides from the combat's opening roster and exits in LandCombatEdges, each division named for its owner in Divisions, and its peak divisions from them when no division joined after the opening",
     columns: &[
         ColumnSpec::new("key", CellKind::Text, "Canonical land battle key matching land.battles-log and land.battle-links"),
         ColumnSpec::new("combat", CellKind::Value, "Recorded land combat handle, indexed for direct lookup").indexed(),
@@ -73,16 +74,16 @@ pub static BATTLE_DETAILS: Descriptor = Descriptor {
         ColumnSpec::new("province", CellKind::Value, "Recorded province id from LandCombats or LandBattleEnds, or not recorded"),
         ColumnSpec::new("place", CellKind::Text, "Battle place name resolved through recorded place tables and definitions"),
         ColumnSpec::new("terrain", CellKind::Text, "Province terrain title resolved through the recording's map definitions and localisation"),
-        ColumnSpec::new("result", CellKind::Text, "Ongoing, Attacker won, Defender won, or not recorded with its reason"),
+        ColumnSpec::new("result", CellKind::Text, "Ongoing, Attacker Won, Defender Won, or not recorded with its reason"),
         ColumnSpec::new("attackers", CellKind::Text, "Latest or final attacker canonical holder slots"),
         ColumnSpec::new("defenders", CellKind::Text, "Latest or final defender canonical holder slots"),
-        ColumnSpec::new("peak_divisions", CellKind::Text, "Recorded peak divisions for attacker and defender sides"),
+        ColumnSpec::new("peak_divisions", CellKind::Text, "Recorded peak divisions for attacker and defender sides; for a battle seen only by its result, its opening roster when every division that left it was in the opening"),
         ColumnSpec::new("missing_notes", CellKind::Text, "Battle-wide missing reasons for manpower or IC reads when unavailable"),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "Hours where LandBattles or LandBattleEnds is incomplete, or recording gaps, are dark and break course runs; missing DivisionLandInputs, VariantStats, LandCombats, LandCombatSides, LandCombatProgress, Divisions or terrain definitions withhold only the affected operands by name, and a participant without a Divisions organisation withholds that hour's progress naming it",
+    missing: "Hours where LandBattles or LandBattleEnds is incomplete, or recording gaps, are dark and break course runs; missing DivisionLandInputs, VariantStats, LandCombats, LandCombatSides, LandCombatProgress, Divisions or terrain definitions withhold only the affected operands by name, and a participant without a Divisions organisation withholds that hour's progress naming it; a battle seen only by its result has no sides or peak divisions from LandCombatEdges when its combat's opening and exits were not read whole since the line was last dark",
 };
 
 const END_FIELDS: [&str; 20] = [
@@ -121,8 +122,9 @@ const SIDES_AT: usize = PROVINCES_AT + 7;
 const PROGRESS_AT: usize = PROVINCES_AT + 8;
 const LAND_INPUTS_AT: usize = PROVINCES_AT + 9;
 const DIVISIONS_AT: usize = PROVINCES_AT + 10;
+const EDGES_AT: usize = PROVINCES_AT + 11;
 
-const INPUTS: [Input; 25] = [
+const INPUTS: [Input; 26] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     designs::INPUTS[0],
@@ -151,7 +153,8 @@ const INPUTS: [Input; 25] = [
         keyed: true,
     },
     Input { table: TableId::DivisionLandInputs, columns: &["manpower"], keyed: true },
-    Input { table: TableId::Divisions, columns: &["organisation"], keyed: true },
+    Input { table: TableId::Divisions, columns: &["organisation", "roster_owner", "expeditionary_owner"], keyed: true },
+    combat_edges::EDGES,
 ];
 
 pub static DATASET: StreamDataset = StreamDataset {
@@ -168,6 +171,10 @@ fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
 
 fn decode_end_key(key: u128) -> (u64, bool, i32) {
     ((key >> 33) as u64, ((key >> 32) & 1) == 1, key as u32 as i32)
+}
+
+fn read_side(cell: &Cell) -> bool {
+    matches!(cell, Cell::Text(TextValue::Known(_) | TextValue::Partial { .. }))
 }
 
 fn slots_cell(slots: &[u32], unknown: bool) -> Cell {
@@ -224,7 +231,7 @@ fn distinct_handles(list: Option<&[u64]>) -> Option<Vec<u64>> {
 
 fn battle_progress(members: [Option<&[u64]>; 2], divisions: &In<'_>, col_organisation: usize) -> Result<i64, String> {
     if !divisions.complete() {
-        return Err(format!("{PROGRESS_NOT_RECORDED}: {}", divisions.refusal(TableId::Divisions)));
+        return Err(format!("{PROGRESS_NOT_RECORDED}: {}", divisions.refusal()));
     }
     let [Some(attackers), Some(defenders)] = members else {
         return Err(PARTICIPANTS_UNREAD.to_owned());
@@ -235,7 +242,7 @@ fn battle_progress(members: [Option<&[u64]>; 2], divisions: &In<'_>, col_organis
 
 fn side_men(handles: Option<&[u64]>, land_inputs: &In<'_>, col_manpower: usize) -> Result<i64, String> {
     if !land_inputs.complete() {
-        return Err(format!("{MEN_UNREAD}: {}", land_inputs.refusal(TableId::DivisionLandInputs)));
+        return Err(format!("{MEN_UNREAD}: {}", land_inputs.refusal()));
     }
     let Some(handles) = handles else {
         return Err(MEN_PARTIAL_REASON.to_owned());
@@ -290,7 +297,7 @@ fn resolve_pool(
         });
     }
     let ic = if !stats_complete && pool.iter().any(|item| item.amount_raw != 0) {
-        Err(format!("IC lost not recorded: {}", stats.refusal(TableId::VariantStats)))
+        Err(String::from("IC lost not recorded"))
     } else {
         total_ic_fixed5(&pairs).ok_or_else(|| IC_UNRECORDED.to_owned())
     };
@@ -609,6 +616,7 @@ const TRACKED: u8 = handover::OWN + 1;
 const LIVE_KEYS: u8 = handover::OWN + 2;
 const SEEN_ENDS: u8 = handover::OWN + 3;
 const ACTIVE_RESULT_ONLY: u8 = handover::OWN + 4;
+const ROSTERS: u8 = handover::OWN + 5;
 
 fn put_i32(w: &mut Writer, value: &i32) {
     w.i64(i64::from(*value));
@@ -806,6 +814,8 @@ struct LandBattleDetailsFold {
     live_keys: Kept<(u64, i32), ()>,
     seen_ends: Kept<(u64, i32), ()>,
     active_result_only: Kept<(u64, i32), ()>,
+    rosters: Rosters,
+    edge_columns: combat_edges::Columns,
     last_lit_hour: Option<i32>,
     told: handover::Scalars,
     keyed: Keyed,
@@ -826,6 +836,8 @@ impl LandBattleDetailsFold {
             live_keys: Kept::new(),
             seen_ends: Kept::new(),
             active_result_only: Kept::new(),
+            rosters: Rosters::default(),
+            edge_columns: combat_edges::Columns::new(),
             last_lit_hour: None,
             told: handover::Scalars::default(),
             keyed: Keyed::default(),
@@ -844,6 +856,7 @@ impl LandBattleDetailsFold {
         self.live_keys.settle();
         self.seen_ends.settle();
         self.active_result_only.settle();
+        self.rosters.settle();
     }
 
     fn reset(&mut self) {
@@ -854,6 +867,7 @@ impl LandBattleDetailsFold {
         self.live_keys.clear();
         self.seen_ends.clear();
         self.active_result_only.clear();
+        self.rosters.clear();
         self.last_lit_hour = None;
     }
 
@@ -900,6 +914,10 @@ impl LandBattleDetailsFold {
 }
 
 impl Stream for LandBattleDetailsFold {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }
@@ -926,8 +944,10 @@ impl Stream for LandBattleDetailsFold {
         let progress = at.input(PROGRESS_AT);
         let land_inputs = at.input(LAND_INPUTS_AT);
         let divisions = at.input(DIVISIONS_AT);
+        let edges = at.input(EDGES_AT);
 
         if !battles.complete() || !ends.complete() {
+            self.rosters.clear();
             let prev = self.last_lit_hour.take();
             let open: Vec<TrackedKey> = self.tracked.iter().filter(|(_, state)| state.open_run.is_some()).map(|(&key, _)| key).collect();
             for key in open {
@@ -939,9 +959,9 @@ impl Stream for LandBattleDetailsFold {
                 }
             }
             let why = if !battles.complete() {
-                battles.refusal(TableId::LandBattles)
+                battles.refusal()
             } else {
-                ends.refusal(TableId::LandBattleEnds)
+                ends.refusal()
             };
             self.out.dark(Dark::Blind(Arc::from(why)));
             return;
@@ -954,6 +974,11 @@ impl Stream for LandBattleDetailsFold {
             let combat = key as u64;
             let start = battles.number(self.fields.battle_start, row).and_then(|v| i32::try_from(v).ok()).unwrap_or(at.hour);
             current_live.insert((combat, start), row);
+        }
+        let owners = Owners { divisions: &divisions, links: &links, link: self.fields.link_slot };
+        self.rosters.read(at.hour, &edges, &owners, &self.edge_columns);
+        for &(combat, _) in current_live.keys() {
+            self.rosters.drop(combat);
         }
 
         let mut new_ends: BTreeMap<(u64, bool, i32), u32> = BTreeMap::new();
@@ -1096,13 +1121,17 @@ impl Stream for LandBattleDetailsFold {
             if peak_d.is_some() {
                 state.peak_divisions[1] = peak_d;
             }
-            state.attackers = slots_cell(&att_slots, att_unk);
-            state.defenders = slots_cell(&def_slots, def_unk);
+            if !att_slots.is_empty() || !read_side(&state.attackers) {
+                state.attackers = slots_cell(&att_slots, att_unk);
+            }
+            if !def_slots.is_empty() || !read_side(&state.defenders) {
+                state.defenders = slots_cell(&def_slots, def_unk);
+            }
             if !land_inputs.complete() {
-                state.men_missing = Some(format!("{MEN_UNREAD}: {}", land_inputs.refusal(TableId::DivisionLandInputs)));
+                state.men_missing = Some(format!("{MEN_UNREAD}: {}", land_inputs.refusal()));
             }
             if !stats.complete() {
-                state.ic_missing = Some(format!("IC lost not recorded: {}", stats.refusal(TableId::VariantStats)));
+                state.ic_missing = Some(String::from("IC lost not recorded"));
             }
 
             if let Some(cr) = combat_row {
@@ -1169,10 +1198,19 @@ impl Stream for LandBattleDetailsFold {
             touched.insert(key);
         }
 
+        let ended_by_result: HashSet<u64> = new_ends.keys().filter(|&&(_, result_only, _)| result_only).map(|&(combat, _, _)| combat).collect();
         for ((combat, result_only, start), row) in new_ends {
             if !result_only && !self.seen_ends.contains_key(&(combat, start)) {
                 self.seen_ends.insert((combat, start), ());
             }
+            let roster = if result_only {
+                self.rosters.ended(combat, at.hour)
+            } else {
+                if !ended_by_result.contains(&combat) {
+                    self.rosters.drop(combat);
+                }
+                None
+            };
             let key = LandBattleKey {
                 combat,
                 start_hour: start,
@@ -1233,8 +1271,25 @@ impl Stream for LandBattleDetailsFold {
                 }
                 def_unk = rdu || res_unk & LandBattleEndRow::DEFENDERS_UNKNOWN != 0;
             }
-            let peak_a = ends.number(self.fields.end_peak_a, row).and_then(|v| u32::try_from(v).ok());
-            let peak_d = ends.number(self.fields.end_peak_d, row).and_then(|v| u32::try_from(v).ok());
+            let mut peak_a = ends.number(self.fields.end_peak_a, row).and_then(|v| u32::try_from(v).ok());
+            let mut peak_d = ends.number(self.fields.end_peak_d, row).and_then(|v| u32::try_from(v).ok());
+            if let Some(roster) = &roster {
+                let sides = [(&mut att_slots, &mut att_unk, &mut peak_a), (&mut def_slots, &mut def_unk, &mut peak_d)];
+                for (side, (slots, unknown, peak)) in sides.into_iter().enumerate() {
+                    let seen = roster.side(side);
+                    if !seen.countries.is_empty() {
+                        for &country in seen.countries {
+                            if !slots.contains(&country) {
+                                slots.push(country);
+                            }
+                        }
+                        *unknown = seen.unknown;
+                    }
+                    if let (None, Count::MostAtOnce(n)) = (*peak, seen.divisions) {
+                        *peak = Some(n);
+                    }
+                }
+            }
 
             let state = self.tracked.get_or_insert_with(tracked_key(key), || {
                 let id = self.next_id;
@@ -1279,8 +1334,12 @@ impl Stream for LandBattleDetailsFold {
             state.end_seen = true;
             state.end_cell = end_cell;
             state.result = result_text;
-            state.attackers = slots_cell(&att_slots, att_unk);
-            state.defenders = slots_cell(&def_slots, def_unk);
+            if !att_slots.is_empty() || !read_side(&state.attackers) {
+                state.attackers = slots_cell(&att_slots, att_unk);
+            }
+            if !def_slots.is_empty() || !read_side(&state.defenders) {
+                state.defenders = slots_cell(&def_slots, def_unk);
+            }
             if province.is_some() || created {
                 state.named = Some(named.clone());
                 self.keyed.set(&RowKey::new(state.id.to_string()), named);
@@ -1394,10 +1453,11 @@ impl Stream for LandBattleDetailsFold {
             && self.live_keys.export(LIVE_KEYS, out, put_unit)
             && self.seen_ends.export(SEEN_ENDS, out, put_unit)
             && self.active_result_only.export(ACTIVE_RESULT_ONLY, out, put_unit)
+            && self.rosters.export(ROSTERS, out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::LOG, TRACKED, LIVE_KEYS, SEEN_ENDS, ACTIVE_RESULT_ONLY])?;
+        handover::claimed(records, &[SCALARS, handover::LOG, TRACKED, LIVE_KEYS, SEEN_ENDS, ACTIVE_RESULT_ONLY, ROSTERS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the land battle details' loose fields are not one record".to_owned());
@@ -1410,7 +1470,8 @@ impl Stream for LandBattleDetailsFold {
         self.tracked.import(TRACKED, records, detail_of)?;
         self.live_keys.import(LIVE_KEYS, records, unit_of)?;
         self.seen_ends.import(SEEN_ENDS, records, unit_of)?;
-        self.active_result_only.import(ACTIVE_RESULT_ONLY, records, unit_of)
+        self.active_result_only.import(ACTIVE_RESULT_ONLY, records, unit_of)?;
+        self.rosters.import(ROSTERS, records)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -1420,7 +1481,8 @@ impl Stream for LandBattleDetailsFold {
         let live_keys = self.live_keys.changed(LIVE_KEYS, out, put_unit);
         let seen_ends = self.seen_ends.changed(SEEN_ENDS, out, put_unit);
         let active_result_only = self.active_result_only.changed(ACTIVE_RESULT_ONLY, out, put_unit);
-        scalars && log && tracked && live_keys && seen_ends && active_result_only
+        let rosters = self.rosters.changed(ROSTERS, out);
+        scalars && log && tracked && live_keys && seen_ends && active_result_only && rosters
     }
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
@@ -1874,7 +1936,7 @@ mod tests {
         );
         assert_eq!(course.progress_at(10, 16), Figure::Known { value: 66_666, so_far: false });
         let Figure::Missing(unrecorded) = course.progress_at(11, 16) else { panic!("hour 11 has no Divisions") };
-        assert!(unrecorded.starts_with("Progress not recorded: ") && unrecorded.contains("Divisions"), "{unrecorded}");
+        assert!(unrecorded.starts_with("Progress not recorded: ") && unrecorded.ends_with("at this hour"), "{unrecorded}");
         let progress: Vec<_> = course.progress_series(16).into_iter().map(|run| (run.first_hour, run.last_hour, run.value, run.break_before)).collect();
         assert_eq!(progress, [(2, 2, 33_333, false), (4, 4, 40_000, true), (10, 10, 66_666, true)]);
 
@@ -1884,5 +1946,56 @@ mod tests {
         assert_eq!(course_early.end_hour, None);
 
         dataset_fixtures::shapes::property(&campaign, reg, &inst, 16).unwrap();
+    }
+
+    #[test]
+    fn a_battle_seen_only_by_its_result_names_its_sides_from_its_opening_and_exits() {
+        use replay_data::rows::LandCombatEdgesRow;
+        let (opened, exited) = (LandCombatEdgesRow::OPENED, LandCombatEdgesRow::EXITED);
+        let edge = |combat: u64, id: u64, kind: u8, division: u64, side: u8| LandCombatEdgesRow { id, kind, combat, division: Some(division), side, ..LandCombatEdgesRow::default() };
+        let end = |combat: u64, hour: i32| LandBattleEndRow {
+            combat,
+            start_hour: hour,
+            result_only: true,
+            kind: LandBattleEndRow::RESULT_ONLY,
+            end_hour: hour,
+            province: 10,
+            peak_attackers: Recorded::NotRecorded,
+            peak_defenders: Recorded::NotRecorded,
+            result_read: true,
+            winners: Recorded::Value(2),
+            result_attackers: Recorded::Value(Vec::new()),
+            result_defenders: Recorded::Value(Vec::new()),
+            result_unknown: LandBattleEndRow::ATTACKERS_UNKNOWN | LandBattleEndRow::DEFENDERS_UNKNOWN,
+            ..LandBattleEndRow::default()
+        };
+        let rec = recording(1, |s, h| {
+            snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+            snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+            snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
+            snapshot(s, TableId::Divisions, &[10, 11, 20].map(|id| DivisionRow { id, roster_owner: if id < 20 { 100 } else { 101 }, ..DivisionRow::default() }));
+            snapshot(s, TableId::LandBattles, &[] as &[LandBattleRow]);
+            let (edges, ends) = match h {
+                1 => (vec![edge(7, 1, opened, 10, 0), edge(7, 2, opened, 20, 1), edge(7, 3, exited, 20, 1), edge(7, 4, exited, 10, 0)], vec![end(7, 1)]),
+                2 => (vec![edge(8, 1, opened, 10, 0), edge(8, 2, opened, 20, 1), edge(8, 3, exited, 11, 0), edge(8, 4, exited, 10, 0), edge(8, 5, exited, 20, 1)], vec![end(8, 2)]),
+                _ => (Vec::new(), Vec::new()),
+            };
+            snapshot(s, TableId::LandCombatEdges, &edges);
+            snapshot(s, TableId::LandBattleEnds, &ends);
+        });
+        let campaign = Campaign { facts: Facts::default(), recording: rec, stretches: vec![(0, 0, 3)], span: Span::new(0, 3).unwrap(), witnessed: BTreeMap::new() };
+        let reg = Registration::Stream(&DATASET);
+        let inst = BATTLE_DETAILS.instance(BATTLE_DETAILS.defaults());
+        let mut baked = dataset_fixtures::log(&campaign, reg, &inst);
+        let mut course = |combat: u64, hour: i32| {
+            let key = LandBattleKey { combat, start_hour: hour, result_only_hour: Some(hour) };
+            read_course_with(&mut |h, a| Ok(baked.page(h, a)), key, 3).unwrap().expect("the battle is in the details")
+        };
+        let whole = course(7, 1);
+        assert_eq!((whole.final_countries.clone(), whole.final_countries_unknown), ([vec![0], vec![1]], [false, false]), "each side is named by its divisions' owners");
+        assert_eq!(whole.peak_divisions, [Some(1), Some(1)], "no division joined after the opening, so the opening is the peak");
+        let joined = course(8, 2);
+        assert_eq!(joined.final_countries, [vec![0], vec![1]]);
+        assert_eq!(joined.peak_divisions, [None, Some(1)], "a division joined the attackers after the opening, so their peak is not known");
     }
 }

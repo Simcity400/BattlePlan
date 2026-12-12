@@ -125,7 +125,7 @@ impl Painter<'_> {
             Ctl::Speed => transport.is_some_and(|t| t.open),
             Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Timeline => self.model.timeline.as_ref().is_some_and(|t| t.enabled),
             Ctl::ResetLayout => matches!(self.model.bar.page_actions, super::PageActions::Arranging { reset: true, .. }),
-            _ => self.model.bar.page_actions.held_back(ctl).is_none(),
+            _ => true,
         }
     }
 
@@ -241,7 +241,7 @@ impl Painter<'_> {
         let Some(at) = placed.owner else { return false };
         let Kind::Hidden(ctl) = self.laid.items[at].kind else { return false };
         let row = match ctl {
-            Ctl::Close(row) | Ctl::Retry(row) => Some(Ctl::Line(row)),
+            Ctl::Close(row) => Some(Ctl::Line(row)),
             _ => None,
         };
         let shown = [Some(ctl), row].into_iter().flatten().any(|lit| self.look.hovered == Some(lit) || self.look.focused == Some(lit));
@@ -265,6 +265,15 @@ impl Painter<'_> {
         }
         match &placed.kind {
             Kind::Box | Kind::Region(_) | Kind::Slot(_) | Kind::Span => {}
+            Kind::Rail { scroll, extent } => {
+                let rows = self.r(placed.rect);
+                let f = &self.cx.styles.frame;
+                if let Some((track, thumb)) = widget_core::list::rail(rows, (scroll * self.s, rows.height(), extent * self.s), f) {
+                    let radius = half(f.rail_width);
+                    out.b.rect(key.child("track"), track, &RectStyle::fill(self.colour(f.rail_track)).radius(radius));
+                    out.b.rect(key.child("thumb"), thumb, &RectStyle::fill(self.colour(f.rail_mark)).radius(radius));
+                }
+            }
             Kind::Step(k) => {
                 if let Some(steps) = self.model.bar.transport.as_ref().map(|transport| &transport.steps) {
                     self.step(&mut out.b, key, placed.rect, *k, steps);
@@ -288,7 +297,11 @@ impl Painter<'_> {
             Kind::Hidden(ctl) => {
                 let shown = self.look.hovered == Some(*ctl) || self.look.focused == Some(*ctl);
                 if shown {
-                    out.b.rect(key, self.r(placed.rect), &RectStyle::fill(self.colour(self.c.shell_hover_ground)).radius(half(placed.rect.height()) * self.s));
+                    let (rect, radius) = (self.r(placed.rect), half(placed.rect.height()) * self.s);
+                    out.b.rect(key, rect, &RectStyle::fill(self.colour(self.c.shell_hover_ground)).radius(radius));
+                    if self.look.focused == Some(*ctl) {
+                        chrome_controls::scene::ring(&mut out.b, &self.kit(), key, rect, radius, placed.clip.is_some());
+                    }
                 }
             }
             Kind::Control(ctl, skin) => self.control(out, key, at, *ctl, *skin, placed, pose),
@@ -410,8 +423,9 @@ impl Painter<'_> {
         if selected {
             out.b.rect(key.child("selected"), rect, &RectStyle::fill(self.colour(self.c.range_band)).radius(radius));
         }
-        if ctl == Ctl::Steps
-            && self.model.bar.transport.as_ref().is_some_and(|transport| transport.steps.missing.is_some())
+        if (ctl == Ctl::Steps
+            && self.model.bar.transport.as_ref().is_some_and(|transport| transport.steps.missing.is_some()))
+            || super::cue(self.model, self.laid, ctl).is_some()
         {
             let (size, ring) = (self.c.speed_dot_size * self.s, self.c.speed_dot_ring * self.s);
             let dot = Rect::new(rect.x1 - size, rect.y0, rect.x1, rect.y0 + size);
@@ -420,7 +434,8 @@ impl Painter<'_> {
             out.b.rect(key.child("dot"), dot, &RectStyle::fill(self.colour(self.c.speed_dot_mark)).radius(half(size)));
         }
         if self.look.focused == Some(ctl) && !matches!(ctl, Ctl::Timeline | Ctl::Search) {
-            chrome_controls::scene::ring(&mut out.b, &self.kit(), key, rect, radius, false);
+            let edged = placed.clip.is_some() || matches!(ctl, Ctl::Minimise | Ctl::Maximise | Ctl::CloseWindow);
+            chrome_controls::scene::ring(&mut out.b, &self.kit(), key, rect, radius, edged);
         }
         if ctl == Ctl::Search {
             let ground = if self.look.focused == Some(ctl) || self.look.hovered == Some(ctl) { self.c.shell_hover_ground } else { self.c.shell_pill_ground };
@@ -723,9 +738,7 @@ impl Painter<'_> {
         let pose = if pressed { self.cx.tokens.lens.hover.press_lift } else { 1.0 };
         self.lens(&mut out.b, Key::of("knob"), self.r(rect), c.line_knob_radius * self.s, Face::Tint, pose, self.face_shadow(Face::Tint, false), self.frosted());
         if self.look.focused == Some(Ctl::Timeline) || self.look.focused == Some(Ctl::Date) {
-            let ring = c.focus_stroke * self.s;
-            let r = self.r(rect);
-            out.b.rect(Key::of("knob-focus"), Rect::new(r.x0 - ring, r.y0 - ring, r.x1 + ring, r.y1 + ring), &RectStyle::fill(Color::TRANSPARENT).radius(c.line_knob_radius * self.s + ring).stroke(ring, self.colour(c.shell_focus_tint)));
+            chrome_controls::scene::ring(&mut out.b, &self.kit(), Key::of("knob"), self.r(rect), c.line_knob_radius * self.s, false);
         }
         if dim < 1.0 {
             let r = self.r(rect);

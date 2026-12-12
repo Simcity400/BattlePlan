@@ -6,15 +6,15 @@ use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, In
 use dataset::rows::reason;
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
-use dataset::{Cadence, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State, handover};
-use game_model::diplomacy::{PACT_TOKENS, canonical_pact_kind, normalize_pact, relation_title_key};
+use dataset::{Cadence, Descriptor, Grouping, Instance, NAME, NAME_NOTE, Names, PAINT, Shape, Shown, State, handover};
+use game_model::diplomacy::{PACT_TOKENS, canonical_pact_kind, normalize_pact, pact_kind_words, relation_title_key};
 use replay_data::rows::TableId;
 use widget_data::TextValue;
 use widget_data::model::{Cell, Column, Paint, RowKey};
 
 pub static PACTS: Descriptor = Descriptor {
     name: "diplomacy.pacts",
-    version: 1,
+    version: 2,
     title: "Diplomatic agreements",
     shape: Shape::History,
     key: "Normalized agreement key (first_slot << 48 | second_slot << 32 | kind_token) with lane (first_slot << 32 | second_slot) for active agreements between distinct held country slots; offer relations are merged into their access kind with endpoints reversed, mutual non-aggression pacts are canonicalized by slot order, and relations shown in other views are excluded; a run's id holds the agreement's start hour (0 where not written) in its low 32 bits and, where the game dates an end later than the start, that end hour in its high 32 bits, so a changed end date is a new run",
@@ -27,15 +27,15 @@ pub static PACTS: Descriptor = Descriptor {
 
 pub static PACT_KINDS: Descriptor = Descriptor {
     name: "diplomacy.pact-kinds",
-    version: 1,
+    version: 2,
     title: "Diplomatic agreement kinds",
     shape: Shape::Table,
     key: "#{token} for each standard diplomatic agreement kind and any additional canonical relation token active in RelationTuples at the hour",
-    columns: &[NAME, PAINT],
+    columns: &[NAME, PAINT, NAME_NOTE],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "Standard kinds stay named from the recording's localisation even while RelationTuples is empty or unread; unsupported or modded relation tokens carry a named refusal instead of a guessed name",
+    missing: "Standard kinds stay named from the recording's localisation even while RelationTuples is empty or unread, and a kind it holds no text for is named in the app's own words with its key in the name note; unsupported or modded relation tokens carry a named refusal instead of a guessed name",
 };
 
 const PACTS_INPUTS: [Input; 4] = [
@@ -61,8 +61,10 @@ pub static KINDS_DATASET: Dataset = Dataset {
     open: |_, facts| Box::new(PactKinds::new(Arc::clone(&facts.names))),
 };
 
-pub const UNREADABLE: &str = "RelationTuples holds an agreement whose endpoints, start or end date are not recorded at this hour";
-pub const SLOT_OVERFLOW: &str = "A country's holder slot exceeds the 16-bit key capacity of diplomacy.pacts";
+pub const UNREADABLE: &str = "An agreement's countries or dates were not recorded at this hour";
+const KIND_OF_AGREEMENT: &str = "kind of agreement";
+const NO_NAME_TO_NOTE: &str = "This kind's name was not recorded, so there is no name to note";
+pub const SLOT_OVERFLOW: &str = "This country cannot be shown on the pacts timeline";
 
 fn open_pacts(_: &Instance, _: &Facts) -> Box<dyn Stream> {
     Box::new(Pacts::default())
@@ -253,7 +255,7 @@ impl Stream for Pacts {
         let links_changed = self.update_links(&at.input(2));
         let tuples = at.input(3);
         if !tuples.complete() {
-            self.dark(Dark::Blind(Arc::from(tuples.refusal(TableId::RelationTuples))));
+            self.dark(Dark::Blind(Arc::from(tuples.refusal())));
             return;
         }
         if let Some(why) = self.holding.refused() {
@@ -434,19 +436,15 @@ impl PactKinds {
         changed
     }
 
-    fn label_for(&self, tokens: &In<'_>, kind: u32) -> TextValue {
-        if PACT_TOKENS.contains(&kind) {
-            return match relation_title_key(kind, "") {
-                Ok(key) => self.names.text(key),
-                Err(why) => TextValue::NotRecorded(reason(&why)),
-            };
-        }
-        match self.lexicon.spelling(tokens, kind) {
-            Ok(spelling) => match relation_title_key(kind, spelling.unwrap_or("")) {
-                Ok(key) => self.names.text(key),
-                Err(why) => TextValue::NotRecorded(reason(&why)),
+    fn label_for(&self, tokens: &In<'_>, kind: u32) -> Grouping {
+        let refused = |why: &str| Grouping { name: TextValue::NotRecorded(reason(why)), note: TextValue::NotApplicable(reason(NO_NAME_TO_NOTE)) };
+        let spelling = if PACT_TOKENS.contains(&kind) { Ok(None) } else { self.lexicon.spelling(tokens, kind) };
+        match spelling.map(|spelling| relation_title_key(kind, spelling.unwrap_or(""))) {
+            Ok(Ok(key)) => match pact_kind_words(kind) {
+                Some(own) => self.names.grouping(key, own, KIND_OF_AGREEMENT),
+                None => Grouping { name: self.names.text(key), note: TextValue::NotApplicable(reason(NO_NAME_TO_NOTE)) },
             },
-            Err(why) => TextValue::NotRecorded(reason(&why)),
+            Ok(Err(why)) | Err(why) => refused(&why),
         }
     }
 }
@@ -469,8 +467,8 @@ impl Fold for PactKinds {
             self.shown.remove(gone);
         }
         for &kind in &desired {
-            let name = self.label_for(&tokens, kind);
-            self.shown.set(kind, RowKey::new(format!("#{kind}")), vec![Cell::Text(name), Cell::Paint(kind_paint(kind))]);
+            let Grouping { name, note } = self.label_for(&tokens, kind);
+            self.shown.set(kind, RowKey::new(format!("#{kind}")), vec![Cell::Text(name), Cell::Paint(kind_paint(kind)), Cell::Text(note)]);
         }
         self.keys = desired;
     }
@@ -660,7 +658,13 @@ mod tests {
 
         assert_eq!(name_at(&states[&0], NON_AGGRESSION_PACT).text().map(|t| t.as_str()), Some("Non-Aggression Pact"));
         assert_eq!(name_at(&states[&0], GUARANTEE).text().map(|t| t.as_str()), Some("Guarantee"));
-        assert_eq!(name_at(&states[&0], EMBARGO).text().map(|t| t.as_str()), Some("DIPLOMACY_EMBARGO_TITLE"), "a title the localisation has no entry for is its key, as the game shows it");
+        let note_at = |state: &State, token: u32| {
+            let row = state.table.position(&RowKey::new(format!("#{token}"))).unwrap();
+            state.table.cell(row, state.table.column(dataset::NAME_NOTE.key).unwrap()).text().cloned().unwrap()
+        };
+        assert_eq!(name_at(&states[&0], EMBARGO).text().map(|t| t.as_str()), Some("Embargo"), "a kind the localisation has no text for is named in the app's own words, never by its key");
+        assert!(matches!(note_at(&states[&0], EMBARGO), TextValue::Known(note) if note.as_str() == "The game has no name for this kind of agreement; its key is DIPLOMACY_EMBARGO_TITLE"));
+        assert!(matches!(note_at(&states[&0], GUARANTEE), TextValue::NotApplicable(_)), "a kind the game names needs no note");
         assert!(matches!(name_at(&states[&0], 999_001), TextValue::NotRecorded(why) if why.as_str().contains("mod_secret_treaty") && why.as_str().contains("not supported")));
         assert!(matches!(name_at(&states[&0], BOOST_PARTY_POPULARITY), TextValue::NotRecorded(why) if why.as_str().contains("ideology-group")));
         assert!(states[&0].table.position(&RowKey::new(format!("#{LEND_LEASE}"))).is_none());

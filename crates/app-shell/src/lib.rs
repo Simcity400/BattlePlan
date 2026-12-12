@@ -1,5 +1,5 @@
 pub use app_base::{
-    access, args, art, brand, catalogue, console, detect, dev_session, dev_styles, groups, header, input, lane, map, map_settings, missing, pool, popout, presets, publish, shield_flag, style, table_choices, theme_file, watch,
+    args, art, brand, catalogue, console, detect, dev_session, dev_styles, groups, header, input, lane, map, map_settings, missing, pool, popout, presets, publish, shield_flag, style, table_choices, theme_file, watch,
 };
 pub use app_details::{io, native, revision};
 pub use app_runtime::{
@@ -10,7 +10,7 @@ pub use app_runtime::reveal;
 #[cfg(windows)]
 pub use app_runtime::recorder_launch;
 pub use app_ui::{
-    add_widgets, arrange, chrome, components, frame, icons, kept, library_controls, map_controls, map_gear, map_mods, map_rows, menu, overlay, popovers, recording_diagnostics, settings_map, settings_page, table_menu, theme_editor, theme_library, update_entry,
+    access, add_widgets, arrange, chrome, components, frame, icons, kept, library_controls, map_controls, map_gear, map_mods, map_rows, menu, overlay, popovers, recording_diagnostics, settings_map, settings_page, table_menu, theme_editor, theme_library, update_entry,
 };
 
 pub mod details {
@@ -30,6 +30,7 @@ pub fn install() {
     widget_frame::install();
     widgets::install();
     app_details_ui::install();
+    viewer_chrome::install();
     viewer_tooltip::install();
     app_ui::install();
 }

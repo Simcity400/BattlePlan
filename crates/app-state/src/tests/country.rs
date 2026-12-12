@@ -41,7 +41,7 @@ fn a_followed_country_that_no_longer_exists_is_named_never_swapped() {
 
 #[test]
 fn a_single_country_view_and_a_top_list_follow_the_header_when_unset_keep_a_fixed_country_and_can_show_none() {
-    use crate::layout::{BoundCountry, Catalogue, Countries, Group, OptionEntry, OptionKind, OptionValue, PlacementId, ResolvedCountry, Size, TimeKind, ViewEntry, ViewRef, COUNTRY_OPTION};
+    use crate::layout::{BoundCountry, Catalogue, Countries, Group, OptionEntry, OptionKind, OptionValue, PlacementId, ResolvedCountry, Share, Size, TimeKind, ViewEntry, ViewRef, COUNTRY_OPTION};
 
     let card_view = ViewRef { kind: "card".into(), view: "summary".into() };
     let table_view = ViewRef { kind: "table".into(), view: "ranks".into() };
@@ -51,8 +51,8 @@ fn a_single_country_view_and_a_top_list_follow_the_header_when_unset_keep_a_fixe
                 view: card_view.clone(),
                 title: "Summary".into(),
                 category: "Overview".into(),
-                min: Size { w: 2, h: 4 },
-                size: Size { w: 4, h: 8 },
+                least_rows: 4,
+                size: Size { w: Share::new(4, 12), h: 8 },
                 options: vec![OptionEntry { name: COUNTRY_OPTION.into(), label: "Country".into(), kind: OptionKind::Country, single_country: true, when: None }],
                 times: vec![TimeKind::Follow],
                 map: false,
@@ -61,8 +61,8 @@ fn a_single_country_view_and_a_top_list_follow_the_header_when_unset_keep_a_fixe
                 view: table_view.clone(),
                 title: "Ranks".into(),
                 category: "Overview".into(),
-                min: Size { w: 2, h: 4 },
-                size: Size { w: 4, h: 8 },
+                least_rows: 4,
+                size: Size { w: Share::new(4, 12), h: 8 },
                 options: vec![
                     OptionEntry { name: "countries".into(), label: "Countries".into(), kind: OptionKind::Countries, single_country: false, when: None },
                     OptionEntry { name: "follow".into(), label: "Always show".into(), kind: OptionKind::Country, single_country: true, when: None },
@@ -112,6 +112,15 @@ fn a_single_country_view_and_a_top_list_follow_the_header_when_unset_keep_a_fixe
         catalogue.effective_options(&pinned, Followed::Country { tag: "ALP", slot: 2 }, Some("ZED")).get(COUNTRY_OPTION),
         Some(&OptionValue::Country(Some("BRV".into()))),
     );
+
+    let mut every = pinned.clone();
+    every.options.insert(COUNTRY_OPTION.into(), OptionValue::NoCountry);
+    assert_eq!(
+        catalogue.resolve_country(&every, Followed::Country { tag: "ALP", slot: 2 }, Some("ZED")),
+        Some(ResolvedCountry { option: COUNTRY_OPTION.into(), bound: BoundCountry::Every }),
+        "a cleared filter shows every country and stops following the header",
+    );
+    assert_eq!(catalogue.effective_options(&every, Followed::Country { tag: "ALP", slot: 2 }, Some("ZED")).get(COUNTRY_OPTION), Some(&OptionValue::Country(None)));
 
     let table = catalogue.placement(&table_view, PlacementId(2), None).expect("table placement");
     assert_eq!(catalogue.resolve_country(&table, Followed::Country { tag: "ALP", slot: 2 }, Some("ZED")), None);

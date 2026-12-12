@@ -1,26 +1,28 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept, KeptSet, Scalars};
+use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, LogOut};
 use dataset::rows::reason;
 use dataset::stream::Dark;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Scripted, Shape, Stream, StreamDataset};
 use game_model::decisions::{
     self, CardStatus, CostAccumulator, CostReading, CurrencyCost, EndKind, Lifecycle,
 };
 use replay_data::codec::Decoder;
 use replay_data::event_feed_rows::{
-    EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScriptChange, columns as history_columns,
+    EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScope, EventFeedScriptChange, EventFeedSource, EventPresentation, WindowVerdict, columns as history_columns,
     decisions::Operation,
 };
-use replay_data::rows::{FeedEventRow, TableId, TagHolderRow};
+use replay_data::rows::{FeedEventRow, Recorded, TableId, TagHolderRow};
 use widget_data::date::format_date_time;
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
+
+use crate::occurrence::{self, Aim, DecisionScope, Naming};
 
 pub const SCRIPT_EVENT: u8 = 8;
 pub const NEWS_EVENT: u8 = 9;
@@ -42,7 +44,21 @@ pub const NO_SENDER: &str = "The event has no separate sender";
 pub const NO_DESCRIPTION: &str = "The event has no description in the recording's content";
 pub const OPENED_BEFORE: &str = "The occurrence opened before its first recorded event";
 pub const NOT_AN_OCCURRENCE: &str = "Not applicable to one of the occurrence's events";
+pub const NO_CHOICE: &str = "No choice was recorded by this date";
 pub const AWAITING: &str = "Awaiting choice";
+pub const EXPIRED: &str = "Expired without a choice";
+pub const NO_OPTIONS: &str = "The event offers no choice";
+pub const UNSEEN: &str = "The recording does not show whether this event waited for a choice";
+pub const NOT_WRITTEN: &str = "The game writes this description only when it shows the event to a player";
+pub const NOT_WRITTEN_WORD: &str = "Not Written";
+const WINDOW_UNKNOWN: u8 = 0;
+const WINDOW_NOT_SHOWN: u8 = 1;
+pub const STOPPED: &str = "The recording stopped following this event before it was answered or expired";
+pub const UNSEEN_END: &str = "The recording did not see this event answered or expire";
+
+pub fn past_due(due: i64, hour: i64) -> bool {
+    due.div_euclid(24) < hour.div_euclid(24)
+}
 pub const NO_OPTION: &str = "The chosen option was not recorded";
 pub const NO_PLACE: &str = "No target state";
 pub const PLACE_NOT_RECORDED: &str = "Target state not recorded";
@@ -59,7 +75,7 @@ pub const REMOVED_WORD: &str = "Removed";
 pub const REENABLE_COOLDOWN_WORD: &str = "Re-enable cooldown";
 pub const CHOSEN: &str = "Chosen";
 
-const FEED_FIELDS: [&str; 18] = [
+const FEED_FIELDS: [&str; 21] = [
     "hour",
     "read_hour",
     "kind",
@@ -78,10 +94,14 @@ const FEED_FIELDS: [&str; 18] = [
     "command_power",
     "coverage",
     "numeric_target",
+    "scopes",
+    "window",
+    "presentation",
 ];
 pub(crate) const APPEARANCE_FIELDS: [&str; 1] = ["cosmetic_tag"];
 pub(crate) const PARTY_FIELDS: [&str; 2] = ["is_ruling", "token"];
 pub(crate) const HISTORY_FIELDS: [&str; 5] = ["generation", "read_hour", "coverage", "events", "script_refusals"];
+const CHOICE_HISTORY_FIELDS: [&str; 6] = ["generation", "read_hour", "coverage", "events", "script_refusals", "script_tokens"];
 
 const OWN: usize = HOLDER_TABLES.len();
 const APPEARANCE: usize = OWN + 1;
@@ -97,15 +117,18 @@ const DECISION_INPUTS: [Input; 6] = [
     Input { table: TableId::EventFeedHistory, columns: &HISTORY_FIELDS, keyed: true },
 ];
 
-const CHOICE_INPUTS: [Input; 3] = [
+const CHOICE_HISTORY: usize = OWN + 1;
+
+const CHOICE_INPUTS: [Input; 4] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     Input { table: TableId::FeedEvents, columns: &FEED_FIELDS, keyed: false },
+    Input { table: TableId::EventFeedHistory, columns: &CHOICE_HISTORY_FIELDS, keyed: true },
 ];
 
 pub static DECISIONS: Descriptor = Descriptor {
     name: "politics.decisions",
-    version: 1,
+    version: 7,
     title: "Decisions",
     shape: Shape::Log,
     key: "One occurrence for every decision the recording saw taken or activated, born at its first recorded event; its child rows are the decision's dated events, linked by the recording's opener",
@@ -135,31 +158,32 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 1,
+    version: 13,
     title: "Event choices",
     shape: Shape::Log,
-    key: "One occurrence for every country or news event the recording saw fire, born at its firing; the option chosen is its child row, linked by the recording's opener",
+    key: "One occurrence for every pending event the recording saw fire for a country, born at its firing; the option chosen is its child row, linked by the game's instance of the pending event",
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour the event fired; on a child row, the hour the option was chosen").label("Date"),
         ColumnSpec::new("event", CellKind::Text, "The event's localised title from the recording's own event definitions, or partial naming why; on a child row, what happened").label("Event"),
         ColumnSpec::new("kind", CellKind::Text, "Country event or News event").label("Kind"),
         ColumnSpec::new("receiver", CellKind::Value, "The receiving country's holder slot; not recorded naming why").label("Country"),
-        ColumnSpec::new("option", CellKind::Text, "The chosen option's localised text from the recording's own event definitions, or partial naming why; not applicable while awaiting a choice").label("Choice"),
-        ColumnSpec::new("resolved", CellKind::Value, "The game hour the option was chosen; not applicable while awaiting").label("Resolved"),
+        ColumnSpec::new("option", CellKind::Text, "The chosen option's localised text from the recording's own event definitions, or partial naming why; not applicable while the game holds the event awaiting a choice, after it expired without one, or for an event that offers none; not recorded naming why when the recording cannot tell").label("Choice"),
+        ColumnSpec::new("resolved", CellKind::Value, "The game hour the option was chosen, or the hour the game removed the event unanswered when it expired; not applicable while awaiting or for an event that offers no choice; not recorded naming why").label("Resolved"),
         ColumnSpec::new("country", CellKind::Value, "The receiving country's holder slot: the column a view filters on").indexed(),
         ColumnSpec::new("sender", CellKind::Value, "The sending country's holder slot when distinct from the receiver; not applicable when none").label("Sender"),
         ColumnSpec::new("description", CellKind::Text, "The event's localised description from the recording's own event definitions; not applicable when none; not recorded or partial naming why").label("Description"),
         ColumnSpec::new("art", CellKind::Art, "The event's picture sprite handle from the recording's event and sprite definitions; empty when absent or refused").label("Icon"),
         ColumnSpec::new("letter", CellKind::Text, "The chosen option's letter from its recorded ordinal (A for the first option); not applicable while awaiting a choice; not recorded when the ordinal was not recorded").label("Option"),
         ColumnSpec::new("token", CellKind::Text, "The event's recorded token; not recorded naming why").label("Token"),
+        ColumnSpec::new("expires", CellKind::Value, "The game hour the game's pending event falls due, from the game's pending-event registry when it fired; the game removes an unanswered event at its first daily check after that hour; not applicable for an event that offers no choice; not recorded naming why").label("Expires"),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour whose feed events are not complete, or that no session recorded, is dark: the log places it as a gap; an option chosen for an event fired before the stretch is begun as its own occurrence, saying so; when an event definition, title, description or option text is absent, ambiguous or uses unexpanded scripted text, the cell is partial or not recorded naming why",
+    missing: "An hour whose feed events are not complete, or that no session recorded, is dark: the log places it as a gap, and an event still awaiting a choice has its choice not recorded from then until its next recorded event; an event still awaiting when a session joins the one before it goes on in the joining session when the game it took up still holds the same pending event, and is not recorded, naming the join, when it does not; an option chosen for an event fired before the branch is begun as its own occurrence, saying so; an event the recording never saw the game hold for a choice has its choice not recorded naming why; when an event definition, title, description or option text is absent, ambiguous or uses unexpanded scripted text, the cell is partial or not recorded naming why",
 };
 
-pub static CHOICES_DATASET: StreamDataset = StreamDataset { descriptor: &CHOICES, inputs: &CHOICE_INPUTS, kind: Kind::Log, seed: Seed::RunStart, open: open_choices };
+pub static CHOICES_DATASET: StreamDataset = StreamDataset { descriptor: &CHOICES, inputs: &CHOICE_INPUTS, kind: Kind::Log, seed: Seed::BranchStart, open: open_choices };
 
 pub mod decision {
     pub const DATE: usize = 0;
@@ -191,6 +215,7 @@ pub mod choice {
     pub const ART: usize = 9;
     pub const LETTER: usize = 10;
     pub const TOKEN: usize = 11;
+    pub const EXPIRES: usize = 12;
 }
 
 fn open_decisions(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
@@ -279,9 +304,9 @@ impl LookTracker {
         let missing = if tag.is_none() {
             Some("Decision country identity is unavailable at this hour".to_owned())
         } else if !appearance.complete() {
-            Some(format!("Country appearance is unavailable ({})", appearance.refusal(TableId::CountryAppearance)))
+            Some(format!("Country appearance is unavailable ({})", appearance.refusal()))
         } else if !parties.complete() {
-            Some(format!("Political parties are unavailable ({})", parties.refusal(TableId::PoliticalParties)))
+            Some(format!("Political parties are unavailable ({})", parties.refusal()))
         } else {
             None
         };
@@ -325,16 +350,93 @@ const KEY_LOOKED: u8 = 3;
 const KEY_AWAITING: u8 = 4;
 const KEY_CHOICE: u8 = 5;
 const KEY_PLACE_UNRECORDED: u8 = 6;
+const KEY_STATE: u8 = 7;
 const CHILD_OPTION: &[&str] = &["option"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unanswered {
+    Awaiting,
+    Expired,
+    NoOptions,
+    Unseen,
+}
+
+impl Unanswered {
+    const ALL: [Self; 4] = [Self::Awaiting, Self::Expired, Self::NoOptions, Self::Unseen];
+
+    fn why(self) -> &'static str {
+        match self {
+            Self::Awaiting => AWAITING,
+            Self::Expired => EXPIRED,
+            Self::NoOptions => NO_OPTIONS,
+            Self::Unseen => UNSEEN,
+        }
+    }
+
+    fn value(self) -> TextValue {
+        match self {
+            Self::Unseen => TextValue::NotRecorded(reason(self.why())),
+            _ => TextValue::NotApplicable(reason(self.why())),
+        }
+    }
+
+    fn key(self) -> NameKey {
+        NameKey::List(vec![NameKey::Code(KEY_STATE), NameKey::Code(self as u8)])
+    }
+
+    fn hour(self) -> Cell {
+        Cell::Value(match self {
+            Self::Unseen => Value::NotRecorded(reason(self.why())),
+            _ => Value::NotApplicable(reason(self.why())),
+        })
+    }
+}
+
+fn unanswered_cells(occurrence: &mut Occurrence) {
+    let state = match occurrence.card_status {
+        Some(CardStatus::Active) => Unanswered::Awaiting,
+        Some(CardStatus::TimedOut) => Unanswered::Expired,
+        _ => return,
+    };
+    let lost = occurrence.unread.as_deref().filter(|why| *why != OPENED_BEFORE && state == Unanswered::Awaiting);
+    let key = lost.map_or_else(|| state.key(), unread_key);
+    if state == Unanswered::Awaiting {
+        occurrence.cells[choice::RESOLVED] = Cell::Value(lost.map_or_else(|| Value::NotApplicable(reason(AWAITING)), |why| Value::NotRecorded(reason(why))));
+    }
+    occurrence.cells[choice::OPTION] = Cell::Text(unanswered_value(&key).expect("a state key reads"));
+    occurrence.cells[choice::LETTER] = Cell::Text(unanswered_value(&key).expect("a state key reads"));
+    if let NameKey::List(named) = &mut occurrence.named
+        && let Some(option) = named.get_mut(1)
+    {
+        *option = key;
+    }
+}
+
+fn unread_key(why: &str) -> NameKey {
+    NameKey::List(vec![NameKey::Code(KEY_STATE), NameKey::Recorded(Arc::from(why))])
+}
+
+fn unanswered_value(key: &NameKey) -> Option<TextValue> {
+    match key.list() {
+        [NameKey::Code(KEY_AWAITING)] => Some(TextValue::NotApplicable(reason(NO_CHOICE))),
+        [NameKey::Code(KEY_STATE), NameKey::Code(code)] => Unanswered::ALL.get(usize::from(*code)).map(|state| state.value()),
+        [NameKey::Code(KEY_STATE), why] => Some(TextValue::NotRecorded(reason(why.text()?))),
+        _ => None,
+    }
+}
 
 pub fn child_columns(_: &NameKey) -> Option<&'static [&'static str]> {
     Some(CHILD_OPTION)
 }
 
 pub fn child_named(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
-    Some(vec![option_cell(&facts.definitions, &facts.names, key)?])
+    let (option, fired) = match key.list() {
+        [token, ordinal, fired] => (std::borrow::Cow::Owned(NameKey::List(vec![token.clone(), ordinal.clone()])), occurrence::fired_ref(fired)?),
+        _ => (std::borrow::Cow::Borrowed(key), None),
+    };
+    Some(vec![option_cell(&facts.definitions, Naming::fired(&facts.names, &facts.scripted, fired), &option)?])
 }
-const UNOPENED: &str = "Decision naming tables were not opened";
+const UNOPENED: &str = "Decision names were not read";
 
 fn optional_text(text: Option<&str>) -> NameKey {
     text.map_or(NameKey::Code(KEY_NONE), |text| NameKey::Recorded(Arc::from(text)))
@@ -362,17 +464,17 @@ impl DecisionLook {
         })
     }
 
-    fn text(&self, definitions: &Definitions, names: &Names, token: &str) -> TextValue {
+    fn text(&self, definitions: &Definitions, naming: Naming<'_>, token: &str) -> TextValue {
         if let (Some(tag), None) = (&self.tag, &self.missing) {
             return match definitions.decision_name_key(token, tag, &self.cosmetic, &self.ruling) {
-                Ok(Some(key)) => names.text(&key),
+                Ok(Some(key)) => naming.text(&key),
                 Ok(None) => TextValue::NotRecorded(reason("The decision is not defined in the recording's content")),
                 Err(why) => TextValue::NotRecorded(reason(&why)),
             };
         }
         let missing_why = self.missing.as_deref().unwrap_or("Decision naming inputs were unavailable at this hour");
         match definitions.decision_name_key(token, self.tag.as_deref().unwrap_or(""), "", "") {
-            Ok(Some(key)) => match names.text(&key) {
+            Ok(Some(key)) => match naming.text(&key) {
                 TextValue::Known(text) => TextValue::Partial {
                     text,
                     reason: reason(&format!("{missing_why}; decision name overrides could not be checked")),
@@ -386,9 +488,9 @@ impl DecisionLook {
     }
 }
 
-pub(crate) fn decision_category(definitions: &Definitions, names: &Names, token: &str) -> Cell {
+pub(crate) fn decision_category(definitions: &Definitions, naming: Naming<'_>, token: &str) -> Cell {
     Cell::Text(match definitions.decision(token) {
-        Ok(Some(decision)) => names.text(&decision.category),
+        Ok(Some(decision)) => naming.text(&decision.category),
         Ok(None) => TextValue::NotRecorded(reason("The decision is not defined in the recording's content")),
         Err(why) => TextValue::NotRecorded(reason(&why)),
     })
@@ -434,38 +536,108 @@ fn decision_key_token(key: &NameKey) -> Option<Option<&str>> {
     }
 }
 
-pub(crate) fn decision_cells(definitions: &Definitions, names: &Names, key: &NameKey) -> Option<(TextValue, Cell, Cell)> {
+pub(crate) fn decision_name_and_art(definitions: &Definitions, naming: Naming<'_>, key: &NameKey) -> Option<(TextValue, Cell)> {
+    let (token, name) = match key.list() {
+        [NameKey::Code(KEY_NO_TOKEN)] => return Some((TextValue::NotRecorded(reason(NO_TOKEN)), Cell::Empty)),
+        [NameKey::Code(KEY_UNOPENED), token] => (token.text()?, TextValue::NotRecorded(reason(UNOPENED))),
+        [NameKey::Code(KEY_LOOKED), token, look @ ..] => {
+            let token = token.text()?;
+            (token, DecisionLook::of_key(look)?.text(definitions, naming, token))
+        }
+        _ => return None,
+    };
+    let art = decision_art(definitions, token, &name);
+    Some((name, art))
+}
+
+pub(crate) fn decision_cells(definitions: &Definitions, naming: Naming<'_>, owner: Naming<'_>, key: &NameKey) -> Option<(TextValue, Cell, Cell)> {
     let (token, name) = match key.list() {
         [NameKey::Code(KEY_NO_TOKEN)] => return Some((TextValue::NotRecorded(reason(NO_TOKEN)), Cell::Text(TextValue::NotRecorded(reason(NO_TOKEN))), Cell::Empty)),
         [NameKey::Code(KEY_UNOPENED), token] => (token.text()?, TextValue::NotRecorded(reason(UNOPENED))),
         [NameKey::Code(KEY_LOOKED), token, look @ ..] => {
             let token = token.text()?;
-            (token, DecisionLook::of_key(look)?.text(definitions, names, token))
+            (token, DecisionLook::of_key(look)?.text(definitions, naming, token))
         }
         _ => return None,
     };
     let art = decision_art(definitions, token, &name);
-    Some((name, decision_category(definitions, names, token), art))
+    Some((name, decision_category(definitions, owner, token), art))
 }
 
-fn decision_named_cells(definitions: &Definitions, names: &Names, key: &NameKey) -> Option<[Cell; 5]> {
-    let [decision, place] = key.list() else { return None };
-    let (name, category, art) = decision_cells(definitions, names, decision)?;
+pub(crate) fn highlights(definitions: &Definitions, token: Option<&str>) -> bool {
+    !token.is_some_and(|token| matches!(definitions.decision(token), Ok(Some(decision)) if !decision.state_in_title))
+}
+
+pub(crate) fn decision_scope(definitions: &Definitions, token: Option<&str>, actor: Option<u32>, country: Option<Option<u32>>, state: Option<i64>) -> DecisionScope {
+    let aim = match (country, state.and_then(|state| u32::try_from(state).ok()).filter(|&state| state > 0)) {
+        (Some(target), _) => Aim::Country(target),
+        (None, Some(state)) => Aim::State(state),
+        (None, None) => Aim::Untargeted,
+    };
+    DecisionScope { actor, aim, highlights: highlights(definitions, token) }
+}
+
+fn decision_named_cells(definitions: &Definitions, names: &Names, scripted: &Scripted, key: &NameKey) -> Option<[Cell; 5]> {
+    let (decision, place, fired, owner) = match key.list() {
+        [decision, place] => (decision, place, None, None),
+        [decision, place, fired, owner] => (decision, place, occurrence::fired_ref(fired)?, occurrence::fired_ref(owner)?),
+        _ => return None,
+    };
+    let (name, category, art) = decision_cells(definitions, Naming::fired(names, scripted, fired), Naming::fired(names, scripted, owner), decision)?;
     Some([Cell::Text(name), category, art, place_cell(definitions, names, place)?, token_cell(decision_key_token(decision)?)])
 }
 
 pub fn decisions_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
-    Some(Named::Cells(decision_named_cells(&facts.definitions, &facts.names, key?)?.into()))
+    Some(Named::Cells(decision_named_cells(&facts.definitions, &facts.names, &facts.scripted, key?)?.into()))
 }
 
-fn event_cells(definitions: &Definitions, names: &Names, token: Option<&str>) -> (Cell, Cell, Cell) {
+fn event_cells(definitions: &Definitions, naming: Naming<'_>, token: Option<&str>) -> (Cell, Cell, Cell) {
     match token {
         Some(token) => {
-            let resolved = resolve_event(definitions, names, token);
-            let description = resolved.description.map_or_else(|| Cell::Text(TextValue::NotApplicable(reason(NO_DESCRIPTION))), Cell::Text);
-            (Cell::Text(resolved.title), description, resolved.art)
+            let (title, description, art) = resolve_event_title_description_art(definitions, naming, token);
+            let description = description.map_or_else(|| Cell::Text(TextValue::NotApplicable(reason(NO_DESCRIPTION))), Cell::Text);
+            (Cell::Text(title), description, art)
         }
         None => (Cell::Text(TextValue::NotRecorded(reason(NO_TOKEN))), Cell::Text(TextValue::NotRecorded(reason(NO_TOKEN))), Cell::Empty),
+    }
+}
+
+pub(crate) const WINDOW_UNSEEN: NameKey = NameKey::Code(WINDOW_UNKNOWN);
+
+pub(crate) fn window_decided(verdict: Option<u32>) -> NameKey {
+    let Some(verdict) = verdict.and_then(WindowVerdict::from_code) else { return WINDOW_UNSEEN };
+    match verdict {
+        WindowVerdict::Requested | WindowVerdict::ExistingInstance | WindowVerdict::AlreadyOpen => WINDOW_UNSEEN,
+        WindowVerdict::AiControlled
+        | WindowVerdict::HiddenOrAiControlled
+        | WindowVerdict::NotViewingCountry
+        | WindowVerdict::SenderExcluded
+        | WindowVerdict::PlayerRestrictedNotMajor
+        | WindowVerdict::PlayerRestrictedOptionTrigger => NameKey::Code(WINDOW_NOT_SHOWN),
+    }
+}
+
+pub(crate) fn window_shown(shown: &EventPresentation, token: Option<&str>) -> Option<NameKey> {
+    if token.is_some_and(|token| shown.token != Recorded::Value(token.as_bytes().to_vec())) {
+        return None;
+    }
+    let Recorded::Value(bytes) = &shown.description else { return None };
+    let text = std::str::from_utf8(bytes).ok().map(str::trim).filter(|text| !text.is_empty())?;
+    Some(NameKey::Recorded(Arc::from(text)))
+}
+
+pub(crate) fn described(definitions: &Definitions, token: Option<&str>, description: TextValue, window: &NameKey) -> TextValue {
+    match window {
+        NameKey::Recorded(text) if !matches!(description, TextValue::Known(_)) => Text::new(text.trim()).map_or(description, TextValue::Known),
+        NameKey::Code(WINDOW_NOT_SHOWN) if token.is_some_and(|token| matches!(definitions.event(token), Ok(Some(event)) if event.description_key.is_err())) => TextValue::NotApplicable(reason(NOT_WRITTEN)),
+        _ => description,
+    }
+}
+
+fn described_cell(definitions: &Definitions, token: Option<&str>, description: Cell, window: &NameKey) -> Cell {
+    match description {
+        Cell::Text(text) => Cell::Text(described(definitions, token, text, window)),
+        other => other,
     }
 }
 
@@ -493,31 +665,35 @@ pub fn option_letter(ordinal: u64) -> String {
 }
 
 fn letter_cell(key: &NameKey) -> Option<Cell> {
+    if let Some(value) = unanswered_value(key) {
+        return Some(Cell::Text(value));
+    }
     Some(Cell::Text(match key.list() {
-        [NameKey::Code(KEY_AWAITING)] => TextValue::NotApplicable(reason(AWAITING)),
         [_, NameKey::Code(KEY_NONE)] => TextValue::NotRecorded(reason(NO_OPTION)),
         [_, NameKey::Id(ordinal)] => text_known(&option_letter(*ordinal)),
         _ => return None,
     }))
 }
 
-pub(crate) fn option_cell(definitions: &Definitions, names: &Names, key: &NameKey) -> Option<Cell> {
+pub(crate) fn option_cell(definitions: &Definitions, naming: Naming<'_>, key: &NameKey) -> Option<Cell> {
+    if let Some(value) = unanswered_value(key) {
+        return Some(Cell::Text(value));
+    }
     Some(match key.list() {
-        [NameKey::Code(KEY_AWAITING)] => Cell::Text(TextValue::NotApplicable(reason(AWAITING))),
         [token, ordinal] => {
             let ordinal = match ordinal {
                 NameKey::Code(KEY_NONE) => None,
                 NameKey::Id(ordinal) => Some(i64::try_from(*ordinal).ok()?),
                 _ => return None,
             };
-            Cell::Text(resolve_event_option(definitions, names, text_of_key(token)?, ordinal))
+            Cell::Text(resolve_event_option(definitions, naming, text_of_key(token)?, ordinal))
         }
         _ => return None,
     })
 }
 
 pub(crate) fn event_hidden(definitions: &Definitions, token: &str) -> bool {
-    matches!(definitions.event(token), Ok(Some(event)) if event.hidden)
+    definitions.event_hidden(token)
 }
 
 pub fn choice_hidden(facts: &Facts, key: &NameKey) -> bool {
@@ -528,10 +704,17 @@ pub fn choice_hidden(facts: &Facts, key: &NameKey) -> bool {
 }
 
 pub fn choices_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
-    let [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option] = key?.list() else { return None };
-    let (title, description, art) = event_cells(&facts.definitions, &facts.names, text_of_key(event)?);
+    let (event, opened, option, fired, window) = match key?.list() {
+        [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option] => (event, opened, option, None, &WINDOW_UNSEEN),
+        [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option, fired] => (event, opened, option, occurrence::fired_ref(fired)?, &WINDOW_UNSEEN),
+        [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option, fired, window] => (event, opened, option, occurrence::fired_ref(fired)?, window),
+        _ => return None,
+    };
+    let naming = Naming::fired(&facts.names, &facts.scripted, fired);
+    let (title, description, art) = event_cells(&facts.definitions, naming, text_of_key(event)?);
+    let description = described_cell(&facts.definitions, text_of_key(event)?, description, window);
     let title = if *opened == 0 { title } else { opened_before_title(&title) };
-    Some(Named::Cells(vec![title, option_cell(&facts.definitions, &facts.names, option)?, description, art, letter_cell(option)?, token_cell(text_of_key(event)?)]))
+    Some(Named::Cells(vec![title, option_cell(&facts.definitions, naming, option)?, description, art, letter_cell(option)?, token_cell(text_of_key(event)?)]))
 }
 
 pub(crate) struct HistoryReader {
@@ -540,13 +723,14 @@ pub(crate) struct HistoryReader {
     coverage: usize,
     events: usize,
     script_refusals: usize,
+    script_tokens: usize,
 }
 
 pub(crate) struct DecodedHistory {
     generation: u64,
     read_hour: i32,
-    refused_actors: HashSet<(u64, u32)>,
-    by_seq: HashMap<(u64, u64), Option<usize>>,
+    coverage: EventFeedCoverage,
+    script_refusals: u8,
     events: Vec<EventFeedEvent>,
 }
 
@@ -558,10 +742,15 @@ impl HistoryReader {
             coverage: fold::column(TableId::EventFeedHistory, "coverage"),
             events: fold::column(TableId::EventFeedHistory, "events"),
             script_refusals: fold::column(TableId::EventFeedHistory, "script_refusals"),
+            script_tokens: fold::column(TableId::EventFeedHistory, "script_tokens"),
         }
     }
 
-    fn header(&self, history: &In<'_>) -> Result<(u32, u64, i32), &'static str> {
+    fn tokens<'h>(&self, history: &In<'h>) -> &'h [u8] {
+        history.find(0).and_then(|row| history.text(self.script_tokens, row)).unwrap_or_default()
+    }
+
+    fn decode_pack(&self, history: &In<'_>) -> Result<DecodedHistory, &'static str> {
         if !history.complete() {
             return Err(decisions::EVENT_FEED_HISTORY_NOT_RECORDED);
         }
@@ -575,34 +764,12 @@ impl HistoryReader {
             .and_then(Result::ok)
             .ok_or(decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
         let script_refusals = history.number(self.script_refusals, row).and_then(|n| u8::try_from(n).ok()).ok_or(decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
-        if coverage != EventFeedCoverage::Complete || script_refusals != 0 {
-            return Err(decisions::EVENT_FEED_HISTORY_INCOMPLETE);
-        }
-        Ok((row, generation, read_hour))
-    }
-
-    fn decode_pack(&self, history: &In<'_>, row: u32, generation: u64, read_hour: i32) -> Result<DecodedHistory, &'static str> {
         let bytes = history.list(self.events, row).ok_or(decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
         let stub = EventFeedHistoryRow { generation, read_hour, ..EventFeedHistoryRow::default() };
         let mut decoder = Decoder::new(bytes);
         let events = history_columns::decode(&stub, &mut decoder).map_err(|_| decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
         decoder.finish().map_err(|_| decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
-        let mut refused_actors = HashSet::new();
-        let mut by_seq: HashMap<(u64, u64), Option<usize>> = HashMap::with_capacity(events.len());
-        for (idx, ev) in events.iter().enumerate() {
-            if matches!(
-                ev.script.and_then(|script| script.change),
-                Some(EventFeedScriptChange::Decision(change))
-                    if matches!(change.operation, Operation::Refused | Operation::Invalidate)
-            ) {
-                refused_actors.insert((ev.generation, ev.actor.id));
-            }
-            by_seq
-                .entry((ev.generation, ev.sequence))
-                .and_modify(|slot| *slot = None)
-                .or_insert(Some(idx));
-        }
-        Ok(DecodedHistory { generation, read_hour, refused_actors, by_seq, events })
+        Ok(DecodedHistory { generation, read_hour, coverage, script_refusals, events })
     }
 
     #[expect(clippy::too_many_arguments, reason = "Decision lifecycle lookup checks the event's generation, sequence, read hour, actor, instance and lifecycle against the history pack")]
@@ -621,33 +788,33 @@ impl HistoryReader {
         let Some(actor_id) = actor_id else {
             return Lifecycle::NotRecorded { reason: decisions::DECISION_OCCURRENCE_NOT_FOUND };
         };
-        if cache.is_none() {
-            let (row, pack_gen, pack_read) = match self.header(history) {
-                Ok(h) => h,
-                Err(why) => {
-                    *cache = Some(Err(why));
-                    return Lifecycle::NotRecorded { reason: why };
-                }
-            };
-            if pack_gen != generation || pack_read != read_hour {
-                return Lifecycle::NotRecorded { reason: decisions::EVENT_FEED_HISTORY_INCOMPLETE };
-            }
-            *cache = Some(self.decode_pack(history, row, pack_gen, pack_read));
-        }
-        let pack = match cache.as_ref().expect("populated above") {
+        let pack = match cache.get_or_insert_with(|| self.decode_pack(history)) {
             Ok(pack) => pack,
             Err(why) => return Lifecycle::NotRecorded { reason: why },
         };
-        if pack.generation != generation || pack.read_hour != read_hour {
+        if pack.generation != generation
+            || pack.read_hour != read_hour
+            || pack.coverage != EventFeedCoverage::Complete
+            || pack.script_refusals != 0
+        {
             return Lifecycle::NotRecorded { reason: decisions::EVENT_FEED_HISTORY_INCOMPLETE };
         }
-        if pack.refused_actors.contains(&(generation, actor_id)) {
+        let owner_refused = pack.events.iter().any(|ev| {
+            ev.generation == generation
+                && ev.actor.id == actor_id
+                && matches!(
+                    ev.script.and_then(|script| script.change),
+                    Some(EventFeedScriptChange::Decision(change))
+                        if matches!(change.operation, Operation::Refused | Operation::Invalidate)
+                )
+        });
+        if owner_refused {
             return Lifecycle::NotRecorded { reason: decisions::COUNTRY_DECISION_STATE_REFUSED };
         }
-        let Some(&Some(idx)) = pack.by_seq.get(&(generation, sequence)) else {
+        let mut matched = pack.events.iter().filter(|ev| ev.generation == generation && ev.sequence == sequence);
+        let (Some(ev), None) = (matched.next(), matched.next()) else {
             return Lifecycle::NotRecorded { reason: decisions::DECISION_OCCURRENCE_NOT_FOUND };
         };
-        let ev = &pack.events[idx];
         if ev.source as u8 != kind || ev.actor.id != actor_id {
             return Lifecycle::NotRecorded { reason: decisions::DECISION_OCCURRENCE_NOT_FOUND };
         }
@@ -673,66 +840,87 @@ impl HistoryReader {
     }
 }
 
-pub(crate) struct ResolvedEvent {
-    pub(crate) title: TextValue,
-    pub(crate) description: Option<TextValue>,
-    pub(crate) art: Cell,
-    pub(crate) options: Result<Vec<TextValue>, String>,
-}
-
-pub(crate) fn resolve_event(definitions: &Definitions, names: &Names, token: &str) -> ResolvedEvent {
-    match definitions.event(token) {
-        Ok(Some(ev)) => {
-            let title = match ev.title_key {
-                Ok(Some(key)) => names.text(&key),
-                Ok(None) => keyed(token),
-                Err(why) => partial(token, &why),
-            };
-            let description = match ev.description_key {
-                Ok(Some(key)) => Some(names.text(&key)),
-                Ok(None) => None,
-                Err(why) => Some(TextValue::NotRecorded(reason(&why))),
-            };
-            let short = title.text().map_or(token, |t| t.as_str());
-            let art = match ev.picture {
-                Ok(Some(pic)) => Cell::Art(dataset::art::sprite(&pic, short)),
-                Ok(None) => Cell::Empty,
-                Err(why) => Cell::Art(dataset::art::unknown(dataset::art::EVENT_UNKNOWN, short, &why)),
-            };
-            let options = Ok(ev
-                .option_keys
-                .into_iter()
-                .enumerate()
-                .map(|(ordinal, key)| {
-                    let fallback = format!("Option {}", ordinal + 1);
-                    match key {
-                        Ok(Some(key)) => names.text(&key),
-                        Ok(None) => partial(&fallback, "The event option has no localisation key in the recording's content"),
-                        Err(why) => partial(&fallback, &why),
-                    }
-                })
-                .collect());
-            ResolvedEvent { title, description, art, options }
-        }
-        Ok(None) => {
-            let why = "This event is absent from the recording's content".to_owned();
-            ResolvedEvent {
-                title: partial(token, &why),
-                description: Some(TextValue::NotRecorded(reason(&why))),
-                art: Cell::Empty,
-                options: Err(why),
-            }
-        }
-        Err(why) => ResolvedEvent {
-            title: partial(token, &why),
-            description: Some(TextValue::NotRecorded(reason(&why))),
-            art: Cell::Empty,
-            options: Err(why),
-        },
+fn event_art(picture: Result<Option<String>, String>, short: &str) -> Cell {
+    match picture {
+        Ok(Some(pic)) => Cell::Art(dataset::art::sprite(&pic, short)),
+        Ok(None) => Cell::Empty,
+        Err(why) => Cell::Art(dataset::art::unknown(dataset::art::EVENT_UNKNOWN, short, &why)),
     }
 }
 
-pub(crate) fn resolve_event_option(definitions: &Definitions, names: &Names, token: Option<&str>, ordinal: Option<i64>) -> TextValue {
+fn event_title(title_key: Result<Option<String>, String>, naming: Naming<'_>, token: &str) -> TextValue {
+    match title_key {
+        Ok(Some(key)) => naming.text(&key),
+        Ok(None) => keyed(token),
+        Err(why) => partial(token, &why),
+    }
+}
+
+fn event_description(description_key: Result<Option<String>, String>, naming: Naming<'_>) -> Option<TextValue> {
+    match description_key {
+        Ok(Some(key)) => Some(naming.text(&key)),
+        Ok(None) => None,
+        Err(why) => Some(TextValue::NotRecorded(reason(&why))),
+    }
+}
+
+pub(crate) fn resolve_event_title_art(definitions: &Definitions, naming: Naming<'_>, token: &str) -> (TextValue, Cell) {
+    match definitions.event(token) {
+        Ok(Some(ev)) => {
+            let title = event_title(ev.title_key, naming, token);
+            let short = title.text().map_or(token, |t| t.as_str());
+            let art = event_art(ev.picture, short);
+            (title, art)
+        }
+        Ok(None) => (partial(token, "This event is not in the recording's game content"), Cell::Empty),
+        Err(why) => (partial(token, &why), Cell::Empty),
+    }
+}
+
+pub(crate) fn resolve_event_description(definitions: &Definitions, naming: Naming<'_>, token: &str) -> Option<TextValue> {
+    match definitions.event(token) {
+        Ok(Some(ev)) => event_description(ev.description_key, naming),
+        Ok(None) => Some(TextValue::NotRecorded(reason("This event is not in the recording's game content"))),
+        Err(why) => Some(TextValue::NotRecorded(reason(&why))),
+    }
+}
+
+pub(crate) fn resolve_event_title_description_art(definitions: &Definitions, naming: Naming<'_>, token: &str) -> (TextValue, Option<TextValue>, Cell) {
+    match definitions.event(token) {
+        Ok(Some(ev)) => {
+            let title = event_title(ev.title_key, naming, token);
+            let description = event_description(ev.description_key, naming);
+            let short = title.text().map_or(token, |t| t.as_str());
+            let art = event_art(ev.picture, short);
+            (title, description, art)
+        }
+        Ok(None) => {
+            let why = "This event is not in the recording's game content";
+            (partial(token, why), Some(TextValue::NotRecorded(reason(why))), Cell::Empty)
+        }
+        Err(why) => (partial(token, &why), Some(TextValue::NotRecorded(reason(&why))), Cell::Empty),
+    }
+}
+
+pub(crate) fn resolve_event_option_at(definitions: &Definitions, naming: Naming<'_>, token: &str, ordinal: u64, count: u64) -> Option<TextValue> {
+    Some(match definitions.event(token) {
+        Ok(Some(ev)) if ev.option_keys.len() as u64 == count => {
+            let index = usize::try_from(ordinal).ok()?;
+            let key = ev.option_keys.get(index)?;
+            let fallback = format!("Option {}", index + 1);
+            match key {
+                Ok(Some(key)) => naming.text(key),
+                Ok(None) => partial(&fallback, "This event option has no name in the recording's game content"),
+                Err(why) => partial(&fallback, why),
+            }
+        }
+        Ok(Some(ev)) => TextValue::NotRecorded(reason(&format!("The recording's content gives this event {} options where its window was built with {count}", ev.option_keys.len()))),
+        Ok(None) => TextValue::NotRecorded(reason("This event is not in the recording's game content")),
+        Err(why) => TextValue::NotRecorded(reason(&why)),
+    })
+}
+
+pub(crate) fn resolve_event_option(definitions: &Definitions, naming: Naming<'_>, token: Option<&str>, ordinal: Option<i64>) -> TextValue {
     let Some(ord) = ordinal.filter(|&o| o >= 0) else {
         return TextValue::NotRecorded(reason(NO_OPTION));
     };
@@ -745,12 +933,12 @@ pub(crate) fn resolve_event_option(definitions: &Definitions, names: &Names, tok
     };
     match definitions.event(token) {
         Ok(Some(ev)) => match ev.option_keys.get(index) {
-            Some(Ok(Some(key))) => names.text(key),
-            Some(Ok(None)) => partial(&fallback, "The event option has no localisation key in the recording's content"),
+            Some(Ok(Some(key))) => naming.text(key),
+            Some(Ok(None)) => partial(&fallback, "This event option has no name in the recording's game content"),
             Some(Err(why)) => partial(&fallback, why),
-            None => partial(&fallback, &format!("Event {token} option {index} is absent from the recording's content")),
+            None => partial(&fallback, "This event option is not in the recording's game content"),
         },
-        Ok(None) => partial(&fallback, &format!("Event {token} is absent from the recording's content")),
+        Ok(None) => partial(&fallback, "This event is not in the recording's game content"),
         Err(why) => partial(&fallback, &why),
     }
 }
@@ -830,14 +1018,17 @@ struct Edge {
     lifecycle: Option<i32>,
     political_power: Option<Option<i64>>,
     command_power: Option<Option<i64>>,
+    scopes: Option<Vec<EventFeedScope>>,
+    window: Option<u32>,
+    presentation: Option<EventPresentation>,
 }
 
 #[derive(Clone, PartialEq)]
 struct Occurrence {
     born: i32,
-    cells: Box<[u8]>,
+    cells: Vec<Cell>,
     children: Vec<Child>,
-    token: Option<Box<str>>,
+    token: Option<String>,
     card_status: Option<CardStatus>,
     latest_end: Option<EndKind>,
     has_timer: bool,
@@ -849,31 +1040,30 @@ struct Occurrence {
     latest_lifecycle: Option<Lifecycle>,
     costs: CostAccumulator,
     readings: Vec<CostReading>,
-    unread: Option<Box<str>>,
+    unread: Option<String>,
     touched: bool,
     index: Option<Vec<(u8, u64)>>,
-    named: Box<[u8]>,
+    named: NameKey,
 }
 
 pub struct FeedLog {
     which: Which,
     out: LogOut,
     names: Arc<Names>,
+    scripted: Arc<Scripted>,
     definitions: Arc<Definitions>,
     holding: Holding,
     look: LookTracker,
     history: HistoryReader,
-    fields: [usize; 18],
-    seen: KeptSet<u128>,
+    fields: [usize; 21],
+    seen: Kept<u128, ()>,
     partial_reads: Kept<i32, ()>,
     open: Kept<(u64, u64), u64>,
-    open_of: HashMap<u64, (u64, u64)>,
     occurrences: Kept<u64, Occurrence>,
-    touched_ids: BTreeSet<u64>,
-    closing_choices: HashSet<u64>,
     next: u64,
     first: Option<i32>,
     dark: Option<i32>,
+    joined: Option<dataset::fold::Seam>,
     told: Scalars,
     keyed: Keyed,
 }
@@ -1027,24 +1217,13 @@ fn put_cells(cells: &[Cell], w: &mut Writer) {
     w.list(cells, |w, cell| cell.encode(w));
 }
 
-fn pack_cells(cells: &[Cell]) -> Box<[u8]> {
-    let mut w = Writer::default();
-    put_cells(cells, &mut w);
-    w.bytes.into_boxed_slice()
-}
-
-fn unpack_cells(bytes: &[u8]) -> Vec<Cell> {
-    let mut r = Reader::new(bytes);
-    r.list(Cell::decode).expect("valid packed occurrence cells")
-}
-
-fn box_str_of(r: &mut Reader<'_>) -> Result<Box<str>, CodecError> {
-    Ok(Box::from(r.str()?.as_ref()))
+fn text_of(r: &mut Reader<'_>) -> Result<String, CodecError> {
+    Ok(r.str()?.to_string())
 }
 
 fn put_occurrence(occurrence: &Occurrence, w: &mut Writer) {
     w.i64(i64::from(occurrence.born));
-    w.bytes.extend_from_slice(&occurrence.cells);
+    put_cells(&occurrence.cells, w);
     w.list(&occurrence.children, |w, child| {
         w.i64(i64::from(child.hour));
         put_cells(&child.cells, w);
@@ -1074,14 +1253,14 @@ fn put_occurrence(occurrence: &Occurrence, w: &mut Writer) {
             w.u64(value);
         });
     });
-    w.bytes.extend_from_slice(&occurrence.named);
+    occurrence.named.put(w);
 }
 
 fn occurrence_of(r: &mut Reader<'_>) -> Result<Occurrence, CodecError> {
     let born = i32_of(r)?;
-    let cells = pack_cells(&r.list(Cell::decode)?);
+    let cells = r.list(Cell::decode)?;
     let children = r.list(|r| Ok(Child { hour: i32_of(r)?, cells: r.list(Cell::decode)?, named: r.opt(NameKey::take)? }))?;
-    let token = r.opt(box_str_of)?;
+    let token = r.opt(text_of)?;
     let card_status = r.opt(status_of)?;
     let latest_end = r.opt(end_of)?;
     let has_timer = r.bool()?;
@@ -1112,10 +1291,10 @@ fn occurrence_of(r: &mut Reader<'_>) -> Result<Occurrence, CodecError> {
         latest_lifecycle,
         costs,
         readings,
-        unread: r.opt(box_str_of)?,
+        unread: r.opt(text_of)?,
         touched: r.bool()?,
         index: r.opt(|r| r.list(|r| Ok((r.u8()?, r.u64()?))))?,
-        named: NameKey::take(r)?.bytes().into_boxed_slice(),
+        named: NameKey::take(r)?,
     })
 }
 
@@ -1201,21 +1380,20 @@ impl FeedLog {
                 Which::Choices => &CHOICES,
             }),
             names: Arc::clone(&facts.names),
+            scripted: Arc::clone(&facts.scripted),
             definitions: Arc::clone(&facts.definitions),
             holding: Holding::default(),
             look: LookTracker::new(),
             history: HistoryReader::new(),
             fields: FEED_FIELDS.map(|name| fold::column(TableId::FeedEvents, name)),
-            seen: KeptSet::new(),
+            seen: Kept::new(),
             partial_reads: Kept::new(),
             open: Kept::new(),
-            open_of: HashMap::new(),
             occurrences: Kept::new(),
-            touched_ids: BTreeSet::new(),
-            closing_choices: HashSet::new(),
             next: 0,
             first: None,
             dark: None,
+            joined: None,
             told: Scalars::default(),
             keyed: Keyed::default(),
         }
@@ -1226,6 +1404,11 @@ impl FeedLog {
             w.u64(self.next);
             w.opt(&self.first, |w, first| w.i64(i64::from(*first)));
             w.opt(&self.dark, |w, dark| w.i64(i64::from(*dark)));
+            w.opt(&self.joined, |w, seam| {
+                w.i64(i64::from(seam.last));
+                w.i64(i64::from(seam.first));
+                w.i64(i64::from(seam.handed));
+            });
         })
     }
 
@@ -1238,17 +1421,15 @@ impl FeedLog {
         self.seen.clear();
         self.partial_reads.clear();
         self.open.clear();
-        self.open_of.clear();
         self.occurrences.clear();
-        self.touched_ids.clear();
-        self.closing_choices.clear();
         self.next = 0;
         self.first = None;
         self.dark = None;
+        self.joined = None;
     }
 
     fn read(&self, rows: &In<'_>, at: u32, key: u128) -> Option<Edge> {
-        let [hour, read, kind, actor, actor_slot, target, target_slot, token, days, opener, option, country_target, instance, lifecycle, pp, cp, _, numeric_target] = self.fields;
+        let [hour, read, kind, actor, actor_slot, target, target_slot, token, days, opener, option, country_target, instance, lifecycle, pp, cp, _, numeric_target, scopes, window, presentation] = self.fields;
         let n = |column: usize| rows.number(column, at);
         let id = |column: usize| n(column).and_then(|raw| u32::try_from(raw).ok()).filter(|&id| id != 0);
         let slot_of = |column: usize| n(column).and_then(|raw| u32::try_from(raw).ok()).filter(|&s| s != TagHolderRow::NONE);
@@ -1271,13 +1452,16 @@ impl FeedLog {
             lifecycle: n(lifecycle).and_then(|raw| i32::try_from(raw).ok()),
             political_power: read_optional_i64(rows, pp, at),
             command_power: read_optional_i64(rows, cp, at),
+            scopes: occurrence::scopes(rows, scopes, at),
+            window: n(window).and_then(|code| u32::try_from(code).ok()),
+            presentation: rows.recorded(presentation, at).then(|| rows.opaque::<Option<EventPresentation>>(presentation, at)).flatten().and_then(Result::ok).flatten(),
         })
     }
 
     fn wanted(&self, kind: u8) -> bool {
         match self.which {
             Which::Decisions => matches!(kind, 11..=16 | 18..=23),
-            Which::Choices => matches!(kind, SCRIPT_EVENT | NEWS_EVENT | EVENT_OPTION),
+            Which::Choices => matches!(kind, SCRIPT_EVENT | NEWS_EVENT | EVENT_OPTION | FeedEventRow::WINDOW_PRESENTED),
         }
     }
 
@@ -1289,13 +1473,13 @@ impl FeedLog {
         }
         let Some(id) = id else {
             return match recorded_slot {
-                Some(slot) => (Cell::Text(TextValue::NotRecorded(reason(&format!("No country held slot {slot} at this hour")))), None),
+                Some(_) => (Cell::Text(TextValue::NotRecorded(reason("This country was not held at this hour"))), None),
                 None => (Cell::Text(TextValue::NotRecorded(reason(none))), None),
             };
         };
         match self.holding.slots_of_id(id).find(|&slot| self.holding.held(slot)) {
             Some(slot) => (int(i64::from(slot)), Some(u64::from(slot))),
-            None => (Cell::Text(TextValue::NotRecorded(reason(&format!("No country held the recorded country {id} at this hour")))), None),
+            None => (Cell::Text(TextValue::NotRecorded(reason("This country was not held at this hour"))), None),
         }
     }
 
@@ -1310,8 +1494,10 @@ impl FeedLog {
                     (Some(_), Some(appearance), Some(parties)) => Some(self.look.decision_look(&self.holding, appearance, parties, actor_u32, edge.actor)),
                     _ => None,
                 };
-                let named = NameKey::List(vec![decision_key(edge.token.as_deref(), look.as_ref()), place_key(edge)]);
-                let [name, category, art, place, token] = decision_named_cells(&self.definitions, &self.names, &named).expect("a decision key the fold just made reads");
+                let aimed = edge.country_target.map(|id| self.slot(None, Some(id), NO_TARGET).1.and_then(|slot| u32::try_from(slot).ok()));
+                let scope = decision_scope(&self.definitions, edge.token.as_deref(), actor_u32, aimed, edge.numeric_target);
+                let named = NameKey::List(vec![decision_key(edge.token.as_deref(), look.as_ref()), place_key(edge), occurrence::decision_key(edge.hour, scope), occurrence::country_key(edge.hour, actor_u32)]);
+                let [name, category, art, place, token] = decision_named_cells(&self.definitions, &self.names, &self.scripted, &named).expect("a decision key the fold just made reads");
                 let target = match edge.country_target {
                     Some(target_id) if Some(target_id) != edge.actor => self.slot(None, Some(target_id), NO_TARGET).0,
                     _ => match (edge.target_slot, edge.target) {
@@ -1343,7 +1529,7 @@ impl FeedLog {
             }
             Which::Choices => {
                 let (recv_slot, recv_id, send_slot, send_id) = if edge.kind == EVENT_OPTION {
-                    (edge.actor_slot, edge.actor, None, None)
+                    (edge.target_slot, edge.target, None, None)
                 } else if edge.target_slot.is_some() || edge.target.is_some() {
                     (edge.target_slot, edge.target, edge.actor_slot, edge.actor)
                 } else {
@@ -1360,11 +1546,17 @@ impl FeedLog {
                 } else {
                     absent(NO_SENDER)
                 };
-                let (name, description, art) = event_cells(&self.definitions, &self.names, edge.token.as_deref());
-                let held_description = if edge.token.is_some() { Cell::Empty } else { description };
-                let awaiting = NameKey::Code(KEY_AWAITING);
-                let option = option_cell(&self.definitions, &self.names, &awaiting).expect("the awaiting key reads");
-                let letter = letter_cell(&awaiting).expect("the awaiting key reads");
+                let fired = occurrence::event_key(edge.hour, edge.scopes.as_deref(), &self.holding);
+                let held = occurrence::fired_ref(&fired).flatten();
+                let naming = Naming::fired(&self.names, &self.scripted, held);
+                let (name, description, art) = event_cells(&self.definitions, naming, edge.token.as_deref());
+                let window = window_decided(edge.window);
+                let description = described_cell(&self.definitions, edge.token.as_deref(), description, &window);
+                let offers = edge.token.as_deref().is_none_or(|token| !matches!(self.definitions.event(token), Ok(Some(event)) if event.option_keys.is_empty()));
+                let state = if offers { Unanswered::Unseen } else { Unanswered::NoOptions };
+                let unanswered = state.key();
+                let option = option_cell(&self.definitions, naming, &unanswered).expect("a state key reads");
+                let letter = letter_cell(&unanswered).expect("a state key reads");
                 let kind = words(if edge.kind == NEWS_EVENT { "News event" } else { "Country event" });
                 (
                     vec![
@@ -1373,24 +1565,25 @@ impl FeedLog {
                         kind,
                         receiver,
                         option,
-                        absent(AWAITING),
+                        state.hour(),
                         Cell::Empty,
                         sender,
-                        held_description,
+                        description,
                         art,
                         letter,
                         token_cell(edge.token.as_deref()),
+                        state.hour(),
                     ],
                     slot,
-                    NameKey::List(vec![optional_text(edge.token.as_deref()), awaiting]),
+                    NameKey::List(vec![optional_text(edge.token.as_deref()), unanswered, fired, window]),
                 )
             }
         };
         let mut occurrence = Occurrence {
             born: at,
-            cells: pack_cells(&cells),
+            cells,
             children: Vec::new(),
-            token: edge.token.as_deref().map(Box::from),
+            token: edge.token.clone(),
             card_status: None,
             latest_end: None,
             has_timer: false,
@@ -1405,13 +1598,12 @@ impl FeedLog {
             unread: None,
             touched: true,
             index: Some(slot.map(|slot| vec![(self.country_column(), slot)]).unwrap_or_default()),
-            named: named.bytes().into_boxed_slice(),
+            named,
         };
         if opened_before {
-            occurrence.unread = Some(Box::from(OPENED_BEFORE));
+            occurrence.unread = Some(OPENED_BEFORE.to_owned());
         }
         self.occurrences.insert(id, occurrence);
-        self.touched_ids.insert(id);
         id
     }
 
@@ -1427,12 +1619,9 @@ impl FeedLog {
         let partial_read = self.partial_reads.contains_key(&edge.read);
         let Some(occurrence) = self.occurrences.get_mut(&id) else { return };
         occurrence.touched = true;
-        self.touched_ids.insert(id);
-        occurrence.unread = occurrence.unread.take().filter(|why| &**why == OPENED_BEFORE);
-        if occurrence.token.is_none()
-            && let Some(token) = &edge.token
-        {
-            occurrence.token = Some(Box::from(token.as_str()));
+        occurrence.unread = occurrence.unread.take().filter(|why| why == OPENED_BEFORE);
+        if occurrence.token.is_none() && edge.token.is_some() {
+            occurrence.token.clone_from(&edge.token);
         }
         match which {
             Which::Decisions => {
@@ -1460,10 +1649,8 @@ impl FeedLog {
                     && let Some(days) = edge.days.filter(|&days| days > 0)
                 {
                     occurrence.has_timer = true;
-                    let mut cells = unpack_cells(&occurrence.cells);
-                    cells[decision::TIMER] = Cell::Value(Value::known(Fixed::from(days)));
-                    cells[decision::TIMER_FROM] = int(i64::from(edge.hour));
-                    occurrence.cells = pack_cells(&cells);
+                    occurrence.cells[decision::TIMER] = Cell::Value(Value::known(Fixed::from(days)));
+                    occurrence.cells[decision::TIMER_FROM] = int(i64::from(edge.hour));
                 }
                 if let Some(state) = lifecycle.filter(|s| s.is_applicable()) {
                     occurrence.latest_lifecycle = Some(state);
@@ -1524,31 +1711,24 @@ impl FeedLog {
                 let token = edge.token.as_deref().or(occurrence.token.as_deref());
                 let (child_option, child_key) = if edge.kind == EVENT_OPTION {
                     let key = option_key(token, edge.option);
-                    let child_key = key.clone();
-                    let chosen = option_cell(&self.definitions, &self.names, &key).expect("an option key the fold just made reads");
-                    let mut cells = unpack_cells(&occurrence.cells);
-                    cells[choice::LETTER] = letter_cell(&key).expect("an option key the fold just made reads");
-                    let mut named = NameKey::of(&occurrence.named).expect("valid packed occurrence named");
-                    if let NameKey::List(named_list) = &mut named
-                        && let Some(option) = named_list.last_mut()
+                    let fired = match occurrence.named.list() {
+                        [_, _, fired, ..] => fired.clone(),
+                        _ => occurrence::event_key(edge.hour, edge.scopes.as_deref(), &self.holding),
+                    };
+                    let held = occurrence::fired_ref(&fired).flatten();
+                    let chosen = option_cell(&self.definitions, Naming::fired(&self.names, &self.scripted, held), &key).expect("an option key the fold just made reads");
+                    occurrence.cells[choice::LETTER] = letter_cell(&key).expect("an option key the fold just made reads");
+                    let child_key = NameKey::List(key.list().iter().cloned().chain([fired]).collect());
+                    if let NameKey::List(named) = &mut occurrence.named
+                        && let Some(option) = named.get_mut(1)
                     {
                         *option = key;
                     }
-                    occurrence.named = named.bytes().into_boxed_slice();
-                    cells[choice::OPTION] = chosen.clone();
-                    cells[choice::RESOLVED] = int(i64::from(edge.hour));
-                    occurrence.cells = pack_cells(&cells);
+                    occurrence.cells[choice::OPTION] = chosen.clone();
+                    occurrence.cells[choice::RESOLVED] = int(i64::from(edge.hour));
                     occurrence.card_status = Some(CardStatus::Completed);
-                    if !edge.option.is_some_and(|ordinal| ordinal < 0) {
-                        self.closing_choices.insert(id);
-                    }
                     (chosen, Some(child_key))
                 } else {
-                    if let Some(tok) = token
-                        && matches!(self.definitions.event(tok), Ok(Some(ev)) if ev.hidden && ev.option_keys.is_empty())
-                    {
-                        self.closing_choices.insert(id);
-                    }
                     (absent(NOT_AN_OCCURRENCE), None)
                 };
                 let blank = || absent(NOT_AN_OCCURRENCE);
@@ -1565,6 +1745,7 @@ impl FeedLog {
                         blank(),
                         blank(),
                         Cell::Empty,
+                        blank(),
                         blank(),
                         blank(),
                     ],
@@ -1585,18 +1766,34 @@ impl FeedLog {
     ) {
         let generation = (edge.key >> 64) as u64;
         let sequence = edge.key as u64;
-        let opens = match self.which {
-            Which::Decisions => edge.opener.is_none(),
-            Which::Choices => matches!(edge.kind, SCRIPT_EVENT | NEWS_EVENT),
-        };
-        let id = match edge.opener.and_then(|opener| self.open.get(&(generation, opener)).copied()).filter(|_| !opens) {
-            Some(id) => id,
-            None => {
-                let id = self.birth(at, edge, !opens, appearance, parties);
-                let link = if opens { sequence } else { edge.opener.unwrap_or(sequence) };
-                self.open.insert((generation, link), id);
-                self.open_of.insert(id, (generation, link));
-                id
+        if edge.kind == FeedEventRow::WINDOW_PRESENTED {
+            self.presented(edge);
+            return;
+        }
+        let id = match self.which {
+            Which::Decisions => {
+                let opens = edge.opener.is_none();
+                match edge.opener.and_then(|opener| self.open.get(&(generation, opener)).copied()).filter(|_| !opens) {
+                    Some(id) => id,
+                    None => {
+                        let id = self.birth(at, edge, !opens, appearance, parties);
+                        self.open.insert((generation, edge.opener.unwrap_or(sequence)), id);
+                        id
+                    }
+                }
+            }
+            Which::Choices => {
+                let pending = edge.instance.map(|instance| (generation, u64::from(instance)));
+                match pending.and_then(|pending| self.open.get(&pending).copied()) {
+                    Some(id) => id,
+                    None => {
+                        let id = self.birth(at, edge, edge.kind == EVENT_OPTION, appearance, parties);
+                        if let Some(pending) = pending {
+                            self.open.insert(pending, id);
+                        }
+                        id
+                    }
+                }
             }
         };
         let lifecycle = if self.which == Which::Decisions {
@@ -1617,9 +1814,8 @@ impl FeedLog {
         let active: Vec<u64> = self.occurrences.iter().filter(|(_, o)| o.card_status == Some(CardStatus::Active)).map(|(&id, _)| id).collect();
         for id in active {
             if let Some(occurrence) = self.occurrences.get_mut(&id) {
-                occurrence.unread = Some(Box::from(why.as_str()));
+                occurrence.unread = Some(why.clone());
                 occurrence.touched = true;
-                self.touched_ids.insert(id);
             }
         }
     }
@@ -1631,25 +1827,28 @@ impl FeedLog {
         let unread: Vec<u64> = self.occurrences.iter().filter(|(_, o)| o.unread.is_some() && o.card_status == Some(CardStatus::Active)).map(|(&id, _)| id).collect();
         for id in unread {
             if let Some(occurrence) = self.occurrences.get_mut(&id) {
-                occurrence.unread = Some(Box::from(why.as_str()));
+                occurrence.unread = Some(why.clone());
                 occurrence.touched = true;
-                self.touched_ids.insert(id);
             }
         }
     }
 
     fn settle(&mut self) {
         let which = self.which;
-        let touched = std::mem::take(&mut self.touched_ids);
-        let closing_choices = std::mem::take(&mut self.closing_choices);
+        let touched: Vec<u64> = self.occurrences.iter().filter(|(_, o)| o.touched).map(|(&id, _)| id).collect();
+        let mut ended_any = false;
+        let held: std::collections::HashSet<u64> = if which == Which::Choices { self.open.iter().map(|(_, &id)| id).collect() } else { std::collections::HashSet::new() };
         for id in touched {
             let Some(occurrence) = self.occurrences.get_mut(&id) else { continue };
             occurrence.touched = false;
-            let mut cells = unpack_cells(&occurrence.cells);
+            if which == Which::Choices {
+                unanswered_cells(occurrence);
+            }
+            let mut cells = occurrence.cells.clone();
             if which == Which::Decisions {
                 cells[decision::PP_COST] = cost_cell(occurrence.costs.political());
                 cells[decision::CP_COST] = cost_cell(occurrence.costs.command());
-                cells[decision::STATUS] = match (occurrence.unread.as_deref(), occurrence.card_status) {
+                cells[decision::STATUS] = match (&occurrence.unread, occurrence.card_status) {
                     (Some(why), Some(CardStatus::Active)) if why != OPENED_BEFORE => Cell::Text(TextValue::NotRecorded(reason(why))),
                     (Some(why), Some(status)) if why == OPENED_BEFORE => match card_status_text(status) {
                         TextValue::Known(text) => Cell::Text(TextValue::Partial { text, reason: reason(OPENED_BEFORE), bound: Bound::Partial }),
@@ -1659,47 +1858,190 @@ impl FeedLog {
                     (_, Some(status)) => Cell::Text(card_status_text(status)),
                     (_, None) => Cell::Text(TextValue::NotRecorded(reason(OPENED_BEFORE))),
                 };
-            } else {
-                if matches!(cells[choice::DESCRIPTION], Cell::Empty) {
-                    let (_, description, _) = event_cells(&self.definitions, &self.names, occurrence.token.as_deref());
-                    cells[choice::DESCRIPTION] = description;
-                }
-                if occurrence.unread.as_deref() == Some(OPENED_BEFORE) {
-                    cells[choice::NAME] = opened_before_title(&cells[choice::NAME]);
-                }
+            } else if occurrence.unread.as_deref() == Some(OPENED_BEFORE) {
+                cells[choice::NAME] = opened_before_title(&cells[choice::NAME]);
             }
-            let raw_named = NameKey::of(&occurrence.named).expect("valid packed occurrence named");
-            let named = match (which, raw_named.list()) {
-                (Which::Choices, [event, option]) => NameKey::List(vec![NameKey::Code(KEY_CHOICE), event.clone(), NameKey::Code(u8::from(occurrence.unread.as_deref() == Some(OPENED_BEFORE))), option.clone()]),
-                _ => raw_named,
+            let named = match (which, occurrence.named.list()) {
+                (Which::Choices, [event, option, fired, rest @ ..]) => NameKey::List(
+                    [NameKey::Code(KEY_CHOICE), event.clone(), NameKey::Code(u8::from(occurrence.unread.as_deref() == Some(OPENED_BEFORE))), option.clone(), fired.clone()].into_iter().chain(rest.iter().cloned()).collect(),
+                ),
+                _ => occurrence.named.clone(),
             };
             self.keyed.set(&RowKey::new(id.to_string()), named);
             let children = std::mem::take(&mut occurrence.children);
             let born = occurrence.born;
-            let finished = match which {
-                Which::Decisions => occurrence.latest_end.is_some(),
-                Which::Choices => closing_choices.contains(&id),
-            };
+            let ended = which == Which::Choices && (matches!(occurrence.card_status, Some(CardStatus::Completed | CardStatus::TimedOut)) || (occurrence.card_status == Some(CardStatus::Active) && !held.contains(&id)));
             match occurrence.index.take() {
-                Some(index) => {
-                    let birth = Birth { id, index, cells, children };
-                    if finished {
-                        self.out.born_closed(birth);
-                    } else {
-                        self.out.born(birth);
+                Some(index) => self.out.born(Birth { id, index, cells, children }),
+                None => self.out.amend(Amendment { index: Vec::new(), born, id, cells, children }),
+            }
+            if ended {
+                self.occurrences.remove(&id);
+                self.out.close(born, id);
+                ended_any = true;
+            }
+        }
+        if ended_any {
+            let occurrences = &self.occurrences;
+            self.open.retain(|_, id| occurrences.contains_key(id));
+        }
+    }
+}
+
+impl FeedLog {
+    fn presented(&mut self, edge: &Edge) {
+        let Some(shown) = &edge.presentation else { return };
+        let found = self.open.iter().filter(|(key, _)| key.1 == u64::from(shown.instance)).map(|(_, id)| *id).max();
+        let Some(occurrence) = found.and_then(|id| self.occurrences.get_mut(&id)) else { return };
+        let NameKey::List(parts) = &occurrence.named else { return };
+        if parts.len() != 4 {
+            return;
+        }
+        let Some(window) = window_shown(shown, occurrence.token.as_deref()) else { return };
+        let description = described_cell(&self.definitions, occurrence.token.as_deref(), occurrence.cells[choice::DESCRIPTION].clone(), &window);
+        let mut parts = parts.clone();
+        parts[3] = window;
+        occurrence.named = NameKey::List(parts);
+        occurrence.cells[choice::DESCRIPTION] = description;
+        occurrence.touched = true;
+    }
+
+    fn awaiting(&self) -> Vec<u64> {
+        self.occurrences.iter().filter(|(_, o)| o.card_status == Some(CardStatus::Active) && o.unread.is_none()).map(|(&id, _)| id).collect()
+    }
+
+    fn lose_track(&mut self, why: &str) {
+        if self.which != Which::Choices {
+            return;
+        }
+        for id in self.awaiting() {
+            if let Some(occurrence) = self.occurrences.get_mut(&id) {
+                occurrence.unread = Some(why.to_owned());
+                occurrence.touched = true;
+            }
+        }
+        self.settle();
+    }
+
+    fn overdue(&mut self, hour: i32) {
+        let lost: Vec<u64> = self
+            .occurrences
+            .iter()
+            .filter(|(_, o)| o.card_status == Some(CardStatus::Active) && o.unread.is_none() && matches!(o.cells[choice::EXPIRES], Cell::Int(due) if past_due(due, i64::from(hour))))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in lost {
+            if let Some(occurrence) = self.occurrences.get_mut(&id) {
+                occurrence.unread = Some(UNSEEN_END.to_owned());
+                occurrence.touched = true;
+            }
+        }
+    }
+
+    fn pending(&mut self, hour: i32, history: &In<'_>) {
+        if history.complete() && history.touched().is_empty() && !(history.whole && !history.resumed) {
+            return;
+        }
+        let pack = self.history.decode_pack(history);
+        let lost = match &pack {
+            Ok(pack) => pack.coverage != EventFeedCoverage::Complete || pack.script_refusals != 0,
+            Err(_) => true,
+        };
+        let mut answered = std::collections::HashSet::new();
+        for event in pack.iter().flat_map(|pack| &pack.events) {
+            let Some(script) = event.script else { continue };
+            let Some(instance) = script.instance else { continue };
+            let pending = (event.generation, u64::from(instance));
+            if event.source == EventFeedSource::EventOption {
+                answered.insert(pending);
+                continue;
+            }
+            let Some(occurrence) = self.open.get(&pending).copied().and_then(|id| self.occurrences.get_mut(&id)) else { continue };
+            match script.change {
+                Some(EventFeedScriptChange::PendingStored { due_hour }) => {
+                    occurrence.cells[choice::EXPIRES] = int(i64::from(due_hour));
+                    if occurrence.card_status.is_none() {
+                        occurrence.card_status = Some(CardStatus::Active);
                     }
+                    occurrence.touched = true;
                 }
-                None => {
-                    self.out.amend(Amendment { index: Vec::new(), born, id, cells, children });
-                    if finished {
-                        self.out.close(born, id);
-                    }
+                Some(EventFeedScriptChange::PendingRemoved) if !answered.contains(&pending) && matches!(occurrence.card_status, None | Some(CardStatus::Active)) => {
+                    occurrence.card_status = Some(CardStatus::TimedOut);
+                    occurrence.unread = occurrence.unread.take().filter(|why| why == OPENED_BEFORE);
+                    occurrence.cells[choice::RESOLVED] = int(i64::from(event.hour));
+                    let blank = || absent(NOT_AN_OCCURRENCE);
+                    occurrence.children.push(Child {
+                        hour: event.hour,
+                        cells: vec![int(i64::from(event.hour)), words("Expired"), blank(), blank(), Cell::Text(Unanswered::Expired.value()), blank(), Cell::Empty, blank(), blank(), Cell::Empty, blank(), blank(), blank()],
+                        named: None,
+                    });
+                    occurrence.touched = true;
+                }
+                _ => {}
+            }
+        }
+        if lost {
+            let why = format!("Feed events were not recorded in full from {}", format_date_time(hour));
+            let awaiting: Vec<u64> = self.occurrences.iter().filter(|(_, o)| o.card_status == Some(CardStatus::Active) && o.unread.is_none()).map(|(&id, _)| id).collect();
+            for id in awaiting {
+                if let Some(occurrence) = self.occurrences.get_mut(&id) {
+                    occurrence.unread = Some(why.clone());
+                    occurrence.touched = true;
                 }
             }
-            if finished {
-                self.occurrences.remove(&id);
-                if let Some(link) = self.open_of.remove(&id) {
-                    self.open.remove(&link);
+        }
+        if let (Ok(pack), Some(seam)) = (&pack, self.joined) {
+            self.take_up(seam, self.history.tokens(history), pack);
+        }
+    }
+}
+
+impl FeedLog {
+    fn take_up(&mut self, seam: dataset::fold::Seam, tokens: &[u8], pack: &DecodedHistory) {
+        let mut sampled: Option<HashMap<u32, (i32, &[u8])>> = None;
+        let mut held = None;
+        for event in &pack.events {
+            let Some(script) = event.script else { continue };
+            match script.change {
+                Some(EventFeedScriptChange::PendingBaseline) => sampled = Some(HashMap::new()),
+                Some(EventFeedScriptChange::PendingStored { due_hour }) => {
+                    if let (Some(sampled), Some(instance)) = (sampled.as_mut(), script.instance) {
+                        let start = script.token_start as usize;
+                        let token = tokens.get(start..start.saturating_add(script.token_len as usize)).unwrap_or_default();
+                        sampled.insert(instance, (due_hour, token));
+                    }
+                }
+                Some(EventFeedScriptChange::PendingReady) => held = sampled.take(),
+                _ => {}
+            }
+        }
+        let Some(held) = held else { return };
+        self.joined = None;
+        let why = seam.unseen("Answered or expired");
+        let open: Vec<((u64, u64), u64)> = self.open.iter().map(|(&key, &id)| (key, id)).collect();
+        for ((generation, instance), id) in open {
+            let Some(occurrence) = self.occurrences.get_mut(&id).filter(|o| o.card_status == Some(CardStatus::Active)) else { continue };
+            let still = u32::try_from(instance).ok().and_then(|instance| held.get(&instance)).is_some_and(|&(due, token)| {
+                occurrence.cells[choice::EXPIRES] == int(i64::from(due)) && (token.is_empty() || occurrence.token.as_deref().is_none_or(|own| own.as_bytes() == token))
+            });
+            if still {
+                if generation != pack.generation {
+                    self.open.remove(&(generation, instance));
+                    self.open.insert((pack.generation, instance), id);
+                }
+                if occurrence.unread.as_deref().is_some_and(|why| why != OPENED_BEFORE) {
+                    occurrence.unread = None;
+                    occurrence.touched = true;
+                }
+            } else {
+                self.open.remove(&(generation, instance));
+                if occurrence.unread.is_none() {
+                    occurrence.unread = Some(why.clone());
+                    occurrence.touched = true;
+                } else if !occurrence.touched {
+                    let born = occurrence.born;
+                    self.occurrences.remove(&id);
+                    self.out.close(born, id);
                 }
             }
         }
@@ -1715,7 +2057,10 @@ impl Stream for FeedLog {
         self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
-            self.reset();
+            match self.which {
+                Which::Decisions => self.reset(),
+                Which::Choices => self.holding = Holding::default(),
+            }
         }
         self.first.get_or_insert(at.hour);
         self.holding.update(&at.input(0), &at.input(1));
@@ -1726,7 +2071,7 @@ impl Stream for FeedLog {
             self.look.update_parties(parties);
         }
         let events = at.input(OWN);
-        let why = self.holding.refused().map(|why| format!("Who holds each tag is not known at this hour: {why}")).or_else(|| (!events.complete()).then(|| format!("Feed events are not known at this hour: {}", events.refusal(TableId::FeedEvents))));
+        let why = self.holding.refused().map(str::to_owned).or_else(|| (!events.complete()).then(|| events.refused("Events are")));
         if let Some(why) = why {
             self.darken(at.hour, Dark::Blind(Arc::from(why)));
             self.settle();
@@ -1734,25 +2079,15 @@ impl Stream for FeedLog {
         }
         self.light(at.hour);
         let first = self.first.unwrap_or(at.hour);
-        if !events.whole {
-            for &(_, key) in events.deleted() {
-                self.seen.remove(&key);
-            }
-        }
         let mut rows = if events.whole && !events.resumed { events.rows() } else { events.touched() };
-        if events.whole && !events.resumed && !self.seen.is_empty() {
-            let live: HashSet<u128> = rows.iter().map(|&(_, key)| key).collect();
-            self.seen.retain(|key, _| live.contains(key));
-        }
         rows.sort_unstable_by_key(|&(_, key)| key);
-        let [_, read_col, kind_col, .., coverage_col] = self.fields;
+        let [_, read_col, kind_col, .., coverage_col, _, _, _, _] = self.fields;
         let complete_code = i64::from(EventFeedCoverage::Complete as u32);
         let mut edges = Vec::new();
         for (slot, key) in rows {
             if self.seen.contains_key(&key) {
                 continue;
             }
-            self.seen.insert(key, ());
             if events.number(kind_col, slot) == Some(i64::from(FeedEventRow::READ_INCOMPLETE)) {
                 if events.number(coverage_col, slot) != Some(complete_code)
                     && let Some(read) = events.number(read_col, slot).and_then(|r| i32::try_from(r).ok())
@@ -1766,17 +2101,23 @@ impl Stream for FeedLog {
             if edge.read < first || !self.wanted(edge.kind) {
                 continue;
             }
+            self.seen.insert(key, ());
             edges.push(edge);
         }
         let mut history_cache = None;
         for edge in edges {
             self.edge(at.hour, &edge, appearance.as_ref(), parties.as_ref(), history.as_ref(), &mut history_cache);
         }
+        if self.which == Which::Choices {
+            self.pending(at.hour, &at.input(CHOICE_HISTORY));
+            self.overdue(at.hour);
+        }
         self.settle();
     }
 
     fn gap(&mut self, hour: i32, reason: &str) {
         self.out.begin(hour);
+        self.lose_track(&format!("Feed events were not recorded from {}", format_date_time(hour)));
         self.reset();
         self.out.dark(Dark::Gap(Arc::from(reason)));
     }
@@ -1808,28 +2149,19 @@ impl Stream for FeedLog {
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the feed log's loose fields are not one record".to_owned());
         };
-        let (next, first, dark) = handover::read("feed log's fields", bytes, |r| Ok((r.u64()?, r.opt(i32_of)?, r.opt(i32_of)?)))?;
+        let (next, first, dark, joined) = handover::read("feed log's fields", bytes, |r| {
+            Ok((r.u64()?, r.opt(i32_of)?, r.opt(i32_of)?, r.opt(|r| Ok(dataset::fold::Seam { last: i32_of(r)?, first: i32_of(r)?, handed: i32_of(r)? }))?))
+        })?;
         self.next = next;
         self.first = first;
         self.dark = dark;
+        self.joined = joined;
         self.told.import();
         self.out.import(handover::LOG, records)?;
         self.seen.import(SEEN, records, unit_of)?;
         self.partial_reads.import(PARTIAL_READS, records, unit_of)?;
         self.open.import(OPEN, records, id_of)?;
-        self.open_of.clear();
-        for (&link, &id) in self.open.iter() {
-            self.open_of.insert(id, link);
-        }
-        self.occurrences.import(OCCURRENCES, records, occurrence_of)?;
-        self.touched_ids.clear();
-        self.closing_choices.clear();
-        for (&id, occurrence) in self.occurrences.iter() {
-            if occurrence.touched {
-                self.touched_ids.insert(id);
-            }
-        }
-        Ok(())
+        self.occurrences.import(OCCURRENCES, records, occurrence_of)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -1846,12 +2178,32 @@ impl Stream for FeedLog {
         self.out.closed(out);
     }
 
-    fn shed(&mut self) {
-        self.seen.freeze_cold();
+    fn ended(&mut self, hour: i32) -> bool {
+        if self.which != Which::Choices || self.awaiting().is_empty() {
+            return false;
+        }
+        self.keyed.clear();
+        self.out.begin(hour);
+        self.lose_track(STOPPED);
+        true
     }
 
-    fn next_wake(&self) -> Option<i32> {
-        if self.first.is_some() { None } else { Some(i32::MIN) }
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+        if self.which != Which::Choices {
+            return;
+        }
+        self.joined = Some(seam);
+        if seam.missed() {
+            return;
+        }
+        let stopped: Vec<u64> = self.occurrences.iter().filter(|(_, o)| o.card_status == Some(CardStatus::Active) && o.unread.as_deref() == Some(STOPPED)).map(|(&id, _)| id).collect();
+        for id in stopped {
+            if let Some(occurrence) = self.occurrences.get_mut(&id) {
+                occurrence.unread = None;
+                occurrence.touched = true;
+            }
+        }
     }
 }
 
@@ -1902,14 +2254,91 @@ mod tests {
         }
     }
 
+    fn awaiting(log: &mut super::FeedLog, id: u64, due: i64) {
+        let unanswered = super::Unanswered::Awaiting;
+        let mut cells = vec![widget_data::model::Cell::Empty; super::CHOICES.columns.len()];
+        cells[super::choice::EXPIRES] = widget_data::model::Cell::Int(due);
+        log.open.insert((0, id), id);
+        log.occurrences.insert(
+            id,
+            super::Occurrence {
+                born: 1,
+                cells,
+                children: Vec::new(),
+                token: None,
+                card_status: Some(game_model::decisions::CardStatus::Active),
+                latest_end: None,
+                has_timer: false,
+                has_active_edge: false,
+                has_selected_edge: false,
+                first_instance: None,
+                instance_mismatch: false,
+                end_lifecycle: None,
+                latest_lifecycle: None,
+                costs: Default::default(),
+                readings: Vec::new(),
+                unread: None,
+                touched: true,
+                index: None,
+                named: dataset::keyed::NameKey::List(vec![dataset::keyed::NameKey::Code(0), unanswered.key(), dataset::keyed::NameKey::Code(0)]),
+            },
+        );
+    }
+
+    fn option(log: &super::FeedLog, id: u64) -> TextValue {
+        match &log.occurrences.get(&id).expect("the occurrence").cells[super::choice::OPTION] {
+            widget_data::model::Cell::Text(text) => text.clone(),
+            other => panic!("the choice is text: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_awaiting_event_the_recording_stops_following_is_not_recorded_and_a_contiguous_carried_run_follows_it_again() {
+        use dataset::Stream;
+        let facts = dataset::Facts::default();
+        let mut log = super::FeedLog::new(super::Which::Choices, &facts);
+        awaiting(&mut log, 0, 1_000);
+        awaiting(&mut log, 1, 1_000);
+        assert!(log.ended(10));
+        let mut bytes = Vec::new();
+        assert!(log.take(&mut bytes), "the run's end writes what it can no longer follow");
+        let amended: Vec<u64> = dataset::log::decode(10, &bytes).unwrap().into_iter().filter_map(|entry| match entry {
+            dataset::log::Entry::Amend(amendment) => Some(amendment.id),
+            _ => None,
+        }).collect();
+        assert_eq!(amended, [0, 1]);
+        assert!(matches!(option(&log, 0), TextValue::NotRecorded(why) if why.as_str() == super::STOPPED), "{:?}", option(&log, 0));
+        log.joined(dataset::fold::Seam { last: 10, first: 11, handed: 10 });
+        log.settle();
+        assert!(matches!(option(&log, 0), TextValue::NotApplicable(why) if why.as_str() == super::AWAITING), "a carried run with no hour missed follows it again");
+        assert!(log.ended(20));
+        assert!(!log.ended(21), "nothing left to follow, nothing written");
+        log.joined(dataset::fold::Seam { last: 20, first: 40, handed: 20 });
+        log.settle();
+        assert!(matches!(option(&log, 0), TextValue::NotRecorded(why) if why.as_str() == super::STOPPED), "hours missed between the runs: it may have been answered unseen");
+    }
+
+    #[test]
+    fn an_awaiting_event_still_held_on_a_day_after_its_due_day_is_not_recorded() {
+        let facts = dataset::Facts::default();
+        let mut log = super::FeedLog::new(super::Which::Choices, &facts);
+        awaiting(&mut log, 0, 30);
+        log.overdue(47);
+        log.settle();
+        assert!(matches!(option(&log, 0), TextValue::NotApplicable(why) if why.as_str() == super::AWAITING), "the game removes it at its first daily check after the due day");
+        log.overdue(48);
+        log.settle();
+        assert!(matches!(option(&log, 0), TextValue::NotRecorded(why) if why.as_str() == super::UNSEEN_END));
+    }
+
     #[test]
     fn an_event_without_localisation_shows_its_title_key_and_one_without_a_title_its_event_id() {
         let definitions = Definitions::with_source(Arc::new(Untitled));
         let mut names = Names::default();
         names.insert("zz_other.t", "Other");
         let known = |text: &str| TextValue::Known(Text::new(text).unwrap());
-        assert_eq!(super::resolve_event(&definitions, &names, "zz_unnamed.2").title, known("zz_unnamed.2.t"), "a title key the localisation lacks is shown as the key");
-        assert_eq!(super::resolve_event(&definitions, &names, "zz_untitled.1").title, known("zz_untitled.1"), "an event with no title key is shown by its event id");
-        assert_eq!(super::resolve_event(&definitions, &names, "zz_gone.3").title.text().map(Text::as_str), Some("zz_gone.3"), "an event the content lacks is shown by its event id");
+        assert_eq!(super::resolve_event_title_art(&definitions, crate::occurrence::Naming::fired(&names, &dataset::Scripted::default(), None), "zz_unnamed.2").0, known("zz_unnamed.2.t"), "a title key the localisation lacks is shown as the key");
+        assert_eq!(super::resolve_event_title_art(&definitions, crate::occurrence::Naming::fired(&names, &dataset::Scripted::default(), None), "zz_untitled.1").0, known("zz_untitled.1"), "an event with no title key is shown by its event id");
+        assert_eq!(super::resolve_event_title_art(&definitions, crate::occurrence::Naming::fired(&names, &dataset::Scripted::default(), None), "zz_gone.3").0.text().map(Text::as_str), Some("zz_gone.3"), "an event the content lacks is shown by its event id");
     }
 }

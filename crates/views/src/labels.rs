@@ -10,7 +10,7 @@ use crate::{Beside, Side};
 pub(crate) const UNNAMED: &str = "This chart reads no country names (world.countries), so its lines are not named.";
 const NOT_HELD: &str = "world.countries holds no country in this line's slot at this hour.";
 pub(crate) const NO_HISTORY: &str = "This chart reads world.countries, which names a slot's holder only at the playhead, so values recorded earlier are not given to a country; a picture over time reads world.holders.";
-pub(crate) const NO_NAME: &str = "The recording holds no name for this series.";
+pub(crate) const NO_NAME: &str = "This recording does not hold this name.";
 const UNREASONED: &str = "The recording gives no reason.";
 
 fn reason(text: &str) -> widget_data::Reason {
@@ -198,6 +198,7 @@ pub struct Labels {
     source: Option<&'static str>,
     kind: Kind,
     tenancy: Option<Arc<Tenancy>>,
+    or: Option<Box<Labels>>,
 }
 
 fn slot_of(key: &RowKey) -> Option<u64> {
@@ -231,6 +232,10 @@ impl Labels {
         }
     }
 
+    pub fn or_else(self, fallback: Labels) -> Labels {
+        Labels { or: Some(Box::new(fallback)), ..self }
+    }
+
     pub fn read(state: &Arc<State>) -> Labels {
         if let Some(why) = &state.missing {
             return Labels { why: Some(Arc::clone(why)), ..Labels::default() };
@@ -247,10 +252,10 @@ impl Labels {
                     slots.insert(stint.slot, stint.row);
                 }
             }
-            return Labels { state: Some(Arc::clone(state)), why: None, slots, many, source: None, kind: Kind::Holders, tenancy: Some(Arc::new(tenancy)) };
+            return Labels { state: Some(Arc::clone(state)), why: None, slots, many, source: None, kind: Kind::Holders, tenancy: Some(Arc::new(tenancy)), or: None };
         }
         let slots = state.table.rows().iter().enumerate().filter_map(|(at, row)| Some((slot_of(&row.key)?, at))).collect();
-        Labels { state: Some(Arc::clone(state)), why: None, slots, many: HashMap::new(), source: None, kind: Kind::Other, tenancy: None }
+        Labels { state: Some(Arc::clone(state)), why: None, slots, many: HashMap::new(), source: None, kind: Kind::Other, tenancy: None, or: None }
     }
 
     pub fn tenancy(&self) -> Option<&Tenancy> {
@@ -309,13 +314,13 @@ impl Labels {
     }
 
     pub fn who(&self, key: u64) -> (TextValue, Option<Paint>, Option<Art>) {
-        if let Some(rows) = self.many.get(&key) {
-            let tags: Vec<String> = rows.iter().map(|&row| self.tag_of(row)).collect();
-            let why = reason(&format!("Slot {key} holds {} at this hour, so its name and colour cannot be given to one of them", tags.join(" and ")));
+        if self.many.contains_key(&key) {
+            let why = reason("Two countries share this place at this hour, so its name and colour cannot be given to one of them");
             return (TextValue::NotRecorded(why), None, None);
         }
-        match self.slots.get(&key) {
-            Some(&row) if self.state.is_some() => self.cells(row),
+        match (self.slots.get(&key), &self.or) {
+            (Some(&row), _) if self.state.is_some() => self.cells(row),
+            (_, Some(fallback)) => fallback.who(key),
             _ => (self.unheld(), None, None),
         }
     }
@@ -330,8 +335,8 @@ impl Labels {
         };
         match tenancy.at(key, hour) {
             Holding::One(country) => self.cells(tenancy.countries[country].latest),
-            Holding::Nobody => (TextValue::NotRecorded(reason(&format!("No country held slot {key} at hour {hour}, so this is not given to a country."))), None, None),
-            Holding::Many => (TextValue::NotRecorded(reason(&format!("Slot {key} was held by more than one country at hour {hour}, so this is not given to one of them."))), None, None),
+            Holding::Nobody => (TextValue::NotRecorded(reason("No country held this on that date, so it is not given to a country.")), None, None),
+            Holding::Many => (TextValue::NotRecorded(reason("More than one country held this on that date, so it is not given to one of them.")), None, None),
         }
     }
 
@@ -350,6 +355,20 @@ impl Labels {
             Some(tenancy) => self.cells(tenancy.countries[country].latest),
             None => (self.unheld(), None, None),
         }
+    }
+
+    pub fn tag_name(&self, tag: &str) -> Option<String> {
+        let slot = *self.slots(tag).first()?;
+        self.who(slot).0.text().map(|name| name.as_str().to_owned())
+    }
+
+    pub fn names_of(&self, tags: &[std::sync::Arc<str>]) -> Option<String> {
+        let names = tags.iter().map(|tag| self.tag_name(tag)).collect::<Option<Vec<String>>>()?;
+        Some(match names.as_slice() {
+            [] => return None,
+            [one] => one.clone(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        })
     }
 
     pub fn slots(&self, tag: &str) -> Vec<u64> {

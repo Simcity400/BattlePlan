@@ -113,7 +113,7 @@ impl ResourceDefs {
 
     fn update_defs(&mut self, defs_in: &In<'_>) -> bool {
         if !defs_in.complete() {
-            let why = defs_in.refusal(TableId::ResourceDefinitions);
+            let why = defs_in.refusal();
             let changed = self.defs_complete || self.defs_refusal.as_deref() != Some(why.as_str());
             self.defs.clear();
             self.watched_tokens.clear();
@@ -151,7 +151,7 @@ impl ResourceDefs {
 
     fn update_tokens(&mut self, tokens_in: &In<'_>) -> bool {
         if !tokens_in.complete() {
-            let why = tokens_in.refusal(TableId::LexicalTokens);
+            let why = tokens_in.refusal();
             let changed = self.tokens_complete || self.tokens_refusal.as_deref() != Some(why.as_str());
             self.tokens_complete = false;
             self.tokens_refusal = Some(why);
@@ -201,11 +201,7 @@ impl ResourceDefs {
                     ResolvedResource { id, token: Some(tok), ordinal, name }
                 }
                 None => {
-                    let why = match self.tokens_refusal.as_deref() {
-                        Some(refusal) => format!("Resource {id}: its spelling was not recorded at this hour ({refusal})"),
-                        None => format!("Resource {id} has no recorded spelling at this hour"),
-                    };
-                    unresolved_resource(id, &why)
+                    unresolved_resource(id, "This resource's name was not recorded at this hour")
                 }
             };
             out.insert(id, entry);
@@ -213,11 +209,8 @@ impl ResourceDefs {
         out
     }
 
-    pub fn missing_reason(&self, id: u32) -> String {
-        match self.defs_refusal.as_deref() {
-            Some(refusal) => format!("Resource {id}: resource definitions were not recorded at this hour ({refusal})"),
-            None => format!("Resource {id} has no recorded definition at this hour"),
-        }
+    pub fn missing_reason(&self) -> &'static str {
+        if self.defs_refusal.is_some() { "Resources were not recorded at this hour" } else { "This resource was not recorded at this hour" }
     }
 }
 
@@ -241,7 +234,7 @@ mod tests {
         assert_eq!(missing.column_key("r:"), "r:resource:7");
         assert_eq!(missing.column_label(), RESOURCE_NAME_NOT_RECORDED, "a resource with no recorded spelling is named as such, never by its internal id");
         assert_eq!(missing.art(), None);
-        assert!(ResourceDefs::new().missing_reason(7).contains("Resource 7"), "the id stays in the reason, for details");
+        assert_eq!(ResourceDefs::new().missing_reason(), "This resource was not recorded at this hour", "a resource the recording does not define is said in the game's terms");
 
         let elided = ResolvedResource {
             id: 3,

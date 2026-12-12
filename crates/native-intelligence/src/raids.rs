@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use dataset::fold::{self, Hour, In, Input, Seed};
+use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
@@ -19,7 +19,7 @@ pub const SUCCEEDED: u32 = 1;
 
 pub static RAIDS: Descriptor = Descriptor {
     name: "intelligence.raids",
-    version: 1,
+    version: 3,
     title: "Raid tally by country",
     shape: Shape::Series,
     key: "(raider_slot << 32) | part: the raiding country's slot as the raid records it (the slot of world.countries' TAG#slot rows, which give its name, colour and flag); part 0 counts raids launched, part 1 raids that succeeded",
@@ -40,14 +40,14 @@ pub static RAIDS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "The hour is dark while Raids is not complete or the recording has a gap; the counts carry across it and every later count is at least its value, with the break as the reason; a raid seen on both sides of a break is counted once; a country with no counted raid of a part is absent in that part, never zero; a raid whose phase or outcome is not recorded at an hour is not counted at that hour",
+    missing: "The hour is dark while Raids is not complete or the recording has a gap; the counts carry across it and every later count is at least its value, with the break as the reason; a raid seen on both sides of a break is counted once; a country held at the hour with no counted raid of a part is zero in that part (at least zero after a break), and a country neither held nor counted is absent; a raid whose phase or outcome is not recorded at an hour is not counted at that hour",
 };
 
 const RAID_FIELDS: [&str; 4] = ["parent_slot", "phase", "outcome", "travelled"];
 
 pub static DATASET: StreamDataset = StreamDataset {
     descriptor: &RAIDS,
-    inputs: &[Input { table: TableId::Raids, columns: &RAID_FIELDS, keyed: false }],
+    inputs: &[Input { table: TableId::Raids, columns: &RAID_FIELDS, keyed: false }, HOLDER_TABLES[0], HOLDER_TABLES[1]],
     kind: Kind::Series,
     seed: Seed::BranchStart,
     open: |_, _| Box::new(Raids::new()),
@@ -68,6 +68,8 @@ pub struct Raids {
     broken: Option<Arc<str>>,
     told: Scalars,
     fields: [usize; 4],
+    holding: Holding,
+    zeros: BTreeSet<u64>,
 }
 
 const SCALARS: u8 = handover::OWN;
@@ -98,7 +100,7 @@ fn count_of(r: &mut Reader<'_>) -> Result<i64, CodecError> {
 
 impl Raids {
     pub fn new() -> Self {
-        Self { out: SeriesOut::new(ABSENT), episodes: Kept::new(), counts: Kept::new(), broken: None, told: Scalars::default(), fields: RAID_FIELDS.map(|f| fold::column(TableId::Raids, f)) }
+        Self { out: SeriesOut::new(ABSENT), episodes: Kept::new(), counts: Kept::new(), broken: None, told: Scalars::default(), fields: RAID_FIELDS.map(|f| fold::column(TableId::Raids, f)), holding: Holding::default(), zeros: BTreeSet::new() }
     }
 
     fn scalars(&self) -> Vec<u8> {
@@ -116,6 +118,23 @@ impl Raids {
             Some(why) => Reading::AtLeast(count, Arc::clone(why)),
             None => Reading::Value(count),
         }
+    }
+
+    fn place_zeros(&mut self) {
+        if self.holding.refused().is_some() {
+            return;
+        }
+        let wanted: BTreeSet<u64> = self.holding.slots().flat_map(|slot| [LAUNCHED, SUCCEEDED].map(|part| part_key(u64::from(slot), part))).filter(|key| self.counts.get(key).is_none()).collect();
+        for &gone in self.zeros.difference(&wanted) {
+            if self.counts.get(&gone).is_none() {
+                self.out.gone(gone);
+            }
+        }
+        for &key in &wanted {
+            let reading = self.reading(0);
+            self.out.set(key, reading);
+        }
+        self.zeros = wanted;
     }
 
     fn see(&mut self, rows: &In<'_>, slot: u32, key: u128, changed: &mut BTreeSet<u64>) {
@@ -155,9 +174,11 @@ impl Default for Raids {
 impl Stream for Raids {
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
+        let (version, refused) = (self.holding.version(), self.holding.refused().is_some());
+        self.holding.update(&at.input(1), &at.input(2));
         let rows = at.input(0);
         if !rows.complete() {
-            let why = rows.refusal(TableId::Raids);
+            let why = rows.refusal();
             self.out.dark(Dark::Blind(Arc::from(why.as_str())));
             self.broke(&why);
             return;
@@ -183,6 +204,9 @@ impl Stream for Raids {
         for (key, count) in shown {
             let reading = self.reading(count);
             self.out.set(key, reading);
+        }
+        if relist || refused || version != self.holding.version() {
+            self.place_zeros();
         }
     }
 
@@ -217,7 +241,9 @@ impl Stream for Raids {
         self.told.import();
         self.out.import(handover::SERIES, records)?;
         self.episodes.import(EPISODES, records, episode_of)?;
-        self.counts.import(COUNTS, records, count_of)
+        self.counts.import(COUNTS, records, count_of)?;
+        self.zeros = self.out.keys().filter(|key| self.counts.get(key).is_none()).collect();
+        Ok(())
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

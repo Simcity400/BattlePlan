@@ -181,13 +181,13 @@ fn lend_lease_balance_sums_each_countrys_histories_and_lists_roster_countries_at
     assert_eq!(cell(at(&states, MOVED), "KRR#0", INDUSTRY_SENT), &value(800_000, 5));
 
     let refused = at(&states, HISTORIES_GONE);
-    assert!(refused.missing.as_ref().is_some_and(|why| why.contains("Lend-lease histories are not recorded")));
+    assert!(refused.missing.as_ref().is_some_and(|why| why.contains("Lend-lease histories are")));
     assert_eq!(refused.table.len(), 0);
 
     let rosters = at(&states, ROSTERS_GONE);
     assert_eq!(rosters.missing, None);
     assert!(rosters.table.position(&RowKey::from("MNN#1")).is_none(), "without the rosters a country with no history is not known to have none");
-    assert!(rosters.population.refused.as_ref().is_some_and(|why| why.as_str().contains("war rosters are not recorded")));
+    assert!(rosters.population.refused.as_ref().is_some_and(|why| why.as_str().contains("Wars are not recorded")));
 
     let handed = at(&states, HANDOVER);
     assert!(handed.table.position(&RowKey::from("QRR#1")).is_some(), "the roster's country is named by who holds its slot at the hour");
@@ -213,6 +213,9 @@ fn lend_lease_balance_view_sets_received_against_sent_for_the_chosen_measure() {
     assert_eq!((spec.foot.as_deref(), spec.unit.as_deref()), (Some("Top 10 By Industry Received"), Some("Industry")));
     assert_eq!(side(&industry, "KRR#0", bars_col::RIGHT), value(600_000, 5), "industry is the default measure, sent on the right");
     assert_eq!(side(&industry, "PQQ#2", bars_col::LEFT), value(100_000, 5), "received on the left");
+    let format = &industry.rows.columns()[industry.rows.column(bars_col::RIGHT).unwrap()].format;
+    let shown = |raw: i128| widget_data::format::format_shown(widget_data::Fixed::new(raw, 5).unwrap(), format).unwrap();
+    assert_eq!([shown(800_000_000), shown(157_009_000), shown(2_465_960_000)], ["8,000.00", "1,570.09", "24,659.60"], "one quantity shows one precision at every magnitude; the hover keeps every recorded digit");
 
     let fuel = project(&BALANCE_VIEW.options([("measure".to_owned(), OptionValue::Choice(Arc::from("fuel")))]).unwrap());
     assert_eq!(side(&fuel, "KRR#0", bars_col::RIGHT), value(3_000_000, 5));
@@ -220,6 +223,8 @@ fn lend_lease_balance_view_sets_received_against_sent_for_the_chosen_measure() {
     assert_eq!((BALANCE_VIEW.kind, BALANCE_VIEW.view, BALANCE_VIEW.title, BALANCE_VIEW.group, BALANCE_VIEW.label), ("lend-lease-balance", "default", "Lend-Lease Balance", "Economy", "Butterfly"));
     let unratioed = project(&BALANCE_VIEW.options([("ratio".to_owned(), OptionValue::Toggle(false))]).unwrap());
     assert_eq!(unratioed.spec.0.ratio, None, "the Ratio switch turns the column off");
+    let at_peace = project(&BALANCE_VIEW.options([("follow".to_owned(), OptionValue::Country(Some(Arc::from("ZZZ"))))]).unwrap());
+    assert!(matches!(side(&at_peace, "ZZZ", bars_col::LEFT), widget_data::model::Cell::Value(widget_data::Value::NotRecorded(why)) if why.as_str() == crate::lend_lease_balance_view::OFF_THE_ROSTERS), "a followed country in no war says why the recording holds no lend-lease for it");
 }
 
 #[test]
@@ -234,7 +239,7 @@ fn resource_series_holds_each_countrys_net_balance_per_resource_and_names_resour
     assert_eq!(series.at(0, part_key(1, 2)), Held::Absent, "no row is absent, never zero");
     assert_eq!(series.keys(0).len(), 3, "the unlinked country's row is on no slot");
     assert_eq!(series.at(hour(MOVED), part_key(0, 1)), Held::Value(5));
-    assert!(matches!(series.dark(hour(RESOURCES_GONE)), Some(Dark::Blind(why)) if why.contains("Resources are not known")));
+    assert!(matches!(series.dark(hour(RESOURCES_GONE)), Some(Dark::Blind(why)) if why.contains("Resources are")));
     assert_eq!(series.at(hour(HANDOVER), part_key(1, 1)), Held::Value(4), "the slot's new holder reads the same country's rows");
     assert!(matches!(series.dark(21), Some(Dark::Gap(_))));
     assert_eq!(series.at(23, part_key(0, 1)), Held::Value(5));
@@ -243,8 +248,8 @@ fn resource_series_holds_each_countrys_net_balance_per_resource_and_names_resour
     let h0 = at(&names, 0);
     assert_eq!(cell(h0, "r#1", "name"), &known("Zeqq Amber"));
     assert_eq!(cell(h0, "r#1", "art"), &Cell::Art(art::resource("zq_amber", 1, "zq_amber")));
-    assert!(says(cell(h0, "r#3", "name"), "no recorded spelling"));
-    assert!(at(&names, DEFINITIONS_GONE).missing.as_ref().is_some_and(|why| why.contains("Resource definitions are not known")));
+    assert!(says(cell(h0, "r#3", "name"), "name was not recorded"));
+    assert!(at(&names, DEFINITIONS_GONE).missing.as_ref().is_some_and(|why| why.contains("Resources are")));
 }
 
 #[test]

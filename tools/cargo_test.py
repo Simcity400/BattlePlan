@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -108,10 +109,78 @@ class Slots(unittest.TestCase):
                 self.assertEqual(cargo.main(["--portable", *args]), 7)
                 self.assertEqual(call.call_args.args[0],
                                  [sys.executable, str(ROOT / "tools/boat.py"), *args, "--out", str(ROOT / "target/release")])
+                dev = ["build", "--profile", "dev-app", "-p", "app-dev", "--features", "link", "--bin", "battleplan-dev"]
+                with mock.patch.object(cargo, "DEV_APP_PATIENCE", 0):
+                    self.assertEqual(cargo.main(dev), 7)
+                self.assertEqual(call.call_args.args[0],
+                                 [sys.executable, str(ROOT / "tools/boat.py"), *dev, "--out", str(ROOT / "target/dev-app")])
             cargo.main(["config", "boat", "off"])
             with mock.patch.object(cargo, "run_local", return_value=3) as local:
                 self.assertEqual(cargo.main(args), 3)
                 self.assertEqual(local.call_args.args[0], args)
+
+    @unittest.skipUnless(os.name == "nt", "Windows build artifacts")
+    @mock.patch.dict(os.environ, {}, clear=True)
+    def test_a_dev_build_waits_for_a_local_slot_before_it_overflows(self):
+        shared = self.root / "cargo-slots"
+        directories = {"--git-common-dir": self.root, "--show-toplevel": ROOT}
+        dev = ["build", "--profile", "dev-app", "-p", "app-dev", "--features", "link", "--bin", "battleplan-dev"]
+        with (
+            mock.patch.object(cargo, "git_directory", side_effect=directories.__getitem__),
+            mock.patch.object(Path, "cwd", return_value=ROOT),
+            mock.patch.object(cargo, "DEV_APP_PATIENCE", 0.6),
+        ):
+            cargo.main(["config", "cap", "4"])
+            cargo.main(["config", "boat", "on"])
+            with cargo.admission(shared, lambda: False, heavy=True), cargo.admission(shared, lambda: False, heavy=True):
+                with mock.patch.object(cargo.subprocess, "call", return_value=0) as call:
+                    started = time.monotonic()
+                    self.assertEqual(cargo.main(["--portable", "build", "--release", "-p", "collector"]), 0)
+                    self.assertLess(time.monotonic() - started, 0.6, "a release build overflows at once")
+                    started = time.monotonic()
+                    self.assertEqual(cargo.main(dev), 0)
+                    self.assertGreaterEqual(time.monotonic() - started, 0.6, "a dev build waits for a local slot first")
+                    self.assertEqual(call.call_args.args[0][-1], str(ROOT / "target/dev-app"))
+
+            held = cargo.admission(shared, lambda: False, heavy=True)
+            held.__enter__()
+            with cargo.admission(shared, lambda: False, heavy=True):
+                pass
+            with cargo.admission(shared, lambda: False, heavy=True), \
+                    mock.patch.object(cargo.subprocess, "call") as call, \
+                    mock.patch.object(cargo, "run_local", return_value=0) as local, \
+                    mock.patch.object(cargo, "DEV_APP_PATIENCE", 30):
+                threading.Timer(0.3, held.__exit__, (None, None, None)).start()
+                self.assertEqual(cargo.main(dev), 0)
+                call.assert_not_called()
+                self.assertEqual(local.call_args.args[0], dev)
+
+    @unittest.skipUnless(os.name == "nt", "Windows build artifacts")
+    @mock.patch.dict(os.environ, {}, clear=True)
+    def test_a_build_boat_could_not_take_waits_for_a_local_slot(self):
+        shared = self.root / "cargo-slots"
+        directories = {"--git-common-dir": self.root, "--show-toplevel": ROOT}
+        args = ["build", "--release", "-p", "collector"]
+        with (
+            mock.patch.object(cargo, "git_directory", side_effect=directories.__getitem__),
+            mock.patch.object(Path, "cwd", return_value=ROOT),
+        ):
+            cargo.main(["config", "cap", "1"])
+            cargo.main(["config", "boat", "on"])
+            for unavailable in (2, 75):
+                with self.subTest(boat_exit=unavailable):
+                    held = cargo.admission(shared, lambda: False)
+                    held.__enter__()
+
+                    def boat(_command):
+                        held.__exit__(None, None, None)
+                        return unavailable
+
+                    with mock.patch.object(cargo.subprocess, "call", side_effect=boat) as call, \
+                            mock.patch.object(cargo, "run_local", return_value=5) as local:
+                        self.assertEqual(cargo.main(["--portable", *args]), 5)
+                    call.assert_called_once()
+                    self.assertEqual(local.call_args.args[0], args)
 
     def test_cap_reduction_counts_existing_holders_until_they_finish(self):
         self.configure(2, True)
@@ -138,18 +207,73 @@ class Slots(unittest.TestCase):
             with cargo.admission(self.root, lambda: True, heavy=False) as light:
                 self.assertIsNotNone(light)
 
-    def test_light_builds_skip_outer_queue_when_boat_is_off(self):
+    def test_light_builds_use_open_slots_when_heavy_cap_is_full_and_respect_total_cap(self):
         shared = self.root / "cargo-slots"
         directories = {"--git-common-dir": self.root, "--show-toplevel": ROOT}
         with (
             mock.patch.object(cargo, "git_directory", side_effect=directories.__getitem__),
             mock.patch.object(Path, "cwd", return_value=ROOT),
         ):
-            cargo.main(["config", "cap", "1"])
+            self.assertEqual(cargo.settings(shared), {"cap": 4, "boat": False})
+            cargo.main(["config", "cap", "4"])
             cargo.main(["config", "boat", "off"])
-            with cargo.admission(shared, lambda: False), mock.patch.object(cargo, "run_local", return_value=0) as local:
+            with (
+                cargo.admission(shared, lambda: False, heavy=True),
+                cargo.admission(shared, lambda: False, heavy=True),
+                mock.patch.object(cargo, "run_local", return_value=0) as local,
+            ):
                 self.assertEqual(cargo.main(["clippy", "-p", "replay", "--no-deps"]), 0)
-                local.assert_called_once_with(["clippy", "-p", "replay", "--no-deps"], None)
+                self.assertEqual(local.call_args.args[0], ["clippy", "-p", "replay", "--no-deps"])
+                self.assertIsNotNone(local.call_args.args[1], "light commands hold a real slot so total concurrency stays bounded")
+            with (
+                cargo.admission(shared, lambda: False, heavy=True),
+                cargo.admission(shared, lambda: False, heavy=True),
+                cargo.admission(shared, lambda: False, heavy=False),
+                cargo.admission(shared, lambda: False, heavy=False),
+            ):
+                cargo.main(["config", "boat", "on"])
+                with cargo.admission(shared, lambda: True, heavy=False) as fifth:
+                    self.assertIsNone(fifth, "a fifth concurrent command overflows the 4-slot cap")
+
+    def test_heavy_profile_classification(self):
+        for args in (
+            ["build", "--release", "-p", "app-shell"],
+            ["build", "-r", "-p", "collector"],
+            ["build", "--profile", "dev-app", "-p", "app-dev"],
+            ["build", "--profile=dev-app", "-p", "app-dev"],
+            ["build", "--profile=release-lto", "-p", "app-shell"],
+        ):
+            with self.subTest(heavy=args):
+                self.assertTrue(cargo.is_heavy_build(args))
+        for args in (
+            ["clippy", "-p", "app-shell", "--all-targets", "--no-deps"],
+            ["test", "-p", "app-ui", "frame::"],
+            ["test", "-p", "replay", "--", "--release"],
+            ["build", "-p", "collector"],
+        ):
+            with self.subTest(light=args):
+                self.assertFalse(cargo.is_heavy_build(args))
+
+    def test_config_install_delegates_to_the_shared_scheduler_and_uninstall_removes_it(self):
+        shared = self.root / "cargo-slots"
+        directories = {"--git-common-dir": self.root, "--show-toplevel": ROOT}
+        with (
+            mock.patch.object(cargo, "git_directory", side_effect=directories.__getitem__),
+            mock.patch.dict(os.environ, {}, clear=False),
+        ):
+            os.environ.pop("BATTLEPLAN_CARGO_LOCAL", None)
+            self.assertIsNone(cargo.load_installed(shared))
+            self.assertEqual(cargo.main(["config", "install"]), 0)
+            installed = shared / "cargo.py"
+            self.assertTrue(installed.is_file())
+            loaded = cargo.load_installed(shared)
+            self.assertIsNotNone(loaded)
+            self.assertEqual(Path(loaded.__file__).resolve(), installed.resolve())
+            installed.write_text("def main(args):\n    return 42 if args == ['clippy'] else 1\n", encoding="utf-8")
+            self.assertEqual(cargo.main(["clippy"]), 42)
+            self.assertEqual(cargo.main(["config", "uninstall"]), 0)
+            self.assertFalse(installed.exists())
+            self.assertIsNone(cargo.load_installed(shared))
 
 
 class Routing(unittest.TestCase):
@@ -166,10 +290,26 @@ class Routing(unittest.TestCase):
             (["build", "--release", "-p", "collector"], True, os.name == "nt"),
             (["build", "-p", "collector"], True, False),
             (["build", "--release", "-p", "collector", "--message-format=json"], True, False),
+            (["build", "--profile", "dev-app", "-p", "app-dev", "--features", "link", "--bin", "battleplan-dev"], False, os.name == "nt"),
+            (["build", "--offline", "--profile", "dev-app", "-p", "app-dev", "--features", "link", "--bin", "battleplan-dev"], False, os.name == "nt"),
+            (["build", "--profile", "dev", "-p", "app-dev", "--bin", "battleplan-dev"], False, False),
         ]
         for args, portable, expected in cases:
             with self.subTest(args=args):
                 self.assertEqual(cargo.spillable(args, ROOT, portable), expected)
+
+    def test_a_build_overflows_into_the_folder_cargo_gives_its_profile(self):
+        for args, folder in [
+            (["build", "-p", "collector"], "debug"),
+            (["build", "--release", "-p", "collector"], "release"),
+            (["build", "-r", "-p", "collector"], "release"),
+            (["build", "--profile", "dev-app", "-p", "app-dev"], "dev-app"),
+            (["build", "--profile=release-lto", "-p", "app-shell"], "release-lto"),
+            (["build", "--profile", "test", "-p", "app-shell"], "debug"),
+            (["build", "-p", "app-shell", "--", "--release"], "debug"),
+        ]:
+            with self.subTest(args=args):
+                self.assertEqual(cargo.profile_folder(args), folder)
 
     def test_heavy_builds_get_low_mbx_priority_without_overriding_caller(self):
         low_cases = [

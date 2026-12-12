@@ -10,18 +10,51 @@ use widget_data::{Fixed, Format, Text, TextValue, Value};
 
 use crate::clock::NO_COMMANDS_REASON;
 
-pub const NOT_OBSERVED: &str = "Pause and speed were not recorded throughout these seven days; changes in the hours missed are not listed.";
-pub const INCOMPLETE: &str = "Pause and speed coverage is incomplete in these seven days; changes may be missing.";
 pub const WINDOW: i32 = 7 * 24;
 pub const NO_PLAYER: &str = "No player's pause or speed command was seen making this change: the game made it, or the recording could not tell whose command did.";
 pub const OBSERVER: &str = "The player was observing, with no country.";
 pub const EARLIER: &str = "This part of the recording was made before pause and speed commands were recorded, so the player who made this change is not known.";
-pub const SPEED_UNRECORDED: &str = "Game speed was not recorded in part of these seven days, so speed changes there are not listed; pauses are.";
+pub const SPEED_UNRECORDED: &str = "The recorder did not yet keep game speed";
 pub const UNROSTERED_PLAYER: &str = "The player who made this change was not on the recorded player roster.";
 pub const UNROSTERED: &str = "The player who made this change was not on the recorded player roster, so their country is not known.";
 const MISSED: u8 = 0;
 const SPEEDLESS: u8 = 1;
 const PART: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    Missed,
+    Speedless,
+    Part,
+}
+
+impl Trouble {
+    fn of(code: u8) -> Trouble {
+        match code {
+            MISSED => Trouble::Missed,
+            SPEEDLESS => Trouble::Speedless,
+            _ => Trouble::Part,
+        }
+    }
+}
+
+pub fn coverage(trouble: Trouble, hours: impl Iterator<Item = i32>) -> String {
+    let (mut first, mut last, mut count) = (i32::MAX, i32::MIN, 0i64);
+    for hour in hours {
+        (first, last, count) = (first.min(hour), last.max(hour), count + 1);
+    }
+    let span = match count {
+        0 => "in these seven days".to_owned(),
+        1 => format!("at {}", widget_data::date::format_date_time(first)),
+        _ if i64::from(last) - i64::from(first) + 1 == count => format!("from {}", widget_data::date::format_hour_span(first, last)),
+        _ => format!("in some hours from {}", widget_data::date::format_hour_span(first, last)),
+    };
+    match trouble {
+        Trouble::Missed => format!("Pause and speed were not recorded {span}, so changes then are not listed"),
+        Trouble::Speedless => format!("{SPEED_UNRECORDED} {span}, so speed changes then are not listed"),
+        Trouble::Part => format!("Pause and speed were read only in part {span}, so changes then may be missing"),
+    }
+}
 const TOO_LONG: &str = "The real time of this change exceeds the supported range.";
 const MICROS: u128 = 1_000_000;
 
@@ -33,7 +66,7 @@ pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "The holde
 
 pub static CLOCK_CHANGES: Descriptor = Descriptor {
     name: "players.clock-changes",
-    version: 1,
+    version: 3,
     title: "Pause and speed changes",
     shape: Shape::Table,
     key: "One row for every pause, unpause and game speed change the recording saw in the seven game days up to the hour (within the stretch), newest first, keyed by its session, real time and control",
@@ -41,7 +74,7 @@ pub static CLOCK_CHANGES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "Withheld when player commands were not recorded or the command index is unreadable; seven days holding hours pause and speed were not recorded for, or with incomplete coverage, keep their rows and say changes may be missing; a change made in unrecorded time is not listed; a change no player's command was seen making names no player, never a guessed one; where a recording predates game speed, its speed changes are not listed and its pauses name no player",
+    missing: "Withheld when player commands were not recorded or the command index is unreadable; seven days holding hours pause and speed were not recorded for, or with incomplete coverage, keep their rows and name what was not recorded and for which hours; a change made in unrecorded time is not listed; a change no player's command was seen making names no player, never a guessed one; where a recording predates game speed, its speed changes are not listed and its pauses name no player",
 };
 
 pub static DATASET: Dataset = Dataset { descriptor: &CLOCK_CHANGES, inputs: &[], stored: Stored::Chain, seed: Seed::RunStart, series: false, open };
@@ -164,12 +197,8 @@ impl Fold for ChangesFold {
             self.shown.set(id, row_key(&change), cells(at.hour, &change));
             self.rows.push_back((at.hour, id));
         }
-        let warning = self.troubled.iter().map(|&(_, trouble)| trouble).min().map(|trouble| match trouble {
-            MISSED => NOT_OBSERVED,
-            SPEEDLESS => SPEED_UNRECORDED,
-            _ => INCOMPLETE,
-        });
-        self.shown.populate(Population { refused: warning.map(reason), unplaced: 0, breakdown: None });
+        let warning = self.troubled.iter().map(|&(_, trouble)| trouble).min().map(|worst| coverage(Trouble::of(worst), self.troubled.iter().filter(|&&(_, trouble)| trouble == worst).map(|&(hour, _)| hour)));
+        self.shown.populate(Population { refused: warning.as_deref().map(reason), unplaced: 0, breakdown: None });
     }
 
     fn gap(&mut self, why: &str) {

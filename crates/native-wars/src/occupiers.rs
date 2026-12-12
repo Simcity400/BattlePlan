@@ -33,7 +33,7 @@ pub const HELD: u32 = 2;
 
 pub static OCCUPIERS: Descriptor = Descriptor {
     name: "wars.occupiers",
-    version: 1,
+    version: 2,
     title: "Average resistance and compliance by occupier",
     shape: Shape::Series,
     key: "(slot << 32) | part: the occupier's holder slot (the slot of world.countries' TAG#slot rows, which give its name, colour and flag) and the part, which is the index of its column (0 resistance, 1 compliance, 2 states)",
@@ -133,7 +133,7 @@ impl Stream for Occupiers {
         self.out.begin(at.hour);
         let rows = at.input(0);
         if !rows.complete() {
-            self.out.dark(Dark::Blind(Arc::from(rows.refusal(TableId::OccupierTotals))));
+            self.out.dark(Dark::Blind(Arc::from(rows.refusal())));
             return;
         }
         let mut slots = Vec::new();

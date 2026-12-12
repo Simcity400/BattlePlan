@@ -5,9 +5,8 @@ use replay_journal::columnar_journal::{Record, Sections, Source, Witness};
 use replay_recording::{capture::{Capture, Stop}, schema::schema, control::ControlRecord};
 use replay_capture_spool::spool;
 use recorder_derive_framework::framework::{Definitions, Facts, Writers};
-use branch_links::{Clocks, Counters, Evidence as Links, Extent, counters, found_link};
+use branch_links::{Clocks, Counters, Evidence as Links, Extent, found_link, run_counters, store_counters};
 use recording_format::{Candidate, CloseRules, Codec, Evidence, FileSink, Join, ReadAt, RecordingFile, RunId, RunStart, Sink, StartReason};
-use replay_data::rows::{ClockRow, TableId};
 use recording_writer::{Cadence, Forms, HourTimings, HourWriter, KeptForms, NoForms, Rebuilt, Settings as HourSettings, records};
 pub use recording_writer::cycle::{Cycles, Outcome as Compaction, Pace, Timing};
 pub use recording_writer::{NOT_CONTINUED, not_continued};
@@ -403,36 +402,6 @@ pub fn save_recording(path: &Path, campaign: &[u8]) -> io::Result<bool> {
     Ok(true)
 }
 
-fn clock_column(name: &str) -> Option<usize> {
-    (0..TableId::Clock.schema().len()).find(|&column| TableId::Clock.field_name(column) == Some(name))
-}
-
-fn clock_row(value: impl Fn(&str) -> Option<i64>) -> ClockRow {
-    let signed = |name: &str| value(name).map(|held| held as i32);
-    ClockRow {
-        debug_current_ref_id: value("debug_current_ref_id").map(|held| held as u32),
-        unit: signed("unit"),
-        order_index: signed("order_index"),
-        front_index: signed("front_index"),
-        theatre_index: signed("theatre_index"),
-        theater_group_index: signed("theater_group_index"),
-        military_deployment_line_index: signed("military_deployment_line_index"),
-        military_deployment_conveyor_index: signed("military_deployment_conveyor_index"),
-        equipment_variant_index: signed("equipment_variant_index"),
-        country_leader_index: signed("country_leader_index"),
-        navy_id: signed("navy_id"),
-        land_combat_id: signed("land_combat_id"),
-        multiplayer_random_count: signed("multiplayer_random_count"),
-        ..ClockRow::default()
-    }
-}
-
-fn store_counters(store: &Store) -> Option<Counters> {
-    let view = store.view(TableId::Clock.index());
-    let slot = view.rows().next()?;
-    Some(counters(&clock_row(|name| view.number(clock_column(name)?, slot))))
-}
-
 struct FileClocks<'a> {
     file: &'a RecordingFile,
     runs: &'a [(RunEntry, Hour)],
@@ -443,19 +412,7 @@ impl FileClocks<'_> {
     fn read(&self, segment: BranchId, hour: Hour) -> Option<Counters> {
         let (entry, _) = self.runs.iter().rev().find(|(entry, through)| entry.branch == segment && entry.first_hour <= hour && hour <= *through)?;
         let dir = self.file.run_dir(entry.run).ok()?;
-        let clock = recording_format::TableId::from(TableId::Clock);
-        let at = dir.tables.iter().position(|held| held.spec.table == clock)?;
-        let spec = &dir.tables[at].spec;
-        let alive = recording_format::scan::column_at(self.file, &dir, at, spec.column(recording_format::Field::Alive)?, hour).ok()??;
-        let ordinal = alive.iter().position(|cell| matches!(cell, recording_format::OwnedCell::Number(_)))?;
-        let value = |name: &str| -> Option<i64> {
-            let column = spec.column(recording_format::Field::Value(u16::try_from(clock_column(name)?).ok()?))?;
-            match recording_format::scan::column_at(self.file, &dir, at, column, hour).ok()??.get(ordinal) {
-                Some(&recording_format::OwnedCell::Number(held)) if held != recording_format::cell::OPTIONAL_NONE => Some(held),
-                _ => None,
-            }
-        };
-        Some(counters(&clock_row(value)))
+        run_counters(self.file, &dir, hour)
     }
 }
 
@@ -588,7 +545,18 @@ pub struct LiveWriter {
     cadence: Cadence,
     batch_hours: Option<Hour>,
     #[cfg(test)]
+    codec: Codec,
+    #[cfg(test)]
+    with_forms: bool,
+    #[cfg(test)]
     watch: Watch,
+}
+
+#[cfg(test)]
+struct TestConfig {
+    codec: Codec,
+    with_forms: bool,
+    cadence: Cadence,
 }
 
 impl LiveWriter {
@@ -601,6 +569,38 @@ impl LiveWriter {
     }
 
     pub fn open_for_session(
+        path: &Path, source: &str, capture: u32, writers: Writers, cycles: Cycles, kept: Kept,
+        finalizing: bool,
+    ) -> io::Result<Self> {
+        Self::open_configured(
+            path,
+            source,
+            capture,
+            writers,
+            cycles,
+            kept,
+            finalizing,
+            #[cfg(test)]
+            TestConfig { codec: CODEC, with_forms: true, cadence: Cadence::RECORDING },
+            #[cfg(test)]
+            true,
+        )
+    }
+
+    #[cfg(test)]
+    fn open_test(
+        path: &Path,
+        source: &str,
+        capture: u32,
+        writers: Writers,
+        cycles: Cycles,
+        kept: Kept,
+        config: TestConfig,
+    ) -> io::Result<Self> {
+        Self::open_configured(path, source, capture, writers, cycles, kept, false, config, false)
+    }
+
+    fn open_configured(
         path: &Path,
         source: &str,
         capture: u32,
@@ -608,7 +608,13 @@ impl LiveWriter {
         cycles: Cycles,
         kept: Kept,
         finalizing: bool,
+        #[cfg(test)] config: TestConfig,
+        #[cfg(test)] parallel_compression: bool,
     ) -> io::Result<Self> {
+        #[cfg(not(test))]
+        let (cadence, parallel_compression) = (Cadence::RECORDING, true);
+        #[cfg(test)]
+        let TestConfig { codec, with_forms, cadence } = config;
         let kinds = schema()?;
         let columns: Vec<usize> = kinds.iter().map(Vec::len).collect();
         let derived = writers.tables();
@@ -694,9 +700,13 @@ impl LiveWriter {
             cycles,
             defer_compactions: false,
             finalizing,
-            parallel_compression: true,
-            cadence: Cadence::RECORDING,
             batch_hours: None,
+            parallel_compression,
+            cadence,
+            #[cfg(test)]
+            codec,
+            #[cfg(test)]
+            with_forms,
             #[cfg(test)]
             watch: Watch::default(),
         };
@@ -822,9 +832,21 @@ impl LiveWriter {
         self.begun.as_ref().map(|(_, session)| session.capture_mode)
     }
 
+    fn make_forms(&self, identity: Option<&Identity>) -> Box<dyn Forms> {
+        #[cfg(test)]
+        if !self.with_forms {
+            return Box::new(NoForms);
+        }
+        forms(self.pack.as_ref(), identity)
+    }
+
     fn settings(&self) -> io::Result<HourSettings> {
         let mut settings = hour_settings(self.capture_mode().ok_or_else(|| invalid("A recording's tables are declared once its session is known"))?);
         settings.cadence = self.cadence;
+        #[cfg(test)]
+        {
+            settings.codec = self.codec;
+        }
         Ok(settings)
     }
 
@@ -882,7 +904,7 @@ impl LiveWriter {
         if let Some(cursor) = &cursor {
             self.finished = cursor.finished;
         }
-        let pack = if let Some(fact) = recording.facts().iter().find(|fact| fact.name == SESSION_FACTS) {
+        self.pack = if let Some(fact) = recording.facts().iter().find(|fact| fact.name == SESSION_FACTS) {
             let settled_end = recording_format::writer::cycle::Settled::of(&recording).map_or(0, |s| s.settled);
             let file_backed = fact.extent.codec == Codec::Packed && fact.extent.stored > 1 && fact.extent.end() <= settled_end;
             let loaded_pack = if !file_backed || !self.writers.wanted().is_empty() {
@@ -918,11 +940,16 @@ impl LiveWriter {
             None
         };
         let under_way = cursor.as_ref().is_some_and(|cursor| !cursor.finished);
-        let settings = match self.known.sessions.last() {
+        let mut settings = match self.known.sessions.last() {
             Some(session) => hour_settings(session.capture_mode),
             None => HourSettings { codec: CODEC, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: Vec::new() },
         };
-        let forms_box = forms(pack.as_ref(), self.known.sessions.last().map(|session| &session.identity));
+        settings.cadence = self.cadence;
+        #[cfg(test)]
+        {
+            settings.codec = self.codec;
+        }
+        let forms_box = self.make_forms(self.known.sessions.last().map(|session| &session.identity));
         drop(_lt);
         let (mut writer, caller) = {
             let _lr = engine_allocation::labels::enter(engine_allocation::labels::owner("take_up_resume"), engine_allocation::labels::Kind::Operator);
@@ -1018,7 +1045,7 @@ impl LiveWriter {
                     self.started = Some(entry);
                 }
                 Ok(Rebuilt::Retires(why)) => {
-                    writer.renew_forms(forms(pack.as_ref(), self.known.sessions.last().map(|session| &session.identity)))?;
+                    writer.renew_forms(self.make_forms(self.known.sessions.last().map(|session| &session.identity)))?;
                     writer.set_finalizing(self.finalizing);
                     self.writers.prime(&self.store, entry.branch, through);
                     self.store.trim_tables();
@@ -1669,7 +1696,7 @@ impl LiveWriter {
 
     fn file(&mut self) -> io::Result<&mut HourWriter<Disk>> {
         if self.file.is_none() {
-            let forms = forms(self.pack.as_ref(), self.session().ok().map(|session| &session.identity));
+            let forms = self.make_forms(self.session().ok().map(|session| &session.identity));
             let file = open_for_writing(held().create_new(true), &self.path)?;
             let mut writer = HourWriter::create(self.disk(file)?, self.settings()?, forms)?;
             writer.set_parallel_compression(self.parallel_compression);

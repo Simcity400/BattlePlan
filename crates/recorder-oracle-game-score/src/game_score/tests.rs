@@ -235,26 +235,70 @@ fn game_score_wings_compare_zero_missing_and_extra_without_inventing_cached_stat
             .iter()
             .any(|difference| difference.contains("absent"))
     );
-    *frame.tables[TableId::GameScoreMultipliers.index()] =
-        TableView::Complete(TableRows::GameScoreMultipliers(vec![
-            GameScoreMultiplierRow {
-                total_raw: Some(0),
-                army_raw: Some(0),
-                navy_raw: Some(0),
-                air_raw: Some(0),
-                industry_raw: Some(0),
-                land_raw: Some(0),
-                ..Default::default()
-            },
-        ]));
-    multipliers(&frame, &mut report).unwrap();
-    assert!(
-        report
-            .limitations
-            .values()
-            .flatten()
-            .any(|limitation| limitation == "GameScoreMultipliers")
+}
+
+fn stack(overrides: &str) -> content_reader_defines::defines::Defines {
+    let defines = content_reader_defines::defines::Defines::new().unwrap();
+    defines
+        .load(
+            "common/defines/00_defines.lua",
+            b"NDefines = { NCountry = { COUNTRY_SCORE_MULTIPLIER = 1.0, ARMY_SCORE_MULTIPLIER = 0.35, \
+              NAVY_SCORE_MULTIPLIER = 1.0, AIR_SCORE_MULTIPLIER = 0.45, INDUSTRY_SCORE_MULTIPLIER = 1.0, \
+              PROVINCE_SCORE_MULTIPLIER = 0.25 } }",
+        )
+        .unwrap();
+    defines.load("common/defines/mod.lua", overrides.as_bytes()).unwrap();
+    defines
+}
+
+fn recorded(army: Option<i64>) -> GameScoreMultiplierRow {
+    GameScoreMultiplierRow {
+        total_raw: Some(100_000),
+        army_raw: army,
+        army_error: if army.is_none() { b"unreadable".to_vec() } else { Vec::new() },
+        navy_raw: Some(0),
+        air_raw: Some(0),
+        industry_raw: Some(0),
+        land_raw: Some(25_000),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn game_score_multipliers_are_the_score_defines_of_the_recorded_mod_stack() {
+    let (mut frame, _, _, _) = super::super::fixtures::fixture();
+    let zeroed = stack(
+        "NDefines.NCountry.ARMY_SCORE_MULTIPLIER = 0 \
+         NDefines.NCountry.NAVY_SCORE_MULTIPLIER = 0 \
+         NDefines.NCountry.AIR_SCORE_MULTIPLIER = 0 \
+         NDefines.NCountry.INDUSTRY_SCORE_MULTIPLIER = 0",
     );
+    let mut check = |row: GameScoreMultiplierRow, defines: &content_reader_defines::defines::Defines| {
+        *frame.tables[TableId::GameScoreMultipliers.index()] =
+            TableView::Complete(TableRows::GameScoreMultipliers(vec![row]));
+        let mut report = Report::default();
+        multipliers(&frame, Ok(defines), &mut report).unwrap();
+        report
+    };
+    let report = check(recorded(Some(0)), &zeroed);
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    assert_eq!(report.compared_tables["GameScoreMultipliers"], 6);
+
+    let vanilla = stack("");
+    let report = check(recorded(Some(0)), &vanilla);
+    let wrong: Vec<_> = report.differences.iter().filter(|d| d.contains("multiplier")).collect();
+    assert_eq!(wrong.len(), 4, "{:?}", report.differences);
+    assert!(wrong.iter().any(|d| d.contains("ARMY_SCORE_MULTIPLIER")), "{wrong:?}");
+
+    let report = check(recorded(None), &zeroed);
+    assert!(
+        report.differences.iter().any(|d| d.contains("ARMY_SCORE_MULTIPLIER")),
+        "an unread multiplier never stands as the define's value: {:?}",
+        report.differences
+    );
+
+    let mut report = Report::default();
+    assert!(multipliers(&frame, Err("defines unread".to_owned()), &mut report).is_err());
 }
 
 #[test]
@@ -264,7 +308,7 @@ fn game_score_oracle_names_unsaved_industry_effective_totals() {
         reason: replay_data::format::GAME_SCORE_DISABLED_REASON.into(),
     };
     let mut report = Report::default();
-    assert!(multipliers(&frame, &mut report).is_err());
+    assert!(multipliers(&frame, Err("defines unread".to_owned()), &mut report).is_err());
     assert!(
         report
             .limitations

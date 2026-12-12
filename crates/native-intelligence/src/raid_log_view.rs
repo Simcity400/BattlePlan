@@ -19,7 +19,7 @@ use crate::raid_log::{
 const READS: &[Read] = &[Read { dataset: &RAID_LOG, params: &[] }, LABELS];
 
 pub const EMPTY: &str = "No Matching Raids";
-const NOT_TEXT: &str = "The raid log holds no text here";
+const NOT_TEXT: &str = "Not recorded";
 
 fn filter(options: &Options) -> Option<Filter> {
     views::log::country(&RAID_LOG, "country", options, CHOSEN.name)
@@ -99,7 +99,7 @@ fn no_longer_seen(cells: &[Cell], when: i32) -> Vec<TipLine> {
     day.map(|day| TipLine::text(Arc::from("No longer seen"), TextValue::Known(day))).into_iter().collect()
 }
 
-pub fn raid_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn raid_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
@@ -109,9 +109,7 @@ pub fn raid_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour
     let preparation = t.text("preparation", "Preparation").id();
     let state = t.status("status", "Status").id();
     t.title(RAID_LOG.title);
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);
@@ -136,9 +134,10 @@ pub fn raid_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour
     t.counted(page.total, "Raid", "Raids");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(EMPTY, None);
+        let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("No raid involves {name}"), "No raid has been launched");
+        t.empty(EMPTY, why.as_deref());
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

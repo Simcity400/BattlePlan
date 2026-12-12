@@ -54,11 +54,16 @@ pub struct Node {
     pub bounds: Rect,
     pub grid: Option<Grid>,
     pub pressed: Option<bool>,
+    pub label: Option<String>,
 }
 
 impl Node {
     pub fn new(key: Key, role: Role, bounds: Rect) -> Self {
-        Self { key, parent: None, role, name: String::new(), value: None, hour: None, bounds, grid: None, pressed: None }
+        Self { key, parent: None, role, name: String::new(), value: None, hour: None, bounds, grid: None, pressed: None, label: None }
+    }
+
+    pub fn label(self, label: impl Into<String>) -> Self {
+        Self { label: Some(label.into()), ..self }
     }
 
     pub fn pressed(self, pressed: bool) -> Self {
@@ -87,5 +92,18 @@ impl Node {
 
     pub fn clocked(self) -> Self {
         Self { hour: Some(CLOCK), ..self }
+    }
+
+    pub fn spoken(self) -> Self {
+        let said = |text: String| match crate::text::spoken(&text) {
+            std::borrow::Cow::Borrowed(_) => text,
+            std::borrow::Cow::Owned(said) => said,
+        };
+        Self {
+            name: said(self.name),
+            label: self.label.map(said),
+            value: self.value.map(|v| SpokenValue { spoken: said(v.spoken), ..v }),
+            ..self
+        }
     }
 }

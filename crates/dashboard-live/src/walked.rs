@@ -26,12 +26,33 @@ pub struct Walking {
     pub kept: usize,
 }
 
-#[derive(Default)]
 pub struct Walks {
     walks: Mutex<Vec<Walk>>,
     checkpoints: Mutex<BTreeMap<(String, i32, i32), Records>>,
     kept: Mutex<usize>,
     hours: AtomicU64,
+    #[cfg(test)]
+    kept_bytes: usize,
+}
+
+impl Default for Walks {
+    fn default() -> Self {
+        Self {
+            walks: Mutex::default(),
+            checkpoints: Mutex::default(),
+            kept: Mutex::default(),
+            hours: AtomicU64::new(0),
+            #[cfg(test)]
+            kept_bytes: KEPT_BYTES,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Walks {
+    pub(crate) fn with_limits(kept_bytes: usize) -> Self {
+        Self { kept_bytes, ..Self::default() }
+    }
 }
 
 fn size(records: &Records) -> usize {
@@ -78,7 +99,11 @@ impl Walks {
         }
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         let bytes = size(&records);
-        if *kept + bytes > KEPT_BYTES {
+        #[cfg(test)]
+        let limit = self.kept_bytes;
+        #[cfg(not(test))]
+        let limit = KEPT_BYTES;
+        if *kept + bytes > limit {
             return;
         }
         *kept += bytes;

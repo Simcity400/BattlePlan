@@ -20,15 +20,15 @@ fn breakdown(options: &Options, beside: &Beside<'_>) -> (Look, Lines) {
     let measured = measured(options);
     let look = Look { measure: measured.label, format: measured.format, decimals: measured.decimals, step: true, absent: dataset::army::ABSENT };
     let lines = Lines::parts(options, beside, &PARTS).unit(measured.unit);
-    (look, if has_parts(options) { lines } else { lines.nothing(&no_breakdown(measured.label)) })
+    (look, if has_parts(options) { lines } else { lines.nothing_because(views::army_size::NO_BREAKDOWN, &no_breakdown(measured.label)).offering(views::army_size::broken_down()) })
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let (look, lines) = breakdown(options, beside);
     series::chart(&look, &lines, slice, hour)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let (look, lines) = breakdown(options, beside);
     series::step(&look, &lines, slice, model, gains, hour)
 }

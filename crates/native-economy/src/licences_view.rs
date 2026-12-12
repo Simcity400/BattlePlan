@@ -36,6 +36,7 @@ const LOOK: FlowLook = FlowLook {
     tint: Tint::Sender,
     drill: None,
     legend: false,
+    none: "No country holds a production licence from another at this date",
 };
 
 const READS: &[Read] = &[Read { dataset: &LICENCES, params: &[] }, LABELS, Read { dataset: &LICENCE_TOTALS, params: &[] }, Read { dataset: &LICENCE_TOTALS, params: &[("at", views::Param::RangeStart)] }];
@@ -57,7 +58,7 @@ fn grouped(state: &State, value: impl Fn(usize, &widget_data::model::RowKey) -> 
         return Err(why.to_string());
     }
     let t = &state.table;
-    let (from_c, to_c) = (t.column(views::pairs::FROM).ok_or("The licences table holds no from column")?, t.column(views::pairs::TO).ok_or("The licences table holds no to column")?);
+    let (from_c, to_c) = (t.column(views::pairs::FROM).ok_or("This was not recorded")?, t.column(views::pairs::TO).ok_or("This was not recorded")?);
     let why_c = t.column(COL_UNLINKED);
     let mut parts: Vec<Part> = Vec::new();
     let mut at: BTreeMap<String, usize> = BTreeMap::new();
@@ -99,7 +100,7 @@ fn grouped(state: &State, value: impl Fn(usize, &widget_data::model::RowKey) -> 
 
 fn rates(state: &State, measure: &str) -> Result<(Flows, &'static str), String> {
     let t = &state.table;
-    let column = |key: &str| t.column(key).ok_or_else(|| format!("The licences table holds no column {key}"));
+    let column = |key: &str| t.column(key).ok_or_else(|| "This was not recorded".to_owned());
     let (c, format, label, unit, unlinked) = match measure {
         PAYMENTS => (column(COL_PAID)?, Format::Integer, "Licence Payments", FACTORIES, false),
         COUNT => (column(COL_LICENCES)?, Format::Integer, "Licences", LICENCES_UNIT, false),
@@ -115,12 +116,12 @@ fn totals(beside: &Beside<'_>, measure: &str, since: Option<i32>, until: Option<
     grouped(period.end, |_, key| period.value(key, column), amount_format(), label, unlinked)
 }
 
-fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, String> {
+fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, views::Blocked> {
     let measure = options.choice(MEASURE.name);
     let chosen = Chosen::of(options);
     let (flows, unit) = match Period::of(options) {
-        Period::Total { since, until } if measure != COUNT => (totals(beside, measure, since, until)?, IC),
-        _ => rates(state, measure)?,
+        Period::Total { since, until } if measure != COUNT => (totals(beside, measure, since, until).map_err(views::not_recorded)?, IC),
+        _ => rates(state, measure).map_err(views::not_recorded)?,
     };
     views::flow::project(&LOOK, &chosen, flows, beside, hour, unit)
 }

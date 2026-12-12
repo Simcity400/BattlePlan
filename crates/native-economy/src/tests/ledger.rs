@@ -49,7 +49,8 @@ fn campaign() -> Campaign {
         snapshot(synthetic, TableId::LexicalTokens, &lexical());
         snapshot(synthetic, TableId::CountryAppearance, &appearance());
         snapshot(synthetic, TableId::VariantDefinitions, &variants(0));
-        snapshot(synthetic, TableId::MarketContractTerms, &[terms(KRR, SALE, 1, MNN, &[(SUFFIXED, 500_000)], &[])]);
+        let live = (2..8).contains(&hour) || hour >= 12;
+        snapshot(synthetic, TableId::MarketContractTerms, &if live { vec![terms(KRR, SALE, 1, MNN, &[(SUFFIXED, 500_000)], &[])] } else { Vec::new() });
         snapshot(synthetic, TableId::MarketEvents, &events(hour));
     });
     Campaign { facts: facts(), recording, stretches: vec![(0, 0, 9), (0, 12, 19)], span: Span::new(0, 19).unwrap(), witnessed: Default::default() }
@@ -205,4 +206,127 @@ fn economy_market_ledger_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let registration = Registration::Stream(&DATASET);
     dataset_fixtures::shapes::property(&campaign, registration, &instance(), 16).unwrap();
+}
+
+fn opened_before_the_session() -> Campaign {
+    let recording = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &tag_names());
+        snapshot(synthetic, TableId::TagHolders, &holders(0));
+        snapshot(synthetic, TableId::CountryLinks, &links());
+        snapshot(synthetic, TableId::LexicalTokens, &lexical());
+        snapshot(synthetic, TableId::CountryAppearance, &appearance());
+        snapshot(synthetic, TableId::VariantDefinitions, &variants(0));
+        let mut live = vec![terms(MNN, WANT, 0, 0, &[(SUFFIXED, 200_000)], &[])];
+        if hour < 3 {
+            live.push(terms(KRR, SALE, 1, MNN, &[(SUFFIXED, 500_000)], &[]));
+        }
+        snapshot(synthetic, TableId::MarketContractTerms, &live);
+        let h = i32::try_from(hour).unwrap();
+        let sale = |id, kind| event(id, h, SALE, KRR, MNN, kind);
+        let events = if hour == 3 { vec![MarketEventRow { amount_raw: 250_000, ..sale(1, 21) }, MarketEventRow { flags: 1, ..sale(2, 12) }] } else { Vec::new() };
+        snapshot(synthetic, TableId::MarketEvents, &events);
+    });
+    Campaign { facts: facts(), recording, stretches: vec![(0, 0, 5)], span: Span::new(0, 5).unwrap(), witnessed: Default::default() }
+}
+
+#[test]
+fn a_contract_or_request_open_when_the_session_starts_is_read_whole_from_its_terms_at_the_first_hour() {
+    let campaign = opened_before_the_session();
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
+    let page = baked.page(5, all());
+    assert_eq!(page.total, 2, "the open contract and the open request are each one occurrence");
+    let sale = page.rows.iter().map(|row| &row.occurrence).find(|o| named(&o.cells[ledger::STATUS]) == Some(ledger::CONTRACT_ENDED)).expect("the contract");
+    assert_eq!(sale.born, 0, "the contract is read at the session's first hour, before its first event");
+    assert_eq!(value(&sale.cells[ledger::CONTRACTED]), &amount(500_000), "its terms were read while it ran, though they were gone by its last payment");
+    assert_eq!(named(&sale.cells[ledger::EQUIPMENT]), Some("Korr pattern rifle Mk 2"));
+    assert_eq!(sale.cells[ledger::BUYER], Cell::Int(1), "the buyer from its terms");
+    assert!(matches!(value(&sale.cells[ledger::PAID]), Value::Partial { reason, .. } if reason.as_str() == ledger::START_UNSEEN), "payments before the session are not counted, and it says so");
+    let want = page.rows.iter().map(|row| &row.occurrence).find(|o| named(&o.cells[ledger::STATUS]) == Some(ledger::REQUEST_POSTED)).expect("the request no event touched");
+    assert_eq!(value(&want.cells[ledger::CONTRACTED]), &amount(200_000));
+    assert_eq!(named(&want.cells[ledger::EQUIPMENT]), Some("Korr pattern rifle Mk 2"));
+}
+
+fn withdrawn_within_the_hour(copied: bool) -> Campaign {
+    let recording = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &tag_names());
+        snapshot(synthetic, TableId::TagHolders, &holders(0));
+        snapshot(synthetic, TableId::CountryLinks, &links());
+        snapshot(synthetic, TableId::LexicalTokens, &lexical());
+        snapshot(synthetic, TableId::CountryAppearance, &appearance());
+        snapshot(synthetic, TableId::VariantDefinitions, &variants(0));
+        snapshot::<replay_data::rows::MarketContractTermsRow>(synthetic, TableId::MarketContractTerms, &[]);
+        let h = i32::try_from(hour).unwrap();
+        let want = |id, kind| event(id, h, WANT, MNN, 0, kind);
+        let mut events = Vec::new();
+        if hour == 2 {
+            events.push(want(1, 10));
+            if copied {
+                events.push(MarketEventRow { variant: SUFFIXED, amount_raw: 200_000, ordinal: 0, ..want(2, 35) });
+                events.push(MarketEventRow { variant: OWN_NAME, amount_raw: 50_000, ordinal: 1, ..want(3, 35) });
+            }
+            events.push(want(4, 12));
+        }
+        snapshot(synthetic, TableId::MarketEvents, &events);
+    });
+    Campaign { facts: facts(), recording, stretches: vec![(0, 0, 3)], span: Span::new(0, 3).unwrap(), witnessed: Default::default() }
+}
+
+#[test]
+fn a_request_withdrawn_between_two_reads_takes_its_terms_from_the_copy_made_as_it_ended() {
+    let mut baked = dataset_fixtures::log(&withdrawn_within_the_hour(true), Registration::Stream(&DATASET), &instance());
+    let page = baked.page(3, all());
+    assert_eq!(page.total, 1);
+    let want = &page.rows[0].occurrence;
+    assert_eq!(named(&want.cells[ledger::STATUS]), Some(ledger::REQUEST_ENDED));
+    assert_eq!(value(&want.cells[ledger::CONTRACTED]), &amount(250_000), "both items of the terms copied as it ended");
+    assert_eq!(named(&want.cells[ledger::EQUIPMENT]), Some("Korr pattern rifle Mk 2 +1"), "named from its terms, the first and the count of the rest");
+    let mut old = dataset_fixtures::log(&withdrawn_within_the_hour(false), Registration::Stream(&DATASET), &instance());
+    let page = old.page(3, all());
+    assert!(matches!(value(&page.rows[0].occurrence.cells[ledger::CONTRACTED]), Value::NotRecorded(why) if why.as_str() == ledger::NO_TERMS), "a recording made before the copy keeps saying its terms were not recorded");
+}
+
+#[test]
+fn a_contract_open_at_a_load_goes_on_in_its_own_occurrence_when_the_loaded_game_keeps_its_id() {
+    let recording = dataset::testing::recording_runs(&[(0, 4), (4, 4)], |synthetic, run, ordinal| {
+        let hour = ordinal + if run == 0 { 0 } else { 4 };
+        snapshot(synthetic, TableId::TagNames, &tag_names());
+        snapshot(synthetic, TableId::TagHolders, &holders(0));
+        snapshot(synthetic, TableId::CountryLinks, &links());
+        snapshot(synthetic, TableId::LexicalTokens, &lexical());
+        snapshot(synthetic, TableId::CountryAppearance, &appearance());
+        snapshot(synthetic, TableId::VariantDefinitions, &variants(0));
+        let sale_terms = terms(KRR, SALE, 1, MNN, &[(SUFFIXED, 500_000)], &[]);
+        let live = match hour {
+            0 => vec![terms(MNN, WANT, 0, 0, &[(SUFFIXED, 200_000)], &[])],
+            1..=3 => vec![sale_terms, terms(MNN, WANT, 0, 0, &[(SUFFIXED, 200_000)], &[])],
+            4 | 5 => vec![sale_terms],
+            _ => Vec::new(),
+        };
+        snapshot(synthetic, TableId::MarketContractTerms, &live);
+        let h = i32::try_from(hour).unwrap();
+        let sale = |id, kind| event(id, h, SALE, KRR, MNN, kind);
+        let events = match hour {
+            1 => vec![sale(1, 11)],
+            2 => vec![MarketEventRow { variant: SUFFIXED, amount_raw: 100_000, ..sale(2, 20) }],
+            5 => vec![MarketEventRow { variant: SUFFIXED, amount_raw: 50_000, ..sale(3, 20) }],
+            6 => vec![MarketEventRow { flags: 1, ..sale(4, 12) }],
+            _ => Vec::new(),
+        };
+        snapshot(synthetic, TableId::MarketEvents, &events);
+    });
+    let campaign = Campaign { facts: facts(), recording, stretches: vec![(0, 0, 3), (1, 4, 7)], span: Span::new(0, 7).unwrap(), witnessed: Default::default() };
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
+    let page = baked.page(7, all());
+    let rows: Vec<_> = page.rows.iter().map(|r| (r.occurrence.born, r.occurrence.cells[ledger::STATUS].clone())).collect();
+    assert_eq!(page.total, 2, "the contract the loaded game keeps under the same id is not logged again: {rows:?}");
+    let sale = page.rows.iter().map(|row| &row.occurrence).find(|o| named(&o.cells[ledger::STATUS]) == Some(ledger::CONTRACT_ENDED)).expect("the contract ended in its own occurrence");
+    assert_eq!(sale.born, 1, "the contract started before the load goes on in its own occurrence: {rows:?}");
+    assert_eq!(value(&sale.cells[ledger::DELIVERED]), &amount(150_000), "the deliveries on both sides of the load, none counted twice");
+    let want = page.rows.iter().map(|row| &row.occurrence).find(|o| o.born == 0 && o.id != sale.id).expect("the request");
+    let unseen = format!("Ended while the game was paused on {}", widget_data::date::format_day(4));
+    assert!(
+        matches!(&want.cells[ledger::STATUS], Cell::Text(widget_data::TextValue::NotRecorded(why)) if why.as_str() == unseen),
+        "the request the loaded game no longer holds ended unseen at the load, and says so: {:?}",
+        want.cells[ledger::STATUS]
+    );
 }

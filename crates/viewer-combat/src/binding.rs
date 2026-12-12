@@ -28,7 +28,17 @@ pub struct Bindings {
     pub(super) naval_penalties: [Option<Result<NavalPenalty, String>>; 2],
     refused: BTreeMap<String, usize>,
 }
+const TITLES: [&str; 4] = ["state_name", "region_name", "window_title", "naval_battle_title"];
+
 impl Bindings {
+    pub fn title(&self) -> Option<String> {
+        TITLES
+            .iter()
+            .flat_map(|name| self.values.iter().filter(move |(path, _)| path.rsplit('/').next() == Some(*name)))
+            .filter_map(|(_, widget)| widget.text.as_deref())
+            .find_map(|text| content_reader_localisation::localisation::plain_text(text).ok().map(|text| text.trim().to_owned()).filter(|text| !text.is_empty()))
+    }
+
     pub(super) fn refuse(&mut self, refusal: String) {
         *self.refused.entry(refusal).or_default() += 1;
     }

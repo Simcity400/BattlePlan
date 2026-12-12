@@ -91,6 +91,7 @@ pub enum Region {
     BarRow,
     BarLeft,
     BarRight,
+    Note,
     Actions,
     Line,
 }
@@ -113,6 +114,7 @@ pub enum Kind {
     Slot(Slot),
     Hidden(Ctl),
     Span,
+    Rail { scroll: f32, extent: f32 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -297,12 +299,29 @@ impl Builder<'_> {
         tally
     }
 
+    fn tally_beside(mut tally: El) -> El {
+        tally.style.margin = taffy::Rect::zero();
+        tally
+    }
+
     fn flag(&self, art: &Art, (w, h): (f32, f32)) -> El {
         el(Style { size: sq(w, h), flex_shrink: 0.0, ..Default::default() }, Kind::Art { art: art.clone() }, vec![])
     }
 
     fn ghost(&self, ctl: Ctl, size: f32, round: bool, icon: Icon, glyph: f32) -> El {
         self.inked_ghost(ctl, size, round, (icon, Ink::Quiet), glyph)
+    }
+
+    fn action(&self, ctl: Ctl, icon: Icon, word: Option<&str>) -> El {
+        let c = self.c;
+        match word {
+            Some(word) => el(
+                Style { size: tall(c.bar_ghost_size), padding: pad(c.bar_chip_pad_left, c.bar_chip_pad_right, 0.0, 0.0), flex_shrink: 0.0, ..row(c.bar_chip_gap) },
+                Kind::Control(ctl, Skin::plain(Hover::Fill, c.bar_ghost_radius)),
+                vec![self.icon(icon, c.bar_icon_size, Ink::Quiet), self.text(word, c.bar_chip_font, Ink::Quiet)],
+            ),
+            None => self.ghost(ctl, c.bar_ghost_size, false, icon, c.bar_icon_size),
+        }
     }
 
     fn inked_ghost(&self, ctl: Ctl, size: f32, round: bool, (icon, ink): (Icon, Ink), glyph: f32) -> El {
@@ -371,9 +390,6 @@ impl Builder<'_> {
             ghost
         };
         let mut trailing = Vec::new();
-        if entry.retry.is_some() {
-            trailing.push(action(Ctl::Retry(at), Icon::Refresh));
-        }
         if entry.close.is_some() {
             trailing.push(action(Ctl::Close(at), Icon::Close));
         }
@@ -388,7 +404,7 @@ impl Builder<'_> {
         let c = self.c;
         match line {
             LibLine::Row(row) => self.library_row(at, row),
-            LibLine::Note(text) => el(
+            LibLine::Note(text, _) => el(
                 Style { size: tall(c.lib_row_height), padding: pad(c.lib_row_pad_left, c.lib_row_pad_right, 0.0, 0.0), ..row(0.0) },
                 Kind::Control(Ctl::Line(at), Skin::plain(Hover::None, c.lib_row_radius)),
                 vec![self.fill_text(text, c.side_caption_font, Ink::Faint)],
@@ -396,8 +412,8 @@ impl Builder<'_> {
             LibLine::Action(label, enter) => {
                 let icon = match enter {
                     Enter::PickFolder | Enter::Setup => Icon::Folder,
-                    Enter::Retry | Enter::Refresh | Enter::EditsRetry => Icon::Refresh,
-                    Enter::EditsDismiss => Icon::Close,
+                    Enter::Retry | Enter::Refresh | Enter::EditsRetry | Enter::Campaign(_, app_state::session::CampaignEvent::Retry) => Icon::Refresh,
+                    Enter::EditsDismiss | Enter::ClearSearch | Enter::Campaign(..) => Icon::Close,
                     Enter::More => Icon::ChevronDown,
                     Enter::Show(_) | Enter::Open(_) => Icon::File,
                     Enter::Detail(_) => Icon::Info,
@@ -556,8 +572,10 @@ impl Builder<'_> {
         let collapse = self.ghost(Ctl::Collapse, c.bar_ghost_size, false, Icon::Sidebar, c.bar_ghost_glyph_size);
         let mut left = vec![collapse];
         if let Some((first, last)) = &bar.breadcrumb {
-            left.push(self.text(first, c.bar_chip_font, Ink::Quiet));
-            left.push(self.chevron(true));
+            if !first.is_empty() && !model.narrow {
+                left.push(self.text(first, c.bar_chip_font, Ink::Quiet));
+                left.push(self.chevron(true));
+            }
             left.push(self.text(last, c.bar_chip_font, Ink::Text));
         }
         if let Some(chip) = &bar.country {
@@ -591,7 +609,7 @@ impl Builder<'_> {
                 Tool::Mute if bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true)) => Icon::VolumeOff,
                 _ => super::tool_icon(tool),
             };
-            right.push(self.ghost(Ctl::Tool(tool), c.bar_ghost_size, false, icon, c.bar_icon_size));
+            right.push(self.action(Ctl::Tool(tool), icon, (!fold.bare).then(|| super::action_word(bar, Ctl::Tool(tool)))));
         }
         if fold.tools > 0 || fold.aircraft {
             right.push(self.ghost(Ctl::More, c.bar_ghost_size, false, Icon::More, c.bar_icon_size));
@@ -609,16 +627,15 @@ impl Builder<'_> {
         let mut actions = Vec::new();
         match bar.page_actions {
             super::PageActions::None => {}
-            super::PageActions::View { narrow } => {
-                if narrow {
-                    actions.push(self.ghost(Ctl::AddWidget, c.bar_ghost_size, false, Icon::Plus, c.bar_icon_size));
+            super::PageActions::View => {
+                for (ctl, icon) in [(Ctl::Edit, Icon::Edit), (Ctl::ExportPage, Icon::Upload)] {
+                    actions.push(self.action(ctl, icon, (!fold.bare).then(|| super::action_word(bar, ctl))));
                 }
-                actions.push(self.ghost(Ctl::Edit, c.bar_ghost_size, false, Icon::Edit, c.bar_icon_size));
-                actions.push(self.ghost(Ctl::ExportPage, c.bar_ghost_size, false, Icon::Upload, c.bar_icon_size));
             }
             super::PageActions::Arranging { dirty, .. } => {
-                actions.push(self.ghost(Ctl::AddWidget, c.bar_ghost_size, false, Icon::Plus, c.bar_icon_size));
-                actions.push(self.ghost(Ctl::ResetLayout, c.bar_ghost_size, false, Icon::Undo, c.bar_icon_size));
+                for (ctl, icon) in [(Ctl::AddWidget, Icon::Plus), (Ctl::ResetLayout, Icon::Undo)] {
+                    actions.push(self.action(ctl, icon, (!fold.bare).then(|| super::action_word(bar, ctl))));
+                }
                 actions.push(el(Style { size: sq(self.hairline(), c.bar_sep_height), margin: edge(c.bar_sep_margin_left, c.bar_sep_margin_left, 0.0, 0.0), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]));
                 actions.push(el(
                     Style { size: tall(c.bar_chip_height), padding: pad(c.bar_chip_pad_left, c.bar_chip_pad_right, 0.0, 0.0), ..row(c.bar_chip_gap) },
@@ -637,6 +654,15 @@ impl Builder<'_> {
         }
         if !actions.is_empty() {
             right.push(el(Style { flex_shrink: 0.0, ..row(c.bar_stub_gap) }, Kind::Region(Region::Actions), actions));
+        }
+        if let Some(note) = &bar.note {
+            let m = scene_controls::chip::shell(c);
+            let lead = match note.progress {
+                Some(progress) => el(Style { size: sq(c.bar_ring_size, c.bar_ring_size), flex_shrink: 0.0, ..Default::default() }, Kind::Ring(progress), vec![]),
+                None => self.icon(Icon::Clock, slot.glyph, Ink::Quiet),
+            };
+            let style = Style { size: tall(m.height), max_size: Size { width: length(c.bar_chip_max_width), height: auto() }, padding: pad(m.pad_left, m.pad_right, 0.0, 0.0), flex_shrink: 1.0, min_size: Size { width: length(m.height), height: auto() }, ..row(m.gap) };
+            right.push(el(style, Kind::Region(Region::Note), vec![lead, self.fill_text(&note.title, slot.font, Ink::Quiet)]));
         }
         if let Some(chip) = &bar.exporting {
             let lead = match chip.progress {
@@ -749,6 +775,7 @@ fn docked_width(side: &super::Side) -> f32 {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Fold {
+    pub bare: bool,
     pub tools: usize,
     pub aircraft: bool,
 }
@@ -784,6 +811,18 @@ fn deficit(items: &[Placed], c: &ChromeStyle) -> f32 {
     content_width(items, left) + joined + content_width(items, right) + clear.max(0.0) + c.bar_left_gap - items[row].rect.width()
 }
 
+fn play_at(items: &[Placed]) -> Option<Rect> {
+    let mut items = items.to_vec();
+    centre_joined(&mut items);
+    items.iter().find(|p| matches!(p.kind, Kind::Control(Ctl::Play, _))).map(|p| p.rect)
+}
+
+fn words_move_play(b: &Builder<'_>, model: &Model, size: (f32, f32), items: &[Placed]) -> bool {
+    let mut alone = model.clone();
+    (alone.bar.page_actions, alone.bar.tools) = (super::PageActions::None, None);
+    play_at(items) != play_at(&shell(b, &alone, size, Fold::default()).0)
+}
+
 pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle, text: &dyn TextMeasure, scroll: &Scroll, analytics_rule: bool) -> Laid {
     if model.full_screen {
         let whole = Rect::new(0.0, 0.0, size.0, size.1);
@@ -800,8 +839,12 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
     let mut aircraft_folded = false;
     let mut fold = Fold::default();
     let list = model.bar.tools.as_ref().map(super::Tools::list).unwrap_or_default();
+    if deficit(&items, c) >= 1.0 || words_move_play(&b, model, size, &items) {
+        fold.bare = true;
+        (items, contents) = shell(&b, model, size, fold);
+    }
     if deficit(&items, c) >= 1.0 && (list.len() > 1 || model.bar.aircraft.is_some()) {
-        fold = Fold { tools: list.len().saturating_sub(1), aircraft: false };
+        fold.tools = list.len().saturating_sub(1);
         (items, contents) = shell(&b, model, size, fold);
         if deficit(&items, c) >= 1.0 && model.bar.aircraft.is_some() {
             fold.aircraft = true;
@@ -865,7 +908,7 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
         let mut old = model.clone();
         old.bar.page_actions = was;
         old.bar.actions_was = None;
-        let (old_items, _) = shell(&b, &old, size, fold);
+        let old_items = lay_out(&old, size, tokens, c, text, scroll, analytics_rule).items;
         laid.leaving = region(&old_items, 0, Region::Actions).map(|root| subtree(&old_items, root)).unwrap_or_default();
     }
     laid.items = items;
@@ -922,6 +965,12 @@ fn ancestor(items: &[Placed], at: usize, of: usize) -> bool {
     false
 }
 
+fn rail_beside(region: Rect, (scroll, extent): (f32, f32), items: &mut Vec<Placed>) {
+    if (extent - region.height()).round() > 0.0 {
+        items.push(Placed { kind: Kind::Rail { scroll, extent }, rect: region, zone: Zone::Side, owner: None, parent: None, clip: None });
+    }
+}
+
 fn lay_lists(b: &Builder<'_>, side: &super::Side, items: &mut Vec<Placed>, from: usize, contents: (f32, f32), scroll: &Scroll, laid: &mut Laid) {
     let c = b.c;
     let clip_of = |region: Rect, items: &[Placed], at: usize| items[at].clip.map_or(region, |clip| intersect(region, clip));
@@ -945,13 +994,22 @@ fn lay_lists(b: &Builder<'_>, side: &super::Side, items: &mut Vec<Placed>, from:
                 continue;
             }
             let ink = if page.current { Ink::Accent } else { Ink::Faint };
-            let mut row = b.nav(Ctl::Page(at), page.icon, &page.label, (page.current, true, side.tint_at.is_none()), vec![b.tally(&page.count.to_string(), ink)]);
+            let tally = b.tally(&page.count.to_string(), ink);
+            let extra = if page.unsaved {
+                let mut mark = b.icon(Icon::Alert, c.nav_child_icon_size, Ink::Notice(crate::components::Severity::Warning));
+                mark.style.margin = push_right();
+                vec![mark, Builder::tally_beside(tally)]
+            } else {
+                vec![tally]
+            };
+            let mut row = b.nav(Ctl::Page(at), page.icon, &page.label, (page.current, true, side.tint_at.is_none()), extra);
             if page.renaming {
                 let role = if page.current { c.nav_child_current_font } else { c.nav_child_font };
                 row.children[1] = el(Style { size: tall(b.line_height(role)), ..grow() }, Kind::Slot(Slot::PageName(at)), vec![]);
             }
             place(row, (x, y), (region.x1 - x, c.nav_child_height), Zone::Side, Some(clip), items);
         }
+        rail_beside(region, (offset, contents.0), items);
     }
     if contents.1 > 0.0
         && let Some(region_at) = region(items, from, Region::Library)
@@ -969,6 +1027,7 @@ fn lay_lists(b: &Builder<'_>, side: &super::Side, items: &mut Vec<Placed>, from:
             }
             place(b.library_line(at, line), (region.x0, y), (region.width(), c.lib_row_height), Zone::Side, Some(clip), items);
         }
+        rail_beside(region, (offset, contents.1), items);
     }
 }
 
@@ -987,7 +1046,7 @@ mod tests {
 
     impl TextMeasure for Mono {
         fn shape(&self, text: &str, style: &scene_style::TypeStyle, _: Option<f32>) -> scene_marks::ShapedText {
-            scene_marks::ShapedText { glyphs: Vec::new(), width: text.chars().count() as f32 * style.size * 0.55, ascent: style.size * 0.8, descent: style.size * 0.2, truncated: false }
+            scene_marks::ShapedText { glyphs: Vec::new(), width: text.chars().count() as f32 * style.size * 0.55, ascent: style.size * 0.8, descent: style.size * 0.2, truncated: false, pills: Vec::new() }
         }
     }
 
@@ -1002,7 +1061,6 @@ mod tests {
             current,
             enter: Enter::Open(format!("c{at}.battleplan").into()),
             close: current.then(|| (app_state::session::Role(0), "Close".to_owned())),
-            retry: None,
             edit: None,
             renaming: false,
         }))
@@ -1011,6 +1069,7 @@ mod tests {
     fn side(width: f32, float: Float, pages: usize, library: usize, location: Location) -> Side {
         Side {
             width,
+            range: (200.0, 400.0),
             shown: 1.0,
             float,
             campaign: Some(CampaignChip { title: SPAIN.into(), mods: Some("1 Mod".into()), flag: Some(Art::missing("SPR", "a test flag")) }),
@@ -1018,7 +1077,7 @@ mod tests {
             tint_at: None,
             map_current: location == Location::Map,
             analytics_open: true,
-            pages: (0..pages).map(|at| PageRow { id: app_state::layout::PageId(format!("p{at}")), icon: Icon::Grid, label: format!("Page {at}"), count: at, current: at == 0, renaming: false }).collect(),
+            pages: (0..pages).map(|at| PageRow { id: app_state::layout::PageId(format!("p{at}")), icon: Icon::Grid, label: format!("Page {at}"), count: at, unsaved: false, current: at == 0, renaming: false }).collect(),
             library: (0..library).map(|at| row(at, at == 0)).collect(),
             settings_current: false,
             update: false,
@@ -1035,16 +1094,17 @@ mod tests {
                 sidebar_shown: !peeking,
                 breadcrumb: None,
                 country: Some(crate::frame::CountryChip { title: "Nationalist Spain".into(), note: None, flag: None, spoken: "Nationalist Spain".into(), open: false }),
-                transport: Some(Transport { playing: false, can_play: true, open: true, speed: "1 day/s".into(), speed_open: false, paused_by: 0.0, speed_was: None, steps: steps() }),
+                transport: Some(Transport { playing: false, can_play: true, open: true, speed: "1 day/s".into(), speed_name: app_state::speeds::Surface::Pages.speed_name(), speed_open: false, paused_by: 0.0, speed_was: None, steps: steps() }),
                 history: Some("Main History".into()),
-                page_actions: if location == Location::Analytics { crate::frame::PageActions::View { narrow: false } } else { crate::frame::PageActions::None },
+                page_actions: if location == Location::Analytics { crate::frame::PageActions::View } else { crate::frame::PageActions::None },
                 aircraft: None,
+                note: None,
                 exporting: None,
                 agent: None,
                 notices: None,
                 actions_shown: 1.0,
                 actions_was: None,
-                tools: (location == Location::Map).then(|| crate::frame::Tools { restart: false, popout: Some(false), full_screen: true, camera: Some((0, true)), overlays: false, export: true, muted: Some(false) }),
+                tools: (location == Location::Map).then(|| crate::frame::Tools { restart: false, popout: Some(false), full_screen: true, camera: Some((0, true)), overlays: false, export: true, muted: Some(false), pane_cut: None }),
             },
             timeline: Some(Timeline { extent: line::Extent { first: 0.0, last: 10_000.0 }, position: 500.0, drawn: 500.0, gaps: Vec::new(), loads: vec![(4_000.0, "14 Apr 1939 · Loaded A Save".into())], enabled: true, playing: false, dim: 0.0, key: 1 }),
             maximised: false,
@@ -1327,6 +1387,12 @@ mod tests {
         assert!(scrolled.rect_of(Ctl::Line(0)).is_none_or(|rect| rect.height() < 1.0), "scrolled to the end, the first row is clipped away");
         assert!(scrolled.rect_of(Ctl::Line(199)).is_some_and(|rect| rect.y1 <= library.y1 + 0.5 && rect.height() > 1.0), "and the last row is shown");
         assert!(first.y0 >= library.y0 - 0.5);
+        let rails: Vec<Rect> = l.items.iter().filter(|placed| matches!(placed.kind, Kind::Rail { .. })).map(|placed| placed.rect).collect();
+        assert_eq!(rails, [pages, library], "each cut list shows the shared rail beside it");
+        let ten = model(Location::Analytics, 10, 3, false);
+        let zoomed = laid(&ten, (1024.0 / 1.75, 640.0 / 1.75), &Scroll::default());
+        let (pages, content) = zoomed.pages.expect("a pages region at 175 % in a 1024 by 640 window");
+        assert!(pages.height() >= content - 0.5 || zoomed.items.iter().any(|placed| matches!(placed.kind, Kind::Rail { .. }) && placed.rect == pages), "pages that do not all fit show a rail: {pages:?} of {content}");
         let short = laid(&m, (640.0, 400.0), &Scroll::default());
         let settings = short.rect_of(Ctl::Settings).expect("settings");
         assert!(settings.y1 <= 400.0, "a window too short for the lists' kept rows still shows Settings: {settings:?}");
@@ -1397,6 +1463,80 @@ mod tests {
     }
 
     #[test]
+    fn at_every_font_size_the_sidebar_holds_find_a_campaign_whole_and_a_cramped_one_says_find() {
+        let c = chrome();
+        let size_range = app_state::settings::TEXT_SIZE;
+        for size in (size_range.start().round() as u8)..=(size_range.end().round() as u8) {
+            let factor = f32::from(size) / f32::from(app_state::settings::Typography::default().size);
+            let typography = scene_style::Typography { interface: factor, display: factor, diagnostics: factor, ..scene_style::Typography::default() };
+            let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE).typed(typography);
+            let width_of = |text: &str| Mono.width(text, &tokens.type_scale.get(c.nav_font));
+            let keycap = c.keycap_menu_min_width + tokens.space.xs;
+            let mut m = model(Location::Analytics, 3, 3, false);
+            let setting = app_state::settings::Settings::default().sidebar.width;
+            m.side.as_mut().expect("a sidebar").width = crate::chrome::sidebar_width(setting, None, factor, 1920.0 - c.min_content_width);
+            let l = lay_out(&m, (1920.0, 1080.0), &tokens, &c, &Mono, &Scroll::default(), true);
+            let field = l.slot(Slot::Search).expect("the search field").width() - keycap;
+            assert!(field >= width_of(crate::chrome::SEARCH), "{size} px: the field holds {} px of the {} px Find A Campaign needs", field, width_of(crate::chrome::SEARCH));
+            assert_eq!(crate::chrome::search_hint(field, width_of), crate::chrome::SEARCH, "{size} px");
+            let cramped = width_of(crate::chrome::SEARCH) - 1.0;
+            assert_eq!(crate::chrome::search_hint(cramped, width_of), crate::chrome::SEARCH_SHORT, "{size} px: a field too narrow for the whole placeholder says Find, never a cut word");
+            assert!(crate::chrome::sidebar_width(setting, None, factor, 150.0) <= 150.0, "the sidebar never takes more than the window's room");
+        }
+    }
+
+    #[test]
+    fn the_bar_s_actions_say_their_words_together_when_they_all_fit_and_fold_to_icons_together_when_not() {
+        let worded = |l: &Laid, ctls: &[Ctl]| ctls.iter().map(|ctl| label_of(l, *ctl).map(|(text, _)| text)).collect::<Vec<_>>();
+        let page = [Ctl::Edit, Ctl::ExportPage];
+        let wide = laid(&model(Location::Analytics, 3, 3, false), (1920.0, 1080.0), &Scroll::default());
+        assert_eq!(worded(&wide, &page), [Some(crate::arrange::EDIT.to_owned()), Some(super::super::input::EXPORT_PAGE.to_owned())], "at 1920 px Edit Layout and Export Page say their words");
+        let edit = wide.rect_of(Ctl::Edit).expect("edit");
+        let (_, word) = label_of(&wide, Ctl::Edit).expect("a word");
+        assert!(word.x0 >= edit.x0 && word.x1 <= edit.x1, "the word lies inside its control, so it takes the click: {word:?} {edit:?}");
+        let map = model(Location::Map, 3, 3, false);
+        let tools: Vec<Ctl> = map.bar.tools.as_ref().expect("map tools").list().into_iter().map(Ctl::Tool).collect();
+        let roomy = laid(&map, (3200.0, 1080.0), &Scroll::default());
+        assert!(worded(&roomy, &tools).iter().all(Option::is_some), "with room the map's tools say their words too");
+        for (model, ctls) in [(model(Location::Analytics, 3, 3, false), page.to_vec()), (map, tools)] {
+            for width in (700..=3200).step_by(40) {
+                let l = laid(&model, (width as f32, 1080.0), &Scroll::default());
+                let shown: Vec<Ctl> = ctls.iter().copied().filter(|ctl| l.find(*ctl).is_some()).collect();
+                let words = worded(&l, &shown);
+                assert!(words.iter().all(Option::is_some) || words.iter().all(Option::is_none), "{width}: the set is worded together or not at all: {words:?}");
+                assert!(words.iter().all(Option::is_none) || (l.folded.is_empty() && l.find(Ctl::More).is_none()), "{width}: words are dropped before any tool folds into More");
+                if words.iter().all(Option::is_some) {
+                    let mut bare = model.clone();
+                    (bare.bar.page_actions, bare.bar.tools) = (crate::frame::PageActions::None, None);
+                    let alone = laid(&bare, (width as f32, 1080.0), &Scroll::default());
+                    assert_eq!(l.rect_of(Ctl::Play), alone.rect_of(Ctl::Play), "{width}: words never move play from where it lies with no actions beside it");
+                }
+                if let (Some(first), Some(speed)) = (shown.first().and_then(|ctl| l.rect_of(*ctl)), l.rect_of(Ctl::Speed)) {
+                    assert!(first.x0 >= speed.x1, "{width}: the actions never slide under play and speed");
+                }
+            }
+        }
+        let narrow = laid(&model(Location::Analytics, 3, 3, false), (800.0, 900.0), &Scroll::default());
+        assert_eq!(worded(&narrow, &page), [None, None], "at 800 px both are icons");
+    }
+
+    #[test]
+    fn a_game_window_that_does_not_fit_the_page_is_named_on_full_screen_as_the_widget_names_it() {
+        let mut m = model(Location::Map, 3, 3, false);
+        let note = crate::map::cut_note("Example Window");
+        m.bar.tools.as_mut().expect("map tools").pane_cut = Some(note.clone());
+        assert_eq!(note, "Example Window doesn’t fit here");
+        let wide = laid(&m, (2400.0, 900.0), &Scroll::default());
+        assert_eq!(super::super::cue(&m, &wide, Ctl::Tool(Tool::FullScreen)), Some(note.as_str()), "Full Screen names the window that does not fit");
+        assert_eq!(super::super::cue(&m, &wide, Ctl::Tool(Tool::Export)), None, "no other tool is cued");
+        let narrow = laid(&m, (800.0, 700.0), &Scroll::default());
+        assert!(narrow.folded.contains(&Tool::FullScreen));
+        assert_eq!(super::super::cue(&m, &narrow, Ctl::More), Some(note.as_str()), "folded, More names it");
+        m.bar.tools.as_mut().expect("map tools").pane_cut = Some(crate::map::cut_note(""));
+        assert_eq!(super::super::cue(&m, &wide, Ctl::Tool(Tool::FullScreen)), Some("The open game window doesn’t fit here"), "a window with no name is the open game window");
+    }
+
+    #[test]
     fn the_aircraft_chip_sits_with_the_map_tools_and_folds_into_more_after_them() {
         let mut m = model(Location::Map, 3, 3, false);
         m.bar.aircraft = Some(crate::frame::AircraftChip { title: "Free Camera".into(), spoken: "Aircraft: none, free camera".into(), tip: String::new(), open: false, dot: None });
@@ -1430,6 +1570,40 @@ mod tests {
     }
 
     #[test]
+    fn a_page_note_says_a_read_in_the_bar_without_moving_the_page_or_taking_a_tab_stop() {
+        let mut m = model(Location::Analytics, 3, 3, false);
+        for width in [1600.0, 900.0] {
+            let quiet = laid(&m, (width, 900.0), &Scroll::default());
+            m.bar.note = Some(crate::frame::PageNote { title: "Reading · 1 Jan 1941".into(), value: Some("2 of 9 datasets read".into()), progress: Some(2.0 / 9.0) });
+            let l = laid(&m, (width, 900.0), &Scroll::default());
+            let note = l.items.iter().find(|p| p.kind == Kind::Region(Region::Note)).expect("the note is in the bar").rect;
+            assert!(note.y0 >= l.bar.y0 && note.y1 <= l.bar.y1, "{width}: the note sits in the bar: {note:?} {:?}", l.bar);
+            assert_eq!(l.main, quiet.main, "{width}: the page under the bar does not move for the note");
+            assert_eq!(l.controls().count(), quiet.controls().count(), "{width}: the note is not a control");
+            assert!(l.items.iter().any(|p| p.kind == Kind::Ring(2.0 / 9.0)), "{width}: datasets read of datasets asked, as a ring");
+            m.bar.note = Some(crate::frame::PageNote { title: "Reading · 1 Jan 1941".into(), value: None, progress: None });
+            let unmeasured = laid(&m, (width, 900.0), &Scroll::default());
+            assert!(!unmeasured.items.iter().any(|p| matches!(p.kind, Kind::Ring(_))), "{width}: a note with no measure draws no made-up ring");
+            m.bar.note = None;
+        }
+    }
+
+    #[test]
+    fn analytics_updating_uses_the_same_bar_note_slot_with_a_ring() {
+        let mut m = model(Location::Analytics, 3, 3, false);
+        let quiet = laid(&m, (1600.0, 900.0), &Scroll::default());
+        m.bar.note = Some(crate::frame::PageNote {
+            title: "Updating Analytics".into(),
+            value: Some("35,082 Of 65,107 Hours · about 48 s left".into()),
+            progress: Some(0.53),
+        });
+        let l = laid(&m, (1600.0, 900.0), &Scroll::default());
+        assert!(l.items.iter().any(|p| p.kind == Kind::Region(Region::Note)));
+        assert_eq!(l.controls().count(), quiet.controls().count());
+        assert!(l.items.iter().any(|p| p.kind == Kind::Ring(0.53)));
+    }
+
+    #[test]
     fn editing_shows_add_reset_discard_and_done_with_its_menu_and_keeps_the_timeline_and_zoom() {
         let mut m = model(Location::Analytics, 3, 3, false);
         m.bar.page_actions = crate::frame::PageActions::Arranging { reset: false, dirty: true };
@@ -1445,10 +1619,10 @@ mod tests {
         let centre = l.rect_of(Ctl::DoneMenu).expect("menu").centre();
         assert_eq!(l.hit(centre.x, centre.y), Some(Ctl::DoneMenu), "the menu half of Done is its own target");
         assert!(l.leaving.is_empty(), "nothing fades out once the switch has settled");
-        m.bar.actions_was = Some(crate::frame::PageActions::View { narrow: false });
+        m.bar.actions_was = Some(crate::frame::PageActions::View);
         let crossing = laid(&m, (1600.0, 900.0), &Scroll::default());
         assert_eq!(crossing.items, l.items, "the outgoing set never moves the incoming one");
-        let view = laid(&Model { bar: Bar { page_actions: crate::frame::PageActions::View { narrow: false }, actions_was: None, ..m.bar.clone() }, ..m }, (1600.0, 900.0), &Scroll::default());
+        let view = laid(&Model { bar: Bar { page_actions: crate::frame::PageActions::View, actions_was: None, ..m.bar.clone() }, ..m }, (1600.0, 900.0), &Scroll::default());
         let at = |items: &[Placed], ctl: Ctl| items.iter().find(|p| matches!(p.kind, Kind::Control(at, _) if at == ctl)).map(|p| p.rect);
         for ctl in [Ctl::Edit, Ctl::ExportPage] {
             assert_eq!(at(&crossing.leaving, ctl), view.rect_of(ctl), "{ctl:?} fades out where it stood before editing");
@@ -1456,19 +1630,5 @@ mod tests {
         }
         let right = |items: &[Placed]| items.iter().find(|p| p.kind == Kind::Region(Region::Actions)).map(|p| p.rect.x1);
         assert_eq!(right(&crossing.leaving), right(&crossing.items), "both sets end at the same right edge, so they overlap");
-    }
-
-    #[test]
-    fn a_narrow_page_offers_add_widget_beside_an_edit_held_back_by_name() {
-        let mut m = model(Location::Analytics, 3, 3, false);
-        m.bar.page_actions = crate::frame::PageActions::View { narrow: true };
-        let l = laid(&m, (680.0, 760.0), &Scroll::default());
-        let (add, edit) = (l.rect_of(Ctl::AddWidget).expect("Add Widget is offered on a stacked page"), l.rect_of(Ctl::Edit).expect("Edit stays in place"));
-        assert!(add.x1 <= edit.x0 + 0.5, "add comes before edit");
-        assert_eq!(m.bar.page_actions.held_back(Ctl::Edit), Some(app_state::layout::WIDEN_TO_EDIT), "and edit says why it can't be used");
-        assert_eq!(m.bar.page_actions.held_back(Ctl::AddWidget), None);
-        let wide = crate::frame::PageActions::View { narrow: false };
-        m.bar.page_actions = wide;
-        assert!(laid(&m, (1600.0, 900.0), &Scroll::default()).find(Ctl::AddWidget).is_none() && wide.held_back(Ctl::Edit).is_none(), "a wide page edits as before");
     }
 }

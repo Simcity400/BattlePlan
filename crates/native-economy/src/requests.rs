@@ -21,7 +21,7 @@ pub static REQUESTS: Descriptor = Descriptor {
         ColumnSpec::new("equipment", CellKind::Text, "The wanted design's name, from the recording's own design definitions and localisation; one row for each design when the terms list several").label("Wants"),
         ColumnSpec::new("equipment-art", CellKind::Art, "The wanted design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools over the creator's recorded ruling party, culture, faction and capital continent; a named placeholder when no picture matches or a fact is not recorded").label("Equipment Icon"),
         ColumnSpec::new("amount", CellKind::Value, "Units of the design wanted (recorded in hundred-thousandths); not applicable when the terms list no design").label("Amount").decimals(5),
-        ColumnSpec::new("level", CellKind::Text, "The price level offered for the design: Low, Normal or High; not recorded when the terms hold none for it or one this app does not know").label("Price Offered"),
+        ColumnSpec::new("level", CellKind::Text, "The price level offered for the design: Low, Normal or High; Normal when the terms list no level for it, as the game prices it; not recorded for a level this app does not know").label("Price Offered"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -43,7 +43,6 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const REQUEST: u8 = 0;
-pub const NO_LEVEL: &str = "The request holds no price level for this design";
 pub const LEVELS_NOT_RECORDED: &str = "The request's price levels were not recorded at this hour";
 
 pub fn seller_of(key: u128) -> u32 {
@@ -96,7 +95,7 @@ impl Rows for Requests {
         let (buyer, seller) = (cx.party(buyer), cx.party(seller_of(key)));
         for term in market::terms(cx, key, &pool, variants) {
             let level = term.text(|variant| match &levels {
-                Some(Ok(levels)) => levels.iter().find(|level| level.variant == variant).map_or_else(|| market::not_recorded(NO_LEVEL), |level| market::price_level(level.level)),
+                Some(Ok(levels)) => market::price_level(levels.iter().find(|level| level.variant == variant).map_or(market::UNLISTED_LEVEL, |level| level.level)),
                 Some(Err(error)) => market::not_recorded(&format!("The request's price levels do not decode: {error}")),
                 None => market::not_recorded(LEVELS_NOT_RECORDED),
             });

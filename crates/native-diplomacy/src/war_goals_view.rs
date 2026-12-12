@@ -65,7 +65,7 @@ impl Columns {
 fn value(cell: &Cell) -> Value {
     match cell {
         Cell::Value(value) => value.clone(),
-        _ => Value::NotRecorded(reason("The dataset holds no reading here")),
+        _ => Value::NotRecorded(reason("Not recorded at this hour")),
     }
 }
 
@@ -106,18 +106,18 @@ fn state_of(row: &[Cell], c: &Columns, hour: i32) -> (GoalState, Option<String>)
     (goal_state(at_war, available, expires, hour), None)
 }
 
-fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
     if let Some(Side::Read(labels)) = beside.of(LABELS.dataset)
         && labels.missing.is_none()
         && holders(&labels.table, tag).next().is_none()
     {
-        return Err(format!("No country holds {tag} at this hour."));
+        return Err(views::common::country_absent());
     }
-    let c = Columns::of(state)?;
+    let c = Columns::of(state).map_err(views::not_recorded)?;
     let table = &state.table;
     let rows: Vec<(&str, &[Cell])> = holders(table, tag).filter_map(|key| table.position(key)).map(|at| (table.rows()[at].key.as_str(), table.rows()[at].cells.as_slice())).collect();
     let mut goals: Vec<(GoalState, Option<String>, &str, &[Cell])> = Vec::new();
@@ -181,7 +181,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     if rows.is_empty() {
         builder.list("none", None, Vec::new(), known(NONE));
     }
-    builder.build().map_err(|refusal| refusal.to_string())
+    builder.build().map_err(views::not_built)
 }
 
 fn due(completion: i32, hour: i32) -> i32 {
@@ -254,7 +254,7 @@ mod tests {
             Self { goals, labels }
         }
 
-        fn card(&self, tag: Option<&str>, hour: i32) -> Result<Valid<CardModel>, String> {
+        fn card(&self, tag: Option<&str>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
             let options = DEFAULT.options(tag.map(|tag| ("country".to_owned(), OptionValue::Country(Some(Arc::from(tag)))))).unwrap();
             let sides = [Side::Read(Arc::new(self.labels[&hour].clone()))];
             let beside = Beside::new(DEFAULT.beside(), &sides);
@@ -289,7 +289,7 @@ mod tests {
     fn war_goals_card_orders_goals_by_state_shows_justification_progress_and_keeps_missing_named() {
         let baked = Baked::new();
         assert_eq!(DEFAULT.hosted(), Ok(()));
-        assert_eq!(baked.card(None, 0).err().as_deref(), Some(CHOOSE));
+        assert_eq!(baked.card(None, 0).err(), Some(views::common::choose_country()));
 
         let owner = baked.card(Some("KQA"), 0).unwrap();
         let keys: Vec<&str> = owner.rows.rows().iter().map(|r| r.key.as_str()).collect();
@@ -326,12 +326,12 @@ mod tests {
         assert!(words(&paying, "KQB#1/justify/0", col::FIGURE).is_some_and(|due| due.starts_with("Due ")), "a justification being paid is due on a date");
 
         let unread = baked.card(Some("KQA"), 4).unwrap();
-        assert!(reason_of(&unread, "KQA#0/goal/1", col::FIGURE).is_some_and(|why| why.starts_with("Whether the two countries are at war is not known")), "war not read is said, not guessed");
+        assert!(reason_of(&unread, "KQA#0/goal/1", col::FIGURE).is_some_and(|why| why.starts_with("Whether the two countries are at war is")), "war not read is said, not guessed");
         assert_eq!(at(&unread, "KQA#0/goal/1", col::STATE_MARK), &Cell::Empty);
 
         let none = baked.card(Some("KQD"), 0).unwrap();
         assert_eq!(words(&none, "none", col::NONE).as_deref(), Some(NONE));
-        assert_eq!(baked.card(Some("KZZ"), 0).err().as_deref(), Some("No country holds KZZ at this hour."));
-        assert!(baked.card(Some("KQA"), 2).err().is_some_and(|why| why.starts_with("War goals are not known at this hour")));
+        assert_eq!(baked.card(Some("KZZ"), 0).err(), Some(views::common::country_absent()));
+        assert!(baked.card(Some("KQA"), 2).err().is_some_and(|why| why.to_string().starts_with("War goals are")));
     }
 }

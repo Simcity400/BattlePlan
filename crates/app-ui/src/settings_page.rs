@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use app_state::app::{App, AppEvent, Location, MapPage, Section};
-use app_state::document::{Save, SaveEvent};
 use app_state::settings::{ChartMotion, FrameRate, Half, Motion, Settings, Theme, ThemeEvent};
 use scene_style::{Mode, SpaceRole, ThemeKind, TypeRole};
 use taffy::prelude::*;
@@ -57,6 +56,11 @@ pub const CANCEL: &str = "Cancel";
 pub const UNCAPPED: &str = "Uncapped";
 pub const FONT_SIZE: &str = "Font Size";
 pub const WORD_WRAP: &str = "Word Wrapping";
+pub const LARGER_TEXT: &str = "For text smaller than 12 px or larger than 20 px, use Interface Scale.";
+pub const INTERFACE_SCALE: &str = "Interface Scale";
+pub const INTERFACE_NOTE: &str = "Zooms the whole app. The map’s own controls keep their size: set it with Map Interface Scale, under Map › Graphics.";
+pub const NEEDS_LARGER_WINDOW: &str = "Needs a larger window";
+
 pub const SHOW_HIDDEN: &str = "Show Hidden Game Content";
 pub const FRAME_LIMIT: &str = "Frame Rate Limit";
 pub const NO_LIMIT: &str = "No Limit";
@@ -66,6 +70,11 @@ pub const HISTORY_SHOWN: &str = "History Shown";
 pub const AUTOMATIC: &str = "Automatic";
 pub const MEDIA_FOUNDATION: &str = "Windows Media Foundation";
 pub const FFMPEG: &str = "FFmpeg";
+
+pub fn interface_held(chosen: u16, applied: u16, room: app_state::settings::Room) -> String {
+    let [w, h] = app_state::settings::interface_needs(chosen);
+    format!("Held at {applied}%: the window is {} × {} at 100%, and {chosen}% needs {w} × {h}. {chosen}% stays chosen and applies when the window is that large.", room[0], room[1])
+}
 
 pub use app_base::ui_types::Folder;
 
@@ -126,6 +135,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "appearance.chart_motion", section: Section::Appearance, title: "Chart Motion", keywords: "snappy smooth cinematic animation" },
     SettingEntry { id: "appearance.frame_rate", section: Section::Appearance, title: "Playback Frame Rate", keywords: "fps 30 60 120 uncapped refresh" },
     SettingEntry { id: "appearance.font_size", section: Section::Appearance, title: FONT_SIZE, keywords: "text typography size larger smaller" },
+    SettingEntry { id: "appearance.interface_scale", section: Section::Appearance, title: INTERFACE_SCALE, keywords: "zoom ui size dpi larger bigger text" },
     SettingEntry { id: "appearance.word_wrap", section: Section::Appearance, title: WORD_WRAP, keywords: "tables text lines wrap" },
     SettingEntry { id: "map.game", section: GRAPHICS, title: MATCH_GAME, keywords: "revert defaults graphics game follow" },
     SettingEntry { id: "map.anti_aliasing", section: GRAPHICS, title: "Anti-Aliasing", keywords: "msaa samples smooth edges" },
@@ -133,7 +143,6 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "map.vsync", section: GRAPHICS, title: "Vertical Sync", keywords: "vsync tear frame rate display" },
     SettingEntry { id: "map.frame_limit", section: GRAPHICS, title: FRAME_LIMIT, keywords: "fps cap battery limit maps" },
     SettingEntry { id: "map.diagnostics", section: GRAPHICS, title: "Technical Overlay", keywords: "fps debug stats overlay diagnostics technical ctrl f3 problems" },
-    SettingEntry { id: "map.interface_scale", section: GRAPHICS, title: "Interface Scale", keywords: "zoom ui size dpi" },
     SettingEntry { id: "map.map_scale", section: GRAPHICS, title: "Map Interface Scale", keywords: "map zoom ui size match game" },
     SettingEntry { id: "map.quality", section: GRAPHICS, title: "Quality", keywords: "resolution shaders reflections shadows day night cycle" },
     SettingEntry { id: "map.world", section: LAYERS, title: "World", keywords: "map layers water borders rivers trees railways buildings weather sky" },
@@ -323,17 +332,25 @@ fn nav(m: &mut Menu<'_>, app: &App, at: Section, height: f32, acts: &mut Vec<Act
 fn result_line(m: &mut Menu<'_>, entry: &SettingEntry, query: &str) {
     let c = m.kit.c;
     let title = entry.title;
-    match marked(title, query) {
-        Some((from, to)) => {
-            if from > 0 {
-                m.text(&title[..from], c.nav_parent_font, c.row_ink);
+    let pad = m.kit.space(SpaceRole::Xs);
+    let lines = Style { flex_wrap: FlexWrap::Wrap, gap: taffy::Size { width: length(c.nav_row_gap), height: length(0.0) }, padding: build::pad(0.0, pad), ..build::grow(build::row(0.0)) };
+    m.boxed(lines, |m| {
+        m.boxed(Style { flex_wrap: FlexWrap::Wrap, flex_grow: 1.0, flex_shrink: 1.0, min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::row(0.0) }, |m| match marked(title, query) {
+            Some((from, to)) => {
+                for (run, font) in [(&title[..from], c.nav_parent_font), (&title[from..to], c.nav_parent_current_font), (&title[to..], c.nav_parent_font)] {
+                    for word in run.split_inclusive(' ') {
+                        m.text(word, font, c.row_ink);
+                    }
+                }
             }
-            m.text(&title[from..to], c.nav_parent_current_font, c.row_ink);
-            m.label(&title[to..], c.nav_parent_font, c.row_ink, false);
-        }
-        None => m.label(title, c.nav_parent_font, c.row_ink, false),
-    }
-    m.text(page_label(entry.section), c.nav_detail_font, c.quiet_ink);
+            None => {
+                for word in title.split_inclusive(' ') {
+                    m.text(word, c.nav_parent_font, c.row_ink);
+                }
+            }
+        });
+        m.wrapped(page_label(entry.section), c.nav_detail_font, c.quiet_ink);
+    });
 }
 
 fn map_children(m: &mut Menu<'_>, at: Section, acts: &mut Vec<Act>) {
@@ -570,10 +587,10 @@ fn page(m: &mut Menu<'_>, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &
     m.boxed(outer, |m| {
         let inner = Style { size: taffy::Size { width: percent(1.0), height: auto() }, max_size: taffy::Size { width: length(c.settings_max_width), height: auto() }, ..build::column(0.0) };
         m.boxed(inner, |m| {
-            if let Save::Failed { why, .. } = app.settings().state() {
-                let shown = chrome_controls::status::failure(crate::chrome::SETTINGS_NOT_SAVED, crate::chrome::TRY_AGAIN, why);
-                let press = m.status(egui::Id::new("settings not saved"), &shown);
-                acts.extend(kit_ui::status_act(press, &shown, || Some(Act::app(AppEvent::SettingsWrite(SaveEvent::Retry)))));
+            for save in crate::chrome::failed_saves(app) {
+                let shown = save.status();
+                let press = m.status(egui::Id::new(("failed save", save.key)), &shown);
+                acts.extend(kit_ui::status_act(press, &shown, || Some(Act::app(save.retry.clone()))));
                 m.space(c.settings_row_pad_x);
             }
             let compact = compact(&c, window);
@@ -765,12 +782,28 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, (room, compact):
         });
     });
     section(m, "Text", None, |_| {}, |m| {
-        row(m, "appearance.font_size", true, FONT_SIZE, |m| {
-            let range = app_state::settings::TEXT_SIZE;
-            let sizes: Vec<(u8, String)> = ((range.start().round() as u8)..=(range.end().round() as u8)).map(|size| (size, format!("{size} px"))).collect();
-            if let Some(size) = select(m, egui::Id::new("settings font size"), FONT_SIZE, &settings.typography.size, &sizes) {
-                out.push(with(&|s| s.typography.size = size));
-            }
+        settings_row(m, "appearance.font_size", true, Height::Row, |m| {
+            m.labelled_noted(FONT_SIZE, LARGER_TEXT, |m| {
+                let range = app_state::settings::TEXT_SIZE;
+                let sizes: Vec<(u8, String)> = ((range.start().round() as u8)..=(range.end().round() as u8)).map(|size| (size, format!("{size} px"))).collect();
+                if let Some(size) = select(m, egui::Id::new("settings font size"), FONT_SIZE, &settings.typography.size, &sizes) {
+                    out.push(with(&|s| s.typography.size = size));
+                }
+            });
+        });
+        settings_row(m, "appearance.interface_scale", false, Height::Row, |m| {
+            let (chosen, applied, room) = (settings.map.interface_scale, app.interface_scale(), app.room());
+            let note = if applied < chosen { format!("{} {INTERFACE_NOTE}", interface_held(chosen, applied, room)) } else { INTERFACE_NOTE.to_owned() };
+            m.labelled_noted(INTERFACE_SCALE, &note, |m| {
+                let steps = app_state::settings::INTERFACE_SCALES;
+                let options: Vec<(u16, String)> = steps.iter().map(|step| (*step, format!("{step}%"))).collect();
+                let held: Vec<(usize, &str)> = steps.iter().enumerate().filter(|(_, step)| !app_state::settings::interface_fits(**step, room)).map(|(at, _)| (at, NEEDS_LARGER_WINDOW)).collect();
+                let shown = format!("{chosen}%");
+                let width = m.kit.c.settings_select_width;
+                if let Some(step) = m.select_marked(egui::Id::new("settings interface scale"), INTERFACE_SCALE, &chosen, &options, width, &crate::menu::build::Marks { held: &held, shown: Some(&shown), ..Default::default() }) {
+                    out.push(with(&|s| s.map.interface_scale = step));
+                }
+            });
         });
         row(m, "appearance.word_wrap", false, WORD_WRAP, |m| {
             if let Some(wrap) = switch(m, "word wrap", settings.typography.word_wrap, WORD_WRAP) {
@@ -1122,7 +1155,7 @@ mod tests {
                 session: app_state::settings::Folders::default(),
                 set_aside: app_state::settings::Folders::default(),
                 paths: app_state::settings::PathSyntax::Unix,
-                grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0 },
+                grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0, least: 300.0 },
             })
             .0
         };
@@ -1185,7 +1218,7 @@ mod tests {
             session: app_state::settings::Folders::default(),
             set_aside: app_state::settings::Folders::default(),
             paths: app_state::settings::PathSyntax::Unix,
-            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0 },
+            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0, least: 300.0 },
         });
         let game = crate::map_settings::GameSettings::default();
         let mods = crate::map_mods::Mods::default();
@@ -1296,7 +1329,7 @@ mod tests {
             session: app_state::settings::Folders::default(),
             set_aside: app_state::settings::Folders::default(),
             paths: app_state::settings::PathSyntax::Unix,
-            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0 },
+            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0, least: 300.0 },
         })
         .0
     }
@@ -1383,6 +1416,12 @@ mod tests {
     }
 
     #[test]
+    fn a_held_interface_scale_says_what_applies_and_the_window_size_that_holds_it() {
+        assert_eq!(interface_held(175, 100, [1024, 640]), "Held at 100%: the window is 1024 × 640 at 100%, and 175% needs 1400 × 1050. 175% stays chosen and applies when the window is that large.");
+        assert_eq!(interface_held(300, 175, [1920, 1080]), "Held at 175%: the window is 1920 × 1080 at 100%, and 300% needs 2400 × 1800. 300% stays chosen and applies when the window is that large.");
+    }
+
+    #[test]
     fn the_map_scale_inherited_from_the_game_reports_held_and_offers_no_adjustment() {
         let (styled, ctx) = crate::popovers::tests::kit_and_context();
         let kit = Kit::new(&styled.tokens, &styled.styles, true);
@@ -1395,8 +1434,15 @@ mod tests {
         let scale = named(&shown, &|label| label == crate::settings_map::MAP_SCALE);
         assert!(scale.disabled, "Match The Game holds the map scale, so its slider reports disabled");
         assert!(!scale.steps && !scale.clicks, "a held slider offers no step or click");
-        let interface = named(&shown, &|label| label == crate::settings_map::INTERFACE_SCALE);
-        assert!(!interface.disabled && interface.steps && interface.ranged, "an editable slider offers Increment and Decrement over its range");
+        let drawn: Vec<String> = crate::menu::sheets(&ctx).iter().flat_map(|sheet| sheet.laid.items.iter()).filter_map(|placed| match &placed.kind {
+            crate::menu::Kind::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        }).collect();
+        assert!(drawn.iter().any(|text| text == crate::settings_map::MAP_SCALE_FOLLOWS), "and the row says on its face what governs it and how to take it back: {drawn:?}");
+        app.step(AppEvent::Settings(Settings { map: app_state::settings::MapSettings { map_scale: Some(125), ..Settings::default().map }, ..Settings::default() }));
+        let shown = settle(&ctx, &kit, &app, &mut time, Vec::new());
+        let scale = named(&shown, &|label| label == crate::settings_map::MAP_SCALE);
+        assert!(!scale.disabled && scale.steps && scale.ranged, "an editable slider offers Increment and Decrement over its range");
     }
 
     #[test]

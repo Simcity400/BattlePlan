@@ -16,7 +16,7 @@ pub const CALLSIGN: ColumnSpec = ColumnSpec::new("callsign", CellKind::Text, "Th
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The ace's owning country name at this hour, from the recording's identities").label("Country");
 pub const COUNTRY_TAG: ColumnSpec = ColumnSpec::new("country-tag", CellKind::Text, "The owning country's tag and holder slot (TAG#slot)").label("Country Tag");
 pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The owning country's flag handle").label("Flag");
-pub const WING: ColumnSpec = ColumnSpec::new("wing", CellKind::Text, "The assigned air wing's recorded name, or No wing when unassigned").label("Air Wing");
+pub const WING: ColumnSpec = ColumnSpec::new("wing", CellKind::Text, "The assigned air wing's recorded name, or No Wing when unassigned").label("Air Wing");
 pub const AIRCRAFT: ColumnSpec = ColumnSpec::new("aircraft", CellKind::Text, "The assigned wing's aircraft design names in equipment order, or None when unassigned").label("Aircraft");
 pub const AIRCRAFT_ART: ColumnSpec = ColumnSpec::new("aircraft-art", CellKind::Art, "The assigned wing's first aircraft equipment icon handle").label("Aircraft Icon");
 pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The first game hour in this stretch the ace appeared in AirAces (an upper bound of when it became an ace)").label("Ace Since").unit("Hour");
@@ -26,7 +26,7 @@ pub const KILLER: ColumnSpec = ColumnSpec::new("killer", CellKind::Text, "The ki
 
 pub static ACES: Descriptor = Descriptor {
     name: "air.aces",
-    version: 1,
+    version: 3,
     title: "Aces",
     shape: Shape::Table,
     key: "One row per recorded ace (ace#<id>) with name, portrait, callsign, country, assigned air wing, aircraft, first hour witnessed in this stretch, status, hour of death and killer",
@@ -71,9 +71,9 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(Aces::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.identities)), facts, DATASET.inputs),
 };
 
-pub const NO_WING: &str = "No wing";
-const NO_COUNTRY_LINK: &str ="Ace owner country has no resolved recorded holder at this hour";
-const UNPLACED_WHY: &str = "Some aces could not be placed on a country because their owner country has no resolved holder at this hour";
+pub const NO_WING: &str = "No Wing";
+const NO_COUNTRY_LINK: &str ="This ace's country is not known at this hour";
+const UNPLACED_WHY: &str = "Some aces could not be placed on a country at this hour";
 const NO_WING_ROW: &str = "Assigned air wing is not recorded at this hour";
 const NO_WING_NAME: &str = "Air wing name is not recorded at this hour";
 const FIRST_READ_KILLED: &str = "The ace was first read already killed, so the hour of its death is not recorded";
@@ -89,7 +89,7 @@ fn state_columns() -> Vec<Column> {
 }
 
 fn known_text(value: &str) -> TextValue {
-    Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds blank text here")), TextValue::Known)
+    Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
 }
 
 fn partial_text(value: &str, why: &str) -> TextValue {
@@ -134,9 +134,9 @@ pub fn full_name(first: &[u8], surname: &[u8], names: &Names) -> TextValue {
     match names.format("ACE_FULL_NAME", &[("NAME", Arg::Text(f)), ("SUR", Arg::Text(s))]) {
         Ok(Some(formatted)) => match Text::new(formatted.trim()) {
             Ok(text) => TextValue::Known(text),
-            Err(_) => partial_text(&fallback, "ACE_FULL_NAME formatted to blank text"),
+            Err(_) => partial_text(&fallback, "The game wrote this ace's name as blank text"),
         },
-        Ok(None) => partial_text(&fallback, "ACE_FULL_NAME is absent from the recording's names"),
+        Ok(None) => partial_text(&fallback, "The recording's names do not hold how the game writes an ace's name"),
         Err(why) => partial_text(&fallback, &why),
     }
 }
@@ -467,12 +467,12 @@ impl Aces {
         let f = &self.fields.ace;
         let death = match input.opaque::<Option<AceDeath>>(f[3], slot) {
             Some(Ok(death)) => Ok(death),
-            Some(Err(error)) => Err(format!("Ace death record does not decode: {error}")),
+            Some(Err(_)) => Err("This ace's death could not be read from the recording".to_owned()),
             None => Ok(None),
         };
         let presentation = match input.opaque::<Option<AirAcePresentation>>(f[7], slot) {
             Some(Ok(pres)) => Ok(pres),
-            Some(Err(error)) => Err(format!("Ace presentation does not decode: {error}")),
+            Some(Err(_)) => Err("This ace's portrait could not be read from the recording".to_owned()),
             None => Err("Ace presentation was not recorded".to_owned()),
         };
         AceEntry {
@@ -599,7 +599,7 @@ impl Aces {
             return known_text(NO_WING);
         }
         if !wings.complete() {
-            return TextValue::NotRecorded(reason(&wings.refusal(TableId::AirWings)));
+            return TextValue::NotRecorded(reason(&wings.refusal()));
         }
         let Some(slot) = wings.find(u128::from(wing_id)) else {
             return TextValue::NotRecorded(reason(NO_WING_ROW));
@@ -611,7 +611,7 @@ impl Aces {
                 Ok(None) => TextValue::NotRecorded(reason(NO_WING_NAME)),
                 Err(why) => TextValue::NotRecorded(reason(&why)),
             },
-            Some(Err(error)) => TextValue::NotRecorded(reason(&format!("Air wing name does not decode: {error}"))),
+            Some(Err(_)) => TextValue::NotRecorded(reason("This air wing's name could not be read from the recording")),
         }
     }
 
@@ -620,9 +620,9 @@ impl Aces {
         let early = if wing_id == 0 {
             Some(NameKey::Code(NO_AIRCRAFT))
         } else if !equip.complete() {
-            Some(refused(&equip.refusal(TableId::WingEquipment)))
+            Some(refused(&equip.refusal()))
         } else if !wings.complete() {
-            Some(refused(&wings.refusal(TableId::AirWings)))
+            Some(refused(&wings.refusal()))
         } else if wings.find(u128::from(wing_id)).is_none() {
             Some(refused(NO_WING_ROW))
         } else {
@@ -745,7 +745,7 @@ impl Fold for Aces {
         let refusal = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!aces_in.complete()).then(|| format!("Aces are not known at this hour: {}", aces_in.refusal(TableId::AirAces))));
+            .or_else(|| (!aces_in.complete()).then(|| aces_in.refused("Aces are")));
         if let Some(why) = refusal {
             if !self.refused || aces_in.moved || at.input(0).moved {
                 self.refuse(&why);

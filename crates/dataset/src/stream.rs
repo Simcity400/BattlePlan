@@ -24,6 +24,13 @@ impl Dark {
             Dark::Gap(why) | Dark::Blind(why) => why,
         }
     }
+
+    pub fn darkness(&self) -> widget_data::model::Darkness {
+        match self {
+            Dark::Gap(_) => widget_data::model::Darkness::Gap,
+            Dark::Blind(_) => widget_data::model::Darkness::Blind,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -350,8 +357,17 @@ pub trait Stream: Send {
         Err("this stream keeps no state it can hand over".to_owned())
     }
 
-    fn joined(&mut self, missed: bool) {
-        let _ = missed;
+    fn joined(&mut self, seam: crate::fold::Seam) {
+        let _ = seam;
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        false
+    }
+
+    fn ended(&mut self, hour: i32) -> bool {
+        let _ = hour;
+        false
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

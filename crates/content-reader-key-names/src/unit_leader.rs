@@ -647,12 +647,11 @@ impl Traits {
     pub fn registered(layers: &ResolvedLayers) -> io::Result<Self> {
         layers
             .retained_product("registered unit leader traits", 1, &[], |layers| {
-                content_reader_layers::disk_cache::cached_content(
-                    layers,
+                layers.cached_content(
                     "combat",
                     "unit_leader_traits",
                     1,
-                    || {
+                    |layers| {
                         let mut traits = Self::default();
                         for (path, bytes) in files(layers)? {
                             traits.register(&bytes, &path);

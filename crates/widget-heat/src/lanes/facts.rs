@@ -1,22 +1,24 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use widget_core::date::format_hour_span;
 use widget_core::model::{Cell, RowKey};
+use widget_core::series::Dealt;
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::Reason;
 use widget_core::{Fact, Formatted, Look, Shown, TextValue, Value};
 
 use widget_core::model::Log;
 
-use crate::lanes::model::{LanesModel, Run, Score, Spanned, Tile, col};
+use crate::lanes::model::{Gap, LanesModel, Run, Score, Spanned, Tile, col};
 use crate::matrix::facts::name_of;
 use crate::scale::Category;
 use crate::span::{Seen, Span};
 
 pub const UNCOVERED: &str = "Not recorded at this hour";
 pub const IDLE: &str = "No activity";
-pub const IDLE_MARK: &str = "—";
+pub const IDLE_MARK: &str = widget_core::format::NOT_APPLICABLE_LABEL;
 const WHEN: &str = "When";
 
 pub fn unread() -> Value {
@@ -106,12 +108,12 @@ impl TileFacts<'_> {
         }
     }
 
-    pub fn tips(&self, label: &str) -> Vec<TipRow> {
+    pub fn tips(&self, label: &str, series: &Dealt<Arc<str>>) -> Vec<TipRow> {
         match &self.said {
             Said::Figure(f) => vec![TipRow::of(label, f.text())],
             Said::Category(c, l) => {
                 let row = TipRow::new(label, TipValue::Text(c.map_or((*l).to_owned(), |c| c.label.to_string())));
-                vec![match c.and_then(|c| c.paint) {
+                vec![match c.and_then(|c| crate::legend::category_paint(c, series)) {
                     Some(p) => row.swatch(p),
                     None => row,
                 }]
@@ -120,7 +122,7 @@ impl TileFacts<'_> {
                 .iter()
                 .map(|p| {
                     let row = TipRow::of(p.label, p.share.text());
-                    match p.category.and_then(|c| c.paint) {
+                    match p.category.and_then(|c| crate::legend::category_paint(c, series)) {
                         Some(paint) => row.swatch(paint),
                         None => row,
                     }
@@ -230,7 +232,7 @@ pub fn hole_starts(m: &LanesModel, ix: &Index, lane: &RowKey, at: i32) -> bool {
     at == m.spec.0.start || gap != gap_index(m, at - 1) || covered != run(at - 1)
 }
 
-type Hole<'a> = (i32, i32, Option<&'a Reason>);
+type Hole<'a> = (i32, i32, Option<&'a Gap>);
 
 fn split<'a>(m: &'a LanesModel, (a, b): (i32, i32), covered: bool, out: &mut Vec<Hole<'a>>) {
     let mut x = a;
@@ -240,7 +242,7 @@ fn split<'a>(m: &'a LanesModel, (a, b): (i32, i32), covered: bool, out: &mut Vec
         }
         let (ga, gb) = (g.first.max(x), g.last.min(b));
         if ga <= gb {
-            out.push((ga, gb, Some(&g.reason)));
+            out.push((ga, gb, Some(g)));
         }
         x = x.max(g.last + 1);
     }
@@ -294,8 +296,12 @@ fn gap_index(m: &LanesModel, hour: i32) -> Option<usize> {
     gaps.get(i).filter(|g| g.first <= hour).map(|_| i)
 }
 
-pub fn gap_at(m: &LanesModel, hour: i32) -> Option<&Reason> {
-    gap_index(m, hour).map(|i| &m.spec.0.gaps[i].reason)
+pub fn gap_at(m: &LanesModel, hour: i32) -> Option<&Gap> {
+    gap_index(m, hour).map(|i| &m.spec.0.gaps[i])
+}
+
+pub fn gap_said(g: &Gap, span: String) -> String {
+    if g.kind.gives_reason() { format!("{span}. {}", g.reason.as_str()) } else { span }
 }
 
 pub fn idle(v: &Value) -> bool {
@@ -352,11 +358,12 @@ pub fn census(m: &LanesModel, index: &Index) -> Census {
         let runs: Vec<&Run> = index.runs(m, &lane.key).collect();
         for (.., why) in uncovered(m, &runs) {
             match why {
+                Some(g) if g.kind.gives_reason() => seen.read_in_part = true,
                 Some(_) => seen.gap = true,
                 None => idle_seen = true,
             }
         }
-        if idle_seen && seen.gap {
+        if idle_seen && seen.gap && seen.read_in_part {
             break;
         }
     }

@@ -8705,10 +8705,14 @@ mod tests {
                     .collect::<Vec<_>>(),
             )
         };
+        let hours: Vec<i32> = (0..=25).chain(718..=745).collect();
         let mut expected = BTreeMap::new();
         let mut held: BTreeMap<u32, (i64, i32)> = BTreeMap::new();
         let mut allocation = None;
-        for hour in 0..=745 {
+        for (step, &hour) in hours.iter().enumerate() {
+            if hour == 718 {
+                campaign.gap(1, 26, 717, "skip".into()).unwrap();
+            }
             let branch = campaign.observe(None, hour, Some(1)).unwrap();
             let full = hour == 0;
             let fresh = slice(hour, full);
@@ -8721,9 +8725,10 @@ mod tests {
                 &mut input,
                 SliceSelection::for_test(hour, full, &[])
             ));
+            let consecutive = step > 0 && hours[step - 1] + 1 == hour;
             assert_eq!(
                 matches!(merged(&input), TableInput::SliceUpdate { .. }),
-                hour != 0 && hour != 720,
+                consecutive && hour != 720,
                 "hour {hour}"
             );
             let want = research_rows(
@@ -8749,11 +8754,11 @@ mod tests {
                 .unwrap();
             assert!(Arc::ptr_eq(cached, shared), "hour {hour}");
             let current = Arc::as_ptr(cached);
-            if hour != 0 && hour != 720 {
+            if consecutive && hour != 720 {
                 assert_eq!(allocation, Some(current), "hour {hour}");
             }
             allocation = Some(current);
-            assert_eq!(campaign.retired.len(), hour as usize + 1);
+            assert_eq!(campaign.retired.len(), step + 1);
         }
         campaign.spool.finish_segment().unwrap();
         let frames: Vec<_> = store
@@ -8766,7 +8771,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(frames.len(), 746);
+        assert_eq!(frames.len(), hours.len());
         let mut decoder = FrameDecoder::new();
         let mut keyframes = Vec::new();
         for frame in &frames {
@@ -8785,9 +8790,11 @@ mod tests {
             };
             for row in reads {
                 let slot = replay_data::cadence::slice_of(row.owner) as i32;
-                let expected_read = (0..=decoded.hour)
+                let expected_read = hours
+                    .iter()
+                    .copied()
                     .rev()
-                    .find(|hour| hour % 24 == slot)
+                    .find(|&hour| hour <= decoded.hour && hour % 24 == slot)
                     .unwrap_or(0);
                 assert_eq!(row.sample_hour, expected_read, "owner {}", row.owner);
             }
@@ -8813,7 +8820,7 @@ mod tests {
                     .count()
             })
             .collect();
-        assert_eq!(counts, [720, 26]);
+        assert_eq!(counts, [28, 26]);
     }
 
     fn frames_of(store: &Rc<RefCell<Store>>) -> Vec<replay_frame::frame::Frame> {
@@ -10049,7 +10056,10 @@ mod tests {
         let (mut campaign, _) = campaign();
         let table = DAILY;
         let keyframe = replay_frame::KEYFRAME_INTERVAL as i32;
-        for hour in 0..=keyframe + 1 {
+        for hour in [0, 1, keyframe, keyframe + 1] {
+            if hour == keyframe {
+                campaign.gap(1, 2, keyframe - 1, "skip".into()).unwrap();
+            }
             let branch = campaign.observe(None, hour, Some(1)).unwrap();
             let mut input: FrameInput = staggered_frame(branch, hour, hour > 1).into();
             if hour == 0 {

@@ -110,14 +110,14 @@ fn ticks() -> u32 {
 }
 
 impl App {
-    fn placement(&self, event_loop: &ActiveEventLoop, height: f64) -> Option<panel::Placement> {
+    fn placement(&self, event_loop: &ActiveEventLoop, (width, height): (f64, f64)) -> Option<panel::Placement> {
         let anchor = self.state.anchor.or_else(|| self.tray.as_ref().and_then(tray::NotifyIcon::anchor));
-        panel::placement(&window::screens(event_loop), anchor, self.state.at(), (panel::WIDTH, height.clamp(40.0, 4000.0)))
+        panel::placement(&window::screens(event_loop), anchor, self.state.at(), (width, height.clamp(40.0, 4000.0)))
     }
 
     fn place(&mut self, event_loop: &ActiveEventLoop) {
         let Some(window) = self.window.as_ref().filter(|_| self.panel.is_some()) else { return };
-        let placed = self.placement(event_loop, window.height());
+        let placed = self.placement(event_loop, (window.width(), window.height()));
         self.state.placed = placed.map(|placed| (placed.x, placed.y));
         window.place(placed);
     }
@@ -176,14 +176,13 @@ impl App {
             }
         }
         let update = self.host.updates().map(|updates| updates.map(|updates| updates.state()));
-        let mut model = match self.kept.take() {
+        let model = match self.kept.take() {
             Some(mut model) => {
                 model.status(self.latest.clone());
                 model
             }
             None => Model::new(model::panel_name(instance), self.latest.clone(), prompted, update),
         };
-        model.updating = self.host.updating();
         self.host.library().register_panel(&model.panel);
         let first = model.first();
         self.panel = Some(Shown { model, drawn_revision: 0 });
@@ -487,12 +486,6 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Update(state) => {
                 if let Some(model) = self.model() {
                     model.updated(*state);
-                }
-                self.redraw();
-            }
-            AppEvent::Updating(updating) => {
-                if let Some(model) = self.model() {
-                    model.updating = updating;
                 }
                 self.redraw();
             }

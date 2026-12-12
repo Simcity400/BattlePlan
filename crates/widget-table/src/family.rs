@@ -4,7 +4,7 @@ use scene_marks::Rect;
 use widget_core::date::format_hour_span;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::RowKey;
-use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::tooltip::{TipRow, TipValue, Tooltip, Why};
 use widget_core::value::Direction;
 use widget_core::{Button, Ctx, Drawn, Family, Hit, Input, Intent, Nav, Out, Previous, Rows, Shown};
 
@@ -57,6 +57,31 @@ impl Family for TableFamily {
         layout::foot(model, state)
     }
 
+    fn part_not_recorded(model: &TableModel) -> Option<Arc<str>> {
+        layout::part_not_recorded(model)
+    }
+
+    fn not_recorded(model: &TableModel) -> Option<Arc<str>> {
+        layout::not_recorded(model)
+    }
+
+    fn drawn_view(_: &TableModel, layout: &TableLayout) -> Option<widget_core::ViewDrawn> {
+        (layout.top != layout.chosen).then(|| widget_core::ViewDrawn { view: None, refused: Vec::new(), shown: layout.top })
+    }
+
+    fn in_view(model: &TableModel, state: &TableState, layout: &TableLayout) -> Option<widget_core::frame::Foot> {
+        let view = layout::in_view(model, layout);
+        let grown = layout.top != state.top.or(model.spec().top);
+        match layout::part_in_top(model, state, layout) {
+            Some((part, dash)) => Some(widget_core::frame::Foot { part, dash, ..layout::foot_in_view(model, state, layout.top, view) }),
+            None => (view.is_some() || grown).then(|| layout::foot_in_view(model, state, layout.top, view)),
+        }
+    }
+
+    fn stops(_: &TableModel, layout: &TableLayout) -> Vec<(TableTarget, Rect)> {
+        layout.more.iter().map(|m| (TableTarget::Columns, m.rect)).collect()
+    }
+
     fn empty(_: &TableModel, layout: &TableLayout) -> bool {
         layout.nav.is_empty() && layout.notice.is_none()
     }
@@ -94,7 +119,7 @@ impl Family for TableFamily {
 
     fn tooltip(model: &TableModel, layout: &TableLayout, target: &TableTarget, posed: Option<Rect>) -> Option<Tooltip> {
         let anchor = posed.map(|r| match target {
-            TableTarget::Head(_) | TableTarget::HeadTool(..) | TableTarget::Collect(_) => r,
+            TableTarget::Head(_) | TableTarget::HeadTool(..) | TableTarget::Collect(_) | TableTarget::Columns => r,
             _ => Rect::new(layout.body.x0, r.y0, layout.body.x1, r.y1),
         });
         tooltip(model, layout, target).map(|t| Tooltip { anchor: anchor.unwrap_or(t.anchor), ..t })
@@ -102,6 +127,10 @@ impl Family for TableFamily {
 
     fn pinned(state: &TableState, target: &TableTarget) -> bool {
         state.list.pinned.as_ref() == Some(target)
+    }
+
+    fn natural(_: &TableModel, layout: &TableLayout, _: &TableState) -> Option<widget_core::natural::Natural> {
+        Some(layout.natural)
     }
 
     fn drawn(model: &TableModel, layout: &TableLayout) -> Vec<Drawn> {
@@ -154,7 +183,7 @@ fn settled(model: &TableModel, l: &TableLayout, state: &TableState) -> TableStat
         let in_place = |p: &crate::layout::Placed| l.nav_of(p.line).is_some_and(|i| l.span(i).0 == p.top);
         let top = l.placed.iter().filter(|p| !p.ghost && p.kind == crate::layout::PlacedKind::Row && p.top + p.height > at && in_place(p)).min_by(|a, b| a.top.total_cmp(&b.top));
         s.anchor = match top.filter(|_| at > 0.0) {
-            Some(p) => Some(crate::layout::Anchor { key: p.key.clone(), offset: at - p.top, scroll: at, newest: state.anchor.as_ref().map_or_else(|| crate::layout::newest(model), |a| a.newest) }),
+            Some(p) => Some(crate::layout::Anchor { key: p.key.clone(), top: p.top, scroll: at, newest: state.anchor.as_ref().map_or_else(|| crate::layout::newest(model), |a| a.newest) }),
             None => None,
         };
     }
@@ -174,7 +203,7 @@ fn reveal_column(model: &TableModel, l: &TableLayout, s: &mut TableState) {
     if c.pinned {
         return;
     }
-    let view = l.panes.first().map_or(0.0, |p| p.width);
+    let view = l.fit.room;
     s.scroll_x = s.scroll_x.max(c.x + c.width - view).min(c.x - l.fit.pinned_w).clamp(0.0, l.max_scroll_x);
 }
 
@@ -216,6 +245,7 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
             }
         }
         TableTarget::Group { .. } | TableTarget::Gap { .. } | TableTarget::Edge(_) => {}
+        TableTarget::Columns => intents.push(Intent::Menu { at: None, subject: None, hour: None }),
         TableTarget::Fresh => {
             s.list.scroll.glide(0.0);
             s.anchor = None;
@@ -341,7 +371,7 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
     let before = s.list.focus.clone();
     let (list, events) = s.list.reduce(input, &rows, &ListRules::of(cx));
     s.list = list;
-    if let Some(TableTarget::Head(_) | TableTarget::Edge(_) | TableTarget::Fresh) = s.list.focus {
+    if let Some(TableTarget::Head(_) | TableTarget::Edge(_) | TableTarget::Fresh | TableTarget::Columns) = s.list.focus {
         s.list.focus = before.clone();
     }
     if s.list.focus != before
@@ -386,7 +416,11 @@ fn picked(model: &TableModel, column: &Arc<str>, tool: crate::layout::HeadTool) 
 fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Tooltip> {
     let look = model.spec().looks.get(column)?;
     let label = model.columns()[column].label.to_string();
-    let anchor = l.heads.iter().find(|h| h.column == column).map_or(l.body, |h| h.rect);
+    let head = l.heads.iter().find(|h| h.column == column);
+    if look.hint.is_none() && head.is_some_and(|h| h.whole) {
+        return None;
+    }
+    let anchor = head.map_or(l.body, |h| h.rect);
     let title = match crate::layout::head_unit(&label, look.unit.as_deref()) {
         Some(u) => format!("{label} ({u})"),
         None => label,
@@ -407,6 +441,11 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
             return Some(Tooltip::new(if on { crate::layout::COMPARING } else { crate::layout::COMPARE }, None, Vec::new(), anchor));
         }
         TableTarget::Edge(_) => return None,
+        TableTarget::Columns => {
+            let more = l.more.as_ref()?;
+            let rows = l.fit.hidden.iter().map(|&c| TipRow::new(model.columns()[c].label.to_string(), TipValue::Text(String::new()))).collect();
+            return Some(Tooltip::new(more.text_label(), None, rows, more.rect).note(Some(crate::layout::CHOOSE_COLUMNS.to_owned())));
+        }
         _ => {}
     }
     let line_anchor = |id: &order::LineId| l.placed.iter().find(|p| &p.id == id).map_or(l.body, |p| Rect::new(l.body.x0, l.rows_top + p.top - l.scroll, l.body.x1, l.rows_top + p.top - l.scroll + p.height));
@@ -414,10 +453,17 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let id = order::LineId::Gap { pane: *pane, first: *first };
         let anchor = line_anchor(&id);
         let gl = l.order.lines.iter().find(|x| x.id == id)?;
-        let order::LineKind::Gap(g) = gl.kind else { return None };
-        let gap = model.spec().gaps.get(usize::from(g))?;
-        let span = format_hour_span(gap.first, gap.last.min(model.hour));
-        return Some(Tooltip::new(widget_core::missing::RECORDING_GAP, None, vec![TipRow::new("Span", TipValue::Text(span))], anchor));
+        let order::LineKind::Gap(from, through) = gl.kind else { return None };
+        let run = crate::layout::run(model, from, through);
+        let (kind, ..) = crate::layout::gap_said(model, from, through)?;
+        let rows = run.iter().map(|g| TipRow::new(g.kind.label(), TipValue::Text(format_hour_span(g.first, g.last.min(model.hour))))).collect();
+        let mut why: Vec<&str> = Vec::new();
+        for g in run.iter().filter(|g| g.kind.gives_reason()) {
+            if !why.contains(&g.reason.as_str()) {
+                why.push(g.reason.as_str());
+            }
+        }
+        return Some(Tooltip::new(kind.label(), None, rows, anchor).note((!why.is_empty()).then(|| why.join("\n"))));
     }
     let key = target.row()?;
     let anchor = line_anchor(&order::LineId::Row(key.clone()));
@@ -430,10 +476,14 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     let title = info.tip_title.as_ref().map_or_else(|| name.drawn.clone(), ToString::to_string);
     let mut rows = Vec::new();
     let placed = l.placed(key);
-    if l.fit.rank_w > 0.0 && info.parent.is_none() && !info.total {
-        let rank = l.order.position(&order::LineId::Row(key.clone())).map_or(0, |i| l.order.lines[i].rank);
-        rows.extend(facts::rank_row(rank, l.order.unranked.as_deref()));
+    if (l.fit.rank_w > 0.0 || l.fit.rank_folded) && info.parent.is_none() && !info.total && let Some(why) = l.order.unranked.as_deref() {
+        rows.extend(facts::rank_row(0, Some(why)));
+    } else if l.fit.rank_folded {
+        rows.extend(placed.and_then(|p| facts::rank_row(p.rank, None)));
     }
+    let out = |column: usize| placed.and_then(|p| p.outs.iter().find(|o| o.column == column));
+    let mut adds = info.hour.is_some() || !matches!(out(crate::model::INFO + 1), Some(o) if !o.partial);
+    let mut listed = Vec::new();
     for column in 1..model.columns().len() {
         let look = model.look(column);
         if look.hidden || matches!(look.kind, Kind::Mark | Kind::Action) {
@@ -443,19 +493,30 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
             continue;
         }
         let focus = matches!(target, TableTarget::Cell(_, c) if *c == model.columns()[column].key);
-        let mut f = facts::compose(model, row, column, None);
-        if let Some(out) = placed.and_then(|p| p.outs.iter().find(|o| o.column == column)) {
-            f.art = out.art.clone();
+        let whole = out(column).is_some_and(|o| !o.partial);
+        for tip in facts::compose(model, row, column, None).tip_rows(focus, &title, whole) {
+            let only_state = if whole && !focus { tip.value.why() } else { None };
+            listed.push((tip, only_state));
         }
-        rows.extend(f.tip_rows(focus, &title));
     }
+    let mut said_once: Vec<Why> = Vec::new();
+    for why in listed.iter().filter_map(|(_, w)| w.as_ref()) {
+        if !said_once.contains(why) && listed.iter().filter(|(_, w)| w.as_ref() == Some(why)).count() > 1 {
+            said_once.push(why.clone());
+        }
+    }
+    rows.extend(listed.into_iter().filter(|(_, w)| !w.as_ref().is_some_and(|w| said_once.contains(w))).map(|(tip, _)| tip));
     rows.extend(info.tips.iter().map(facts::tip_line));
     let note: Vec<&str> = [info.tip_note.as_deref(), info.tip_action.as_deref()].into_iter().flatten().collect();
+    adds |= info.tip_title.as_ref().is_some_and(|t| **t != *name.drawn);
+    if rows.is_empty() && said_once.is_empty() && note.is_empty() && !adds {
+        return None;
+    }
     let art = match model.rows().cell(row, crate::model::INFO + 1) {
         crate::model::TableCell::Who(w) => w.art.clone(),
         _ => None,
     };
-    Some(Tooltip::new(title, Some(info.hour.unwrap_or(model.hour)), rows, anchor).art(art).note((!note.is_empty()).then(|| note.join(" \u{b7} "))))
+    Some(Tooltip::new(title, Some(info.hour.unwrap_or(model.hour)), rows, anchor).art(art).said_once(said_once).note((!note.is_empty()).then(|| note.join(" \u{b7} "))))
 }
 
 pub fn drawn(model: &TableModel, l: &TableLayout) -> Vec<Drawn> {
@@ -480,6 +541,14 @@ pub fn drawn(model: &TableModel, l: &TableLayout) -> Vec<Drawn> {
                 if let Mark::Shown { field, shown } = m {
                     out.push(Drawn { subject: subject.clone(), fact: field.name(key), shown: *shown });
                 }
+            }
+        }
+        let Some(row) = p.row else { continue };
+        let said_elsewhere = l.fit.folded.iter().chain(l.fit.hidden.iter().filter(|&&c| model.idle(c)));
+        for &column in said_elsewhere {
+            let key = &model.columns()[column].key;
+            for item in facts::compose(model, row, column, None).items() {
+                out.push(Drawn { subject: subject.clone(), fact: item.field.name(key), shown: item.shown() });
             }
         }
     }

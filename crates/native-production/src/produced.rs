@@ -6,17 +6,35 @@ use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
+use dataset::uncounted::Uncounted;
+use dataset::categories::{Category, Factory};
+use dataset::definitions::Definitions;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Shape};
 use replay_data::rows::{ProducedValueRow, TableId};
 use widget_data::model::{CodecError, Reader, Writer};
 
-pub const ABSENT: &str = "ProducedValues holds no total of this equipment for this country at this hour";
+pub const ABSENT: &str = "Production of this equipment was not recorded for this country at this hour";
 pub const INCOMPLETE: &str = "The recording does not hold this whole period for this country";
 pub const RESTARTED: &str = "The recording began counting production again inside this period";
 pub const MISSED_AT_LOAD: &str = "Production in hours the recording missed at a load is not counted";
 const BANKED_UNKNOWN: &str = "Production before a load was not recorded";
 
 pub const WHOLE: u32 = ProducedValueRow::WHOLE;
+pub const MILITARY_TOTAL: u32 = u32::MAX - 3;
+pub const DOCKYARD_TOTAL: u32 = u32::MAX - 2;
+const FACTORY_TOTALS: [(u32, Factory); 2] = [(MILITARY_TOTAL, Factory::Military), (DOCKYARD_TOTAL, Factory::Dockyards)];
+pub const UNPLACED_TYPE: &str = "The recording does not say which factories build an equipment type produced here, so this is the sum of the types it places";
+
+pub const fn factory_total(factory: Factory) -> u32 {
+    match factory {
+        Factory::Military => MILITARY_TOTAL,
+        Factory::Dockyards => DOCKYARD_TOTAL,
+    }
+}
+
+fn is_total(token: u32) -> bool {
+    FACTORY_TOTALS.iter().any(|&(total, _)| total == token)
+}
 pub const UNIT_SCALE: i64 = 100_000;
 
 pub const COUNT: ParamSpec = ParamSpec {
@@ -50,15 +68,15 @@ pub const AMOUNT: ColumnSpec = ColumnSpec::new(
 
 pub static PRODUCED: Descriptor = Descriptor {
     name: "production.produced",
-    version: 1,
+    version: 6,
     title: "Equipment produced by country",
     shape: Shape::Series,
-    key: "(slot << 32) | equipment type: the slot holding the country's id (matching #slot in world.holders and world.countries) and the recorded token of the equipment type's name, or 4294967295 for every type together; a country whose id no slot holds is not shown",
+    key: "(slot << 32) | equipment type: the slot holding the country's id (matching #slot in world.holders and world.countries) and the recorded token of the equipment type's name, or 4294967295 for every type together; counting factory IC, 4294967292 for every type military factories build and 4294967293 for every type dockyards build, each the sum of those types' amounts, at least that when a produced type's factories are not known; a country whose id no slot holds is not shown",
     columns: &[AMOUNT],
     cadence: Cadence::Hourly,
     content: false,
     params: &[COUNT, REFITS, MEASURE],
-    missing: "A total the recording does not hold is not recorded with the recorded reason from ProducedValues; a period whose earlier read the recording does not hold for the country, or that began before the slot's holder last changed, is not recorded as incomplete; a period that began before the recording last began counting is not recorded as restarted; the total adds what earlier runs of the branch handed over at each carried join to the new run's, at least when a join missed hours; a country without a row for a type is absent from the hour, never zero; the hour is dark while ProducedValues is not complete or who holds each tag is not known",
+    missing: "A total the recording does not hold is not recorded with the recorded reason from ProducedValues; a period whose earlier read the recording does not hold for the country, or that began before the slot's holder last changed, is not recorded as incomplete; a period that began before the recording last began counting is not recorded as restarted; the total adds what earlier runs of the branch handed over at each carried join to the new run's, at least, naming the hours, when a join missed hours or the run's first hour; a country without a row for a type is absent from the hour, never zero; the hour is dark while ProducedValues is not complete or who holds each tag is not known",
 };
 
 const FIELDS: [&str; 10] = [
@@ -74,10 +92,11 @@ const FIELDS: [&str; 10] = [
     "as_of",
 ];
 
-const INPUTS: [Input; 3] = [
+const INPUTS: [Input; 4] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     Input { table: TableId::ProducedValues, columns: &FIELDS, keyed: false },
+    Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
 ];
 
 pub static DATASET: StreamDataset = StreamDataset {
@@ -85,7 +104,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     inputs: &INPUTS,
     kind: Kind::Series,
     seed: Seed::BranchStart,
-    open: |instance, _| Box::new(Produced::new(instance)),
+    open: |instance, facts| Box::new(Produced::new(instance, Arc::clone(&facts.definitions))),
 };
 
 fn unknown_reason(code: u8) -> &'static str {
@@ -246,6 +265,7 @@ const POINTS: u8 = handover::OWN + 1;
 const HOLDERS: u8 = handover::OWN + 2;
 const BANK: u8 = handover::OWN + 3;
 const RUN_FIRST: u8 = BANK + Banked::<(u32, u32), 2>::PARTS;
+const UNCOUNTED: u8 = RUN_FIRST + 1;
 
 fn counts(reading: &Reading) -> [i64; 2] {
     match reading {
@@ -315,6 +335,9 @@ fn holder_of(r: &mut Reader<'_>) -> Result<(i32, Vec<u32>), CodecError> {
 pub struct Produced {
     measure: Measure,
     units: bool,
+    definitions: Arc<Definitions>,
+    literal_col: usize,
+    factories: BTreeMap<u32, Option<Factory>>,
     out: SeriesOut,
     holding: Holding,
     value_col: usize,
@@ -326,17 +349,20 @@ pub struct Produced {
     points: Kept<u64, Points>,
     holders: Kept<u32, (i32, Vec<u32>)>,
     bank: Banked<(u32, u32), 2>,
+    uncounted: Uncounted,
     run_first: Option<i32>,
     last: Option<i32>,
     told_first: handover::Scalars,
     kept_cutoff: Option<i32>,
+    point_first: BTreeSet<(i32, u64)>,
     point_last: BTreeSet<(i32, u64)>,
     point_second: BTreeSet<(i32, u64)>,
     holder_from: BTreeSet<(i32, u32)>,
+    prev_window: Option<(i32, i32, bool, bool)>,
 }
 
 impl Produced {
-    fn new(instance: &Instance) -> Self {
+    fn new(instance: &Instance, definitions: Arc<Definitions>) -> Self {
         let units = instance.params.get(COUNT.name) != Some("ic");
         let refits = instance.params.get(REFITS.name) == Some("with");
         let (value, reason) = match (units, refits) {
@@ -348,6 +374,9 @@ impl Produced {
         Self {
             measure: Measure::of(instance.params.get(MEASURE.name).unwrap_or(MEASURE.default)),
             units,
+            definitions,
+            literal_col: fold::column(TableId::LexicalTokens, "literal"),
+            factories: BTreeMap::new(),
             out: SeriesOut::new(ABSENT),
             holding: Holding::default(),
             value_col: fold::column(TableId::ProducedValues, value),
@@ -359,13 +388,16 @@ impl Produced {
             points: Kept::new(),
             holders: Kept::new(),
             bank: Banked::default(),
+            uncounted: Uncounted::new(),
             run_first: None,
             last: None,
             told_first: handover::Scalars::default(),
             kept_cutoff: None,
+            point_first: BTreeSet::new(),
             point_last: BTreeSet::new(),
             point_second: BTreeSet::new(),
             holder_from: BTreeSet::new(),
+            prev_window: None,
         }
     }
 
@@ -391,11 +423,15 @@ impl Produced {
     }
 
     fn rebuild_indexes(&mut self) {
+        self.point_first.clear();
         self.point_last.clear();
         self.point_second.clear();
         for (&key, points) in self.points.iter() {
-            if let Some(&cp) = points.last() {
-                self.point_last.insert((cp.hour, key));
+            if let Some(&CompactPoint { hour, .. }) = points.first() {
+                self.point_first.insert((hour, key));
+            }
+            if let Some(&CompactPoint { hour, .. }) = points.last() {
+                self.point_last.insert((hour, key));
             }
             if points.len() > 1 {
                 self.point_second.insert((points[1].hour, key));
@@ -406,6 +442,7 @@ impl Produced {
             self.holder_from.insert((from, slot));
         }
         self.kept_cutoff = None;
+        self.prev_window = None;
     }
 
     fn read_row(&self, rows: &In<'_>, slot: u32) -> Reading {
@@ -459,6 +496,43 @@ impl Produced {
         }
     }
 
+    fn factory_of(&mut self, lexical: &In<'_>, token: u32) -> Result<Option<Factory>, String> {
+        if let Some(known) = self.factories.get(&token) {
+            return Ok(*known);
+        }
+        let spelled = crate::organisations::spell_token(lexical, self.literal_col, token)?.ok_or_else(|| UNPLACED_TYPE.to_owned())?;
+        let category = self.definitions.equipment_category(&spelled).and_then(|category| Category::of_type(category.as_deref(), false))?;
+        let factory = category.map(Category::factory);
+        self.factories.insert(token, factory);
+        Ok(factory)
+    }
+
+    fn factory_held(&mut self, slot: u32, factory: Factory, lexical: &In<'_>) -> Point {
+        let (mut sum, mut any, mut lower): (i128, bool, Option<Arc<str>>) = (0, false, None);
+        for token in self.tokens_of(slot).into_iter().filter(|&token| token != WHOLE) {
+            let placed = self.factory_of(lexical, token);
+            match (placed, self.held(slot, token)) {
+                (_, Point::Absent) | (Ok(None), _) => {}
+                (Ok(Some(of)), _) if of != factory => {}
+                (Err(_), Point::Held(_)) => {
+                    lower.get_or_insert_with(|| Arc::from(UNPLACED_TYPE));
+                }
+                (Ok(Some(_)), Point::Held(Reading::Value(value))) => (sum, any) = (sum + i128::from(value), true),
+                (Ok(Some(_)), Point::Held(Reading::AtLeast(value, why))) => {
+                    (sum, any) = (sum + i128::from(value), true);
+                    lower.get_or_insert(why);
+                }
+                (Ok(Some(_)), Point::Held(missing @ Reading::Missing(_))) => return Point::Held(missing),
+            }
+        }
+        let Ok(total) = i64::try_from(sum) else { return Point::Held(Reading::Missing(Arc::from(unknown_reason(ProducedValueRow::OUT_OF_RANGE)))) };
+        match lower {
+            Some(why) => Point::Held(Reading::AtLeast(total, why)),
+            None if any => Point::Held(Reading::Value(total)),
+            None => Point::Absent,
+        }
+    }
+
     fn rekey(&mut self, slots: &BTreeSet<u32>, hour: i32) {
         for &slot in slots {
             let mut ids: Vec<u32> = self.holding.ids_of_slot(slot).collect();
@@ -484,6 +558,7 @@ impl Produced {
         if prev_last.is_some_and(|p| p.same_point(packed)) || prev_last.is_none() && packed.kind == PT_ABSENT {
             return;
         }
+        let old_first = self.points.get(&key).and_then(|points| points.first()).map(|p| p.hour);
         let old_second = self.points.get(&key).filter(|points| points.len() > 1).map(|points| points[1].hour);
         if let Some(was) = prev_last {
             self.point_last.remove(&(was.hour, key));
@@ -493,6 +568,15 @@ impl Produced {
             points.pop();
         }
         points.push(packed);
+        let new_first = points.first().map(|p| p.hour);
+        if old_first != new_first {
+            if let Some(old) = old_first {
+                self.point_first.remove(&(old, key));
+            }
+            if let Some(new) = new_first {
+                self.point_first.insert((new, key));
+            }
+        }
         let new_second = (points.len() > 1).then(|| points[1].hour);
         if old_second != new_second {
             if let Some(old) = old_second {
@@ -505,14 +589,15 @@ impl Produced {
         self.point_last.insert((hour, key));
     }
 
-    fn prune(&mut self, keep_from: i32) {
+    fn prune(&mut self, keep_from: i32) -> Vec<u64> {
         let old: Vec<i32> = self.reads.keys().copied().take_while(|&read| read < keep_from).collect();
         for read in old {
             self.reads.remove(&read);
         }
         let keys: Vec<u64> = self.point_second.range(..=(keep_from, u64::MAX)).map(|&(_, key)| key).collect();
-        for key in keys {
+        for &key in &keys {
             let Some(points) = self.points.get_mut(&key) else { continue };
+            let old_first = points.first().map(|p| p.hour);
             if points.len() > 1 {
                 self.point_second.remove(&(points[1].hour, key));
             }
@@ -522,15 +607,30 @@ impl Produced {
                 points.shrink_to_fit();
             }
             if matches!(points.as_slice(), [p] if p.kind == PT_ABSENT) {
+                if let Some(old) = old_first {
+                    self.point_first.remove(&(old, key));
+                }
                 if let Some(removed) = self.points.remove(&key)
                     && let Some(&was) = removed.last()
                 {
                     self.point_last.remove(&(was.hour, key));
                 }
-            } else if points.len() > 1 {
-                self.point_second.insert((points[1].hour, key));
+            } else {
+                let new_first = points.first().map(|p| p.hour);
+                if old_first != new_first {
+                    if let Some(old) = old_first {
+                        self.point_first.remove(&(old, key));
+                    }
+                    if let Some(new) = new_first {
+                        self.point_first.insert((new, key));
+                    }
+                }
+                if points.len() > 1 {
+                    self.point_second.insert((points[1].hour, key));
+                }
             }
         }
+        keys
     }
 
     fn at(&self, key: u64, hour: i32) -> Point {
@@ -578,20 +678,23 @@ impl Stream for Produced {
         self.out.begin(at.hour);
         let rekeyed = self.holding.update(&at.input(0), &at.input(1));
         let rows = at.input(2);
+        let lexical = at.input(3);
         if !rows.complete() {
             self.bank.stale();
-            self.out.dark(Dark::Blind(Arc::from(rows.refusal(TableId::ProducedValues))));
+            self.prev_window = None;
+            self.out.dark(Dark::Blind(Arc::from(rows.refusal())));
             self.settle();
             return;
         }
         if let Some(why) = self.holding.refused() {
             self.bank.unread();
+            self.prev_window = None;
             self.out.dark(Dark::Blind(Arc::from(why)));
             self.settle();
             return;
         }
         let listing = self.out.lit() || rows.whole;
-        let mut ids: BTreeSet<u32> = BTreeSet::new();
+        let mut touched_parts: BTreeSet<(u32, u32)> = BTreeSet::new();
         self.bank.fresh();
         if listing {
             self.readings.clear();
@@ -608,7 +711,7 @@ impl Stream for Produced {
                 if let Some(part) = Self::country_part(key) {
                     self.readings.remove(&part);
                     self.bank.release(&part);
-                    ids.insert(part.0);
+                    touched_parts.insert(part);
                 }
             }
             for (slot, key) in rows.touched() {
@@ -616,38 +719,74 @@ impl Stream for Produced {
                     let reading = self.read_row(&rows, slot);
                     self.bank.hold(part, counts(&reading));
                     self.readings.insert(part, CompactPoint::pack(0, &Point::Held(reading)));
-                    ids.insert(part.0);
+                    touched_parts.insert(part);
                 }
             }
         }
-        let changed: BTreeSet<u32> = if listing {
-            self.readings.keys().chain(self.bank.banked_keys()).flat_map(|&(id, _)| self.holding.slots_of_id(id)).filter(|&slot| self.holding.held(slot)).collect()
-        } else {
-            ids.iter().flat_map(|&id| self.holding.slots_of_id(id)).chain(rekeyed.iter().copied()).collect()
-        };
         let rekeyed: BTreeSet<u32> = if listing { self.holding.slots().chain(self.holders.keys().copied()).collect() } else { rekeyed };
         if self.measure != Measure::Total {
             self.rekey(&rekeyed, at.hour);
         }
         let mut current: BTreeMap<u64, Point> = BTreeMap::new();
-        for &slot in &changed {
-            let tokens: BTreeSet<u32> = self.tokens_of(slot).into_iter().chain(self.out.keys_range(key_of(slot, 0)..=key_of(slot, u32::MAX)).map(|key| key as u32)).collect();
-            for token in tokens {
-                current.insert(key_of(slot, token), if self.holding.held(slot) { self.held(slot, token) } else { Point::Absent });
-            }
-        }
         if listing {
+            let changed: BTreeSet<u32> = self.readings.keys().chain(self.bank.banked_keys()).flat_map(|&(id, _)| self.holding.slots_of_id(id)).filter(|&slot| self.holding.held(slot)).collect();
+            for &slot in &changed {
+                let tokens: BTreeSet<u32> = self.tokens_of(slot).into_iter().chain(self.out.keys_range(key_of(slot, 0)..=key_of(slot, u32::MAX)).map(|key| key as u32)).collect();
+                for token in tokens.into_iter().filter(|&token| !is_total(token)) {
+                    current.insert(key_of(slot, token), if self.holding.held(slot) { self.held(slot, token) } else { Point::Absent });
+                }
+                if !self.units {
+                    for (token, factory) in FACTORY_TOTALS {
+                        let point = if self.holding.held(slot) { self.factory_held(slot, factory, &lexical) } else { Point::Absent };
+                        current.insert(key_of(slot, token), point);
+                    }
+                }
+            }
             let gone: Vec<u64> = self.out.keys().filter(|key| !current.contains_key(key)).collect();
             for key in gone {
                 current.insert(key, Point::Absent);
             }
+        } else {
+            for &slot in &rekeyed {
+                let tokens: BTreeSet<u32> = self.tokens_of(slot).into_iter().chain(self.out.keys_range(key_of(slot, 0)..=key_of(slot, u32::MAX)).map(|key| key as u32)).collect();
+                for token in tokens.into_iter().filter(|&token| !is_total(token)) {
+                    current.insert(key_of(slot, token), if self.holding.held(slot) { self.held(slot, token) } else { Point::Absent });
+                }
+                if !self.units {
+                    for (token, factory) in FACTORY_TOTALS {
+                        let point = if self.holding.held(slot) { self.factory_held(slot, factory, &lexical) } else { Point::Absent };
+                        current.insert(key_of(slot, token), point);
+                    }
+                }
+            }
+            let mut factory_slots: BTreeSet<u32> = BTreeSet::new();
+            for (id, token) in touched_parts {
+                for slot in self.holding.slots_of_id(id) {
+                    if rekeyed.contains(&slot) {
+                        continue;
+                    }
+                    if !is_total(token) {
+                        current.insert(key_of(slot, token), if self.holding.held(slot) { self.held(slot, token) } else { Point::Absent });
+                    }
+                    if !self.units && token != WHOLE {
+                        factory_slots.insert(slot);
+                    }
+                }
+            }
+            for slot in factory_slots {
+                for (token, factory) in FACTORY_TOTALS {
+                    let point = if self.holding.held(slot) { self.factory_held(slot, factory, &lexical) } else { Point::Absent };
+                    current.insert(key_of(slot, token), point);
+                }
+            }
         }
         if self.measure == Measure::Total {
+            let missed: Option<Arc<str>> = self.bank.missed().then(|| Arc::from(self.uncounted.reason().unwrap_or_else(|| MISSED_AT_LOAD.to_owned())));
             for (key, point) in current {
-                match point {
-                    Point::Held(Reading::Value(value)) if self.bank.missed() => self.out.set(key, Reading::AtLeast(value, Arc::from(MISSED_AT_LOAD))),
-                    Point::Held(reading) => self.out.set(key, reading),
-                    Point::Absent => self.out.gone(key),
+                match (point, &missed) {
+                    (Point::Held(Reading::Value(value)), Some(why)) => self.out.set(key, Reading::AtLeast(value, why.clone())),
+                    (Point::Held(reading), _) => self.out.set(key, reading),
+                    (Point::Absent, _) => self.out.gone(key),
                 }
             }
             self.settle();
@@ -667,10 +806,42 @@ impl Stream for Produced {
         if fresh {
             self.reads.insert(at.hour, ());
         }
-        if let Some(keep) = read.and_then(|read| self.measure.back(read)) {
-            self.prune(keep);
-        }
-        let shown: BTreeSet<u64> = if fresh || listing {
+        let start = read.and_then(|read| self.measure.back(read));
+        let pruned = if let Some(keep) = start { self.prune(keep) } else { Vec::new() };
+        let has_start_read = start.is_some_and(|s| self.reads.contains_key(&s));
+        let since_gt = matches!((since, start), (Some(si), Some(st)) if si > st);
+        let next_window = match (read, start) {
+            (Some(r), Some(st)) => Some((r, st, has_start_read, since_gt)),
+            _ => None,
+        };
+        let prev_window = std::mem::replace(&mut self.prev_window, next_window);
+        let shown: BTreeSet<u64> = if listing {
+            self.points.keys().copied().chain(self.out.keys()).collect()
+        } else if let (Some((pr, p_start, p_has, p_since)), Some((r, st, has, s_gt))) = (prev_window, next_window)
+            && r >= pr
+            && st >= p_start
+            && p_has == has
+            && p_since == s_gt
+            && (r == pr || r == at.hour)
+        {
+            let mut keys: BTreeSet<u64> = current.keys().copied().collect();
+            keys.extend(pruned);
+            if st > p_start {
+                keys.extend(self.point_first.range((p_start + 1, 0)..=(st, u64::MAX)).map(|&(_, k)| k));
+                for &(_, slot) in self.holder_from.range((p_start + 1, 0)..=(st, u32::MAX)) {
+                    keys.extend(self.points.range(key_of(slot, 0)..=key_of(slot, u32::MAX)).map(|(&k, _)| k));
+                    keys.extend(self.out.keys_range(key_of(slot, 0)..=key_of(slot, u32::MAX)));
+                }
+            }
+            if r > pr {
+                keys.extend(self.point_last.range((pr + 1, 0)..=(r, u64::MAX)).map(|&(_, k)| k));
+            }
+            for &slot in &rekeyed {
+                keys.extend(self.points.range(key_of(slot, 0)..=key_of(slot, u32::MAX)).map(|(&k, _)| k));
+                keys.extend(self.out.keys_range(key_of(slot, 0)..=key_of(slot, u32::MAX)));
+            }
+            keys
+        } else if fresh || prev_window != next_window {
             self.points.keys().copied().chain(self.out.keys()).collect()
         } else {
             let mut keys: BTreeSet<u64> = current.keys().copied().collect();
@@ -695,9 +866,11 @@ impl Stream for Produced {
         self.reads.clear();
         self.points.clear();
         self.holders.clear();
+        self.point_first.clear();
         self.point_last.clear();
         self.point_second.clear();
         self.holder_from.clear();
+        self.prev_window = None;
         self.out.begin(hour);
         self.out.dark(Dark::Gap(Arc::from(reason)));
         self.settle();
@@ -717,6 +890,7 @@ impl Stream for Produced {
             && self.points.export(POINTS, out, put_points)
             && self.holders.export(HOLDERS, out, put_holder)
             && self.bank.export(BANK, out)
+            && self.uncounted.export(UNCOUNTED, out)
             && {
                 out(handover::key(RUN_FIRST, 0), &self.first_bytes());
                 true
@@ -724,20 +898,26 @@ impl Stream for Produced {
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SERIES, READS, POINTS, HOLDERS, BANK, BANK + 1, BANK + 2, RUN_FIRST])?;
+        handover::claimed(records, &[handover::SERIES, READS, POINTS, HOLDERS, BANK, BANK + 1, BANK + 2, RUN_FIRST, UNCOUNTED, UNCOUNTED + 1])?;
         self.out.import(handover::SERIES, records)?;
         self.reads.import(READS, records, unit_of)?;
         self.points.import(POINTS, records, points_of)?;
         self.holders.import(HOLDERS, records, holder_of)?;
         self.import_first(records)?;
         self.bank.import(BANK, records)?;
+        self.uncounted.import(UNCOUNTED, records)?;
         self.rebuild_indexes();
         Ok(())
     }
 
-    fn joined(&mut self, missed: bool) {
+    fn takes_up_load_hour(&self) -> bool {
+        true
+    }
+
+    fn joined(&mut self, seam: dataset::fold::Seam) {
         if self.measure == Measure::Total {
-            self.bank.joined(missed);
+            let lost = self.uncounted.restarted(seam, self.bank.is_stale());
+            self.bank.joined(lost);
         }
     }
 
@@ -747,8 +927,9 @@ impl Stream for Produced {
         let points = self.points.changed(POINTS, out, put_points);
         let holders = self.holders.changed(HOLDERS, out, put_holder);
         let bank = self.bank.changed(BANK, out);
+        let uncounted = self.uncounted.changed(UNCOUNTED, out);
         let first = self.told_first.changed(handover::key(RUN_FIRST, 0), self.first_bytes(), out);
-        series && reads && points && holders && bank && first
+        series && reads && points && holders && bank && uncounted && first
     }
 
     fn reach(&self) -> Option<u32> {
@@ -758,16 +939,18 @@ impl Stream for Produced {
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(RUN_FIRST, 0), &self.first_bytes());
         self.bank.export_kept(BANK, out)
+            && self.uncounted.export_packed(UNCOUNTED, out)
             && self.points.export_by_key_where(POINTS, out, put_points, |_, points| points.last().is_some_and(|p| self.inherited(p.hour)))
             && self.holders.export_by_key_where(HOLDERS, out, put_holder, |_, &(from, _)| self.inherited(from))
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[BANK, BANK + 1, BANK + 2, POINTS, HOLDERS, RUN_FIRST])?;
+        handover::claimed(records, &[BANK, BANK + 1, BANK + 2, POINTS, HOLDERS, RUN_FIRST, UNCOUNTED, UNCOUNTED + 1])?;
         self.import_first(records)?;
         self.points.import_by_key(POINTS, records, points_of)?;
         self.holders.import_by_key(HOLDERS, records, holder_of)?;
         self.bank.import_kept(BANK, records)?;
+        self.uncounted.import_packed(UNCOUNTED, records)?;
         self.rebuild_indexes();
         Ok(())
     }
@@ -775,11 +958,12 @@ impl Stream for Produced {
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let first = self.told_first.changed(handover::key(RUN_FIRST, 0), self.first_bytes(), out);
         let bank = self.bank.changed_kept(BANK, out);
+        let uncounted = self.uncounted.changed_packed(UNCOUNTED, out);
         let next = self.cutoff();
         let prev = std::mem::replace(&mut self.kept_cutoff, next);
         let points = self.points.changed_by_key_where(POINTS, out, put_points, |_, points| points.last().is_some_and(|p| next.is_some_and(|c| p.hour < c)));
         let holders = self.holders.changed_by_key_where(HOLDERS, out, put_holder, |_, &(from, _)| next.is_some_and(|c| from < c));
-        if !(first && bank && points && holders) {
+        if !(first && bank && uncounted && points && holders) {
             return false;
         }
         if self.measure == Measure::Total {
@@ -832,5 +1016,6 @@ impl Produced {
         self.points.settle();
         self.holders.settle();
         self.bank.settle();
+        self.uncounted.settle();
     }
 }

@@ -205,7 +205,7 @@ fn law<'l>(
         None => GroupLaw::Unknown("The occupier's occupation settings are missing".into()),
         Some(row) => match &row.group_laws {
             Recorded::NotRecorded => GroupLaw::Unknown("the law the occupier set for the occupied country is not recorded".into()),
-            Recorded::Value(None) => GroupLaw::Unknown("The occupied-country law inventory capture failed".into()),
+            Recorded::Value(None) => GroupLaw::Unknown("The occupation laws for this country could not be read".into()),
             Recorded::Value(Some(groups)) => match groups.iter().find(|group| facts.slot(group.occupied) == Ok(occupied)) {
                 Some(group) => {
                     scope = group.scope_country;
@@ -221,8 +221,8 @@ fn law<'l>(
     }
     let fallback = settings.ok_or_else(|| "The native database fallback law is missing".to_owned()).and_then(|row| match &row.fallback_law {
         Recorded::Value(Some(bytes)) => Ok(bytes.as_slice()),
-        Recorded::Value(None) => Err("The native database fallback-law capture failed".into()),
-        Recorded::NotRecorded => Err("The native database fallback law is not recorded".into()),
+        Recorded::Value(None) => Err("The default occupation law could not be read".into()),
+        Recorded::NotRecorded => Err("The default occupation law was not recorded".into()),
     });
     let inputs = LawInputs {
         state: state_law,

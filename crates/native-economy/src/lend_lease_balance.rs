@@ -131,8 +131,8 @@ impl Fold for LendLeaseBalance {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!links.complete()).then(|| format!("Which country each lend-lease history names is not known at this hour: {}", links.refusal(TableId::CountryLinks))))
-            .or_else(|| (!histories.complete()).then(|| format!("Lend-lease histories are not recorded at this hour: {}", histories.refusal(TableId::WarLendLeaseHistories))));
+            .or_else(|| (!links.complete()).then(|| links.refused("Which country each lend-lease history names is")))
+            .or_else(|| (!histories.complete()).then(|| histories.refused("Lend-lease histories are")));
         if let Some(why) = why {
             self.refuse(why);
             return;
@@ -189,7 +189,7 @@ impl Fold for LendLeaseBalance {
             self.shown.set(slot, country.key.clone(), cells);
         }
         let refused = if !rosters_known {
-            Some(format!("The war rosters are not recorded at this hour, so a country without a history is not known to have none: {}", rosters.refusal(TableId::WarOwnedRelations)))
+            Some(String::from("Wars are not recorded at this hour, so a country without a history is not known to have none"))
         } else if orphans > 0 {
             Some(format!("{orphans} lend-lease histories name a country with no identity; they are left out"))
         } else if unresolved > 0 {

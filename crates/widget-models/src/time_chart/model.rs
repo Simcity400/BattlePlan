@@ -42,6 +42,7 @@ const ROLES: &[Role] = &[Role::Primary, Role::Comparison, Role::Ceiling, Role::T
 pub struct Months {
     pub fold: bool,
     pub yearly: bool,
+    pub quiet: Option<(i32, i32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -101,7 +102,7 @@ pub struct ChartSpec {
     pub emphasis: bool,
     pub first: Option<i32>,
     pub partly: Vec<(i32, i32)>,
-    pub empty: Option<Arc<str>>,
+    pub empty: Option<widget_data::body::Empty>,
     pub bands: Vec<RangeBand>,
     pub thresholds: Vec<Threshold>,
     pub facts: Vec<FactSpec>,
@@ -274,7 +275,7 @@ pub struct Marker {
     pub hour: i32,
 }
 
-pub const NOT_LISTED: &str = "The recording's listing at this hour does not hold this series.";
+pub const NOT_LISTED: &str = "This line was not recorded at this hour.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
@@ -1048,7 +1049,7 @@ pub struct Who {
     pub stroke: u8,
 }
 
-pub const NO_NAME: &str = "The recording holds no name for this series.";
+pub const NO_NAME: &str = "This recording does not hold this name.";
 
 pub fn dash(stroke: u8, style: &scene_style::TimeChartStyle) -> Option<(f32, f32)> {
     (stroke > 0).then(|| (style.reuse_dash * f32::from(stroke), style.reuse_gap))
@@ -1447,10 +1448,17 @@ impl TimeChartBuilder {
     }
 
     pub fn months(&mut self, fold: bool) -> &mut Self {
-        self.spec.months = Some(Months { fold, yearly: false });
+        self.spec.months = Some(Months { fold, yearly: false, quiet: None });
         self.spec.interpolation = Interpolation::Step;
         self.spec.end_labels = false;
         self.spec.legend = true;
+        self
+    }
+
+    pub fn quiet_months(&mut self, first: i32, last: i32) -> &mut Self {
+        if let Some(m) = &mut self.spec.months {
+            m.quiet = (first <= last).then_some((first, last));
+        }
         self
     }
 
@@ -1476,7 +1484,17 @@ impl TimeChartBuilder {
     }
 
     pub fn empty(&mut self, message: &str) -> &mut Self {
-        self.spec.empty = Some(message.into());
+        self.spec.empty = Some(widget_data::body::Empty::new(message));
+        self
+    }
+
+    pub fn empty_because(&mut self, message: &str, why: &str) -> &mut Self {
+        self.spec.empty = Some(widget_data::body::Empty::because(message, why));
+        self
+    }
+
+    pub fn empty_state(&mut self, empty: widget_data::body::Empty) -> &mut Self {
+        self.spec.empty = Some(empty);
         self
     }
 
@@ -1927,7 +1945,7 @@ impl Codec for ChartSpec {
             w.i64(i64::from(*a));
             w.i64(i64::from(*z));
         });
-        w.opt(&self.empty, |w, s| w.str(s));
+        w.opt(&self.empty, |w, e| e.encode(w));
         w.list(&self.bands, |w, b| b.encode(w));
         w.list(&self.thresholds, |w, t| t.encode(w));
         w.list(&self.facts, |w, f| {
@@ -1937,6 +1955,10 @@ impl Codec for ChartSpec {
         w.opt(&self.months, |w, m| {
             w.bool(m.fold);
             w.bool(m.yearly);
+            w.opt(&m.quiet, |w, (a, z)| {
+                w.i64(i64::from(*a));
+                w.i64(i64::from(*z));
+            });
         });
         w.opt(&self.detail, |w, s| w.str(s));
         w.opt(&self.subject, |w, s| w.str(s));
@@ -1968,11 +1990,15 @@ impl Codec for ChartSpec {
         let first = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
         let hour = |r: &mut Reader<'_>| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber);
         let partly = r.list(|r| Ok((hour(r)?, hour(r)?)))?;
-        let empty = r.opt(Reader::str)?;
+        let empty = r.opt(widget_data::body::Empty::decode)?;
         let bands = r.list(RangeBand::decode)?;
         let thresholds = r.list(Threshold::decode)?;
         let facts = r.list(|r| Ok(FactSpec { label: r.str()?, format: Format::decode(r)? }))?;
-        let months = r.opt(|r| Ok(Months { fold: r.bool()?, yearly: r.bool()? }))?;
+        let months = r.opt(|r| {
+            let (fold, yearly) = (r.bool()?, r.bool()?);
+            let quiet = r.opt(|r| Ok((i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?, i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?)))?;
+            Ok(Months { fold, yearly, quiet })
+        })?;
         let detail = r.opt(Reader::str)?;
         let subject = r.opt(Reader::str)?;
         let ruled = r.bool()?;

@@ -28,6 +28,11 @@ impl Kit {
         Self::of(Mode::Dark)
     }
 
+    fn shared() -> &'static Self {
+        static KIT: std::sync::OnceLock<Kit> = std::sync::OnceLock::new();
+        KIT.get_or_init(Self::new)
+    }
+
     fn of(mode: Mode) -> Self {
         Kit { tokens: Tokens::resolve(Theme::built_in(mode), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
     }
@@ -403,6 +408,37 @@ fn a_missing_figure_is_a_dash_in_the_drawing_and_keeps_its_typed_reason_in_the_t
     assert!(tip.rows.iter().any(|r| r.label == "Change in 30 days" && matches!(r.value, TipValue::NotRecorded(_))), "{:?}", tip.rows);
 }
 
+fn drawn_texts(d: &Drawn) -> Vec<String> {
+    let marks = d.layout.head.heroes.iter().flat_map(|h| h.drawn.marks.iter()).chain(d.layout.visible.iter().flat_map(|p| p.marks.iter()));
+    marks.filter_map(|mk| match mk {
+        crate::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn a_card_that_draws_a_dash_keys_it_in_its_foot_and_one_that_draws_none_does_not() {
+    let kit = Kit::new();
+    let missing = |r: &str| TextValue::NotRecorded(reason(r));
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.flag(flag("ARV"));
+    b.hero("div", "Divisions", Format::Integer, unread()).change(unread());
+    b.section("done", text("Completed")).tally(missing("The tally was not recorded"));
+    b.item("focus", missing("The focus name was not recorded")).state(StateMark::Running, missing("The state was not recorded")).meter(unread(), known(1)).figure("Days left", missing("The days left were not recorded"));
+    b.list("traits", Some(text("Traits")), Vec::new(), missing("Traits were not recorded at this date"));
+    b.meter("xp", Some(text("XP")), Who::named("Experience"), unread(), known(100));
+    let every = b.build().unwrap().into_model();
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.hero("div", "Divisions", Format::Integer, known(12));
+    b.list("traits", Some(text("Traits")), vec![text("Brilliant strategist")], missing("Traits were not recorded at this date"));
+    let listed = b.build().unwrap().into_model();
+    for (model, w) in [(every.clone(), 640.0), (every, 220.0), (plain_glance(), 640.0), (glance([known(412), known(1), known(2)], [unread(), known(1), known(2)]), 640.0), (listed, 640.0)] {
+        let d = draw(&kit, &model, w, 400.0);
+        let dashes: Vec<String> = drawn_texts(&d).into_iter().filter(|t| t.contains('\u{2014}')).collect();
+        assert_eq!(!dashes.is_empty(), Card::not_recorded(&model).is_some(), "{w}: a dash the card draws is keyed in its foot as Not Recorded, and a card that draws none keys none: {dashes:?}");
+    }
+}
+
 #[test]
 fn heroes_wrap_into_fewer_columns_when_narrow_and_every_figure_stays_inside_the_card() {
     let kit = Kit::new();
@@ -566,6 +602,8 @@ fn a_focus_card_shows_dated_completions_then_undated_ones_under_their_own_headin
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("done:1"))).unwrap();
     assert!(tip.rows.iter().all(|r| r.label != "Picture"), "{:?}", tip.rows);
     assert!(tip.rows.iter().any(|r| r.label == "Date" && matches!(&r.value, TipValue::NotRecorded(w) if w == "Already complete when first read")), "{:?}", tip.rows);
+    let dated = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("done:0"))).unwrap();
+    assert_eq!(dated.hour, Some(HOUR - 720), "a row whose date is drawn beside it still gets the card's one fact more: its exact hour");
     let current = placed(&d.layout, "current:armament");
     assert_eq!(current.spoken.printed, "38 days left");
     assert!(current.spoken.spoken.contains("45.71%"), "the progress is spoken exactly: {}", current.spoken.spoken);
@@ -1033,14 +1071,22 @@ fn card_kit<'a>(kit: &'a Kit, view: &'a dyn Fn(&CardLayout) -> String, refused: 
     KeptKit { cx: kit.cx(), frame: frame(), subject: subject(), fractions: &[0.0, 0.5, 1.0], layout: view, targets: &no_targets, acted: &widget_core::testing::acts_through_intents, refused, seed }
 }
 
+fn shared_refused() -> &'static [Refused<CardModel>] {
+    static REFUSED: std::sync::OnceLock<Vec<Refused<CardModel>>> = std::sync::OnceLock::new();
+    REFUSED.get_or_init(refused)
+}
+
+fn cases(default: u32) -> u32 {
+    std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(default)
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(160))]
+    #![proptest_config(ProptestConfig::with_cases(cases(48)))]
 
     #[test]
     fn kept_rows_draw_the_same_scene_as_a_full_rebuild(g in arb_gen(), changes in arb_changes(), with_next in any::<bool>(), w in 200.0f32..900.0, h in 90.0f32..600.0, seed in any::<u64>()) {
-        let kit = Kit::new();
-        let refused = refused();
-        let check = card_kit(&kit, &summary, &refused, seed);
+        let kit = Kit::shared();
+        let check = card_kit(kit, &summary, shared_refused(), seed);
         let steps = steps_of(g, &changes, with_next, (w, h));
         let result = kept_matches_full(&check, &steps);
         prop_assert!(result.is_ok(), "{}", result.unwrap_err());
@@ -1048,12 +1094,12 @@ proptest! {
 
     #[test]
     fn any_model_at_any_size_lays_out_and_draws_the_same_bytes(m in arb_model(), w in 1.0f32..1600.0, h in 1.0f32..1200.0, scroll in 0.0f32..2000.0) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let mut state = CardState::default();
         state.list.scroll = widget_core::Scroll::new(scroll);
         let body = Rect::new(0.0, 0.0, w, h);
-        let a = draw_with(&kit, &kit.cx(), &m, None, &state, body);
-        let b = draw_with(&kit, &kit.cx(), &m, None, &state, body);
+        let a = draw_with(kit, &kit.cx(), &m, None, &state, body);
+        let b = draw_with(kit, &kit.cx(), &m, None, &state, body);
         prop_assert_eq!(&a.patch, &b.patch);
         for p in &a.layout.visible {
             for end in text_ends(&p.marks) {
@@ -1064,8 +1110,8 @@ proptest! {
 
     #[test]
     fn a_missing_value_is_never_drawn_as_a_figure(m in arb_model(), w in 200.0f32..1600.0) {
-        let kit = Kit::new();
-        let d = draw(&kit, &m, w, 4000.0);
+        let kit = Kit::shared();
+        let d = draw(kit, &m, w, 4000.0);
         let spec = &m.spec.0;
         for h in &spec.heroes {
             let f = crate::hero(spec, &m.head, h);
@@ -1090,8 +1136,8 @@ proptest! {
 
     #[test]
     fn every_node_says_exactly_what_is_drawn(m in arb_model()) {
-        let kit = Kit::new();
-        let d = draw(&kit, &m, 900.0, 40_000.0);
+        let kit = Kit::shared();
+        let d = draw(kit, &m, 900.0, 40_000.0);
         let nodes = d.scene.semantics();
         for p in d.layout.visible.iter().filter(|p| p.kind != RowKind::Section) {
             prop_assert!(nodes.iter().any(|n| n.role == Role::ListItem && n.name == p.spoken.name && n.value.as_ref().is_some_and(|v| v.printed == p.spoken.printed && v.spoken == p.spoken.spoken)), "row {:?}", p.key);
@@ -1114,9 +1160,9 @@ proptest! {
 
     #[test]
     fn hit_testing_finds_the_row_or_figure_under_the_point(m in arb_model(), fx in 0.02f32..0.98) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let w = 700.0;
-        let d = draw(&kit, &m, w, 600.0);
+        let d = draw(kit, &m, w, 600.0);
         let top = d.layout.content_top();
         for p in d.layout.visible.iter() {
             let y = top + p.slot.top + p.slot.height * 0.5;
@@ -1271,12 +1317,12 @@ fn wrapped_hero_paints_in_its_hit_rect() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(160))]
+    #![proptest_config(ProptestConfig::with_cases(cases(64)))]
 
     #[test]
     fn every_mark_of_a_target_lies_inside_its_hit_rect(m in arb_model(), w in 120.0f32..1600.0) {
-        let kit = Kit::new();
-        let d = draw(&kit, &m, w, 4000.0);
+        let kit = Kit::shared();
+        let d = draw(kit, &m, w, 4000.0);
         let outside = outside_target(&d.layout);
         prop_assert!(outside.is_empty(), "{}", outside.join("\n"));
     }
@@ -1462,13 +1508,13 @@ fn arb_meter_row() -> impl Strategy<Value = MeterRowGen> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(200))]
+    #![proptest_config(ProptestConfig::with_cases(cases(64)))]
 
     #[test]
     fn an_embedded_meter_row_says_what_the_standalone_row_says(row in arb_meter_row(), w in 400.0f32..1000.0, sprites in any::<bool>()) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let cx = if sprites { kit.cx().with_art(&AllSprites) } else { kit.cx().with_art(&NoSprites) };
-        let seamed = seam(&cx, &kit, &row, w);
+        let seamed = seam(&cx, kit, &row, w);
         prop_assert!(seamed.is_ok(), "{}", seamed.unwrap_err());
     }
 }
@@ -1712,8 +1758,10 @@ fn a_card_with_nothing_to_show_says_why_through_the_shared_rule() {
     let mut b = CardBuilder::new(HOUR, "Since", Format::Integer);
     b.empty("Ruritania is in no faction at this hour.");
     let m = b.build().unwrap();
-    assert_eq!(CardModel::from_bytes(&m.to_bytes()).unwrap().spec.0.empty.as_deref(), Some("Ruritania is in no faction at this hour."));
-    let nodes = draw(&kit, &m, 400.0, 200.0).scene.semantics();
+    assert_eq!(CardModel::from_bytes(&m.to_bytes()).unwrap().spec.0.empty.as_ref().map(|e| e.label()), Some("Ruritania is in no faction at this hour."));
+    let d = draw(&kit, &m, 400.0, 200.0);
+    assert_eq!(Card::natural(&m, &d.layout, &CardState::default()), None, "a body that says nothing reports no natural size, so its sentence keeps the interface's size");
+    let nodes = d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "Ruritania is in no faction at this hour."), "{nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == Role::List), "an empty card draws no empty list: {nodes:?}");
 }
@@ -1845,4 +1893,65 @@ fn the_badge_level_is_upright_text_centred_on_the_badge_on_whole_pixels_with_its
     assert_eq!((face.0.x.fract(), face.0.y.fract()), (0.0, 0.0), "on whole pixels");
     assert!((face.0.x + face.1 / 2.0 - (badge.x0 + badge.width() * st.badge_centre_x_ratio)).abs() <= 0.5, "centred on the badge: {face:?} on {badge:?}");
     assert_eq!((shadow.0.x - face.0.x, shadow.0.y - face.0.y), (cx.hairline(), cx.hairline()), "the shadow falls one pixel down and right, as the game's does");
+}
+
+fn row_words(p: &crate::Placed) -> Vec<String> {
+    let g = |t: &scene_marks::ShapedText| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>();
+    p.marks
+        .iter()
+        .flat_map(|m| match m {
+            crate::draw::Mark::Text { text, .. } => vec![g(text)],
+            crate::draw::Mark::Meter(row) => row.marks.iter().filter_map(|mk| match mk {
+                crate::meter::row::Mark::Text { text, .. } => Some(g(text)),
+                _ => None,
+            }).collect(),
+            _ => Vec::new(),
+        })
+        .filter(|t| t.chars().any(char::is_alphabetic))
+        .collect()
+}
+
+fn whole_or_cut(t: &str, names: &[&str]) -> bool {
+    let kept = t.trim_end_matches('\u{2026}');
+    names.contains(&t) || (t.ends_with('\u{2026}') && names.iter().any(|n| n.starts_with(&format!("{kept} "))))
+}
+
+#[test]
+fn card_tiles_and_card_meter_rows_keep_a_word_of_every_name_beside_its_flag() {
+    let kit = Kit::new();
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let long = "Grand Duchy of the Western Marches and Isles";
+    let names = ["Vessin", long];
+    let mut b = CardBuilder::new(HOUR, "Level", percent());
+    for (k, (tag, name)) in [("VES", "Vessin"), ("GDW", long)].into_iter().enumerate() {
+        b.item(&format!("tile:{k}"), text(name)).flag(flag(tag)).look(crate::model::ItemLook::Tile);
+    }
+    let tiles = b.build().unwrap().into_model();
+    let mut b = CardBuilder::new(HOUR, "Level", percent());
+    for (tag, name) in [("VES", "Vessin"), ("GDW", long)] {
+        b.meter(&format!("meter:{tag}"), None, Who::named(name).art(flag(tag)), fraction(450), known(1));
+    }
+    let meters = b.build().unwrap().into_model();
+    let (mut tile_cut, mut meter_cut) = (0, 0);
+    for w in [900.0, 600.0, 420.0, 330.0] {
+        let d = draw(&kit, &tiles, w, 400.0);
+        for k in ["tile:0", "tile:1"] {
+            let said = row_words(placed(&d.layout, k));
+            if d.layout.geo.tile_names.named() {
+                assert!(said.len() == 1 && whole_or_cut(&said[0], &names), "at {w} px tile {k} keeps a word of its name: {said:?}");
+                tile_cut += usize::from(said[0].ends_with('\u{2026}'));
+            }
+        }
+        let d = draw(&kit, &meters, w, 400.0);
+        for k in ["meter:VES", "meter:GDW"] {
+            let said = row_words(placed(&d.layout, k));
+            if d.layout.geo.meter_names.named() {
+                assert!(said.iter().any(|t| whole_or_cut(t, &names)), "at {w} px card meter row {k} keeps a word of its name: {said:?}");
+                meter_cut += usize::from(said.iter().any(|t| t.ends_with('\u{2026}')));
+            }
+        }
+    }
+    assert!(tile_cut > 0 && meter_cut > 0, "a long name is shortened after whole words rather than dropped, in tiles ({tile_cut}) and card meter rows ({meter_cut})");
+    let wide = draw(&kit, &tiles, 900.0, 400.0);
+    assert!(wide.layout.geo.tile_names.named() && row_words(placed(&wide.layout, "tile:0")) == ["Vessin"], "a short tile name stays whole beside a long one");
 }

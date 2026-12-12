@@ -95,7 +95,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use app_state::layout::{Catalogue, Cell, Countries, Group, OptionEntry, OptionKind, OptionValue, PlacementId, Size, TimeKind, TimeMode, ViewEntry, ViewRef};
+    use app_state::layout::{Catalogue, Cell, Countries, Group, OptionEntry, OptionKind, OptionValue, PlacementId, Share, Size, TimeKind, TimeMode, ViewEntry, ViewRef};
     use dataset::tenures::{Tenure, Tenures};
     use recording_facts::memberships::{Memberships, NO_MEMBERS_HOUR, RunSpans};
     use replay_data::rows::GroupSpanRow as Span;
@@ -111,8 +111,8 @@ mod tests {
             view: ViewRef { kind: "army-size".into(), view: "race".into() },
             title: "Army Size".into(),
             category: "Army".into(),
-            min: Size { w: 2, h: 2 },
-            size: Size { w: 4, h: 4 },
+            least_rows: 2,
+            size: Size { w: Share::new(4, 12), h: 4 },
             options,
             times: vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range],
             map: false,
@@ -140,7 +140,7 @@ mod tests {
     fn a_widget_with_a_group_reads_the_same_options_as_the_widget_given_the_group_s_members_at_its_hour() {
         let catalogue = catalogue();
         let view = catalogue.views[0].view.clone();
-        let mut grouped = catalogue.placement(&view, PlacementId(1), Some(Cell { x: 0, y: 0, w: 4, h: 4 })).unwrap();
+        let mut grouped = catalogue.placement(&view, PlacementId(1), Some(Cell { x: Share::ZERO, y: 0, w: Share::new(1, 3), h: 4 })).unwrap();
         grouped.countries = Countries::Group(Group::Faction("77".into()));
         let mut listed = grouped.clone();
         listed.countries = Countries::Follow;

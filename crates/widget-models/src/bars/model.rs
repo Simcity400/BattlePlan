@@ -73,7 +73,7 @@ pub struct BarsSpec {
     pub cues: bool,
     pub unranked: Option<Arc<str>>,
     pub unsplit: Option<Arc<str>>,
-    pub empty: Option<Arc<str>>,
+    pub empty: Option<widget_data::body::Empty>,
     pub warnings: Arc<[Arc<str>]>,
     pub info: Option<Arc<str>>,
     pub hatched: Arc<[Arc<str>]>,
@@ -198,7 +198,7 @@ pub struct Who {
     pub art: Option<Art>,
 }
 
-pub const NO_NAME: &str = "The recording holds no name for this row.";
+pub const NO_NAME: &str = "This recording does not hold this name";
 
 pub fn linked(model: Valid<BarsModel>, detail: &str, offered: impl Fn(&RowKey) -> bool) -> Result<Valid<BarsModel>, Refusal> {
     let mut model = model.into_model();
@@ -917,7 +917,17 @@ impl BarsBuilder {
     }
 
     pub fn empty(&mut self, message: &str) -> &mut Self {
-        self.spec.empty = Some(message.into());
+        self.spec.empty = Some(widget_data::body::Empty::new(message));
+        self
+    }
+
+    pub fn empty_because(&mut self, message: &str, why: &str) -> &mut Self {
+        self.spec.empty = Some(widget_data::body::Empty::because(message, why));
+        self
+    }
+
+    pub fn empty_state(&mut self, empty: widget_data::body::Empty) -> &mut Self {
+        self.spec.empty = Some(empty);
         self
     }
 
@@ -1002,14 +1012,22 @@ impl BarsBuilder {
             }
             let data = |r: &Row| matches!(r.cells[section], Cell::Empty);
             if self.spec.top.is_some() && !ranks_zero(direction, self.table.rows().iter().filter(|&r| data(r)).filter_map(|r| r.cells[v].value())) {
+                let mut rows: Vec<&Row> = self.table.rows().iter().filter(|&r| data(r)).collect();
+                let followed = self.spec.followed.clone();
+                let missing = Value::NotApplicable(Reason::new(NO_NAME).expect("fixed reason"));
+                let nothing = widget_data::value::keep_places(&mut rows, widget_data::body::NOTHING_RANKED, |r| followed.as_ref() == Some(&r.key), |r| widget_data::value::Place::of([r.cells[v].value().unwrap_or(&missing)]));
+                let kept_keys: HashSet<RowKey> = rows.iter().map(|r| r.key.clone()).collect();
                 let mut kept = Table::new(self.table.columns().to_vec());
                 for r in self.table.rows() {
-                    if data(r) && self.spec.followed.as_ref() != Some(&r.key) && r.cells[v].value().is_some_and(Value::is_zero) {
+                    if nothing.is_some() || data(r) && !kept_keys.contains(&r.key) {
                         continue;
                     }
                     kept.push(r.key.clone(), r.cells.clone()).map_err(|_| BuildError::DuplicateKey(r.key.clone()))?;
                 }
                 self.table = kept;
+                if let Some(nothing) = nothing {
+                    self.spec.empty = Some(nothing);
+                }
             }
             let unread = (0..self.table.len()).filter(|&i| matches!(self.table.cell(i, section), Cell::Empty) && self.table.cell(i, v).value().is_some_and(|x| matches!(x, Value::NotRecorded(_) | Value::Pending(_)))).count();
             if self.spec.unranked.is_none() && unread > 0 {
@@ -1069,7 +1087,7 @@ impl Codec for BarsSpec {
         w.bool(self.cues);
         w.opt(&self.unranked, |w, s| w.str(s));
         w.opt(&self.unsplit, |w, s| w.str(s));
-        w.opt(&self.empty, |w, s| w.str(s));
+        w.opt(&self.empty, |w, e| e.encode(w));
         w.list(&self.warnings, |w, s| w.str(s));
         w.opt(&self.info, |w, s| w.str(s));
         w.list(&self.hatched, |w, s| w.str(s));
@@ -1126,7 +1144,7 @@ impl Codec for BarsSpec {
         let cues = r.bool()?;
         let unranked = r.opt(Reader::str)?;
         let unsplit = r.opt(Reader::str)?;
-        let empty = r.opt(Reader::str)?;
+        let empty = r.opt(widget_data::body::Empty::decode)?;
         let warnings = r.list(Reader::str)?.into();
         let info = r.opt(Reader::str)?;
         let hatched = r.list(Reader::str)?.into();

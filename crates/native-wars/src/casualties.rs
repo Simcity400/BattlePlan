@@ -8,8 +8,8 @@ use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program
 use widget_models::bars::{BarsBuilder, BarsModel, Head, RatioTone, Who};
 use widget_data::date::format_day;
 use widget_data::model::{Cell, Paint, RowKey, Table, Valid};
-use widget_data::value::{Direction, compare_rows, ranks_zero};
-use widget_data::{Fixed, Format, Text, TextValue, Value};
+use widget_data::value::{Direction, Place, compare_shown, keep_places, ranks_zero};
+use widget_data::{Fixed, Format, TextValue, Value};
 
 use crate::casualty_totals::{CASUALTY_TOTALS, DEALT, LAST_HOUR, NOT_SUMMED, TAKEN, UNKNOWN, UNKNOWN_NOT_RECORDED};
 
@@ -24,7 +24,7 @@ pub const BUTTERFLY_OPTIONS: &[OptionSpec] = &[INCLUDE_UNKNOWN, TOP, FOLLOW, COU
 pub const COUNTRY_HEAD: &str = "Country";
 const READS: &[Read] = &[Read { dataset: &CASUALTY_TOTALS, params: &[] }];
 const NO_ROW: &str = "The recording holds no reading for this country at this hour.";
-const NO_NAME: &str = "The recording holds no name for this row.";
+const NO_NAME: &str = "This recording does not hold this name";
 const LOWER_BOUND: &str = "known only as a lower bound";
 
 fn whole(cell: &Cell) -> Option<i32> {
@@ -83,17 +83,14 @@ fn base_name_str(text: &TextValue, key: &RowKey) -> String {
     text.text().map_or_else(|| key.as_str().to_owned(), |t| t.as_str().to_owned())
 }
 
-fn with_label(original: &TextValue, shown: String) -> TextValue {
-    let Ok(text) = Text::new(shown) else { return original.clone() };
-    match original {
-        TextValue::Known(_) => TextValue::Known(text),
-        TextValue::Partial { reason: why, bound, .. } => TextValue::Partial { text, reason: why.clone(), bound: *bound },
-        other => other.clone(),
-    }
-}
-
 fn incomplete(n: usize, why: &str) -> String {
     if n == 1 { format!("The ranking is incomplete: 1 contender is {why}.") } else { format!("The ranking is incomplete: {n} contenders are {why}.") }
+}
+
+impl Entry {
+    fn shown(&self, butterfly: bool) -> impl Iterator<Item = &Value> {
+        std::iter::once(&self.rank).chain(butterfly.then_some(&self.taken))
+    }
 }
 
 fn open_lower_bounds(entries: &[Entry]) -> usize {
@@ -143,12 +140,12 @@ fn pick_follow(entries: &[Entry], want: &str) -> Option<RowKey> {
     Some(matches[0].key.clone())
 }
 
-fn project(butterfly: bool, options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn project(butterfly: bool, options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
     let include_unknown = options.toggle(INCLUDE_UNKNOWN.name);
-    let all = read_entries(&state.table, include_unknown, butterfly)?;
+    let all = read_entries(&state.table, include_unknown, butterfly).map_err(views::not_recorded)?;
     let chosen = options.countries(COUNTRIES.name);
     let follow_opt = options.country(FOLLOW.name);
     let mut selected: Vec<Entry> = Vec::new();
@@ -235,12 +232,13 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
     selected.sort_by(|a, b| {
         let name_a = base_name_str(&a.base_name, &a.key);
         let name_b = base_name_str(&b.base_name, &b.key);
-        compare_rows((&a.rank, &name_a, &a.key), (&b.rank, &name_b, &b.key), Direction::Descending)
+        compare_shown((a.shown(butterfly), &name_a, &a.key), (b.shown(butterfly), &name_b, &b.key), Direction::Descending)
     });
 
-    let any_ranked = selected.iter().any(|e| !e.rank.is_zero());
-    if chosen.is_empty() && options.count(TOP.name).is_some() && any_ranked && !ranks_zero(Direction::Descending, selected.iter().map(|e| &e.rank)) {
-        selected.retain(|e| followed_key.as_ref() == Some(&e.key) || !e.rank.is_zero());
+    let everyone_zero = selected.iter().all(|e| e.shown(butterfly).all(Value::is_zero));
+    let mut nothing = None;
+    if chosen.is_empty() && options.count(TOP.name).is_some() && !everyone_zero && !ranks_zero(Direction::Descending, selected.iter().map(|e| &e.rank)) {
+        nothing = keep_places(&mut selected, widget_data::body::NOTHING_RANKED, |e| followed_key.as_ref() == Some(&e.key), |e| Place::of(e.shown(butterfly)));
     }
 
     if chosen.is_empty()
@@ -294,8 +292,11 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         b.follow(key.as_str());
     }
     b.emphasis(options.emphasis());
+    if let Some(nothing) = nothing {
+        b.empty_state(nothing);
+    }
     for (entry, label) in selected.into_iter().zip(labels) {
-        let name = with_label(&entry.base_name, label);
+        let name = entry.base_name.relabelled(label);
         let who = match entry.paint {
             Some(paint) => Who::new(name, paint),
             None => Who::unpainted(name),
@@ -312,14 +313,14 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         let country_tag = entry.tag.as_deref().unwrap_or_else(|| entry.key.as_str());
         row.country(country_tag.split_once('#').map_or(country_tag, |(base, _)| base));
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn project_butterfly(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn project_butterfly(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     project(true, options, state, population, beside, hour)
 }
 
-fn project_race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn project_race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     project(false, options, state, population, beside, hour)
 }
 

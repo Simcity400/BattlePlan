@@ -36,11 +36,11 @@ pub const COL_DELETION_HOUR: usize = 13;
 pub const COL_RESULT_REF: usize = 14;
 pub const COL_SOURCE_SPANS: usize = 15;
 
-const MULTIPLE_LEAD_TAGS: &str = "More than one tag held the attacker's slot at this hour";
+const MULTIPLE_LEAD_TAGS: &str = "More than one country held the attacker's place at this hour, so which one attacked is not known";
 
 pub static BATTLE_LINKS: Descriptor = Descriptor {
     name: "naval.battle-links",
-    version: 1,
+    version: 3,
     title: "Naval battle links",
     shape: Shape::Log,
     key: "One occurrence per live naval combat incarnation (combat:<combat>:<first_hour>) or standalone naval result (result:<id>) per stretch, indexed by combat handle and result id",
@@ -502,16 +502,16 @@ impl NavalBattleLinksFold {
 
 fn resolve_slot(link_slot_col: usize, links: &In<'_>, raw: u32) -> Result<u32, String> {
     if !links.complete() {
-        return Err(links.refusal(TableId::CountryLinks));
+        return Err(links.refusal());
     }
     let Some(slot) = links.find(u128::from(raw)) else {
-        return Err("A recorded owner has no country link".to_owned());
+        return Err("This owner's country is not known".to_owned());
     };
     links
         .number(link_slot_col, slot)
         .and_then(|v| u32::try_from(v).ok())
         .filter(|&s| s != TagHolderRow::NONE)
-        .ok_or_else(|| "A recorded owner has no canonical slot".to_owned())
+        .ok_or_else(|| "This owner's country is not known".to_owned())
 }
 
 fn apply_lead_tag(holding: &Holding, state: &mut TrackedNavalLink) {
@@ -539,6 +539,10 @@ fn u32_of(table: &In<'_>, col: usize, slot: u32) -> Option<u32> {
 }
 
 impl Stream for NavalBattleLinksFold {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
         if at.fresh {
@@ -570,9 +574,9 @@ impl Stream for NavalBattleLinksFold {
                 }
             }
             let why = if !battles_in.complete() {
-                format!("Naval battles are not known at this hour: {}", battles_in.refusal(TableId::NavalBattles))
+                battles_in.refused("Naval battles are")
             } else {
-                format!("Naval results are not known at this hour: {}", results_in.refusal(TableId::NavalResults))
+                results_in.refused("Naval results are")
             };
             self.out.dark(Dark::Blind(Arc::from(why)));
             return;
@@ -709,7 +713,7 @@ impl Stream for NavalBattleLinksFold {
             if state.lead_tag.is_none() {
                 if state.lead_slot.is_none() {
                     if !participants_in.complete() {
-                        state.lead_missing = Some(participants_in.refusal(TableId::NavalCombatParticipants));
+                        state.lead_missing = Some(participants_in.refusal());
                     } else if let Some(&raw_owner) = attacker_by_combat.get(&combat) {
                         match resolve_slot(self.fields.link_slot, &links_in, raw_owner) {
                             Ok(slot) => {
@@ -849,7 +853,7 @@ impl Stream for NavalBattleLinksFold {
                     .and_then(|list| list.first())
                     .map(|&(_, raw)| resolve_slot(self.fields.link_slot, &links_in, raw))
             } else {
-                Some(Err(res_countries_in.refusal(TableId::NavalResultCountries)))
+                Some(Err(res_countries_in.refusal()))
             };
 
             let sources_for_res: Vec<(u64, i32, i32)> = self
@@ -1196,6 +1200,7 @@ pub fn resolve_battle_key_with(
                 start_hour: first_hour,
                 end_hour: merged.result_ref.map(|r| r.result_hour).or(merged.end_hour),
                 end_seen: merged.end_seen || merged.result_ref.is_some(),
+                within_hour: false,
             }))
         }
         NavalBattleKey::Result { id: result_id } => {
@@ -1253,6 +1258,7 @@ pub fn resolve_battle_key_with(
                 start_hour: linked_combat.map_or(res.result_hour, |(_, fh)| fh),
                 end_hour: Some(res.result_hour),
                 end_seen: true,
+                within_hour: false,
             }))
         }
     }
@@ -1455,6 +1461,7 @@ pub fn resolve_sinking_occurrence_with(
                 start_hour,
                 end_hour,
                 end_seen,
+                within_hour: false,
             }))
         }
     }

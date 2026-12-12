@@ -161,7 +161,7 @@ fn decorate(model: &mut Valid<TimeChartModel>, beside: &Beside<'_>, hour: i32) -
     Ok(())
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let lines = Lines::parts(options, beside, &PARTS);
     let axis = Axis::Fixed { min: DEFAULT_MIN_RAW, max: DEFAULT_MAX_RAW };
     let mut model = series::chart_with(&look(), axis, &lines, slice, hour)?;
@@ -169,13 +169,13 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     if !missing.gaps.is_empty() {
         model = series::chart_with_marked(&look(), axis, &lines, slice, hour, &missing)?;
     }
-    decorate(&mut model, beside, hour)?;
+    decorate(&mut model, beside, hour).map_err(views::not_recorded)?;
     Ok(model)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step(&look(), &Lines::parts(options, beside, &PARTS), slice, model, gains, hour)?;
-    decorate(model, beside, hour)
+    decorate(model, beside, hour).map_err(views::not_recorded)
 }
 
 pub static DEFAULT: View = View {

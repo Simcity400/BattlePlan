@@ -126,10 +126,10 @@ fn count_text(count: usize) -> TextValue {
     TextValue::Known(Text::new(text).expect("a fixed count"))
 }
 
-pub fn timeline(options: &Options, beside: &Beside<'_>, slice: &Slice, hour: i32) -> Result<Valid<TimelineModel>, String> {
-    let (runs, gaps, hour) = history::runs(slice, hour)?;
+pub fn timeline(options: &Options, beside: &Beside<'_>, slice: &Slice, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
+    let (runs, gaps, hour) = history::runs(slice, hour).map_err(views::not_recorded)?;
     let labels = Labels::of(beside);
-    let chosen = chosen(options, beside, &labels)?;
+    let chosen = chosen(options, beside, &labels).map_err(views::not_recorded)?;
     let mut b = TimelineBuilder::new(hour, slice.window.first);
     for g in gaps {
         b.gap(g.first, g.last, g.kind, g.reason);
@@ -166,14 +166,14 @@ pub fn timeline(options: &Options, beside: &Beside<'_>, slice: &Slice, hour: i32
             }
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
     timeline(options, beside, slice, hour)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let target = hour.min(slice.through).max(slice.window.first);
     let base = model.hour;
     let quiet = target >= base
@@ -181,7 +181,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
         && !Labels::of(beside).tenancy().is_some_and(|t| t.changes_in(base, target))
         && gains.iter().filter(|(h, _)| *h > base && *h <= target).all(|(_, gain)| matches!(gain, Gain::History { records, .. } if records.is_empty()));
     if quiet {
-        return model.apply(&TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() }).map_err(|e| e.to_string());
+        return (model.apply(&TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() }).map_err(|e| e.to_string())).map_err(views::not_recorded);
     }
     *model = timeline(options, beside, slice, target)?;
     Ok(())
@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(model.lanes.cell(l1, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Zedland"));
         assert_eq!(model.lanes.cell(l1, L::Swatch.at()), &Cell::Paint(Paint::Series(1)));
         assert_eq!(model.lanes.cell(l1, L::Flag.at()).art().map(|a| a.handle.as_ref()), Some("flag-chain/1/KQA"));
-        assert!(matches!(model.lanes.cell(l8, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held slot 8")), "missing overlord stays NotRecorded with reason");
+        assert!(matches!(model.lanes.cell(l8, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held this")), "missing overlord stays NotRecorded with reason");
 
         let r12 = model.runs.row(&run_key("o:c:KQA:c:KQB", &format!("{}@1#1", pair(1, 2)))).expect("subject 2 run");
         let r19 = model.runs.row(&run_key("o:c:KQA:s:9", &format!("{}@4#4", pair(1, 9)))).expect("one-hour subject 9 run");
@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(r12.cells[R::Paint.at()], Cell::Paint(Paint::Series(2)));
         assert_eq!(pick(widget_models::timeline::SHAPES, &r12.cells[R::Shape.at()]), Some(Shape::Bar));
         assert_eq!(pick(widget_models::timeline::SHAPES, &r19.cells[R::Shape.at()]), Some(Shape::Event), "one-hour subject relation draws as an event");
-        assert!(matches!(&r19.cells[R::Label.at()], Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held slot 9")), "missing subject stays NotRecorded with reason");
+        assert!(matches!(&r19.cells[R::Label.at()], Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held this")), "missing subject stays NotRecorded with reason");
 
         let mut stepped = project(&options, &Slice { window: Arc::clone(&window), through: 4 }, &beside, 4).unwrap();
         step(&options, &Slice { window: Arc::clone(&window), through: 8 }, &beside, &mut stepped, &gains, 8).unwrap();

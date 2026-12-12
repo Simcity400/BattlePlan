@@ -22,6 +22,7 @@ dashboard-host.workspace = true
 dataset.workspace = true
 dev-dylib-runtime = { path = "../dev-dylib-runtime", optional = true }
 scene-marks.workspace = true
+viewer-chrome.workspace = true
 viewer-tooltip.workspace = true
 views.workspace = true
 widget-bars.workspace = true

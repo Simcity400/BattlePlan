@@ -14,6 +14,7 @@ import unittest
 from unittest import mock
 
 import boat as bt
+import boat_room as room
 import boat_xwin as xwin
 
 
@@ -32,6 +33,11 @@ class WindowsCommands(unittest.TestCase):
         self.assertEqual(bt.arguments(["test", "-p", "dataset", "--lib", "--", "banked::day", "--exact"], self.ROOT),
                          ("test", ["test", "-p", "dataset", "--lib", "--", "banked::day", "--exact"], None))
         self.assertIsNone(bt.arguments(["build", "--release", "-p", "app-shell"], self.ROOT)[2])
+        dev = ["build", "--profile", "dev-app", "-p", "app-dev", "--features", "link", "--bin", "battleplan-dev"]
+        self.assertEqual(bt.arguments(["build", "--offline", *dev[1:], "--out", "target/dev-app"], self.ROOT),
+                         ("build", dev, Path("target/dev-app")))
+        self.assertEqual(bt.arguments(["test", "--offline", "-p", "dataset", "--", "bank"], self.ROOT)[1],
+                         ["test", "-p", "dataset", "--", "bank"])
 
         for package in ("app-shell", "collector", "recorder"):
             with self.subTest(package=package):
@@ -59,9 +65,15 @@ class WindowsCommands(unittest.TestCase):
             pdb = release / "battleplan.pdb"
             pdb.touch()
             exe, dll = release / "battleplan.exe", release / "collector.dll"
-            event = {"reason": "compiler-artifact", "filenames": [exe, dll, release / "build/foreign/0123456789abcdef/out/foreign.dll",
-                                                                  release / "support.rlib", target.parent / "host.exe"]}
-            self.assertEqual(list(xwin.windows_outputs(event, target)), [exe, pdb, dll])
+            event = {"reason": "compiler-artifact", "target": {"kind": ["cdylib"]},
+                     "filenames": [exe, dll, release / "build/foreign/0123456789abcdef/out/foreign.dll",
+                                   release / "support.rlib", target.parent / "host.exe"]}
+            std = Path(temp) / "sysroot" / "std-0123456789abcdef.dll"
+            self.assertEqual(list(xwin.windows_outputs(event, target, [std])), [exe, pdb, dll])
+            dylib = release / "dev_dylib_base.dll"
+            event = {"reason": "compiler-artifact", "target": {"kind": ["dylib"]}, "filenames": [dylib, release / "dev_dylib_base.dll.lib"]}
+            self.assertEqual(list(xwin.windows_outputs(event, target, [std])), [std, dylib],
+                             "a Rust dylib links the standard library dynamically, so its DLL comes back with it")
 
     @mock.patch.dict(bt.os.environ, {}, clear=True)
     def test_delivered_windows_build_has_both_pinned_dlls_beside_the_executable(self):
@@ -144,6 +156,154 @@ class Pool(unittest.TestCase):
                 with lock:
                     self.assertEqual(vm, "spare")
                 self.assertEqual([call.args[0] for call in command.call_args_list], ["list", "extend"])
+
+    def test_a_stopped_sandbox_boat_will_not_resume_is_passed_over_for_the_next_one(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            group = bt.pool_name(state, bt.SNAPSHOT)
+            machines = [dict(id=key, name=group, state="stopped", type="default") for key in ("bloated", "sound")]
+            over = bt.Failure('Boat resume failed (1): {"code":"resume_failed","error":"This sandbox uses 77.2 GB of disk","event":"error","status":409}')
+            limits = (None, [dict(canStart=True, nextStartDollars=0, planIncluded=dict(vmHoursRemaining=1), starts={})])
+            with mock.patch.object(bt, "boat", side_effect=[(None, [{"sandboxes": machines}]), limits, over, limits, (None, [])]) as command:
+                vm, lock = bt.select_vm(state, "lane", "default", set())
+                with lock:
+                    self.assertEqual(vm, "sound")
+                self.assertEqual([call.args[0] for call in command.call_args_list], ["list", "limits", "resume", "limits", "resume"])
+            other = bt.Failure("Boat resume failed (1): the service is down")
+            with mock.patch.object(bt, "boat", side_effect=[(None, [{"sandboxes": machines}]), limits, other]):
+                with self.assertRaises(bt.Failure):
+                    bt.select_vm(state, "lane", "default", set())
+
+    def test_builds_queue_for_one_large_sandbox_and_take_another_only_when_it_cannot_serve_them(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            group = bt.pool_name(state, bt.SNAPSHOT)
+            (state / "lane.vm").write_text("first")
+            (state / "large.vm").write_text("second")
+            listing = (None, [{"sandboxes": [dict(id=key, name=group, state=value, type="large") for key, value in [
+                ("first", "ready"), ("second", "ready"), ("third", "stopped"),
+            ]]}])
+            with mock.patch.object(bt, "boat", side_effect=[listing, (None, [])]):
+                vm, lock = bt.select_vm(state, "lane", "large", set())
+                with lock:
+                    self.assertEqual(vm, "second")
+            with bt.hold_lock(state / "second.lock"), mock.patch.object(bt, "boat", return_value=listing) as command, \
+                    mock.patch.object(bt.time, "sleep", side_effect=[None, StopIteration]), mock.patch.object(bt, "say") as said:
+                with self.assertRaises(StopIteration):
+                    bt.select_vm(state, "other lane", "large", set())
+                self.assertEqual({call.args[0] for call in command.call_args_list}, {"list"})
+                said.assert_called_once_with("Waiting for large sandbox second: another build is using it")
+            with mock.patch.object(bt, "boat", side_effect=[listing, (None, [])]):
+                vm, lock = bt.select_vm(state, "lane", "large", {"second"})
+                with lock:
+                    self.assertEqual(vm, "first")
+            self.assertEqual((state / "large.vm").read_text(), "first")
+
+
+class Room(unittest.TestCase):
+    def test_the_shared_compile_cache_is_budgeted_from_the_machines_disk(self):
+        gib = room.GIB
+        self.assertEqual(room.cache_budget_gib(79 * gib), 63)
+        self.assertEqual(room.cache_budget_gib(147 * gib), 117)
+        self.assertEqual(room.cache_budget_gib(12 * gib), 10)
+
+    GIB = 2 ** 30
+
+    def machine(self, root, sizes, base):
+        ages = {"target/release-lto": 1, "target/debug": 2, "target-linux/release": 3, "target-linux/shader-compiler": 4,
+                "target/dev-app": 5, "target/release": 6}
+        for name, age in ages.items():
+            for path in ([root / name, root / "target" / room.WINDOWS / Path(name).name] if name.startswith("target/") else [root / name]):
+                path.mkdir(parents=True, exist_ok=True)
+                bt.os.utime(path, (1_700_000_000 + age, 1_700_000_000 + age))
+        (root / "target-test" / "debug").mkdir(parents=True)
+        (root / "target" / "CACHEDIR.TAG").write_text("tag")
+        freed, said = [], []
+
+        def remove(path):
+            freed.append(path.relative_to(root).as_posix())
+            bt.shutil.rmtree(path)
+
+        def free():
+            return (base + sum(sizes.get(name, 0) for name in freed)) * self.GIB
+
+        return freed, said, remove, free
+
+    def test_a_job_frees_stale_trees_then_the_oldest_other_profiles_then_its_whole_tree_before_it_refuses(self):
+        sizes = {"target-test": 5, "target/release-lto": 1, f"target/{room.WINDOWS}/release-lto": 1,
+                 "target/debug": 1, "target-linux/release": 4, f"target/{room.WINDOWS}/dev-app": 9, "target": 30}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            freed, said, remove, free = self.machine(root, sizes, 3)
+            self.assertEqual(room.job_tree("artifacts", ["build", "--profile", "dev-app", "-p", "app-dev"]), ("target", "dev-app"))
+            self.assertEqual(room.job_tree("build", ["build", "--release", "-p", "app-shell"]), ("target", "release"))
+            self.assertEqual(room.job_tree("test", ["test", "-p", "dataset", "--", "bank"]), ("target", "debug"))
+            self.assertEqual(room.job_tree("headless", ["--script", "a.json"]), ("target-linux", "release"))
+            self.assertTrue(room.make_room(root, 15 * self.GIB, "target", "release", free=free, remove=remove, say=said.append))
+            self.assertEqual(freed, ["target-test", "target/release-lto", f"target/{room.WINDOWS}/release-lto",
+                                     "target/debug", f"target/{room.WINDOWS}/debug", "target-linux/release"])
+            self.assertTrue((root / "target" / room.WINDOWS / "release").is_dir(), "the job's own profile stays warm")
+            self.assertTrue(said and all("GiB free" in line for line in said))
+            self.assertIn("target-test", said[0])
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            freed, said, remove, free = self.machine(root, sizes, 3)
+            self.assertFalse(room.make_room(root, 80 * self.GIB, "target", "release", free=free, remove=remove, say=said.append))
+            self.assertEqual(freed[-1], "target", "the job's whole tree goes last")
+            self.assertFalse((root / "target").exists())
+            self.assertIn("80", said[-1])
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            freed, said, remove, free = self.machine(root, sizes, 40)
+            self.assertTrue(room.make_room(root, 15 * self.GIB, "target", "release", free=free, remove=remove, say=said.append))
+            self.assertEqual((freed, said), ([], []), "a machine with room frees nothing")
+
+    def test_builds_take_a_large_machine_and_checks_and_tests_a_default_one(self):
+        sizes = []
+
+        def select(state, lane, size, passed):
+            sizes.append(size)
+            raise bt.Failure("no machine in this test")
+
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.dict(bt.os.environ, {"BOAT_STATE_DIR": folder}), \
+                mock.patch.multiple(bt, select_vm=mock.Mock(side_effect=select), source_manifest=mock.Mock(return_value={}),
+                                    protected_folders=mock.Mock(return_value=[])):
+            for argv, size in [
+                (["build", "--release", "-p", "app-shell", "--bin", "battleplan"], "large"),
+                (["build", "--profile", "dev-app", "-p", "app-dev", "--features", "link", "--bin", "battleplan-dev"], "large"),
+                (["clippy", "-p", "dataset"], "default"),
+                (["test", "-p", "dataset", "--", "bank"], "default"),
+            ]:
+                with self.subTest(argv=argv), self.assertRaises(bt.Failure):
+                    bt.run(argv)
+                self.assertEqual(sizes[-1], size)
+
+    def test_a_machine_without_room_is_passed_over_and_named_when_none_has_any(self):
+        import contextlib
+        import zlib
+        acquired = base64.b64encode(zlib.compress(b"{}")).decode()
+        chosen = []
+
+        def select(state, lane, size, passed):
+            chosen.append(set(passed))
+            return f"vm{len(passed)}", contextlib.nullcontext()
+
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.dict(bt.os.environ, {"BOAT_STATE_DIR": folder}), \
+                mock.patch.multiple(bt, select_vm=mock.Mock(side_effect=select), wait_ready=mock.DEFAULT,
+                                    install_runner=mock.DEFAULT, Lease=mock.DEFAULT, send_source=mock.DEFAULT,
+                                    source_manifest=mock.Mock(return_value={}), protected_folders=mock.Mock(return_value=[]),
+                                    quick=mock.Mock(return_value=(0, acquired)), say=mock.DEFAULT,
+                                    remote=mock.Mock(side_effect=[(room.NO_ROOM, "a"), (0, "b")])):
+            self.assertEqual(bt.run(["clippy", "-p", "dataset"]), 0)
+            self.assertEqual(chosen, [set(), {"vm0"}])
+            bt.remote.side_effect = [(room.NO_ROOM, job) for job in "cde"]
+            chosen.clear()
+            with self.assertRaisesRegex(bt.Failure, "room.*vm0.*vm1.*vm2"):
+                bt.run(["clippy", "-p", "dataset"])
 
 
 TLS = '{"error":"could not reach the Boat API at https://boat.dev: error sending request for url (https://boat.dev/api/boat/sandboxes): client error (Connect): tls handshake eof","event":"error"}'

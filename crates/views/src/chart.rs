@@ -61,7 +61,7 @@ pub const MONTH_CHART: [OptionSpec; 3] = [WINDOW, COLUMNS, MONTH_AXIS];
 
 pub fn months(options: &Options) -> Option<Months> {
     options.get(COLUMNS.name)?;
-    Some(Months { fold: options.choice(MONTH_AXIS.name) != TRUE_TIME, yearly: options.choice(COLUMNS.name) != BY_MONTH })
+    Some(Months { fold: options.choice(MONTH_AXIS.name) != TRUE_TIME, yearly: options.choice(COLUMNS.name) != BY_MONTH, quiet: None })
 }
 
 pub const LEGEND: OptionSpec = OptionSpec {

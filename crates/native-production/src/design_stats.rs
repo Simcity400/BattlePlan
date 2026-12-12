@@ -23,7 +23,7 @@ const COLUMNS: [ColumnSpec; 5] = [DESIGN, EQUIPMENT, STAT, KEYWORD, VALUE];
 
 pub static DESIGN_STATS: Descriptor = Descriptor {
     name: "production.design-stats",
-    version: 1,
+    version: 2,
     title: "Equipment design stats",
     shape: Shape::Table,
     key: "Creator country tag, holder slot, variant id and stat keyword (TAG#slot/variant/keyword); one row for every stat of every country-created equipment design at the hour",
@@ -31,7 +31,7 @@ pub static DESIGN_STATS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag, VariantDefinitions or CountryLinks is not complete. A design whose creator has no recorded link or held tag is left out and counted in the population refusal. A value is not recorded, with its reason, when the capture withheld its VariantStats lane, VariantStats is not complete at the hour, or the recording holds no stat cache for the design; stat names come from the recording's executable stat table, and every stat is refused by name while that table is withheld",
+    missing: "The hour is refused, naming the table, while who holds each tag, VariantDefinitions or CountryLinks is not complete. A design whose creator has no recorded link or held tag is left out and counted in the population refusal. A value is not recorded, with its reason, when the capture withheld its VariantStats lane, VariantStats is not complete at the hour, or the recording was made before every design's stat cache was recorded, which it says; stat names come from the recording's executable stat table, and every stat is refused by name while that table is withheld",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -73,10 +73,22 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(DesignStats::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
-const UNPLACED: &str = "Some equipment designs' stats could not be placed on a country because no tag holds their creator at this hour";
-const NO_CACHE: &str = "The recording holds no stat cache for this design";
-const WITHHELD: &str = "The capture withheld this design's value of the stat: it could not verify it against the game's own stat rebuild";
-const NO_STATS_ROW: &str = "The recording holds no VariantStats row for this design at this hour";
+const UNPLACED: &str = "Some equipment designs' stats could not be placed on a country at this hour";
+const NO_CACHE: &str = "This design's stats were not recorded";
+const EVERY_STAT: &str = "every stat of every design";
+const WITHHELD: &str = "This stat was not recorded because it could not be checked against the game's own figure";
+const NO_STATS_ROW: &str = "This design's stats were not recorded at this hour";
+const UNREADABLE: &str = "This design could not be read from the recording";
+
+struct Missing {
+    withheld: Value,
+    no_stats_row: Value,
+    no_cache: Value,
+    made_before: Value,
+    unreadable: Value,
+    no_design_state: Value,
+    too_large: Value,
+}
 
 struct StatName {
     label: TextValue,
@@ -95,7 +107,7 @@ fn stat_names(names: &Names, definitions: &Definitions) -> Vec<StatName> {
                 StatName { label, keyword: known_text(&stat.keyword) }
             }
             Ok(None) => {
-                let why = reason(&format!("The recording's executable stat table has no stat {index}"));
+                let why = reason("This stat is not one the recording names");
                 StatName { label: TextValue::NotRecorded(why.clone()), keyword: TextValue::NotRecorded(why) }
             }
             Err(why) => {
@@ -159,58 +171,43 @@ impl DesignStats {
         stats: &In<'_>,
         variant: u64,
         cache_stats: &[u32],
-        shared: (&Value, &Value, &Value, &Value, &Value),
+        missing: &Missing,
         out: &mut [Value; STAT_COUNT],
     ) {
-        let (withheld, no_stats_row, no_cache, no_design_state, too_large) = shared;
         let key = u128::from(variant);
-        let lanes = if stats.complete() { Ok(stats.find(key)) } else { Err(stats.refusal(TableId::VariantStats)) };
+        let lanes = if stats.complete() { Ok(stats.find(key)) } else { Err(stats.refusal()) };
         match lanes {
             Ok(Some(slot)) => {
                 for (lane, &stat) in VariantStatsRow::LANE_STATS.iter().enumerate() {
-                    out[stat as usize] = stats.number(self.lane_cols[lane], slot).map_or_else(|| withheld.clone(), |raw| fixed_with(raw, too_large));
+                    out[stat as usize] = stats.number(self.lane_cols[lane], slot).map_or_else(|| missing.withheld.clone(), |raw| fixed_with(raw, &missing.too_large));
                 }
             }
             Ok(None) => {
                 for &stat in &VariantStatsRow::LANE_STATS {
-                    out[stat as usize] = no_stats_row.clone();
+                    out[stat as usize] = missing.no_stats_row.clone();
                 }
             }
             Err(why) => {
-                let missing = Value::NotRecorded(reason(&why));
+                let refused = Value::NotRecorded(reason(&why));
                 for &stat in &VariantStatsRow::LANE_STATS {
-                    out[stat as usize] = missing.clone();
+                    out[stat as usize] = refused.clone();
                 }
             }
         }
         let design = extra.find(key).and_then(|slot| extra.opaque::<Recorded<VariantDesignState>>(self.design_col, slot));
-        match design {
-            Some(Ok(Recorded::Value(state))) if !state.stat_cache.is_empty() => {
-                for &stat in cache_stats {
-                    out[stat as usize] = no_cache.clone();
-                }
-                for entry in &state.stat_cache {
-                    let idx = entry.index as usize;
-                    if idx < STAT_COUNT && !VariantStatsRow::LANE_STATS.contains(&entry.index) {
-                        out[idx] = fixed_with(entry.value, too_large);
-                    }
-                }
-            }
-            Some(Ok(Recorded::Value(_))) => {
-                for &stat in cache_stats {
-                    out[stat as usize] = no_cache.clone();
-                }
-            }
-            Some(Err(why)) => {
-                let missing = Value::NotRecorded(reason(&format!("The design's recorded state could not be read: {why}")));
-                for &stat in cache_stats {
-                    out[stat as usize] = missing.clone();
-                }
-            }
-            Some(Ok(Recorded::NotRecorded)) | None => {
-                for &stat in cache_stats {
-                    out[stat as usize] = no_design_state.clone();
-                }
+        let (cache, uncached) = match &design {
+            Some(Ok(Recorded::Value(state))) if !state.stat_cache.is_empty() => (Some(&state.stat_cache), &missing.no_cache),
+            Some(Ok(Recorded::Value(_))) => (None, &missing.made_before),
+            Some(Err(_)) => (None, &missing.unreadable),
+            Some(Ok(Recorded::NotRecorded)) | None => (None, &missing.no_design_state),
+        };
+        for &stat in cache_stats {
+            out[stat as usize] = uncached.clone();
+        }
+        for entry in cache.into_iter().flatten() {
+            let idx = entry.index as usize;
+            if idx < STAT_COUNT && !VariantStatsRow::LANE_STATS.contains(&entry.index) {
+                out[idx] = fixed_with(entry.value, &missing.too_large);
             }
         }
     }
@@ -234,13 +231,16 @@ impl DesignStats {
             })
             .collect();
         let cache_stats: Vec<u32> = VariantStatsRow::cache_stats().collect();
-        let withheld = Value::NotRecorded(reason(WITHHELD));
-        let no_stats_row = Value::NotRecorded(reason(NO_STATS_ROW));
-        let no_cache = Value::NotRecorded(reason(NO_CACHE));
-        let no_design_state = Value::NotRecorded(reason(&format!("{NO_CACHE}: its design state was not recorded at this hour")));
-        let too_large = Value::NotRecorded(reason("The value is too large to show"));
+        let missing = Missing {
+            withheld: Value::NotRecorded(reason(WITHHELD)),
+            no_stats_row: Value::NotRecorded(reason(NO_STATS_ROW)),
+            no_cache: Value::NotRecorded(reason(NO_CACHE)),
+            made_before: Value::NotRecorded(reason(&widget_data::missing::made_before(EVERY_STAT))),
+            unreadable: Value::NotRecorded(reason(UNREADABLE)),
+            no_design_state: Value::NotRecorded(reason(&format!("{NO_CACHE}: its design state was not recorded at this hour"))),
+            too_large: Value::NotRecorded(reason("The value is too large to show")),
+        };
         let unlisted = Value::NotApplicable(reason(UNLISTED));
-        let shared = (&withheld, &no_stats_row, &no_cache, &no_design_state, &too_large);
         let mut equip_cache: HashMap<u32, Cell> = HashMap::new();
         let mut ordered: Vec<(u32, u64, u32)> = Vec::new();
         let mut unplaced: BTreeSet<u64> = BTreeSet::new();
@@ -273,7 +273,7 @@ impl DesignStats {
                 .or_insert_with(|| Cell::Text(equipment_type(&self.names, &lexical, self.literal_col, token_id)))
                 .clone();
             let prefix = format!("{}/{variant}/", country.key.as_str());
-            self.fill_values(&extra, &stats, variant, &cache_stats, shared, &mut vals);
+            self.fill_values(&extra, &stats, variant, &cache_stats, &missing, &mut vals);
             for (stat_idx, val) in vals.iter_mut().enumerate() {
                 let stat = stat_idx as u32;
                 let raw = std::mem::replace(val, Value::Zero);
@@ -288,7 +288,7 @@ impl DesignStats {
                     let cells = vec![design_name.clone(), equipment.clone(), label.clone(), keyword.clone(), Cell::Value(value)];
                     rows.push(((country_slot, variant, stat), RowKey::new(key_buf), cells));
                 } else {
-                    let why = reason(&format!("The recording's executable stat table has no stat {stat}"));
+                    let why = reason("This stat is not one the recording names");
                     let row_key = RowKey::new(format!("{prefix}{stat}"));
                     let cells = vec![design_name.clone(), equipment.clone(), Cell::Text(TextValue::NotRecorded(why.clone())), Cell::Text(TextValue::NotRecorded(why)), Cell::Value(value)];
                     rows.push(((country_slot, variant, stat), row_key, cells));
@@ -311,10 +311,10 @@ impl Fold for DesignStats {
             let why = why.to_owned();
             return self.refuse(&why);
         }
-        for (input, table) in [(DEFINITIONS, TableId::VariantDefinitions), (FIRST + 3, TableId::CountryLinks)] {
+        for input in [DEFINITIONS, FIRST + 3] {
             let read = at.input(input);
             if !read.complete() {
-                let why = read.refusal(table);
+                let why = read.refusal();
                 return self.refuse(&why);
             }
         }

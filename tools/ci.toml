@@ -22,7 +22,7 @@ implementation = ["tools/ci.py", "tools/ci.toml", ".github/workflows/ci.yml"]
 setup = ["python"]
 
 [group.windows]
-setup = ["python", "toolchain"]
+setup = ["python"]
 
 [group.rust]
 setup = ["rust"]
@@ -30,9 +30,17 @@ setup = ["rust"]
 [group.rust-linux]
 setup = ["rust", "apt"]
 
+[group.rust-linux-build]
+setup = ["rust", "apt-build"]
+
 [platform.linux]
 roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-harness", "app-shell", "app-state", "dataset-fixtures", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update"]
 cfg = ['target_family = "unix"', 'target_os = "linux"']
+
+[platform.windows]
+roots = ["*"]
+skip-portable-of = "linux"
+cfg = ['target_family = "windows"', 'target_os = "windows"']
 
 [[job]]
 name = "machine-paths"
@@ -107,7 +115,7 @@ name = "ui-copy"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["crates/app-ui/src/**", "crates/app-base/src/**", "crates/chrome-controls/src/**", "crates/viewer/src/app/hud.rs", "tools/check-ui-copy.py", "tools/check-label-case.py"]
+inputs = ["crates/app-ui/src/**", "crates/app-base/src/**", "crates/chrome-controls/src/**", "crates/viewer/src/app/hud.rs", "crates/dataset/src/**", "crates/views/src/**", "crates/widget-models/src/**", "crates/recorder-forms/src/**", "crates/native-*/src/**", "tools/check-ui-copy.py", "tools/check-label-case.py"]
 command = ["{python}", "tools/check-ui-copy.py"]
 
 [[job]]
@@ -115,7 +123,7 @@ name = "visual-drawing"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["crates/**/*.rs", "Cargo.toml", "tools/check-visual-drawing.py", "tools/check_support.py", "tools/dev_visual.py", "tools/visual-drawing-ratchet.json"]
+inputs = ["crates/**/*.rs", "Cargo.toml", "crates/*/Cargo.toml", "tools/check-visual-drawing.py", "tools/check_support.py", "tools/dev_visual.py"]
 command = ["{python}", "tools/check-visual-drawing.py"]
 
 [[job]]
@@ -123,7 +131,7 @@ name = "widget-literals"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["Cargo.toml", "crates/**/*.rs", "tools/dev_visual.py", "tools/check-widget-literals.py", "tools/check_support.py", "tools/widget-literals-ratchet.json", "tools/controls-ratchet.json"]
+inputs = ["Cargo.toml", "crates/**/*.rs", "tools/dev_visual.py", "tools/check-widget-literals.py", "tools/check_support.py"]
 command = ["{python}", "tools/check-widget-literals.py"]
 
 [[job]]
@@ -190,12 +198,13 @@ command = ["{python}", "tools/check-agent-schema.py", "--against", "{base}"]
 
 [[job]]
 name = "feature-unification"
-group = "windows"
+group = "rust"
 tier = "check"
 toolchain = "rust"
 inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "vendor/*/Cargo.toml", "tools/check-feature-unification.py"]
 ci-only = true
 command = ["{python}", "tools/check-feature-unification.py"]
+warm = ["cargo", "metadata", "--locked", "--format-version", "1"]
 
 [[job]]
 name = "nextest-config"
@@ -238,13 +247,14 @@ group = "rust"
 tier = "check"
 kind = "crates"
 toolchain = "rust"
+platform = "windows"
 base = true
 dependents = false
 shared = ["tools/check-clippy.py"]
 command = ["{python}", "tools/check-clippy.py", "--against", "{base}", "--", "cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
 ci-only = true
-shards = 1
-warm = ["cargo", "clippy", "--workspace", "--all-targets", "--keep-going", "--no-deps"]
+shards = 2
+warm = ["cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
 
 [[job]]
 name = "design-tests"
@@ -274,10 +284,11 @@ group = "rust"
 tier = "check"
 kind = "crates"
 toolchain = "rust"
+platform = "windows"
 command = ["cargo", "nextest", "run", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
 report = "target/nextest/hosted/junit.xml"
-shards = 8
-warm = ["cargo", "test", "--workspace", "--no-run", "--no-fail-fast"]
+shards = 6
+warm = ["cargo", "test", "--no-run", "--no-fail-fast", "{packages}"]
 widen = [".config/nextest.toml"]
 
 [[job]]
@@ -289,13 +300,13 @@ toolchain = "rust"
 platform = "linux"
 command = ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24 -nolisten tcp -dpi 96 -noreset", "cargo", "nextest", "run", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
 report = "target/nextest/hosted/junit.xml"
-shards = 2
+shards = 6
 warm = ["cargo", "test", "--no-run", "--no-fail-fast", "{packages}"]
 widen = [".config/nextest.toml", "tools/linux-setup.sh"]
 
 [[job]]
 name = "rust-linux-clippy"
-group = "rust-linux"
+group = "rust-linux-build"
 tier = "check"
 kind = "crates"
 toolchain = "rust"
@@ -305,6 +316,6 @@ dependents = false
 shared = ["tools/check-clippy.py"]
 command = ["{python}", "tools/check-clippy.py", "--against", "{base}", "--", "cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
 ci-only = true
-shards = 1
+shards = 2
 warm = ["cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
 widen = ["tools/linux-setup.sh"]

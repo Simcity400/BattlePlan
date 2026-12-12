@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::Arc;
 
 use crate::date::{format_date_time, format_hour_span};
 use crate::missing::RECORDING_GAP;
@@ -9,11 +10,25 @@ pub const LOADING_LABEL_DELAY_MS: u64 = 2000;
 pub const OUTSIDE_MESSAGE: &str = "Outside Recording";
 pub const NOTHING_SHOWN: &str = "No Data At This Date";
 pub const HISTORY_NOT_RECORDED: &str = "History Not Recorded";
-pub const STATE_NOT_RECORDED: &str = "Not Recorded";
+pub const STATE_NOT_RECORDED: &str = scene_marks::NOT_RECORDED;
+pub const ANALYTICS_NOT_UP_TO_DATE: &str = "Analytics Not Up To Date";
+pub const UPDATING_ANALYTICS: &str = "Updating Analytics";
 pub const NO_GROUP_MEMBERS: &str = "No Group Members";
 pub const NO_GROUP_MEMBERS_YET: &str = "No Group Members Yet";
 pub const NOTHING_RANKED: &str = "No Country Above Zero";
+pub const NOTHING_SEEN: &str = "Nothing Seen";
 pub const ABSENT_MESSAGE: &str = "This country does not exist at this date.";
+
+pub fn nothing<'a, T: crate::value::Scalar + 'a>(own: &str, shown: impl IntoIterator<Item = &'a crate::Value<T>>) -> Empty {
+    let open = shown.into_iter().find_map(|v| match v {
+        crate::Value::Partial { reason, .. } => Some(reason),
+        _ => None,
+    });
+    match open {
+        Some(why) => Empty::because(NOTHING_SEEN, why.as_str()),
+        None => Empty::new(own),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Span {
@@ -85,15 +100,206 @@ pub enum EmptyReason {
     },
     Nothing {
         message: Option<String>,
-        partial: bool,
+        why: Option<String>,
     },
     NoMembers(NoMembers),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Pick {
+    pub option: Arc<str>,
+    pub set: Set,
+    pub label: Arc<str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Set {
+    Choice(Arc<str>),
+    Toggle(bool),
+    Every,
+}
+
+impl Pick {
+    pub fn new(option: &str, choice: &str, label: &str) -> Pick {
+        Pick { option: Arc::from(option), set: Set::Choice(Arc::from(choice)), label: Arc::from(label) }
+    }
+
+    pub fn toggle(option: &str, on: bool, label: &str) -> Pick {
+        Pick { option: Arc::from(option), set: Set::Toggle(on), label: Arc::from(label) }
+    }
+
+    pub fn every(option: &str, label: &str) -> Pick {
+        Pick { option: Arc::from(option), set: Set::Every, label: Arc::from(label) }
+    }
+
+    fn encode(&self, w: &mut crate::model::Writer) {
+        w.str(&self.option);
+        match &self.set {
+            Set::Choice(choice) => {
+                w.u8(0);
+                w.str(choice);
+            }
+            Set::Toggle(on) => {
+                w.u8(1);
+                w.bool(*on);
+            }
+            Set::Every => w.u8(2),
+        }
+        w.str(&self.label);
+    }
+
+    fn decode(r: &mut crate::model::Reader<'_>) -> Result<Pick, crate::model::CodecError> {
+        let option = r.str()?;
+        let set = match r.u8()? {
+            0 => Set::Choice(r.str()?),
+            1 => Set::Toggle(r.bool()?),
+            2 => Set::Every,
+            tag => return Err(crate::model::CodecError::BadTag(tag)),
+        };
+        Ok(Pick { option, set, label: r.str()? })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Block {
+    Choose,
+    Gone,
+    NoMatch,
+    NotHere,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Ask {
+    pub title: Option<Arc<str>>,
+    pub why: Option<Arc<str>>,
+    pub control: Option<Action>,
+}
+
+impl Ask {
+    pub fn titled(title: &str) -> Ask {
+        Ask { title: Some(Arc::from(title)), why: None, control: None }
+    }
+
+    pub fn control(control: Action) -> Ask {
+        Ask { title: None, why: None, control: Some(control) }
+    }
+
+    pub fn because(self, why: &str) -> Ask {
+        Ask { why: Some(Arc::from(why)), ..self }
+    }
+
+    pub fn offering(self, control: Action) -> Ask {
+        Ask { control: Some(control), ..self }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Blocked {
+    NotRecorded(String),
+    Choose(Ask),
+    Gone(Ask),
+    NoMatch(Ask),
+    NotHere(Ask),
+}
+
+impl Blocked {
+    pub fn not_recorded(reason: impl Into<String>) -> Blocked {
+        Blocked::NotRecorded(reason.into())
+    }
+
+    pub fn ask(&self) -> Option<(Block, &Ask)> {
+        match self {
+            Blocked::NotRecorded(_) => None,
+            Blocked::Choose(ask) => Some((Block::Choose, ask)),
+            Blocked::Gone(ask) => Some((Block::Gone, ask)),
+            Blocked::NoMatch(ask) => Some((Block::NoMatch, ask)),
+            Blocked::NotHere(ask) => Some((Block::NotHere, ask)),
+        }
+    }
+
+    pub fn recorded_reason(&self) -> Option<&str> {
+        match self {
+            Blocked::NotRecorded(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
+    pub fn body(self) -> Body {
+        match self {
+            Blocked::NotRecorded(reason) => Body::NotRecorded { reason: Some(reason), span: None },
+            Blocked::Choose(ask) => Body::Blocked { block: Block::Choose, ask },
+            Blocked::Gone(ask) => Body::Blocked { block: Block::Gone, ask },
+            Blocked::NoMatch(ask) => Body::Blocked { block: Block::NoMatch, ask },
+            Blocked::NotHere(ask) => Body::Blocked { block: Block::NotHere, ask },
+        }
+    }
+}
+
+impl fmt::Display for Blocked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.ask() {
+            None => f.write_str(self.recorded_reason().unwrap_or_default()),
+            Some((_, ask)) => {
+                let said: Vec<&str> = [ask.title.as_deref(), ask.why.as_deref(), ask.control.as_ref().map(Action::label)].into_iter().flatten().collect();
+                f.write_str(&said.join(" · "))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Empty {
+    pub label: Arc<str>,
+    pub why: Option<Arc<str>>,
+    pub pick: Option<Pick>,
+}
+
+impl Empty {
+    pub fn new(label: &str) -> Empty {
+        Empty { label: Arc::from(label), why: None, pick: None }
+    }
+
+    pub fn because(label: &str, why: &str) -> Empty {
+        Empty { label: Arc::from(label), why: Some(Arc::from(why)), pick: None }
+    }
+
+    pub fn offering(self, pick: Option<Pick>) -> Empty {
+        Empty { pick, ..self }
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn why(&self) -> Option<&str> {
+        self.why.as_deref()
+    }
+
+    pub fn pick(&self) -> Option<&Pick> {
+        self.pick.as_ref()
+    }
+
+    pub fn encode(&self, w: &mut crate::model::Writer) {
+        w.str(&self.label);
+        w.opt(&self.why, |w, why| w.str(why));
+        w.opt(&self.pick, |w, pick| pick.encode(w));
+    }
+
+    pub fn decode(r: &mut crate::model::Reader<'_>) -> Result<Empty, crate::model::CodecError> {
+        Ok(Empty { label: r.str()?, why: r.opt(crate::model::Reader::str)?, pick: r.opt(Pick::decode)? })
+    }
+}
+
+impl From<&str> for Empty {
+    fn from(label: &str) -> Empty {
+        Empty::new(label)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Choice {
     Country { prompt: Option<String> },
-    Row { prompt: String, action: &'static str },
+    Row { prompt: Option<String>, action: &'static str },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -128,6 +334,14 @@ pub enum Body {
     NotShown {
         detail: String,
     },
+    NotUpToDate {
+        reason: String,
+    },
+    UpdatingAnalytics {
+        progress: Option<String>,
+        reason: String,
+        quiet: bool,
+    },
     Refused {
         refusal: Refusal,
     },
@@ -140,6 +354,10 @@ pub enum Body {
     },
     Choose {
         choice: Choice,
+    },
+    Blocked {
+        block: Block,
+        ask: Ask,
     },
     Picture,
     Held {
@@ -368,10 +586,15 @@ kinds!(BodyKind {
     NotRecorded => "not-recorded",
     NotApplicable => "not-applicable",
     Unavailable => "unavailable",
+    NotUpToDate => "not-up-to-date",
+    UpdatingAnalytics => "updating-analytics",
     Refused => "refused",
     FailedRetry => "failed-retry",
     Empty => "empty",
     Choose => "choose",
+    Gone => "gone",
+    NoMatch => "no-match",
+    NotHere => "not-here",
     Picture => "picture",
     Held => "held",
 });
@@ -390,10 +613,15 @@ impl Body {
             Body::NotRecorded { .. } => BodyKind::NotRecorded,
             Body::NotApplicable { .. } => BodyKind::NotApplicable,
             Body::Unavailable { .. } | Body::NotOverTime { .. } | Body::NotShown { .. } => BodyKind::Unavailable,
+            Body::NotUpToDate { .. } => BodyKind::NotUpToDate,
+            Body::UpdatingAnalytics { .. } => BodyKind::UpdatingAnalytics,
             Body::Refused { .. } => BodyKind::Refused,
             Body::Failed { .. } => BodyKind::FailedRetry,
             Body::Empty { .. } => BodyKind::Empty,
-            Body::Choose { .. } => BodyKind::Choose,
+            Body::Choose { .. } | Body::Blocked { block: Block::Choose, .. } => BodyKind::Choose,
+            Body::Blocked { block: Block::Gone, .. } => BodyKind::Gone,
+            Body::Blocked { block: Block::NoMatch, .. } => BodyKind::NoMatch,
+            Body::Blocked { block: Block::NotHere, .. } => BodyKind::NotHere,
             Body::Picture => BodyKind::Picture,
             Body::Held { .. } => BodyKind::Held,
         }
@@ -401,6 +629,17 @@ impl Body {
 
     pub fn shows_picture(&self) -> bool {
         matches!(self, Body::Picture | Body::Waiting | Body::Held { .. })
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Body::NotApplicable { reason } | Body::NotUpToDate { reason } | Body::UpdatingAnalytics { reason, .. } => Some(reason),
+            Body::Unavailable { message } => Some(message),
+            Body::NotOverTime { detail } | Body::NotShown { detail } => Some(detail),
+            Body::NotRecorded { reason, .. } => reason.as_deref(),
+            Body::Blocked { ask, .. } => ask.why.as_deref(),
+            _ => None,
+        }
     }
 
     pub fn retry(&self) -> Option<Retry> {
@@ -470,7 +709,7 @@ impl DecisionInput {
                 ReplyKind::Empty => Reply::Empty {
                     reason: EmptyReason::Nothing {
                         message: None,
-                        partial: false,
+                        why: None,
                     },
                 },
                 ReplyKind::NotRecorded => Reply::NotRecorded {
@@ -621,10 +860,12 @@ pub enum Action {
     ChooseCountry,
     ChooseCountries,
     Choose(&'static str),
+    Pick(Pick),
+    Back(Arc<str>),
 }
 
 impl Action {
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> &str {
         match self {
             Action::ChangeTime => "Change Time",
             Action::Details { .. } => "Details",
@@ -632,6 +873,8 @@ impl Action {
             Action::ChooseCountry => "Choose Country",
             Action::ChooseCountries => "Choose Countries",
             Action::Choose(label) => label,
+            Action::Pick(pick) => &pick.label,
+            Action::Back(label) => label,
         }
     }
 
@@ -644,6 +887,7 @@ impl Action {
 pub struct StateText {
     pub title: Option<String>,
     pub detail: Option<String>,
+    pub why: Option<String>,
     pub actions: Vec<Action>,
     pub alert: bool,
 }
@@ -654,10 +898,7 @@ impl StateText {
             return None;
         }
         let title = self.title.as_deref()?;
-        Some(match &self.detail {
-            Some(detail) => format!("{title} {detail}"),
-            None => title.to_owned(),
-        })
+        Some([Some(title), self.detail.as_deref(), self.why.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" "))
     }
 }
 
@@ -684,11 +925,13 @@ fn time_actions(subject: &Subject) -> Vec<Action> {
 }
 
 fn data_missing(subject: &Subject, reason: Option<&str>, cause: Option<&Cause>) -> StateText {
-    if let Some(reason) = reason.map(str::trim).filter(|r| !r.is_empty()) {
+    let reason = reason.map(str::trim).filter(|r| !r.is_empty());
+    if let Some(reason) = reason {
         crate::missing::met_as(&subject.subject, reason, cause, None);
     }
     StateText {
         title: Some(STATE_NOT_RECORDED.to_owned()),
+        why: reason.map(str::to_owned),
         actions: time_actions(subject),
         ..StateText::default()
     }
@@ -727,6 +970,7 @@ fn failed_text(failure: &Failure, retry: Retry, subject: &Subject) -> StateText 
     StateText {
         title: Some(title),
         detail,
+        why: None,
         actions,
         alert: true,
     }
@@ -735,12 +979,16 @@ fn failed_text(failure: &Failure, retry: Retry, subject: &Subject) -> StateText 
 impl Body {
     pub fn text(&self, subject: &Subject) -> StateText {
         match self {
+            Body::Loading { label_shown: true, .. } => StateText {
+                title: subject.loading_label.clone(),
+                ..StateText::default()
+            },
             Body::Loading { .. } | Body::Waiting | Body::Picture | Body::Held { .. } => StateText::default(),
             Body::OutsideRecording { covers } => StateText {
                 title: Some(OUTSIDE_MESSAGE.to_owned()),
                 detail: covers.map(|span| format!("{} \u{2013} {}", format_date_time(span.first), format_date_time(span.last))),
                 actions: time_actions(subject),
-                alert: false,
+                ..StateText::default()
             },
             Body::NotRecorded { reason, span } => not_recorded_text(reason, span, subject),
             Body::NotApplicable { .. } => StateText {
@@ -761,6 +1009,18 @@ impl Body {
                 actions: vec![Action::Details { technical: detail.clone() }],
                 ..StateText::default()
             },
+            Body::NotUpToDate { reason } => StateText {
+                title: Some(ANALYTICS_NOT_UP_TO_DATE.to_owned()),
+                why: Some(reason.clone()),
+                ..StateText::default()
+            },
+            Body::UpdatingAnalytics { quiet: true, .. } => StateText::default(),
+            Body::UpdatingAnalytics { progress, reason, quiet: false } => StateText {
+                title: Some(UPDATING_ANALYTICS.to_owned()),
+                detail: progress.clone(),
+                why: Some(reason.clone()),
+                ..StateText::default()
+            },
             Body::Refused { refusal } => data_missing(subject, Some(refusal.reason.as_str()), refusal.cause.as_ref()),
             Body::Failed { failure, retry } => failed_text(failure, *retry, subject),
             Body::Empty { reason } => match reason {
@@ -768,12 +1028,13 @@ impl Body {
                     title: Some(message.clone()),
                     ..StateText::default()
                 },
-                EmptyReason::Nothing { message, .. } => StateText {
+                EmptyReason::Nothing { message, why } => StateText {
                     title: Some(
                         message
                             .clone()
                             .unwrap_or_else(|| format!("No {} Yet", titled(&subject.things))),
                     ),
+                    why: why.clone(),
                     ..StateText::default()
                 },
                 EmptyReason::NoMembers(scope) => StateText {
@@ -788,10 +1049,16 @@ impl Body {
                     ..StateText::default()
                 },
                 Choice::Row { prompt, action } => StateText {
-                    title: Some(prompt.clone()),
+                    title: prompt.clone(),
                     actions: vec![Action::Choose(action)],
                     ..StateText::default()
                 },
+            },
+            Body::Blocked { ask, .. } => StateText {
+                title: ask.title.as_deref().map(str::to_owned),
+                why: ask.why.as_deref().map(str::to_owned),
+                actions: ask.control.clone().into_iter().collect(),
+                ..StateText::default()
             },
         }
     }

@@ -46,7 +46,7 @@ pub fn army_name_of(division: u64, raw_name: Option<io::Result<Option<Vec<u8>>>>
     ArmyName::Resolved(match raw_name {
         Some(Ok(Some(bytes))) => decode_non_empty(&bytes, "Division cached name"),
         Some(Ok(None)) => Err(format!("Name of division status unavailable for division {division}: guarded read or name arena refusal")),
-        Some(Err(err)) => Err(format!("Division name failed to decode: {err}")),
+        Some(Err(_)) => Err("This division's name could not be read from the recording".to_owned()),
         None => match raw_naming {
             Some(Ok(Some(naming))) => {
                 if !naming.custom.is_empty() && (naming.programmatic == 0 || naming.group.is_empty()) {
@@ -58,7 +58,7 @@ pub fn army_name_of(division: u64, raw_name: Option<io::Result<Option<Vec<u8>>>>
                 return ArmyName::Group { group: naming.group, order: naming.order, ordered: naming.ordered != 0 };
             }
             Some(Ok(None)) => Err(format!("Naming of division status unavailable for division {division}: guarded read or arena shortage")),
-            Some(Err(err)) => Err(format!("Division naming operands failed to decode: {err}")),
+            Some(Err(_)) => Err("This division's name could not be read from the recording".to_owned()),
             None => Err("Division name and naming operands were not recorded".to_owned()),
         },
     })

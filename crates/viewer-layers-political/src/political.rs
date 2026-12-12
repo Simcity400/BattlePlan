@@ -62,7 +62,7 @@ impl Content {
         let mut bucket_start = [0; BUCKETS.len() + 1];
         for (at, class) in BUCKETS.iter().enumerate() {
             bucket_start[at] = edges.len();
-            let chunks = meshes.meshes.get(class.bucket()).map_or(0, |mesh| mesh.chunks.len());
+            let chunks = meshes.meshes.get(class.bucket()).map_or(0, |mesh| mesh.chunk_count());
             if let Some(mesh) = meshes.meshes.get(class.bucket()) {
                 if at == 0 {
                     for draw in &mesh.draws {
@@ -1235,10 +1235,6 @@ impl Political {
 
     pub fn content_bytes(&self) -> usize {
         self.content.bytes()
-    }
-
-    pub fn snapshot_for_scene(&self) -> (Arc<Regions>, Option<(ClassPlan, ZonePlan)>) {
-        (Arc::new(self.regions()), self.classes.clone().zip(self.zone_plan.clone()))
     }
 }
 

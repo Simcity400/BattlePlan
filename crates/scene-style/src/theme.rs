@@ -129,6 +129,8 @@ pub enum ThemeError {
     MarkBelowGate { slot: usize, ratio: f32, min: f32 },
     MarkRoleBelowGate { name: &'static str, ratio: f32, min: f32 },
     FillBelowGate { ratio: f32, min: f32 },
+    FillInkTranslucent { alpha: f32 },
+    FillInksBelowGate { ratio: f32, min: f32 },
     PendingBelowRecord { name: &'static str, ratio: f32, at: f32, min: f32 },
     CanvasTranslucent { alpha: f32 },
     AlphaOutOfRange { colour: String, alpha: f32 },
@@ -167,6 +169,12 @@ impl fmt::Display for ThemeError {
             }
             Self::FillBelowGate { ratio, min } => {
                 write!(f, "the fill is {ratio:.2}:1 at its worst on glass, below {min}:1 for a mark")
+            }
+            Self::FillInkTranslucent { alpha } => {
+                write!(f, "a label ink on a data fill has alpha {alpha}; both are opaque, so the better of them is known on every fill")
+            }
+            Self::FillInksBelowGate { ratio, min } => {
+                write!(f, "on the fill where the two label inks read alike, the better is {ratio:.2}:1, below {min}:1 for text")
             }
             Self::CanvasTranslucent { alpha } => {
                 write!(f, "the backdrop canvas has alpha {alpha}; the panel is measured over an opaque canvas")
@@ -665,7 +673,17 @@ pub(crate) fn solve_lightness(start: Srgb8, alpha: f32, against: Against, ratio:
     solve_by(start, |c: Srgb8| against.worst(Colour::new(c, alpha)), ratio, lighter)
 }
 
+pub(crate) const MARK_STEPS: u32 = 12;
+
+pub(crate) fn solve_mark(start: Srgb8, against: Against, ratio: f64, lighter: bool) -> Option<Srgb8> {
+    solve_in(start, |c: Srgb8| against.worst(Colour::opaque(c)), ratio, lighter, MARK_STEPS)
+}
+
 fn solve_by(start: Srgb8, worst: impl Fn(Srgb8) -> f64, ratio: f64, lighter: bool) -> Option<Srgb8> {
+    solve_in(start, worst, ratio, lighter, 48)
+}
+
+fn solve_in(start: Srgb8, worst: impl Fn(Srgb8) -> f64, ratio: f64, lighter: bool, steps: u32) -> Option<Srgb8> {
     if worst(start) >= ratio {
         return Some(start);
     }
@@ -676,7 +694,7 @@ fn solve_by(start: Srgb8, worst: impl Fn(Srgb8) -> f64, ratio: f64, lighter: boo
         if worst(at(pass)) < ratio {
             return None;
         }
-        for _ in 0..48 {
+        for _ in 0..steps {
             let mid = (fail + pass) / 2.0;
             if worst(at(mid)) >= ratio {
                 pass = mid;

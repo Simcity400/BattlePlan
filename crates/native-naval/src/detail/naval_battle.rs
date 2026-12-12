@@ -47,7 +47,7 @@ const NO_PROVINCE_OR_ROSTER: &str = "Fleet identities not recorded";
 
 pub static BATTLE_DETAILS: Descriptor = Descriptor {
     name: "naval.battle-details",
-    version: 1,
+    version: 4,
     title: "Naval battle details",
     shape: Shape::Log,
     key: "One occurrence per live naval combat incarnation or standalone naval result per stretch, with dated course, country, fleet-roster and named-ship children",
@@ -61,7 +61,7 @@ pub static BATTLE_DETAILS: Descriptor = Descriptor {
         ColumnSpec::new("province", CellKind::Value, "Recorded sea province id when known"),
         ColumnSpec::new("port_strike", CellKind::Value, "1 when flagged as a port strike, 0 otherwise"),
         ColumnSpec::new("place", CellKind::Text, "Recorded sea zone name (with port-strike prefix when flagged) or partial fallback"),
-        ColumnSpec::new("status", CellKind::Text, "Battle status: Ongoing, Attacker won, Defender won, or Ended"),
+        ColumnSpec::new("status", CellKind::Text, "Battle status: Ongoing, Attacker Won, Defender Won, or Ended"),
         ColumnSpec::new("attackers", CellKind::Text, "Encoded attacker canonical country slots and missing reason"),
         ColumnSpec::new("defenders", CellKind::Text, "Encoded defender canonical country slots and missing reason"),
         ColumnSpec::new("ship_read", CellKind::Value, "First hour at or after battle start where SunkShips was complete; set once, empty until then"),
@@ -907,15 +907,15 @@ impl NavalBattleDetailsFold {
 
     fn resolve_slot(&self, links: &In<'_>, raw: u32) -> Result<u32, String> {
         if !links.complete() {
-            return Err(links.refusal(TableId::CountryLinks));
+            return Err(links.refusal());
         }
         let Some(row_slot) = links.find(u128::from(raw)) else {
-            return Err("A recorded owner has no country link".to_owned());
+            return Err("This owner's country is not known".to_owned());
         };
         links
             .number(self.fields.link_slot, row_slot)
             .and_then(|v| u32::try_from(v).ok())
-            .ok_or_else(|| "A recorded owner has no canonical slot".to_owned())
+            .ok_or_else(|| "This owner's country is not known".to_owned())
     }
 
     fn lookup_ic(&self, combat_ships: &In<'_>, variant_stats: &In<'_>, member_key: u128) -> Option<i64> {
@@ -1031,6 +1031,10 @@ impl NavalBattleDetailsFold {
 }
 
 impl Stream for NavalBattleDetailsFold {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }
@@ -1045,9 +1049,9 @@ impl Stream for NavalBattleDetailsFold {
         let results_in = at.input(RESULTS_AT);
         if !battles_in.complete() || !results_in.complete() {
             let why = if !battles_in.complete() {
-                format!("Naval battles are not known at this hour: {}", battles_in.refusal(TableId::NavalBattles))
+                battles_in.refused("Naval battles are")
             } else {
-                format!("Naval results are not known at this hour: {}", results_in.refusal(TableId::NavalResults))
+                results_in.refused("Naval results are")
             };
             self.out.dark(Dark::Blind(Arc::from(why)));
             return;
@@ -1204,7 +1208,7 @@ impl Stream for NavalBattleDetailsFold {
                 }
                 (ships, convoys, countries, missing, sunk_costs)
             } else {
-                let why = participants_in.refusal(TableId::NavalCombatParticipants);
+                let why = participants_in.refusal();
                 ([None, None], [None, None], [Vec::new(), Vec::new()], [Some(why.clone()), Some(why)], Vec::new())
             };
 
@@ -1420,7 +1424,7 @@ impl Stream for NavalBattleDetailsFold {
                 }
                 (countries, missing)
             } else {
-                let why = res_countries_in.refusal(TableId::NavalResultCountries);
+                let why = res_countries_in.refusal();
                 ([Vec::new(), Vec::new()], [Some(why.clone()), Some(why)])
             };
 

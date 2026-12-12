@@ -6,7 +6,7 @@ use views::common::{COUNTRIES, FOLLOW};
 use views::matrix::{MatrixLook, ORDER, Ranking, Status, matrix};
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_data::format::{FormatOptions, format_value};
+use widget_data::format::{Shared, format_shared, shared_form};
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 use widget_models::heat::{Category, MatrixModel, Ramp, Scale};
@@ -20,9 +20,10 @@ use crate::decryption::{
 pub const STARTED: &str = "Started";
 pub const BROKEN: &str = "Broken";
 
-pub const UNHELD: &str = "No country holds this tag at this hour.";
-const NO_SLOT: &str = "The cipher's country slot was not recorded";
+pub const UNHELD: &str = "This country was not held at this hour.";
+const NO_SLOT: &str = "This cipher's country was not recorded";
 
+const NO_CIPHER_WORK: &str = "No Cipher Work";
 const READS: &[Read] = &[Read { dataset: &DECRYPTION, params: &[] }, LABELS];
 pub const ROLE: OptionSpec = OptionSpec {
     name: "role",
@@ -105,7 +106,7 @@ fn dated(state: &State) -> State {
     State { table, missing: state.missing.clone(), population: state.population.clone() }
 }
 
-pub fn project_matrix(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
+pub fn project_matrix(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, views::Blocked> {
     matrix(&MATRIX_LOOK, Ranking::Traffic, options, &dated(state), beside, hour)
 }
 
@@ -123,7 +124,7 @@ fn who_of(slot: u32, labels: &Labels) -> Who {
     who
 }
 
-fn note_of(status: &TextValue, amount: &Value, threshold: &Value, bonus_days: &Value) -> Option<TextValue> {
+fn note_of(status: &TextValue, amount: &Value, threshold: &Value, bonus_days: &Value, form: &Shared) -> Option<TextValue> {
     if status.text().map(|t| t.as_str()) == Some(STATUS_BROKEN)
         && let Some(days) = bonus_days.measured()
     {
@@ -133,14 +134,19 @@ fn note_of(status: &TextValue, amount: &Value, threshold: &Value, bonus_days: &V
             return Some(TextValue::Known(text));
         }
     }
-    let fmt = Format::Number(NumberFormat::new(2));
-    let opts = FormatOptions::default();
-    if amount.measured().is_some() && threshold.measured().is_some() {
-        let a = format_value(amount, &fmt, &opts).ok()?.drawn;
-        let t = format_value(threshold, &fmt, &opts).ok()?.drawn;
-        return Text::new(format!("{a} / {t}")).ok().map(TextValue::Known);
-    }
-    threshold.reason().cloned().map(TextValue::NotRecorded)
+    amounts(amount, threshold, form).or_else(|| threshold.reason().cloned().map(TextValue::NotRecorded))
+}
+
+fn amounts_format() -> Format {
+    Format::Number(NumberFormat::new(2))
+}
+
+fn amounts(amount: &Value, threshold: &Value, form: &Shared) -> Option<TextValue> {
+    let (a, t) = (amount.measured()?, threshold.measured()?);
+    let fmt = amounts_format();
+    let a = format_shared(a, &fmt, form).ok()?;
+    let t = format_shared(t, &fmt, form).ok()?;
+    Text::new(format!("{a} / {t}")).ok().map(TextValue::Known)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,6 +166,7 @@ struct Row {
     status: TextValue,
     progress: Value,
     note: Option<TextValue>,
+    short: Option<TextValue>,
     pct: Option<Fixed>,
     owner_sort: String,
     target_sort: String,
@@ -171,25 +178,27 @@ fn sort_key(who: &Who, fallback: &str) -> String {
     who.name.text().map(|t| t.as_str().to_owned()).unwrap_or_else(|| fallback.to_owned())
 }
 
-pub fn project_ciphers(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, String> {
+pub fn project_ciphers(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("intelligence.decryption is missing column {name}"));
-    let from_col = col(COL_FROM)?;
-    let to_col = col(COL_TO)?;
-    let progress_col = col(COL_PROGRESS)?;
-    let status_col = col(COL_STATUS)?;
-    let amount_col = col(COL_AMOUNT)?;
-    let threshold_col = col(COL_THRESHOLD)?;
-    let bonus_col = col(COL_BONUS_DAYS)?;
-    let started_col = col(COL_STARTED)?;
-    let broken_col = col(COL_BROKEN_AT)?;
+    let from_col = col(COL_FROM).map_err(views::not_recorded)?;
+    let to_col = col(COL_TO).map_err(views::not_recorded)?;
+    let progress_col = col(COL_PROGRESS).map_err(views::not_recorded)?;
+    let status_col = col(COL_STATUS).map_err(views::not_recorded)?;
+    let amount_col = col(COL_AMOUNT).map_err(views::not_recorded)?;
+    let threshold_col = col(COL_THRESHOLD).map_err(views::not_recorded)?;
+    let bonus_col = col(COL_BONUS_DAYS).map_err(views::not_recorded)?;
+    let started_col = col(COL_STARTED).map_err(views::not_recorded)?;
+    let broken_col = col(COL_BROKEN_AT).map_err(views::not_recorded)?;
 
     let labels = Labels::of(beside);
     let chosen = options.countries(COUNTRIES.name);
     let filter_slots: BTreeSet<u32> = chosen.iter().flat_map(|tag| labels.slots(tag)).filter_map(|slot| u32::try_from(slot).ok()).collect();
 
+    let figures: Vec<Fixed> = (0..state.table.rows().len()).flat_map(|at| [amount_col, threshold_col].map(|c| state.table.cell(at, c).value().and_then(Value::measured))).flatten().collect();
+    let (whole, compact) = (shared_form(figures.iter().copied(), &amounts_format(), false), shared_form(figures, &amounts_format(), true));
     let mut rows: Vec<Row> = Vec::new();
     for (at, row) in state.table.rows().iter().enumerate() {
         if matches!(state.table.cell(at, to_col), Cell::Empty) {
@@ -217,17 +226,25 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
             _ => Bucket::BreakUnknown,
         };
         let pct = progress.measured();
-        let note = note_of(&status, &amount, &threshold, &bonus_days);
+        let note = note_of(&status, &amount, &threshold, &bonus_days, &whole);
+        let short = amounts(&amount, &threshold, &compact).filter(|short| Some(short) != note.as_ref());
         let seen = |c: usize| state.table.cell(at, c).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NO_SLOT)));
         let started = day_of(&seen(started_col));
         let broke = (bucket == Bucket::Broken).then(|| {
             let at = seen(broken_col);
             (at.measured().and_then(|h| i32::try_from(h.trunc()).ok()), day_of(&at))
         });
-        rows.push(Row { key: row.key.as_str().to_owned(), bucket, owner, owner_slot: from_slot, target, status, progress, note, pct, owner_sort, target_sort, started, broke });
+        rows.push(Row { key: row.key.as_str().to_owned(), bucket, owner, owner_slot: from_slot, target, status, progress, note, short, pct, owner_sort, target_sort, started, broke });
     }
 
     let mut b = MeterBuilder::new(hour, "Decryption", Format::WholePercent);
+    let why = match chosen {
+        [] => Some("No country is working on another's cipher at this date".to_owned()),
+        tags => labels.names_of(tags).map(|names| format!("No cipher work involves {names} at this date")),
+    };
+    if let Some(why) = why {
+        b.empty_because(NO_CIPHER_WORK, &why);
+    }
     b.max_label("Broken").note_label("Progress").chip_label(BROKEN);
 
     let sections = [
@@ -275,14 +292,17 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
             continue;
         }
         for row in group {
-            let meter = b.pair(&row.key, row.owner.clone(), row.target.clone(), row.progress.clone(), max.clone()).sub(row.status.clone()).fact(STARTED, row.started.clone());
+            let mut meter = b.pair(&row.key, row.owner.clone(), row.target.clone(), row.progress.clone(), max.clone()).sub(row.status.clone()).fact(STARTED, row.started.clone());
             if let Some(note) = &row.note {
-                meter.note(note.clone());
+                meter = meter.note(note.clone());
+            }
+            if let Some(short) = &row.short {
+                meter.short_note(short.clone());
             }
         }
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static CIPHERS: View = View {

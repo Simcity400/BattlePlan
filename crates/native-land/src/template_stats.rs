@@ -10,6 +10,7 @@ use widget_data::format::{NumberFormat, Percent};
 use widget_data::model::Cell;
 use widget_data::{Fixed, Format, Value};
 
+pub mod clones;
 pub mod division;
 pub mod pick;
 
@@ -57,7 +58,7 @@ pub const COLUMNS: [ColumnSpec; 26] = [
     spec("equipment-capture", "Equipment Capture"),
     spec("fuel-capacity", "Fuel Capacity"),
     spec("fuel-usage", "Fuel Usage"),
-    spec("production-cost", "Production Cost"),
+    ColumnSpec::new("production-cost", CellKind::Value, "The upper end of the production cost the game's division designer estimates for the template: the equipment a division needs, priced with the owner's best design of each equipment type from the game's own best-design list, as the designer's estimate prices it (a type the owner has no design of adds nothing); where the designer's preferred designs are cheaper it shows a range that starts lower, whose lower end the recording does not hold the inputs to rank; not recorded, naming why, when an input is not recorded").label("Production Cost").decimals(5),
 ];
 
 const STATS_SHOWN: [Stat; 26] = [
@@ -117,6 +118,8 @@ pub fn formats() -> impl Iterator<Item = (&'static str, Format)> {
     })
 }
 
+const DESIGNER_STATS: &str = "division designer stats";
+
 pub const ICON_FIELDS: [&str; 3] = ["subunits", "country", "excluded_variants"];
 const DESIGN_FIELDS: [&str; 1] = ["design"];
 const VARIANT_FIELDS: [&str; 4] = ["equipment_token", "archetype_token", "creator_link", "design"];
@@ -137,6 +140,7 @@ pub const INPUTS: [Input; 7] = [
 ];
 
 const PRIMARY_ROSTER: u8 = 0;
+const BEST_ROSTER: u8 = 2;
 const SUPPORT_GROUP: &str = "support";
 const SUPPORT_CATEGORY: &str = "support";
 const NO_DESIGNS: &str = "The recording holds no sub-unit stat blocks at this hour";
@@ -173,9 +177,12 @@ struct Ready {
     upgrades: HashMap<u64, i32>,
     modules: HashMap<u64, Vec<(u32, u32, bool)>>,
     rosters: HashMap<u32, Vec<(u32, u64)>>,
+    best: HashMap<u32, Vec<(u32, u64)>>,
     ranks: HashMap<u64, Result<Candidate, String>>,
     groups: HashMap<u32, bool>,
     picks: HashMap<(u32, u32), Option<u64>>,
+    best_picks: HashMap<(u32, u32), Option<u64>>,
+    clones: clones::Holders,
 }
 
 pub struct Inputs<'a> {
@@ -210,6 +217,9 @@ impl<'a> Inputs<'a> {
     }
 
     fn incomplete(&self) -> Option<String> {
+        if self.designs.unrecorded() {
+            return Some(widget_data::missing::made_before(DESIGNER_STATS));
+        }
         [
             (&self.designs, TableId::SubunitDesigns),
             (&self.variants, TableId::VariantDefinitions),
@@ -223,7 +233,7 @@ impl<'a> Inputs<'a> {
         ]
         .into_iter()
         .find(|(input, _)| !input.complete())
-        .map(|(input, table)| format!("Designer stats need {table:?}, which is not complete at this hour: {}", input.refusal(table)))
+        .map(|(input, _)| input.refused("Designer stats are"))
     }
 }
 
@@ -291,17 +301,20 @@ impl Designer {
             modules.entry((key >> 32) as u64).or_default().push((number(0) as u32, number(1) as u32, number(2) != 0));
         }
         let mut rosters: HashMap<u32, Vec<(u32, u64)>> = HashMap::new();
+        let mut best: HashMap<u32, Vec<(u32, u64)>> = HashMap::new();
         for (slot, key) in inputs.rosters.rows() {
-            if ((key >> 32) & 3) as u8 != PRIMARY_ROSTER {
-                continue;
-            }
+            let list = match ((key >> 32) & 3) as u8 {
+                PRIMARY_ROSTER => &mut rosters,
+                BEST_ROSTER => &mut best,
+                _ => continue,
+            };
             let variant = inputs.rosters.number(self.roster, slot).unwrap_or(0) as u64;
-            rosters.entry((key >> 34) as u32).or_default().push((key as u32, variant));
+            list.entry((key >> 34) as u32).or_default().push((key as u32, variant));
         }
-        for roster in rosters.values_mut() {
+        for roster in rosters.values_mut().chain(best.values_mut()) {
             roster.sort_unstable();
         }
-        Ok(Ready { defines, support_category, dlc_mask, designs: HashMap::new(), variants: HashMap::new(), upgrades, modules, rosters, ranks: HashMap::new(), groups: HashMap::new(), picks: HashMap::new() })
+        Ok(Ready { defines, support_category, dlc_mask, designs: HashMap::new(), variants: HashMap::new(), upgrades, modules, rosters, best, ranks: HashMap::new(), groups: HashMap::new(), picks: HashMap::new(), best_picks: HashMap::new(), clones: clones::Holders::of(inputs.designs.rows().into_iter().map(|(_, key)| ((key >> 32) as u32, key as u32))) })
     }
 
     pub fn refresh(&mut self, inputs: &Inputs<'_>) {
@@ -321,10 +334,11 @@ impl Designer {
             None => return refused(NO_DESIGNS),
         };
         let cells = match self.calculate(&mut ready, inputs, icons, row, owner) {
-            Ok((stats, undesigned)) => STATS_SHOWN
+            Ok((stats, cost)) => STATS_SHOWN
                 .iter()
-                .map(|stat| match undesigned {
-                    Some(archetype) if stat.index == division::stat::BUILD_COST_IC => Cell::Value(Value::NotRecorded(reason(&format!("The owner has no usable design of {}: the designer's cost estimate prices it, which the port does not cover", self.spell(inputs, archetype))))),
+                .map(|stat| match &cost {
+                    Err(why) if stat.index == division::stat::BUILD_COST_IC => Cell::Value(Value::NotRecorded(reason(why))),
+                    Ok(cost) if stat.index == division::stat::BUILD_COST_IC => Cell::Value(fixed(*cost)),
                     _ => Cell::Value(fixed(stats[stat.index])),
                 })
                 .collect(),
@@ -334,21 +348,28 @@ impl Designer {
         cells
     }
 
-    fn calculate(&self, ready: &mut Ready, inputs: &Inputs<'_>, icons: &In<'_>, row: u32, owner: u32) -> Result<([i64; STATS], Option<u32>), String> {
+    fn calculate(&self, ready: &mut Ready, inputs: &Inputs<'_>, icons: &In<'_>, row: u32, owner: u32) -> Result<([i64; STATS], Result<i64, String>), String> {
         let subunits = match icons.opaque::<Vec<TemplateSubunit>>(self.icon[0], row) {
             Some(Ok(subunits)) => subunits,
-            Some(Err(why)) => return Err(format!("The template's grouped sub-units do not decode: {why}")),
+            Some(Err(_)) => return Err("The template's sub-units could not be read from the recording".to_owned()),
             None => return Err(NO_COMPOSITION.to_owned()),
         };
         let scope = icons.number(self.icon[1], row).ok_or(NO_COMPOSITION)? as u32;
         let excluded = match icons.u64s(self.icon[2], row) {
             Some(Ok(excluded)) => excluded,
-            Some(Err(why)) => return Err(format!("The template's excluded designs do not decode: {why}")),
+            Some(Err(_)) => return Err("The template's excluded designs could not be read from the recording".to_owned()),
             None => Vec::new(),
         };
         let mut designs = Vec::with_capacity(subunits.len());
         for subunit in &subunits {
-            let key = if subunit.local != 0 { (scope, subunit.token) } else { (SubunitDesignRow::GLOBAL, subunit.token) };
+            let key = if subunit.local != 0 {
+                if !ready.clones.attributed(scope, subunit.token) {
+                    return Err(clones::UNATTRIBUTED.to_owned());
+                }
+                (scope, subunit.token)
+            } else {
+                (SubunitDesignRow::GLOBAL, subunit.token)
+            };
             let design = self.design(ready, inputs, key)?;
             let support_group = self.support_group(ready, inputs, design.group)?;
             let support = design.types & ready.support_category != 0;
@@ -356,16 +377,22 @@ impl Designer {
         }
         let units: Vec<Unit<'_>> = designs.iter().map(|(design, count, support_group, support)| Unit { design, count: *count, support_group: *support_group, support: *support }).collect();
         let mut picked: HashMap<u32, Arc<Variant>> = HashMap::new();
-        let mut undesigned = None;
+        let mut best: HashMap<u32, Arc<Variant>> = HashMap::new();
+        let mut priced = Ok(());
+        let mut seen = std::collections::HashSet::new();
         for archetype in units.iter().flat_map(|unit| unit.design.requirements.iter().map(|need| need.archetype_token)) {
-            if picked.contains_key(&archetype) || undesigned == Some(archetype) {
+            if !seen.insert(archetype) {
                 continue;
             }
-            match self.pick(ready, inputs, owner, archetype, &excluded)? {
-                Some(variant) => {
-                    picked.insert(archetype, variant);
+            if let Some(variant) = self.pick(ready, inputs, owner, archetype, &excluded)? {
+                picked.insert(archetype, variant);
+            }
+            match self.best_pick(ready, inputs, owner, archetype) {
+                Ok(Some(variant)) => {
+                    best.insert(archetype, variant);
                 }
-                None => undesigned = undesigned.or(Some(archetype)),
+                Ok(None) => {}
+                Err(why) => priced = Err(why),
             }
         }
         for variant in picked.values() {
@@ -378,10 +405,20 @@ impl Designer {
             |archetype| picked.get(&archetype).and_then(|variant| variant.stats.as_ref().ok().map(|stats| Equipment { stats, archetype: variant.archetype })),
             &ready.defines,
         );
-        match result {
-            Ok(result) => Ok((result.stats, undesigned)),
-            Err(NoFillWeight(archetype)) => Err(format!("The recording holds no fill weight for equipment type {}", self.spell(inputs, archetype))),
-        }
+        let no_fill = |NoFillWeight(archetype)| format!("The recording holds no fill weight for equipment type {}", self.spell(inputs, archetype));
+        let stats = result.map_err(no_fill)?.stats;
+        let cost = priced.and_then(|()| {
+            if let Some(why) = best.values().find_map(|variant| variant.stats.as_ref().err()) {
+                return Err(why.clone());
+            }
+            let estimate = division::division(
+                &units,
+                |archetype| best.get(&archetype).and_then(|variant| variant.stats.as_ref().ok().map(|stats| Equipment { stats, archetype: variant.archetype })),
+                &ready.defines,
+            );
+            Ok(estimate.map_err(no_fill)?.stats[division::stat::BUILD_COST_IC])
+        });
+        Ok((stats, cost))
     }
 
     fn spell(&self, inputs: &Inputs<'_>, token: u32) -> String {
@@ -397,7 +434,7 @@ impl Designer {
                 let local = if key.0 == SubunitDesignRow::GLOBAL { "global" } else { "country's own" };
                 match found.and_then(|slot| inputs.designs.opaque::<SubunitDesign>(self.design, slot)) {
                     Some(Ok(design)) => Ok(Arc::new(design)),
-                    Some(Err(why)) => Err(format!("A sub-unit's recorded stat block does not decode: {why}")),
+                    Some(Err(_)) => Err("A sub-unit's stats could not be read from the recording".to_owned()),
                     None => Err(format!("The recording holds no {local} stat block for sub-unit {}", self.spell(inputs, key.1))),
                 }
             })
@@ -430,10 +467,11 @@ impl Designer {
                         }
                     }
                 }
-                Some(Err(why)) => return Err(format!("A design's recorded state does not decode: {why}")),
-                _ => return Err("The recording holds no stat cache for a design the template uses".to_owned()),
+                Some(Ok(Recorded::Value(_))) => return Err(widget_data::missing::made_before(DESIGNER_STATS)),
+                Some(Err(_)) => return Err("This design could not be read from the recording".to_owned()),
+                _ => return Err("The stats of a design the template uses were not recorded at this hour".to_owned()),
             }
-            let lane = lanes.find(u128::from(handle)).ok_or("The recording holds no VariantStats row for a design the template uses")?;
+            let lane = lanes.find(u128::from(handle)).ok_or("A design this template uses has no recorded stats")?;
             for (column, &index) in VariantStatsRow::LANE_STATS.iter().enumerate() {
                 stats[index as usize] = lanes.number(self.lanes[column], lane).ok_or("The capture withheld a stat of a design the template uses")?;
             }
@@ -469,6 +507,28 @@ impl Designer {
         ranked
     }
 
+    fn best_pick(&self, ready: &mut Ready, inputs: &Inputs<'_>, owner: u32, archetype: u32) -> Result<Option<Arc<Variant>>, String> {
+        if let Some(known) = ready.best_picks.get(&(owner, archetype)) {
+            return Ok(known.and_then(|handle| ready.variants.get(&handle).cloned()));
+        }
+        let roster = ready.best.get(&owner).cloned().unwrap_or_default();
+        let mut candidates = Vec::new();
+        for (_, handle) in roster {
+            let Some(variant) = self.variant(ready, inputs, handle) else {
+                return Err("The owner's best equipment names a design that was not recorded".to_owned());
+            };
+            if variant.archetype == archetype {
+                candidates.push(self.candidate(ready, inputs, handle, &variant)?);
+            }
+        }
+        let links = &inputs.links;
+        let canonical = |tag: u32| links.find(u128::from(tag)).and_then(|row| links.number(self.link, row)).map_or(u32::MAX, |slot| slot as u32);
+        let shown: Vec<&Candidate> = candidates.iter().collect();
+        let chosen = pick::best(owner, &shown, &canonical).map(|candidate| candidate.variant);
+        ready.best_picks.insert((owner, archetype), chosen);
+        Ok(chosen.and_then(|handle| ready.variants.get(&handle).cloned()))
+    }
+
     fn pick(&self, ready: &mut Ready, inputs: &Inputs<'_>, owner: u32, archetype: u32, excluded: &[u64]) -> Result<Option<Arc<Variant>>, String> {
         if excluded.is_empty()
             && let Some(known) = ready.picks.get(&(owner, archetype))
@@ -479,7 +539,7 @@ impl Designer {
         let mut candidates = Vec::new();
         for (_, handle) in roster {
             let Some(variant) = self.variant(ready, inputs, handle) else {
-                return Err(format!("The owner's equipment roster names design {handle}, which VariantDefinitions does not hold"));
+                return Err("The owner's equipment names a design that was not recorded".to_owned());
             };
             if variant.archetype == archetype {
                 candidates.push(self.candidate(ready, inputs, handle, &variant)?);

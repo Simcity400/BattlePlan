@@ -195,7 +195,7 @@ pub struct CardSpec {
     pub gutter: bool,
     pub strong: bool,
     pub plate: bool,
-    pub empty: Option<Arc<str>>,
+    pub empty: Option<widget_data::body::Empty>,
 }
 
 impl Default for CardSpec {
@@ -708,7 +708,7 @@ impl Model for CardModel {
     }
 }
 
-pub const NO_NAME: &str = "The recording holds no name for this row.";
+pub const NO_NAME: &str = "This recording does not hold this name";
 
 pub fn named(text: &str) -> TextValue {
     TextValue::from_option(Some(text), Reason::new(NO_NAME).expect("a fixed reason"))
@@ -924,7 +924,7 @@ pub fn signed(format: &Format) -> Format {
             Format::Amount => NumberFormat::new(1 + 1),
             Format::Progress | Format::WholePercent => points(0),
             Format::Percent2 => points(1 + 1).fixed(),
-            Format::RecordedPercent => points(widget_data::fixed::MAX_SCALE),
+            Format::RecordedPercent(_) => points(widget_data::fixed::MAX_SCALE),
             Format::Share => NumberFormat::new(1).percent(Percent::Fraction),
             Format::ClockSeconds => NumberFormat::new(0).unit(SECONDS),
             Format::Date => NumberFormat::new(0),
@@ -977,7 +977,12 @@ impl CardBuilder {
     }
 
     pub fn empty(&mut self, sentence: &str) -> &mut Self {
-        self.spec.empty = Some(Arc::from(sentence));
+        self.spec.empty = Some(widget_data::body::Empty::new(sentence));
+        self
+    }
+
+    pub fn empty_because(&mut self, sentence: &str, why: &str) -> &mut Self {
+        self.spec.empty = Some(widget_data::body::Empty::because(sentence, why));
         self
     }
 
@@ -1204,7 +1209,7 @@ impl Codec for CardSpec {
         w.bool(self.gutter);
         w.bool(self.strong);
         w.bool(self.plate);
-        w.opt(&self.empty, |w, s| w.str(s));
+        w.opt(&self.empty, |w, e| e.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1219,7 +1224,7 @@ impl Codec for CardSpec {
             gutter: r.bool()?,
             strong: r.bool()?,
             plate: r.bool()?,
-            empty: r.opt(Reader::str)?,
+            empty: r.opt(widget_data::body::Empty::decode)?,
         })
     }
 }

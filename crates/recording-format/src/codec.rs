@@ -33,7 +33,7 @@ fn compress_with(c: &mut Compressor, raw: &[u8]) -> Option<Vec<u8>> {
         out.shrink_to_fit();
         return Some(out);
     }
-    let mut out = Vec::with_capacity(engine_allocation::zstd::bound(raw.len()));
+    let mut out = engine_allocation::vec(engine_allocation::zstd::bound(raw.len())).ok()?;
     c.compress_append(raw, &mut out).ok()?;
     out.shrink_to_fit();
     Some(out)
@@ -92,6 +92,24 @@ fn zstd_compress(raw: &[u8]) -> Option<Vec<u8>> {
         Some(done) => Some(done),
         None => compress_with(&mut new_compressor(&ZSTD_WRITE, ZSTD_LEVEL, ZSTD_WINDOW_LOG)?, raw),
     }
+}
+
+pub fn release_encoder() {
+    let _ = ZSTD_ENC.try_with(|held| {
+        if let Ok(mut held) = held.try_borrow_mut() {
+            held.take();
+        }
+    });
+}
+
+pub fn release_thread_scratch() {
+    release_encoder();
+    let _ = ZSTD.try_with(|held| {
+        if let Ok(mut held) = held.try_borrow_mut() {
+            held.take();
+        }
+    });
+    engine_allocation::collect();
 }
 
 fn undecompressed(error: impl std::fmt::Display) -> Refused {

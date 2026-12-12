@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use widget_data::Art;
 
-pub const FLAG_PREFIX: &str = "flag-chain/1/";
+pub use widget_data::art::FLAG_PREFIX;
 pub const EQUIPMENT_SPRITE_PREFIX: &str = "equipment/1/sprite/";
 pub const EQUIPMENT_PATH_PREFIX: &str = "equipment/1/path/";
 pub const EQUIPMENT_UNRESOLVED_PREFIX: &str = "equipment/1/unresolved/";
@@ -366,7 +366,7 @@ mod tests {
         let err = equipment_type(&defs, "zq_broken", None, "Broken");
         assert_eq!(parse(&err.handle), Ok(Handle::Equipment(EquipmentIcon::Unresolved("sprite catalogue refused"))));
         let unopened = equipment_type(&Definitions::default(), "zq_rifle_kit", None, "Rifle kit");
-        assert!(matches!(parse(&unopened.handle), Ok(Handle::Equipment(EquipmentIcon::Unresolved(why))) if why.contains("not opened")));
+        assert!(matches!(parse(&unopened.handle), Ok(Handle::Equipment(EquipmentIcon::Unresolved(why))) if why.contains("was not read")));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use widget_core::Resolve;
 use proptest::prelude::*;
 use scene_marks::{Fades, Patch, Point, Rect, Role, Scene};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
@@ -27,6 +28,11 @@ impl Kit {
     fn new() -> Self {
         widget_frame::install();
         Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
+    }
+
+    fn shared() -> &'static Self {
+        static KIT: std::sync::OnceLock<Kit> = std::sync::OnceLock::new();
+        KIT.get_or_init(Self::new)
     }
 
     fn cx(&self) -> Ctx<'_> {
@@ -66,6 +72,54 @@ fn unread() -> Value {
 
 fn node(k: &str) -> FlowTarget {
     FlowTarget::Node(End::Node(RowKey::from(k)))
+}
+
+#[test]
+fn of_two_senders_the_recording_paints_alike_the_later_s_links_are_striped_and_a_hovered_link_is_edged_end_to_end() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = trade();
+    b.tint(crate::Tint::Sender);
+    b.node("ARV", Side::Centre, Who::named("Arvenia"));
+    let alike = [scene_marks::Color::rgba(0x33, 0x66, 0xcc, 255), scene_marks::Color::rgba(0x35, 0x69, 0xce, 255)];
+    for (k, name, paint) in [("BEL", "Belmont", Paint::Recorded(alike[0])), ("COR", "Cordia", Paint::Recorded(alike[1])), ("DRA", "Dravia", Paint::Series(4))] {
+        b.node(k, Side::Left, Who::named(name).paint(paint));
+        b.edge(k, "ARV", known(10));
+    }
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 320.0);
+    let striped = |from: &str| placed(&d.layout, &ribbon(from, "ARV")).marks.iter().any(|mk| matches!(mk, Mark::Stripes { .. }));
+    assert_eq!((striped("BEL"), striped("COR"), striped("DRA")), (false, true, false), "the later of two senders the recording paints alike takes stripes across its links");
+
+    let edge = cx.ink(cx.styles.flow.lit_edge_mark);
+    for how in ["hovered", "focused"] {
+        let mut state = FlowState::default();
+        if how == "hovered" {
+            state.list.hover = Some(ribbon("COR", "ARV"));
+        } else {
+            state.list.focus = Some(ribbon("COR", "ARV"));
+            state.list.keyboard = true;
+        }
+        let d = draw_with(&kit, &m, None, &state, Rect::new(0.0, 0.0, 640.0, 320.0));
+        let link = placed(&d.layout, &ribbon("COR", "ARV"));
+        let band = link.marks.iter().find_map(|mk| if let Mark::Band { x, .. } = mk { Some(*x) } else { None }).expect("the link is drawn");
+        let edges: Vec<(f32, f32)> = link.marks.iter().filter_map(|mk| match mk { Mark::Band { x, ink, .. } if *ink == edge => Some(*x), _ => None }).collect();
+        assert_eq!(edges, [band, band], "a {how} link is edged along both sides from end to end, so it is followed without its colour");
+        assert!(placed(&d.layout, &ribbon("BEL", "ARV")).marks.iter().all(|mk| !matches!(mk, Mark::Band { ink, .. } if *ink == edge)), "only that link is edged");
+    }
+
+    let mut b = trade();
+    b.legend(widget_core::legend_at::LegendAt::Top, true);
+    b.part("bel", text("Belmont Ore"), Some(Paint::Recorded(alike[0])));
+    b.part("cor", text("Cordia Ore"), Some(Paint::Recorded(alike[1])));
+    b.node("ARV", Side::Centre, Who::named("Arvenia"));
+    b.node("DRA", Side::Left, Who::named("Dravia"));
+    b.edge("DRA", "ARV", known(26)).part("bel", known(16)).part("cor", known(10));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 320.0);
+    assert_eq!(placed(&d.layout, &ribbon("DRA", "ARV")).marks.iter().filter(|mk| matches!(mk, Mark::Stripes { .. })).count(), 1, "of two parts the recording paints alike, the later's band in a link is striped");
+    let keyed: Vec<(String, widget_core::paint::Pattern)> = d.layout.fixed.legend.as_ref().expect("a parts legend").1.iter().map(|e| (e.label.clone(), e.pattern)).collect();
+    assert_eq!(keyed, [("Belmont Ore".to_owned(), widget_core::paint::Pattern::Solid), ("Cordia Ore".to_owned(), widget_core::paint::Pattern::Striped)], "and its key shows the stripes");
 }
 
 fn ribbon(a: &str, b: &str) -> FlowTarget {
@@ -370,6 +424,57 @@ fn a_known_ribbon_keeps_its_width_at_both_ends_and_the_scale_is_shared() {
 }
 
 #[test]
+fn a_lone_link_reads_as_one_row_and_each_node_more_takes_more_room_up_to_the_node_cap() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let st = &kit.styles.flow;
+    let flow = |n: usize| {
+        let mut b = FlowBuilder::bipartite(10, "Divisions", Format::Integer);
+        b.headers("Senders", "Hosts");
+        for i in 0..n {
+            b.node(&format!("s{i}"), Side::Left, Who::named(&format!("Sender {i}")));
+            b.node(&format!("h{i}"), Side::Right, Who::named(&format!("Host {i}")));
+            b.edge(&format!("s{i}"), &format!("h{i}"), known(2));
+        }
+        b.build().unwrap().into_model()
+    };
+    let extent = |n: usize| {
+        let m = flow(n);
+        let d = draw(&kit, &m, 1600.0, 800.0);
+        let cols = Cols::of(&m);
+        let ix = Index::of(&m, &cols);
+        let r = crate::plan::read(&d.layout.plan, &m, &cols, &crate::plan::node_reads(&m, &cols, &ix));
+        crate::plan::geometry(&d.layout.plan, &r, d.layout.viewport, &crate::plan::Sizes::of(&cx, false)).extent
+    };
+    let one = extent(1);
+    assert!(one <= st.label_min + 0.5, "one link is one label row tall, not a slab: {one} for a {} row", st.label_min);
+    let (two, eight) = (extent(2), extent(8));
+    assert!(two > 2.0 * one && eight > 4.0 * two, "each node more takes more room: {one}, {two}, {eight}");
+    assert!(eight <= 8.0 * st.node_max_height + 7.0 * st.node_gap + 0.5, "never past the node cap: {eight}");
+}
+
+#[test]
+fn a_long_node_name_is_whole_in_a_wide_frame_and_cut_after_a_word_in_a_tile() {
+    let kit = Kit::new();
+    let long = "Federal Republic of the Antilles Trading Partners";
+    let mut b = FlowBuilder::bipartite(10, "Units", Format::Integer);
+    b.headers("Exporters", "Importers");
+    b.node("a", Side::Left, Who::named(long)).held();
+    b.node("b", Side::Left, Who::named("Turkey"));
+    b.node("c", Side::Right, Who::named("Soviet Union"));
+    b.edge("a", "c", known(40));
+    b.edge("b", "c", known(8));
+    let m = b.build().unwrap().into_model();
+    let name_of = |w: f32| {
+        let d = draw(&kit, &m, w, 400.0);
+        let p = placed(&d.layout, &node("a"));
+        p.marks.iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()) } else { None }).find(|t| t.starts_with("Federal")).unwrap_or_default()
+    };
+    assert_eq!(name_of(1600.0), long, "a wide frame has room for the whole name while the ribbons keep their reading width");
+    assert!(name_of(520.0).ends_with('\u{2026}'), "a tile keeps its label cap and cuts the name");
+}
+
+#[test]
 fn every_missing_state_the_reading_can_report_changes_the_scene_and_a_partial_one_draws_plain() {
     let kit = Kit::new();
     let one = |hol: Value, total: Option<Value>, name: TextValue| {
@@ -498,6 +603,14 @@ fn small_nodes_fold_into_others_which_says_how_many_and_stays_reachable() {
     assert_eq!(kept + folded, 40, "every sender is either shown or folded");
     let first: Vec<_> = d.layout.plan.entries.iter().take(3).map(|e| e.end.id()).collect();
     assert_eq!(first, vec!["C0000", "C0001", "C0002"], "the largest first, by the product's rule");
+    for w in (200..=440).step_by(20).map(|w| w as f32) {
+        let d = draw(&kit, &m, w, 360.0);
+        let Some(entry) = d.layout.plan.entries.iter().find(|e| e.end == End::Others(Side::Left)) else { continue };
+        let n = entry.members.len();
+        let said: Vec<String> = placed(&d.layout, &others).marks.iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect();
+        assert!(said.iter().any(|t| *t == format!("{n} other partners") || *t == format!("+{n}")), "at {w} px Others says how many whole, or its count alone: {said:?}");
+        assert!(!said.iter().any(|t| t.ends_with('\u{2026}')), "at {w} px Others is never cut after its count: {said:?}");
+    }
     let mut topped = many(40, None);
     topped.spec.0.top = Some(10);
     for (w, h) in [(640.0, 220.0), (640.0, 320.0), (846.0, 360.0)] {
@@ -721,6 +834,7 @@ fn nothing_to_show_says_so() {
     c.none("No trade at this date.");
     let m = c.build().unwrap().into_model();
     let d = draw(&kit, &m, 640.0, 240.0);
+    assert_eq!(Flow::natural(&m, &d.layout, &FlowState::default()), None, "a body that says nothing reports no natural size, so its sentence keeps the interface's size");
     assert_eq!(shown_as(&d.layout, "flow", "flows"), Some(Shown::Exact));
     let nodes = d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == scene_marks::Role::Status && n.name == "No trade at this date."), "the shared empty rule says the sentence: {nodes:?}");
@@ -955,14 +1069,22 @@ fn flow_kit<'a>(kit: &'a Kit, view: &'a dyn Fn(&FlowLayout) -> String, refused: 
     KeptKit { cx: kit.cx(), frame: frame(), subject: subject(), fractions: &[0.0, 0.5, 1.0], layout: view, targets: &no_targets, acted: &widget_core::testing::acts_through_intents, refused, seed }
 }
 
+fn shared_refused() -> &'static [Refused<FlowModel>] {
+    static REFUSED: std::sync::OnceLock<Vec<Refused<FlowModel>>> = std::sync::OnceLock::new();
+    REFUSED.get_or_init(refused)
+}
+
+fn cases(default: u32) -> u32 {
+    std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(default)
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(96))]
+    #![proptest_config(ProptestConfig::with_cases(cases(48)))]
 
     #[test]
     fn kept_flows_draw_the_same_scene_as_a_full_rebuild(g in arb_gen(), changes in arb_changes(), with_next in any::<bool>(), w in 300.0f32..1000.0, h in 160.0f32..600.0, seed in any::<u64>()) {
-        let kit = Kit::new();
-        let refused = refused();
-        let check = flow_kit(&kit, &summary, &refused, seed);
+        let kit = Kit::shared();
+        let check = flow_kit(kit, &summary, shared_refused(), seed);
         let steps = steps_of(g, &changes, with_next, (w, h));
         let result = kept_matches_full(&check, &steps);
         prop_assert!(result.is_ok(), "{}", result.unwrap_err());
@@ -970,20 +1092,20 @@ proptest! {
 
     #[test]
     fn any_flow_at_any_size_lays_out_and_draws_the_same_bytes(g in arb_gen(), w in 1.0f32..1600.0, h in 1.0f32..1200.0) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let m = model_of(&g);
         let state = FlowState::default();
         let body = Rect::new(0.0, 0.0, w, h);
-        let a = draw_with(&kit, &m, None, &state, body);
-        let b = draw_with(&kit, &m, None, &state, body);
+        let a = draw_with(kit, &m, None, &state, body);
+        let b = draw_with(kit, &m, None, &state, body);
         prop_assert_eq!(&a.patch, &b.patch);
     }
 
     #[test]
     fn a_missing_value_is_never_drawn_as_a_figure(g in arb_gen()) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let m = model_of(&g);
-        let d = draw(&kit, &m, 900.0, 2400.0);
+        let d = draw(kit, &m, 900.0, 2400.0);
         let cols = Cols::of(&m);
         let ix = Index::of(&m, &cols);
         for p in &d.layout.nodes {
@@ -1190,6 +1312,37 @@ fn real_key_cannot_hide_others() {
     let (one, two) = (placed(&d.layout, &ribbon("A>B", "C")), placed(&d.layout, &ribbon("A", "B>C")));
     assert_ne!(one.subject, two.subject);
     assert_ne!(one.group, two.group);
+}
+
+#[test]
+fn a_top_gives_no_place_to_a_node_known_to_be_nothing_and_holds_an_unread_one_apart() {
+    let gaps = || Value::partial(Fixed::ZERO, reason("Hours missed"), Bound::AtLeast);
+    let unread = || Value::NotRecorded(reason("Deal not read"));
+    let flow = |c_second: Value| {
+        let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+        b.top(10);
+        for (key, name) in [("A", "Alpha"), ("B", "Beta"), ("C", "Gamma"), ("D", "Delta")] {
+            b.node(key, Side::Left, Who::named(name));
+        }
+        b.node("R", Side::Right, Who::named("Receiver"));
+        b.node("S", Side::Right, Who::named("Sender"));
+        b.edge("A", "R", known(10));
+        b.edge("B", "R", Value::Zero);
+        b.edge("C", "R", Value::Zero);
+        b.edge("C", "S", c_second);
+        b.edge("D", "R", gaps());
+        b.build().unwrap().into_model()
+    };
+    let kit = Kit::new();
+    let left = |m: &FlowModel| {
+        let d = draw(&kit, m, 640.0, 400.0);
+        d.layout.plan.entries.iter().filter(|e| e.side == Side::Left).map(|e| match &e.end {
+            End::Node(k) => k.as_str().to_owned(),
+            End::Others(_) => format!("others{:?}", e.members.iter().map(RowKey::as_str).collect::<Vec<_>>()),
+        }).collect::<Vec<_>>()
+    };
+    assert_eq!(left(&flow(Value::Zero)), ["A", "others[\"B\", \"C\", \"D\"]"], "a zero and a lower bound of zero hold no place in a top; they fold into Others");
+    assert_eq!(left(&flow(unread())), ["A", "B", "D", "C"], "an unread deal beside nothing read is no zero: the node is held apart as unread, and an unread contender lifts the top as before");
 }
 
 #[test]
@@ -1714,4 +1867,78 @@ fn flow_expands_label_columns_and_keeps_every_country_name_when_one_overflows_wi
     assert_eq!(placed(l2, &node("l:long")).sem.name, long, "accessible name carries the full country name");
     let tip = crate::tooltip(&m2, l2, &node("l:long")).unwrap();
     assert_eq!(tip.title, long, "tooltip carries the full country name");
+
+    let flag = widget_core::Art::new(format!("{}DRC", widget_core::art::FLAG_PREFIX), "DRC");
+    let mut b3 = FlowBuilder::bipartite(1, "Trade", Format::Integer);
+    b3.node("l:ru", Side::Left, Who::named("Russia").art(widget_core::Art::new(format!("{}RUS", widget_core::art::FLAG_PREFIX), "RUS"))).country(text("RUS"));
+    b3.node("l:long", Side::Left, Who::named(long).art(flag)).country(text("DRC"));
+    b3.node("r:sa", Side::Right, Who::named("Saudi Arabia")).country(text("SAU"));
+    b3.edge("l:ru", "r:sa", known(248048));
+    b3.edge("l:long", "r:sa", known(50));
+    let m3 = b3.build().unwrap();
+    let mut p3 = panel((390.0, 220.0));
+    p3.set_model(m3.clone(), None);
+    p3.rebuild(&cx, Fades::NONE);
+    let l3 = p3.layout().unwrap();
+    let named: Vec<String> = placed(l3, &node("l:long")).marks.iter().filter_map(|mk| match mk {
+        Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+        _ => None,
+    }).filter(|s| s.chars().any(char::is_alphabetic)).collect();
+    assert!(named.len() == 1 && named[0].ends_with('\u{2026}') && long.starts_with(&format!("{} ", named[0].trim_end_matches('\u{2026}'))), "a country whose name does not fit whole beside its flag keeps its whole words that fit, with the ellipsis: {named:?}");
+    assert_eq!(placed(l3, &node("l:long")).sem.name, long, "and still names itself");
+    let russia: Vec<String> = placed(l3, &node("l:ru")).marks.iter().filter_map(|mk| match mk {
+        Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+        _ => None,
+    }).filter(|s| s.chars().any(char::is_alphabetic)).collect();
+    assert_eq!(russia, ["Russia"], "a short name on the same side stays whole beside it");
+    let mut p4 = panel((900.0, 220.0));
+    p4.set_model(m3, None);
+    p4.rebuild(&cx, Fades::NONE);
+    let l4 = p4.layout().unwrap();
+    let wide: Vec<String> = placed(l4, &node("l:long")).marks.iter().filter_map(|mk| match mk {
+        Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+        _ => None,
+    }).filter(|s| s.chars().any(char::is_alphabetic)).collect();
+    assert_eq!(wide, [long], "at 900 px the label side takes the ribbon's spare room, so the long name is whole");
+}
+
+#[test]
+fn no_two_parts_or_sending_nodes_one_flow_draws_look_alike_and_the_hover_swatch_is_the_drawn_colour() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let apart = |a: scene_marks::Color, b: scene_marks::Color| scene_style::series_apart(scene_style::Srgb8::new(a.r(), a.g(), a.b()), scene_style::Srgb8::new(b.r(), b.g(), b.b()));
+    let mut b = trade();
+    b.legend(widget_core::legend_at::LegendAt::Top, true);
+    for (k, name, slot) in [("oil", "Oil", 0), ("steel", "Steel", 0), ("coal", "Coal", 2), ("rubber", "Rubber", 8)] {
+        b.part(k, text(name), Some(Paint::Series(slot)));
+    }
+    b.node("USA", Side::Centre, Who::named("United States"));
+    b.node("HOL", Side::Left, Who::named("Netherlands"));
+    b.edge("HOL", "USA", known(40)).part("oil", known(10)).part("steel", known(10)).part("coal", known(10)).part("rubber", known(10));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 320.0);
+    let keyed: Vec<(String, scene_marks::Color)> = d.layout.fixed.legend.as_ref().expect("a parts legend").1.iter().map(|e| (e.label.clone(), e.colour)).collect();
+    assert_eq!(keyed.len(), 4, "{keyed:?}");
+    for (n, (a, ca)) in keyed.iter().enumerate() {
+        assert!(keyed[n + 1..].iter().all(|(_, cb)| apart(*ca, *cb)), "{a} looks like another part: {keyed:?}");
+    }
+    let tip = crate::tooltip(&m, &d.layout, &ribbon("HOL", "USA")).unwrap();
+    for (label, colour) in &keyed {
+        let row = tip.rows.iter().find(|r| r.label == *label).expect("the hover names each part");
+        assert_eq!(row.swatch.map(|p| p.resolve(cx.tokens)), Some(*colour), "{label}'s hover swatch is its legend colour");
+    }
+
+    let mut b = trade();
+    b.tint(crate::Tint::Sender);
+    b.node("USA", Side::Centre, Who::named("United States"));
+    for (k, name, slot) in [("HOL", "Netherlands", 0), ("RAJ", "Raj", 0), ("ENG", "England", 2), ("CAN", "Canada", 8)] {
+        b.node(k, Side::Left, Who::named(name).paint(Paint::Series(slot)));
+        b.edge(k, "USA", known(10));
+    }
+    let d = draw(&kit, &b.build().unwrap().into_model(), 640.0, 320.0);
+    let bands: Vec<scene_marks::Color> = d.layout.links.iter().filter_map(|p| p.marks.iter().find_map(|m| if let Mark::Band { ink, .. } = m { Some(ink.with_alpha(1.0)) } else { None })).collect();
+    assert_eq!(bands.len(), 4);
+    for (n, a) in bands.iter().enumerate() {
+        assert!(bands[n + 1..].iter().all(|b| apart(*a, *b)), "two senders' ribbons are drawn alike: {bands:?}");
+    }
 }

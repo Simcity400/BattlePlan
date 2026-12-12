@@ -48,7 +48,7 @@ pub fn stat_label(text: &str) -> &str {
 }
 
 fn label(names: &Names, key: &str) -> TextValue {
-    let known = |text: &str| Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(&format!("The localisation key {key} names nothing"))), TextValue::Known);
+    let known = |text: &str| Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason("This name is not in the recording's game content")), TextValue::Known);
     match names.get(key) {
         Ok(Some(text)) if !stat_label(&text).is_empty() => known(stat_label(&text)),
         Ok(_) => known(key),
@@ -78,7 +78,7 @@ impl StatPanels {
     }
 
     fn table(&self) -> Result<Vec<EquipmentStat>, String> {
-        (0..STAT_COUNT).map(|index| self.definitions.equipment_stat(index)?.ok_or_else(|| format!("The recording's executable stat table has no stat {index}"))).collect()
+        (0..STAT_COUNT).map(|index| self.definitions.equipment_stat(index)?.ok_or_else(|| "This stat is not one the recording names".to_owned())).collect()
     }
 
     fn fill(&mut self) -> Result<(), String> {

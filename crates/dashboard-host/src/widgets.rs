@@ -8,7 +8,7 @@ use dashboard_host::hosted::{At as PerHour, Model, NOT_A_WINDOW, NOT_RESTAMPED, 
 use dataset::State;
 use dataset::log_read::Page;
 use dataset::rows::Population;
-use views::{Beside, Gain, Options, Program, Slice, Stamped, View};
+use views::{Beside, Blocked, Gain, Options, Program, Slice, Stamped, View};
 use widget_bars::{Bars, BarsModel, Bind};
 use widget_card::{Card, meter::Meters, upgrades::Upgrades};
 use widget_core::{Panel, model::Valid};
@@ -36,7 +36,7 @@ pub fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         Program::Timeline(program) => Widget::boxed(Steps::<Timeline>::new(program), placement, source, &Controls),
         Program::HistoryTable(program) => Widget::boxed(Steps::<TableFamily>::new(program), placement, source, &Controls),
         Program::HeatLanes(program) => Widget::boxed(Steps::<HeatLanes>::new(program), placement, source, &Controls),
-        Program::Log(program) => Widget::boxed(Logs::new(program), placement, source, &Controls),
+        Program::Log(program) => Widget::boxed(Logs::new(program, placement.view.options), placement, source, &Controls),
         Program::Stamped(Stamped::Bars(_)) => Widget::boxed(BuiltProgram::of(placement.view, &placement.options), placement, source, &Controls),
         Program::Stamped(Stamped::Table(program)) => Widget::boxed(StampedProj::<TableFamily>(program), placement, source, &Controls),
         Program::Stamped(Stamped::Meter(program)) => Widget::boxed(StampedProj::<Meters>(program), placement, source, &Controls),
@@ -45,7 +45,7 @@ pub fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         Program::Stamped(Stamped::Flow(program)) => Widget::boxed(StampedProj::<Flow>(program), placement, source, &Controls),
         Program::Stamped(Stamped::HeatMatrix(program)) => Widget::boxed(StampedProj::<HeatMatrix>(program), placement, source, &Controls),
         Program::Stamped(Stamped::Upgrades(program)) => Widget::boxed(StampedProj::<Upgrades>(program), placement, source, &Controls),
-        Program::Stamped(Stamped::Log(program)) => Widget::boxed(Logs::stamped(program), placement, source, &Controls),
+        Program::Stamped(Stamped::Log(program)) => Widget::boxed(Logs::stamped(program, placement.view.options), placement, source, &Controls),
     }
 }
 
@@ -94,7 +94,7 @@ impl PanelControls for Controls {
 
     fn table_menu(&self, panel: &dyn Any) -> Option<widget_models::table::Menu> {
         let panel = panel.downcast_ref::<Panel<widget_table::TableFamily>>()?;
-        Some(widget_table::menu_of(panel.model()?, panel.state()))
+        Some(widget_table::menu_laid(panel.model()?, panel.state(), panel.layout()))
     }
 
     fn table_saved(&self, panel: &dyn Any) -> Option<widget_models::table::Saved> {
@@ -122,39 +122,37 @@ impl PanelControls for Controls {
 
 pub struct Logs {
     program: views::log::LogProgram,
+    specs: &'static [views::OptionSpec],
     stamped: bool,
     page: Option<(Arc<views::Window>, Page)>,
 }
 
 impl Logs {
-    pub fn new(program: views::log::LogProgram) -> Self {
-        Logs { program, stamped: false, page: None }
+    pub fn new(program: views::log::LogProgram, specs: &'static [views::OptionSpec]) -> Self {
+        Logs { program, specs, stamped: false, page: None }
     }
 
-    pub fn stamped(program: views::log::LogProgram) -> Self {
-        Logs { program, stamped: true, page: None }
+    pub fn stamped(program: views::log::LogProgram, specs: &'static [views::OptionSpec]) -> Self {
+        Logs { program, specs, stamped: true, page: None }
     }
 
-    fn table(&self, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, String> {
+    fn table(&self, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, Blocked> {
         log_table(&self.program, self.stamped, options, page, beside, hour)
     }
 }
 
-fn log_table(program: &views::log::LogProgram, stamped: bool, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Model<Logs>, String> {
-    if stamped {
-        views::log::stamped(program.project, options, page, beside, hour)
-    } else {
-        (program.project)(options, page, beside, hour)
-    }
+fn log_table(program: &views::log::LogProgram, stamped: bool, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Model<Logs>, Blocked> {
+    let model = if stamped { views::log::stamped(program.project, options, page, beside, hour)? } else { (program.project)(options, page, beside, hour)? };
+    views::log::matched(program, options, beside, model)
 }
 
 impl Projection for Logs {
     type Family = widget_table::TableFamily;
 
-    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, String> {
-        let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned())?;
-        let options = views::log::options_for(&self.program, options, beside)?;
-        let page = views::log::page(slice, hour)?;
+    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, Blocked> {
+        let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned()).map_err(views::not_recorded)?;
+        let options = views::log::options_for(&self.program, self.specs, options, beside).map_err(views::not_recorded)?;
+        let page = views::log::page(slice, hour).map_err(views::not_recorded)?;
         let model = self.table(&options, &page, beside, hour);
         self.page = Some((Arc::clone(&slice.window), page));
         model
@@ -192,15 +190,15 @@ impl Projection for Logs {
         true
     }
 
-    fn step(&mut self, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Model<Self>, from: i32, gains: &[(i32, Gain)], hour: i32) -> Result<u64, String> {
-        let options = views::log::options_for(&self.program, options, beside)?;
+    fn step(&mut self, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Model<Self>, from: i32, gains: &[(i32, Gain)], hour: i32) -> Result<u64, Blocked> {
+        let options = views::log::options_for(&self.program, self.specs, options, beside).map_err(views::not_recorded)?;
         let through = hour.min(slice.through);
         let held = self.page.take().filter(|(window, page)| Arc::ptr_eq(window, &slice.window) && page.hour >= from && page.hour <= through);
         let Some((_, page)) = held else {
-            return Err("This log window was replaced and must project from its start".to_owned());
+            return Err(views::not_recorded("This log window was replaced and must project from its start".to_owned()));
         };
         let fresh = &gains[gains.partition_point(|(at, _)| *at <= page.hour)..];
-        let (page, read) = (views::log::step(&page, fresh, through)?, gain_rows(fresh));
+        let (page, read) = (views::log::step(&page, fresh, through).map_err(views::not_recorded)?, gain_rows(fresh));
         let rows = read + page.rows.len() as u64;
         *model = self.table(&options, &page, beside, hour)?;
         self.page = Some((Arc::clone(&slice.window), page));
@@ -212,15 +210,15 @@ impl Projection for Logs {
     }
 
     fn ready(&self, options: &Options, content: &Content, answered: &Beside<'_>) -> bool {
-        content.slice().is_none_or(|slice| views::log::ready(&self.program, options, slice, answered))
+        content.slice().is_none_or(|slice| views::log::ready(&self.program, self.specs, options, slice, answered))
     }
 
     fn detached(&self) -> Option<Detached<Model<Self>>> {
-        let (program, stamped) = (self.program, self.stamped);
+        let (program, stamped, specs) = (self.program, self.stamped, self.specs);
         Some(Arc::new(move |options, content, beside, hour| {
-            let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned())?;
-            let options = views::log::options_for(&program, options, beside)?;
-            let page = views::log::page(slice, hour)?;
+            let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned()).map_err(views::not_recorded)?;
+            let options = views::log::options_for(&program, specs, options, beside).map_err(views::not_recorded)?;
+            let page = views::log::page(slice, hour).map_err(views::not_recorded)?;
             let model = log_table(&program, stamped, &options, &page, beside, hour)?;
             Ok((model, Some(Box::new((Arc::clone(&slice.window), page)) as Carried)))
         }))
@@ -233,10 +231,7 @@ impl Projection for Logs {
     }
 }
 
-pub(crate) fn offset_for(seen: u64) -> u32 {
-    let step = u64::from(views::log::ROWS / 4).max(1);
-    u32::try_from((seen / step).saturating_sub(1) * step).unwrap_or(u32::MAX)
-}
+pub(crate) use views::log::offset_for;
 
 #[derive(Clone)]
 pub enum BuiltProgram {
@@ -251,19 +246,19 @@ impl BuiltProgram {
             Program::Bars(bind) => BuiltProgram::Bind(Box::new(bind(options))),
             Program::BarsAt(program) => BuiltProgram::PerHour(program),
             Program::Stamped(views::Stamped::Bars(program)) => BuiltProgram::Stamped(program),
-            _ => BuiltProgram::PerHour(|_, _, _, _, _| Err(NOT_BARS.to_owned())),
+            _ => BuiltProgram::PerHour(|_, _, _, _, _| Err(views::not_recorded(NOT_BARS))),
         }
     }
 }
 
 const NOT_BARS: &str = "This view is not a bars view";
 
-pub(crate) fn projected(built: &BuiltProgram, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+pub(crate) fn projected(built: &BuiltProgram, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, Blocked> {
     match built {
         BuiltProgram::Bind(bind) => {
             let Population { refused, unplaced, breakdown } = population.clone();
             let followed = bind.followed.is_some().then(|| views::common::followed((**bind).clone(), options, beside));
-            widget_bars::project_population(followed.as_ref().unwrap_or(&**bind), &state.table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
+            widget_bars::project_population(followed.as_ref().unwrap_or(&**bind), &state.table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(views::not_built)
         }
         BuiltProgram::PerHour(program) => program(options, state, population, beside, hour),
         BuiltProgram::Stamped(program) => views::stamp::project(*program, options, state, population, beside, hour),
@@ -277,8 +272,8 @@ impl Projection for BuiltProgram {
         *self = BuiltProgram::of(view, options);
     }
 
-    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-        let state = table(content)?;
+    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, Blocked> {
+        let state = table(content).map_err(views::not_recorded)?;
         projected(self, options, state, &dataset::rows::population(state), beside, hour)
     }
 
@@ -293,7 +288,7 @@ impl Projection for BuiltProgram {
     fn detached(&self) -> Option<Detached<Valid<BarsModel>>> {
         let built = self.clone();
         Some(Arc::new(move |options, content, beside, hour| {
-            let state = table(content)?;
+            let state = table(content).map_err(views::not_recorded)?;
             projected(&built, options, state, &dataset::rows::population(state), beside, hour).map(|model| (model, None))
         }))
     }

@@ -4,6 +4,7 @@ use crate::map_views::CounterView;
 use dashboard_core::protocol::CameraMode;
 use std::path::Path;
 use std::sync::OnceLock;
+use viewer_runtime::map_frame::{Cover, Diagnostics, Ended, Frame, Lay, Notices, Over, Picture, Shown};
 use viewer_combat as combat;
 #[cfg(test)]
 use viewer_engagements::combat_selection::Hit as CombatHit;
@@ -59,7 +60,6 @@ use viewer_world::scene::{Overlay, Request};
 
 mod air_orders;
 mod content_load;
-mod early;
 mod residency;
 pub(crate) mod combat_rows;
 mod drop;
@@ -73,6 +73,7 @@ pub(crate) mod highlight;
 pub(crate) mod laid_proof;
 pub(crate) mod map_hits;
 mod hover_report;
+pub(crate) mod map_keys;
 mod observe;
 mod switch_trace;
 pub(crate) mod hover_rows;
@@ -82,6 +83,7 @@ pub(crate) mod picker;
 mod visual_mods;
 pub(crate) mod find_view;
 mod minimap;
+pub(crate) mod opening;
 pub(crate) mod playback_cost;
 mod presentation;
 mod profile_playback;
@@ -106,7 +108,7 @@ fn escape_reaches_only_the_map_owning_its_keys() {
     let source = include_str!("app.rs");
     let body = source.split("\n    fn draw_map(").nth(1).unwrap();
     assert!(
-        body.contains("let escape = takes_keys && ui.input("),
+        body.contains("let escape = takes_keys && ctx.input("),
         "Escape is read for every map"
     );
 }
@@ -137,15 +139,9 @@ fn takes_map_keys(
 #[derive(Debug, Default)]
 struct Presented {
     texture: Option<egui::TextureId>,
-    bound: Option<(Drawer, u64)>,
+    bound: Option<u64>,
     request: Option<DrawnMapRequest>,
     stamp: Option<Stamp>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Drawer {
-    Early,
-    Map,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,12 +172,12 @@ struct DrawnMapRequest {
 }
 
 impl Presented {
-    fn stale(&self, drawer: Drawer, generation: u64) -> bool {
-        self.texture.is_none() || self.bound != Some((drawer, generation))
+    fn stale(&self, generation: u64) -> bool {
+        self.texture.is_none() || self.bound != Some(generation)
     }
 
     fn kept(&self, generation: Option<u64>) -> Option<egui::TextureId> {
-        generation.filter(|&generation| !self.stale(Drawer::Map, generation)).and(self.texture)
+        generation.filter(|&generation| !self.stale(generation)).and(self.texture)
     }
 
     fn take(&mut self) -> Option<egui::TextureId> {
@@ -196,21 +192,17 @@ impl Presented {
 #[test]
 fn a_map_retired_and_shown_again_registers_its_new_target() {
     let mut presented = Presented::default();
-    assert!(presented.stale(Drawer::Map, 1));
+    assert!(presented.stale(1));
     assert_eq!(presented.kept(Some(1)), None, "nothing drawn yet: nothing to keep");
     presented.texture = Some(egui::TextureId::User(7));
-    presented.bound = Some((Drawer::Map, 1));
-    assert!(!presented.stale(Drawer::Map, 1));
+    presented.bound = Some(1);
+    assert!(!presented.stale(1));
     assert_eq!(presented.kept(Some(1)), Some(egui::TextureId::User(7)), "the picture last drawn stays on screen");
     assert_eq!(presented.kept(Some(2)), None, "a new target holds no picture yet");
     assert_eq!(presented.kept(None), None, "nor does a map without a scene");
-    assert!(presented.stale(Drawer::Map, 2));
+    assert!(presented.stale(2));
     assert_eq!(presented.take(), Some(egui::TextureId::User(7)));
-    assert!(presented.stale(Drawer::Map, 1));
-    presented.texture = Some(egui::TextureId::User(8));
-    presented.bound = Some((Drawer::Early, 1));
-    assert!(presented.stale(Drawer::Map, 1), "the map scene's first target is not the early preview's, though each scene counts its own first target as one");
-    assert_eq!(presented.kept(Some(1)), None, "nor is the early preview kept as the map's picture");
+    assert!(presented.stale(1));
 }
 
 fn profile_hover_point(
@@ -390,38 +382,6 @@ fn overlay_matches_continuity(
         )
 }
 
-fn overlay_rect(clip: egui::Rect, points: f32) -> egui::Rect {
-    let inset = 8.0 * points;
-    egui::Rect::from_min_size(
-        clip.min + egui::vec2(inset, inset),
-        egui::vec2(
-            (clip.width() - 2.0 * inset).max(1.0),
-            (clip.height() * 0.4).max(1.0),
-        ),
-    )
-}
-
-fn scale_style(style: &mut egui::Style, points: f32) {
-    for font in style.text_styles.values_mut() {
-        font.size *= points;
-    }
-    let spacing = &mut style.spacing;
-    spacing.item_spacing *= points;
-    spacing.button_padding *= points;
-    spacing.interact_size *= points;
-    spacing.icon_width *= points;
-    spacing.icon_width_inner *= points;
-    spacing.icon_spacing *= points;
-    spacing.indent *= points;
-    let scroll = &mut spacing.scroll;
-    scroll.bar_width *= points;
-    scroll.bar_inner_margin *= points;
-    scroll.bar_outer_margin *= points;
-    scroll.floating_width *= points;
-    scroll.floating_allocated_width *= points;
-    scroll.handle_min_length *= points;
-}
-
 pub(crate) fn apart_layer() -> egui::LayerId {
     egui::LayerId::new(egui::Order::Foreground, egui::Id::new("viewer drawings apart from the map"))
 }
@@ -434,46 +394,6 @@ impl Viewer {
     fn shows_own_loading(&self) -> bool {
         !self.dashboard_map && !self.embedded
     }
-
-    fn loading_cover(&self, visuals: &egui::Visuals) -> egui::Color32 {
-        loading_cover(self.host_canvas, visuals)
-    }
-}
-
-fn loading_cover(host_canvas: Option<egui::Color32>, visuals: &egui::Visuals) -> egui::Color32 {
-    host_canvas.unwrap_or(visuals.panel_fill)
-}
-
-pub(crate) fn map_overlay(
-    ui: &mut egui::Ui,
-    clip: egui::Rect,
-    id: impl std::hash::Hash + std::fmt::Debug,
-    points: f32,
-    style: &hud::OverlayStyle,
-    add: impl FnOnce(&mut egui::Ui, f32),
-) {
-    let rect = overlay_rect(clip, points);
-    let mut overlay = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt(id)
-            .max_rect(rect)
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
-    overlay.set_clip_rect(clip);
-    scale_style(overlay.style_mut(), points);
-    let visuals = overlay.visuals_mut();
-    visuals.override_text_color = Some(style.ink);
-    visuals.weak_text_color = Some(style.quiet_ink);
-    visuals.warn_fg_color = style.warning_ink;
-    visuals.error_fg_color = style.error_ink;
-    egui::Frame::new()
-        .fill(style.plate)
-        .stroke(egui::Stroke::new(1.0 * points, style.border))
-        .corner_radius(egui::CornerRadius::same((6.0 * points).round() as u8))
-        .inner_margin(egui::Margin::same(6) * points)
-        .show(&mut overlay, |ui| {
-            add(ui, (rect.height() - 50.0 * points).max(24.0 * points))
-        });
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -491,30 +411,10 @@ impl CameraKeyFilter {
     }
 }
 
-pub(crate) fn capture_mode_notice(ui: &mut egui::Ui, mode: replay_data::scope::CaptureMode) {
-    if let Some(omits) = replay_data::scope::omits(mode) {
-        let warning = ui.visuals().warn_fg_color;
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(warning, format!("{} recording:", mode_name(mode)));
-            ui.colored_label(warning, format!("not recorded: {omits}."));
-        });
-    }
-}
-
 fn mode_name(mode: replay_data::scope::CaptureMode) -> &'static str {
     match mode {
         replay_data::scope::CaptureMode::Full => "Full",
         replay_data::scope::CaptureMode::Map => "Map",
-    }
-}
-
-pub(crate) fn partial_notice(ui: &mut egui::Ui, partial: Option<&replay_recording::control::ControlRecord>) {
-    if let Some(replay_recording::control::ControlRecord::Partial { reason, .. }) = partial {
-        let warning = ui.visuals().warn_fg_color;
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(warning, "Partial recording:");
-            ui.colored_label(warning, reason);
-        });
     }
 }
 
@@ -686,7 +586,6 @@ pub struct Viewer {
     map_warnings: Vec<String>,
     pub(crate) diagnostics: bool,
     diagnostics_open: bool,
-    host_diagnostics: bool,
     pub(crate) keys: crate::keys::Keys,
     pub(crate) game_buttons: Option<Result<Vec<(String, String)>, String>>,
     pub(crate) game_buttons_for: Option<(usize, bool)>,
@@ -710,7 +609,6 @@ pub struct Viewer {
     options: Options,
     pub(crate) document: Option<Document>,
     loading: Option<content_load::Load<LoadedReplay>>,
-    early: early::EarlyState,
     startup_content: Option<content_reader_layers::content::Loading>,
     error: Option<String>,
     scene: Option<Scene>,
@@ -749,6 +647,7 @@ pub struct Viewer {
     pub(crate) host_canvas: Option<egui::Color32>,
     pub(crate) embedded: bool,
     pub(crate) reveal_seconds: f32,
+    pub(crate) text_scale: combat::TextScale,
     revealed_at: Option<f64>,
     apart_shapes: Vec<egui::epaint::ClippedShape>,
     flying: Option<(usize, viewer_models::ModelInstance)>,
@@ -807,6 +706,7 @@ pub struct Viewer {
     presented: MapPresented,
     last_view: Option<View>,
     opening_view: Option<View>,
+    opening_east: Option<Option<f32>>,
     known_pane_size: Option<(egui::Vec2, f32)>,
     uploaded: Uploaded,
     dropper: Option<Arc<Dropper>>,
@@ -851,6 +751,7 @@ pub struct Viewer {
     full_rendered: Option<FullRenderedKey>,
     overlay_painted_at: Option<viewer_gpu::icon_tracks::Head>,
     pub(crate) chrome_hidden: bool,
+    pub(crate) exported: Option<(f64, video_export::schedule::frame_plan::MotionIntent)>,
     overlay_lookups: Option<(usize, u64, u64)>,
     overlay_installed: u64,
     overlay_checked: u64,
@@ -862,6 +763,7 @@ pub struct Viewer {
     tooltip_refused: BTreeMap<String, usize>,
     counter_report: Arc<CounterReport>,
     combat_painted: combat::Footprint,
+    pane_cut: Option<String>,
     overlay_hits: crate::document::OverlayHits,
     map_hits: std::cell::RefCell<map_hits::Resolved>,
     hits_stamp: u64,
@@ -892,10 +794,12 @@ pub struct Viewer {
     map_mode: viewer_map_modes::map_mode::MapMode,
     diplomatic_selected: Option<u32>,
     ground_selection: Option<ground_click::Outline>,
+    map_click_at: Option<[f32; 2]>,
     picker: picker::PickerState,
     picker_error: Option<String>,
     picker_refused: std::collections::BTreeMap<String, usize>,
     picker_controls: Option<([f32; 2], Vec<viewer_combat::picker::Placed>)>,
+    pub(crate) map_keys: map_keys::MapKeys,
     capture: Option<Capture>,
     capture_note: Option<String>,
     private_playhead: bool,
@@ -1002,24 +906,16 @@ fn first_scene(
     warm_zoom_gated: bool,
 ) -> std::io::Result<Scene> {
     use viewer_runtime::load_record::stage;
-    let mut prebuilt = if !warm_zoom_gated {
+    let prebuilt = if !warm_zoom_gated {
         document.take_prebuilt_scene(device, graphics)?
     } else {
         None
     };
-    let textures = match prebuilt.as_mut().and_then(|p| p.textures.take()) {
-        Some(textures) => {
-            let _stage = stage("scene.textures");
-            let prebuilt_icons = prebuilt.as_mut().and_then(|p| p.icon_textures.take());
-            document
-                .scene_textures
-                .rebind_icons(device, queue, textures, prebuilt_icons)?
-        }
-        None => {
-            let _stage = stage("scene.textures");
-            document
-                .scene_textures
-                .warm(device, queue, &document.assets)?
+    let textures = {
+        let _stage = stage("scene.textures");
+        match &prebuilt {
+            Some(scene) => Arc::clone(&scene.textures),
+            None => document.scene_textures.warm(device, queue, &document.assets)?,
         }
     };
     content_reader_layers::stop::check()?;
@@ -1311,6 +1207,8 @@ impl Viewer {
         failure: Arc<Mutex<Option<String>>>,
         gpu: Option<(wgpu::Device, wgpu::Queue)>,
     ) -> Self {
+        #[cfg(test)]
+        viewer_chrome::install();
         if let Some((device, _)) = &gpu {
             crate::perf_log::gpu_timer(viewer_gpu::gpu_frame_time::support(device));
         }
@@ -1360,7 +1258,6 @@ impl Viewer {
             map_warnings: Vec::new(),
             diagnostics: options.diagnostics,
             diagnostics_open: false,
-            host_diagnostics: false,
             keys: crate::keys::Keys::default(),
             game_buttons: None,
             game_buttons_for: None,
@@ -1414,6 +1311,7 @@ impl Viewer {
             host_canvas: None,
             embedded: false,
             reveal_seconds: 0.0,
+            text_scale: combat::TextScale::default(),
             revealed_at: None,
             apart_shapes: Vec::new(),
             flying: None,
@@ -1448,7 +1346,6 @@ impl Viewer {
             options,
             document: None,
             loading: None,
-            early: early::EarlyState::default(),
             startup_content: content_reader_layers::content::Generation::loading(),
             error,
             scene: None,
@@ -1485,6 +1382,7 @@ impl Viewer {
             presented: MapPresented::default(),
             last_view: None,
             opening_view: None,
+            opening_east: None,
             known_pane_size: None,
             uploaded: Uploaded::default(),
             dropper: None,
@@ -1530,6 +1428,7 @@ impl Viewer {
             full_rendered: None,
             overlay_painted_at: None,
             chrome_hidden: false,
+            exported: None,
             overlay_lookups: None,
 
             overlay_installed: 0,
@@ -1542,6 +1441,7 @@ impl Viewer {
             tooltip_refused: Default::default(),
             counter_report: Arc::default(),
             combat_painted: Default::default(),
+            pane_cut: None,
             overlay_hits: Default::default(),
             map_hits: Default::default(),
             hits_stamp: 0,
@@ -1572,10 +1472,12 @@ impl Viewer {
             map_mode,
             diplomatic_selected: None,
             ground_selection: None,
+            map_click_at: None,
             picker: Default::default(),
             picker_error: None,
             picker_refused: Default::default(),
             picker_controls: None,
+            map_keys: Default::default(),
             capture,
             capture_note: None,
             private_playhead: false,
@@ -1590,11 +1492,9 @@ impl Viewer {
     }
 
     pub(crate) fn take_gpu_frame_ms(&mut self, device: &wgpu::Device) -> Option<f64> {
-        let main = self.scene.as_mut().and_then(|scene| {
+        self.scene.as_mut().and_then(|scene| {
             scene.gpu_frame_times(device).into_iter().filter_map(|(_, r)| r.ok()).next_back()
-        });
-        let early = self.early.take_gpu_frame_ms(device);
-        main.or(early)
+        })
     }
 
     fn orders_policy(&self) -> crate::playhead_host::OrdersPolicy {
@@ -1712,10 +1612,21 @@ impl Viewer {
 
     fn frame_day_night(&self, hour: i32, speeds: &Result<GameSpeeds, String>) -> DayNight {
         let playing = self.playing || self.capture.as_ref().is_some_and(|c| c.video.is_some());
-        let shown = speeds.as_ref().map_or(!playing, |speeds| {
-            speeds.shows_cycle(playing, self.speed)
-        });
-        DayNight::at_hour(hour).with_cycle(self.graphics.day_night && shown)
+        self.lit(DayNight::at_hour(hour), playing, self.speed, speeds)
+    }
+
+    fn lit(&self, light: DayNight, playing: bool, speed: f64, speeds: &Result<GameSpeeds, String>) -> DayNight {
+        let shown = speeds.as_ref().map_or(!playing, |speeds| speeds.shows_cycle(playing, speed));
+        light.with_cycle(self.graphics.day_night && shown)
+    }
+
+    fn frame_light(&mut self, hour: i32, time: f64, speeds: &Result<GameSpeeds, String>) -> (DayNight, DayNight) {
+        if let Some((fraction, motion)) = self.exported {
+            let light = self.lit(DayNight::at_position(hour, fraction), motion.playing, motion.hours_per_second, speeds);
+            return (light, light);
+        }
+        let target = self.frame_day_night(hour, speeds);
+        (target, self.day_night.update(hour, target, time, 1.0 / self.speed))
     }
 
     pub(crate) fn configure_video_export(
@@ -2026,6 +1937,10 @@ impl Viewer {
         self.placed = self.scene_target.stamp;
     }
 
+    fn kept_picture(&self) -> Option<egui::TextureId> {
+        self.shown_whole.then(|| self.scene_target.kept(self.scene.as_ref().map(Scene::generation))).flatten()
+    }
+
     pub(crate) fn shown(&self) -> Option<(replay_data::BranchId, i32, bool)> {
         let stamp = self.placed?;
         let stale = self.head_sample().is_some_and(|head| {
@@ -2085,19 +2000,18 @@ impl Viewer {
         if let Some(scene) = self.scene.as_mut() {
             scene.flush_pending_submit();
         }
-        self.early.flush_pending_submit();
     }
 
     pub(crate) fn focus_battle(&mut self, battle: Option<find_view::Battle>) {
         self.picker.find.focus_battle(battle);
     }
 
-    pub(crate) fn host_diagnostics(&mut self, shown: bool) {
-        self.host_diagnostics = shown;
+    pub(crate) fn set_diagnostics(&mut self, shown: bool) {
+        self.diagnostics = shown;
     }
 
     fn diagnostics_shown(&self) -> bool {
-        if self.dashboard_map { self.host_diagnostics } else { self.diagnostics }
+        self.diagnostics
     }
 
     pub(crate) fn configure(&mut self, options: &dashboard_core::protocol::MapOptions) {
@@ -2758,8 +2672,12 @@ impl Viewer {
         self.overlay_hour.filter(|_| self.overlay_missed.is_empty())
     }
 
+    pub(crate) fn pane_cut(&self) -> Option<&str> {
+        self.pane_cut.as_deref()
+    }
+
     pub(crate) fn map_loading(&self) -> bool {
-        !self.shown_whole || self.early.has_ready() || self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
+        !self.shown_whole || self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
     }
 
     pub(crate) fn loading_parts(&self) -> Vec<&'static str> {
@@ -3143,47 +3061,47 @@ impl Viewer {
         warnings
     }
 
-    pub(crate) fn diagnostics_ui(&mut self, ui: &mut egui::Ui, max_height: f32) {
-        let side = self.playhead_map.as_ref().filter(|side| side.on_screen().is_some());
-        let stats = side.map(|side| {
-            side.products().snow.as_deref().map(|summary| vec![format!("Snow and mud: {}", summary.line())]).unwrap_or_default()
-        });
-        if let Some(stats) = stats {
-            for line in stats {
-                ui.weak(line);
-            }
-            if let Some(target) = self.highlighted() {
-                ui.weak(format!("Highlighted: {target}"));
-            }
-            if let Some(target) = self.shown_tooltip() {
-                ui.weak(format!("Tooltip: {target}"));
-            }
+    fn diagnostics(&self, document: &Document, software: bool) -> Diagnostics {
+        let mut warned = Vec::new();
+        if let Some(replay_recording::control::ControlRecord::Partial { reason, .. }) = document.playback.recording().recorded().partial() {
+            warned.push(("Partial recording:".to_owned(), reason.to_string()));
         }
-        if self.paused_motion() == PausedMotion::Held {
-            ui.weak("Ambient animation: held while paused");
+        let mode = document.capture_mode();
+        if let Some(omits) = replay_data::scope::omits(mode) {
+            warned.push((format!("{} recording:", mode_name(mode)), format!("not recorded: {omits}.")));
         }
-        if let Some(limit) = viewer_runtime::frame_limit::limit() {
-            ui.weak(format!("Frame rate limit: {limit:.0} a second"));
-        }
-        for line in crate::screen_count::readout::lines() {
-            ui.weak(line);
-        }
-        if self.map_warnings.is_empty() {
-            return;
-        }
-        let (limits, copy) = ui.horizontal(|ui| (ui.small_button(format!("{} Data Limitations", self.map_warnings.len())).clicked(), ui.small_button(chrome_controls::status::COPY_DETAILS).clicked())).inner;
-        if limits {
-            self.diagnostics_open = !self.diagnostics_open;
-        }
-        if copy {
-            ui.ctx().copy_text(self.map_warnings.join("\n"));
-        }
-        if self.diagnostics_open {
-            viewer_runtime::diagnostics_panel::warning_list(ui, &self.map_warnings, max_height);
+        Diagnostics {
+            warned,
+            software: software.then_some(SOFTWARE_RENDERER_NOTICE),
+            lines: self.diagnostic_lines(),
+            warnings: self.map_warnings.clone(),
+            open: self.diagnostics_open,
         }
     }
 
-    fn open(
+    fn diagnostic_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        let side = self.playhead_map.as_ref().filter(|side| side.on_screen().is_some());
+        if let Some(side) = side {
+            lines.extend(side.products().snow.as_deref().map(|summary| format!("Snow and mud: {}", summary.line())));
+            if let Some(target) = self.highlighted() {
+                lines.push(format!("Highlighted: {target}"));
+            }
+            if let Some(target) = self.shown_tooltip() {
+                lines.push(format!("Tooltip: {target}"));
+            }
+        }
+        if self.paused_motion() == PausedMotion::Held {
+            lines.push("Ambient animation: held while paused".to_owned());
+        }
+        if let Some(limit) = viewer_runtime::frame_limit::limit() {
+            lines.push(format!("Frame rate limit: {limit:.0} a second"));
+        }
+        lines.extend(crate::screen_count::readout::lines());
+        lines
+    }
+
+    pub(crate) fn open(
         &mut self,
         path: PathBuf,
         ctx: &egui::Context,
@@ -3219,12 +3137,6 @@ impl Viewer {
         }
         let fallbacks = Arc::clone(&self.visual_fallbacks);
         let wake = ctx.clone();
-        let early_wake = ctx.clone();
-        let (early_tx, early_rx): (
-            Option<mpsc::SyncSender<viewer_playback::document::EarlyMap>>,
-            Option<mpsc::Receiver<viewer_playback::document::EarlyMap>>,
-        ) = (None, None);
-        let _ = early_wake;
         let startup_content = self.startup_content.take();
         let video_preload = self.video_preload.take();
         let prebuild_gpu = self.gpu.as_ref().map(|(device, queue)| {
@@ -3339,33 +3251,17 @@ impl Viewer {
                                     None => (!options.visual_mods.is_empty())
                                         .then_some(options.visual_mods.as_slice()),
                                 };
-                                match early_tx {
-                                    Some(sender) => Document::load_reading_progressive(
-                                        &path,
-                                        on,
-                                        &resolve,
-                                        options.allow_unverified,
-                                        &initial,
-                                        mods,
-                                        preferences.graphics.texture_quality,
-                                        None,
-                                        move |early| {
-                                            let _ = sender.try_send(early);
-                                            viewer_runtime::worker_priority::at_least(Some(0), || early_wake.request_repaint());
-                                        },
-                                    ),
-                                    None => Document::load_reading_with_gpu(
-                                        &path,
-                                        on,
-                                        &resolve,
-                                        options.allow_unverified,
-                                        &initial,
-                                        mods,
-                                        preferences.graphics.texture_quality,
-                                        None,
-                                        prebuild_gpu,
-                                    ),
-                                }
+                                Document::load_reading_with_gpu(
+                                    &path,
+                                    on,
+                                    &resolve,
+                                    options.allow_unverified,
+                                    &initial,
+                                    mods,
+                                    preferences.graphics.texture_quality,
+                                    None,
+                                    prebuild_gpu,
+                                )
                             }
                             None => Document::load_with_gpu(
                                 &path,
@@ -3397,18 +3293,12 @@ impl Viewer {
             },
         );
         match spawned {
-            Ok(loading) => {
-                self.begin_open(loading);
-                if let Some(receiver) = early_rx {
-                    self.early.expect(receiver, self.dropper.as_deref());
-                }
-            }
+            Ok(loading) => self.begin_open(loading),
             Err(error) => self.failed_load(error.to_string(), ctx),
         }
     }
 
     fn begin_open(&mut self, loading: content_load::Load<LoadedReplay>) {
-        self.early.clear(self.dropper.as_deref());
         self.loading = Some(loading);
         self.opened = Some(Instant::now());
         self.combat.close();
@@ -3437,6 +3327,7 @@ impl Viewer {
         self.seek_owed = false;
         self.last_view = None;
         self.opening_view = None;
+        self.opening_east = None;
         self.profile_frame = 0;
         self.scene_target.bound = None;
         self.full_rendered = None;
@@ -3540,12 +3431,6 @@ impl Viewer {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        let workers = self
-            .shared_pool
-            .as_ref()
-            .map_or_else(Default::default, |pool| pool.workers());
-        let sample = self.head_sample();
-        self.early.poll(ctx, self.gpu.as_ref(), self.graphics, workers, sample);
         let result = self.loading.as_ref().map(content_load::Load::try_recv);
         if self.options.replay.is_none()
             && result
@@ -3553,7 +3438,6 @@ impl Viewer {
                 .is_some_and(|result| !matches!(result, Err(mpsc::TryRecvError::Empty)))
         {
             self.loading = None;
-            self.early.clear(self.dropper.as_deref());
             if let Some(Ok(Ok(loaded))) = result {
                 self.retire(loaded);
             }
@@ -3595,9 +3479,10 @@ impl Viewer {
                 if let Some((source_viewport, crop)) = self.video_crop.take() {
                     let map_size = MapSize::of(&document.map);
                     let base_vp = source_viewport.unwrap_or(self.options.size);
-                    let base = self
-                        .camera
-                        .unwrap_or_else(|| Camera::fit(map_size, document.map_defines, base_vp).placement());
+                    let base = match self.camera {
+                        Some(placement) => placement,
+                        None => self.opening_camera(&document, base_vp).placement(),
+                    };
                     let cropped = crate::video_export::apply_crop_to_placement(
                         base,
                         map_size,
@@ -3626,12 +3511,10 @@ impl Viewer {
             }
             Some(Ok(Err(error))) => {
                 self.loading = None;
-                self.early.clear(self.dropper.as_deref());
                 self.failed_load(error, ctx);
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.loading = None;
-                self.early.clear(self.dropper.as_deref());
                 self.failed_load(
                     "Replay loader stopped before returning a result".into(),
                     ctx,
@@ -3683,10 +3566,10 @@ impl Viewer {
         };
         let map_size = MapSize::of(&document.map);
         let defines = document.map_defines;
-        let camera = self.camera.map_or_else(
-            || Camera::fit(map_size, defines, pixels),
-            |placement| placement.on(map_size, defines),
-        );
+        let camera = match self.camera {
+            Some(placement) => placement.on(map_size, defines),
+            None => self.opening_camera(document, pixels),
+        };
         Some(View {
             camera,
             viewport: pixels,
@@ -4232,7 +4115,7 @@ impl Viewer {
                             let vision = self.shown_vision().ok()?;
                             let inputs = self.hover_inputs(document, &vision, ctx);
                             let key = inputs.key(hover_rows::What::Occupation { state: *state, token: token.clone() }, [0, 0]);
-                            self.hover_rows.ask(hover_rows::Family::Occupation, head, key, |_| inputs.occupation(*state, definition.clone()))?
+                            self.hover_rows.ask_progressive(hover_rows::Family::Occupation, head, viewer_counter_products::map::occupation_modifier_tooltips::TABLES, key, |_| inputs.occupation(*state, definition.clone()))?
                         }
                         Err(why) => {
                             let mut text = Tooltip::default();
@@ -4260,7 +4143,8 @@ impl Viewer {
                     let inputs = self.hover_inputs(document, &vision, ctx);
                     let (mode, selected, rosters) = (viewer_counter_products::map::province_tooltips::ModeHover::OccupationMarker, self.unit_selection.ordered_units(), document.playback.roster_sampler());
                     let key = inputs.key(hover_rows::What::Province { province, mode: mode.clone(), routes: Vec::new() }, [hover_rows::id(selected), hover_rows::id(&rosters)]);
-                    self.hover_rows.ask(hover_rows::Family::Province, head, key, |caches| inputs.province(caches, province, mode, None, Vec::new(), Arc::clone(selected), rosters))?
+                    let tables = viewer_counter_products::map::province_tooltips::tables_for(&mode);
+                    self.hover_rows.ask_progressive(hover_rows::Family::Province, head, tables, key, |caches| inputs.province(caches, province, mode, None, Vec::new(), Arc::clone(selected), rosters))?
                 }
             };
             return Some((text, rect, None));
@@ -4321,7 +4205,12 @@ impl Viewer {
                     let vision = self.shown_vision().ok()?;
                     let inputs = self.hover_inputs(document, &vision, ctx);
                     let key = inputs.key(if mines { hover_rows::What::Mines(region) } else { hover_rows::What::Accidents(region) }, [0, 0]);
-                    self.hover_rows.ask(hover_rows::Family::Naval, head, key, |_| inputs.naval(region, mines))?
+                    let tables = if mines {
+                        viewer_counter_products::map::province_tooltips::naval_mines::TABLES
+                    } else {
+                        viewer_counter_products::map::province_tooltips::naval_accidents::TABLES
+                    };
+                    self.hover_rows.ask_progressive(hover_rows::Family::Naval, head, tables, key, |_| inputs.naval(region, mines))?
                 }
                 _ => {
                     let mut text = Tooltip::default();
@@ -4504,8 +4393,9 @@ impl Viewer {
                 self.combat_rows.terrain(head, document, province, &vision, repaint())?
             } else {
                 let inputs = self.hover_inputs(document, &vision, ctx);
+                let tables = viewer_counter_products::map::province_tooltips::tables_for(&mode_hover);
                 let key = inputs.key(hover_rows::What::Province { province, mode: mode_hover, routes: route_lines.clone() }, [0, 0]);
-                self.hover_rows.ask(hover_rows::Family::Province, head, key, |_| inputs.terrain(Arc::clone(&document.combat), province, region, route_lines))?
+                self.hover_rows.ask_progressive(hover_rows::Family::Province, head, tables, key, |_| inputs.terrain(Arc::clone(&document.combat), province, region, route_lines))?
             };
             return Some((text, [0.0, 0.0, extent[0], extent[1]], Some(province)));
         }
@@ -4529,46 +4419,51 @@ impl Viewer {
         let inputs = self.hover_inputs(document, &vision, ctx);
         let (selected, rosters) = (self.unit_selection.ordered_units(), document.playback.roster_sampler());
         let key = inputs.key(hover_rows::What::Province { province, mode: mode_hover.clone(), routes: route_lines.clone() }, [hover_rows::id(selected), hover_rows::id(&rosters)]);
-        let text = self.hover_rows.ask(hover_rows::Family::Province, head, key, |caches| inputs.province(caches, province, mode_hover, dominance_on_demand, route_lines, Arc::clone(selected), rosters))?;
+        let progressive = !matches!(mode_hover, viewer_counter_products::map::province_tooltips::ModeHover::Nothing);
+        let text = if progressive {
+            let tables = viewer_counter_products::map::province_tooltips::tables_for(&mode_hover);
+            self.hover_rows.ask_progressive(hover_rows::Family::Province, head, tables, key, |caches| inputs.province(caches, province, mode_hover, dominance_on_demand, route_lines, Arc::clone(selected), rosters))?
+        } else {
+            self.hover_rows.ask(hover_rows::Family::Province, head, key, |caches| inputs.province(caches, province, mode_hover, dominance_on_demand, route_lines, Arc::clone(selected), rosters))?
+        };
         Some((text, [0.0, 0.0, extent[0], extent[1]], Some(province)))
     }
 
     pub(crate) fn window_frame(
         &mut self,
-        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        room: egui::Rect,
+        lay: &mut dyn Lay,
         state: Option<&eframe::egui_wgpu::RenderState>,
         document: &mut Document,
-    ) -> bool {
-        let drawn = egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| {
-                let result = match state {
-                    Some(state) => self.map_with_state(ui, state, document, None),
-                    None => Err("WGPU renderer is unavailable".to_owned()),
-                };
-                self.after_frame_with_visual_mods(document, result.as_ref().err());
-                if let Err(error) = result {
-                    self.refuse_capture(&error, ui.ctx());
-                    self.error = Some(error);
-                    false
-                } else {
-                    self.drew_frame
-                }
-            })
-            .inner;
-        drawn
+    ) -> (bool, Shown<'static>) {
+        let result = match state {
+            Some(state) => self.map_with_state(ctx, room, lay, state, document, None),
+            None => Err("WGPU renderer is unavailable".to_owned()),
+        };
+        self.after_frame_with_visual_mods(document, result.as_ref().err());
+        match result {
+            Err(error) => {
+                self.refuse_capture(&error, ctx);
+                self.error = Some(error);
+                (false, Shown::Nothing)
+            }
+            Ok(shown) => (self.drew_frame, shown),
+        }
     }
 
     fn map_with_state(
         &mut self,
-        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        room: egui::Rect,
+        lay: &mut dyn Lay,
         state: &eframe::egui_wgpu::RenderState,
         document: &mut Document,
         view_id: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<Shown<'static>, String> {
         let tables = document.content.tables;
         let result = engine_executable::executable_tables::scope(tables, || {
-            self.draw_map(ui, state, document, view_id)
+            self.draw_map(ctx, room, lay, state, document, view_id)
         });
         if self.dashboard_map || !self.drew_frame {
             self.ask_live(document);
@@ -4672,11 +4567,13 @@ impl Viewer {
 
     fn draw_map(
         &mut self,
-        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        room: egui::Rect,
+        lay: &mut dyn Lay,
         state: &eframe::egui_wgpu::RenderState,
         document: &mut Document,
         view_id: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<Shown<'static>, String> {
         let _other_cost = replay_frame::cpu::scope("frame.refresh", Some("other"));
         let initial_load = !self.shown_whole && !self.dashboard_map;
         let whole = self.options.window_dump || self.capture.as_ref().is_some_and(|capture| !capture.paced);
@@ -4721,15 +4618,15 @@ impl Viewer {
                 self.tick_playhead(elapsed, last);
             }
             if self.playing {
-                ui.ctx().request_repaint();
+                ctx.request_repaint();
             }
         }
         if self.last_view.is_none() && self.opening_view.is_none() {
-            let pane = ui.available_size();
+            let pane = room.size();
             if pane.x > 0.0 && pane.y > 0.0 {
-                self.known_pane_size = Some((pane, ui.ctx().pixels_per_point()));
+                self.known_pane_size = Some((pane, ctx.pixels_per_point()));
             }
-            self.opening_view = self.compute_opening_view(document, ui.ctx());
+            self.opening_view = self.compute_opening_view(document, ctx);
         }
         self.follow_content(Arc::as_ptr(&document.content));
         self.follow_branch();
@@ -4742,7 +4639,7 @@ impl Viewer {
             if let Some(hosted) = &mut self.hosted {
                 hosted.opening = hosted.followed.map(|sample| sample.generation);
             }
-            let ctx = ui.ctx().clone();
+            let ctx = ctx.clone();
             let initial_view = self.layer_view();
             let opened = crate::playhead_host::open_document_with_view(document, Some(at), initial_view, self.orders_policy(), move || ctx.request_repaint());
             match opened {
@@ -4753,7 +4650,7 @@ impl Viewer {
         if let Some(made) = self.playhead_opening.as_ref().and_then(crate::playhead_host::Opening::poll) {
             self.playhead_opening = None;
             let wake: Arc<dyn Fn() + Send + Sync> = {
-                let ctx = ui.ctx().clone();
+                let ctx = ctx.clone();
                 Arc::new(viewer_runtime::worker_priority::waking(move || ctx.request_repaint()))
             };
             match made.and_then(|side| viewer_playback::side::SideThread::new(side, wake)) {
@@ -4779,6 +4676,21 @@ impl Viewer {
             side.views().show_through(taken);
         }
         self.hover_rows.playing = self.playing && !self.saves_a_frame();
+        if !self.hover_rows.playing
+            && let Some(head) = self.rows_head()
+        {
+            let mode = self.shown_mode().clone();
+            let prepare = matches!(
+                mode,
+                viewer_map_modes::map_mode::MapMode::Stock(
+                    viewer_map_modes::map_mode::Stock::Default
+                        | viewer_map_modes::map_mode::Stock::States
+                )
+            )
+            .then(|| Arc::clone(&*document.counter_content.province_hover) as Arc<dyn hover_rows::Prepare>);
+            self.hover_rows.prepare(hover_rows::Family::Province, &head, picker::mode_hover_tables(&mode), prepare);
+            self.combat_rows.prepare(&head, &mode);
+        }
         let mut full_map_upload_busy = false;
         if self.playhead_map.is_some() {
             let drawing = self.last_view.is_some() && self.picture_ready();
@@ -4824,9 +4736,6 @@ impl Viewer {
                     }
                     if let Some(scene) = self.scene.as_mut() {
                         let _f1 = initial_load.then(|| viewer_runtime::load_record::stage("frame1.upload"));
-                        if self.early.has_ready() {
-                            self.early.release_political();
-                        }
                         let upload_start = Instant::now();
                         let gpu_before = shader_pipeline::gpu::stats::peek();
                         let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: saved || !self.playing };
@@ -4838,7 +4747,7 @@ impl Viewer {
                             full_map_upload_busy = true;
                         }
                         if window.side().has_carried_uploads() {
-                            ui.ctx().request_repaint();
+                            ctx.request_repaint();
                         }
                     }
                     window.take(viewer_playback::side::Wants { warnings: wanted, highlight: self.highlight_wanted });
@@ -4873,7 +4782,7 @@ impl Viewer {
                     installed = Some(made);
                 }
                 if side.products().missed.is_some() {
-                    ui.ctx().request_repaint();
+                    ctx.request_repaint();
                 }
                 if let Some(why) = side.take_refusal() {
                     unsettled = Some(format!("A saved frame draws its own hour whole: {why}"));
@@ -4889,10 +4798,10 @@ impl Viewer {
                 self.overlay_hour = side.products().overlay_hour;
             }
             if let Some(why) = unsettled {
-                self.refused_frame(why, ui.ctx())?;
+                self.refused_frame(why, ctx)?;
                 self.rendered = None;
-                ui.ctx().request_repaint();
-                return Ok(());
+                ctx.request_repaint();
+                return Ok(Shown::Nothing);
             }
             if self.playing
                 && !saved
@@ -4901,9 +4810,6 @@ impl Viewer {
                 shown_head = shown_head.map(|head| viewer_native_gui::frame_head::shown(head, Some(covered)));
             }
             if let Some(scene) = self.scene.as_mut() {
-                if self.early.has_ready() {
-                    self.early.release_political();
-                }
                 let side = self.playhead_map.as_mut().expect("the map's side is open");
                 let written = self.playhead.map(|head| head.hour).filter(|_| !saved);
                 let install_start = Instant::now();
@@ -4934,7 +4840,7 @@ impl Viewer {
         let raster = match pinned {
             Some(_) => Raster::direct(self.options.ui_scale.unwrap_or(1.0)),
             None => {
-                Self::watch_monitors(&mut self.monitor_seen, ui.ctx());
+                Self::watch_monitors(&mut self.monitor_seen, ctx);
                 let setting = self.ui_scale;
                 let (matched, _) = Self::match_game(&mut self.match_game, document);
                 match setting {
@@ -4945,24 +4851,24 @@ impl Viewer {
         };
         let ui_scale = raster.ui_scale;
         self.interface_points =
-            ui_scale_points(1.0, raster.screen_scale(), ui.ctx().pixels_per_point());
-        let size = ui.available_size();
+            ui_scale_points(1.0, raster.screen_scale(), ctx.pixels_per_point());
+        let size = room.size();
         if size.x > 0.0 && size.y > 0.0 {
-            self.known_pane_size = Some((size, ui.ctx().pixels_per_point()));
+            self.known_pane_size = Some((size, ctx.pixels_per_point()));
         }
         if size.x <= 0.0 || size.y <= 0.0 {
             self.rendered = None;
             if self.capture.is_some() {
-                ui.ctx().request_repaint();
+                ctx.request_repaint();
             }
-            self.wait_to_draw(document.playback.hour(), || format!("its map had no area to draw in ({} by {} points)", size.x, size.y), ui.ctx())?;
-            return Ok(());
+            self.wait_to_draw(document.playback.hour(), || format!("its map had no area to draw in ({} by {} points)", size.x, size.y), ctx)?;
+            return Ok(Shown::Nothing);
         }
         let pixels = match pinned {
             Some((size, _)) => size,
             None => raster.target([
-                (size.x * ui.ctx().pixels_per_point()).round() as u32,
-                (size.y * ui.ctx().pixels_per_point()).round() as u32,
+                (size.x * ctx.pixels_per_point()).round() as u32,
+                (size.y * ctx.pixels_per_point()).round() as u32,
             ]),
         };
         {
@@ -4975,14 +4881,10 @@ impl Viewer {
             self.counter_view.presentation.counters.lock().unwrap_or_else(|error| error.into_inner()).set_layered(published, draws, left_out);
         }
         let map_error = self.map_error_of(document);
-        self.hour_error(map_error, ui.ctx());
+        self.hour_error(map_error, ctx);
         if let Some(error) = self.map_error.clone() {
             self.rendered = None;
-            let error_ink = self.overlay_style.error_ink;
-            ui.centered_and_justified(|ui| {
-                ui.colored_label(error_ink, error);
-            });
-            return Ok(());
+            return Ok(Shown::Error { text: error, ink: self.overlay_style.error_ink });
         }
         let orders_owed = self.orders_owed();
         let buildings_owed = self.buildings_owed();
@@ -4999,44 +4901,19 @@ impl Viewer {
                 } else {
                     "no picture of it was composed"
                 }.to_owned()
-            }, ui.ctx())?;
+            }, ctx)?;
             self.rendered = None;
-            ui.ctx().request_repaint();
-            let sample = self.head_sample();
-            let deferred_submit = self.hosted.is_some() && !self.options.window_dump && self.capture.is_none();
-            let painted_early = self.early.paint(
-                ui,
-                state,
-                self.camera,
-                sample,
-                self.graphics,
-                self.postfx,
-                deferred_submit,
-                full_map_upload_busy,
-                &mut self.scene_target,
-                &mut self.placed,
-            );
-            if !painted_early {
-                if let Some(texture) = self
-                    .shown_whole
-                    .then(|| self.scene_target.kept(self.scene.as_ref().map(Scene::generation)))
-                    .flatten()
-                {
-                    let rect = ui.available_rect_before_wrap();
-                    ui.put(rect, egui::Image::new((texture, rect.size())));
-                    self.place_picture();
-                } else if self.shows_own_loading() {
-                    ui.centered_and_justified(|ui| {
-                        ui.spinner();
-                    });
-                }
+            ctx.request_repaint();
+            let held = self.kept_picture();
+            if held.is_some() {
+                self.place_picture();
             }
-            return Ok(());
+            return Ok(Shown::Waiting { held, spinner: self.shows_own_loading() });
         }
         self.follow_continuity(&document.playback.recording().gaps());
         if self.warming {
             self.rendered = None;
-            return Ok(());
+            return Ok(Shown::Nothing);
         }
         let (stale_hour, perspective) = match self.live_map() {
             Some(side) => (side.composing(), side.on_screen().map_or_else(|| self.perspective.clone(), |_| side.view().perspective.clone())),
@@ -5051,16 +4928,17 @@ impl Viewer {
         drop(_other_cost);
         let _other_cost = replay_frame::cpu::scope("frame.camera", Some("other"));
         let build_warnings = builds_warnings(self.diagnostics_shown(), self.capture.as_ref());
-        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+        let slot = lay.slot(size);
+        let rect = slot.rect;
         let map_size = MapSize::of(&document.map);
         if !self.camera_manual {
             self.camera = None;
         }
         let defines = document.map_defines;
-        let mut camera = self.camera.map_or_else(
-            || Camera::fit(map_size, defines, pixels),
-            |placement| placement.on(map_size, defines),
-        );
+        let mut camera = match self.camera {
+            Some(placement) => placement.on(map_size, defines),
+            None => self.opening_camera(document, pixels),
+        };
         let camera = &mut camera;
         let held_pointer = self.input.captured();
         let placed_walk = pinned.is_some() && self.walk.placed();
@@ -5076,7 +4954,7 @@ impl Viewer {
                 .unwrap_or_default()
         } else {
             let (events, focused, modifiers) =
-                ui.input(|input| (input.events.clone(), input.focused, input.modifiers));
+                ctx.input(|input| (input.events.clone(), input.focused, input.modifiers));
             self.input.frame(crate::controls::Window {
                 events: &events,
                 focused: focused && !find_typing,
@@ -5089,7 +4967,7 @@ impl Viewer {
             && !self.dashboard_map
             && controls.pressed_any(&self.keys.chords(crate::keys::CAMERA_NEXT))
         {
-            self.set_camera_mode(self.camera_mode.next(), self.free_overlays, ui.ctx());
+            self.set_camera_mode(self.camera_mode.next(), self.free_overlays, ctx);
         }
         let free_mode = self.camera_mode != CameraMode::Map
             && !self.start_pick.choosing()
@@ -5103,7 +4981,7 @@ impl Viewer {
             None => !free_mode || self.free_overlays,
         };
         let flying_names = free_mode && self.camera_mode == CameraMode::Fly;
-        let scale = ui.ctx().pixels_per_point() / raster.stretch;
+        let scale = ctx.pixels_per_point() / raster.stretch;
         let frame_point = |position: egui::Pos2| {
             [
                 (position.x - rect.left()) * scale,
@@ -5117,11 +4995,10 @@ impl Viewer {
         } else {
             None
         };
-        let owner = ui
-            .ctx()
+        let owner = ctx
             .data(|data| data.get_temp::<egui::Id>(egui::Id::new(MAP_INPUT_OWNER)));
-        let takes_keys = takes_map_keys(self.dashboard_map, owner, response.id, response.hovered());
-        let escape = takes_keys && ui.input(|input| input.key_pressed(egui::Key::Escape));
+        let takes_keys = takes_map_keys(self.dashboard_map, owner, slot.id, slot.hovered);
+        let escape = takes_keys && ctx.input(|input| input.key_pressed(egui::Key::Escape));
         let find_visible = interface && !self.picker.hidden && self.picker.find.open;
         if escape && !held_pointer && !self.start_pick.choosing() && !find_visible {
             if self.combat.tactics_open {
@@ -5150,9 +5027,8 @@ impl Viewer {
         let painted = self.combat_painted.clone();
         let over_window = |at: [f32; 2]| combat_geometry.as_ref().is_some_and(|window| window.contains(at)) || painted.contains(at);
         let point = profile_hover_point(
-            response
-                .hover_pos()
-                .or_else(|| response.interact_pointer_pos())
+            slot.hover_pos
+                .or(slot.pointer_pos)
                 .map(frame_point),
             self.options.profile_pointer,
             profiling() || self.options.playback_cost_end.is_some(),
@@ -5161,12 +5037,12 @@ impl Viewer {
         );
         let reaches = !free_mode || (interface && !self.input.captured());
         let ((changes, change_modifiers), held, input_time) =
-            ui.input(|input| (pointer_changes::changes(input), input.pointer.primary_down(), input.time));
-        let frame_modifiers = ui.input(|input| input.modifiers);
+            ctx.input(|input| (pointer_changes::changes(input), input.pointer.primary_down(), input.time));
+        let frame_modifiers = ctx.input(|input| input.modifiers);
         let modifiers_at = |order: usize| change_modifiers.get(order).copied().unwrap_or(frame_modifiers);
         let on_map = |pos: egui::Pos2| {
-            response.interact_rect.contains(pos)
-                && ui.ctx().layer_id_at(pos) == Some(response.layer_id)
+            slot.interact_rect.contains(pos)
+                && ctx.layer_id_at(pos) == Some(slot.layer)
         };
         let admitted = |button: egui::PointerButton| -> Vec<(usize, egui::Pos2, bool)> {
             changes
@@ -5214,8 +5090,8 @@ impl Viewer {
             } else {
                 CameraKeyFilter::of(&self.keys, &crate::keys::FLY_FREE_IDS)
             };
-            self.confirmation_keys(ui, document, extent, &filter);
-            self.picker_keys(ui, document, extent, &filter);
+            self.confirmation_keys(ctx, document, extent, &filter);
+            self.picker_keys(ctx, document, extent, &filter);
         }
         let picker_controls = match &self.picker_controls {
             Some((drawn_at, controls)) if !self.picker.hidden && *drawn_at == extent => {
@@ -5228,12 +5104,19 @@ impl Viewer {
                 }
             }
         };
+        let stack = self.picker.stack.clone();
+        let window_drawn_at = |at: [f32; 2]| combat_geometry.as_ref().is_some_and(|window| window.drawn_at(at));
         let picker_placed_at = |at: [f32; 2]| {
             picker_controls
                 .iter()
                 .rev()
                 .find(|placed| placed.contains(at))
+                .filter(|placed| !window_drawn_at(at) || !stack.above(viewer_combat::stack::Pane::Window, viewer_combat::picker::pane_of(&placed.control)))
                 .cloned()
+        };
+        let pane_at = |at: [f32; 2]| match picker_placed_at(at) {
+            Some(placed) => viewer_combat::picker::pane_of(&placed.control),
+            None => over_window(at).then_some(viewer_combat::stack::Pane::Window),
         };
         let picker_at = |at: [f32; 2]| picker_placed_at(at).map(|placed| placed.control);
         let holder = if self.air_orders.holding() {
@@ -5262,12 +5145,12 @@ impl Viewer {
                     .as_ref()
                     .map(|input| input.shared(holder, &owner, me))
             });
-        let (click_dist, click_time) = ui
-            .ctx()
+        let (click_dist, click_time) = ctx
             .options(|options| {
                 (options.input_options.max_click_dist, options.input_options.max_click_duration)
             });
         let mut pressed_on = self.pressed_on;
+        let mut raised = Vec::new();
         let mut bare_clicks = Vec::new();
         let mut off_picker_clicks = Vec::new();
         let mut box_press = self.selection_input.press;
@@ -5294,6 +5177,7 @@ impl Viewer {
             }
             let at = interface_at(pos);
             if pressed {
+                raised.extend(pane_at(at));
                 pressed_on = Some((owner(at), pos, input_time, false));
                 box_press = boxes_from(at).then(|| selection_input::BoxPress::new(pos, frame_point(pos)));
                 continue;
@@ -5323,6 +5207,12 @@ impl Viewer {
             box_press = None;
         }
         self.pressed_on = pressed_on;
+        if primary.iter().chain(&secondary).any(|&(_, _, pressed)| pressed) {
+            self.map_keys.ring = false;
+        }
+        for pane in raised {
+            self.picker.stack.raise(pane);
+        }
         self.selection_input.press = box_press;
         let mut secondary_clicks = Vec::new();
         let mut air_order_releases = Vec::new();
@@ -5346,24 +5236,24 @@ impl Viewer {
                 secondary_clicks.push((order, placed));
             }
         }
-        if !reaches || !ui.input(|input| input.pointer.secondary_down()) {
+        if !reaches || !ctx.input(|input| input.pointer.secondary_down()) {
             self.secondary_on = None;
             self.air_orders.release();
         }
         let picker_hit = point.filter(|_| reaches).and_then(picker_at);
         let over_picker = picker_hit.is_some();
-        if reaches && response.drag_started() && !over_picker {
+        if reaches && slot.drag_started && !over_picker {
             self.combat.start_drag(combat_geometry.as_ref(), point);
         }
-        if response.drag_stopped() {
+        if slot.drag_stopped {
             self.combat.dragging = false;
         }
         let over_combat =
             reaches && (self.combat.dragging || over_picker || point.is_some_and(&over_window));
         self.combat.set_modifiers(frame_modifiers.shift, frame_modifiers.ctrl);
         if over_combat {
-            if response.dragged() && self.combat.dragging {
-                let delta = response.drag_delta();
+            if slot.dragged && self.combat.dragging {
+                let delta = slot.drag_delta;
                 self.combat
                     .drag_by([delta.x * scale / ui_scale, delta.y * scale / ui_scale]);
             }
@@ -5372,7 +5262,7 @@ impl Viewer {
                     .as_ref()
                     .and_then(|window| window.list_at(point))
             }) {
-                let scroll = ui.input(|input| {
+                let scroll = ctx.input(|input| {
                     input
                         .raw
                         .events
@@ -5396,14 +5286,14 @@ impl Viewer {
             .unwrap_or_else(|| self.last_frame.elapsed().as_secs_f32());
         self.last_frame = Instant::now();
         let owner = egui::Id::new(MAP_INPUT_OWNER);
-        if response.is_pointer_button_down_on() {
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(owner, response.id));
+        if slot.pressed_on {
+            ctx
+                .data_mut(|data| data.insert_temp(owner, slot.id));
         }
-        let owns = ui.ctx().data(|data| data.get_temp::<egui::Id>(owner)) == Some(response.id);
-        let window_focused = ui.input(|input| input.focused);
+        let owns = ctx.data(|data| data.get_temp::<egui::Id>(owner)) == Some(slot.id);
+        let window_focused = ctx.input(|input| input.focused);
         let focused = window_focused && (!self.dashboard_map || owns) && !find_typing;
-        let pointed = response.hovered() && !over_combat;
+        let pointed = slot.hovered && !over_combat;
         let mut started = false;
         if self.start_pick.choosing() {
             let shown = *camera;
@@ -5413,27 +5303,26 @@ impl Viewer {
                 values: document.assets.heightmap_texels(),
             };
             let ground = |screen: [f32; 2]| drop::ground_at(&shown, screen, pixels, &field);
-            let clicked = response
-                .interact_pointer_pos()
-                .filter(|_| response.clicked() && !over_combat)
+            let clicked = slot.pointer_pos
+                .filter(|_| slot.clicked && !over_combat)
                 .and_then(|position| ground(frame_point(position)));
             match drop::choose(escape, clicked, camera.map.x()) {
                 drop::Choice::Wait => {}
                 drop::Choice::Cancel => {
-                    self.set_camera_mode(CameraMode::Map, self.free_overlays, ui.ctx());
+                    self.set_camera_mode(CameraMode::Map, self.free_overlays, ctx);
                 }
                 drop::Choice::Start(at) => {
                     self.start_pick = drop::Pick::At(at);
                     self.picker.find.field.focused = false;
                     self.hud.enter_mode();
                     started = true;
-                    ui.ctx().request_repaint();
+                    ctx.request_repaint();
                 }
             }
         }
         let icon_click = free_mode
             && interface
-            && response.clicked()
+            && slot.clicked
             && !self.input.captured()
             && point.is_some_and(|point| {
                 matches!(
@@ -5444,18 +5333,18 @@ impl Viewer {
         if free_mode
             && !icon_click
             && !over_combat
-            && (response.clicked() || response.drag_started())
+            && (slot.clicked || slot.drag_started)
         {
             self.picker.find.field.focused = false;
             self.input.capture();
         }
         if !free_mode
-            && response.dragged_by(egui::PointerButton::Middle)
+            && slot.middle_dragged
             && !over_combat
-            && let Some(pointer) = response.interact_pointer_pos()
+            && let Some(pointer) = slot.pointer_pos
         {
             self.camera_manual = true;
-            let delta = response.drag_delta();
+            let delta = slot.drag_delta;
             let to = frame_point(pointer);
             let from = [to[0] - delta.x * scale, to[1] - delta.y * scale];
             let before = camera.center;
@@ -5478,7 +5367,7 @@ impl Viewer {
             .map(|&(order, pos, pressed)| (interface_at(pos), pressed, modifiers_at(order)))
             .collect();
         let map_pinged = self.map_windows_pointer(
-            ui,
+            ctx,
             document,
             camera,
             &floor,
@@ -5490,7 +5379,7 @@ impl Viewer {
             &over_window,
         );
         let law = &document.camera_law;
-        let (lines, zoom_keys, keys) = ui.input(|input| {
+        let (lines, zoom_keys, keys) = ctx.input(|input| {
             let mut lines = Vec::new();
             let mut zoom_keys = Vec::new();
             for event in &input.raw.events {
@@ -5527,8 +5416,8 @@ impl Viewer {
         } else {
             Vec::new()
         };
-        self.interacted = response.clicked() || response.dragged() || !notches.is_empty();
-        let pointer = response.hover_pos().map(frame_point);
+        self.interacted = slot.clicked || slot.dragged || !notches.is_empty();
+        let pointer = slot.hover_pos.map(frame_point);
         let ground = match pointer {
             Some(point) if !notches.is_empty() => {
                 motion_ground_point(camera, point, pixels, &document.map, texels)
@@ -5554,13 +5443,13 @@ impl Viewer {
         let moved = self.zoom.ease(camera, law, frame_delta, pixels, &floor);
         if stepped || moved {
             self.camera_manual = true;
-            request_animation_frame(ui.ctx(), map_timer.elapsed());
+            request_animation_frame(ctx, map_timer.elapsed());
         }
         let pending_camera = crate::suite_input::take_camera(view_id).filter(|command| !command.is_cancelled());
         if let Some(command) = &pending_camera {
             self.zoom.reset();
-            self.camera_manual = crate::suite_input::apply_camera(camera, command.target, pixels, &floor);
-            ui.ctx().request_repaint();
+            self.camera_manual = crate::suite_input::apply_camera(camera, command.target, pixels, &floor, self.opening_east.flatten());
+            ctx.request_repaint();
         }
         let shift = viewer_gpu::province_admission::seam_shift(*camera, pixels);
         if shift != 0.0 {
@@ -5576,10 +5465,10 @@ impl Viewer {
         self.camera = Some(camera.placement());
         let (camera, overlay_camera) = match pinned.filter(|_| !placed_walk) {
             Some((size, camera)) => {
-                let camera = camera.map_or_else(
-                    || Camera::fit(map_size, defines, size),
-                    |placement| placement.on(map_size, defines),
-                );
+                let camera = match camera {
+                    Some(placement) => placement.on(map_size, defines),
+                    None => Camera::opening(map_size, defines, size, self.opening_east.flatten()),
+                };
                 match self.options.fly {
                     Some(scripted) if free_mode => {
                         let time = self.capture.as_ref().and_then(|capture| capture.time);
@@ -5604,8 +5493,8 @@ impl Viewer {
                         values: texels,
                     };
                     let floor = |x: f32, z: f32| field.surface_height(x, z);
-                    let wheel = if response.hovered() && !over_combat {
-                        ui.input(|input| input.smooth_scroll_delta.y)
+                    let wheel = if slot.hovered && !over_combat {
+                        ctx.input(|input| input.smooth_scroll_delta.y)
                     } else {
                         0.0
                     };
@@ -5624,14 +5513,14 @@ impl Viewer {
                         let previous = self.walk.state().copied();
                         let eye = self.walk.camera(&controls, wheel, map, start, &world);
                         if self.walk.state() != previous.as_ref() || controls.moved_or_looked() {
-                            request_animation_frame(ui.ctx(), map_timer.elapsed());
+                            request_animation_frame(ctx, map_timer.elapsed());
                         }
                         eye
                     } else {
                         let previous = self.free_cam;
                         let eye = self.fly(document, map, self.start_pick.at(), wheel, &controls);
                         if self.flight.is_some() || self.free_cam != previous || controls.moved_or_looked() {
-                            request_animation_frame(ui.ctx(), map_timer.elapsed());
+                            request_animation_frame(ctx, map_timer.elapsed());
                         }
                         eye
                     };
@@ -5642,11 +5531,11 @@ impl Viewer {
             }
         };
         crate::perf_log::frame_view(camera.free().is_some(), camera.height);
-        self.grab_pointer(ui.ctx());
+        self.grab_pointer(ctx);
         let mut box_stroke: Option<(egui::Rect, egui::Stroke)> = None;
-        if response.hovered() && !self.pointer_grabbed {
+        if slot.hovered && !self.pointer_grabbed {
             use viewer_playback::cursors::MapCursor;
-            let shift = ui.ctx().input(|input| input.modifiers.shift);
+            let shift = ctx.input(|input| input.modifiers.shift);
             let chosen = self.map_cursor(document, point.filter(|_| !free_mode || interface), over_combat, shift);
             let cursors = &document.content.cursors;
             if let Ok(cursor) = cursors.get(chosen).or_else(|_| cursors.get(MapCursor::Normal)) {
@@ -5656,18 +5545,18 @@ impl Viewer {
                     self.started.elapsed().as_secs_f64()
                 };
                 let (image, next) = cursor.at(cursor_time);
-                ui.ctx().output_mut(|output| output.cursor_image = Some(image.clone()));
+                ctx.output_mut(|output| output.cursor_image = Some(image.clone()));
                 if let Some(delay) = next
                     && paused_motion != PausedMotion::Held
                 {
-                    ui.ctx().request_repaint_after(Duration::from_secs_f64(delay));
+                    ctx.request_repaint_after(Duration::from_secs_f64(delay));
                 }
             }
         }
         if self.selection_input.dragging()
             && let Some(press) = self.selection_input.press
         {
-            let stroke = egui::Stroke::new(2.0 / ui.ctx().pixels_per_point(), egui::Color32::WHITE);
+            let stroke = egui::Stroke::new(2.0 / ctx.pixels_per_point(), egui::Color32::WHITE);
             box_stroke = Some((egui::Rect::from_two_pos(press.from, press.at), stroke));
         }
         laps.lap("panel_camera");
@@ -5890,26 +5779,32 @@ impl Viewer {
         if self.scripts_owed() {
             self.rendered = None;
             let hour = self.playhead.map_or_else(|| document.playback.hour(), |head| head.hour);
-            self.wait_to_draw(hour, || "the map and Scripts did not show the requested hour".to_owned(), ui.ctx())?;
-            ui.ctx().request_repaint();
-            if self.shows_own_loading() {
-                ui.put(egui::Rect::from_center_size(rect.center(), egui::vec2(32.0, 32.0)), egui::Spinner::new());
+            self.wait_to_draw(hour, || "the map and Scripts did not show the requested hour".to_owned(), ctx)?;
+            ctx.request_repaint();
+            let picture = self.kept_picture().map(Picture::Held);
+            if picture.is_some() {
+                self.place_picture();
             }
-            return Ok(());
+            return Ok(Shown::Map(Box::new(Frame { picture, spinner: self.shows_own_loading(), ..Frame::empty(rect, self.overlay_style) })));
         }
-        let hovered_name_province = point
-            .filter(|_| !document.content.game_strategic_names)
-            .and_then(|point| {
-                pick(
-                    &camera,
-                    point.map(|v| v * ui_scale),
-                    pixels,
-                    &document.map,
-                    document.assets.heightmap_texels(),
-                )
-                .ok()
-                .flatten()
-            });
+        let pointed_province = point.and_then(|point| {
+            pick(
+                &camera,
+                point.map(|v| v * ui_scale),
+                pixels,
+                &document.map,
+                document.assets.heightmap_texels(),
+            )
+            .ok()
+            .flatten()
+        });
+        if let Some(prepared) = self.prepared_overlay.as_mut()
+            && prepared.pointed_province() != pointed_province
+        {
+            prepared.set_pointed_province(pointed_province);
+            self.overlay_fraction = None;
+        }
+        let hovered_name_province = pointed_province.filter(|_| !document.content.game_strategic_names);
         let hovered_name_region = hovered_name_province
             .map(|province| document.content.counters.region(province).unwrap_or(0));
         let names_mode = self.shown_mode();
@@ -5933,7 +5828,7 @@ impl Viewer {
         );
         self.fade = Some(name_fade);
         if name_fade != LayerFade::instant(camera) {
-            request_animation_frame(ui.ctx(), map_timer.elapsed());
+            request_animation_frame(ctx, map_timer.elapsed());
         }
         self.hovered_name_region = hovered_name_region;
         laps.lap("names_pick");
@@ -5944,11 +5839,11 @@ impl Viewer {
         if held.is_none() {
             self.rendered = None;
             if live_of(&self.playhead_map).is_none_or(|side| side.products().overlay_coming()) {
-                if let Some(texture) = self.kept_map_texture(self.scene.as_ref().map(|scene| scene.generation())) {
-                    ui.painter().image(texture, rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                let picture = self.kept_map_texture(self.scene.as_ref().map(|scene| scene.generation())).map(Picture::Map);
+                if picture.is_some() {
                     self.place_picture();
                 }
-                return Ok(());
+                return Ok(Shown::Map(Box::new(Frame { picture, ..Frame::empty(rect, self.overlay_style) })));
             }
             if self.drop_overlay_drawn()
                 && let Some(scene) = self.scene.as_mut()
@@ -5977,12 +5872,12 @@ impl Viewer {
             let _other_cost = replay_frame::cpu::scope("frame.overlay.prepare", Some("other"));
             let overlay_timer = Instant::now();
             if !document.icons.lazy.has_wake() {
-                let ctx = ui.ctx().clone();
+                let ctx = ctx.clone();
                 document.icons.lazy.set_wake(viewer_runtime::worker_priority::waking(move || ctx.request_repaint()));
             }
             if std::mem::take(&mut self.overlay_routes_pending) && tables.counters().routes_by_key() {
                 let pool = self.worker_pool().map_err(|why| format!("Native map workers: {why}"))?;
-                let (fill, counters, movement, wake) = (Arc::clone(&tables), Arc::clone(&document.content.counters), document.content.movement.clone(), ui.ctx().clone());
+                let (fill, counters, movement, wake) = (Arc::clone(&tables), Arc::clone(&document.content.counters), document.content.movement.clone(), ctx.clone());
                 pool.try_submit(Box::new(move || viewer_runtime::redraws::apart(|| fill.counters().fill_routes(&counters, movement.as_deref()))), move || wake.request_repaint());
             }
             let overlay_state = live_of(&self.playhead_map).map(|side| {
@@ -6153,7 +6048,7 @@ impl Viewer {
                     let reason = format!(
                         "A saved frame draws the overlay for the requested camera: {why}"
                     );
-                    if self.refuse_capture(&reason, ui.ctx()) {
+                    if self.refuse_capture(&reason, ctx) {
                         return Err(reason);
                     }
                 }
@@ -6165,7 +6060,7 @@ impl Viewer {
                     && self.overlay_drawn_fraction == Some(document.hour_fraction);
                 if pace_skip {
                     self.overlay_paced_skips += 1;
-                    ui.ctx().request_repaint();
+                    ctx.request_repaint();
                 } else if quiet {
                     self.overlay_paced_skips = 0;
                     viewer_runtime::redraws::note("made.quiet", 1);
@@ -6207,7 +6102,7 @@ impl Viewer {
                                 let reason = format!(
                                     "A saved frame draws the overlay for the requested camera: {why}"
                                 );
-                                if self.refuse_capture(&reason, ui.ctx()) {
+                                if self.refuse_capture(&reason, ctx) {
                                     return Err(reason);
                                 }
                             }
@@ -6244,7 +6139,7 @@ impl Viewer {
                         if self.playing && !saved {
                             let prepared = self.prepared_overlay.as_ref().expect("held above");
                             if !prepared.retries().is_empty() || document.icons.lazy.has_pending() {
-                                ui.ctx().request_repaint();
+                                ctx.request_repaint();
                             }
                             break;
                         }
@@ -6271,7 +6166,7 @@ impl Viewer {
                             break;
                         }
                         if self.playing && !saved && self.live_map().is_some_and(|side| side.has_lagging_scripts() && !side.scripts_still()) {
-                            ui.ctx().request_repaint();
+                            ctx.request_repaint();
                             break;
                         }
                         settles += 1;
@@ -6287,7 +6182,7 @@ impl Viewer {
                             Ok(made) => made,
                             Err(why) if self.saves_a_frame() => {
                                 let why = format!("A saved frame draws the art of its own hour: the overlay of hour {} was not laid out again over the art that arrived while the frame drew it: {why}", rows.hour);
-                                if self.refuse_capture(&why, ui.ctx()) {
+                                if self.refuse_capture(&why, ctx) {
                                     return Err(why);
                                 }
                                 break;
@@ -6352,7 +6247,7 @@ impl Viewer {
                                 "A saved frame draws the overlay for the requested camera: {}",
                                 why.why()
                             );
-                            if self.refuse_capture(&reason, ui.ctx()) {
+                            if self.refuse_capture(&reason, ctx) {
                                 return Err(reason);
                             }
                         }
@@ -6422,7 +6317,7 @@ impl Viewer {
                 } else {
                     viewer_runtime::redraws::note("asked.movement_only", 1);
                 }
-                ui.ctx().request_repaint();
+                ctx.request_repaint();
             }
             let presented = (overlay_camera, pixels, ui_scale.to_bits(), self.overlay_written, at);
             self.looks = if interface
@@ -6489,6 +6384,7 @@ impl Viewer {
             let _other_cost = replay_frame::cpu::scope("frame.interface", Some("other"));
             let _combat_cost = replay_frame::cpu::scope("frame.interface.combat", Some("other"));
             self.combat.set_playing(self.playing);
+            self.combat.set_text(self.text_scale);
             let prepared = self.combat_prepared().map_err(|error| error.to_string())?;
             let combat_art = document.icons.lazy.version();
             let drawn = self
@@ -6506,9 +6402,11 @@ impl Viewer {
                 )
                 .map_err(|error| error.to_string())?;
             if self.combat.gui_active() {
-                ui.ctx().request_repaint();
+                ctx.request_repaint();
             }
             self.combat_painted = drawn.as_ref().map(combat::Drawn::footprint).unwrap_or_default();
+            let cut = drawn.as_ref().is_some_and(|drawn| drawn.unfitted) || self.combat_painted.any(|[x, y, w, h]| x < 0.0 || y < 0.0 || x + w > extent[0] || y + h > extent[1]);
+            self.pane_cut = cut.then(|| self.combat.title().unwrap_or_default());
             if let Some(drawn) = &drawn {
                 self.interface_sounds.extend(
                     drawn
@@ -6537,13 +6435,13 @@ impl Viewer {
                 None => None,
             }.filter(|_| picker_misses == document.icons.combat.gui.window_art_misses());
             if self.picker.pointing() {
-                ui.ctx().request_repaint();
+                ctx.request_repaint();
             }
             let confirmation_misses = document.icons.combat.gui.window_art_misses();
             let confirmation_drawn = self.draw_confirmation(document, extent, animation_time, confirmation_input)
                 .filter(|_| confirmation_misses == document.icons.combat.gui.window_art_misses());
             if self.confirmation_pointing() {
-                ui.ctx().request_repaint();
+                ctx.request_repaint();
             }
             if let Some(drawn) = &confirmation_drawn {
                 self.interface_sounds.extend(drawn.drawn.sounds.iter().map(|played| InterfaceSound::new("confirmation", played)));
@@ -6622,8 +6520,14 @@ impl Viewer {
                     clicks.extend(box_releases.iter().map(|&(from, to, order)| (order, Act::Box(from, to))));
                 }
             }
+            for (target, secondary) in std::mem::take(&mut self.map_keys.queued) {
+                clicks.push((0, match target {
+                    viewer_combat::focus::Target::Picker(control) => Act::Picker(control, secondary),
+                    viewer_combat::focus::Target::Window(key) => Act::Keyed(key),
+                }));
+            }
             clicks.sort_by_key(|(order, _)| *order);
-            self.answer_held(document, frame, ui.ctx());
+            self.answer_held(document, frame, ctx);
             let mut closed = false;
             for (order, click) in clicks {
                 use viewer_combat::picker::Control;
@@ -6643,16 +6547,17 @@ impl Viewer {
                             .position(|hit| hit.units().next() == Some(unit));
                         if hit.is_some() {
                             let before = Arc::clone(self.unit_selection.units());
-                            self.click_units(hit, modifiers.shift, ui.ctx());
+                            self.click_units(hit, modifiers.shift, ctx);
                             self.selection_added(document, &before, ours, frame, order);
                         }
                     }
-                    Act::Box(from, to) => self.select_box(document, from, to, ours, frame, modifiers, ui.ctx(), order),
+                    Act::Box(from, to) => self.select_box(document, from, to, ours, frame, modifiers, ctx, order),
                     Act::Map(point) => {
+                        self.map_click_at = Some(point);
                         if self.map_hit(point).is_none() {
                             match self.model_at(document, point, true) {
                                 Ok(Some(picked)) => {
-                                    self.click_model(document, picked, ours, frame, modifiers.shift, ui.ctx(), order);
+                                    self.click_model(document, picked, ours, frame, modifiers.shift, ctx, order);
                                     continue;
                                 }
                                 Err(why) => {
@@ -6665,9 +6570,9 @@ impl Viewer {
                         if modifiers.ctrl
                             && self.map_hit(point).is_none()
                             && let Some(province) = pick(&camera, point.map(|value| value * ui_scale), pixels, &document.map, document.assets.heightmap_texels())?
-                            && self.ctrl_click(document, frame, ours, province, modifiers.shift, ui.ctx())
+                            && self.ctrl_click(document, frame, ours, province, modifiers.shift, ctx)
                         {
-                            ui.ctx().request_repaint();
+                            ctx.request_repaint();
                             continue;
                         }
                         let ground_blocked = modifiers.shift
@@ -6686,7 +6591,7 @@ impl Viewer {
                             && self.diplomatic_selected != Some(country)
                         {
                             self.diplomatic_selected = Some(country);
-                            ui.ctx().request_repaint();
+                            ctx.request_repaint();
                         }
                         match self.map_hit(point) {
                             Some(MapHit::NavalMission(index))
@@ -6695,7 +6600,7 @@ impl Viewer {
                                 let Some(viewer) = self.viewing(ours, "the naval mission's members") else { continue };
                                 let hit = &self.counter_report.naval_mission_hits[index];
                                 let click = held_clicks::Click::NavalMission { viewer, region: hit.region, mission: hit.mission, rect: hit.rect, layer: hit.layer, order };
-                                self.click(document, click, frame, ui.ctx());
+                                self.click(document, click, frame, ctx);
                             }
                             Some(MapHit::Base(index))
                                 if self.counter_report.air_grid_hits.contains_key(&index) =>
@@ -6704,7 +6609,7 @@ impl Viewer {
                                     self.counter_report.air_grid_hits[&index].members.clone()
                                 {
                                     let shift = modifiers.shift;
-                                    self.click(document, held_clicks::Click::AirGrid { members, shift }, frame, ui.ctx());
+                                    self.click(document, held_clicks::Click::AirGrid { members, shift }, frame, ctx);
                                 }
                             }
                             Some(MapHit::Base(index))
@@ -6713,7 +6618,7 @@ impl Viewer {
                                 let (province, kind) = self.counter_report.air_base_hits[&index];
                                 let shift = modifiers.shift;
                                 let Some(viewer) = self.viewing(ours, "the air base's target") else { continue };
-                                self.click(document, held_clicks::Click::AirBase { viewer, province, kind, shift }, frame, ui.ctx());
+                                self.click(document, held_clicks::Click::AirBase { viewer, province, kind, shift }, frame, ctx);
                             }
                             Some(MapHit::Base(index))
                                 if self.counter_report.naval_base_hits.contains_key(&index) =>
@@ -6725,7 +6630,7 @@ impl Viewer {
                                 let Some(viewer) = self.viewing(ours, "the naval base's task forces") else { continue };
                                 let base = &self.counter_report.base_hits[index];
                                 let click = held_clicks::Click::NavalBase { viewer, province, rect: base.rect, layer: base.layer };
-                                self.click(document, click, frame, ui.ctx());
+                                self.click(document, click, frame, ctx);
                             }
                             Some(MapHit::AirMission(index)) => {
                                 use viewer_counter_kit::AirMissionClick;
@@ -6734,18 +6639,18 @@ impl Viewer {
                                     AirMissionClick::SelectMission(mission) => mission,
                                     AirMissionClick::Nothing => continue,
                                     AirMissionClick::OpenRegion => {
-                                        self.combat.open(viewer_engagements::combat_selection::Selection::AirRegion(hit.region));
+                                        self.combat.open_at(viewer_engagements::combat_selection::Selection::AirRegion(hit.region), Some(point));
                                         continue;
                                     }
                                 };
                                 let region = hit.region;
                                 let shift = modifiers.shift;
                                 let Some(viewer) = self.viewing(ours, "the air mission's members") else { continue };
-                                self.click(document, held_clicks::Click::AirMission { viewer, region, mission, shift }, frame, ui.ctx());
+                                self.click(document, held_clicks::Click::AirMission { viewer, region, mission, shift }, frame, ctx);
                             }
                             Some(MapHit::Combat(index)) => self
                                 .combat
-                                .open(self.counter_report.combat_hits[index].selection),
+                                .open_at(self.counter_report.combat_hits[index].selection, Some(point)),
                             Some(MapHit::Raid) => {
                                 let Some(hit) = self.raid_hit(point).cloned() else {
                                     continue;
@@ -6758,13 +6663,13 @@ impl Viewer {
                                 } else {
                                     let Some(viewer) = self.viewing(ours, "the raid targets' details") else { continue };
                                     let click = held_clicks::Click::Raid { viewer, province: hit.province, targets: Arc::clone(targets) };
-                                    self.click(document, click, frame, ui.ctx());
+                                    self.click(document, click, frame, ctx);
                                 }
-                                ui.ctx().request_repaint();
+                                ctx.request_repaint();
                             }
                             None if ground_blocked => {}
                             None => {
-                                self.click_units(None, modifiers.shift, ui.ctx());
+                                self.click_units(None, modifiers.shift, ctx);
                                 let Some(province) = pick(
                                     &camera,
                                     point.map(|v| v * ui_scale),
@@ -6775,7 +6680,7 @@ impl Viewer {
                                 else {
                                     continue;
                                 };
-                                self.select_province(document, frame, province, ui.ctx());
+                                self.select_province(document, frame, province, ctx);
                             }
                             _ => {}
                         }
@@ -6784,6 +6689,11 @@ impl Viewer {
                         if closed => {}
                     Act::Picker(control, secondary) => {
                         self.picker_click(document, &control, secondary);
+                    }
+                    Act::Keyed(key) => {
+                        if let Some(window) = &drawn {
+                            self.combat.press(window, &key);
+                        }
                     }
                     Act::Combat(at) => {
                         if let Some(window) = &drawn {
@@ -6798,7 +6708,7 @@ impl Viewer {
                         let pick_at = |point: [f32; 2]| {
                             pick(&camera, point.map(|value| value * ui_scale), pixels, &document.map, document.assets.heightmap_texels()).ok().flatten()
                         };
-                        self.air_order(document, point, under, order, shift, pick_at, ui.ctx());
+                        self.air_order(document, point, under, order, shift, pick_at, ctx);
                     }
                 }
             }
@@ -6816,7 +6726,7 @@ impl Viewer {
             drop(_picker_cost);
             let over_confirmation = point.is_some_and(|point| self.air_orders.over(point));
             let tooltip_point = point.filter(|_| !over_combat && !over_picker && !over_confirmation);
-            let map_hit = self.map_tooltip(document, tooltip_point, extent, ui.ctx());
+            let map_hit = self.map_tooltip(document, tooltip_point, extent, ctx);
             self.combat_rows.end_frame();
             self.head_rows.end_frame(
                 self.rendered
@@ -6829,6 +6739,12 @@ impl Viewer {
                 _ => None,
             });
             laps.lap("map_tooltip");
+            if picker_drawn.is_some() || self.picker.hidden {
+                let placed = picker_drawn.as_ref().map(|picker| picker.controls.as_slice()).unwrap_or_default();
+                let window_targets = drawn.as_ref().map(viewer_combat::Drawn::targets).unwrap_or_default();
+                self.map_stops(document, extent, placed, &window_targets, rect.min, ui_scale / scale);
+            }
+            self.map_access(ctx, slot.id, |id, bounds| lay.access(id, bounds, slot.id));
             self.hover = hover_report::describe(
                 point.and_then(|point| picker_drawn.as_ref()?.control_at(point)),
                 self.counter_view.hovered,
@@ -6881,10 +6797,15 @@ impl Viewer {
                             |province| format!("province:{province}"),
                         ),
                 );
+                let first = additions.quads.len();
+                let view = self.text_scale.tooltip(anchor, extent);
                 let refused = match self.prepared_overlay.as_ref() {
-                    Some(prepared) => prepared.draw_tooltip(&now, &mut additions, text, anchor, extent, animation_time).map_err(|error| error.to_string())?,
+                    Some(prepared) => prepared.draw_tooltip(&now, &mut additions, text, view.position, view.extent, animation_time).map_err(|error| error.to_string())?,
                     None => [("the overlay is not laid out yet".to_owned(), 1)].into_iter().collect(),
                 };
+                if let Some(zoom) = view.zoom {
+                    additions.quads[first..].iter_mut().for_each(|quad| quad.zoom = Some(zoom));
+                }
                 self.shown_tooltip = (refused.is_empty()
                     && interface
                     && self.combat.tooltip_from_map())
@@ -6908,7 +6829,7 @@ impl Viewer {
                 };
                 let made = match (self.rows_head(), self.shown_vision()) {
                     (Some(views), Ok(vision)) => {
-                        let (key, job) = inventory(&self.hover_inputs(document, &vision, ui.ctx()), &self.counter_report);
+                        let (key, job) = inventory(&self.hover_inputs(document, &vision, ctx), &self.counter_report);
                         self.hover_rows.wait(hover_rows::Family::Capture, &views, key, job)
                     }
                     _ => None,
@@ -6933,7 +6854,7 @@ impl Viewer {
                 document.icons.combat.tooltip_defines.as_ref().ok(),
                 tooltip_time,
             ) {
-                ui.ctx().request_repaint_after(delay);
+                ctx.request_repaint_after(delay);
             }
             let combat_out = match &drawn {
                 None => Some("its quads were not drawn into this frame".to_owned()),
@@ -6942,12 +6863,7 @@ impl Viewer {
             if tooltip_misses != document.icons.counters.gui.window_art_misses() {
                 additions.quads.clear();
             }
-            if let Some(drawn) = drawn {
-                additions.quads.extend(drawn.batch.quads);
-            }
-            if let Some(picker_drawn) = picker_drawn {
-                additions.quads.extend(picker_drawn.drawn.batch.quads);
-            }
+            additions.quads.extend(viewer_combat::picker::stacked_quads(picker_drawn, drawn));
             if let Some(confirmation) = confirmation_drawn {
                 additions.quads.extend(confirmation.drawn.batch.quads);
             }
@@ -6968,7 +6884,7 @@ impl Viewer {
             document,
             &state.device,
             &state.queue,
-            ui.ctx(),
+            ctx,
             point.filter(|_| !over_combat),
         )?;
         let radar_at = point
@@ -6997,24 +6913,22 @@ impl Viewer {
                 .then(|| Arc::clone(&hit.members))
         });
         let (_, shown_hour) = self.hour_on_screen(document);
-        let target_light = self.frame_day_night(shown_hour, &document.game_speeds);
-        let day_night = self.day_night.update(
-            shown_hour,
-            target_light,
-            f64::from(animation_time),
-            1.0 / self.speed,
-        );
+        let (target_light, day_night) = self.frame_light(shown_hour, f64::from(animation_time), &document.game_speeds);
         if day_night.blending_to(target_light) && self.capture.is_none() {
-            request_animation_frame(ui.ctx(), map_timer.elapsed());
+            request_animation_frame(ctx, map_timer.elapsed());
         }
         let layered_radar = self.playhead_map.as_ref().and_then(|side| side.products().radar.clone());
         let layered = self.layered_orders(shown_hour);
         if self.buildings_owed() {
             self.rendered = None;
             let hour = self.playhead.map_or_else(|| document.playback.hour(), |head| head.hour);
-            self.wait_to_draw(hour, || "the buildings' installation is still coming".to_owned(), ui.ctx())?;
-            ui.ctx().request_repaint();
-            return Ok(());
+            self.wait_to_draw(hour, || "the buildings' installation is still coming".to_owned(), ctx)?;
+            ctx.request_repaint();
+            let picture = self.kept_picture().map(Picture::Held);
+            if picture.is_some() {
+                self.place_picture();
+            }
+            return Ok(Shown::Map(Box::new(Frame { picture, ..Frame::empty(rect, self.overlay_style) })));
         }
         let saved_frame = self.saves_a_frame();
         let mut graphics = self.graphics;
@@ -7079,7 +6993,7 @@ impl Viewer {
             && self.combat.selection.is_none()
             && !self.picker.find.typing()
             && !self.interacted
-            && !self.scene_target.stale(Drawer::Map, scene.generation());
+            && !self.scene_target.stale(scene.generation());
         let prev_matches_view = self.full_rendered.as_ref().is_some_and(|prev| {
             prev.pixels == pixels
                 && prev.camera == camera
@@ -7136,7 +7050,7 @@ impl Viewer {
             if pace_full_render {
                 self.full_paced_skips = self.full_paced_skips.saturating_add(1);
             }
-            ui.ctx().request_repaint();
+            ctx.request_repaint();
             drop(_other_cost);
             [0.0_f64; 4]
         } else {
@@ -7287,7 +7201,7 @@ impl Viewer {
             }
             rendered.map_err(|e| e.to_string())?;
             schedule_after_render(
-                ui.ctx(),
+                ctx,
                 map_timer.elapsed(),
                 scene.needs_frame(),
                 paused_motion,
@@ -7319,7 +7233,7 @@ impl Viewer {
                 let _other_cost = replay_frame::cpu::scope("frame.audio", Some("other"));
                 present_audio(
                     &mut self.audio,
-                    ui.ctx(),
+                    ctx,
                     document,
                     scene,
                     &camera,
@@ -7344,7 +7258,7 @@ impl Viewer {
                 crate::screen_count::readout::count(&state.device, &state.queue, scene);
             }
             let laps_render = scene.render_laps();
-            if self.scene_target.stale(Drawer::Map, scene.generation()) {
+            if self.scene_target.stale(scene.generation()) {
                 let view = scene.view().ok_or("Map target was not created")?;
                 if let Some(host) = crate::renderer_host::local(state) {
                     let target = crate::renderer_host::Target {
@@ -7373,7 +7287,7 @@ impl Viewer {
                         ));
                     }
                 }
-                self.scene_target.bound = Some((Drawer::Map, scene.generation()));
+                self.scene_target.bound = Some(scene.generation());
             }
             self.full_rendered = Some(FullRenderedKey { scene_generation: scene.generation(), ..full_key });
             laps_render
@@ -7454,7 +7368,7 @@ impl Viewer {
             let combat = match self.saved_combat(picture, left_out.as_deref()) {
                 Ok(there) => there,
                 Err(why) => {
-                    self.refused_frame(format!("A saved frame draws the combat window of its own hour {hour}: {why}"), ui.ctx())?;
+                    self.refused_frame(format!("A saved frame draws the combat window of its own hour {hour}: {why}"), ctx)?;
                     true
                 }
             };
@@ -7467,9 +7381,9 @@ impl Viewer {
                     })
                 })
                 .or_else(|| art_retry.then(|| "its combat window was drawn again for art that arrived".to_owned()));
-            self.hold_saved_frame(hour, stale, waiting, ui.ctx())?;
+            self.hold_saved_frame(hour, stale, waiting, ctx)?;
         }
-        self.save_capture(state, document, camera, pixels, &warnings, (shown_branch, shown_at), ui.ctx());
+        self.save_capture(state, document, camera, pixels, &warnings, (shown_branch, shown_at), ctx);
         let mut warnings = warnings;
         if let Some(audio) = self.audio.as_ref().filter(|audio| audio.owns()) {
             let status = audio.status();
@@ -7522,67 +7436,28 @@ impl Viewer {
             .scene_target
             .texture
             .ok_or("Map target was not registered")?;
-        let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-        let first_picture_slot = if self.shown_whole || self.dashboard_map {
-            if self.early.has_ready() {
-                self.early.clear(self.dropper.as_deref());
-            }
+        let first_picture = !(self.shown_whole || self.dashboard_map);
+        if !first_picture {
             self.remember_map_request();
-            ui.painter().image(texture, rect, uv, egui::Color32::WHITE);
             self.place_picture();
-            None
-        } else {
-            Some(ui.painter().add(egui::Shape::Noop))
-        };
-        if let Some((drag, stroke)) = box_stroke {
-            ui.painter().with_clip_rect(rect).rect_stroke(drag, 0.0, stroke, egui::StrokeKind::Middle);
         }
-        if self.combat.loading_title() { ui.ctx().request_repaint_after(Duration::from_millis(50)); }
+        if self.combat.loading_title() { ctx.request_repaint_after(Duration::from_millis(50)); }
         let loading_art = self.combat.loading_art()
             || self.combat.is_loading()
             || document.icons.counters.gui.loading_window_art()
             || window_misses != document.icons.combat.gui.window_art_misses();
-        let map_painter = ui.painter().clone();
-        let apart = self.chrome_apart.then(apart_layer);
-        let mut apart_ui = apart.map(|layer| ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(ui.max_rect())));
-        let ui: &mut egui::Ui = match apart_ui.as_mut() {
-            Some(child) => child,
-            None => ui,
-        };
         let diagnostics = self.diagnostics_shown();
-        if !self.chrome_hidden && ((loading_art && self.shows_own_loading()) || diagnostics) {
-            let software = is_software(&state.adapter);
-            let overlay_style = self.overlay_style;
-            map_overlay(
-                ui,
-                rect.intersect(ui.clip_rect()),
-                "diagnostics",
-                self.interface_points,
-                &overlay_style,
-                |ui, height| {
-                    if loading_art && self.shows_own_loading() {
-                        ui.spinner();
-                    }
-                    if diagnostics {
-                        let warning = ui.visuals().warn_fg_color;
-                        partial_notice(ui, document.playback.recording().recorded().partial());
-                        capture_mode_notice(ui, document.capture_mode());
-                        if software {
-                            ui.colored_label(warning, SOFTWARE_RENDERER_NOTICE);
-                        }
-                        self.diagnostics_ui(ui, height);
-                    }
-                },
-            );
-        }
+        let notices = (!self.chrome_hidden && ((loading_art && self.shows_own_loading()) || diagnostics)).then(|| Notices {
+            loading: loading_art && self.shows_own_loading(),
+            diagnostics: diagnostics.then(|| self.diagnostics(document, is_software(&state.adapter))),
+        });
+        let mut hud = None;
         if pinned.is_none() && !self.chrome_hidden {
-            let hud_rect = rect.intersect(ui.clip_rect());
             let hud_now = self.started.elapsed().as_secs_f64();
             if self.start_pick.choosing() {
-                self.hud.paint(
-                    ui,
-                    hud_rect,
-                    self.interface_points,
+                hud = self.hud.marks(
+                    ctx,
+                    rect,
                     &hud::HudState::StartPick { mode: self.camera_mode },
                     hud_now,
                     &self.overlay_style,
@@ -7642,10 +7517,9 @@ impl Viewer {
                 };
                 if let Some(active) = active {
                     self.hud.observe(&active, &controls, hud_now);
-                    self.hud.paint(
-                        ui,
-                        hud_rect,
-                        self.interface_points,
+                    hud = self.hud.marks(
+                        ctx,
+                        rect,
                         &hud::HudState::Active {
                             active,
                             captured: controls.captured,
@@ -7656,7 +7530,13 @@ impl Viewer {
                 }
             }
         }
-        self.apart_shapes = apart.and_then(|layer| ui.ctx().graphics_mut(|graphics| graphics.get_mut(layer).map(std::mem::take))).map(|list| list.all_entries().cloned().collect()).unwrap_or_default();
+        let over = Over {
+            apart: self.chrome_apart.then(apart_layer),
+            points: self.interface_points,
+            notices,
+            hud,
+        };
+        let mut frame = Frame { drag_box: box_stroke, over: Some(over), ..Frame::empty(rect, self.overlay_style) };
         if !self.dashboard_map {
             self.ask_live(document);
         }
@@ -7673,27 +7553,23 @@ impl Viewer {
             shader_pipeline::gpu::flush_pipeline_cache();
         }
         if !self.shown_whole {
-            let cover = rect.intersect(ui.clip_rect());
-            map_painter.rect_filled(cover, 0.0, self.loading_cover(ui.visuals()));
-            if self.shows_own_loading() {
-                ui.put(egui::Rect::from_center_size(cover.center(), egui::vec2(32.0, 32.0)), egui::Spinner::new());
-            }
+            frame.cover = Some(Cover::Loading { canvas: self.host_canvas, spinner: self.shows_own_loading() });
             if !self.dashboard_map {
                 self.scene_target.request = None;
                 self.rendered = None;
-                return Ok(());
+                return Ok(Shown::Map(Box::new(frame)));
             }
         } else if self.reveal_seconds > 0.0 && !self.chrome_hidden {
-            let now = ui.input(|input| input.time);
+            let now = ctx.input(|input| input.time);
             let from = *self.revealed_at.get_or_insert(now);
             let gone = ((now - from) as f32 / self.reveal_seconds).min(1.0);
             if gone < 1.0 {
-                map_painter.rect_filled(rect.intersect(ui.clip_rect()), 0.0, self.loading_cover(ui.visuals()).gamma_multiply(1.0 - gone));
-                ui.ctx().request_repaint();
+                frame.cover = Some(Cover::Revealing { canvas: self.host_canvas, left: 1.0 - gone });
+                ctx.request_repaint();
             }
         }
-        if let Some(slot) = first_picture_slot {
-            ui.painter().set(slot, egui::Shape::image(texture, rect, uv, egui::Color32::WHITE));
+        frame.picture = Some(Picture::Map(texture));
+        if first_picture {
             self.place_picture();
             self.remember_map_request();
         }
@@ -7708,7 +7584,7 @@ impl Viewer {
             None => (layers_hour, f64::from(document.hour_fraction)),
         };
         self.rendered = Some(Playhead { branch, hour, fraction });
-        Ok(())
+        Ok(Shown::Map(Box::new(frame)))
     }
 }
 
@@ -7858,6 +7734,7 @@ fn audio_mix(
 
 enum Act {
     Picker(viewer_combat::picker::Control, bool),
+    Keyed(String),
     Combat(usize),
     Dismiss,
     Confirmation(viewer_combat::confirmation::Control),
@@ -8093,7 +7970,6 @@ impl Viewer {
         if let Some(loading) = &self.loading {
             loading.request_stop();
         }
-        self.early.request_stop();
         if let Some(build) = &self.scene_build {
             build.request_stop();
         }
@@ -8104,7 +7980,6 @@ impl Viewer {
         let scene_build = self.scene_build.take();
         self.close_playhead();
         self.forget_overlay_builds();
-        let mut early = std::mem::take(&mut self.early);
         let scene = self.scene.take();
         let document = self.document.take();
         let startup_content = self.startup_content.take();
@@ -8123,7 +7998,6 @@ impl Viewer {
         let shared_pool = self.shared_pool.take();
         Box::new(move || {
             drop(scene_build);
-            early.shutdown();
             if let Some(document) = &document {
                 document.content.release_loading();
             }
@@ -8162,8 +8036,8 @@ impl Drop for Viewer {
     }
 }
 
-impl eframe::App for Viewer {
-    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+impl Viewer {
+    pub(crate) fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         if self.options.window_dump {
             input.events.clear();
             input.events.push(egui::Event::PointerGone);
@@ -8175,7 +8049,11 @@ impl eframe::App for Viewer {
         crate::suite_input::apply(ctx, input);
     }
 
-    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    pub(crate) fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+    }
+
+    pub(crate) fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         crate::perf_log::frame_start();
         let _other_cost = replay_frame::cpu::scope("frame.logic", Some("other"));
         if ctx.input(|input| input.viewport().visible()) == Some(false) {
@@ -8188,44 +8066,73 @@ impl eframe::App for Viewer {
         self.follow_shown_maps(ctx, Some(frame));
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        crate::perf_log::frame_ui();
-        self.placed = None;
-        let tables = self.tables();
-        let pass = replay_frame::cpu::scope("frame.ui", Some("other"));
-        engine_executable::executable_tables::scope(tables, || self.campaign_ui(ui, frame));
-        drop(pass);
-        self.trace_switch_frame();
-        crate::perf_log::frame_end(self.presented_stamp().filter(|_| self.drawn_frame == crate::perf_log::frame_number()));
+    pub(crate) fn run_turn(&mut self, ctx: &egui::Context, raw: egui::RawInput, frame: &mut eframe::Frame) -> egui::FullOutput {
+        viewer_runtime::map_frame::run(ctx, raw, &mut Turn { viewer: self, frame, held: None })
     }
-}
 
-impl Viewer {
     pub(crate) fn tables(&self) -> Option<engine_executable::executable_tables::Tables> {
         self.document
             .as_ref()
             .and_then(|document| document.content.tables)
     }
 
-    fn campaign_ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        if let Some(recorder) = viewer_runtime::frame_writer::recorder() {
-            let recording = recorder.pass();
-            let drawn = self.update(ui, frame);
-            recording.record(
-                self.document
-                    .as_ref()
-                    .map(|document| (document.playback.hour(), document.hour_fraction)),
-                drawn,
-                "campaign",
-            );
-        } else {
-            self.update(ui, frame);
+    fn end_turn(&mut self, ended: Ended) {
+        self.apart_shapes = ended.apart;
+        if ended.limits {
+            self.diagnostics_open = !self.diagnostics_open;
         }
     }
 }
 
+struct Turn<'a> {
+    viewer: &'a mut Viewer,
+    frame: &'a mut eframe::Frame,
+    held: Option<TurnHeld>,
+}
+
+struct TurnHeld {
+    pass: replay_frame::cpu::Scope,
+    recording: Option<viewer_runtime::frame_writer::Pass<'static>>,
+    drawn: bool,
+}
+
+impl viewer_runtime::map_frame::Surface for Turn<'_> {
+    fn turn(&mut self, ctx: &egui::Context, room: egui::Rect, lay: &mut dyn Lay) -> Shown<'_> {
+        self.viewer.logic(ctx, self.frame);
+        crate::perf_log::frame_ui();
+        self.viewer.placed = None;
+        let tables = self.viewer.tables();
+        let pass = replay_frame::cpu::scope("frame.ui", Some("other"));
+        let recording = viewer_runtime::frame_writer::recorder().map(viewer_runtime::frame_writer::Recorder::pass);
+        let (viewer, frame) = (&mut *self.viewer, &mut *self.frame);
+        let (drawn, shown) = engine_executable::executable_tables::scope(tables, || viewer.update(ctx, room, lay, frame));
+        self.held = Some(TurnHeld { pass, recording, drawn });
+        shown
+    }
+
+    fn finish(&mut self, _ctx: &egui::Context, ended: Ended) {
+        self.viewer.end_turn(ended);
+        mark_frame_end();
+        if let Some(TurnHeld { pass, recording, drawn }) = self.held.take() {
+            if let Some(recording) = recording {
+                recording.record(
+                    self.viewer
+                        .document
+                        .as_ref()
+                        .map(|document| (document.playback.hour(), document.hour_fraction)),
+                    drawn,
+                    "campaign",
+                );
+            }
+            drop(pass);
+        }
+        self.viewer.trace_switch_frame();
+        crate::perf_log::frame_end(self.viewer.presented_stamp().filter(|_| self.viewer.drawn_frame == crate::perf_log::frame_number()));
+    }
+}
+
 impl Viewer {
-    fn update(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) -> bool {
+    fn update(&mut self, ctx: &egui::Context, room: egui::Rect, lay: &mut dyn Lay, frame: &mut eframe::Frame) -> (bool, Shown<'_>) {
         let changes = self.take_view_events();
         self.changes.extend(changes);
         let waited = if profiling() && self.capture.is_some() {
@@ -8236,16 +8143,15 @@ impl Viewer {
         self.laps = Some(Laps::new(waited));
         {
             let _other_cost = replay_frame::cpu::scope("frame.load", Some("other"));
-            self.poll(ui.ctx());
+            self.poll(ctx);
         }
-        self.follow_shown_maps(ui.ctx(), Some(frame));
+        self.follow_shown_maps(ctx, Some(frame));
         self.lap("poll");
         self.read_game_buttons();
-        let central_panel = egui::CentralPanel::default().frame(egui::Frame::NONE);
         if !profiling() || self.capture.is_none() {
             self.profile_playback.configure(None, false);
         }
-        let drawn = if self.scene.is_some() && let Some(mut document) = self.document.take() {
+        if self.scene.is_some() && let Some(mut document) = self.document.take() {
             if profiling() && self.capture.is_some() {
                 let mode = std::env::var("BATTLEPLAN_VIEWER_PROFILE").unwrap_or_default();
                 let sweep_frames = profiling_sweep();
@@ -8343,70 +8249,28 @@ impl Viewer {
                 }
             }
             self.lap("profile_sweep");
-            let drawn = self.window_frame(ui, frame.wgpu_render_state(), &mut document);
+            let (drawn, shown) = self.window_frame(ctx, room, lay, frame.wgpu_render_state(), &mut document);
             self.document = Some(document);
-            drawn
+            (drawn, shown)
         } else {
             self.release_audio();
-            let sample = self.head_sample();
-            let render_state = frame.wgpu_render_state();
-            central_panel
-                .show(ui, |ui| {
-                    let pane = ui.available_size();
-                    if pane.x > 0.0 && pane.y > 0.0 {
-                        self.known_pane_size = Some((pane, ui.ctx().pixels_per_point()));
-                    }
-                    let deferred_submit = self.hosted.is_some() && !self.options.window_dump && self.capture.is_none();
-                    if (self.loading.is_some() || self.building_scene())
-                        && let Some(state) = render_state
-                        && self.early.paint(
-                            ui,
-                            state,
-                            self.camera,
-                            sample,
-                            self.graphics,
-                            self.postfx,
-                            deferred_submit,
-                            false,
-                            &mut self.scene_target,
-                            &mut self.placed,
-                        )
-                    {
-                        return true;
-                    }
-                    if self.loading.is_some() {
-                        if self.shows_own_loading() {
-                            ui.vertical_centered(|ui| {
-                                ui.add_space(100.0);
-                                ui.spinner();
-                            });
-                        }
-                        ui.ctx().request_repaint_after(Duration::from_millis(100));
-                    } else if self.building_scene() || !self.document_fallback_current() {
-                        if self.shows_own_loading() {
-                            ui.vertical_centered(|ui| {
-                                ui.add_space(100.0);
-                                ui.spinner();
-                            });
-                        }
-                        ui.ctx().request_repaint_after(Duration::from_millis(100));
-                    } else if let Some(error) = self.reported_error().map(str::to_owned) {
-                        let reduced = self.overlay_style.reduced;
-                        let held = self.status_look.get_or_insert_with(|| Box::new(hud::default_look()));
-                        let (tokens, styles) = (&held.0, &held.1);
-                        let shown = chrome_controls::status::failure(MAP_COULD_NOT_OPEN, "", &error);
-                        let hooks = chrome_controls::status::Hooks { reduced, ..chrome_controls::status::Hooks::plain() };
-                        let press = chrome_controls::status::status(ui, chrome_controls::status::Theme::of(styles, tokens), egui::Id::new("viewer map failed"), &shown, chrome_controls::status::Layout::Plate, &hooks);
-                        if let (Some(chrome_controls::status::Press::Copy), Some(details)) = (press, shown.details) {
-                            ui.ctx().copy_text(details.to_owned());
-                        }
-                    }
-                    false
-                })
-                .inner
-        };
-        mark_frame_end();
-        drawn
+            let pane = room.size();
+            if pane.x > 0.0 && pane.y > 0.0 {
+                self.known_pane_size = Some((pane, ctx.pixels_per_point()));
+            }
+            if self.loading.is_some() || self.building_scene() || !self.document_fallback_current() {
+                ctx.request_repaint_after(Duration::from_millis(100));
+                return (false, Shown::Opening { spinner: self.shows_own_loading(), look: &self.overlay_style });
+            }
+            match self.reported_error().map(str::to_owned) {
+                Some(error) => {
+                    let reduced = self.overlay_style.reduced;
+                    let look = &**self.status_look.get_or_insert_with(|| Box::new(hud::default_look()));
+                    (false, Shown::Failed { title: MAP_COULD_NOT_OPEN, error, look, reduced })
+                }
+                None => (false, Shown::Nothing),
+            }
+        }
     }
 
     fn presented_stamp(&self) -> Option<(replay_data::BranchId, replay_data::Hour, f64)> {
@@ -8635,7 +8499,6 @@ pub(crate) mod tests {
 
     #[test]
     fn window_dumps_discard_live_input_before_egui_sees_it() {
-        use eframe::App;
         for window_dump in [false, true] {
             let mut viewer = super::Viewer::create(
                 super::Config::default(),
@@ -10035,6 +9898,7 @@ pub(crate) mod tests {
                     family: IconFamily::Columns,
                     moves: None,
                 }),
+                zoom: None,
                 present: None,
             });
             batch
@@ -10164,6 +10028,7 @@ pub(crate) mod tests {
                 shade: 0.0,
                 exact: None,
                 anchor: None,
+                zoom: None,
                 present: None,
             });
             batch
@@ -10517,20 +10382,7 @@ pub(crate) mod tests {
         }
 
         let diagnostics_mentions_held = |viewer: &mut Viewer| -> bool {
-            let ctx = egui::Context::default();
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    viewer.diagnostics_ui(ui, 200.0);
-                });
-            });
-            output.textures_delta.clear();
-            output.shapes.iter().any(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) => text
-                    .galley
-                    .text()
-                    .contains("Ambient animation: held while paused"),
-                _ => false,
-            })
+            viewer.diagnostic_lines().iter().any(|line| line.contains("Ambient animation: held while paused"))
         };
 
         let far_camera = Placement::map(
@@ -10674,9 +10526,7 @@ pub(crate) mod tests {
         let mut presented = Presented::default();
         assert_eq!(presented.kept(Some(7)), None);
         presented.texture = Some(texture);
-        presented.bound = Some((Drawer::Early, 7));
-        assert_eq!(presented.kept(Some(7)), None, "early drawer texture is not kept as full map");
-        presented.bound = Some((Drawer::Map, 7));
+        presented.bound = Some(7);
         assert_eq!(presented.kept(Some(8)), None, "stale generation is not kept");
         assert_eq!(presented.kept(None), None, "missing scene generation is not kept");
         assert_eq!(presented.kept(Some(7)), Some(texture), "matching map texture prevents zoom-in blank frame");

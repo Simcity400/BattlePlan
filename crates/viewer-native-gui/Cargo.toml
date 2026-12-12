@@ -26,6 +26,7 @@ wgpu.workspace = true
 job-priority.workspace = true
 replay-derive.workspace = true
 replay-frame.workspace = true
+scene-marks.workspace = true
 shader-pipeline.workspace = true
 viewer-foundation.workspace = true
 viewer-gpu.workspace = true

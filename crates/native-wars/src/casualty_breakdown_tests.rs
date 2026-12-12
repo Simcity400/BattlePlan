@@ -373,7 +373,7 @@ fn casualty_breakdown_attributes_client_and_own_wars_ended_relations_and_departe
         project(&options, state, &dataset::rows::population(state), &beside, h)
     };
 
-    assert!(run(5, "Z00", "ring").unwrap().spec.0.empty.as_deref().is_some_and(|s| s == crate::casualty_breakdown::NO_CASUALTIES), "at peace with complete totals: said as a fact, not as an unread one");
+    assert!(run(5, "Z00", "ring").unwrap().spec.0.empty.as_ref().map(|e| e.label()).is_some_and(|s| s == crate::casualty_breakdown::NO_CASUALTIES), "at peace with complete totals: said as a fact, not as an unread one");
 
     let at_25 = run(25, "Z00", "ring").unwrap();
     assert_eq!(at_25.spec.0.form, Form::Ring);
@@ -419,7 +419,7 @@ fn casualty_breakdown_attributes_client_and_own_wars_ended_relations_and_departe
         unread_empty_totals.spec.0.whole
     );
 
-    assert!(run(66, "Z00", "ring").unwrap_err().starts_with("War casualties were not recorded at this hour"), "unread lifetimes refuses the hour");
+    assert!(run(66, "Z00", "ring").unwrap_err().to_string().starts_with("War casualties were not recorded at this hour"), "unread lifetimes refuses the hour");
     assert!(run(52, "Z00", "ring").is_err(), "gap refuses the hour");
 
     let partial_72 = run(72, "Z00", "ring").unwrap();
@@ -442,6 +442,7 @@ fn casualty_breakdown_is_a_function_of_the_recording_carried_and_pinned() {
         "breakdown rows are keyed by slots, ordinals and war ids, so other raw country ids store identical bytes"
     );
     dataset_fixtures::shapes::property(&ordinary, registration, &instance, 16).unwrap();
+    dataset_fixtures::read_again_at_a_load(&ordinary, registration, &instance, (0, 0), 30, 40);
 }
 
 #[test]

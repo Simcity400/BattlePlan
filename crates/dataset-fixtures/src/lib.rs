@@ -52,6 +52,70 @@ impl SeriesHours {
     }
 }
 
+pub struct AtLoad {
+    pub state: Option<State>,
+    pub series: BTreeMap<u64, Held>,
+}
+
+pub fn across_a_load(campaign: &Campaign, registration: Registration, instance: &Instance, (parent, first): (u32, i32), (child, load, last): (u32, i32, i32), handed: i32) -> AtLoad {
+    let mut parent_fold = feed::Folding::open(registration, instance, campaign);
+    let mut holders = dataset::fold::Holders::default();
+    let mut cursor = campaign.recording.cursor(parent, registration.inputs());
+    for hour in first..=handed {
+        let read = cursor.at(hour, hour == first);
+        parent_fold.hour(&read, &mut holders, registration, &campaign.facts.identities, hour);
+    }
+    let mut records = Vec::new();
+    assert!(parent_fold.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "{instance} hands its state over whole");
+    let mut fold = feed::Folding::open(registration, instance, campaign);
+    fold.import(&records).unwrap_or_else(|why| panic!("{instance} takes the hand-over: {why}"));
+    fold.joined(dataset::fold::Seam { last: load, first: load, handed });
+    let mut holders = dataset::fold::Holders::default();
+    let mut cursor = campaign.recording.cursor(child, registration.inputs());
+    for hour in load..=last {
+        let read = cursor.at(hour, hour == load);
+        fold.hour(&read, &mut holders, registration, &campaign.facts.identities, hour);
+    }
+    let bytes = fold.seeded();
+    let mut decoder = Decoder::default();
+    let mut population = dataset::level::Population::default();
+    if let Some(bytes) = bytes {
+        let records = decoder.hour(last, &bytes).unwrap_or_else(|error| panic!("{instance}'s series does not decode: {error}"));
+        population.hour(last, &records);
+    }
+    AtLoad { state: fold.table(), series: population.state.into_iter().filter(|(key, held)| *key != RECORDED && *held != Held::Absent).collect() }
+}
+
+pub fn read_again_at_a_load(campaign: &Campaign, registration: Registration, instance: &Instance, (run, first): (u32, i32), load: i32, last: i32) {
+    let mut unbroken = feed::Folding::open(registration, instance, campaign);
+    let mut holders = dataset::fold::Holders::default();
+    let mut cursor = campaign.recording.cursor(run, registration.inputs());
+    let mut shown = Vec::new();
+    let mut carried = false;
+    for hour in first..=last {
+        unbroken.hour(&cursor.at(hour, hour == first), &mut holders, registration, &campaign.facts.identities, hour);
+        if hour >= load - 1 && hour <= load {
+            shown.push(unbroken.table().expect("a fold that reads its totals again is a chain"));
+        }
+        if hour == load {
+            carried = unbroken.export(&mut |_, _| {});
+        }
+    }
+    assert!(shown[0] != shown[1], "{instance}: nothing changes in the hour of the load at {load}, so handing either hour proves nothing");
+    if !carried {
+        let mut fresh = feed::Folding::open(registration, instance, campaign);
+        let mut holders = dataset::fold::Holders::default();
+        let mut cursor = campaign.recording.cursor(run, registration.inputs());
+        for hour in load..=last {
+            fresh.hour(&cursor.at(hour, hour == load), &mut holders, registration, &campaign.facts.identities, hour);
+        }
+        assert_eq!(fresh.table(), unbroken.table(), "{instance} hands nothing over a load, so a run that starts at the load at {load} reads at {last} what an unbroken run holds");
+        return;
+    }
+    let handed_before = across_a_load(campaign, registration, instance, (run, first), (run, load, last), load - 1).state;
+    assert_eq!(handed_before, unbroken.table(), "{instance}: handed the hour before the load at {load}, the run's table at {last} is not what an unbroken run holds, so it loses the hour of the load");
+}
+
 pub fn folded(campaign: &Campaign, registration: Registration, instance: &Instance) -> shapes::Hours {
     shapes::fold(campaign, registration, instance, &campaign.stretches, campaign.hours())
 }
@@ -67,6 +131,90 @@ pub fn stream_hours(campaign: &Campaign, registration: Registration, instance: &
 pub fn states(campaign: &Campaign, registration: Registration, instance: &Instance) -> BTreeMap<i32, State> {
     let shapes::Hours::Chain(states) = folded(campaign, registration, instance) else { panic!("{instance} has no table") };
     campaign.hours().zip(states).collect()
+}
+
+pub type Named = BTreeMap<String, dataset::keyed::NameKey>;
+
+fn named_rows(fold: &dyn dataset::Fold, state: &State) -> Named {
+    let Some(keys) = fold.keys() else { return Named::new() };
+    state.table.rows().iter().filter_map(|row| keys.get(&row.key).map(|key| (row.key.as_str().to_owned(), key.clone()))).collect()
+}
+
+pub fn keyed_states(campaign: &Campaign, registration: Registration, instance: &Instance) -> Vec<(i32, State, Named)> {
+    let mut hours = Vec::new();
+    feed::feed(campaign, registration, instance, &campaign.stretches, campaign.hours(), |hour, fold| {
+        let fold = fold.chain();
+        fold.settle();
+        let state = fold.shown().clone();
+        let named = named_rows(fold, &state);
+        hours.push((hour, state, named));
+    });
+    hours
+}
+
+pub fn hands_over(campaign: &Campaign, registration: Registration, instance: &Instance) -> Result<(), String> {
+    let Registration::Chain(dataset) = registration else { return Err(format!("{} is not a chain table", registration.name())) };
+    let unbroken = keyed_states(campaign, registration, instance);
+    for at in campaign.hours() {
+        let mut fault = None;
+        let mut index = 0;
+        let mut ledger: Option<BTreeMap<u128, Vec<u8>>> = None;
+        feed::feed(campaign, registration, instance, &campaign.stretches, campaign.hours(), |hour, folding| {
+            if fault.is_some() {
+                return;
+            }
+            let fold = folding.chain();
+            fold.settle();
+            let state = fold.shown().clone();
+            let named = named_rows(fold, &state);
+            let (_, want, want_named) = &unbroken[index];
+            index += 1;
+            if state != *want || named != *want_named {
+                fault = Some(format!("handed over at hour {at}, the fold differs at hour {hour}"));
+                return;
+            }
+            let mut exported = BTreeMap::new();
+            if !fold.export(&mut |key, bytes| {
+                exported.insert(key, bytes.to_vec());
+            }) {
+                fault = Some(format!("hour {hour}: the fold keeps no state it can hand over"));
+                return;
+            }
+            let mut changed = Vec::new();
+            if let Some(held) = ledger.as_mut()
+                && fold.changed(&mut |key, bytes| changed.push((key, bytes.map(<[u8]>::to_vec))))
+            {
+                for (key, bytes) in changed {
+                    match bytes {
+                        Some(bytes) => held.insert(key, bytes),
+                        None => held.remove(&key),
+                    };
+                }
+                if *held != exported {
+                    fault = Some(format!("hour {hour}: the records the fold says changed do not carry its state forward"));
+                    return;
+                }
+            } else {
+                let _ = fold.changed(&mut |_, _| {});
+            }
+            ledger = Some(exported.clone());
+            if hour == at {
+                let records: Vec<(u128, Vec<u8>)> = exported.into_iter().collect();
+                let mut fresh = (dataset.open)(instance, &campaign.facts);
+                if let Err(why) = fresh.import(&records) {
+                    fault = Some(format!("hour {hour}: {why}"));
+                    return;
+                }
+                let _ = fresh.changed(&mut |_, _| {});
+                ledger = Some(records.into_iter().collect());
+                *folding = feed::Folding::Chain(fresh);
+            }
+        });
+        if let Some(fault) = fault {
+            return Err(format!("{}: {fault}", registration.name()));
+        }
+    }
+    Ok(())
 }
 
 pub fn series(campaign: &Campaign, registration: Registration, instance: &Instance) -> SeriesHours {

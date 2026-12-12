@@ -39,8 +39,7 @@ pub fn dimmed(screen: Rect, holes: &[Rect]) -> Vec<Rect> {
     ys.sort_by(f32::total_cmp);
     ys.dedup();
     let mut out: Vec<Rect> = Vec::new();
-    for pair in ys.windows(2) {
-        let (top, bottom) = (pair[0], pair[1]);
+    for (&top, &bottom) in ys.iter().zip(ys.iter().skip(1)) {
         if bottom <= top {
             continue;
         }
@@ -107,18 +106,17 @@ impl Paint<'_> {
         for (n, rect) in dimmed(self.screen, &holes).into_iter().enumerate() {
             b.rect(Key::of(("spotlight dim", n)), rect, &RectStyle::fill(dim));
         }
-        let quarter = std::f32::consts::FRAC_PI_2;
+        use std::f32::consts::{FRAC_PI_2 as quarter, PI};
         for (n, cut) in cuts.iter().enumerate() {
-            let (r, x0, y0, x1, y1) = (cut.radius.min(cut.rect.width() / 2.0).min(cut.rect.height() / 2.0), cut.rect.x0, cut.rect.y0, cut.rect.x1, cut.rect.y1);
-            let corners = [((x0, y0), (x0 + r, y0 + r), 2.0), ((x1 - r, y0), (x1 - r, y0 + r), 3.0), ((x1 - r, y1 - r), (x1 - r, y1 - r), 0.0), ((x0, y1 - r), (x0 + r, y1 - r), 1.0)];
-            for (k, ((sx, sy), (cx, cy), turn)) in corners.into_iter().enumerate() {
+            let (r, x0, y0, x1, y1) = (cut.radius.min(crate::frame::half(cut.rect.width())).min(crate::frame::half(cut.rect.height())), cut.rect.x0, cut.rect.y0, cut.rect.x1, cut.rect.y1);
+            let corners = [((x0, y0), (x0 + r, y0 + r), PI), ((x1 - r, y0), (x1 - r, y0 + r), PI + quarter), ((x1 - r, y1 - r), (x1 - r, y1 - r), 0.0), ((x0, y1 - r), (x0 + r, y1 - r), quarter)];
+            for (k, ((sx, sy), (cx, cy), start)) in corners.into_iter().enumerate() {
                 let square = Rect::new(sx, sy, sx + r, sy + r);
                 if r <= 0.0 || holes.iter().enumerate().any(|(other, hole)| other != n && hole.x0 <= square.x0 && hole.y0 <= square.y0 && hole.x1 >= square.x1 && hole.y1 >= square.y1) {
                     continue;
                 }
                 let clip = b.clip(square);
                 b.set_clip(clip);
-                let start = turn * quarter;
                 b.sector(Key::of(("spotlight corner", n, k)), Point::new(cx, cy), (r, r * std::f32::consts::SQRT_2 + self.s), (start, start + quarter), 0.0, dim);
                 b.set_clip(ClipId::WIDGET);
             }
@@ -153,7 +151,7 @@ impl Paint<'_> {
         let top = if below { cut.rect.y1 + gap } else { cut.rect.y0 - gap - height };
         let chip = Rect::new(cut.rect.x0, top, cut.rect.x0 + width, top + height);
         let radius = self.cx.radius(c.chip_radius);
-        b.rect(Key::of("inspect chip"), chip, &RectStyle::fill(self.cx.ink(c.overlay_plate)).radius(radius).stroke(c.control_stroke * s, self.cx.ink(c.overlay_line)));
+        b.rect(Key::of("inspect chip"), chip, &RectStyle::fill(self.cx.ink(c.overlay_plate)).radius(radius).stroke(c.control_stroke * s, self.cx.ink(c.overlay_edge)));
         let baseline = f32::midpoint(chip.y0, chip.y1) + f32::midpoint(shaped.ascent - shaped.descent, 0.0);
         b.text(Key::of("inspect label"), Point::new((chip.x0 + pad_x).round(), baseline.round()), &shaped, self.cx.ink(c.overlay_ink));
     }

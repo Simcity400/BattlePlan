@@ -47,6 +47,44 @@ fn a_settings_document_holding_dropped_appearance_fields_restores_without_them()
 }
 
 #[test]
+fn the_interface_scale_keeps_any_saved_percent_from_50_to_300_offers_browser_steps_and_holds_to_what_the_window_fits() {
+    use crate::document::Document;
+    use crate::settings::{fitted_scale, INTERFACE_SCALES};
+    let value = Settings::default();
+    assert_eq!((value.map.interface_scale, INTERFACE_SCALES), (100, [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300]));
+    let text = serde_json::to_string(&crate::document::Stored(value.clone())).unwrap();
+    assert!(text.contains("\"map\":{\"vsync\":true,\"interface_scale\":100,"), "the scale stays where every existing settings file holds it: {text}");
+    for kept in [50, 75, 115, 200, 300] {
+        let older = text.replacen("\"interface_scale\":100", &format!("\"interface_scale\":{kept}"), 1);
+        let restored: crate::document::Stored<Settings> = serde_json::from_str(&older).unwrap();
+        assert_eq!((restored.0.map.interface_scale, restored.0.check()), (kept, Ok(())), "a saved {kept}% opens as it was, step or not");
+    }
+    for off in [49, 301] {
+        let mut refused = value.clone();
+        refused.map.interface_scale = off;
+        assert_eq!(refused.check(), Err(crate::machine::Refusal::new("Interface scale runs from 50 to 300.")), "{off}%");
+    }
+    let held = [
+        ([1920, 1080], 150, 150),
+        ([1920, 1080], 200, 175),
+        ([1920, 1080], 300, 175),
+        ([3840, 2160], 300, 300),
+        ([2560, 1440], 300, 200),
+        ([1280, 800], 150, 125),
+        ([1280, 800], 160, 125),
+        ([1920, 1080], 115, 115),
+        ([1000, 700], 150, 110),
+        ([800, 600], 150, 100),
+        ([640, 360], 125, 100),
+        ([640, 360], 75, 75),
+        ([640, 360], 50, 50),
+    ];
+    for (room, chosen, applied) in held {
+        assert_eq!(fitted_scale(chosen, room), applied, "{chosen}% in a window of {room:?} points");
+    }
+}
+
+#[test]
 fn the_catalogue_reopens_in_the_view_last_used_and_older_settings_open_it_as_a_list() {
     let mut value = Settings::default();
     value.catalogue = CatalogueView { look: CatalogueLook::Gallery, columns: GalleryColumns::Three };

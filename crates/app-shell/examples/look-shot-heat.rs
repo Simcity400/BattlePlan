@@ -242,7 +242,7 @@ fn frame(spec: &Spec) -> FrameContent {
         title: spec.title.clone(),
         summary: spec.summary.clone(),
         icon: spec.icon.as_ref().map(|_| Art::new("look:icon", spec.title.chars().next().map(String::from).unwrap_or_default())),
-        views: (!spec.views.is_empty()).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{} view", spec.title), choices: spec.views.clone(), current }),
+        views: (!spec.views.is_empty()).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{} view", spec.title), choices: spec.views.clone(), ids: Vec::new(), current }),
         time: Some(TimeChip::Live { playing: false }),
         ..FrameContent::default()
     }
@@ -374,7 +374,7 @@ fn build_lanes(spec: &Spec, l: &LanesSpecJson, missing: bool, empty: bool) -> Re
         if g.only_when_missing && !missing {
             continue;
         }
-        b.gap(g.first, g.last, reason(&g.reason));
+        b.gap(g.first, g.last, widget_core::model::Darkness::Gap, reason(&g.reason));
     }
     if empty {
         return b.build().map_err(|e| format!("{e:?}"));
@@ -425,7 +425,7 @@ fn shoot_matrix(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, m: &MatrixSpecJs
     let subject = Subject { subject: "this matrix".into(), things: "cells".into(), loading_label: None, pinned: true };
     let mut panel: Panel<HeatMatrix> = Panel::new(frame(spec), subject, size);
     let built = build_matrix(spec, m, state.missing, state.empty)?;
-    panel.set_body(if state.empty { Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None, partial: false } } } else { Body::Picture });
+    panel.set_body(if state.empty { Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None, why: None } } } else { Body::Picture });
     panel.set_model(built, None);
     panel.rebuild(&cx, Fades::NONE);
     panel.pose(&cx, &Clock::still(0.0));
@@ -479,7 +479,7 @@ fn shoot_lanes(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, l: &LanesSpecJson
     let subject = Subject { subject: "these lanes".into(), things: "regions".into(), loading_label: None, pinned: true };
     let mut panel: Panel<HeatLanes> = Panel::new(frame(spec), subject, size);
     let built = build_lanes(spec, l, state.missing, state.empty)?;
-    panel.set_body(if state.empty { Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None, partial: false } } } else { Body::Picture });
+    panel.set_body(if state.empty { Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None, why: None } } } else { Body::Picture });
     panel.set_model(built, None);
     panel.rebuild(&cx, Fades::NONE);
     panel.pose(&cx, &Clock::still(0.0));

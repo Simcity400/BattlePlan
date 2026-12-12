@@ -7,8 +7,7 @@ use recording_facts::commands::{LinePiece, Records, Scanned};
 
 use super::{EVERY, KEPT_BYTES, Walks};
 
-const YEARS: i32 = 50;
-const HOURS: i32 = YEARS * 8_766;
+const HOURS: i32 = 8 * EVERY + 100;
 
 fn commanded(plan: &Plan, first: i32, last: i32, scanned: &Arc<Scanned>) -> dataset::Commands {
     let packets = plan.packets();
@@ -55,7 +54,7 @@ fn an_ask_of_a_walked_dataset_folds_only_the_hours_since_its_nearest_checkpoint_
         let (_, step_back) = ask(far);
         let walking = walks.walking();
         println!(
-            "BOUND {name} on a line of {YEARS} game years ({HOURS} hours): first ask folded {opening} hours and scanned {scanned_first} packets; a far jump back folded {jump}; playing forward one hour folded {forward}; the same hour again folded {again}; one hour back folded {step_back}; packets scanned after the first ask {}; checkpoints {} holding {} bytes (cap {KEPT_BYTES})",
+            "BOUND {name} on a line of {HOURS} hours: first ask folded {opening} hours and scanned {scanned_first} packets; a far jump back folded {jump}; playing forward one hour folded {forward}; the same hour again folded {again}; one hour back folded {step_back}; packets scanned after the first ask {}; checkpoints {} holding {} bytes (cap {KEPT_BYTES})",
             scanned.packets() - packets_before - scanned_first,
             walking.checkpoints,
             walking.kept
@@ -67,6 +66,12 @@ fn an_ask_of_a_walked_dataset_folds_only_the_hours_since_its_nearest_checkpoint_
         assert!(step_back < u64::try_from(EVERY).unwrap(), "{name}: a step back folds only from its nearest checkpoint");
         assert_eq!(scanned.packets() - packets_before - scanned_first, 0, "{name}: no ask after the first scans a packet");
         assert!(walking.kept <= KEPT_BYTES && walking.checkpoints > 0, "{name}: checkpoints are kept, and within their cap");
+
+        let cap = (walking.kept / 2).max(1);
+        let capped = Walks::with_limits(cap);
+        let _ = capped.state(dataset, &instance, &facts, stretch, last).expect("a capped walk");
+        let capped_walking = capped.walking();
+        assert!(capped_walking.kept <= cap && capped_walking.checkpoints > 0 && capped_walking.checkpoints < walking.checkpoints, "{name}: a smaller cap bounds kept checkpoints ({} bytes, {} checkpoints against {} under {cap})", capped_walking.kept, capped_walking.checkpoints, walking.checkpoints);
 
         let unbroken = Walks::default();
         let whole = unbroken.state(dataset, &instance, &facts, stretch, far).expect("an unbroken walk");

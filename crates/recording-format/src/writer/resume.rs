@@ -88,7 +88,7 @@ struct Place<'f> {
 impl Place<'_> {
     fn state(&self, rules: &CloseRules, disk: Option<DiskReader>) -> Result<StateTable, Refused> {
         let held = &self.dir.tables[self.table];
-        let mut table = StateTable::new(self.table as u32, held.spec.clone(), rules);
+        let mut table = StateTable::new(self.table as u32, held.spec.clone(), rules, false);
         table.set_disk(disk.clone());
         let key_block = self.file.keys(held)?;
         table.keys.load_resumed(key_block.keys());
@@ -181,6 +181,7 @@ impl RunWriter {
             directory_year,
             dir,
             disk,
+            streaming: false,
         })
     }
 }

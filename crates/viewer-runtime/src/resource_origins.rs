@@ -459,42 +459,74 @@ pub struct Hour<'a> {
 }
 
 impl<'a> Hour<'a> {
+    pub const TABLES: &[replay_data::rows::TableId] = &[
+        replay_data::rows::TableId::CountryLinks,
+        replay_data::rows::TableId::LexicalTokens,
+        replay_data::rows::TableId::ResourceDefinitions,
+        replay_data::rows::TableId::ResourceOrigins,
+        replay_data::rows::TableId::CountryOilFactors,
+        replay_data::rows::TableId::StateBuildings,
+        replay_data::rows::TableId::TradeRoutes,
+        replay_data::rows::TableId::States,
+        replay_data::rows::TableId::ResourceRights,
+        replay_data::rows::TableId::StateTemporaryResources,
+        replay_data::rows::TableId::StateResourceInputs,
+        replay_data::rows::TableId::StateResources,
+        replay_data::rows::TableId::StateBaseResources,
+        replay_data::rows::TableId::CountryBuildingResources,
+        replay_data::rows::TableId::SliceReads,
+    ];
+
     pub fn new(frame: &'a DecodedFrame, content: &'a Content) -> Result<Self, String> {
-        let links: BTreeMap<u32, u32> = table::<tables::CountryLinks>(frame)?
+        let link_rows = table::<tables::CountryLinks>(frame);
+        let lexical_rows = table::<tables::LexicalTokens>(frame);
+        let definition_rows = table::<tables::ResourceDefinitions>(frame);
+        let origin_rows = table::<tables::ResourceOrigins>(frame);
+        let oil_rows = table::<tables::CountryOilFactors>(frame);
+        let building_rows = table::<tables::StateBuildings>(frame);
+        let route_rows = table::<tables::TradeRoutes>(frame);
+        let state_rows = table::<tables::States>(frame);
+        let right_rows = table::<tables::ResourceRights>(frame);
+        let temporary_rows = table::<tables::StateTemporaryResources>(frame);
+        let input_rows = table::<tables::StateResourceInputs>(frame);
+        let stored_rows = table::<tables::StateResources>(frame);
+        let base_rows = table::<tables::StateBaseResources>(frame);
+        let _override_rows = table::<tables::CountryBuildingResources>(frame);
+        let _slice_rows = table::<tables::SliceReads>(frame);
+
+        let links: BTreeMap<u32, u32> = link_rows?
             .iter()
             .map(|row| (row.id, row.canonical_slot))
             .collect();
         let mut folds = Folds::new();
         let mut spelled = BTreeMap::new();
-        for row in table::<tables::LexicalTokens>(frame)? {
+        for row in lexical_rows? {
             spelled.insert(row.token, row.literal.as_slice());
             fold(&mut folds, row.token, &row.literal);
         }
         let (definitions, oil) = definitions(
             content,
-            table::<tables::ResourceDefinitions>(frame)?
-                .iter()
-                .map(|row| (row.id, row.token)),
+            definition_rows?.iter().map(|row| (row.id, row.token)),
             |token| spelled.get(&token).copied(),
         )?;
         let mut origins: BTreeMap<u32, Vec<&ResourceOriginRow>> = BTreeMap::new();
-        for row in table::<tables::ResourceOrigins>(frame)? {
+        for row in origin_rows? {
             origins.entry(row.state).or_default().push(row);
         }
         let mut oil_factors = BTreeMap::new();
-        for row in table::<tables::CountryOilFactors>(frame)? {
+        for row in oil_rows? {
             if let Some(&slot) = links.get(&row.country) {
                 oil_factors.insert(slot, row.factor);
             }
         }
         let infrastructure_token = INFRASTRUCTURE_TOKEN;
-        let infrastructure = table::<tables::StateBuildings>(frame)?
+        let infrastructure = building_rows?
             .iter()
             .filter(|row| row.building_type == infrastructure_token)
             .map(|row| (row.location, (row.level, row.healthy_level)))
             .collect();
         let mut routes = BTreeMap::new();
-        for row in table::<tables::TradeRoutes>(frame)? {
+        for row in route_rows? {
             if row.class == ORIGIN_ROUTE_CLASS
                 && let Some(&slot) = links.get(&row.country)
             {
@@ -504,29 +536,26 @@ impl<'a> Hour<'a> {
         Ok(Self {
             content,
             resources: StateResources::new(frame, &content.buildings, content.bonuses),
-            controllers: table::<tables::States>(frame)?
+            controllers: state_rows?
                 .iter()
                 .map(|row| (row.id, row.controller))
                 .collect(),
             origins,
-            rights: table::<tables::ResourceRights>(frame)?
+            rights: right_rows?
                 .iter()
                 .map(|row| ((row.state, row.resource), row.holder))
                 .collect(),
             oil_factors,
-            temporary: table::<tables::StateTemporaryResources>(frame)?
+            temporary: temporary_rows?
                 .iter()
                 .map(|row| ((row.state, row.resource), row.amount))
                 .collect(),
-            inputs: table::<tables::StateResourceInputs>(frame)?
-                .iter()
-                .map(|row| (row.state, row))
-                .collect(),
-            stored: table::<tables::StateResources>(frame)?
+            inputs: input_rows?.iter().map(|row| (row.state, row)).collect(),
+            stored: stored_rows?
                 .iter()
                 .map(|row| ((row.state, row.resource), row))
                 .collect(),
-            listed: table::<tables::StateBaseResources>(frame)?
+            listed: base_rows?
                 .iter()
                 .map(|row| (row.state, row.resource))
                 .collect(),

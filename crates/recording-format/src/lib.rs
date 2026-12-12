@@ -44,4 +44,4 @@ pub use read_at::{FileSink, ReadAt, Sink, SinkRead};
 pub use refused::Refused;
 pub use standing::{Standing, Standings};
 pub use header::FORMAT;
-pub use writer::{FileWriter, FormRegistry, FormShard, LogTable, RunWriter, ShardWriter, StateTable, TableLane};
+pub use writer::{FileWriter, FormRegistry, FormShard, LogTable, RunWriter, ShardWriter, SharedShardSink, StateTable, TableLane};

@@ -3550,8 +3550,12 @@ impl<'a> Walk<'a> {
         let mut flushed = false;
         for piece in pieces {
             let (source, rect, uv) = match piece {
-                Piece::Glyph { ch, at, color } => {
-                    let glyph = drawn_glyph(&mut self.diagnostics, path, font, ch, at, color);
+                Piece::Glyph { .. } | Piece::Plate { .. } => {
+                    let glyph = match piece {
+                        Piece::Plate { at, size, color } => plate_glyph(at, size, color),
+                        Piece::Glyph { ch, at, color } => drawn_glyph(&mut self.diagnostics, path, font, ch, at, color),
+                        _ => unreachable!(),
+                    };
                     glyphs.push(glyph);
                     if glyphs.len() == GLYPHS_PER_FLUSH {
                         flushed = true;
@@ -3790,6 +3794,17 @@ fn drawn_glyph(
         texture: quad.page.texture,
         size: quad.size,
         uv: quad.uv,
+    }
+}
+
+fn plate_glyph(at: [i32; 2], size: [i32; 2], color: [f32; 4]) -> DrawnGlyph {
+    DrawnGlyph {
+        ch: ' ',
+        at: at.map(|value| value as f32),
+        color,
+        texture: super::sprites::SOLID_TEXTURE,
+        size,
+        uv: [0.0, 0.0, 1.0, 1.0],
     }
 }
 
@@ -4144,9 +4159,16 @@ pub struct Assets {
 impl Assets {
     pub fn from_localisation(localisation: &Localisation) -> Self {
         let mut assets = Self::default();
-        for (key, _) in localisation.iter() {
-            assets.add_localised(localisation, key.as_bytes());
-        }
+        localisation.for_each_uncached(|key, value| {
+            if !value.contains('\u{00a3}') {
+                return;
+            }
+            if value.contains('$') {
+                assets.add_localised(localisation, key.as_bytes());
+            } else if let Some(chars) = native_text::decode(value.as_bytes()) {
+                assets.add_chars(&chars);
+            }
+        });
         assets
     }
 
@@ -5075,6 +5097,7 @@ fn draw_fixture_part(
         exact: Some(exact),
         anchor: None,
         present: None,
+        zoom: None,
     };
     let missing = |what: String| Refusal::new(&part.path, RefusalKind::MissingResource, what);
     match &part.kind {

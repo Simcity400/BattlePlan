@@ -66,13 +66,13 @@ fn fuel_branches_hold_each_branchs_received_share_and_consumers_their_figures() 
     let series = dataset_fixtures::series(&campaign, Registration::Stream(&fuel_branches::DATASET), &FUEL_BRANCHES.instance(FUEL_BRANCHES.defaults()));
     assert_eq!(series.at(0, part_key(0, 0)), Held::Value(800_000));
     assert_eq!(series.at(0, part_key(0, 1)), Held::Value(1_000_000));
-    assert_eq!(series.at(0, part_key(0, 2)), Held::Missing(Arc::from(NO_REQUEST)), "no request is no share, never zero");
+    assert_eq!(series.at(0, part_key(0, 2)), Held::Absent, "a branch that requested no fuel has no share to receive: it is not applicable, never zero and never missing");
     assert_eq!(series.at(0, part_key(0, 4)), Held::Value(333_333));
     assert_eq!(series.at(0, part_key(1, 0)), Held::Value(250_000));
     assert_eq!(series.at(0, part_key(1, 1)), Held::Absent);
-    assert_eq!(series.keys(0).len(), 5, "the unheld country's consumer is on no slot");
+    assert_eq!(series.keys(0).len(), 4, "the unheld country's consumer is on no slot, and a branch that requested nothing has no share");
     assert_eq!(series.at(i32::try_from(MOVED).unwrap(), part_key(0, 0)), Held::Value(1_000_000));
-    assert!(matches!(series.dark(i32::try_from(CONSUMERS_GONE).unwrap()), Some(Dark::Blind(why)) if why.contains("Fuel consumers are not known")));
+    assert!(matches!(series.dark(i32::try_from(CONSUMERS_GONE).unwrap()), Some(Dark::Blind(why)) if why.contains("Fuel consumers are")));
     assert_eq!(series.at(i32::try_from(HANDOVER).unwrap(), part_key(1, 0)), Held::Value(250_000));
     assert!(matches!(series.dark(21), Some(Dark::Gap(_))));
 
@@ -86,7 +86,7 @@ fn fuel_branches_hold_each_branchs_received_share_and_consumers_their_figures() 
     assert_eq!(cell(h0, "0/0", REQUESTED), &value(24_000_000, 5), "the game shows a branch's hourly request over 24 hours as its fuel a day");
     assert_eq!(cell(h0, "0/0", RECEIVED), &value(19_200_000, 5));
     assert_eq!(h0.population.unplaced, 1);
-    assert!(at(&states, CONSUMERS_GONE).missing.as_ref().is_some_and(|why| why.contains("Fuel consumers are not recorded")));
+    assert!(at(&states, CONSUMERS_GONE).missing.as_ref().is_some_and(|why| why.contains("Fuel consumers are")));
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     let h0 = at(&states, 0);
     let sides = [Side::Read(Arc::new(at(&countries, 0).clone()))];
     let beside = Beside::new(BARS_VIEW.beside(), &sides);
-    assert_eq!(program(&country(&BARS_VIEW, None), h0, &h0.population, &beside, 0).unwrap_err(), PROMPT);
+    assert_eq!(program(&country(&BARS_VIEW, None), h0, &h0.population, &beside, 0).unwrap_err(), views::common::choose_country());
 
     let model = program(&country(&BARS_VIEW, Some("KRR")), h0, &h0.population, &beside, 0).unwrap();
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
@@ -142,7 +142,6 @@ fn fuel_by_branch_over_time_draws_one_countrys_received_share_per_branch() {
         vec![
             (part_key(0, 0), Reading::Value(if hour >= 4 { 1_000_000 } else { 800_000 })),
             (part_key(0, 1), Reading::Value(1_000_000)),
-            (part_key(0, 2), Reading::Missing(Arc::from(NO_REQUEST))),
             (part_key(1, 0), Reading::Value(250_000)),
         ]
     });
@@ -152,12 +151,11 @@ fn fuel_by_branch_over_time_draws_one_countrys_received_share_per_branch() {
     assert_eq!(TIME_VIEW.unbound(&country(&TIME_VIEW, None)).map(|choose| choose.prompt), Some(PROMPT));
     let model = (stepping.project)(&country(&TIME_VIEW, Some("KRR")), &read, &beside, 8).unwrap();
     let keys: Vec<String> = model.keys().map(|k| k.as_str().to_owned()).collect();
-    assert_eq!(keys, ["part0", "part1", "part2"], "KRR's branches, none of MNN's");
+    assert_eq!(keys, ["part0", "part1"], "KRR's branches with a share, none of MNN's");
     assert_eq!((model.spec().detail.as_deref(), model.spec().subject.as_deref()), (Some(crate::fuel_branches_view::DETAIL), Some("KRR")), "a point opens the branch fuel window of the chosen country");
     assert_eq!(line_name(&model, "part0").as_deref(), Some("Zeqq land arm"));
     assert_eq!(line_name(&model, "part1").as_deref(), Some("Zeqq sky arm"));
     assert_eq!(line_value(&model, "part0", 8), Value::known(Fixed::new(1_000_000, 4).unwrap()), "a hundred percent, to four places");
-    assert!(matches!(line_value(&model, "part2", 8), Value::NotRecorded(why) if why.as_str() == NO_REQUEST));
     assert_eq!((TIME_VIEW.kind, TIME_VIEW.view, TIME_VIEW.title, TIME_VIEW.label), ("fuel-branches", "time", "Fuel By Branch", "Over Time"));
 }
 

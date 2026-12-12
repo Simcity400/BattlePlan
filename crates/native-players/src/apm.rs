@@ -55,7 +55,7 @@ pub const AXIS_PARAM: ParamSpec = ParamSpec {
 
 pub static APM: Descriptor = Descriptor {
     name: "players.apm",
-    version: 2,
+    version: 3,
     title: "eAPM by country",
     shape: Shape::Table,
     key: "The country's holder slot (#slot, named by the view through world.countries); one row per country a player was observed playing with measured time since the stretch's first hour, holding running totals since that hour; the series is keyed by the same slot and holds, at each hour, the rate over the last minute of counted time (the fewest latest whole hours holding at least a minute of it) or, on the game axis, the hour's own rate, cut to thousandths",
@@ -77,7 +77,7 @@ pub static DATASET: Dataset = Dataset {
 
 pub static PLAYER_APM: Descriptor = Descriptor {
     name: "players.player-apm",
-    version: 2,
+    version: 3,
     title: "eAPM by player",
     shape: Shape::Table,
     key: "The country's holder slot and the player's number (#slot:part, named by the view through world.countries); one row per player and country a player was observed playing with measured time since the stretch's first hour, holding that player's running totals since that hour; players are told apart by in-game name, or by the game's player key when the player set no name, which the view labels as that player number with the name not set",

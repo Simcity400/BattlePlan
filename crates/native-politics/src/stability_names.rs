@@ -31,9 +31,9 @@ const SPIRIT_KIND: &str = "national_spirit";
 
 pub const UNREADABLE_LABEL: &str = "The game's label for this line could not be read as text when it was recorded";
 pub const LEADER_UNRECORDED: &str = "The country leader's character was not recorded";
-pub const ADVISOR_UNNAMED: &str = "An advisor is named by the character holding the seat, which was not found in the recording; shown by the idea's key";
-pub const SCRIPTED_NAME: &str = "The idea's generated name needs scripted text, which is not read here; shown by the idea's key";
-pub const NOT_UTF8: &str = "A recorded key is not valid UTF-8";
+pub const ADVISOR_UNNAMED: &str = "The character in this advisor seat was not found in the recording, so the idea's game name is shown";
+pub const SCRIPTED_NAME: &str = "This idea's name is made by the game's scripts, which are not read here, so its game name is shown";
+pub const NOT_UTF8: &str = "This name could not be read from the recording";
 pub const UNKNOWN_KIND: &str = "The line's kind is not one the old app named";
 
 const TERMS: [&[(&str, &str)]; 2] = [

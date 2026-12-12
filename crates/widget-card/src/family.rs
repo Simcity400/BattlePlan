@@ -108,6 +108,28 @@ impl Family for Card {
         state.list.pinned.as_ref() == Some(target)
     }
 
+    fn natural(model: &CardModel, layout: &CardLayout, _: &CardState) -> Option<widget_core::natural::Natural> {
+        (!crate::marks::says_nothing(model, layout)).then_some(layout.natural)
+    }
+
+    fn part_not_recorded(model: &CardModel) -> Option<std::sync::Arc<str>> {
+        let head = model.head.entries().filter_map(|(_, cell)| cell.value());
+        widget_core::frame::part_not_recorded(head.chain(model.rows.values()).chain(model.meters.rows.values()))
+    }
+
+    fn not_recorded(model: &CardModel) -> Option<std::sync::Arc<str>> {
+        use crate::model::col;
+        let keys = model.rows.columns();
+        let items = |cells: &[widget_core::model::Cell]| keys.iter().zip(cells).any(|(column, cell)| column.key.starts_with(col::ITEM) && *cell != widget_core::model::Cell::Empty);
+        let drawn = model.rows.rows().iter().flat_map(|row| {
+            let listed = items(&row.cells);
+            keys.iter().zip(row.cells.iter()).filter(move |(column, _)| ![col::DETAIL, col::TIP].contains(&&*column.key) && (&*column.key != col::NONE || !listed)).map(|(_, cell)| cell)
+        });
+        let head = model.head.entries().map(|(_, cell)| cell);
+        let meters = model.meters.rows.rows().iter().flat_map(|row| row.cells.iter());
+        dashes(head.chain(drawn).chain(meters))
+    }
+
     fn drawn(_model: &CardModel, layout: &CardLayout) -> Vec<Drawn> {
         let mut all = Vec::new();
         if layout.head.flag.is_some() {
@@ -127,6 +149,20 @@ impl Family for Card {
     }
 }
 
+pub(crate) fn dashes<'a>(cells: impl IntoIterator<Item = &'a widget_core::model::Cell>) -> Option<std::sync::Arc<str>> {
+    let mut reasons: Vec<&widget_core::value::Reason> = Vec::new();
+    for cell in cells {
+        let reason = match cell {
+            widget_core::model::Cell::Value(widget_core::Value::NotRecorded(reason)) | widget_core::model::Cell::Text(widget_core::TextValue::NotRecorded(reason)) => reason,
+            _ => continue,
+        };
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
+    }
+    (!reasons.is_empty()).then(|| reasons.iter().map(|r| r.as_str()).collect::<Vec<_>>().join("\n").into())
+}
+
 pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option<Tooltip> {
     match target {
         CardTarget::Hero(key) => {
@@ -143,10 +179,14 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
             let meters = Meters { model: &model.meters, cols: &l.meter_cols };
             let unshown = l.placed(key).map(|p| p.unshown.clone()).unwrap_or_default();
             let anchor = l.row_rect(i);
-            let (title, rows, note, art, sub) = match compose(&model.rows, &l.cols, i, &meters) {
+            let (title, rows, note, art, sub, exact) = match compose(&model.rows, &l.cols, i, &meters) {
                 RowFacts::Section(_) => return None,
                 RowFacts::Item(mut item) => {
                     item.unshown = unshown;
+                    let exact = match item.date {
+                        Some(widget_models::card::facts::DateFact::Hour(hour)) => Some(hour),
+                        _ => None,
+                    };
                     let note = item.tip.map(|s| text_of(s, "Description").spoken);
                     let sub = item.sub.map(|s| text_of(s, "Detail").drawn);
                     let art = item.flag.or(item.art).cloned();
@@ -159,9 +199,9 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
                     };
                     let mut rows = item.tip_rows();
                     rows.retain(|r| !(drawn(&r.label) && matches!(r.value, TipValue::Text(_) | TipValue::Figure(_))));
-                    (text_of(item.title, "Name").drawn, rows, note, art, sub)
+                    (text_of(item.title, "Name").drawn, rows, note, art, sub, exact)
                 }
-                RowFacts::List(list) => (list.label(), list.tip_rows(), None, None, None),
+                RowFacts::List(list) => (list.label(), list.tip_rows(), None, None, None, None),
                 RowFacts::Meter(mut m) => {
                     m.meter.unshown = unshown.iter().map(|(_, a)| a.clone()).collect();
                     let mut rows = m.meter.tip_rows();
@@ -173,12 +213,13 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
                     if let Some(g) = m.gutter {
                         rows.insert(0, TipRow::new("Label", shown_text(g, "Label")));
                     }
-                    (title, rows, None, m.meter.picture.cloned(), note)
+                    (title, rows, None, m.meter.picture.cloned(), note, None)
                 }
             };
             let mut rows = rows;
             rows.extend(crate::facts::tip_rows(&model.tips, key.as_str()));
-            Some(Tooltip::new(title, None, rows, anchor).art(art).sub(sub).note(note))
+            let hour = exact.filter(|_| rows.is_empty() && note.is_none() && sub.is_none());
+            Some(Tooltip::new(title, hour, rows, anchor).art(art).sub(sub).note(note))
         }
     }
 }

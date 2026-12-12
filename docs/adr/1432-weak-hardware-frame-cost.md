@@ -18,7 +18,7 @@ Two weak-hardware conditions define the bar:
 - **Per-region live glass:** `scene-render` blurs only the active glass panels' bounding regions rather than running full-viewport blur passes every frame, preserving visual fidelity within ±1 LSB on integrated GPUs while cutting dashboard GPU time.
 - **Screen-space terrain LOD:** `viewer-terrain` selects terrain grid step counts from the target viewport height (`steps_for_viewport`), coarsening embedded dashboard map viewports (`viewport[1] < 720`) while keeping full-resolution detail at full-screen heights.
 - **Political GPU and border buffers:** `viewer-map-modes` grows political GPU buffers in place, deduplicates identical alpha LUT uploads, and bounds ring-outward `nearest()` sweeps; `viewer-borders` warms `ClassPlan` index buffers on background threads (`warm_background` / `warm_plan`) without holding the `PLANNED` mutex across `create_buffer_init`, eliminating 30–40 ms main-thread border installation stalls.
-- **Map startup and warm-up:** `viewer`'s early map runs its political stepper on a background thread (`early.rs`) with an early frame cache and two-phase borders, pre-warms pipelines with a `[64, 64]` offscreen pass, releases political staging on full-scene handover, and pre-warms model geometry in `Scene::warm_map_frame_residency` (`viewer-models` / `viewer-world`).
+- **Map startup and warm-up:** the map opens straight into the full scene, built in the background while "Loading Map" shows, and pre-warms model geometry in `Scene::warm_map_frame_residency` (`viewer-models` / `viewer-world`).
 
 ### Chrome retention and map CPU frame cost
 

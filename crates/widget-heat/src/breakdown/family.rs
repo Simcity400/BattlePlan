@@ -6,7 +6,7 @@ use widget_core::{Ctx, Drawn, Family, Format, HeldOption, Input, Intent, Nav, Ou
 use crate::breakdown::facts;
 use crate::breakdown::layout::{self, BreakdownLayout, BreakdownState, Mark, Seen2};
 use crate::breakdown::level::{self, Piece, Shown, Step, Tree};
-use crate::breakdown::model::{BreakdownDelta, BreakdownModel, col};
+use crate::breakdown::model::{BreakdownDelta, BreakdownModel, Form, col};
 use widget_core::model::RowKey;
 
 pub struct Breakdown;
@@ -193,9 +193,16 @@ impl Family for Breakdown {
         s
     }
 
+    fn stops(_: &BreakdownModel, layout: &BreakdownLayout) -> Vec<(Piece, Rect)> {
+        layout.picture.iter().filter_map(|m| match m {
+            crate::breakdown::layout::Mark::Area { piece: piece @ Piece::Legend(_), rect } => Some((piece.clone(), *rect)),
+            _ => None,
+        }).collect()
+    }
+
     fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece, posed: Option<Rect>) -> Option<Tooltip> {
         let tip = tooltip(model, layout, target)?;
-        let anchor = match (model.spec.0.form, layout.dial) {
+        let anchor = match (layout.form, layout.dial) {
             (crate::breakdown::Form::Ring, Some(d)) if *target != Piece::Whole => d,
             _ => posed.unwrap_or(tip.anchor),
         };
@@ -206,8 +213,16 @@ impl Family for Breakdown {
         state.list.pinned.as_ref() == Some(target)
     }
 
+    fn natural(model: &BreakdownModel, layout: &BreakdownLayout, _: &BreakdownState) -> Option<widget_core::natural::Natural> {
+        (!layout::says_nothing_in(model, layout)).then_some(layout.natural)
+    }
+
     fn foot(model: &BreakdownModel, state: &BreakdownState, cx: &Ctx<'_>) -> widget_core::frame::Foot {
         layout::foot_of(model, state, cx)
+    }
+
+    fn in_view(model: &BreakdownModel, state: &BreakdownState, layout: &BreakdownLayout) -> Option<widget_core::frame::Foot> {
+        (layout.missing_root.is_none()).then(|| layout::foot_from(model, state, &layout.level))
     }
 
     fn back(model: Option<&BreakdownModel>, state: &BreakdownState) -> Option<widget_core::frame::Drill> {
@@ -218,6 +233,14 @@ impl Family for Breakdown {
 
     fn leave(state: &BreakdownState) -> BreakdownState {
         back(state)
+    }
+
+    fn drawn_view(_: &BreakdownModel, layout: &BreakdownLayout) -> Option<widget_core::ViewDrawn> {
+        Some(widget_core::ViewDrawn { view: Some(layout.form.view()), refused: layout.refused.iter().map(|&form| refusal(form)).collect(), shown: None })
+    }
+
+    fn other_views_refused(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &Ctx<'_>) -> Vec<(&'static str, &'static str)> {
+        layout::refused_others(model, state, body, cx).into_iter().map(refusal).collect()
     }
 
     fn held_options(model: &BreakdownModel, state: &BreakdownState) -> Vec<HeldOption> {
@@ -260,6 +283,10 @@ impl Family for Breakdown {
         Some(BreakdownState { held: steps.len(), path: steps, list: widget_core::ListState::default(), ..state.clone() })
     }
 
+    fn part_not_recorded(model: &BreakdownModel) -> Option<std::sync::Arc<str>> {
+        widget_core::frame::part_not_recorded(std::iter::once(&model.spec.0.whole).chain(model.rows.values()))
+    }
+
     fn drawn(_model: &BreakdownModel, layout: &BreakdownLayout) -> Vec<Drawn> {
         layout
             .picture
@@ -270,6 +297,10 @@ impl Family for Breakdown {
             })
             .collect()
     }
+}
+
+fn refusal(form: Form) -> (&'static str, &'static str) {
+    (form.view(), if form == Form::Ring { facts::TOO_MANY_FOR_RING } else { facts::TOO_MANY_FOR_MOSAIC })
 }
 
 fn verb_label(model: &BreakdownModel) -> String {
@@ -297,9 +328,6 @@ fn notes(model: &BreakdownModel, s: &Shown) -> Vec<String> {
             out.push(n.to_owned());
         }
     }
-    if let Some(r) = facts::missing_reason(&s.value).or_else(|| facts::lower(&s.value)) {
-        out.push(r.to_owned());
-    }
     if matches!(s.piece, Piece::Unaccounted(_)) {
         out.push(level::UNACCOUNTED_REASON.to_owned());
     }
@@ -324,13 +352,9 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
     match target {
         Piece::Whole => {
             let whole = layout::shown_whole(model, &layout.level);
-            let mut rows = vec![figure_row(model, whole)];
-            let note = facts::missing_reason(whole).or_else(|| facts::lower(whole)).map(str::to_owned);
-            if let Some(n) = note {
-                rows.push(TipRow::new("", TipValue::Text(n)));
-            }
-            Some(Tooltip::new(facts::TOTAL, hour, rows, anchor))
+            Some(Tooltip::new(facts::TOTAL, hour, vec![figure_row(model, whole)], anchor))
         }
+        Piece::Legend(k) if widget_core::legend_toggle::is_more(k.as_str()) => widget_core::paint::more_tip(layout.more.as_slice(), anchor),
         Piece::Legend(_) => None,
         _ => {
             let s = layout.shown(target)?;
@@ -374,7 +398,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                 rows.push(row);
             }
             let said = notes(model, s);
-            let art = layout::art_of_row(model, s).filter(|(_, country)| *country).map(|(a, _)| a);
+            let art = layout::art_of_row(model, s);
             let note = (!said.is_empty()).then(|| said.join("\n"));
             Some(Tooltip::new(s.full.clone(), hour, rows, anchor).art(art).note(note))
         }

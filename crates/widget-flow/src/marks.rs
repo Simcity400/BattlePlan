@@ -44,6 +44,7 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], within:
         match m {
             Mark::Rect { rect, radius, ink } => eased(out, ease.map(|w| phased(Eased::rect(k.child("eased"), w, *rect), *ink)), &mut |out| out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius))),
             Mark::Band { x, edges, curvature, ink } => eased(out, ease.map(|w| phased(Eased::band(k.child("eased"), w, *edges), *ink)), &mut |out| out.b.band(k, *x, *edges, &BandStyle::solid(*ink).curvature(*curvature))),
+            Mark::Stripes { x, edges, curvature } => eased(out, ease.map(|w| Eased::band(k.child("eased"), w, *edges)), &mut |out| out.b.band(k, *x, *edges, &BandStyle::hatch(widget_core::paint::stripes(cx, 0.0)).curvature(*curvature))),
             Mark::Line { ends, width, ink } => out.b.line(k, *ends, *width, *ink),
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Art { rect, art: a, radius } => art(out, k, *rect, a, *radius, cx),
@@ -65,7 +66,7 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], within:
 
 pub fn marks(model: &FlowModel, l: &FlowLayout, _state: &FlowState, cx: &Ctx<'_>, out: &mut Out<FlowTarget>) {
     if l.fixed.none.is_some() {
-        let said = Nothing { said: Some(&model.spec.0.none), ranked: false };
+        let said = Nothing { said: Some(&model.spec.0.none), why: model.spec.0.why.as_deref(), pick: None, ranked: false };
         nothing("flow", model.hour, &said, l.body, cx, out);
         return;
     }

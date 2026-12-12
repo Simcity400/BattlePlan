@@ -13,10 +13,10 @@ pub const HOURS_A_DAY: i128 = 24;
 pub const REQUESTED: &str = "requested";
 pub const RECEIVED: &str = "received";
 pub const BRANCH_LABELS: [&str; 3] = ["TOPBAR_ARMY", "TOPBAR_AIR", "TOPBAR_NAVY"];
-pub const BEYOND: &str = "This fuel consumer is beyond the fuel panel's three and has no content label";
+pub const BEYOND: &str = "The game's fuel panel names only three fuel consumers, and this is not one of them";
 pub const UNREAD: &str = "The fuel this branch requested or received was not recorded at this hour";
 const OUT_OF_RANGE: &str = "The recorded fuel figure is out of range";
-const UNHELD: &str = "Some fuel consumers belong to a country that holds no tag at this hour; they are left out";
+const UNHELD: &str = "Some fuel consumers are left out because their country is not known at this hour";
 
 pub static FUEL_CONSUMERS: Descriptor = Descriptor {
     name: "economy.fuel-consumers",
@@ -114,7 +114,7 @@ impl Fold for FuelConsumers {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!consumers.complete()).then(|| format!("Fuel consumers are not recorded at this hour: {}", consumers.refusal(TableId::CountryFuelConsumers))));
+            .or_else(|| (!consumers.complete()).then(|| consumers.refused("Fuel consumers are")));
         if let Some(why) = why {
             self.refuse(why);
             return;

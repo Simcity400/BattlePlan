@@ -140,7 +140,7 @@ pub fn region_name(region: u32, names: &Names, definitions: &Definitions) -> Tex
             | TextValue::NotApplicable(reason)
             | TextValue::Pending(reason) => partial_region_name(region, reason.as_str()),
         },
-        Ok(None) => partial_region_name(region, &format!("Strategic region {region} is absent from the recording's content definitions")),
+        Ok(None) => partial_region_name(region, "This strategic region is not in the recording's game content"),
         Err(why) => partial_region_name(region, &why),
     }
 }
@@ -272,7 +272,7 @@ impl Fold for AirMissions {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!counts.complete()).then(|| format!("Air missions are not known at this hour: {}", counts.refusal(TableId::AirMissionCounts))));
+            .or_else(|| (!counts.complete()).then(|| counts.refused("Air missions are")));
         if let Some(why) = why {
             if !self.refused || counts.moved || holders_in.moved {
                 self.refuse(&why);

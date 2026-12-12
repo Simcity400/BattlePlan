@@ -4,7 +4,7 @@ use scene_style::{ChromeStyle, Tokens, TypeRole};
 use crate::metrics::{Density, menu};
 use crate::text::{colour, font_id, radius};
 
-fn plate(c: &ChromeStyle, tokens: &Tokens) -> Color32 {
+pub fn plate(c: &ChromeStyle, tokens: &Tokens) -> Color32 {
     let grounded = tokens.colour(c.overlay_plate).over(tokens.colour(c.overlay_ground));
     Color32::from_rgba_unmultiplied(grounded.srgb.r, grounded.srgb.g, grounded.srgb.b, scene_style::pack_alpha(grounded.alpha))
 }

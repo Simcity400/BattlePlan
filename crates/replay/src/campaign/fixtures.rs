@@ -147,6 +147,29 @@ pub fn write_journal(
     segments: &[Vec<Record>],
     finish: bool,
 ) -> io::Result<()> {
+    write_journal_with(directory, capture, campaign_id, segments, finish, UNIT_ORDINALS)
+}
+
+#[cfg(test)]
+pub fn write_journal_every(
+    directory: &Path,
+    capture: u32,
+    campaign_id: &[u8],
+    segments: &[Vec<Record>],
+    finish: bool,
+    unit_ordinals: u32,
+) -> io::Result<()> {
+    write_journal_with(directory, capture, campaign_id, segments, finish, unit_ordinals)
+}
+
+fn write_journal_with(
+    directory: &Path,
+    capture: u32,
+    campaign_id: &[u8],
+    segments: &[Vec<Record>],
+    finish: bool,
+    unit_ordinals: u32,
+) -> io::Result<()> {
     let first = segments.iter().flatten().find_map(|record| match record {
         Record::SessionStart(session) => Some(session),
         _ => None,
@@ -230,7 +253,7 @@ pub fn write_journal(
             writer.commit(hour)?;
             *next = decoded.hour + 1;
             *ordinal += 1;
-            if *ordinal % UNIT_ORDINALS == 0 {
+            if *ordinal % unit_ordinals == 0 {
                 let _ = journal.next_segment()?;
             }
         }

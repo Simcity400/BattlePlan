@@ -288,7 +288,7 @@ fn a_seek_to_the_hour_the_map_already_reads_releases_the_clock_and_the_map_plays
     seek(&mut ours, hour);
     ours.anchor(hour, false, 0.0, true);
     ours.frame_still(hour).unwrap();
-    assert!(!ours.answers_waiting(), "the seek's hour was already read, so the clock is released at once");
+    assert!(ours.exact_for_request(hour), "the seek's hour was already read, so the clock is released at once");
     step(&mut ours, hour + 3);
     seek(&mut theirs, hour + 3);
     same(&campaign, &ours, &theirs, &tables, hour + 3, "playing on after the seek");
@@ -529,8 +529,7 @@ fn re_anchoring_to_the_same_target_hour_keeps_partial_progress_without_rereading
     ours.frame_still(far).unwrap();
     assert_eq!(ours.reader_feed().unwrap().tables().behind(), std::collections::BTreeSet::from([b.index()]), "re-anchoring to the same target hour never forgets completed table a");
     ours.catch_up(far).unwrap();
-    assert_eq!(ours.applied(), Some(far));
-    assert!(!ours.answers_waiting());
+    assert!(ours.exact_for_request(far), "the far hour answers the seek once b is read");
 }
 
 #[test]
@@ -583,4 +582,12 @@ fn manual_look_ahead_serves_playing_grid_steps_without_synchronous_reads() {
     }
     assert_eq!(ours.reader_feed().unwrap().sync_reads(), sync_before, "grid steps pulled from look-ahead ran zero synchronous reads");
     assert_eq!(ours.reader_feed().unwrap().ahead_hits(), 3, "all three grid steps hit look-ahead");
+    ours.anchor(119, false, 1440.0, false);
+    ours.frame_still(119).unwrap();
+    assert!(!ours.reader_feed_mut().unwrap().pump_ahead(), "a paused map prepares no further steps");
+    assert_eq!(campaign.reader.memory().followed_own, 0, "a still picture has no advancing cursors");
+    ours.anchor(143, true, 1440.0, false);
+    ours.frame(143).unwrap();
+    seek(&mut theirs, 143);
+    same(&campaign, &ours, &theirs, &tables, 143, "resumed from pause");
 }

@@ -26,13 +26,15 @@ const LOOK: TableLook = TableLook {
     empty: "No Player Clock Entries",
     hints: &[],
     noun: Some(("Stretch", "Stretches")),
+    words: &[],
+    why: None,
 };
 
-fn campaign_clock(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn campaign_clock(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
-    table(&LOOK, options, state, population, hour)
+    table(&LOOK, options, state, population, beside, hour)
 }
 
 pub static DEFAULT: View = View {

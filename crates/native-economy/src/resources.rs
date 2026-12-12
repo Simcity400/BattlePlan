@@ -270,8 +270,8 @@ impl Fold for Resources {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!defs_in.complete()).then(|| format!("Resource definitions are not known at this hour: {}", defs_in.refusal(TableId::ResourceDefinitions))))
-            .or_else(|| (!res_in.complete()).then(|| format!("Resources are not known at this hour: {}", res_in.refusal(TableId::CountryResources))));
+            .or_else(|| (!defs_in.complete()).then(|| defs_in.refused("Resources are")))
+            .or_else(|| (!res_in.complete()).then(|| res_in.refused("Resources are")));
         if let Some(why) = why {
             self.refuse(why);
             return;

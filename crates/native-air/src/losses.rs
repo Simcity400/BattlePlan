@@ -7,6 +7,7 @@ use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
+use dataset::uncounted::Uncounted;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, PAINT, ParamSpec, Shape, Shown, State, TAG};
 use game_model::air_losses::cause_name;
 use replay_data::rows::{AirLossTotalRow, TableId};
@@ -62,15 +63,15 @@ pub const CAUSES_PARAM: ParamSpec = ParamSpec { name: "causes", choices: &[], de
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "air.losses",
-    version: 1,
+    version: 6,
     title: "Air kills & losses by country",
     shape: Shape::Table,
-    key: "The holder's tag and recorded slot (TAG#slot); one row per country with recorded air losses at the hour; the series is keyed by (slot << 32) | part (0 own losses, 1 enemy losses)",
+    key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded air losses; the series is keyed by (slot << 32) | part (0 own losses, 1 enemy losses)",
     columns: &[NAME, PAINT, ART, TAG, TAKEN_COL, DEALT_COL, CAUSE_COL],
     cadence: Cadence::Hourly,
     content: false,
     params: &[REGIONS_PARAM, CAUSES_PARAM],
-    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete, or while a region or cause filter is not a list of ids; unattributed losses (slot = u32::MAX) mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; countries with no air loss rows are absent, never zero. The recorder counts AirLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once AirLossEvents has been complete in the branch, a gap, the hours a load missed, or an hour AirLossEvents is not complete (as the partial interval after a load) leaves its events uncounted, so every total from then on is an at-least lower bound",
+    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete, or while a region or cause filter is not a list of ids; unattributed losses (slot = u32::MAX) mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; a held country with no air loss rows lost and shot down nothing the recorder counted, so its totals are zero. The recorder counts AirLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once AirLossEvents has been complete in the branch, a gap, the hours a load missed, or an hour AirLossEvents is not complete (as the partial interval after a load) leaves its events uncounted, so every total from then on is an at-least lower bound whose reason names what it may miss and when: a load whose run starts at its parent's last hour (only what was done while the game sat paused there when the run is handed the parent's reading of that hour, ADR 0904), hours not recorded, or hours read only in part",
 };
 
 const FIELDS: [&str; 4] = ["dealt_known", "dealt_unknown", "taken_known", "taken_unknown"];
@@ -123,11 +124,11 @@ impl Filter {
     }
 }
 
-pub const ABSENT: &str = "AirLossTotals holds no air losses for this country at this hour";
-pub const MISSED_AT_LOAD: &str = "Air losses in hours the recording missed or read only in part are not counted";
+pub const ABSENT: &str = "Air losses were not recorded for this country at this hour";
+pub const MISSED_AT_LOAD: &str = "Air losses in hours not recorded or read only in part are not counted";
 pub const UNATTRIBUTED: &str = "Some events since the totals' start have no recorded country; this country's share of them is not known";
-pub const OVERFLOW_WHY: &str = "Air loss total overflowed or was not recorded at this hour";
-const UNPLACED_WHY: &str = "Some air loss totals could not be placed on a country because who holds a tag is not known at this hour";
+pub const OVERFLOW_WHY: &str = "This air loss total was not recorded or is too large to show";
+const UNPLACED_WHY: &str = "Some air losses could not be placed on a country at this hour";
 
 const PROVED_CAUSES: [u32; 6] = [1, 2, 3, 4, 5, 6];
 const LINKS: usize = 4;
@@ -158,16 +159,16 @@ fn build_columns(causes: &[u32]) -> Vec<Column> {
     cols
 }
 
-fn lower(unattributed: bool, missed: bool) -> Option<String> {
+fn lower(unattributed: bool, missed: Option<&str>) -> Option<String> {
     match (unattributed, missed) {
-        (true, true) => Some(format!("{UNATTRIBUTED}; {MISSED_AT_LOAD}")),
-        (true, false) => Some(UNATTRIBUTED.to_owned()),
-        (false, true) => Some(MISSED_AT_LOAD.to_owned()),
-        (false, false) => None,
+        (true, Some(missed)) => Some(format!("{UNATTRIBUTED}; {missed}")),
+        (true, None) => Some(UNATTRIBUTED.to_owned()),
+        (false, Some(missed)) => Some(missed.to_owned()),
+        (false, None) => None,
     }
 }
 
-fn fixed5(raw: i128, missing: u32, unattributed: bool, missed: bool) -> Value {
+fn fixed5(raw: i128, missing: u32, unattributed: bool, missed: Option<&str>) -> Value {
     if missing > 0 {
         return Value::NotRecorded(reason(OVERFLOW_WHY));
     }
@@ -178,7 +179,7 @@ fn fixed5(raw: i128, missing: u32, unattributed: bool, missed: bool) -> Value {
     }
 }
 
-fn series_reading(raw: i128, missing: u32, unattributed: bool, missed: bool) -> Reading {
+fn series_reading(raw: i128, missing: u32, unattributed: bool, missed: Option<&str>) -> Reading {
     if missing > 0 {
         return Reading::Missing(Arc::from(OVERFLOW_WHY));
     }
@@ -192,6 +193,7 @@ fn series_reading(raw: i128, missing: u32, unattributed: bool, missed: bool) -> 
 const SCALARS: u8 = handover::OWN;
 const RAW: u8 = handover::OWN + 1;
 const BANK: u8 = handover::OWN + 2;
+const UNCOUNTED: u8 = BANK + Banked::<RawKey, 4>::PARTS;
 
 type RawKey = (u32, u32, u32, u32);
 
@@ -294,6 +296,7 @@ pub struct AirLosses {
     by_holder: HashMap<(u32, u32), HolderTotals>,
     bank: Banked<RawKey, 4>,
     banked: HashMap<(u32, u32), HolderTotals>,
+    uncounted: Uncounted,
     placed: BTreeMap<u32, BTreeSet<u32>>,
     told: handover::Scalars,
     fields: [usize; 4],
@@ -327,6 +330,7 @@ impl AirLosses {
             by_holder: HashMap::new(),
             bank: Banked::default(),
             banked: HashMap::new(),
+            uncounted: Uncounted::new(),
             placed: BTreeMap::new(),
             told: handover::Scalars::default(),
             fields: FIELDS.map(|f| fold::column(TableId::AirLossTotals, f)),
@@ -455,12 +459,16 @@ impl AirLosses {
         causes
     }
 
-    fn emit_row(&mut self, slot: u32, holders: &Holders, unattributed: (bool, bool)) {
-        let (Some(totals), Some(country)) = (self.active_totals(slot), holders.country(slot)) else {
+    fn missed(&self) -> Option<String> {
+        self.bank.missed().then(|| self.uncounted.reason().unwrap_or_else(|| MISSED_AT_LOAD.to_owned()))
+    }
+
+    fn emit_row(&mut self, slot: u32, holders: &Holders, unattributed: (bool, bool), missed: Option<&str>) {
+        let held = holders.holding().held(slot).then(HolderTotals::default);
+        let (Some(totals), Some(country)) = (self.active_totals(slot).or(held), holders.country(slot)) else {
             self.shown.remove(slot);
             return;
         };
-        let missed = self.bank.missed();
         let mut cells = Vec::with_capacity(6 + self.causes.len());
         cells.extend(country.cells.iter().cloned());
         cells.push(Cell::Value(fixed5(totals.taken_sum, totals.taken_missing, unattributed.0, missed)));
@@ -472,11 +480,10 @@ impl AirLosses {
         self.shown.set(slot, country.key.clone(), cells);
     }
 
-    fn emit_series_slot(&mut self, slot: u32, unattributed: (bool, bool)) {
+    fn emit_series_slot(&mut self, slot: u32, unattributed: (bool, bool), missed: Option<&str>) {
         let taken_key = part_key(u64::from(slot), TAKEN_PART);
         let dealt_key = part_key(u64::from(slot), DEALT_PART);
-        let missed = self.bank.missed();
-        let readings = self.shown.has(slot).then(|| self.active_totals(slot)).flatten().map(|totals| {
+        let readings = self.shown.has(slot).then(|| self.active_totals(slot).unwrap_or_default()).map(|totals| {
             (
                 series_reading(totals.taken_sum, totals.taken_missing, unattributed.0, missed),
                 series_reading(totals.dealt_sum, totals.dealt_missing, unattributed.1, missed),
@@ -494,7 +501,7 @@ impl AirLosses {
         }
     }
 
-    fn emit_series(&mut self, all: bool, touched: &[u32], unattributed: (bool, bool)) {
+    fn emit_series(&mut self, all: bool, touched: &[u32], unattributed: (bool, bool), missed: Option<&str>) {
         if self.series.lit() || all {
             let shown: BTreeSet<u32> = self.shown.ids().chain(touched.iter().copied()).filter(|&slot| self.shown.has(slot)).collect();
             let live: BTreeSet<u64> = shown
@@ -506,12 +513,12 @@ impl AirLosses {
                 self.series.gone(key);
             }
             for slot in shown {
-                self.emit_series_slot(slot, unattributed);
+                self.emit_series_slot(slot, unattributed, missed);
             }
             return;
         }
         for &slot in touched {
-            self.emit_series_slot(slot, unattributed);
+            self.emit_series_slot(slot, unattributed, missed);
         }
     }
 
@@ -568,6 +575,7 @@ impl Fold for AirLosses {
             self.events_read = true;
         } else if self.events_read {
             all |= self.bank.miss();
+            all |= self.uncounted.missed(at.hour);
         }
         if !table.complete() {
             self.raw_rows.clear();
@@ -619,9 +627,9 @@ impl Fold for AirLosses {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!table.complete()).then(|| format!("Air losses are not known at this hour: {}", table.refusal(TableId::AirLossTotals))));
+            .or_else(|| (!table.complete()).then(|| table.refused("Air losses are")));
         if let Some(why) = why {
-            let dark: Arc<str> = if table.complete() { Arc::from(why.as_str()) } else { Arc::from(table.refusal(TableId::AirLossTotals)) };
+            let dark: Arc<str> = if table.complete() { Arc::from(why.as_str()) } else { Arc::from(table.refusal()) };
             self.series.dark(Dark::Blind(dark));
             if !self.refused || table.moved || holders_in.moved {
                 let proved = proved(&self.filter);
@@ -656,6 +664,9 @@ impl Fold for AirLosses {
             all = true;
         }
 
+        if all || holders_moved {
+            touched.extend(held.slots());
+        }
         if all {
             touched.extend(self.shown.ids());
             touched.extend(self.by_holder.keys().chain(self.banked.keys()).filter_map(|&(slot, _)| (slot != AirLossTotalRow::NONE).then_some(slot)));
@@ -665,16 +676,20 @@ impl Fold for AirLosses {
 
         if !touched.is_empty() || holders_moved || all || self.series.lit() {
             self.place(held, &at.input(LINKS));
+            let missed = self.missed();
             for &slot in &touched {
-                self.emit_row(slot, held, unattributed);
+                self.emit_row(slot, held, unattributed, missed.as_deref());
             }
-            self.emit_series(all, &touched, unattributed);
+            self.emit_series(all, &touched, unattributed, missed.as_deref());
             let population = self.unplaced(held, unattributed);
             self.shown.populate(population);
         }
     }
 
     fn gap_at(&mut self, hour: i32, why: &str) {
+        if self.events_read {
+            self.uncounted.gap(hour);
+        }
         let mut series = std::mem::replace(&mut self.series, SeriesOut::new(ABSENT));
         self.gap(why);
         series.begin(hour);
@@ -688,12 +703,12 @@ impl Fold for AirLosses {
 
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        let (mut bank, banked, events_read) = (std::mem::take(&mut self.bank), std::mem::take(&mut self.banked), self.events_read);
+        let (mut bank, banked, uncounted, events_read) = (std::mem::take(&mut self.bank), std::mem::take(&mut self.banked), std::mem::take(&mut self.uncounted), self.events_read);
         if events_read {
             bank.miss();
         }
         *self = AirLosses::filtered(self.filter.clone());
-        (self.bank, self.banked, self.events_read) = (bank, banked, events_read);
+        (self.bank, self.banked, self.uncounted, self.events_read) = (bank, banked, uncounted, events_read);
         shown.clear();
         shown.reset(build_columns(&self.causes));
         shown.populate(Population::default());
@@ -705,34 +720,48 @@ impl Fold for AirLosses {
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.raw_rows.settle();
         self.bank.settle();
+        self.uncounted.settle();
         self.shown.take(out)
     }
 
     fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
         self.raw_rows.settle();
         self.bank.settle();
+        self.uncounted.settle();
         self.shown.take_changed(out)
     }
 
     fn settle(&mut self) -> bool {
         self.raw_rows.settle();
         self.bank.settle();
+        self.uncounted.settle();
         self.shown.settle()
     }
 
-    fn joined(&mut self, missed: bool) {
-        self.bank.joined(missed);
+    fn takes_up_load_hour(&self) -> bool {
+        true
+    }
+
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.uncounted.joined(seam);
+        if self.bank.is_stale() {
+            self.uncounted.read_in_part(seam.last);
+        }
+        for hour in seam.last.saturating_add(1)..seam.first {
+            self.uncounted.gap(hour);
+        }
+        self.bank.joined(seam.missed());
         self.rebank();
         self.stale = true;
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.series.export(handover::SERIES, out) && self.raw_rows.export(RAW, out, put_raw) && self.bank.export(BANK, out)
+        self.shown.export(handover::SHOWN, out) && self.series.export(handover::SERIES, out) && self.raw_rows.export(RAW, out, put_raw) && self.bank.export(BANK, out) && self.uncounted.export(UNCOUNTED, out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, handover::SERIES, RAW, BANK, BANK + 1, BANK + 2])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, handover::SERIES, RAW, BANK, BANK + 1, BANK + 2, UNCOUNTED, UNCOUNTED + 1])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the air losses' loose fields are not one record".to_owned());
@@ -744,6 +773,7 @@ impl Fold for AirLosses {
         self.shown.import(handover::SHOWN, records)?;
         self.series.import(handover::SERIES, records)?;
         self.bank.import(BANK, records)?;
+        self.uncounted.import(UNCOUNTED, records)?;
         let mut raw = Kept::new();
         raw.import(RAW, records, raw_of)?;
         self.by_holder.clear();
@@ -764,7 +794,8 @@ impl Fold for AirLosses {
         let series = self.series.changed(handover::SERIES, out);
         let raw = self.raw_rows.changed(RAW, out, put_raw);
         let bank = self.bank.changed(BANK, out);
-        scalars && shown && series && raw && bank
+        let uncounted = self.uncounted.changed(UNCOUNTED, out);
+        scalars && shown && series && raw && bank && uncounted
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

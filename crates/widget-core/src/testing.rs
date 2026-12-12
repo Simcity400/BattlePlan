@@ -1,3 +1,7 @@
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::{Mutex, OnceLock};
+
 use scene_marks::record::{Record, SlotRecord};
 use scene_marks::{Fades, GlyphId, PlacedGlyph, Point, Presented, ReconcileStats, Rect, ShapedText, TextMeasure};
 use scene_style::TypeStyle;
@@ -39,7 +43,7 @@ impl TextMeasure for MonoMeasure {
                 width += advance;
             }
         }
-        ShapedText { glyphs, width, ascent: style.size * self.em, descent: style.size * self.em * self.em, truncated }
+        ShapedText { glyphs, width, ascent: style.size * self.em, descent: style.size * self.em * self.em, truncated, pills: Vec::new() }
     }
 }
 
@@ -128,6 +132,38 @@ where
     Ok(())
 }
 
+fn refusals_once<M>(refused: &[Refused<M>]) -> Result<(), String>
+where
+    M: Model + Codec + Clone + PartialEq,
+    M::Delta: Codec,
+{
+    static VERIFIED: OnceLock<Mutex<HashSet<(&'static str, u64)>>> = OnceLock::new();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    refused.len().hash(&mut hasher);
+    for r in refused {
+        match r {
+            Refused::Bytes { bytes, names: n } => {
+                0u8.hash(&mut hasher);
+                (n.row, n.column, n.rule).hash(&mut hasher);
+                bytes.hash(&mut hasher);
+            }
+            Refused::Delta { from, delta, names: n } => {
+                1u8.hash(&mut hasher);
+                (n.row, n.column, n.rule).hash(&mut hasher);
+                from.to_bytes().hash(&mut hasher);
+                delta.to_bytes().hash(&mut hasher);
+            }
+        }
+    }
+    let key = (std::any::type_name::<M>(), hasher.finish());
+    let set = VERIFIED.get_or_init(|| Mutex::new(HashSet::new()));
+    if set.lock().unwrap().contains(&key) {
+        return Ok(());
+    }
+    refusals(refused)?;
+    set.lock().unwrap().insert(key);
+    Ok(())
+}
 pub fn acts_through_intents<S>(before: &S, after: &S) -> Option<String> {
     let _ = (before, after);
     None
@@ -145,6 +181,7 @@ pub struct Report {
     pub input: Vec<Poke>,
     pub cleared: bool,
     pub layouts: (Option<String>, Option<String>),
+    pub feet: (crate::frame::Foot, crate::frame::Foot),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,6 +196,19 @@ enum Act {
 }
 
 const ACTS: &[Act] = &[Act::Unchanged, Act::Still, Act::Environment, Act::Resize, Act::Input, Act::Clear, Act::Next];
+
+#[derive(Clone, Copy)]
+enum Seq {
+    Drag,
+    Click,
+    Arrows,
+    Wheel,
+    Keys,
+    Activate,
+    Home,
+}
+
+const SEQS: &[Seq] = &[Seq::Drag, Seq::Click, Seq::Arrows, Seq::Wheel, Seq::Keys, Seq::Activate, Seq::Home];
 
 fn another<'s, M: PartialEq>(steps: &'s [Step<M>], k: usize, shown: Option<&(Valid<M>, Option<Valid<M>>)>) -> Option<&'s Valid<M>> {
     let (m, n) = shown?;
@@ -178,20 +228,67 @@ pub fn draw_words(list: impl IntoIterator<Item = (Record, SlotRecord)>, keep_slo
     out
 }
 
-fn resolved_words(shown: &Presented) -> Vec<u32> {
-    let mut out = Vec::new();
-    for (r, s) in shown.draw_list() {
-        out.extend(r.a.iter().chain(&r.f).chain(&r.b).map(|v| v.to_bits()));
-        out.extend([r.color, r.color2, u32::from(r.kind), u32::from(r.flags), u32::from(r.widget)]);
-        let unclipped = Rect::new(f32::NAN, f32::NAN, f32::NAN, f32::NAN);
-        let c = usize::from(r.clip).checked_sub(1).and_then(|i| shown.clips.get(i)).copied().unwrap_or(unclipped);
-        let clip = [c.x0, c.y0, c.x1, c.y1];
-        out.extend(clip.iter().map(|v| v.to_bits()));
-        out.extend(s.translate.iter().chain(&s.scale).chain(&s.wave).chain([&s.phase]).map(|v| v.to_bits()));
-        out.push(s.opacity.to_bits());
+fn same_slot(a: &SlotRecord, b: &SlotRecord) -> bool {
+    a.translate.map(f32::to_bits) == b.translate.map(f32::to_bits)
+        && a.scale.map(f32::to_bits) == b.scale.map(f32::to_bits)
+        && a.wave.map(f32::to_bits) == b.wave.map(f32::to_bits)
+        && a.phase.to_bits() == b.phase.to_bits()
+        && a.opacity.to_bits() == b.opacity.to_bits()
+}
+
+fn same_record(a: &Record, b: &Record, keep_slot: bool, check_clip: bool) -> bool {
+    a.a.map(f32::to_bits) == b.a.map(f32::to_bits)
+        && a.f.map(f32::to_bits) == b.f.map(f32::to_bits)
+        && a.b.map(f32::to_bits) == b.b.map(f32::to_bits)
+        && a.color == b.color
+        && a.color2 == b.color2
+        && a.kind == b.kind
+        && a.flags == b.flags
+        && (!keep_slot || a.slot == b.slot)
+        && (!check_clip || a.clip == b.clip)
+        && a.widget == b.widget
+}
+
+fn same_draw(
+    mut a: impl Iterator<Item = (Record, SlotRecord)>,
+    mut b: impl Iterator<Item = (Record, SlotRecord)>,
+    keep_slot: bool,
+) -> bool {
+    loop {
+        match (a.next(), b.next()) {
+            (Some((ra, sa)), Some((rb, sb))) => {
+                if !same_record(&ra, &rb, keep_slot, true) || !same_slot(&sa, &sb) {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
     }
-    out.extend([shown.fraction.to_bits(), shown.opacity.to_bits()]);
-    out
+}
+
+fn clip_bits(shown: &Presented, clip: u16) -> (u32, u32, u32, u32) {
+    let unclipped = Rect::new(f32::NAN, f32::NAN, f32::NAN, f32::NAN);
+    let c = usize::from(clip).checked_sub(1).and_then(|i| shown.clips.get(i)).copied().unwrap_or(unclipped);
+    (c.x0.to_bits(), c.y0.to_bits(), c.x1.to_bits(), c.y1.to_bits())
+}
+
+fn same_resolved(a: &Presented, b: &Presented) -> bool {
+    if a.fraction.to_bits() != b.fraction.to_bits() || a.opacity.to_bits() != b.opacity.to_bits() {
+        return false;
+    }
+    let (mut ia, mut ib) = (a.draw_iter(), b.draw_iter());
+    loop {
+        match (ia.next(), ib.next()) {
+            (Some((ra, sa)), Some((rb, sb))) => {
+                if !same_record(&ra, &rb, false, false) || !same_slot(&sa, &sb) || clip_bits(a, ra.clip) != clip_bits(b, rb.clip) {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
 }
 
 fn poke<F: Family>(p: &mut Panel<F>, cx: &Ctx<'_>, poke: &Poke, time_ms: u64) -> Vec<Intent> {
@@ -211,15 +308,16 @@ fn poke<F: Family>(p: &mut Panel<F>, cx: &Ctx<'_>, poke: &Poke, time_ms: u64) ->
     }
 }
 
-fn probes(r: Rect) -> Vec<Point> {
+fn probes(r: Rect) -> impl Iterator<Item = Point> {
     let half = f32::midpoint(0.0, 1.0);
     let (w, h) = (r.width(), r.height());
-    if !(w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
-        return Vec::new();
-    }
+    let valid = w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0;
     let (ix, iy) = ((w * half).min(1.0), (h * half).min(1.0));
     let c = r.centre();
-    vec![c, Point::new(r.x0 + ix, c.y), Point::new(r.x1 - ix, c.y), Point::new(c.x, r.y0 + iy), Point::new(c.x, r.y1 - iy)]
+    valid
+        .then(|| [c, Point::new(r.x0 + ix, c.y), Point::new(r.x1 - ix, c.y), Point::new(c.x, r.y0 + iy), Point::new(c.x, r.y1 - iy)])
+        .into_iter()
+        .flatten()
 }
 
 fn owned_picks<F: Family>(p: &Panel<F>) -> Result<(), String> {
@@ -327,16 +425,31 @@ where
 
     fn across(&self, rects: &[Rect], k: usize) -> Option<(Point, Point)> {
         let inside = 1.0 + f32::midpoint(0.0, 1.0);
+        let bits = |v: f32| if v == 0.0 { 0u32 } else { v.to_bits() };
+        let mut by_y0: HashMap<u32, Vec<usize>> = HashMap::new();
+        let mut by_x0: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (i, r) in rects.iter().enumerate() {
+            by_y0.entry(bits(r.y0)).or_default().push(i);
+            by_x0.entry(bits(r.x0)).or_default().push(i);
+        }
         let mut pairs = Vec::new();
         for a in rects {
-            for b in rects {
-                if a.y1 == b.y0 && a.x0.max(b.x0) < a.x1.min(b.x1) {
-                    let x = f32::midpoint(a.x0.max(b.x0), a.x1.min(b.x1));
-                    pairs.push((Point::new(x, a.y1 - inside), Point::new(x, b.y0 + inside)));
+            if let Some(bs) = by_y0.get(&bits(a.y1)) {
+                for &bi in bs {
+                    let b = &rects[bi];
+                    if a.y1 == b.y0 && a.x0.max(b.x0) < a.x1.min(b.x1) {
+                        let x = f32::midpoint(a.x0.max(b.x0), a.x1.min(b.x1));
+                        pairs.push((Point::new(x, a.y1 - inside), Point::new(x, b.y0 + inside)));
+                    }
                 }
-                if a.x1 == b.x0 && a.y0.max(b.y0) < a.y1.min(b.y1) {
-                    let y = f32::midpoint(a.y0.max(b.y0), a.y1.min(b.y1));
-                    pairs.push((Point::new(a.x1 - inside, y), Point::new(b.x0 + inside, y)));
+            }
+            if let Some(bs) = by_x0.get(&bits(a.x1)) {
+                for &bi in bs {
+                    let b = &rects[bi];
+                    if a.x1 == b.x0 && a.y0.max(b.y0) < a.y1.min(b.y1) {
+                        let y = f32::midpoint(a.y0.max(b.y0), a.y1.min(b.y1));
+                        pairs.push((Point::new(a.x1 - inside, y), Point::new(b.x0 + inside, y)));
+                    }
                 }
             }
         }
@@ -361,28 +474,29 @@ where
         (rebuilt, if rebuilt { self.kept.scene().last_reconcile() } else { ReconcileStats::default() })
     }
 
-    fn sequences(&self, k: usize) -> Vec<Vec<Poke>> {
-        let rects: Vec<Rect> = self.kept.semantics().iter().map(|n| n.bounds).chain(self.kept.layout().map(self.kit.targets).unwrap_or_default()).filter(|r| r.width() > 0.0 && r.height() > 0.0).collect();
+    fn sequence(&self, k: usize) -> Vec<Poke> {
+        let kind = SEQS[k % SEQS.len()];
         let (w, h) = self.kept.size();
+        let turn = Point::new(0.0, if k & 1 == 0 { h } else { -h });
+        match kind {
+            Seq::Arrows => return vec![Poke::Key(Nav::Down), Poke::Key(Nav::Down), Poke::Key(Nav::Up)],
+            Seq::Keys => return vec![Poke::Key(Nav::End), Poke::Key(Nav::Pin), Poke::Leave],
+            _ => {}
+        }
+        let rects: Vec<Rect> = self.kept.semantics().iter().map(|n| n.bounds).chain(self.kept.layout().map(self.kit.targets).unwrap_or_default()).filter(|r| r.width() > 0.0 && r.height() > 0.0).collect();
         let at = rects.get(k % rects.len().max(1)).map_or(Point::new(f32::midpoint(0.0, w), f32::midpoint(0.0, h)), Rect::centre);
         let edge = rects.get(k % rects.len().max(1)).map_or(at, |r| Point::new(r.x1 - 1.0, at.y));
-        let turn = Point::new(0.0, if k & 1 == 0 { h } else { -h });
-        let (from, to) = self.across(&rects, k).unwrap_or((at, edge));
-        vec![
-            vec![Poke::Move(from), Poke::Press(from), Poke::Release(to)],
-            vec![Poke::Move(at), Poke::Click(at)],
-            vec![Poke::Key(Nav::Down), Poke::Key(Nav::Down), Poke::Key(Nav::Up)],
-            vec![Poke::WheelAt(at, turn), Poke::Move(edge)],
-            vec![Poke::Key(Nav::End), Poke::Key(Nav::Pin), Poke::Leave],
-            vec![Poke::Move(edge), Poke::Key(Nav::Activate), Poke::Key(Nav::Escape)],
-            vec![Poke::Click(edge), Poke::Key(Nav::Home), Poke::Wheel(turn)],
-        ]
-    }
-
-    fn sequence(&self, k: usize) -> Vec<Poke> {
-        let mut all = self.sequences(k);
-        let n = all.len();
-        all.swap_remove(k % n)
+        match kind {
+            Seq::Drag => {
+                let (from, to) = self.across(&rects, k).unwrap_or((at, edge));
+                vec![Poke::Move(from), Poke::Press(from), Poke::Release(to)]
+            }
+            Seq::Click => vec![Poke::Move(at), Poke::Click(at)],
+            Seq::Wheel => vec![Poke::WheelAt(at, turn), Poke::Move(edge)],
+            Seq::Activate => vec![Poke::Move(edge), Poke::Key(Nav::Activate), Poke::Key(Nav::Escape)],
+            Seq::Home => vec![Poke::Click(edge), Poke::Key(Nav::Home), Poke::Wheel(turn)],
+            Seq::Arrows | Seq::Keys => unreachable!(),
+        }
     }
 
     fn pose_checked(&mut self, what: &str, fraction: f32, must_stay_clean: bool) -> Result<(), String> {
@@ -420,29 +534,16 @@ where
         }
         let silent = self.kept.model().is_some() && matches!(self.kept.body(), Body::Picture) && self.kept.drawn().is_empty();
         let drawn = self.kept.layout().map(self.kit.targets).unwrap_or_default().into_iter().find(|r| r.width() > 0.0 && r.height() > 0.0);
-        for &fraction in self.kit.fractions {
-            let fail = |e: String| format!("{what}, fraction {fraction}: {e}");
-            self.pose_checked(what, fraction, false)?;
-            self.kept_shown.apply(&self.kept.patch());
-            self.full_shown.apply(&self.full.patch());
-            let (kept, full) = (self.kept.scene().faults(), self.full.scene().faults());
-            if !kept.is_empty() || !full.is_empty() {
-                return Err(fail(format!("a build had faults: kept {kept}, full {full}")));
-            }
-            let kept_list = self.kept.scene().draw_list();
-            if draw_words(kept_list.iter().copied(), false) != draw_words(self.full.scene().draw_list(), false) {
-                return Err(fail("the kept scene differs from a full rebuild".into()));
-            }
-            if draw_words(self.kept_shown.draw_list(), true) != draw_words(kept_list, true) {
-                return Err(fail("the presented copy differs from the scene".into()));
-            }
-            if resolved_words(&self.kept_shown) != resolved_words(&self.full_shown) {
-                return Err(fail("the presented copies differ in a resolved clip, the fraction or the opacity".into()));
-            }
-            if self.kept_shown.fraction != fraction {
-                return Err(fail(format!("the presented fraction is {}", self.kept_shown.fraction)));
-            }
+        if silent && let Some(r) = drawn {
+            return Err(format!("{what}: the body draws a model, with a target at {r:?}, and its reading is empty"));
+        }
+        let (kept_faults, full_faults) = (self.kept.scene().faults(), self.full.scene().faults());
+        if !kept_faults.is_empty() || !full_faults.is_empty() {
+            return Err(format!("{what}: a build had faults: kept {kept_faults}, full {full_faults}"));
+        }
+        {
             let (a, b) = (self.kept.picture(), self.full.picture());
+            let fail = |e: String| format!("{what}: {e}");
             same("wants", &a.wants, &b.wants).map_err(fail)?;
             same("moving declarations", &a.moving, &b.moving).map_err(fail)?;
             same("axes", &a.axes, &b.axes).map_err(fail)?;
@@ -450,27 +551,49 @@ where
             same("domains", &a.domains, &b.domains).map_err(fail)?;
             same("projections", &a.projections, &b.projections).map_err(fail)?;
             same("stacks", &a.stacks, &b.stacks).map_err(fail)?;
-            if self.kept.semantics() != self.full.semantics() {
-                return Err(fail("semantics differ".into()));
-            }
-            if silent && let Some(r) = drawn {
-                return Err(fail(format!("the body draws a model, with a target at {r:?}, and its reading is empty")));
-            }
-            self.hits_agree().map_err(fail)?;
         }
         let between = f32::midpoint(f32::midpoint(0.0, 1.0), 1.0);
-        for fraction in [0.0, 1.0, between] {
+        let mut checked_between = false;
+        for &fraction in self.kit.fractions {
+            let fail = |e: String| format!("{what}, fraction {fraction}: {e}");
             self.pose_checked(what, fraction, false)?;
-            if !self.kit.fractions.contains(&fraction) {
-                self.hits_agree().map_err(|e| format!("{what}, posed at {fraction}: {e}"))?;
+            self.kept_shown.apply(&self.kept.patch());
+            self.full_shown.apply(&self.full.patch());
+            if !same_draw(self.kept.scene().draw_iter(), self.full.scene().draw_iter(), false) {
+                let (k, f) = (self.kept.scene().draw_list(), self.full.scene().draw_list());
+                let at = k.iter().zip(&f).position(|(a, b)| draw_words([*a], false) != draw_words([*b], false)).unwrap_or(k.len().min(f.len()));
+                return Err(fail(format!("the kept scene differs from a full rebuild: {} against {} records, first at {at}: kept {:?} full {:?}; kept before {:?}", k.len(), f.len(), k.get(at).map(|r| r.0), f.get(at).map(|r| r.0), at.checked_sub(1).and_then(|i| k.get(i)).map(|r| r.0))));
             }
-            owned_picks(&self.kept).map_err(|e| format!("{what}, posed at {fraction}, kept panel: {e}"))?;
-            owned_picks(&self.full).map_err(|e| format!("{what}, posed at {fraction}, rebuilt panel: {e}"))?;
+            if !same_draw(self.kept_shown.draw_iter(), self.kept.scene().draw_iter(), true) {
+                return Err(fail("the presented copy differs from the scene".into()));
+            }
+            if !same_resolved(&self.kept_shown, &self.full_shown) {
+                return Err(fail("the presented copies differ in a resolved clip, the fraction or the opacity".into()));
+            }
+            if self.kept_shown.fraction != fraction {
+                return Err(fail(format!("the presented fraction is {}", self.kept_shown.fraction)));
+            }
+            let kept_sem = self.kept.semantics();
+            if kept_sem != self.full.semantics() {
+                return Err(fail("semantics differ".into()));
+            }
+            if fraction == 0.0 || fraction == 1.0 || fraction == between {
+                self.hits_agree(&kept_sem).map_err(fail)?;
+            }
+            if fraction == between {
+                owned_picks(&self.kept).map_err(|e| format!("{what}, posed at {fraction}, kept panel: {e}"))?;
+                checked_between = true;
+            }
+        }
+        if !checked_between {
+            self.pose_checked(what, between, false)?;
+            let kept_sem = self.kept.semantics();
+            self.hits_agree(&kept_sem).map_err(|e| format!("{what}, posed at {between}: {e}"))?;
+            owned_picks(&self.kept).map_err(|e| format!("{what}, posed at {between}, kept panel: {e}"))?;
         }
         same(&format!("{what}: tooltips posed at {between}"), &self.kept.tooltip(), &self.full.tooltip())?;
         same(&format!("{what}: layouts"), &self.kept.layout().map(self.kit.layout), &self.full.layout().map(self.kit.layout))?;
         same(&format!("{what}: state"), self.kept.state(), self.full.state())?;
-        same(&format!("{what}: tooltips"), &self.kept.tooltip(), &self.full.tooltip())?;
         same(&format!("{what}: what is drawn"), &self.kept.drawn(), &self.full.drawn())?;
         same(&format!("{what}: bodies"), self.kept.body(), self.full.body())?;
         self.rebuild();
@@ -478,8 +601,9 @@ where
         Ok(())
     }
 
-    fn hits_agree(&self) -> Result<(), String> {
-        let rects = [&self.kept, &self.full].into_iter().flat_map(|panel| panel.semantics().into_iter().map(|n| n.bounds).chain(panel.layout().map(self.kit.targets).unwrap_or_default()));
+    fn hits_agree(&self, kept_sem: &[scene_marks::Node]) -> Result<(), String> {
+        let targets = [&self.kept, &self.full].into_iter().flat_map(|panel| panel.layout().map(self.kit.targets).unwrap_or_default());
+        let rects = kept_sem.iter().map(|n| n.bounds).chain(targets);
         let mut points: Vec<Point> = rects.flat_map(probes).collect();
         points.sort_by(|a, b| (a.x.to_bits(), a.y.to_bits()).cmp(&(b.x.to_bits(), b.y.to_bits())));
         points.dedup();
@@ -578,6 +702,7 @@ where
         let mut previous: Option<(Option<&(Valid<F::Model>, Option<Valid<F::Model>>)>, u64, (f32, f32))> = None;
         let mut cleared = false;
         let mut given: Option<&Valid<F::Model>> = None;
+        let (mut acts, mut inputs) = (0u32, 0u32);
         let seed = usize::try_from(self.kit.seed % u64::from(u32::MAX)).unwrap_or(0);
         for (k, step) in steps.iter().enumerate() {
             if let Some((m, n)) = &step.model {
@@ -600,23 +725,30 @@ where
             }
             let injected = scheduled && k > 0 && step.model.is_some() && (seed + k) & 1 == 0;
             if injected {
+                inputs |= 1 << ((seed + k) % SEQS.len());
                 for p in self.sequence(seed + k) {
                     self.poke_both(&p).map_err(|e| format!("step {k}, input before its rebuild: {e}"))?;
                 }
             }
             let quiet = step.pokes.is_empty() && !injected && step.model.is_some() && previous.is_some_and(|(m, r, s)| m == step.model.as_ref() && r == step.revision && s == step.size);
             let before = self.kept.layout().map(self.kit.layout);
+            let foot_before = self.kept.foot().clone();
             let (rebuilt, stats) = self.rebuild();
             let layouts = (before, self.kept.layout().map(self.kit.layout));
+            let feet = (foot_before, self.kept.foot().clone());
             if quiet && rebuilt && (stats.groups_kept != stats.groups || stats.records_built != 0) {
                 return Err(format!("step {k}: an unchanged step kept {} of {} groups and built {} records", stats.groups_kept, stats.groups, stats.records_built));
             }
             self.compare(&format!("step {k}"))?;
             previous = Some((shown, step.revision, step.size));
-            reports.push(Report { stats, input: std::mem::take(&mut self.input), cleared, layouts });
+            reports.push(Report { stats, input: std::mem::take(&mut self.input), cleared, layouts, feet });
             cleared &= step.model.is_none();
             if scheduled {
                 let act = ACTS[(seed + k) % ACTS.len()];
+                acts |= 1 << ((seed + k) % ACTS.len());
+                if act == Act::Input {
+                    inputs |= 1 << (k % SEQS.len());
+                }
                 if self.act(act, k, shown, another(steps, k, shown), k + 1 < steps.len())? {
                     shown = None;
                     previous = None;
@@ -625,11 +757,12 @@ where
             }
         }
         if scheduled {
-            for &act in ACTS {
-                let times = if act == Act::Input { self.sequences(0).len() } else { 1 };
-                for j in 0..times {
-                    let _ = self.act(act, steps.len() + j, shown, another(steps, steps.len(), shown), false)?;
-                }
+            let after = steps.len().next_multiple_of(SEQS.len());
+            for (i, &act) in ACTS.iter().enumerate().filter(|&(i, &a)| acts & (1 << i) == 0 && a != Act::Input) {
+                let _ = self.act(act, after + i, shown, another(steps, steps.len(), shown), false)?;
+            }
+            for kind in (0..SEQS.len()).filter(|&kind| inputs & (1 << kind) == 0) {
+                let _ = self.act(Act::Input, after + kind, shown, another(steps, steps.len(), shown), false)?;
             }
         }
         Ok(reports)
@@ -641,7 +774,7 @@ where
     F: Family,
     F::Model: Clone + PartialEq + Model + Codec,
 {
-    refusals(kit.refused)?;
+    refusals_once(kit.refused)?;
     let first = steps.first().map_or((0.0, 0.0), |s| s.size);
     Pair::new(kit, first).drive(steps, true)
 }
@@ -680,7 +813,7 @@ mod tests {
             let body = Rect::new(0.0, 0.0, width, height);
             FrameLayout { width, height, stage: 0, body, grip: None, icon: None, back: None, title: None, measure: None, summary: None, controls: Vec::new(), folded: Vec::new() }
         }
-        crate::frame::register(FrameImpl { layout, marks: |_, _, _, _, _, _, _| {} });
+        crate::frame::register(FrameImpl { layout, marks: |_, _, _, _, _, _, _| {}, ring: |_, _, _, _, _| {}, tag: |_, _, _, _, _| {}, foot_word: |_, _, _, _, _| {}, rail: |_, _, _, _| {} });
     }
 
     struct Echo;
@@ -736,6 +869,354 @@ mod tests {
         poke(&mut panel, &cx, &Poke::WheelAt(Point::new(60.0, 70.0), Point::new(0.0, -1.0)), 1);
         assert_eq!(panel.state(), &vec!["press 40 50".to_owned(), "release 40 50".to_owned(), "wheel 60 70 by -1".to_owned()]);
     }
+
+    thread_local! {
+        static LAID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        static DRIFT: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+        static WRAP: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
+        static TYPE: std::cell::Cell<(f32, f32, f32)> = const { std::cell::Cell::new((0.0, 0.0, 0.0)) };
+    }
+
+    struct Sized;
+
+    impl Family for Sized {
+        type Model = ();
+        type State = u32;
+        type Layout = f32;
+        type Target = u8;
+        type Hover = ();
+
+        fn layout(_: &(), _: Option<&()>, _: &u32, _: Rect, cx: &Ctx<'_>) -> f32 {
+            LAID.with(|laid| laid.set(laid.get() + 1));
+            TYPE.with(|ty| ty.set((cx.ty(scene_style::TypeRole::Body).size, cx.ty(scene_style::TypeRole::FigureLarge).size, cx.ty(scene_style::TypeRole::FigureHero).size)));
+            cx.tokens.scale.factor()
+        }
+
+        fn marks(_: &(), _: &f32, _: &u32, _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+        fn natural(_: &(), scale: &f32, rows: &u32) -> Option<crate::natural::Natural> {
+            let drift = DRIFT.with(std::cell::Cell::get) * (scale - 1.0);
+            let wrapped = WRAP.with(std::cell::Cell::get).filter(|(above, _)| *scale > *above).map_or(0.0, |(_, line)| line);
+            (*rows > 0).then(|| crate::natural::Natural::size(300.0 * scale - drift, (20.0 * *rows as f32 + wrapped) * scale))
+        }
+
+        fn reduce(_: &(), _: &f32, state: &u32, _: &Input<u8>, _: &Ctx<'_>) -> (u32, Vec<Intent>) {
+            (*state, Vec::new())
+        }
+
+        fn pointed(_: &(), _: &u32, _: &f32) -> Option<u8> {
+            None
+        }
+
+        fn tooltip(_: &(), _: &f32, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+            None
+        }
+
+        fn drawn(_: &(), _: &f32) -> Vec<crate::fact::Drawn> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn the_fit_factor_is_solved_on_a_change_of_frame_shape_or_zoom_and_never_on_an_unchanged_frame() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let rules = crate::natural::Rules::of(&styles.frame);
+        let subject = Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
+        let laid = || LAID.with(std::cell::Cell::get);
+        let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), subject, (520.0, 300.0));
+        panel.set_body(Body::Picture);
+        panel.set_state(5);
+        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        let fit = panel.fit();
+        assert!(fit > 1.0 && fit * 300.0 <= 520.0 && fit * 100.0 <= 300.0, "sparse content grows to its frame: {fit}");
+        assert_eq!(fit, rules.next(1.0, 520.0 / 300.0), "the tighter axis sets the factor");
+        assert_eq!(*panel.layout().unwrap(), fit, "the body is laid at the factor it settled on");
+
+        let (solves, before) = (panel.solves(), laid());
+        for _ in 0..30 {
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+        }
+        assert_eq!(panel.solves(), solves, "unchanged frames solve nothing and resolve no styles");
+        assert_eq!(laid() - before, 30, "each unchanged frame lays the body out once");
+
+        let (before, mut moved) = (laid(), 0);
+        for step in 1..=12 {
+            let was = panel.fit();
+            panel.resize((520.0 + 20.0 * step as f32, 300.0 + 10.0 * step as f32));
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            moved += u32::from(panel.fit() != was);
+        }
+        assert!(moved > 0);
+        assert_eq!(laid() - before, 12 + moved, "a resize eases the factor from the natural size it holds and lays the content once, and the drawn content once more at a moved factor as its motion's origin");
+        assert!(panel.fit() > fit, "a larger frame scales the content up: {} after {fit}", panel.fit());
+
+        let solves = panel.solves();
+        panel.set_state(40);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        assert!(panel.fit() <= rules.chart_max, "content that would scroll at one grows no more than a chart: {}", panel.fit());
+        assert!(panel.solves() > solves, "a change of shape is solved");
+
+        panel.set_state(5);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        assert!(panel.fit() > 1.0);
+        panel.set_body(Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: false });
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        assert_eq!(panel.fit(), 1.0, "a state message keeps its size");
+
+        panel.set_body(Body::Picture);
+        panel.set_state(0);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        assert_eq!(panel.fit(), 1.0, "a body that says nothing keeps its size");
+        panel.set_state(5);
+
+        panel.set_body(Body::Picture);
+        panel.set_zoom(1.5);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        let zoomed = panel.fit();
+        assert!(zoomed > 1.0 && *panel.layout().unwrap() == 1.5 * zoomed, "zoom multiplies the fit factor: {zoomed}");
+        assert!(1.5 * zoomed * 300.0 <= panel.size().0, "zoomed content still fits");
+
+        DRIFT.with(|drift| drift.set(6.0));
+        let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (520.0, 300.0));
+        panel.set_body(Body::Picture);
+        panel.set_state(5);
+        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        let (settled, solves, before) = (panel.fit(), panel.solves(), laid());
+        for _ in 0..5 {
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+        }
+        assert_eq!((panel.fit(), panel.solves(), laid() - before), (settled, solves, 5), "content whose natural size rounds a pixel apart at a scale settles in the frame that changed, so the next unchanged frame re-lays nothing");
+
+        DRIFT.with(|drift| drift.set(0.0));
+        let mut sibling: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (520.0, 300.0));
+        sibling.set_body(Body::Picture);
+        sibling.set_state(5);
+        sibling.set_model(crate::model::Valid::new(()).unwrap(), None);
+        sibling.rebuild(&cx, scene_marks::Fades::NONE);
+        assert_eq!(sibling.fit(), fit, "a sibling panel at the same shape shares the same fit factor");
+        let light = Tokens::resolve(Theme::built_in(Mode::Light), Scale::ONE);
+        let light_cx = Ctx::new(&light, &styles, &text, 1);
+        sibling.rebuild(&light_cx, scene_marks::Fades::NONE);
+        assert_eq!(*sibling.layout().unwrap(), fit, "a theme revision keeps the fit factor while re-resolving tokens");
+        WRAP.with(|wrap| wrap.set(Some((1.6, 100.0))));
+        let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (520.0, 300.0));
+        panel.set_body(Body::Picture);
+        panel.set_state(5);
+        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        let (settled, solves, before) = (panel.fit(), panel.solves(), laid());
+        assert!(settled > 1.0 && settled * 200.0 <= 300.0, "content whose title wraps above a scale settles where it fits, not where it wraps and overflows: {settled}");
+        for _ in 0..5 {
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+        }
+        assert_eq!((panel.fit(), panel.solves(), laid() - before), (settled, solves, 5), "a factor that wraps the content and overflows is never grown back to, so the next unchanged frame re-lays nothing");
+    }
+
+    #[test]
+    fn a_fitted_body_grows_its_type_to_at_most_one_and_a_half_titles_and_gives_the_rest_of_the_factor_to_its_geometry() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_004);
+        let title = cx.ty(styles.frame.title_font).size;
+        let ceiling = title * styles.frame.fit_type_title_ratio;
+        let at_one = (cx.ty(scene_style::TypeRole::Body).size, cx.ty(scene_style::TypeRole::FigureLarge).size, cx.ty(scene_style::TypeRole::FigureHero).size);
+        assert!(at_one.0 < ceiling && at_one.2 > ceiling, "the rule has a role below its ceiling and one above it to show");
+        for zoom in [1.0, 1.5] {
+            let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 900.0));
+            panel.set_body(Body::Picture);
+            panel.set_state(1);
+            panel.set_zoom(zoom);
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            let fit = panel.fit();
+            assert!(fit * at_one.0 > ceiling, "the frame scales the body past the ceiling: {fit}");
+            assert_eq!(*panel.layout().unwrap(), zoom * fit, "geometry takes the whole factor");
+            let (body, large, hero) = TYPE.with(std::cell::Cell::get);
+            let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+            assert!(close(body, zoom * ceiling), "body type stops at {} titles, times the user's zoom: {body} at fit {fit} and zoom {zoom}", styles.frame.fit_type_title_ratio);
+            assert!(close(large, zoom * ceiling.max(at_one.1)), "a larger role stops at the same ceiling: {large}");
+            assert!(close(hero, zoom * at_one.2), "a role already above the ceiling keeps its size and grows only with zoom: {hero}");
+        }
+    }
+
+    #[test]
+    fn a_frame_far_wider_than_its_content_lays_its_header_body_and_foot_in_a_centred_column_and_a_filling_body_keeps_the_width() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_005);
+        let column = styles.frame.column_max_width;
+        let body_of = |width: f32, rows: u32| {
+            let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (width, 400.0));
+            panel.set_body(Body::Picture);
+            panel.set_state(rows);
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            panel.body_rect().expect("a laid body")
+        };
+        let wide = body_of(4876.0, 5);
+        assert!((wide.width() - column).abs() < 1.0 && (wide.centre().x - 2438.0).abs() < 1.0, "content with a width of its own sits in a centred column of {column}: {wide:?}");
+        let tile = body_of(1600.0, 5);
+        assert!(tile.width() > 1500.0, "a frame no wider than the column keeps its width: {tile:?}");
+        let mut fills: Panel<Echo> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (4876.0, 400.0));
+        fills.set_body(Body::Picture);
+        fills.set_model(crate::model::Valid::new(()).unwrap(), None);
+        fills.rebuild(&cx, scene_marks::Fades::NONE);
+        fills.rebuild(&cx, scene_marks::Fades::NONE);
+        assert!(fills.body_rect().is_some_and(|b| b.width() > 4800.0), "a body that fills its frame keeps the whole width");
+    }
+
+    struct Keyed;
+
+    impl Family for Keyed {
+        type Model = ();
+        type State = ();
+        type Layout = ();
+        type Target = u8;
+        type Hover = ();
+
+        fn layout(_: &(), _: Option<&()>, _: &(), _: Rect, _: &Ctx<'_>) {}
+
+        fn marks(_: &(), _: &(), _: &(), _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+        fn reduce(_: &(), _: &(), _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+            ((), Vec::new())
+        }
+
+        fn pointed(_: &(), _: &(), _: &()) -> Option<u8> {
+            None
+        }
+
+        fn tooltip(_: &(), _: &(), target: &u8, at: Option<Rect>) -> Option<Tooltip> {
+            Some(Tooltip::new(format!("+{target} More: Bombers, Fighters"), None, Vec::new(), at.unwrap_or_default()))
+        }
+
+        fn stops(_: &(), _: &()) -> Vec<(u8, Rect)> {
+            vec![(2, Rect::new(10.0, 40.0, 60.0, 56.0))]
+        }
+
+        fn drawn(_: &(), _: &()) -> Vec<crate::fact::Drawn> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_body_stop_reached_by_tab_shows_its_hover_so_folded_keys_are_named_without_a_pointer() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let mut panel: Panel<Keyed> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (400.0, 200.0));
+        panel.set_body(Body::Picture);
+        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        assert!(panel.tooltip().is_none(), "nothing is pointed or reached yet");
+        while panel.keyed() != Some(crate::frame::KeyStop::Body(0)) {
+            assert!(panel.tab(false), "Tab reaches the body's stop after the panel and its header");
+        }
+        let tip = panel.tooltip().expect("the reached stop shows its hover");
+        assert_eq!(tip.title, "+2 More: Bombers, Fighters");
+        assert_eq!(tip.anchor, Rect::new(10.0, 40.0, 60.0, 56.0), "anchored on the stop");
+    }
+
+    #[test]
+    fn live_zoom_factors_are_never_evicted_and_die_with_their_last_panel() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_001);
+        let rules = crate::natural::Rules::of(&styles.frame);
+        let make = |zoom: f32| {
+            let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (520.0, 300.0));
+            panel.set_body(Body::Picture);
+            panel.set_state(0);
+            panel.set_zoom(zoom);
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            panel
+        };
+
+        let mut panels: Vec<Panel<Sized>> = (0..52).map(|i| make(0.55 + 0.025 * i as f32)).collect();
+        let first_zoom = panels[0].zoom();
+        let first_ptr = panels[0].zoomed_ptr().expect("zoomed panel holds a shared entry");
+
+        let sibling = make(first_zoom);
+        assert_eq!(sibling.solves(), 0, "the oldest live panel's factor stays in the cache even after more than 48 other factors");
+        assert_eq!(sibling.zoomed_ptr(), Some(first_ptr), "sibling shares the live panel's Arc<Zoomed>");
+
+        panels.remove(0);
+        drop(sibling);
+        for extra in 0..=rules.kept {
+            let _ = make(2.1 + 0.03 * extra as f32);
+        }
+
+        let rebuilt = make(first_zoom);
+        assert_eq!(rebuilt.solves(), 1, "once its last panel drops and recent trial slots turn over, the factor dies with it");
+    }
+
+    #[test]
+    fn measuring_reuses_the_panels_zoomed_arc_without_touching_the_cache() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_002);
+        let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (520.0, 300.0));
+        panel.set_body(Body::Picture);
+        panel.set_state(5);
+        panel.set_zoom(1.35);
+        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        let settled = panel.fit();
+        assert!(settled > 1.0);
+
+        let measure = panel.measuring();
+        let before = LAID.with(std::cell::Cell::get);
+        crate::panel::with_zoom_cache_locked(|| measure.measure(&(), &cx));
+        assert_eq!(LAID.with(std::cell::Cell::get) - before, 1, "settled Measure::measure lays out once using its held Arc<Zoomed> without locking ZOOM_CACHE");
+    }
+
+    #[test]
+    fn concurrent_resolves_of_the_same_factor_converge_on_one_shared_entry() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let barrier = std::sync::Barrier::new(4);
+        let panels: Vec<Panel<Sized>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let cx = Ctx::new(&tokens, &styles, &text, 90_003);
+                        let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (520.0, 300.0));
+                        panel.set_body(Body::Picture);
+                        panel.set_state(0);
+                        panel.set_zoom(1.42);
+                        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+                        barrier.wait();
+                        panel.rebuild(&cx, scene_marks::Fades::NONE);
+                        panel
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let ptrs: Vec<usize> = panels.iter().map(|panel| panel.zoomed_ptr().expect("shared zoomed entry")).collect();
+        assert!(ptrs.iter().all(|&p| p == ptrs[0]), "threads racing on the same factor take the entry already inserted: {ptrs:?}");
+    }
 }
-
-

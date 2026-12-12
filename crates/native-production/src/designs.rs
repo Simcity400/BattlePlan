@@ -5,7 +5,7 @@ use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Scripted, Shape, Shown, State};
-use replay_data::rows::TableId;
+use replay_data::rows::{Recorded, TableId, VariantDesignState, VariantStatsRow};
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::format::{NumberFormat, Percent};
 use widget_data::{Fixed, Format, TextValue, Value};
@@ -22,7 +22,7 @@ pub const COST: ColumnSpec = ColumnSpec::new("cost", CellKind::Value, "The desig
 pub const RELIABILITY: ColumnSpec = ColumnSpec::new("reliability", CellKind::Value, "The design's reliability as the game caches it (VariantStats reliability), a fraction").label("Reliability");
 pub const MIO: ColumnSpec = ColumnSpec::new("mio", CellKind::Text, "The design company that built the design (VariantStats.organisation), named as production.organisations names it; not applicable when no design company built it, not recorded with the reason when the design's stats or the organisation are not recorded").label("Design Company");
 pub const MIO_ART: ColumnSpec = ColumnSpec::new("mio-art", CellKind::Art, "The design company's icon as production.organisations draws it; empty when no design company built the design or its icon is not known");
-pub const SPEED: ColumnSpec = ColumnSpec::new("speed", CellKind::Value, "The design's maximum speed in km/h as the game caches it (VariantStats maximum speed); not recorded for a ship, whose speed the game keeps outside the cached lanes").label("Speed");
+pub const SPEED: ColumnSpec = ColumnSpec::new("speed", CellKind::Value, "The design's maximum speed as the game caches it: km/h for land and air equipment (VariantStats maximum speed), knots for a ship (its naval speed in the design's own stat cache, as the production screen's design tooltip gives it); not recorded naming why when the recording was made before every design's stat cache was recorded").label("Speed");
 
 pub const UNLISTED: &str = "The game's production tooltip does not list this stat for the design: its value is zero";
 
@@ -40,7 +40,7 @@ const COLUMNS: [ColumnSpec; 16] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, dataset::
 
 pub static DESIGNS: Descriptor = Descriptor {
     name: "production.designs",
-    version: 2,
+    version: 3,
     title: "Equipment designs",
     shape: Shape::Table,
     key: "Creator country tag, holder slot and variant id (TAG#slot/variant); one row for every country-created equipment design at the hour",
@@ -56,7 +56,7 @@ const DEFINITIONS: usize = FIRST;
 const LEXICAL: usize = FIRST + 1;
 const EXTRA: usize = FIRST + designs::INPUTS.len();
 
-const EXTRA_FIELDS: [&str; 1] = ["obsolete"];
+const EXTRA_FIELDS: [&str; 2] = ["obsolete", "design"];
 const STATS: usize = EXTRA + 1;
 const MODULES: usize = EXTRA + 2;
 const UPGRADES: usize = EXTRA + 3;
@@ -65,9 +65,10 @@ const LINKS: usize = FIRST + 3;
 const STAT_FIELDS: [&str; 4] = ["values[9]", "values[5]", "values[4]", "organisation"];
 const ORG_FIELDS: [&str; 4] = ["owner", "token", "name", "icon"];
 const NO_MIO: &str = "No design company built this design";
-const NO_STATS_ROW: &str = "The design's stats, which name its design company, are not recorded at this hour";
-const NOT_CACHED: &str = "The game holds no cached value of this stat for the design at this hour";
-const SHIP_SPEED: &str = "A ship's speed is kept outside the game's cached stat lanes, and the recording holds it only for designs with named bonuses";
+const NO_STATS_ROW: &str = "This design's stats and design company were not recorded at this hour";
+const NOT_CACHED: &str = "The game held no value of this stat for this design at this hour";
+const SHIP_SPEED: &str = "naval_speed";
+const SHIP_SPEEDS: &str = "ship speeds";
 const SPEED_LANE: usize = 2;
 
 const INPUTS: [Input; 19] = [
@@ -104,7 +105,7 @@ pub static DATASET: Dataset = Dataset {
 const COUNTRY_FLAG: usize = 2;
 const COUNTRY_TAG: usize = 3;
 const TYPE_MISSING: &str = "Equipment type not recorded";
-const UNPLACED: &str = "Some equipment designs could not be placed on a country because no tag holds their creator at this hour";
+const UNPLACED: &str = "Some equipment designs could not be placed on a country at this hour";
 
 pub(crate) fn equipment_type(names: &Names, lexical: &In<'_>, literal_col: usize, token_id: u32) -> TextValue {
     if token_id == 0 {
@@ -112,7 +113,7 @@ pub(crate) fn equipment_type(names: &Names, lexical: &In<'_>, literal_col: usize
     }
     match spell_token(lexical, literal_col, token_id) {
         Ok(Some(spelled)) => names.text(&spelled),
-        Ok(None) => TextValue::NotRecorded(reason(&format!("Lexical tokens lack equipment type token {token_id}"))),
+        Ok(None) => TextValue::NotRecorded(reason("This equipment type's name was not recorded")),
         Err(why) => TextValue::NotRecorded(reason(&why)),
     }
 }
@@ -135,9 +136,25 @@ fn customisable(input: &In<'_>) -> BTreeSet<u64> {
     input.rows().into_iter().map(|(_, key)| (key >> 32) as u64).collect()
 }
 
+fn ship_speed(extra: &In<'_>, design_col: usize, key: u128, index: &Result<u32, String>) -> Value {
+    let index = match index {
+        Ok(index) => *index,
+        Err(why) => return Value::NotRecorded(reason(why)),
+    };
+    match extra.find(key).and_then(|slot| extra.opaque::<Recorded<VariantDesignState>>(design_col, slot)) {
+        Some(Ok(Recorded::Value(state))) if state.stat_cache.is_empty() => Value::NotRecorded(reason(&widget_data::missing::made_before(SHIP_SPEEDS))),
+        Some(Ok(Recorded::Value(state))) => match state.stat_cache.iter().find(|entry| entry.index == index) {
+            Some(entry) => Fixed::from_i64(entry.value, 5).map_or_else(|_| Value::NotRecorded(reason(NOT_CACHED)), Value::known),
+            None => Value::NotRecorded(reason(NOT_CACHED)),
+        },
+        Some(Err(_)) => Value::NotRecorded(reason("This design could not be read from the recording")),
+        Some(Ok(Recorded::NotRecorded)) | None => Value::NotRecorded(reason("This design's speed was not recorded at this hour")),
+    }
+}
+
 fn stat_value(stats: &In<'_>, column: usize, variant: u64) -> Value {
     if !stats.complete() {
-        return Value::NotRecorded(reason(&stats.refusal(TableId::VariantStats)));
+        return Value::NotRecorded(reason(&stats.refusal()));
     }
     match stats.find(u128::from(variant)).and_then(|slot| stats.number(column, slot)) {
         Some(raw) => Fixed::from_i64(raw, 5).map_or_else(|_| Value::NotRecorded(reason(NOT_CACHED)), Value::known),
@@ -151,6 +168,8 @@ pub struct EquipmentDesigns {
     creator_col: usize,
     equipment_col: usize,
     obsolete_col: usize,
+    design_col: usize,
+    ship_speed: Option<Result<u32, String>>,
     literal_col: usize,
     stat_cols: [usize; 3],
     organisation_col: usize,
@@ -175,11 +194,28 @@ impl EquipmentDesigns {
             creator_col: fold::column(TableId::VariantDefinitions, "creator_link"),
             equipment_col: fold::column(TableId::VariantDefinitions, "equipment_token"),
             obsolete_col: fold::column(TableId::VariantDefinitions, "obsolete"),
+            design_col: fold::column(TableId::VariantDefinitions, "design"),
+            ship_speed: None,
             literal_col: fold::column(TableId::LexicalTokens, "literal"),
             stat_cols: [STAT_FIELDS[0], STAT_FIELDS[1], STAT_FIELDS[2]].map(|field| fold::column(TableId::VariantStats, field)),
             shown: Shown::new(table_columns()),
             refused: true,
         }
+    }
+
+    fn speed_index(&mut self) -> Result<u32, String> {
+        let definitions = &self.definitions;
+        self.ship_speed
+            .get_or_insert_with(|| {
+                (0..(VariantStatsRow::LANE_STATS.len() + VariantStatsRow::CACHE_STAT_COUNT) as u32)
+                    .find_map(|index| match definitions.equipment_stat(index) {
+                        Ok(Some(stat)) if stat.keyword == SHIP_SPEED => Some(Ok(index)),
+                        Ok(_) => None,
+                        Err(why) => Some(Err(why)),
+                    })
+                    .unwrap_or_else(|| Err("This recording's stat table names no ship speed".to_owned()))
+            })
+            .clone()
     }
 
     fn refuse(&mut self, why: &str) {
@@ -200,9 +236,10 @@ impl EquipmentDesigns {
         let (modules, upgrades) = (at.input(MODULES), at.input(UPGRADES));
         let customised = match (modules.complete(), upgrades.complete()) {
             (true, true) => Ok(customisable(&modules).union(&customisable(&upgrades)).copied().collect::<BTreeSet<u64>>()),
-            (false, _) => Err(modules.refusal(TableId::VariantModules)),
-            (_, false) => Err(upgrades.refusal(TableId::VariantUpgrades)),
+            (false, _) => Err(modules.refusal()),
+            (_, false) => Err(upgrades.refusal()),
         };
+        let speed_index = self.speed_index();
         let mut by_key: BTreeMap<(u32, u64), (RowKey, Vec<Cell>)> = BTreeMap::new();
         let mut unplaced: BTreeSet<u64> = BTreeSet::new();
         for (slot_row, key) in definitions.rows() {
@@ -234,11 +271,11 @@ impl EquipmentDesigns {
             }));
             let ship = matches!(design.category, Ok(Some(category)) if category.factory() == dataset::categories::Factory::Dockyards);
             for (lane, column) in self.stat_cols.into_iter().enumerate() {
-                cells.push(Cell::Value(if ship && lane == SPEED_LANE { Value::NotRecorded(reason(SHIP_SPEED)) } else { stat_value(&stats, column, variant) }));
+                cells.push(Cell::Value(if ship && lane == SPEED_LANE { ship_speed(&extra, self.design_col, key, &speed_index) } else { stat_value(&stats, column, variant) }));
             }
             let organisation = if stats.complete() { stats.find(u128::from(variant)).map(|slot| stats.number(self.organisation_col, slot).unwrap_or(0) as u64) } else { None };
             let (mio, mio_art) = match organisation {
-                None if !stats.complete() => (TextValue::NotRecorded(reason(&stats.refusal(TableId::VariantStats))), None),
+                None if !stats.complete() => (TextValue::NotRecorded(reason(&stats.refusal())), None),
                 None => (TextValue::NotRecorded(reason(NO_STATS_ROW)), None),
                 Some(0) => (TextValue::NotApplicable(reason(NO_MIO)), None),
                 Some(id) => {
@@ -271,10 +308,10 @@ impl Fold for EquipmentDesigns {
             let why = why.to_owned();
             return self.refuse(&why);
         }
-        for (input, table) in [(DEFINITIONS, TableId::VariantDefinitions), (FIRST + 3, TableId::CountryLinks)] {
+        for input in [DEFINITIONS, FIRST + 3] {
             let read = at.input(input);
             if !read.complete() {
-                let why = read.refusal(table);
+                let why = read.refusal();
                 return self.refuse(&why);
             }
         }

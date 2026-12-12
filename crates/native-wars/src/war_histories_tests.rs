@@ -255,7 +255,7 @@ fn war_labels_name_each_war_from_its_goal_and_countries_and_keep_its_capitulatio
         Some(Cell::Text(TextValue::NotRecorded(why))) => why.as_str().to_owned(),
         other => panic!("a war without its content is not named: {other:?}"),
     };
-    assert!(why.contains("not opened"), "the missing content is named: {why}");
+    assert!(why.contains("was not read"), "the missing content is named: {why}");
 }
 
 #[test]

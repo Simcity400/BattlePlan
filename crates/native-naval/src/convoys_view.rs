@@ -28,10 +28,10 @@ const UNNAMED_REGION: u32 = 0;
 pub const CHOOSE_PROMPT: &str = "Choose a country to see its convoy health";
 
 const NO_HOLDERS: &str = "This view reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
-const MOVED: &str = "The chosen country changed slot within these hours; a finer zoom shows each hour.";
+const MOVED: &str = "The chosen country changed within these hours; a finer zoom shows each hour.";
 const NOT_SERIES: &str = "These lanes read a series window, and their source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
-const REGION_NAME_ABSENT: &str = "This sea region is not in naval.convoys at the playhead hour, so its localised name is not shown here";
+const REGION_NAME_ABSENT: &str = "This sea region's name is not known at the shown date";
 const REHELD: &str = "The chosen country changes slot at this hour, so the lanes are projected again";
 const RECOVERED: &str = "The recording's coverage changes at this hour, so the lanes are projected again";
 const TRAFFIC_CHANGED: &str = "Traffic proof status changed at this hour, so the lanes are projected again";
@@ -42,7 +42,7 @@ fn reason(text: &str) -> Reason {
 }
 
 fn efficiency_scale() -> Scale {
-    Scale::status(Format::RecordedPercent).fixed(Fixed::ZERO, Fixed::integer(100))
+    Scale::status(Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS)).fixed(Fixed::ZERO, Fixed::integer(100))
 }
 
 fn known_tile(v: i64) -> Tile {
@@ -133,25 +133,25 @@ fn read_of(slice: &Slice) -> Result<&Read, String> {
     }
 }
 
-fn viewer(options: &Options, beside: &Beside<'_>) -> Result<(Labels, usize), String> {
+fn viewer(options: &Options, beside: &Beside<'_>) -> Result<(Labels, usize), views::Blocked> {
     let Some(tag) = options.country(COUNTRY.name) else {
-        return Err(CHOOSE_PROMPT.to_owned());
+        return Err(views::common::choose_country());
     };
     match beside.of(&dataset::holders::HOLDERS) {
-        None => return Err(NO_HOLDERS.to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
+        None => return Err(views::not_recorded(NO_HOLDERS)),
+        Some(Side::Without(why)) => return Err(views::not_recorded(why)),
         Some(Side::Read(holders)) => {
             if let Some(why) = &holders.missing {
-                return Err(why.to_string());
+                return Err(views::not_recorded(why));
             }
         }
     }
     let labels = Labels::of(beside);
-    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
     let country = match tenancy.countries(tag) {
-        [] => return Err(format!("world.holders holds no country for {tag} up to this hour.")),
+        [] => return Err(views::common::country_absent()),
         [one] => *one,
-        [first, second, ..] => return Err(format!("More than one country holds {tag} (as {} and {}), so its convoy health cannot be followed as one.", tenancy.id(*first), tenancy.id(*second))),
+        [_, _, ..] => return Err(views::common::shared_tag()),
     };
     Ok((labels, country))
 }
@@ -216,15 +216,15 @@ impl Viewed<'_> {
     }
 }
 
-pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, String> {
+pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, views::Blocked> {
     let (labels, country) = viewer(options, beside)?;
-    let read = read_of(slice)?;
+    let read = read_of(slice).map_err(views::not_recorded)?;
     let shift = read.shift;
     let origin = series::origin(read);
     let hour = hour.min(slice.through).max(origin);
     let first = slice.window.first.max(origin);
     let (gains, bands) = slice.window.gains(None, hour, |g| (g.to_vec(), series::gaps(read, first, g)));
-    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
     let stints: Vec<(u32, i32, i32)> = tenancy.stints(country, first, hour).into_iter().filter_map(|(slot, a, z)| Some((u32::try_from(slot).ok()?, a, z))).collect();
     let slots: BTreeSet<u32> = stints.iter().map(|(slot, ..)| *slot).collect();
 
@@ -366,8 +366,8 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let (names, missing_name_why) = region_names(beside);
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), efficiency_scale());
     b.legend(views::chart::legend_at(options));
-    for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
-        b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
+    for (start, last, kind, why) in bands.iter().filter(|band| band.0 <= hour) {
+        b.gap(*start, last.map_or(hour, |l| l.min(hour)), *kind, reason(why));
     }
     let mut runs: Vec<(i32, u32, Option<i32>, Tile)> = Vec::new();
     for region in ordered {
@@ -382,7 +382,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     for (start, region, end, tile) in runs {
         b.run(&region.to_string(), start, end, tile);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 enum Open {
@@ -390,19 +390,19 @@ enum Open {
     Added(usize),
 }
 
-pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let base = model.hour;
     let hour = hour.min(slice.through);
     if hour < base {
-        return Err(BACKWARD.to_owned());
+        return Err(views::not_recorded(BACKWARD));
     }
     let (labels, country) = viewer(options, beside)?;
-    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
     if tenancy.changes_in(base, hour) {
-        return Err(REHELD.to_owned());
+        return Err(views::not_recorded(REHELD));
     }
     let Some(viewer_slot) = tenancy.stints(country, hour, hour).first().and_then(|(slot, ..)| u32::try_from(*slot).ok()) else {
-        return Err(REHELD.to_owned());
+        return Err(views::not_recorded(REHELD));
     };
     let picks = picked(options);
     let manual = !views::lanes::manual(options).is_empty();
@@ -434,17 +434,17 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         }
         for (key, held) in changes {
             if *key == RECORDED {
-                return Err(RECOVERED.to_owned());
+                return Err(views::not_recorded(RECOVERED));
             }
             if *key == WORLD_TRAFFIC_UNKNOWN_KEY {
-                return Err(TRAFFIC_CHANGED.to_owned());
+                return Err(views::not_recorded(TRAFFIC_CHANGED));
             }
             let (holder, region) = split_series_key(*key);
             if holder != viewer_slot {
                 continue;
             }
             if region == TRAFFIC_UNKNOWN_REGION {
-                return Err(TRAFFIC_CHANGED.to_owned());
+                return Err(views::not_recorded(TRAFFIC_CHANGED));
             }
             let lane = RowKey::new(region.to_string());
             let now = held_tile(held);
@@ -452,7 +452,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
                 if now.is_none() || !picks.is_empty() || region == UNNAMED_REGION {
                     continue;
                 }
-                return views::lanes::in_place(model, project(options, slice, beside, hour)?, manual);
+                return views::lanes::in_place(model, project(options, slice, beside, hour)?, manual).map_err(views::not_recorded);
             }
             let was = match open.get(&lane) {
                 Some(Open::Held(_, run)) => Some(&run.tile),
@@ -478,7 +478,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         }
     }
     let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, runs, ..LanesDelta::default() };
-    model.apply(&delta).map_err(|e| e.to_string())
+    model.apply(&delta).map_err(views::not_built)
 }
 
 pub static CONVOY_HEALTH: View = View {

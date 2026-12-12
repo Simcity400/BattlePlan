@@ -185,7 +185,7 @@ fn the_first_playing_repaint_withholds_buildings_for_the_previous_recorded_count
 
     impl Catalogue for EmptyMap {
         fn assets(&self) -> &MapBuildingAssets { &self.0 }
-        fn city(&self) -> CityTerrain<'_> { CityTerrain { width: 0, height: 0, spawn_city: &[] } }
+        fn city(&self) -> CityTerrain<'_> { CityTerrain { width: 0, height: 0, spawn_city: viewer_gpu::province_map::BitMask::empty_ref() } }
         fn sprawl_cutoff(&self) -> f32 { 200.0 }
     }
 

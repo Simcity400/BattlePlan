@@ -1,5 +1,5 @@
 use scene_marks::{Color, Corners, Key, Node, Paint, Point, Rect, RectStyle, Role};
-use widget_core::art::flag;
+use widget_core::art::{flag, flag_alone};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::icons::{self, Icon};
 use widget_core::out::{Eased, Exit, Leave, Moving, Out, Slide};
@@ -125,6 +125,13 @@ fn cell_radius(cx: &Ctx<'_>) -> f32 {
     cx.radius(cx.styles.heat_matrix.cell_radius)
 }
 
+pub fn says_nothing(model: &MatrixModel, l: &MatrixLayout) -> bool {
+    match &l.drilled {
+        Some(d) => crate::breakdown::says_nothing_in(&d.model, &d.layout),
+        None => l.model(model).rows.is_empty() || l.model(model).columns.is_empty(),
+    }
+}
+
 pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     if let Some(d) = &l.drilled {
         crate::breakdown::marks_into(&d.model, &d.layout, &parts_state(state), cx, out, &MatrixTarget::Part, Some(l.grow.unwrap_or_else(|| crate::breakdown::bar_rect(&d.layout).unwrap_or(d.layout.body))));
@@ -132,8 +139,8 @@ pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ct
     }
     let m = l.model(model);
     let g = &l.geo;
-    if m.rows.is_empty() || m.columns.is_empty() {
-        let said = Nothing { said: m.spec.0.empty.as_deref(), ranked: false };
+    if says_nothing(model, l) {
+        let said = Nothing::of(m.spec.0.empty.as_ref(), false);
         nothing("heat-matrix", m.hour, &said, g.body, cx, out);
         return;
     }
@@ -148,6 +155,7 @@ pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ct
     out.clock(m.hour);
     out.node(Node::new(table_key(), Role::Table, g.grid).clocked());
     out.group(Key::of(("heat-matrix", "chrome")), l.chrome, |out| chrome(l, cx, out));
+    rails(l, &c, cx, out);
     lift(model, l, state, &c, cx, out);
     out.group(Key::of(("heat-matrix", "under")), l.overlay, |out| under(model, l, state, &c, cx, out));
     slides(m, l, out);
@@ -176,6 +184,17 @@ pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ct
     out.group(Key::of(("heat-matrix", "over")), l.overlay, |out| over(model, l, state, &c, cx, out));
 }
 
+fn rails(l: &MatrixLayout, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
+    let (g, f) = (&l.geo, &cx.styles.frame);
+    leave(out);
+    if let Some(rail) = widget_core::list::rail(c.rows, (l.scroll_y, l.whole, g.extent_y), f) {
+        widget_core::frame::rail(Key::of(("heat-matrix", "rail", "down")), (rail, l.chrome), cx, out);
+    }
+    if let Some(rail) = widget_core::list::rail_across(c.cells, (l.scroll_x, g.grid.width(), g.extent_x), f) {
+        widget_core::frame::rail(Key::of(("heat-matrix", "rail", "across")), (rail, l.chrome), cx, out);
+    }
+}
+
 fn chrome(l: &MatrixLayout, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     let st = &cx.styles.heat_matrix;
     let g = &l.geo;
@@ -188,7 +207,7 @@ fn chrome(l: &MatrixLayout, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
         let key = Key::of(("heat-matrix", "legend-entry", &**id));
         out.area(MatrixTarget::Legend(id.clone()), *rect);
         let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or(if *hidden { widget_core::paint::MORE } else { widget_core::paint::FEWER }, |e| e.label.as_str());
-        out.node(widget_core::legend_toggle::node(key, *rect, label, *hidden));
+        out.node(widget_core::legend_toggle::node(key, *rect, &l.legend_marks.spoken(label, id), *hidden));
     }
 }
 
@@ -199,7 +218,7 @@ fn columns(l: &MatrixLayout, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget
         enter_slot(out, column_slot(&p.key), c.cols);
         let k = Key::of(("heat-matrix", "col", &*p.key));
         if let Some((r, a)) = &p.art {
-            flag(out, k.child("art"), *r, a, cx);
+            flag_alone(out, k.child("art"), *r, a, cx);
         }
         if let Some((x, t, ink)) = &p.code {
             out.b.text(k.child("code"), Point::new(*x, baseline(g.top, st.column_head_height, t)), t, *ink);
@@ -218,7 +237,7 @@ fn cell_style(look: &CellLook, l: &MatrixLayout, radius: f32, cx: &Ctx<'_>) -> O
         CellLook::Fill(colour) => Some(RectStyle::fill(*colour).radius(radius)),
         CellLook::Track => Some(RectStyle::fill(cx.ink(st.track_ground)).radius(radius)),
         CellLook::Missing => Some(RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius)),
-        CellLook::Empty => Some(RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), cx.ink(st.track_ground))),
+        CellLook::Empty => Some(RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), cx.ink(st.empty_mark))),
         CellLook::Own | CellLook::Nothing => None,
     }
 }
@@ -330,15 +349,22 @@ fn under(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, 
         let colour = cx.ink(*role);
         let k = Key::of(("heat-matrix", "hover-band", n));
         let (y, x) = lit(model, l, t);
+        let edge = (n == 0).then(|| RectStyle::fill(cx.ink(st.selected_edge_mark)));
         if let Some(y) = y {
             enter(out, "heads", c.rows);
             out.b.rect(k.child("across"), Rect::new(g.body.x0, y, c.rows.x1, y + g.ch), &RectStyle::fill(colour).radius(radius));
+            if let Some(edge) = &edge {
+                out.b.rect(k.child("edge"), Rect::new(g.body.x0, y, g.body.x0 + st.selected_edge, y + g.ch), edge);
+            }
         }
         if let Some(x) = x {
             enter(out, "cells", c.cells);
             out.b.rect(k.child("down"), Rect::new(x, l.scroll_y, x + g.cw, l.scroll_y + g.grid.height()), &RectStyle::fill(colour));
             enter(out, "cols", c.cols);
             out.b.rect(k.child("top"), Rect::new(x, g.top, x + g.cw, g.grid.y0), &RectStyle::fill(colour).radius(radius).corners(Corners::ROUND_TOP));
+            if let Some(edge) = &edge {
+                out.b.rect(k.child("top edge"), Rect::new(x, g.top, x + g.cw, g.top + st.selected_edge), edge);
+            }
         }
     }
     leave(out);

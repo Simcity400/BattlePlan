@@ -152,7 +152,7 @@ macro_rules! factory_columns {
 
 pub static FACTORIES: Descriptor = Descriptor {
     name: "world.factories",
-    version: 1,
+    version: 2,
     title: "Factories by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour; the companion series keys each count of each set of factory types by (slot << 32) | part: the counts of every group together are parts 0 (built), 1 (available) and 2 (top-bar); each other set follows in FACTORY_TYPES order, three parts each from part 3; every set's damaged and undamaged (built less damaged) counts follow the other columns, the groups' own damaged counts beside their other counts; each set's received factories follow, as parts 21 to 27 in FACTORY_TYPES order, then each group's available and top bar counts less what it received, as parts 28 to 33",
@@ -301,7 +301,7 @@ pub struct Factories {
     series: crate::stream_out::SeriesOut,
 }
 
-pub const ABSENT: &str = "CountryFactories holds no row for this country at this hour";
+pub const ABSENT: &str = "Factories were not recorded for this country at this hour";
 
 const FIGURES: usize = 4;
 const EVERY: u64 = (1 << COUNTS) - 1;
@@ -449,9 +449,9 @@ impl Fold for Factories {
                 touched.extend(holding.slots_of_id(id));
             }
         }
-        let why = holding.refused().map(str::to_owned).or_else(|| (!table.complete()).then(|| format!("Factories are not known at this hour: {}", table.refusal(TableId::CountryFactories))));
+        let why = holding.refused().map(str::to_owned).or_else(|| (!table.complete()).then(|| table.refused("Factories are")));
         if let Some(why) = why {
-            let dark: Arc<str> = if table.complete() { Arc::from(why.as_str()) } else { Arc::from(table.refusal(TableId::CountryFactories)) };
+            let dark: Arc<str> = if table.complete() { Arc::from(why.as_str()) } else { Arc::from(table.refusal()) };
             self.series.dark(crate::stream::Dark::Blind(dark));
             if !self.refused || table.moved || holders.moved {
                 self.shown.clear();

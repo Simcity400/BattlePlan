@@ -5,15 +5,18 @@ use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Direction, Fixed, Format, Reason, TextValue, Value};
 use widget_models::table::{Col, ColumnMut, Figure, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who, kind};
 
-use crate::common::{COUNTRIES, FOLLOW, TOP, contenders};
-use crate::{Options, Population};
+use crate::common::{COUNTRIES, COUNTRY, FOLLOW, TOP, contenders};
+use crate::{Beside, Options, Population};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown {
     Figure(&'static str),
+    Percent { key: &'static str, decimals: u8 },
+    Fixed { key: &'static str, decimals: u8 },
     OutOf { value: &'static str, of: &'static str, label: Option<&'static str>, tips: &'static [&'static str] },
     Family(&'static str),
     Text(&'static str),
+    Identity(&'static Shown),
     Status { key: &'static str, running: &'static str },
     Date(&'static str),
     Track(&'static str),
@@ -33,11 +36,17 @@ pub struct TableLook {
     pub empty: &'static str,
     pub hints: &'static [(&'static str, &'static str)],
     pub noun: Option<(&'static str, &'static str)>,
+    pub words: &'static [(&'static str, &'static str)],
+    pub why: Option<&'static str>,
 }
 
 impl TableLook {
     fn hint(&self, key: &str) -> Option<&'static str> {
         self.hints.iter().find(|(column, _)| *column == key).map(|(_, hint)| *hint)
+    }
+
+    fn word(&self, key: &str) -> Option<&'static str> {
+        self.words.iter().find(|(column, _)| *column == key).map(|(_, word)| *word)
     }
 }
 
@@ -107,9 +116,14 @@ impl Column {
     }
 }
 
-fn keyed<K>(column: ColumnMut<'_, K>, key: Option<Col<kind::Figure>>, hint: Option<&str>) -> Col<K> {
-    let column = match hint {
+fn keyed<K>(column: ColumnMut<'_, K>, (key, identity): (Option<Col<kind::Figure>>, bool), look: &TableLook, spec: &str) -> Col<K> {
+    let column = if identity { column.keep() } else { column };
+    let column = match look.hint(spec) {
         Some(hint) => column.hint(hint),
+        None => column,
+    };
+    let column = match look.word(spec) {
+        Some(word) => column.inapplicable(word),
         None => column,
     };
     match key {
@@ -167,8 +181,8 @@ fn who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art: Op
 }
 
 const UNSUMMED: &str = "The rows' figures are too large to add together.";
-const NO_COLUMN: &str = "The table holds no column to add up";
-const NO_FIGURE: &str = "A row holds no figure to add up";
+const NO_COLUMN: &str = "Nothing here can be added up";
+const NO_FIGURE: &str = "A figure to add up was not recorded";
 
 pub fn column_total(state: &State, key: &str, format: Format, unit: &str) -> widget_data::frame::Total {
     let t = &state.table;
@@ -182,16 +196,28 @@ pub fn column_total(state: &State, key: &str, format: Format, unit: &str) -> wid
     widget_data::frame::Total { value, format, unit: Some(Arc::from(unit)), out: None }
 }
 
-pub fn table(look: &TableLook, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    built(look, None, &[], options, state, population, hour)
+const COUNTRY_NAME: &str = "{country}";
+
+pub fn table(look: &TableLook, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
+    built(look, Adds::Plain, options, state, population, beside, hour)
 }
 
-pub fn linked(look: &TableLook, link: &Link, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    built(look, Some(link), &[], options, state, population, hour)
+pub fn linked(look: &TableLook, link: &Link, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
+    built(look, Adds::Linked(link), options, state, population, beside, hour)
 }
 
-pub fn tipped(look: &TableLook, tips: &[&str], options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    built(look, None, tips, options, state, population, hour)
+pub fn tipped(look: &TableLook, tips: &[&str], options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
+    built(look, Adds::Tipped(tips), options, state, population, beside, hour)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Said<'a> {
+    pub basis: &'a str,
+    pub labels: &'a [(&'a str, &'a str)],
+}
+
+pub fn said(look: &TableLook, said: Said<'_>, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
+    built(look, Adds::Said(said), options, state, population, beside, hour)
 }
 
 fn tip(t: &Table, row: usize, column: usize, absent: &Reason) -> Option<TipLine> {
@@ -203,19 +229,45 @@ fn tip(t: &Table, row: usize, column: usize, absent: &Reason) -> Option<TipLine>
     })
 }
 
-fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
+#[derive(Clone, Copy)]
+enum Adds<'a> {
+    Plain,
+    Linked(&'a Link),
+    Tipped(&'a [&'a str]),
+    Said(Said<'a>),
+}
+
+fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
+    let (link, tips): (Option<&Link>, &[&str]) = match adds {
+        Adds::Plain => (None, &[]),
+        Adds::Linked(link) => (Some(link), &[]),
+        Adds::Tipped(tips) => (None, tips),
+        Adds::Said(_) => (None, &[]),
+    };
+    let said = match adds {
+        Adds::Said(said) => Some(said),
+        _ => None,
+    };
+    let label_of = |spec: &widget_data::model::Column| -> std::sync::Arc<str> {
+        said.and_then(|s| s.labels.iter().find(|(key, _)| *key == &*spec.key)).map_or_else(|| std::sync::Arc::clone(&spec.label), |(_, label)| std::sync::Arc::from(*label))
+    };
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| look.missing.to_owned());
     let absent = reason(look.absent);
-    let tipping = tips.iter().map(|key| column(key)).collect::<Result<Vec<usize>, String>>()?;
+    let tipping = tips.iter().map(|key| column(key)).collect::<Result<Vec<usize>, String>>().map_err(crate::not_recorded)?;
     let mut b = TableBuilder::new(hour);
     let first = b.who(if look.countries { "country" } else { "item" }, look.who).pinned().id();
     let mut columns: Vec<Column> = Vec::new();
     for shown in look.shown {
+        let (shown, identity) = match *shown {
+            Shown::Identity(Shown::Family(_) | Shown::Identity(_)) => return Err(crate::not_recorded(format!("{}: only a single shown column names the row", look.missing))),
+            Shown::Identity(inner) => (inner, true),
+            _ => (shown, false),
+        };
         let (shown, key) = match *shown {
-            Shown::Sorted { shown: Shown::Family(_) | Shown::Sorted { .. }, .. } => return Err(format!("{}: only a single shown column takes a sort key", look.missing)),
+            Shown::Sorted { shown: Shown::Family(_) | Shown::Sorted { .. } | Shown::Identity(_), .. } => return Err(crate::not_recorded(format!("{}: only a single shown column takes a sort key", look.missing))),
             Shown::Sorted { shown, by } => {
-                let c = column(by)?;
+                let c = column(by).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
                 let id = b.figure(&format!("sort:{}", spec.key), &spec.label, spec.format.clone()).hidden().keep().unsortable().absent(absent.clone()).id();
                 columns.push(Column::Key(c, id));
@@ -225,48 +277,59 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
         };
         match shown {
             Shown::Figure(key_column) => {
-                let c = column(key_column)?;
+                let c = column(key_column).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, spec.format.clone()).bars().absent(absent.clone()), key, look.hint(&spec.key))));
+                columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &label_of(spec), spec.format.clone()).bars().absent(absent.clone()), (key, identity), look, &spec.key)));
+            }
+            Shown::Percent { key: key_column, decimals } => {
+                let c = column(key_column).map_err(crate::not_recorded)?;
+                let spec = &t.columns()[c];
+                columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, Format::RecordedPercent(decimals)).bars().absent(absent.clone()), (key, identity), look, &spec.key)));
+            }
+            Shown::Fixed { key: key_column, decimals } => {
+                let c = column(key_column).map_err(crate::not_recorded)?;
+                let spec = &t.columns()[c];
+                let format = Format::Number(widget_data::format::NumberFormat::new(decimals).fixed());
+                columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, format).bars().absent(absent.clone()), (key, identity), look, &spec.key)));
             }
             Shown::OutOf { value, of, label, tips } => {
-                let c = column(value)?;
+                let c = column(value).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
-                let id = keyed(b.figure_as(&spec.key, label.unwrap_or(&spec.label), spec.format.clone(), Kind::OutOf).absent(absent.clone()), key, look.hint(&spec.key));
-                let tips = tips.iter().map(|tip| column(tip)).collect::<Result<_, _>>()?;
-                columns.push(Column::OutOf { value: c, of: column(of)?, tips, id });
+                let id = keyed(b.figure_as(&spec.key, label.unwrap_or(&spec.label), spec.format.clone(), Kind::OutOf).absent(absent.clone()), (key, identity), look, &spec.key);
+                let tips = tips.iter().map(|tip| column(tip)).collect::<Result<_, _>>().map_err(crate::not_recorded)?;
+                columns.push(Column::OutOf { value: c, of: column(of).map_err(crate::not_recorded)?, tips, id });
             }
             Shown::Family(prefix) => {
                 for (c, spec) in t.columns().iter().enumerate().filter(|(_, spec)| spec.key.starts_with(prefix)) {
-                    columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, spec.format.clone()).bars().absent(absent.clone()), None, look.hint(&spec.key))));
+                    columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, spec.format.clone()).bars().absent(absent.clone()), (None, identity), look, &spec.key)));
                 }
             }
             Shown::Text(key_column) => {
-                let c = column(key_column)?;
+                let c = column(key_column).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Text(c, keyed(b.text(&spec.key, &spec.label), key, look.hint(&spec.key))));
+                columns.push(Column::Text(c, keyed(b.text(&spec.key, &spec.label), (key, identity), look, &spec.key)));
             }
             Shown::Status { key: key_column, running } => {
-                let c = column(key_column)?;
+                let c = column(key_column).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Status { at: c, running, id: keyed(b.status(&spec.key, &spec.label), key, look.hint(&spec.key)) });
+                columns.push(Column::Status { at: c, running, id: keyed(b.status(&spec.key, &spec.label), (key, identity), look, &spec.key) });
             }
             Shown::Date(key_column) => {
-                let c = column(key_column)?;
+                let c = column(key_column).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Date(c, keyed(b.date(&spec.key, &spec.label), key, look.hint(&spec.key))));
+                columns.push(Column::Date(c, keyed(b.date(&spec.key, &spec.label), (key, identity), look, &spec.key)));
             }
             Shown::Track(key_column) => {
-                let c = column(key_column)?;
+                let c = column(key_column).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Track(c, keyed(b.figure_as(&spec.key, &spec.label, spec.format.clone(), Kind::Track).absent(absent.clone()), key, look.hint(&spec.key))));
+                columns.push(Column::Track(c, keyed(b.figure_as(&spec.key, &spec.label, spec.format.clone(), Kind::Track).absent(absent.clone()), (key, identity), look, &spec.key)));
             }
             Shown::Who { name, art } => {
-                let c = column(name)?;
+                let c = column(name).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Who(c, t.column(art), keyed(b.who(&spec.key, &spec.label), key, look.hint(&spec.key))));
+                columns.push(Column::Who(c, t.column(art), keyed(b.who(&spec.key, &spec.label), (key, identity), look, &spec.key)));
             }
-            Shown::Sorted { .. } => return Err(format!("{}: only a single shown column takes a sort key", look.missing)),
+            Shown::Sorted { .. } | Shown::Identity(_) => return Err(crate::not_recorded(format!("{}: only a single shown column takes a sort key", look.missing))),
         }
     }
     if let Some((key, direction)) = look.sort {
@@ -277,7 +340,7 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
             Some(Column::Date(_, id)) => b.sort(*id, direction),
             Some(Column::Track(_, id)) => b.sort(*id, direction),
             Some(Column::Who(_, _, id)) => b.sort(*id, direction),
-            Some(Column::Key(..)) | None => return Err(look.missing.to_owned()),
+            Some(Column::Key(..)) | None => return Err(crate::not_recorded(look.missing)),
         };
     }
     match withheld(population) {
@@ -345,8 +408,8 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
         }
     }
     for tag in &missing {
-        let none = reason(&format!("The recording holds no single row for {tag} at this hour."));
-        let mut r = b.row(tag).who(first, Who::new(TextValue::from_option(Some(&**tag), none.clone())));
+        let none = reason(&format!("More than one country is listed for {tag} at this hour."));
+        let mut r = b.row(tag).who(first, crate::common::unheld_who(beside, tag, &none));
         for c in &columns {
             r = match c {
                 Column::Figure(_, id) | Column::Key(_, id) | Column::Track(_, id) | Column::OutOf { id, .. } => r.value(*id, Value::NotRecorded(none.clone())),
@@ -359,10 +422,17 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
         r.country(tag);
     }
     if rows.is_empty() && missing.is_empty() {
-        b.empty(look.empty, None);
+        let why = look.why.filter(|_| withheld(population).is_none()).and_then(|why| match why.contains(COUNTRY_NAME) {
+            true => options.country(COUNTRY.name).and_then(|tag| crate::series::Labels::of(beside).tag_name(tag)).map(|name| why.replace(COUNTRY_NAME, &name)),
+            false => Some(why.to_owned()),
+        });
+        b.empty(look.empty, why.as_deref());
     }
     if let Some((one, many)) = look.noun {
         b.noun(one, many);
     }
-    b.build().map_err(|e| e.to_string())
+    if let Some(said) = said {
+        b.foot_unit(said.basis);
+    }
+    b.build().map_err(crate::not_built)
 }

@@ -256,7 +256,7 @@ fn kind_now(gaps: &mut [Gap], replay: &HistoryReplay) {
 
 fn gap_events(gaps: &mut Vec<Gap>, event: &HistoryEvent) {
     match event {
-        HistoryEvent::GapBegins { hour, dark } if gaps.last().is_none_or(|g| g.last.is_some()) => gaps.push(Gap { first: *hour, last: None, kind: Darkness::Gap, reason: reason(dark.reason()) }),
+        HistoryEvent::GapBegins { hour, dark } if gaps.last().is_none_or(|g| g.last.is_some()) => gaps.push(Gap { first: *hour, last: None, kind: dark.darkness(), reason: reason(dark.reason()) }),
         HistoryEvent::GapEnds { last } => {
             if let Some(g) = gaps.last_mut().filter(|g| g.last.is_none()) {
                 g.last = Some((*last).max(g.first));
@@ -278,8 +278,8 @@ pub fn runs(slice: &Slice, hour: i32) -> Result<(Vec<Run>, Vec<Gap>, i32), Strin
     Ok((r.shown(first).runs, gaps, hour))
 }
 
-pub fn timeline(look: &Look, beside: &Beside<'_>, slice: &Slice, hour: i32) -> Result<Valid<TimelineModel>, String> {
-    let (runs, gaps, hour) = runs(slice, hour)?;
+pub fn timeline(look: &Look, beside: &Beside<'_>, slice: &Slice, hour: i32) -> Result<Valid<TimelineModel>, crate::Blocked> {
+    let (runs, gaps, hour) = runs(slice, hour).map_err(crate::not_recorded)?;
     let first = slice.window.first;
     let lane_labels = Labels::from(beside, look.lanes);
     let run_labels = if look.runs.name == look.lanes.name { lane_labels.clone() } else { Labels::from(beside, look.runs) };
@@ -333,18 +333,18 @@ pub fn timeline(look: &Look, beside: &Beside<'_>, slice: &Slice, hour: i32) -> R
             r.paint(paint);
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }
 
 const REHELD: &str = "A slot changes holder at this hour, so the timeline is projected again";
 
-pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), crate::Blocked> {
     let base = model.hour;
     let lane_labels = Labels::from(beside, look.lanes);
     let lanes = Lanes::of(look, &lane_labels);
     let held = lanes.held.is_some();
     if lanes.held.is_some_and(|t| t.changes_in(base, hour)) {
-        return Err(REHELD.to_owned());
+        return Err(crate::not_recorded(REHELD));
     }
     let open: Vec<Run> = model
         .open_runs()
@@ -360,7 +360,7 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
         })
         .collect();
     let dark = model.spec.0.gaps.last().filter(|g| g.last.is_none()).map(|g| match g.kind {
-        Darkness::Blind => dataset::stream::Dark::Blind(Arc::from(g.reason.as_str())),
+        Darkness::Blind | Darkness::Load => dataset::stream::Dark::Blind(Arc::from(g.reason.as_str())),
         Darkness::Gap | Darkness::Varies => dataset::stream::Dark::Gap(Arc::from(g.reason.as_str())),
     });
     let mut r = HistoryReplay::resume(open, dark);
@@ -405,7 +405,7 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
             let mut existing_ids: Vec<u64> = Vec::with_capacity(model.lanes.rows().len());
             for row in model.lanes.rows() {
                 let Some(id) = row.key.as_str().strip_prefix("lane").and_then(|s| s.parse().ok()) else {
-                    return Err(NESTED_LANE.to_owned());
+                    return Err(crate::not_recorded(NESTED_LANE));
                 };
                 existing_ids.push(id);
             }
@@ -419,7 +419,7 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
                 }
             }
             if seen_existing != existing_ids.len() {
-                return Err(NESTED_LANE.to_owned());
+                return Err(crate::not_recorded(NESTED_LANE));
             }
             let by_id: BTreeMap<u64, &Run> = new_lanes.iter().map(|(lane, _, run)| (*lane, run)).collect();
             for (idx, (lane_id, parent, has_children)) in ordered.into_iter().enumerate() {
@@ -497,5 +497,5 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
     let tail = open_gap.zip(gaps.first()).filter(|(was, now)| was != now).map(|(_, now)| now.clone());
     let gaps = widget_models::timeline::GapStep { tail, appended: gaps.split_off(held_gaps) };
     let delta = TimelineDelta { hour: (hour != base).then_some(hour), gaps, lanes: lanes_delta, runs, ..TimelineDelta::default() };
-    model.apply(&delta).map_err(|e| e.to_string())
+    model.apply(&delta).map_err(crate::not_built)
 }

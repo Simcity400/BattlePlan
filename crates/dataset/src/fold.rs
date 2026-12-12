@@ -37,21 +37,22 @@ pub fn column(table: TableId, name: &str) -> usize {
     (0..table.field_count()).find(|&f| table.field_name(f) == Some(name)).unwrap_or_else(|| panic!("{table:?} has no field {name}"))
 }
 
-pub fn refusal_of(table: TableId, status: Status, reason: Option<&str>) -> String {
-    let title = {
-        let words = table.words();
-        let mut chars = words.chars();
-        chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+pub const COUNTRIES_ARE: &str = "Countries are";
+pub const HOLDERS_UNKNOWN: &str = "Which country held this is not known at these hours";
+
+pub const THIS_WAS: &str = "This was";
+
+pub fn refusal_of(status: Status) -> String {
+    refused_as(THIS_WAS, status)
+}
+
+pub fn refused_as(subject: &str, status: Status) -> String {
+    let state = match status {
+        Status::Truncated { .. } => widget_data::missing::AT_HOUR_IN_PART,
+        Status::Complete | Status::NotRecorded => widget_data::missing::AT_HOUR_NOT_RECORDED,
+        Status::Unavailable { .. } => widget_data::missing::AT_HOUR_NOT_AVAILABLE,
     };
-    match status {
-        Status::Complete => String::new(),
-        Status::Truncated { missing } => format!("{title} read only in part at this hour ({missing} rows not read)"),
-        Status::NotRecorded => format!("{title} not recorded at this hour"),
-        Status::Unavailable { .. } => match reason.filter(|r| !r.is_empty()) {
-            Some(reason) => format!("{title} not available at this hour: {reason}"),
-            None => format!("{title} not available at this hour"),
-        },
-    }
+    format!("{subject} {state}")
 }
 
 #[derive(Clone, Debug, Default)]
@@ -70,6 +71,38 @@ pub struct Facts {
 impl Facts {
     pub fn text_in(&self, key: &str, scope: crate::Scope<'_>, hour: i32) -> widget_data::TextValue {
         self.names.text_in(key, &self.scripted, scope, hour)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seam {
+    pub last: i32,
+    pub first: i32,
+    pub handed: i32,
+}
+
+impl Seam {
+    pub fn missed(self) -> bool {
+        self.first > self.last.saturating_add(1)
+    }
+
+    pub fn same_hour(self) -> bool {
+        self.first == self.last
+    }
+
+    pub fn load_hour_taken_up(self) -> bool {
+        self.same_hour() && self.handed == self.last
+    }
+
+    pub fn unseen(self, what: &str) -> String {
+        use widget_data::date::format_day;
+        if self.missed() {
+            format!("{what} in the hours not recorded between {} and {}", format_day(self.last.saturating_add(1)), format_day(self.first.saturating_sub(1)))
+        } else if self.same_hour() {
+            format!("{what} in the hour of the load on {}, or while the game was paused there", format_day(self.first))
+        } else {
+            format!("{what} while the game was paused on {}", format_day(self.first))
+        }
     }
 }
 
@@ -148,8 +181,12 @@ pub trait Fold: Send {
         Err("this fold keeps no state it can hand over".to_owned())
     }
 
-    fn joined(&mut self, missed: bool) {
-        let _ = missed;
+    fn joined(&mut self, seam: Seam) {
+        let _ = seam;
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        false
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -336,6 +373,18 @@ impl<'a> In<'a> {
         self.src.status() == Status::Complete
     }
 
+    pub fn never_recorded(&self) -> bool {
+        self.src.status() == Status::NotRecorded
+    }
+
+    pub fn unrecorded(&self) -> bool {
+        match self.src.status() {
+            Status::NotRecorded => true,
+            Status::Unavailable { .. } => self.src.reason().is_some_and(|reason| reason.ends_with(replay_data::scope::NOT_IN_SESSION)),
+            Status::Complete | Status::Truncated { .. } => false,
+        }
+    }
+
     pub fn witnessed(&self, slot: u32) -> bool {
         match self.src.status() {
             Status::Complete => self.src.view().key(slot).is_some(),
@@ -348,8 +397,12 @@ impl<'a> In<'a> {
         !self.src.witnessed().is_empty()
     }
 
-    pub fn refusal(&self, table: TableId) -> String {
-        refusal_of(table, self.src.status(), self.src.reason())
+    pub fn refusal(&self) -> String {
+        refusal_of(self.src.status())
+    }
+
+    pub fn refused(&self, subject: &str) -> String {
+        refused_as(subject, self.src.status())
     }
 
     pub fn rows(&self) -> Vec<(u32, u128)> {
@@ -451,7 +504,7 @@ pub(crate) fn visit(rows: usize) {
 
 const UNKNOWN: u32 = u32::MAX;
 const NONE: u32 = u32::MAX;
-const UNKNOWN_REASONS: [&str; 3] = ["Countries was not complete at these hours", "CountryLinks was not complete at these hours", "Countries and CountryLinks were not complete at these hours"];
+const UNKNOWN_REASONS: [&str; 3] = ["Countries were not recorded in full at these hours", "Which country each tag belonged to was not recorded in full at these hours", "Countries and which country each tag belonged to were not recorded in full at these hours"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Held {
@@ -643,7 +696,7 @@ impl Holding {
         let tag = column(TableId::TagHolders, "tag");
         let name = column(TableId::TagNames, "tag");
         let mut changed = BTreeSet::new();
-        self.refused = (!holders.complete()).then(|| Self::refusal(&holders.refusal(TableId::TagHolders)));
+        self.refused = (!holders.complete()).then(|| Self::refusal(&holders.refusal()));
         if self.seeded && holders.quiet() {
             return changed;
         }
@@ -700,8 +753,9 @@ impl Holding {
         changed
     }
 
-    pub fn refusal(why: &str) -> String {
-        format!("Who holds each tag is not known at this hour: {why}")
+    pub fn refusal(refused: &str) -> String {
+        let state = refused.strip_prefix(THIS_WAS).map_or(refused, str::trim_start);
+        format!("{COUNTRIES_ARE} {state}")
     }
 
     pub fn keyed(&mut self, key: u128, alive: bool, changed: &mut BTreeSet<u32>) {
@@ -764,7 +818,7 @@ impl Holding {
 
     pub fn unresolved(&self) -> Option<String> {
         if let Some(&(reason, _)) = self.unknown.first() {
-            return Some(UNKNOWN_REASONS.get(reason as usize).copied().unwrap_or("No holder is known at these hours").to_owned());
+            return Some(UNKNOWN_REASONS.get(reason as usize).copied().unwrap_or(HOLDERS_UNKNOWN).to_owned());
         }
         self.unresolved.first().map(|&(number, _)| {
             let name = self.tags.binary_search_by_key(&number, |&(n, _)| n).map_or("a tag", |idx| &*self.tags[idx].1);
@@ -978,8 +1032,12 @@ impl<F: Fold> Fold for Lent<F> {
         self.fold.import(records)
     }
 
-    fn joined(&mut self, missed: bool) {
-        self.fold.joined(missed);
+    fn joined(&mut self, seam: Seam) {
+        self.fold.joined(seam);
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        self.fold.takes_up_load_hour()
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

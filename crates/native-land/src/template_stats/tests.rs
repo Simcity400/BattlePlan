@@ -137,4 +137,31 @@ fn the_newest_type_then_upgrades_then_own_newest_design_is_picked() {
     assert_eq!(pick(1, &[&foreign, &own_older, &own_newer], &[own_newer.variant], &canonical), Some(&own_older));
     let invalid = Candidate { valid: false, ..own_newer };
     assert_eq!(pick(1, &[&invalid, &own_older], &[], &canonical), Some(&own_older));
+    assert_eq!(
+        super::pick::best(1, &[&own_older, &invalid], &canonical),
+        Some(&invalid),
+        "the cost estimate's best design is ordered as the pick is, with neither module validation nor the template's exclusions"
+    );
+    assert_eq!(super::pick::best(1, &[], &canonical), None, "a type the owner has no best design of adds nothing to the estimate");
+}
+
+#[test]
+fn a_local_sub_unit_reads_a_figure_only_when_its_composition_country_alone_holds_that_clone() {
+    use super::clones::Holders;
+    use replay_data::rows::SubunitDesignRow;
+    const INFANTRY: u32 = 7;
+    const ARTILLERY: u32 = 8;
+    const ENGINEER: u32 = 9;
+    let (own, other) = (200, 201);
+    let holders = Holders::of([
+        (SubunitDesignRow::GLOBAL, INFANTRY),
+        (own, INFANTRY),
+        (own, ARTILLERY),
+        (other, ARTILLERY),
+        (other, ENGINEER),
+    ]);
+    assert!(holders.attributed(own, INFANTRY), "no other country holds a clone, so the template's pointer is its own country's");
+    assert!(!holders.attributed(own, ARTILLERY), "another country also holds a clone, and the recording cannot tell which one the template points at");
+    assert!(!holders.attributed(own, ENGINEER), "only another country holds a clone, so the template points at a clone that is not its own");
+    assert!(!holders.attributed(own, 10), "no country holds a clone");
 }

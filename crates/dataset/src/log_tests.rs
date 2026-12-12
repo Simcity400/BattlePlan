@@ -109,10 +109,13 @@ fn diary_writer() -> impl FnMut(&mut LogOut, i32) {
     let mut open: Vec<(i32, u64, u64, Vec<u64>, i64)> = Vec::new();
     let mut next = 0u64;
     move |out: &mut LogOut, hour: i32| {
+        if hour == 150 {
+            out.joined(crate::fold::Seam { last: 150, first: 150, handed: 149 });
+        }
         out.begin(hour);
         match hour {
             40..=47 => out.dark(gap("no session")),
-            95..=104 => out.dark(blind("the diary table was read in part")),
+            95..=104 | 148..=152 => out.dark(blind("the diary table was read in part")),
             _ => out.lit(),
         }
         if out.is_lit() {
@@ -169,7 +172,7 @@ fn merged(runs: &[Run]) -> Vec<Run> {
     let mut out: Vec<Run> = Vec::new();
     for run in runs {
         match out.last_mut() {
-            Some(held) if held.last + 1 == run.first && held.dark == run.dark => held.last = run.last,
+            Some(held) if held.last + 1 == run.first && held.dark == run.dark && !run.load => held.last = run.last,
             _ => out.push(run.clone()),
         }
     }
@@ -220,11 +223,14 @@ fn a_log_page_is_the_newest_window_of_every_occurrence_up_to_the_hour_with_amend
         Ask { offset: 2, limit: 4, filter: Some(Filter::new(2, [0, 1])) },
         Ask { offset: 1000, limit: 5, filter: None },
     ];
-    for hour in (0..=260).step_by(7).chain([99, 100, 104, 105, 199, 200, 260]) {
+    for hour in (0..=260).step_by(7).chain([99, 100, 104, 105, 149, 150, 152, 199, 200, 260]) {
         for ask in &asks {
             check(&mut memory, hour, ask.clone());
         }
     }
+    let loaded = page(&mut memory, 160, Ask { offset: 0, limit: 1000, filter: None }).unwrap();
+    let late: Vec<(i32, i32, widget_data::model::Darkness)> = loaded.gaps.iter().filter(|run| run.first >= 148).map(|run| (run.first, run.last, run.darkness())).collect();
+    assert_eq!(late, [(148, 149, widget_data::model::Darkness::Blind), (150, 152, widget_data::model::Darkness::Load)], "the dark run a save load starts is its own run and says the load");
 }
 
 #[test]
@@ -341,4 +347,15 @@ fn a_log_hour_refuses_a_seed_with_no_light_an_amendment_of_a_later_birth_and_a_m
     assert!(log::decode(3, &misplaced).is_err(), "a seed opens its hour");
     let mut builder = log::IndexBuilder::new(Span::new(0, 9).unwrap());
     assert!(builder.hour(0, &log::encoded(&[Entry::Sight])).is_err(), "a chunk's first hour holds a seed");
+}
+
+#[test]
+fn a_blind_run_from_a_save_load_stands_apart_and_a_gap_there_stays_a_gap() {
+    let mut runs: Vec<Run> = Vec::new();
+    for (first, last, dark) in [(10, 12, blind("read in part")), (13, 14, blind("read in part")), (15, 15, blind("read in part")), (16, 16, gap("no session")), (20, 21, gap("no session"))] {
+        log::dark_run(&mut runs, first, last, dark, &[13, 20]);
+    }
+    let said: Vec<(i32, i32, widget_data::model::Darkness)> = runs.iter().map(|run| (run.first, run.last, run.darkness())).collect();
+    let (b, l, g) = (widget_data::model::Darkness::Blind, widget_data::model::Darkness::Load, widget_data::model::Darkness::Gap);
+    assert_eq!(said, [(10, 12, b), (13, 15, l), (16, 16, g), (20, 21, g)], "a load starts its own run, which the blind hours after it join; hours not recorded at a load stay a recording gap");
 }

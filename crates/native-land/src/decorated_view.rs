@@ -10,13 +10,13 @@ use widget_models::table::{Icon, TableBuilder, TableModel, TipLine, Who};
 use crate::decorated::{CASUALTIES, DECORATED, LEVEL_NAME, PARENT, TEMPLATE};
 use crate::division_choices::{DIVISION_CHOICES_DESC, KILLED};
 
-const ABSENT: &str = "The dataset holds no value here for this division at this hour.";
-const MISSING: &str = "The dataset holds no decorated divisions";
+const ABSENT: &str = "Not recorded for this division at this hour";
+const MISSING: &str = "Decorated divisions were not recorded";
 const NO_AWARD_ART: &str = "Medal artwork was not recorded for this division";
 const UNNAMED_MEDAL: &str = "Unnamed medal";
 const AWARDED: &str = "Awarded";
-const NO_CHOICES: &str = "The divisions' service summaries, which hold their kills, were not read";
-const NOT_IN_CHOICES: &str = "The division's service summary, which holds its kills, has no row at this hour";
+const NO_CHOICES: &str = "Division kills were not read";
+const NOT_IN_CHOICES: &str = "This division's kills were not recorded at this hour";
 
 type Kills<'a> = Result<(&'a Table, usize), Reason>;
 
@@ -38,6 +38,8 @@ fn killed(kills: &Kills<'_>, key: &str) -> Value {
     }
 }
 
+pub const COUNTRY_UNNAMED: &str = "The recording names no country by this division's owner tag at this hour";
+
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(text)
 }
@@ -52,20 +54,20 @@ fn withheld(population: &Population) -> Option<String> {
     }
 }
 
-pub fn decorated(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn decorated(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let t = &state.table;
     let kills = kills(beside);
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let (parent, name, template_col, counter, country, flag, level_col) = (
-        at(PARENT.key)?,
-        at("name")?,
-        at(TEMPLATE.key)?,
-        at("counter")?,
-        at("country")?,
-        at("flag")?,
-        at(LEVEL_NAME.key)?,
+        at(PARENT.key).map_err(views::not_recorded)?,
+        at("name").map_err(views::not_recorded)?,
+        at(TEMPLATE.key).map_err(views::not_recorded)?,
+        at("counter").map_err(views::not_recorded)?,
+        at("country").map_err(views::not_recorded)?,
+        at("flag").map_err(views::not_recorded)?,
+        at(LEVEL_NAME.key).map_err(views::not_recorded)?,
     );
-    let medals_col = at("medals")?;
+    let medals_col = at("medals").map_err(views::not_recorded)?;
     let absent = reason(ABSENT);
     let text = |row: usize, column: usize| match t.cell(row, column) {
         Cell::Text(text) => text.clone(),
@@ -99,7 +101,7 @@ pub fn decorated(options: &Options, state: &State, population: &Population, besi
     let awards_id = b.icons("awards", "Awards").unsortable().id();
     let level_id = b.text("experience", "Experience").id();
     let killed_id = b.figure(KILLED.key, KILLED.label, Format::Integer).absent(absent.clone()).id();
-    let casualties_col = at(CASUALTIES.key)?;
+    let casualties_col = at(CASUALTIES.key).map_err(views::not_recorded)?;
     let casualties_spec = &t.columns()[casualties_col];
     let casualties_id = b.figure(&casualties_spec.key, &casualties_spec.label, Format::Integer).absent(absent.clone()).id();
     b.sort(medals_id, Direction::Descending);
@@ -107,6 +109,7 @@ pub fn decorated(options: &Options, state: &State, population: &Population, besi
         b.warn(&why);
     }
     let chosen = options.countries(COUNTRIES.name);
+    let countries = views::series::Labels::of(beside);
     for row in 0..t.len() {
         if !matches!(t.cell(row, parent), Cell::Empty) {
             continue;
@@ -127,7 +130,8 @@ pub fn decorated(options: &Options, state: &State, population: &Population, besi
         {
             division = division.note(tpl.as_str());
         }
-        let mut flagged = Who::new(tag);
+        let country_name = owner.as_deref().and_then(|owner| countries.tag_name(owner)).and_then(|name| Text::new(name.as_str()).ok());
+        let mut flagged = Who::new(country_name.map_or_else(|| TextValue::NotRecorded(reason(COUNTRY_UNNAMED)), TextValue::Known));
         if let Cell::Art(a) = t.cell(row, flag) {
             flagged = flagged.art(a.clone());
         }
@@ -158,11 +162,16 @@ pub fn decorated(options: &Options, state: &State, population: &Population, besi
             r.country(&owner);
         }
     }
-    b.empty("No Decorated Divisions", None);
-    b.build().map_err(|e| e.to_string())
+    let why = match chosen {
+        [] => Some("No division has earned a decoration".to_owned()),
+        tags => views::series::Labels::of(beside).names_of(tags).map(|names| format!("No division of {names} has earned a decoration")),
+    }
+    .filter(|_| withheld(population).is_none());
+    b.empty("No Decorated Divisions", why.as_deref());
+    b.build().map_err(views::not_built)
 }
 
-fn program(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn program(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     decorated(options, state, population, beside, hour)
 }
 
@@ -173,7 +182,7 @@ pub static TABLE: View = View {
     group: "Army",
     label: "Table",
     family: Family::Table,
-    reads: &[Read { dataset: &DECORATED, params: &[] }, Read { dataset: &DIVISION_CHOICES_DESC, params: &[] }],
+    reads: &[Read { dataset: &DECORATED, params: &[] }, Read { dataset: &DIVISION_CHOICES_DESC, params: &[] }, views::series::HOLDERS],
     options: &[COUNTRIES],
     choose: None,
     program: Program::Stamped(views::Stamped::Table(program)),

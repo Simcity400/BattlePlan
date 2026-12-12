@@ -23,7 +23,7 @@ use crate::update::{Found, Offer, UpdateEffect, UpdateEvent};
 use super::pages::{catalogue, view};
 use super::session::recording;
 
-pub const GRID: crate::layout::GridMetrics = crate::layout::GridMetrics { row: 26.0, gap: 6.0 };
+pub const GRID: crate::layout::GridMetrics = crate::layout::GridMetrics { row: 26.0, gap: 6.0, least: 300.0 };
 
 pub fn start() -> App {
     let mut settings = Settings::default();
@@ -112,10 +112,10 @@ fn the_change_count_moves_with_every_applied_or_refused_event_and_not_with_a_tic
     assert!(shown > playing, "going to another page is a change");
     assert_eq!(app.step(AppEvent::Go(Location::Analytics)), Outcome::Ignored(Ignored::Unchanged));
     assert_eq!(app.changes(), shown, "an ignored event changes nothing");
-    app.step(AppEvent::Width(700));
-    let narrow = app.changes();
-    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Edit)), Outcome::refuse(crate::layout::WIDEN_TO_EDIT));
-    assert!(app.changes() > narrow, "a refusal raises its notice, a change");
+    assert!(app.step(AppEvent::Pages(PagesEvent::Edit)).applied());
+    let before = app.changes();
+    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Move(crate::layout::PlacementId(999), crate::layout::Share::ZERO, 0))), Outcome::refuse(crate::pages::NO_WIDGET));
+    assert!(app.changes() > before, "a refusal raises its notice, a change");
 }
 
 #[test]
@@ -172,6 +172,35 @@ fn a_rewritten_recording_reopens_at_its_newest_revision_with_the_same_history_ho
 }
 
 #[test]
+fn analytics_updated_keeps_playhead_and_clears_transient_move_without_reopen() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(130)));
+    app.step(AppEvent::Playback(PlaybackEvent::Speed(crate::playback::Speed::DEFAULT)));
+    app.step(AppEvent::Playback(PlaybackEvent::Play));
+    app.step(AppEvent::Tick(0.5));
+    let before = app.sample().unwrap();
+    let held = app.campaigns().shown().map(|(recording, _)| recording.clone()).unwrap();
+
+    let moved_effects = app.step(AppEvent::Campaign(role, CampaignEvent::Moved(vec![held.path.clone()]))).effects();
+    assert!(matches!(&moved_effects[..], [AppEffect::Campaign(_, CampaignEffect::Check { .. })]));
+    assert_eq!(app.campaigns().slot(role).map(|slot| slot.kind()), Some("moving"));
+
+    let mut refreshed = held.clone();
+    refreshed.revision = "refreshed-revision".into();
+    assert_eq!(
+        app.step(AppEvent::Campaign(role, CampaignEvent::AnalyticsUpdated { from_revision: "wrong".into(), recording: refreshed.clone() })),
+        Outcome::Ignored(Ignored::Stale)
+    );
+    let effects = app.step(AppEvent::Campaign(role, CampaignEvent::AnalyticsUpdated { from_revision: held.revision, recording: refreshed })).effects();
+    assert!(!effects.iter().any(|effect| matches!(effect, AppEffect::Campaign(_, CampaignEffect::Release { .. } | CampaignEffect::Open { .. }))));
+    let after = app.sample().unwrap();
+    assert_eq!((after.branch, after.position, after.playing), (before.branch, before.position, true));
+    assert_eq!(app.campaigns().shown().map(|(recording, branch)| (recording.revision.as_str(), branch.id)), Some(("refreshed-revision", 1)));
+    assert_eq!(app.campaigns().slot(role).map(|slot| slot.kind()), Some("open"));
+}
+
+#[test]
 fn a_reopening_that_cannot_show_the_same_history_ends_in_the_named_failure_and_releases_the_reader() {
     for newest in [None, Some(0), Some(1)] {
         let mut app = start();
@@ -179,7 +208,7 @@ fn a_reopening_that_cannot_show_the_same_history_ends_in_the_named_failure_and_r
         app.step(AppEvent::Playback(PlaybackEvent::Seek(130)));
         let (held, token) = followed(&mut app, role);
         let reply = match newest {
-            None => CampaignEvent::NotOpened { token, why: "The recording isn’t there any more.".into() },
+            None => CampaignEvent::NotOpened { token, why: "The recording isn’t there any more.".into(), gone: true },
             Some(kept) => {
                 let mut newest = held.clone();
                 newest.revision = "the newest revision".into();
@@ -382,26 +411,32 @@ fn a_save_that_fails_while_leaving_is_asked_about_again_and_stay_keeps_the_app_o
 }
 
 #[test]
-fn a_narrow_window_refuses_editing_by_name_and_draws_the_stacked_arrangement() {
+fn a_narrow_window_draws_a_derived_arrangement_and_edit_layout_edits_the_saved_one_as_saved() {
+    use crate::layout::Share;
     let mut app = start();
-    app.step(AppEvent::Width(700));
-    assert_eq!(app.arrangement().columns, 6);
-    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Edit)), Outcome::refuse(crate::layout::WIDEN_TO_EDIT));
-    assert!(app.narrow());
+    app.step(AppEvent::Width(500));
+    assert!(app.arrangement().derived, "a window too narrow for the layout shows one derived for its width");
+    assert!(app.arrangement().widgets.iter().all(|w| w.cell.w == Share::WHOLE), "two halves of a 500-point page are under the least width, so they stack");
+    let derived = app.arrangement();
+    assert!(app.step(AppEvent::Pages(PagesEvent::Edit)).applied(), "Edit Layout opens there as on a wide window");
+    let edited = app.arrangement();
+    assert!(!edited.derived, "while editing, the window draws the saved layout");
+    assert!(edited.widgets.iter().all(|w| app.pages().placement(w.id).is_some_and(|p| p.cell == w.cell)), "at the cells it is saved with");
+    let id = app.pages().placements()[0].id;
+    assert!(app.step(AppEvent::Pages(PagesEvent::Move(id, Share::new(1, 2), 0))).applied(), "a widget moves on a narrow window");
     let before = app.pages().placements().len();
-    assert!(app.step(AppEvent::Pages(PagesEvent::Picker)).applied(), "Add Widget opens the catalogue from a narrow, stacked page");
+    assert!(app.step(AppEvent::Pages(PagesEvent::Picker)).applied());
     let view = app.pages().catalogue().views[0].view.clone();
     assert!(app.step(AppEvent::Pages(PagesEvent::Add(view))).applied());
     app.step(AppEvent::Pages(PagesEvent::Back));
     assert!(app.step(AppEvent::Pages(PagesEvent::Done)).applied());
     assert_eq!(app.pages().placements().len(), before + 1, "and what it adds is kept");
+    assert_eq!(app.pages().placement(id).map(|p| p.cell.x), Some(Share::new(1, 2)));
+    assert!(app.arrangement().derived, "done, the narrow window derives its arrangement again");
+    assert_eq!(app.arrangement().widgets.len(), derived.widgets.len() + 1);
     app.step(AppEvent::Width(1400));
-    assert!(!app.narrow());
-    assert!(app.step(AppEvent::Pages(PagesEvent::Edit)).applied());
-    app.step(AppEvent::Width(500));
-    let id = app.pages().placements()[0].id;
-    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Move(id, 3, 0))), Outcome::refuse(crate::layout::WIDEN_TO_EDIT));
-    assert!(app.step(AppEvent::Pages(PagesEvent::Done)).applied(), "a narrowed window can still finish the edit");
+    assert!(!app.arrangement().derived);
+    assert_eq!(app.arrangement().widgets.iter().map(|w| w.cell).collect::<Vec<_>>(), app.pages().placements().iter().map(|p| p.cell).collect::<Vec<_>>(), "widened, it draws the saved layout");
 }
 
 #[test]
@@ -691,8 +726,8 @@ fn a_refusal_is_shown_by_the_app_until_dismissed_or_the_next_step_in_its_area_an
     assert!(app.step(AppEvent::ExportOf(Target::Map)).applied());
     let shown = app.notices().about(&playback).expect("the refusal waits in the notices");
     assert_eq!((shown.text.as_str(), shown.dismissal), (crate::playback::OUTSIDE_BRANCH, Dismissal::ByUserOrNext));
-    app.step(AppEvent::Width(700));
-    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Edit)), Outcome::refuse(crate::layout::WIDEN_TO_EDIT));
+    assert!(app.step(AppEvent::Pages(PagesEvent::Edit)).applied());
+    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Move(crate::layout::PlacementId(999), crate::layout::Share::ZERO, 0))), Outcome::refuse(crate::pages::NO_WIDGET));
     app.step(AppEvent::Playback(PlaybackEvent::Seek(-5)));
     let areas: Vec<_> = app.notices().shown().iter().map(|notice| notice.about.clone()).collect();
     assert_eq!(areas, [About::Refusal("pages".into()), playback.clone()], "one notice per area, the newest last");
@@ -749,6 +784,46 @@ fn shortcuts_change_settings_and_never_fire_while_typing() {
     let typed = app.step(AppEvent::Input(ctrl_b)).effects();
     assert!(typed.iter().all(|effect| matches!(effect, AppEffect::Input(_))), "{typed:?}");
     assert!(!app.settings().value().sidebar.shown);
+}
+
+#[test]
+fn interface_scale_keys_step_through_what_the_window_fits_and_the_window_holds_a_larger_choice() {
+    let mut app = start();
+    let ctrl = Mods { ctrl: true, ..Mods::default() };
+    let press = |app: &mut App, code: u32, key: Key| {
+        app.step(AppEvent::Input(InputEvent::KeyDown { code, key, mods: ctrl, repeat: false }));
+        app.step(AppEvent::Input(InputEvent::KeyUp { code }));
+        (app.settings().value().map.interface_scale, app.interface_scale())
+    };
+    let choose = |app: &mut App, scale: u16| {
+        let mut chosen = app.settings().value().clone();
+        chosen.map.interface_scale = scale;
+        app.step(AppEvent::Settings(chosen));
+    };
+    app.step(AppEvent::Room([1280, 800]));
+    assert_eq!(press(&mut app, 13, Key::Char('+')), (110, 110));
+    assert_eq!(press(&mut app, 13, Key::Char('+')), (125, 125));
+    assert_eq!(press(&mut app, 13, Key::NumPlus), (125, 125), "150% would leave 853 × 533 points, below the smallest layout, so it is not offered");
+    assert_eq!(press(&mut app, 12, Key::Char('-')), (110, 110));
+    assert_eq!(press(&mut app, 11, Key::Char('0')), (100, 100));
+    assert_eq!(press(&mut app, 12, Key::Char('-')), (90, 90));
+    for _ in 0..4 {
+        press(&mut app, 12, Key::Char('-'));
+    }
+    assert_eq!(press(&mut app, 12, Key::NumMinus), (50, 50), "every step below 100% fits, down to the range's floor");
+    assert_eq!(press(&mut app, 11, Key::Char('0')), (100, 100));
+    choose(&mut app, 115);
+    assert_eq!(app.interface_scale(), 115, "a saved percent between steps applies as it is");
+    assert_eq!(press(&mut app, 13, Key::Char('+')), (125, 125), "and the keys go on from it to the next step");
+    choose(&mut app, 115);
+    assert_eq!(press(&mut app, 12, Key::Char('-')), (110, 110));
+    choose(&mut app, 300);
+    assert_eq!(app.interface_scale(), 125, "a choice larger than the window fits is held at the largest step that fits");
+    app.step(AppEvent::Room([1920, 1080]));
+    assert_eq!(app.interface_scale(), 175, "a larger window holds it less");
+    app.step(AppEvent::Room([3840, 2160]));
+    assert_eq!(app.interface_scale(), 300, "and it returns when the window can hold it");
+    assert_eq!(press(&mut app, 12, Key::NumMinus), (250, 250));
 }
 
 #[test]
@@ -1688,17 +1763,17 @@ fn picking_from_a_pending_list_validates_the_paused_hours_holder() {
 
 #[test]
 fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_widget_clears_them() {
-    use crate::layout::{Cell, OptionEntry, OptionKind, OptionValue, PagesDocument, Size, TimeKind, ViewEntry, ViewRef};
+    use crate::layout::{Cell, OptionEntry, OptionKind, OptionValue, PagesDocument, Share, Size, TimeKind, ViewEntry, ViewRef};
     use std::collections::BTreeMap;
     let score = |name: &str| ViewRef { kind: "score".into(), view: name.into() };
     let choice = |name: &str, choices: &[&str]| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Choice { choices: choices.iter().map(|c| (*c).to_owned()).collect(), default: choices[0].into() }, single_country: false, when: None };
     let toggle = |name: &str| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Toggle { default: false }, single_country: false, when: None };
     let number = |name: &str| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Number { min: -1_000, max: 1_000 }, single_country: false, when: None };
-    let entry = |name: &str, options: Vec<OptionEntry>| ViewEntry { totals: None, view: score(name), title: "Score".into(), category: "Army".into(), min: Size { w: 2, h: 2 }, size: Size { w: 4, h: 4 }, options, times: vec![TimeKind::Follow], map: false };
+    let entry = |name: &str, options: Vec<OptionEntry>| ViewEntry { totals: None, view: score(name), title: "Score".into(), category: "Army".into(), least_rows: 2, size: Size { w: Share::new(4, 12), h: 4 }, options, times: vec![TimeKind::Follow], map: false };
     let mut catalogue = catalogue();
     catalogue.views.push(entry("race", vec![toggle("split"), choice("mode", &["free", "total"])]));
     catalogue.views.push(entry("lines", vec![toggle("log"), choice("mode", &["free", "built"]), number("to")]));
-    catalogue.pages[0].views.push((score("race"), Cell { x: 0, y: 8, w: 4, h: 4 }));
+    catalogue.pages[0].views.push((score("race"), Cell { x: Share::ZERO, y: 8, w: Share::new(1, 3), h: 4 }));
     let mut settings = Settings::default();
     settings.folders.recordings = Some(PathBuf::from("/recordings"));
     let (mut app, _) = App::new(Start { catalogue: catalogue.clone(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), paths: PathSyntax::Unix, grid: GRID });
@@ -1752,16 +1827,16 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
 
 #[test]
 fn an_option_shown_by_another_leaves_the_menu_while_its_rule_fails_and_keeps_its_value_through_save_reset_and_undo() {
-    use crate::layout::{Catalogue, Cell, Is, OptionEntry, OptionKind, OptionValue, PagesDocument, Size, TimeKind, ViewEntry, ViewRef, When, COUNTRY_OPTION};
+    use crate::layout::{Catalogue, Cell, Is, OptionEntry, OptionKind, OptionValue, PagesDocument, Share, Size, TimeKind, ViewEntry, ViewRef, When, COUNTRY_OPTION};
     let losses = ViewRef { kind: "losses".into(), view: "race".into() };
     let kind = OptionEntry { name: "kind".into(), label: "Count".into(), kind: OptionKind::Choice { choices: vec!["ships".into(), "convoys".into(), "both".into()], default: "both".into() }, single_country: false, when: None };
     let split = OptionEntry { name: "split".into(), label: "Split Bars By Kind".into(), kind: OptionKind::Toggle { default: false }, single_country: false, when: Some(When { option: "kind".into(), is: Is::Choices(vec!["both".into()]) }) };
     let names = OptionEntry { name: "names".into(), label: "Names in bars".into(), kind: OptionKind::Toggle { default: true }, single_country: false, when: Some(When { option: "split".into(), is: Is::Toggle(true) }) };
     let country = OptionEntry { name: COUNTRY_OPTION.into(), label: "Country".into(), kind: OptionKind::Country, single_country: true, when: Some(When { option: "kind".into(), is: Is::Choices(vec!["ships".into(), "convoys".into()]) }) };
-    let entry = ViewEntry { totals: None, view: losses.clone(), title: "Naval Losses".into(), category: "Navy".into(), min: Size { w: 2, h: 2 }, size: Size { w: 4, h: 4 }, options: vec![kind, split, names, country], times: vec![TimeKind::Follow], map: false };
+    let entry = ViewEntry { totals: None, view: losses.clone(), title: "Naval Losses".into(), category: "Navy".into(), least_rows: 2, size: Size { w: Share::new(4, 12), h: 4 }, options: vec![kind, split, names, country], times: vec![TimeKind::Follow], map: false };
     let mut catalogue = catalogue();
     catalogue.views.push(entry.clone());
-    catalogue.pages[0].views.push((losses.clone(), Cell { x: 0, y: 8, w: 4, h: 4 }));
+    catalogue.pages[0].views.push((losses.clone(), Cell { x: Share::ZERO, y: 8, w: Share::new(1, 3), h: 4 }));
     let mut settings = Settings::default();
     settings.folders.recordings = Some(PathBuf::from("/recordings"));
     let (mut app, _) = App::new(Start { catalogue: catalogue.clone(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), paths: PathSyntax::Unix, grid: GRID });
@@ -1913,7 +1988,7 @@ fn a_last_campaign_that_cannot_be_opened_is_named_and_its_place_is_kept() {
     let last = Last { path: gone.clone(), recording: crate::session::RecordingId("gone".into()), location: Location::Map };
     let (mut app, effects) = start_with(CampaignNotes { last: Some(last.clone()), ..CampaignNotes::default() });
     let (role, token) = opening(&effects);
-    app.step(AppEvent::Campaign(role, CampaignEvent::NotOpened { token, why: format!("The recording {} isn’t there any more.", gone.display()) }));
+    app.step(AppEvent::Campaign(role, CampaignEvent::NotOpened { token, why: format!("The recording {} isn’t there any more.", gone.display()), gone: true }));
     assert!(matches!(app.campaigns().slot(role).map(crate::session::Slot::state), Some(Campaign::Failed { why, .. }) if why.contains("gone.battleplan")), "the failure names the file");
     let left = app.step(AppEvent::Leave(Leave::Close)).effects();
     assert_eq!(notes_written(&left).map_or_else(|| app.notes().value().last.clone(), |notes| notes.last), Some(last), "the saved place is kept for when the file comes back");

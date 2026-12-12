@@ -46,8 +46,14 @@ use engine_executable::executable_tables::{self, Tables};
 
 type Loaded<T> = OnceLock<Result<T, String>>;
 
-fn loaded<T>(held: &Loaded<T>, load: impl FnOnce() -> Result<T, String>) -> Result<&T, String> {
-    held.get_or_init(load).as_ref().map_err(Clone::clone)
+fn loaded<'a, T>(from: &dyn Holder, held: &'a Loaded<T>, load: impl FnOnce() -> Result<T, String>) -> Result<&'a T, String> {
+    held.get_or_init(|| {
+        let result = load();
+        from.release_if_unheld();
+        result
+    })
+    .as_ref()
+    .map_err(Clone::clone)
 }
 
 fn text_of(bytes: &[u8], what: &str) -> Result<String, String> {
@@ -283,7 +289,7 @@ pub struct Decoded {
     technologies: Loaded<Technologies>,
     defines: Loaded<Defines>,
     leaders: Loaded<Leaders<String>>,
-    decisions: Loaded<Decisions>,
+    decisions: Loaded<Arc<Decisions>>,
     focuses: Loaded<StaticFocuses>,
     continuous_focuses: Loaded<StaticFocuses>,
     sprites: Loaded<SpriteSet>,
@@ -317,6 +323,43 @@ pub struct Decoded {
 }
 
 impl Decoded {
+    fn any_loaded(&self) -> bool {
+        self.technologies.get().is_some()
+            || self.defines.get().is_some()
+            || self.leaders.get().is_some()
+            || self.decisions.get().is_some()
+            || self.focuses.get().is_some()
+            || self.continuous_focuses.get().is_some()
+            || self.sprites.get().is_some()
+            || self.equipment.get().is_some()
+            || self.sub_units.get().is_some()
+            || self.sub_unit_needs.get().is_some()
+            || self.naval_orders.get().is_some()
+            || self.special_projects.get().is_some()
+            || self.faction_upgrades.get().is_some()
+            || self.faction_templates.get().is_some()
+            || self.doctrines.get().is_some()
+            || self.factory_buildings.get().is_some()
+            || self.operations.get().is_some()
+            || self.agency_upgrades.get().is_some()
+            || self.regions.get().is_some()
+            || self.provinces.get().is_some()
+            || self.terrain.get().is_some()
+            || self.states.get().is_some()
+            || self.buildings.get().is_some()
+            || self.ideologies.get().is_some()
+            || self.occupation_laws.get().is_some()
+            || self.power_balances.get().is_some()
+            || self.air_orders.get().is_some()
+            || self.guis.get().is_some()
+            || self.medals.get().is_some()
+            || self.war_names.get().is_some()
+            || self.division_names.get().is_some()
+            || self.province_regions.get().is_some()
+            || self.province_states.get().is_some()
+            || self.province_terrains.get().is_some()
+    }
+
     pub(crate) fn shed_heavy(&mut self) {
         self.guis = OnceLock::new();
         self.division_names = OnceLock::new();
@@ -328,7 +371,7 @@ impl Decoded {
     }
 
     pub fn agency_upgrades(&self, from: &dyn Holder) -> Result<Vec<dataset::definitions::AgencyUpgradeBranch>, String> {
-        loaded(&self.agency_upgrades, || {
+        loaded(from, &self.agency_upgrades, || {
             let layers = from.layers()?;
             let read = scripted(from, || content_reader_military::intelligence::read_agency_upgrades(&layers))?
                 .map_err(|error| format!("The recording's agency upgrade definitions are unreadable: {error}"))?;
@@ -356,7 +399,7 @@ impl Decoded {
     }
 
     pub fn factory_buildings(&self, from: &dyn Holder) -> Result<Vec<dataset::definitions::FactoryBuilding>, String> {
-        loaded(&self.factory_buildings, || {
+        loaded(from, &self.factory_buildings, || {
             let buildings = self.buildings(from)?;
             Ok(buildings
                 .declaration_order
@@ -386,7 +429,7 @@ impl Decoded {
     }
 
     pub fn doctrines(&self, from: &dyn Holder) -> Result<&Doctrines, String> {
-        loaded(&self.doctrines, || {
+        loaded(from, &self.doctrines, || {
             let layers = from.layers()?;
             scripted(from, || content_reader_military::doctrines::read(&layers))?.map_err(|error| format!("The recording's doctrine definitions are unreadable: {error}"))
         })
@@ -435,7 +478,7 @@ impl Decoded {
     }
 
     pub fn technologies(&self, from: &dyn Holder) -> Result<&Technologies, String> {
-        loaded(&self.technologies, || {
+        loaded(from, &self.technologies, || {
             let layers = from.layers()?;
             scripted(from, || Technologies::read(&layers))?
         })
@@ -465,7 +508,7 @@ impl Decoded {
     }
 
     pub fn defines(&self, from: &dyn Holder) -> Result<&Defines, String> {
-        loaded(&self.defines, || {
+        loaded(from, &self.defines, || {
             let layers = from.layers()?;
             let result = scoped(from, || content_reader_defines::defines::for_layers(&layers)).map_err(|error| format!("The recording's defines are unreadable: {error}"));
             from.release_if_unheld();
@@ -474,7 +517,7 @@ impl Decoded {
     }
 
     pub fn leaders(&self, from: &dyn Holder) -> Result<&Leaders<String>, String> {
-        loaded(&self.leaders, || {
+        loaded(from, &self.leaders, || {
             let layers = from.layers()?;
             let terrain = self.terrains(from).ok();
             let terrain = |name: &str| terrain?.categories.iter().find(|category| category.name.eq_ignore_ascii_case(name.as_bytes())).and_then(|category| String::from_utf8(category.name.clone()).ok());
@@ -490,14 +533,14 @@ impl Decoded {
         })
     }
 
-    pub fn decisions(&self, from: &dyn Holder) -> Result<&Decisions, String> {
-        loaded(&self.decisions, || {
+    pub fn decisions(&self, from: &dyn Holder) -> Result<&Arc<Decisions>, String> {
+        loaded(from, &self.decisions, || {
             let layers = from.layers()?;
             let _heavy = heavy_parse_lock();
             let result = scripted(from, || content_reader_politics::decisions::read(&layers))?
                 .map(|mut db| {
                     db.strip_scripts();
-                    db
+                    Arc::new(db)
                 })
                 .map_err(|error| format!("The recording's decisions are unreadable: {error}"));
             from.release_if_unheld();
@@ -507,7 +550,7 @@ impl Decoded {
 
     pub fn focuses_in(&self, from: &dyn Holder, continuous: bool) -> Result<&StaticFocuses, String> {
         if continuous {
-            loaded(&self.continuous_focuses, || {
+            loaded(from, &self.continuous_focuses, || {
                 let layers = from.layers()?;
                 let _heavy = heavy_parse_lock();
                 let result = scripted(from, || content_reader_focus::focus::read_static(&layers, FocusDatabase::Continuous))?
@@ -516,7 +559,7 @@ impl Decoded {
                 result
             })
         } else {
-            loaded(&self.focuses, || {
+            loaded(from, &self.focuses, || {
                 let layers = from.layers()?;
                 let _heavy = heavy_parse_lock();
                 let result = scripted(from, || content_reader_focus::focus::read_static(&layers, FocusDatabase::National))?
@@ -528,7 +571,7 @@ impl Decoded {
     }
 
     pub fn sprites(&self, from: &dyn Holder) -> Result<&SpriteSet, String> {
-        loaded(&self.sprites, || {
+        loaded(from, &self.sprites, || {
             let layers = from.layers()?;
             let _heavy = heavy_parse_lock();
             let result = scoped(from, || content_reader_gfx::gfx::read(&layers)).map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"));
@@ -538,7 +581,7 @@ impl Decoded {
     }
 
     pub fn equipment(&self, from: &dyn Holder) -> Result<&Arc<Equipment>, String> {
-        loaded(&self.equipment, || {
+        loaded(from, &self.equipment, || {
             let layers = from.layers()?;
             let _heavy = heavy_parse_lock();
             let db = scripted(from, || Equipment::shared_complete(&layers))?.map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))?;
@@ -551,7 +594,7 @@ impl Decoded {
     }
 
     pub fn sub_units(&self, from: &dyn Holder) -> Result<&SubUnits, String> {
-        loaded(&self.sub_units, || {
+        loaded(from, &self.sub_units, || {
             let layers = from.layers()?;
             let result = scripted(from, || content_reader_key_names::unit_leader::sub_units(&layers))?.map_err(|error| format!("The recording's sub-unit definitions are unreadable: {error}"));
             from.release_if_unheld();
@@ -560,7 +603,7 @@ impl Decoded {
     }
 
     fn sub_unit_needs(&self, from: &dyn Holder) -> Result<&SubUnitNeeds, String> {
-        loaded(&self.sub_unit_needs, || {
+        loaded(from, &self.sub_unit_needs, || {
             let layers = from.layers()?;
             let equipment = self.equipment(from)?;
             let result = scripted(from, || SubUnitNeeds::read(&layers, equipment))?.map_err(|error| format!("The recording's sub-unit equipment needs are unreadable: {error}"));
@@ -570,7 +613,7 @@ impl Decoded {
     }
 
     fn naval_orders(&self, from: &dyn Holder) -> Result<&BTreeMap<String, u32>, String> {
-        loaded(&self.naval_orders, || {
+        loaded(from, &self.naval_orders, || {
             let units = self.sub_units(from)?;
             if let Some(gap) = units.gap() {
                 return Err(format!("The recording's sub-unit content order is uncertain: {gap}"));
@@ -594,7 +637,7 @@ impl Decoded {
     }
 
     fn special_projects(&self, from: &dyn Holder) -> Result<&SpecialProjects, String> {
-        loaded(&self.special_projects, || {
+        loaded(from, &self.special_projects, || {
             let layers = from.layers()?;
             let result = scripted(from, || SpecialProjects::read(&layers))?.map_err(|error| format!("The recording's special project definitions are unreadable: {error}"));
             from.release_if_unheld();
@@ -603,7 +646,7 @@ impl Decoded {
     }
 
     pub fn faction_upgrades(&self, from: &dyn Holder) -> Result<&Arc<FactionUpgrades>, String> {
-        loaded(&self.faction_upgrades, || {
+        loaded(from, &self.faction_upgrades, || {
             let layers = from.layers()?;
             let result = scripted(from, || content_reader_politics::faction_upgrades::cached(&layers))?.map_err(|error| format!("The recording's faction upgrade definitions are unreadable: {error}"));
             from.release_if_unheld();
@@ -629,7 +672,7 @@ impl Decoded {
     }
 
     pub fn faction_template(&self, from: &dyn Holder, template: &str, token_of: &mut TokenOf<'_>) -> Result<Option<String>, String> {
-        let templates = loaded(&self.faction_templates, || {
+        let templates = loaded(from, &self.faction_templates, || {
             let layers = from.layers()?;
             scripted(from, || layers.faction_templates())?
         })?;
@@ -678,7 +721,7 @@ impl Decoded {
     pub fn decision(&self, from: &dyn Holder, token: &str) -> Result<Option<Decision>, String> {
         let decisions = self.decisions(from)?;
         match decisions.decision(token.as_bytes())? {
-            Some(decision) => Ok(Some(Decision { category: text_of(&decision.category, "The decision's category")? })),
+            Some(decision) => Ok(Some(Decision { category: text_of(&decision.category, "The decision's category")?, state_in_title: decision.has_state_targets || !decision.highlight_conditions.is_empty() })),
             None => Ok(None),
         }
     }
@@ -691,6 +734,10 @@ impl Decoded {
         let defines = self.defines(from)?;
         let _ = defines.number(section, name).map_err(|error| error.to_string())?;
         defines.int32(section, name).map_err(|error| error.to_string())
+    }
+
+    pub fn define_text(&self, from: &dyn Holder, section: &str, name: &str) -> Result<String, String> {
+        self.defines(from)?.text(section, name).map_err(|error| error.to_string())
     }
 
     pub fn define_numbers(&self, from: &dyn Holder, section: &str, name: &str) -> Result<Vec<f64>, String> {
@@ -1034,7 +1081,7 @@ impl NamingRows for LookChain<'_> {
 
 impl Decoded {
     fn read<'d, T>(&self, from: &dyn Holder, held: &'d Loaded<T>, what: &str, read: impl FnOnce(&content_reader_layers::ResolvedLayers) -> std::io::Result<T>) -> Result<&'d T, String> {
-        loaded(held, || {
+        loaded(from, held, || {
             let layers = from.layers()?;
             let result = scripted(from, || read(&layers))?.map_err(|error| format!("The recording's {what} are unreadable: {error}"));
             from.release_if_unheld();
@@ -1044,7 +1091,9 @@ impl Decoded {
 
     fn goals(&self, from: &dyn Holder) -> Result<Arc<Goals>, String> {
         let layers = from.layers()?;
-        scripted(from, || content_reader_politics::faction_goals::cached(&layers))?
+        let result = scripted(from, || content_reader_politics::faction_goals::cached(&layers))?;
+        from.release_if_unheld();
+        result
     }
 
     fn regions(&self, from: &dyn Holder) -> Result<&StrategicRegions, String> {
@@ -1346,7 +1395,7 @@ impl Decoded {
 
     pub fn air_archetype_order(&self, from: &dyn Holder, archetype: &str) -> Result<Option<u32>, String> {
         use content_reader_key_names::unit_leader::AirWings as _;
-        let orders = loaded(&self.air_orders, || {
+        let orders = loaded(from, &self.air_orders, || {
             let units = self.sub_units(from)?;
             if let Some(gap) = units.gap() {
                 return Err(format!("The recording's sub-unit content order is uncertain: {gap}"));
@@ -1482,6 +1531,12 @@ impl Decoded {
         Ok(Some(Event { title_key, description_key, picture, option_keys, hidden: found.hidden }))
     }
 
+    pub fn event_hidden(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
+        let events = from.events()?;
+        let found = scripted(from, || events.get(token.as_bytes()))??;
+        Ok(found.refused.is_none() && found.hidden)
+    }
+
     pub fn medal(&self, from: &dyn Holder, ordinal: i32, token: &str) -> Result<Option<Medal>, String> {
         let medals = self.medals(from)?;
         if let Some(why) = medals.refusals.first() {
@@ -1512,7 +1567,7 @@ impl Decoded {
     }
 
     pub fn war_goal_name_prefix(&self, from: &dyn Holder, goal_type: &str) -> Result<String, String> {
-        let names = loaded(&self.war_names, || {
+        let names = loaded(from, &self.war_names, || {
             let layers = from.layers()?;
             scripted(from, || content_reader_wargoals::wargoals::read_names(&layers))?.map_err(|error| error.to_string())
         })?;
@@ -1520,7 +1575,7 @@ impl Decoded {
     }
 
     pub fn division_name_group(&self, from: &dyn Holder, group: &[u8], order: i32, ordered: bool) -> Result<String, String> {
-        let names = loaded(&self.division_names, || {
+        let names = loaded(from, &self.division_names, || {
             let layers = from.layers()?;
             scripted(from, || content_reader_division_names::division_names::read_directories::<String>(&layers, &content_reader_division_names::division_names::DIRECTORIES))?
                 .map(|(database, _)| database)
@@ -1531,7 +1586,7 @@ impl Decoded {
     }
 
     pub fn province_strategic_region(&self, from: &dyn Holder, province: u32) -> Result<Option<u32>, String> {
-        let by_province = loaded(&self.province_regions, || {
+        let by_province = loaded(from, &self.province_regions, || {
             let mut by_province = BTreeMap::new();
             for (&id, region) in &self.regions(from)?.regions {
                 for province in region.native_provinces(|_| true) {
@@ -1546,7 +1601,7 @@ impl Decoded {
     }
 
     pub fn province_state(&self, from: &dyn Holder, province: u32) -> Result<Option<u32>, String> {
-        let by_province = loaded(&self.province_states, || {
+        let by_province = loaded(from, &self.province_states, || {
             let mut by_province = BTreeMap::new();
             for (&id, state) in self.states(from)?.definitions() {
                 let mut seen = std::collections::BTreeSet::new();
@@ -1565,7 +1620,7 @@ impl Decoded {
     }
 
     pub fn province_terrain(&self, from: &dyn Holder, province: u32) -> Result<Option<String>, String> {
-        let by_province = loaded(&self.province_terrains, || {
+        let by_province = loaded(from, &self.province_terrains, || {
             let layers = from.layers()?;
             scripted(from, || {
                 let (definitions, map) = content_reader_key_names::terrain::read(&layers)?;
@@ -1697,7 +1752,7 @@ fn refused<T>() -> Result<T, String> {
 mod source {
     use dataset::definitions::*;
 
-    use super::{Recorded, refused};
+    use super::{Decoded, PoisonError, Recorded, refused};
 
     impl DefinitionSource for Recorded {
         fn recorded_stack(&self) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
@@ -1778,6 +1833,10 @@ mod source {
 
         fn define_i32(&self, section: &str, name: &str) -> Result<i32, String> {
             self.decoded().define_i32(&*self.content, section, name)
+        }
+
+        fn define_text(&self, section: &str, name: &str) -> Result<String, String> {
+            self.decoded().define_text(&*self.content, section, name)
         }
 
         fn leader_skill_cost(&self, skill: i32, category: i32) -> Result<Option<i32>, String> {
@@ -1882,6 +1941,10 @@ mod source {
 
         fn event(&self, token: &str) -> Result<Option<Event>, String> {
             self.decoded().event(&*self.content, token)
+        }
+
+        fn event_hidden(&self, token: &str) -> Result<bool, String> {
+            self.decoded().event_hidden(&*self.content, token)
         }
 
         fn decision_icon(&self, token: &str) -> Result<Option<String>, String> {
@@ -2003,10 +2066,11 @@ mod source {
         }
 
         fn has_caches(&self) -> bool {
-            self.content.has_caches()
+            self.content.has_caches() || self.decoded().any_loaded()
         }
 
         fn release_caches(&self) {
+            *self.decoded.write().unwrap_or_else(PoisonError::into_inner) = Decoded::default();
             self.content.release_caches();
         }
 

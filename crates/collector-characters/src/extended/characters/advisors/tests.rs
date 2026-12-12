@@ -2,7 +2,7 @@ use super::super::tests::{ADDRESS, IMAGE};
 #[cfg(test)]
 use super::super::{
     characters_test_kit as kit,
-    tests::{CHARACTERS, fixture_capacities, literal, pointer, put},
+    tests::{CHARACTERS, literal, minimal_capacities, pointer, put},
 };
 use super::*;
 use std::collections::BTreeMap;
@@ -52,8 +52,8 @@ fn cache_for(bytes: &[u8]) -> Cache {
     let demand = cadvisor::modifier_demand(&kit::memory(bytes), IMAGE, ADDRESS).unwrap();
     let mut cache = Cache::with_modifier_demand(demand);
     cache.sections = [
-        Section::with_capacity(16384, 1 << 20, 16384),
-        Section::with_capacity(4096, 1 << 18, 8192),
+        Section::with_capacity(16, 2048, 16),
+        Section::with_capacity(16, 2048, 16),
     ];
     cache
 }
@@ -66,7 +66,7 @@ fn assert_fresh(cache: &Section, bytes: &[u8]) {
             assert!(row.modifier_start >= entry.bytes.start);
         }
     }
-    let mut captured = Captured::with_capacities(&fixture_capacities());
+    let mut captured = Captured::with_capacities(&minimal_capacities());
     let direct = walk_family(
         &kit::memory(bytes),
         IMAGE,
@@ -111,9 +111,9 @@ fn assert_outer_fresh(cache: &Cache, bytes: &[u8]) {
 }
 #[cfg(test)]
 fn assert_outer_matches(cache: &Cache, memory: &impl Memory) {
-    let mut captured = Captured::with_capacities(&fixture_capacities());
+    let mut captured = Captured::with_capacities(&minimal_capacities());
     cache.decode(&mut captured);
-    let mut direct = Captured::with_capacities(&fixture_capacities());
+    let mut direct = Captured::with_capacities(&minimal_capacities());
     let expected = walk_family(
         memory,
         IMAGE,
@@ -182,7 +182,7 @@ fn fresh_modifier_cache_changes_without_an_advisor_mutation_hook() {
     cache.capture(&kit::memory(&bytes), context(), &observer, None);
     assert_eq!(cache.counts.planned, 2);
     assert_outer_fresh(&cache, &bytes);
-    let mut captured = Captured::with_capacities(&fixture_capacities());
+    let mut captured = Captured::with_capacities(&minimal_capacities());
     bytes.fill(0);
     cache.decode(&mut captured);
     let TableView::Complete(TableRows::AdvisorRoles(rows)) = captured.advisors_table() else {
@@ -376,7 +376,7 @@ fn planned_control_failures_keep_first_fault_and_recover_with_fresh_data() {
             assert!(cache.sections.iter().all(|section| !section.valid));
         } else {
             assert!(cache.sections.iter().all(|section| section.valid));
-            let mut captured = Captured::with_capacities(&fixture_capacities());
+            let mut captured = Captured::with_capacities(&minimal_capacities());
             cache.decode(&mut captured);
             assert!(
                 captured.advisors.rows.rows[..cache.result.outcome.len()]
@@ -439,7 +439,7 @@ fn planned_country_prefix_survives_later_control_change_and_fault() {
             );
             assert_eq!(reads.as_slice(), &expected_reads[..=stop_index]);
             assert!(cache.sections.iter().all(|section| !section.valid));
-            let mut captured = Captured::with_capacities(&fixture_capacities());
+            let mut captured = Captured::with_capacities(&minimal_capacities());
             cache.decode(&mut captured);
             assert_eq!(captured.advisors.rows.outcome, cache.result.outcome);
         } else {
@@ -511,7 +511,7 @@ fn planned_duplicate_characters_keep_each_country_observation() {
         assert_eq!(*source.reads.borrow(), expected_reads);
 
         let direct_source = Countries::new(&bytes, countries);
-        let mut direct = Captured::with_capacities(&fixture_capacities());
+        let mut direct = Captured::with_capacities(&minimal_capacities());
         let expected = walk_family(
             &direct_source,
             IMAGE,
@@ -525,7 +525,7 @@ fn planned_duplicate_characters_keep_each_country_observation() {
         assert_eq!(cache.result.outcome, expected.outcome);
         assert_eq!(cache.result.bytes_len, expected.bytes_len);
         assert_eq!(cache.result.required_bytes, expected.required_bytes);
-        let mut captured = Captured::with_capacities(&fixture_capacities());
+        let mut captured = Captured::with_capacities(&minimal_capacities());
         cache.decode(&mut captured);
         direct.advisors.primary(expected);
         assert_eq!(captured.advisors_table(), direct.advisors_table());
@@ -620,7 +620,7 @@ fn unchanged_roles_skip_payload_reads_but_country_stays_current() {
     );
     assert_eq!(cache.current.rows[0].country, 99);
     bytes.fill(0);
-    let mut output = Captured::with_capacities(&fixture_capacities());
+    let mut output = Captured::with_capacities(&minimal_capacities());
     cache.decode(&mut output);
     assert_eq!(output.advisors.rows.rows[0].country, 99);
 }
@@ -716,7 +716,7 @@ fn tooltip_keys_stay_fresh_under_definition_reuse() {
     literal(&mut bytes, 0x8b08, b"later");
     cache.capture(&kit::memory(&bytes), context(), &observer, None);
     assert_eq!(cache.counts.planned, 2);
-    let mut captured = Captured::with_capacities(&fixture_capacities());
+    let mut captured = Captured::with_capacities(&minimal_capacities());
     cache.decode(&mut captured);
     let TableView::Complete(TableRows::AdvisorRoles(rows)) = captured.advisors_table() else {
         panic!("tooltip capture keeps roles");
@@ -888,7 +888,7 @@ impl Memory for Counting<'_> {
 
 #[cfg(test)]
 fn first_role_entries(cache: &Cache) -> Vec<replay_data::rows::CachedModifier> {
-    let mut captured = Captured::with_capacities(&fixture_capacities());
+    let mut captured = Captured::with_capacities(&minimal_capacities());
     cache.decode(&mut captured);
     let TableView::Complete(TableRows::AdvisorRoles(rows)) = captured.advisors_table() else {
         panic!("complete advisor roles");

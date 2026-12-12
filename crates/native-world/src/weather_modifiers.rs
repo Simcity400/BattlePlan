@@ -15,9 +15,9 @@ use widget_data::{Fixed, Format, NumberFormat, Percent, TextValue, Value};
 use crate::weather::{region_name, unshown_region};
 
 pub const COL_MODIFIER: &str = "modifier";
-pub const ABSENT: &str = "WeatherRegions holds no row for this strategic region at this hour";
+pub const ABSENT: &str = "Weather was not recorded for this region at this hour";
 pub const NOT_RECORDED: &str = "The region's weather modifier was not recorded at this hour";
-const NO_DEFINITION: &str = "The recording holds no definition naming this modifier";
+const NO_DEFINITION: &str = "This modifier is not in the recording's game content";
 
 pub const MODIFIERS: [u32; 8] = [
     modifier_keys::REGION_AIR_DETECTION,
@@ -34,7 +34,7 @@ const MODIFIER: ColumnSpec = ColumnSpec::new(COL_MODIFIER, CellKind::Value, "The
 
 pub static WEATHER_MODIFIERS: Descriptor = Descriptor {
     name: "world.weather-modifiers",
-    version: 1,
+    version: 2,
     title: "Weather modifiers by strategic region",
     shape: Shape::Table,
     key: "One row per strategic region in WeatherRegions and weather modifier, keyed #<(modifier << 32) | region id> (modifier 0 air detection, 1 naval detection, 2 air attack, 3 air defence, 4 army attack, 5 breakthrough, 6 army speed, 7 army attack speed), with the region's localised name; its companion series has the same keys and holds the modifier in hundred-thousandths",
@@ -203,7 +203,7 @@ impl Fold for RegionModifiers {
         self.series.begin(at.hour);
         let regions = at.input(0);
         if !regions.complete() {
-            let why: Arc<str> = Arc::from(regions.refusal(TableId::WeatherRegions));
+            let why: Arc<str> = Arc::from(regions.refusal());
             self.shown.clear();
             self.shown.refuse(Some(Arc::clone(&why)));
             self.series.dark(Dark::Blind(why));
@@ -328,7 +328,7 @@ impl Fold for ModifierNames {
                 self.shown.clear();
                 self.stale = true;
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(format!("Weather modifier names are not known at this hour: {}", definitions.refusal(TableId::ModifierDefinitions)))));
+                self.shown.refuse(Some(Arc::from(definitions.refused("Weather modifier names are"))));
             }
             return;
         }

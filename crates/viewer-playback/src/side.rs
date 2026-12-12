@@ -570,6 +570,14 @@ impl SideThread {
         self.products.mode.as_ref()
     }
 
+    pub fn quiet_on_screen(&self) -> Option<&(viewer_map_modes::map_mode::MapMode, map_display_data::landscape::Quiet, String, Hour)> {
+        self.products.quiet.as_ref()
+    }
+
+    pub fn raids_on_screen(&self) -> Option<(&viewer_raids::map::raids::RaidIcons, Hour)> {
+        self.products.exact_raids.as_deref().zip(self.products.scripts_exact_at)
+    }
+
     pub fn last_frame(&self) -> &Frame {
         &self.products.frame
     }
@@ -1013,6 +1021,7 @@ pub struct Products {
     pub composing: bool,
     pub applied: Option<Hour>,
     pub mode: Option<viewer_map_modes::map_mode::MapMode>,
+    pub quiet: Option<(viewer_map_modes::map_mode::MapMode, map_display_data::landscape::Quiet, String, Hour)>,
     pub frame: Frame,
     pub branch: Option<replay_data::BranchId>,
     pub battles: Option<Landed<Option<Arc<viewer_audio::battle::Battles>>>>,
@@ -1076,6 +1085,7 @@ impl Default for Products {
             composing: false,
             applied: None,
             mode: None,
+            quiet: None,
             frame: Frame::default(),
             branch: None,
             battles: None,
@@ -1251,6 +1261,7 @@ impl Products {
         if self.mode.as_ref() != side.mode_on_screen() {
             self.mode = side.mode_on_screen().cloned();
         }
+        self.quiet = drawn::<viewer_layers_political::mode_fills::ModeFills>(side, "mode_fills").and_then(viewer_layers_political::mode_fills::quiet);
         self.frame.clone_from(side.last_frame());
         self.branch = side.branch();
         self.battles = viewer_layers_infrastructure::sounds::drawn(side);

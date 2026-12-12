@@ -123,17 +123,16 @@ fn page_menu(index: usize, count: usize, delete_title: &str) -> Vec<(PageAction,
     ]
 }
 
-pub const PLAYBACK_SPEED: &str = "Playback Speed";
 pub const CANT_PIN_NOW: &str = "Can’t Pin Now";
 pub const GROUPS_UNAVAILABLE: &str = "Groups Unavailable";
 
-pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor: AnchorRect, align: PopoverAlign, acts: &mut Vec<Act>) {
+pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, title: &str, id: Id, anchor: AnchorRect, align: PopoverAlign, acts: &mut Vec<Act>) {
     let kit = kit.compact();
     let c = &kit.c;
-    let config = PopoverConfig::new(id, anchor, PLAYBACK_SPEED).align(align).width(c.speed_menu_width).padding(Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
+    let config = PopoverConfig::new(id, anchor, title).align(align).width(c.speed_menu_width).padding(Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
     let speeds: Vec<(Speed, String)> = Speed::all().map(|speed| (speed, speed.label())).collect();
     let out = crate::menu::popover(ctx, &kit, config, |m| {
-        m.boxed(taffy::Style { padding: crate::menu::build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..crate::menu::build::row(0.0) }, |m| m.group(PLAYBACK_SPEED));
+        m.boxed(taffy::Style { padding: crate::menu::build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..crate::menu::build::row(0.0) }, |m| m.group(title));
         let mut rows = Vec::new();
         let mut chosen = None;
         for (speed, label) in &speeds {
@@ -154,7 +153,7 @@ pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: 
         let field_id = id.with("custom");
         let held = field_id.with("text");
         let mut text = if m.scope.just_opened { custom_text(current) } else { m.ctx().data(|data| data.get_temp::<String>(held)).unwrap_or_else(|| custom_text(current)) };
-        let (field, applied) = custom_speed_field(m, field_id, &mut text, !current.is_preset());
+        let (field, applied) = custom_speed_field(m, field_id, &mut text, current);
         rows.push(field.id);
         m.ctx().data_mut(|data| data.insert_temp(held, text));
         match applied {
@@ -184,7 +183,8 @@ enum Typed {
     Escape,
 }
 
-fn custom_speed_field(m: &mut crate::menu::Menu<'_>, id: Id, text: &mut String, applied: bool) -> (egui::Response, Option<Typed>) {
+fn custom_speed_field(m: &mut crate::menu::Menu<'_>, id: Id, text: &mut String, current: Speed) -> (egui::Response, Option<Typed>) {
+    let applied = !current.is_preset();
     let c = m.kit.c;
     let typed = text.trim().to_owned();
     let refusal = (!typed.is_empty()).then(|| Speed::custom(typed.parse::<f64>().unwrap_or(f64::NAN)).err()).flatten();
@@ -205,7 +205,7 @@ fn custom_speed_field(m: &mut crate::menu::Menu<'_>, id: Id, text: &mut String, 
     let typed = if escape && (field.has_focus() || field.lost_focus()) {
         Some(Typed::Escape)
     } else if enter && field.lost_focus() {
-        custom_speed(text).map(Typed::Apply)
+        custom_speed(text, current).map(Typed::Apply)
     } else {
         None
     };
@@ -224,10 +224,13 @@ pub const CUSTOM: &str = "Custom";
 pub const CUSTOM_SPEED_FIELD: &str = "Custom speed in game hours per second";
 
 fn custom_text(current: Speed) -> String {
-    if current.is_preset() { String::new() } else { current.hours_per_second().to_string() }
+    if current.is_preset() { String::new() } else { current.hours_figure() }
 }
 
-fn custom_speed(text: &str) -> Option<Speed> {
+fn custom_speed(text: &str, current: Speed) -> Option<Speed> {
+    if !current.is_preset() && text.trim() == current.hours_figure() {
+        return Some(current);
+    }
     text.trim().parse::<f64>().ok().and_then(|hours| Speed::custom(hours).ok())
 }
 
@@ -382,9 +385,9 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand)))), acts, &set),
-            Popover::View => view_menu(m, placement, acts, &set),
-            Popover::Countries => countries(m, app.pages().catalogue(), placement, entry, chooser, acts, &set),
+            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement, entry), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand))), spot.drawn_view.as_ref()), acts, &set),
+            Popover::View => view_menu(m, placement, spot.drawn_view.as_ref(), acts, &set),
+            Popover::Countries => countries(m, app.pages().catalogue(), placement, entry, chooser, spot.drawn_view.as_ref(), acts, &set),
             Popover::Time => time(m, app, placement, entry, acts, &set),
             Popover::Measure if crate::catalogue::measure(&placement.view).is_none() => header_rows_menu(m, placement, chooser, acts, &set),
             Popover::Measure => measure_menu(m, placement, acts, &set),
@@ -428,30 +431,66 @@ fn icon_context_menu(ctx: &egui::Context, kit: &Kit, app: &App, menu: &IconMenu,
 }
 
 fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], chooser: &CountryChooser<'_>, pointer: Option<egui::Pos2>) {
-    let Some(pointer) = pointer.or_else(|| ctx.pointer_hover_pos()) else { return };
+    if let Some(pointer) = pointer.or_else(|| ctx.pointer_hover_pos())
+        && pointed_tooltip(ctx, kit, app, spots, chooser, pointer)
+    {
+        return;
+    }
+    let arrived = Id::new("focus reading arrived");
+    let keyed = match app.input().focus() {
+        app_state::input::Surface::Widget(focused) if kit_ui::keyboard_led(ctx) => spots.iter().find(|spot| spot.placement == focused),
+        _ => None,
+    };
+    let Some(spot) = keyed else {
+        ctx.data_mut(|data| data.remove::<(u32, f64)>(arrived));
+        return;
+    };
+    let focused = spot.placement;
+    let now = ctx.input(|input| input.time);
+    let since = ctx.data_mut(|data| match data.get_temp::<(u32, f64)>(arrived) {
+        Some((held, at)) if held == focused.0 => at,
+        _ => {
+            data.insert_temp(arrived, (focused.0, now));
+            now
+        }
+    });
+    let left = std::time::Duration::from_millis(u64::from(kit.c.toast_ms)).as_secs_f64() - (now - since);
+    if left <= 0.0 {
+        return;
+    }
+    ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+    if let Some(rect) = spot.controls.time.or(spot.controls.menu.filter(|_| timed(app, spot))) {
+        kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "time")), &time_reading(kit, app, spot, chooser), rect, false);
+    }
+}
+
+fn pointed_tooltip(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], chooser: &CountryChooser<'_>, pointer: egui::Pos2) -> bool {
     for spot in spots {
         if let Some(rect) = spot.controls.time.filter(|rect| rect.contains(pointer)) {
-            let text = time_tooltip_text(app, spot);
-            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "time")), &text, rect, false);
-            return;
+            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "time")), &time_reading(kit, app, spot, chooser), rect, false);
+            return true;
         }
         if let Some(rect) = spot.controls.menu.filter(|rect| rect.contains(pointer)) {
-            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "menu")), "Widget Settings", rect, false);
-            return;
+            let said = if spot.controls.time.is_none() && timed(app, spot) { format!("{} · {}", popover_name(Popover::Settings), time_reading(kit, app, spot, chooser)) } else { popover_name(Popover::Settings).to_owned() };
+            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "menu")), &said, rect, false);
+            return true;
         }
         if let Some(rect) = spot.controls.country.filter(|rect| rect.contains(pointer)) {
             let label = country_tooltip_text(kit, app, spot, chooser);
-            if let Some(label) = label {
-                kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "country")), &label, rect, false);
-                return;
+            if let Some(label) = label.as_deref().and_then(|label| chrome_controls::tip::adds(spot.controls.country_shown.as_deref(), label)) {
+                kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "country")), label, rect, false);
+                return true;
             }
         }
         if let Some(rect) = spot.controls.view_menu.filter(|rect| rect.contains(pointer)) {
             let label = spot.controls.view_label.as_deref().unwrap_or("Switch View");
-            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "view")), label, rect, false);
-            return;
+            if let Some(label) = chrome_controls::tip::adds(spot.controls.view_shown.as_deref(), label) {
+                kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "view")), label, rect, false);
+                return true;
+            }
         }
     }
+    false
 }
 
 fn country_tooltip_text(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChooser<'_>) -> Option<String> {
@@ -480,6 +519,27 @@ fn country_tooltip_text(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChoo
     spot.controls.country_label.clone()
 }
 
+fn time_reading(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChooser<'_>) -> String {
+    let measure = app.pages().placement(spot.placement).and_then(|placement| crate::catalogue::measure_label(&placement.view, &placement.options));
+    let scope = country_tooltip_text(kit, app, spot, chooser).or_else(|| folded_country(app, spot, chooser));
+    let time = time_tooltip_text(app, spot);
+    measure.map(str::to_owned).into_iter().chain(scope).chain(std::iter::once(time)).collect::<Vec<_>>().join(" · ")
+}
+
+fn timed(app: &App, spot: &Spot) -> bool {
+    app.pages().placement(spot.placement).and_then(|placement| crate::catalogue::find(&placement.view)).is_some_and(|view| !crate::catalogue::time_kinds(view).is_empty())
+}
+
+fn folded_country(app: &App, spot: &Spot, chooser: &CountryChooser<'_>) -> Option<String> {
+    let placement = app.pages().placement(spot.placement)?;
+    let tag = placement.options.values().find_map(|value| match value {
+        OptionValue::Country(Some(tag)) => Some(tag),
+        OptionValue::Countries(tags) if tags.len() == 1 => tags.first(),
+        _ => None,
+    })?;
+    Some(chooser.list.iter().find(|country| country.tag == *tag).and_then(|country| country.display_name().map(str::to_owned)).unwrap_or_else(|| tag.clone()))
+}
+
 fn time_tooltip_text(app: &App, spot: &Spot) -> String {
     let placed = app.pages().placement(spot.placement);
     let mode = placed.map(|p| p.time);
@@ -487,7 +547,7 @@ fn time_tooltip_text(app: &App, spot: &Spot) -> String {
     let extent = read.map(|(branch, _)| branch.extent);
     match mode {
         Some(TimeMode::Follow) => match read.and_then(|(_, now)| now) {
-            Some(hour) => format!("Live · {}", widget_core::date::format_date_time(hour)),
+            Some(hour) => format!("Live · data through {}", widget_core::date::format_date_time(hour)),
             None => "Live · follows playback".to_owned(),
         },
         Some(TimeMode::Campaign) => match extent {
@@ -616,20 +676,38 @@ fn row_entry<'a>(row: &'a views::choices::Listed, label: &'a str, selected: bool
     }
 }
 
-fn view_menu(m: &mut Menu<'_>, placement: &Placement, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn view_rows<'a>(views: &'a [(ViewRef, String, Icon)], placement: &Placement, drawn: Option<&widget_core::ViewDrawn>) -> Vec<(&'a ViewRef, MenuItem<'a>)> {
+    let shown = drawn.and_then(|d| d.view).filter(|id| views.iter().any(|(view, ..)| &*view.view == *id)).unwrap_or(&placement.view.view);
+    views
+        .iter()
+        .map(|(view, label, icon)| {
+            let item = MenuItem::new(label).icon(*icon).checked(&*view.view == shown);
+            let item = match drawn.and_then(|d| d.refused(&view.view)) {
+                Some(why) => item.hint(why).disabled(true),
+                None => item,
+            };
+            (view, item)
+        })
+        .collect()
+}
+
+fn view_menu(m: &mut Menu<'_>, placement: &Placement, drawn: Option<&widget_core::ViewDrawn>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     m.caption(popover_name(Popover::View));
     let mut enabled_ids = Vec::new();
     let mut focus_target = None;
-    for (other, label, icon) in own_views(&placement.view.kind) {
-        let checked = other == placement.view;
-        let response = m.item(&MenuItem::new(&label).icon(icon).checked(checked));
+    let views = own_views(&placement.view.kind);
+    for (other, item) in view_rows(&views, placement, drawn) {
+        let response = m.item(&item);
+        if item.disabled {
+            continue;
+        }
         enabled_ids.push(response.id);
-        if focus_target.is_none() || checked {
+        if focus_target.is_none() || item.checked {
             focus_target = Some(response.clone());
         }
         if response.clicked() {
-            if other != placement.view {
-                acts.push(set(Change::View(other)));
+            if !item.checked && *other != placement.view {
+                acts.push(set(Change::View(other.clone())));
             }
             m.scope.close();
         }
@@ -720,12 +798,13 @@ fn sub_popover<R>(m: &mut Menu<'_>, config: PopoverConfig<'_>, add: impl FnOnce(
     Some(sub.inner)
 }
 
-fn folded(spot: &Spot, placement: &Placement) -> Vec<Popover> {
+fn folded(spot: &Spot, placement: &Placement, entry: &ViewEntry) -> Vec<Popover> {
+    let countried = !crate::catalogue::header_replaces_country(&placement.view) && app_state::layout::Catalogue::shown(entry, &placement.options).iter().any(|option| matches!(option.kind, OptionKind::Country | OptionKind::Countries));
     let measured = crate::catalogue::measure_label(&placement.view, &placement.options).is_some() || crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None, None).is_some();
     let switched = own_views(&placement.view.kind).len() > 1;
     let timed = crate::catalogue::find(&placement.view).is_some_and(|view| crate::catalogue::time_kinds(view).len() > 1);
     let header_drawn = spot.controls.menu.is_some();
-    [(measured && spot.controls.measure.is_none(), Popover::Measure), (switched && spot.controls.view_menu.is_none(), Popover::View), (timed && spot.controls.time.is_none(), Popover::Time)]
+    [(measured && spot.controls.measure.is_none(), Popover::Measure), (switched && spot.controls.view_menu.is_none(), Popover::View), (timed && spot.controls.time.is_none(), Popover::Time), (countried && spot.controls.country.is_none(), Popover::Countries)]
         .into_iter()
         .filter_map(|(folded, popover)| (header_drawn && folded).then_some(popover))
         .collect()
@@ -740,13 +819,20 @@ pub fn expand_key(keymap: &app_state::keys::Keymap, expand: widget_core::Expand)
     app_state::keys::expand_key(keymap, expand == widget_core::Expand::Restore)
 }
 
-fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expand): (&[Popover], Option<&str>, Option<(widget_core::Expand, Option<app_state::keys::Chord>)>), acts: &mut Vec<Act>) {
+type Folded<'a> = (&'a [Popover], Option<&'a str>, Option<(widget_core::Expand, Option<app_state::keys::Chord>)>, Option<&'a widget_core::ViewDrawn>);
+
+fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expand, drawn): Folded<'_>, acts: &mut Vec<Act>) {
     for &popover in folded {
         let (current, icon) = match popover {
             Popover::Measure => (crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| measured.map(str::to_owned)), Icon::Sliders),
-            Popover::View => own_views(&placement.view.kind).into_iter().find(|(view, ..)| *view == placement.view).map_or((None, Icon::Layers), |(_, label, icon)| (Some(label), icon)),
+            Popover::View => {
+                let views = own_views(&placement.view.kind);
+                let drawn = drawn.and_then(|d| views.iter().position(|(view, ..)| Some(&*view.view) == d.view));
+                drawn.or_else(|| views.iter().position(|(view, ..)| *view == placement.view)).map_or((None, Icon::Layers), |at| (Some(views[at].1.clone()), views[at].2))
+            }
             Popover::Time => (None, Icon::Clock),
-            Popover::Settings | Popover::Countries => continue,
+            Popover::Countries => (None, Icon::Flag),
+            Popover::Settings => continue,
         };
         let item = MenuItem::new(popover_name(popover)).icon(icon);
         let item = match current.as_deref() {
@@ -769,7 +855,7 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expan
 }
 
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
-fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: (&[Popover], Option<&str>, Option<(widget_core::Expand, Option<app_state::keys::Chord>)>), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: Folded<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let c = m.kit.c;
     let id = placement.id;
     let title = placement.title.clone().unwrap_or_else(|| entry.title.clone());
@@ -1331,7 +1417,7 @@ fn country_picker_config<'a>(id: Id, max_height: f32, multi: bool, loading: bool
 
 pub const NO_COUNTRIES_HERE: &str = "No Countries At This Date";
 
-fn top_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn top_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, drawn: Option<&widget_core::ViewDrawn>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let resolved = catalogue.resolved(placement);
     match entry.options.iter().find(|option| option.name == views::common::TOP.name) {
         Some(option) => {
@@ -1357,6 +1443,9 @@ fn top_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, pla
                 if next != current {
                     acts.push(set(Change::Option(option.name.clone(), OptionValue::Count(next))));
                 }
+            }
+            if let (Some(chosen), Some(more)) = (current, drawn.and_then(|drawn| drawn.shown).filter(|&more| current.is_some_and(|chosen| more > chosen))) {
+                padded(m, |m| m.note(&widget_core::frame::shown_more(chosen, more)));
             }
         }
         None => padded(m, |m| m.note(EVERY_COUNTRY)),
@@ -1437,12 +1526,13 @@ fn always_show(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, place
 pub const SELECTED_COUNTRY: &str = "Selected Country";
 pub const NO_COUNTRY_SELECTED: &str = "No Country Selected";
 const NONE_KEY: &str = "__none__";
+const EVERY_KEY: &str = "__every__";
 const USE_DEFAULT_KEY: &str = "__default__";
 
 pub const NONE: &str = "None";
 
 #[expect(clippy::too_many_arguments, reason = "multi-country picker draws mode tabs, chosen chips and inline country list")]
-fn multi_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, option: &OptionEntry, chooser: &CountryChooser<'_>, max_height: f32, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn multi_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, option: &OptionEntry, chooser: &CountryChooser<'_>, (max_height, drawn): (f32, Option<&widget_core::ViewDrawn>), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     use crate::components::picker::{self, ChosenCountry};
     let c = m.kit.c;
     let ctx = m.ctx();
@@ -1472,7 +1562,7 @@ fn multi_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, p
     ctx.data_mut(|data| data.insert_temp(mode_key, mode));
     match mode {
         MultiMode::Groups => return group_choice(m, placement, chooser, max_height, acts, set),
-        MultiMode::Top => return top_countries(m, catalogue, placement, entry, chooser, acts, set),
+        MultiMode::Top => return top_countries(m, catalogue, placement, entry, chooser, drawn, acts, set),
         MultiMode::Choose => {}
     }
     let adding_key = Id::new(("adding a country", placement.id.0, option.name.as_str()));
@@ -1602,7 +1692,7 @@ fn group_choice(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryChoose
     }
 }
 
-fn countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, drawn: Option<&widget_core::ViewDrawn>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     use crate::components::picker::{self, ChosenCountry, PickerConfig, PickerEntry};
     let c = m.kit.c;
     let ctx = m.ctx();
@@ -1622,16 +1712,21 @@ fn countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placeme
             m.caption(&option.label);
         }
         match option.kind {
-            OptionKind::Countries => multi_countries(m, catalogue, placement, entry, option, chooser, per_height, acts, set),
+            OptionKind::Countries => multi_countries(m, catalogue, placement, entry, option, chooser, (per_height, drawn), acts, set),
             OptionKind::Country => {
                 let chosen: Vec<&str> = match placement.options.get(&option.name) {
                     Some(OptionValue::Country(Some(tag))) => vec![tag.as_str()],
                     _ => Vec::new(),
                 };
+                let every = crate::catalogue::accepts_every_country(&placement.view, &option.name);
+                let all = every && placement.options.get(&option.name) == Some(&OptionValue::NoCountry);
                 let unset = if option.name == app_state::layout::COUNTRY_OPTION { FOLLOW_HEADER } else { CLEAR_COUNTRY };
                 let (pending, error) = picker::countries_status(&ctx);
-                let mut entries = Vec::with_capacity(chooser.list.len() + 1);
-                entries.push(picker::unset_entry(unset, Icon::Globe, chosen.is_empty()));
+                let mut entries = Vec::with_capacity(chooser.list.len() + 1 + usize::from(every));
+                entries.push(picker::unset_entry(unset, if every { Icon::Target } else { Icon::Globe }, chosen.is_empty() && !all));
+                if every {
+                    entries.push(picker::pinned_entry(EVERY_KEY, crate::arrange::EVERY_COUNTRY, Icon::Globe, all));
+                }
                 for country in chooser.list {
                     entries.push(picker::country_entry(country, chosen.contains(&country.tag.as_str())));
                 }
@@ -1640,7 +1735,10 @@ fn countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placeme
                 config.search_placeholder = crate::header::FIND_A_COUNTRY;
                 let action = picker::picker(m, config, &entries);
                 if let Some(action) = action.filter(|action| !retried(action, acts)) {
-                    let next = apply_picker_action(action, false, &chosen, OptionValue::Country, OptionValue::Countries);
+                    let next = match action {
+                        picker::PickerAction::Choose(key) if key == EVERY_KEY => OptionValue::NoCountry,
+                        action => apply_picker_action(action, false, &chosen, OptionValue::Country, OptionValue::Countries),
+                    };
                     acts.push(set(Change::Option(option.name.clone(), next)));
                     m.scope.close();
                 }
@@ -2038,6 +2136,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_view_menu_ticks_the_form_drawn_and_holds_a_form_that_cannot_be_drawn_with_its_reason() {
+        let view = app_state::layout::ViewRef { kind: "political-power-spending-breakdown".into(), view: "ring".into() };
+        let placement = crate::catalogue::build().placement(&view, PlacementId(1), None).expect("the ring is catalogued");
+        let views = own_views(&view.kind);
+        let rows = |drawn: Option<&widget_core::ViewDrawn>| view_rows(&views, &placement, drawn).into_iter().map(|(v, item)| (v.view.to_string(), item.checked, item.disabled.then_some(item.hint).flatten())).collect::<Vec<_>>();
+        fn state<'a>(rows: &[(String, bool, Option<&'a str>)], id: &str) -> (bool, Option<&'a str>) {
+            rows.iter().find(|(v, ..)| v == id).map(|(_, checked, why)| (*checked, *why)).unwrap_or_else(|| panic!("{id} is offered: {rows:?}"))
+        }
+        let saved = rows(None);
+        assert_eq!((state(&saved, "ring"), state(&saved, "parts")), ((true, None), (false, None)), "with nothing said of the drawing, the saved choice is ticked");
+        let why = "Too many small parts to show as a ring at this size.";
+        let fell = widget_core::ViewDrawn { view: Some("parts"), refused: vec![("ring", why)], shown: None };
+        let fell = rows(Some(&fell));
+        assert_eq!(state(&fell, "parts"), (true, None), "the form drawn is ticked");
+        assert_eq!(state(&fell, "ring"), (false, Some(why)), "the saved form that cannot be drawn is held, its reason kept for the hover and a screen reader");
+        assert_eq!(state(&fell, "mosaic"), (false, None), "a form that can be drawn stays offered");
+        assert_eq!(placement.view, view, "the saved choice is kept, so the ring comes back when its parts allow");
+    }
+
+    #[test]
     fn the_speed_menu_types_a_custom_speed_in_place_and_applies_it_only_inside_its_range() {
         let (styled, ctx) = kit_and_context();
         let kit = Kit::new(&styled.tokens, &styled.styles, true);
@@ -2049,7 +2167,7 @@ pub(crate) mod tests {
             let mut acts = Vec::new();
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
                 let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(200.0, 10.0), egui::vec2(60.0, 20.0)));
-                speed_popover(ui.ctx(), &kit, current, id, anchor, PopoverAlign::Centre, &mut acts);
+                speed_popover(ui.ctx(), &kit, current, app_state::speeds::Surface::Pages.speed_name(), id, anchor, PopoverAlign::Centre, &mut acts);
             });
             out.textures_delta.clear();
             (acts, out.platform_output.accesskit_update)
@@ -2086,6 +2204,10 @@ pub(crate) mod tests {
         assert!(!kit_ui::popover_is_open(&ctx, id), "and close the menu");
         assert_eq!(custom_text(Speed::custom(2.5).expect("in range")), "2.5", "the field opens on a custom speed in use");
         assert_eq!(custom_text(current), "", "and empty on a preset, showing its placeholder");
+        let level = Speed::custom(100.0 / 19.0).expect("a map level's speed");
+        assert_eq!(format!("{} {SPEED_UNIT}", custom_text(level)), level.label(), "the field shows a custom speed as the chip does");
+        assert_eq!(custom_speed(&custom_text(level), level), Some(level), "so Enter on the untouched field keeps the exact speed");
+        assert_eq!(custom_speed("5.5", level), Speed::custom(5.5).ok(), "and a typed speed still applies");
     }
 
     #[test]
@@ -2156,6 +2278,7 @@ pub(crate) mod tests {
             rect: egui::Rect::from_min_size(egui::pos2(100.0, 100.0), Vec2::new(400.0, 300.0)),
             drilled: None,
             held: Vec::new(),
+            drawn_view: None,
             controls: SpotControls {
                 grip: None,
                 menu: Some(menu),
@@ -2166,6 +2289,8 @@ pub(crate) mod tests {
                 expand: Some(egui::Rect::from_min_size(egui::pos2(426.0, 105.0), Vec2::splat(28.0))),
                 icon: None,
                 country_label: None,
+                country_shown: None,
+                view_shown: None,
                 time_label: None,
                 view_label: None,
                 measure_label: None,
@@ -2181,13 +2306,17 @@ pub(crate) mod tests {
         assert_eq!(control_anchor(c, &spot, Popover::Measure, 38.0).rect, measure);
 
         let view = app_state::layout::ViewRef { kind: "factories".into(), view: "race".into() };
-        let placement = crate::catalogue::build().placement(&view, PlacementId(1), None).expect("the factories race is catalogued");
-        assert!(super::folded(&spot, &placement).is_empty(), "with every chip in the header the gear offers none of them");
+        let catalogue = crate::catalogue::build();
+        let placement = catalogue.placement(&view, PlacementId(1), None).expect("the factories race is catalogued");
+        let entry = catalogue.view(&view).expect("the factories race has an entry");
+        assert!(super::folded(&spot, &placement, entry).is_empty(), "with every chip in the header the gear offers none of them");
         let narrow = Spot { controls: SpotControls { measure: None, view_menu: None, ..spot.controls.clone() }, ..spot.clone() };
-        assert_eq!(super::folded(&narrow, &placement), [Popover::Measure, Popover::View], "a chip the header folded away is offered in the gear, measure first");
+        assert_eq!(super::folded(&narrow, &placement, entry), [Popover::Measure, Popover::View], "a chip the header folded away is offered in the gear, measure first");
         assert_eq!(control_anchor(c, &narrow, Popover::Measure, 38.0).rect, menu, "and its menu opens from the gear");
         let unseen = Spot { controls: SpotControls::default(), ..spot.clone() };
-        assert!(super::folded(&unseen, &placement).is_empty(), "a header not drawn yet folds nothing");
+        assert!(super::folded(&unseen, &placement, entry).is_empty(), "a header not drawn yet folds nothing");
+        let flagless = Spot { controls: SpotControls { country: None, ..spot.controls.clone() }, ..spot.clone() };
+        assert_eq!(super::folded(&flagless, &placement, entry), [Popover::Countries], "a country chip the header folded away is offered in the gear");
 
         use widget_core::Expand;
         assert_eq!(super::folded_expand(&spot, None, false), None, "with Expand in the header the gear does not offer it");

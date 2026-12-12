@@ -27,14 +27,18 @@ pub trait CombatResources: Resources + native_gui::Sheets {
     }
 }
 
+pub use super::TextScale;
+
 #[derive(Default)]
 pub struct Windows {
     built: Option<(NativeWindows, [i32; 2])>,
+    text: TextScale,
     root: Option<Retained>,
     popup: Option<Retained>,
     pending: Vec<ScrollAction>,
     popup_rect: Option<[f32; 4]>,
     root_areas: Vec<[f32; 4]>,
+    extent: Option<[i32; 4]>,
     settled: bool,
 }
 
@@ -1417,6 +1421,57 @@ pub(crate) fn region_rect(region: &Region, origin: [i32; 2]) -> Option<[f32; 4]>
     ])
 }
 
+fn drawn_extent(size: [i32; 2], regions: &[Region]) -> [i32; 4] {
+    regions.iter().filter_map(|region| region_rect(region, [0, 0])).fold([0, 0, size[0], size[1]], |[x0, y0, x1, y1], [x, y, w, h]| {
+        [x0.min(x.floor() as i32), y0.min(y.floor() as i32), x1.max((x + w).ceil() as i32), y1.max((y + h).ceil() as i32)]
+    })
+}
+
+fn art_extent(quads: &[viewer_native_gui::sprites::Quad], origin: [i32; 2]) -> Option<[i32; 4]> {
+    quads
+        .iter()
+        .filter_map(viewer_native_gui::sprites::Quad::art_bounds)
+        .map(|[x, y, w, h]| [x, y, x + w, y + h])
+        .reduce(|[a, b, c, d], [e, f, g, h]| [a.min(e), b.min(f), c.max(g), d.max(h)])
+        .map(|[x0, y0, x1, y1]| {
+            let [ox, oy] = origin.map(|value| value as f32);
+            [(x0 - ox).floor() as i32, (y0 - oy).floor() as i32, (x1 - ox).ceil() as i32, (y1 - oy).ceil() as i32]
+        })
+}
+
+pub(super) fn into_view(rest: [i32; 2], size: [i32; 2], view: [i32; 2]) -> [i32; 2] {
+    [0, 1].map(|axis| {
+        let (at, size, room) = (rest[axis], size[axis], view[axis]);
+        if size >= room || at < 0 {
+            -at
+        } else {
+            (room - size - at).min(0)
+        }
+    })
+}
+
+const CLEARANCE: i32 = 16;
+const FLOOR: f32 = 0.7;
+
+pub(super) fn fitted_scale(size: [i32; 2], view: [i32; 2], TextScale(want): TextScale) -> Option<f32> {
+    let scale = [0, 1]
+        .map(|axis| if size[axis] as f32 * want <= view[axis] as f32 { want } else { (view[axis] - 1) as f32 / size[axis] as f32 })
+        .into_iter()
+        .fold(want, f32::min);
+    (scale + 1e-4 >= FLOOR).then_some(scale.max(FLOOR))
+}
+
+pub(super) fn clear_of([left, top, width, height]: [i32; 4], view: [i32; 2], opener: [i32; 2]) -> i32 {
+    let covers = (left..left + width).contains(&opener[0]) && (top..top + height).contains(&opener[1]);
+    if !covers {
+        return 0;
+    }
+    let after = opener[0] + CLEARANCE;
+    let before = opener[0] - CLEARANCE - width;
+    let moves = [before, after].into_iter().filter(|&at| at >= 0 && at + width <= view[0]).map(|at| at - left);
+    moves.min_by_key(|shift| shift.abs()).unwrap_or(0)
+}
+
 pub(super) fn window_name(selection: Selection) -> &'static str {
     match selection {
         Selection::Land(_) => "landcombatview",
@@ -1488,6 +1543,10 @@ fn hover_regions(root: &Element, regions: &[Region], values: &Values) -> Vec<Hov
 }
 
 impl Windows {
+    pub(super) fn set_text(&mut self, text: TextScale) {
+        self.text = text;
+    }
+
     pub(super) fn scroll(&mut self, target: ScrollTarget, direction: i32, wheel: bool) {
         self.pending.push(ScrollAction {
             target,
@@ -1521,6 +1580,7 @@ impl Windows {
         generation: u64,
         selection: Selection,
         offset: [f32; 2],
+        opener: Option<[f32; 2]>,
         tactics_open: bool,
         tactics_position: &mut Option<[f32; 2]>,
         extent: [f32; 2],
@@ -1540,6 +1600,7 @@ impl Windows {
             *self = Self {
                 built: Some((windows.clone(), viewport)),
                 pending,
+                text: self.text,
                 ..Self::default()
             };
         }
@@ -1592,8 +1653,26 @@ impl Windows {
             .partition(|action| !action.target.popup);
         retained.pending.extend(actions);
         self.pending = popup_actions;
-        let dragged = |at: [i32; 2]| [0, 1].map(|axis| at[axis].wrapping_add(truncate_f32(offset[axis])));
-        let origin = dragged(retained.instance.position());
+        let offset = offset.map(truncate_f32);
+        let opener = opener.filter(|_| offset == [0, 0]).map(|at| at.map(truncate_f32));
+        let dragged = |at: [i32; 2]| [0, 1].map(|axis| at[axis].wrapping_add(offset[axis]));
+        let text = self.text;
+        let fit = |extent: Option<[i32; 4]>| extent.map_or(Some(text.0), |[x0, y0, x1, y1]| fitted_scale([x1 - x0, y1 - y0], viewport, text));
+        let placed = |instance: &Instance, extent: Option<[i32; 4]>, scale: f32| {
+            let shift = extent.map_or([0, 0], |[x0, y0, x1, y1]| {
+                let rest = dragged(instance.resting());
+                let start = |value: i32| (value as f32 * scale).floor() as i32;
+                let end = |value: i32| (value as f32 * scale).ceil() as i32;
+                let (at, size) = ([rest[0].wrapping_add(start(x0)), rest[1].wrapping_add(start(y0))], [end(x1) - start(x0), end(y1) - start(y0)]);
+                let [x, y] = into_view(at, size, viewport);
+                let clear = opener.map_or(0, |opener| clear_of([at[0] + x, at[1] + y, size[0], size[1]], viewport, opener));
+                [x + clear, y]
+            });
+            let at = dragged(instance.position());
+            [0, 1].map(|axis| at[axis].wrapping_add(shift[axis]))
+        };
+        let before = fit(self.extent);
+        let origin = placed(&retained.instance, self.extent, before.unwrap_or(text.0));
         let mut groups = Vec::new();
         if matches!(selection, Selection::Land(_)) {
             for side in 0..4 {
@@ -1654,11 +1733,11 @@ impl Windows {
             true,
             window_input
                 .as_ref()
-                .map(|input| input.local(origin.map(|value| value as f32))),
+                .zip(before)
+                .map(|(input, scale)| input.local_at(origin.map(|value| value as f32), scale)),
             &mut drawn.refused,
         ) {
             clicked_at(&prepared, origin, &mut drawn.clicks);
-            let origin = dragged(retained.instance.position());
             drawn.sounds.extend(prepared.sounds.iter().cloned());
             drawn.rect = [
                 origin[0] as f32,
@@ -1687,6 +1766,18 @@ impl Windows {
                 if hovers {
                     append_hovers(&mut drawn.tooltips, prepared.hovers, origin);
                 }
+            }
+            self.extent = Some(art_extent(&drawn.batch.quads, origin).unwrap_or_else(|| drawn_extent(prepared.layout.size, &prepared.layout.regions)));
+            let Some(scale) = fit(self.extent) else {
+                drawn = Drawn { unfitted: true, refused: std::mem::take(&mut drawn.refused), sounds: std::mem::take(&mut drawn.sounds), ..Drawn::default() };
+                self.root_areas = Vec::new();
+                self.popup = None;
+                return Ok(drawn);
+            };
+            let placed_at = placed(&retained.instance, self.extent, scale);
+            let shift = [0, 1].map(|axis| (placed_at[axis] - origin[axis]) as f32);
+            if scale != 1.0 || shift != [0.0; 2] {
+                drawn.zoom(viewer_native_gui::sprites::Zoom { pivot: origin.map(|value| value as f32), scale, shift });
             }
             self.root_areas = std::iter::once(drawn.rect).chain(drawn.areas.iter().copied()).collect();
         }
@@ -1863,7 +1954,7 @@ fn controls(root: &Element, regions: &[Region], origin: [i32; 2], drawn: &mut Dr
         }
         if root.is_named("strategicairview") {
             if let Some(action) = name.and_then(super::air_menu::Action::from_path) {
-                drawn.air_controls.push((region.path.clone(), action));
+                drawn.air_controls.push((region.path.clone(), action, rect));
             }
         }
         if !popup {

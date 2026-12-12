@@ -88,6 +88,8 @@ pub fn battle_title(place: &TextValue, number: &Cell) -> TextValue {
 
 pub const ATTACKERS: &str = "Attackers";
 pub const DEFENDERS: &str = "Defenders";
+pub const DIVISIONS: &str = "Divisions";
+pub const AT_START: &str = "At The Battle's Start";
 const NO_NAME: &str = "Country not recorded";
 
 fn participants(labels: &Labels, cell: &Cell, hour: i32) -> TextValue {
@@ -117,6 +119,17 @@ fn participants(labels: &Labels, cell: &Cell, hour: i32) -> TextValue {
     }
 }
 
+fn tips(labels: &Labels, cells: &[Cell], hour: i32) -> Vec<TipLine> {
+    let mut tips = vec![
+        TipLine::text(ATTACKERS, participants(labels, &cells[battles_log::ATTACKERS], hour)).divider(),
+        TipLine::text(DEFENDERS, participants(labels, &cells[battles_log::DEFENDERS], hour)),
+    ];
+    if cells.get(battles_log::DIVISIONS_AT).and_then(Cell::text).and_then(TextValue::text).is_some() {
+        tips.push(TipLine::text(DIVISIONS, TextValue::Known(Text::new(AT_START).expect("a label"))));
+    }
+    tips
+}
+
 fn status(cell: &Cell) -> (Status, bool) {
     let word = text(cell);
     let live = word.text().is_some_and(|t| t.as_str() == battles_log::ONGOING);
@@ -128,7 +141,7 @@ fn status(cell: &Cell) -> (Status, bool) {
     (Status { word, mark, tone }, live)
 }
 
-pub fn battles_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn battles_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
@@ -140,9 +153,7 @@ pub fn battles_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, h
     let divisions = t.pair("divisions", "Divisions", Format::Integer, ("Attacker", "Defender")).id();
     let result = t.status("result", "Result").id();
     t.title(BATTLES_LOG.title);
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);
@@ -166,10 +177,7 @@ pub fn battles_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, h
             .pair(ic, value(&cells[battles_log::ATTACKER_IC]), value(&cells[battles_log::DEFENDER_IC]), Vec::new())
             .pair(divisions, value(&cells[battles_log::ATTACKER_DIVISIONS]), value(&cells[battles_log::DEFENDER_DIVISIONS]), Vec::new())
             .status(result, st)
-            .tips(vec![
-                TipLine::text(ATTACKERS, participants(&labels, &cells[battles_log::ATTACKERS], o.born)).divider(),
-                TipLine::text(DEFENDERS, participants(&labels, &cells[battles_log::DEFENDERS], o.born)),
-            ]);
+            .tips(tips(&labels, cells, o.born));
         let r = match battles_log::battle_key(o) {
             Some(battle) => r.detail(DETAIL, &format!("{}@{}.{}", battle.encode(), o.born, o.id)),
             None => r,
@@ -181,9 +189,10 @@ pub fn battles_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, h
     t.counted(page.total, "Land Battle", "Land Battles");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(EMPTY, None);
+        let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("{name} has fought no land battle"), "No land battle has been fought");
+        t.empty(EMPTY, why.as_deref());
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

@@ -4,7 +4,11 @@ use std::sync::Arc;
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
+use dataset::handover::Scalars;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, handover};
+use widget_data::model::CodecError;
+
+use crate::losses_month_totals::{LOGGING_UNREAD, NOT_LOGGED, READ_LATE};
 use game_model::calendar::{DAYS_PER_YEAR, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS};
 use replay_data::rows::TableId;
 use views::series::part_key;
@@ -13,8 +17,8 @@ pub const GROUND_PART: u32 = 0;
 pub const AIR_PART: u32 = 1;
 pub const NAVY_PART: u32 = 2;
 
-pub const ABSENT: &str = "No country held this slot at this hour";
-const DATE_NOT_RECORDED: &str = "A combat log manpower row had no recorded date at this hour";
+pub const ABSENT: &str = "This country was not held at this hour";
+const DATE_NOT_RECORDED: &str = "A manpower loss had no recorded date at this hour";
 const GROUND_NOT_RECORDED: &str = "Ground manpower losses were not recorded at this hour";
 const AIR_NOT_RECORDED: &str = "Air manpower losses were not recorded at this hour";
 const NAVY_NOT_RECORDED: &str = "Navy manpower losses were not recorded at this hour";
@@ -45,7 +49,7 @@ pub const NAVY_COL: ColumnSpec = ColumnSpec::new(
 
 pub static LOSSES_MONTHS: Descriptor = Descriptor {
     name: "land.losses-months",
-    version: 1,
+    version: 5,
     title: "Army manpower losses by month and source",
     shape: Shape::Series,
     key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the loss source (0 ground, 1 air, 2 navy)",
@@ -53,7 +57,7 @@ pub static LOSSES_MONTHS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "The hour is dark while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a combat log row without a recorded date or loss count makes that country's source not recorded with its reason; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out",
+    missing: "The hour is dark while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a combat log row without a recorded date or loss count makes that country's source not recorded with its reason; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; the game writes only a combat a player's country fights in into the combat logs, so at an hour a slot is neither the local player's country (or, when there is none, the observed country LocalPlayer names) nor another player's, or Players is not complete or neither CombatLogState nor LocalPlayer names the viewing country, the slot reads at least what the log holds for its month so far, and not recorded where the log holds nothing, with that reason",
 };
 
 pub static DATASET: StreamDataset = StreamDataset {
@@ -65,9 +69,12 @@ pub static DATASET: StreamDataset = StreamDataset {
         Input { table: TableId::OrdersGroups, columns: &["is_army_group"], keyed: false },
         Input { table: TableId::CombatLogGroups, columns: &[], keyed: false },
         Input { table: TableId::CombatLogManpower, columns: &["date", "losses_0", "losses_1", "losses_2"], keyed: false },
+        crate::losses_month_totals::LOGGING_INPUTS[0],
+        crate::losses_month_totals::LOGGING_INPUTS[1],
+        crate::losses_month_totals::LOGGING_INPUTS[2],
     ],
     kind: Kind::Series,
-    seed: Seed::HourBefore,
+    seed: Seed::BranchStart,
     open: |_, _| Box::new(LossesMonths::new()),
 };
 
@@ -126,9 +133,13 @@ pub struct LossesMonths {
     manpower: BTreeMap<(u32, u32, u32), ManpowerRow>,
     last_month: Option<i32>,
     stale: bool,
+    month: Option<(i32, i32)>,
+    unlogged: BTreeMap<u32, bool>,
+    told: Scalars,
     link_col: usize,
     is_group_col: usize,
     mp_cols: [usize; 4],
+    logging: crate::losses_month_totals::Logging,
 }
 
 impl Default for LossesMonths {
@@ -148,6 +159,9 @@ impl LossesMonths {
             manpower: BTreeMap::new(),
             last_month: None,
             stale: true,
+            month: None,
+            unlogged: BTreeMap::new(),
+            told: Scalars::default(),
             link_col: fold::column(TableId::CountryLinks, "canonical_slot"),
             is_group_col: fold::column(TableId::OrdersGroups, "is_army_group"),
             mp_cols: [
@@ -156,7 +170,48 @@ impl LossesMonths {
                 fold::column(TableId::CombatLogManpower, "losses_1"),
                 fold::column(TableId::CombatLogManpower, "losses_2"),
             ],
+            logging: crate::losses_month_totals::Logging::new(),
         }
+    }
+
+    fn note_logged(&mut self, hour: i32, month: i32, state: &In<'_>, players: &In<'_>, local: &In<'_>) -> bool {
+        let mut changed = false;
+        if self.month.map(|(held, _)| held) != Some(month) {
+            self.month = Some((month, hour));
+            self.unlogged.clear();
+            changed = true;
+        }
+        let logged: Option<BTreeSet<u32>> = self.logging.countries(state, players, local).map(|raws| raws.into_iter().filter_map(|raw| self.links.get(&raw).copied()).collect());
+        for slot in self.holding.slots() {
+            let unread = match &logged {
+                Some(logged) if logged.contains(&slot) => continue,
+                Some(_) => false,
+                None => true,
+            };
+            if let std::collections::btree_map::Entry::Vacant(entry) = self.unlogged.entry(slot) {
+                entry.insert(unread);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn read_late(&self) -> bool {
+        self.month.is_some_and(|(month, from)| month_bucket(from.saturating_sub(HOURS_PER_DAY)) == month)
+    }
+
+    fn memory_record(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.opt(&self.month, |w, &(month, from)| {
+                w.i64(i64::from(month));
+                w.i64(i64::from(from));
+            });
+            w.usize(self.unlogged.len());
+            for (&slot, &unread) in &self.unlogged {
+                w.u64(u64::from(slot));
+                w.bool(unread);
+            }
+        })
     }
 
     fn reset_inputs(&mut self) {
@@ -227,10 +282,13 @@ impl LossesMonths {
                 part_key(u64::from(slot), AIR_PART),
                 part_key(u64::from(slot), NAVY_PART),
             ];
+            let unlogged = if self.read_late() { Some(READ_LATE) } else { self.unlogged.get(&slot).map(|&unread| if unread { LOGGING_UNREAD } else { NOT_LOGGED }) };
             for (key, value) in keys.into_iter().zip(values) {
-                let reading = match value {
-                    Ok(v) => Reading::Value(i64::from(v)),
-                    Err(why) => Reading::Missing(Arc::from(why)),
+                let reading = match (value, unlogged) {
+                    (Ok(0), Some(why)) => Reading::Missing(Arc::from(why)),
+                    (Ok(v), Some(why)) => Reading::AtLeast(i64::from(v), Arc::from(why)),
+                    (Ok(v), None) => Reading::Value(i64::from(v)),
+                    (Err(why), _) => Reading::Missing(Arc::from(why)),
                 };
                 self.out.set(key, reading);
             }
@@ -243,15 +301,15 @@ impl Stream for LossesMonths {
         self.out.begin(at.hour);
         let rekeyed = self.holding.update(&at.input(0), &at.input(1));
         let (links, orders, groups, manpower) = (at.input(2), at.input(3), at.input(4), at.input(5));
-        for (input, table) in [
-            (&links, TableId::CountryLinks),
-            (&orders, TableId::OrdersGroups),
-            (&groups, TableId::CombatLogGroups),
-            (&manpower, TableId::CombatLogManpower),
+        for input in [
+            &links,
+            &orders,
+            &groups,
+            &manpower,
         ] {
             if !input.complete() {
                 self.reset_inputs();
-                self.out.dark(Dark::Blind(Arc::from(input.refusal(table))));
+                self.out.dark(Dark::Blind(Arc::from(input.refusal())));
                 return;
             }
         }
@@ -351,6 +409,7 @@ impl Stream for LossesMonths {
             self.last_month = Some(month);
             dirty = true;
         }
+        dirty |= self.note_logged(at.hour, month, &at.input(6), &at.input(7), &at.input(8));
 
         let lit = self.out.lit();
         if lit || dirty {
@@ -361,6 +420,8 @@ impl Stream for LossesMonths {
     fn gap(&mut self, hour: i32, reason: &str) {
         self.holding = Holding::default();
         self.reset_inputs();
+        self.month = None;
+        self.unlogged.clear();
         self.out.begin(hour);
         self.out.dark(Dark::Gap(Arc::from(reason)));
     }
@@ -373,16 +434,41 @@ impl Stream for LossesMonths {
         self.out.seed(out);
     }
 
+    fn takes_up_load_hour(&self) -> bool {
+        true
+    }
+
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(handover::OWN, 0), self.memory_record().as_slice());
         self.out.export(handover::SERIES, out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SERIES])?;
+        handover::claimed(records, &[handover::SERIES, handover::OWN])?;
+        self.told.import();
+        self.month = None;
+        self.unlogged.clear();
+        for (_, bytes) in handover::of(records, handover::OWN) {
+            (self.month, self.unlogged) = handover::read("land losses months' month memory", bytes, |r| {
+                let month = r.opt(|r| {
+                    let month = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
+                    Ok((month, i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?))
+                })?;
+                let count = r.usize()?;
+                let mut unlogged = BTreeMap::new();
+                for _ in 0..count {
+                    let slot = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+                    unlogged.insert(slot, r.bool()?);
+                }
+                Ok((month, unlogged))
+            })?;
+        }
         self.out.import(handover::SERIES, records)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        self.out.changed(handover::SERIES, out)
+        let memory = self.told.changed(handover::key(handover::OWN, 0), self.memory_record(), out);
+        let series = self.out.changed(handover::SERIES, out);
+        memory && series
     }
 }

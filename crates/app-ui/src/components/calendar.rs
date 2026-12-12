@@ -558,8 +558,8 @@ pub fn chip_picker(ui: &mut Ui, kit: &Kit, trigger: &Response, value: Option<i32
 pub fn trigger(m: &mut Menu<'_>, id: Id, label: &str, text: &str, width: Option<f32>, open: bool) -> Response {
     let (c, field) = (m.kit.c, m.kit.field());
     let style = Style {
-        size: Size { width: width.map_or(auto(), length), height: length(field.height) },
-        min_size: Size { width: length(0.0), height: auto() },
+        size: Size { width: auto(), height: length(field.height) },
+        min_size: Size { width: length(width.unwrap_or(0.0)), height: auto() },
         padding: build::pad(field.pad_x, 0.0),
         flex_grow: if width.is_some() { 0.0 } else { 1.0 },
         flex_shrink: if width.is_some() { 0.0 } else { 1.0 },
@@ -934,7 +934,8 @@ fn link(m: &mut Menu<'_>, id: Id, label: &str) -> bool {
 fn footer(m: &mut Menu<'_>, id: Id, bounds: &CalendarBounds, memory: &mut Memory, commit: &str) -> Option<Picked> {
     let c = m.kit.c;
     let mut picked = None;
-    m.boxed(build::row(c.menu_item_gap), |m| {
+    let lines = Style { flex_wrap: FlexWrap::Wrap, gap: Size { width: length(c.menu_item_gap), height: length(c.menu_item_gap) }, ..build::row(c.menu_item_gap) };
+    m.boxed(lines, |m| {
         match memory.range {
             Some(range) => {
                 if let (Some(first), Some(last)) = (bounds.first_recorded_hour(), bounds.last_recorded_hour())
@@ -957,9 +958,9 @@ fn footer(m: &mut Menu<'_>, id: Id, bounds: &CalendarBounds, memory: &mut Memory
                 }
             }
         }
-        m.filler();
         let ready = memory.error.is_none() && (memory.range.is_some() || memory.draft.is_some());
-        if m.button_as(id.with("commit"), ButtonKind::Primary, ButtonSize::Small, None, commit, ready).clicked() && ready {
+        let end = Style { flex_grow: 1.0, justify_content: JustifyContent::FLEX_END, ..build::row(0.0) };
+        if m.boxed(end, |m| m.button_as(id.with("commit"), ButtonKind::Primary, ButtonSize::Small, None, commit, ready)).clicked() && ready {
             picked = match memory.range {
                 Some(range) if range.from <= range.to => Some(Picked::Range(range.from, range.to)),
                 Some(_) => {
@@ -997,7 +998,7 @@ mod tests {
     impl scene_marks::TextMeasure for Mono {
         fn shape(&self, text: &str, style: &scene_style::TypeStyle, max_width: Option<f32>) -> scene_marks::ShapedText {
             let width = text.chars().count() as f32 * style.size * 0.5;
-            scene_marks::ShapedText { glyphs: Vec::new(), width: max_width.map_or(width, |most| width.min(most)), ascent: style.size * 0.8, descent: style.size * 0.2, truncated: false }
+            scene_marks::ShapedText { glyphs: Vec::new(), width: max_width.map_or(width, |most| width.min(most)), ascent: style.size * 0.8, descent: style.size * 0.2, truncated: false, pills: Vec::new() }
         }
     }
 

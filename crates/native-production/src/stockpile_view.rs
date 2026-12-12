@@ -9,21 +9,22 @@ use widget_models::time_chart::TimeChartModel;
 
 use crate::organisations::filter_country_rows;
 use crate::stockpile::{ABSENT, BALANCE, NEED, PRODUCED, STOCKPILE, STORED};
+use crate::type_names::TYPE_NAMES;
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const TABLE_READS: &[Read] = &[Read { dataset: &STOCKPILE, params: &[] }];
-const TIME_READS: &[Read] = &[Read { dataset: &STOCKPILE, params: &[] }, HOLDERS, Read { dataset: &STOCKPILE, params: &[] }];
+const TIME_READS: &[Read] = &[Read { dataset: &STOCKPILE, params: &[] }, HOLDERS, Read { dataset: &STOCKPILE, params: &[] }, Read { dataset: &TYPE_NAMES, params: &[] }];
 const CHOOSE: &str = "Choose a country to see its equipment stockpile.";
-const MISSING: &str = "The dataset holds no equipment stockpile readings";
+const MISSING: &str = "Equipment stockpiles were not recorded";
 const EMPTY: &str = "No Equipment In Stockpile";
 const NO_NAME: &str = "The recording holds no name for this equipment type.";
 
-fn stockpile_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+fn stockpile_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let filtered = filter_country_rows(state, tag)?;
     let t: &Table = &filtered.table;
     let column = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
-    let (stored, produced, need, balance) = (column(STORED.key)?, column(PRODUCED.key)?, column(NEED.key)?, column(BALANCE.key)?);
+    let (stored, produced, need, balance) = (column(STORED.key).map_err(views::not_recorded)?, column(PRODUCED.key).map_err(views::not_recorded)?, column(NEED.key).map_err(views::not_recorded)?, column(BALANCE.key).map_err(views::not_recorded)?);
     let (name, art) = (t.column(dataset::NAME.key), t.column(dataset::ART.key));
     let format = |at: usize| t.columns()[at].format.clone();
     let absent = dataset::rows::reason(ABSENT);
@@ -54,7 +55,7 @@ fn stockpile_table(options: &Options, state: &State, _: &Population, _: &Beside<
     if t.is_empty() {
         b.empty(EMPTY, None);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static BARS: View = View {
@@ -71,13 +72,13 @@ pub static BARS: View = View {
 };
 
 const TIME_LOOK: Look = Look { measure: "In Stock", format: Format::Integer, decimals: STORED.decimals, step: true, absent: ABSENT };
-const PARTS: Parts = Parts::lines(Names::Labels(&STOCKPILE));
+const PARTS: Parts = Parts::lines(Names::LabelsOr(&STOCKPILE, &TYPE_NAMES));
 
-fn project_time(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project_time(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     series::chart(&TIME_LOOK, &Lines::parts(options, beside, &PARTS), slice, hour)
 }
 
-fn step_time(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step_time(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step(&TIME_LOOK, &Lines::parts(options, beside, &PARTS), slice, model, gains, hour)
 }
 

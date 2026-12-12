@@ -12,11 +12,12 @@ use widget_models::heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesMod
 
 use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
 use crate::superiority_region::strategic_name;
-use crate::superiority_sides::{COL_SERIES, COL_SIDE_NAME, COL_SIDE_PAINT, KIND_COUNTRY, KIND_FACTION, KIND_REASON, KIND_WAR, SIDES_OPTION, SUPERIORITY_SIDES, split_series_key};
+use crate::superiority_sides::{COL_SERIES, COL_SIDE, COL_SIDE_NAME, COL_SIDE_PAINT, KIND_COUNTRY, KIND_FACTION, KIND_REASON, KIND_WAR, SIDES_OPTION, SUPERIORITY_SIDES, side_part, split_series_key};
 use crate::superiority_timeline::{LANE_ORDER, Lane, UNNAMED_REGION, arranged, partial_region_name, read_of, reason, region_names};
 use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_chosen};
 
 pub const OPTIONS: &[OptionSpec] = &[SIDES_OPTION, THEATRES_OPTION, PICKED_REGIONS, LANE_ORDER, views::chart::HIDDEN, views::chart::WINDOW, views::chart::LEGEND];
+const NO_AIR_ACTIVITY: &str = "No Air Activity";
 pub const READS: &[ViewRead] = &[
     ViewRead { dataset: &SUPERIORITY_SIDES, params: &[] },
     HOLDERS,
@@ -24,11 +25,13 @@ pub const READS: &[ViewRead] = &[
     ViewRead { dataset: &STRATEGIC_REGIONS, params: &[] },
     ViewRead { dataset: &THEATRES, params: &[] },
     ViewRead { dataset: &THEATRE_REGIONS, params: &[] },
+    ViewRead { dataset: &dataset::factions::FACTION_NAMES, params: &[] },
 ];
 
 const PARTIAL_BUCKET: &str = "Some readings in these hours are partial; a finer zoom shows each hour.";
 const UNREASONED: &str = "The recording gives no reason.";
 const UNNAMED: &str = "\u{2014}";
+const ALLIES: &str = " and allies";
 const RECOVERED: &str = "The recording's coverage changes at this hour, so the lanes are projected again";
 const NEW_SIDE: &str = "A war side enters at this hour, so the lanes are projected again";
 const BACKWARD: &str = "The lanes are stepped only forward";
@@ -71,7 +74,7 @@ fn bucket_reading(bucket: &Bucket) -> Option<Reading> {
 struct Kept(Option<BTreeSet<u64>>);
 
 impl Kept {
-    fn of(options: &Options, beside: &Beside<'_>) -> Result<Self, String> {
+    fn of(options: &Options, beside: &Beside<'_>) -> Result<Self, views::Blocked> {
         if options.rows(SIDES_OPTION.name).is_empty() {
             return Ok(Kept(None));
         }
@@ -91,7 +94,7 @@ fn series_side(cell: &Cell) -> Option<u64> {
 }
 
 fn side_of(key: u64) -> u64 {
-    key & 0xFFFF_FFFF
+    side_part(key)
 }
 
 fn category_key(side: u64) -> Arc<str> {
@@ -151,31 +154,59 @@ fn sides_table<'s>(beside: &Beside<'s>) -> Option<&'s dataset::State> {
     }
 }
 
+fn recorded_faction_name(beside: &Beside<'_>, id: u64) -> Option<String> {
+    let Some(Side::Read(names)) = beside.of(&dataset::factions::FACTION_NAMES) else { return None };
+    let table = &names.table;
+    let row = table.position(&RowKey::from(format!("faction#{id}").as_str()))?;
+    table.cell(row, table.column(dataset::NAME.key)?).text().and_then(TextValue::text).map(|t| t.as_str().to_owned())
+}
+
 fn categories(sides: &BTreeSet<u64>, beside: &Beside<'_>, hour: i32) -> Vec<Category> {
-    let mut named: HashMap<u64, (String, Option<Paint>)> = HashMap::new();
+    let mut named: HashMap<u64, (String, Option<Paint>, Option<String>)> = HashMap::new();
     let table = sides_table(beside).map(|state| &state.table);
-    let (series_col, name_col, paint_col) = table.map_or((None, None, None), |t| (t.column(COL_SERIES), t.column(COL_SIDE_NAME), t.column(COL_SIDE_PAINT)));
+    let (series_col, name_col, paint_col, key_col) = table.map_or((None, None, None, None), |t| (t.column(COL_SERIES), t.column(COL_SIDE_NAME), t.column(COL_SIDE_PAINT), t.column(COL_SIDE)));
     for (row, table) in table.into_iter().flat_map(|t| (0..t.len()).map(move |row| (row, t))) {
         let Some(side) = series_col.and_then(|c| series_side(table.cell(row, c))) else { continue };
         let Some(name) = name_col.and_then(|c| table.cell(row, c).text()).and_then(TextValue::text).map(|t| t.as_str().to_owned()) else { continue };
         let paint = paint_col.and_then(|c| table.cell(row, c).paint()).filter(|p| !matches!(p, Paint::Role(_)));
-        named.entry(side).or_insert((name, paint));
+        let tag = key_col.and_then(|c| table.cell(row, c).text()).and_then(TextValue::text).and_then(|k| k.as_str().split_once(':')).filter(|(kind, _)| *kind != "f").map(|(_, tag)| tag.to_owned());
+        named.entry(side).or_insert((name, paint, tag));
     }
     let labels = Labels::of(beside);
-    sides
+    let found: Vec<(u64, u8, String, Option<Paint>, Option<String>)> = sides
         .iter()
-        .enumerate()
-        .map(|(at, &side)| {
+        .map(|&side| {
             let (_, kind, id) = split_series_key(side);
-            let (label, paint) = named.get(&side).cloned().unwrap_or_else(|| match kind {
+            let (label, paint, tag) = named.get(&side).cloned().unwrap_or_else(|| match kind {
                 KIND_WAR | KIND_COUNTRY => {
-                    let (name, paint, _) = labels.who_at(id, hour);
-                    (name.text().map_or_else(|| UNNAMED.to_owned(), |t| t.as_str().to_owned()), paint.filter(|p| !matches!(p, Paint::Role(_))))
+                    let (name, paint, art) = labels.who_at(id, hour);
+                    (name.text().map_or_else(|| UNNAMED.to_owned(), |t| t.as_str().to_owned()), paint.filter(|p| !matches!(p, Paint::Role(_))), art.map(|a| a.short.to_string()).filter(|t| !t.is_empty()))
                 }
-                KIND_FACTION => (format!("Faction {id}"), None),
-                _ => (UNNAMED.to_owned(), None),
+                KIND_FACTION => (recorded_faction_name(beside, id).unwrap_or_else(|| UNNAMED.to_owned()), None, None),
+                _ => (UNNAMED.to_owned(), None, None),
             });
-            Category::new(&category_key(side), &label, Some(paint.unwrap_or(Paint::Series((at % 256) as u8))))
+            (side, kind, label, paint, tag)
+        })
+        .collect();
+    let told = told_apart(&found);
+    found
+        .iter()
+        .zip(told)
+        .enumerate()
+        .map(|(at, ((side, _, _, paint, _), label))| Category::new(&category_key(*side), &label, Some(paint.unwrap_or(Paint::Series((at % 256) as u8)))))
+        .collect()
+}
+
+fn told_apart(found: &[(u64, u8, String, Option<Paint>, Option<String>)]) -> Vec<String> {
+    let shared = |labels: &[String], label: &str| labels.iter().filter(|l| *l == label).count() > 1;
+    let plain: Vec<String> = found.iter().map(|(_, _, label, ..)| label.clone()).collect();
+    let led: Vec<String> = found.iter().zip(&plain).map(|((_, kind, ..), label)| if *kind == KIND_WAR && shared(&plain, label) { format!("{label}{ALLIES}") } else { label.clone() }).collect();
+    found
+        .iter()
+        .zip(&led)
+        .map(|((.., tag), label)| match tag {
+            Some(tag) if shared(&led, label) => format!("{label} ({tag})"),
+            _ => label.clone(),
         })
         .collect()
 }
@@ -190,9 +221,9 @@ fn scale() -> Scale {
     Scale::sequential(Format::Share).fixed(Fixed::ZERO, Fixed::integer(1))
 }
 
-pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, String> {
+pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, views::Blocked> {
     let kept = Kept::of(options, beside)?;
-    let read = read_of(slice)?;
+    let read = read_of(slice).map_err(views::not_recorded)?;
     let shift = read.shift;
     let origin = series::origin(read);
     let hour = hour.min(slice.through).max(origin);
@@ -272,7 +303,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         lane.end(hour);
     }
     lanes.retain(|_, lane| !lane.runs.is_empty());
-    if let Some(chosen) = regions_of_chosen(options, beside)? {
+    if let Some(chosen) = regions_of_chosen(options, beside).map_err(views::not_recorded)? {
         lanes.retain(|region, _| chosen.contains(region));
     }
 
@@ -287,11 +318,16 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let (names, missing_name_why) = region_names(beside, &SUPERIORITY_SIDES);
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), scale());
     b.legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
+    if bands.is_empty() {
+        b.empty_because(NO_AIR_ACTIVITY, "No region has seen air combat between these sides up to this date");
+    } else {
+        b.empty(NO_AIR_ACTIVITY);
+    }
     for category in categories(&shown_sides, beside, hour) {
         b.category(category);
     }
-    for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
-        b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
+    for (start, last, kind, why) in bands.iter().filter(|band| band.0 <= hour) {
+        b.gap(*start, last.map_or(hour, |l| l.min(hour)), *kind, reason(why));
     }
     let mut runs: Vec<(i32, u32, Option<i32>, Tile)> = Vec::new();
     for region in ordered {
@@ -305,7 +341,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     for (start, region, end, tile) in runs {
         b.run(&region.to_string(), start, end, tile);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 enum Open {
@@ -313,17 +349,17 @@ enum Open {
     Added(usize),
 }
 
-pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let base = model.hour;
     let hour = hour.min(slice.through);
     if hour < base {
-        return Err(BACKWARD.to_owned());
+        return Err(views::not_recorded(BACKWARD));
     }
     let kept = Kept::of(options, beside)?;
-    let chosen = regions_of_chosen(options, beside)?;
+    let chosen = regions_of_chosen(options, beside).map_err(views::not_recorded)?;
     let picks = picked(options);
     let manual = !views::lanes::manual(options).is_empty();
-    let read = read_of(slice)?;
+    let read = read_of(slice).map_err(views::not_recorded)?;
     let mut own: BTreeMap<u32, BTreeMap<u64, Reading>> = BTreeMap::new();
     let hold = |own: &mut BTreeMap<u32, BTreeMap<u64, Reading>>, key: u64, held: &Held| {
         let readings = own.entry(split_series_key(key).0).or_default();
@@ -380,7 +416,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         let mut touched: BTreeSet<u32> = BTreeSet::new();
         for (key, held) in changes {
             if *key == RECORDED {
-                return Err(RECOVERED.to_owned());
+                return Err(views::not_recorded(RECOVERED));
             }
             hold(&mut own, *key, held);
             let region = split_series_key(*key).0;
@@ -395,12 +431,12 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
                 if now.is_none() || !picks.is_empty() || region == UNNAMED_REGION {
                     continue;
                 }
-                return views::lanes::in_place(model, project(options, slice, beside, hour)?, manual);
+                return views::lanes::in_place(model, project(options, slice, beside, hour)?, manual).map_err(views::not_recorded);
             }
             if let Some(Tile::Parts(parts)) = &now
                 && parts.iter().any(|(key, _)| !declared.contains(&**key))
             {
-                return Err(NEW_SIDE.to_owned());
+                return Err(views::not_recorded(NEW_SIDE));
             }
             let was = match open.get(&lane) {
                 Some(Open::Held(_, run)) => Some(&run.tile),
@@ -426,7 +462,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         }
     }
     let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, runs, ..LanesDelta::default() };
-    model.apply(&delta).map_err(|e| e.to_string())
+    model.apply(&delta).map_err(views::not_built)
 }
 
 pub static SIDES_TIMELINE: View = View {

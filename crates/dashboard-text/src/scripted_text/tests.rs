@@ -671,6 +671,54 @@ fn names_only_expansion_reads_country_names_through_scope_links() {
 }
 
 #[test]
+fn an_occurrence_names_its_scopes_as_recorded_and_refuses_what_the_recording_does_not_hold() {
+    script_game::enter();
+    let (catalogue, _folder) = catalogue(SCRIPTED, "");
+    let content = catalogue.scripted_content().unwrap();
+    content.set_synthetic_environment(Default::default());
+    let mut frame = with_party(frame());
+    *frame.tables[TableId::Provinces.index()] = TableView::Complete(TableRows::Provinces(Vec::new()));
+    if let TableView::Complete(TableRows::Politics(rows)) = &mut *frame.tables[TableId::Politics.index()] {
+        rows[0].ruling_party = Some(3);
+        rows.push(replay_data::rows::PoliticsRow { country: 200, ..Default::default() });
+    }
+    let text = ScriptedText::new(&frame, &catalogue.localisation, content, 1);
+    let sov = text.recorded().country("SOV").unwrap();
+    let recorded = ScopeName::Recorded([b"Old Reich".to_vec(), b"the Old Reich".to_vec(), b"Old German".to_vec()]);
+    let receiver = EventScope { from: Link::Scope(1), prev: Link::Scope(2), ..EventScope::of(EventObject::Country(1)) };
+    let sender = EventScope { root: Link::Scope(1), from: Link::Scope(0), prev: Link::Scope(1), ..EventScope::of(EventObject::Country(sov)) };
+    let place = EventScope { root: Link::Scope(2), from: Link::Scope(3), prev: Link::Scope(2), ..EventScope::of(EventObject::State(64)) };
+    let carried = EventScope { root: Link::Scope(3), from: Link::Scope(3), prev: Link::Scope(3), ..EventScope::of(EventObject::Country(0)) };
+    let fired = EventScopes::occurrence(
+        vec![receiver, sender, place, carried],
+        vec![recorded, ScopeName::Hour, ScopeName::Hour, ScopeName::Unproven("it carries a character".to_owned())],
+    );
+    let owner = text.expand("[ROOT.Capital.Owner.GetTag]").unwrap();
+    for (shown, expected) in [
+        ("[SOV.GetNameDef] answer", "the Soviet Union answer"),
+        ("[ROOT.GetName], [Root.GetNameDefCap], [THIS.GetAdjective]", "Old Reich, The Old Reich, Old German"),
+        ("[From.GetAdjective] envoy", "Soviet envoy"),
+        ("[From.From.GetName] and [Prev.Owner.GetTag]", &format!("Old Reich and {owner}")),
+        ("[GetModText] decides", "German Reich decides"),
+    ] {
+        assert_eq!(text.expand_in(shown, &fired).as_deref(), Ok(expected), "{shown}");
+    }
+    for (shown, why) in [
+        ("[alliance_applicant.GetNameDefCap] joins", "saved and tooltip targets are not recorded"),
+        ("Year [?global.year|0]", "variables an event read when it fired are not recorded"),
+        ("[Prev.From.GetName]", "event scope 3: it carries a character"),
+    ] {
+        let refused = text.expand_in(shown, &fired).unwrap_err();
+        assert!(refused.contains(why), "{shown}: {refused}");
+    }
+    assert_eq!(
+        text.expand_in("[ROOT.GetName]", &EventScopes::new(fired.scopes)).as_deref(),
+        Ok("German Reich"),
+        "outside an occurrence a scope's names are the hour's"
+    );
+}
+
+#[test]
 fn numeric_brackets_use_the_country_the_text_is_shown_for() {
     script_game::enter();
     let (catalogue, _folder) = catalogue(SCRIPTED, "");

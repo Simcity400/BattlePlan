@@ -19,6 +19,7 @@ use crate::superiority_region::strategic_name;
 use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_chosen};
 
 pub const LANE_ORDER: OptionSpec = views::lanes::order(&STRATEGIC_CHOICES);
+const NO_AIR_ACTIVITY: &str = "No Air Activity";
 pub const OPTIONS: &[OptionSpec] = &[COUNTRY, THEATRES_OPTION, PICKED_REGIONS, LANE_ORDER, views::chart::WINDOW, views::chart::LEGEND];
 pub const ENEMY: &str = "Enemy";
 pub const FRIENDLY: &str = "Friendly";
@@ -36,13 +37,13 @@ pub const TIMELINE_READS: &[ViewRead] = &[
 pub const CHOOSE_PROMPT: &str = "Choose a country to see its air superiority over time";
 
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
-const MOVED: &str = "The chosen country changed slot within these hours; a finer zoom shows each hour.";
+const MOVED: &str = "The chosen country changed within these hours; a finer zoom shows each hour.";
 const REHELD: &str = "The chosen country changes slot at this hour, so the lanes are projected again";
 const NOT_SERIES: &str = "These lanes read a series window, and their source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
-const SHARE_OUT_OF_RANGE: &str = "The stored air superiority share lies outside 0..=100%.";
+const SHARE_OUT_OF_RANGE: &str = "The recorded air superiority share is outside 0 to 100%.";
 const PARTIAL_BUCKET: &str = "Some readings in these hours are partial; a finer zoom shows each hour.";
-const REGION_NAME_ABSENT: &str = "This air region is not in air.superiority at the playhead hour, so its localised name is not shown here";
+const REGION_NAME_ABSENT: &str = "This air region's name is not known at the shown date";
 const RECOVERED: &str = "The recording's coverage changes at this hour, so the lanes are projected again";
 const BACKWARD: &str = "The lanes are stepped only forward";
 
@@ -58,7 +59,7 @@ pub(crate) fn partial_region_name(region: u32, why: &str) -> TextValue {
 }
 
 pub(crate) fn share_scale() -> Scale {
-    Scale::diverging(Format::RecordedPercent)
+    Scale::diverging(Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS))
         .fixed(Fixed::ZERO, Fixed::integer(100))
         .around(Fixed::integer(50))
         .unit("%")
@@ -204,26 +205,26 @@ pub(crate) fn arranged(options: &Options, lanes: &BTreeMap<u32, Lane>, hour: i32
     views::lanes::arrange(&views::lanes::manual(options), &picks, defaults).iter().filter_map(|key| key.parse().ok()).collect()
 }
 
-fn viewer(options: &Options, beside: &Beside<'_>) -> Result<(Labels, usize), String> {
+fn viewer(options: &Options, beside: &Beside<'_>) -> Result<(Labels, usize), views::Blocked> {
     let Some(tag) = options.country(COUNTRY.name) else {
-        return Err(CHOOSE_PROMPT.to_owned());
+        return Err(views::common::choose_country());
     };
     match beside.of(&dataset::holders::HOLDERS) {
-        None => return Err(NO_HOLDERS.to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
+        None => return Err(views::not_recorded(NO_HOLDERS)),
+        Some(Side::Without(why)) => return Err(views::not_recorded(why)),
         Some(Side::Read(holders)) => {
             if let Some(why) = &holders.missing {
-                return Err(why.to_string());
+                return Err(views::not_recorded(why));
             }
         }
     }
     let labels = Labels::of(beside);
-    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
     let country = match tenancy.countries(tag) {
-        [] => return Err(format!("world.holders holds no country for {tag} up to this hour.")),
+        [] => return Err(views::common::country_absent()),
         [one] => *one,
-        [first, second, ..] => {
-            return Err(format!("More than one country holds {tag} (as {} and {}), so its air superiority cannot be followed as one.", tenancy.id(*first), tenancy.id(*second)));
+        [_, _, ..] => {
+            return Err(views::common::shared_tag());
         }
     };
     Ok((labels, country))
@@ -256,16 +257,16 @@ fn bucket_scores(closed: &dataset::closed::ClosedBuckets, index: usize, slot: u3
     views::lanes::paired((side(Measure::Friendly), side(Measure::Enemy)))
 }
 
-pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, String> {
+pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, views::Blocked> {
     let (labels, country) = viewer(options, beside)?;
     let drilled = views::lanes::drilled_region(options)?;
-    let read = read_of(slice)?;
+    let read = read_of(slice).map_err(views::not_recorded)?;
     let shift = read.shift;
     let origin = series::origin(read);
     let hour = hour.min(slice.through).max(origin);
     let first = slice.window.first.max(origin);
     let (gains, bands) = slice.window.gains(None, hour, |g| (g.to_vec(), series::gaps(read, first, g)));
-    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
     let stints: Vec<(u32, i32, i32)> = tenancy.stints(country, first, hour).into_iter().filter_map(|(slot, a, z)| Some((u32::try_from(slot).ok()?, a, z))).collect();
     let slots: BTreeSet<u32> = stints.iter().map(|(slot, ..)| *slot).collect();
 
@@ -384,13 +385,13 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let ordered = match &drilled {
         Some((region, rooted, label)) => {
             if *rooted && name_of(*region).is_none() {
-                return Err(views::lanes::not_found(label));
+                return Err(views::common::drill_gone(label));
             }
             vec![*region]
         }
         None => {
             lanes.retain(|_, lane| !lane.runs.is_empty());
-            if let Some(chosen) = regions_of_chosen(options, beside)? {
+            if let Some(chosen) = regions_of_chosen(options, beside).map_err(views::not_recorded)? {
                 lanes.retain(|region, _| chosen.contains(region));
             }
             arranged(options, &lanes, hour)
@@ -399,8 +400,13 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
 
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), share_scale());
     b.legend(views::chart::legend_at(options)).ends(ENEMY, FRIENDLY).scored(AIR_SCORE);
-    for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
-        b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
+    let name = options.country(COUNTRY.name).and_then(|tag| views::series::Labels::of(beside).tag_name(tag));
+    match name.filter(|_| bands.is_empty()) {
+        Some(name) => b.empty_because(NO_AIR_ACTIVITY, &format!("No region has seen air combat involving {name} up to this date")),
+        None => b.empty(NO_AIR_ACTIVITY),
+    };
+    for (start, last, kind, why) in bands.iter().filter(|band| band.0 <= hour) {
+        b.gap(*start, last.map_or(hour, |l| l.min(hour)), *kind, reason(why));
     }
     let mut runs: Vec<(i32, u32, Option<i32>, Tile)> = Vec::new();
     let mut pairs: Vec<(i32, String, Option<i32>, (Value, Value))> = Vec::new();
@@ -426,7 +432,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         b.run(&region.to_string(), start, end, tile);
     }
     views::lanes::put_scores(&mut b, pairs);
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 enum Open {
@@ -434,21 +440,21 @@ enum Open {
     Added(usize),
 }
 
-pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let base = model.hour;
     let hour = hour.min(slice.through);
     if hour < base {
-        return Err(BACKWARD.to_owned());
+        return Err(views::not_recorded(BACKWARD));
     }
     let (labels, country) = viewer(options, beside)?;
-    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
     if tenancy.changes_in(base, hour) {
-        return Err(REHELD.to_owned());
+        return Err(views::not_recorded(REHELD));
     }
     let Some(viewer_slot) = tenancy.stints(country, hour, hour).first().and_then(|(slot, ..)| u32::try_from(*slot).ok()) else {
-        return Err(REHELD.to_owned());
+        return Err(views::not_recorded(REHELD));
     };
-    let chosen = regions_of_chosen(options, beside)?;
+    let chosen = regions_of_chosen(options, beside).map_err(views::not_recorded)?;
     let drilled = options.drill().is_some();
     let picks = picked(options);
     let manual = !views::lanes::manual(options).is_empty();
@@ -483,7 +489,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         }
         for (key, held) in changes {
             if *key == RECORDED {
-                return Err(RECOVERED.to_owned());
+                return Err(views::not_recorded(RECOVERED));
             }
             let (holder, region, measure) = sided::split(*key);
             if holder != viewer_slot || (!drilled && chosen.as_ref().is_some_and(|regions| !regions.contains(&region))) {
@@ -565,7 +571,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         }
     }
     let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, lanes: lanes_delta, runs, scores: scores.delta() };
-    model.apply(&delta).map_err(|e| e.to_string())
+    model.apply(&delta).map_err(views::not_built)
 }
 
 pub static TIMELINE: View = View {

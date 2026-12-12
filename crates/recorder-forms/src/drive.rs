@@ -14,7 +14,7 @@ use replay_columnar::manifest::Status;
 use replay_columnar::store::Store;
 use replay_data::rows::TableId;
 
-pub(crate) const GAP: &str = "No session of this branch was recorded at this hour";
+pub(crate) const GAP: &str = "This hour was not recorded";
 
 const SPILL_MIN_BYTES: usize = 16 * 1024;
 static SPILL_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -268,6 +268,14 @@ impl Folding {
         }
     }
 
+    pub(crate) fn export_records(&self, put: &mut dyn FnMut(u128, &[u8])) -> bool {
+        match self {
+            Folding::Chain(fold) => fold.export(put),
+            Folding::Stream(stream) => stream.export(put),
+            Folding::Frozen { .. } | Folding::Off => false,
+        }
+    }
+
     pub(crate) fn records(&self) -> Option<Vec<(u128, Vec<u8>)>> {
         if let Folding::Frozen { raw_len, blob, .. } = self {
             let raw = blob.decompress(*raw_len).ok()?;
@@ -276,12 +284,7 @@ impl Folding {
         }
         let mut records = Vec::new();
         let mut put = |key: u128, record: &[u8]| records.push((key, record.to_vec()));
-        let exported = match self {
-            Folding::Chain(fold) => fold.export(&mut put),
-            Folding::Stream(stream) => stream.export(&mut put),
-            Folding::Frozen { .. } | Folding::Off => false,
-        };
-        exported.then_some(records)
+        self.export_records(&mut put).then_some(records)
     }
 
     pub(crate) fn changed_with(&mut self, put: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -299,6 +302,14 @@ impl Folding {
         self.changed_with(&mut put).then_some(changed)
     }
 
+    pub(crate) fn takes_up_load_hour(&self) -> bool {
+        match self {
+            Folding::Chain(fold) => fold.takes_up_load_hour(),
+            Folding::Stream(stream) => stream.takes_up_load_hour(),
+            Folding::Frozen { .. } | Folding::Off => false,
+        }
+    }
+
     pub(crate) fn reach(&self) -> Option<u32> {
         match self {
             Folding::Chain(fold) => fold.reach(),
@@ -307,15 +318,18 @@ impl Folding {
         }
     }
 
+    pub(crate) fn export_kept_records(&self, put: &mut dyn FnMut(u128, &[u8])) -> bool {
+        match self {
+            Folding::Chain(fold) => fold.export_kept(put),
+            Folding::Stream(stream) => stream.export_kept(put),
+            Folding::Frozen { .. } | Folding::Off => false,
+        }
+    }
+
     pub(crate) fn kept(&self) -> Option<Vec<(u128, Vec<u8>)>> {
         let mut records = Vec::new();
         let mut put = |key: u128, record: &[u8]| records.push((key, record.to_vec()));
-        let exported = match self {
-            Folding::Chain(fold) => fold.export_kept(&mut put),
-            Folding::Stream(stream) => stream.export_kept(&mut put),
-            Folding::Frozen { .. } | Folding::Off => false,
-        };
-        exported.then_some(records)
+        self.export_kept_records(&mut put).then_some(records)
     }
 
     pub(crate) fn changed_kept_with(&mut self, put: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -342,10 +356,10 @@ impl Folding {
         }
     }
 
-    pub(crate) fn joined(&mut self, missed: bool) {
+    pub(crate) fn joined(&mut self, seam: dataset::fold::Seam) {
         match self {
-            Folding::Chain(fold) => fold.joined(missed),
-            Folding::Stream(stream) => stream.joined(missed),
+            Folding::Chain(fold) => fold.joined(seam),
+            Folding::Stream(stream) => stream.joined(seam),
             Folding::Frozen { .. } | Folding::Off => {}
         }
     }
@@ -462,25 +476,55 @@ fn on_lanes<T: Send>(pools: &[rayon::ThreadPool], items: &mut [T], work: impl Fn
     run(pools, &mut lanes, &work);
 }
 
+fn instance_uses_input(registration: Registration, instance: Option<&dataset::Instance>, index: usize) -> bool {
+    let Some(instance) = instance else { return true };
+    if registration.name() == "land.equipment-losses-months" {
+        let enemy = instance.params.get("ledger") == Some("enemy");
+        let by_group = instance.params.get("stack") == Some("army-group");
+        if enemy && matches!(index, 6 | 7 | 9) {
+            return false;
+        }
+        if !enemy && index == 8 {
+            return false;
+        }
+        if by_group && matches!(index, 10 | 11) {
+            return false;
+        }
+    }
+    true
+}
+
 impl Driver {
     pub(crate) fn new(registrations: &[Registration], facts: &Facts) -> Driver {
-        Self::build(registrations, facts, true)
+        let pairs: Vec<(Registration, Option<&dataset::Instance>)> = registrations.iter().map(|&r| (r, None)).collect();
+        Self::build(&pairs, facts, true)
     }
 
     pub(crate) fn new_serial(registrations: &[Registration], facts: &Facts) -> Driver {
-        Self::build(registrations, facts, false)
+        let pairs: Vec<(Registration, Option<&dataset::Instance>)> = registrations.iter().map(|&r| (r, None)).collect();
+        Self::build(&pairs, facts, false)
     }
 
-    fn build(registrations: &[Registration], facts: &Facts, parallel: bool) -> Driver {
+    pub(crate) fn new_serial_for(items: &[(Registration, &dataset::Instance)], facts: &Facts) -> Driver {
+        let pairs: Vec<(Registration, Option<&dataset::Instance>)> = items.iter().map(|&(r, inst)| (r, Some(inst))).collect();
+        Self::build(&pairs, facts, false)
+    }
+
+    fn build(registrations: &[(Registration, Option<&dataset::Instance>)], facts: &Facts, parallel: bool) -> Driver {
         let mut tables: Vec<(TableId, Vec<usize>, bool)> = Vec::new();
-        for input in registrations.iter().flat_map(|registration| registration.inputs()) {
-            let columns = input.columns.iter().map(|name| fold::column(input.table, name));
-            match tables.iter_mut().find(|(table, ..)| *table == input.table) {
-                Some((_, held, keyed)) => {
-                    held.extend(columns);
-                    *keyed |= input.keyed;
+        for &(registration, instance) in registrations {
+            for (idx, input) in registration.inputs().iter().enumerate() {
+                if !instance_uses_input(registration, instance, idx) {
+                    continue;
                 }
-                None => tables.push((input.table, columns.collect(), input.keyed)),
+                let columns = input.columns.iter().map(|name| fold::column(input.table, name));
+                match tables.iter_mut().find(|(table, ..)| *table == input.table) {
+                    Some((_, held, keyed)) => {
+                        held.extend(columns);
+                        *keyed |= input.keyed;
+                    }
+                    None => tables.push((input.table, columns.collect(), input.keyed)),
+                }
             }
         }
         for (_, columns, _) in &mut tables {
@@ -488,15 +532,25 @@ impl Driver {
             columns.dedup();
         }
         let at = |table: TableId| tables.iter().position(|(held, ..)| *held == table);
-        let maps = registrations.iter().map(|registration| registration.inputs().iter().map(|input| at(input.table).unwrap_or(0)).collect()).collect();
-        let fields: Vec<Vec<Vec<usize>>> = registrations.iter().map(|registration| registration.inputs().iter().map(declared).collect()).collect();
+        let maps = registrations
+            .iter()
+            .map(|&(registration, instance)| {
+                registration
+                    .inputs()
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, input)| if instance_uses_input(registration, instance, idx) { at(input.table).unwrap_or(0) } else { 0 })
+                    .collect()
+            })
+            .collect();
+        let fields: Vec<Vec<Vec<usize>>> = registrations.iter().map(|&(registration, _)| registration.inputs().iter().map(declared).collect()).collect();
         let field_masks: Vec<Vec<u64>> = fields.iter().map(|reg| reg.iter().map(|cols| field_mask_of(cols)).collect()).collect();
         let holder_fields: Vec<Vec<usize>> = HOLDER_TABLES.iter().map(declared).collect();
         let holder_field_masks: Vec<u64> = holder_fields.iter().map(|cols| field_mask_of(cols)).collect();
         let declares = |registration: &Registration, holder: &Input| {
             registration.inputs().iter().any(|input| input.table == holder.table && (input.keyed || !holder.keyed) && holder.columns.iter().all(|column| input.columns.contains(column)))
         };
-        let lends: Vec<bool> = registrations.iter().map(|registration| HOLDER_TABLES.iter().all(|holder| declares(registration, holder))).collect();
+        let lends: Vec<bool> = registrations.iter().map(|&(registration, _)| HOLDER_TABLES.iter().all(|holder| declares(&registration, holder))).collect();
         let holder_tables = at(TableId::TagHolders).zip(at(TableId::TagNames)).map(|(tags, names)| [tags, names]).filter(|_| lends.contains(&true));
         Driver {
             tables,

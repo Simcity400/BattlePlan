@@ -18,8 +18,8 @@ pub const COL_STRONGEST: &str = "strongest";
 
 pub const NO_NETWORK: &str = "No intel network at this hour";
 pub const NOT_READ: &str = "Intel networks were not read for this pair at this hour";
-const UNPLACED_WHY: &str = "Some intel networks could not be placed on a country because no slot holds their owner or target at this hour";
-const NEGATIVE_WHY: &str = "Negative intel network reading refused";
+const UNPLACED_WHY: &str = "Some intel networks could not be placed on a country at this hour";
+const NEGATIVE_WHY: &str = "This intel network reading is below zero, so it is not shown";
 
 const PERCENT_SCALE: u8 = 3;
 
@@ -68,9 +68,9 @@ pub fn table_columns() -> Vec<Column> {
         Column::new(COL_TO, "Target").format(Format::Integer),
         Column::new(COL_COVERED_CONTROLLED, "Controlled States").format(Format::Integer),
         Column::new(COL_COVERED_CORE, "Core States").format(Format::Integer),
-        Column::new(COL_STRENGTH_CONTROLLED, "Controlled Strength").format(Format::RecordedPercent),
-        Column::new(COL_STRENGTH_CORE, "Core Strength").format(Format::RecordedPercent),
-        Column::new(COL_STRONGEST, "Strongest State").format(Format::RecordedPercent),
+        Column::new(COL_STRENGTH_CONTROLLED, "Controlled Strength").format(Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS)),
+        Column::new(COL_STRENGTH_CORE, "Core Strength").format(Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS)),
+        Column::new(COL_STRONGEST, "Strongest State").format(Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS)),
     ]
 }
 
@@ -224,7 +224,7 @@ impl CoverageFold {
         let next_kind = if input.complete() {
             ReadKind::Complete
         } else {
-            let why = input.refusal(TableId::IntelNetworkSummaries);
+            let why = input.refusal();
             if why.contains("read only in part") {
                 ReadKind::Truncated(why)
             } else {
@@ -334,8 +334,8 @@ impl Fold for CoverageFold {
             self.refuse(why.to_owned());
             return;
         }
-        if let ReadKind::Missing(why) = &self.read_kind {
-            self.refuse(format!("Intel networks are not known at this hour: {why}"));
+        if let ReadKind::Missing(_) = &self.read_kind {
+            self.refuse("Intel networks are not known at this hour".to_owned());
             return;
         }
         if self.refused.is_some() {

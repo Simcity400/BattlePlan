@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use widget_data::{Bound, Reason, Text, TextValue};
 
+use crate::keyed::NameKey;
 use crate::later::Later;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,6 +12,12 @@ pub enum Arg<'a> {
     Text(&'a str),
     Int(i32),
     Fixed5(i64),
+}
+
+pub enum Looked {
+    Plain(Option<String>),
+    Scripted(String),
+    Failed(String),
 }
 
 pub trait NameSource: Send + Sync {
@@ -31,6 +38,16 @@ pub trait NameSource: Send + Sync {
         None
     }
 
+    fn look_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Looked {
+        if let Some(text) = self.scripted(key, args) {
+            return Looked::Scripted(text);
+        }
+        match self.format(key, args) {
+            Ok(plain) => Looked::Plain(plain),
+            Err(why) => Looked::Failed(why),
+        }
+    }
+
     fn digest(&self, hash: &mut blake3::Hasher);
 }
 
@@ -39,6 +56,138 @@ pub enum Scope<'a> {
     Country(u32),
     Tag(&'a str),
     Faction(u64),
+    Occurrence(&'a Occurrence),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextScope {
+    Country(u32),
+    Tag(Arc<str>),
+    Faction(u64),
+    Occurrence(Occurrence),
+}
+
+const SCOPE_COUNTRY: u8 = 0;
+const SCOPE_TAG: u8 = 1;
+const SCOPE_FACTION: u8 = 2;
+const SCOPE_OCCURRENCE: u8 = 3;
+
+impl TextScope {
+    pub fn scope(&self) -> Scope<'_> {
+        match self {
+            Self::Country(slot) => Scope::Country(*slot),
+            Self::Tag(tag) => Scope::Tag(tag),
+            Self::Faction(faction) => Scope::Faction(*faction),
+            Self::Occurrence(occurrence) => Scope::Occurrence(occurrence),
+        }
+    }
+
+    pub fn key(&self, key: &str, hour: i32) -> NameKey {
+        let scope = match self {
+            Self::Country(slot) => vec![NameKey::Code(SCOPE_COUNTRY), NameKey::Id(u64::from(*slot))],
+            Self::Tag(tag) => vec![NameKey::Code(SCOPE_TAG), NameKey::Recorded(Arc::clone(tag))],
+            Self::Faction(faction) => vec![NameKey::Code(SCOPE_FACTION), NameKey::Id(*faction)],
+            Self::Occurrence(occurrence) => vec![NameKey::Code(SCOPE_OCCURRENCE), NameKey::Bytes(Arc::from(occurrence.bytes()))],
+        };
+        NameKey::List(vec![NameKey::Spelling(Arc::from(key)), NameKey::Hour(hour), NameKey::List(scope)])
+    }
+
+    pub fn of_key(key: &NameKey) -> Option<(&str, i32, TextScope)> {
+        let [NameKey::Spelling(text), NameKey::Hour(hour), NameKey::List(scope)] = key.list() else { return None };
+        let scope = match scope.as_slice() {
+            [NameKey::Code(SCOPE_COUNTRY), NameKey::Id(slot)] => Self::Country(u32::try_from(*slot).ok()?),
+            [NameKey::Code(SCOPE_TAG), NameKey::Recorded(tag)] => Self::Tag(Arc::clone(tag)),
+            [NameKey::Code(SCOPE_FACTION), NameKey::Id(faction)] => Self::Faction(*faction),
+            [NameKey::Code(SCOPE_OCCURRENCE), NameKey::Bytes(bytes)] => Self::Occurrence(Occurrence::of(bytes).ok()?),
+            _ => return None,
+        };
+        Some((text, *hour, scope))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Holds {
+    Country(u32),
+    State(u32),
+    CountryState { country: u32, state: u32 },
+    Character(u32),
+    Unproven(Arc<str>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct OccurrenceScope {
+    pub holds: Holds,
+    pub root: u32,
+    pub from: u32,
+    pub prev: u32,
+    pub names: Option<[Arc<str>; 3]>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Occurrence {
+    pub scopes: Vec<OccurrenceScope>,
+}
+
+const HOLDS_COUNTRY: u8 = 0;
+const HOLDS_STATE: u8 = 1;
+const HOLDS_COUNTRY_STATE: u8 = 2;
+const HOLDS_UNPROVEN: u8 = 3;
+const HOLDS_CHARACTER: u8 = 4;
+
+impl Occurrence {
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut w = widget_data::model::Writer::default();
+        w.list(&self.scopes, |w, scope| {
+            match &scope.holds {
+                Holds::Country(slot) => {
+                    w.u8(HOLDS_COUNTRY);
+                    w.u64(u64::from(*slot));
+                }
+                Holds::State(state) => {
+                    w.u8(HOLDS_STATE);
+                    w.u64(u64::from(*state));
+                }
+                Holds::CountryState { country, state } => {
+                    w.u8(HOLDS_COUNTRY_STATE);
+                    w.u64(u64::from(*country));
+                    w.u64(u64::from(*state));
+                }
+                Holds::Character(character) => {
+                    w.u8(HOLDS_CHARACTER);
+                    w.u64(u64::from(*character));
+                }
+                Holds::Unproven(why) => {
+                    w.u8(HOLDS_UNPROVEN);
+                    w.str(why);
+                }
+            }
+            for link in [scope.root, scope.from, scope.prev] {
+                w.u64(u64::from(link));
+            }
+            w.opt(&scope.names, |w, names| names.iter().for_each(|name| w.str(name)));
+        });
+        w.bytes
+    }
+
+    pub fn of(bytes: &[u8]) -> Result<Self, widget_data::model::CodecError> {
+        use widget_data::model::CodecError;
+        let mut r = widget_data::model::Reader::new(bytes);
+        let word = |r: &mut widget_data::model::Reader<'_>| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber);
+        let scopes = r.list(|r| {
+            let holds = match r.u8()? {
+                HOLDS_COUNTRY => Holds::Country(word(r)?),
+                HOLDS_STATE => Holds::State(word(r)?),
+                HOLDS_COUNTRY_STATE => Holds::CountryState { country: word(r)?, state: word(r)? },
+                HOLDS_UNPROVEN => Holds::Unproven(r.str()?),
+                HOLDS_CHARACTER => Holds::Character(word(r)?),
+                tag => return Err(CodecError::BadTag(tag)),
+            };
+            let (root, from, prev) = (word(r)?, word(r)?, word(r)?);
+            let names = r.opt(|r| Ok([r.str()?, r.str()?, r.str()?]))?;
+            Ok(OccurrenceScope { holds, root, from, prev, names })
+        })?;
+        if r.is_done() { Ok(Self { scopes }) } else { Err(CodecError::BadNumber) }
+    }
 }
 
 pub trait ScriptedSource: Send + Sync {
@@ -93,7 +242,13 @@ enum Backing {
 }
 
 const NOT_MADE: &str = "The recording's names could not be read";
-const NO_KEY: &str = "The name's key is not recorded";
+const NO_KEY: &str = "This name was not recorded";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grouping {
+    pub name: TextValue,
+    pub note: TextValue,
+}
 
 impl fmt::Debug for Backing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -182,6 +337,17 @@ impl Names {
         self.text_with(key, &[])
     }
 
+    pub fn grouping(&self, key: &str, own: &str, what: &str) -> Grouping {
+        let named = || TextValue::NotApplicable(Reason::new("The game names this").expect("a fixed reason"));
+        match self.format(key, &[]) {
+            Ok(None) => Grouping {
+                name: Text::new(own).map_or_else(|_| missing(NO_KEY), TextValue::Known),
+                note: Text::new(format!("The game has no name for this {what}; its key is {key}")).map_or_else(|_| named(), TextValue::Known),
+            },
+            _ => Grouping { name: self.text(key), note: named() },
+        }
+    }
+
     pub fn text_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> TextValue {
         let Ok(raw) = Text::new(key) else { return missing(NO_KEY) };
         match self.format(key, args) {
@@ -198,9 +364,50 @@ impl Names {
         self.text_with_in(key, &[], scripted, scope, hour)
     }
 
+    pub fn text_scoped(&self, key: &NameKey, scripted: &Scripted) -> Option<TextValue> {
+        let (text, hour, scope) = TextScope::of_key(key)?;
+        Some(self.text_in(text, scripted, scope.scope(), hour))
+    }
+
     pub fn text_with_in(&self, key: &str, args: &[(&str, Arg<'_>)], scripted: &Scripted, scope: Scope<'_>, hour: i32) -> TextValue {
-        let Some(text) = self.scripted(key, args) else { return self.text_with(key, args) };
-        match scripted.expand(scope, hour, key, &text) {
+        let Backing::Source(source) = &self.held().backing else { return self.text_with(key, args) };
+        match source.look_with(key, args) {
+            Looked::Plain(Some(name)) => {
+                let Ok(raw) = Text::new(key) else { return missing(NO_KEY) };
+                Text::new(name.as_str()).map_or(TextValue::Known(raw), TextValue::Known)
+            }
+            Looked::Plain(None) => Text::new(key).map_or_else(|_| missing(NO_KEY), TextValue::Known),
+            Looked::Failed(why) => {
+                let Ok(raw) = Text::new(key) else { return missing(NO_KEY) };
+                let reason = Reason::new(why.as_str()).unwrap_or_else(|_| Reason::new("not recorded").expect("fixed reason"));
+                TextValue::Partial { text: self.elided(key, args).unwrap_or(raw), reason, bound: Bound::Partial }
+            }
+            Looked::Scripted(text) => self.expand_scripted(key, args, &text, scripted, scope, hour),
+        }
+    }
+
+    pub fn text_in_occurrence(&self, key: &str, scripted: &Scripted, hour: i32, occurrence: impl FnOnce() -> Option<Occurrence>) -> TextValue {
+        let Backing::Source(source) = &self.held().backing else { return self.text(key) };
+        match source.look_with(key, &[]) {
+            Looked::Plain(Some(name)) => {
+                let Ok(raw) = Text::new(key) else { return missing(NO_KEY) };
+                Text::new(name.as_str()).map_or(TextValue::Known(raw), TextValue::Known)
+            }
+            Looked::Plain(None) => Text::new(key).map_or_else(|_| missing(NO_KEY), TextValue::Known),
+            Looked::Failed(why) => {
+                let Ok(raw) = Text::new(key) else { return missing(NO_KEY) };
+                let reason = Reason::new(why.as_str()).unwrap_or_else(|_| Reason::new("not recorded").expect("fixed reason"));
+                TextValue::Partial { text: self.elided(key, &[]).unwrap_or(raw), reason, bound: Bound::Partial }
+            }
+            Looked::Scripted(text) => match occurrence() {
+                Some(occurrence) => self.expand_scripted(key, &[], &text, scripted, Scope::Occurrence(&occurrence), hour),
+                None => self.text(key),
+            },
+        }
+    }
+
+    fn expand_scripted(&self, key: &str, args: &[(&str, Arg<'_>)], text: &str, scripted: &Scripted, scope: Scope<'_>, hour: i32) -> TextValue {
+        match scripted.expand(scope, hour, key, text) {
             Ok(shown) => match Text::new(shown.trim()) {
                 Ok(shown) => TextValue::Known(shown),
                 Err(_) => self.text_with(key, args),
@@ -353,6 +560,14 @@ mod tests {
         let unwired = names.text_in("ZZ_ARTILLERY", &Scripted::default(), Scope::Country(7), 40);
         assert!(matches!(&unwired, TextValue::Partial { reason, .. } if reason.as_str().contains("written recording")), "{unwired:?}");
         assert!(names.is_scripted("ZZ_ARTILLERY") && !names.is_scripted("ZZ_PLAIN"));
+        for (scope, hour, shown) in [(TextScope::Country(7), 40, "Quorlish Artillery"), (TextScope::Tag(Arc::from("ZZQ")), 41, "Zedish Artillery")] {
+            let key = scope.key("ZZ_ARTILLERY", hour);
+            let mut w = widget_data::model::Writer::default();
+            key.put(&mut w);
+            let kept = crate::keyed::NameKey::take(&mut widget_data::model::Reader::new(&w.bytes)).unwrap();
+            assert_eq!(names.text_scoped(&kept, &scripted), Some(TextValue::Known(Text::new(shown).unwrap())), "a name kept with its scope and hour is named in them when read back");
+        }
+        assert_eq!(names.text_scoped(&crate::keyed::NameKey::Code(0), &scripted), None, "a key of another shape is not a scoped name");
     }
 
     struct Templates;

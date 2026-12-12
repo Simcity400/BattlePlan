@@ -99,7 +99,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(Repairs::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
-pub const UNPLACED: &str = "Some repair ports are not listed: their country has no recorded link, or no slot holds it, at this hour";
+pub const UNPLACED: &str = "Some repair ports are not listed because their country is not known at this hour";
 pub const ON_PORT: &str = "Shown on the port";
 pub const ON_SHIP: &str = "Shown on each ship";
 pub const NO_ORDER: &str = "This port has no repair order at this hour";
@@ -275,11 +275,11 @@ impl Repairs {
                 }
                 None if repairs.complete() => (Value::NotRecorded(reason(NO_ORDER)), Value::NotRecorded(reason(NO_ORDER)), TextValue::NotRecorded(reason(NO_ORDER))),
                 None => {
-                    let why = repairs.refusal(TableId::NavalRepairBases);
+                    let why = repairs.refusal();
                     (Value::NotRecorded(reason(&why)), Value::NotRecorded(reason(&why)), TextValue::NotRecorded(reason(&why)))
                 }
             };
-            let queued = if queue.complete() { count(port.queue.len()) } else { Value::NotRecorded(reason(&queue.refusal(TableId::NavalRepairQueue))) };
+            let queued = if queue.complete() { count(port.queue.len()) } else { Value::NotRecorded(reason(&queue.refusal())) };
             let mut cells = vec![tag.clone(), Cell::Empty, Cell::Text(name), Cell::Empty, not_applicable(ON_SHIP), Cell::Value(priority), Cell::Value(dockyards), Cell::Empty, Cell::Value(queued)];
             cells.extend(std::iter::repeat_n(Cell::Empty, ships::COLUMNS.len() - 1));
             cells.push(Cell::Text(policy));
@@ -308,11 +308,11 @@ impl Repairs {
                 Some(&row) => (integer(countries.number(self.used, row), NO_COUNTRY_ROW), integer(countries.number(self.limit, row), NO_COUNTRY_ROW)),
                 None if countries.complete() => (Value::NotRecorded(reason(NO_COUNTRY_ROW)), Value::NotRecorded(reason(NO_COUNTRY_ROW))),
                 None => {
-                    let why = countries.refusal(TableId::NavalRepairCountries);
+                    let why = countries.refusal();
                     (Value::NotRecorded(reason(&why)), Value::NotRecorded(reason(&why)))
                 }
             };
-            let queued = if queue.complete() { count(distinct.len()) } else { Value::NotRecorded(reason(&queue.refusal(TableId::NavalRepairQueue))) };
+            let queued = if queue.complete() { count(distinct.len()) } else { Value::NotRecorded(reason(&queue.refusal())) };
             let mut cells = vec![country.cells[3].clone(), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Value(used), Cell::Value(limit), Cell::Value(queued)];
             cells.extend(std::iter::repeat_n(Cell::Empty, ships::COLUMNS.len()));
             rows.insert(Id::Country(slot), (country.key.clone(), cells));
@@ -332,10 +332,10 @@ impl Repairs {
             why.push(UNPLACED.to_owned());
         }
         if !repairs.complete() {
-            why.push(format!("Only ports with ships waiting are listed: {}", repairs.refusal(TableId::NavalRepairBases)));
+            why.push(String::from("Only ports with ships waiting are listed"));
         }
         if !queue.complete() {
-            why.push(format!("The ships waiting are not listed: {}", queue.refusal(TableId::NavalRepairQueue)));
+            why.push(String::from("The ships waiting are not listed"));
         }
         let refused = (!why.is_empty()).then(|| reason(&why.join("; ")));
         Population { refused, unplaced, breakdown: None }
@@ -351,7 +351,7 @@ impl Fold for Repairs {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| inputs.iter().find(|(input, _)| !input.complete()).map(|(input, table)| format!("Repair ports are not known at this hour: {}", input.refusal(*table))));
+            .or_else(|| inputs.iter().find(|(input, _)| !input.complete()).map(|(input, _)| input.refused("Repair ports are")));
         if let Some(why) = why {
             if !self.refused || holders_in.moved || inputs.iter().any(|(input, _)| input.moved) {
                 self.refuse(&why);

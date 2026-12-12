@@ -5,7 +5,7 @@ use widget_core::list::{ListEvent, ListRules};
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous};
 
-use crate::facts::{Cols, Index, compose_edge, compose_node, ends_named, format_of, others_label, tip, title};
+use crate::facts::{Index, compose_edge, compose_node, ends_named, format_of, others_label, tip, title};
 use crate::layout::{self, FlowLayout, FlowState, FlowTarget, end_name};
 use crate::marks;
 use crate::model::FlowModel;
@@ -36,6 +36,10 @@ impl Family for Flow {
 
     fn marks(model: &FlowModel, layout: &FlowLayout, state: &FlowState, cx: &Ctx<'_>, out: &mut Out<FlowTarget>) {
         marks::marks(model, layout, state, cx, out);
+    }
+
+    fn natural(_: &FlowModel, layout: &FlowLayout, _: &FlowState) -> Option<widget_core::natural::Natural> {
+        layout.fixed.none.is_none().then_some(widget_core::natural::Natural::FILLS)
     }
 
     fn reduce(model: &FlowModel, layout: &FlowLayout, state: &FlowState, input: &Input<FlowTarget>, cx: &Ctx<'_>) -> (FlowState, Vec<Intent>) {
@@ -114,8 +118,16 @@ impl Family for Flow {
         widget_core::frame::Foot::total(model.spec.0.foot.clone())
     }
 
+    fn part_not_recorded(model: &FlowModel) -> Option<std::sync::Arc<str>> {
+        widget_core::frame::part_not_recorded(model.nodes.values().chain(model.edges.values()))
+    }
+
     fn drawn(_model: &FlowModel, layout: &FlowLayout) -> Vec<Drawn> {
         layout::drawn(layout)
+    }
+
+    fn stops(_: &FlowModel, layout: &FlowLayout) -> Vec<(FlowTarget, Rect)> {
+        layout.fixed.legend_stops.clone()
     }
 
     fn tooltip(model: &FlowModel, layout: &FlowLayout, target: &FlowTarget, posed: Option<Rect>) -> Option<Tooltip> {
@@ -132,7 +144,7 @@ fn anchor(l: &FlowLayout, target: &FlowTarget) -> Rect {
 }
 
 pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option<Tooltip> {
-    let cols = Cols::of(model);
+    let cols = &l.cols;
     let ix = Index::of(model, &cols);
     let plan = &l.plan;
     let format = format_of(model, &cols);
@@ -163,7 +175,7 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
             rows.extend(reads.iter().map(|(n, f)| TipRow { indent: true, ..tip(n, f) }));
             (others_label(model, e.members.len()), rows)
         }
-        FlowTarget::Legend(_) => return None,
+        FlowTarget::Legend(id) => return l.fixed.legend.as_ref().filter(|_| widget_core::legend_toggle::is_more(id)).and_then(|(rect, entries, _, _)| widget_core::paint::more_tip(entries, *rect)),
         FlowTarget::Ribbon(a, b) => {
             let link = plan.links.iter().find(|x| &x.from == a && &x.to == b)?;
             let others = matches!(a, End::Others(_)) || matches!(b, End::Others(_));

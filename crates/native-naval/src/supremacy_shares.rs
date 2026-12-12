@@ -27,10 +27,11 @@ pub const OPTIONS: &[OptionSpec] = &[COUNTRY, PICKED_SEA_REGIONS, TOP_REGIONS];
 pub const CHOOSE_PROMPT: &str = "Choose a country to see its naval supremacy";
 pub const NO_COUNTRIES_READ: &str = "This view reads no country names (world.countries), so the chosen country cannot be resolved.";
 const UNRANKED_WHY: &str = "A region's naval scores are not recorded at this hour.";
-const CAPTION_TEXT: &str = "Terrain-floored friendly share of naval dominance from the recording's content definitions";
+const MEASURED: &str = "Measured";
+const MEASURED_TEXT: &str = "Each side's naval dominance, with the enemy's counted at no less than the sea terrain's minimum, as the game counts control";
 const PART_FRIENDLY: &str = "friendly";
 const PART_ENEMY: &str = "enemy";
-const REGION_NAME_ABSENT: &str = "The naval.supremacy table holds no region name cell for this row";
+const REGION_NAME_ABSENT: &str = "This recording does not hold this region's name";
 const PICKED_NAME_ABSENT: &str = "The recording's sea regions do not name this region at this hour";
 pub const CONTROL_LABEL: &str = "Control";
 pub const FRIENDLY_CONTROL: &str = "Friendly control";
@@ -64,25 +65,25 @@ pub struct Viewer {
     pub paint: Option<Paint>,
 }
 
-pub fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<Viewer, String> {
+pub fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<Viewer, views::Blocked> {
     let Some(tag) = options.country(COUNTRY.name) else {
-        return Err(CHOOSE_PROMPT.to_owned());
+        return Err(views::common::choose_country());
     };
     match beside.of(&dataset::countries::COUNTRIES) {
-        None => return Err(NO_COUNTRIES_READ.to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
+        None => return Err(views::not_recorded(NO_COUNTRIES_READ)),
+        Some(Side::Without(why)) => return Err(views::not_recorded(why)),
         Some(Side::Read(countries)) => {
             if let Some(why) = &countries.missing {
-                return Err(why.to_string());
+                return Err(views::not_recorded(why));
             }
         }
     }
     let labels = Labels::of(beside);
     let slots = labels.slots(tag);
     let slot = match slots.as_slice() {
-        [] => return Err(format!("world.countries holds no country for {tag} at this hour.")),
-        [one] => u32::try_from(*one).map_err(|_| format!("world.countries slot {one} does not fit a country slot"))?,
-        [first, second, ..] => return Err(format!("More than one country holds {tag} at this hour (slots {first} and {second}).")),
+        [] => return Err(views::common::country_absent()),
+        [one] => u32::try_from(*one).map_err(|_| format!("world.countries slot {one} does not fit a country slot")).map_err(views::not_recorded)?,
+        [_, _, ..] => return Err(views::common::shared_tag()),
     };
     let (name, paint, _) = labels.who(u64::from(slot));
     let label = name.text().map_or_else(|| tag.to_owned(), |t| t.as_str().to_owned());
@@ -101,18 +102,24 @@ fn value_cell(cell: &Cell, fallback: &str) -> Value {
     cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(fallback)))
 }
 
+const ENEMY_SHIPS_UNREAD: &str = "The enemy's ships here were not recorded";
+const OWN_SHIPS_UNREAD: &str = "This side's own ships here were not recorded";
+
 fn ships_readout(own: &Value, enemy: &Value) -> TextValue {
     let own_n = own.measured().filter(|f| f.scale() == 0).map(Fixed::trunc);
     let enemy_n = enemy.measured().filter(|f| f.scale() == 0).map(Fixed::trunc);
-    let text = match (own_n, enemy_n) {
-        (Some(o), Some(e)) => Some(format!("{o} v {e} ships")),
-        (Some(o), None) => Some(format!("{o} v n/a ships")),
-        (None, Some(e)) => Some(format!("n/a v {e} ships")),
-        (None, None) => None,
+    let unread = |side: &Value, said: &str| side.reason().cloned().unwrap_or_else(|| reason(said));
+    let (text, missing) = match (own_n, enemy_n) {
+        (Some(o), Some(e)) if o == e => (Some(format!("{o} Ships Each Side")), None),
+        (Some(o), Some(e)) => (Some(format!("{o} Ships Against {e}")), None),
+        (Some(o), None) => (Some(format!("{o} Own Ships")), Some(unread(enemy, ENEMY_SHIPS_UNREAD))),
+        (None, Some(e)) => (Some(format!("{e} Enemy Ships")), Some(unread(own, OWN_SHIPS_UNREAD))),
+        (None, None) => (None, None),
     };
-    match text.and_then(|s| Text::new(s).ok()) {
-        Some(known) => TextValue::Known(known),
-        None => TextValue::NotRecorded(
+    match (text.and_then(|s| Text::new(s).ok()), missing) {
+        (Some(text), Some(reason)) => TextValue::Partial { text, reason, bound: widget_data::Bound::Partial },
+        (Some(known), None) => TextValue::Known(known),
+        (None, _) => TextValue::NotRecorded(
             own.reason()
                 .or_else(|| enemy.reason())
                 .cloned()
@@ -146,21 +153,21 @@ fn share_parts(share: &Value) -> (Value, Value, Value) {
     (bad.clone(), bad.clone(), bad)
 }
 
-pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
     let viewer = resolve_viewer(options, beside)?;
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("naval.supremacy is missing column {name}"));
-    let viewer_col = col(COL_VIEWER)?;
-    let region_col = col(COL_REGION)?;
-    let name_col = col(COL_NAME)?;
-    let friendly_col = col(COL_FRIENDLY)?;
-    let enemy_col = col(COL_ENEMY)?;
-    let share_col = col(COL_SHARE)?;
-    let own_ships_col = col(COL_OWN_SHIPS)?;
-    let enemy_ships_col = col(COL_ENEMY_SHIPS)?;
-    let control_col = col(COL_CONTROL)?;
+    let viewer_col = col(COL_VIEWER).map_err(views::not_recorded)?;
+    let region_col = col(COL_REGION).map_err(views::not_recorded)?;
+    let name_col = col(COL_NAME).map_err(views::not_recorded)?;
+    let friendly_col = col(COL_FRIENDLY).map_err(views::not_recorded)?;
+    let enemy_col = col(COL_ENEMY).map_err(views::not_recorded)?;
+    let share_col = col(COL_SHARE).map_err(views::not_recorded)?;
+    let own_ships_col = col(COL_OWN_SHIPS).map_err(views::not_recorded)?;
+    let enemy_ships_col = col(COL_ENEMY_SHIPS).map_err(views::not_recorded)?;
+    let control_col = col(COL_CONTROL).map_err(views::not_recorded)?;
 
     let mut own_rows: BTreeMap<u32, usize> = BTreeMap::new();
     let mut every_rows: BTreeMap<u32, usize> = BTreeMap::new();
@@ -269,15 +276,13 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     let friendly_paint = viewer.paint.unwrap_or(Paint::Series(0));
     let enemy_paint = if friendly_paint == Paint::Series(1) { Paint::Series(2) } else { Paint::Series(1) };
     let parts = [
-        PartSpec::new(PART_FRIENDLY, format!("{} and friends", viewer.label), friendly_paint),
-        PartSpec::new(PART_ENEMY, format!("Enemies of {}", viewer.label), enemy_paint),
+        PartSpec::new(PART_FRIENDLY, format!("{} And Friends", viewer.label), friendly_paint),
+        PartSpec::new(PART_ENEMY, format!("Enemies Of {}", viewer.label), enemy_paint),
     ];
 
-    let mut b = BarsBuilder::shares(hour, "Dominance share", Format::RecordedPercent, &parts);
-    b.unit("%").empty("No Active Sea Regions").status(CONTROL_LABEL);
-    if let Ok(caption) = Text::new(CAPTION_TEXT) {
-        b.caption(TextValue::Known(caption), None);
-    }
+    let mut b = BarsBuilder::shares(hour, "Dominance Share", Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS), &parts);
+    b.unit("Naval Dominance").empty_because("No Active Sea Regions", &format!("{} and its enemies contest no sea region at this date", viewer.label)).status(CONTROL_LABEL);
+    let measured = TextValue::Known(Text::new(MEASURED_TEXT).expect("a fixed sentence is text"));
     if unranked {
         b.unranked(UNRANKED_WHY);
     }
@@ -290,9 +295,10 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
             [(Arc::from(PART_FRIENDLY), entry.friendly), (Arc::from(PART_ENEMY), entry.enemy)],
         )
         .readout(Readout::of(entry.readout))
-        .status(entry.control);
+        .status(entry.control)
+        .fact(MEASURED, measured.clone());
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static SHARES: View = View {
@@ -461,11 +467,11 @@ mod tests {
 
         assert_eq!(model.rows.cell(1, friendly_col), &Cell::Value(share_pct(75_000)));
         assert_eq!(model.rows.cell(1, enemy_col), &Cell::Value(share_pct(25_000)));
-        assert_eq!(model.rows.cell(1, readout_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("5 v 1 ships"));
+        assert_eq!(model.rows.cell(1, readout_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("5 Ships Against 1"));
 
         assert_eq!(model.rows.cell(2, friendly_col), &Cell::Value(share_pct(42_500)));
         assert_eq!(model.rows.cell(2, enemy_col), &Cell::Value(share_pct(57_500)));
-        assert_eq!(model.rows.cell(2, readout_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("3 v n/a ships"));
+        assert!(matches!(model.rows.cell(2, readout_col), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "3 Own Ships"), "a side whose ships were not recorded is left out of the readout, which says it is partial: {:?}", model.rows.cell(2, readout_col));
 
         let status_col = model.rows.column(col::STATUS).unwrap();
         assert_eq!(&*model.rows.columns()[status_col].label, CONTROL_LABEL);
@@ -503,7 +509,7 @@ mod tests {
         assert_eq!(model.rows.cell(0, name_col), &known("Quiet Sound"));
         assert_eq!(model.rows.cell(0, whole_col), &Cell::Value(Value::Zero));
         assert_eq!(model.rows.cell(0, status_col), &known(NO_ACTIVITY));
-        assert_eq!(model.rows.cell(0, readout_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("0 v 0 ships"));
+        assert_eq!(model.rows.cell(0, readout_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("0 Ships Each Side"));
         assert_eq!(model.rows.cell(1, name_col), &known("Abyss Gate"), "a picked region with no reading is named from the recording's sea regions");
         assert_eq!(model.rows.cell(1, whole_col), &Cell::Value(Value::Zero));
         assert_eq!(model.rows.cell(1, status_col), &known(NO_ACTIVITY));
@@ -534,20 +540,20 @@ mod tests {
         let beside = Beside::new(SHARES.beside(), &sides);
 
         let no_country = SHARES.options([]).unwrap();
-        assert!(project(&no_country, &state, &Population::default(), &beside, 10).unwrap_err().contains("Choose a country"));
+        assert!(project(&no_country, &state, &Population::default(), &beside, 10).unwrap_err() == views::common::choose_country());
 
         let unknown = SHARES.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KZZ"))))]).unwrap();
-        assert!(project(&unknown, &state, &Population::default(), &beside, 10).unwrap_err().contains("KZZ"));
+        assert!(project(&unknown, &state, &Population::default(), &beside, 10).unwrap_err() == views::common::country_absent());
 
         let dup = SHARES.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQD"))))]).unwrap();
-        assert!(project(&dup, &state, &Population::default(), &beside, 10).unwrap_err().contains("More than one"));
+        assert!(project(&dup, &state, &Population::default(), &beside, 10).unwrap_err() == views::common::shared_tag());
 
         let refused = State::with_missing(Table::default(), "NavalRegionControl not recorded");
         let chosen = SHARES.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
-        assert!(project(&chosen, &refused, &Population::default(), &beside, 10).unwrap_err().contains("NavalRegionControl"));
+        assert!(project(&chosen, &refused, &Population::default(), &beside, 10).unwrap_err().to_string().contains("NavalRegionControl"));
 
         let no_countries = Beside::NONE;
-        assert!(project(&chosen, &state, &Population::default(), &no_countries, 10).unwrap_err().contains("world.countries"));
+        assert!(project(&chosen, &state, &Population::default(), &no_countries, 10).unwrap_err().to_string().contains("world.countries"));
 
         let model = project(&chosen, &state, &Population::default(), &beside, 10).unwrap();
         assert!(model.spec.0.unranked.is_some());

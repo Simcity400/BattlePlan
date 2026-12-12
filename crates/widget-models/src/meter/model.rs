@@ -19,6 +19,7 @@ pub mod col {
     pub const VALUE: &str = "value";
     pub const MAX: &str = "max";
     pub const NOTE: &str = "note";
+    pub const SHORT_NOTE: &str = "note:short";
     pub const TICK: &str = "tick:";
     pub const LABEL: &str = ":label";
     pub const FACT: &str = "fact:";
@@ -66,6 +67,7 @@ pub struct MeterSpec {
     pub media: Media,
     pub height: Height,
     pub ends: bool,
+    pub empty: Option<widget_data::body::Empty>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -317,6 +319,7 @@ struct Pending {
     max: Value,
     sub: Option<TextValue>,
     note: Option<TextValue>,
+    short_note: Option<TextValue>,
     detail: Option<Text>,
     ticks: Vec<Threshold>,
     facts: Vec<(Arc<str>, TextValue)>,
@@ -366,6 +369,13 @@ impl MeterMut<'_> {
         self
     }
 
+    pub fn short_note(self, text: TextValue) -> Self {
+        if let Entry::Meter(m) = self.entry {
+            m.short_note = Some(text);
+        }
+        self
+    }
+
     pub fn detail(mut self, detail: &str) -> Self {
         if let Some((_, _, d, _)) = self.meter() {
             *d = Text::new(detail).ok();
@@ -405,7 +415,7 @@ impl MeterBuilder {
     pub fn new(hour: i32, label: &str, format: Format) -> Self {
         Self {
             hour,
-            spec: MeterSpec { figure: Figure::Value, media: Media::Flag, height: Height::Regular, ends: false },
+            spec: MeterSpec { figure: Figure::Value, media: Media::Flag, height: Height::Regular, ends: false, empty: None },
             value: (label.into(), format),
             max_label: Arc::from("Full track"),
             note_label: Arc::from("Note"),
@@ -431,6 +441,11 @@ impl MeterBuilder {
 
     pub fn ends(&mut self) -> &mut Self {
         self.spec.ends = true;
+        self
+    }
+
+    pub fn empty_because(&mut self, label: &str, why: &str) -> &mut Self {
+        self.spec.empty = Some(widget_data::body::Empty::because(label, why));
         self
     }
 
@@ -471,7 +486,7 @@ impl MeterBuilder {
     }
 
     fn push(&mut self, key: &str, who: Who, pair: Option<Who>, value: Value, max: Value) -> MeterMut<'_> {
-        self.entries.push(Entry::Meter(Box::new(Pending { key: RowKey::from(key), who, pair, value, max, sub: None, note: None, detail: None, ticks: Vec::new(), facts: Vec::new(), chip: None })));
+        self.entries.push(Entry::Meter(Box::new(Pending { key: RowKey::from(key), who, pair, value, max, sub: None, note: None, short_note: None, detail: None, ticks: Vec::new(), facts: Vec::new(), chip: None })));
         MeterMut { entry: self.entries.last_mut().expect("just pushed") }
     }
 
@@ -482,6 +497,9 @@ impl MeterBuilder {
         columns[BASE.iter().position(|k| *k == col::VALUE).expect("value column")] = Column::new(col::VALUE, self.value.0.clone()).format(format.clone());
         columns[BASE.iter().position(|k| *k == col::MAX).expect("max column")] = Column::new(col::MAX, self.max_label.clone()).format(format.clone());
         columns.push(Column::new(col::NOTE, self.note_label.clone()));
+        if self.entries.iter().any(|e| matches!(e, Entry::Meter(m) if m.short_note.is_some())) {
+            columns.push(Column::new(col::SHORT_NOTE, self.note_label.clone()));
+        }
         for k in 0..ticks {
             columns.push(Column::new(col::tick(k), format!("Threshold {}", k + 1)).format(format.clone()));
             columns.push(Column::new(col::tick_label(k), col::tick_label(k)));
@@ -519,7 +537,7 @@ impl MeterBuilder {
                     key
                 }
                 Entry::Meter(boxed) => {
-                    let Pending { key, who, pair: p, value: v, max: m, sub: s, note, detail, ticks, facts, chip } = *boxed;
+                    let Pending { key, who, pair: p, value: v, max: m, sub: s, note, short_note, detail, ticks, facts, chip } = *boxed;
                     cells[name] = Cell::Text(who.name);
                     cells[art] = who.art.map_or(Cell::Empty, Cell::Art);
                     if let Some(p) = p {
@@ -528,6 +546,9 @@ impl MeterBuilder {
                     }
                     cells[sub] = text(s);
                     cells[NOTE_AT] = text(note);
+                    if let Some(short) = short_note {
+                        cells[at(col::SHORT_NOTE)] = Cell::Text(short);
+                    }
                     cells[action] = detail.map_or(Cell::Empty, |d| Cell::Text(TextValue::Known(d)));
                     match chip {
                         Some((line, said)) => {
@@ -574,10 +595,22 @@ impl Codec for MeterSpec {
         w.u8(tag(MEDIA, &self.media));
         w.u8(tag(HEIGHTS, &self.height));
         w.bool(self.ends);
+        w.opt(&self.empty, |w, e| {
+            w.str(e.label());
+            w.opt(&e.why(), |w, why| w.str(why));
+        });
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(MeterSpec { figure: pick(FIGURES, r)?, media: pick(MEDIA, r)?, height: pick(HEIGHTS, r)?, ends: r.bool()? })
+        let (figure, media, height, ends) = (pick(FIGURES, r)?, pick(MEDIA, r)?, pick(HEIGHTS, r)?, r.bool()?);
+        let empty = r.opt(|r| {
+            let label = r.str()?;
+            Ok(match r.opt(Reader::str)? {
+                Some(why) => widget_data::body::Empty::because(&label, &why),
+                None => widget_data::body::Empty::new(&label),
+            })
+        })?;
+        Ok(MeterSpec { figure, media, height, ends, empty })
     }
 }
 

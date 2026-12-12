@@ -18,11 +18,10 @@ _TOOLS = str(Path(__file__).resolve().parent)
 if _TOOLS not in sys.path:
     sys.path.insert(0, _TOOLS)
 import check_support
-from dev_visual import separate_crates, visual_crates
+from dev_visual import separate_crates, visual_crates, workspace_graph
 
 
 ROOT = Path(__file__).resolve().parents[1]
-GENERATED_TABLES = {"cfg(all())", "cfg(all(windows))", 'cfg(all(target_os = "linux"))'}
 OLD_DASHBOARD = {"dashboard-base", "dashboard-core", "dashboard-effects", "dashboard-text"}
 NEW_STACK = ("native-", "widget-", "scene-")
 NEW_STACK_CRATES = {"dataset", "views", "timeline"}
@@ -30,36 +29,6 @@ DEPTH = {"app-shell": 33, "viewer": 29, "viewer-foundation": 17, "views": 15, "d
 NATIVE_TEST_CLOSURE = {"native-*": 80, "native-air": 79, "native-players": 77}
 VISITORS = {"dashboard-text": 3, "replay-data": 1, "replay-frame": 4}
 VISITOR = re.compile(r"\bimpl\b[^{;]*\b(?:RowsVisit|RowsPairVisit)\b[^{;]*\bfor\b")
-
-
-def workspace_graph(root):
-    workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
-    shared = workspace["workspace"].get("dependencies", {})
-    manifests = {}
-    for pattern in workspace["workspace"]["members"]:
-        for directory in root.glob(pattern):
-            manifest = directory / "Cargo.toml"
-            if manifest.is_file():
-                package = tomllib.loads(manifest.read_text(encoding="utf-8"))
-                manifests[package["package"]["name"]] = package
-    normal = {name: set() for name in manifests}
-    all_targets = {name: set() for name in manifests}
-    for name, manifest in manifests.items():
-        targets = manifest.get("target", {})
-        for cfg, scope in [(None, manifest), *targets.items()]:
-            for kind in ("dependencies", "build-dependencies", "dev-dependencies"):
-                if cfg in GENERATED_TABLES and kind == "dev-dependencies":
-                    continue
-                for alias, spec in scope.get(kind, {}).items():
-                    if isinstance(spec, dict) and spec.get("workspace"):
-                        spec = shared[alias]
-                    dependency = spec.get("package", alias) if isinstance(spec, dict) else alias
-                    if dependency not in manifests:
-                        continue
-                    all_targets[name].add(dependency)
-                    if kind != "dev-dependencies":
-                        normal[name].add(dependency)
-    return normal, all_targets
 
 
 def path_to(graph, start, forbidden):

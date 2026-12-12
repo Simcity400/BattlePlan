@@ -40,11 +40,11 @@ fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
     Lines::ranked(options, beside, DRAWN, rank)
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     series::chart(&LOOK, &lines(options, beside), slice, hour)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step(&LOOK, &lines(options, beside), slice, model, gains, hour)
 }
 
@@ -66,11 +66,11 @@ fn pair_spec(options: &Options) -> PairedSpec {
     }
 }
 
-fn linked(state: &State, model: Valid<BarsModel>) -> Result<Valid<BarsModel>, String> {
-    widget_models::bars::linked(model, DETAIL, |key| state.table.position(key).is_some()).map_err(|refusal| refusal.to_string())
+fn linked(state: &State, model: Valid<BarsModel>) -> Result<Valid<BarsModel>, views::Blocked> {
+    widget_models::bars::linked(model, DETAIL, |key| state.table.position(key).is_some()).map_err(views::not_built)
 }
 
-fn butterfly(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn butterfly(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     linked(state, paired_bars::project(&pair_spec(options), options, state, population, beside, hour)?)
 }
 
@@ -78,12 +78,12 @@ fn breakdown_bind(options: &Options) -> Bind {
     Bind { unit: Some(Arc::from("Aircraft")), ..countries(Bind::stacked(TAKEN_COL.key, CAUSE_PREFIX), options) }
 }
 
-fn breakdown(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn breakdown(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
     let population = widget_models::bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    let model = widget_models::bars::project_population(&views::common::followed(breakdown_bind(options), options, beside), &state.table, &population, hour).map_err(|e| e.to_string())?;
+    let model = widget_models::bars::project_population(&views::common::followed(breakdown_bind(options), options, beside), &state.table, &population, hour).map_err(|e| e.to_string()).map_err(views::not_recorded)?;
     linked(state, model)
 }
 

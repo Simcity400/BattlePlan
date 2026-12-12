@@ -14,11 +14,10 @@ use widget_models::heat::{Entry, Head, MatrixBuilder, MatrixModel, Scale};
 use crate::agencies::AGENCIES;
 use crate::operative_pairs::PAIRS;
 
-pub const UNHELD: &str = "No country holds this tag at this hour.";
+pub const UNHELD: &str = "This country was not held at this hour.";
 const UNKNOWN_COL: &str = "unknown";
 const UNKNOWN_LABEL: &str = "Target not known";
-const TARGET_MISSING: &str = "An operative's target country was not recorded or could not be resolved at this hour";
-const NO_OPERATIVES: &str = "No working operatives in this target at this hour";
+const TARGET_MISSING: &str = "An operative's target country is not known at this hour";
 const NAMES: &str = "Names";
 
 const READS: &[Read] = &[Read { dataset: &PAIRS, params: &[] }, LABELS, Read { dataset: &AGENCIES, params: &[] }];
@@ -120,29 +119,23 @@ fn reason_of(cell: &Cell) -> Arc<str> {
     }
 }
 
-fn count_of(cell: &Cell) -> Option<i64> {
-    let v = cell.value()?.measured()?;
-    i64::try_from(v.trunc()).ok()
-}
-
-pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
+pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(views::not_recorded(why));
     }
-    let name_col = state.table.column("name").ok_or_else(|| "intelligence.operative-pairs is missing column name".to_owned())?;
-    let ops_col = state.table.column("operatives").ok_or_else(|| "intelligence.operative-pairs is missing column operatives".to_owned())?;
-    let names_col = state.table.column("names").ok_or_else(|| "intelligence.operative-pairs is missing column names".to_owned())?;
+    let name_col = state.table.column("name").ok_or_else(|| "intelligence.operative-pairs is missing column name".to_owned()).map_err(views::not_recorded)?;
+    let ops_col = state.table.column("operatives").ok_or_else(|| "intelligence.operative-pairs is missing column operatives".to_owned()).map_err(views::not_recorded)?;
+    let names_col = state.table.column("names").ok_or_else(|| "intelligence.operative-pairs is missing column names".to_owned()).map_err(views::not_recorded)?;
 
     let mut pairs: BTreeMap<(u64, u64), Value> = BTreeMap::new();
     let mut unknown: BTreeMap<u64, (Value, Arc<str>)> = BTreeMap::new();
     let mut names: HashMap<(u64, Option<u64>), TextValue> = HashMap::new();
-    let mut activity: HashMap<u64, i64> = HashMap::new();
+    let mut activity: HashMap<u64, Vec<Value>> = HashMap::new();
 
     for (at, row) in state.table.rows().iter().enumerate() {
         let Some((left, right)) = row.key.as_str().split_once('>') else { continue };
         let Some(spy) = slot_of(left) else { continue };
         let cell = state.table.cell(at, ops_col);
-        let n = count_of(cell).unwrap_or(0);
         if let Some(listed) = state.table.cell(at, names_col).text() {
             names.insert((spy, if right == "?" { None } else { slot_of(right) }), listed.clone());
         }
@@ -153,16 +146,17 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
                 Some(other) => other,
                 None => Value::NotRecorded(reason(&why)),
             };
+            activity.entry(spy).or_default().push(cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(&why))));
             unknown.insert(spy, (value, why));
-            *activity.entry(spy).or_default() += n;
         } else if let Some(target) = slot_of(right) {
             let value = cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(TARGET_MISSING)));
+            activity.entry(spy).or_default().push(value.clone());
+            activity.entry(target).or_default().push(value.clone());
             pairs.insert((spy, target), value);
-            *activity.entry(spy).or_default() += n;
-            *activity.entry(target).or_default() += n;
         }
     }
 
+    let activity: HashMap<u64, Value> = activity.into_iter().map(|(slot, each)| (slot, views::matrix::traffic_of(&each, TARGET_MISSING))).collect();
     let labels = Labels::of(beside);
     let chosen = options.countries(COUNTRIES.name);
     let mut slots: BTreeSet<u64> = BTreeSet::new();
@@ -173,32 +167,35 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         }
         held => slots.extend(held),
     };
+    let mut nothing = None;
     if chosen.is_empty() {
-        let mut candidates: Vec<u64> = activity.keys().copied().filter(|&slot| !labels.vacant(slot)).collect();
-        if let Some(limit) = options.count(TOP.name) {
-            candidates.sort_by(|a, b| activity.get(b).copied().unwrap_or(0).cmp(&activity.get(a).copied().unwrap_or(0)).then_with(|| a.cmp(b)));
-            candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        }
-        slots.extend(candidates);
+        let candidates: Vec<u64> = activity.keys().copied().filter(|&slot| !labels.vacant(slot)).collect();
+        let (kept, empty) = views::matrix::topped(candidates, &activity, options.count(TOP.name));
+        slots.extend(kept);
+        nothing = empty;
     } else {
         chosen.iter().for_each(|tag| add(tag, &mut slots, &mut tags));
     }
-    if let Some(tag) = options.country(FOLLOW.name) {
+    if let Some(tag) = options.country(FOLLOW.name).filter(|_| nothing.is_none()) {
         add(tag, &mut slots, &mut tags);
     }
 
     let meta = meta(beside);
     let mut ends: Vec<End> = slots.into_iter().map(|slot| held(slot, &labels, &meta)).collect();
     let busy = |e: &End| match e.axis {
-        Axis::Held(slot) => activity.get(&slot).copied().unwrap_or(0),
-        Axis::Unheld(_) => -1,
+        Axis::Held(slot) => Some(activity.get(&slot).unwrap_or(&Value::Zero)),
+        Axis::Unheld(_) => None,
     };
-    ends.sort_by(|a, b| busy(b).cmp(&busy(a)).then_with(|| a.sort.cmp(&b.sort)).then_with(|| a.key.cmp(&b.key)));
+    let ranked = |a: &End, b: &End| match (busy(a), busy(b)) {
+        (Some(x), Some(y)) => x.compare(y, widget_data::value::Direction::Descending),
+        (x, y) => y.is_some().cmp(&x.is_some()),
+    };
+    ends.sort_by(|a, b| ranked(a, b).then_with(|| a.sort.cmp(&b.sort)).then_with(|| a.key.cmp(&b.key)));
     ends.extend(tags.iter().map(|tag| unheld(tag)));
     let ends = arranged(ends, |e| e.key.as_str(), options.rows(ORDER.name));
     let manual = !options.rows(ORDER.name).is_empty();
     let tied = views::matrix::ties(&ends, |e| match e.axis {
-        Axis::Held(slot) if !manual => Some(activity.get(&slot).copied().unwrap_or(0) as f64),
+        Axis::Held(slot) if !manual => activity.get(&slot).unwrap_or(&Value::Zero).measured().map(widget_data::Fixed::approx_f64),
         _ => None,
     });
     let most = pairs.values().filter_map(Value::measured).map(|v| v.trunc()).max().unwrap_or(0).max(SPIES_FLOOR);
@@ -206,7 +203,11 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     let has_unknown = ends.iter().any(|end| matches!(end.axis, Axis::Held(slot) if unknown.contains_key(&slot)));
 
     let mut b = MatrixBuilder::new(hour, Scale::sequential(Format::Integer).fixed(widget_data::Fixed::ZERO, widget_data::Fixed::integer(most)));
-    b.empty("No Active Espionage Networks").margin(CAPACITY, Format::Integer).figure(CAPACITY).legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
+    match nothing {
+        Some(nothing) => b.empty_state(nothing),
+        None => b.empty("No Active Espionage Networks"),
+    };
+    b.margin(CAPACITY, Format::Integer).figure(CAPACITY).legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if let Some(tag) = options.country(FOLLOW.name) {
         let slots = labels.slots(tag);
         if let Some(key) = views::matrix::followed(ends.iter().filter(|e| match &e.axis {
@@ -233,7 +234,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         let absent = match &from.axis {
             Axis::Held(slot) => match unknown.get(slot) {
                 Some((_, why)) => Value::NotRecorded(reason(why)),
-                None => Value::NotApplicable(reason(NO_OPERATIVES)),
+                None => Value::Zero,
             },
             Axis::Unheld(_) => Value::NotRecorded(reason(UNHELD)),
         };
@@ -268,7 +269,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
                         }
                     }
                     None => {
-                        row = row.cell(UNKNOWN_COL, Entry::value(Value::NotApplicable(reason(NO_OPERATIVES))));
+                        row = row.cell(UNKNOWN_COL, Entry::value(Value::Zero));
                     }
                 },
                 Axis::Unheld(_) => {
@@ -277,7 +278,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
             }
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static MATRIX_VIEW: View = View {

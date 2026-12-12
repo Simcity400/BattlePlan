@@ -20,6 +20,7 @@ pub struct LogAsk {
     pub offset: u32,
     pub limit: u32,
     pub filter: Option<dataset::log::Filter>,
+    pub shallow: bool,
 }
 
 impl LogAsk {

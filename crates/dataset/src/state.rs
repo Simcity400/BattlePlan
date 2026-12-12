@@ -1669,6 +1669,43 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         }
     }
 
+    pub fn row_key(&self, id: K) -> Option<RowKey> {
+        if let Some(bulk) = &self.bulk_sorted {
+            return bulk.binary_search_by_key(&id, |(k, ..)| *k).ok().map(|at| bulk[at].1.clone());
+        }
+        match self.rows.get(&id) {
+            Some(Some((key, _))) => Some(key.clone()),
+            Some(None) => None,
+            None if self.reset.is_none() => {
+                let at = self.ids.binary_search(&id).ok()?;
+                self.view().row_key_str(at).map(|key| RowKey::new(key.as_ref()))
+            }
+            None => None,
+        }
+    }
+
+    pub fn ids_in(&self, start: K, end: K) -> Vec<K> {
+        if let Some(bulk) = &self.bulk_sorted {
+            let lo = bulk.partition_point(|(k, ..)| *k < start);
+            let hi = bulk.partition_point(|(k, ..)| *k <= end);
+            return bulk[lo..hi].iter().map(|(k, ..)| *k).collect();
+        }
+        let mut out: Vec<K> = if self.reset.is_none() {
+            let lo = self.ids.partition_point(|k| *k < start);
+            let hi = self.ids.partition_point(|k| *k <= end);
+            self.ids[lo..hi].iter().copied().filter(|id| !matches!(self.rows.get(id), Some(None))).collect()
+        } else {
+            Vec::new()
+        };
+        for (&id, change) in self.rows.range(start..=end) {
+            if change.is_some() && out.binary_search(&id).is_err() {
+                out.push(id);
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
     pub fn remove(&mut self, id: K) {
         self.flush_bulk();
         self.rows.insert(id, None);
@@ -1821,6 +1858,16 @@ impl<K: Ord + Copy + Debug> Shown<K> {
 
     pub fn settle_day(&mut self) {
         if self.fault.is_some() {
+            return;
+        }
+        if self.day.start.is_none()
+            && self.day.rows.is_empty()
+            && self.day.cells.is_empty()
+            && self.day.wide.is_empty()
+            && self.day.marks.is_empty()
+        {
+            self.day.missing.clone_from(self.backing.missing());
+            self.day.population.clone_from(self.backing.population());
             return;
         }
         self.day.start = None;

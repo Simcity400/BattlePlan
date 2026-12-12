@@ -1,15 +1,16 @@
 use crate::appearance::Appearance;
 use crate::colour::{Colour, Srgb8};
+use crate::gate::MarkGround;
 use crate::generated::{
     BACKDROP_BAKE_BLUR, BACKDROP_CANVAS, BACKDROP_LIGHTS, Blurs, ColourRole, ColourRoles, Elevations, FOLLOWERS,
     FocusRing, Followers, GATE, GLASS_LEGIBLE, GLASS_SATURATION, GlassSurface, Grid, LENS, MOTIONS, Motions, Radii, Space,
-    Strokes, TYPE_MIN_SIZE, TypeScale, glass_finish,
+    Strokes, TYPE_MIN_SIZE, TypeRole, TypeScale, glass_finish,
 };
 use crate::library::BackdropStyle;
 use crate::glass::{Backdrop, GlassRecipe, GlassTier, LiquidGlass, Material, legible_window};
 use crate::palette::{Palette, Ramp, RampKind};
 use crate::scale::Scale;
-use crate::theme::{Mode, Theme};
+use crate::theme::{Mode, ModeDesign, Theme};
 use crate::type_scale::{TypeStyle, Typography};
 
 pub const PROBE: Srgb8 = Srgb8::new(0x01, 0xfe, 0xa7);
@@ -40,6 +41,7 @@ pub struct Tokens {
     pub appearance: Appearance,
     pub materials: [Material; GlassSurface::COUNT],
     pub lens: LiquidGlass,
+    pub marks: MarkGround,
 }
 
 impl Tokens {
@@ -99,6 +101,7 @@ impl Tokens {
             appearance,
             materials,
             lens: LiquidGlass::resolve(live.map_or(&LENS, |live| &live.lens), theme.mode(), scale, &colour, &elevation),
+            marks: MarkGround::on(ModeDesign::live(theme.mode()).gate, theme.mode(), |role| colour.get(role)),
         }
     }
 
@@ -111,6 +114,12 @@ impl Tokens {
             diagnostics: typography.diagnostics(&base),
             ..self
         }
+    }
+
+    pub fn type_capped(self, at: Scale, title: TypeRole, ratio: f32) -> Self {
+        let base = self.typography.apply(&TypeScale::at(at));
+        let ceiling = base.get(title).size * ratio;
+        Self { type_scale: self.type_scale.capped(&base, ceiling), ..self }
     }
 
     pub fn probing(&self, roles: &[ColourRole], series: &[usize]) -> Tokens {

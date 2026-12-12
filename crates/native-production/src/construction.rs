@@ -24,7 +24,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(SPENT);
 
 pub static CONSTRUCTION: Descriptor = Descriptor {
     name: "production.construction",
-    version: 1,
+    version: 7,
     title: "Construction spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), new buildings or repairs (TAG#slot/new, TAG#slot/repair) and the building type under each (TAG#slot/new/type)",
@@ -32,7 +32,7 @@ pub static CONSTRUCTION: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag or ConstructionSpend is not complete. A building type whose total is not recorded is not recorded at this hour; one with projects whose output is not known is a lower bound with that reason. A building type the recording does not name is partial or not recorded with the reason. Output the recording could not give to a country is counted as unplaced. The recorder's totals restart at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's, at least when the join missed hours",
+    missing: "The hour is refused, naming the table, while who holds each tag or ConstructionSpend is not complete. A building type whose total is not recorded is not recorded at this hour; one with projects whose output is not known is a lower bound with that reason. A building type the recording does not name is partial or not recorded with the reason. Output the recording could not give to a country is counted as unplaced. The recorder's totals restart at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's, at least, naming the hours, when the join missed hours or the run's first hour",
 };
 
 const SPEND_FIELDS: [&str; 2] = ["total", "unknown"];
@@ -66,8 +66,10 @@ const BUILDING_NAME: u8 = 1;
 const HELD: u8 = handover::OWN;
 const BANKED: u8 = handover::OWN + 1;
 const MISSED: u8 = handover::OWN + 2;
+const UNCOUNTED: u8 = handover::OWN + 3;
 const JOINED: u8 = 0;
 const STALE: u8 = 1;
+const UNREAD: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Spent {
@@ -101,7 +103,7 @@ fn railway_text(names: &Names, definitions: &Definitions) -> TextValue {
             Ok(None) => names.text(&building.name_key),
             Err(why) => partial(&why),
         },
-        Ok(None) => partial("Building rail_way is absent from recorded content"),
+        Ok(None) => partial("Railways are not in the recording's game content"),
         Err(why) => partial(&why),
     }
 }
@@ -155,6 +157,7 @@ pub struct Construction {
     held: Kept<u128, Spent>,
     banked: Kept<u128, Spent>,
     missed: Kept<u8, ()>,
+    uncounted: dataset::uncounted::Uncounted,
     emitted: HashMap<u32, Vec<Id>>,
     unplaced: BTreeSet<u128>,
     refused: bool,
@@ -175,6 +178,7 @@ impl Construction {
             held: Kept::new(),
             banked: Kept::new(),
             missed: Kept::new(),
+            uncounted: dataset::uncounted::Uncounted::new(),
             emitted: HashMap::new(),
             unplaced: BTreeSet::new(),
             refused: true,
@@ -183,12 +187,20 @@ impl Construction {
         }
     }
 
+    fn refuse_read(&mut self, why: &str) {
+        self.missed.insert(STALE, ());
+        self.refuse(why);
+    }
+
+    fn holds_unread(&self) -> bool {
+        self.missed.contains_key(&STALE) || self.missed.contains_key(&UNREAD)
+    }
+
     fn refuse(&mut self, why: &str) {
         self.shown.clear();
         self.keyed.clear();
         self.emitted.clear();
         self.unplaced.clear();
-        self.missed.insert(STALE, ());
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.refused = true;
@@ -199,11 +211,11 @@ impl Construction {
             return Part { code: MID_RAILWAY, key: "railway".to_owned(), name: railway_text(&self.names, &self.definitions), paint: None, art: None, named: Some(SharedKey::new(NameKey::List(vec![NameKey::Code(RAILWAY_NAME)]))), category: None, reworks: None };
         }
         if token == TagHolderRow::NONE {
-            return Part::named(MID_NONE, "~building", "Building type not recorded", None);
+            return Part::named(MID_NONE, "~building", "Building Type Not Recorded", None);
         }
         let (code, key) = (MID_BUILDING | u64::from(token), format!("b{token}"));
         if !lexical.complete() {
-            return Part::missing(code, key, &lexical.refusal(TableId::LexicalTokens));
+            return Part::missing(code, key, &lexical.refusal());
         }
         match lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|t| !t.is_empty()).map(std::str::from_utf8) {
             Some(Ok(spelling)) => Part {
@@ -216,8 +228,8 @@ impl Construction {
                 category: None,
                 reworks: None,
             },
-            Some(Err(_)) => Part::missing(code, key, "The building type token is not UTF-8"),
-            None => Part::missing(code, key, &format!("Lexical tokens lack building type token {token}")),
+            Some(Err(_)) => Part::missing(code, key, "This building's name could not be read from the recording"),
+            None => Part::missing(code, key, "This building's name was not recorded"),
         }
     }
 
@@ -285,7 +297,7 @@ impl Construction {
             tree.add(&[purpose, self.building(&lexical, railway, token)], &value);
         }
         if self.missed.contains_key(&JOINED) {
-            tree.at_least(MISSED_AT_LOAD);
+            tree.at_least(&self.uncounted.reason().unwrap_or_else(|| MISSED_AT_LOAD.to_owned()));
         }
         let mut ids = Vec::new();
         tree::emit(&mut self.shown, slot, country, tree::whole_of(&tree, NOTHING), &tree, &mut ids, Some(&mut self.keyed));
@@ -316,6 +328,7 @@ impl Construction {
             }
         }
         self.missed.remove(&STALE);
+        self.missed.remove(&UNREAD);
         self.emitted.clear();
         self.unplaced.clear();
         let before: Vec<Id> = self.shown.ids().collect();
@@ -347,6 +360,7 @@ impl Construction {
         self.held.settle();
         self.banked.settle();
         self.missed.settle();
+        self.uncounted.settle();
     }
 }
 
@@ -355,12 +369,12 @@ impl Fold for Construction {
         let holders = at.holders();
         if let Some(why) = holders.holding().refused() {
             let why = why.to_owned();
-            return self.refuse(&why);
+            return self.refuse_read(&why);
         }
         let spend = at.input(SPEND);
         if !spend.complete() {
-            let why = spend.refusal(TableId::ConstructionSpend);
-            return self.refuse(&why);
+            let why = spend.refusal();
+            return self.refuse_read(&why);
         }
         let rebuild_all = self.refused
             || std::mem::take(&mut self.reread)
@@ -424,6 +438,7 @@ impl Fold for Construction {
             }
         }
         self.missed.remove(&STALE);
+        self.missed.remove(&UNREAD);
         for slot in dirty_slots {
             self.emit_slot(at, slot);
         }
@@ -431,6 +446,7 @@ impl Fold for Construction {
     }
 
     fn gap(&mut self, why: &str) {
+        self.missed.insert(UNREAD, ());
         self.refuse(why);
     }
 
@@ -452,12 +468,18 @@ impl Fold for Construction {
         settled
     }
 
-    fn joined(&mut self, missed: bool) {
+    fn takes_up_load_hour(&self) -> bool {
+        true
+    }
+
+    fn joined(&mut self, seam: dataset::fold::Seam) {
         for (key, now) in self.held.iter().map(|(key, now)| (*key, *now)).collect::<Vec<_>>() {
             let banked = self.banked.get(&key).map_or(now, |before| Spent { total: sum_spent(before.total, now.total), unknown: before.unknown || now.unknown });
             self.banked.insert(key, banked);
         }
-        if missed || self.missed.remove(&STALE).is_some() {
+        let stale = self.missed.remove(&STALE).is_some();
+        self.missed.remove(&UNREAD);
+        if self.uncounted.restarted(seam, stale) {
             self.missed.insert(JOINED, ());
         }
         self.held.clear();
@@ -465,15 +487,16 @@ impl Fold for Construction {
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.shown.export(handover::SHOWN, out) && self.held.export(HELD, out, put_held) && self.banked.export(BANKED, out, put_held) && self.missed.export(MISSED, out, put_missed) && self.keyed.export(out)
+        self.shown.export(handover::SHOWN, out) && self.held.export(HELD, out, put_held) && self.banked.export(BANKED, out, put_held) && self.missed.export(MISSED, out, put_missed) && self.uncounted.export(UNCOUNTED, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, HELD, BANKED, MISSED, handover::KEYS])?;
+        handover::claimed(records, &[handover::SHOWN, HELD, BANKED, MISSED, UNCOUNTED, UNCOUNTED + 1, handover::KEYS])?;
         self.shown.import(handover::SHOWN, records)?;
         self.held.import(HELD, records, held_of)?;
         self.banked.import(BANKED, records, held_of)?;
         self.missed.import(MISSED, records, missed_of)?;
+        self.uncounted.import(UNCOUNTED, records)?;
         self.keyed.import(records)?;
         self.refused = self.shown.is_missing();
         self.kept_held = self.missed.contains_key(&STALE);
@@ -485,7 +508,7 @@ impl Fold for Construction {
         let shown = self.shown.changed(handover::SHOWN, out);
         let held = self.held.changed(HELD, out, put_held);
         let banked = self.banked.changed(BANKED, out, put_held);
-        let missed = self.missed.changed(MISSED, out, put_missed);
+        let missed = self.missed.changed(MISSED, out, put_missed) & self.uncounted.changed(UNCOUNTED, out);
         let keyed = self.keyed.changed(out);
         shown && held && banked && missed && keyed
     }
@@ -495,23 +518,24 @@ impl Fold for Construction {
     }
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        let held = !self.missed.contains_key(&STALE) || self.held.export_packed(HELD, out, put_held);
-        held && self.banked.export_packed(BANKED, out, put_held) && self.missed.export_packed(MISSED, out, put_missed)
+        let held = !self.holds_unread() || self.held.export_packed(HELD, out, put_held);
+        held && self.banked.export_packed(BANKED, out, put_held) && self.missed.export_packed(MISSED, out, put_missed) && self.uncounted.export_packed(UNCOUNTED, out)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[HELD, BANKED, MISSED])?;
+        handover::claimed(records, &[HELD, BANKED, MISSED, UNCOUNTED, UNCOUNTED + 1])?;
         self.held.import_packed(HELD, records, held_of)?;
         self.banked.import_packed(BANKED, records, held_of)?;
         self.missed.import_packed(MISSED, records, missed_of)?;
-        self.kept_held = self.missed.contains_key(&STALE);
+        self.uncounted.import_packed(UNCOUNTED, records)?;
+        self.kept_held = self.holds_unread();
         Ok(())
     }
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let banked = self.banked.changed_packed(BANKED, out, put_held);
-        let missed = self.missed.changed_packed(MISSED, out, put_missed);
-        let held = self.missed.contains_key(&STALE);
+        let missed = self.missed.changed_packed(MISSED, out, put_missed) & self.uncounted.changed_packed(UNCOUNTED, out);
+        let held = self.holds_unread();
         let was = std::mem::replace(&mut self.kept_held, held);
         if !(banked && missed) {
             return false;
