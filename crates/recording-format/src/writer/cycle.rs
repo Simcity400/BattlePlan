@@ -1141,9 +1141,17 @@ impl<S: Sink> FileWriter<S> {
         if !self.at_rest() || self.sink.len() < dead || self.revision < image.snapshot.number {
             return Ok(None);
         }
-        let ended = |laid: &RunDir| self.finished.iter().find(|held| held.run == laid.run).and_then(|held| held.directory).is_some_and(|directory| directory.offset >= dead);
-        if image.open.iter().any(|laid| self.runs.iter().all(|run| run.run() != laid.run) && !ended(laid)) {
-            return Ok(None);
+        for laid in &image.open {
+            if self.runs.iter().any(|run| run.run() == laid.run) {
+                continue;
+            }
+            let Some(ended) = self.finished.iter().find(|held| held.run == laid.run) else { return Ok(None) };
+            if ended.directory.is_none_or(|directory| directory.offset < dead) {
+                return Ok(None);
+            }
+            if ended.through == laid.through && self.pending()?.is_none_or(|pending| pending.length != dead) {
+                return Ok(None);
+            }
         }
         if image.finished.iter().any(|(run, _)| self.finished.iter().all(|held| held.run != *run)) {
             return Ok(None);

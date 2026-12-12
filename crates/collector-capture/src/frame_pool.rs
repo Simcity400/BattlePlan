@@ -457,14 +457,7 @@ impl FramePool {
             }
             let word = slot.stage.load(Ordering::Relaxed);
             let stage = STAGES[(word >> STAGE_SHIFT) as usize % STAGES.len()];
-            if matches!(
-                stage,
-                FrameStage::Queued
-                    | FrameStage::Decoding
-                    | FrameStage::Ready
-                    | FrameStage::Spool
-                    | FrameStage::Recycle
-            ) {
+            if stage != FrameStage::Callback {
                 return true;
             }
         }

@@ -1528,7 +1528,15 @@ fn recorder_oracle_continuing_an_unconfirmed_load_does_not_certify_its_totals() 
 
 #[test]
 fn recorder_oracle_a_continuation_refuses_an_unreadable_series_baseline() {
-    let plan = Plan::new(vec![RunPlan::new(recorded_hours(1)), RunPlan::new(recorded_hours(1))]);
+    assert_baseline_refused(Plan::new(vec![RunPlan::new(recorded_hours(1)), RunPlan::new(recorded_hours(1))]));
+}
+
+#[test]
+fn recorder_oracle_an_inline_hour_refuses_an_unreadable_series_baseline() {
+    assert_baseline_refused(Plan::new(vec![RunPlan::new(recorded_hours(2))]));
+}
+
+fn assert_baseline_refused(plan: Plan) {
     let facts = Facts { groups: Arc::new(plan.groups()), ..Facts::default() };
     let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
     let forms = RecordedForms::keeping(facts.clone(), crate::carried);
@@ -1538,7 +1546,11 @@ fn recorder_oracle_a_continuation_refuses_an_unreadable_series_baseline() {
             let dataset = writing.forms.datasets.iter_mut().find(|ds| {
                 ds.withheld.is_none() && matches!(ds.writer, Writer::Series(_) | Writer::Chain { series: Some(_), .. })
             }).expect("a carried series");
-            dataset.writer = Writer::Frozen { raw_len: 32, blob: crate::drive::FrozenBlob::Memory(Box::default()), source: None };
+            dataset.writer = Writer::Frozen {
+                raw_len: 32,
+                blob: crate::drive::FrozenBlob::Memory(Box::default()),
+                inherited_reader: None,
+            };
         }
         writing.seen(store, run, hour, recorded);
     });
@@ -1903,9 +1915,10 @@ impl Lab {
                 self.writer.commit()?;
                 let committed = RecordingFile::open(Arc::new(self.writer.sink().clone())).map_err(|why| io::Error::other(why.to_string()))?;
                 let Writer::Log(mut taken) = RecordedForms::writer(dataset) else { panic!("the service record is a log") };
-                taken.load(&mut widget_data::model::Reader::new(&saved.bytes)).map_err(|why| io::Error::other(format!("{why:?}")))?;
-                taken.reopen(&committed).map_err(io::Error::other)?;
+                taken.load(&mut widget_data::model::Reader::new(&saved.bytes), Some(committed.read_at())).map_err(crate::save::codec)?;
                 dataset.writer = Writer::Log(taken);
+                dataset.freeze_writer(None);
+                dataset.thaw_writer(None).map_err(io::Error::other)?;
             }
             let Writer::Log(log) = &mut dataset.writer else { panic!("the service record is a log") };
             log.hour(&mut tables(&mut self.writer, id), now, &dataset::log::encoded(entries), None)?;
@@ -1918,6 +1931,27 @@ impl Lab {
 fn log_of(reader: &recording::Reader, run: u32, hour: Hour) -> LogState {
     let line = reader.line(u64::from(run), &recording::Choices::default()).expect("the session's line");
     log_on_line(reader, &reader_at(reader, &line, hour), &line, SERVICE_RECORD)
+}
+
+#[test]
+fn a_large_resumed_log_can_make_its_first_amendment_to_a_parent_occurrence() {
+    use dataset::log::{Amendment, Birth, Entry};
+    let mut lab = Lab::new();
+    let born = |id| Entry::Born(Birth { id, index: Vec::new(), cells: lab.cells(1), children: Vec::new() });
+    let parent = vec![Entry::Seed, Entry::Sight, born(7)];
+    let mut child = vec![Entry::Seed, Entry::Sight];
+    child.extend((8..8_200).map(born));
+    lab.run(0, 100, None, &[parent]).unwrap();
+    let join = Join { parent: RunId(0), hour: 101, evidence: Evidence::Only, carried: true };
+    let amendment = Entry::Amend(Amendment {
+        born: 100, id: 7, index: Vec::new(), cells: lab.cells(2), children: Vec::new(),
+    });
+    lab.run(1, 101, Some(join), &[child, vec![amendment]]).unwrap();
+    let reader = recording::Reader::open_with(
+        Arc::new(lab.writer.into_sink()), recording::Limits::ASSIGNED, recording::Threads::Inline,
+    ).unwrap();
+    let log = log_of(&reader, 1, 102);
+    assert!(log.occurrences.iter().any(|event| event.id == 7 && event.amended == Some(102)));
 }
 
 #[test]
@@ -3040,6 +3074,124 @@ fn a_run_that_starts_at_its_parents_last_hour_counts_what_the_parent_read_there_
         let (unbroken, resumed) = written_across_a_load(&facts, &raw, &follows, Some(stop));
         let (unbroken, resumed) = (unbroken.into_bytes(), resumed.expect("the forms were stopped").into_bytes());
         assert!(unbroken == resumed, "the forms written after a stop at hour {stop} differ from an unbroken run: {}", where_forms_differ(&unbroken, &resumed));
+    }
+}
+
+#[test]
+fn rebuilding_sibling_loads_keeps_the_previous_hour_for_the_child_whose_counters_fell_behind() {
+    use dataset::testing::{recording_runs, snapshot};
+    use replay_data::rows::{ClockRow, TableId as Raw};
+
+    let runs = [(0, 2), (1, 1), (1, 1)];
+    let source = recording_runs(&runs, |synthetic, run, ordinal| {
+        let hour = runs[run as usize].0 + ordinal as i32;
+        let count = if run == 2 { 9 } else { hour * 10 };
+        snapshot(synthetic, Raw::Clock, &[ClockRow { hour, multiplayer_random_count: Some(count), ..ClockRow::default() }]);
+    });
+    let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let mut writer = packed_writer();
+    for (index, (first, hours)) in runs.into_iter().enumerate() {
+        let id = RunId(index as u32);
+        let mut begun = start(first);
+        if index != 0 {
+            begun.join = Some(Join { parent: RunId(0), hour: first, evidence: Evidence::Counters, carried: true });
+        }
+        writer.begin_run(id, begun).unwrap();
+        let (mut registry, run) = writer.run_with_forms(id).unwrap();
+        let mut transposer = Transposer::declare(&mut registry, run, &raw).unwrap();
+        let mut cursor = source.cursor(id.0, &[]);
+        for hour in first..first + hours as i32 {
+            cursor.at(hour, hour == first);
+            transposer.hour(cursor.store(), writer.run(id).unwrap(), hour).unwrap();
+            writer.end_hour(id, hour).unwrap();
+        }
+        writer.finish_run(id).unwrap();
+    }
+    let original = RecordingFile::open(Arc::new(writer.into_sink())).unwrap();
+    let (bytes, _) = crate::rebuild::rebuild_to_memory(&original, &Facts::default(), &Default::default()).unwrap();
+    let rebuilt = RecordingFile::open(Arc::new(bytes)).unwrap();
+    let spending = rebuilt.root().forms.iter().position(|decl| decl.name.starts_with("politics.power-spending")).unwrap();
+    for child in [RunId(1), RunId(2)] {
+        let dir = rebuilt.run_dir(child).unwrap();
+        let carry = dir.tables.iter().find(|t| t.spec.table == TableId::Carry(FormId(spending as u16))).unwrap();
+        assert_eq!(carry.standings.at(1), Some(Standing::Complete), "child {child:?}");
+    }
+}
+
+#[test]
+fn finishing_a_recording_persists_the_last_unanswered_choice_and_its_carry() {
+    use dataset::testing::{holder, recording_runs, snapshot};
+    use native_politics::feed_logs::{AWAITING, SCRIPT_EVENT, STOPPED, choice};
+    use replay_data::event_feed_rows::{EventFeedCountry, EventFeedCounts, EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScript, EventFeedScriptChange, EventFeedSource};
+    use replay_data::rows::{FeedEventRow, Recorded as Held, TableId as Raw, TagNameRow};
+
+    let source = recording_runs(&[(0, 3)], |synthetic, _, ordinal| {
+        let hour = ordinal as i32;
+        snapshot(synthetic, Raw::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, Raw::TagHolders, &[holder("KRR", 0, 0, 100)]);
+        let mut events = Vec::new();
+        let mut feed = Vec::new();
+        if hour == 1 {
+            events.push(EventFeedEvent {
+                sequence: 2, generation: 1, hour, source: EventFeedSource::ScriptState,
+                actor: EventFeedCountry::default(), target: EventFeedCountry::default(), cause: Held::NotRecorded,
+                script: Some(EventFeedScript {
+                    instance: Some(70),
+                    change: Some(EventFeedScriptChange::PendingStored { due_hour: 40 }),
+                    ..Default::default()
+                }),
+            });
+            feed.push(FeedEventRow {
+                generation: 1, sequence: 1, hour, read_hour: hour, kind: SCRIPT_EVENT, instance: Some(70),
+                actor_id: Held::Value(100), target_id: Held::Value(100), token: Held::Value(b"pending".to_vec()),
+                ..Default::default()
+            });
+        }
+        let count = events.len() as u64;
+        snapshot(synthetic, Raw::EventFeedHistory, &[EventFeedHistoryRow {
+            generation: 1, read_hour: hour, coverage: EventFeedCoverage::Complete,
+            counts: Some(EventFeedCounts { acquired: count, settled: count, failed: 0, rejected: 0 }),
+            outstanding: 0, failure: None, script_refusals: 0, events,
+            script_tokens: Vec::new(), script_scopes: Vec::new(), windows: Default::default(),
+        }]);
+        snapshot(synthetic, Raw::FeedEvents, &feed);
+    });
+    let facts = taken_up_facts();
+    let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let name = "politics.event-choices";
+    let registration = registration(name).unwrap();
+    let descriptor = registration.descriptor();
+    let instance = descriptor.instance(descriptor.defaults());
+    for (first, last) in [(1, 1), (0, 1), (0, 2)] {
+        let mut writing = Writing::new(&facts, &raw, None, (None, RecordedForms::new(facts.clone())));
+        let mut cursor = source.cursor(0, &[]);
+        for hour in first..=last {
+            cursor.at(hour, hour == first);
+            writing.hour(cursor.store(), 0, hour, true).unwrap();
+        }
+        writing.writer.commit().unwrap();
+        let before = RecordingFile::open(Arc::new(writing.writer.sink().clone())).unwrap();
+        let resolution = |file: &RecordingFile, hour| {
+            let dir = file.run_dir(RunId(0)).unwrap();
+            let log = log_at_hour(file, &dir, &file.lexicon(&dir).unwrap(), name, hour);
+            log.occurrences[0].cells[choice::RESOLVED].clone()
+        };
+        assert!(matches!(resolution(&before, last), Cell::Value(widget_data::Value::NotApplicable(reason)) if reason.as_str() == AWAITING));
+        let live = RecordingFile::open(Arc::new(writing.into_bytes())).unwrap();
+        let options = crate::rebuild::RebuildOptions { force_stale: BTreeSet::from([name.to_owned()]), ..Default::default() };
+        let (bytes, _) = crate::rebuild::rebuild_to_memory(&live, &facts, &options).unwrap();
+        let rebuilt = RecordingFile::open(Arc::new(bytes)).unwrap();
+        for file in [&live, &rebuilt] {
+            if last > 1 {
+                assert_eq!(resolution(file, 1), resolution(&before, 1));
+            }
+            assert_eq!(resolution(file, last), Cell::Value(widget_data::Value::NotRecorded(dataset::rows::reason(STOPPED))));
+            let dir = file.run_dir(RunId(0)).unwrap();
+            let (crate::carry::Handed::Whole(records), _) = crate::carry::parent_records_at(file, &dir, name, None, last).unwrap() else { panic!("whole carry") };
+            let Folding::Stream(mut log) = Folding::open(registration, &instance, &facts) else { panic!("event log") };
+            log.import(&records).unwrap();
+            assert!(!log.ended(last), "the carry already records the end of tracking");
+        }
     }
 }
 

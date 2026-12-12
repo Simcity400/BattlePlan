@@ -191,10 +191,14 @@ pub(crate) struct Inherited {
     pub(crate) table: u32,
 }
 
+enum ParentLog {
+    Recording(Arc<dyn ReadAt + Send + Sync>),
+    Known(KnownLogs),
+}
+
 struct Inherit {
     given: Inherited,
-    read_at: Option<Arc<dyn ReadAt + Send + Sync>>,
-    known: Option<KnownLogs>,
+    parent: ParentLog,
     amended: BTreeMap<(i32, u64), (Origin, Held)>,
 }
 
@@ -221,10 +225,10 @@ fn number(cell: Option<&recording::Cell<'static>>) -> Option<i64> {
 
 impl Inherit {
     fn find(&self, born: i32, id: u64) -> Result<Option<(Origin, Vec<(u8, u64)>)>, String> {
-        if let Some(known) = &self.known {
-            return Ok(known.get(&(born, id)).cloned());
-        }
-        let Some(read_at) = &self.read_at else { return Err("the earlier session's recording is not open".to_owned()) };
+        let read_at = match &self.parent {
+            ParentLog::Known(known) => return Ok(known.get(&(born, id)).cloned()),
+            ParentLog::Recording(read_at) => read_at,
+        };
         let reader = LineReader::open_with(Arc::clone(read_at), recording::Limits::ASSIGNED, recording::Threads::Inline).map_err(|why| why.to_string())?;
         let line = reader.line(u64::from(self.given.parent.0), &Choices::default()).map_err(|why| why.to_string())?;
         let at = At { revision: reader.revision(), line: line.id, hour: self.given.read };
@@ -297,15 +301,18 @@ impl LogWriter {
     }
 
     pub(crate) fn inherit(&mut self, read_at: Arc<dyn ReadAt + Send + Sync>, given: Inherited) {
-        self.inherit = Some(Inherit { given, read_at: Some(read_at), known: None, amended: BTreeMap::new() });
+        self.inherit = Some(Inherit { given, parent: ParentLog::Recording(read_at), amended: BTreeMap::new() });
     }
 
     pub(crate) fn inherit_known(&mut self, parent: RunId, read: Hour, table: u32, known: KnownLogs) {
-        self.inherit = Some(Inherit { given: Inherited { parent, read, form: FormId(0), table }, read_at: None, known: Some(known), amended: BTreeMap::new() });
+        self.inherit = Some(Inherit { given: Inherited { parent, read, form: FormId(0), table }, parent: ParentLog::Known(known), amended: BTreeMap::new() });
     }
 
     pub(crate) fn snapshot_open(&self, run: RunId) -> KnownLogs {
-        let mut out = self.inherit.as_ref().and_then(|inherit| inherit.known.clone()).unwrap_or_default();
+        let mut out = match self.inherit.as_ref().map(|inherit| &inherit.parent) {
+            Some(ParentLog::Known(known)) => known.clone(),
+            _ => KnownLogs::default(),
+        };
         if let Some(inherit) = &self.inherit {
             for (&occurrence, (origin, held)) in &inherit.amended {
                 out.insert(occurrence, (*origin, held.index.clone()));
@@ -317,19 +324,11 @@ impl LogWriter {
         out
     }
 
-    pub(crate) fn source(&self) -> Option<Arc<dyn ReadAt + Send + Sync>> {
-        self.inherit.as_ref()?.read_at.clone()
-    }
-
-    pub(crate) fn attach(&mut self, source: Arc<dyn ReadAt + Send + Sync>) {
-        if let Some(inherit) = &mut self.inherit {
-            inherit.read_at = Some(source);
+    pub(crate) fn inherited_reader(&self) -> Option<Arc<dyn ReadAt + Send + Sync>> {
+        match &self.inherit.as_ref()?.parent {
+            ParentLog::Recording(reader) => Some(Arc::clone(reader)),
+            ParentLog::Known(_) => None,
         }
-    }
-
-    pub(crate) fn reopen(&mut self, file: &RecordingFile) -> Result<(), String> {
-        self.attach(file.read_at());
-        Ok(())
     }
 
     fn file_cells(&self, cells: &[Cell]) -> Vec<Vec<u8>> {
@@ -652,7 +651,7 @@ impl LogWriter {
         w.opt(&self.counts, |w, counts| counts.save(w));
     }
 
-    pub(crate) fn load(&mut self, r: &mut Reader<'_>) -> Result<(), CodecError> {
+    pub(crate) fn load(&mut self, r: &mut Reader<'_>, reader: Option<Arc<dyn ReadAt + Send + Sync>>) -> Result<(), CodecError> {
         self.light = save::light_of(r)?;
         self.held.clear();
         for _ in 0..r.usize()? {
@@ -671,7 +670,10 @@ impl LogWriter {
                 let (occurrence, held) = take_held(r)?;
                 amended.insert(occurrence, (origin, held));
             }
-            Ok(Inherit { given: Inherited { parent, read, form, table }, read_at: None, known: None, amended })
+            let read_at = reader.ok_or_else(|| {
+                CodecError::Refused(widget_data::model::Refusal::new("the earlier session's recording is not open"))
+            })?;
+            Ok(Inherit { given: Inherited { parent, read, form, table }, parent: ParentLog::Recording(read_at), amended })
         })?;
         self.counts = r.opt(Counts::load)?;
         Ok(())

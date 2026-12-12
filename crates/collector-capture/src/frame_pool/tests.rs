@@ -418,6 +418,8 @@ fn take_frame_waits_for_returned_pipeline_frame_instead_of_dropping() {
     let returning = held.pop().unwrap();
     pool.stage(returning, FrameStage::Spool, 1);
     assert!(pool.has_pipeline_work());
+    pool.stage(returning, FrameStage::Free, 2);
+    assert!(pool.has_pipeline_work(), "the slot still needs to be published");
 
     let taken = std::thread::scope(|scope| {
         let shared = &shared;

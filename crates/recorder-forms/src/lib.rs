@@ -114,7 +114,11 @@ pub(crate) enum Writer {
     History(HistoryWriter),
     Log(LogWriter),
     Counts(CountsWriter),
-    Frozen { raw_len: u32, blob: crate::drive::FrozenBlob, source: Option<Arc<dyn recording_format::ReadAt + Send + Sync>> },
+    Frozen {
+        raw_len: u32,
+        blob: crate::drive::FrozenBlob,
+        inherited_reader: Option<Arc<dyn recording_format::ReadAt + Send + Sync>>,
+    },
     Withheld,
 }
 
@@ -211,15 +215,15 @@ impl Recorded {
         };
         drop(w);
         let blob = crate::drive::FrozenBlob::store(compressed, spill);
-        let source = match &self.writer {
-            Writer::Log(log) => log.source(),
+        let inherited_reader = match &self.writer {
+            Writer::Log(log) => log.inherited_reader(),
             _ => None,
         };
-        self.writer = Writer::Frozen { raw_len, blob, source };
+        self.writer = Writer::Frozen { raw_len, blob, inherited_reader };
     }
 
     fn thaw_writer(&mut self, committed: Option<&RecordingFile>) -> Result<(), String> {
-        let Writer::Frozen { raw_len, blob, source } = &self.writer else {
+        let Writer::Frozen { raw_len, blob, inherited_reader } = &self.writer else {
             return Ok(());
         };
         let raw = blob.decompress(*raw_len)?;
@@ -235,12 +239,8 @@ impl Recorded {
             Writer::Series(series) => series.load(&mut r).map_err(|why| format!("frozen series writer does not read: {why:?}"))?,
             Writer::History(history) => history.load(&mut r).map_err(|why| format!("frozen history writer does not read: {why:?}"))?,
             Writer::Log(log) => {
-                log.load(&mut r).map_err(|why| format!("frozen log writer does not read: {why:?}"))?;
-                if let Some(file) = committed {
-                    log.reopen(file)?;
-                } else if let Some(source) = source {
-                    log.attach(Arc::clone(source));
-                }
+                let reader = committed.map(RecordingFile::read_at).or_else(|| inherited_reader.clone());
+                log.load(&mut r, reader).map_err(|why| format!("frozen log writer does not read: {why:?}"))?;
             }
             Writer::Counts(counts) => counts.load(&mut r).map_err(|why| format!("frozen counts writer does not read: {why:?}"))?,
             Writer::Charted(_) | Writer::Frozen { .. } | Writer::Withheld => {}
@@ -1068,12 +1068,12 @@ impl Forms for RecordedForms {
     }
 
     fn hour(&mut self, hour: &HourIn<'_>, tables: &mut FormTables<'_>) -> io::Result<()> {
-        self.first_hour(hour);
         for dataset in &mut self.datasets {
-            if matches!(dataset.writer, Writer::Frozen { .. }) {
-                dataset.thaw_writer(None).map_err(save::invalid)?;
-            }
+            dataset.thaw_writer(None).map_err(|why| {
+                save::invalid(format!("{} cannot resume at hour {}: {why}", dataset.name, hour.hour))
+            })?;
         }
+        self.first_hour(hour);
         let engaged = &mut self.engaged;
         let datasets = &mut self.datasets;
         let facts = &self.facts;
@@ -1227,10 +1227,10 @@ impl Forms for RecordedForms {
 
     fn end_run(&mut self, last: Hour, tables: &mut FormTables<'_>) -> io::Result<()> {
         for dataset in &mut self.datasets {
-            if dataset.decl.shape == Shape::Log && dataset.withheld.is_none() {
-                dataset.thaw_writer(None).map_err(save::invalid)?;
+            if dataset.withheld.is_none() && kind_of(dataset.decl, dataset.registration) == FormKind::Log {
                 let kept = dataset.carry.as_ref().filter(|carry| !carry.is_blind()).map(CarryWriter::kept);
                 dataset.fold.thaw(dataset.registration, &dataset.instance, &self.facts, kept).map_err(save::invalid)?;
+                dataset.thaw_writer(None).map_err(save::invalid)?;
                 Self::end(dataset, tables, last)?;
             }
         }
@@ -1366,10 +1366,7 @@ impl Forms for RecordedForms {
                         continue;
                     }
                     Writer::History(history) => history.load(&mut r).map_err(save::codec)?,
-                    Writer::Log(log) => {
-                        log.load(&mut r).map_err(save::codec)?;
-                        log.reopen(committed).map_err(|why| save::invalid(format!("{} cannot be continued after a stop: {why}", dataset.name)))?;
-                    }
+                    Writer::Log(log) => log.load(&mut r, Some(committed.read_at())).map_err(save::codec)?,
                     Writer::Counts(counts) => counts.load(&mut r).map_err(save::codec)?,
                     Writer::Frozen { .. } | Writer::Withheld => {}
                 }

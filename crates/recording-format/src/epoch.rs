@@ -1869,6 +1869,30 @@ pub(crate) fn stored_run(raw: &[u8]) -> Result<StoredRun, Refused> {
 }
 
 impl ChangeRun {
+    pub(crate) fn discard_last_hour(&mut self, hour: Hour, kind: ColumnKind) -> Result<bool, Refused> {
+        let Some(&(at, count)) = self.groups.last() else { return Ok(false) };
+        if at != hour {
+            return Ok(false);
+        }
+        let keep = self.len() - count as usize;
+        if kind == ColumnKind::Bytes {
+            let mut edits = Bytes::new(&self.edits.bytes);
+            for &state in &self.states[..keep] {
+                if state == VALUE {
+                    edits.count()?;
+                    edits.count()?;
+                    edits.blob()?;
+                }
+            }
+            self.edits.bytes.truncate(edits.at());
+        }
+        self.groups.pop();
+        self.keys.truncate(keep);
+        self.states.truncate(keep);
+        self.numbers.truncate(self.states.iter().filter(|&&state| carries(state)).count());
+        Ok(true)
+    }
+
     pub(crate) fn append(&mut self, later: ChangeRun) {
         self.groups.extend(later.groups);
         self.keys.extend(later.keys);

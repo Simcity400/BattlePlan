@@ -1803,6 +1803,12 @@ impl<'a> ShardWorker<'a> {
                     {
                         carry.write(&mut ft, &mut dataset.fold, is_first);
                     }
+                    if hour == run_through {
+                        RecordedForms::end(dataset, &mut ft, hour)?;
+                        if dataset.carry.as_ref().is_some_and(|carry| carry.is_blind()) || dataset.withheld.is_some() {
+                            self.seeded_ok.insert(dataset.name.clone(), false);
+                        }
+                    }
                 }
             }
             WorkerKind::Engaged(engaged) => {
@@ -1826,16 +1832,6 @@ impl<'a> ShardWorker<'a> {
         through: Hour,
         facts: &Facts,
     ) -> io::Result<(FormShard, HashMap<String, bool>, HashMap<Hour, HashMap<String, DatasetCheckpoint>>, HashMap<Hour, CompressedBlob>)> {
-        if let WorkerKind::Datasets { datasets, .. } = &mut self.kind {
-            let (reg, rw) = self.writer.run_with_forms();
-            let mut ft = FormTables::new(reg, rw);
-            for dataset in datasets.iter_mut() {
-                RecordedForms::end(dataset, &mut ft, through)?;
-                if dataset.carry.as_ref().is_some_and(|carry| carry.is_blind()) || dataset.withheld.is_some() {
-                    self.seeded_ok.insert(dataset.name.clone(), false);
-                }
-            }
-        }
         let shard = if let Some(&uses) = self.capture_at.get(&through) {
             let shard = self.writer.finish(through)?;
             Self::capture_hour(&mut self.kind, self.run_id, &mut self.captured, &mut self.hour_stores, &store, through, uses, facts, true)?;

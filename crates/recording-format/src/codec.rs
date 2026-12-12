@@ -33,7 +33,7 @@ fn compress_with(c: &mut Compressor, raw: &[u8]) -> Option<Vec<u8>> {
         out.shrink_to_fit();
         return Some(out);
     }
-    let mut out = Vec::with_capacity(engine_allocation::zstd::bound(raw.len()));
+    let mut out = engine_allocation::vec(engine_allocation::zstd::bound(raw.len())).ok()?;
     c.compress_append(raw, &mut out).ok()?;
     out.shrink_to_fit();
     Some(out)

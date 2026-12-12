@@ -936,16 +936,18 @@ impl Dispatch {
     }
     pub(super) fn variables(
         &self,
-        parts: Vec<intel::VariableShard>,
+        mut parts: Vec<intel::VariableShard>,
         memory: &impl engine_native_memory::Memory,
         base: usize,
     ) -> Option<Vec<intel::VariableShard>> {
-        let work = engine_allocation::collect_vec(parts.into_iter().map(Work::Variables)).ok()?;
+        let mut work = engine_allocation::advisory(|| engine_allocation::vec(parts.len())).ok()?;
+        work.extend(parts.drain(..).map(Work::Variables));
         let completed = self.acquire_work(work, memory, base).ok()?;
-        engine_allocation::collect_vec(completed.into_iter().map(|work| {
+        for work in completed {
             let Work::Variables(part) = work else { unreachable!() };
-            part
-        })).ok()
+            parts.push(part);
+        }
+        Some(parts)
     }
     pub(crate) fn template_walk(
         &self,

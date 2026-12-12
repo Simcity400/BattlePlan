@@ -130,6 +130,73 @@ fn chosen() -> Vec<TableId> {
 type Truth = BTreeMap<u128, Vec<Cell<'static>>>;
 
 #[test]
+fn the_reader_sees_a_final_amendment_and_its_checkpoint_in_the_same_hour() {
+    use recording_format::writer::cycle::{Layout, Pending, layout_background};
+    use recording_format::{Carry, Cell as Written, Class, Codec, ColumnKind, FileWriter, FormDecl, FormKind, RecordingFile, Refresh, Seed, TableId as Table, TableSpec};
+
+    let run = RunId(0);
+    let how = Layout { codec: Codec::Packed, budget: recording_writer::cycle::TAIL_BUDGET, threads: 1, chains: &[], pace: &|| true, spent: None };
+    let closes_at_stop = CloseRules { hourly: CloseRule { r: 8, floor: 1, ceiling: 3 }, ..CloseRules::START };
+    for (rules, commits) in [
+        (CloseRules::START, &[][..]),
+        (CloseRules::START, &[2]),
+        (CloseRules::START, &[0, 2]),
+        (CloseRules::START, &[1, 2]),
+        (closes_at_stop, &[2]),
+    ] {
+        let mut writer = FileWriter::create(Vec::new()).unwrap().with_rules(rules);
+        let form = writer.form(FormDecl::fact("choices".into(), FormKind::Log, Carry::None, Seed::Branch, true));
+        let tables = writer.begin_run(run, RunStart { first: FIRST, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(1), loaded: None }).unwrap();
+        let log = tables.declare(TableSpec::log(Table::Form(form), &[ColumnKind::Number]));
+        let carry = tables.declare(TableSpec::state(Table::Carry(form), Refresh::Hourly, false, &[(ColumnKind::Bytes, Class::Hourly)]));
+        tables.log(log).unwrap().standing(recording_format::Standing::Complete);
+        let row = tables.log(log).unwrap().born(7, &[Written::number(0)]);
+        let state = tables.state(carry).unwrap();
+        state.standing(recording_format::Standing::Complete);
+        let key = state.born(7);
+        for offset in 0..3 {
+            let tables = writer.run(run).unwrap();
+            tables.log(log).unwrap().amend(row, 0, Written::number(i64::from(offset)));
+            tables.state(carry).unwrap().set(key, 0, Written::bytes(&[7, offset, 9]));
+            writer.end_hour(run, FIRST + i32::from(offset)).unwrap();
+            if commits.contains(&offset) {
+                writer.commit().unwrap();
+            }
+        }
+        let pending = commits.contains(&2).then(|| {
+            let snapshot = RecordingFile::open(Arc::new(writer.sink().clone())).unwrap();
+            writer.lay(Pending { length: snapshot.revision().length, from: 0 }).unwrap();
+            layout_background(&snapshot, 0, &how, || false).unwrap()
+        });
+        let tables = writer.run(run).unwrap();
+        tables.log(log).unwrap().amend(row, 0, Written::number(3));
+        tables.state(carry).unwrap().set(key, 0, Written::bytes(&[7, 3, 9]));
+        writer.finish_run(run).unwrap();
+        if let Some(image) = pending {
+            assert!(writer.pending().unwrap().is_none());
+            assert!(writer.install(image).unwrap().is_none());
+            let current = RecordingFile::open(Arc::new(writer.sink().clone())).unwrap();
+            let fresh = layout_background(&current, 0, &how, || false).unwrap();
+            writer.install(fresh).unwrap().expect("compact the corrected revision");
+            writer.settle(&[], 0).unwrap();
+        }
+
+        let reader = Reader::open(Arc::new(writer.into_sink()), Limits::ASSIGNED).unwrap();
+        let line = reader.line(0, &Choices::default()).unwrap();
+        let generation = Generation::new(0);
+        for (offset, value) in [(0, 0), (1, 1), (2, 3)] {
+            let at = At { revision: reader.revision(), line: line.id, hour: FIRST + offset };
+            let mut batch = reader.batch(&generation);
+            let event = batch.log(&at, Table::Form(form), 0..1);
+            let checkpoint = batch.column(&at, ColumnId { table: Table::Carry(form), field: Field::Value(0) }, Keys::All);
+            let mut answers = batch.run(None);
+            assert_eq!(answers.take(event).unwrap().cells, [Cell::Value(Scalar::Int(i64::from(value)))]);
+            assert_eq!(answers.take(checkpoint).unwrap().values.get(7), Cell::Value(Scalar::Bytes(Cow::Borrowed(&[7, value, 9]))));
+        }
+    }
+}
+
+#[test]
 fn every_cell_the_collector_handed_over_reads_back_through_the_reader_as_handed_over() {
     let tables = chosen();
     assert!(tables.len() >= 2, "the schema holds state tables with optional, text and list columns");
