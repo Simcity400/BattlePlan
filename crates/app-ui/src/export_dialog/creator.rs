@@ -226,11 +226,8 @@ pub(super) fn estimate_of(f: &Form<'_>) -> Option<Result<Estimate, String>> {
     config.size_limit?;
     let summary = f.shown.summary?;
     let need = f.shown.need?;
-    let frames = match config.output {
-        Output::Loop(_) => export_plan::loop_frames(summary.total_frames, config.seam),
-        _ => summary.total_frames,
-    };
-    Some(need.as_ref().map_err(Clone::clone).and_then(|need| export_plan::estimate(&config, summary.output_seconds, u32::try_from(frames).unwrap_or(u32::MAX), need).ok_or_else(|| export_plan::ESTIMATING.to_owned())))
+    let frames = u32::try_from(summary.total_frames).unwrap_or(u32::MAX);
+    Some(need.as_ref().map_err(Clone::clone).and_then(|need| export_plan::estimate(&config, summary.output_seconds, frames, need).ok_or_else(|| export_plan::ESTIMATING.to_owned())))
 }
 
 pub(super) fn advanced(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>, edit: &mut dyn FnMut(ExportConfig)) {
@@ -332,12 +329,11 @@ pub(super) fn advanced(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>, edit
     }
     let need = f.shown.need.and_then(|need| need.as_ref().ok());
     m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), justify_content: JustifyContent::FLEX_END, ..build::row(c.menu_item_gap) }, |m| {
-        if let Some(to) = need.and_then(|need| estimate.shorten(&config, need)) {
-            let seconds = estimate.good_seconds(&config, need.unwrap_or(&Default::default())).unwrap_or_default();
-            let tip = export_plan::shorten_hover(to, seconds);
+        if let Some(shortened) = need.and_then(|need| estimate.shorten(&config, need)) {
+            let tip = export_plan::shorten_hover(shortened.to, shortened.seconds());
             let id = Id::new("export shorten");
             if link(m, id, SHORTEN) {
-                edit(ExportConfig { to, ..config });
+                edit(shortened);
             }
             if let Some(rect) = m.prev_rect(id) {
                 let response = m.ui.interact(rect, id.with("tip"), Sense::hover());

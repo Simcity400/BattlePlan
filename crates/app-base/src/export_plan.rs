@@ -1,4 +1,5 @@
 use app_state::export::{ExportConfig, LoopFormat, Output, megabytes_label};
+use video_export::schedule::ScheduleSummary;
 use video_export::size_plan::{self, Ask, Level, LoopAsk, LoopPlan, Plan};
 
 pub const TOO_LONG: &str = "Too Long";
@@ -54,10 +55,26 @@ pub fn clock(seconds: f64) -> String {
     format!("{}:{:02}", whole / 60, whole % 60)
 }
 
+pub fn speed_for(seconds: f64, config: &ExportConfig, summary: &ScheduleSummary) -> Option<f64> {
+    let gaps = summary.gap_count as f64;
+    let (hours, cards) = if !config.skip_gaps {
+        (f64::from(config.to - config.from), 0.0)
+    } else if matches!(config.output, Output::Loop(_)) && config.seam == app_state::export::Seam::PingPong {
+        let fps = f64::from(config.loop_fps);
+        let cut_frames = (config.cut_card_seconds * fps).round();
+        let intervals = summary.recorded_hours as f64 - (gaps + 1.0);
+        (intervals, 2.0 * gaps * (cut_frames + 1.0) / fps)
+    } else {
+        (summary.recorded_hours as f64, gaps * config.cut_card_seconds)
+    };
+    let playing = seconds - cards;
+    (playing > 0.0 && hours > 0.0).then(|| hours / playing).filter(|speed| speed.is_finite())
+}
+
 pub fn loop_frames(sources: u64, seam: app_state::export::Seam) -> u64 {
     match seam {
         app_state::export::Seam::StartEqualsEnd => sources,
-        app_state::export::Seam::PingPong => (2 * sources).saturating_sub(2).max(sources),
+        app_state::export::Seam::PingPong => sources.saturating_sub(1).saturating_mul(2).max(sources),
     }
 }
 
@@ -205,17 +222,28 @@ impl Estimate {
         Some(size_plan::good_seconds(limit, need, size, fps, audio))
     }
 
-    pub fn shorten(&self, config: &ExportConfig, need: &Need) -> Option<i32> {
+    fn playing_seconds(&self, config: &ExportConfig, need: &Need) -> Option<f64> {
         let seconds = self.good_seconds(config, need)?;
-        let ways = if matches!(config.output, Output::Loop(_)) && config.seam == app_state::export::Seam::PingPong { 0.5 } else { 1.0 };
-        let to = size_plan::shortened_to(config.from, seconds * ways, config.hours_per_second);
-        (to > config.from && to < config.to).then_some(to)
+        if !matches!(config.output, Output::Loop(_)) {
+            return Some(seconds);
+        }
+        let fps = f64::from(config.loop_fps);
+        let frames = (seconds * fps).floor() as u64;
+        let intervals = match config.seam {
+            app_state::export::Seam::StartEqualsEnd => frames.saturating_sub(1),
+            app_state::export::Seam::PingPong => frames / 2 * 2,
+        };
+        (intervals > 0).then_some(intervals as f64 / fps)
+    }
+
+    pub fn shorten(&self, config: &ExportConfig, need: &Need) -> Option<ExportConfig> {
+        let seconds = self.playing_seconds(config, need)?;
+        let to = size_plan::shortened_to(config.from, seconds, config.hours_per_second);
+        (to > config.from && to < config.to).then_some(ExportConfig { to, speed_kept: true, ..*config })
     }
 
     pub fn faster(&self, config: &ExportConfig, need: &Need) -> Option<f64> {
-        let seconds = self.good_seconds(config, need)?;
-        let ways = if matches!(config.output, Output::Loop(_)) && config.seam == app_state::export::Seam::PingPong { 0.5 } else { 1.0 };
-        let speed = size_plan::faster(config.from, config.to, seconds * ways);
+        let speed = size_plan::faster(config.from, config.to, self.playing_seconds(config, need)?);
         (speed > config.hours_per_second).then_some(speed)
     }
 }
@@ -265,11 +293,12 @@ mod tests {
         let estimate = estimate(&config, 120.0, 3600, &Need { h264: Some(0.2), ..NEED }).unwrap();
         assert!(estimate.wants_levers());
         let need = Need { h264: Some(0.2), ..NEED };
-        let to = estimate.shorten(&config, &need).unwrap();
+        let shortened = config.edited(estimate.shorten(&config, &need).unwrap());
         let seconds = estimate.good_seconds(&config, &need).unwrap();
-        assert_eq!(to, (seconds * config.hours_per_second).floor() as i32);
+        assert_eq!(shortened.to, (seconds * config.hours_per_second).floor() as i32);
         let speed = estimate.faster(&config, &need).unwrap();
         assert!(f64::from(config.to - config.from) / speed <= seconds && f64::from(config.to - config.from) / (speed - 1.0) > seconds, "the slowest whole speed that fits");
+        assert!(shortened.seconds() <= seconds, "Shorten must preserve the speed used to estimate the new range");
     }
 
     #[test]
@@ -281,5 +310,12 @@ mod tests {
         assert_eq!(webp.size(), [540, 960]);
         assert!(gif.size()[0] <= webp.size()[0]);
         assert!(webp.label().ends_with("540 × 960 · Good"), "{}", webp.label());
+        looped.output = Output::Loop(LoopFormat::Gif);
+        let to = gif.shorten(&looped, &NEED).unwrap().to;
+        let speed = gif.faster(&looped, &NEED).unwrap();
+        looped.seam = app_state::export::Seam::PingPong;
+        assert_eq!(to, 194, "the limit holds 195 frames including the endpoint");
+        assert_eq!(gif.shorten(&looped, &NEED).unwrap().to, to, "both seams use the whole loop budget");
+        assert_eq!(gif.faster(&looped, &NEED), Some(speed));
     }
 }

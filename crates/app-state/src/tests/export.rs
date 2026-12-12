@@ -411,6 +411,11 @@ fn switching_to_loop_opens_a_six_second_square_gif_whose_camera_closes_the_loop(
     assert_eq!(Output::Loop(LoopFormat::Gif).extension(), "gif");
     let webp = ExportConfig { output: Output::Loop(LoopFormat::Webp), ..looped };
     assert_eq!((webp.output.extension(), webp.check(Extent { first: 0, last: 600 })), ("webp", Ok(())), "a WebP loop is a .webp file");
+    let narrowed = webp.edited(ExportConfig { from: 300, ..webp });
+    assert_eq!(narrowed.hours_per_second, 50.0, "the automatic speed keeps a six-second loop after a range edit");
+    let typed = narrowed.edited(ExportConfig { hours_per_second: 20.0, ..narrowed });
+    assert_eq!(typed.edited(ExportConfig { to: 500, ..typed }).hours_per_second, 20.0);
+    assert_eq!(narrowed.edited(ExportConfig { output: Output::Video, ..narrowed }).hours_per_second, 5.0, "returning to video restores its one-minute target");
     let odd = ExportConfig { loop_fps: 30, ..looped };
     assert!(odd.check(Extent { first: 0, last: 600 }).is_err(), "a loop runs at 10, 15, 20 or 25 frames a second");
 }
@@ -437,6 +442,19 @@ fn the_preview_seeks_inside_the_range_and_moving_the_map_frames_a_date_or_holds_
     export.step(ExportEvent::Frame(place(150.0)));
     assert_eq!(job(&export).framed.pending, Some(place(150.0)), "elsewhere the preview holds a pending framing");
     assert!(job(&export).framing_changed());
+    let before = export.clone();
+    let shorter = ExportConfig { to: 150, ..job(&export).config };
+    export.step(ExportEvent::Edit(shorter));
+    assert_eq!((job(&export).preview_hour(), job(&export).framed.pending), (150, None), "trimming the clip moves an out-of-range preview and drops its pending framing");
+    let picture = ExportConfig { output: Output::Picture, at: 30.0, ..shorter };
+    export.step(ExportEvent::Edit(picture));
+    assert_eq!(job(&export).preview_hour(), 30, "switching to a picture follows At after a video scrub");
+    export.step(ExportEvent::Frame(place(70.0)));
+    export.step(ExportEvent::Edit(ExportConfig { at: 50.0, ..picture }));
+    assert_eq!((job(&export).preview_hour(), job(&export).framed.pending), (50, None), "a new picture date leaves the old pending framing behind");
+    export.step(ExportEvent::Seek(60));
+    assert_eq!((job(&export).preview_hour(), job(&export).config.at), (60, 60.0), "seeking a camera key in a picture moves its actual date");
+    export = before;
     export.step(ExportEvent::Seek(210));
     assert_eq!(job(&export).framed.pending, None, "seeking drops a pending framing");
     export.step(ExportEvent::Seek(100));

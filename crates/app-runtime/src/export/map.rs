@@ -1,7 +1,6 @@
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use app_capture::capture::{ReadbackSlot, RenderTarget};
 use app_state::map::{Camera, Kept, ViewerOptions};
 use scene_marks::{Fades, Rect, Scene};
 use scene_render::{GlassTier, Placement, Renderer, RendererOptions, WidgetId};
@@ -9,13 +8,11 @@ use scene_style::{FamilyStyles, Scale, Tokens};
 use scene_text::TextSystem;
 use video_export::readiness::{Readiness, Waiting};
 use video_export::schedule::frame_plan::{Absence, PlacementKey, PlannedFrame};
-use video_export::FrameKey;
 use viewer::embed::{self, Shot};
 use widget_core::body::{Body, Span, Subject};
 
-use super::stamp::Stamp;
-use super::{Control, Device, Run, Stage, Stopped, Watch, OTHER_FRAME, POLL, UNSETTLED};
-use crate::headless::draw::{draw_and_submit_readback, draw_frame, DrawLayout, DrawPasses, DrawTarget, Layer};
+use super::{Control, Run, Stage, Stopped, Watch, OTHER_FRAME, POLL, UNSETTLED};
+use crate::headless::draw::{DrawPasses, Layer};
 use app_base::draw_pass::PixelClip;
 use crate::map::{Folders, Host, MapView};
 
@@ -181,10 +178,8 @@ pub(super) struct Map {
     card: Renderer,
     widget: WidgetId,
     scene: Scene,
-    tokens: Tokens,
+    pub(super) tokens: Tokens,
     styles: FamilyStyles,
-    pub(super) target: RenderTarget,
-    layout: DrawLayout,
     shown: Option<Shown>,
     path: CameraPath,
     pub(super) follow: Option<FollowCamera>,
@@ -277,8 +272,6 @@ impl Map {
         card.set_backdrop(crate::style::backdrop(&tokens, inputs.backdrop.clone()));
         card.set_tier(GlassTier::Full);
         let widget = card.add_widget(Placement { rect, layer: scene_render::Layer::Page }).map_err(|error| error.to_string())?;
-        let target = RenderTarget::new(&device.device, run.recipe.size, device.format, wgpu::TextureUsages::empty()).map_err(|error| format!("{error:?}"))?;
-        let layout = DrawLayout::screen(run.recipe.size, 1.0).map_err(|error| format!("{error:?}"))?;
         let output_seconds = match &run.recipe.media {
             super::Media::Loop { schedule, .. } | super::Media::Video { schedule, .. } => f64::from(schedule.to_hour - schedule.from_hour) / schedule.hours_per_second.max(f64::MIN_POSITIVE),
             super::Media::Picture { .. } => 0.0,
@@ -286,7 +279,7 @@ impl Map {
         let path = CameraPath::of(job, output_seconds);
         let follow = FollowCamera::of(run)?;
         let pending = job.framed.pending.filter(|_| job.framed.camera.mode == app_state::export::CameraMode::Scripted).map(|place| video_export::camera::View { x: place.x, z: place.z, height: place.height });
-        Ok(Map { surface, card, widget, scene: Scene::new(), tokens, styles, target, layout, shown: None, path, follow, region, pending })
+        Ok(Map { surface, card, widget, scene: Scene::new(), tokens, styles, shown: None, path, follow, region, pending })
     }
 
     pub(super) fn settle(&mut self, frame: &PlannedFrame, text: &TextSystem, control: &Control, watch: &mut dyn Watch) -> Result<(), Stopped> {
@@ -324,40 +317,25 @@ impl Map {
 
     fn card(&mut self, body: &Body, text: &TextSystem) -> Result<(), String> {
         let said = body.text(&Subject { subject: String::new(), things: String::new(), loading_label: None, pinned: false });
-        let [width, height] = self.target.size();
+        let area = self.surface.view.area;
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, text, 1);
         let mut out = widget_core::out::Out::<()>::new();
-        widget_core::states::marks(body, &said, self.region.unwrap_or(Rect::new(0.0, 0.0, width as f32, height as f32)), &cx, &mut out);
+        widget_core::states::marks(body, &said, self.region.unwrap_or(Rect::new(0.0, 0.0, area.width as f32, area.height as f32)), &cx, &mut out);
         self.scene.reconcile(out.finish().0, Fades::NONE);
         self.card.apply(self.widget, &self.scene.patch()).map_err(|error| error.to_string())
     }
 
-    pub(super) fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>, stamp: Option<&mut Stamp>, widgets: Option<&mut super::Page>) -> Result<(), String> {
-        let texture = self.target.texture().clone();
-        let target = DrawTarget { texture: &texture, layout: self.layout, frame: key };
-        let canvas_clear = Some(scene_controls::paint::canvas(&self.tokens));
+    pub(super) fn layers<'a>(&'a mut self, passes: &mut DrawPasses<'a>) -> Result<(), String> {
         let clip = self.region.map(|region| PixelClip { x: region.x0 as u32, y: region.y0 as u32, width: region.width() as u32, height: region.height() as u32 });
-        let mut passes = DrawPasses { canvas_clear, renderers: Vec::new(), layers: Vec::new() };
         match self.shown {
             Some(Shown::Map) => passes.layers.push(self.surface.layer()),
             Some(Shown::Card) => {
-                passes.layers.push(Layer::Scene { renderer: 0, backdrop: true, only: None, clip });
+                passes.layers.push(Layer::Scene { renderer: passes.renderers.len(), backdrop: true, only: None, clip });
                 passes.renderers.push(&mut self.card);
             }
             None => return Err(UNSETTLED.to_owned()),
         }
-        if let Some(widgets) = widgets {
-            widgets.layers(&mut passes, false);
-        }
-        if let Some(stamp) = stamp {
-            passes.layers.push(Stamp::layer(passes.renderers.len()));
-            passes.renderers.push(stamp.renderer());
-        }
-        match slot {
-            Some(slot) => draw_and_submit_readback(&device.device, &device.queue, &target, passes, slot).map(drop),
-            None => draw_frame(&device.device, &device.queue, &target, passes).map(drop),
-        }
-        .map_err(|error| format!("{error:?}"))
+        Ok(())
     }
 }
 

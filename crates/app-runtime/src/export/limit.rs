@@ -64,7 +64,7 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
     let total = frame_plan.summary().schedule.total_frames;
     let samples = windows(total, fps);
     let looped = matches!(recipe.media, Media::Loop { .. });
-    let mut painter = Painter::new(&probing).map_err(|why| run.control.stopped(why))?;
+    let mut painter = Painter::new(&probing, &frame_plan).map_err(|why| run.control.stopped(why))?;
     let stage = MediaStage::create(run.published, &run.recipe.inputs.destination).map_err(Stopped::failed)?;
     let sample_path = video_export::stage_sidecar(stage.path(), ".need.mp4");
     let request = EncodeRequest {
@@ -111,7 +111,7 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
             gif.push_rgba(&pixels, &run.control.stop).map_err(fail)?;
         } else {
             painter.draw(run.device, frame.key, None).map_err(Stopped::failed)?;
-            let texture = painter.target().texture().clone();
+            let texture = painter.target.texture().clone();
             converter.submit_readback(&run.device.device, &run.device.queue, &texture, &mut slot, frame.key).map_err(|error| Stopped::failed(format!("{error:?}")))?;
             poll(&mut slot, &run.device.device, run.control, |slot, device| slot.poll_bytes_into(device, PollMode::Finite(POLL), &mut planes).map_err(|error| format!("{error:?}")))?;
             if sink.is_none() {
@@ -152,12 +152,8 @@ pub(super) fn planned(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Option<Rec
         return Ok(None);
     }
     let need = need(run, watch)?;
-    let summary = plan(run.recipe, run.reader).map_err(Stopped::failed)?.summary().schedule.clone();
-    let frames = match &run.recipe.media {
-        Media::Loop { seam, .. } => app_base::export_plan::loop_frames(summary.total_frames, match seam { video_export::loops::Seam::StartEqualsEnd => app_state::export::Seam::StartEqualsEnd, video_export::loops::Seam::PingPong => app_state::export::Seam::PingPong }),
-        _ => summary.total_frames,
-    };
-    let estimate = export_plan::estimate(&config, summary.output_seconds, u32::try_from(frames).unwrap_or(u32::MAX), &need).ok_or_else(|| Stopped::failed(PROBE_EMPTY))?;
+    let summary = super::output_summary(&config, &plan(run.recipe, run.reader).map_err(Stopped::failed)?);
+    let estimate = export_plan::estimate(&config, summary.output_seconds, u32::try_from(summary.total_frames).unwrap_or(u32::MAX), &need).ok_or_else(|| Stopped::failed(PROBE_EMPTY))?;
     if estimate.too_long() {
         return Err(run.control.stopped(estimate.too_long_reason()));
     }

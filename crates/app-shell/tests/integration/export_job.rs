@@ -585,13 +585,15 @@ impl Watch for Stages {
 
 #[test]
 fn a_map_target_and_a_page_target_of_the_same_hours_plan_the_same_frames_under_the_same_keys() {
+    use app_state::export::{LoopFormat, Seam};
     let _serial = common::recording_readers();
     let dir = Scratch::new("map-plan");
     let path = dir.recording();
     let (recording, reader) = admit(&path);
     let document = document();
     let work = Work { job: 8, generation: 1 };
-    for config in [video(10, 39), picture(20.5)] {
+    let looped = ExportConfig { output: Output::Loop(LoopFormat::Gif), seam: Seam::PingPong, hours_per_second: 7.0, ..video(0, 42) };
+    for config in [video(10, 39), picture(20.5), looped] {
         let keys = |target: Target| {
             let out = dir.0.join(format!("plan.{}", config.output.extension()));
             let recipe = gui(&job(&recording, target, config, &out), &document, &recording, &reader).unwrap();
@@ -603,6 +605,71 @@ fn a_map_target_and_a_page_target_of_the_same_hours_plan_the_same_frames_under_t
         assert!(!map.is_empty());
         assert_eq!(map.len(), page.len(), "{:?}: the map and the page plan the same number of frames", config.output);
         assert_eq!(map, page, "{:?}: each frame of the map has the page's key", config.output);
+        if config == looped {
+            let export = job(&recording, Target::Map, config, &dir.0.join("plan.gif"));
+            let summary = app_shell::export::summary(&export, &reader).unwrap();
+            assert_eq!(map.len(), 46, "only the forward frames are rendered");
+            assert_eq!((summary.total_frames, summary.output_seconds), (90, 6.0), "the dialog counts the encoded return trip without repeating either endpoint");
+            assert_eq!(summary.cadence.suggested_hours_per_second, Some(7.5), "the suggested speed is in the dialog's units");
+        }
+    }
+}
+
+#[test]
+fn a_recording_gap_draws_dated_cards_on_maps_and_pages_and_the_export_resumes() {
+    use app_state::export::LoopFormat;
+    use video_export::FrameKeyKind;
+    use video_export::schedule::frame_plan::PreviewTarget;
+
+    let _serial = common::recording_readers();
+    let dir = Scratch::new("gap");
+    let path = dir.0.join("campaign.battleplan");
+    dashboard_base::test_fixtures::fixture_loads(&path, dashboard_core::test_fixtures::CAMPAIGN, &[(0..13, 0), (15..30, 1)]);
+    let (recording, reader) = admit(&path);
+    let document = document();
+    let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
+    let device = device(&gpu);
+    let control = Control::default();
+    let shared = published(&path);
+    let page = Target::Page(PageId(ALPHA.into()));
+    let work = Work { job: 8, generation: 1 };
+    let preview = |target, hour, skip_gaps| {
+        let config = ExportConfig { date_stamp: false, skip_gaps, ..video(12, 16) };
+        let recipe = gui(&job(&recording, target, config, &dir.0.join("gap.mp4")), &document, &recording, &reader).unwrap();
+        let run = Run { recipe: &recipe, reader: &reader, device: &device, text: text(), art: None, published: &shared, worker: None, control: &control, work };
+        let shot = app_shell::export::preview(&run, PreviewTarget::AxisHour(hour)).unwrap();
+        *blake3::hash(&shot.rgba).as_bytes()
+    };
+    let first = preview(page.clone(), 13, false);
+    assert_ne!(first, preview(page.clone(), 14, false), "the card dates a missing hour even with the corner stamp off");
+
+    for skip_gaps in [false, true] {
+        let config = ExportConfig { output: Output::Loop(LoopFormat::Gif), date_stamp: false, skip_gaps, loop_fps: 15, hours_per_second: 15.0, ..video(12, 16) };
+        let destination = dir.0.join(format!("skip-{skip_gaps}.gif"));
+        let recipe = gui(&job(&recording, page.clone(), config, &destination), &document, &recording, &reader).unwrap();
+        let mut hashes = Hashes::default();
+        let run = Run { recipe: &recipe, reader: &reader, device: &device, text: text(), art: None, published: &shared, worker: None, control: &control, work };
+        let finished = app_shell::export::run(&run, &mut hashes).unwrap_or_else(|stop| panic!("{}", stop.why()));
+        let cards = if skip_gaps { 15 } else { 2 };
+        assert_eq!(finished.frames, cards + 3);
+        let kind = if skip_gaps { FrameKeyKind::SkipCutCard } else { FrameKeyKind::GapCard };
+        assert!(hashes.raw[1..=cards as usize].iter().all(|(key, _)| key.kind == kind));
+        assert_eq!(hashes.raw[1].1, preview(Target::Map, 13, skip_gaps), "the map preview and page export show the same dated card");
+        assert_eq!(hashes.raw[1].1 == first, !skip_gaps, "the cut names the skip and the linear card matches the preview");
+        assert_eq!(hashes.raw.last().unwrap().0.axis_hour, Some(16));
+        assert_ne!(hashes.raw.last().unwrap().1, hashes.raw[1].1, "recorded figures return after the card");
+    }
+
+    if encoder() {
+        let config = ExportConfig { skip_gaps: true, ..video(12, 16) };
+        let recipe = gui(&job(&recording, page, config, &dir.0.join("gap.mp4")), &document, &recording, &reader).unwrap();
+        let mut hashes = Hashes::default();
+        let run = Run { recipe: &recipe, reader: &reader, device: &device, text: text(), art: None, published: &shared, worker: Some(worker()), control: &control, work };
+        let finished = app_shell::export::run(&run, &mut hashes).unwrap_or_else(|stop| panic!("{}", stop.why()));
+        assert_eq!(finished.samples, Some(33), "three recorded hours and the default one-second cut");
+        assert!(hashes.raw[1..31].iter().all(|(key, pixels)| key.kind == FrameKeyKind::SkipCutCard && *pixels == hashes.raw[1].1));
+        assert_eq!(hashes.raw[31].0.axis_hour, Some(15));
+        assert_ne!(hashes.raw[31].1, hashes.raw[1].1);
     }
 }
 

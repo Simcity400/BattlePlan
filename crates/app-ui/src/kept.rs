@@ -422,7 +422,7 @@ pub struct Inputs {
     pointer: Option<Pos2>,
     announcement: Option<String>,
     recording: Option<usize>,
-    export: (Option<(egui::TextureId, [u32; 2])>, Option<(u64, f64)>, Option<String>),
+    export: (Option<app_base::ui_types::ExportPreview>, Option<(u64, f64)>, Option<String>),
     map_access: Option<(Vec<(NodeId, Node)>, Option<egui::accesskit::Tree>, u32)>,
 }
 

@@ -275,6 +275,10 @@ pub fn default_speed(from: i32, to: i32) -> f64 {
     (f64::from(to - from) / DEFAULT_LENGTH).ceil().max(MIN_DEFAULT_SPEED)
 }
 
+pub fn default_loop_speed(from: i32, to: i32) -> f64 {
+    (f64::from(to - from) / DEFAULT_LOOP_SECONDS).max(MIN_DEFAULT_SPEED)
+}
+
 pub fn advanced_summary(config: &ExportConfig) -> Option<String> {
     let parts: Vec<String> = config.size_limit.map(megabytes_label).into_iter().chain((config.interface != InterfaceScale::Auto).then(|| config.interface.label())).collect();
     (!parts.is_empty()).then(|| parts.join(" · "))
@@ -808,16 +812,21 @@ impl ExportConfig {
         f64::from(self.to - self.from) / self.hours_per_second.max(f64::MIN_POSITIVE)
     }
 
-    pub fn edited(self, next: ExportConfig) -> ExportConfig {
-        if matches!(next.output, Output::Loop(_)) && !matches!(self.output, Output::Loop(_)) {
-            let [width, height] = DEFAULT_LOOP_SIZE;
-            let hours_per_second = if self.speed_kept { next.hours_per_second } else { (f64::from(next.to - next.from) / DEFAULT_LOOP_SECONDS).max(MIN_DEFAULT_SPEED) };
-            return ExportConfig { shape: Shape::Square, width, height, loop_fps: loop_fps(), seam: Seam::StartEqualsEnd, hours_per_second, ..next };
+    pub fn edited(self, mut next: ExportConfig) -> ExportConfig {
+        let looped = matches!(next.output, Output::Loop(_));
+        let loop_changed = looped != matches!(self.output, Output::Loop(_));
+        if looped && loop_changed {
+            [next.width, next.height] = DEFAULT_LOOP_SIZE;
+            next.shape = Shape::Square;
+            next.loop_fps = loop_fps();
+            next.seam = Seam::StartEqualsEnd;
         }
-        let speed_kept = self.speed_kept || next.speed_kept || next.hours_per_second != self.hours_per_second;
+        next.speed_kept |= self.speed_kept || next.hours_per_second != self.hours_per_second;
         let range_moved = (next.from, next.to) != (self.from, self.to);
-        let hours_per_second = if range_moved && !speed_kept { default_speed(next.from, next.to) } else { next.hours_per_second };
-        ExportConfig { speed_kept, hours_per_second, ..next }
+        if (range_moved || loop_changed) && !next.speed_kept {
+            next.hours_per_second = if looped { default_loop_speed(next.from, next.to) } else { default_speed(next.from, next.to) };
+        }
+        next
     }
 
     pub fn first_hour(&self) -> i32 {
@@ -973,7 +982,7 @@ pub enum Preview {
 }
 
 impl Preview {
-    fn rendering(&self) -> Option<Token> {
+    pub fn rendering(&self) -> Option<Token> {
         match self {
             Preview::Rendering(token) | Preview::RenderingWhole(token) => Some(*token),
             Preview::Stale | Preview::Shown | Preview::Whole | Preview::Failed(_) => None,
@@ -1291,6 +1300,13 @@ impl Machine for Export {
                 if config.output != job.config.output {
                     job.destination = None;
                 }
+                if config.output != job.config.output || (config.output == Output::Picture && config.at != job.config.at) {
+                    job.framed.preview = None;
+                    job.framed.pending = None;
+                } else if config.output.moving() && (config.from, config.to) != (job.config.from, job.config.to) {
+                    job.framed.preview = job.framed.preview.map(|hour| hour.clamp(config.from, config.to));
+                    job.framed.pending = None;
+                }
                 let crop_only = ExportConfig { crop: config.crop, ..job.config } == config;
                 job.config = config;
                 if !(crop_only && *preview == Preview::Whole) {
@@ -1337,15 +1353,21 @@ impl Machine for Export {
                 Outcome::none()
             }
             (Exporting::Configuring { job, preview, .. }, ExportEvent::Seek(hour)) => {
-                let (first, last) = match job.config.output {
-                    Output::Picture => (job.extent.first, job.extent.last),
-                    Output::Video | Output::Loop(_) => (job.config.from, job.config.to),
-                };
-                let hour = hour.clamp(first, last);
-                if job.framed.preview == Some(hour) && job.framed.pending.is_none() {
-                    return Outcome::Ignored(Ignored::Unchanged);
+                if job.config.output == Output::Picture {
+                    let at = f64::from(hour.clamp(job.extent.first, job.extent.last));
+                    if job.config.at == at && job.framed.pending.is_none() {
+                        return Outcome::Ignored(Ignored::Unchanged);
+                    }
+                    job.config.at = at;
+                    job.framed.preview = None;
+                } else {
+                    let hour = hour.clamp(job.config.from, job.config.to);
+                    if job.framed.preview == Some(hour) && job.framed.pending.is_none() {
+                        return Outcome::Ignored(Ignored::Unchanged);
+                    }
+                    job.framed.preview = Some(hour);
                 }
-                (job.framed.preview, job.framed.pending) = (Some(hour), None);
+                job.framed.pending = None;
                 *preview = Preview::Stale;
                 Outcome::none()
             }

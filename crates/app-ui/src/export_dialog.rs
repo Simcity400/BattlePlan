@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::time::Instant;
 
+use app_base::export_plan::speed_for;
 use app_state::app::{App, AppEvent};
 use app_state::export::{CUT_SECONDS, Crop, ExportConfig, ExportEvent, Exporting, Framing, Job, Output, Phase, Preview, Progress, Quality, Shape, Target};
 use app_state::layout::TimeMode;
@@ -112,12 +113,6 @@ pub fn refused_title(why: &str) -> &'static str {
         app_base::export_meta::NO_AUDIO_SOURCE => NO_AUDIO_SOURCE,
         _ => CROP_MAP_ONLY,
     }
-}
-
-pub fn speed_for(seconds: f64, config: &ExportConfig, summary: &ScheduleSummary) -> Option<f64> {
-    let (hours, cards) = if config.skip_gaps { (summary.recorded_hours as f64, summary.gap_count as f64 * config.cut_card_seconds) } else { (f64::from(config.to - config.from), 0.0) };
-    let playing = seconds - cards;
-    (playing > 0.0 && hours > 0.0).then(|| hours / playing).filter(|speed| speed.is_finite())
 }
 
 pub fn page_scale(app: &App, job: &Job) -> Option<f32> {
@@ -574,7 +569,7 @@ fn preview_pane(m: &mut Menu<'_>, f: &Form<'_>, preview: Option<&Preview>, room:
         }
         let whole = matches!(preview, Some(Preview::Whole));
         let size = match (whole, shown.preview) {
-            (true, Some((_, size))) => size,
+            (true, Some(image)) => image.size,
             _ => [job.config.width, job.config.height],
         };
         let button = m.kit.button(crate::components::Size::Small).height;
@@ -583,7 +578,7 @@ fn preview_pane(m: &mut Menu<'_>, f: &Form<'_>, preview: Option<&Preview>, room:
         let frame = fit(room - Vec2::new(0.0, tools_room + timeline_room + c.popover_gap + button), size);
         let radius = 0.0;
         let sense = if whole || map { Sense::click_and_drag() } else { Sense::hover() };
-        let image = shown.preview.filter(|(_, drawn)| whole || u64::from(drawn[0]) * u64::from(size[1]) == u64::from(drawn[1]) * u64::from(size[0]));
+        let image = shown.preview.filter(|drawn| whole || u64::from(drawn.size[0]) * u64::from(size[1]) == u64::from(drawn.size[1]) * u64::from(size[0]));
         let (response, ()) = m.hit(Id::new("export preview frame"), Look::Bare, sense, Style { flex_direction: FlexDirection::Column, ..build::fixed(frame.x, frame.y) }, |m, _| {
             if image.is_none() {
                 m.add(Style { flex_grow: 1.0, ..Default::default() }, Kind::Hatch { radius });
@@ -592,9 +587,9 @@ fn preview_pane(m: &mut Menu<'_>, f: &Form<'_>, preview: Option<&Preview>, room:
         });
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, PREVIEW));
         let rendering = matches!(preview, Some(Preview::Stale | Preview::Rendering(_) | Preview::RenderingWhole(_)));
-        if let Some((texture, _)) = image {
+        if let Some(image) = image {
             let tint = if preview.is_some() && !rendering { egui::Color32::WHITE } else { egui::Color32::WHITE.gamma_multiply(c.disabled_opacity) };
-            m.ui.painter().image(texture, response.rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+            m.ui.painter().image(image.texture, response.rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
         }
         if whole {
             cropped(m, job, &response, acts);
@@ -607,7 +602,8 @@ fn preview_pane(m: &mut Menu<'_>, f: &Form<'_>, preview: Option<&Preview>, room:
             (Target::Page(_), _) => format!(" · {VIEWPORT}"),
             _ => String::new(),
         };
-        let hour = widget_core::date::format_date_time(job.preview_hour());
+        let displayed = image.filter(|_| !rendering).map_or_else(|| job.preview_hour(), |image| image.hour);
+        let hour = widget_core::date::format_date_time(displayed);
         let caption = preview_caption(&hour, job.config.width, job.config.height, &framing);
         let needed = creator::needed(&job.framed.camera).filter(|_| map);
         let state = match (&needed, preview) {
@@ -904,6 +900,15 @@ mod tests {
         assert_eq!(read_clock("soon"), None);
         assert_eq!(trimmed(72.0), "72");
         assert_eq!(trimmed(1.25), "1.25");
+        use app_state::export::{LoopFormat, Seam};
+        use video_export::schedule::{Gap, GapKind, ScheduleRequest, Span, build_schedule};
+        let config = ExportConfig { output: Output::Loop(LoopFormat::Gif), seam: Seam::PingPong, loop_fps: 10, ..ExportConfig::new(playback_clock::Extent { first: 0, last: 46 }) };
+        let forward = build_schedule(
+            &[Span { first: 0, last: 20 }, Span { first: 26, last: 46 }],
+            &[Gap { first: 21, last: 25, kind: GapKind::Recording }],
+            &ScheduleRequest { from_hour: 0, to_hour: 46, fps: 10, hours_per_second: 20.0, skip_gaps: true, cut_card_seconds: 1.0 },
+        ).unwrap();
+        assert_eq!(speed_for(6.2, &config, &forward.summary), Some(10.0), "the return trip repeats the cut card and skips the two endpoints");
     }
 
     #[test]
@@ -948,10 +953,10 @@ mod tests {
         assert_eq!(pinned(&app, &job), None);
     }
 
-    fn drawn(ctx: &egui::Context, kit: &Kit, app: &App, size: (f32, f32), events: Vec<egui::Event>) -> (Vec<Act>, Vec<Node>) {
+    fn drawn(ctx: &egui::Context, kit: &Kit, app: &App, shown: &Shown<'_>, size: (f32, f32), events: Vec<egui::Event>) -> (Vec<Act>, Vec<Node>) {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1));
         let mut acts = Vec::new();
-        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| draw(ui.ctx(), kit, app, &Shown::default(), None, &mut acts));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| draw(ui.ctx(), kit, app, shown, None, &mut acts));
         out.textures_delta.clear();
         let nodes = out.platform_output.accesskit_update.map(|update| {
             update.nodes.iter().filter_map(|(_, node)| node.label().map(|label| (label.to_owned(), node.bounds().map(|at| egui::pos2(((at.x0 + at.x1) / 2.0) as f32, ((at.y0 + at.y1) / 2.0) as f32)), node.role(), node.description().map(str::to_owned)))).collect()
@@ -961,9 +966,9 @@ mod tests {
 
     fn settled(ctx: &egui::Context, kit: &Kit, app: &App, size: (f32, f32)) -> Vec<Node> {
         for _ in 0..3 {
-            drawn(ctx, kit, app, size, Vec::new());
+            drawn(ctx, kit, app, &Shown::default(), size, Vec::new());
         }
-        drawn(ctx, kit, app, size, Vec::new()).1
+        drawn(ctx, kit, app, &Shown::default(), size, Vec::new()).1
     }
 
     #[test]
@@ -986,8 +991,8 @@ mod tests {
         assert!(in_reach(&settings, START, narrow) && in_reach(&settings, CANCEL, narrow), "and its footer is in the window");
         let switch = settings.iter().find(|(at, _, role, _)| at == PREVIEW && *role != egui::accesskit::Role::Image).and_then(|(_, centre, ..)| *centre).expect("the Preview switch");
         let press = |pressed| egui::Event::PointerButton { pos: switch, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        drawn(&ctx, &kit, &app, narrow, vec![egui::Event::PointerMoved(switch), press(true)]);
-        drawn(&ctx, &kit, &app, narrow, vec![press(false)]);
+        drawn(&ctx, &kit, &app, &Shown::default(), narrow, vec![egui::Event::PointerMoved(switch), press(true)]);
+        drawn(&ctx, &kit, &app, &Shown::default(), narrow, vec![press(false)]);
         let preview = settled(&ctx, &kit, &app, narrow);
         assert!(preview_frame(&preview) && !shows(&preview, VIDEO), "the switch shows the preview in the settings' place");
         assert!(in_reach(&preview, START, narrow) && in_reach(&preview, CANCEL, narrow), "with the same footer");
@@ -1013,10 +1018,17 @@ mod tests {
         assert!(says(&rendered, &format!("{PREVIEW} · {}", hour(&app))) && !says(&rendered, RENDERING_PREVIEW), "a rendered frame names its hour: {rendered:?}");
         let later = job_of(&app).expect("the job").preview_hour() + 24 * 30;
         app.step(AppEvent::Export(ExportEvent::Seek(later)));
-        token(app.step(AppEvent::Export(ExportEvent::Preview)).effects());
+        let next = token(app.step(AppEvent::Export(ExportEvent::Preview)).effects());
         let again = settled(&ctx, &kit, &app, size);
         let captioned = |nodes: &[Node]| nodes.iter().any(|(.., description)| description.as_deref().is_some_and(|description| description.starts_with(&format!("{PREVIEW} · "))));
         assert!(says(&again, RENDERING_PREVIEW) && says(&again, &hour(&app)) && !captioned(&again), "a render at a new hour names that hour and is pending, not the old frame's caption: {again:?}");
+        app.step(AppEvent::Export(ExportEvent::PreviewShown { token: next }));
+        let job = job_of(&app).expect("the job");
+        let sampled = job.preview_hour() - 1;
+        let image = app_base::ui_types::ExportPreview { texture: egui::TextureId::User(1), size: [job.config.width, job.config.height], hour: sampled };
+        let shown = Shown { preview: Some(image), ..Shown::default() };
+        let (_, rendered) = drawn(&ctx, &kit, &app, &shown, size, Vec::new());
+        assert!(says(&rendered, &format!("{PREVIEW} · {}", widget_core::date::format_date_time(sampled))), "between samples the caption names the settled frame: {rendered:?}");
         let camera = app_state::export::CameraSpec { mode: app_state::export::CameraMode::Follow, country: None, country_slot: None, ..(*job_of(&app).expect("the job").framed.camera).clone() };
         app.step(AppEvent::Export(ExportEvent::Camera(camera)));
         let needs = settled(&ctx, &kit, &app, size);

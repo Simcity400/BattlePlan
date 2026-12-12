@@ -599,7 +599,7 @@ pub enum Done {
     ArmyDetail { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<crate::details::army::Loaded>, live: Option<Arc<crate::details::reading::Handle>> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
     ExportPicked { token: Token, path: Option<PathBuf> },
-    ExportPreviewed { token: Token, result: Result<(app_capture::Shot, u64, f64, Vec<app_base::ui_types::Band>), String> },
+    ExportPreviewed { token: Token, result: Result<crate::export::Previewed, String> },
     ExportUnits { key: ExportUnitsKey, units: Vec<app_base::ui_types::UnitChoice> },
     ExportNeed { key: Box<app_state::export::Job>, need: Result<app_base::export_plan::Need, String> },
     ExportThumb { framing: app_state::export::KeyFraming, shot: Result<app_capture::Shot, String> },
@@ -952,8 +952,8 @@ pub struct Shell {
     exporting: Option<Exporting>,
     export_held: Option<(Token, Box<crate::export::Held>)>,
     export_source: Option<ExportSource>,
-    export_shot: Option<(Token, app_capture::Shot, u64, f64)>,
-    export_texture: Option<(Token, egui::TextureHandle, [u32; 2])>,
+    export_shot: Option<(Token, app_capture::Shot, i32)>,
+    export_texture: Option<(egui::TextureHandle, app_base::ui_types::ExportPreview)>,
     backdrop_pixels: Option<crate::theme_file::Pixels>,
     map_still: Option<MapStillHeld>,
     battle_art: Vec<scene_marks::ArtId>,
@@ -7413,18 +7413,16 @@ impl Shell {
                 let at = job.preview_hour();
                 self.export_jobs += 1;
                 let work = video_export::Work { job: self.export_jobs, generation: 1 };
-                let previews = self.previews.clone();
+                let queued = self.previews.queue(Some(token));
                 self.pool.run_named(
                     "export preview".to_owned(),
                     move || {
                         let previewed = (|| {
-                            let preview = previews.begin()?;
+                            let preview = queued.start()?;
                             let recipe = crate::export::freeze(inputs, &reader)?;
-                            let summary = crate::export::plan(&recipe, &reader)?.summary().schedule.clone();
                             let art = art();
                             let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &preview.control, work };
-                            let previewed = crate::export::previewed(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(at))?;
-                            Ok((previewed.shot, summary.total_frames, summary.output_seconds, previewed.bands))
+                            crate::export::previewed(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(at))
                         })();
                         Done::ExportPreviewed { token, result: previewed }
                     },
@@ -7551,13 +7549,13 @@ impl Shell {
         self.export_need = None;
     }
 
-    fn export_shown(&mut self) -> (Option<(egui::TextureId, [u32; 2])>, Option<(u64, f64)>) {
+    fn export_shown(&mut self) -> (Option<app_base::ui_types::ExportPreview>, Option<(u64, f64)>) {
         use app_state::export::Exporting;
         self.sync_export_source();
         let configuring = match self.app.export().state() {
             Exporting::Configuring { job, preview, .. } => Some((job.clone(), !matches!(preview, app_state::export::Preview::Failed(_)))),
             Exporting::Running { .. } | Exporting::Saving { .. } | Exporting::Done { .. } | Exporting::Failed { .. } | Exporting::Cancelled { .. } => {
-                let kept = self.export_texture.as_ref().map(|(_, texture, size)| (texture.id(), *size));
+                let kept = self.export_texture.as_ref().map(|(_, preview)| *preview);
                 return (kept, self.export_counts);
             }
             Exporting::Idle => None,
@@ -7585,13 +7583,13 @@ impl Shell {
         if output == app_state::export::Output::Video && self.export_encoder.is_none() {
             self.export_probe();
         }
-        if let Some((token, shot, frames, seconds)) = self.export_shot.take() {
+        if let Some((token, shot, hour)) = self.export_shot.take() {
             let image = egui::ColorImage::from_rgba_unmultiplied([shot.width as usize, shot.height as usize], &shot.rgba);
             let texture = self.chrome.context().load_texture(format!("export preview {token:?}"), image, egui::TextureOptions::LINEAR);
-            self.export_texture = Some((token, texture, [shot.width, shot.height]));
-            self.export_counts = Some((frames, seconds));
+            let preview = app_base::ui_types::ExportPreview { texture: texture.id(), size: [shot.width, shot.height], hour };
+            self.export_texture = Some((texture, preview));
         }
-        let preview = self.export_texture.as_ref().filter(|_| shown).map(|(_, texture, size)| (texture.id(), *size));
+        let preview = self.export_texture.as_ref().filter(|_| shown).map(|(_, preview)| *preview);
         (preview, self.export_counts)
     }
 
@@ -7830,6 +7828,12 @@ impl Shell {
         if self.protected_key != Some(key) {
             self.protected_key = Some(key);
             self.published.set(self.protection());
+            self.previews.cancel_superseded(self.app.export().state());
+            if let app_state::export::Exporting::Configuring { preview, .. } = self.app.export().state()
+                && !matches!(preview, app_state::export::Preview::Shown | app_state::export::Preview::Whole)
+            {
+                self.export_counts = None;
+            }
         }
         self.reap_cancelled_refreshes();
         if *self.app.leaving() != app_state::leaving::Leaving::Staying {
@@ -8853,11 +8857,12 @@ impl Shell {
                 }
             }
             Done::ExportPreviewed { token, result } => match result {
-                Ok((shot, frames, seconds, bands)) => {
+                Ok(preview) => {
                     if self.step(AppEvent::Export(ExportEvent::PreviewShown { token }), &mut queue).is_none() {
                         self.sync_export_source();
-                        self.export_bands = bands;
-                        self.export_shot = Some((token, shot, frames, seconds));
+                        self.export_bands = preview.bands;
+                        self.export_shot = Some((token, preview.shot, preview.hour));
+                        self.export_counts = Some(preview.counts);
                     }
                 }
                 Err(why) => queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why })),

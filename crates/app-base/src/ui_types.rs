@@ -290,9 +290,16 @@ pub struct MapGearInputs<'a> {
     pub mods: &'a Mods,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExportPreview {
+    pub texture: egui::TextureId,
+    pub size: [u32; 2],
+    pub hour: i32,
+}
+
 #[derive(Default)]
 pub struct ExportShown<'a> {
-    pub preview: Option<(egui::TextureId, [u32; 2])>,
+    pub preview: Option<ExportPreview>,
     pub counts: Option<(u64, f64)>,
     pub encoder: Option<&'a str>,
     pub summary: Option<&'a ScheduleSummary>,

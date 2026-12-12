@@ -19,8 +19,8 @@ use video_export::readiness::{Readiness, Waiting};
 use video_export::schedule::frame_plan::{
     CoverageScope, FramePlan, HourWindow, ParticipantBinding, ParticipantTime, PinSpec, PlacementKey, PlannedFrame, PreviewTarget, RangeSpec, SourceTrack, StillPlanRequest, TrackId, ValidationProfile, VideoPlanRequest, ViewWindowPolicy,
 };
-use video_export::schedule::ScheduleRequest;
-use video_export::{mp4_boxes, BackendChoice, ColorSignal, EncodeRequest, EncoderControl, FrameKey, VideoConfig, Work, WorkerCommand};
+use video_export::schedule::{FrameKind, ScheduleRequest};
+use video_export::{mp4_boxes, BackendChoice, ColorSignal, EncodeRequest, EncoderControl, FrameKey, FrameKeyKind, VideoConfig, Work, WorkerCommand};
 
 use crate::art::{Art, Done as ArtDone, Loader, Set};
 use crate::dashboard::{Content, Export as ExactPage};
@@ -574,6 +574,16 @@ pub fn plan(recipe: &Recipe, reader: &crate::io::Reader) -> Result<FramePlan, St
     .map_err(|error| error.to_string())
 }
 
+fn output_summary(config: &app_state::export::ExportConfig, plan: &FramePlan) -> video_export::schedule::ScheduleSummary {
+    let mut summary = plan.summary().schedule.clone();
+    if matches!(config.output, Output::Loop(_)) && config.seam == app_state::export::Seam::PingPong {
+        summary.total_frames = app_base::export_plan::loop_frames(summary.total_frames, config.seam);
+        summary.output_seconds = summary.total_frames as f64 / f64::from(config.loop_fps);
+        summary.cadence.suggested_hours_per_second = summary.cadence.suggested_hours_per_second.map(|speed| speed / 2.0);
+    }
+    summary
+}
+
 pub fn summary(job: &Job, reader: &crate::io::Reader) -> Result<video_export::schedule::ScheduleSummary, String> {
     let native = reader.native();
     let line = native.reader().line(job.branch, native.choices()).map_err(|refused| format!("Couldn’t read the recording’s history {}: {refused}", job.branch))?;
@@ -585,7 +595,7 @@ pub fn summary(job: &Job, reader: &crate::io::Reader) -> Result<video_export::sc
         Output::Video | Output::Picture => ScheduleRequest { from_hour: config.from, to_hour: config.to, fps: config.fps.per_second(), hours_per_second: config.hours_per_second, skip_gaps: config.skip_gaps, cut_card_seconds: config.cut_card_seconds },
     };
     let request = VideoPlanRequest { schedule, profile: ValidationProfile::Gui, reference_track: TRACK, coverage: CoverageScope::SingleWidget { placement: MAP }, tracks, participants, follow_pinned: false, reduced_motion: false };
-    FramePlan::build_video(request).map(|plan| plan.summary().schedule.clone()).map_err(|error| error.to_string())
+    FramePlan::build_video(request).map(|plan| output_summary(&config, &plan)).map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -744,11 +754,14 @@ enum Subject {
 
 struct Painter {
     subject: Subject,
+    target: RenderTarget,
+    layout: DrawLayout,
+    date_stamp: bool,
     stamp: Option<stamp::Stamp>,
 }
 
 impl Painter {
-    fn new(run: &Run<'_>) -> Result<Self, String> {
+    fn new(run: &Run<'_>, plan: &FramePlan) -> Result<Self, String> {
         let (subject, left) = match &run.recipe.drawing {
             Drawing::Page { content, rects, scale } => (Subject::Page(Box::new(Page::new(run, content, rects, *scale)?)), false),
             Drawing::Map(composed) => {
@@ -757,12 +770,25 @@ impl Painter {
                 (Subject::Map(Box::new(map::Map::new(run, region)?), widgets), composed.as_ref().is_some_and(|composed| composed.stamp_left))
             }
         };
+        let device = run.device;
+        let target = RenderTarget::new(&device.device, run.recipe.size, device.format, wgpu::TextureUsages::empty()).map_err(|error| format!("{error:?}"))?;
+        let layout = DrawLayout::screen(run.recipe.size, 1.0).map_err(|error| format!("{error:?}"))?;
         let config = &run.recipe.inputs.job.config;
-        let stamp = config.date_stamp.then(|| stamp::Stamp::new(run.device, Arc::clone(&run.text), &run.recipe.inputs.theme, run.recipe.size, (stamp_scale(config, run.recipe.size), left))).transpose()?;
-        Ok(Painter { subject, stamp })
+        let stamp = (config.date_stamp || !plan.axis_gaps().is_empty())
+            .then(|| stamp::Stamp::new(device, Arc::clone(&run.text), &run.recipe.inputs.theme, run.recipe.size, (stamp_scale(config, run.recipe.size), left)))
+            .transpose()?;
+        Ok(Painter { subject, target, layout, date_stamp: config.date_stamp, stamp })
     }
 
     fn settle(&mut self, frame: &PlannedFrame, run: &Run<'_>, watch: &mut dyn Watch) -> Result<(), Stopped> {
+        run.control.check()?;
+        if self.date_stamp || is_card(frame.key) {
+            let stamp = self.stamp.as_mut().ok_or_else(|| Stopped::failed(UNSETTLED))?;
+            stamp.settle(&frame.scheduled.kind, &run.text).map_err(Stopped::failed)?;
+        }
+        if is_card(frame.key) {
+            return Ok(());
+        }
         match &mut self.subject {
             Subject::Page(page) => page.settle(frame, run, watch)?,
             Subject::Map(map, widgets) => {
@@ -774,27 +800,40 @@ impl Painter {
                 }
             }
         }
-        match (&mut self.stamp, frame.key.axis_hour) {
-            (Some(stamp), Some(hour)) => stamp.settle(hour, &run.text).map_err(Stopped::failed),
-            (Some(_), None) => Err(Stopped::failed(UNSETTLED)),
-            (None, _) => Ok(()),
-        }
+        Ok(())
     }
 
     fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>) -> Result<(), String> {
-        let stamp = self.stamp.as_mut();
-        match &mut self.subject {
-            Subject::Page(page) => page.draw(device, key, slot, stamp),
-            Subject::Map(map, widgets) => map.draw(device, key, slot, stamp, widgets.as_deref_mut()),
+        let target = DrawTarget { texture: self.target.texture(), layout: self.layout, frame: key };
+        let tokens = match &self.subject {
+            Subject::Page(page) => &page.tokens,
+            Subject::Map(map, _) => &map.tokens,
+        };
+        let mut passes = DrawPasses { canvas_clear: Some(scene_controls::paint::canvas(tokens)), ..DrawPasses::default() };
+        if !is_card(key) {
+            match &mut self.subject {
+                Subject::Page(page) => page.layers(&mut passes, true),
+                Subject::Map(map, widgets) => {
+                    map.layers(&mut passes)?;
+                    if let Some(widgets) = widgets {
+                        widgets.layers(&mut passes, false);
+                    }
+                }
+            }
         }
+        if self.date_stamp || is_card(key) {
+            self.stamp.as_mut().ok_or(UNSETTLED)?.layers(&mut passes);
+        }
+        match slot {
+            Some(slot) => draw_and_submit_readback(&device.device, &device.queue, &target, passes, slot).map(drop),
+            None => draw_frame(&device.device, &device.queue, &target, passes).map(drop),
+        }
+        .map_err(|error| format!("{error:?}"))
     }
+}
 
-    fn target(&self) -> &RenderTarget {
-        match &self.subject {
-            Subject::Page(page) => &page.target,
-            Subject::Map(map, _) => &map.target,
-        }
-    }
+fn is_card(key: FrameKey) -> bool {
+    matches!(key.kind, FrameKeyKind::GapCard | FrameKeyKind::SkipCutCard)
 }
 
 struct CountryBinding {
@@ -909,8 +948,6 @@ struct Page {
     art: Art,
     loader: Option<Arc<dyn Loader>>,
     live: Arc<Live>,
-    target: RenderTarget,
-    layout: DrawLayout,
     header: app_state::export::Header,
 }
 
@@ -966,9 +1003,7 @@ impl Page {
                 tiles.push(map::Surface::tile(run, key, body, &tokens, &styles)?);
             }
         }
-        let target = RenderTarget::new(&device.device, run.recipe.size, device.format, wgpu::TextureUsages::empty()).map_err(|error| format!("{error:?}"))?;
-        let layout = DrawLayout::screen(run.recipe.size, 1.0).map_err(|error| format!("{error:?}"))?;
-        Ok(Page { page, tiles, countries, renderer, tokens, styles, art, loader: run.art.clone(), live, target, layout, header })
+        Ok(Page { page, tiles, countries, renderer, tokens, styles, art, loader: run.art.clone(), live, header })
     }
 
     fn ask(&mut self, questions: Vec<Question>, generation: u64, control: &Control) -> Result<(), Stopped> {
@@ -1049,22 +1084,6 @@ impl Page {
             }
         }
     }
-
-    fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>, stamp: Option<&mut stamp::Stamp>) -> Result<(), String> {
-        let texture = self.target.texture().clone();
-        let target = DrawTarget { texture: &texture, layout: self.layout, frame: key };
-        let mut passes = DrawPasses { canvas_clear: Some(scene_controls::paint::canvas(&self.tokens)), ..DrawPasses::default() };
-        self.layers(&mut passes, true);
-        if let Some(stamp) = stamp {
-            passes.layers.push(stamp::Stamp::layer(passes.renderers.len()));
-            passes.renderers.push(stamp.renderer());
-        }
-        match slot {
-            Some(slot) => draw_and_submit_readback(&device.device, &device.queue, &target, passes, slot).map(drop),
-            None => draw_frame(&device.device, &device.queue, &target, passes).map(drop),
-        }
-        .map_err(|error| format!("{error:?}"))
-    }
 }
 
 fn wake() -> Arc<dyn Fn() + Send + Sync> {
@@ -1086,7 +1105,7 @@ fn poll<T>(slot: &mut ReadbackSlot, device: &wgpu::Device, control: &Control, mu
 }
 
 fn rgba(painter: &mut Painter, device: &Device, key: FrameKey, control: &Control, watch: &mut dyn Watch) -> Result<Vec<u8>, Stopped> {
-    let mut slot = ReadbackSlot::for_rgba8(&device.device, painter.target().size(), wake()).map_err(|error| Stopped::failed(format!("{error:?}")))?;
+    let mut slot = ReadbackSlot::for_rgba8(&device.device, painter.target.size(), wake()).map_err(|error| Stopped::failed(format!("{error:?}")))?;
     painter.draw(device, key, Some(&mut slot)).map_err(Stopped::failed)?;
     watch.at(Stage::Capture, key.frame_index);
     let shot = poll(&mut slot, &device.device, control, |slot, device| slot.poll_shot(device, PollMode::Finite(POLL)).map_err(|error| format!("{error:?}")))?;
@@ -1098,6 +1117,8 @@ fn rgba(painter: &mut Painter, device: &Device, key: FrameKey, control: &Control
 
 pub struct Previewed {
     pub shot: app_capture::Shot,
+    pub hour: i32,
+    pub counts: (u64, f64),
     pub bands: Vec<app_base::ui_types::Band>,
 }
 
@@ -1117,12 +1138,23 @@ pub fn units_of(reader: &crate::io::Reader, branch: u64, slot: u32, from: i32, t
 
 pub fn previewed(run: &Run<'_>, target: PreviewTarget) -> Result<Previewed, String> {
     let plan = plan(run.recipe, run.reader)?;
-    let mut painter = Painter::new(run)?;
+    let mut painter = Painter::new(run, &plan)?;
     let mut last = None;
+    let first_to_settle = match target {
+        PreviewTarget::AxisHour(hour) if !plan.is_still() && !plan.axis_gaps().is_empty() => {
+            let sample = plan.schedule().preview_frame(hour).frame;
+            if matches!(sample.kind, FrameKind::Recorded { .. }) { 0 } else { sample.frame_index }
+        }
+        _ => 0,
+    };
     let frames: Box<dyn Iterator<Item = Result<PlannedFrame, video_export::schedule::frame_plan::PlanError>>> =
         if plan.is_still() { Box::new(plan.still_cursor(run.work).map_err(|error| error.to_string())?) } else { Box::new(plan.preview_cursor(target, run.work).map_err(|error| error.to_string())?) };
     for frame in frames {
         let frame = frame.map_err(|error| error.to_string())?;
+        if frame.key.frame_index < first_to_settle {
+            run.control.check().map_err(|stopped| stopped.why())?;
+            continue;
+        }
         painter.settle(&frame, run, &mut Quiet).map_err(|stopped| stopped.why())?;
         last = Some(frame.key);
     }
@@ -1132,7 +1164,13 @@ pub fn previewed(run: &Run<'_>, target: PreviewTarget) -> Result<Previewed, Stri
         Subject::Map(map, _) => map.follow.as_ref().and_then(|follow| follow.followed.as_ref()).map(follow::bands).unwrap_or_default(),
         Subject::Page(_) => Vec::new(),
     };
-    Ok(Previewed { shot: app_capture::Shot { width: run.recipe.size[0], height: run.recipe.size[1], rgba: pixels }, bands })
+    let summary = output_summary(&run.recipe.inputs.job.config, &plan);
+    Ok(Previewed {
+        shot: app_capture::Shot { width: run.recipe.size[0], height: run.recipe.size[1], rgba: pixels },
+        hour: key.axis_hour.ok_or(EMPTY)?,
+        counts: (summary.total_frames, summary.output_seconds),
+        bands,
+    })
 }
 
 pub fn run(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
@@ -1148,7 +1186,7 @@ fn drawn(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     let frames = u32::try_from(plan.summary().schedule.total_frames).unwrap_or(u32::MAX);
     watch.progress(Progress { frame: 0, frames, hour: run.recipe.inputs.job.config.first_hour(), phase: Phase::Preparing });
     run.control.check()?;
-    let mut painter = Painter::new(run).map_err(|why| run.control.stopped(why))?;
+    let mut painter = Painter::new(run, &plan).map_err(|why| run.control.stopped(why))?;
     match &run.recipe.media {
         Media::Picture { .. } => picture(run, &plan, &mut painter, watch),
         Media::Video { quality, cap, .. } => video(run, &plan, &mut painter, (*quality, *cap), frames, watch),
@@ -1309,7 +1347,7 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, config: 
         while let Some(frame) = cursor.next_if_active(&run.control.stop).map_err(|error| Stopped::failed(error.to_string()))? {
             painter.settle(&frame, run, watch)?;
             painter.draw(run.device, frame.key, None).map_err(Stopped::failed)?;
-            let texture = painter.target().texture().clone();
+            let texture = painter.target.texture().clone();
             converter.submit_readback(&run.device.device, &run.device.queue, &texture, &mut slot, frame.key).map_err(|error| Stopped::failed(format!("{error:?}")))?;
             watch.at(Stage::Capture, frame.key.frame_index);
             let captured = poll(&mut slot, &run.device.device, run.control, |slot, device| slot.poll_bytes_into(device, PollMode::Finite(POLL), &mut planes).map_err(|error| format!("{error:?}")))?;
@@ -1507,7 +1545,7 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
                     config.seam = seam;
                     config.loop_fps = fps;
                     config.shape = args.preset.unwrap_or(app_state::export::Shape::Square);
-                    config.hours_per_second = speed.unwrap_or_else(|| (f64::from(to - from) / app_state::export::DEFAULT_LOOP_SECONDS).max(app_state::export::MIN_DEFAULT_SPEED));
+                    config.hours_per_second = speed.unwrap_or_else(|| app_state::export::default_loop_speed(from, to));
                 }
                 None => {
                     config.output = Output::Video;
