@@ -476,6 +476,19 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
         "when unknown is unrecorded and includeUnknown is on, taken becomes not recorded"
     );
 
+    let after_gap = &totals[&55];
+    let population = dataset::rows::population(after_gap);
+    let race_55 = race(&race_unknown, after_gap, &population, &empty_beside, 55).unwrap();
+    let butterfly_55 = butterfly(&with_unknown, after_gap, &population, &empty_beside, 55).unwrap();
+    for (model, column) in [(&race_55, val_col), (&butterfly_55, left)] {
+        let row = model.rows.position(&RowKey::from(key(4).as_str())).unwrap();
+        assert_eq!(
+            at_least(Some(model.rows.cell(row, column))),
+            Some((Fixed::from(taken(4, 55) + 80), casualty_totals::UNKNOWN_UNREAD.to_owned())),
+            "the ongoing war has an exact counter, but unknown attackers were counted only outside the gap"
+        );
+    }
+
     let state_75 = &totals[&75];
     let all_75 = crate::casualties::BUTTERFLY.options([("top".to_owned(), OptionValue::Count(Some(20)))]).unwrap();
     let model_75 = butterfly(&all_75, state_75, &dataset::rows::population(state_75), &empty_beside, 75).unwrap();

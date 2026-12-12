@@ -420,6 +420,7 @@ pub fn page_with_cursor(reader: &Reader, line: &Line, generation: &Generation, f
 
 #[expect(clippy::too_many_arguments, reason = "incremental log paging takes the reader, line, generation, form, hour, ask, prior cursor and whether child rows are wanted")]
 pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask, prev: Option<&LogCursor>, include_children: bool) -> Result<LogCursor, Refusal> {
+    let include_children = include_children || form.name == native_world::threat_events::THREAT_EVENTS.name;
     if let Some(prev) = prev
         && ask.offset == 0
         && prev.page.ask == *ask

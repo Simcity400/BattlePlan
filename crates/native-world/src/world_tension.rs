@@ -321,8 +321,9 @@ fn threat_paint(delta: Option<i64>) -> Paint {
 
 fn threat_marker_from_cells(
     id: u64,
-    born: i32,
+    observed: i32,
     cells: &[Cell],
+    history: &[dataset::log::Child],
     labels: &Labels,
     filter: Option<&BTreeSet<u64>>,
 ) -> Option<(i32, Option<i64>, u64, TextValue, Option<widget_data::Art>)> {
@@ -332,8 +333,9 @@ fn threat_marker_from_cells(
     {
         return None;
     }
-    let at = cells.get(crate::threat_events::CREATED).and_then(series::int_cell).and_then(|v| i32::try_from(v).ok()).unwrap_or(born);
-    let added = cells.get(crate::threat_events::ADDED).and_then(threat_delta_raw);
+    let at = cells.get(crate::threat_events::CREATED).and_then(series::int_cell).and_then(|v| i32::try_from(v).ok())?;
+    let reading = if observed <= at { Some(cells) } else { history.last().filter(|child| child.hour <= at).map(|child| child.cells.as_slice()) };
+    let added = reading.and_then(|row| row.get(crate::threat_events::ADDED)).and_then(threat_delta_raw);
     let reason_text = cells
         .get(crate::threat_events::REASON)
         .and_then(Cell::text)
@@ -369,7 +371,7 @@ fn threat_markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i
     let mut by_hour: BTreeMap<i32, Vec<(Option<i64>, u64, TextValue, Option<widget_data::Art>)>> = BTreeMap::new();
     for row in &page.rows {
         let occ = &row.occurrence;
-        if let Some((at, added, id, reason_text, art)) = threat_marker_from_cells(occ.id, occ.born, &occ.cells, &labels, filter.as_ref()) {
+        if let Some((at, added, id, reason_text, art)) = threat_marker_from_cells(occ.id, occ.amended.unwrap_or(occ.born), &occ.cells, &occ.children, &labels, filter.as_ref()) {
             by_hour.entry(at).or_default().push((added, id, reason_text, art));
         }
     }
@@ -390,7 +392,7 @@ fn step_threat_birth(
     labels: &Labels,
     filter: Option<&BTreeSet<u64>>,
 ) -> Option<MarkerEntry> {
-    let (hour, delta, id, reason_text, art) = threat_marker_from_cells(birth.id, at, &birth.cells, labels, filter)?;
+    let (hour, delta, id, reason_text, art) = threat_marker_from_cells(birth.id, at, &birth.cells, &birth.children, labels, filter)?;
     let (title, detail) = threat_texts(reason_text, delta, 1);
     Some(MarkerEntry { key: format!("threat:{hour}:{id}"), hour, title, detail, art, paint: Some(threat_paint(delta)) })
 }
@@ -571,7 +573,7 @@ mod tests {
     use dataset::level::{Held, RECORDED};
     use dataset::testing::{Campaign, holder, recording, snapshot};
     use dataset::{Registration, State};
-    use replay_data::rows::{Recorded, TableId, TagNameRow, ThreatCountryAggregateRow, ThreatTotalRow, WorldTensionRow};
+    use replay_data::rows::{Recorded, TableId, TagNameRow, ThreatCountryAggregateRow, ThreatSourceRow, ThreatTotalRow, WorldTensionRow};
     use timeline::Span;
     use views::{Base, Beside, Family, Gain, OptionValue, Side, Slice, Window};
     use widget_data::model::{Cell, Column, Paint, RowKey, Table};
@@ -596,6 +598,12 @@ mod tests {
             if h == 7 {
                 return;
             }
+            let mut sources = Vec::new();
+            if (3..9).contains(&h) {
+                sources.push(ThreatSourceRow { ordinal: 0, country: 101, date: 3, reason: b"Border clash".to_vec(), final_raw: if h < 5 { 500_000 } else { 750_000 }, ..Default::default() });
+                sources.push(ThreatSourceRow { ordinal: 1, country: 101, date: 2, reason: b"Earlier claim".to_vec(), final_raw: 300_000, ..Default::default() });
+            }
+            snapshot(synthetic, TableId::ThreatSources, &sources);
             let mut aggs = vec![
                 ThreatCountryAggregateRow { country_slot: 0, total_raw: 0 },
                 ThreatCountryAggregateRow { country_slot: 4, total_raw: 1_500_000 + i64::from(h) * 50_000 },
@@ -810,33 +818,10 @@ mod tests {
         };
         let less = Fixed::from_i64(-250_000, FIXED5).unwrap();
         assert_eq!((other(40), other(250)), (Some((less, less)), Some((less, less))), "Other keeps its history in a window read as columns");
-        let threat_page = dataset::log_read::Page {
-            hour: 9,
-            ask: dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None },
-            total: 1,
-            bounded: false,
-            rows: vec![dataset::log_read::Row {
-                position: 0,
-                occurrence: dataset::log::Occurrence::of(
-                    4,
-                    dataset::log::Birth {
-                        id: 1,
-                        index: vec![(1, 0)],
-                        cells: vec![
-                            Cell::Value(Value::known(Fixed::from(4i64))),
-                            Cell::Value(Value::known(Fixed::from(0i64))),
-                            Cell::Text(TextValue::Known(Text::new("Border clash").unwrap())),
-                            Cell::Value(Value::known(Fixed::from_i64(250_000, FIXED5).unwrap())),
-                            Cell::Empty,
-                        ],
-                        children: Vec::new(),
-                    },
-                ),
-            }],
-            gaps: vec![dataset::log::Run::new(0, 2, Dark::Blind(Arc::from("Threat sources not recorded")))],
-            light: None,
-            cost: dataset::log_read::Cost::default(),
-        };
+        let threats = &crate::threat_events::THREAT_EVENTS;
+        let mut log = dataset_fixtures::log(&campaign(), Registration::Stream(&crate::threat_events::DATASET), &threats.instance(threats.defaults()));
+        let threat_page = log.page(9, dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None });
+        assert_eq!(threat_delta_raw(&threat_page.rows[1].occurrence.cells[crate::threat_events::ADDED]), Some(750_000), "the events table keeps the revised amount");
         let threat_win = Window::new(Base::Log(Box::new(threat_page)), 0, 9, Vec::new());
         let table_reads = [HOLDERS];
         let win_reads = [Read { dataset: &crate::threat_events::THREAT_EVENTS, params: &[] }];
@@ -845,7 +830,9 @@ mod tests {
         let marked_stack = stack_project(&stack_options, &slice, &marked_beside, 9).unwrap();
         assert!(marked_stack.markers.is_empty() && marked_stack.marker_gap_spans().is_empty(), "the stack draws no threat markers even where threats are recorded");
         let marked_lines = lines_project(&LINES.options([]).unwrap(), &slice, &marked_beside, 9).unwrap();
-        assert_eq!(marked_lines.markers.len(), 1);
+        let title = marked_lines.markers.column("title").unwrap();
+        let markers: Vec<_> = marked_lines.markers.rows().map(|row| row.cells[title].text().unwrap().text().unwrap().as_str()).collect();
+        assert_eq!(markers, ["Earlier claim (\u{2014})", "Border clash (+5%)"], "markers use only amounts witnessed by the event's creation hour, even after revision and departure");
         assert_eq!(marked_lines.marker_gap_spans().len(), 1);
 
         let no_markers = LINES.options([("markers".to_owned(), OptionValue::Toggle(false))]).unwrap();

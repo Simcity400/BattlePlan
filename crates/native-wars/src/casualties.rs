@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use dataset::rows::reason;
 use dataset::{ART, NAME, PAINT, State, TAG};
-use game_model::casualties::{LabelEntry, disambiguate_labels, taken_total};
+use game_model::casualties::{LabelEntry, disambiguate_labels};
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_models::bars::{BarsBuilder, BarsModel, Head, RatioTone, Who};
@@ -45,16 +45,7 @@ fn combine_taken(taken: &Value, unknown: &Value, include_unknown: bool) -> Value
     if matches!(unknown, Value::NotRecorded(_) | Value::NotApplicable(_) | Value::Pending(_)) {
         return unknown.clone();
     }
-    let t = taken.measured().and_then(|f| i64::try_from(f.trunc()).ok());
-    let u = unknown.measured().and_then(|f| i64::try_from(f.trunc()).ok());
-    let Some(sum) = taken_total(t, u, true) else {
-        return Value::NotRecorded(reason(UNKNOWN_NOT_RECORDED));
-    };
-    let fixed = Fixed::integer(sum);
-    match taken {
-        Value::Partial { reason: why, bound, .. } => Value::partial(fixed, why.clone(), *bound),
-        _ => Value::known(fixed),
-    }
+    Value::sum([taken, unknown]).unwrap_or_else(|_| Value::NotRecorded(reason(NOT_SUMMED)))
 }
 
 struct Entry {

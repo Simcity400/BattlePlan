@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, Input, Seed};
 use dataset::handover::{self, Kept, Scalars};
-use dataset::log::{Amendment, Birth, Filter, LogOut};
+use dataset::log::{Amendment, Birth, Child, Filter, LogOut};
 use dataset::log_read::Page;
 use dataset::rows::reason;
 use dataset::stream::Dark;
@@ -102,6 +102,15 @@ struct OpenEvent {
 impl OpenEvent {
     fn cells(&self) -> Vec<Cell> {
         vec![self.created.clone(), self.slot.clone(), self.reason.clone(), self.added.clone(), self.until.clone()]
+    }
+
+    fn marker_reading(&self, hour: i32) -> Vec<Child> {
+        if hour > self.identity.date || !matches!(self.created, Cell::Int(_)) {
+            return Vec::new();
+        }
+        let mut cells = vec![Cell::Empty; THREAT_EVENTS.columns.len()];
+        cells[ADDED] = self.added.clone();
+        vec![Child { hour, cells, named: None }]
     }
 }
 
@@ -360,7 +369,7 @@ impl Stream for ThreatEvents {
                 {
                     existing.added_raw = final_raw;
                     existing.added = amount_cell(final_raw);
-                    self.out.amend(Amendment { index: Vec::new(), born: existing.born, id: existing.id, cells: existing.cells(), children: Vec::new() });
+                    self.out.amend(Amendment { index: Vec::new(), born: existing.born, id: existing.id, cells: existing.cells(), children: existing.marker_reading(at.hour) });
                 }
                 continue;
             }
@@ -374,7 +383,7 @@ impl Stream for ThreatEvents {
             let reason_cell = Cell::Text(if has_reason { strip_display_codes(&identity.reason) } else { TextValue::NotRecorded(reason(MISSING_REASON)) });
             let added = amount_cell(final_raw);
             let event = OpenEvent { identity: identity.clone(), born: at.hour, id, created, slot, reason: reason_cell, added_raw: final_raw, added, until: Cell::Empty };
-            self.out.born(Birth { id, index, cells: event.cells(), children: Vec::new() });
+            self.out.born(Birth { id, index, cells: event.cells(), children: event.marker_reading(at.hour) });
             self.listed.insert(identity, id);
             self.open.insert(id, event);
         }
