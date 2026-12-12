@@ -300,18 +300,20 @@ pub struct ExportPlates {
 
 impl ExportPlates {
     pub fn from_theme(tokens: &Tokens, styles: &FamilyStyles) -> Self {
-        let c = &styles.chrome;
+        let (c, f) = (&styles.chrome, &styles.frame);
+        let band = tokens.colour(c.notice_band);
+        let notice = paint(band.with_alpha(band.alpha * c.notice_opacity));
         Self {
-            banner: colour(tokens, c.map_export_banner_tint),
-            banner_text: colour(tokens, c.map_export_banner_text_tint),
-            plate: colour(tokens, c.map_export_plate_tint),
-            plate_edge: colour(tokens, c.map_export_plate_edge_tint),
-            text: colour(tokens, c.map_export_text_tint),
-            cut: colour(tokens, c.map_export_cut_tint),
-            cut_text: colour(tokens, c.map_export_cut_text_tint),
-            card: colour(tokens, c.map_export_card_tint),
-            card_dates: colour(tokens, c.map_export_card_dates_tint),
-            card_detail: colour(tokens, c.map_export_card_detail_tint),
+            banner: notice,
+            banner_text: colour(tokens, c.notice_ink),
+            plate: colour(tokens, f.state_plate),
+            plate_edge: colour(tokens, c.overlay_edge),
+            text: colour(tokens, f.state_title_ink),
+            cut: notice,
+            cut_text: colour(tokens, c.notice_ink),
+            card: paint(scene_controls::paint::canvas(tokens)),
+            card_dates: colour(tokens, c.shell_quiet_ink),
+            card_detail: colour(tokens, c.shell_faint_ink),
             banner_text_size: c.map_export_banner_text_size,
             banner_pad_x: c.map_export_banner_pad_x,
             banner_pad_y: c.map_export_banner_pad_y,
