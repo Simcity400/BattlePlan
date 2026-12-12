@@ -4,13 +4,6 @@ use engine_executable::modifier_keys;
 #[cfg(test)]
 use engine_land_inputs::carmy_attrition;
 use engine_allocation as allocation;
-use engine_native::{
-    cprovince::buildings as cbuilding_status,
-    cproduction_status::{
-        equipment_line as cequipment_production_line,
-        self,
-    },
-};
 
 pub mod attrition_modifier_breakdown;
 pub mod cbuilding_production_line;

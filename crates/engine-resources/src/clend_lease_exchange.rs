@@ -7,7 +7,7 @@ use engine_native_memory::{
     walk::{Buffer, Outcome},
 };
 use crate::{allocation, ccountry_resources};
-use engine_native::{ccountry, cequipment_variant::{self, pool as pool}};
+use engine_native::{ccountry, cequipment_variant::pool};
 use engine_native_parts::equipment_entry;
 use engine_sites::Rva;
 

@@ -2,7 +2,7 @@
 use crate::perspective::{Country, Resolution};
 use dashboard_text::table_access::Available;
 use replay_data::rows::{TableSchema, tables};
-use replay_frame::frame::{OperandStatus, Rowset, Tables};
+use replay_frame::frame::{OperandStatus, Tables};
 use std::{collections::BTreeMap, io};
 
 fn invalid(message: String) -> io::Error {

@@ -17,7 +17,6 @@ use std::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    thread,
 };
 use turn_profile::{Batch, Counts};
 
