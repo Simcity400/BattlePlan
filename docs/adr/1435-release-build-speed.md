@@ -9,7 +9,7 @@ On Linux, `battleplan-cli` is a 28-byte symlink to `battleplan`. On Windows, `ba
 `crates/battleplan-cli` is now a standalone CUI shim (~311 KB, depending only on `windows-sys`) that shares the PE icon, version-info and manifest builder (`crates/app-shell/windows_res.rs`) so its shipped PE metadata matches W11 in `packaging/windows/shipped.json`. When invoked:
 
 - It locates `battleplan.exe` beside itself (`current_exe().with_file_name("battleplan.exe")`), exiting 4 if missing.
-- It installs a no-op `SetConsoleCtrlHandler(None, 1)` so `Ctrl+C` passes to the child without killing the shim before it can forward the exit code, and binds the child to a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` job object so terminating the shim never orphans `battleplan.exe`.
+- It waits for the command to handle console signals and forwards its exit code. The job uses `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` to end the command if the shim exits. `JOB_OBJECT_LIMIT_BREAKAWAY_OK` lets explicitly detached processes keep running, including a headless session, a requested window and the recorder.
 - It spawns `battleplan.exe` with `BATTLEPLAN_CLI_SHIM=1` in the environment and inherits stdio and all arguments.
 - `crates/app-shell/src/main.rs` checks `BATTLEPLAN_CLI_SHIM` (clearing it immediately before spawning threads or child processes) or an `argv[0]` stem of `battleplan-cli`, attaches to the parent console via `app_shell::console::attach()`, and dispatches `dev` or CLI subcommands identically to before. On Unix, the shim falls back to `CommandExt::exec`.
 
@@ -28,7 +28,7 @@ Compiling Rust for `x86_64-pc-windows-msvc` on `windows-latest` is ~2.8× slower
 
 Instead of downloading the Windows CRT and SDK from Microsoft's CDN on every cold run (5–11 minutes via `cargo xwin cache`), a short `Prepare Windows SDK` job on `windows-latest` runs beside `Name the version`, stages the runner's already-installed MSVC CRT and Windows 10 SDK headers/libs (`tools/release_cache.py stage-xwin`) into `.xwin-sdk`, and saves them via `actions/cache` with `enableCrossOsArchive: true` (63 s cold, 9 s warm). Each Linux cross-compile job restores `.xwin-sdk` in 2–4 s, creates lowercase and mixed-case `#include` symlinks on disk (`tools/release_cache.py lowercase-xwin`, avoiding slow per-file Clang VFS overlays), and wraps `clang-cl` with `/FIstring.h` and `/D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`.
 
-A short `Windows x64 setup` job on `windows-latest` (~2m 10s) downloads the three prebuilt binary artifacts, runs `package_release.py pack --prebuilt-dir`, smokes the extracted layout plus `battleplan-cli.exe --help` and `battleplan-cli.exe dev --help`, and runs the leak gate.
+The `Windows x64 setup` job on `windows-latest` downloads the three prebuilt binary artifacts and runs `package_release.py pack --prebuilt-dir`. It checks the extracted layout and CLI help, installs the package on the disposable runner, upgrades with a headless session running, tests migration from the previous installer, verifies uninstall preserves user data and runs the leak gate.
 
 ## Caching across release candidates and publish
 

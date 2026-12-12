@@ -17,7 +17,8 @@ mod platform {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
         SetInformationJobObject,
     };
@@ -49,7 +50,8 @@ mod platform {
                 return None;
             }
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            info.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
             let ok = SetInformationJobObject(
                 job,
                 JobObjectExtendedLimitInformation,
@@ -124,6 +126,38 @@ fn main() {
 mod tests {
     use super::sibling_app;
     use std::path::Path;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_guarded_app_can_start_a_detached_session() {
+        use std::io::{Read, Write};
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use windows_sys::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB;
+
+        const ROLE: &str = "BATTLEPLAN_TEST_GUARDED_APP";
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        if std::env::var_os(ROLE).is_some() {
+            std::io::stdin().read_exact(&mut [0]).unwrap();
+            let session = command
+                .arg("--list")
+                .creation_flags(CREATE_BREAKAWAY_FROM_JOB)
+                .status()
+                .expect("the session can leave the CLI job");
+            assert!(session.success());
+            return;
+        }
+
+        let mut app = command
+            .args(["--exact", "tests::the_guarded_app_can_start_a_detached_session"])
+            .env(ROLE, "1")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _guard = super::platform::bind_lifetime(&app).expect("guard the app before it launches a session");
+        app.stdin.take().unwrap().write_all(&[1]).unwrap();
+        assert!(app.wait().unwrap().success());
+    }
 
     #[test]
     fn locates_battleplan_beside_shim() {

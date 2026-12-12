@@ -774,6 +774,7 @@ fn launch_window(data: Option<&Path>, endpoint: &str) -> Result<(), Failure> {
         command.arg("--data").arg(data);
     }
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    detach(&mut command);
     private_std_handles();
     command.spawn().map_err(|error| Failure::failed("window.launch", format!("{} couldn't be started: {error}", app.display())))?;
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -857,13 +858,28 @@ fn wait_ready(folder: &Path, within: Duration, mut child: Option<&mut std::proce
     }
 }
 
+fn session_transition(agent: &Path, id: &str) -> Result<std::fs::File, Failure> {
+    let locks = agent.join("sessions");
+    let failed = |error: std::io::Error| Failure::failed("agent.folder", format!("Couldn't lock session {id}: {error}"));
+    std::fs::create_dir_all(&locks).map_err(failed)?;
+    let lock = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(locks.join(format!(".{id}.lock"))).map_err(failed)?;
+    lock.lock().map_err(failed)?;
+    Ok(lock)
+}
+
 fn start_session(agent: &Path, id: &str, request: &Request) -> Result<sessions::Record, Failure> {
+    let _transition = session_transition(agent, id)?;
     let folder = sessions::folder(agent, id);
-    if let Standing::Live(record) = sessions::standing(&folder) {
-        return Err(Failure::usage("session.exists", format!("Session {id} is already running.")).details(serde_json::to_value(record).unwrap_or_default()));
+    let failed = |error: std::io::Error| Failure::failed("session.failedToStart", format!("{}: {error}", folder.display()));
+    if sessions::hold(&folder).map_err(failed)?.is_none() {
+        let exists = Failure::usage("session.exists", format!("Session {id} is already running."));
+        return Err(match sessions::read(&folder) {
+            Some(record) => exists.details(serde_json::to_value(record).unwrap_or_default()),
+            None => exists,
+        });
     }
-    let _ = std::fs::remove_dir_all(&folder);
-    std::fs::create_dir_all(&folder).map_err(|error| Failure::failed("session.failedToStart", format!("{}: {error}", folder.display())))?;
+    std::fs::remove_dir_all(&folder).map_err(failed)?;
+    std::fs::create_dir_all(&folder).map_err(failed)?;
     let exe = std::env::current_exe().map_err(|error| Failure::failed("session.failedToStart", error.to_string()))?;
     let log = std::fs::File::create(folder.join(sessions::LOG)).map_err(|error| Failure::failed("session.failedToStart", error.to_string()))?;
     let mut command = std::process::Command::new(exe);
@@ -978,8 +994,11 @@ fn session_list(request: &Request) -> Result<Value, Failure> {
 }
 
 fn stop_one(agent: &Path, id: &str, record: &sessions::Record, keep: bool) -> bool {
-    let _ = app_agent::channel::ask(&record.pipe, &json!({ "control": "stop", "keep": keep }), Duration::from_secs(2));
     let folder = sessions::folder(agent, id);
+    let mut stream = app_agent::channel::connect(&record.pipe, Duration::from_secs(2)).ok();
+    if let Some(stream) = &mut stream {
+        let _ = app_agent::channel::write_frame(stream, &json!({ "control": "stop", "keep": keep }));
+    }
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         if matches!(sessions::standing(&folder), Standing::Gone(_)) {
@@ -988,8 +1007,14 @@ fn stop_one(agent: &Path, id: &str, record: &sessions::Record, keep: bool) -> bo
         std::thread::sleep(Duration::from_millis(100));
     }
     if !matches!(sessions::standing(&folder), Standing::Gone(_)) {
+        if sessions::read(&folder).as_ref() != Some(record) {
+            return false;
+        }
         end(record.pid);
         std::thread::sleep(Duration::from_millis(300));
+        if !matches!(sessions::standing(&folder), Standing::Gone(_)) {
+            return false;
+        }
     }
     if !keep && !record.keep {
         let _ = std::fs::remove_dir_all(&folder);
@@ -998,8 +1023,11 @@ fn stop_one(agent: &Path, id: &str, record: &sessions::Record, keep: bool) -> bo
 }
 
 fn session_stop(request: &Request) -> Result<Value, Failure> {
-    let agent = sessions::agent_dir()?;
-    let all = sessions::list(&agent);
+    stop_sessions(&sessions::agent_dir()?, request, STARTUP)
+}
+
+fn stop_sessions(agent: &Path, request: &Request, startup: Duration) -> Result<Value, Failure> {
+    let all = sessions::list(agent);
     let wanted = request.list("id");
     if wanted.is_empty() && !request.flag("all") {
         return Err(Failure::usage("args.missing", "Name the sessions to stop, or pass --all."));
@@ -1011,29 +1039,30 @@ fn session_stop(request: &Request) -> Result<Value, Failure> {
             return Err(Failure::unavailable("session.unknown", format!("No session {id} exists.")));
         }
     }
-    for (id, standing) in all {
+    for (id, _) in all {
         if !request.flag("all") && !wanted.contains(&id) {
             continue;
         }
-        let folder = sessions::folder(&agent, &id);
-        match standing {
-            Standing::Live(record) => {
-                stop_one(&agent, &id, &record, keep);
-                if keep || record.keep {
-                    kept.push(folder.display().to_string());
-                }
-                stopped.push(id);
-            }
-            Standing::Starting => {
-                stopped.push(id);
-            }
+        let _transition = session_transition(agent, &id)?;
+        let folder = sessions::folder(agent, &id);
+        let record = match sessions::standing(&folder) {
+            Standing::Live(record) => record,
+            Standing::Starting => wait_ready(&folder, startup, None)?,
             Standing::Gone(_) => {
                 if !keep {
                     let _ = std::fs::remove_dir_all(&folder);
                 }
                 cleaned.push(id);
+                continue;
             }
+        };
+        if !stop_one(agent, &id, &record, keep) {
+            return Err(Failure::timeout(format!("Session {id} didn't stop in time.")));
         }
+        if keep || record.keep {
+            kept.push(folder.display().to_string());
+        }
+        stopped.push(id);
     }
     Ok(json!({ "stopped": stopped, "kept": kept, "cleaned": cleaned }))
 }
@@ -1270,6 +1299,28 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn stop_never_claims_a_starting_session_has_already_exited() {
+        let agent = Scratch(std::env::temp_dir().join(format!("battleplan-stop-starting-{}", std::process::id())));
+        let folder = sessions::folder(&agent.0, "loading");
+        let _host = sessions::hold(&folder).unwrap().unwrap();
+        let stop = request(&["session", "stop", "--all", "--keep"]);
+        assert!(stop_sessions(&agent.0, &stop, Duration::ZERO).is_err());
+        assert_eq!(sessions::standing(&folder), Standing::Starting);
+    }
+
+    #[test]
+    fn a_second_start_leaves_the_starting_sessions_files_alone() {
+        let agent = Scratch(std::env::temp_dir().join(format!("battleplan-starting-{}", std::process::id())));
+        let folder = sessions::folder(&agent.0, "loading");
+        let _host = sessions::hold(&folder).unwrap().unwrap();
+        let log = folder.join(sessions::LOG);
+        std::fs::write(&log, "preparing").unwrap();
+        let failed = start_session(&agent.0, "loading", &request(&["session", "start", "loading"])).unwrap_err();
+        assert_eq!(failed.code, "session.exists");
+        assert_eq!(std::fs::read_to_string(log).unwrap(), "preparing");
     }
 
     #[test]
