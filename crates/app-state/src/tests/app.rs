@@ -1722,8 +1722,8 @@ fn late_image_copy_preserves_newer_backdrop_choice() {
     use crate::files::{FilesEffect, FilesEvent, ImageUse, Job};
     use crate::settings::{Backdrop, Half};
     let mut app = start();
-    let draft = crate::look::built_in_theme(crate::look::reference());
-    assert_eq!(draft.style.backdrop, Backdrop::Solid);
+    let mut draft = crate::look::built_in_theme(crate::look::reference());
+    draft.style.backdrop = Backdrop::Solid;
     app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft: draft.clone(), half: Half::Dark }));
     let [AppEffect::Files(FilesEffect::Store { token: file, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::Backdrop }))).effects()[..] else { panic!() };
     let mut next = draft;
