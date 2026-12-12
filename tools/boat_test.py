@@ -218,6 +218,18 @@ class Room(unittest.TestCase):
             self.assertTrue(room.make_room(root, 15 * self.GIB, "target", "release", free=free, remove=remove, say=said.append))
             self.assertEqual((freed, said), ([], []), "a machine with room frees nothing")
 
+    def test_linked_build_folders_do_not_supply_cache_cleanup_candidates(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            tree = root / "target"
+            twin = tree / room.WINDOWS
+            for base in (tree, twin):
+                (base / "debug").mkdir(parents=True)
+            for linked in (tree, twin):
+                with mock.patch.object(Path, "is_symlink", lambda path: path == linked):
+                    candidates = room.candidates(root, "target-linux", "release")
+                    self.assertFalse(any(path.is_relative_to(linked) for group in candidates for path in group))
+
     def test_a_machine_without_room_is_passed_over_and_named_when_none_has_any(self):
         import contextlib
         import zlib

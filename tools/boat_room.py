@@ -30,6 +30,8 @@ def profiles(root, tree):
     """Each profile folder of a build tree, with its Windows twin, keyed by name."""
     found = {}
     for base in (root / tree, root / tree / WINDOWS):
+        if base.is_symlink():
+            break
         if base.is_dir():
             for path in base.iterdir():
                 if path.is_dir() and not path.is_symlink() and path.name != WINDOWS:
@@ -51,7 +53,7 @@ def make_room(root, need, tree, profile, *, free=None, remove=shutil.rmtree, say
     for group in candidates(Path(root), tree, profile):
         if free() >= need:
             return True
-        present = [path for path in group if path.exists()]
+        present = [path for path in group if not path.is_symlink() and path.exists()]
         for path in present:
             remove(path)
         if present:
