@@ -208,19 +208,20 @@ mod tests {
 
     #[test]
     fn a_closed_or_broken_input_cancels_tools_before_stopping_their_sessions() {
-        use std::time::{Duration, Instant};
+        use std::sync::mpsc;
+        use std::time::Duration;
 
         #[derive(Default)]
         struct Waiting {
             cancelled: AtomicBool,
             finished: AtomicBool,
+            abort: AtomicBool,
         }
 
         impl Executor for Waiting {
             fn execute(&self, _: Request, _: &(dyn Fn(Value) + Sync), cancel: &Arc<AtomicBool>) -> Reply {
-                let deadline = Instant::now() + Duration::from_secs(3);
-                while !cancel.load(Ordering::Acquire) && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(1));
+                while !cancel.load(Ordering::Acquire) && !self.abort.load(Ordering::Acquire) {
+                    std::thread::yield_now();
                 }
                 self.cancelled.store(cancel.load(Ordering::Acquire), Ordering::Release);
                 Reply::ok(json!({}))
@@ -239,7 +240,16 @@ mod tests {
                 input.push(0xff);
             }
             let executor = Arc::new(Waiting::default());
-            let result = serve_io(&input[..], io::sink(), Vec::new(), executor.clone(), "test", PathBuf::new());
+            let server = executor.clone();
+            let (done, exit) = mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                let result = serve_io(&input[..], io::sink(), Vec::new(), server, "test", PathBuf::new());
+                let _ = done.send(result);
+            });
+            let result = exit.recv_timeout(Duration::from_secs(5));
+            executor.abort.store(true, Ordering::Release);
+            handle.join().unwrap();
+            let result = result.expect("server must cancel the in-flight tool on disconnect");
             assert_eq!(result.is_err(), broken);
             assert!(executor.finished.load(Ordering::Acquire), "finish follows cancellation and worker exit, broken={broken}");
         }

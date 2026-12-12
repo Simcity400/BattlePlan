@@ -8405,10 +8405,14 @@ mod tests {
         let capture = CONSOLE.next_capture().unwrap();
         // SAFETY: the new process group has its own console and this child is its sole member.
         assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) }, 0);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !capture.stopping() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let (stopped, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while !capture.stopping() {
+                std::thread::yield_now();
+            }
+            let _ = stopped.send(());
+        });
+        received.recv_timeout(Duration::from_secs(5)).expect("Ctrl+C must reach the recorder");
         assert_eq!(capture.seal(), Some(Stop::Save(None)));
         assert!(CONSOLE.quitting());
         println!("{PRIVATE}");
