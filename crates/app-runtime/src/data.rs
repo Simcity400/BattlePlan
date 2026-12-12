@@ -388,6 +388,34 @@ impl PageAsk {
     }
 }
 
+struct TablePage {
+    bounds: PageAsk,
+    seen: usize,
+    cut: bool,
+}
+
+impl TablePage {
+    fn new(bounds: PageAsk) -> Self {
+        Self { bounds, seen: 0, cut: false }
+    }
+
+    fn rows(&mut self, count: usize) -> Option<std::ops::Range<usize>> {
+        let first = self.seen;
+        self.seen += count;
+        let after = self.bounds.after;
+        let end = self.bounds.end();
+        if first < after && self.seen <= after {
+            return None;
+        }
+        if first >= end {
+            self.cut = true;
+            return None;
+        }
+        self.cut = self.seen > end;
+        Some(after.saturating_sub(first)..(end - first).min(count))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StreamSummary {
     pub readings: usize,
@@ -442,14 +470,9 @@ fn written_cell<'t>(cells: &[(&str, &'t Cell)], key: &str) -> &'t Cell {
     cells.iter().find(|(column, _)| *column == key).map_or(&Cell::Empty, |(_, value)| *value)
 }
 
-fn table_columns(descriptor: &Descriptor, ask: &Ask) -> Vec<(String, Value)> {
-    reading_specs(descriptor).into_iter().filter(|spec| !spec.family && ask.keeps_column(spec.key)).map(|spec| (spec.key.to_owned(), spec_json(spec))).collect()
-}
+type TableColumns = Vec<(String, Value)>;
 
-fn include_family_columns(descriptor: &Descriptor, ask: &Ask, table: &widget_core::model::Table, columns: &mut Vec<(String, Value)>) {
-    if !descriptor.columns.iter().any(|spec| spec.family) {
-        return;
-    }
+fn include_family_columns(descriptor: &Descriptor, ask: &Ask, table: &widget_core::model::Table, columns: &mut TableColumns) {
     for column in table.columns() {
         let Some(family) = descriptor.column(&column.key).filter(|spec| spec.family) else { continue };
         if !ask.keeps_column(family.key) && !ask.keeps_column(&column.key) {
@@ -459,6 +482,52 @@ fn include_family_columns(descriptor: &Descriptor, ask: &Ask, table: &widget_cor
             columns.push((column.key.to_string(), column_json(family, &column.key, &column.label)));
         }
     }
+}
+
+fn table_readings(
+    store: &mut dyn Reads,
+    instance: &Instance,
+    ask: &Ask,
+    page: PageAsk,
+    progress: &dyn Fn(usize, usize),
+) -> Result<(TableColumns, impl Iterator<Item = Result<(i32, Table), Failure>>), Failure> {
+    let descriptor = instance.descriptor;
+    let hours = ask.hours();
+    let total = hours.len();
+    progress(0, total);
+    let first = table_at(store, instance, hours[0])?;
+    let mut columns: TableColumns = reading_specs(descriptor).into_iter().filter(|spec| !spec.family && ask.keeps_column(spec.key)).map(|spec| (spec.key.to_owned(), spec_json(spec))).collect();
+    if descriptor.columns.iter().any(|spec| spec.family && (ask.columns.is_empty() || ask.columns.iter().any(|key| key.starts_with(spec.key)))) {
+        let mut seen = 0;
+        for &hour in &hours {
+            let later;
+            let table = if hour == hours[0] {
+                &first
+            } else {
+                later = table_at(store, instance, hour)?;
+                &later
+            };
+            let Table::Read(read) = table else { continue };
+            let table = &read.state.table;
+            include_family_columns(descriptor, ask, table, &mut columns);
+            if page.limit > 0 {
+                seen += if ask.keys.is_empty() {
+                    table.rows().len()
+                } else {
+                    (0..table.rows().len()).filter(|&at| ask.keeps_key(&written(descriptor, table, at).key)).count()
+                };
+                if seen >= page.end() {
+                    break;
+                }
+            }
+        }
+    }
+    let start = std::iter::once(Ok((hours[0], first)));
+    let rest = hours.into_iter().enumerate().skip(1).map(move |(done, hour)| {
+        progress(done, total);
+        table_at(store, instance, hour).map(|table| (hour, table))
+    });
+    Ok((columns, start.chain(rest)))
 }
 
 fn measure_of(descriptor: &Descriptor, table: &widget_core::model::Table, row: usize) -> Option<(u64, &'static ColumnSpec)> {
@@ -515,22 +584,24 @@ fn sort_key(cell: &Cell) -> (u8, SortValue<'_>) {
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "building one paged reading updates shared columns, reasons, row cursor and truncation flag")]
 fn build_table_reading(
     descriptor: &Descriptor,
     ask: &Ask,
     hour: i32,
-    read: &TableReading,
-    columns: &mut Vec<(String, Value)>,
+    table: &Table,
+    columns: &[(String, Value)],
     reasons: &mut Reasons,
-    seen: &mut usize,
-    after: usize,
-    end: usize,
-    cut: &mut bool,
+    page: &mut TablePage,
 ) -> Option<(Value, usize)> {
+    let read = match table {
+        Table::Read(read) => read,
+        Table::Nothing(why) => {
+            page.rows(0)?;
+            return Some((json!({ "hour": hour, "date": date(hour), "notRecorded": reasons.index(why) }), 0));
+        }
+    };
     let state = &read.state;
     let table = &state.table;
-    include_family_columns(descriptor, ask, table, columns);
     let mut matching: Vec<_> = (0..table.rows().len())
         .filter_map(|at| {
             let row = written(descriptor, table, at);
@@ -540,21 +611,7 @@ fn build_table_reading(
             Some((at, ask.sort.as_deref().map_or(&Cell::Empty, |key| written_cell(&row.cells, key))))
         })
         .collect();
-    let count = matching.len();
-    let first = *seen;
-    *seen += count;
-    if first + count <= after && count > 0 {
-        return None;
-    }
-    if first >= end {
-        *cut = true;
-        return None;
-    }
-    let keep_from = after.saturating_sub(first);
-    let keep_to = (end - first).min(count);
-    if keep_to < count {
-        *cut = true;
-    }
+    let range = page.rows(matching.len())?;
     if ask.sort.is_some() {
         if ask.desc {
             matching.sort_by_cached_key(|&(_, value)| {
@@ -565,14 +622,14 @@ fn build_table_reading(
             matching.sort_by_cached_key(|&(_, value)| sort_key(value));
         }
     }
-    let slice = &matching[keep_from.min(count)..keep_to];
+    let slice = &matching[range];
     let mut rows = Vec::with_capacity(slice.len());
     for &(at, _) in slice {
         let row = written(descriptor, table, at);
         let mut cells = Vec::with_capacity(columns.len() + 2);
         cells.push(Value::String(row.key));
         cells.push(name_of(state, at, reasons));
-        for (key, _) in columns.iter() {
+        for (key, _) in columns {
             cells.push(cell(written_cell(&row.cells, key), reasons));
         }
         rows.push(Value::Array(cells));
@@ -602,29 +659,16 @@ fn tables_paged(
     progress: &dyn Fn(usize, usize),
 ) -> Result<bool, Failure> {
     let descriptor = instance.descriptor;
-    let mut columns = table_columns(descriptor, ask);
-    let hours = ask.hours();
-    let after = page_ask.after;
-    let end = page_ask.end();
-    let mut seen = 0usize;
-    let mut cut = false;
+    let (columns, tables) = table_readings(store, instance, ask, page_ask, progress)?;
+    let mut page = TablePage::new(page_ask);
     let mut readings = Vec::new();
-    for (done, hour) in hours.iter().copied().enumerate() {
-        progress(done, hours.len());
-        match table_at(store, instance, hour)? {
-            Table::Read(read) => {
-                if let Some((reading, _)) = build_table_reading(descriptor, ask, hour, &read, &mut columns, reasons, &mut seen, after, end, &mut cut) {
-                    readings.push(reading);
-                }
-                if cut {
-                    break;
-                }
-            }
-            Table::Nothing(why) => {
-                if seen >= after && seen < end {
-                    readings.push(json!({ "hour": hour, "date": date(hour), "notRecorded": reasons.index(&why) }));
-                }
-            }
+    for next in tables {
+        let (hour, table) = next?;
+        if let Some((reading, _)) = build_table_reading(descriptor, ask, hour, &table, &columns, reasons, &mut page) {
+            readings.push(reading);
+        }
+        if page.cut {
+            break;
         }
     }
     if descriptor.shape == Shape::Series && descriptor.columns.len() > 1 {
@@ -632,7 +676,7 @@ fn tables_paged(
     }
     out.insert("columns".into(), Value::Array(columns.into_iter().map(|(_, spec)| spec).collect()));
     out.insert("readings".into(), Value::Array(readings));
-    Ok(cut)
+    Ok(page.cut)
 }
 
 fn dark(dark: &Dark) -> (&'static str, &str) {
@@ -849,55 +893,25 @@ pub fn stream_json(
     let cut = match instance.descriptor.shape {
         Shape::Table | Shape::Series => {
             let descriptor = instance.descriptor;
-            let mut columns = table_columns(descriptor, ask);
-            let hours = ask.hours();
-            let first_table = hours.first().copied().map(|hour| {
-                progress(0, hours.len());
-                table_at(store, instance, hour)
-            }).transpose().map_err(StreamError::BeforeOutput)?;
+            let (columns, tables) = table_readings(store, instance, ask, page_ask, progress).map_err(StreamError::BeforeOutput)?;
 
             write_stream_head(&mut writer, &mut comma, instance, ask, head, envelope_command, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
             open_json_array(&mut writer, &mut comma, "readings").map_err(|e| StreamError::MidStream(write_failure(e)))?;
-            let after = page_ask.after;
-            let mut seen = 0usize;
-            let mut cut = false;
+            let mut page = TablePage::new(page_ask);
             let mut first_item = true;
-            for (done, hour) in hours.iter().copied().enumerate() {
-                let table = if done == 0 {
-                    first_table.as_ref().expect("first hour preloaded").as_ref_or_owned()
-                } else {
-                    progress(done, hours.len());
-                    match table_at(store, instance, hour) {
-                        Ok(table) => TableRef::Owned(table),
-                        Err(failure) => return Err(StreamError::MidStream(failure)),
+            for next in tables {
+                let (hour, table) = next.map_err(StreamError::MidStream)?;
+                if let Some((reading, kept)) = build_table_reading(descriptor, ask, hour, &table, &columns, &mut reasons, &mut page) {
+                    if !first_item {
+                        writer.write_all(b",").map_err(|e| StreamError::MidStream(write_failure(e)))?;
                     }
-                };
-                match table.as_ref() {
-                    Table::Read(read) => {
-                        if let Some((reading, kept)) = build_table_reading(descriptor, ask, hour, read, &mut columns, &mut reasons, &mut seen, after, end, &mut cut) {
-                            if !first_item {
-                                writer.write_all(b",").map_err(|e| StreamError::MidStream(write_failure(e)))?;
-                            }
-                            first_item = false;
-                            write_json_value(&mut writer, &reading, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
-                            summary.readings += 1;
-                            summary.rows += kept;
-                        }
-                        if cut {
-                            break;
-                        }
-                    }
-                    Table::Nothing(why) => {
-                        if seen >= after && seen < end {
-                            let item = json!({ "hour": hour, "date": date(hour), "notRecorded": reasons.index(why) });
-                            if !first_item {
-                                writer.write_all(b",").map_err(|e| StreamError::MidStream(write_failure(e)))?;
-                            }
-                            first_item = false;
-                            write_json_value(&mut writer, &item, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
-                            summary.readings += 1;
-                        }
-                    }
+                    first_item = false;
+                    write_json_value(&mut writer, &reading, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+                    summary.readings += 1;
+                    summary.rows += kept;
+                }
+                if page.cut {
+                    break;
                 }
             }
             writer.write_all(b"]").map_err(|e| StreamError::MidStream(write_failure(e)))?;
@@ -905,7 +919,7 @@ pub fn stream_json(
                 write_json_field(&mut writer, &mut comma, "note", &json!(SERIES_ROW), pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
             }
             write_json_field(&mut writer, &mut comma, "columns", &Value::Array(columns.into_iter().map(|(_, spec)| spec).collect()), pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
-            cut
+            page.cut
         }
         Shape::Log => {
             let to = ask.to;
@@ -990,26 +1004,6 @@ pub fn stream_json(
     Ok(summary)
 }
 
-enum TableRef<'a> {
-    Borrowed(&'a Table),
-    Owned(Table),
-}
-
-impl TableRef<'_> {
-    fn as_ref(&self) -> &Table {
-        match self {
-            TableRef::Borrowed(t) => t,
-            TableRef::Owned(t) => t,
-        }
-    }
-}
-
-impl Table {
-    fn as_ref_or_owned(&self) -> TableRef<'_> {
-        TableRef::Borrowed(self)
-    }
-}
-
 fn csv_cell_direct(found: &Cell) -> (String, String) {
     match found {
         Cell::Empty => (String::new(), "empty".into()),
@@ -1052,30 +1046,15 @@ pub fn stream_csv(
     match instance.descriptor.shape {
         Shape::Table | Shape::Series => {
             let descriptor = instance.descriptor;
-            let mut columns = table_columns(descriptor, ask);
-            let hours = ask.hours();
-            let first_table = hours.first().copied().map(|hour| {
-                progress(0, hours.len());
-                table_at(store, instance, hour)
-            }).transpose().map_err(StreamError::BeforeOutput)?;
+            let (columns, tables) = table_readings(store, instance, ask, page_ask, progress).map_err(StreamError::BeforeOutput)?;
 
             writeln!(writer, "hour,date,shows,key,name,column,value,state").map_err(|e| StreamError::MidStream(write_failure(e)))?;
-            let after = page_ask.after;
-            let mut seen = 0usize;
-            let mut cut = false;
-            for (done, hour) in hours.iter().copied().enumerate() {
-                let table = if done == 0 {
-                    first_table.as_ref().expect("first hour preloaded").as_ref_or_owned()
-                } else {
-                    progress(done, hours.len());
-                    match table_at(store, instance, hour) {
-                        Ok(table) => TableRef::Owned(table),
-                        Err(failure) => return Err(StreamError::MidStream(failure)),
-                    }
-                };
-                match table.as_ref() {
+            let mut page = TablePage::new(page_ask);
+            for next in tables {
+                let (hour, table) = next.map_err(StreamError::MidStream)?;
+                match &table {
                     Table::Nothing(why) => {
-                        if seen >= after && seen < end {
+                        if page.rows(0).is_some() {
                             let lead = format!("{hour},{},", csv_field(&date_text(hour)));
                             let state = format!("notRecorded: {why}");
                             writeln!(writer, "{lead},*,*,*,not recorded,{}", csv_field(&state)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
@@ -1086,7 +1065,7 @@ pub fn stream_csv(
                         let lead = format!("{hour},{},{}", csv_field(&date_text(hour)), read.shows);
                         if ask.sort.is_some() {
                             let mut reasons = Reasons::default();
-                            if let Some((reading, kept)) = build_table_reading(descriptor, ask, hour, read, &mut columns, &mut reasons, &mut seen, after, end, &mut cut) {
+                            if let Some((reading, kept)) = build_table_reading(descriptor, ask, hour, &table, &columns, &mut reasons, &mut page) {
                                 let reasons_arr = match reasons.into_json() {
                                     Value::Array(arr) => arr,
                                     _ => Vec::new(),
@@ -1110,22 +1089,13 @@ pub fn stream_csv(
                         } else {
                             let state = &read.state;
                             let tbl = &state.table;
-                            include_family_columns(descriptor, ask, tbl, &mut columns);
                             let matching: Vec<usize> = (0..tbl.rows().len()).filter(|&at| ask.keeps_key(&written(descriptor, tbl, at).key)).collect();
-                            let count = matching.len();
-                            let first = seen;
-                            seen += count;
-                            if first + count <= after && count > 0 {
+                            let Some(range) = page.rows(matching.len()) else {
+                                if page.cut {
+                                    break;
+                                }
                                 continue;
-                            }
-                            if first >= end {
-                                break;
-                            }
-                            let keep_from = after.saturating_sub(first);
-                            let keep_to = (end - first).min(count);
-                            if keep_to < count {
-                                cut = true;
-                            }
+                            };
                             let mut note_reasons = Reasons::default();
                             let note_map = notes(state, &mut note_reasons);
                             if !note_map.is_empty() {
@@ -1138,7 +1108,7 @@ pub fn stream_csv(
                                     writeln!(writer, "{lead},*,*,{note},{},{}", csv_field(&shown), csv_field(&st)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
                                 }
                             }
-                            let slice = &matching[keep_from.min(count)..keep_to];
+                            let slice = &matching[range];
                             for &at in slice {
                                 let row = written(descriptor, tbl, at);
                                 let name = csv_name_of(state, at);
@@ -1150,10 +1120,10 @@ pub fn stream_csv(
                             summary.readings += 1;
                             summary.rows += slice.len();
                         }
-                        if cut {
-                            break;
-                        }
                     }
+                }
+                if page.cut {
+                    break;
                 }
             }
         }
@@ -1244,31 +1214,19 @@ pub fn page(value: &mut Value, limit: usize, after: usize) {
     if limit == 0 && after == 0 {
         return;
     }
-    let end = if limit == 0 { usize::MAX } else { after.saturating_add(limit) };
-    let mut seen = 0usize;
-    let mut cut = false;
-    match list_of(value) {
+    let bounds = PageAsk { after, limit };
+    let end = bounds.end();
+    let cut = match list_of(value) {
         Some("readings") => {
+            let mut page = TablePage::new(bounds);
             let readings = value["readings"].as_array_mut().expect("readings");
             readings.retain_mut(|reading| {
-                let Some(rows) = reading.get_mut("rows").and_then(Value::as_array_mut) else { return seen >= after && seen < end };
-                let (first, count) = (seen, rows.len());
-                seen += count;
-                if first + count <= after && count > 0 {
-                    return false;
-                }
-                if first >= end {
-                    cut = true;
-                    return false;
-                }
-                let keep_from = after.saturating_sub(first);
-                let keep_to = (end - first).min(count);
-                if keep_to < count {
-                    cut = true;
-                }
-                *rows = rows.drain(keep_from.min(count)..keep_to).collect();
+                let Some(rows) = reading.get_mut("rows").and_then(Value::as_array_mut) else { return page.rows(0).is_some() };
+                let Some(range) = page.rows(rows.len()) else { return false };
+                *rows = rows.drain(range).collect();
                 true
             });
+            page.cut
         }
         Some(key) => {
             let all = value[key].as_array_mut().expect("a list");
@@ -1280,10 +1238,10 @@ pub fn page(value: &mut Value, limit: usize, after: usize) {
             }
             let all = value[key].as_array_mut().expect("a list");
             *all = all.drain(after.min(count)..end.min(count)).collect();
-            cut = end < count;
+            end < count
         }
-        None => {}
-    }
+        None => false,
+    };
     value["truncated"] = json!(cut);
     if cut {
         value["next"] = json!(format!("r{end}"));

@@ -86,6 +86,30 @@ impl super::Reads for Store {
     }
 }
 
+struct ByHour(Vec<Option<std::sync::Arc<dataset::State>>>);
+
+impl super::Reads for ByHour {
+    fn ask(&mut self, _: &dataset::Instance, request: &dashboard_engine::Request) -> dashboard_engine::Found {
+        let hour = request.hour;
+        let Some(reading) = self.0.get(hour as usize) else { return dashboard_engine::Found::Outside };
+        match reading {
+            Some(state) => dashboard_engine::Found::Reading { shows: hour, quality: timeline::Quality::Exact, content: dashboard_engine::Content::Table(state.clone()) },
+            None => dashboard_engine::Found::Gap(dataset::live::Gap { first: hour, last: hour, reason: "campaign reloaded".into() }),
+        }
+    }
+}
+
+fn assert_streams(store: &mut dyn super::Reads, instance: &dataset::Instance, ask: &super::Ask, page: super::PageAsk, result: &Json) {
+    let mut streamed = Vec::new();
+    super::stream_json(store, instance, ask, &head(), page, None, false, &mut streamed, &|_, _| {}).unwrap();
+    assert_eq!(serde_json::from_slice::<Json>(&streamed).unwrap(), *result);
+    let mut csv = Vec::new();
+    super::stream_csv(store, instance, ask, page, &mut csv, &|_, _| {}).unwrap();
+    let mut expected_csv = Vec::new();
+    super::csv(result, &mut expected_csv).unwrap();
+    assert_eq!(csv, expected_csv);
+}
+
 fn head() -> super::Header {
     super::Header { recording: "invented.battleplan".to_owned(), branch: 1 }
 }
@@ -199,14 +223,7 @@ fn values_not_recorded_sort_last_and_never_read_as_zero() {
     assert_eq!(result["readings"][0]["rows"], json!([["ZERO", null, null], ["GONE", null, null]]));
     assert_eq!(result["readings"][1]["rows"], json!([["HIGH", null, null]]));
     assert_eq!(result["next"], "r5");
-    let mut streamed = Vec::new();
-    super::stream_json(&mut store, &instance, &ask, &head(), page, None, false, &mut streamed, &|_, _| {}).unwrap();
-    assert_eq!(serde_json::from_slice::<Json>(&streamed).unwrap(), result);
-    let mut expected = Vec::new();
-    super::csv(&result, &mut expected).unwrap();
-    let mut csv = Vec::new();
-    super::stream_csv(&mut store, &instance, &ask, page, &mut csv, &|_, _| {}).unwrap();
-    assert_eq!(csv, expected);
+    assert_streams(&mut store, &instance, &ask, page, &result);
     let ask = super::Ask { from: 5, to: 5, keys: vec!["HIGH".into()], ..Default::default() };
     assert_eq!(read(&mut Store(vec![("land.army", state.clone())], vec![]), "land.army", &ask)["readings"][0]["rows"].as_array().unwrap().len(), 1);
     let unknown = super::read(&mut Store(vec![], vec![]), &super::instance("land.army", &[]).unwrap(), &super::Ask { from: 5, to: 5, columns: vec!["nope".into()], ..Default::default() }, &head(), &|_, _| {}).unwrap_err();
@@ -217,30 +234,47 @@ fn values_not_recorded_sort_last_and_never_read_as_zero() {
 fn column_families_return_the_requested_members_and_keep_their_reasons() {
     use widget_core::model::{Cell, Column, RowKey, Table};
     let instance = super::instance("economy.trade", &[]).unwrap();
+    let mut first = Table::new(vec![Column::new("part:1", "First")]);
+    first.push(RowKey::new("2>7"), vec![Cell::Int(5)]).unwrap();
+    first.push(RowKey::new("2>8"), vec![Cell::Int(4)]).unwrap();
+    let first = std::sync::Arc::new(dataset::State::new(first));
     let mut table = Table::new(vec![Column::new("part:1", "First"), Column::new("part:12", "Twelfth"), Column::new("ic:12", "Twelfth")]);
     let missing = Cell::Value(widget_core::Value::NotRecorded(widget_core::Reason::new("delivery unavailable").unwrap()));
     table.push(RowKey::new("2>7"), vec![Cell::Int(8), missing, Cell::Int(6)]).unwrap();
-    let mut store = Store(vec![("economy.trade", std::sync::Arc::new(dataset::State::new(table)))], vec![]);
+    let mut store = ByHour(vec![Some(first.clone()), Some(std::sync::Arc::new(dataset::State::new(table))), Some(first)]);
     for (selection, expected) in [("part:", vec!["part:1", "part:12"]), ("part:12", vec!["part:12"])] {
-        let ask = super::Ask { columns: vec![selection.into()], ..at(5) };
+        let ask = super::Ask { from: 0, to: 2, columns: vec![selection.into()], ..Default::default() };
         let result = read(&mut store, instance.name(), &ask);
         let columns = result["columns"].as_array().unwrap();
         assert_eq!(columns.iter().map(|c| c["key"].as_str().unwrap()).collect::<Vec<_>>(), expected);
         let last = columns.last().unwrap();
         assert_eq!(last["label"], "Twelfth");
         assert_eq!(last["unit"], "Units Per Day");
-        let row = result["readings"][0]["rows"][0].as_array().unwrap();
+        for hour in [0, 2] {
+            let row = result["readings"][hour]["rows"][0].as_array().unwrap();
+            assert_eq!(row.len(), 2 + columns.len(), "each hour has a cell for every selected family member");
+            assert_eq!(row.last(), Some(&Json::Null));
+        }
+        let row = result["readings"][1]["rows"][0].as_array().unwrap();
         let reason = row.last().unwrap()["notRecorded"].as_u64().unwrap() as usize;
         assert_eq!(result["reasons"][reason], "delivery unavailable");
-        let mut streamed = Vec::new();
-        super::stream_json(&mut store, &instance, &ask, &head(), super::PageAsk::default(), None, false, &mut streamed, &|_, _| {}).unwrap();
-        assert_eq!(serde_json::from_slice::<Json>(&streamed).unwrap(), result);
-        let mut csv = Vec::new();
-        super::stream_csv(&mut store, &instance, &ask, super::PageAsk::default(), &mut csv, &|_, _| {}).unwrap();
-        let mut expected_csv = Vec::new();
-        super::csv(&result, &mut expected_csv).unwrap();
-        assert_eq!(csv, expected_csv);
+        assert_streams(&mut store, &instance, &ask, super::PageAsk::default(), &result);
     }
+
+    let ask = super::Ask { from: 0, to: 1000, columns: vec!["part:".into()], keys: vec!["2>7".into()], sort: Some("part:12".into()), ..Default::default() };
+    let page = super::PageAsk { after: 0, limit: 2 };
+    let result = super::read_paged(&mut store, &instance, &ask, &head(), page, &|_, _| {}).unwrap();
+    assert_eq!(result["columns"][1]["key"], "part:12", "discovery counts only the rows matching the filter");
+    assert_eq!(result["next"], "r2");
+    assert_streams(&mut store, &instance, &ask, page, &result);
+
+    let mut output = Vec::new();
+    let error = super::stream_csv(&mut store, &instance, &ask, super::PageAsk::default(), &mut output, &|_, _| {}).unwrap_err();
+    assert!(matches!(error, super::StreamError::BeforeOutput(failure) if failure.code == "hour.outside"));
+    assert!(output.is_empty(), "a failed schema scan must stop before publishing any rows");
+    let fixed = super::Ask { columns: vec!["delivered".into()], ..ask };
+    let error = super::stream_csv(&mut store, &instance, &fixed, super::PageAsk::default(), &mut output, &|_, _| {}).unwrap_err();
+    assert!(matches!(error, super::StreamError::MidStream(failure) if failure.code == "hour.outside"), "fixed columns stream in one pass");
 }
 
 #[test]
@@ -260,6 +294,21 @@ fn a_reply_is_paged_by_rows_across_readings() {
     let mut csv = Vec::new();
     super::csv(&full, &mut csv).unwrap();
     assert!(String::from_utf8(csv).unwrap().lines().skip(1).all(|line| line.ends_with(",recorded") || line.ends_with(",empty")));
+
+    let state = army_table(&[("A", known(1))]);
+    let mut store = ByHour(vec![None, Some(state.clone()), None, Some(state)]);
+    let instance = super::instance("land.army", &[]).unwrap();
+    let ask = super::Ask { from: 0, to: 3, ..Default::default() };
+    let mut full = read(&mut store, instance.name(), &ask);
+    let first = super::read_paged(&mut store, &instance, &ask, &head(), super::PageAsk { after: 0, limit: 1 }, &|_, _| {}).unwrap();
+    let hours = |value: &Json| value["readings"].as_array().unwrap().iter().map(|reading| reading["hour"].as_i64().unwrap()).collect::<Vec<_>>();
+    assert_eq!(hours(&first), [0, 1]);
+    let page = super::PageAsk { after: super::cursor(first["next"].as_str()).unwrap(), limit: 1 };
+    let next = super::read_paged(&mut store, &instance, &ask, &head(), page, &|_, _| {}).unwrap();
+    assert_eq!(hours(&next), [2, 3], "only the gap at the cursor belongs to this page");
+    super::page(&mut full, page.limit, page.after);
+    assert_eq!(hours(&full), [2, 3]);
+    assert_streams(&mut store, &instance, &ask, page, &next);
 }
 
 struct Runs(std::sync::Arc<views::Window>);
