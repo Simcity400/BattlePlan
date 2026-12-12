@@ -1504,7 +1504,10 @@ fn resolve_slots(
                     }
                 }
                 ParticipantTime::Range(spec) => {
-                    let window = resolve_range_window(participant.placement, track, *spec)?;
+                    let mut window = resolve_range_window(participant.placement, track, *spec)?;
+                    if window.first <= track.extent.last {
+                        window.last = window.last.min(track.extent.last);
+                    }
                     ResolvedSlotTime::Static {
                         mode: EffectiveTimeMode::Range,
                         window,
@@ -2130,6 +2133,17 @@ mod tests {
         for offset_b in [0_i32, 100, -50] {
             let track_a = track(1, 0, &[(0, 10, 11), (0, 15, 16)]);
             let track_b = track(2, offset_b, &[(0, 12 + offset_b, 12 + offset_b), (0, 15 + offset_b, 16 + offset_b)]);
+            let range = |key, first, last| ParticipantBinding {
+                placement: PlacementKey(key),
+                label: "Range cutoff".into(),
+                tracks: vec![TrackId(2)],
+                visible: true,
+                policy: ViewWindowPolicy::Moment,
+                time: ParticipantTime::Range(RangeSpec::SourceWindow(HourWindow {
+                    first: first + offset_b,
+                    last: last + offset_b,
+                })),
+            };
             let plan = FramePlan::build_video(VideoPlanRequest {
                 schedule: ScheduleRequest {
                     from_hour: 10,
@@ -2191,6 +2205,10 @@ mod tests {
                             )],
                         },
                     },
+                    range(5, 15, 20),
+                    range(6, 17, 20),
+                    range(7, 9, 11),
+                    range(8, 12, 14),
                 ],
                 follow_pinned: false,
                 reduced_motion: false,
@@ -2233,6 +2251,15 @@ mod tests {
                 let map = ready(frames[idx].participant(PlacementKey(4)).unwrap());
                 assert_eq!(map.window, HourWindow { first: 11, last: 11 });
                 assert_eq!(map.source_hour, 11);
+                let clipped = ready(frames[idx].participant(PlacementKey(5)).unwrap());
+                assert_eq!(clipped.source_hour, 16 + offset_b);
+                assert_eq!(clipped.window, HourWindow { first: 15 + offset_b, last: 16 + offset_b });
+                for key in [6, 7] {
+                    let outside = absent(frames[idx].participant(PlacementKey(key)).unwrap());
+                    assert_eq!(outside.absence, Absence::Outside { first: 12 + offset_b, last: 16 + offset_b });
+                }
+                let gap = absent(frames[idx].participant(PlacementKey(8)).unwrap());
+                assert_eq!(gap.absence, Absence::Gap { first: 13 + offset_b, last: 14 + offset_b });
             }
         }
     }
