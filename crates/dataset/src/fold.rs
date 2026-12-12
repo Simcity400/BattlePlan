@@ -881,6 +881,10 @@ impl<F: Fold> Fold for Lent<F> {
         self.fold.take_day(out)
     }
 
+    fn settle_day(&mut self) {
+        self.fold.settle_day();
+    }
+
     fn fault(&self) -> Option<&str> {
         self.fold.fault()
     }

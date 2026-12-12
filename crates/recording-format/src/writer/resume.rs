@@ -29,7 +29,7 @@ struct Place<'f> {
 impl Place<'_> {
     fn state(&self, rules: &CloseRules) -> Result<StateTable, Refused> {
         let held = &self.dir.tables[self.table];
-        let mut table = StateTable::new(self.table as u32, held.spec.clone(), rules);
+        let mut table = StateTable::new(self.table as u32, held.spec.clone(), rules, false);
         for &key in self.file.keys(held)?.keys() {
             table.ordinal_of(key);
         }
@@ -100,6 +100,7 @@ impl RunWriter {
             last_page: held.page,
             directory_year,
             dir,
+            flush_parts: false,
         })
     }
 }

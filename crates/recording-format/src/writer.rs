@@ -338,6 +338,8 @@ impl PendingValue {
 
 const KEPT_PENDING_CELLS: usize = 64;
 const KEPT_PENDING_BYTES: usize = 4096;
+const PART_FLUSH_BYTES: usize = 2 << 20;
+const SNAPSHOT_FLUSH_BYTES: usize = 512 << 10;
 
 #[derive(Debug)]
 struct ColumnWriter {
@@ -595,6 +597,17 @@ impl ColumnWriter {
         piece
     }
 
+    fn maybe_flush_part(&mut self, hour: Hour) -> Option<Piece> {
+        let open = self.open.as_ref()?;
+        let snap_bytes = open.snapshot.as_ref().map_or(0, Vec::len);
+        let run_bytes = open.run.buffered_bytes();
+        if snap_bytes >= SNAPSHOT_FLUSH_BYTES || (snap_bytes + run_bytes >= PART_FLUSH_BYTES && (snap_bytes > 0 || !open.run.is_empty())) {
+            self.commit(hour)
+        } else {
+            None
+        }
+    }
+
     fn piece(&self, open: &mut OpenEpoch, through: Hour, closed: bool) -> Piece {
         let changes = open.run.len() as u32;
         let piece = match open.snapshot.take() {
@@ -661,10 +674,11 @@ pub struct StateTable {
     dirty_cols: Vec<usize>,
     col_next_settle: Vec<Hour>,
     next_settle: Hour,
+    flush_parts: bool,
 }
 
 impl StateTable {
-    fn new(index: u32, spec: TableSpec, rules: &CloseRules) -> StateTable {
+    fn new(index: u32, spec: TableSpec, rules: &CloseRules, flush_parts: bool) -> StateTable {
         let columns: Vec<ColumnWriter> = spec.columns.iter().map(|column| ColumnWriter::new(column.kind, rules.of(column.class))).collect();
         let col_count = columns.len();
         let read = spec.column(Field::Read);
@@ -702,6 +716,7 @@ impl StateTable {
             dirty_cols: Vec::with_capacity(col_count),
             col_next_settle: vec![Hour::MIN; col_count],
             next_settle: Hour::MIN,
+            flush_parts,
         }
     }
 
@@ -964,6 +979,11 @@ impl StateTable {
                 if let Some(piece) = self.columns[col].settle(hour, live, keys) {
                     out.push(Pending::Epoch { table: self.index, column: col as u32, piece });
                 }
+                if self.flush_parts
+                    && let Some(piece) = self.columns[col].maybe_flush_part(hour)
+                {
+                    out.push(Pending::Epoch { table: self.index, column: col as u32, piece });
+                }
                 let col_next = self.columns[col].next_settle_hour(live);
                 self.col_next_settle[col] = col_next;
                 self.next_settle = self.next_settle.min(col_next);
@@ -983,6 +1003,11 @@ impl StateTable {
                     && column.open.as_ref().is_none_or(|o| o.applied != 0))
             {
                 if let Some(piece) = column.settle(hour, live, keys) {
+                    out.push(Pending::Epoch { table: self.index, column: at as u32, piece });
+                }
+                if self.flush_parts
+                    && let Some(piece) = column.maybe_flush_part(hour)
+                {
                     out.push(Pending::Epoch { table: self.index, column: at as u32, piece });
                 }
                 let col_next = column.next_settle_hour(live);
@@ -1114,6 +1139,9 @@ impl LogTable {
             self.amend.push(hour, row, field, cell.as_cell());
         }
         self.amends = amends;
+        if self.amend.len() >= 16_384 {
+            self.flush_amend(out);
+        }
     }
 
     fn close_block(&mut self, out: &mut Vec<Pending>) {
@@ -1123,14 +1151,19 @@ impl LogTable {
         out.push(Pending::Rows { table: self.index, first_row: block.first_row(), rows: block.rows() as u32, first, last, raw: block.encode() });
     }
 
-    fn flush(&mut self, out: &mut Vec<Pending>) {
-        self.close_block(out);
+    fn flush_amend(&mut self, out: &mut Vec<Pending>) {
         self.amend.settle();
         if let Some((first, last, low, high)) = self.amend.span() {
             let count = self.amend.len() as u32;
             let raw = self.amend.encode(&self.kinds);
             out.push(Pending::Amend { table: self.index, first, last, low, high, count, raw });
+            self.amend = AmendWriter::default();
         }
+    }
+
+    fn flush(&mut self, out: &mut Vec<Pending>) {
+        self.close_block(out);
+        self.flush_amend(out);
     }
 }
 
@@ -1161,6 +1194,7 @@ pub struct RunWriter {
     directory: Option<Extent>,
     last_page: Option<Extent>,
     directory_year: u32,
+    flush_parts: bool,
 }
 
 impl RunWriter {
@@ -1176,6 +1210,7 @@ impl RunWriter {
             directory: None,
             last_page: None,
             directory_year: 0,
+            flush_parts: false,
         }
     }
 
@@ -1198,7 +1233,7 @@ impl RunWriter {
         }
         let index = self.tables.len() as u32;
         self.tables.push(match spec.shape {
-            Shape::State => TableWriter::State(StateTable::new(index, spec.clone(), &self.rules)),
+            Shape::State => TableWriter::State(StateTable::new(index, spec.clone(), &self.rules, self.flush_parts)),
             Shape::Log => TableWriter::Log(LogTable::new(index, spec.clone())),
         });
         self.dir.tables.push(TableDir::new(spec.clone()));
@@ -1408,6 +1443,7 @@ impl<'a> ShardWriter<'a> {
         sink: &'a (dyn SharedShardSink + 'a),
     ) -> ShardWriter<'a> {
         let mut run = RunWriter::new(run_id, start, CloseRules::LIVE);
+        run.flush_parts = true;
         run.lexicon = LexiconWriter::shared_view(shared_lexicon);
         ShardWriter { sink: ShardSink::Shared(sink), codec: CHOSEN, forms: Vec::new(), run }
     }

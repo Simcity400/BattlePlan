@@ -1246,6 +1246,16 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         if self.fault.is_some() {
             return;
         }
+        if self.day.start.is_none()
+            && self.day.rows.is_empty()
+            && self.day.cells.is_empty()
+            && self.day.wide.is_empty()
+            && self.day.marks.is_empty()
+        {
+            self.day.missing.clone_from(&self.state.missing);
+            self.day.population.clone_from(&self.state.population);
+            return;
+        }
         self.day.start = None;
         self.day.began(self.ids.len());
         self.day.missing.clone_from(&self.state.missing);

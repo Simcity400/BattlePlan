@@ -947,6 +947,14 @@ impl ChangeRun {
         self.keys.is_empty()
     }
 
+    pub fn buffered_bytes(&self) -> usize {
+        self.groups.len() * std::mem::size_of::<(Hour, u32)>()
+            + self.keys.len() * std::mem::size_of::<Ordinal>()
+            + self.states.len()
+            + self.numbers.len() * std::mem::size_of::<i64>()
+            + self.edits.len()
+    }
+
     pub fn push(&mut self, hour: Hour, key: Ordinal, cell: Cell<'_>, prior: Cell<'_>) {
         debug_assert!(hour > self.first, "a change run holds hours after its snapshot");
         match self.groups.last_mut() {

@@ -814,6 +814,14 @@ impl Carried {
         self.shown.take(out)
     }
 
+    pub fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.keyed.settle();
+        self.frozen.settle();
+        self.unlogged.settle();
+        self.kept_rows.settle();
+        self.shown.take_changed(out)
+    }
+
     pub fn settle(&mut self) -> bool {
         self.keyed.settle();
         self.frozen.settle();
@@ -824,6 +832,10 @@ impl Carried {
 
     pub fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    pub fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     pub fn fault(&self) -> Option<&str> {
@@ -1161,6 +1173,11 @@ impl Fold for MonthTotals {
         self.carried.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.armies.settle();
+        self.carried.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.armies.settle();
         self.carried.settle()
@@ -1168,6 +1185,10 @@ impl Fold for MonthTotals {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.carried.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.carried.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

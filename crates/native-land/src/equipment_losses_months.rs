@@ -673,6 +673,11 @@ impl Fold for EquipmentMonths {
         self.carried.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.armies.settle();
+        self.carried.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.armies.settle();
         self.carried.settle()
@@ -680,6 +685,10 @@ impl Fold for EquipmentMonths {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.carried.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.carried.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
