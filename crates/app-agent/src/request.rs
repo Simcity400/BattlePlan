@@ -547,6 +547,9 @@ mod tests {
             assert!(matches!(parsed, Ok(Asked::Run(ref request)) if request.command.name == command.name), "{}: {:?}", command.name, parsed.err().map(|(_, failure)| failure));
             let help = help(command);
             assert!(help.lines().nth(2).is_some_and(|line| line.starts_with("Effect:")), "{}", command.name);
+            if command.arg("follow-pinned").is_some() {
+                assert!(help.contains("time-pinned widgets"), "{help}");
+            }
             if command.confirm == registry::Confirm::Always {
                 assert!(help.contains("Needs --confirm: ask the user"), "{}", command.name);
                 assert!(command.arg("confirm").is_some(), "{} takes --confirm", command.name);

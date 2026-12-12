@@ -301,7 +301,7 @@ fn picture_args() -> Vec<Arg> {
     vec![
         Arg::flag("size", Kind::Text, "WxH output size, up to 3840x2160 (default 1920x1080)"),
         Arg::flag("date-stamp", Kind::Choice(&["on", "off"]), "the corner date stamp (default on)"),
-        Arg::switch("follow-pinned", "follow the pinned countries"),
+        Arg::switch("follow-pinned", "make time-pinned widgets follow the export hour"),
         Arg::flag("preset", Kind::Choice(&["view", "16:9", "9:16", "1:1"]), "the output shape"),
         Arg::flag("interface-scale", Kind::Text, "auto, or 75, 125, 150 or 200 percent of Auto"),
         Arg::flag("camera", Kind::Text, "map only: X,Z,HEIGHT camera"),

@@ -2253,7 +2253,7 @@
             "type": "string"
           },
           "followPinned": {
-            "description": "follow the pinned countries",
+            "description": "make time-pinned widgets follow the export hour",
             "type": "boolean"
           },
           "framing": {
@@ -2554,7 +2554,7 @@
             "type": "string"
           },
           "followPinned": {
-            "description": "follow the pinned countries",
+            "description": "make time-pinned widgets follow the export hour",
             "type": "boolean"
           },
           "followZoom": {
