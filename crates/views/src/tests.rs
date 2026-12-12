@@ -1794,6 +1794,11 @@ fn a_pairs_table_flows_from_each_from_end_to_each_to_end_with_its_parts_and_neve
     assert_eq!((edge("l:3", "r:5", col::AMOUNT), edge("l:3", "r:5", &col::part("part:grain"))), (Value::known(Fixed::from(12)), Value::known(Fixed::from(10))), "the pair's value and its parts");
     assert!(matches!(edge("l:3", "r:9", col::AMOUNT), Value::NotRecorded(why) if why.as_str() == "This route was not read at this hour"), "a figure not recorded stays missing with its reason, never zero");
     assert!(matches!(edge("l:5", "r:9", col::AMOUNT), Value::NotApplicable(why) if why.as_str().contains("below zero")), "a negative figure is withheld by name, never drawn as a flow");
+    let mut flows = crate::flow::rates(&pairs_state(), "shipped", Some("part:"), ROUTES.unread).unwrap();
+    crate::flow::hide(&mut flows, &[Arc::from("part:ore")]);
+    let grain = |to| &flows.pairs.iter().find(|p| p.from == 3 && p.to == to).unwrap().amount;
+    assert_eq!(grain(5), &Value::known(Fixed::from(10)));
+    assert_eq!(grain(9), &edge("l:3", "r:9", col::AMOUNT), "hiding the only recorded part keeps the visible amount missing with its reason");
     let refused = State::with_missing(Table::default(), "Trade routes are not known at this hour");
     assert!(routes(&refused, &crate::Beside::new(&reads, &sides)).is_err_and(|why| why.to_string().contains("Trade routes are")));
 }

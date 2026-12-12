@@ -198,17 +198,17 @@ pub fn hide(flows: &mut Flows, hidden: &[Arc<str>]) {
         return;
     }
     let shown: Vec<bool> = flows.parts.iter().map(|p| !widget_data::legend_toggle::is_hidden(hidden, &p.key)).collect();
+    if shown.iter().all(|&keep| keep) {
+        return;
+    }
     for pair in &mut flows.pairs {
+        let visible = pair.parts.iter().zip(&shown).filter_map(|(value, &keep)| keep.then_some(value));
+        pair.amount = Value::sum(visible).unwrap_or_else(|_| Value::NotRecorded(reason("The total is too large to show")));
         for (v, keep) in pair.parts.iter_mut().zip(&shown) {
             if !keep {
                 *v = Value::Zero;
             }
         }
-        if pair.parts.iter().zip(&shown).all(|(_, keep)| !keep) {
-            pair.amount = Value::Zero;
-            continue;
-        }
-        pair.amount = Value::sum(pair.parts.iter()).unwrap_or_else(|_| pair.amount.clone());
     }
     flows.pairs.retain(|p| !matches!(p.amount, Value::Zero) || p.parts.is_empty());
 }
