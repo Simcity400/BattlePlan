@@ -40,7 +40,7 @@ content-reader-weather = { workspace = true, optional = true }
 content-witness = { workspace = true, optional = true }
 dashboard-effects = { workspace = true, optional = true }
 egui-wgpu = { workspace = true, optional = true }
-egui-winit = { version = "0.36.2", default-features = false, optional = true }
+egui-winit = { version = "0.37.0", default-features = false, optional = true }
 map-snow = { workspace = true, optional = true }
 recorder-derive = { workspace = true, optional = true }
 replay-journal = { workspace = true, optional = true }

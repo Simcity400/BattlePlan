@@ -33,7 +33,7 @@ engine-heap.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
 game-base.workspace = true
-egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "clipboard"] }
+egui-winit = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard"] }
 platform.workspace = true
 pollster.workspace = true
 scene-style.workspace = true
@@ -81,8 +81,8 @@ content-reader-states = { workspace = true, features = ["test-support"] }
 content-reader-wargoals = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
-egui-wgpu = { version = "0.36.2", default-features = false, features = ["capture", "default", "fragile-send-sync-non-atomic-wasm", "macos-window-resize-jitter-fix", "winit"] }
-egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
+egui-wgpu = { version = "0.37.0", default-features = false, features = ["capture", "default", "fragile-send-sync-non-atomic-wasm", "macos-window-resize-jitter-fix", "winit"] }
+egui-winit = { version = "0.37.0", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
@@ -121,7 +121,7 @@ content-reader-wargoals = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 egui-wgpu = { version = "0.36.2", default-features = false, features = ["capture", "default", "fragile-send-sync-non-atomic-wasm", "macos-window-resize-jitter-fix", "wayland", "winit", "x11"] }
-egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
+egui-winit = { version = "0.37.0", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
