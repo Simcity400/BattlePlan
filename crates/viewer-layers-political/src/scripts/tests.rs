@@ -451,6 +451,38 @@ fn scripts_readiness_expires_on_view_schema_and_seek_but_keeps_camera_changes() 
 }
 
 #[test]
+fn deferred_audio_refreshes_music_at_the_paused_hour() {
+    for available in [true, false] {
+        let mut fixture = Fixture::new("deferred music");
+        let ours = super::ours(&self::fixture(), &perspective::Choice::default()).unwrap();
+        let needs: Vec<_> = read_by(&fixture, ours).into_iter().map(Need::every).collect();
+        let mut scripts = fixture.scripts(&needs).for_first_picture(OrdersPolicy::MayLag);
+        let slot = Arc::new(std::sync::OnceLock::new());
+        scripts.content.audio = None;
+        scripts.content.deferred_audio = Some(Arc::clone(&slot));
+        let mut view = View::default();
+        view.graphics.counters = false;
+        scripts.shown = (false, true);
+        scripts.ensure_open();
+        scripts.ask_rows();
+        fixture.posted();
+        asked(&mut scripts, Settling::Whole).unwrap();
+        assert!(scripts.music_at().is_none());
+        assert!(scripts.made_at(fixture.hour));
+
+        scripts.first_picture_shown(&view);
+        assert!(slot.set(available.then(|| Arc::clone(&fixture.audio))).is_ok());
+        assert!(scripts.inputs_changed());
+        let mut inputs = viewer_layer_core::layers::Inputs::new(fixture.views.entry().unwrap().kinds(), super::NAME);
+        scripts.inputs(&view, &mut inputs).unwrap();
+        assert!(!scripts.inputs_changed());
+        asked(&mut scripts, Settling::Whole).unwrap();
+        assert!(scripts.made_at(fixture.hour));
+        assert_eq!(scripts.music_at().map(|(at, _)| at), available.then_some(fixture.hour));
+    }
+}
+
+#[test]
 fn a_hidden_scripts_layer_and_an_empty_music_library_finish_an_exact_picture() {
     let mut fixture = Fixture::new("empty scripts");
     fixture.audio = music_with(&[]);

@@ -653,7 +653,15 @@ impl Layer for Sounds {
         Some(0)
     }
 
+    fn inputs_changed(&self) -> bool {
+        self.deferred_audio.as_ref().is_some_and(|slot| slot.get().is_some())
+    }
+
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
+        if self.inputs_changed() {
+            self.audio = self.audio_content().cloned();
+            self.deferred_audio = None;
+        }
         self.whole = true;
         let audible = view.sound && [view.audio.master, view.audio.ambient, view.audio.combat].iter().all(|volume| *volume > 0.0);
         if !self.drawn() || !audible {

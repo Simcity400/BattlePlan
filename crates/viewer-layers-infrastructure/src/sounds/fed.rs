@@ -205,6 +205,10 @@ impl Layer for SoundsFed {
         self.spec.placed(view)
     }
 
+    fn inputs_changed(&self) -> bool {
+        self.spec.inputs_changed()
+    }
+
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
         self.declared = true;
         self.spec.inputs(view, inputs)

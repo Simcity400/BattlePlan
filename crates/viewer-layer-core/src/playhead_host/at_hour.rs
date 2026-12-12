@@ -1457,7 +1457,11 @@ impl Composer {
 
     pub fn compose(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>) -> Result<(), Unread> {
         self.views.settled();
-        self.redeclare();
+        if self.layers.iter().any(|layer| layer.inputs_changed()) {
+            self.declare();
+        } else {
+            self.redeclare();
+        }
         if self.pending.is_some() || self.hour.is_none() {
             self.tables.forget();
         }

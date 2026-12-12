@@ -239,6 +239,10 @@ pub trait Layer: Send {
 
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()>;
 
+    fn inputs_changed(&self) -> bool {
+        false
+    }
+
     fn views(&mut self, _store: &crate::playhead_host::views::Store) -> io::Result<()> {
         Ok(())
     }

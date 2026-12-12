@@ -71,6 +71,7 @@ impl Ready {
 
     fn answers(&self, hour: Hour, ask: &Ask, side: &MapSide) -> bool {
         whole_picture_drawn(true, Some(self.hour), hour..=hour)
+            && !side.inputs_changed()
             && self.view == ask.view
             && self.combat == ask.combat.as_ref().map(viewer_combat::Asking::key)
             && (!side.orders_policy().may_lag()

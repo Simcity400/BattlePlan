@@ -891,14 +891,24 @@ impl Layer for Scripts {
         Some(0)
     }
 
+    fn inputs_changed(&self) -> bool {
+        self.content.deferred_audio.as_ref().is_some_and(|slot| slot.get().is_some())
+    }
+
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
         let shown = Self::shown_in(view);
         let campaign = self.campaign();
-        if (shown != (false, false) && view.perspective != self.choice) || (campaign && shown != self.shown) {
+        let audio_arrived = self.inputs_changed();
+        if audio_arrived {
+            self.content.audio = self.content.audio_content().cloned();
+            self.content.deferred_audio = None;
+        }
+        let music_arrived = audio_arrived && shown.1 && self.content.audio.as_ref().is_some_and(|audio| !audio.music.songs.is_empty());
+        if music_arrived || (shown != (false, false) && view.perspective != self.choice) || (campaign && shown != self.shown) {
             self.choice = view.perspective.clone();
             self.show(None);
             self.epoch += 1;
-            if campaign {
+            if campaign || music_arrived {
                 self.asked_at = None;
             }
             if let Some(open) = &mut self.open {

@@ -250,6 +250,8 @@ pub struct ScenePrebuild {
     pub workers: viewer_runtime::parallel::Workers,
 }
 
+type DeferredAudio = viewer_runtime::deferred::Deferred<Option<Arc<viewer_audio::Source>>>;
+
 pub struct Content {
     loading: content_reader_layers::content::Loading,
     first_frame_reported: std::sync::atomic::AtomicBool,
@@ -279,7 +281,7 @@ pub struct Content {
     pub cursors: crate::cursors::Cursors,
     pub warnings: Vec<String>,
     pub uncovered_reads: content_reader_layers::content::UncoveredReads,
-    audio: viewer_runtime::deferred::Deferred<Option<Arc<viewer_audio::Source>>>,
+    audio: DeferredAudio,
     audio_content: Arc<std::sync::OnceLock<Option<Arc<viewer_audio::Content>>>>,
     pub source_path: PathBuf,
     pub border_assets: Arc<BorderAssets>,
@@ -1630,6 +1632,20 @@ pub fn select_movement(
     Ok(())
 }
 
+fn begin_post_load(
+    first_frame_reported: &std::sync::atomic::AtomicBool,
+    audio: &DeferredAudio,
+    queue_audio: impl FnOnce(DeferredAudio),
+) -> bool {
+    if first_frame_reported.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return false;
+    }
+    if !audio.is_ready() {
+        queue_audio(audio.clone());
+    }
+    true
+}
+
 impl Content {
     pub fn take_prebuilt_scene(
         &self,
@@ -1670,18 +1686,13 @@ impl Content {
 
     pub fn finish_loading(&self) -> bool {
         self.release_loading();
-        if !self.audio.is_ready() {
-            let audio = self.audio.clone();
+        if !begin_post_load(&self.first_frame_reported, &self.audio, |audio| {
             let _ = std::thread::Builder::new()
                 .name("map audio".into())
                 .spawn(move || {
                     let _ = audio.get();
                 });
-        }
-        if self
-            .first_frame_reported
-            .swap(true, std::sync::atomic::Ordering::AcqRel)
-        {
+        }) {
             return false;
         }
         crate::perf_log::first_complete();
@@ -6061,6 +6072,19 @@ fn load_rivers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deferred_audio_queues_one_worker_while_the_first_load_is_pending() {
+        let reported = std::sync::atomic::AtomicBool::new(false);
+        let audio = viewer_runtime::deferred::Deferred::lazy(|| None);
+        let mut queued = Vec::new();
+        for frame in 0..3 {
+            assert_eq!(begin_post_load(&reported, &audio, |job| queued.push(job)), frame == 0);
+        }
+        assert_eq!(queued.len(), 1);
+        assert!(queued[0].get().is_none());
+        assert!(!begin_post_load(&reported, &audio, |_| panic!("completed audio was queued again")));
+    }
 
     #[test]
     fn overlay_air_reuses_camera_independent_products_for_the_exact_selection() {

@@ -1567,6 +1567,14 @@ impl<P: PlaybackProducts> MapSide<P> {
         } {
             return Ok(());
         }
+        self.declare_view(view)
+    }
+
+    pub fn inputs_changed(&self) -> bool {
+        self.layers.iter().any(|layer| layer.inputs_changed())
+    }
+
+    fn declare_view(&mut self, view: View) -> io::Result<()> {
         let _lap = replay_frame::cpu::scope("side.declare", Some("other"));
         let Declaring { union: declared, reads, upstream, each } = declare(self.feed.kinds(), &mut self.layers, &view);
         if view.map_mode != self.view.map_mode {
@@ -1761,6 +1769,9 @@ impl<P: PlaybackProducts> MapSide<P> {
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => return Err(io::Error::other("The playhead host's worker stopped")),
             }
+        }
+        if !self.composing() && self.inputs_changed() {
+            self.declare_view(self.view.clone())?;
         }
         if !self.composing && self.demand != self.views.demand() {
             self.remirror()?;
@@ -3215,7 +3226,8 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn answers_beside_seek(&self) -> bool {
-        self.views.demand() != self.demand
+        self.inputs_changed()
+            || self.views.demand() != self.demand
             || viewer_runtime::landed::count() != self.landed
             || (self.failure.is_none() && self.clock.error().is_some())
             || self.overlay.as_deref().is_some_and(Overlaying::needs_reask)

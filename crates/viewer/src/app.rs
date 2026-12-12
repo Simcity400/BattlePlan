@@ -1216,7 +1216,7 @@ impl Viewer {
         gpu: Option<(wgpu::Device, wgpu::Queue)>,
     ) -> Self {
         #[cfg(test)]
-        viewer_chrome::install();
+        crate::install_test_painters();
         if let Some((device, _)) = &gpu {
             crate::perf_log::gpu_timer(viewer_gpu::gpu_frame_time::support(device));
         }
