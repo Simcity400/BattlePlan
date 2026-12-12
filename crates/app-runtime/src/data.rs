@@ -168,11 +168,9 @@ pub trait Reads {
     }
 }
 
-fn holders() -> Instance {
-    dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults())
+fn names_for(descriptor: &Descriptor) -> &'static Descriptor {
+    if descriptor.name == dataset::factions::STRENGTH { &dataset::factions::FACTION_NAMES } else { &dataset::holders::HOLDERS }
 }
-
-static HOLDERS_READ: std::sync::LazyLock<views::Read> = std::sync::LazyLock::new(|| views::Read { dataset: &dataset::holders::HOLDERS, params: &[] });
 
 fn request(hour: i32, generation: u64, window: Option<Scope>) -> Request {
     Request { source: 0, hour, generation, serial: 0, window }
@@ -210,14 +208,15 @@ pub fn table_at(store: &mut dyn Reads, instance: &Instance, hour: i32) -> Result
     if instance.descriptor.shape != Shape::Series && !named_by_holders(instance.descriptor, &state) {
         return Ok(Table::Read(TableReading { shows, quality, state }));
     }
-    let side = match store.ask(&holders(), &request(hour, 0, None)) {
+    let names = names_for(instance.descriptor);
+    let side = match store.ask(&names.instance(names.defaults()), &request(hour, 0, None)) {
         Found::Reading { content: Content::Table(held), .. } => Side::Read(held),
-        Found::Nothing => Side::Without(Arc::from("world.holders was not recorded at this hour, so who held each slot is not known.")),
+        Found::Nothing => Side::Without(Arc::from(format!("{} was not recorded at this hour.", names.name))),
         Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) | Found::NotUpToDate(why) => Side::Without(Arc::from(why)),
         Found::Gap(gap) => Side::Without(gap.reason),
-        Found::Outside | Found::Reading { .. } => Side::Without(Arc::from("world.holders gave no table at this hour.")),
+        Found::Outside | Found::Reading { .. } => Side::Without(Arc::from(format!("{} gave no table at this hour.", names.name))),
     };
-    let named = views::series::label_every_row(&state, &Beside::new(std::slice::from_ref(&*HOLDERS_READ), std::slice::from_ref(&side)));
+    let named = views::series::label_every_row(&state, &Beside::new(&[views::Read { dataset: names, params: &[] }], &[side]));
     store.shown(instance, &named)?;
     Ok(Table::Read(TableReading { shows, quality, state: named }))
 }
@@ -324,7 +323,7 @@ pub struct Ask {
 pub struct Header {
     pub recording: String,
     pub branch: u64,
-    pub refreshed: bool,
+    pub warnings: Vec<Warning>,
 }
 
 pub fn refresh_warning(replaced_in_place: bool) -> Option<Warning> {
@@ -337,9 +336,10 @@ impl Header {
         if command.starts_with("dev ") {
             prefix.push_str(",\"unstable\":true");
         }
-        if let Some(warning) = refresh_warning(self.refreshed) {
+        if !self.warnings.is_empty() {
+            let warnings = self.warnings.iter().map(|warning| json!({ "code": warning.code, "message": warning.message })).collect::<Vec<_>>();
             prefix.push_str(",\"warnings\":");
-            prefix.push_str(&json!([{ "code": warning.code, "message": warning.message }]).to_string());
+            prefix.push_str(&Value::Array(warnings).to_string());
         }
         prefix.push_str(",\"result\":");
         prefix

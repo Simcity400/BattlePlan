@@ -499,7 +499,7 @@ impl Dashboard {
     pub(crate) fn country_name(&self, role: Role, placement: &Placement, tag: &str) -> Option<String> {
         let source = &self.inputs.as_ref()?.sources.get(&role)?.source;
         let hour = crate::groups::shown_hour(placement.time, source.hour, source.extent);
-        source.countries.as_ref()?.by_tag(tag, hour)?.display_name().map(str::to_owned)
+        source.countries.as_ref()?.by_tag(tag, hour).map(|country| country.title())
     }
 
     pub fn sources(&self) -> Vec<(SourceId, Instance)> {

@@ -141,8 +141,7 @@ pub enum CountryScope<'a> {
 
 impl CountryScope<'_> {
     pub fn holds(&self, tag: &str) -> bool {
-        let base = |tag: &'_ str| tag.split_once('#').map_or(tag, |(tag, _)| tag).len();
-        let same = |one: &str| one[..base(one)] == tag[..base(tag)];
+        let same = |one: &str| one == tag || tag.split_once('#').is_some_and(|(base, _)| one == base);
         match self {
             CountryScope::One(one) => same(one),
             CountryScope::Every => true,

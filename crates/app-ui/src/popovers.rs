@@ -1454,7 +1454,7 @@ fn always_show(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, place
     let ctx = m.ctx();
     let expanded_key = Id::new(("follow expanded", placement.id.0));
     let mut expanded = ctx.data(|data| data.get_temp::<bool>(expanded_key)).unwrap_or(false);
-    let name = |tag: &str| chooser.list.iter().find(|country| country.tag == tag).and_then(crate::header::Country::display_name).unwrap_or(tag).to_owned();
+    let name = |tag: &str| chooser.list.iter().find(|country| country.tag == tag).map_or_else(|| tag.to_owned(), crate::header::Country::title);
     let followed_name = chooser.shown.map(name);
     let resolved = catalogue.resolved(placement);
     let inherited = inherit(catalogue, placement, follow);

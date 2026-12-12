@@ -438,7 +438,7 @@ fn country_at(countries: Option<&crate::header::Countries>, tag: &str, hour: i32
     let Some(entry) = countries.and_then(|countries| countries.by_tag(tag, hour)) else {
         return (tag.to_owned(), None, countries.is_none());
     };
-    let name = entry.display_name().unwrap_or(tag).to_owned();
+    let name = entry.title();
     let art = entry.art.map(|handle| widget_core::Art { handle, short: Arc::from(tag) });
     (name, art, true)
 }
@@ -1673,6 +1673,10 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
     let job_run = Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker, control, work: Work { job: 1, generation: 1 } };
     let mut finished = run(&job_run, watch).map_err(|stopped| stopped.why())?;
     finished.warnings.extend(unshown);
+    finished.warnings.extend(recording.notices.into_iter().filter_map(|notice| match notice {
+        app_state::session::Notice::Damaged { detail, .. } => Some(detail),
+        _ => None,
+    }));
     Ok(finished)
 }
 
@@ -1728,6 +1732,7 @@ mod layout_tests {
             Tenure { slot: 2, tag: Arc::from("ITA"), first: 0, last: 99 },
             Tenure { slot: 7, tag: Arc::from("ZZA"), first: 0, last: 39 },
             Tenure { slot: 7, tag: Arc::from("ZZB"), first: 40, last: 69 },
+            Tenure { slot: 3, tag: Arc::from("ZZB"), first: 55, last: 56 },
             Tenure { slot: 9, tag: Arc::from("ZZB"), first: 70, last: 99 },
         ]);
         let run = RunSpans {
@@ -1764,6 +1769,8 @@ mod layout_tests {
         identities.push("ZZB", 40, renamed.clone());
         renamed.name = widget_core::TextValue::Known(widget_core::Text::new("New Bexmark").unwrap());
         identities.push("ZZB", 52, renamed.clone());
+        identities.vacant("ZZB", 60);
+        identities.push("ZZB", 64, renamed.clone());
         renamed.name = widget_core::TextValue::Known(widget_core::Text::new("A different country").unwrap());
         identities.push("ZZB", 70, renamed);
         let countries = Arc::new(crate::header::Countries::of_tenures(&tenures, Arc::new(identities)).unwrap());
@@ -1839,6 +1846,12 @@ mod layout_tests {
         assert_eq!(player.content.presentations[&PlacementId(5)].country.as_ref().unwrap().label, "Bexmark");
         assert!(player.update(&catalogue, &frame(52, false)));
         assert_eq!(player.content.presentations[&PlacementId(5)].country.as_ref().unwrap().label, "New Bexmark");
+        assert!(player.update(&catalogue, &frame(55, false)));
+        assert_eq!(player.content.effective_options[&PlacementId(5)]["country"], country("ZZB#7"));
+        assert!(player.update(&catalogue, &frame(60, false)));
+        assert_eq!(player.content.effective_options[&PlacementId(5)]["country"], OptionValue::Country(None));
+        assert!(player.update(&catalogue, &frame(64, false)));
+        assert_eq!(player.content.effective_options[&PlacementId(5)]["country"], country("ZZB"));
         assert!(player.update(&catalogue, &frame(70, false)));
         assert_eq!(player.content.effective_options[&PlacementId(5)]["country"], OptionValue::Country(None));
     }

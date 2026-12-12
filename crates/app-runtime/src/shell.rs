@@ -8952,7 +8952,7 @@ type CountriesRead = BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>
 fn chosen_country(followed: app_state::country::Followed<'_>, list: &[crate::header::Country]) -> Option<crate::header::Country> {
     let (tag, slot) = followed.selection()?;
     if matches!(followed, app_state::country::Followed::Country { .. })
-        && let Some(holder) = list.iter().find(|country| country.slot == slot && country.tag == tag)
+        && let Some(holder) = list.iter().find(|country| country.slot == slot && country.tag.split('#').next() == Some(tag))
     {
         return Some(holder.clone());
     }

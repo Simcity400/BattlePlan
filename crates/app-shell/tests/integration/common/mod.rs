@@ -18,7 +18,7 @@ pub fn battleplan() -> String {
 }
 
 pub fn player_campaign(path: &Path, campaign: &[u8], date: &str, country: u32) -> i32 {
-    use replay_data::rows::{LocalPlayerRow, TableId, TableRows};
+    use replay_data::rows::{LocalPlayerRow, Recorded, ReservedCountryNamingRow, TableId, TableRows};
     use replay_frame::frame::TableView;
 
     let first = dataset::definitions::game_start_hour(date).unwrap();
@@ -32,10 +32,18 @@ pub fn player_campaign(path: &Path, campaign: &[u8], date: &str, country: u32) -
     ];
     dashboard_base::test_fixtures::fixture_loads_with_files(path, campaign, &[(first..first + 5, 0)], &files, &|hour, frame| {
         frame.tables[TableId::LocalPlayer.index()] = TableView::Complete(TableRows::LocalPlayer(vec![LocalPlayerRow { country, observer_country: 0 }])).into();
+        if country == 801 {
+            let boundary = ReservedCountryNamingRow { dynamic_tag_boundary: Recorded::Value(Some(8)), ..Default::default() };
+            frame.tables[TableId::ReservedCountryNaming.index()] = TableView::Complete(TableRows::ReservedCountryNaming(vec![boundary])).into();
+            let TableView::Complete(TableRows::CountryAppearance(rows)) = &*frame.tables[TableId::CountryAppearance.index()] else { unreachable!() };
+            let mut rows = rows.clone();
+            rows.iter_mut().find(|row| row.country == 801).unwrap().original_tag_reference = Recorded::Value(Some(if hour == first + 4 { 0 } else { 1 }));
+            frame.tables[TableId::CountryAppearance.index()] = TableView::Complete(TableRows::CountryAppearance(rows)).into();
+        }
         if country == 801 && hour >= first + 2 {
             let TableView::Complete(TableRows::Countries(rows)) = &*frame.tables[TableId::Countries.index()] else { unreachable!() };
             let mut rows = rows.clone();
-            rows.iter_mut().find(|row| row.id == 701).unwrap().tag = b"ZZC".to_vec();
+            rows.iter_mut().find(|row| row.id == 701).unwrap().tag = if hour == first + 3 { b"ZZB" } else { b"ZZC" }.to_vec();
             frame.tables[TableId::Countries.index()] = TableView::Complete(TableRows::Countries(rows)).into();
         }
     });

@@ -208,7 +208,8 @@ pub fn state(descriptor: &Descriptor, held: &BTreeMap<u64, Held>) -> Arc<State> 
     if let Some(Held::Dark(dark)) = held.get(&RECORDED) {
         return Arc::new(State::with_missing(Table::new(columns), said(dark.reason())));
     }
-    let composite = descriptor.columns.len() > 1 || held.iter().any(|(&k, h)| k != RECORDED && *h != Held::Absent && k > u64::from(u32::MAX));
+    let factions = descriptor.name == dataset::factions::STRENGTH;
+    let composite = !factions && (descriptor.columns.len() > 1 || held.iter().any(|(&k, h)| k != RECORDED && *h != Held::Absent && k > u64::from(u32::MAX)));
     let mut table = Table::new(columns);
     let unnamed = TextValue::NotRecorded(reason(UNNAMED));
     for (&k, h) in held {
@@ -221,7 +222,8 @@ pub fn state(descriptor: &Descriptor, held: &BTreeMap<u64, Held>) -> Arc<State> 
             (slot, Cell::Int(i64::from(part)), scale, format!("#{slot}:{part}"))
         } else {
             let scale = descriptor.columns.first().map_or(Scale::ONE, |c| c.scale);
-            (k, Cell::Empty, scale, format!("#{k}"))
+            let row_key = if factions { dataset::factions::key(k) } else { format!("#{k}") };
+            (k, Cell::Empty, scale, row_key)
         };
         let value = match h {
             Held::Value(v) => scale.fixed(*v).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known),
@@ -239,7 +241,7 @@ pub fn state(descriptor: &Descriptor, held: &BTreeMap<u64, Held>) -> Arc<State> 
             Cell::Empty,
             Cell::Empty,
             Cell::Value(value),
-            Cell::Int(i64::try_from(slot).unwrap_or(i64::MAX)),
+            if factions { Cell::Empty } else { Cell::Int(i64::try_from(slot).unwrap_or(i64::MAX)) },
             part_cell,
             Cell::Int(k as i64),
         ];
@@ -261,6 +263,19 @@ fn labelled(state: &Arc<State>, beside: &Beside<'_>, every: bool) -> Arc<State> 
         return Arc::clone(state);
     }
     let t = &state.table;
+    if beside.reads().first().is_some_and(|read| read.dataset.name == dataset::factions::FACTION_NAMES.name) {
+        let (Some(key), Some(name)) = (t.column(KEY), t.column(dataset::NAME.key)) else { return Arc::clone(state) };
+        let labels = Labels::from(beside, &dataset::factions::FACTION_NAMES);
+        let mut named = state.as_ref().clone();
+        for (at, row) in t.rows().iter().enumerate() {
+            let Some(id) = row.cells[key].int().map(|k| k as u64) else { continue };
+            named.table.set(at, name, Cell::Text(labels.who(id).0));
+            if every {
+                named.table.set(at, key, Cell::Value(Value::known(Fixed::integer(i128::from(id)))));
+            }
+        }
+        return Arc::new(named);
+    }
     let Some(slot_col) = t.column(SLOT) else { return Arc::clone(state) };
     let (name_col, paint_col, art_col, part_col) = (t.column(dataset::NAME.key), t.column(dataset::PAINT.key), t.column(dataset::ART.key), t.column(PART));
     let labels = match beside.reads().first() {
@@ -298,7 +313,7 @@ fn labelled(state: &Arc<State>, beside: &Beside<'_>, every: bool) -> Arc<State> 
             }
             continue;
         }
-        if labels.shared(slot) {
+        if !every && labels.shared(slot) {
             shared.entry(part_col.and_then(|c| row.cells[c].int())).or_default().push(row);
             continue;
         }
@@ -350,7 +365,7 @@ fn labelled(state: &Arc<State>, beside: &Beside<'_>, every: bool) -> Arc<State> 
         };
         let _ = table.push(key, cells);
     }
-    Arc::new(State::new(table))
+    Arc::new(State { table, missing: None, population: state.population.clone() })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -110,8 +110,7 @@ fn execute_here(request: &Request, ctx: &mut Ctx<'_>, snapshot: SessionSnapshot)
     let result = match command.name {
         "schema" => schema(request),
         "library list" => library_list(request),
-        "recording info" => recording_info(request),
-        "recording branches" => recording_branches(request),
+        "recording info" | "recording branches" => return recording_details(request).unwrap_or_else(Reply::failed),
         "data datasets" => Ok(data::datasets(request.str("match"), request.str("kind"))),
         "data describe" => data::describe(request.str("dataset").unwrap_or_default()),
         "data read" | "data export" => return data_run(request, ctx, app_agent::channel::LONGEST_FRAME, snapshot.data),
@@ -215,19 +214,30 @@ fn recording_of(request: &Request) -> Result<PathBuf, Failure> {
     data::recording_path(request.path("recording").ok_or_else(|| Failure::usage("args.missing", "A recording is needed."))?)
 }
 
-fn recording_info(request: &Request) -> Result<Value, Failure> {
+fn recording_details(request: &Request) -> Result<Reply, Failure> {
     use replay::campaign::recorded::{Recorded, Threads};
     let path = recording_of(request)?;
     let recorded = Recorded::open_path_immediate(&path, Threads::Global).map_err(|error| data::open_failure(&path, &error.to_string()))?;
+    let result = if request.command.name == "recording info" {
+        recording_info(request, &path, &recorded)
+    } else {
+        recording_branches(request, &path, &recorded)
+    };
+    let mut reply = result.map_or_else(Reply::failed, Reply::ok);
+    reply.warnings.extend(data::reader::damage_warning(&recorded));
+    Ok(reply)
+}
+
+fn recording_info(request: &Request, path: &Path, recorded: &replay::campaign::recorded::Recorded) -> Result<Value, Failure> {
     let reader = recorded.reader();
     let choices = data::reader::chosen(&reader.branches().runs, &BTreeMap::new()).unwrap_or_default();
-    let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(&path, &why))?;
+    let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(path, &why))?;
     let main = data::reader::main_of(&reader.branches().runs, &lines);
     let span = lines.iter().find(|(id, _)| Some(*id) == main).and_then(|(_, line)| Some((line.stretches.first()?.first, line.stretches.last()?.last)));
     let identity = &recorded.identity;
     let mut out = json!({
         "path": path,
-        "bytes": std::fs::metadata(&path).map_or(0, |meta| meta.len()),
+        "bytes": std::fs::metadata(path).map_or(0, |meta| meta.len()),
         "format": recorded.format.version(),
         "revision": recorded.revision().number,
         "campaign": { "id": String::from_utf8_lossy(&recorded.campaign_id) },
@@ -266,14 +276,11 @@ fn analytics(views: &replay::campaign::recorded::Views) -> Value {
 
 const LOAD_GAP: &str = "The game wasn't recorded between these hours (a load, a new session or a jump in time).";
 
-fn recording_branches(request: &Request) -> Result<Value, Failure> {
-    use replay::campaign::recorded::{Recorded, Threads};
-    let path = recording_of(request)?;
-    let recorded = Recorded::open_path_immediate(&path, Threads::Global).map_err(|error| data::open_failure(&path, &error.to_string()))?;
+fn recording_branches(request: &Request, path: &Path, recorded: &replay::campaign::recorded::Recorded) -> Result<Value, Failure> {
     let reader = recorded.reader();
     let runs = &reader.branches().runs;
     let choices = data::reader::chosen(runs, &joins(request)?).map_err(|why| Failure::usage("join.invalid", why).hint("Use the child and parent run ids listed under joins."))?;
-    let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(&path, &why))?;
+    let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(path, &why))?;
     let main = data::reader::main_of(runs, &lines);
     let span_of = |run: recording::RunId| runs.iter().find(|held| held.id == run).map(|held| json!({ "first": data::time(held.first), "last": data::time(held.last) }));
     let mut reasons = app_agent::envelope::Reasons::default();
@@ -348,7 +355,7 @@ fn refresh_guard(request: &Request, session: Option<&crate::publish::Protection>
     })
 }
 
-fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publish::Protection>, replaced: &Arc<AtomicBool>) -> Result<PreparedData, Failure> {
+fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publish::Protection>, warnings: &mut Vec<Warning>) -> Result<PreparedData, Failure> {
     let path = recording_of(request)?;
     let params = request.pairs("param");
     let instance = data::instance(request.str("dataset").unwrap_or_default(), &params)?;
@@ -372,20 +379,22 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
         readers.held.iter().position(|(held, _)| *held == key).map(|at| readers.held.remove(at).1)
     };
     let mut opened = match held.filter(|opened| {
-        !opened.needs_refresh(&instance) && replay::campaign::file::newest(path).is_ok_and(|current| current.saved == Some(opened.revision))
+        !opened.needs_refresh(&instance) && replay::campaign::file::newest(path).is_ok_and(|current| current.saved == Some(opened.revision) && current.damaged_roots == 0)
     }) {
         Some(opened) => opened,
         None => {
+            let replaced = Arc::default();
             let control = replay::campaign::recorded::OpenControl {
                 cancel: Some(Arc::clone(ctx.cancel)),
                 can_write_in: Some(refresh_guard(request, session)),
-                replaced_in_place: Some(Arc::clone(replaced)),
+                replaced_in_place: Some(Arc::clone(&replaced)),
                 ..Default::default()
             };
-            data::reader::open_for(path, branch, &key.joins, key.show_hidden, Some((&instance, [from, to])), &control, &|| {
+            let opened = data::reader::open_for(path, branch, &key.joins, key.show_hidden, Some((&instance, [from, to])), &control, &|| {
                 (ctx.progress)(json!({ "what": "waiting", "reason": app_details::native::ANALYTICS_UPDATING }));
-            })
-            .map_err(|why| {
+            });
+            warnings.extend(data::refresh_warning(replaced.load(Ordering::Acquire)));
+            opened.map_err(|why| {
                 if ctx.cancel.load(Ordering::Acquire) {
                     cancelled()
                 } else if why.contains(data::reader::NO_SUCH_BRANCH) {
@@ -398,33 +407,31 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
             })?
         }
     };
+    warnings.extend(opened.damage.clone());
     if let Some(outside) = [from, to].into_iter().find(|hour| !(opened.span.first()..=opened.span.last()).contains(hour)).map(|hour| data::outside(hour, opened.branch, opened.span)) {
         return_reader(key, opened);
         return Err(outside);
     }
     let every = request.int("every").map(|hours| u32::try_from(hours.max(1)).unwrap_or(u32::MAX));
     let ask = data::Ask { from, to, every, columns: request.list("columns"), keys: request.list("keys"), sort: request.str("sort").map(str::to_owned), desc: request.flag("desc") };
-    let head = data::Header { recording: path.display().to_string(), branch: opened.branch, refreshed: replaced.load(Ordering::Acquire) };
+    let head = data::Header { recording: path.display().to_string(), branch: opened.branch, warnings: warnings.clone() };
     opened.reading.cancel = Some(Arc::clone(ctx.cancel));
     Ok(PreparedData { instance, ask, page, head, key, opened, out })
 }
 
 fn return_reader(key: ReaderKey, mut opened: data::reader::Opened) {
+    if opened.damage.is_some() {
+        return;
+    }
     opened.reading.cancel = None;
     let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
     readers.held.insert(0, (key, opened));
     readers.held.truncate(KEPT_READERS);
 }
 
-fn reply_with_refresh(result: Result<Reply, Failure>, replaced: &AtomicBool) -> Reply {
-    let mut reply = result.unwrap_or_else(Reply::failed);
-    reply.warnings.extend(data::refresh_warning(replaced.load(Ordering::Acquire)));
-    reply
-}
-
 fn data_run(request: &Request, ctx: &Ctx<'_>, reply_bytes: usize, protection: Option<crate::publish::Protection>) -> Reply {
-    let replaced = Arc::default();
-    let result = prepare_data(request, ctx, protection.as_ref(), &replaced).and_then(|mut prepared| {
+    let mut warnings = Vec::new();
+    let result = prepare_data(request, ctx, protection.as_ref(), &mut warnings).and_then(|mut prepared| {
         let result = match prepared.out.take() {
             Some(out) => export_data(request, ctx, &mut prepared, out, protection),
             None => read_data(request, ctx, &mut prepared, reply_bytes),
@@ -432,7 +439,9 @@ fn data_run(request: &Request, ctx: &Ctx<'_>, reply_bytes: usize, protection: Op
         return_reader(prepared.key, prepared.opened);
         result.map_err(|failure| if ctx.cancel.load(Ordering::Acquire) { cancelled() } else { failure })
     });
-    reply_with_refresh(result, &replaced)
+    let mut reply = result.unwrap_or_else(Reply::failed);
+    reply.warnings.extend(warnings);
+    reply
 }
 
 impl PreparedData {
@@ -486,7 +495,7 @@ fn read_data(request: &Request, ctx: &Ctx<'_>, prepared: &mut PreparedData, repl
     if let Some(session) = request.session() {
         let mut blank = Reply::ok(if csv { json!({ "format": "csv", "csv": "" }) } else { json!("") });
         blank.session = Some(session.to_owned());
-        blank.warnings.extend(data::refresh_warning(prepared.head.refreshed));
+        blank.warnings.clone_from(&prepared.head.warnings);
         let overhead = serde_json::to_vec(&blank.into_envelope(request.command.name)).map_err(|e| Failure::internal(e.to_string()))?.len() - 2;
         let mut frame = app_agent::channel::Frame::new(reply_bytes.saturating_sub(overhead));
         let result = if csv {
@@ -563,14 +572,16 @@ fn stream_cli_data_read(request: &Request, ctx: &Ctx<'_>) -> Option<u8> {
         return None;
     }
     let is_csv = request.str("format") == Some("csv");
-    let replaced = Arc::default();
+    let mut warnings = Vec::new();
+    let prepared = prepare_data(request, ctx, None, &mut warnings);
     let failed = |failure| {
-        let reply = reply_with_refresh(Err(failure), &replaced);
+        let mut reply = Reply::failed(failure);
+        reply.warnings = warnings;
         let exit = reply.exit();
         print_reply(reply, request.command.name, request.pretty);
         exit
     };
-    let mut prepared = match prepare_data(request, ctx, None, &replaced) {
+    let mut prepared = match prepared {
         Ok(prepared) => prepared,
         Err(failure) => return Some(failed(failure)),
     };
@@ -805,7 +816,9 @@ fn export_command(request: &Request, ctx: &Ctx<'_>, mut profile: Option<crate::e
         reply.warnings.extend(finished.warnings.into_iter().map(|warning| Warning::new("export.warning", warning)));
         Ok(reply)
     };
-    reply_with_refresh(run(), &replaced)
+    let mut reply = run().unwrap_or_else(Reply::failed);
+    reply.warnings.extend(data::refresh_warning(replaced.load(Ordering::Acquire)));
+    reply
 }
 
 fn window_endpoint(data: Option<&Path>) -> Result<String, Failure> {
@@ -1578,7 +1591,7 @@ mod tests {
         let ctx = Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None };
         for req in [cli, mcp] {
             let asked = Request::from_wire(&req.wire()).unwrap();
-            assert!(prepare_data(&asked, &ctx, None, &Arc::default()).unwrap().key.show_hidden, "{}", req.command.name);
+            assert!(prepare_data(&asked, &ctx, None, &mut Vec::new()).unwrap().key.show_hidden, "{}", req.command.name);
         }
     }
 
@@ -1591,7 +1604,7 @@ mod tests {
         let ctx = Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None };
         for every in ["4294967295", "4294967296", "9223372036854775807"] {
             let req = request(&["data", "read", path.to_str().unwrap(), "world.factories", "--from", "1", "--to", "7", "--every", every]);
-            assert_eq!(prepare_data(&req, &ctx, None, &Arc::default()).unwrap().ask.hours(), [1, 7], "{every}");
+            assert_eq!(prepare_data(&req, &ctx, None, &mut Vec::new()).unwrap().ask.hours(), [1, 7], "{every}");
         }
     }
 
@@ -1605,14 +1618,39 @@ mod tests {
         let modified = path.metadata().unwrap().modified().unwrap();
         let read = |hour: &str| {
             let req = request(&["data", "read", path.to_str().unwrap(), "world.factories", "--hour", hour]);
-            execute(&req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None }).result
+            execute(&req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None })
         };
-        read("0").unwrap();
+        read("0").result.unwrap();
         dashboard_base::test_fixtures::fixture_recording(&replacement, b"warm", 8);
         std::fs::File::options().write(true).open(&replacement).unwrap().set_modified(modified).unwrap();
-        std::fs::rename(replacement, &path).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
         assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
-        read("7").expect("the longer recording now at this path has an eighth hour");
+        read("7").result.expect("the longer recording now at this path has an eighth hour");
+
+        std::fs::copy(&path, &replacement).unwrap();
+        let mut out = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let offset = out.metadata().unwrap().len();
+        let footer = recording_format::envelope::footer(offset, 4, &recording_format::envelope::root_digest(b"root"));
+        out.write_all(b"ruin").unwrap();
+        out.write_all(&footer).unwrap();
+        drop(out);
+        let name = path.to_str().unwrap();
+        for req in [
+            request(&["recording", "info", name]),
+            request(&["recording", "branches", name]),
+            request(&["data", "read", name, "world.factories", "--hour", "7"]),
+        ] {
+            let reply = execute(&req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
+            reply.result.unwrap();
+            assert!(reply.warnings.iter().any(|warning| warning.code == "recording.damaged"), "{}", req.command.name);
+        }
+        let outside = read("8");
+        assert_eq!(outside.result.unwrap_err().code, "hour.outside");
+        assert!(outside.warnings.iter().any(|warning| warning.code == "recording.damaged"));
+        std::fs::rename(replacement, &path).unwrap();
+        let healthy = read("7");
+        healthy.result.unwrap();
+        assert!(healthy.warnings.is_empty(), "replacing a damaged recording with its intact prefix clears the warning");
     }
 
     #[test]

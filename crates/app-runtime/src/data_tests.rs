@@ -110,8 +110,19 @@ fn assert_streams(store: &mut dyn super::Reads, instance: &dataset::Instance, as
     assert_eq!(csv, expected_csv);
 }
 
+fn assert_session_and_mcp_read(result: Json) {
+    use app_agent::{Reply, channel, mcp, registry};
+    let envelope = Reply::ok(result).into_envelope("data read");
+    let mut frame = Vec::new();
+    channel::write_frame(&mut frame, &envelope).unwrap();
+    let received = channel::read_frame(&mut frame.as_slice()).unwrap().unwrap();
+    let tool = mcp::result(registry::find("data read").unwrap(), &Reply::from_envelope(&received).unwrap());
+    let answer: Json = serde_json::from_str(tool["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(answer, envelope);
+}
+
 fn head() -> super::Header {
-    super::Header { recording: "invented.battleplan".to_owned(), branch: 1, refreshed: false }
+    super::Header { recording: "invented.battleplan".to_owned(), branch: 1, warnings: Vec::new() }
 }
 
 fn read(store: &mut dyn super::Reads, dataset: &str, ask: &super::Ask) -> Json {
@@ -146,8 +157,52 @@ fn a_series_reading_puts_each_part_under_its_own_measure_in_fixed_columns() {
 }
 
 #[test]
+fn faction_strength_keeps_recorded_ids_and_names_in_json_and_csv() {
+    use dataset::level::Held;
+    use widget_core::model::{Cell, Column, RowKey, Table};
+
+    let strength = super::instance("wars.faction-strength", &[]).unwrap();
+    let names = &dataset::factions::FACTION_NAMES;
+    let mut table = Table::new(names.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let text = |t: &str| Cell::Text(widget_core::TextValue::Known(widget_core::Text::new(t).unwrap()));
+    for (key, name) in [("faction#42", "Grey Accord"), ("faction#7000000001", "Ember Pact")] {
+        table.push(RowKey::new(key), vec![text(name), text(key), Cell::Empty]).unwrap();
+    }
+    let held = std::collections::BTreeMap::from([(42, Held::Value(110)), (7_000_000_001, Held::Value(60))]);
+    let mut store = Store(vec![
+        (strength.name(), views::series::state(strength.descriptor, &held)),
+        (names.name, std::sync::Arc::new(dataset::State::new(table))),
+        ("world.holders", holders("ZZA", 1, "Zedland")),
+    ], vec![]);
+    let ask = super::Ask { columns: vec!["factories".into(), "slot".into(), "part".into(), "key".into()], ..at(10) };
+    let result = read(&mut store, strength.name(), &ask);
+    assert_eq!(result["readings"][0]["rows"], json!([
+        ["faction#42", "Grey Accord", 110, null, null, 42],
+        ["faction#7000000001", "Ember Pact", 60, null, null, 7_000_000_001u64]
+    ]));
+    let mut csv = Vec::new();
+    super::csv(&result, &mut csv).unwrap();
+    let csv = String::from_utf8(csv).unwrap();
+    assert!(csv.contains(",faction#42,Grey Accord,factories,110,recorded"), "{csv}");
+    assert!(csv.contains(",faction#7000000001,Ember Pact,key,7000000001,recorded"), "{csv}");
+    assert_streams(&mut store, &strength, &ask, super::PageAsk::default(), &result);
+    assert_session_and_mcp_read(result);
+
+    let id = u64::MAX - 1;
+    let held = std::collections::BTreeMap::from([(id, Held::Value(0))]);
+    let mut store = Store(vec![(strength.name(), views::series::state(strength.descriptor, &held))], vec![]);
+    let result = read(&mut store, strength.name(), &ask);
+    let row = &result["readings"][0]["rows"][0];
+    assert_eq!(row[0], format!("faction#{id}"));
+    assert_eq!(row[5], id);
+    let why = row[1]["notRecorded"].as_u64().unwrap() as usize;
+    assert!(result["reasons"][why].as_str().unwrap().contains(names.name));
+    assert_streams(&mut store, &strength, &ask, super::PageAsk::default(), &result);
+    assert_session_and_mcp_read(result);
+}
+
+#[test]
 fn binary_fuel_units_stay_exact_in_json_csv_sessions_and_mcp() {
-    use app_agent::{Reply, channel, mcp, registry};
     use dataset::level::Held;
     use views::series::part_key;
 
@@ -170,13 +225,7 @@ fn binary_fuel_units_stay_exact_in_json_csv_sessions_and_mcp() {
         assert!(text.contains(",capacity,281474976710655.999969482421875,atLeast: partial tank"), "{text}");
         assert_streams(&mut store, &instance, &ask, super::PageAsk::default(), &result);
 
-        let envelope = Reply::ok(result).into_envelope("data read");
-        let mut frame = Vec::new();
-        channel::write_frame(&mut frame, &envelope).unwrap();
-        let received = channel::read_frame(&mut frame.as_slice()).unwrap().unwrap();
-        let tool = mcp::result(registry::find("data read").unwrap(), &Reply::from_envelope(&received).unwrap());
-        let answer: Json = serde_json::from_str(tool["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(answer, envelope);
+        assert_session_and_mcp_read(result);
     }
 }
 
@@ -192,14 +241,32 @@ fn holders(tag: &str, slot: i64, name: &str) -> std::sync::Arc<dataset::State> {
 #[test]
 fn a_table_whose_rows_the_view_names_through_the_holders_is_named_the_same_way() {
     use widget_core::model::{Cell, Column, RowKey, Table};
-    let apm = super::instance("players.apm", &[]).unwrap().descriptor;
+    let instance = super::instance("players.apm", &[]).unwrap();
+    let apm = instance.descriptor;
     let mut table = Table::new(apm.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
     let mut cells = vec![Cell::Empty; apm.columns.len()];
     cells[apm.columns.iter().position(|c| c.key == views::series::SLOT).unwrap()] = Cell::Int(3);
     table.push(RowKey::new("#3"), cells).unwrap();
-    let json = read(&mut Store(vec![("players.apm", std::sync::Arc::new(dataset::State::new(table))), ("world.holders", holders("ZZA", 3, "Zedland"))], vec![]), "players.apm", &at(5));
+    let mut state = dataset::State::new(table);
+    state.population.unplaced = 1;
+    state.population.refused = Some(widget_core::Reason::new("No slot for one country").unwrap());
+    state.population.breakdown = Some(widget_core::Reason::new("Breakdown unavailable").unwrap());
+    let mut store = Store(vec![("players.apm", std::sync::Arc::new(state)), ("world.holders", holders("ZZA", 3, "Zedland"))], vec![]);
+    let json = read(&mut store, instance.name(), &at(5));
     let row = &json["readings"][0]["rows"][0];
     assert_eq!((row[0].as_str(), row[1].as_str()), (Some("ZZA#3"), Some("Zedland")), "{row}");
+    let notes = &json["readings"][0]["notes"];
+    assert_eq!(notes["unplaced"], 1);
+    for (key, why) in [("refused", "No slot for one country"), ("breakdown", "Breakdown unavailable")] {
+        let reason = notes[key]["notRecorded"].as_u64().unwrap() as usize;
+        assert_eq!(json["reasons"][reason], why);
+    }
+    let mut csv = Vec::new();
+    super::csv(&json, &mut csv).unwrap();
+    let text = String::from_utf8(csv).unwrap();
+    assert!(text.contains(",*,*,unplaced,1,recorded"), "{text}");
+    assert!(text.contains(",*,*,refused,notRecorded,notRecorded: No slot for one country"), "{text}");
+    assert_streams(&mut store, &instance, &at(5), super::PageAsk::default(), &json);
 }
 
 fn army_table(rows: &[(&str, widget_core::model::Cell)]) -> std::sync::Arc<dataset::State> {

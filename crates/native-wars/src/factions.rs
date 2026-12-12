@@ -12,7 +12,7 @@ use replay_data::rows::TableId;
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Table, Writer};
 use widget_data::{Fixed, Format, Text, TextValue, Value};
 
-pub use dataset::factions::{FACTION, FACTION_NAME, FACTION_NAMES, FACTIONS, SINCE};
+pub use dataset::factions::{FACTION, FACTION_NAME, FACTION_NAMES, FACTIONS, SINCE, key};
 
 
 pub static DATASET: Dataset = Dataset {
@@ -36,10 +36,6 @@ const LINKS_AT: usize = 3;
 const FACTIONS_AT: usize = 4;
 const LEXICON_AT: usize = 5;
 const NO_ROW: &str = "This faction's name was not recorded at this hour, so it is shown by number";
-
-pub fn key(faction: u64) -> String {
-    format!("faction#{faction}")
-}
 
 pub fn faction_name(faction: u64, stored: Option<&[u8]>, template: Option<Result<Option<String>, String>>) -> TextValue {
     dataset::faction_names::name(faction, stored, template)

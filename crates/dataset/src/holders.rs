@@ -54,7 +54,7 @@ fn number(n: i64) -> Cell {
     Cell::Value(Value::known(Fixed::from(n)))
 }
 
-fn split_vacancies(tenures: Arc<Tenures>, identities: &Identities) -> Arc<Tenures> {
+pub fn split_vacancies(tenures: &Tenures, identities: &Identities) -> Option<Tenures> {
     let mut stretches = None;
     for (index, tenure) in tenures.list().iter().enumerate() {
         let mut first = Some(tenure.first);
@@ -69,12 +69,12 @@ fn split_vacancies(tenures: Arc<Tenures>, identities: &Identities) -> Arc<Tenure
             first = vacancy.and_then(|hour| identities.country_from(&tenure.tag, hour, tenure.last));
         }
     }
-    stretches.map_or(tenures, |list| Arc::new(Tenures::new(list)))
+    stretches.map(Tenures::new)
 }
 
 impl HolderHistory {
     pub fn new(tenures: Arc<Tenures>, identities: Arc<Identities>) -> Self {
-        let tenures = split_vacancies(tenures, &identities);
+        let tenures = split_vacancies(&tenures, &identities).map(Arc::new).unwrap_or(tenures);
         let mut by_last: Vec<u32> = (0..u32::try_from(tenures.list().len()).unwrap_or(u32::MAX)).collect();
         by_last.sort_by_key(|&i| tenures.list()[i as usize].last);
         Self { tenures, identities, by_last, shown: Shown::new(HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect()), at: None }

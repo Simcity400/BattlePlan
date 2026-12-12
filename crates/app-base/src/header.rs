@@ -1,6 +1,7 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use dataset::tenures::{Tenure, Tenures};
 use widget_data::TextValue;
 
 pub const FIND_COUNTRY: &str = "Find A Country";
@@ -32,6 +33,10 @@ impl Country {
         }
     }
 
+    pub fn title(&self) -> String {
+        if self.tag.contains('#') { self.label() } else { self.display_name().unwrap_or(&self.tag).to_owned() }
+    }
+
     pub fn sort_key(&self) -> (String, String) {
         let primary = self.display_name().unwrap_or(&self.tag).to_lowercase();
         (primary, self.tag.clone())
@@ -39,7 +44,8 @@ impl Country {
 }
 
 pub struct Countries {
-    holders: BTreeMap<u32, Vec<(String, i32, i32)>>,
+    holders: BTreeMap<u32, Vec<Tenure>>,
+    slots: BTreeMap<Arc<str>, BTreeMap<u32, String>>,
     identities: Arc<dataset::Identities>,
 }
 
@@ -59,27 +65,43 @@ fn split_name(tag: &str, value: TextValue) -> (Option<String>, Option<String>) {
 }
 
 impl Countries {
-    pub fn of_tenures(tenures: &dataset::tenures::Tenures, identities: Arc<dataset::Identities>) -> Result<Self, String> {
+    pub fn of_tenures(tenures: &Tenures, identities: Arc<dataset::Identities>) -> Result<Self, String> {
         if let Some(why) = tenures.why() {
             return Err(format!("Couldn’t read the recording’s countries: {why}"));
         }
-        let mut holders: BTreeMap<u32, Vec<(String, i32, i32)>> = BTreeMap::new();
-        for tenure in tenures.list() {
-            holders.entry(tenure.slot).or_default().push((tenure.tag.to_string(), tenure.first, tenure.last));
+        let mut holders: BTreeMap<u32, Vec<Tenure>> = BTreeMap::new();
+        let mut slots: BTreeMap<Arc<str>, BTreeMap<u32, String>> = BTreeMap::new();
+        let split = dataset::holders::split_vacancies(tenures, &identities);
+        for tenure in split.as_ref().unwrap_or(tenures).list() {
+            let Some(first) = identities.country_from(&tenure.tag, tenure.first, tenure.last) else { continue };
+            holders.entry(tenure.slot).or_default().push(Tenure { first, ..tenure.clone() });
+            slots.entry(Arc::clone(&tenure.tag)).or_default().entry(tenure.slot).or_insert_with(|| format!("{}#{}", tenure.tag, tenure.slot));
         }
-        Ok(Self { holders, identities })
+        Ok(Self { holders, slots, identities })
     }
 
     pub fn holder(&self, slot: u32, hour: i32) -> Option<String> {
-        self.held_tag(slot, hour).map(str::to_owned)
+        self.raw_tag(slot, hour).map(str::to_owned)
+    }
+
+    fn raw_tag(&self, slot: u32, hour: i32) -> Option<&str> {
+        let mut held = self.holders.get(&slot)?.iter().filter(|entry| entry.covers(hour));
+        let first = held.next()?;
+        held.all(|other| other.tag == first.tag).then_some(first.tag.as_ref())
     }
 
     pub fn held_tag(&self, slot: u32, hour: i32) -> Option<&str> {
-        self.holders.get(&slot)?.iter().find(|(_, first, last)| (*first..=*last).contains(&hour)).map(|(tag, ..)| tag.as_str())
+        let tag = self.raw_tag(slot, hour)?;
+        let slots = self.slots.get(tag)?;
+        if slots.keys().any(|&other| other != slot && self.raw_tag(other, hour) == Some(tag)) {
+            return slots.get(&slot).map(String::as_str);
+        }
+        Some(tag)
     }
 
     pub fn last_tag_before(&self, slot: u32, hour: i32) -> Option<&str> {
-        self.holders.get(&slot)?.iter().filter(|(_, _, last)| *last < hour).max_by_key(|(_, _, last)| *last).map(|(tag, ..)| tag.as_str())
+        let last = self.holders.get(&slot)?.iter().map(|entry| entry.last).filter(|&last| last < hour).max()?;
+        self.held_tag(slot, last)
     }
 
     pub fn has_tag(&self, tag: &str, hour: i32) -> bool {
@@ -87,9 +109,13 @@ impl Countries {
     }
 
     fn slot_of(&self, tag: &str, hour: i32) -> Option<u32> {
-        self.holders.iter().find_map(|(&slot, tenures)| {
-            tenures.iter().any(|(held, first, last)| held == tag && (*first..=*last).contains(&hour)).then_some(slot)
-        })
+        if let Some((raw, slot)) = tag.rsplit_once('#') {
+            let slot = slot.parse().ok()?;
+            return (self.raw_tag(slot, hour) == Some(raw)).then_some(slot);
+        }
+        let mut active = self.slots.get(tag)?.keys().copied().filter(|&slot| self.raw_tag(slot, hour) == Some(tag));
+        let slot = active.next()?;
+        active.next().is_none().then_some(slot)
     }
 
     pub fn by_tag(&self, tag: &str, hour: i32) -> Option<Country> {
@@ -97,21 +123,21 @@ impl Countries {
     }
 
     pub fn is_empty_at(&self, hour: i32) -> bool {
-        !self.holders.values().flatten().any(|(_, first, last)| (*first..=*last).contains(&hour))
+        !self.holders.keys().any(|&slot| self.raw_tag(slot, hour).is_some())
     }
 
     pub fn country(&self, tag: &str, slot: u32, hour: i32) -> Country {
-        let identity = self.identities.at(tag, hour);
-        let (name, name_missing) = split_name(tag, identity.name);
+        let raw = tag.split_once('#').map_or(tag, |(raw, _)| raw);
+        let identity = self.identities.at(raw, hour);
+        let (name, name_missing) = split_name(raw, identity.name);
         Country { tag: tag.to_owned(), slot, name, name_missing, art: identity.art.map(|art| art.handle) }
     }
 
     pub fn at(&self, hour: i32) -> Vec<Country> {
-        let mut seen = HashSet::new();
         let mut out: Vec<Country> = self
             .holders
             .keys()
-            .filter_map(|slot| self.holder(*slot, hour).filter(|tag| seen.insert(tag.clone())).map(|tag| self.country(&tag, *slot, hour)))
+            .filter_map(|&slot| self.held_tag(slot, hour).map(|tag| self.country(tag, slot, hour)))
             .collect();
         out.sort_by_key(Country::sort_key);
         out
@@ -119,14 +145,14 @@ impl Countries {
 
     pub fn valid_range(&self, hour: i32) -> (i32, i32) {
         let (mut first, mut last) = self.identities.valid_range(hour);
-        for (_, start, end) in self.holders.values().flatten() {
-            if (*start..=*end).contains(&hour) {
-                first = first.max(*start);
-                last = last.min(*end);
-            } else if *end < hour {
-                first = first.max(end.saturating_add(1));
+        for held in self.holders.values().flatten() {
+            if held.covers(hour) {
+                first = first.max(held.first);
+                last = last.min(held.last);
+            } else if held.last < hour {
+                first = first.max(held.last.saturating_add(1));
             } else {
-                last = last.min(start.saturating_sub(1));
+                last = last.min(held.first.saturating_sub(1));
             }
         }
         (first, last)
@@ -158,20 +184,50 @@ mod tests {
     }
 
     #[test]
-    fn countries_sort_alphabetically_by_name_with_tag_fallback_and_deduplicate() {
+    fn countries_sort_alphabetically_and_keep_each_holder_of_the_same_tag() {
         let mut identities = dataset::Identities::default();
         identities.known(0, 100);
-        let mut holders = BTreeMap::new();
-        holders.insert(1, vec![("ZZB".to_owned(), 0, 100)]);
-        holders.insert(2, vec![("ZZA".to_owned(), 0, 100)]);
-        holders.insert(3, vec![("ZZA".to_owned(), 0, 100)]);
-        let countries = Countries { holders, identities: Arc::new(identities) };
+        let tenures = Tenures::new(vec![
+            Tenure { slot: 1, tag: Arc::from("ZZB"), first: 0, last: 100 },
+            Tenure { slot: 2, tag: Arc::from("ZZA"), first: 0, last: 100 },
+            Tenure { slot: 3, tag: Arc::from("ZZA"), first: 10, last: 29 },
+        ]);
+        let countries = Countries::of_tenures(&tenures, Arc::new(identities)).unwrap();
         let list = countries.at(10);
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].tag, "ZZA");
-        assert_eq!(list[1].tag, "ZZB");
+        assert_eq!(list.iter().map(|c| (c.tag.as_str(), c.slot)).collect::<Vec<_>>(), [("ZZA#2", 2), ("ZZA#3", 3), ("ZZB", 1)]);
+        assert_eq!(countries.held_tag(3, 10), Some("ZZA#3"));
+        assert_eq!(countries.by_tag("ZZA#3", 10).unwrap(), list[1]);
+        assert!(countries.by_tag("ZZA#3", 30).is_none());
+        assert_eq!(countries.held_tag(2, 30), Some("ZZA"));
         assert!(list[0].name.is_none());
         assert!(list[0].name_missing.is_some());
+    }
+
+    #[test]
+    fn dynamic_slots_are_selectable_only_during_recorded_occupancy() {
+        let mut identities = dataset::Identities::default();
+        identities.known(0, 9);
+        identities.vacant("D01", 0);
+        identities.push("D01", 3, dataset::Identity::unknown("D01", "first country"));
+        identities.vacant("D01", 8);
+        identities.push("D01", 9, dataset::Identity::unknown("D01", "new country"));
+        let tenures = Tenures::new(vec![
+            Tenure { slot: 9, tag: Arc::from("D01"), first: 0, last: 4 },
+            Tenure { slot: 9, tag: Arc::from("D01"), first: 6, last: 9 },
+        ]);
+        let countries = Countries::of_tenures(&tenures, Arc::new(identities)).unwrap();
+        for hour in 0..=9 {
+            let occupied = matches!(hour, 3 | 4 | 6 | 7 | 9);
+            assert_eq!(countries.holder(9, hour).as_deref(), occupied.then_some("D01"), "hour {hour}");
+            assert_eq!(countries.has_tag("D01", hour), occupied);
+            assert_eq!(countries.is_empty_at(hour), !occupied);
+            assert_eq!(countries.at(hour).is_empty(), !occupied);
+            let (first, last) = countries.valid_range(hour);
+            assert!((first..=last).all(|at| countries.at(at) == countries.at(hour)));
+        }
+        assert_eq!(countries.last_tag_before(9, 1), None);
+        assert_eq!(countries.last_tag_before(9, 8), Some("D01"));
+        assert_eq!(countries.at(9)[0].name_missing.as_deref(), Some("new country"));
     }
 
     #[test]
@@ -180,10 +236,12 @@ mod tests {
         identities.known(0, 100);
         identities.push("ZZA", 0, dataset::Identity::unknown("ZZA", "first"));
         identities.push("ZZA", 60, dataset::Identity::unknown("ZZA", "renamed"));
-        let mut holders = BTreeMap::new();
-        holders.insert(1, vec![("ZZA".to_owned(), 0, 100)]);
-        holders.insert(2, vec![("ZZB".to_owned(), 20, 40), ("ZZC".to_owned(), 70, 100)]);
-        let countries = Countries { holders, identities: Arc::new(identities) };
+        let tenures = Tenures::new(vec![
+            Tenure { slot: 1, tag: Arc::from("ZZA"), first: 0, last: 100 },
+            Tenure { slot: 2, tag: Arc::from("ZZB"), first: 20, last: 40 },
+            Tenure { slot: 2, tag: Arc::from("ZZC"), first: 70, last: 100 },
+        ]);
+        let countries = Countries::of_tenures(&tenures, Arc::new(identities)).unwrap();
         assert_eq!(countries.valid_range(10), (0, 19));
         assert_eq!(countries.valid_range(25), (20, 40));
         assert_eq!(countries.valid_range(50), (41, 59));

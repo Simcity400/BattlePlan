@@ -464,8 +464,11 @@ pub(super) fn camera_group(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) 
                     }
                 });
                 hair(m, true);
-                let chosen = f.shown.countries.iter().find(|country| Some(country.slot) == camera.country_slot || Some(&country.tag) == camera.country.as_ref());
-                let text = chosen.map_or_else(|| camera.country.clone().unwrap_or_else(|| CHOOSE_COUNTRY.to_owned()), |country| country.display_name().unwrap_or(&country.tag).to_owned());
+                let chosen = f.shown.countries.iter().find(|country| match camera.country_slot {
+                    Some(slot) => country.slot == slot,
+                    None => Some(&country.tag) == camera.country.as_ref(),
+                });
+                let text = chosen.map_or_else(|| camera.country.clone().unwrap_or_else(|| CHOOSE_COUNTRY.to_owned()), crate::header::Country::title);
                 row(m, COUNTRY, None, |m| {
                     chip(m, Id::new("export country"), &text, COUNTRY, None, |pm, close| {
                         let entries: Vec<PickerEntry<'_>> = f.shown.countries.iter().map(|country| picker::country_entry(country, chosen.is_some_and(|held| held.tag == country.tag))).collect();

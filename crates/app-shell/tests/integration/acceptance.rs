@@ -4436,9 +4436,20 @@ fn the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_countr
     let run = Run::new("header-country-picker");
     let recording = run.dir.join("campaign.battleplan");
     let first = i64::from(common::player_campaign(&recording, dashboard_core::test_fixtures::CAMPAIGN, "1936.1.1", 801));
+    pages_file(&run, &fixture::of(&[("factories", "country")]));
     let steps = script([
         opened(&recording.to_string_lossy()),
         vec![
+            seek(first + 4), frames(2), json!("settle"), frames(2),
+            json!({ "press": format!("{HEADER}: {}", app_shell::header::CHOOSE_COUNTRY) }), frames(2),
+            json!({ "snapshot": run.path("vacant.json") }), json!({ "key": { "name": "Escape" } }), frames(2),
+            seek(first + 3), frames(2), json!("settle"), frames(2),
+            json!({ "press": format!("{HEADER}: Bravo (ZZB#8)") }), frames(2),
+            json!({ "snapshot": run.path("shared.json") }),
+            json!({ "text": "ZZB#7" }), frames(2),
+            json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2),
+            json!({ "snapshot": run.path("other.json") }),
+            app(json!({ "Header": [0, "Follow"] })),
             seek(first), frames(2), json!("settle"), frames(2),
             json!({ "press": format!("{HEADER}: Bravo (ZZB)") }), frames(2),
             json!({ "snapshot": run.path("opened.json") }),
@@ -4452,6 +4463,14 @@ fn the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_countr
         ],
     ]);
     let end = run.play(steps, &[]);
+    let vacant = run.snapshot("vacant.json");
+    assert!(find(&vacant, "Charlie (ZZC)").is_some() && find(&vacant, "Bravo (ZZB)").is_none());
+    let shared = run.snapshot("shared.json");
+    assert!(find(&shared, "Bravo (ZZB#7)").is_some() && find(&shared, "Bravo (ZZB#8)").is_some());
+    assert_eq!(widget(&shared, 1)["resolved"]["country"], json!({"Country":"ZZB#8"}));
+    let other = run.snapshot("other.json");
+    assert!(find(&other, &format!("{HEADER}: Bravo (ZZB#7)")).is_some());
+    assert_eq!(widget(&other, 1)["resolved"]["country"], json!({"Country":"ZZB#7"}));
     let opened_snap = run.snapshot("opened.json");
     assert!(find(&opened_snap, FIND_COUNTRY).is_some(), "opening header country focuses its search field");
     assert!(!labels(&opened_snap).iter().any(|label| label == "Follow The Player"));

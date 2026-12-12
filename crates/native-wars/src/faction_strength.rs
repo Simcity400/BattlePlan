@@ -48,11 +48,11 @@ pub const RULE_PARAM: ParamSpec = ParamSpec {
 };
 
 pub static FACTION_STRENGTH: Descriptor = Descriptor {
-    name: "wars.faction-strength",
+    name: dataset::factions::STRENGTH,
     version: 2,
     title: "Faction strength",
     shape: Shape::Series,
-    key: "The faction's recorded id (the id of wars.factions' faction#id keys, which give its name)",
+    key: "The faction's recorded id, named by the faction#id row in wars.faction-names",
     columns: &[FACTORIES],
     cadence: Cadence::Hourly,
     content: false,

@@ -17,7 +17,7 @@ use views::{Base, Gain, Scope};
 use widget_core::model::Cell;
 use widget_core::TextValue;
 
-use app_agent::Failure;
+use app_agent::{Failure, Warning};
 
 use super::Reads;
 
@@ -147,9 +147,14 @@ fn watched(identities: &Identities) -> Option<(Identities, Arc<AtomicBool>)> {
 pub struct Opened {
     pub reading: Reading,
     pub revision: recording_format::Revision,
+    pub damage: Option<Warning>,
     pub branch: u64,
     pub span: timeline::Span,
     pub stale_groups: std::collections::BTreeSet<String>,
+}
+
+pub fn damage_warning(recorded: &Recorded) -> Option<Warning> {
+    (!recorded.warnings.is_empty()).then(|| Warning::new("recording.damaged", recorded.warnings.join(" ")))
 }
 
 impl Opened {
@@ -168,9 +173,9 @@ fn needs_group(stale: &std::collections::BTreeSet<String>, instance: &Instance) 
     {
         return true;
     }
-    let uses_holders = instance.descriptor.shape == dataset::Shape::Series
+    let uses_names = instance.descriptor.shape == dataset::Shape::Series
         || instance.descriptor.columns.iter().any(|column| column.key == views::series::SLOT);
-    uses_holders && stale.contains(dataset::holders::HOLDERS.name)
+    uses_names && stale.contains(super::names_for(instance.descriptor).name)
 }
 
 pub const NO_JOIN: &str = "the recording offers no such history choice";
@@ -260,7 +265,7 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
     });
     let on = Arc::new(OnReader::new(reader.clone(), line, facts));
     let live = Live::on_reader(on, crate::details::reading::registered, catalogue::recorded_series);
-    Ok(Opened { reading: Reading { live, identities_asked, cancel: None }, revision: recorded.revision(), branch: number, span, stale_groups })
+    Ok(Opened { reading: Reading { live, identities_asked, cancel: None }, revision: recorded.revision(), damage: damage_warning(&recorded), branch: number, span, stale_groups })
 }
 
 #[cfg(test)]

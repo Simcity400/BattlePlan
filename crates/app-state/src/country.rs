@@ -166,7 +166,12 @@ impl Machine for Header {
         }
         match (&self.state, event) {
             (HeaderCountry::Picked { tag, slot, check: Check::Settled }, HeaderEvent::Choose { tag: next, slot: at, .. }) if *tag == next && *slot == at => Outcome::Ignored(Ignored::Unchanged),
-            (_, HeaderEvent::Choose { tag, slot, branch, hour }) => {
+            (_, HeaderEvent::Choose { mut tag, slot, branch, hour }) => {
+                if let Some((raw, given)) = tag.rsplit_once('#')
+                    && given.parse::<u32>() == Ok(slot)
+                {
+                    tag.truncate(raw.len());
+                }
                 if tag.trim().is_empty() {
                     return Outcome::refuse("Choose a country from the list.");
                 }

@@ -1187,15 +1187,12 @@ pub fn country_chip(header: &HeaderShown, open: bool) -> crate::frame::CountryCh
     let tail = shown.map_or_else(|| CHOOSE_COUNTRY.to_owned(), crate::header::Country::label);
     let (title, note) = match shown {
         Some(country) if header.gone => (country.tag.clone(), Some(NOT_AT_THIS_DATE.to_owned())),
-        Some(country) => match country.display_name() {
-            Some(name) => (name.to_owned(), None),
-            None => {
-                if let Some(why) = &country.name_missing {
-                    crate::missing::met("Country Names", why, None);
-                }
-                (country.tag.clone(), None)
+        Some(country) => {
+            if country.display_name().is_none() && let Some(why) = &country.name_missing {
+                crate::missing::met("Country Names", why, None);
             }
-        },
+            (country.title(), None)
+        }
         None => (CHOOSE_COUNTRY.to_owned(), None),
     };
     let flag = shown.filter(|_| !header.pending).map(|country| match &country.art {

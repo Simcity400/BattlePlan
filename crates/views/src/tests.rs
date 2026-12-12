@@ -256,6 +256,14 @@ fn item_r3_13_the_one_country_view_refuses_a_tag_with_two_holders_by_name() {
     let ddd = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("DDD"))))]).unwrap();
     let refused = program(&ddd, &state, &crate::Population::default(), &crate::Beside::NONE, 0).unwrap_err();
     assert_eq!(refused, crate::common::shared_tag(), "a tag two countries hold asks for one with the country chooser, which names each holder");
+    let chosen = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("DDD#7"))))]).unwrap();
+    assert!(program(&chosen, &state, &crate::Population::default(), &crate::Beside::NONE, 0).is_ok());
+    let labels = crate::labels::Labels::read(&holders_state(&[("DDD", 3, 0, None, "One", 1), ("DDD", 7, 0, None, "Two", 2)]));
+    assert_eq!(labels.slots("DDD#7"), [7]);
+    assert_eq!(labels.tag_name("DDD#7").as_deref(), Some("Two"));
+    let scope = crate::CountryScope::One("DDD#7");
+    assert!(scope.holds("DDD#7"));
+    assert!(!scope.holds("DDD#3"));
 }
 
 fn army() -> State {
@@ -1310,6 +1318,9 @@ fn names(model: &widget_models::time_chart::TimeChartModel) -> Vec<(String, Opti
 
 #[test]
 fn a_slot_no_single_country_held_is_one_unattributed_line_or_none_and_never_takes_a_top_place() {
+    use crate::series::{HOLDERS, label_every_row, label_state, part_key, state};
+    use dataset::level::Held;
+
     let mut source = series_hours(0, 30, |_, out| {
         out.lit();
         out.set(3, Stored::Value(30));
@@ -1328,6 +1339,30 @@ fn a_slot_no_single_country_held_is_one_unattributed_line_or_none_and_never_take
             "two countries holding slot 9 draw one unattributed line outside the top {top:?}; slot 5, held by two countries but all zero, draws nothing"
         );
         assert!(matches!(model.name(&RowKey::from("unattributed")), Some(TextValue::Partial { reason, .. }) if reason.as_str().contains("More than one country")), "the reason is in the line's name");
+    }
+
+    let readings = [
+        (part_key(5, 0), Held::Value(10)),
+        (part_key(9, 0), Held::Value(20)),
+        (part_key(5, 1), Held::Value(0)),
+        (part_key(9, 1), Held::Missing(Arc::from("Ore was not recorded"))),
+    ].into();
+    let raw = state(&COMPOSITE_SERIES, &readings);
+    let history = [HOLDERS];
+    let sides = [crate::Side::Read(held)];
+    let beside = crate::Beside::new(&history, &sides);
+    let chart = label_state(&raw, &beside);
+    assert_eq!(chart.table.len(), 1);
+    let sum = chart.table.position(&RowKey::from("unattributed:0")).unwrap();
+    assert_eq!(chart.table.cell(sum, chart.table.column("grain").unwrap()).value(), Some(&Value::known(Fixed::integer(30))));
+
+    let exported = label_every_row(&raw, &beside);
+    assert_eq!(exported.table.len(), 4, "a raw export keeps both slots, including a zero and a missing reading");
+    for row in raw.table.rows() {
+        let at = exported.table.position(&row.key).unwrap();
+        let cells = &exported.table.rows()[at].cells;
+        assert!(matches!(&cells[0], Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("share this place")));
+        assert_eq!(cells[1..], row.cells[1..], "the slot, part, packed key and reading stay together");
     }
 }
 

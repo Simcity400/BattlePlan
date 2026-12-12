@@ -159,7 +159,10 @@ impl Tenancy {
     }
 
     pub fn countries(&self, tag: &str) -> &[usize] {
-        self.by_tag.get(tag).map_or(&[], Vec::as_slice)
+        match self.by_id.get(tag) {
+            Some(country) => std::slice::from_ref(country),
+            None => self.by_tag.get(tag).map_or(&[], Vec::as_slice),
+        }
     }
 
     pub fn id(&self, country: usize) -> &Arc<str> {
