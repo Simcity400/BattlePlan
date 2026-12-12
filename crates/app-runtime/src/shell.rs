@@ -8956,7 +8956,7 @@ fn chosen_country(followed: app_state::country::Followed<'_>, list: &[crate::hea
     {
         return Some(holder.clone());
     }
-    Some(crate::header::Country { tag: tag.to_owned(), slot, name: None, name_missing: None, art: None })
+    Some(crate::header::Country { selectable: true, tag: tag.to_owned(), slot, name: None, name_missing: None, art: None })
 }
 
 fn answered(read: &mut CountriesRead, scope: CountryScope, list: Option<Arc<[crate::header::Country]>>) {
@@ -9496,7 +9496,7 @@ mod tests {
     }
 
     fn list(tag: &str) -> Arc<[crate::header::Country]> {
-        Arc::from([crate::header::Country { tag: tag.into(), slot: 3, name: None, name_missing: None, art: None }])
+        Arc::from([crate::header::Country { selectable: true, tag: tag.into(), slot: 3, name: None, name_missing: None, art: None }])
     }
 
     fn shown(read: &super::CountriesRead, at: &super::CountryScope) -> Option<(i32, String)> {

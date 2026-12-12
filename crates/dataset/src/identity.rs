@@ -143,7 +143,7 @@ impl Identities {
         runs[at..].iter().take_while(|run| run.from <= last).find(|run| run.identity.is_some()).map(|run| run.from.max(first))
     }
 
-    pub(crate) fn vacancy_after(&self, tag: &str, hour: i32, through: i32) -> Option<i32> {
+    pub fn vacancy_after(&self, tag: &str, hour: i32, through: i32) -> Option<i32> {
         let runs = self.held().runs.get(tag)?;
         let at = runs.partition_point(|run| run.from <= hour);
         runs[at..].iter().take_while(|run| run.from <= through).find(|run| run.identity.is_none()).map(|run| run.from)

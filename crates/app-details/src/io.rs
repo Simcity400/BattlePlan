@@ -105,9 +105,15 @@ impl Reader {
         if let Some(countries) = self.cached_countries(branch) {
             return countries.table;
         }
-        let facts = self.native.facts(branch);
-        let game_start = facts.as_ref().ok().and_then(|facts| facts.definitions.game_start().ok());
-        let table = facts.and_then(|facts| self.native.scoped(|| dashboard_base::stamps::span("header: countries", || crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities))))).map(Arc::new);
+        let live = self.native.live(branch);
+        let game_start = live.as_ref().ok().and_then(|live| live.reader().facts().definitions.game_start().ok());
+        let table = live.and_then(|live| self.native.scoped(|| dashboard_base::stamps::span("header: countries", || {
+            let on = live.reader();
+            let facts = on.facts();
+            let countries = crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities))?;
+            let without_states = recording_facts::tenures::without_states(on.reader(), on.line());
+            Ok(Arc::new(countries.with_ownership(&without_states)))
+        })));
         *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, BranchCountries { table: table.clone(), game_start }));
         table
     }

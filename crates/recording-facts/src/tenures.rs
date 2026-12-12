@@ -13,6 +13,57 @@ pub fn tenures(reader: &Reader, line: &Line) -> Tenures {
     }
 }
 
+pub fn without_states(reader: &Reader, line: &Line) -> BTreeMap<u32, Vec<(Hour, Hour)>> {
+    use recording::{Moves, Standing, Stood};
+    use replay_data::rows::TerritoryTotalRow;
+
+    let mut periods: BTreeMap<u32, Vec<(Hour, Hour)>> = BTreeMap::new();
+    let (Some(head), Some(tail)) = (line.stretches.first(), line.stretches.last()) else { return periods };
+    let table = Recorded::TerritoryTotals;
+    let Ok(field) = u16::try_from(dataset::fold::column(table, "owned_states")) else { return periods };
+    let column = ColumnId { table: TableId::from(table), field: Field::Value(field) };
+    let at = |hour| At { revision: reader.revision(), line: line.id, hour };
+    let generation = Generation::new(0);
+    let mut batch = reader.batch(&generation);
+    let asked = batch.standings(line, column.table, head.first..=tail.last);
+    let Ok(standings) = batch.run(None).take(asked) else { return periods };
+    for run in standings.runs {
+        if !matches!(run.stood, Stood::Held { standing: Standing::Complete, .. }) {
+            continue;
+        }
+        let mut batch = reader.batch(&generation);
+        let start = batch.column(&at(run.first), column, Keys::All);
+        let changes = batch.moves(&at(run.first), &at(run.last), column);
+        let mut answers = batch.run(None);
+        let (Ok(start), Ok(Moves::Set(changes))) = (answers.take(start), answers.take(changes)) else { continue };
+        let mut record = |slot, first, last| {
+            let spans = periods.entry(slot).or_default();
+            if let Some((_, end)) = spans.last_mut().filter(|(_, end)| end.checked_add(1) == Some(first)) {
+                *end = last;
+            } else {
+                spans.push((first, last));
+            }
+        };
+        let mut zero = HashMap::new();
+        let initial = start.values.iter().map(|(key, cell)| (run.first, key, cell));
+        for (hour, key, cell) in initial.chain(changes) {
+            let Ok(slot) = u32::try_from(key) else { continue };
+            if slot == TerritoryTotalRow::WORLD {
+                continue;
+            }
+            if matches!(cell, Cell::Value(value) if value.number() == Some(0)) {
+                zero.entry(slot).or_insert(hour);
+            } else if let Some(first) = zero.remove(&slot) && first < hour {
+                record(slot, first, hour - 1);
+            }
+        }
+        for (slot, first) in zero {
+            record(slot, first, run.last);
+        }
+    }
+    periods
+}
+
 pub fn refused(refusal: Refusal) -> String {
     match refusal {
         Refusal::Refused { name, detail } => format!("{name}: {detail}"),

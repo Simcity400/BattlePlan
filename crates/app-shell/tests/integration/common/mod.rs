@@ -50,6 +50,20 @@ pub fn player_campaign(path: &Path, campaign: &[u8], date: &str, country: u32) -
     first
 }
 
+pub fn one_hour_owner_campaign(path: &Path, campaign: &[u8]) {
+    use replay_data::rows::{LocalPlayerRow, ProvinceRow, StateRow, TableId, TableRows};
+    use replay_frame::frame::TableView;
+
+    dashboard_base::test_fixtures::fixture_loads_with(path, campaign, &[(0..3, 0)], &|hour, frame| {
+        let owner = if hour == 1 { 701 } else { 0 };
+        let state = StateRow { id: 1, owner, controller: 801, ..Default::default() };
+        let province = ProvinceRow { id: 1, state: 1, owner, controller: 801, ..Default::default() };
+        frame.tables[TableId::States.index()] = TableView::Complete(TableRows::States(vec![state])).into();
+        frame.tables[TableId::Provinces.index()] = TableView::Complete(TableRows::Provinces(vec![province])).into();
+        frame.tables[TableId::LocalPlayer.index()] = TableView::Complete(TableRows::LocalPlayer(vec![LocalPlayerRow { country: 701, observer_country: 0 }])).into();
+    });
+}
+
 pub fn cached_fixture_recording(path: &Path, campaign: &[u8], hours: i32) {
     let Some(exe) = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()) else {
         dashboard_base::test_fixtures::fixture_recording(path, campaign, hours);

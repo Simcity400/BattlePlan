@@ -16,6 +16,7 @@ pub const NO_FLAG: &str = widget_core::flag::NOT_RECORDED;
 pub struct Country {
     pub tag: String,
     pub slot: u32,
+    pub selectable: bool,
     pub name: Option<String>,
     pub name_missing: Option<String>,
     pub art: Option<Arc<str>>,
@@ -47,6 +48,7 @@ pub struct Countries {
     holders: BTreeMap<u32, Vec<Tenure>>,
     slots: BTreeMap<Arc<str>, BTreeMap<u32, String>>,
     identities: Arc<dataset::Identities>,
+    landless: BTreeMap<u32, Vec<(i32, i32)>>,
 }
 
 fn split_name(tag: &str, value: TextValue) -> (Option<String>, Option<String>) {
@@ -77,7 +79,27 @@ impl Countries {
             holders.entry(tenure.slot).or_default().push(Tenure { first, ..tenure.clone() });
             slots.entry(Arc::clone(&tenure.tag)).or_default().entry(tenure.slot).or_insert_with(|| format!("{}#{}", tenure.tag, tenure.slot));
         }
-        Ok(Self { holders, slots, identities })
+        Ok(Self { holders, slots, identities, landless: BTreeMap::new() })
+    }
+
+    pub fn with_ownership(mut self, without_states: &BTreeMap<u32, Vec<(i32, i32)>>) -> Self {
+        let same_country = |left: &Tenure, right: &Tenure| {
+            right.first <= left.last.saturating_add(1)
+                || (left.tag == right.tag && self.identities.vacancy_after(&left.tag, left.last, right.first).is_none())
+        };
+        for (&slot, held) in &self.holders {
+            let Some(zero) = without_states.get(&slot) else { continue };
+            for country in held.chunk_by(same_country) {
+                let never_owned = country.iter().all(|tenure| {
+                    let at = zero.partition_point(|&(_, end)| end < tenure.first);
+                    zero.get(at).is_some_and(|&(start, end)| start <= tenure.first && end >= tenure.last)
+                });
+                if never_owned {
+                    self.landless.entry(slot).or_default().extend(country.iter().map(|held| (held.first, held.last)));
+                }
+            }
+        }
+        self
     }
 
     pub fn holder(&self, slot: u32, hour: i32) -> Option<String> {
@@ -130,7 +152,8 @@ impl Countries {
         let raw = tag.split_once('#').map_or(tag, |(raw, _)| raw);
         let identity = self.identities.at(raw, hour);
         let (name, name_missing) = split_name(raw, identity.name);
-        Country { tag: tag.to_owned(), slot, name, name_missing, art: identity.art.map(|art| art.handle) }
+        let selectable = !self.landless.get(&slot).is_some_and(|periods| periods.iter().any(|&(first, last)| (first..=last).contains(&hour)));
+        Country { tag: tag.to_owned(), slot, selectable, name, name_missing, art: identity.art.map(|art| art.handle) }
     }
 
     pub fn at(&self, hour: i32) -> Vec<Country> {
@@ -228,6 +251,11 @@ mod tests {
         assert_eq!(countries.last_tag_before(9, 1), None);
         assert_eq!(countries.last_tag_before(9, 8), Some("D01"));
         assert_eq!(countries.at(9)[0].name_missing.as_deref(), Some("new country"));
+        let countries = countries.with_ownership(&BTreeMap::from([(9, vec![(4, 7), (9, 9)])]));
+        assert!(countries.at(4)[0].selectable);
+        assert!(countries.at(6)[0].selectable, "the same holder continues after a gap in the recording");
+        assert!(!countries.at(9)[0].selectable);
+        assert_eq!(countries.by_tag("D01", 9).unwrap().name_missing.as_deref(), Some("new country"));
     }
 
     #[test]
@@ -252,5 +280,9 @@ mod tests {
         }
         assert_ne!(countries.at(59), countries.at(60));
         assert_ne!(countries.at(19), countries.at(20));
+        let countries = countries.with_ownership(&BTreeMap::from([(1, vec![(0, 65), (67, 100)]), (2, vec![(20, 40)])]));
+        assert!(countries.by_tag("ZZA", 20).unwrap().selectable);
+        assert!(!countries.by_tag("ZZB", 20).unwrap().selectable);
+        assert!(countries.by_tag("ZZC", 70).unwrap().selectable);
     }
 }

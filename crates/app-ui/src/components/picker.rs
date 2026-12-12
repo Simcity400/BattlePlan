@@ -424,13 +424,16 @@ pub fn chosen_list(m: &mut Menu<'_>, salt: Id, chosen: &[ChosenCountry<'_>]) -> 
 pub const CLEAR_SEARCH: &str = "Clear Search";
 pub const REMOVE: &str = "Remove";
 
-pub fn country_entry<'a>(country: &'a crate::header::Country, selected: bool) -> PickerEntry<'a> {
+pub fn country_entry(country: &crate::header::Country, selected: bool) -> Option<PickerEntry<'_>> {
+    if !country.selectable {
+        return None;
+    }
     let name = country.display_name();
     let search = match name {
         Some(name) => format!("{} {}", name.to_lowercase(), country.tag.to_lowercase()),
         None => country.tag.to_lowercase(),
     };
-    PickerEntry {
+    Some(PickerEntry {
         key: &country.tag,
         name,
         name_missing: country.name_missing.as_deref(),
@@ -443,7 +446,7 @@ pub fn country_entry<'a>(country: &'a crate::header::Country, selected: bool) ->
         selected,
         is_unset: false,
         ruled: false,
-    }
+    })
 }
 
 const UNSET: &str = "__unset__";
@@ -593,10 +596,10 @@ mod tests {
     fn picker_search_sole_match_and_arrow_down_choose_by_keyboard() {
         let (kit, ctx) = harness();
         let countries = [
-            crate::header::Country { tag: "ZZB".into(), slot: 1, name: Some("Bexmark".into()), name_missing: None, art: None },
-            crate::header::Country { tag: "ZZA".into(), slot: 2, name: Some("Zedland".into()), name_missing: None, art: None },
+            crate::header::Country { selectable: true, tag: "ZZB".into(), slot: 1, name: Some("Bexmark".into()), name_missing: None, art: None },
+            crate::header::Country { selectable: true, tag: "ZZA".into(), slot: 2, name: Some("Zedland".into()), name_missing: None, art: None },
         ];
-        let entries: Vec<PickerEntry<'_>> = countries.iter().map(|country| country_entry(country, country.slot == 2)).collect();
+        let entries: Vec<PickerEntry<'_>> = countries.iter().filter_map(|country| country_entry(country, country.slot == 2)).collect();
         let pop = Id::new("test_picker_pop");
         let run_in = |pop: Id, events: Vec<egui::Event>| shown(&ctx, &kit, pop, events, |m| picker(m, config(pop.with("body"), None, false, kit.c.picker_list_max_height), &entries)).0;
         let run = |events: Vec<egui::Event>| run_in(pop, events);
@@ -617,9 +620,9 @@ mod tests {
     fn picker_virtualizes_1500_countries_and_names_missing_art() {
         let (kit, ctx) = harness();
         let countries: Vec<crate::header::Country> = (0..1_500)
-            .map(|i| crate::header::Country { tag: format!("Z{i:02}"), slot: i as u32, name: (i > 0).then(|| format!("Country {i:04}")), name_missing: (i == 0).then(|| "No recorded name".into()), art: (i > 0).then(|| Arc::from(format!("flag-chain/1/Z{i:02}"))) })
+            .map(|i| crate::header::Country { selectable: true, tag: format!("Z{i:02}"), slot: i as u32, name: (i > 0).then(|| format!("Country {i:04}")), name_missing: (i == 0).then(|| "No recorded name".into()), art: (i > 0).then(|| Arc::from(format!("flag-chain/1/Z{i:02}"))) })
             .collect();
-        let entries: Vec<PickerEntry<'_>> = countries.iter().map(|c| country_entry(c, false)).collect();
+        let entries: Vec<PickerEntry<'_>> = countries.iter().filter_map(|c| country_entry(c, false)).collect();
         let pop = Id::new("big_picker");
         let run = || shown(&ctx, &kit, pop, Vec::new(), |m| picker(m, config(pop.with("body"), None, false, kit.c.picker_list_max_height), &entries));
         run();

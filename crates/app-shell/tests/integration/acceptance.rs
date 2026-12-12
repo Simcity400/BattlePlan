@@ -4474,7 +4474,7 @@ fn the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_countr
     let opened_snap = run.snapshot("opened.json");
     assert!(find(&opened_snap, FIND_COUNTRY).is_some(), "opening header country focuses its search field");
     assert!(!labels(&opened_snap).iter().any(|label| label == "Follow The Player"));
-    assert!(find(&opened_snap, "Alpha (ZZA)").is_some() && find(&opened_snap, "Bravo (ZZB)").is_some(), "countries at the hour are listed");
+    assert!(find(&opened_snap, "Alpha (ZZA)").is_some() && find(&opened_snap, "Bravo (ZZB)").is_some(), "countries with unknown state ownership are listed");
 
     let searched = run.snapshot("searched.json");
     assert!(find(&searched, "Alpha (ZZA)").is_some() && find(&searched, "Bravo (ZZB)").is_none(), "search filters by country name");
@@ -4485,6 +4485,30 @@ fn the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_countr
 
     assert!(find(&end, &format!("{HEADER}: Alpha (ZZA)")).is_some(), "Escape keeps the picked country");
     assert!(find(&end, FIND_COUNTRY).is_none(), "Escape closes the header country popover");
+
+    let run = Run::new("header-country-ownership");
+    let recording = run.dir.join("ownership.battleplan");
+    common::one_hour_owner_campaign(&recording, SECOND);
+    pages_file(&run, &fixture::of(&[("factories", "country")]));
+    let picker_at = |hour| vec![
+        seek(hour), frames(2), json!("settle"), frames(2),
+        json!({ "press": format!("{HEADER}: Zedland (ZZA)") }),
+    ];
+    let close = || vec![json!({ "key": { "name": "Escape" } }), frames(2)];
+    run.play(script([
+        opened(&recording.to_string_lossy()),
+        picker_at(0), settled(run.path("before.json")), close(),
+        picker_at(2), settled(run.path("after.json")), close(),
+        vec![app(json!({ "Frames": { "Open": [1, "Countries"] } }))],
+        settled(run.path("dashboard.json")),
+    ]), &[]);
+    for (name, hour) in [("before.json", 0), ("after.json", 2), ("dashboard.json", 2)] {
+        let picker = run.snapshot(name);
+        assert_eq!(picker["app"]["playback"]["hour"], hour);
+        assert!(find(&picker, FIND_COUNTRY).is_some(), "{name}: the country list is open");
+        assert!(find(&picker, "Zedland (ZZA)").is_some(), "{name}: owning a state for one hour qualifies throughout the campaign");
+        assert!(find(&picker, "Bexmark (ZZB)").is_none(), "{name}: controlling a state without ever owning one does not qualify");
+    }
 }
 
 #[test]

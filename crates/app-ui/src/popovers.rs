@@ -1495,7 +1495,7 @@ fn always_show(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, place
             .map(|label| picker::PickerEntry { ruled: true, ..picker::pinned_entry(USE_DEFAULT_KEY, label, Icon::Undo, !overridden) })
             .into_iter()
             .chain([picker::unset_entry(SELECTED_COUNTRY, Icon::Target, picked(following)), picker::pinned_entry(NONE_KEY, NONE, Icon::Minus, picked(current == Some(&OptionValue::NoCountry)))])
-            .chain(chooser.list.iter().map(|country| picker::country_entry(country, chosen.contains(&country.tag.as_str()))))
+            .chain(chooser.list.iter().filter_map(|country| picker::country_entry(country, chosen.contains(&country.tag.as_str()))))
             .collect();
         let config = country_picker_config(Id::new(("widget follow picker", placement.id.0)), c.picker_follow_list_max_height, false, pending && chooser.list.is_empty(), error.as_deref(), &[], false, true);
         let action = picker::picker(m, config, &entries);
@@ -1590,7 +1590,7 @@ fn multi_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, p
         m.separator();
     }
     let (pending, error) = picker::countries_status(&ctx);
-    let entries: Vec<picker::PickerEntry<'_>> = chooser.list.iter().map(|country| picker::country_entry(country, chosen.contains(&country.tag.as_str()))).collect();
+    let entries: Vec<picker::PickerEntry<'_>> = chooser.list.iter().filter_map(|country| picker::country_entry(country, chosen.contains(&country.tag.as_str()))).collect();
     let gone: Vec<String> = if chooser.list.is_empty() { Vec::new() } else { chosen.iter().filter(|&&tag| !chooser.list.iter().any(|country| country.tag == tag)).map(|tag| (*tag).to_owned()).collect() };
     let config = country_picker_config(Id::new(("widget country picker", placement.id.0, option.name.as_str())), max_height, true, pending && chooser.list.is_empty(), error.as_deref(), &gone, true, true);
     let action = picker::picker(m, config, &entries);
@@ -1670,7 +1670,7 @@ fn group_choice(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryChoose
     let Some(Group::War(tag)) = current else { return };
     m.separator();
     let (pending, error) = picker::countries_status(&m.ctx());
-    let entries: Vec<picker::PickerEntry<'_>> = chooser.list.iter().map(|country| picker::country_entry(country, country.tag == *tag)).collect();
+    let entries: Vec<picker::PickerEntry<'_>> = chooser.list.iter().filter_map(|country| picker::country_entry(country, country.tag == *tag)).collect();
     let config = country_picker_config(Id::new(("widget war picker", placement.id.0)), max_height, false, pending && chooser.list.is_empty(), error.as_deref(), &[], false, error.is_some());
     let action = picker::picker(m, config, &entries);
     if let Some(action) = action.filter(|action| !retried(action, acts))
@@ -1717,7 +1717,7 @@ fn countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placeme
                     entries.push(picker::pinned_entry(EVERY_KEY, crate::arrange::EVERY_COUNTRY, Icon::Globe, all));
                 }
                 for country in chooser.list {
-                    entries.push(picker::country_entry(country, chosen.contains(&country.tag.as_str())));
+                    entries.extend(picker::country_entry(country, chosen.contains(&country.tag.as_str())));
                 }
                 let gone: Vec<String> = if chooser.list.is_empty() { Vec::new() } else { chosen.iter().filter(|&&tag| !chooser.list.iter().any(|country| country.tag == tag)).map(|tag| (*tag).to_owned()).collect() };
                 let mut config = country_picker_config(Id::new(("widget country picker", placement.id.0, option.name.as_str())), per_height, false, pending && chooser.list.is_empty(), error.as_deref(), &gone, index == 0, error.is_some());

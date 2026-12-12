@@ -471,7 +471,7 @@ pub(super) fn camera_group(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) 
                 let text = chosen.map_or_else(|| camera.country.clone().unwrap_or_else(|| CHOOSE_COUNTRY.to_owned()), crate::header::Country::title);
                 row(m, COUNTRY, None, |m| {
                     chip(m, Id::new("export country"), &text, COUNTRY, None, |pm, close| {
-                        let entries: Vec<PickerEntry<'_>> = f.shown.countries.iter().map(|country| picker::country_entry(country, chosen.is_some_and(|held| held.tag == country.tag))).collect();
+                        let entries: Vec<PickerEntry<'_>> = f.shown.countries.iter().filter_map(|country| picker::country_entry(country, chosen.is_some_and(|held| held.tag == country.tag))).collect();
                         let countries = PickerConfig { no_match: picker::NO_MATCHING_COUNTRIES, ..config_of(Id::new("export country picker"), FIND_COUNTRY, &pm.kit) };
                         let action = picker::picker(pm, countries, &entries);
                         if let Some(PickerAction::Choose(tag)) = action

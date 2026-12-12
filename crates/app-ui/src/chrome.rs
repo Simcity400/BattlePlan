@@ -1134,7 +1134,7 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, tri
     let mut entries = Vec::with_capacity(header.list.len());
     for country in header.list.iter() {
         let selected = !header.gone && header.chosen.as_ref().is_some_and(|chosen| chosen.slot == country.slot && chosen.tag == country.tag);
-        entries.push(picker::country_entry(country, selected));
+        entries.extend(picker::country_entry(country, selected));
     }
     let gone_notes: Vec<String> = if header.gone { header.chosen.as_ref().map(|chosen| chosen.tag.clone()).into_iter().collect() } else { Vec::new() };
     let config = kit_ui::PopoverConfig::new(pop_id, kit_ui::AnchorRect::of(trigger), COUNTRIES)
