@@ -30,7 +30,15 @@ use crate::{Recorded, RecordedForms, Writer, form_name, instances, registration}
 
 pub const DEFAULT_CHUNK_HOURS: usize = 720;
 
-const MEMORY_BUDGET_MB: usize = 290;
+const PROCESS_BUDGET_MB: usize = 1_024;
+
+fn bucket_budget_mb() -> usize {
+    let memory = platform::meter::memory();
+    let occupied = memory.private.max(memory.working_set).div_ceil(1 << 20) as usize;
+    let spare = PROCESS_BUDGET_MB.saturating_sub(occupied);
+    spare * 2 / 3
+}
+
 const MAX_LIGHT_BUCKET_MEM: usize = 36;
 const MAX_LIGHT_BUCKET_CPU: usize = 26;
 const GROUP_BASE_MEM_MB: usize = 12;
@@ -41,16 +49,16 @@ const PROGRESS_STEP_HOURS: usize = 256;
 const UNPLACED: u32 = u32::MAX;
 
 fn rebuild_threads() -> usize {
-    std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(2, 8)
+    std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).max(1)
 }
 
 fn paired_bucket_key(spec: &FormSpec) -> Option<&'static str> {
     match spec.decl.name {
         "production.spending-month-totals" if spec.instance.params.get("scope") != Some("dockyards") => Some("production.spending-month-totals:land-air"),
-        "production.spending" => Some(if spec.instance.params.get("refits") == Some("without") {
-            "production.spending:without"
-        } else {
-            "production.spending:with"
+        "production.spending" => Some(match spec.instance.params.get("scope") {
+            Some("military") => "production.spending:military",
+            Some("land") => "production.spending:land",
+            _ => "production.spending:other",
         }),
         "politics.power-spending" => Some("politics.power-spending"),
         _ => None,
@@ -60,10 +68,10 @@ fn paired_bucket_key(spec: &FormSpec) -> Option<&'static str> {
 fn paired_bucket_cost(key: &str, count: usize) -> (usize, usize) {
     let extra = count.saturating_sub(1);
     match key {
-        "politics.power-spending" => (95 + 5 * extra, 88),
-        "production.spending-month-totals:land-air" => (55 + 25 * extra, 86),
-        "production.spending:with" | "production.spending:without" => (45 + 4 * extra, 80),
-        _ => (60 + 15 * extra, 70),
+        "politics.power-spending" => (95 + 5 * extra, 18),
+        "production.spending-month-totals:land-air" => (55 + 25 * extra, 6),
+        "production.spending:military" | "production.spending:land" => (45 + 4 * extra, 32),
+        _ => (45 + 4 * extra, 26),
     }
 }
 
@@ -86,23 +94,16 @@ fn is_dedicated_singleton(decl: &decl::Decl) -> bool {
 
 fn dedicated_priority(name: &str) -> usize {
     match name {
-        "production.losses" => 100,
-        "land.equipment-losses-months" => 96,
-        "politics.feed" => 94,
-        "production.produced-models" => 90,
-        "land.battle-details" => 88,
-        "production.lines" => 86,
-        "wars.casualty-breakdown" => 82,
-        "land.leader-career" => 80,
-        "production.spending-month-totals" => 78,
-        "land.losses-month-totals" => 76,
-        "land.division-choices" => 74,
-        _ => 60,
+        "production.losses" | "production.produced-models" => 20,
+        "land.battle-details" | "production.lines" | "wars.casualty-breakdown" => 15,
+        "land.leader-career" | "land.equipment-losses-months" => 12,
+        _ => 9,
     }
 }
 
 fn dataset_weight(name: &str) -> usize {
     match name {
+        "production.produced" => 6,
         "economy.trade-totals" | "economy.licence-totals" => 8,
         "production.spending-months" | "economy.lend-lease-totals" | "research.tech" => 4,
         "wars.casualty-pairs" | "wars.casualty-totals" | "wars.contributions" => 2,
@@ -142,6 +143,7 @@ fn memory_cost_mb(spec: &FormSpec, dedicated: bool, same_decl_as_prev: bool) -> 
     if same_decl_as_prev {
         return match spec.decl.name {
             "wars.faction-strength" => 0,
+            "production.produced" => 4,
             _ => 1,
         };
     }
@@ -368,6 +370,7 @@ struct ChildSeedPlan {
     load_hour_follows: bool,
 }
 
+#[derive(Clone)]
 enum WriterSnapshot {
     None,
     Series(BTreeMap<u64, dataset::stream::Reading>, Option<dataset::stream::Dark>),
@@ -821,7 +824,7 @@ fn rebuild_into_writer<S: Sink + Send>(
         })
         .collect::<io::Result<Vec<_>>>()?;
     let run_shards: Vec<Mutex<Vec<Option<FormShard>>>> = ordered_runs.iter().map(|_| Mutex::new((0..bucket_count).map(|_| None).collect())).collect();
-    let queue = BudgetQueue::new(buckets, MEMORY_BUDGET_MB);
+    let queue = BudgetQueue::new(buckets, bucket_budget_mb());
     let cancel = tracker.cancel_flag();
     let n_threads = threads.min(bucket_count).max(1);
 
@@ -2053,9 +2056,9 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
     }
 
     tasks.sort_by(|a, b| {
-        b.mem_mb
-            .cmp(&a.mem_mb)
-            .then_with(|| b.cpu.cmp(&a.cpu))
+        b.cpu
+            .cmp(&a.cpu)
+            .then_with(|| b.mem_mb.cmp(&a.mem_mb))
             .then_with(|| b.engaged.cmp(&a.engaged))
             .then_with(|| a.forms.first().map(|s| s.name.as_str()).cmp(&b.forms.first().map(|s| s.name.as_str())))
     });
@@ -2378,21 +2381,26 @@ fn rebuild_bucket_run<'a>(
                     let outcome = outcomes.remove(&d).unwrap_or_else(|| Err(format!("the earlier session holds no carried state of {name}")));
                     let ok = outcome.is_ok();
                     if ok
-                        && let Some(cp) = parent.checkpoints.get(&read).and_then(|map| map.get(&name))
+                        && let Some(cp) = parent.checkpoints.get_mut(&read).and_then(|map| map.get_mut(&name))
                     {
                         let (reg, rw) = sw.run_with_forms();
                         let mut ft = FormTables::new(reg, rw);
-                        match &cp.writer {
+                        let snapshot = if drop_parent_after_seed {
+                            std::mem::replace(&mut cp.writer, WriterSnapshot::None)
+                        } else {
+                            cp.writer.clone()
+                        };
+                        match snapshot {
                             WriterSnapshot::Series(lines, dark) => {
                                 if let Some(series_name) = RecordedForms::series_name(dataset) {
-                                    RecordedForms::inherit_series(dataset, &mut ft, &series_name, read, first, (lines.clone(), dark.clone()));
+                                    RecordedForms::inherit_series(dataset, &mut ft, &series_name, read, first, (lines, dark));
                                 }
                             }
                             WriterSnapshot::History(spans) => {
-                                RecordedForms::inherit_history_in_memory(dataset, read, first, spans.clone());
+                                RecordedForms::inherit_history_in_memory(dataset, read, first, spans);
                             }
                             WriterSnapshot::Log(known) => {
-                                RecordedForms::inherit_log_in_memory(dataset, &mut ft, join.parent, read, known.clone());
+                                RecordedForms::inherit_log_in_memory(dataset, &mut ft, join.parent, read, known);
                             }
                             WriterSnapshot::None => {}
                         }
@@ -2523,6 +2531,9 @@ fn rebuild_bucket_run<'a>(
         }
         store.settle();
         worker.step_hour(&store, hour, is_first, through, facts)?;
+        if is_first && hour < through {
+            store.shed();
+        }
         progress_acc += 1;
         if progress_acc >= PROGRESS_STEP_HOURS {
             tracker.advance_work(progress_acc);
@@ -2587,7 +2598,8 @@ mod tests {
         }
         assert_eq!(seen, all, "every expected stale form appears in exactly one bucket");
 
-        let queue = BudgetQueue::new(buckets, MEMORY_BUDGET_MB);
+        let budget = 290;
+        let queue = BudgetQueue::new(buckets, budget);
         let active_used = AtomicUsize::new(0);
         let peak_used = AtomicUsize::new(0);
         let completed = AtomicUsize::new(0);
@@ -2609,7 +2621,7 @@ mod tests {
                 });
             }
         });
-        assert!(peak_used.load(Ordering::SeqCst) <= MEMORY_BUDGET_MB, "peak active memory exceeded budget");
+        assert!(peak_used.load(Ordering::SeqCst) <= budget, "peak active memory exceeded budget");
         assert!(completed.load(Ordering::SeqCst) > 8);
     }
 }
