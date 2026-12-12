@@ -307,9 +307,20 @@ impl Recorded {
         control: &OpenControl,
         on_waiting: impl Fn(),
     ) -> io::Result<Refreshed> {
+        Self::refresh_from_reader(path, threads, control, on_waiting, None)
+    }
+
+    #[cfg(feature = "recording")]
+    pub fn refresh_from_reader(
+        path: &Path,
+        threads: Threads,
+        control: &OpenControl,
+        on_waiting: impl Fn(),
+        opened: Option<&Self>,
+    ) -> io::Result<Refreshed> {
         check_cancelled(control.cancel.as_deref())?;
         let _guard = refresh_lock::acquire(path, control.cancel.as_deref(), on_waiting)?;
-        match refresh_locked(path, control)? {
+        match refresh_locked(path, control, opened)? {
             RefreshOutcome::Unchanged => {
                 let recorded = Self::open_saved_from(path, None, threads)?;
                 Ok(Refreshed::Updated { recorded: Box::new(recorded), replaced_in_place: false })
@@ -747,12 +758,24 @@ fn refresh_path(folder: &Path) -> PathBuf {
 }
 
 #[cfg(feature = "recording")]
-fn rebuild_temporary(src: &recording_format::RecordingFile, folder: &Path, options: &recorder_forms::rebuild::RebuildOptions) -> io::Result<(PathBuf, recorder_forms::rebuild::RebuildReport)> {
-    let pack = src.fact(recording_facts::SESSION_FACTS).map_err(io::Error::from)?.map(|(fmt, bytes)| (fmt, Arc::new(bytes)));
+fn rebuild_temporary(
+    src: &recording_format::RecordingFile,
+    folder: &Path,
+    options: &recorder_forms::rebuild::RebuildOptions,
+    opened: Option<&Recorded>,
+) -> io::Result<(PathBuf, recorder_forms::rebuild::RebuildReport)> {
+    let name = recording_facts::SESSION_FACTS;
+    let pack = if let Some(current) = opened.filter(|current| current.revision() == src.revision()) {
+        current.reader().facts().slice(name)
+    } else if let Some((format, read, offset, length)) = src.fact_extent(name)? {
+        Some((format, recording::FactSlice::File { read, offset, length }))
+    } else {
+        src.fact(name)?.map(|(format, bytes)| (format, recording::FactSlice::Bytes(Arc::new(bytes))))
+    };
     let sessions = file::read_records(src)?.0.sessions;
     let identity = sessions.first().map(|session| &session.identity);
     let withheld = identity.and_then(|first| recording_facts::unverified(first, sessions.iter().map(|session| &session.identity)));
-    let facts = recording_facts::facts(pack, identity, withheld.as_deref());
+    let facts = recording_facts::facts_from_slice(pack, identity, withheld.as_deref());
     let mut opts = options.clone();
     if opts.resume_caller.is_none() {
         opts.resume_caller = recording_writer::caller_state(src)?;
@@ -830,11 +853,11 @@ fn rebuild_options_from(control: &OpenControl) -> recorder_forms::rebuild::Rebui
 fn refresh_for_open(path: &Path, control: &OpenControl) -> io::Result<RefreshOutcome> {
     check_cancelled(control.cancel.as_deref())?;
     let _guard = refresh_lock::acquire(path, control.cancel.as_deref(), || {})?;
-    refresh_locked(path, control)
+    refresh_locked(path, control, None)
 }
 
 #[cfg(feature = "recording")]
-fn refresh_locked(path: &Path, control: &OpenControl) -> io::Result<RefreshOutcome> {
+fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<&Recorded>) -> io::Result<RefreshOutcome> {
     check_cancelled(control.cancel.as_deref())?;
     let source = match RefreshSource::open(path) {
         Ok(src) => src,
@@ -855,11 +878,11 @@ fn refresh_locked(path: &Path, control: &OpenControl) -> io::Result<RefreshOutco
     }
     let options = rebuild_options_from(control);
     let read_only = std::fs::metadata(path).is_ok_and(|held| held.permissions().readonly());
-    let fallback = || rebuild_temporary(src, &std::env::temp_dir(), &options).map(|(path, _)| (path, false));
+    let fallback = || rebuild_temporary(src, &std::env::temp_dir(), &options, opened).map(|(path, _)| (path, false));
     let result = if read_only {
         fallback()
     } else {
-        match rebuild_temporary(src, path.parent().unwrap_or(Path::new(".")), &options) {
+        match rebuild_temporary(src, path.parent().unwrap_or(Path::new(".")), &options, opened) {
             Ok((beside, _)) => Ok((beside, true)),
             Err(error) if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => fallback(),
             Err(error) => Err(error),
@@ -908,7 +931,7 @@ pub fn refresh_if_stale(path: &Path) -> io::Result<Option<recorder_forms::rebuil
     if recorder_forms::cache::stale_forms(src).is_empty() || source.still_recording()? {
         return Ok(None);
     }
-    let (tmp, report) = rebuild_temporary(src, path.parent().unwrap_or(Path::new(".")), &recorder_forms::rebuild::RebuildOptions::default())?;
+    let (tmp, report) = rebuild_temporary(src, path.parent().unwrap_or(Path::new(".")), &recorder_forms::rebuild::RebuildOptions::default(), None)?;
     let replaced = source.lock_for_replacement(path).and_then(|locked| {
         if locked.as_file().metadata()?.permissions().readonly() {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -931,7 +954,7 @@ pub fn rebuild_forms_file(src_path: &Path, dst_path: &Path, options: &recorder_f
     if file::saved_revision(&src)?.is_some_and(|saved| saved != src.revision()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "The recording has unsaved changes"));
     }
-    let (tmp, report) = rebuild_temporary(&src, dst_path.parent().unwrap_or(Path::new(".")), options)?;
+    let (tmp, report) = rebuild_temporary(&src, dst_path.parent().unwrap_or(Path::new(".")), options, None)?;
     if let Err(error) = std::fs::rename(&tmp, dst_path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(error);
@@ -1583,7 +1606,7 @@ mod open_refresh_tests {
                 let _ = tx.send(update);
             })),
         };
-        let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &control, || {}).expect("background refresh succeeds while initial handle is open");
+        let refreshed = Recorded::refresh_from_reader(&path, Threads::Global, &control, || {}, Some(&opened_now)).expect("background refresh succeeds while initial handle is open");
         drop(control);
 
         let (updated, replaced) = match refreshed {

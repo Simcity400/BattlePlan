@@ -208,13 +208,14 @@ impl Native {
     }
 
     pub fn refresh_analytics(
+        &self,
         path: &Path,
         campaign: RecordingId,
         joins: &Joins,
         control: &replay::campaign::recorded::OpenControl,
         on_waiting: impl Fn(),
     ) -> Result<Result<(Opened, bool), replay::campaign::recorded::Views>, std::io::Error> {
-        match Recorded::refresh_in_background(path, replay::campaign::recorded::Threads::bounded(), control, on_waiting)? {
+        match Recorded::refresh_from_reader(path, replay::campaign::recorded::Threads::bounded(), control, on_waiting, Some(self.recorded()))? {
             replay::campaign::recorded::Refreshed::Updated { recorded, replaced_in_place } => match Self::from_recorded(path, campaign, joins, *recorded) {
                 Ok(opened) => Ok(Ok((opened, replaced_in_place))),
                 Err(why) => Ok(Err(replay::campaign::recorded::Views::NotUpdated(why))),
@@ -407,7 +408,7 @@ mod map_branch_tests {
         let opened = super::Native::open_immediate(&path, super::campaign(&path).unwrap(), &joins).unwrap();
         dashboard_base::test_fixtures::fixture_recording(&replacement, b"second", 8);
         std::fs::rename(replacement, &path).unwrap();
-        let result = super::Native::refresh_analytics(&path, opened.recording.id, &joins, &Default::default(), || {}).unwrap();
+        let result = opened.native.refresh_analytics(&path, opened.recording.id, &joins, &Default::default(), || {}).unwrap();
         assert!(matches!(result, Err(replay::campaign::recorded::Views::NotUpdated(_))), "the dashboard must keep its original campaign");
     }
 

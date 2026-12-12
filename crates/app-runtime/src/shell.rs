@@ -7551,7 +7551,8 @@ impl Shell {
         self.cancel_analytics_refresh(role);
         let Some(slot) = self.app.campaigns().slot(role) else { return };
         let Campaign::Open { recording, joins, .. } = slot.state() else { return };
-        let (path, id, joins, from_revision) = (reader.path(), recording.id.clone(), joins.clone(), recording.revision.clone());
+        let (path, joins, from_revision) = (reader.path(), joins.clone(), recording.revision.clone());
+        let reader = Arc::clone(reader);
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
         let wake_progress = Arc::clone(&self.wake);
@@ -7569,7 +7570,7 @@ impl Shell {
         let control = replay::campaign::recorded::OpenControl { cancel: Some(Arc::clone(&cancel)), progress: Some(progress) };
         let wake_done = Arc::clone(&self.wake);
         let pending = Box::new(move || {
-            let result = io::refresh_analytics(&path, id, &joins, &control, on_waiting);
+            let result = io::refresh_analytics(&path, &reader, &joins, &control, on_waiting);
             let _ = tx.send(RefreshSignal::Done(Box::new(result)));
             (wake_done)();
         });
@@ -9491,11 +9492,12 @@ mod tests {
         });
         let control = replay::campaign::recorded::OpenControl { cancel: Some(Arc::clone(&cancel)), progress: Some(progress) };
         let path_bg = path.clone();
-        let id_bg = recording.id.clone();
+        let reader = Arc::new(reader);
+        let reader_bg = Arc::clone(&reader);
         let handle = std::thread::Builder::new()
             .name("analytics-refresh-test".into())
             .spawn(move || {
-                let result = crate::io::refresh_analytics(&path_bg, id_bg, &app_state::session::Joins::new(), &control, || {});
+                let result = crate::io::refresh_analytics(&path_bg, &reader_bg, &app_state::session::Joins::new(), &control, || {});
                 let _ = tx.send(super::RefreshSignal::Done(Box::new(result)));
             })
             .unwrap();

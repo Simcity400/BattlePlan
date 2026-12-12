@@ -29,6 +29,18 @@ TARGET = ROOT / 'target'
 HEADLESS_TARGET = ROOT / 'target-linux'
 METADATA = ROOT / 'cache-mtimes.json.gz'
 BOOT_MARKER = ROOT / 'cache-mtimes-boot'
+MBX_BIN = Path.home() / '.local' / 'bin'
+MBX_SHIM = Path.home() / '.local' / 'share' / 'mbx' / 'bin'
+MBX_INSTALL = '''set -eu
+mkdir -p "$HOME/.local/bin"
+cd "$(mktemp -d)"
+archive=mbx-x86_64-unknown-linux-gnu.tar.gz
+release=https://github.com/jdx/mr-boxington/releases/download/v2.0.1
+curl -fsSLO "$release/$archive"
+curl -fsSLO "$release/SHA256SUMS"
+grep "  $archive\\$" SHA256SUMS | sha256sum --check --strict -
+tar -xzf "$archive" -C "$HOME/.local/bin" mbx
+'''
 
 
 def checkpoint():
@@ -125,7 +137,7 @@ def compiling():
     """True while Cargo, a compiler or a compile cache a job left behind still runs."""
     for comm in Path('/proc').glob('[0-9]*/comm'):
         try:
-            if comm.read_text().strip() in {'cargo', 'cargo-xwin', 'rustc', 'sccache'}:
+            if comm.read_text().strip() in {'cargo', 'cargo-xwin', 'rustc', 'sccache', 'mbx'}:
                 return True
         except OSError:
             pass
@@ -216,6 +228,22 @@ def safe_path(name):
         parent = parent.parent
     return p
 
+def shared_cache():
+    """Runs this machine's Cargo through mbx, the compile cache the workstation uses (ADR 1001), installing it once. Plain Cargo when it cannot be had."""
+    plain = os.environ['PATH']
+    os.environ['PATH'] = f'{MBX_SHIM}:{MBX_BIN}:{plain}'
+    ready = bool(shutil.which('mbx')) or subprocess.run(['bash', '-c', MBX_INSTALL]).returncode == 0
+    ready = ready and ((MBX_SHIM / 'cargo').is_file() or subprocess.run(['mbx', 'setup', '--yes'], stdout=subprocess.DEVNULL).returncode == 0)
+    if not ready:
+        os.environ['PATH'] = plain
+        print('Boat cache: mbx could not be installed; this job compiles with plain Cargo', flush=True)
+        return
+    budget = boat_room.cache_budget_gib(shutil.disk_usage(ROOT).total)
+    subprocess.run(['mbx', 'settings', 'set', 'gc.max_size', f'{budget}GiB'], stdout=subprocess.DEVNULL)
+    subprocess.run(['mbx', 'settings', 'set', 'gc.min_free_size', f'{boat_room.NEED_BYTES // boat_room.GIB}GiB'], stdout=subprocess.DEVNULL)
+    os.environ['MBX_DISPLAY'] = 'plain'
+
+
 def prepare(mode):
     os.environ.update(CARGO_TARGET_DIR=str(TARGET), CARGO_INCREMENTAL='0')
     memory_gib = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') / (1024 ** 3)
@@ -225,6 +253,7 @@ def prepare(mode):
             del os.environ[key]
     channel = tomllib.loads((SRC / 'rust-toolchain.toml').read_text())['toolchain']['channel']
     os.environ['RUSTUP_TOOLCHAIN'] = channel
+    shared_cache()
     if mode != 'headless':
         os.environ.update(PATH=f"{ROOT}/tools/bin:/usr/lib/llvm-19/bin:" + os.environ['PATH'],
                           XWIN_CACHE_DIR=str(ROOT / 'xwin'), XWIN_ARCH='x86_64')

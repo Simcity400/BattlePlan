@@ -1657,9 +1657,10 @@ pub fn draw_text(
         child.align,
         Some(child.max_width),
         child.truncate,
+        color,
     );
     if !glyphs.is_empty() {
-        batch.text(&glyphs, color);
+        batch.text(&glyphs);
     }
 }
 

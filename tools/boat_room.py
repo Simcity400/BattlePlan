@@ -10,6 +10,11 @@ TREES = ("target", "target-linux")
 STALE = ("target-test",)
 
 
+def cache_budget_gib(disk_bytes):
+    """The size the shared compile cache may grow to on a machine: four fifths of its disk. What really bounds it is the room every job needs, which the cache is told to keep free."""
+    return max(10, int(disk_bytes * 4 / 5 / GIB))
+
+
 def job_tree(mode, args):
     """The build tree and profile a runner job compiles into."""
     if mode == "headless":

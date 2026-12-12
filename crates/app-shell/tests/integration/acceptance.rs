@@ -4071,13 +4071,17 @@ fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c()
             json!({ "snapshot": run.path("scrolled.json") }),
             json!({ "wheel": { "x": wx, "y": wy, "dy": -2.0, "unit": "line" } }), frames(60),
             json!({ "snapshot": run.path("scrolled_lines.json") }),
-            json!({ "click": { "x": name_x, "y": wy } }), frames(1),
+            json!({ "click": { "x": name_x, "y": wy } }), frames(1), json!("settle"), frames(1),
             json!({ "key": { "name": "Home" } }), frames(1),
             json!({ "key": { "name": "J" } }), frames(60),
-            json!({ "snapshot": run.path("keyed.json") }),
+        ],
+        settled(run.path("keyed.json")),
+        vec![
             json!({ "frames": { "count": 1, "dt": 1.5 } }),
             json!({ "text": "t" }), frames(60),
-            json!({ "snapshot": run.path("typed.json") }),
+        ],
+        settled(run.path("typed.json")),
+        vec![
             json!({ "key": { "name": "C", "ctrl": true } }), frames(2),
         ],
     ]);
