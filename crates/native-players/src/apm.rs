@@ -77,10 +77,10 @@ pub static DATASET: Dataset = Dataset {
 
 pub static PLAYER_APM: Descriptor = Descriptor {
     name: "players.player-apm",
-    version: 3,
+    version: 4,
     title: "eAPM by player",
     shape: Shape::Table,
-    key: "The country's holder slot and the player's number (#slot:part, named by the view through world.countries); one row per player and country a player was observed playing with measured time since the stretch's first hour, holding that player's running totals since that hour; players are told apart by in-game name, or by the game's player key when the player set no name, which the view labels as that player number with the name not set",
+    key: "The country's holder slot and the player's number (#slot:part, named by the view through world.countries). Each player has a row per country with their running totals since the stretch began. Players sharing an in-game name are numbered in order of appearance. A player with no name is identified by the game's player key.",
     columns: &[NAME, PAINT, ART, PLAYER, EAPM, ORDERS, PAUSED, PLAYER_PLAYED, SLOT, PART],
     cadence: Cadence::Hourly,
     content: false,
@@ -447,8 +447,25 @@ enum By {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Player {
-    Named(String),
+    Identified(String),
     Keyed(i32),
+}
+
+fn player_labels(names: &[String]) -> Vec<TextValue> {
+    let mut groups = BTreeMap::<&str, Vec<usize>>::new();
+    let mut labels = Vec::with_capacity(names.len());
+    for (part, name) in names.iter().enumerate() {
+        groups.entry(name).or_default().push(part);
+        labels.push(TextValue::from_option(Some(name), reason(NO_NAME)));
+    }
+    for (name, parts) in groups {
+        if parts.len() > 1 {
+            for (index, part) in parts.into_iter().enumerate() {
+                labels[part] = labels[part].relabelled(format!("{name} ({})", index + 1));
+            }
+        }
+    }
+    labels
 }
 
 const fn player_row(slot: u32, part: u32) -> u64 {
@@ -465,6 +482,7 @@ struct ApmFold {
     windows: BTreeMap<u32, Window>,
     players: BTreeMap<Player, u32>,
     names: Vec<String>,
+    labels: Vec<TextValue>,
     unplaced: BTreeMap<u32, String>,
     ends: BTreeMap<u32, u64>,
     breaks: u32,
@@ -485,6 +503,7 @@ impl ApmFold {
             windows: BTreeMap::new(),
             players: BTreeMap::new(),
             names: Vec::new(),
+            labels: Vec::new(),
             unplaced: BTreeMap::new(),
             ends: BTreeMap::new(),
             breaks: 0,
@@ -499,6 +518,7 @@ impl ApmFold {
         self.windows.clear();
         self.players.clear();
         self.names.clear();
+        self.labels.clear();
         self.unplaced.clear();
         self.ends.clear();
         self.breaks = 0;
@@ -550,6 +570,7 @@ impl ApmFold {
     }
 
     fn players(&mut self, commands: &Commands, hour: i32, touched: &mut BTreeSet<u64>) {
+        let mut names_changed = false;
         for entry in commands.actors(hour) {
             let slot = match entry.country {
                 ActorCountry::Placed { slot, .. } => slot,
@@ -560,17 +581,28 @@ impl ApmFold {
                 }
             };
             let player = match entry.player_name {
-                PlayerName::Set(name) => Player::Named(name.clone()),
+                PlayerName::Set(_) => Player::Identified(entry.player_id.to_owned()),
                 PlayerName::NotSet | PlayerName::Unreadable => Player::Keyed(entry.player),
             };
             let next = u32::try_from(self.names.len()).unwrap_or(u32::MAX);
             let part = *self.players.entry(player).or_insert(next);
+            let name = entry.player_name.label(entry.player);
             if part == next {
-                self.names.push(entry.player_name.label(entry.player));
+                self.names.push(name);
+                names_changed = true;
+            } else if let Some(previous) = self.names.get_mut(part as usize)
+                && *previous != name
+            {
+                *previous = name;
+                names_changed = true;
             }
             let row = player_row(slot, part);
             self.totals.entry(row).or_default().absorb(Part::actor(&entry), self.mode, self.breaks);
             touched.insert(row);
+        }
+        if names_changed {
+            self.labels = player_labels(&self.names);
+            touched.extend(self.totals.keys());
         }
     }
 
@@ -582,7 +614,7 @@ impl ApmFold {
             By::Country => empty.into_iter().chain(figures).chain([Cell::Int(i64::from(row as u32))]).collect(),
             By::Player => {
                 let (slot, part) = ((row >> 32) as u32, row as u32);
-                let name = TextValue::from_option(self.names.get(part as usize).map(String::as_str), reason(NO_NAME));
+                let name = self.labels.get(part as usize).cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)));
                 empty.into_iter().chain([Cell::Text(name)]).chain(figures).chain([Cell::Int(i64::from(slot)), Cell::Int(i64::from(part))]).collect()
             }
         }
@@ -720,9 +752,9 @@ impl Fold for ApmFold {
             });
             w.list(&self.players.iter().collect::<Vec<_>>(), |w, (player, part)| {
                 match player {
-                    Player::Named(name) => {
+                    Player::Identified(id) => {
                         w.bool(true);
-                        w.str(name);
+                        w.str(id);
                     }
                     Player::Keyed(key) => {
                         w.bool(false);
@@ -773,12 +805,13 @@ impl Fold for ApmFold {
                 .collect();
             self.players = r
                 .list(|r| {
-                    let player = if r.bool()? { Player::Named(r.str()?.to_string()) } else { Player::Keyed(i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?) };
+                    let player = if r.bool()? { Player::Identified(r.str()?.to_string()) } else { Player::Keyed(i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?) };
                     Ok((player, narrow(r.u64()?)?))
                 })?
                 .into_iter()
                 .collect();
             self.names = r.list(|r| Ok(r.str()?.to_string()))?;
+            self.labels = player_labels(&self.names);
             self.unplaced = r.list(|r| Ok((narrow(r.u64()?)?, r.str()?.to_string())))?.into_iter().collect();
             self.ends = r.list(|r| Ok((narrow(r.u64()?)?, r.u64()?)))?.into_iter().collect();
             self.breaks = narrow(r.u64()?)?;

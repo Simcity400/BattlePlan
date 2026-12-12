@@ -69,6 +69,7 @@ content-reader-state-categories = { workspace = true, features = ["test-support"
 engine-native-land = { workspace = true, features = ["test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
+replay-recording = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-once_cell = { workspace = true }
@@ -91,6 +92,7 @@ content-reader-state-categories = { workspace = true, features = ["test-support"
 engine-native-land = { workspace = true, features = ["test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
+replay-recording = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-ahash = { workspace = true }
 unify-getrandom = { workspace = true }

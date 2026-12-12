@@ -282,6 +282,15 @@ fn every_pause_and_speed_change_is_listed_with_its_real_time_and_the_player_who_
     assert!(speedless.starts_with(clock_log::SPEED_UNRECORDED) && speedless.contains(&widget_data::date::format_hour_span(5, 7)), "{speedless}");
     let missed = clock_log::coverage(clock_log::Trouble::Missed, [5, 9].into_iter());
     assert_eq!(empty(Some(missed.clone())), ("Nothing Seen".to_owned(), Some(missed)), "where pause and speed went unrecorded, no change is asserted");
+
+    let mut earlier = dataset_fixtures::command_packet::test_support::earlier_control();
+    let dataset_fixtures::ControlRecord::PlayerCommands { packet, .. } = &mut earlier else { unreachable!() };
+    packet.lost = 1;
+    let partial = command_campaign(&[(100, 100)], |_| Some(vec![(3, 5)]), &[command_session(7, 1)], &[earlier], 4);
+    let changes = states(&partial, Registration::Chain(&clock_log::DATASET), &clock_log::CLOCK_CHANGES.instance(clock_log::CLOCK_CHANGES.defaults()));
+    let warning = changes[&100].population.refused.as_ref().unwrap().as_str();
+    assert!(warning.contains(clock_log::SPEED_UNRECORDED), "{warning}");
+    assert_eq!(empty(Some(warning.to_owned())).0, "Nothing Seen", "incomplete pause coverage cannot establish that no pauses occurred: {warning}");
 }
 
 #[test]

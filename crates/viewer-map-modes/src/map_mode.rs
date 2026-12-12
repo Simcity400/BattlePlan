@@ -12,6 +12,7 @@ use replay_data::{
     scope::{self, CaptureMode},
 };
 use replay_frame::frame::DecodedFrame;
+use replay_recording::command_packet::PlayerName;
 #[cfg(test)]
 use viewer_foundation::color_inheritance::slot_of;
 use viewer_foundation::{color_inheritance::active_subject, tables::{Available, core, rows}};
@@ -651,10 +652,7 @@ pub fn player_labels(frame: &DecodedFrame) -> Result<GroupLabels, String> {
                     [only] => Ok(*only),
                     _ => first_player(&players),
                 };
-                let name = first.and_then(|first| {
-                    String::from_utf8(first.name.clone())
-                        .map_err(|_| "its player's name is not UTF-8".to_owned())
-                });
+                let name = first.map(|player| PlayerName::of(&player.name).label(player.id));
                 (slot, (u64::from(slot), name))
             })
             .collect(),

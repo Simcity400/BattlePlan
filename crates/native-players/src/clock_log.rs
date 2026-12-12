@@ -52,7 +52,7 @@ pub fn coverage(trouble: Trouble, hours: impl Iterator<Item = i32>) -> String {
     match trouble {
         Trouble::Missed => format!("Pause and speed were not recorded {span}, so changes then are not listed"),
         Trouble::Speedless => format!("{SPEED_UNRECORDED} {span}, so speed changes then are not listed"),
-        Trouble::Part => format!("Pause and speed were read only in part {span}, so changes then may be missing"),
+        Trouble::Part => format!("The recording is incomplete {span}, so pause or speed changes may be missing"),
     }
 }
 const TOO_LONG: &str = "The real time of this change exceeds the supported range.";
@@ -66,7 +66,7 @@ pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "The holde
 
 pub static CLOCK_CHANGES: Descriptor = Descriptor {
     name: "players.clock-changes",
-    version: 3,
+    version: 4,
     title: "Pause and speed changes",
     shape: Shape::Table,
     key: "One row for every pause, unpause and game speed change the recording saw in the seven game days up to the hour (within the stretch), newest first, keyed by its session, real time and control",
@@ -186,10 +186,13 @@ impl Fold for ChangesFold {
         let readings = self.commands.clock(at.hour);
         if !self.commands.observed(at.hour) {
             self.troubled.push_back((at.hour, MISSED));
-        } else if readings.iter().any(|reading| !reading.controls) {
-            self.troubled.push_back((at.hour, SPEEDLESS));
-        } else if readings.iter().any(|reading| !reading.complete) {
-            self.troubled.push_back((at.hour, PART));
+        } else {
+            if readings.iter().any(|reading| !reading.complete) {
+                self.troubled.push_back((at.hour, PART));
+            }
+            if readings.iter().any(|reading| !reading.controls) {
+                self.troubled.push_back((at.hour, SPEEDLESS));
+            }
         }
         for change in self.commands.clock_changes(at.hour) {
             self.seen += 1;
@@ -197,8 +200,15 @@ impl Fold for ChangesFold {
             self.shown.set(id, row_key(&change), cells(at.hour, &change));
             self.rows.push_back((at.hour, id));
         }
-        let warning = self.troubled.iter().map(|&(_, trouble)| trouble).min().map(|worst| coverage(Trouble::of(worst), self.troubled.iter().filter(|&&(_, trouble)| trouble == worst).map(|&(hour, _)| hour)));
-        self.shown.populate(Population { refused: warning.as_deref().map(reason), unplaced: 0, breakdown: None });
+        let mut warnings = Vec::new();
+        for code in [MISSED, PART, SPEEDLESS] {
+            let mut hours = self.troubled.iter().filter_map(|&(hour, trouble)| (trouble == code).then_some(hour)).peekable();
+            if hours.peek().is_some() {
+                warnings.push(coverage(Trouble::of(code), hours));
+            }
+        }
+        let refused = (!warnings.is_empty()).then(|| reason(&warnings.join(". ")));
+        self.shown.populate(Population { refused, unplaced: 0, breakdown: None });
     }
 
     fn gap(&mut self, why: &str) {

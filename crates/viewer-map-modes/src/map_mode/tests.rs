@@ -715,6 +715,17 @@ fn each_mode_chooses_whose_names_the_map_writes_far_and_near() {
     assert_eq!(far(MapMode::Stock(Stock::Resistance)), NameLayer::Countries);
     assert_eq!(far(MapMode::Stock(Stock::Players)), NameLayer::Players);
     assert_eq!(far(MapMode::Scripted("players".into())), NameLayer::Players);
+    let mut players = frame();
+    assert_eq!(player_labels(&players).unwrap().groups[&1].1.as_deref(), Ok("Player 1 (name not set)"));
+    players.tables[TableId::Players.index()] = TableView::Complete(TableRows::Players(vec![
+        PlayerRow { id: 7, country: 100, name: b"Vexil".to_vec(), ..Default::default() },
+        PlayerRow { id: 3, country: 200, name: b"  ".to_vec(), ..Default::default() },
+        PlayerRow { id: 9, country: 300, name: vec![0xff], ..Default::default() },
+    ])).into();
+    let labels = player_labels(&players).unwrap();
+    assert_eq!(labels.groups[&0].1.as_deref(), Ok("Vexil"));
+    assert_eq!(labels.groups[&1].1.as_deref(), Ok("Player 3 (name not set)"));
+    assert_eq!(labels.groups[&2].1.as_deref(), Ok("Player 9 (name unreadable)"));
     for stock in [Stock::StrategicAir, Stock::StrategicNavy] {
         assert_eq!(far(MapMode::Stock(stock)), NameLayer::StrategicRegions);
     }

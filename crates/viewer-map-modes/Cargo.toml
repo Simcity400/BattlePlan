@@ -33,6 +33,7 @@ map-display-data.workspace = true
 replay-data.workspace = true
 replay-derive.workspace = true
 replay-frame.workspace = true
+replay-recording.workspace = true
 shader-pipeline.workspace = true
 viewer-scene-base.workspace = true
 

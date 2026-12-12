@@ -387,7 +387,20 @@ fn players_player_apm_labels_a_player_without_a_name_by_player_number() {
 
 #[test]
 fn players_player_apm_keeps_each_co_op_players_own_rate_by_name() {
-    let decoded = states(&campaign(), Registration::Chain(&PLAYER_DATASET), &PLAYER_APM.instance(PLAYER_APM.defaults()));
+    for (other, expected) in [
+        ("Toren", ["Vexil", "Toren", "Mirel"]),
+        ("Vexil", ["Vexil (1)", "Vexil (2)", "Mirel"]),
+    ] {
+        let (sessions, controls) = fixture_naming(other);
+        let campaign = command_campaign(&STRETCHES, |_| Some(vec![(300, 5), (301, 6)]), &sessions, &controls, 4);
+        check_co_op_rates(&campaign, expected);
+    }
+}
+
+fn check_co_op_rates(campaign: &Campaign, expected: [&str; 3]) {
+    let instance = PLAYER_APM.instance(PLAYER_APM.defaults());
+    dataset_fixtures::hands_over(campaign, Registration::Chain(&PLAYER_DATASET), &instance).unwrap();
+    let decoded = states(campaign, Registration::Chain(&PLAYER_DATASET), &instance);
     let ten = &decoded[&10];
     assert_eq!(ten.missing, None);
     assert_eq!(ten.table.len(), 3, "the observer and the player on an unplaced country have no row");
@@ -399,10 +412,10 @@ fn players_player_apm_keeps_each_co_op_players_own_rate_by_name() {
         Cell::Text(TextValue::Known(name)) => name.as_str().to_owned(),
         other => panic!("{key} holds no name: {other:?}"),
     };
-    assert_eq!([name("#5:0"), name("#5:1"), name("#6:2")], ["Vexil", "Toren", "Mirel"]);
+    assert_eq!([name("#5:0"), name("#5:1"), name("#6:2")], expected);
     let figure = |key: &str, column: &str| row(key, column).value().cloned().unwrap();
-    assert_eq!(figure("#5:0", EAPM.key), Value::known(Fixed::integer(4)), "Vexil's two orders in Vexil's own half minute");
-    assert_eq!(figure("#5:1", EAPM.key), Value::known(Fixed::integer(2)), "Toren's one order; the country's six is the two added together");
+    assert_eq!(figure("#5:0", EAPM.key), Value::known(Fixed::integer(4)), "the first player's two orders in half a minute");
+    assert_eq!(figure("#5:1", EAPM.key), Value::known(Fixed::integer(2)), "the second player's one order in half a minute");
     assert_eq!(figure("#5:0", PAUSED.key), Value::known(Fixed::integer(1)));
     assert_eq!(figure("#5:1", PLAYED.key), Value::known(Fixed::integer(30)));
     assert_eq!(figure("#6:2", EAPM.key), Value::known(Fixed::integer(2)));
