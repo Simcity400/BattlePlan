@@ -123,7 +123,15 @@ Assert-Condition (Test-Path -LiteralPath $foreignProgIdKey) "Foreign ProgID was 
 Assert-Condition ((Get-Content -LiteralPath (Join-Path $legacyDir 'captures\campaign.battleplan') -Raw).Trim() -eq 'user-recording') "User recording lost on uninstall"
 Assert-Condition ((Get-Content -LiteralPath (Join-Path $roamingDir 'settings.json') -Raw).Trim() -eq '{"channel":"Nightly"}') "Roaming settings lost on uninstall"
 
-Remove-Item -Path $foreignProgIdKey -Recurse -Force
-Remove-Item -LiteralPath $legacyDir -Recurse -Force
-Remove-Item -LiteralPath $roamingDir -Recurse -Force
+Remove-ItemProperty -LiteralPath $openWithKey -Name 'ForeignApp.Recording'
+Remove-Item -LiteralPath $foreignProgIdKey -Recurse -ErrorAction Stop
+foreach ($fixture in @('captures\campaign.battleplan', 'updates.json', 'recorder.json')) {
+    Remove-Item -LiteralPath (Join-Path $legacyDir $fixture) -ErrorAction Stop
+}
+Remove-Item -LiteralPath (Join-Path $roamingDir 'settings.json') -ErrorAction Stop
+foreach ($folder in @((Join-Path $legacyDir 'captures'), $legacyDir, $roamingDir)) {
+    if (-not (Get-ChildItem -LiteralPath $folder -Force)) {
+        Remove-Item -LiteralPath $folder -ErrorAction Stop
+    }
+}
 Write-Output "PASS: legacy upgrade, association/shortcut retargeting, user-data preservation and clean uninstall verified."

@@ -300,10 +300,6 @@ Section "BattlePlan" SecMain
   !insertmacro BP_HOOK_PREINSTALL
 
   SetOutPath "$INSTDIR"
-  ${If} ${FileExists} "$INSTDIR\${BP_CLI_EXE}"
-    nsExec::Exec '"$INSTDIR\${BP_CLI_EXE}" session stop --all'
-    Pop $0
-  ${EndIf}
   File "${BP_STAGE_DIR}\${BP_APP_EXE}"
   File "${BP_STAGE_DIR}\${BP_RECORDER_EXE}"
   File "${BP_STAGE_DIR}\${BP_CLI_EXE}"
@@ -368,10 +364,6 @@ Section "Uninstall"
   SetRegView 64
   !insertmacro BP_HOOK_PREUNINSTALL
 
-  ${If} ${FileExists} "$INSTDIR\${BP_CLI_EXE}"
-    nsExec::Exec '"$INSTDIR\${BP_CLI_EXE}" session stop --all'
-    Pop $0
-  ${EndIf}
   Delete "$INSTDIR\${BP_APP_EXE}"
   Delete "$INSTDIR\${BP_RECORDER_EXE}"
   Delete "$INSTDIR\${BP_CLI_EXE}"
@@ -407,7 +399,6 @@ Section "Uninstall"
   DeleteRegValue HKCU "Software\RegisteredApplications" "${BP_PRODUCT_NAME}"
 
   !insertmacro BP_USER_PATH "remove"
-  RMDir /r "$LOCALAPPDATA\BattlePlan\agent"
 
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 

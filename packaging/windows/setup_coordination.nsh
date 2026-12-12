@@ -381,10 +381,19 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+!macro BP_STOP_SESSIONS
+  ${If} ${FileExists} "$INSTDIR\${BP_CLI_EXE}"
+    nsExec::Exec '"$INSTDIR\${BP_CLI_EXE}" session stop --all --keep'
+    Pop $0
+  ${EndIf}
+!macroend
+
 !macro BP_WAIT_INSTALLED_FILES un dir
   Push "${dir}\${BP_APP_EXE}"
   Call ${un}BpWaitFileWritable
   Push "${dir}\${BP_RECORDER_EXE}"
+  Call ${un}BpWaitFileWritable
+  Push "${dir}\${BP_CLI_EXE}"
   Call ${un}BpWaitFileWritable
   Push "${dir}\${BP_COLLECTOR_DLL}"
   Call ${un}BpWaitFileWritable
@@ -404,8 +413,13 @@ FunctionEnd
 
 !macro BP_BACKUP_FILE name
   ${If} ${FileExists} "$INSTDIR\${name}"
+    ClearErrors
     CopyFiles /SILENT "$INSTDIR\${name}" "$BpBackupDir\${name}"
-    StrCpy $BpBackedUp 1
+    ${If} ${Errors}
+      MessageBox MB_ICONEXCLAMATION|MB_OK "Setup couldn't back up ${name}, so it stopped before replacing any files." /SD IDOK
+      SetErrorLevel 1603
+      Abort
+    ${EndIf}
   ${EndIf}
 !macroend
 
@@ -419,6 +433,7 @@ FunctionEnd
   ${If} $BpBackupDir != ""
     Delete "$BpBackupDir\${BP_APP_EXE}"
     Delete "$BpBackupDir\${BP_RECORDER_EXE}"
+    Delete "$BpBackupDir\${BP_CLI_EXE}"
     Delete "$BpBackupDir\${BP_COLLECTOR_DLL}"
     Delete "$BpBackupDir\${BP_DXC_DLL}"
     Delete "$BpBackupDir\${BP_DXIL_DLL}"
@@ -709,6 +724,7 @@ FunctionEnd
   ${EndIf}
   !insertmacro BP_CLOSE_OWNED "" "recorder" "${BP_RECORDER_NAME}" "${BP_RECORDER_NAME} is recording, saving a recording or attached to the game, so setup stopped. Run it again once ${BP_RECORDER_NAME} is idle." $BpRecorderClosed "" "$INSTDIR\${BP_RECORDER_EXE}" "$0" "" ""
 
+  !insertmacro BP_STOP_SESSIONS
   StrCpy $0 ""
   StrCpy $1 ""
   ${If} $BpLegacyInstallDir != ""
@@ -723,10 +739,12 @@ FunctionEnd
     !insertmacro BP_WAIT_INSTALLED_FILES "" "$BpLegacyInstallDir"
   ${EndIf}
 
-  StrCpy $BpBackupDir "$TEMP\BattlePlan-rollback-$BpMyPid"
+  InitPluginsDir
+  StrCpy $BpBackupDir "$PLUGINSDIR\rollback"
   CreateDirectory "$BpBackupDir"
   !insertmacro BP_BACKUP_FILE "${BP_APP_EXE}"
   !insertmacro BP_BACKUP_FILE "${BP_RECORDER_EXE}"
+  !insertmacro BP_BACKUP_FILE "${BP_CLI_EXE}"
   !insertmacro BP_BACKUP_FILE "${BP_COLLECTOR_DLL}"
   !insertmacro BP_BACKUP_FILE "${BP_DXC_DLL}"
   !insertmacro BP_BACKUP_FILE "${BP_DXIL_DLL}"
@@ -734,6 +752,7 @@ FunctionEnd
   !insertmacro BP_BACKUP_FILE "${BP_NOTICES_FILE}"
   !insertmacro BP_BACKUP_FILE "${BP_UNINSTALL_EXE}"
   !insertmacro BP_BACKUP_FILE "${BP_LEGACY_APP_EXE}"
+  StrCpy $BpBackedUp 1
 !macroend
 
 !macro BP_HOOK_POSTINSTALL
@@ -752,12 +771,16 @@ FunctionEnd
 
   Call BpMigrateOwnedProgIds
 
-  ${If} $BpStartRecorder == ""
-  ${AndIf} $BpLegacyInstallDir != ""
+  ${If} $BpLegacyInstallDir != ""
     ReadRegStr $0 HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}"
     ${If} $0 == '"$BpLegacyInstallDir\${BP_RECORDER_EXE}"'
     ${OrIf} $0 == '$BpLegacyInstallDir\${BP_RECORDER_EXE}'
-      WriteRegStr HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}" '"$INSTDIR\${BP_RECORDER_EXE}"'
+    ${OrIf} $0 == '"$BpLegacyInstallDir\${BP_RECORDER_EXE}" --startup'
+      ${If} $BpStartRecorder == 0
+        DeleteRegValue HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}"
+      ${Else}
+        WriteRegStr HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}" '"$INSTDIR\${BP_RECORDER_EXE}" --startup'
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 
@@ -794,6 +817,7 @@ FunctionEnd
     ${AndIf} $BpInstalled <> 1
       !insertmacro BP_RESTORE_FILE "${BP_APP_EXE}"
       !insertmacro BP_RESTORE_FILE "${BP_RECORDER_EXE}"
+      !insertmacro BP_RESTORE_FILE "${BP_CLI_EXE}"
       !insertmacro BP_RESTORE_FILE "${BP_COLLECTOR_DLL}"
       !insertmacro BP_RESTORE_FILE "${BP_DXC_DLL}"
       !insertmacro BP_RESTORE_FILE "${BP_DXIL_DLL}"
@@ -855,6 +879,7 @@ FunctionEnd
 
   !insertmacro BP_CLOSE_OWNED "un." "recorder" "${BP_RECORDER_NAME}" "${BP_RECORDER_NAME} is recording, saving a recording or attached to the game, so uninstall stopped. Run it again once ${BP_RECORDER_NAME} is idle." $BpRecorderClosed "" "$INSTDIR\${BP_RECORDER_EXE}" "" "" ""
 
+  !insertmacro BP_STOP_SESSIONS
   !insertmacro BP_CLOSE_OWNED "un." "dashboard" "${BP_APP_NAME}" "${BP_APP_NAME} has unsaved changes, so uninstall stopped. Save or discard them in ${BP_APP_NAME}, then run uninstall again." $BpReplayClosed "" "$INSTDIR\${BP_APP_EXE}" "" "" ""
 
   !insertmacro BP_WAIT_INSTALLED_FILES "un." "$INSTDIR"

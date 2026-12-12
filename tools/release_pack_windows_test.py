@@ -610,6 +610,43 @@ class ReleasePackWindowsTests(unittest.TestCase):
         )
         self.assertEqual(strict.returncode, 0, strict.stdout + strict.stderr)
 
+        expanded = subprocess.check_output(
+            [str(makensis), "/PPO", *strict.args[1:]], encoding="utf-8", errors="replace"
+        )
+        install = expanded.split('Section "BattlePlan"', 1)[1].split("SectionEnd", 1)[0]
+        uninstall = expanded.split('Section "Uninstall"', 1)[1].split("SectionEnd", 1)[0]
+        rollback = expanded.split("Function .onInstFailed", 1)[1].split("FunctionEnd", 1)[0]
+        for action, section in [("install", install), ("uninstall", uninstall)]:
+            with self.subTest(action=action):
+                stop = section.index("session stop --all")
+                self.assertLess(section.index("CreateMutexW"), stop)
+                self.assertLess(stop, section.index("$BpMySession.dashboard"),
+                                "headless sessions hold battleplan.exe but cannot answer the dashboard pipe")
+            with self.subTest(retain=action):
+                self.assertTrue("session stop --all --keep" in section, "setup must retain saved session output")
+        with self.subTest(retain="uninstall"):
+            self.assertFalse(r'RMDir /r "$LOCALAPPDATA\BattlePlan\agent"' in uninstall,
+                             "uninstall must leave the user's session folders intact")
+        with self.subTest(action="backup"):
+            self.assertLess(install.rindex("CopyFiles"), install.index("StrCpy $BpBackedUp 1"),
+                            "a partial backup can't be used to restore an installation")
+        for entry in manifest["entries"]:
+            if entry["location"] != "install_dir":
+                continue
+            name = entry["path"]
+            with self.subTest(file=name):
+                installed = rf'"$INSTDIR\{name}"'
+                backup = rf'"$BpBackupDir\{name}"'
+                self.assertTrue(f"Push {installed}\nCall BpWaitFileWritable" in install, "missing setup wait")
+                self.assertTrue(f"Push {installed}\nCall un.BpWaitFileWritable" in uninstall, "missing uninstall wait")
+                self.assertTrue(f"{installed} {backup}" in install, "missing backup")
+                self.assertTrue(f"{backup} {installed}" in rollback, "missing restore")
+                self.assertTrue(f"Delete {backup}" in install, "missing cleanup")
+        startup = [line for line in install.splitlines() if line.startswith("WriteRegStr") and '"BattlePlan Recorder"' in line]
+        self.assertTrue(startup)
+        for line in startup:
+            self.assertIn(r'"$INSTDIR\battleplan-recorder.exe" --startup', line)
+
     def test_refuses_writing_inside_user_battleplan_appdata(self):
         local = os.environ.get("LOCALAPPDATA")
         if not local:

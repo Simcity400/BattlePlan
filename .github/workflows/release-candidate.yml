@@ -371,6 +371,19 @@ jobs:
           "$cli" --help | grep -q "battleplan-cli:"
           "$cli" dev --help | grep -q "battleplan-cli dev:"
 
+      - name: Verify install, session shutdown, legacy migration and uninstall
+        shell: powershell
+        env:
+          BATTLEPLAN_AGENT_DIR: ${{ runner.temp }}\setup-session
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = @{
+            Installer = Join-Path $env:RUNNER_TEMP "windows\battleplan-$env:VERSION-x64-setup.exe"
+            Manifest = Join-Path $env:RUNNER_TEMP 'windows\windows-package-manifest.json'
+          }
+          & ./packaging/windows/disposable-install-check.ps1 @package
+          & ./packaging/windows/disposable-migration-check.ps1 @package
+
       - name: Check for leaks
         env:
           LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}

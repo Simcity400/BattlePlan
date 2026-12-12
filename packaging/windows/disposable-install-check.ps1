@@ -10,7 +10,8 @@ Verifies against windows-package-manifest.json:
 2. Fresh silent install: verifies exact W1-W8 and W11 files in %LOCALAPPDATA%\Programs\BattlePlan (path, size, SHA-256),
    exact W9-W10 Start Menu shortcuts, zero Desktop shortcut, With Windows Run value absent, and owned HKCU
    Uninstall, ProgID, OpenWithProgids, Capabilities and RegisteredApplications keys.
-3. Clean silent uninstall: seeds user-data sentinels in %APPDATA%\BattlePlan and %LOCALAPPDATA%\BattlePlan,
+3. Start a headless session through the installed CLI, then repeat setup and verify it stops the session.
+4. Clean silent uninstall: seeds user-data sentinels in %APPDATA%\BattlePlan and %LOCALAPPDATA%\BattlePlan,
    runs uninstall.exe /S, confirms W1-W11 and owned registry keys are removed, install directory is removed,
    and all seeded user data survives untouched.
 #>
@@ -134,6 +135,16 @@ New-Item -ItemType Directory -Force -Path (Split-Path $roamingSentinel) | Out-Nu
 Set-Content -LiteralPath $localSentinel -Value 'preserve-local'
 Set-Content -LiteralPath $roamingSentinel -Value 'preserve-roaming'
 
+$cli = Join-Path $installDir 'battleplan-cli.exe'
+$started = & $cli session start setup-test --idle 5 | ConvertFrom-Json
+Assert-Condition ($LASTEXITCODE -eq 0 -and $started.ok) "The installed CLI failed to start a session"
+$listed = & $cli session list setup-test | ConvertFrom-Json
+Assert-Condition ($listed.result.sessions[0].state -eq 'running') "The session did not survive the CLI exiting"
+$upgrade = Start-Process -FilePath $Installer -ArgumentList '/S /P' -WindowStyle Hidden -Wait -PassThru
+Assert-Condition ($upgrade.ExitCode -eq 0) "Upgrade with a running session failed with exit $($upgrade.ExitCode)"
+$listed = & $cli session list setup-test | ConvertFrom-Json
+Assert-Condition ($listed.result.sessions[0].state -eq 'gone') "Setup must close the session and keep its output"
+
 $uninstaller = Join-Path $installDir 'uninstall.exe'
 $uninstProc = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
 Assert-Condition ($uninstProc.ExitCode -eq 0) "Silent uninstall failed with exit $($uninstProc.ExitCode)"
@@ -153,6 +164,11 @@ Assert-Condition ($null -eq $regAppsAfter -or $null -eq $regAppsAfter.BattlePlan
 Assert-Condition ((Get-Content -LiteralPath $localSentinel -Raw).Trim() -eq 'preserve-local') "Local user data sentinel did not survive uninstall"
 Assert-Condition ((Get-Content -LiteralPath $roamingSentinel -Raw).Trim() -eq 'preserve-roaming') "Roaming user data sentinel did not survive uninstall"
 
-Remove-Item -LiteralPath (Split-Path $localSentinel) -Recurse -Force
-Remove-Item -LiteralPath (Split-Path $roamingSentinel) -Recurse -Force
+foreach ($sentinel in @($localSentinel, $roamingSentinel)) {
+    Remove-Item -LiteralPath $sentinel -ErrorAction Stop
+    $profileDir = Split-Path $sentinel
+    if (-not (Get-ChildItem -LiteralPath $profileDir -Force)) {
+        Remove-Item -LiteralPath $profileDir -ErrorAction Stop
+    }
+}
 Write-Output "PASS: fresh install (W1-W10, zero desktop shortcut, Run absent, owned HKCU keys) and clean uninstall (user data preserved) verified."
