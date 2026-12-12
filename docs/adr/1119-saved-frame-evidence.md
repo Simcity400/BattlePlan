@@ -38,4 +38,4 @@ Exclusion rectangles use inclusive origins and exclusive right and bottom edges.
 
 When the viewer render needs upscaling to align it with the reference, bilinear samples align pixel centres, including at the clamped edges. Input PNGs use tightly packed top-left row-major RGB. RGBA inputs discard alpha before comparison.
 
-[Reference comparison](../../crates/viewer/src/compare.rs) · [Comparison tests](../../crates/viewer/src/compare/tests.rs) · [Viewer harness](../../crates/viewer/src/bin/viewer.rs)
+[Reference comparison](../../crates/viewer/src/compare.rs) · [Comparison tests](../../crates/viewer/src/compare/tests.rs) · [Viewer harness](../../crates/viewer-app/src/main.rs)
