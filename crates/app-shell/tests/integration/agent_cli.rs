@@ -146,6 +146,15 @@ fn a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself() 
     assert!(shot["size"][0].as_u64().unwrap() <= 480);
     let (unknown, refused) = cli(&root, &["app", "state", "--session", "tset-1"]);
     assert_eq!((unknown.status.code(), refused["error"]["code"].as_str()), (Some(4), Some("session.unknown")), "a typo starts nothing");
+    for option in [["--limit", "0"], ["--format", "csv"]] {
+        let (unknown, refused) = cli(&root, &["data", "read", &recording, "world.factories", "--hour", "30", "--session", "tset-1", option[0], option[1]]);
+        assert_eq!((unknown.status.code(), refused["error"]["code"].as_str()), (Some(4), Some("session.unknown")), "unbounded reads use the requested session");
+    }
+    let (_, refused) = cli(&root, &["data", "read", &recording, "world.factories", "--hour", "30", "--session", "window", "--data", root.0.to_str().unwrap()]);
+    assert_eq!(refused["error"]["code"], "window.notOpen");
+    let (_, read) = cli(&root, &["data", "read", &recording, "world.factories", "--hour", "30", "--session", "test-1", "--limit", "0"]);
+    assert_eq!(read["session"], "test-1");
+    assert_eq!(read["ok"], true);
     let listed = ok(&root, &["session", "list"]);
     assert!(listed["sessions"].as_array().unwrap().iter().any(|session| session["id"] == "test-1" && session["state"] == "running"));
     let stopped = ok(&root, &["session", "stop", "test-1"]);

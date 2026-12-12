@@ -104,13 +104,16 @@ impl Frames for Live<'_> {
 
 pub fn answer(agents: &mut Agents, live: Live<'_>, value: &Value) -> Value {
     let name = value["command"].as_str().unwrap_or("window").to_owned();
-    let request = match Request::from_wire(value) {
+    let mut request = match Request::from_wire(value) {
         Ok(request) => request,
         Err(failure) => return Reply::failed(failure).envelope(&name),
     };
     let reply = if request.command.runs == Runs::App {
         run(agents, live, &request, value)
     } else {
+        if request.command.runs == Runs::SessionOptional {
+            request.args.remove("session");
+        }
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let mut ctx = super::Ctx { progress: &|_| {}, cancel: &cancel, local: None, started: None };
         super::execute(&request, &mut ctx)

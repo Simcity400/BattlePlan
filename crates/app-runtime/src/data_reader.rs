@@ -142,6 +142,7 @@ fn watched(identities: &Identities) -> Option<(Identities, Arc<AtomicBool>)> {
 
 pub struct Opened {
     pub reading: Reading,
+    pub revision: recording_format::Revision,
     pub branch: u64,
     pub span: timeline::Span,
     pub stale_groups: std::collections::BTreeSet<String>,
@@ -249,7 +250,7 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
     });
     let on = Arc::new(OnReader::new(reader.clone(), line, facts));
     let live = Live::on_reader(on, crate::details::reading::registered, catalogue::recorded_series);
-    Ok(Opened { reading: Reading { live, identities_asked }, branch: number, span, stale_groups })
+    Ok(Opened { reading: Reading { live, identities_asked }, revision: recorded.revision(), branch: number, span, stale_groups })
 }
 
 #[cfg(test)]

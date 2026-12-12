@@ -54,14 +54,8 @@ pub fn execute(request: &Request, ctx: &mut Ctx<'_>) -> Reply {
     if command.runs != Runs::App && command.needs_confirm(window, &request.args) && !request.flag("confirm") {
         return Reply::failed(confirm_refusal(command, request));
     }
-    let routed = match (command.runs, request.session(), ctx.local.is_some()) {
-        (Runs::App, _, true) => None,
-        (Runs::App, _, false) => Some(app_route(request, ctx)),
-        (Runs::SessionOptional, Some(id), false) if id != sessions::WINDOW => Some(remote(request, id, ctx)),
-        _ => None,
-    };
-    if let Some(reply) = routed {
-        return reply;
+    if ctx.local.is_none() && (command.runs == Runs::App || (command.runs == Runs::SessionOptional && request.session().is_some())) {
+        return app_route(request, ctx);
     }
     let result = match command.name {
         "schema" => schema(request),
@@ -256,7 +250,7 @@ fn recording_branches(request: &Request) -> Result<Value, Failure> {
 }
 
 pub struct Readers {
-    held: Vec<((PathBuf, Option<std::time::SystemTime>, Option<u64>, BTreeMap<u64, u64>, bool), data::reader::Opened)>,
+    held: Vec<(ReaderKey, data::reader::Opened)>,
 }
 
 pub static READERS: LazyLock<Mutex<Readers>> = LazyLock::new(|| Mutex::new(Readers { held: Vec::new() }));
@@ -266,10 +260,15 @@ fn when_of(request: &Request, key: &str) -> Result<Option<i32>, Failure> {
     request.str(key).map(data::when).transpose()
 }
 
-type ReaderKey = (PathBuf, Option<std::time::SystemTime>, Option<u64>, BTreeMap<u64, u64>, bool);
+#[derive(PartialEq, Eq)]
+struct ReaderKey {
+    path: PathBuf,
+    branch: Option<u64>,
+    joins: BTreeMap<u64, u64>,
+    show_hidden: bool,
+}
 
 struct PreparedData {
-    path: PathBuf,
     instance: dataset::Instance,
     ask: data::Ask,
     head: data::Header,
@@ -291,25 +290,36 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>) -> Result<PreparedData, Failur
     let export = request.command.name == "data export";
     let out = if export { Some(check_out(request, &["json", "csv"], Some(&path))?) } else { None };
     let branch = request.int("branch").map(|branch| u64::try_from(branch).unwrap_or(u64::MAX));
-    let joins = joins(request)?;
-    let show_hidden = request.flag("show-hidden");
-    let key = (path.clone(), std::fs::metadata(&path).ok().and_then(|meta| meta.modified().ok()), branch, joins.clone(), show_hidden);
+    let key = ReaderKey { path, branch, joins: joins(request)?, show_hidden: request.flag("show-hidden") };
+    let path = &key.path;
     let held = {
         let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
-        readers.held.iter().position(|(held, opened)| *held == key && !opened.needs_refresh(&instance)).map(|at| readers.held.remove(at).1)
+        readers.held.iter().position(|(held, _)| *held == key).map(|at| readers.held.remove(at).1)
     };
-    let opened = match held {
+    let opened = match held.filter(|opened| {
+        !opened.needs_refresh(&instance) && replay::campaign::file::newest(path).is_ok_and(|current| current.saved == Some(opened.revision))
+    }) {
         Some(opened) => opened,
-        None => data::reader::open_for(&path, branch, &joins, show_hidden, Some(&instance), &|| (ctx.progress)(json!({ "what": "waiting", "reason": app_details::native::ANALYTICS_UPDATING }))).map_err(|why| if why.contains(data::reader::NO_SUCH_BRANCH) { Failure::usage("branch.unknown", why).hint("`recording branches` lists the history numbers.") } else if why.contains(data::reader::NO_JOIN) { Failure::usage("join.invalid", why) } else { data::open_failure(&path, &why) })?,
+        None => data::reader::open_for(path, branch, &key.joins, key.show_hidden, Some(&instance), &|| {
+            (ctx.progress)(json!({ "what": "waiting", "reason": app_details::native::ANALYTICS_UPDATING }));
+        })
+        .map_err(|why| {
+            if why.contains(data::reader::NO_SUCH_BRANCH) {
+                Failure::usage("branch.unknown", why).hint("`recording branches` lists the history numbers.")
+            } else if why.contains(data::reader::NO_JOIN) {
+                Failure::usage("join.invalid", why)
+            } else {
+                data::open_failure(path, &why)
+            }
+        })?,
     };
-    let key = (path.clone(), std::fs::metadata(&path).ok().and_then(|meta| meta.modified().ok()), branch, joins, show_hidden);
     if let Some(outside) = [from, to].into_iter().find(|hour| !(opened.span.first()..=opened.span.last()).contains(hour)).map(|hour| data::outside(hour, opened.branch, opened.span)) {
         return_reader(key, opened);
         return Err(outside);
     }
     let ask = data::Ask { from, to, every: request.int("every").map(|every| u32::try_from(every.max(1)).unwrap_or(1)), columns: request.list("columns"), keys: request.list("keys"), sort: request.str("sort").map(str::to_owned), desc: request.flag("desc") };
     let head = data::Header { recording: path.display().to_string(), branch: opened.branch };
-    Ok(PreparedData { path, instance, ask, head, key, opened, out })
+    Ok(PreparedData { instance, ask, head, key, opened, out })
 }
 
 fn return_reader(key: ReaderKey, opened: data::reader::Opened) {
@@ -332,7 +342,7 @@ fn data_run(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
         let csv = out.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("csv"));
         let mut summary = data::StreamSummary::default();
         let mut stream_err: Option<Failure> = None;
-        let published = publish_file(&out, Some(&prepared.path), |file| {
+        let published = publish_file(&out, Some(&prepared.key.path), |file| {
             let res = if csv {
                 data::stream_csv(&mut prepared.opened.reading, &prepared.instance, &prepared.ask, data::PageAsk::default(), file, &progress)
             } else {
@@ -418,14 +428,11 @@ impl<W: Write> Write for JsonStringEscape<'_, W> {
 }
 
 fn stream_cli_data_read(request: &Request, ctx: &Ctx<'_>) -> Option<u8> {
-    if request.command.name != "data read" {
+    if request.command.name != "data read" || request.session().is_some() {
         return None;
     }
     let is_csv = request.str("format") == Some("csv");
     let page_limit = if is_csv { request.int("limit").map_or(0, |l| usize::try_from(l.max(0)).unwrap_or(0)) } else { limit(request, 200) };
-    if request.session().is_some() && page_limit != 0 {
-        return None;
-    }
     let mut prepared = match prepare_data(request, ctx) {
         Ok(prepared) => prepared,
         Err(failure) => {
@@ -1339,6 +1346,26 @@ mod tests {
             analytics(&Views::NotUpdated("the disk is full".to_owned())),
             json!({ "state": "notUpdated", "reason": app_details::native::ANALYTICS_NOT_UPDATED, "error": "the disk is full" })
         );
+    }
+
+    #[test]
+    fn a_warm_read_follows_the_saved_revision_when_a_replacement_keeps_the_timestamp() {
+        let root = Scratch(std::env::temp_dir().join(format!("battleplan-warm-revision-{}", std::process::id())));
+        std::fs::create_dir_all(&root.0).unwrap();
+        let path = root.0.join("campaign.battleplan");
+        let replacement = root.0.join("replacement.battleplan");
+        dashboard_base::test_fixtures::fixture_recording(&path, b"warm", 4);
+        let modified = path.metadata().unwrap().modified().unwrap();
+        let read = |hour: &str| {
+            let req = request(&["data", "read", path.to_str().unwrap(), "world.factories", "--hour", hour]);
+            execute(&req, &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None }).result
+        };
+        read("0").unwrap();
+        dashboard_base::test_fixtures::fixture_recording(&replacement, b"warm", 8);
+        std::fs::File::options().write(true).open(&replacement).unwrap().set_modified(modified).unwrap();
+        std::fs::rename(replacement, &path).unwrap();
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+        read("7").expect("the longer recording now at this path has an eighth hour");
     }
 
     #[test]
