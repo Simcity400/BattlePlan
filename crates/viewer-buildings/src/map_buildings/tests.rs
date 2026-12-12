@@ -59,7 +59,7 @@ fn no_city() -> CityTerrain<'static> {
     CityTerrain {
         width: 0,
         height: 0,
-        spawn_city: &[],
+        spawn_city: viewer_gpu::province_map::BitMask::empty_ref(),
     }
 }
 
@@ -952,10 +952,11 @@ fn slots_are_looked_up_by_their_truncated_position() {
     assert_eq!(map.at(0.0, -0.25), Some(3));
     assert_eq!(map.at(1.6, 1.6), Some(1));
     assert_eq!(map.at(2.4, 1.6), Some(2));
+    let city_mask = viewer_gpu::province_map::BitMask::from_bools(&[true, false]);
     let city = CityTerrain {
         width: 2,
         height: 1,
-        spawn_city: &[true, false],
+        spawn_city: &city_mask,
     };
     assert!(city.at(-0.25, -0.25));
     assert!(!city.at(2.0, 0.0));

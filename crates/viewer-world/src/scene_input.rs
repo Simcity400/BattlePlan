@@ -27,7 +27,7 @@ pub enum SceneInput<'a> {
     },
     SetRivers {
         assets: &'a RiverAssets,
-        mesh: &'a RiverMesh,
+        mesh: &'a RiverBuffers,
     },
     SetTrees {
         assets: &'a TreeAssets,

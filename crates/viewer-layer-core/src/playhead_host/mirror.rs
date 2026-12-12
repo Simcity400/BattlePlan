@@ -16,6 +16,7 @@ use std::{collections::HashMap, io, sync::{Arc, OnceLock}};
 mod at_hour;
 
 pub use at_hour::{Marks, Names, Touched, Visited};
+pub(crate) use at_hour::MirrorTexts;
 
 const ABSENT: u16 = u16::MAX;
 pub const UNREAD_REASON: &str = "its recorded reason was not read";
@@ -472,8 +473,7 @@ pub struct Mirror {
     keys: Option<Vec<u128>>,
     index: OnceLock<HashMap<u128, u32, Keys>>,
     text: bool,
-    texts: HashMap<u32, Box<[u8]>, Keys>,
-    texts_bytes: usize,
+    texts: MirrorTexts,
     status: (Status, Option<Hour>),
     reason: Option<(u32, Box<str>)>,
     capture: Option<CaptureMode>,
@@ -519,8 +519,12 @@ impl Mirror {
             column.fill_from(source, &live);
         }
         let text = held.iter().any(|column| column.named);
-        let texts: HashMap<u32, Box<[u8]>, Keys> = if text { lane.texts().iter().map(|(id, text)| (id, text.into())).collect() } else { HashMap::default() };
-        let texts_bytes = texts.values().map(|text| text.len() + 40).sum();
+        let mut texts = MirrorTexts::default();
+        if text {
+            for (id, value) in lane.texts().iter() {
+                texts.insert(id, value);
+            }
+        }
         let reason = match lane.status().0 {
             Status::Unavailable { reason } => Some((reason, lane.reason().map_or_else(|| unnamed(reason), |text| String::from_utf8_lossy(text).into()))),
             _ => None,
@@ -540,7 +544,6 @@ impl Mirror {
             index,
             text,
             texts,
-            texts_bytes,
             status: lane.status(),
             reason,
             capture: None,
@@ -556,10 +559,7 @@ impl Mirror {
     }
 
     fn name(&mut self, id: u32, text: &[u8]) {
-        self.texts_bytes += text.len() + 40;
-        if let Some(held) = self.texts.insert(id, text.into()) {
-            self.texts_bytes -= held.len() + 40;
-        }
+        self.texts.insert(id, text);
     }
 
     pub fn put_listed(&mut self, rows: &Rows) {
@@ -690,7 +690,7 @@ impl Mirror {
                     let named = changes.texts().iter().any(|(id, _)| id == reason) || self.texts.contains_key(&reason);
                     match self.reason.take() {
                         Some(held) if held.0 == reason && !named => Some(held),
-                        _ => Some((reason, reason_words(reason, changes, self.texts.get(&reason).map(|text| &text[..])))),
+                        _ => Some((reason, reason_words(reason, changes, self.texts.get(reason)))),
                     }
                 }
                 _ => None,
@@ -800,7 +800,7 @@ impl Mirror {
     }
 
     pub fn string(&self, id: u32) -> Option<&[u8]> {
-        self.texts.get(&id).map(|text| &text[..])
+        self.texts.get(id)
     }
 
     pub fn list(&self, column: List, slot: u32) -> Cell<&[u8]> {
@@ -1006,8 +1006,8 @@ impl Mirror {
         (self.status, self.gap, self.reason.as_ref().map(|(id, text)| (*id, &**text)))
     }
 
-    pub fn strings(&self) -> Option<impl Iterator<Item = (u32, &[u8])> + '_> {
-        self.text.then(|| self.texts.iter().map(|(&id, text)| (id, &text[..])))
+    pub(crate) fn strings(&self) -> Option<MirrorTexts> {
+        self.text.then(|| self.texts.clone())
     }
 }
 
@@ -1081,7 +1081,7 @@ impl Mirror {
             + columns
             + self.position.capacity() * 2
             + self.watched.capacity() * size_of::<usize>()
-            + self.texts.values().map(|text| text.len() + 40).sum::<usize>()
+            + self.texts.bytes_walked()
             + self.listed.as_ref().map_or(0, |listed| listed.capacity() * 16)
     }
 
@@ -1091,7 +1091,7 @@ impl Mirror {
             + self.index.get().map_or(0, |index| index.capacity() * 24)
             + self.columns.iter().map(Column::bytes).sum::<usize>()
             + self.position.capacity() * 2
-            + self.texts_bytes
+            + self.texts.bytes()
             + self.listed.as_ref().map_or(0, |listed| listed.capacity() * 16)
     }
 }

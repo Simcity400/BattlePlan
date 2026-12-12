@@ -224,14 +224,10 @@ impl RecordingFile {
     }
 
     pub(crate) fn parts_into(&self, entry: &EpochEntry, raws: &mut Vec<Vec<u8>>) -> Result<(), Refused> {
+        Self::check_parts(entry)?;
         raws.resize_with(entry.parts.len(), Vec::new);
-        let mut after = entry.first;
-        for (at, (part, raw)) in entry.parts.iter().zip(raws.iter_mut()).enumerate() {
-            if part.after != after || part.through < after || (at > 0 && part.changes == 0) {
-                return Err(differs(entry));
-            }
-            self.held(part.extent.read_into(&*self.read, self.revision.length, raw))?;
-            after = part.through;
+        for (at, raw) in raws.iter_mut().enumerate() {
+            self.read_part_into(entry, at, raw)?;
         }
         Ok(())
     }
@@ -253,29 +249,80 @@ impl RecordingFile {
         Ok(())
     }
 
+    fn read_part_into(&self, entry: &EpochEntry, index: usize, raw: &mut Vec<u8>) -> Result<(), Refused> {
+        let part = entry.parts.get(index).ok_or_else(|| differs(entry))?;
+        self.held(part.extent.read_into(&*self.read, self.revision.length, raw))?;
+        if raw.capacity() > raw.len().max(4096).saturating_mul(4) {
+            raw.shrink_to_fit();
+        }
+        Ok(())
+    }
+
+    fn check_parts(entry: &EpochEntry) -> Result<Hour, Refused> {
+        let mut after = entry.first;
+        let mut total_changes = 0u64;
+        for (at, part) in entry.parts.iter().enumerate() {
+            if part.after != after || part.through < after || (at > 0 && part.changes == 0) {
+                return Err(differs(entry));
+            }
+            total_changes = total_changes.saturating_add(u64::from(part.changes));
+            after = part.through;
+        }
+        if after > entry.last || total_changes != u64::from(entry.changes) {
+            return Err(differs(entry));
+        }
+        Ok(after)
+    }
+
+    pub fn reopen_streaming<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, cursor: &mut EpochCursor<Vec<u8>>, sink: &mut S) -> Result<(), Refused> {
+        Self::check_parts(entry)?;
+        cursor.reopen_streaming(entry.parts.len(), |at, raw| self.read_part_into(entry, at, raw), sink)?;
+        let (p0_after, p0_through, p0_count) = cursor.current_part_bounds();
+        let part0 = &entry.parts[0];
+        let fits = cursor.first() == entry.first
+            && cursor.keys() == entry.keys as usize
+            && p0_after == part0.after
+            && p0_through == part0.through
+            && p0_count == part0.changes as usize;
+        if !fits {
+            return Err(differs(entry));
+        }
+        Ok(())
+    }
+
+    pub fn restart_streaming<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, cursor: &mut EpochCursor<Vec<u8>>, sink: &mut S) -> Result<(), Refused> {
+        cursor.restart_streaming(|at, raw| self.read_part_into(entry, at, raw), sink)
+    }
+
+    pub fn advance_streaming<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, cursor: &mut EpochCursor<Vec<u8>>, upto: Hour, sink: &mut S) -> Result<(), Refused> {
+        cursor.advance_streaming(
+            upto,
+            |at, raw| self.read_part_into(entry, at, raw),
+            |at, after, through, count| {
+                let part = entry.parts.get(at).ok_or_else(|| differs(entry))?;
+                if after == part.after && through == part.through && count == part.changes as usize {
+                    Ok(())
+                } else {
+                    Err(differs(entry))
+                }
+            },
+            sink,
+        )
+    }
+
     pub fn epoch_into<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, _chunks: ChunkRange, sink: &mut S) -> Result<(), Refused> {
         self.epoch_into_upto(entry, Hour::MAX, sink)
     }
 
     pub fn epoch_into_upto<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, upto: Hour, sink: &mut S) -> Result<(), Refused> {
-        let mut after = entry.first;
-        for (at, part) in entry.parts.iter().enumerate() {
-            if part.after != after || part.through < after || (at > 0 && part.changes == 0) {
-                return Err(differs(entry));
-            }
-            after = part.through;
-        }
-        let last_part = entry.parts.last().map_or(entry.first, |part| part.through);
-        if last_part > entry.last {
-            return Err(differs(entry));
-        }
+        let last_part = Self::check_parts(entry)?;
         let full = upto >= last_part;
         let mut checked = Checked { sink, entry, first: None, keys: 0, changes: 0, full };
         decode_parts_streaming(
             entry.parts.len(),
             upto,
             None,
-            |idx, buf| self.held(entry.parts[idx].extent.read_into(&*self.read, self.revision.length, buf)),
+            |at, raw| self.read_part_into(entry, at, raw),
             &mut checked,
         )?;
         let fits = checked.first == Some(entry.first)

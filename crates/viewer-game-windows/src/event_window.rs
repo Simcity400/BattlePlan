@@ -159,9 +159,16 @@ fn configure(root: &Element, instance: &mut Instance, tooltips: &mut BTreeMap<St
         tooltips.insert(path, tip);
     }
     for (path, value) in [("top_Window/Title", &shown.title), ("midsection/Description", &shown.description)] {
-        if let (Err(why), Some(element)) = (value, find_direct(root, path)) {
-            tooltips.insert(element.path.clone(), GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![why.clone()] });
+        if let (Some(tip), Some(element)) = (text_tip(value), find_direct(root, path)) {
+            tooltips.insert(element.path.clone(), tip);
         }
+    }
+}
+
+fn text_tip(value: &Result<String, String>) -> Option<GameWindowTooltip> {
+    match value {
+        Ok(words) => super::unrecorded_tooltip(words),
+        Err(why) => Some(GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![why.clone()] }),
     }
 }
 
@@ -199,8 +206,8 @@ fn options(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
             }
         })?;
         let mut overrides = BTreeMap::new();
-        if let (Err(why), Some(text)) = (option, find_direct(entry, OPTION_TEXT)) {
-            overrides.insert(text.path.clone(), GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![why.clone()] });
+        if let (Some(tip), Some(text)) = (text_tip(option), find_direct(entry, OPTION_TEXT)) {
+            overrides.insert(text.path.clone(), tip);
         }
         plan.sub_windows.push(ComposedSubWindow {
             before_part: holder.before,

@@ -485,13 +485,12 @@ impl SharedInterface {
         } else {
             localisation.language.clone()
         };
-        let registry = Arc::new(resources::Registry::load(art_layers).map_err(|error| {
+        let registry = resources::Registry::load_layers_kept(art_layers).map_err(|error| {
             GameWindowError::failed(format!("Could not load interface sprite registry: {error}"))
-        })?);
+        })?;
         let recorded_registry = art_layers
             .without_overlays()
-            .and_then(|recorded| resources::Registry::load(&recorded).ok())
-            .map(Arc::new);
+            .and_then(|recorded| resources::Registry::load_layers_kept(&recorded).ok());
         Ok(Self {
             guis,
             localisation,
@@ -1360,6 +1359,23 @@ fn uniform_list_overflow(
         };
         (count as i32).saturating_sub(fit).max(0)
     }
+}
+
+pub fn unrecorded_tooltip(text: &str) -> Option<GameWindowTooltip> {
+    let mut said: Vec<String> = Vec::new();
+    for part in scene_marks::parts(text) {
+        if let scene_marks::Part::Unrecorded(kind) = part {
+            let row = format!("{} \u{b7} {}", kind.word(), scene_marks::NOT_RECORDED);
+            if !said.contains(&row) {
+                said.extend([row, kind.reason().to_owned()]);
+            }
+        }
+    }
+    let mut said = said.into_iter();
+    let title = said.next()?;
+    let body = said.next();
+    let rest: Vec<String> = said.collect();
+    Some(GameWindowTooltip { title, body, detail: (!rest.is_empty()).then(|| rest.join(" \u{2014} ")), missing: Vec::new() })
 }
 
 pub fn blank(layout: &mut Layout, path: &str) -> Option<Region> {

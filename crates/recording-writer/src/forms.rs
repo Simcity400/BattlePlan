@@ -174,7 +174,10 @@ impl<'a> FormTables<'a> {
     }
 
     pub fn retain_versions(&mut self, keep: impl Fn(&FormDecl) -> bool) {
-        self.forms.retain_versions(keep);
+        match &mut self.back {
+            TablesBack::Run { forms, .. } => forms.retain_versions(keep),
+            TablesBack::Lane(_) => panic!("form versions cannot be changed inside a batch lane"),
+        }
     }
 
     pub fn declare(&mut self, spec: TableSpec) -> u32 {

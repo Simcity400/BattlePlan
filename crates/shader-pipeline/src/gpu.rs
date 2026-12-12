@@ -951,8 +951,64 @@ enum NotMade {
     Building,
 }
 
+fn compiled_digest(compiled: &Compiled) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for stage in [&compiled.vertex, &compiled.pixel] {
+        hash.update((stage.wgsl.len() as u64).to_le_bytes());
+        hash.update(stage.wgsl.as_bytes());
+        hash.update([u8::from(stage.independent_draws)]);
+        hash.update((stage.buffers.len() as u64).to_le_bytes());
+        for buf in &stage.buffers {
+            hash.update(buf.binding.to_le_bytes());
+            hash.update(buf.size.to_le_bytes());
+            hash.update((buf.reads.len() as u64).to_le_bytes());
+            for range in &buf.reads {
+                hash.update(range.start.to_le_bytes());
+                hash.update(range.end.to_le_bytes());
+            }
+        }
+        hash.update((stage.textures.len() as u64).to_le_bytes());
+        for &(binding, kind) in &stage.textures {
+            hash.update(binding.to_le_bytes());
+            hash.update([kind as u8]);
+        }
+        hash.update((stage.samplers.len() as u64).to_le_bytes());
+        for &s in &stage.samplers {
+            hash.update(s.to_le_bytes());
+        }
+        hash.update((stage.sampling_pairs.len() as u64).to_le_bytes());
+        for &(t, s) in &stage.sampling_pairs {
+            hash.update(t.to_le_bytes());
+            hash.update(s.to_le_bytes());
+        }
+        hash.update((stage.inputs.len() as u64).to_le_bytes());
+        for input in &stage.inputs {
+            hash.update(input.location.to_le_bytes());
+            hash.update((input.semantic.len() as u64).to_le_bytes());
+            hash.update(input.semantic.as_bytes());
+            hash.update([input.kind as u8]);
+            hash.update(input.components.to_le_bytes());
+        }
+        hash.update((stage.clock.direct.len() as u64).to_le_bytes());
+        for &(a, b, c) in &stage.clock.direct {
+            hash.update(a.to_le_bytes());
+            hash.update(b.to_le_bytes());
+            hash.update(c.to_le_bytes());
+        }
+        hash.update((stage.clock.bounded.len() as u64).to_le_bytes());
+        for bound in &stage.clock.bounded {
+            hash.update(bound.constant.to_bits().to_le_bytes());
+            hash.update(bound.reach.to_bits().to_le_bytes());
+            hash.update(bound.peak.to_bits().to_le_bytes());
+        }
+    }
+    hash.finalize().into()
+}
+
 struct Source {
-    compiled: Compiled,
+    compiled_digest: [u8; 32],
+    compiled: Mutex<Option<Compiled>>,
     samplers: Vec<(u32, [u32; 10])>,
     vertices: Vec<VertexLayout>,
     topology: wgpu::PrimitiveTopology,
@@ -1120,6 +1176,7 @@ impl Source {
         gui: bool,
     ) -> Arc<Self> {
         let samplers: Vec<_> = read_samplers(state, Some(compiled)).collect();
+        let digest = compiled_digest(compiled);
         let mut retired = Retired(Vec::new());
         let mut devices = SOURCES.lock().unwrap_or_else(|error| error.into_inner());
         retired.0.extend(devices.extract_if(.., |entry| {
@@ -1157,7 +1214,7 @@ impl Source {
                             )))
                     && source.vertices == pass.vertices
                     && source.samplers == samplers
-                    && source.compiled == *compiled
+                    && source.compiled_digest == digest
             })
         {
             return source;
@@ -1168,7 +1225,8 @@ impl Source {
             shared
         });
         let source = Arc::new(Self {
-            compiled: compiled.clone(),
+            compiled_digest: digest,
+            compiled: Mutex::new(Some(compiled.clone())),
             samplers,
             vertices: pass.vertices.clone(),
             topology: pass.primitive.topology,
@@ -1195,28 +1253,35 @@ impl Source {
         self.prepared
             .get_or_init(|| {
                 scoped(device, || {
-                    let mut translated = self.compiled.clone();
+                    let compiled = self
+                        .compiled
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take()
+                        .ok_or_else(|| "shader source already consumed".to_string())?;
+                    let mut translated = compiled.clone();
                     translated.vertex.wgsl = super::sampling::lower(
-                        &self.compiled.vertex.wgsl,
+                        &compiled.vertex.wgsl,
                         &state.samplers,
-                        &self.compiled.vertex.textures,
+                        &compiled.vertex.textures,
                         self.unfilterable,
                     )?;
                     translated.pixel.wgsl = super::sampling::lower(
-                        &self.compiled.pixel.wgsl,
+                        &compiled.pixel.wgsl,
                         &state.samplers,
-                        &self.compiled.pixel.textures,
+                        &compiled.pixel.textures,
                         self.unfilterable,
                     )?;
+                    drop(compiled);
                     if let Some(color_location) = self.vertex_color_tint {
                         batch_shader::vertex_color_tint(&mut translated, color_location)?;
                     }
-                    let batch = if self.gui {
-                        batch::Program::translate(device, &translated, pass, label)?.map(Arc::new)
+                    let mut batch = if self.gui {
+                        batch::Program::translate(device, &translated, pass, label)?
                     } else {
                         None
                     };
-                    let instanced = ((self.instanced != 0 || pass.stream.is_some())
+                    let mut instanced = ((self.instanced != 0 || pass.stream.is_some())
                         && batch.is_none())
                     .then(|| batch::instanced(device, &translated, pass, label))
                     .flatten();
@@ -1227,22 +1292,32 @@ impl Source {
                             source: wgpu::ShaderSource::Wgsl(source.into()),
                         })
                     };
+                    let vertex = module(match (&batch, &instanced) {
+                        (Some(batch), _) => &batch.shader.vertex,
+                        (None, Some(instanced)) => &instanced.vertex,
+                        (None, None) => &translated.vertex.wgsl,
+                    });
+                    let pixel = module(match (&batch, &instanced) {
+                        (Some(batch), _) => &batch.shader.pixel,
+                        (None, Some(instanced)) => instanced
+                            .pixel
+                            .as_deref()
+                            .unwrap_or(&translated.pixel.wgsl),
+                        (None, None) => &translated.pixel.wgsl,
+                    });
+                    if let Some(batch) = &mut batch {
+                        batch.shader.vertex = String::new();
+                        batch.shader.pixel = String::new();
+                    }
+                    if let Some(instanced) = &mut instanced {
+                        instanced.vertex = String::new();
+                        instanced.pixel = None;
+                    }
                     Ok(Modules {
-                        vertex: module(match (&batch, &instanced) {
-                            (Some(batch), _) => &batch.shader.vertex,
-                            (None, Some(instanced)) => &instanced.vertex,
-                            (None, None) => &translated.vertex.wgsl,
-                        }),
-                        pixel: module(match (&batch, &instanced) {
-                            (Some(batch), _) => &batch.shader.pixel,
-                            (None, Some(instanced)) => instanced
-                                .pixel
-                                .as_deref()
-                                .unwrap_or(&translated.pixel.wgsl),
-                            (None, None) => &translated.pixel.wgsl,
-                        }),
-                        batch,
-                        instanced,
+                        vertex,
+                        pixel,
+                        batch: batch.map(Arc::new),
+                        instanced: instanced.map(Arc::new),
                     })
                 })
                 .and_then(|result| result)
@@ -1586,21 +1661,24 @@ impl Cache {
             && device
                 .features()
                 .contains(wgpu::Features::FLOAT32_FILTERABLE)
-            && self.sources.iter().any(|source| {
-                source.topology == topology
-                    && source.vertices == pass.vertices
-                    && source.compiled == *compiled
-                    && source
-                        .samplers
-                        .iter()
-                        .copied()
-                        .eq(read_samplers(state, Some(&compiled)))
-                    && source.prepared.get().is_some_and(|modules| {
-                        modules
-                            .as_ref()
-                            .is_ok_and(|modules| modules.batch.is_some())
-                    })
-            })
+            && {
+                let digest = compiled_digest(&compiled);
+                self.sources.iter().any(|source| {
+                    source.topology == topology
+                        && source.vertices == pass.vertices
+                        && source.compiled_digest == digest
+                        && source
+                            .samplers
+                            .iter()
+                            .copied()
+                            .eq(read_samplers(state, Some(&compiled)))
+                        && source.prepared.get().is_some_and(|modules| {
+                            modules
+                                .as_ref()
+                                .is_ok_and(|modules| modules.batch.is_some())
+                        })
+                })
+            }
         {
             pass.primitive.topology = wgpu::PrimitiveTopology::TriangleList;
             pass.primitive.strip_index_format = None;

@@ -74,6 +74,10 @@ impl Buffer {
         let (mut rebuilt, mut applied) = (false, None);
         let plane = Arc::get_mut(&mut self.plane).expect("a buffer is moved only while no answer holds it");
         let from = Some((self.hour, hour));
+        let keep_undo = self.followed.is_none();
+        if !keep_undo {
+            self.undo.invalidate();
+        }
         let moved = if constant {
             let span = Some((first, self.epoch_last));
             plane.track(span);
@@ -90,23 +94,32 @@ impl Buffer {
         } else if let (true, Some(decoder)) = (forward && self.decoding && self.decoder_valid, self.decoder.as_mut()) {
             plane.track(from);
             plane.track_events(events.then_some((self.hour, hour)));
-            decoder.advance(plane, Some(&mut self.undo), hour).map_err(refusal)
+            let undo = keep_undo.then_some(&mut self.undo);
+            decoder.advance(plane, undo, hour).map_err(refusal)
         } else if let Some(epoch) = epoch {
             let target = epoch.changes.through(hour);
             if meets {
                 plane.track_on(self.hour, hour);
                 plane.track_events(events.then_some((first, hour)));
-                self.undo.clear();
-                plane.apply_with_undo(&epoch.changes, 0..target, &mut self.undo);
+                if keep_undo {
+                    self.undo.clear();
+                    plane.apply_with_undo(&epoch.changes, 0..target, &mut self.undo);
+                } else {
+                    plane.apply(&epoch.changes, 0..target);
+                }
                 applied = Some(target);
             } else if forward && !self.decoding && self.cursor <= target {
                 plane.track(from);
                 plane.track_events(events.then_some((self.hour, hour)));
                 if self.cursor < target {
-                    if self.undo.valid && self.undo.len() != self.cursor {
-                        self.undo.invalidate();
+                    if keep_undo {
+                        if self.undo.valid && self.undo.len() != self.cursor {
+                            self.undo.invalidate();
+                        }
+                        plane.apply_with_undo(&epoch.changes, self.cursor..target, &mut self.undo);
+                    } else {
+                        plane.apply(&epoch.changes, self.cursor..target);
                     }
-                    plane.apply_with_undo(&epoch.changes, self.cursor..target, &mut self.undo);
                 }
                 applied = Some(target - self.cursor);
             } else if self.epoch == Some(first) && !self.decoding && target <= self.cursor && self.undo.valid && self.undo.len() == self.cursor {
@@ -119,8 +132,12 @@ impl Buffer {
                 plane.assign(&epoch.snapshot);
                 plane.track(Some((first, hour)));
                 plane.track_events(events.then_some((first, hour)));
-                self.undo.clear();
-                plane.apply_with_undo(&epoch.changes, 0..target, &mut self.undo);
+                if keep_undo {
+                    self.undo.clear();
+                    plane.apply_with_undo(&epoch.changes, 0..target, &mut self.undo);
+                } else {
+                    plane.apply(&epoch.changes, 0..target);
+                }
                 applied = Some(target);
             }
             self.held = Some(Arc::clone(epoch));
@@ -142,7 +159,9 @@ impl Buffer {
             applied = Some(undone);
             Ok(())
         } else if meets && self.decoding && (self.decoder_valid || self.finished) {
-            self.undo.clear();
+            if keep_undo {
+                self.undo.clear();
+            }
             self.finished = false;
             self.epoch_changed = false;
             self.epoch_last = last;
@@ -153,10 +172,13 @@ impl Buffer {
                 self.decoder_valid = true;
                 plane.track_on(self.hour, hour);
                 plane.track_events(events.then_some((first, hour)));
-                self.decoder.insert(held).advance(plane, Some(&mut self.undo), hour).map_err(refusal)
+                let undo = keep_undo.then_some(&mut self.undo);
+                self.decoder.insert(held).advance(plane, undo, hour).map_err(refusal)
             })
         } else {
-            self.undo.clear();
+            if keep_undo {
+                self.undo.clear();
+            }
             plane.track(None);
             plane.track_events(None);
             self.finished = false;
@@ -174,7 +196,8 @@ impl Buffer {
                 self.decoder_valid = true;
                 plane.track(Some((first, hour)));
                 plane.track_events(events.then_some((first, hour)));
-                self.decoder.insert(held).advance(plane, Some(&mut self.undo), hour).map_err(refusal)
+                let undo = keep_undo.then_some(&mut self.undo);
+                self.decoder.insert(held).advance(plane, undo, hour).map_err(refusal)
             })
         };
         work.count(rebuilt, applied.unwrap_or_else(|| plane.touched()), plane);
@@ -538,16 +561,8 @@ impl Lanes {
     pub fn clear_unkept(&mut self) {
         let keys: Vec<LaneKey> = self.held.keys().copied().filter(|key| !self.interest.kept(&key.1)).collect();
         for key in keys {
-            if let Some((lane, _)) = self.held.get_mut(&key) {
-                let before = lane.sizes();
-                lane.keep(|followed| followed == Some(Follow::Own));
-                lane.drop_decoders();
-                let (now, empty) = (lane.sizes(), lane.is_empty());
-                if empty {
-                    self.held.remove(&key);
-                }
-                self.count(&key, before, false);
-                self.count(&key, now, true);
+            if let Some((lane, _)) = self.held.remove(&key) {
+                self.count(&key, lane.sizes(), false);
             }
         }
     }

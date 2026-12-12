@@ -145,6 +145,9 @@ fn a_part_the_pack_does_not_hold_is_unavailable_with_its_reason_never_empty() {
     assert_eq!(withheld.definitions.define_i32("NGame", "ZZ_ANY"), Err(warning), "withheld content refuses its definitions with the warning");
     let unread = broken.definitions.idea("zz_idea").expect_err("an unreadable pack gives no definition");
     assert!(unread.contains("cannot be read"), "{unread}");
+    assert!(broken.definitions.has_caches());
+    broken.definitions.release_caches();
+    assert!(!broken.definitions.has_caches());
     let query = dataset::definitions::VariantIconQuery { equipment: "zz_any".to_owned(), entry: dataset::definitions::RecordedIcon::Pool, capital: false, designer: Ok(None), owner: Ok(None) };
     assert_eq!(broken.definitions.variant_icon(&query), Err(NO_DEFINITIONS.to_owned()), "a definition not yet read from this format is refused by name");
     let group = broken.definitions.division_name_group(b"ZZ_ANY", 1, true).expect_err("an unreadable pack gives no division name");
@@ -153,6 +156,11 @@ fn a_part_the_pack_does_not_hold_is_unavailable_with_its_reason_never_empty() {
     assert!(sprite.contains("cannot be read"), "{sprite}");
     let folder = broken.definitions.technology_details("zz_tech", None).expect_err("an unreadable pack gives no technology");
     assert!(folder.contains("cannot be read"), "{folder}");
+    assert!(broken.definitions.has_caches());
+    broken.definitions.release_caches();
+    assert!(!broken.definitions.has_caches());
+    assert_eq!(broken.definitions.idea("zz_idea"), Err(unread));
+    assert_eq!(broken.definitions.technology_details("zz_tech", None).unwrap_err(), folder);
 }
 
 struct Held {

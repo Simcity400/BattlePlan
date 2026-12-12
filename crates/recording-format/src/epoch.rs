@@ -286,6 +286,18 @@ pub trait EpochSink {
         Ok(())
     }
 
+    fn provides_prior(&self) -> bool {
+        false
+    }
+
+    fn prior_number(&self, _ordinal: Ordinal) -> Option<i64> {
+        None
+    }
+
+    fn prior_bytes(&self, _ordinal: Ordinal) -> Option<&[u8]> {
+        None
+    }
+
     fn end(&mut self, last: Hour) -> Result<(), Refused>;
 }
 
@@ -447,10 +459,6 @@ impl Prior {
         }
         Ok(())
     }
-
-    fn decode_snapshot(&mut self, bytes: &mut Bytes<'_>, keys: usize) -> Result<(), Refused> {
-        self.decode_snapshot_chunks(bytes, keys, None)
-    }
 }
 
 fn numbered(plane: &[u8], count: usize) -> usize {
@@ -552,12 +560,20 @@ struct Scratch {
     states: Vec<u8>,
     deltas: Vec<i64>,
     values: Vec<i64>,
+    bytes_buf: Vec<u8>,
+}
+
+thread_local! {
+    static CURSOR_SCRATCH: std::cell::Cell<Scratch> = std::cell::Cell::new(Scratch::default());
 }
 
 #[derive(Debug)]
 pub struct EpochCursor<P> {
     parts: Vec<P>,
     heads: Vec<PartHead>,
+    part_count: usize,
+    streaming: bool,
+    chunks: Option<ChunkRange>,
     first: Hour,
     keys: usize,
     snapshot: Range<usize>,
@@ -566,12 +582,11 @@ pub struct EpochCursor<P> {
     run: Run,
     through: Hour,
     decoded: u64,
-    scratch: Scratch,
 }
 
 impl<P> Default for EpochCursor<P> {
     fn default() -> Self {
-        EpochCursor { parts: Vec::new(), heads: Vec::new(), first: 0, keys: 0, snapshot: 0..0, prior: Prior::new(), part: 0, run: Run::default(), through: 0, decoded: 0, scratch: Scratch::default() }
+        EpochCursor { parts: Vec::new(), heads: Vec::new(), part_count: 0, streaming: false, chunks: None, first: 0, keys: 0, snapshot: 0..0, prior: Prior::new(), part: 0, run: Run::default(), through: 0, decoded: 0 }
     }
 }
 
@@ -623,6 +638,8 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
         self.first = first;
         self.keys = keys;
         self.snapshot = snapshot;
+        self.part_count = self.heads.len();
+        self.streaming = false;
         self.restart(sink)
     }
 
@@ -664,22 +681,20 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
 
     pub fn next_change(&self) -> Option<Hour> {
         self.run.groups.get(self.run.group).map(|&(hour, _)| hour).or_else(|| {
-            self.heads.get(self.part + 1).map(|part| part.after.saturating_add(1))
+            (self.part + 1 < self.part_count).then(|| self.heads[self.part].through.saturating_add(1))
         })
     }
 
     pub fn done(&self) -> bool {
-        self.part + 1 == self.heads.len() && self.run.group == self.run.groups.len()
+        self.part + 1 == self.part_count && self.run.group == self.run.groups.len()
     }
 
     pub fn held(&self) -> usize {
         let parts: usize = self.parts.iter().map(|part| part.as_ref().len()).sum();
         let prior = &self.prior;
-        let prior = prior.numbers.capacity() * 8 + prior.states.capacity() + prior.heap.capacity() + prior.spans.capacity() * 8;
-        let scratch = &self.scratch;
-        let buffers = scratch.keys.capacity() * 8 + scratch.ordinals.capacity() * 4 + scratch.states.capacity() + scratch.deltas.capacity() * 8 + scratch.values.capacity() * 8;
+        let prior = prior.numbers.capacity() * 8 + prior.states.capacity() + prior.heap.capacity() + prior.spans.capacity() * 8 + prior.dense.capacity() * 8;
         let run = self.run.groups.capacity() * std::mem::size_of::<(Hour, usize)>() + self.heads.capacity() * std::mem::size_of::<PartHead>();
-        parts + prior + buffers + run + std::mem::size_of::<Self>()
+        parts + prior + run + std::mem::size_of::<Self>()
     }
 
     pub fn restart<S: EpochSink + ?Sized>(&mut self, sink: &mut S) -> Result<(), Refused> {
@@ -694,9 +709,12 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
         prior.spans.clear();
         prior.dead = 0;
         let mut snapshot = Bytes::new(&raw[self.snapshot.clone()]);
-        prior.decode_snapshot(&mut snapshot, keys)?;
+        prior.decode_snapshot_chunks(&mut snapshot, keys, self.chunks.as_ref())?;
         snapshot.finish("an epoch's snapshot")?;
         prior.emit_snapshot(keys, sink)?;
+        if sink.provides_prior() {
+            *prior = Prior { kind: prior.kind, ..Prior::new() };
+        }
         self.part = 0;
         self.through = self.first;
         self.run.parse(raw, head)?;
@@ -726,13 +744,26 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
         Ok(())
     }
 
+    pub fn current_part_bounds(&self) -> (Hour, Hour, usize) {
+        let head = self.heads[self.part];
+        (head.after, head.through, head.count)
+    }
+
     fn finish_part(&self) -> Result<(), Refused> {
-        check_part_end(self.parts[self.part].as_ref(), self.part, &self.run)
+        let slot = if self.streaming { 0 } else { self.part };
+        check_part_end(self.parts[slot].as_ref(), self.part, &self.run)
     }
 
     fn group<S: EpochSink + ?Sized>(&mut self, upto: Hour, sink: &mut S) -> Result<(), Refused> {
-        let EpochCursor { parts, part, run, prior, scratch, decoded, .. } = self;
-        decode_group(parts[*part].as_ref(), *part, run, prior, scratch, decoded, upto, None, sink)
+        let slot = if self.streaming { 0 } else { self.part };
+        let raw = self.parts[slot].as_ref();
+        let ord_range = self.chunks.as_ref().map(|range| ((range.start as usize).saturating_mul(CHUNK), (range.end as usize).saturating_mul(CHUNK)));
+        CURSOR_SCRATCH.with(|buffer| {
+            let mut scratch = buffer.take();
+            let result = decode_group(raw, self.part, &mut self.run, &mut self.prior, &mut scratch, &mut self.decoded, upto, ord_range, sink);
+            buffer.set(scratch);
+            result
+        })
     }
 }
 
@@ -763,7 +794,8 @@ fn decode_group<S: EpochSink + ?Sized>(
     let (hour, mut held) = run.groups[run.group];
     let start = run.at;
     let mut end = run.group + 1;
-    if prior.kind == ColumnKind::Number {
+    let sink_prior = sink.provides_prior();
+    if prior.kind == ColumnKind::Number && !sink_prior {
         while let Some(&(at, more)) = run.groups.get(end) {
             if at > upto || held >= BATCH {
                 break;
@@ -780,7 +812,7 @@ fn decode_group<S: EpochSink + ?Sized>(
     let (key_width, number_width, base) = (run.key_width, run.number_width, run.base);
     match prior.kind {
         ColumnKind::Number => {
-            let Scratch { keys, ordinals, states, deltas, values } = scratch;
+            let Scratch { keys, ordinals, states, deltas, values, .. } = scratch;
             keys.clear();
             unpack_range(key_bytes, key_width, start..start + held, keys, |delta| delta);
             let mut top = 0u64;
@@ -795,7 +827,7 @@ fn decode_group<S: EpochSink + ?Sized>(
                 at += count;
             }
             let top = Ordinal::try_from(top).map_err(|_| bad("names a key out of range"))? as usize;
-            if held > 0 && top >= prior.numbers.len() {
+            if !sink_prior && held > 0 && top >= prior.numbers.len() {
                 prior.numbers.resize(top + 1, 0);
                 prior.states.resize(top + 1, ABSENT);
             }
@@ -812,7 +844,23 @@ fn decode_group<S: EpochSink + ?Sized>(
             unpack_range(number_bytes, number_width, run.numbers_read..run.numbers_read + numbered, deltas, |delta| base.wrapping_add(delta as i64));
             run.numbers_read += numbered;
             values.clear();
-            if planed {
+            if sink_prior {
+                let mut last: Option<(Ordinal, u8, i64)> = None;
+                let mut delta = deltas.iter();
+                for (&ordinal, &state) in ordinals.iter().zip(states.iter()) {
+                    let raw = if carries(state) { delta.next().copied().unwrap_or(0) } else { 0 };
+                    let previous = match last {
+                        Some((key, status, value)) if key == ordinal => (status == VALUE).then_some(value),
+                        _ => sink.prior_number(ordinal),
+                    };
+                    let number = match (state == VALUE, previous) {
+                        (true, Some(previous)) => previous.wrapping_add(raw),
+                        _ => raw,
+                    };
+                    last = Some((ordinal, state, number));
+                    values.push(number);
+                }
+            } else if planed {
                 let mut delta = deltas.iter();
                 for (&ordinal, &state) in ordinals.iter().zip(states.iter()) {
                     let ordinal = ordinal as usize;
@@ -856,6 +904,31 @@ fn decode_group<S: EpochSink + ?Sized>(
                     }
                     continue;
                 }
+                if sink_prior {
+                    let ordinal = key as Ordinal;
+                    let buf = &mut scratch.bytes_buf;
+                    let cell = match State::from_bits(state) {
+                        State::Value => {
+                            let keep_front = edits.count()?;
+                            let keep_back = edits.count()?;
+                            let middle = edits.blob()?;
+                            let prev = sink.prior_bytes(ordinal).unwrap_or(&[]);
+                            if keep_front + keep_back > prev.len() {
+                                return Err(bad("keeps more of a value than it held"));
+                            }
+                            buf.clear();
+                            buf.extend_from_slice(&prev[..keep_front]);
+                            buf.extend_from_slice(middle);
+                            buf.extend_from_slice(&prev[prev.len() - keep_back..]);
+                            Cell::Value(Value::Bytes(buf))
+                        }
+                        State::Missing => Cell::Missing(reason_of(raw)),
+                        State::Unrecorded => Cell::Unrecorded,
+                        State::Absent => Cell::Absent,
+                    };
+                    sink.change(hour, ordinal, cell)?;
+                    continue;
+                }
                 if key >= prior.numbers.len() {
                     prior.numbers.resize(key + 1, 0);
                     prior.states.resize(key + 1, ABSENT);
@@ -889,7 +962,7 @@ fn decode_group<S: EpochSink + ?Sized>(
                 prior.numbers[key] = number;
                 prior.states[key] = state;
                 sink.change(hour, key as Ordinal, prior.cell(key))?;
-                if prior.dead >= 256 * 1024 && prior.dead.saturating_mul(2) > prior.heap.len() {
+                if prior.dead >= 64 * 1024 && prior.dead.saturating_mul(2) > prior.heap.len() {
                     prior.compact();
                 }
             }
@@ -902,6 +975,98 @@ fn decode_group<S: EpochSink + ?Sized>(
     check_part_end(raw, part, run)
 }
 
+impl EpochCursor<Vec<u8>> {
+    pub fn reopen_streaming<S: EpochSink + ?Sized>(
+        &mut self,
+        part_count: usize,
+        mut load_part: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Refused>,
+        sink: &mut S,
+    ) -> Result<(), Refused> {
+        if part_count == 0 {
+            return Err(Refused::damaged("an epoch", "names no parts"));
+        }
+        self.parts.truncate(1);
+        if self.parts.is_empty() {
+            self.parts.push(Vec::new());
+        }
+        load_part(0, &mut self.parts[0])?;
+        self.reopen(sink)?;
+        self.part_count = part_count;
+        self.streaming = true;
+        if self.run.group == self.run.groups.len() {
+            self.parts[0] = Vec::new();
+        }
+        Ok(())
+    }
+
+    pub fn restart_streaming<S: EpochSink + ?Sized>(
+        &mut self,
+        load_part: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Refused>,
+        sink: &mut S,
+    ) -> Result<(), Refused> {
+        if !self.streaming {
+            return self.restart(sink);
+        }
+        if self.part != 0 || self.parts[0].is_empty() {
+            return self.reopen_streaming(self.part_count, load_part, sink);
+        }
+        self.restart(sink)
+    }
+
+    pub fn advance_streaming<S: EpochSink + ?Sized>(
+        &mut self,
+        upto: Hour,
+        mut load_part: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Refused>,
+        mut check_part: impl FnMut(usize, Hour, Hour, usize) -> Result<(), Refused>,
+        sink: &mut S,
+    ) -> Result<(), Refused> {
+        if !self.streaming {
+            return self.advance(upto, sink);
+        }
+        loop {
+            while let Some(&(hour, _)) = self.run.groups.get(self.run.group) {
+                if hour > upto {
+                    self.through = self.through.max(upto);
+                    return Ok(());
+                }
+                self.group(upto, sink)?;
+            }
+            if !self.parts[0].is_empty() {
+                self.finish_part()?;
+                self.parts[0] = Vec::new();
+            }
+            if self.part + 1 < self.part_count && upto > self.heads[self.part].through {
+                let next_part = self.part + 1;
+                let prev_through = self.heads[self.part].through;
+                load_part(next_part, &mut self.parts[0])?;
+                let mut bytes = open_section(SectionKind::EpochPart, &self.parts[0])?;
+                let part_kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch's part", "names an unknown column kind"))?;
+                let after = bytes.hour()?;
+                let span = bytes.varint_u32()?;
+                let through = Hour::try_from(i64::from(after) + i64::from(span)).map_err(|_| Refused::damaged("an epoch's part", "ends out of range"))?;
+                let count = bytes.count()?;
+                if part_kind != self.prior.kind || after != prev_through || count > bytes.remaining().saturating_mul(8) {
+                    return Err(Refused::damaged("an epoch's part", format!("does not continue the epoch of hour {} from hour {prev_through}", self.first)));
+                }
+                check_part(next_part, after, through, count)?;
+                let head = PartHead { start: bytes.at(), after, through, count };
+                self.heads.push(head);
+                self.part = next_part;
+                sink.part(head.after, head.through, head.count)?;
+                self.run.parse(&self.parts[0], head)?;
+                self.finish_part()?;
+                if self.run.group == self.run.groups.len() {
+                    self.parts[0] = Vec::new();
+                }
+            } else {
+                break;
+            }
+        }
+        self.through = self.through.max(upto);
+        Ok(())
+    }
+}
+
 pub fn decode_parts_streaming<S: EpochSink + ?Sized>(
     part_count: usize,
     upto: Hour,
@@ -909,82 +1074,10 @@ pub fn decode_parts_streaming<S: EpochSink + ?Sized>(
     mut read_part: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Refused>,
     sink: &mut S,
 ) -> Result<Hour, Refused> {
-    if part_count == 0 {
-        return Err(Refused::damaged("an epoch", "names no parts"));
-    }
-    let ord_range = chunks.as_ref().map(|r| ((r.start as usize).saturating_mul(CHUNK), (r.end as usize).saturating_mul(CHUNK)));
-    let mut raw = Vec::new();
-    read_part(0, &mut raw)?;
-    let (kind, first, through, keys, count, snapshot_range, run_start) = {
-        let mut bytes = open_section(SectionKind::Epoch, &raw)?;
-        let kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch", "names an unknown column kind"))?;
-        let first = bytes.hour()?;
-        let span = bytes.varint_u32()?;
-        let through = Hour::try_from(i64::from(first) + i64::from(span)).map_err(|_| Refused::damaged("an epoch", "ends out of range"))?;
-        let keys = bytes.count()?;
-        let count = bytes.count()?;
-        let snapshot_bytes = bytes.count()?;
-        if keys > snapshot_bytes.saturating_mul(CHUNK).saturating_add(CHUNK) || count > bytes.remaining().saturating_mul(8) {
-            return Err(Refused::damaged("an epoch", "counts more keys or changes than its bytes can hold"));
-        }
-        let snapshot_start = bytes.at();
-        bytes.raw(snapshot_bytes)?;
-        let snapshot_range = snapshot_start..bytes.at();
-        (kind, first, through, keys, count, snapshot_range, bytes.at())
-    };
-    let mut prior = Prior::new();
-    prior.kind = kind;
-    sink.begin(kind, first, through, keys, count)?;
-    {
-        let mut snapshot = Bytes::new(&raw[snapshot_range]);
-        prior.decode_snapshot_chunks(&mut snapshot, keys, chunks.as_ref())?;
-        snapshot.finish("an epoch's snapshot")?;
-    }
-    prior.emit_snapshot(keys, sink)?;
-    let mut run = Run::default();
-    let mut scratch = Scratch::default();
-    let mut decoded = 0u64;
-    run.parse(&raw, PartHead { start: run_start, after: first, through, count })?;
-    check_part_end(&raw, 0, &run)?;
-    while let Some(&(hour, _)) = run.groups.get(run.group) {
-        if hour > upto {
-            break;
-        }
-        decode_group(&raw, 0, &mut run, &mut prior, &mut scratch, &mut decoded, upto, ord_range, sink)?;
-    }
-    let mut last = through;
-    if part_count > 1 && raw.capacity() > (2 << 20) {
-        raw = Vec::new();
-    }
-    for part_idx in 1..part_count {
-        if upto <= last {
-            break;
-        }
-        raw.clear();
-        read_part(part_idx, &mut raw)?;
-        let (after, through, count, run_start) = {
-            let mut bytes = open_section(SectionKind::EpochPart, &raw)?;
-            let part_kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch's part", "names an unknown column kind"))?;
-            let after = bytes.hour()?;
-            let span = bytes.varint_u32()?;
-            let through = Hour::try_from(i64::from(after) + i64::from(span)).map_err(|_| Refused::damaged("an epoch's part", "ends out of range"))?;
-            let count = bytes.count()?;
-            if part_kind != kind || after != last || count > bytes.remaining().saturating_mul(8) {
-                return Err(Refused::damaged("an epoch's part", format!("does not continue the epoch of hour {first} from hour {last}")));
-            }
-            (after, through, count, bytes.at())
-        };
-        sink.part(after, through, count)?;
-        run.parse(&raw, PartHead { start: run_start, after, through, count })?;
-        check_part_end(&raw, part_idx, &run)?;
-        while let Some(&(hour, _)) = run.groups.get(run.group) {
-            if hour > upto {
-                break;
-            }
-            decode_group(&raw, part_idx, &mut run, &mut prior, &mut scratch, &mut decoded, upto, ord_range, sink)?;
-        }
-        last = through;
-    }
+    let mut cursor = EpochCursor { chunks, ..EpochCursor::default() };
+    cursor.reopen_streaming(part_count, &mut read_part, sink)?;
+    cursor.advance_streaming(upto, read_part, |_, _, _, _| Ok(()), sink)?;
+    let last = cursor.last();
     sink.end(last)?;
     Ok(last)
 }

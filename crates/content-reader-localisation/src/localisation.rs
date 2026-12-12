@@ -131,6 +131,21 @@ impl Entries {
         }
     }
 
+    fn for_each_uncached(&self, mut visit: impl FnMut(&str, &str)) {
+        match self {
+            Self::Compressed(table) => table.for_each_uncached(|key, value| {
+                if let (Ok(key), Ok(value)) = (std::str::from_utf8(key), std::str::from_utf8(value)) {
+                    visit(key, value);
+                }
+            }),
+            _ => {
+                for (key, value) in self.iter() {
+                    visit(key, value);
+                }
+            }
+        }
+    }
+
     #[cfg(test)]
     fn insert(&mut self, key: String, value: String) {
         if !matches!(self, Self::Read(_)) {
@@ -170,6 +185,51 @@ impl Localisation {
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.entries.iter()
+    }
+
+    pub fn for_each_uncached(&self, visit: impl FnMut(&str, &str)) {
+        self.entries.for_each_uncached(visit);
+    }
+
+    pub fn keep_compressed(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        use content_reader_layers::kept::{CompressedTable, put_bytes, put_texts};
+        put_bytes(out, self.language.as_bytes());
+        put_texts(out, &self.logged);
+        put_texts(out, &self.refused);
+        put_texts(out, &self.duplicates);
+        match &self.entries {
+            Entries::Compressed(table) => table.write(out),
+            _ => {
+                let entries: Vec<(&str, &str)> = self.iter().collect();
+                let table = CompressedTable::pack(
+                    entries
+                        .into_iter()
+                        .map(|(key, value)| (key.as_bytes(), value.as_bytes())),
+                )?;
+                table.write(out);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn from_kept_compressed(bytes: &[u8], at: usize) -> io::Result<(Self, usize)> {
+        let shared = std::sync::Arc::new(bytes[at..].to_vec());
+        let mut input = content_reader_layers::kept::Input::new(&shared, 0);
+        let language = input.text()?;
+        let logged = input.texts()?;
+        let refused = input.texts()?;
+        let duplicates = input.texts()?;
+        let (table, end) = content_reader_layers::kept::CompressedTable::read(&shared, input.at())?;
+        Ok((
+            Self {
+                language,
+                entries: Entries::Compressed(table),
+                logged,
+                refused,
+                duplicates,
+            },
+            at + end,
+        ))
     }
 
     pub fn keep(&self, out: &mut Vec<u8>) {
@@ -1310,15 +1370,48 @@ pub fn read_packed(layers: &ResolvedLayers, language: &str) -> io::Result<Locali
     Ok(localisation)
 }
 
+static SHARED_LOCALISATION: std::sync::Mutex<
+    Vec<([u8; 32], String, std::sync::Weak<Localisation>)>,
+> = std::sync::Mutex::new(Vec::new());
+
 pub fn read_shared(
     layers: &ResolvedLayers,
     language: &str,
     build: impl FnOnce(&ResolvedLayers, &str) -> io::Result<Localisation>,
 ) -> io::Result<std::sync::Arc<Localisation>> {
     let language = carried(layers, language);
-    layers.retained_product("localisation", 1, language.as_bytes(), |reader| {
+    let carried_key = layers.carried_fingerprint();
+    if let Some(fp) = carried_key {
+        let mut shared = SHARED_LOCALISATION
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        shared.retain(|(_, _, weak)| weak.strong_count() > 0);
+        if let Some(existing) = shared
+            .iter()
+            .find(|(k, lang, _)| *k == fp && lang == language)
+            .and_then(|(_, _, weak)| weak.upgrade())
+        {
+            return Ok(existing);
+        }
+    }
+    let built = layers.retained_product("localisation", 1, language.as_bytes(), |reader| {
         build(reader, language)?.packed()
-    })
+    })?;
+    if let Some(fp) = carried_key {
+        let mut shared = SHARED_LOCALISATION
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        shared.retain(|(_, _, weak)| weak.strong_count() > 0);
+        if let Some(existing) = shared
+            .iter()
+            .find(|(k, lang, _)| *k == fp && lang == language)
+            .and_then(|(_, _, weak)| weak.upgrade())
+        {
+            return Ok(existing);
+        }
+        shared.push((fp, language.to_owned(), std::sync::Arc::downgrade(&built)));
+    }
+    Ok(built)
 }
 
 pub fn declared_languages(layers: &ResolvedLayers) -> io::Result<Vec<String>> {
@@ -1507,7 +1600,7 @@ fn read_with(
 
 const MEMO_MAGIC: &[u8; 8] = b"HOI4LP\x00\x01";
 
-const PACKED_LOC_VERSION: u32 = 1;
+const PACKED_LOC_VERSION: u32 = 2;
 
 fn packed_cache_key(
     context: &[u8; 32],
@@ -1515,7 +1608,7 @@ fn packed_cache_key(
     language: &str,
 ) -> content_reader_layers::disk_cache::Digest {
     let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("localisation/packed/v1");
+    hasher.update_str("localisation/packed/v2");
     hasher.update_fixed(context);
     hasher.update_u64(build.0);
     hasher.update_fixed(&build.1.to_le_bytes());
@@ -1530,7 +1623,7 @@ fn load_packed_localisation(
 ) -> Option<Localisation> {
     let path = content_reader_layers::disk_cache::entry_path(cache_dir, "localisation", "packed");
     layers.cached_entry_at(&path, PACKED_LOC_VERSION, key, |arc, offset| {
-        let (loc, end) = Localisation::from_kept(arc, offset).ok()?;
+        let (loc, end) = Localisation::from_kept_compressed(arc, offset).ok()?;
         (end == arc.len()).then_some(loc)
     })
 }
@@ -1542,9 +1635,10 @@ fn save_packed_localisation(
     loc: &Localisation,
 ) {
     let path = content_reader_layers::disk_cache::entry_path(cache_dir, "localisation", "packed");
-    let mut payload = Vec::with_capacity(loc.len() * 48);
-    loc.keep(&mut payload);
-    content_reader_layers::disk_cache::write_witnessed(path, PACKED_LOC_VERSION, key, witnesses, &payload);
+    let mut payload = Vec::new();
+    if loc.keep_compressed(&mut payload).is_ok() {
+        content_reader_layers::disk_cache::write_witnessed(path, PACKED_LOC_VERSION, key, witnesses, &payload);
+    }
 }
 
 pub fn read_cached(

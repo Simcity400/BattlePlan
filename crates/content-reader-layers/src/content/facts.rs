@@ -89,11 +89,135 @@ fn is_art_under(_policy: u32, path: &[u8]) -> bool {
 }
 
 #[derive(Debug)]
+pub struct CarriedFiles {
+    bytes: Box<[u8]>,
+    entries: Box<[(u32, u32, u32)]>,
+    folded: Box<[u32]>,
+}
+
+fn cmp_ascii_lower(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let ord = x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase());
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+impl CarriedFiles {
+    fn build(raw: Vec<(&[u8], u32)>, archive: bool) -> io::Result<Self> {
+        let mut by_exact: Vec<(usize, &[u8], u32)> = raw
+            .into_iter()
+            .enumerate()
+            .map(|(order, (path, file))| (order, path, file))
+            .collect();
+        by_exact.sort_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(&b.0)));
+        let mut deduped: Vec<(usize, &[u8], u32)> = Vec::with_capacity(by_exact.len());
+        for item in by_exact {
+            if let Some(last) = deduped.last_mut()
+                && last.1 == item.1
+            {
+                *last = item;
+            } else {
+                deduped.push(item);
+            }
+        }
+        let total_bytes: usize = deduped.iter().map(|(_, path, _)| path.len()).sum();
+        let _ = u32::try_from(total_bytes).map_err(|_| invalid("fact pack paths exceed 4 GiB"))?;
+        let mut bytes = Vec::with_capacity(total_bytes);
+        let mut entries = Vec::with_capacity(deduped.len());
+        for &(_, path, file) in &deduped {
+            let start = bytes.len() as u32;
+            bytes.extend_from_slice(path);
+            let len = u32::try_from(path.len()).map_err(|_| invalid("fact pack path too long"))?;
+            entries.push((start, len, file));
+        }
+        let folded = if archive {
+            Vec::new()
+        } else {
+            let mut order_idx: Vec<(usize, u32)> = deduped
+                .iter()
+                .enumerate()
+                .map(|(idx, (order, _, _))| (*order, idx as u32))
+                .collect();
+            order_idx.sort_by(|&(ord_a, idx_a), &(ord_b, idx_b)| {
+                let (sa, la, _) = entries[idx_a as usize];
+                let (sb, lb, _) = entries[idx_b as usize];
+                cmp_ascii_lower(
+                    &bytes[sa as usize..(sa + la) as usize],
+                    &bytes[sb as usize..(sb + lb) as usize],
+                )
+                .then(ord_a.cmp(&ord_b))
+            });
+            let mut folded = Vec::with_capacity(order_idx.len());
+            for (_, idx) in order_idx {
+                if let Some(&last_idx) = folded.last() {
+                    let (sa, la, _) = entries[last_idx as usize];
+                    let (sb, lb, _) = entries[idx as usize];
+                    if cmp_ascii_lower(
+                        &bytes[sa as usize..(sa + la) as usize],
+                        &bytes[sb as usize..(sb + lb) as usize],
+                    ) == std::cmp::Ordering::Equal
+                    {
+                        *folded.last_mut().unwrap() = idx;
+                        continue;
+                    }
+                }
+                folded.push(idx);
+            }
+            folded
+        };
+        Ok(Self {
+            bytes: bytes.into_boxed_slice(),
+            entries: entries.into_boxed_slice(),
+            folded: folded.into_boxed_slice(),
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn path(&self, entry: (u32, u32, u32)) -> &[u8] {
+        let start = entry.0 as usize;
+        &self.bytes[start..start + entry.1 as usize]
+    }
+
+    fn find_exact(&self, target: &[u8]) -> Option<(&[u8], u32)> {
+        let idx = self
+            .entries
+            .binary_search_by(|&entry| self.path(entry).cmp(target))
+            .ok()?;
+        let entry = self.entries[idx];
+        Some((self.path(entry), entry.2))
+    }
+
+    fn find_folded(&self, target: &[u8]) -> Option<(&[u8], u32)> {
+        let pos = self
+            .folded
+            .binary_search_by(|&idx| cmp_ascii_lower(self.path(self.entries[idx as usize]), target))
+            .ok()?;
+        let entry = self.entries[self.folded[pos] as usize];
+        Some((self.path(entry), entry.2))
+    }
+
+    fn paths(&self) -> impl Iterator<Item = &[u8]> {
+        self.entries.iter().map(|&entry| self.path(entry))
+    }
+
+    fn file_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.entries.iter().map(|&(_, _, file)| file)
+    }
+}
+
+#[derive(Debug)]
 pub enum LayerFacts {
-    Carried {
-        files: BTreeMap<LayerPath, u32>,
-        folded: HashMap<LayerPath, LayerPath>,
-    },
+    Carried(CarriedFiles),
     Withheld(String),
 }
 
@@ -109,24 +233,21 @@ pub struct PackLayer {
 }
 
 impl PackLayer {
-    pub(super) fn find(&self, path: &[u8]) -> io::Result<Option<(&LayerPath, u32)>> {
+    pub(super) fn find(&self, path: &[u8]) -> io::Result<Option<(&[u8], u32)>> {
         match &self.facts {
             LayerFacts::Withheld(reason) => Err(withheld(&self.id, reason)),
-            LayerFacts::Carried { files, folded } => {
-                let real = if self.archive {
-                    files.get_key_value(path).map(|(path, _)| path)
-                } else {
-                    folded.get(&path.to_ascii_lowercase())
-                };
-                Ok(real.and_then(|real| files.get_key_value(real)).map(|(path, file)| (path, *file)))
-            }
+            LayerFacts::Carried(files) => Ok(if self.archive {
+                files.find_exact(path)
+            } else {
+                files.find_folded(path)
+            }),
         }
     }
 
-    pub(super) fn paths(&self) -> io::Result<impl Iterator<Item = &LayerPath>> {
+    pub(super) fn paths(&self) -> io::Result<impl Iterator<Item = &[u8]>> {
         match &self.facts {
             LayerFacts::Withheld(reason) => Err(withheld(&self.id, reason)),
-            LayerFacts::Carried { files, .. } => Ok(files.keys()),
+            LayerFacts::Carried(files) => Ok(files.paths()),
         }
     }
 
@@ -179,7 +300,8 @@ pub struct Pack {
     pub exe_hash: [u8; 32],
     pub vanilla_hash: [u8; 32],
     pub layers: Vec<PackLayer>,
-    pub executable: Result<Vec<u8>, String>,
+    executable: Mutex<Result<Option<Vec<u8>>, String>>,
+    fingerprint: [u8; 32],
     equipment: Result<u32, String>,
     pub bytes: u64,
     art_policy: u32,
@@ -206,18 +328,29 @@ impl std::fmt::Debug for Pack {
 }
 
 impl Pack {
-    pub fn fingerprint(&self) -> [u8; 32] {
+    fn compute_fingerprint(
+        language: &str,
+        exe_hash: [u8; 32],
+        vanilla_hash: [u8; 32],
+        bytes: u64,
+        art_policy: u32,
+        executable: Result<&[u8], &str>,
+        equipment: &Result<u32, String>,
+        layers: &[PackLayer],
+        files: &[FileEntry],
+        chunks: &[Chunk],
+    ) -> [u8; 32] {
         let mut hasher = Sha256::new();
         let put_bytes = |hasher: &mut Sha256, bytes: &[u8]| {
             hasher.update((bytes.len() as u64).to_le_bytes());
             hasher.update(bytes);
         };
-        put_bytes(&mut hasher, self.language.as_bytes());
-        hasher.update(self.exe_hash);
-        hasher.update(self.vanilla_hash);
-        hasher.update(self.bytes.to_le_bytes());
-        hasher.update(self.art_policy.to_le_bytes());
-        match &self.executable {
+        put_bytes(&mut hasher, language.as_bytes());
+        hasher.update(exe_hash);
+        hasher.update(vanilla_hash);
+        hasher.update(bytes.to_le_bytes());
+        hasher.update(art_policy.to_le_bytes());
+        match executable {
             Ok(bytes) => {
                 hasher.update([1]);
                 put_bytes(&mut hasher, bytes);
@@ -227,7 +360,7 @@ impl Pack {
                 put_bytes(&mut hasher, reason.as_bytes());
             }
         }
-        match &self.equipment {
+        match equipment {
             Ok(version) => {
                 hasher.update([1]);
                 hasher.update(version.to_le_bytes());
@@ -237,8 +370,8 @@ impl Pack {
                 put_bytes(&mut hasher, reason.as_bytes());
             }
         }
-        hasher.update((self.layers.len() as u64).to_le_bytes());
-        for layer in &self.layers {
+        hasher.update((layers.len() as u64).to_le_bytes());
+        for layer in layers {
             hasher.update([layer.role.byte(), u8::from(layer.archive)]);
             put_bytes(&mut hasher, layer.id.as_bytes());
             hasher.update(layer.hash);
@@ -254,7 +387,7 @@ impl Pack {
                 None => hasher.update([0]),
             }
             match &layer.facts {
-                LayerFacts::Carried { files, .. } => {
+                LayerFacts::Carried(files) => {
                     hasher.update([1]);
                     hasher.update((files.len() as u64).to_le_bytes());
                 }
@@ -264,14 +397,18 @@ impl Pack {
                 }
             }
         }
-        hasher.update((self.files.len() as u64).to_le_bytes());
-        for entry in &self.files {
+        hasher.update((files.len() as u64).to_le_bytes());
+        for entry in files {
             hasher.update(entry.digest);
             hasher.update(entry.offset.to_le_bytes());
             hasher.update(entry.length.to_le_bytes());
         }
-        hasher.update((self.chunks.len() as u64).to_le_bytes());
+        hasher.update((chunks.len() as u64).to_le_bytes());
         hasher.finalize().into()
+    }
+
+    pub fn fingerprint(&self) -> [u8; 32] {
+        self.fingerprint
     }
 
     pub fn open_shared(
@@ -341,21 +478,13 @@ impl Pack {
             let dlc_name = (input.u8()? != 0).then(|| input.string()).transpose()?;
             let facts = if input.u8()? == 0 {
                 let count = input.u32()? as usize;
-                let mut files = BTreeMap::new();
-                let mut folded = if archive {
-                    HashMap::new()
-                } else {
-                    HashMap::with_capacity(count)
-                };
+                let mut raw = Vec::with_capacity(count);
                 for _ in 0..count {
-                    let path = input.bytes()?.to_vec();
+                    let path = input.bytes()?;
                     let file = input.u32()?;
-                    if !archive {
-                        folded.insert(path.to_ascii_lowercase(), path.clone());
-                    }
-                    files.insert(path, file);
+                    raw.push((path, file));
                 }
-                LayerFacts::Carried { files, folded }
+                LayerFacts::Carried(CarriedFiles::build(raw, archive)?)
             } else {
                 LayerFacts::Withheld(input.string()?)
             };
@@ -421,8 +550,8 @@ impl Pack {
             return Err(invalid("fact pack manifest does not match its length"));
         }
         for layer in &layers {
-            if let LayerFacts::Carried { files: carried, .. } = &layer.facts
-                && carried.values().any(|file| *file as usize >= files.len())
+            if let LayerFacts::Carried(carried) = &layer.facts
+                && carried.file_ids().any(|file| file as usize >= files.len())
             {
                 return Err(invalid("fact pack names a file it does not hold"));
             }
@@ -433,12 +562,25 @@ impl Pack {
         {
             return Err(invalid("fact pack file lies outside its chunks"));
         }
+        let fingerprint = Self::compute_fingerprint(
+            &language,
+            exe_hash,
+            vanilla_hash,
+            length,
+            art_policy,
+            executable.as_deref().map_err(String::as_str),
+            &equipment,
+            &layers,
+            &files,
+            &chunks,
+        );
         Ok(Self {
             language,
             exe_hash,
             vanilla_hash,
             layers,
-            executable,
+            executable: Mutex::new(executable.map(Some)),
+            fingerprint,
             equipment,
             bytes: length,
             art_policy,
@@ -479,13 +621,27 @@ impl Pack {
         for (role, id) in above {
             layers.push(layer(role, &id, [0; 32]));
         }
+        let equipment = Err(reason.to_owned());
+        let fingerprint = Self::compute_fingerprint(
+            &identity.language,
+            identity.exe_hash,
+            identity.vanilla_hash,
+            0,
+            ART_POLICY,
+            Err(reason),
+            &equipment,
+            &layers,
+            &[],
+            &[],
+        );
         Self {
             language: identity.language.clone(),
             exe_hash: identity.exe_hash,
             vanilla_hash: identity.vanilla_hash,
             layers,
-            executable: Err(reason.to_owned()),
-            equipment: Err(reason.to_owned()),
+            executable: Mutex::new(Err(reason.to_owned())),
+            fingerprint,
+            equipment,
             bytes: 0,
             art_policy: ART_POLICY,
             files: Vec::new(),
@@ -563,8 +719,14 @@ impl Pack {
     pub fn tables(&self) -> Result<engine_executable::executable_tables::Tables, String> {
         self.tables
             .get_or_init(|| {
-                let bytes = self.executable.as_ref().map_err(Clone::clone)?;
-                let tables = engine_executable::executable_tables::initialize_recorded(bytes)
+                let bytes = {
+                    let mut slot = self.executable.lock().unwrap_or_else(|error| error.into_inner());
+                    match slot.as_mut() {
+                        Ok(held) => held.take().ok_or_else(|| "the recorded tables were already consumed".to_owned())?,
+                        Err(why) => return Err(why.clone()),
+                    }
+                };
+                let tables = engine_executable::executable_tables::initialize_recorded(&bytes)
                     .map_err(|error| format!("the recorded tables cannot be read: {error}"))?;
                 if tables.identity().sha256 != self.exe_hash {
                     return Err("the recorded tables are another executable's".to_owned());
@@ -1340,7 +1502,8 @@ mod tests {
             exe_hash: [0; 32],
             vanilla_hash: [0; 32],
             layers: Vec::new(),
-            executable: Err("none".into()),
+            executable: Mutex::new(Err("none".into())),
+            fingerprint: [0; 32],
             equipment: Err("none".into()),
             bytes: bytes.len() as u64,
             art_policy: ART_POLICY,

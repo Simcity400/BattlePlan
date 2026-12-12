@@ -101,7 +101,16 @@ struct Worker {
 
 impl Worker {
     fn new(reading: Reading) -> Self {
-        Self { tables: reading.tables().with_follow(recording::Follow::Capped), declared: BTreeMap::new(), seeded_ticket: 0, at: None }
+        Self { tables: reading.tables_unkept().with_follow(recording::Follow::Capped), declared: BTreeMap::new(), seeded_ticket: 0, at: None }
+    }
+
+    fn release_while_paused(&mut self) {
+        if !self.declared.is_empty() || self.at.is_some() {
+            self.tables.clear_for_pause();
+            self.declared.clear();
+            self.seeded_ticket = 0;
+            self.at = None;
+        }
     }
 
     fn step_once(&mut self, shared: &Shared) -> bool {
@@ -220,6 +229,14 @@ impl LookAhead {
                     }
                     let mut state = lock(&worker_shared.state);
                     while !state.stop && (!state.active || state.blocked || state.ready.len() >= DEPTH) {
+                        if !state.active {
+                            drop(state);
+                            worker.release_while_paused();
+                            state = lock(&worker_shared.state);
+                            if state.stop || state.active {
+                                break;
+                            }
+                        }
                         state = worker_shared.wake.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
                     }
                     if state.stop {
@@ -284,6 +301,7 @@ impl LookAhead {
         state.ready.clear();
         state.tail = None;
         state.blocked = false;
+        self.shared.wake.notify_one();
     }
 
     pub(super) fn follow(&self, revision: Revision, line: LineId, anchor: Hour, stride: Hour, declared: &BTreeMap<usize, Read>, moving: &[Moving]) {
@@ -403,5 +421,48 @@ impl Drop for LookAhead {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+#[test]
+fn discarded_look_ahead_names_reach_the_foreground_after_reseeding() {
+    use crate::layers::Text;
+    use crate::owned::{Shape, Table};
+    use crate::test_support::dual::campaign;
+    use replay_columnar::state::Kind;
+
+    let table = TableId::Countries;
+    let campaign = campaign(77, &[table], 12);
+    let kinds = &campaign.kinds[table.index()];
+    let column = kinds.iter().position(|kind| *kind == Kind::Bytes).unwrap();
+    let text = Text { table, column };
+    let read = Read { columns: vec![column], keyed: true, hourly: true, ..Default::default() };
+    let declared = BTreeMap::from([(table.index(), read)]);
+    let revision = campaign.reader.revision();
+    let line = campaign.line.id;
+    let mut foreground = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    foreground.declare(&declared);
+    let anchor = foreground.read(0, &Generation::new(0), None).unwrap().get(table).unwrap();
+    let mut hourly = Table::from_mirror(anchor, &Shape::new(table, &[], &[]).with_texts(&[column]));
+    let mut ahead = LookAhead::manual(foreground.reading(), 11);
+    ahead.follow(revision, line, 0, 12, &declared, &[]);
+    assert!(ahead.pump());
+    ahead.pause();
+    ahead.manual.as_mut().unwrap().release_while_paused();
+    ahead.follow(revision, line, 0, 12, &declared, &[]);
+    assert!(ahead.pump());
+    let prepared = ahead.take(revision, line, 0, 11, 12, &declared, &[], None).unwrap().pop().unwrap();
+    assert!(prepared.resets.is_empty());
+    let hours = prepared.step.hours_of(table.index());
+    assert!(!hours.is_empty());
+    for changes in hours {
+        hourly.step(changes);
+    }
+    foreground.apply_prepared(11, &prepared.step, prepared.resets, &mut (), &prepared.tables);
+    let shown = foreground.mirrors().get(table).unwrap();
+    let expected = campaign.old_mirror(table, &[column], true, 11);
+    assert_eq!(shown.differs_by_key(&expected, kinds), None);
+    for slot in shown.rows() {
+        assert_eq!(hourly.named_text(text, slot).unwrap().value(), shown.text(text, slot).value().and_then(|id| shown.string(id)));
     }
 }

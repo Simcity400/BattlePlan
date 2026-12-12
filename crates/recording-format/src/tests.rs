@@ -1356,7 +1356,7 @@ fn compaction_shares_identical_columns_until_their_values_diverge() {
         let from = writer.settled().expect("settled").from(false);
         let how = Layout { codec: Codec::Zstd, budget: 8 << 20, threads: 1, chains: &[], pace: &|| true, spent: None };
         writer.install(layout(&input, from, &how).expect("layout")).expect("install").expect("installed");
-        writer.settle(&[]).expect("settle").expect("settled");
+        writer.settle(&[], 0).expect("settle").expect("settled");
         open(writer.sink().clone())
     };
     let first = compact(0);
@@ -1408,7 +1408,7 @@ fn compaction_with_unaligned_key_block_does_not_orphan_settled_key_blocks() {
         let input = open(writer.sink().clone());
         let image = layout(&input, from, &Layout { codec: Codec::Packed, budget: 8 << 20, threads: 1, chains: &[], pace: &|| true, spent: None }).expect("layout");
         writer.install(image).expect("install").expect("installed");
-        writer.settle(&[]).expect("settle").expect("settled");
+        writer.settle(&[], 0).expect("settle").expect("settled");
     };
 
     add_keys(&mut writer, 0, 2_048 + 1_700);
@@ -1450,7 +1450,7 @@ fn compaction_with_unaligned_key_block_does_not_orphan_settled_key_blocks() {
     let input = open(writer.sink().clone());
     let image = layout(&input, settled.from(true), &Layout { codec: Codec::Packed, budget: 8 << 20, threads: 1, chains: &[], pace: &|| true, spent: None }).expect("end layout");
     writer.install(image).expect("end install");
-    let _ = writer.settle(&[]).expect("end settle");
+    let _ = writer.settle(&[], 0).expect("end settle");
 
     let file = open(writer.into_sink());
     let census = file.census().expect("census");

@@ -4,7 +4,7 @@ use shader_pipeline::gpu::stats::CountedPasses as _;
 use std::{
     ffi::OsString,
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -296,6 +296,7 @@ struct Painting {
 struct Held {
     ctx: egui::Context,
     viewer: app::Viewer,
+    pending: Option<PathBuf>,
     frame: eframe::Frame,
     state: egui_wgpu::RenderState,
     failure: Arc<Mutex<Option<String>>>,
@@ -308,18 +309,29 @@ struct Held {
     loaded: Loaded,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+impl Held {
+    fn request_picture(&mut self) {
+        if let Some(path) = self.pending.take() {
+            self.viewer.open(path, &self.ctx, None);
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Loaded {
     visual_mods: Vec<content_reader_layers::content::visual::Choice>,
     texture_quality: u8,
+    samples: u32,
 }
 
 impl Loaded {
     fn of(settings: Option<&dashboard_core::protocol::ResolvedMapSettings>) -> Self {
-        settings.map_or_else(Self::default, |settings| Self {
-            visual_mods: settings.visual_mods.clone().unwrap_or_default(),
+        let settings = settings.cloned().unwrap_or_default();
+        Self {
+            visual_mods: settings.visual_mods.unwrap_or_default(),
             texture_quality: settings.graphics.texture_quality,
-        })
+            samples: settings.graphics.samples,
+        }
     }
 }
 
@@ -387,7 +399,8 @@ impl Map {
         ctx.set_request_repaint_callback(move |info| wake(info.delay));
         let mut frame = eframe::Frame::_new_kittest();
         frame.wgpu_render_state = Some(state.clone());
-        let Setup { config, options, error, replay, settings } = setup;
+        let Setup { config, mut options, error, replay, settings } = setup;
+        let pending = options.replay.take();
         let loaded = Loaded::of(settings.as_ref());
         let mut viewer = {
             let _generation = content_reader_layers::content::Generation::enter();
@@ -397,6 +410,7 @@ impl Map {
         Self(Some(Held {
             ctx,
             viewer,
+            pending,
             frame,
             state,
             failure,
@@ -596,6 +610,7 @@ impl Map {
 
     fn frame_at(&mut self, view: View, time: f64) -> Output {
         let held = self.held();
+        held.request_picture();
         let rect = view.area.points(view.pixels_per_point);
         let mut raw = egui::RawInput {
             screen_rect: Some(rect),
@@ -840,6 +855,7 @@ impl Map {
             return refused(&failure);
         }
         let held = self.held();
+        held.request_picture();
         held.painting = None;
         match held.viewer.export_line(branch) {
             None => return picture(),
@@ -894,6 +910,17 @@ fn within(primitives: &mut [egui::ClippedPrimitive], area: egui::Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_map_reloads_for_a_new_sample_count() {
+        let mut settings = dashboard_core::protocol::ResolvedMapSettings::default();
+        let loaded = Loaded::of(Some(&settings));
+        assert_eq!(loaded, Loaded::of(None));
+        settings.graphics.shadows = !settings.graphics.shadows;
+        assert_eq!(loaded, Loaded::of(Some(&settings)));
+        settings.graphics.samples = 1;
+        assert_ne!(loaded, Loaded::of(Some(&settings)));
+    }
 
     #[test]
     fn the_host_alone_sets_an_embedded_map_s_scale() {
