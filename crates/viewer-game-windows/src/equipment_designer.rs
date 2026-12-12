@@ -896,13 +896,15 @@ pub(super) fn witnessed_rows<'a, T: TableSchema>(frame: &'a DecodedFrame) -> Res
 
 fn extract_unresolved_residuals(
     design_state: Option<&VariantDesignState>,
+    kind: DesignerKind,
     warnings: &mut Vec<String>,
 ) -> BTreeMap<usize, i64> {
     let mut map = BTreeMap::new();
     let Some(state) = design_state else {
         return map;
     };
-    if state.named_bonuses.is_empty() || state.stat_cache.is_empty() {
+    let naval = matches!(kind, DesignerKind::Ship | DesignerKind::Upgrade(UpgradeDomain::Naval));
+    if !naval && state.named_bonuses.is_empty() {
         return map;
     }
     for entry in &state.stat_cache {
@@ -1082,7 +1084,7 @@ fn made(
             Some("Not recorded: variant design state is not recorded in this recording.".to_owned()),
         ),
     };
-    let residuals = extract_unresolved_residuals(design_state, &mut extra_warnings);
+    let residuals = extract_unresolved_residuals(design_state, kind, &mut extra_warnings);
     let (stats_row, recorded_stats) =
         match witnessed_single_key::<tables::VariantStats, _>(&frame, variant_id, |row| row.variant) {
             Ok(Some(row)) => (

@@ -634,31 +634,46 @@ fn unresolved_modules_upgrades_and_manufacturers_stay_visible_as_unknown() {
 
 #[test]
 fn a_named_bonus_designs_recorded_residual_stats_are_shown() {
-    content_reader_script::test_game::enter();
+    content_reader_script::test_game::with(|game| {
+        game.auxiliary(|tables| {
+            tables.stat_metadata = Ok(vec![
+                ("lg_attack", "STAT_NAVY_LG_ATTACK", true),
+                ("naval_speed", "STAT_NAVY_MAXIMUM_SPEED", false),
+            ]);
+        })
+    });
     let attack = stat_index(b"lg_attack").unwrap();
-    let state = VariantDesignState {
+    let mut state = VariantDesignState {
         named_bonuses: vec![1],
-        stat_cache: vec![VariantStatEntry {
-            index: attack as u32,
-            value: 2_850_000,
-        }],
+        stat_cache: vec![
+            VariantStatEntry { index: attack as u32, value: 2_850_000 },
+            VariantStatEntry { index: stat_index(b"naval_speed").unwrap() as u32, value: 3_250_000 },
+        ],
         ..VariantDesignState::default()
     };
     let mut warnings = Vec::new();
-    let residuals = extract_unresolved_residuals(Some(&state), &mut warnings);
-    assert_eq!(residuals.get(&attack), Some(&2_850_000));
-    let stats = RecordedStats::Available {
-        values: [None; 10],
-        residuals,
-    };
-    let ship = build_stat_columns(DesignerKind::Ship, &stats, None, None);
-    assert_eq!(ship.combat[0].value.as_deref(), Some("28.5"));
+    for kind in [DesignerKind::Tank, DesignerKind::Plane, DesignerKind::Ship] {
+        let residuals = extract_unresolved_residuals(Some(&state), kind, &mut warnings);
+        assert_eq!(residuals.get(&attack), Some(&2_850_000));
+    }
 
-    let plain = VariantDesignState {
-        stat_cache: state.stat_cache.clone(),
-        ..VariantDesignState::default()
+    state.named_bonuses.clear();
+    for kind in [DesignerKind::Tank, DesignerKind::Plane] {
+        assert!(extract_unresolved_residuals(Some(&state), kind, &mut warnings).is_empty());
+    }
+    let mut columns = |kind| {
+        let stats = RecordedStats::Available {
+            values: [None; 10],
+            residuals: extract_unresolved_residuals(Some(&state), kind, &mut warnings),
+        };
+        build_stat_columns(kind, &stats, None, None)
     };
-    assert!(extract_unresolved_residuals(Some(&plain), &mut warnings).is_empty());
+    let ship = columns(DesignerKind::Ship);
+    let classic = columns(DesignerKind::Upgrade(UpgradeDomain::Naval));
+    assert_eq!(ship.combat[0].value.as_deref(), Some("28.5"));
+    assert_eq!(ship.base[0].value.as_deref(), Some("32.5 kn"));
+    assert_eq!(classic.base[0].value.as_deref(), Some("32.5 kn"));
+    content_reader_script::test_game::enter();
 }
 
 #[test]
