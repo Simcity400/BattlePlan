@@ -461,6 +461,14 @@ def model_reply(chosen, finished="stop"):
 
 
 class Notes(unittest.TestCase):
+    def test_first_release_explains_the_native_upgrade_to_nightly_users(self):
+        first = release.release_notes("repo", "1.0.0", None, None, "head", "2026-12-12")
+        page = release.render_notes(first)
+        self.assertIn("November nightlies", page)
+        self.assertIn("layouts", page)
+        self.assertIn("recorded again", page)
+        self.assertNotIn("November nightlies", release.render_notes({**first, "since": "1.0.0"}))
+
     def test_a_summary_keeps_highlights_citing_this_releases_pulls_and_counts_the_other_visible_ones(self):
         chosen = {"highlights": [{"label": "Fog of war.", "detail": "The map hides what a country cannot see.", "pulls": [12, 10]}],
                   "others": [11, 12, 13]}

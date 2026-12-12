@@ -365,7 +365,12 @@ def render_notes(notes):
     """The release page's text: the summary the apps show, then every pull request."""
     changes, highlights, more = notes["changes"], notes["highlights"], notes["more"]
     if not changes:
-        return ("No changes since the previous release." if notes["since"] else "The first release on this channel.") + "\n"
+        if notes["since"]:
+            return "No changes since the previous release.\n"
+        return ("The first release on this channel.\n\n"
+                "**Upgrading from the November nightlies.** Set up your pages, layouts and appearance again "
+                "in the new app. Campaigns saved in the earlier H4COLUMN and H4RP development formats "
+                "need to be recorded again.\n")
     lines = [f"**v{notes['version']}** · {changes} {'change' if changes == 1 else 'changes'}", ""]
     if highlights is not None:
         lines += [f"- **{item['label']}.** {item['detail']}" for item in highlights]
