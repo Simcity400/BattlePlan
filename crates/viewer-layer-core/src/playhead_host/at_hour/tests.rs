@@ -484,6 +484,7 @@ fn a_truncated_table_holds_only_the_rows_read_at_the_hour_where_today_s_map_keep
     let mut source = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
     let reads: BTreeMap<usize, Read> = tables.iter().map(|&table| (table.index(), Read { columns: (0..campaign.kinds[table.index()].len()).collect(), watched: Vec::new(), keyed: true, hourly: false })).collect();
     source.declare(&reads);
+    source.declare_interest();
     let generation = Generation::new(0);
     let keys = |mirror: &Mirror| mirror.rows().filter_map(|slot| mirror.key(slot)).collect::<BTreeSet<u128>>();
     let (mut truncated, mut kept_unread) = (0, 0);
@@ -528,6 +529,8 @@ fn a_truncated_table_holds_only_the_rows_read_at_the_hour_where_today_s_map_keep
     }
     assert!(truncated > 20, "the campaign read {truncated} truncated tables");
     assert!(kept_unread > 0, "today's map keeps a truncated table's unread rows with their last values (the exception the reader corrects); seen {kept_unread} times");
+    source.stop_following();
+    assert_eq!(campaign.reader.memory().followed_own, 0, "pausing releases truncated tables' read masks too");
 }
 
 #[test]
@@ -824,12 +827,14 @@ fn a_narrower_view_keeps_the_current_hour_and_releases_unused_columns_and_tables
         full.insert(t.index(), Read { columns: cols, watched: Vec::new(), keyed: true, hourly: false });
     }
     host.declare(&full);
+    host.declare_interest();
     host.advance(0, &generation, None, &mut ()).expect("prebuild hour 0");
 
     let mut wider = BTreeMap::new();
     wider.insert(t0.index(), Read { columns: vec![0, 1, 2], watched: Vec::new(), keyed: true, hourly: false });
     wider.insert(t1.index(), Read { columns: vec![0, 1], watched: Vec::new(), keyed: true, hourly: false });
     host.declare(&wider);
+    host.declare_interest();
 
     let mirrors = host.mirrors();
     assert!(mirrors.get(t2).is_none(), "unused table must be dropped");
@@ -839,4 +844,6 @@ fn a_narrower_view_keeps_the_current_hour_and_releases_unused_columns_and_tables
 
     let moved = host.advance(0, &generation, None, &mut ()).expect("advance hour 0");
     assert!(matches!(moved, super::Moved::Same), "narrowed tables must not re-read hour 0");
+    host.stop_following();
+    assert_eq!(campaign.reader.memory().followed_own, 0, "pausing releases the whole view even after a narrower declaration");
 }

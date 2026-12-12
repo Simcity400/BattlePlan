@@ -282,6 +282,7 @@ pub struct Lane {
     pub served: Vec<Result<Arc<Plane>, Refusal>>,
     buffers: Vec<Buffer>,
     moves: u64,
+    kept_when_taken: bool,
     followed: [u64; 2],
     bytes: u64,
     own: u64,
@@ -412,12 +413,16 @@ impl Lanes {
     }
 
     pub fn declare(&mut self, asker: u64, columns: impl IntoIterator<Item = ColumnId>) {
-        self.interest.declare(asker, columns);
-        self.recount();
+        let released = self.interest.declare(asker, columns);
+        self.release(&released);
     }
 
     pub fn withdraw(&mut self, asker: u64) {
         let released = self.interest.withdraw(asker);
+        self.release(&released);
+    }
+
+    fn release(&mut self, released: &[ColumnId]) {
         if !released.is_empty() {
             self.held.retain(|(_, column, _), _| released.binary_search(column).is_err());
         }
@@ -460,10 +465,14 @@ impl Lanes {
             None => Lane::default(),
         };
         lane.moves += 1;
+        lane.kept_when_taken = self.interest.kept(&key.1);
         lane
     }
 
     pub fn put_back(&mut self, key: LaneKey, mut lane: Lane) {
+        if lane.kept_when_taken && !self.interest.kept(&key.1) {
+            return;
+        }
         let tick = self.tick;
         lane.settle();
         let (before, now) = match self.held.get_mut(&key) {
@@ -678,5 +687,16 @@ mod tests {
         read(&mut lanes, &work, &epoch, 2, &[11, 12], Some(Follow::Own));
         let spent = work.load();
         assert_eq!((spent.moves - before.moves, spent.rebuilt - before.rebuilt, spent.copied - before.copied), (4, 0, 0), "both followers step from the planes they left, rebuilding none");
+
+        for asker in [1, 2] {
+            lanes.keep(asker);
+            lanes.declare(asker, [key(2).1]);
+        }
+        lanes.withdraw(1);
+        assert!(lanes.own() > 0, "the second map still reads this column");
+        let ahead = lanes.take(key(2));
+        lanes.withdraw(2);
+        lanes.put_back(key(2), ahead);
+        assert_eq!(lanes.own(), 0, "a read in flight as both maps pause must not revive the advancing cursor");
     }
 }

@@ -381,10 +381,16 @@ impl ReaderFeed {
         let still = scope.is_none() && !self.clock.playing();
         if !still || self.tables.hour() != Some(head) {
             self.tables.resume_following();
+            if let Some(engaged) = &mut self.engaged {
+                engaged.resume_following(&self.tables);
+            }
         }
         let fed = self.fed(head, applied, mirrors, notes, moving, scope)?;
         if still && self.tables.hour() == Some(head) {
             self.tables.stop_following();
+            if let Some(engaged) = &mut self.engaged {
+                engaged.stop_following();
+            }
         }
         if matches!(&fed, Fed::Late) || matches!(&fed, Fed::Took { essential_behind: true, .. }) {
             self.late += 1;

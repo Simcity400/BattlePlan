@@ -482,6 +482,11 @@ impl HourTables {
             let log = LOGS.contains(&table);
             if !log {
                 self.interest.push(Interest { column: column_of(table, Field::Alive), keys: Keys::All });
+                if !read.columns.is_empty() && self.line.stretches.iter().any(|stretch| {
+                    self.reader.run(stretch.run).and_then(|run| run.table(recorded(table))).is_some_and(|info| info.truncatable)
+                }) {
+                    self.interest.push(Interest { column: column_of(table, Field::Read), keys: Keys::All });
+                }
                 self.interest.extend(read.columns.iter().map(|&column| Interest { column: column_of(table, value(column)), keys: Keys::All }));
             }
             let (at, log_state) = match stood.get(&index).filter(|_| fits) {
@@ -1155,6 +1160,9 @@ impl Composer {
 
     pub fn with_engaged(mut self, engaged: Option<super::engaged_form::EngagedForm>) -> Self {
         self.engaged = engaged;
+        if let Some(engaged) = &mut self.engaged {
+            engaged.resume_following(&self.tables);
+        }
         self
     }
 

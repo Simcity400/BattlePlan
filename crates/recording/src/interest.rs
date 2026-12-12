@@ -26,47 +26,38 @@ impl Interests {
         }
     }
 
-    pub fn declare(&mut self, asker: u64, columns: impl IntoIterator<Item = ColumnId>) {
+    pub fn declare(&mut self, asker: u64, columns: impl IntoIterator<Item = ColumnId>) -> Vec<ColumnId> {
         let kept = self.kept_askers.contains(&asker);
         let mut wanted: Vec<ColumnId> = columns.into_iter().collect();
         wanted.sort_unstable();
         wanted.dedup();
         let before = self.askers.remove(&asker).unwrap_or_default();
-        let (mut old, mut new) = (0, 0);
-        loop {
-            match (before.get(old).copied(), wanted.get(new).copied()) {
-                (Some(held), Some(asked)) if held == asked => {
-                    old += 1;
-                    new += 1;
-                }
-                (Some(held), Some(asked)) if held < asked => {
-                    self.less(held, kept);
-                    old += 1;
-                }
-                (Some(held), None) => {
-                    self.less(held, kept);
-                    old += 1;
-                }
-                (_, Some(asked)) => {
-                    self.more(asked, kept);
-                    new += 1;
-                }
-                (None, None) => break,
+        let mut released = Vec::new();
+        let mut pending = wanted.iter().copied().peekable();
+        for held in before {
+            while let Some(asked) = pending.next_if(|&asked| asked < held) {
+                self.more(asked, kept);
             }
+            if pending.next_if_eq(&held).is_none() {
+                self.less(held, kept);
+                if kept && !self.kept(&held) {
+                    released.push(held);
+                }
+            }
+        }
+        for asked in pending {
+            self.more(asked, kept);
         }
         if !wanted.is_empty() {
             self.askers.insert(asker, wanted);
         }
+        released
     }
 
     pub fn withdraw(&mut self, asker: u64) -> Vec<ColumnId> {
-        let kept = self.kept_askers.remove(&asker);
-        let mut columns = self.askers.remove(&asker).unwrap_or_default();
-        for &column in &columns {
-            self.less(column, kept);
-        }
-        columns.retain(|column| kept && !self.kept(column));
-        columns
+        let released = self.declare(asker, std::iter::empty());
+        self.kept_askers.remove(&asker);
+        released
     }
 
     pub fn contains(&self, column: &ColumnId) -> bool {

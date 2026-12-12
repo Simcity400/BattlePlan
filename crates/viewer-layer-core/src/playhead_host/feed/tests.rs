@@ -591,3 +591,43 @@ fn manual_look_ahead_serves_playing_grid_steps_without_synchronous_reads() {
     seek(&mut theirs, 143);
     same(&campaign, &ours, &theirs, &tables, 143, "resumed from pause");
 }
+
+#[test]
+fn a_still_map_keeps_the_recorded_engagement_history_without_its_advancing_cursors() {
+    use recording::{Choices, Limits};
+    use recording_format::{Carry, Cell, Class, ColumnKind, FileWriter, FormDecl, FormKind, Refresh, RunId, RunStart, Seed, Standing, StartReason, TableSpec};
+    use viewer_engagements::form;
+
+    let mut writer = FileWriter::create(Vec::new()).unwrap();
+    let id = writer.form(FormDecl::derived(form::NAME.to_owned(), FormKind::Points, Carry::Local, Seed::Run, false, form::VERSION));
+    let run = RunId(0);
+    let start = RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None };
+    let started = writer.begin_run(run, start).unwrap();
+    let table = started.declare(TableSpec::state(recording_format::TableId::Form(id), Refresh::Hourly, false, &[(ColumnKind::Number, Class::Rare)]));
+    let state = started.state(table).unwrap();
+    state.standing(Standing::Complete);
+    let player = state.born(form::PLAYER_KEY);
+    state.set(player, form::VALUE, Cell::number(7));
+    writer.end_hour(run, 0).unwrap();
+    writer.finish_run(run).unwrap();
+    let reader = Reader::open(Arc::new(writer.into_sink()), Limits::ASSIGNED).unwrap();
+    let line = reader.line(0, &Choices::default()).unwrap();
+    let tables = HourTables::new(reader.clone(), line, Arc::default(), None);
+    let engaged = super::EngagedForm::of(&reader).expect("the recorded engagement history");
+    let history = Arc::clone(engaged.history());
+    let mut feed = super::ReaderFeed::new(Arc::new(ReaderClock::new(0, 0, 0)), tables, 0, Some(engaged));
+    let mut mirrors = Arc::default();
+    feed.declare(&mut mirrors, &BTreeMap::new());
+    let empty = Default::default();
+    let scope = super::Scope { essential: &empty, deferred: &empty };
+    let shown = feed.read(0, (None, 0), &mut mirrors, &mut (), None, Some(scope)).unwrap();
+    let super::Fed::Took { epoch, .. } = shown else { panic!("the first frame is ready") };
+    assert!(reader.memory().followed_own > 0, "the active map advances the recorded engagement form");
+    feed.read(0, (Some(0), epoch), &mut mirrors, &mut (), None, None).unwrap();
+    assert!(history.recording_player(0, 0, 7));
+    assert_eq!(reader.memory().followed_own, 0, "the recorded engagement form releases its cursors on pause");
+    let secondary = super::EngagedForm::of(&reader).unwrap();
+    secondary.fill(&reader, feed.tables().line(), 0, 0, &recording::Generation::new(0), None).unwrap();
+    assert!(secondary.history().recording_player(0, 0, 7));
+    assert_eq!(reader.memory().followed_own, 0, "a separate history lookup does not restart the map's cursors");
+}
