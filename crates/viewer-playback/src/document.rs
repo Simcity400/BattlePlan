@@ -2218,26 +2218,6 @@ impl Document {
                     }
                 })
             };
-            let political_gpu = viewer_map_modes::political_gpu::Cache::default();
-            let h_bitmaps = {
-                let map_size = MapSize::of(&map);
-                let terrain_ref = &terrain;
-                let default_map_ref = &default_map;
-                let map_cache_ref = &map_cache;
-                dag.add(&[], move || {
-                    let _stage = viewer_runtime::load_record::stage("assets.bitmaps");
-                    map_cache_ref
-                        .asset_bitmaps(|| {
-                            viewer_world::map_assets::load_asset_bitmaps(
-                                Some(product_loader),
-                                layers,
-                                map_size,
-                                terrain_ref,
-                                default_map_ref,
-                            )
-                        })
-                })
-            };
             let prebuild_active = prebuild_gpu.is_some();
             let (assets_tx, assets_rx) = prebuild_active
                 .then(|| std::sync::mpsc::sync_channel(1))
@@ -2263,6 +2243,106 @@ impl Document {
             let (sprites_tx, sprites_rx) = prebuild_active
                 .then(|| std::sync::mpsc::sync_channel(1))
                 .unzip();
+            let h_raids = {
+                let strict = content_reader_layers::content::is_strict();
+                let map = &*map;
+                let regions = &*regions;
+                dag.add(&[], move || -> io::Result<Box<viewer_raids::map::raids::RaidAssets>> {
+                    let _stage = viewer_runtime::load_record::stage("icons.raids");
+                    layers.artwork("raid content", |stack| {
+                        let (raids, refusals) =
+                            content_reader_layers::content::observe_overlay_refusals_isolated(|| {
+                                let load = || {
+                                    viewer_raids::map::raids::RaidAssets::load_content_with_products_and_regions(
+                                        Some(product_loader),
+                                        stack,
+                                        defines_for(stack),
+                                        map,
+                                        Some(regions),
+                                    )
+                                };
+                                if strict {
+                                    content_reader_layers::content::strict(load)
+                                } else {
+                                    load()
+                                }
+                            });
+                        content_reader_layers::content::credit_overlay_refusals(&refusals);
+                        Ok(Box::new(raids?))
+                    })
+                })
+            };
+            let h_icons = {
+                let defines = &defines;
+                let regions = &regions;
+                let recorded_language = &recorded_language;
+                let map_size = [map.width, map.height];
+                let defines_for = &defines_for;
+                dag.add(&[], move || {
+                    let _stage = viewer_runtime::load_record::stage("wave1.icons");
+                    let _startup = crate::perf_log::StartupSpan::new("document_icons");
+                    let loaded = layers.artwork("map icons and interface", |stack| {
+                        MapIcons::load_core_with_products(
+                            Some(product_loader),
+                            stack,
+                            (defines, defines_for(stack)),
+                            regions,
+                            recorded_language,
+                            map_size,
+                            asset_viewport,
+                            decode,
+                            viewer_native_gui::lazy_icons::LazyTextures::new(),
+                        )
+                    })?;
+                    if let Some(tx) = sprites_tx {
+                        let effects: Vec<_> = loaded
+                            .counters
+                            .gui
+                            .effects()
+                            .into_iter()
+                            .chain(loaded.combat.gui.effects())
+                            .collect();
+                        let icon_sources: Arc<[viewer_gpu::textures::GuiSource]> =
+                            Arc::from(loaded.images.clone());
+                        let warm_pages: Vec<usize> =
+                            loaded.fonts.map.texture_indices().collect();
+                        let _ = tx.send((effects, Arc::clone(&loaded.lazy), icon_sources, warm_pages));
+                    }
+                    Ok(loaded)
+                })
+            };
+            dag.run()?;
+            let icons = h_icons.take()?;
+            let mut raid_assets = h_raids.take()?;
+            let (audio, audio_notes) = h_audio.take()?;
+            layers.release_parsers(&[
+                "GUI definitions before inheritance",
+                "source bytes",
+                "resolved bytes",
+                "native texture decoding",
+            ]);
+            content_reader_layers::stop::check()?;
+            let mut dag = content_reader_layers::parallel::dag::Dag::default();
+            let political_gpu = viewer_map_modes::political_gpu::Cache::default();
+            let h_bitmaps = {
+                let map_size = MapSize::of(&map);
+                let terrain_ref = &terrain;
+                let default_map_ref = &default_map;
+                let map_cache_ref = &map_cache;
+                dag.add(&[], move || {
+                    let _stage = viewer_runtime::load_record::stage("assets.bitmaps");
+                    map_cache_ref
+                        .asset_bitmaps(|| {
+                            viewer_world::map_assets::load_asset_bitmaps(
+                                Some(product_loader),
+                                layers,
+                                map_size,
+                                terrain_ref,
+                                default_map_ref,
+                            )
+                        })
+                })
+            };
             let h_assets = {
                 let map_ref = &*map;
                 let defines_ref = &defines;
@@ -2316,7 +2396,6 @@ impl Document {
                     Ok(std::sync::Mutex::new(Some(predecoded)))
                 })
             };
-            let shared_lazy = viewer_native_gui::lazy_icons::LazyTextures::new();
             let h_intel_cells = {
                 let map = &*map;
                 let map_cache = &map_cache;
@@ -2339,75 +2418,6 @@ impl Document {
                             )
                         })
                         .map_err(|error| error.to_string()))
-                })
-            };
-            let h_raids = {
-                let strict = content_reader_layers::content::is_strict();
-                let map = &*map;
-                let regions = &*regions;
-                dag.add(&[], move || -> io::Result<Box<viewer_raids::map::raids::RaidAssets>> {
-                    let _stage = viewer_runtime::load_record::stage("icons.raids");
-                    layers.artwork("raid content", |stack| {
-                        let (raids, refusals) =
-                            content_reader_layers::content::observe_overlay_refusals_isolated(|| {
-                                let load = || {
-                                    viewer_raids::map::raids::RaidAssets::load_content_with_products_and_regions(
-                                        Some(product_loader),
-                                        stack,
-                                        defines_for(stack),
-                                        map,
-                                        Some(regions),
-                                    )
-                                };
-                                if strict {
-                                    content_reader_layers::content::strict(load)
-                                } else {
-                                    load()
-                                }
-                            });
-                        content_reader_layers::content::credit_overlay_refusals(&refusals);
-                        Ok(Box::new(raids?))
-                    })
-                })
-            };
-            let h_icons = {
-                let lazy = Arc::clone(&shared_lazy);
-                let defines = &defines;
-                let regions = &regions;
-                let recorded_language = &recorded_language;
-                let map_size = [map.width, map.height];
-                let defines_for = &defines_for;
-                dag.add(&[], move || {
-                    let _stage = viewer_runtime::load_record::stage("wave1.icons");
-                    let _startup = crate::perf_log::StartupSpan::new("document_icons");
-                    let loaded = layers.artwork("map icons and interface", |stack| {
-                        MapIcons::load_core_with_products(
-                            Some(product_loader),
-                            stack,
-                            (defines, defines_for(stack)),
-                            regions,
-                            recorded_language,
-                            map_size,
-                            asset_viewport,
-                            decode,
-                            Arc::clone(&lazy),
-                        )
-                    })?;
-                    if let Some(tx) = sprites_tx {
-                        let effects: Vec<_> = loaded
-                            .counters
-                            .gui
-                            .effects()
-                            .into_iter()
-                            .chain(loaded.combat.gui.effects())
-                            .collect();
-                        let icon_sources: Arc<[viewer_gpu::textures::GuiSource]> =
-                            Arc::from(loaded.images.clone());
-                        let warm_pages: Vec<usize> =
-                            loaded.fonts.map.texture_indices().collect();
-                        let _ = tx.send((effects, Arc::clone(&loaded.lazy), icon_sources, warm_pages));
-                    }
-                    Ok(loaded)
                 })
             };
             let h_names = dag.add(&[], || {
@@ -2559,11 +2569,10 @@ impl Document {
             });
             let h_initial_flags = {
                 let playback = h_initial.clone();
-                let icons = h_icons.clone();
-                dag.add(&[playback.id(), icons.id()], move || {
+                let flags = Arc::clone(&icons.counters.flags);
+                dag.add(&[playback.id()], move || {
                     let _stage = viewer_runtime::load_record::stage("wave2.initial_flags");
                     let (playback_lock, flag_frame) = playback.read()?;
-                    let flags = Arc::clone(&icons.read()?.counters.flags);
                     let keys = if let Some(crate::map_source::Current::Frame(frame)) = flag_frame {
                         counters::initial_flags::initial_small_flag_keys(frame).ok()
                     } else if let crate::map_source::Current::Frame(frame) = playback_lock
@@ -2614,11 +2623,10 @@ impl Document {
             let h_movement = {
                 let regions = &*regions;
                 let h_movement_map = h_movement_map;
-                let h_icons = h_icons.clone();
+                let icons = &icons;
                 let h_counters = h_counters.clone();
-                dag.add(&[h_movement_map.id(), h_icons.id(), h_counters.id()], move || {
+                dag.add(&[h_movement_map.id(), h_counters.id()], move || {
                     let _stage = viewer_runtime::load_record::stage("wave2.movement");
-                    let icons = h_icons.read()?;
                     let counters = h_counters.read()?;
                     let mut movement = h_movement_map
                         .read()?
@@ -2979,8 +2987,7 @@ impl Document {
                 animated_text,
                 registry: icon_registry,
                 lazy,
-            } = h_icons.take()?;
-            let mut raid_assets = h_raids.take()?;
+            } = icons;
             raid_assets.retain_glyphs(&icon_registry);
             raid_assets.trigger_content.character_traits = combat_assets.tactics.trait_databases();
             raid_assets.transport_sub_units = combat_assets.sub_units().cloned().map_err(str::to_owned);
@@ -3436,7 +3443,6 @@ impl Document {
             content_reader_layers::stop::check()?;
             let _rest = viewer_runtime::load_record::stage("content.rest");
             raid_assets.trigger_content.terrain = movement.clone();
-            let (audio, audio_notes) = h_audio.take()?;
             warnings.extend(audio_notes);
             let (intel_content, product_intel_cells) = match h_intel_cells.take()? {
                 Ok((content, cells)) => (Ok(content), Some(cells)),

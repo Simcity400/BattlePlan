@@ -1,5 +1,6 @@
 use std::{
     fs, io,
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock,
@@ -78,15 +79,17 @@ pub fn entry_path(cache_dir: &Path, namespace: &str, name: &str) -> PathBuf {
         .join(format!("{name}.bin"))
 }
 
+fn frame_header(version: u32, key: Digest, payload: &[u8]) -> [u8; HEADER_LEN] {
+    let mut header = [0; HEADER_LEN];
+    header[..8].copy_from_slice(&MAGIC);
+    header[8..12].copy_from_slice(&version.to_le_bytes());
+    header[12..44].copy_from_slice(&key.0);
+    header[44..].copy_from_slice(blake3::hash(payload).as_bytes());
+    header
+}
+
 pub fn encode_frame(version: u32, key: Digest, payload: &[u8]) -> Vec<u8> {
-    let checksum = blake3::hash(payload);
-    let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
-    out.extend_from_slice(&MAGIC);
-    out.extend_from_slice(&version.to_le_bytes());
-    out.extend_from_slice(&key.0);
-    out.extend_from_slice(checksum.as_bytes());
-    out.extend_from_slice(payload);
-    out
+    [frame_header(version, key, payload).as_slice(), payload].concat()
 }
 
 pub fn verify_frame(bytes: &[u8], version: u32, key: Digest) -> Option<&[u8]> {
@@ -170,14 +173,20 @@ pub fn read_verified_with<T>(
     decode(payload)
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn write_atomic(path: &Path, header: &[u8], bytes: &[u8]) -> io::Result<()> {
     let Some(parent) = path.parent() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "cache path has no parent"));
     };
     fs::create_dir_all(parent)?;
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".tmp.{}.{seq}", std::process::id()));
-    fs::write(&tmp, bytes)?;
+    let mut file = fs::File::create(&tmp)?;
+    let written = file.write_all(header).and_then(|()| file.write_all(bytes));
+    drop(file);
+    if let Err(error) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
     match fs::rename(&tmp, path) {
         Ok(()) => Ok(()),
         Err(first_err) => {
@@ -194,7 +203,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 enum WriteJob {
-    Write(PathBuf, Vec<u8>),
+    Write { path: PathBuf, header: Option<[u8; HEADER_LEN]>, payload: Vec<u8> },
     Flush(mpsc::SyncSender<()>),
 }
 
@@ -205,8 +214,8 @@ fn writer_slot() -> &'static Mutex<Option<mpsc::Sender<WriteJob>>> {
 
 fn handle_write_job(job: WriteJob) {
     match job {
-        WriteJob::Write(path, bytes) => {
-            let _ = write_atomic(&path, &bytes);
+        WriteJob::Write { path, header, payload } => {
+            let _ = write_atomic(&path, header.as_ref().map_or(&[], |bytes| bytes.as_slice()), &payload);
         }
         WriteJob::Flush(done) => {
             engine_allocation::collect();
@@ -256,7 +265,12 @@ fn send_write_job(mut job: WriteJob) {
 }
 
 pub fn write_async(path: PathBuf, bytes: Vec<u8>) {
-    send_write_job(WriteJob::Write(path, bytes));
+    send_write_job(WriteJob::Write { path, header: None, payload: bytes });
+}
+
+fn write_payload(path: PathBuf, version: u32, key: Digest, payload: Vec<u8>) {
+    let header = frame_header(version, key, &payload);
+    send_write_job(WriteJob::Write { path, header: Some(header), payload });
 }
 
 pub fn flush_async() {
@@ -295,8 +309,7 @@ pub fn load_or_build_bytes<T>(
     let value = build()?;
     if let Some(path) = path {
         let payload = encode(&value);
-        let frame = encode_frame(version, key, &payload);
-        write_async(path, frame);
+        write_payload(path, version, key, payload);
     }
     Ok(value)
 }
@@ -316,8 +329,7 @@ pub fn write_verified_serde<T: Serialize>(
     value: &T,
 ) -> io::Result<()> {
     let payload = rmp_serde::to_vec(value).map_err(|error| io::Error::other(error.to_string()))?;
-    let frame = encode_frame(version, key, &payload);
-    write_atomic(path, &frame)
+    write_atomic(path, &frame_header(version, key, &payload), &payload)
 }
 
 pub fn load_or_build_serde<T>(
@@ -345,8 +357,7 @@ where
     if let Some(path) = path
         && let Ok(payload) = rmp_serde::to_vec(&value)
     {
-        let frame = encode_frame(version, key, &payload);
-        write_async(path, frame);
+        write_payload(path, version, key, payload);
     }
     Ok(value)
 }
