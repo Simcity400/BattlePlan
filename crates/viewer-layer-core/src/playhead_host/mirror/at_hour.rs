@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::io;
 use std::sync::{Arc, OnceLock};
@@ -486,17 +486,11 @@ impl Mirror {
         for ((column, answer), touched) in self.columns.iter().zip(columns).zip(&touched.columns) {
             let shape = shape(kinds.get(column.index).copied());
             let mut written = Written::made(column.index, kinds.get(column.index).copied().unwrap_or(Kind::U64));
-            let mut put = |ordinal: u32, compare: bool, made: &mut Changes, visited: &mut Visited| -> io::Result<()> {
+            let mut put = |ordinal: u32, compare: bool| -> io::Result<()> {
                 visited.cells += 1;
                 let cell = answer.values.at(ordinal);
                 let value = match (&cell, shape) {
-                    (Read::Value(Scalar::Bytes(bytes)), Shape::Text) => {
-                        let id = names.id(bytes);
-                        if !self.texts.contains_key(&id) {
-                            made.name(id, bytes);
-                        }
-                        Value::Text(id)
-                    }
+                    (Read::Value(Scalar::Bytes(bytes)), Shape::Text) => Value::Text(names.id(bytes)),
                     (Read::Value(Scalar::Bytes(bytes)), Shape::List) => Value::List(&bytes[..]),
                     (Read::Value(Scalar::Bytes(_)), Shape::Number) => Value::Unrecorded,
                     (Read::Value(_), Shape::List) => Value::List(&[]),
@@ -510,7 +504,7 @@ impl Mirror {
                 Ok(())
             };
             for &(ordinal, _) in &marks.rows {
-                put(ordinal, false, &mut made, &mut visited)?;
+                put(ordinal, false)?;
             }
             let live = |ordinal: u32| alive.keys.born(ordinal).is_some() && !marks.marked(ordinal);
             match touched {
@@ -519,16 +513,16 @@ impl Mirror {
                     seen.sort_unstable();
                     seen.dedup();
                     for ordinal in seen {
-                        put(ordinal, true, &mut made, &mut visited)?;
+                        put(ordinal, true)?;
                     }
                 }
                 None => {
                     for ordinal in (0..alive.keys.ordinals() as u32).filter(|&ordinal| live(ordinal)) {
-                        put(ordinal, true, &mut made, &mut visited)?;
+                        put(ordinal, true)?;
                     }
                 }
             }
-            made.written(written);
+            write_column(&mut made, written, shape, names);
         }
         Ok((made, visited))
     }
@@ -629,7 +623,7 @@ impl Mirror {
                         break;
                     }
                     let (_, ord, cell) = ev.next().expect("peeked");
-                    let held = cell_to_held(&cell, shape, mask, names, &self.texts, &mut made);
+                    let held = cell_to_held(&cell, shape, mask, names);
                     batch.push((ord, held));
                 }
                 dedup_last(batch);
@@ -646,7 +640,7 @@ impl Mirror {
                         if ev.clone().any(|(_, future_ord, _)| future_ord == ord) {
                             return Ok(None);
                         }
-                        let held = cell_to_held(&answer.values.at(ord), shape, mask, names, &self.texts, &mut made);
+                        let held = cell_to_held(&answer.values.at(ord), shape, mask, names);
                         col_state[ci].insert(ord, held.clone());
                         held
                     };
@@ -668,7 +662,7 @@ impl Mirror {
                 if !written.is_empty() {
                     changed = true;
                 }
-                made.written(written);
+                write_column(&mut made, written, shape, names);
             }
             if changed {
                 hours.push(made);
@@ -957,15 +951,9 @@ fn column_held(column: &Column, shape: Shape, slot: usize) -> HeldVal {
     }
 }
 
-fn cell_to_held(cell: &Read<'_>, shape: Shape, mask: u64, names: &mut Names, texts: &MirrorTexts, made: &mut Changes) -> HeldVal {
+fn cell_to_held(cell: &Read<'_>, shape: Shape, mask: u64, names: &mut Names) -> HeldVal {
     match (cell, shape) {
-        (Read::Value(Scalar::Bytes(bytes)), Shape::Text) => {
-            let id = names.id(bytes);
-            if !texts.contains_key(&id) {
-                made.name(id, bytes);
-            }
-            HeldVal::Text(id)
-        }
+        (Read::Value(Scalar::Bytes(bytes)), Shape::Text) => HeldVal::Text(names.id(bytes)),
         (Read::Value(Scalar::Bytes(bytes)), Shape::List) => HeldVal::List(bytes.as_ref().to_vec()),
         (Read::Value(Scalar::Bytes(_)), Shape::Number) => HeldVal::Unrecorded,
         (Read::Value(_), Shape::List) => HeldVal::List(Vec::new()),
@@ -973,6 +961,18 @@ fn cell_to_held(cell: &Read<'_>, shape: Shape, mask: u64, names: &mut Names, tex
         (Read::Missing(_), _) => HeldVal::Missing,
         (Read::Unrecorded | Read::Absent, _) => HeldVal::Unrecorded,
     }
+}
+
+fn write_column(made: &mut Changes, written: Written, shape: Shape, names: &Names) {
+    if shape == Shape::Text {
+        let mut sent = HashSet::<_, Keys>::default();
+        for (_, value) in written.values() {
+            if let Value::Text(id) = value && sent.insert(id) {
+                made.name(id, names.get(id).expect("interned text"));
+            }
+        }
+    }
+    made.written(written);
 }
 
 fn write_held(written: &mut Written, ordinal: u32, held: &HeldVal) -> io::Result<()> {

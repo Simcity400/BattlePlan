@@ -423,3 +423,46 @@ impl Drop for LookAhead {
         }
     }
 }
+
+#[test]
+fn discarded_look_ahead_names_reach_the_foreground_after_reseeding() {
+    use crate::layers::Text;
+    use crate::owned::{Shape, Table};
+    use crate::test_support::dual::campaign;
+    use replay_columnar::state::Kind;
+
+    let table = TableId::Countries;
+    let campaign = campaign(77, &[table], 12);
+    let kinds = &campaign.kinds[table.index()];
+    let column = kinds.iter().position(|kind| *kind == Kind::Bytes).unwrap();
+    let text = Text { table, column };
+    let read = Read { columns: vec![column], keyed: true, hourly: true, ..Default::default() };
+    let declared = BTreeMap::from([(table.index(), read)]);
+    let revision = campaign.reader.revision();
+    let line = campaign.line.id;
+    let mut foreground = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    foreground.declare(&declared);
+    let anchor = foreground.read(0, &Generation::new(0), None).unwrap().get(table).unwrap();
+    let mut hourly = Table::from_mirror(anchor, &Shape::new(table, &[], &[]).with_texts(&[column]));
+    let mut ahead = LookAhead::manual(foreground.reading(), 11);
+    ahead.follow(revision, line, 0, 12, &declared, &[]);
+    assert!(ahead.pump());
+    ahead.pause();
+    ahead.manual.as_mut().unwrap().release_while_paused();
+    ahead.follow(revision, line, 0, 12, &declared, &[]);
+    assert!(ahead.pump());
+    let prepared = ahead.take(revision, line, 0, 11, 12, &declared, &[], None).unwrap().pop().unwrap();
+    assert!(prepared.resets.is_empty());
+    let hours = prepared.step.hours_of(table.index());
+    assert!(!hours.is_empty());
+    for changes in hours {
+        hourly.step(changes);
+    }
+    foreground.apply_prepared(11, &prepared.step, prepared.resets, &mut (), &prepared.tables);
+    let shown = foreground.mirrors().get(table).unwrap();
+    let expected = campaign.old_mirror(table, &[column], true, 11);
+    assert_eq!(shown.differs_by_key(&expected, kinds), None);
+    for slot in shown.rows() {
+        assert_eq!(hourly.named_text(text, slot).unwrap().value(), shown.text(text, slot).value().and_then(|id| shown.string(id)));
+    }
+}
