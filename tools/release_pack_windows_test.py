@@ -641,6 +641,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
                 self.assertTrue(f"Push {installed}\nCall un.BpWaitFileWritable" in uninstall, "missing uninstall wait")
                 self.assertTrue(f"{installed} {backup}" in install, "missing backup")
                 self.assertTrue(f"{backup} {installed}" in rollback, "missing restore")
+                self.assertTrue(f"Delete {installed}" in rollback, "rollback must remove files added by this setup")
                 self.assertTrue(f"Delete {backup}" in install, "missing cleanup")
         startup = [line for line in install.splitlines() if line.startswith("WriteRegStr") and '"BattlePlan Recorder"' in line]
         self.assertTrue(startup)

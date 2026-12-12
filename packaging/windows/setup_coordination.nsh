@@ -426,6 +426,10 @@ FunctionEnd
 !macro BP_RESTORE_FILE name
   ${If} ${FileExists} "$BpBackupDir\${name}"
     CopyFiles /SILENT "$BpBackupDir\${name}" "$INSTDIR\${name}"
+  !if "${name}" != "${BP_LEGACY_APP_EXE}"
+  ${Else}
+    Delete "$INSTDIR\${name}"
+  !endif
   ${EndIf}
 !macroend
 
@@ -814,6 +818,7 @@ FunctionEnd
 !macro BP_HOOK_INSTFAILED
   ${If} $BpClosing == 1
     ${If} $BpBackedUp == 1
+    ${AndIf} $BpBackupDir != ""
     ${AndIf} $BpInstalled <> 1
       !insertmacro BP_RESTORE_FILE "${BP_APP_EXE}"
       !insertmacro BP_RESTORE_FILE "${BP_RECORDER_EXE}"
