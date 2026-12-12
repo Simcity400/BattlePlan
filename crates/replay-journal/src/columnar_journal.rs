@@ -480,6 +480,11 @@ impl Journal {
         }
     }
 
+    pub fn unread_bytes(&self) -> io::Result<u64> {
+        let Some(file) = &self.file else { return Ok(0) };
+        Ok(file.metadata()?.len().saturating_sub(self.base + self.at as u64))
+    }
+
     pub fn captures(directory: &Path) -> io::Result<Vec<u32>> {
         let mut captures: Vec<u32> = segments(directory)?.into_iter().map(|(capture, _, _)| capture).collect();
         captures.dedup();
@@ -960,6 +965,17 @@ mod tests {
             writer.hour(witness, b"manifest", &[b"one", b"", b"two"]).unwrap();
         }
         writer.finish(None).unwrap();
+        let mut journal = Journal::open_read_only(&folder.0, 0);
+        journal.start(1).unwrap();
+        assert!(matches!(journal.record().unwrap(), Some(Record::Run { .. })));
+        let size = journal.unread_bytes().unwrap();
+        journal.advance();
+        assert!(journal.unread_bytes().unwrap() < size);
+        assert!(journal.unread_bytes().unwrap() > 0);
+        while journal.record().unwrap().is_some() {
+            journal.advance();
+        }
+        assert_eq!(journal.unread_bytes().unwrap(), 0);
         let mut read = Vec::new();
         for (_, _, path) in segments(&folder.0).unwrap() {
             for record in Segment::read(&path).unwrap().records(0) {

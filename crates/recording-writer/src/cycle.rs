@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
-use recording_format::writer::cycle::{Image, Pending, Layout, Spent, layout};
+use recording_format::writer::cycle::{Image, Pending, Layout, Spent, layout, layout_background};
 use recording_format::{Codec, ReadAt, RecordingFile, Revision, Sink};
 
 use crate::records::RECORDS;
@@ -25,6 +25,10 @@ pub trait Pace: Send + Sync {
 
     fn promoted(&self) -> bool {
         false
+    }
+
+    fn spare(&self) -> bool {
+        !self.promoted()
     }
 
     fn wait(&self, urgent: &AtomicBool) -> bool;
@@ -175,7 +179,9 @@ impl Cycles {
                     let out = (|| {
                         let input = open_at_length(read, length)?;
                         let go_on = || !stopping.load(Ordering::Acquire) && pace.wait(&waiting) && !stopping.load(Ordering::Acquire);
-                        layout(&input, from, &Layout { codec, budget, threads: 1, chains: CHAINS, pace: &go_on, spent: Some(&spent) })
+                        let spare = || !waiting.load(Ordering::Acquire) && !stopping.load(Ordering::Acquire) && pace.spare();
+                        let how = Layout { codec, budget, threads: 1, chains: CHAINS, pace: &go_on, spent: Some(&spent) };
+                        layout_background(&input, from, &how, spare)
                     })();
                     engine_allocation::collect_now();
                     out

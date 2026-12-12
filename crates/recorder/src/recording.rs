@@ -410,6 +410,10 @@ impl replay::campaign::live::Pace for IdlePace {
         self.promoted.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire)
     }
 
+    fn spare(&self) -> bool {
+        !self.promoted() && !job_priority::is_packing_foreground()
+    }
+
     fn wait(&self, urgent: &AtomicBool) -> bool {
         if urgent.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) || self.promoted.load(Ordering::Acquire) {
             let _ = job_priority::worker(false);
@@ -529,7 +533,7 @@ impl FinalizingAhead {
                 live.paced(pace);
                 live.cycle_hours(24 * 7);
                 live.cadence(168, 48 << 20);
-                live.batch_hours(84);
+                live.batch_hours(56);
                 let mut writing = Duration::ZERO;
                 let mut catch_up = false;
                 let mut defer_compactions = false;
@@ -550,23 +554,23 @@ impl FinalizingAhead {
                 while !stopped() {
                     if promoted_loop.load(Ordering::Acquire) {
                         let _ = job_priority::worker(false);
-                    } else if last_backlog_check.elapsed() >= Duration::from_secs(2) {
+                    } else if last_backlog_check.elapsed() >= Duration::from_secs(1) {
                         last_backlog_check = Instant::now();
                         let backlog = spool_backlog_segments(&session);
-                        let next_catch_up = if catch_up { backlog > 1 } else { backlog >= 2 };
+                        let unread = live.unread_bytes();
+                        let next_catch_up = backlog >= 2 || unread >= if catch_up { 1 << 20 } else { 4 << 20 };
                         let next_defer = if defer_compactions { backlog > 3 } else { backlog >= 6 };
                         if next_catch_up != catch_up {
                             catch_up = next_catch_up;
                             packing.catch_up(catch_up);
                             live.parallel_compression(catch_up);
                             if catch_up {
-                                live.batch_hours(240);
                                 live.cadence(240, 64 << 20);
                             } else {
-                                live.batch_hours(84);
                                 live.cadence(168, 48 << 20);
                             }
                         }
+                        live.batch_hours(if backlog > 2 { 80 } else { 56 });
                         if next_defer != defer_compactions {
                             defer_compactions = next_defer;
                             live.defer_compactions(defer_compactions);
@@ -594,7 +598,7 @@ impl FinalizingAhead {
                         settings: &settings,
                         report: None,
                     };
-                    let yield_at = last_backlog_check + Duration::from_secs(2);
+                    let yield_at = last_backlog_check + Duration::from_secs(1);
                     let yield_check = || stopped() || (!promoted_loop.load(Ordering::Acquire) && Instant::now() >= yield_at);
                     let grew = {
                         let _phase = replay_settings::packing::Packing::phase(replay_settings::packing::Phase::Drain);
@@ -3351,8 +3355,9 @@ fn session_discarded(directory: &Path) -> bool {
 
 fn read_status(path: &Path) -> Option<Value> {
     let value = history_requests::open_shared(path)
+        .and_then(std::io::read_to_string)
         .ok()
-        .and_then(|file| serde_json::from_reader(file).ok());
+        .and_then(|text| serde_json::from_str(&text).ok());
     #[cfg(test)]
     completion_step(path, CompletionStep::Read);
     value

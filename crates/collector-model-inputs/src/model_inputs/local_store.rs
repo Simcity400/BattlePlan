@@ -128,6 +128,10 @@ impl LocalStore {
         self.rows.clear();
         self.requirements.clear();
         self.next.clear();
+        self.forget_designs();
+    }
+
+    pub(super) fn forget_designs(&mut self) {
         self.designs = DesignStore::default();
     }
 

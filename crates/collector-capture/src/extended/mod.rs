@@ -3077,6 +3077,7 @@ impl Captured {
                 aux_lent: false,
             },
             crate::acquisition_jobs::ScriptVariablesRequest {
+                workers: Default::default(),
                 countries: engine_allocation::SharedBox::clone(countries),
                 context,
                 part,

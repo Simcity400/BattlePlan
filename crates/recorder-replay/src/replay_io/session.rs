@@ -313,10 +313,9 @@ impl Observed {
 
 fn roster(store: &Store) -> Option<bool> {
     let players = store.view(TableId::Players.index());
-    let count = players.live().count();
     match players.status() {
-        Status::Complete => Some(count > 1),
-        Status::Truncated { .. } if count > 1 => Some(true),
+        Status::Complete => Some(players.live().count() > 1),
+        Status::Truncated { .. } if players.view().is_some_and(|slots| slots.len() > 1) => Some(true),
         _ => None,
     }
 }
@@ -734,6 +733,13 @@ impl Live {
 
     pub fn parallel_compression(&mut self, enabled: bool) {
         self.parallel_compression = enabled;
+    }
+
+    pub fn unread_bytes(&self) -> u64 {
+        self.campaigns.values()
+            .filter_map(|campaign| campaign.writer.as_ref())
+            .filter_map(|(_, _, journal)| journal.unread_bytes().ok())
+            .sum()
     }
 
     pub fn advance(

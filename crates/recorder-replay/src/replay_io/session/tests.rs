@@ -246,6 +246,25 @@ fn a_session_that_ends_before_any_game_save_leaves_no_temporary_name_behind() {
 }
 
 #[test]
+fn recorder_oracle_a_partly_seen_roster_does_not_count_a_player_from_an_earlier_hour() {
+    let players = TableId::Players.index();
+    let mut store = Store::new(vec![vec![]; players + 1], vec![false; players + 1]);
+    store.begin_run(2);
+    store.begin_hour(2, &[]).unwrap();
+    store.status(players, Status::Complete, true, Some(2), true).unwrap();
+    store.table(players).unwrap().insert(1).unwrap();
+    store.end_hour(&mut replay_columnar::unit::Discard).unwrap();
+    store.begin_hour(3, &[]).unwrap();
+    store.status(players, Status::Truncated { missing: 1 }, true, Some(3), true).unwrap();
+    let mut changes = store.table(players).unwrap();
+    changes.read_rows(&[]).unwrap();
+    changes.insert(2).unwrap();
+    changes.read_done();
+    assert_eq!(store.view(players).live().count(), 2);
+    assert_eq!(roster(&store), None);
+}
+
+#[test]
 fn discarding_a_session_that_continued_a_saved_recording_cuts_it_back_to_what_it_held() {
     let root = Root::new("session-discard-continued");
     let (target, settings) = (root.target(), root.settings());

@@ -439,6 +439,10 @@ impl RecordedForms {
 
     pub(crate) fn withhold(dataset: &mut Recorded, tables: &mut FormTables<'_>, why: &str) {
         let reason = tables.intern(why);
+        if let Some(carry) = &mut dataset.carry {
+            carry.resume(None);
+            tables.state(carry.table()).standing(Standing::Withheld(reason));
+        }
         for &(index, log) in &dataset.tables {
             if log {
                 tables.log(index).standing(Standing::Withheld(reason));
@@ -1722,12 +1726,10 @@ impl Forms for RecordedForms {
         }
         let cpus = std::thread::available_parallelism().map_or(1, usize::from);
         let foreground_workers = (cpus / 2).clamp(1, 8);
-        let live_workers = if finalizing || !job_priority::is_background_thread() && !job_priority::is_packing_foreground() {
+        let live_workers = if finalizing || !job_priority::is_background_thread() {
             foreground_workers
-        } else if job_priority::is_packing_foreground() {
-            (cpus / 4).clamp(2, 4).min(cpus)
         } else {
-            2.min(cpus)
+            (cpus / 4).clamp(2, 4).min(cpus)
         };
 
         let retire_job = |job_idx: usize,

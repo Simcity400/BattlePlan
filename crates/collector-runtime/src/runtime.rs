@@ -5514,7 +5514,7 @@ fn handle_id(thread: &std::thread::JoinHandle<()>) -> Option<u32> {
 }
 
 fn frame_builder(shared: &Shared, sizing: &SizingShared) {
-    frame_builder_with_grace(shared, sizing, Duration::from_millis(150), |_| {});
+    frame_builder_with_grace(shared, sizing, Duration::from_millis(16), |_| {});
 }
 
 #[cfg(test)]

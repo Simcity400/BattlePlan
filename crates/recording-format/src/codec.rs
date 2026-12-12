@@ -20,6 +20,12 @@ fn new_compressor(holder: &'static Holder, level: i32, window_log: u32) -> Optio
     Some(c)
 }
 
+pub(crate) const SETTLED_WINDOW_LOG: u32 = 18;
+
+pub(crate) fn settled_compressor() -> Option<Compressor> {
+    new_compressor(&ZSTD_WRITE, 19, SETTLED_WINDOW_LOG)
+}
+
 fn compress_with(c: &mut Compressor, raw: &[u8]) -> Option<Vec<u8>> {
     if raw.len() > (256 << 10) {
         let mut out = Vec::with_capacity((raw.len() / 8).clamp(64 << 10, 512 << 10));

@@ -51,6 +51,7 @@ pub enum Work {
         countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     },
     TemplateWalk(collector_division_templates::extended::division_templates::WalkPart),
+    Variables(intel::VariableShard),
     NaviesBegin(Box<super::NaviesBeginPart>),
     OrdinaryMapAux(Box<super::OrdinaryMapAuxPart>),
     OrdinaryMapExtra(Box<super::OrdinaryMapExtraPart>),
@@ -146,6 +147,7 @@ impl Work {
             Self::Projects { .. } => Role::GatedProjects,
             Self::Stability { .. } => Role::Stability,
             Self::TemplateWalk(_) => Role::Templates,
+            Self::Variables(_) => Role::ScriptVariables,
             Self::NaviesBegin(_) => Role::OrdinaryNavies,
             Self::OrdinaryMapAux(_) | Self::OrdinaryMapExtra(_) => Role::OrdinaryMap,
             Self::SupplyTrainsNodesAux(_) | Self::SupplyTrainsTrains(_) => Role::SupplyTrains,
@@ -169,6 +171,7 @@ impl Work {
     pub(super) fn capture(&mut self, memory: &impl engine_native_memory::Memory, base: usize) {
         match self {
             Self::Variant(part) => part.capture(memory, base),
+            Self::Variables(part) => part.capture(memory, base),
             #[cfg(test)]
             Self::Probe(calls) => {
                 calls.fetch_add(1, Ordering::Relaxed);
@@ -930,6 +933,19 @@ impl Dispatch {
             out.push(part);
         }
         Ok(out)
+    }
+    pub(super) fn variables(
+        &self,
+        parts: Vec<intel::VariableShard>,
+        memory: &impl engine_native_memory::Memory,
+        base: usize,
+    ) -> Option<Vec<intel::VariableShard>> {
+        let work = engine_allocation::collect_vec(parts.into_iter().map(Work::Variables)).ok()?;
+        let completed = self.acquire_work(work, memory, base).ok()?;
+        engine_allocation::collect_vec(completed.into_iter().map(|work| {
+            let Work::Variables(part) = work else { unreachable!() };
+            part
+        })).ok()
     }
     pub(crate) fn template_walk(
         &self,

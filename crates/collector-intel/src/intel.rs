@@ -225,7 +225,7 @@ mod demand;
 mod flag_store;
 pub use flag_store::{FlagReuse, FlagStore};
 mod variable_store;
-pub use variable_store::{VariableDelta, VariableReuse, VariableSnapshot, VariableStore};
+pub use variable_store::{VariableDelta, VariableDispatch, VariableReuse, VariableShard, VariableSnapshot, VariableStore};
 mod variable_work;
 use variable_work::{AllScopes, Complete, Path};
 pub use variable_work::{VariableTotals, VariableWork};
@@ -3026,6 +3026,7 @@ impl Captured {
                     &mut self.variable_snapshot,
                     &mut self.variable_delta,
                     variables,
+                    None,
                 );
                 ticks[8] = elapsed(begin);
             }
@@ -5619,9 +5620,13 @@ fn walk_variables(
     snapshot: &mut Option<VariableSnapshot>,
     delta: &mut VariableDelta,
     store: Option<&mut VariableStore>,
+    workers: Option<(usize, VariableDispatch<'_>)>,
 ) {
     let mut reuse =
         store.map(|store| VariableReuse::begin(store, &crate::variable_changes::Observer));
+    if let (Some(reuse), Some((lanes, dispatch))) = (&mut reuse, workers) {
+        reuse.split(lanes, dispatch);
+    }
     delta.clear();
     *snapshot = None;
     if let Some(reuse_ref) = reuse.as_mut()
@@ -5654,9 +5659,23 @@ fn walk_variables(
             None => cvariables::walk_scopes_buffer(memory, base, state, scopes, entries, names),
         }
     });
-    if let Some(reuse) = reuse {
+    if let Some(mut reuse) = reuse {
         if shallow {
-            if matches!(rows.outcome, Outcome::Rows { .. }) {
+            let complete = matches!(rows.outcome, Outcome::Rows { .. });
+            if reuse.finish_reads(complete).is_none() {
+                let _ = reuse.finish_shallow(false, &[], &[], &[], delta);
+                capture_variables(rows, entries, names, |scopes, entries, names| {
+                    let _reads = read_accounting::table(TABLES[8]);
+                    cvariables::walk_scopes_buffer(
+                        memory, base, state,
+                        engine_native_memory::walk::Buffer::Growing(scopes),
+                        engine_native_memory::walk::Buffer::Growing(entries),
+                        engine_native_memory::walk::Buffer::Growing(names),
+                    )
+                });
+                return;
+            }
+            if complete {
                 let len = rows.outcome.len();
                 if let Some((walk, snap)) = reuse.finish_shallow(
                     true,
@@ -5733,6 +5752,7 @@ impl VariablePart {
         memory: &impl Memory,
         context: CaptureContext,
         store: Option<&mut VariableStore>,
+        workers: Option<(usize, VariableDispatch<'_>)>,
     ) -> u64 {
         self.reset();
         if !self.due(context) {
@@ -5752,6 +5772,7 @@ impl VariablePart {
             &mut self.snapshot,
             &mut self.delta,
             store,
+            workers,
         );
         elapsed(begin)
     }

@@ -672,6 +672,88 @@ fn quiet_snapshot_publishes_cow_changes_without_copying_flat_arenas() {
 }
 
 #[test]
+fn variable_shards_preserve_scope_order_and_values_across_quiet_and_roster_reads() {
+    use engine_native_memory::walk::Buffer;
+    let mut bytes = variable_scopes();
+    let watches = Watches::enabled(16);
+    let mut store = VariableStore::new();
+    settled(&bytes, &mut store, &watches);
+    for roster in [false, true] {
+        for index in [0, 1, 3] {
+            let _write = watches.notify(STORES[index], site("get_mutable_value"));
+            set_value(&mut bytes, index, 100 + index as i64 + i64::from(roster));
+        }
+        if roster {
+            watches.roster_write();
+        }
+        let memory = SliceMemory { base: 0, bytes: &bytes };
+        let dispatch = |mut shards: Vec<VariableShard>| {
+            assert_eq!(shards.len(), 2);
+            for shard in shards.iter_mut().rev() {
+                shard.capture(&memory, BASE);
+            }
+            shards.reverse();
+            Some(shards)
+        };
+        let mut reuse = VariableReuse::begin(&mut store, &watches);
+        reuse.prepare_shards(2, &dispatch);
+        let mut delta = VariableDelta::default();
+        let snapshot = if roster {
+            assert!(reuse.quiet_hour_snapshot(&memory, BASE, GAME).is_none());
+            assert!(reuse.enable_shallow());
+            let (mut rows, mut entries, mut names) = (Vec::new(), Vec::new(), Vec::new());
+            let walk = cvariables::walk_scopes_carried(
+                &memory, BASE, GAME, Buffer::Growing(&mut rows),
+                Buffer::Growing(&mut entries), Buffer::Growing(&mut names), &mut reuse,
+            );
+            assert_eq!(walk.outcome, Outcome::Rows { len: 5 });
+            reuse.finish_reads(true).unwrap();
+            reuse.finish_shallow(true, &rows[..5], &entries, &names, &mut delta).unwrap().1
+        } else {
+            let (_, snapshot) = reuse.quiet_hour_snapshot(&memory, BASE, GAME).unwrap();
+            reuse.finish_quiet(&mut delta);
+            snapshot
+        };
+        assert_eq!(delta.changed, [0, 1, 3]);
+        for (index, key) in KEYS.iter().enumerate() {
+            let (_, _, entries, names) = snapshot.get(index).unwrap();
+            assert_eq!(names, *key);
+            if [0, 1, 3].contains(&index) {
+                assert_eq!(entries[0].value_raw, 100 + index as i64 + i64::from(roster));
+            }
+        }
+        watches.boundary(false);
+        assert_eq!(walk(&bytes, &mut store, &watches).published(), fresh(&bytes));
+        watches.boundary(false);
+    }
+
+    for index in [0, 3] {
+        let _write = watches.notify(STORES[index], site("get_mutable_value"));
+        set_value(&mut bytes, index, 200 + index as i64);
+    }
+    let memory = SliceMemory { base: 0, bytes: &bytes };
+    let incomplete = |mut shards: Vec<VariableShard>| {
+        shards.pop();
+        for shard in &mut shards {
+            shard.capture(&memory, BASE);
+        }
+        Some(shards)
+    };
+    let mut reuse = VariableReuse::begin(&mut store, &watches);
+    reuse.prepare_shards(2, &incomplete);
+    assert!(reuse.quiet_hour_snapshot(&memory, BASE, GAME).is_none());
+    let (mut rows, mut entries, mut names) = (Vec::new(), Vec::new(), Vec::new());
+    let walk = cvariables::walk_scopes_carried(
+        &memory, BASE, GAME, Buffer::Growing(&mut rows),
+        Buffer::Growing(&mut entries), Buffer::Growing(&mut names), &mut reuse,
+    );
+    assert_eq!(walk.outcome, Outcome::Rows { len: 5 });
+    for index in [0, 3] {
+        assert_eq!(entries[rows[index].entries_start].value_raw, 200 + index as i64);
+    }
+}
+
+#[test]
 fn a_capture_lists_the_scopes_that_may_differ_from_the_held_one() {
     let mut bytes = variable_scopes();
     let watches = Watches::enabled(16);
@@ -752,7 +834,7 @@ fn the_lent_variables_job_publishes_the_residual_walks_rows() {
         let mut part = apart.take_variables();
         let left = apart.capture_residual(&memory, context, None, None);
         assert_eq!(left.ticks[8], 0, "the residual capture walked a lent table");
-        part.capture(&memory, context, None);
+        part.capture(&memory, context, None, None);
         apart.restore_variables(part);
         assert_eq!(together.outcomes()[8], Outcome::Rows { len: 5 });
         assert_eq!(apart.outcomes()[8], together.outcomes()[8]);

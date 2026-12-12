@@ -331,11 +331,17 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
     assert_eq!(shared.parked_bytes(), 0);
     assert_eq!(pool.live_bytes(), pool.gauge().live_bytes);
     let reused = unsafe { shared.take_frame(&mut 0) }.unwrap();
-    let steady: Vec<_> = (1..STEADY)
+    let mut steady: Vec<_> = (1..STEADY)
         .map(|_| unsafe { shared.take_frame(&mut 0) }.unwrap())
         .collect();
     let grown = unsafe { shared.take_frame(&mut 0) }.unwrap();
     assert_eq!(pool.live(), STEADY + 1);
+    for spare in steady.drain(..AHEAD) {
+        // SAFETY: The fixture exclusively owns each spare until it is returned.
+        unsafe { shared.recycle_frame_prepared(spare) };
+        assert_eq!(shared.parked_bytes(), 0, "the first spares stay ready for capture");
+    }
+    assert_eq!(pool.len(), AHEAD);
     let transfer_total = pool.live_bytes();
     let owned_total = shared.pool_owned();
     assert!(!pool.at_limit_with(usize::MAX, transfer_total + box_bytes + 1));
@@ -367,8 +373,14 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
         assert_eq!(pool.live_bytes(), transfer_total + box_bytes);
         assert_eq!(shared.pool_owned(), owned_total + box_bytes);
         assert!(shared.parked_bytes() > box_bytes);
-        let restored = shared.frames.push(reused);
-        assert!(restored.is_ok());
+        // SAFETY: The fixture has finished preparing the parked slot.
+        unsafe { shared.recycle_frame(reused) };
+        for _ in 0..AHEAD {
+            // SAFETY: The fixture owns the pool and retains each claim until the final recycle.
+            let spare = unsafe { shared.take_frame(&mut 0) }.unwrap();
+            assert_ne!(spare, reused, "capture prefers a ready spare to a parked slot");
+            steady.push(spare);
+        }
         let again = unsafe { shared.take_frame(&mut 0) }.unwrap();
         assert_eq!(again, reused);
         assert_eq!(pool.live_bytes(), transfer_total);

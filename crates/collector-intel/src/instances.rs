@@ -15,7 +15,7 @@ fn instances<M: Memory + 'static>() {
     black_box(crate::intel::copy_capitulation_refresh as fn(&M, _, _) -> _);
     black_box(crate::intel::ResidualAux::capture as fn(&mut _, &CountryMemory<'static, M>));
     black_box(
-        crate::intel::VariablePart::capture as fn(&mut _, &CountryMemory<'static, M>, _, _) -> _,
+        crate::intel::VariablePart::capture as fn(&mut _, &CountryMemory<'static, M>, _, _, _) -> _,
     );
 }
 

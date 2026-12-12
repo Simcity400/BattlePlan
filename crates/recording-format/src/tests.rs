@@ -1337,6 +1337,38 @@ fn sparse_fate_records_births_and_deaths_past_16k_keys() {
 }
 
 #[test]
+fn background_compaction_only_recompresses_settled_sections_with_time_to_spare() {
+    use crate::writer::cycle::{Layout, Spent, layout_background};
+    use std::sync::atomic::Ordering;
+
+    let payload: Vec<u8> = (0..8192_u32).flat_map(|n| (n % 1777).to_le_bytes()).collect();
+    for available in [false, true] {
+        let mut writer = FileWriter::create(Vec::new()).expect("create");
+        writer.fact("static", 1, &payload).expect("fact");
+        writer.named("active", &payload).expect("mutable section");
+        writer.commit().expect("commit");
+        let input = open(writer.sink().clone());
+        let original = input.facts()[0].extent.stored;
+        let mutable = input.root().named[0].1.stored;
+        let spent = Spent::default();
+        let how = Layout { codec: Codec::Zstd, budget: 8 << 20, threads: 1, chains: &[], pace: &|| true, spent: Some(&spent) };
+        let image = layout_background(&input, 0, &how, || available).expect("layout");
+        assert!(spent.held.load(Ordering::Relaxed) >= image.bytes());
+        writer.install(image).expect("install").expect("installed");
+        let result = open(writer.sink().clone());
+        assert_eq!(result.fact("static").expect("read fact"), Some((1, payload.clone())));
+        assert_eq!(result.named("active").expect("read named"), Some(payload.clone()));
+        assert_eq!(result.root().named[0].1.stored, mutable);
+        let stored = result.facts()[0].extent.stored;
+        if available {
+            assert!(stored < original);
+        } else {
+            assert_eq!(stored, original);
+        }
+    }
+}
+
+#[test]
 fn compaction_shares_identical_columns_until_their_values_diverge() {
     use crate::writer::cycle::{Layout, layout};
 
