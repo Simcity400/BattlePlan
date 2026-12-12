@@ -75,8 +75,7 @@ impl Countries {
         let mut slots: BTreeMap<Arc<str>, BTreeMap<u32, String>> = BTreeMap::new();
         let split = dataset::holders::split_vacancies(tenures, &identities);
         for tenure in split.as_ref().unwrap_or(tenures).list() {
-            let Some(first) = identities.country_from(&tenure.tag, tenure.first, tenure.last) else { continue };
-            holders.entry(tenure.slot).or_default().push(Tenure { first, ..tenure.clone() });
+            holders.entry(tenure.slot).or_default().push(tenure.clone());
             slots.entry(Arc::clone(&tenure.tag)).or_default().entry(tenure.slot).or_insert_with(|| format!("{}#{}", tenure.tag, tenure.slot));
         }
         Ok(Self { holders, slots, identities, landless: BTreeMap::new() })
@@ -85,7 +84,7 @@ impl Countries {
     pub fn with_ownership(mut self, without_states: &BTreeMap<u32, Vec<(i32, i32)>>) -> Self {
         let same_country = |left: &Tenure, right: &Tenure| {
             right.first <= left.last.saturating_add(1)
-                || (left.tag == right.tag && self.identities.vacancy_after(&left.tag, left.last, right.first).is_none())
+                || (left.tag == right.tag && self.identities.vacancy_after_slot(&left.tag, left.slot, left.last, right.first).is_none())
         };
         for (&slot, held) in &self.holders {
             let Some(zero) = without_states.get(&slot) else { continue };
@@ -150,7 +149,7 @@ impl Countries {
 
     pub fn country(&self, tag: &str, slot: u32, hour: i32) -> Country {
         let raw = tag.split_once('#').map_or(tag, |(raw, _)| raw);
-        let identity = self.identities.at(raw, hour);
+        let identity = self.identities.at_slot(raw, slot, hour);
         let (name, name_missing) = split_name(raw, identity.name);
         let selectable = !self.landless.get(&slot).is_some_and(|periods| periods.iter().any(|&(first, last)| (first..=last).contains(&hour)));
         Country { tag: tag.to_owned(), slot, selectable, name, name_missing, art: identity.art.map(|art| art.handle) }
@@ -224,6 +223,21 @@ mod tests {
         assert_eq!(countries.held_tag(2, 30), Some("ZZA"));
         assert!(list[0].name.is_none());
         assert!(list[0].name_missing.is_some());
+
+        let mut identities = dataset::Identities::default();
+        identities.known(0, 100);
+        identities.vacant_slot("ZZA", 2, 0);
+        let named = |name: &str| dataset::Identity {
+            name: TextValue::Known(Text::new(name).unwrap()),
+            ..dataset::Identity::unknown("ZZA", "no colour")
+        };
+        identities.push_slot("ZZA", 2, 15, named("South"));
+        identities.push_slot("ZZA", 3, 10, named("North"));
+        let countries = Countries::of_tenures(&tenures, Arc::new(identities)).unwrap();
+        assert_eq!(countries.held_tag(3, 10), Some("ZZA"), "one real country and a vacant slot");
+        assert_eq!(countries.held_tag(2, 10), None);
+        assert_eq!(countries.by_tag("ZZA#2", 15).unwrap().label(), "South (ZZA#2)");
+        assert_eq!(countries.by_tag("ZZA#3", 15).unwrap().label(), "North (ZZA#3)");
     }
 
     #[test]

@@ -236,6 +236,14 @@ fn item_r3_13_every_holder_of_a_shared_tag_is_keyed_by_its_slot() {
     assert_eq!(keys(&[("AAA", Some(7)), ("BBB", Some(1)), ("AAA", Some(3))]), ["AAA#3", "AAA#7", "BBB"], "both holders are qualified, not only the second");
     assert_eq!(keys(&[("AAA", Some(7))]), ["AAA"]);
     assert_eq!(keys(&[("AAA", None), ("AAA", None)]).len(), 2, "two holders without a slot stay two rows");
+    let mut identities = crate::Identities::default();
+    identities.known(0, 1);
+    identities.push_slot("AAA", 3, 0, identity_named("South"));
+    identities.push_slot("AAA", 7, 0, identity_named("North"));
+    let mut rows = crate::rows::CountryRows::new(&catalogue::FACTORIES, &identities, 0);
+    let name = rows.at("name");
+    assert_eq!(rows.row("AAA", Some(7))[name], Cell::Text(identity_named("North").name));
+    assert_eq!(rows.row("AAA", Some(3))[name], Cell::Text(identity_named("South").name));
 }
 
 #[test]

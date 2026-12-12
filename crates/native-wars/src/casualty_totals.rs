@@ -448,7 +448,7 @@ impl IdentityBook {
             return Some(country.cells.clone());
         }
         let at_hour = if rec.live { hour } else { rec.last_hour };
-        let [name, paint, art] = identities.at(&rec.tag, at_hour).cells();
+        let [name, paint, art] = identities.at_slot(&rec.tag, rec.slot, at_hour).cells();
         let display = Text::new(&*rec.tag).map_or_else(|_| TextValue::NotRecorded(reason(NO_TAG)), TextValue::Known);
         Some([name, paint, art, Cell::Text(display)])
     }

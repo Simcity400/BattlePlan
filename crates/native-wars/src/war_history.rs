@@ -720,7 +720,7 @@ pub struct WarLabels {
 
 pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>, _: i32) -> Option<keyed::Named> {
     if row.starts_with("w:") {
-        let label = war_label(&facts.names, &facts.definitions, key?, &mut |_, tag, made| Some(facts.identities.at(tag, made).cells()[0].clone()))?;
+        let label = recorded_label(facts, key?)?;
         return Some(keyed::Named::Cells(vec![Cell::Text(label), Cell::Empty, Cell::Empty, Cell::Empty]));
     }
     let (_, country) = row.strip_prefix("c:")?.split_once(':')?;
@@ -728,7 +728,11 @@ pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>, _: i32) -> Option<
     Some(keyed::Named::CountryAt { part: part.to_owned(), hour: key?.hour()?, cells: vec![Cell::Empty] })
 }
 
-pub(crate) fn war_label(names: &dataset::Names, definitions: &Definitions, key: &NameKey, country: &mut CountryCell<'_>) -> Option<TextValue> {
+pub(crate) fn recorded_label(facts: &Facts, key: &NameKey) -> Option<TextValue> {
+    war_label(&facts.names, &facts.definitions, key, &mut |slot, tag, made| Some(Cell::Text(facts.identities.at_slot(tag, slot, made).name)))
+}
+
+fn war_label(names: &dataset::Names, definitions: &Definitions, key: &NameKey, country: &mut CountryCell<'_>) -> Option<TextValue> {
     label_of(names, definitions, key, country).map(label_value)
 }
 

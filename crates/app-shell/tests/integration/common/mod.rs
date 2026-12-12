@@ -38,6 +38,9 @@ pub fn player_campaign(path: &Path, campaign: &[u8], date: &str, country: u32) -
             let TableView::Complete(TableRows::CountryAppearance(rows)) = &*frame.tables[TableId::CountryAppearance.index()] else { unreachable!() };
             let mut rows = rows.clone();
             rows.iter_mut().find(|row| row.country == 801).unwrap().original_tag_reference = Recorded::Value(Some(if hour == first + 4 { 0 } else { 1 }));
+            if hour == first + 3 {
+                rows.iter_mut().find(|row| row.country == 701).unwrap().name_tag = b"ZZA".to_vec();
+            }
             frame.tables[TableId::CountryAppearance.index()] = TableView::Complete(TableRows::CountryAppearance(rows)).into();
         }
         if country == 801 && hour >= first + 2 {

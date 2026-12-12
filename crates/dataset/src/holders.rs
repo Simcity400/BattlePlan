@@ -55,18 +55,29 @@ fn number(n: i64) -> Cell {
 }
 
 pub fn split_vacancies(tenures: &Tenures, identities: &Identities) -> Option<Tenures> {
+    split(tenures, identities, false)
+}
+
+fn split(tenures: &Tenures, identities: &Identities, keep_row_key: bool) -> Option<Tenures> {
     let mut stretches = None;
     for (index, tenure) in tenures.list().iter().enumerate() {
-        let mut first = Some(tenure.first);
+        let mut first = if keep_row_key {
+            Some(tenure.first)
+        } else {
+            identities.country_from_slot(&tenure.tag, tenure.slot, tenure.first, tenure.last)
+        };
+        if first != Some(tenure.first) {
+            stretches.get_or_insert_with(|| tenures.list()[..index].to_vec());
+        }
         while let Some(start) = first {
-            let vacancy = identities.vacancy_after(&tenure.tag, start, tenure.last);
+            let vacancy = identities.vacancy_after_slot(&tenure.tag, tenure.slot, start, tenure.last);
             if vacancy.is_none() && stretches.is_none() {
                 break;
             }
             let list = stretches.get_or_insert_with(|| tenures.list()[..index].to_vec());
             let last = vacancy.map_or(tenure.last, |hour| hour - 1);
             list.push(Tenure { first: start, last, ..tenure.clone() });
-            first = vacancy.and_then(|hour| identities.country_from(&tenure.tag, hour, tenure.last));
+            first = vacancy.and_then(|hour| identities.country_from_slot(&tenure.tag, tenure.slot, hour, tenure.last));
         }
     }
     stretches.map(Tenures::new)
@@ -74,7 +85,7 @@ pub fn split_vacancies(tenures: &Tenures, identities: &Identities) -> Option<Ten
 
 impl HolderHistory {
     pub fn new(tenures: Arc<Tenures>, identities: Arc<Identities>) -> Self {
-        let tenures = split_vacancies(&tenures, &identities).map(Arc::new).unwrap_or(tenures);
+        let tenures = split(&tenures, &identities, true).map(Arc::new).unwrap_or(tenures);
         let mut by_last: Vec<u32> = (0..u32::try_from(tenures.list().len()).unwrap_or(u32::MAX)).collect();
         by_last.sort_by_key(|&i| tenures.list()[i as usize].last);
         Self { tenures, identities, by_last, shown: Shown::new(HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect()), at: None }
@@ -83,14 +94,14 @@ impl HolderHistory {
     fn put(&mut self, id: u32, hour: i32) {
         let tenure = &self.tenures.list()[id as usize];
         let named = tenure.last.min(hour);
-        let first = match self.identities.country_from(&tenure.tag, tenure.first, named) {
-            Some(first) if self.identities.holds_country(&tenure.tag, named) => first,
+        let first = match self.identities.country_from_slot(&tenure.tag, tenure.slot, tenure.first, named) {
+            Some(first) if self.identities.holds_country_at_slot(&tenure.tag, tenure.slot, named) => first,
             _ => {
                 self.shown.remove(id);
                 return;
             }
         };
-        let [name, paint, art] = self.identities.at(&tenure.tag, named).cells();
+        let [name, paint, art] = self.identities.at_slot(&tenure.tag, tenure.slot, named).cells();
         let tag = Text::new(&*tenure.tag).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds no tag for this country")), TextValue::Known);
         let last = if tenure.last < hour { number(i64::from(tenure.last)) } else { Cell::Empty };
         let cells = vec![name, paint, art, Cell::Text(tag), number(i64::from(tenure.slot)), number(i64::from(first)), last];

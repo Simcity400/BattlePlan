@@ -679,7 +679,13 @@ impl Columns {
 
 pub fn vacant(part: &str, hour: i32, identities: &Identities) -> bool {
     let Some((tag, rest)) = part.split_once('#').filter(|(tag, _)| !tag.is_empty()) else { return false };
-    !rest.contains('@') && !identities.holds_country(tag, hour)
+    if rest.contains('@') {
+        return false;
+    }
+    match dataset::rows::country_slot(part) {
+        Some(slot) => !identities.holds_country_at_slot(tag, slot, hour),
+        None => !identities.holds_country(tag, hour),
+    }
 }
 
 pub fn named(part: &str, hour: i32, asked: i32, slots: bool, identities: &Identities, shared: Option<&dyn Shared>) -> Result<[Cell; 3], String> {
@@ -694,7 +700,11 @@ pub fn named(part: &str, hour: i32, asked: i32, slots: bool, identities: &Identi
         Some((_, last)) => last.split_once('.').map_or(last, |(last, _)| last).parse::<i32>().map_err(|_| format!("{part} names no hour"))?,
         None => hour,
     };
-    Ok(identities.at(tag, at).cells())
+    let identity = match dataset::rows::country_slot(part) {
+        Some(slot) => identities.at_slot(tag, slot, at),
+        None => identities.at(tag, at),
+    };
+    Ok(identity.cells())
 }
 
 #[cfg(test)]
@@ -733,6 +743,14 @@ mod tests {
         assert!(named("#4", 100, 100, true, &identities, Some(&SharedThree)).is_err(), "a slot no country holds is refused, never guessed");
         assert_eq!(named("#7", 100, 100, false, &identities, None), Ok(identities.at("", 100).cells()), "where # numbers an identity, not a slot, the countries table is not read");
         assert!(named("ZZA#3@later", 100, 100, true, &identities, None).is_err(), "a departed key whose hour does not read is refused");
+        let north = Identity::unknown("ZZB", "northern holder");
+        let south = Identity::unknown("ZZB", "southern holder");
+        identities.push_slot("ZZB", 7, 0, north.clone());
+        identities.push_slot("ZZB", 8, 0, south.clone());
+        identities.vacant_slot("ZZB", 8, 45);
+        assert_eq!(named("ZZB#8@40.2", 100, 100, true, &identities, None), Ok(south.cells()));
+        assert_eq!(named("ZZB#7.2", 40, 100, false, &identities, None), Ok(north.cells()));
+        assert_eq!(named("ZZB#7", 40, 100, true, &identities, None), Ok(north.cells()));
     }
 
     #[test]
@@ -745,5 +763,10 @@ mod tests {
         assert!(!vacant("D06#370", 100, &identities), "the dynamic country the game made there is a country");
         assert!(!vacant("D06#370@40", 100, &identities), "a departed row keeps its recorded totals, whatever tag an older form gave it");
         assert!(!vacant("ZZA#3", 100, &identities) && !vacant("#3", 100, &identities) && !vacant("no country", 100, &identities), "anything else is left to naming");
+        identities.vacant_slot("D07", 1, 0);
+        identities.push_slot("D07", 2, 0, Identity::unknown("D07", "a second holder"));
+        assert!(vacant("D07#1", 10, &identities));
+        assert!(!vacant("D07#2", 10, &identities));
+        assert!(!vacant("D07#1@8", 10, &identities));
     }
 }

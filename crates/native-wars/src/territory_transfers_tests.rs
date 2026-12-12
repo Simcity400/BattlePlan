@@ -39,7 +39,8 @@ fn facts() -> Facts {
     identities.known(0, i32::try_from(LAST).unwrap());
     identities.push("ZQA", 0, named("Zorland Early", Paint::Series(0)));
     identities.push("ZQA", 25, named("Zorland Late", Paint::Series(1)));
-    identities.push("ZQB", 0, named("Bramvale", Paint::Series(2)));
+    identities.push_slot("ZQB", 1, 0, named("Bramvale", Paint::Series(2)));
+    identities.push_slot("ZQB", 8, 0, named("Other Bramvale", Paint::Series(6)));
     identities.push("ZQC", 0, named("Cinderholm", Paint::Series(3)));
     identities.push("ZQD", 0, named("Duskmark", Paint::Series(4)));
     identities.push("ZQE", 0, named("Elvenfen", Paint::Series(5)));

@@ -83,11 +83,24 @@ fn every_holder_of_a_tag_is_its_own_row_keyed_by_its_slot() {
         let totals = |slot: u32, n: i64| ArmyTotalRow { slot, owner_divisions: Recorded::Value(n), ..Default::default() };
         snapshot(synthetic, TableId::ArmyTotals, &[totals(3, 40), totals(7, 90), totals(1, 20)]);
     });
+    let mut identities = Identities::default();
+    identities.known(0, 5);
+    let identity = |name| Identity { name: TextValue::from_option(Some(name), Reason::new("no name").unwrap()), paint: widget_data::model::Paint::Series(4), art: None };
+    identities.push_slot("AAA", 3, 0, identity("South"));
+    identities.push_slot("AAA", 7, 0, identity("North"));
+    identities.vacant_slot("AAA", 3, 1);
+    identities.push_slot("AAA", 3, 2, identity("East"));
+    let facts = Facts { identities: Arc::new(identities), ..Facts::default() };
     for (dataset, column, three, seven) in [(&crate::factories::DATASET, "military.built", 4, 9), (&crate::army::DATASET, "divisions", 40, 90)] {
-        let states = drive(&held, dataset, &Facts::default(), &[], 6);
+        let states = drive(&held, dataset, &facts, &[], 6);
         let name = dataset.descriptor.name;
         assert_eq!(keys(&states[0]), ["AAA#3", "AAA#7", "BBB#1"], "{name}: both holders of AAA are rows, neither total is dropped");
         assert_eq!((cell(&states[0], "AAA#3", column), cell(&states[0], "AAA#7", column)), (&known(three), &known(seven)), "{name}");
+        assert_eq!(text(cell(&states[0], "AAA#3", "name")), Some("South"), "{name}");
+        assert_eq!(text(cell(&states[0], "AAA#7", "name")), Some("North"), "{name}");
+        assert_eq!(keys(&states[1]), ["AAA#7", "BBB#1"], "{name}: the vacant slot has no row");
+        assert_eq!(text(cell(&states[1], "AAA#7", "name")), Some("North"), "{name}");
+        assert_eq!(text(cell(&states[2], "AAA#3", "name")), Some("East"), "{name}");
         assert_eq!((text(cell(&states[0], "AAA#7", "tag")), text(cell(&states[0], "BBB#1", "tag"))), (Some("AAA#7"), Some("BBB")), "{name}: the display key is qualified only while the tag is shared");
         assert_eq!(keys(&states[5]), ["AAA#7", "BBB#1"], "{name}: the sole holder keeps its slot, so AAA#7 stays resolvable");
         assert_eq!(text(cell(&states[5], "AAA#7", "tag")), Some("AAA"), "{name}");

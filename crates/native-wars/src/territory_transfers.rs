@@ -1110,7 +1110,7 @@ impl TerritoryTransfers {
             } else {
                 RowKey::new(format!("{}#{}.{}", counted.tag, counted.identity.0, dup + 1))
             };
-            let [name, paint, art] = self.identities.at(counted.tag, counted.hour.min(hour)).cells();
+            let [name, paint, art] = self.identities.at_slot(counted.tag, counted.identity.0, counted.hour.min(hour)).cells();
             let tag = Cell::Text(Text::new(counted.tag).map_or_else(|_| TextValue::NotRecorded(reason(NO_TAG)), TextValue::Known));
             let read_hour = Cell::Value(Value::known(Fixed::integer(i128::from(counted.hour))));
             let (gained, lost, net, vp) = if self.partial {

@@ -85,7 +85,10 @@ impl<'a> CountryRows<'a> {
         let tag: Arc<str> = Arc::from(tag);
         let held = self.rows.range((Arc::clone(&tag), slot, 0)..=(Arc::clone(&tag), slot, u32::MAX)).count();
         let key = (Arc::clone(&tag), slot, u32::try_from(held).unwrap_or(u32::MAX));
-        let identity = self.identities.at(&tag, self.hour);
+        let identity = match slot {
+            Some(slot) => self.identities.at_slot(&tag, slot, self.hour),
+            None => self.identities.at(&tag, self.hour),
+        };
         let mut cells = vec![Cell::Empty; self.columns.len()];
         for (key, cell) in ["name", "paint", "art"].into_iter().zip(identity.cells()) {
             if let Some(at) = self.columns.iter().position(|c| &*c.key == key) {
@@ -113,6 +116,14 @@ impl<'a> CountryRows<'a> {
         }
         table
     }
+}
+
+pub fn country_slot(part: &str) -> Option<u32> {
+    let (tag, rest) = part.split_once('#')?;
+    if tag.is_empty() {
+        return None;
+    }
+    rest.split(['@', '.']).next()?.parse().ok()
 }
 
 pub fn holders<'t>(table: &'t Table, tag: &str) -> impl Iterator<Item = &'t RowKey> {

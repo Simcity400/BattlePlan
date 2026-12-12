@@ -320,7 +320,13 @@ mod tests {
 
     #[test]
     fn faction_rules_tracks_start_hours_gaps_and_partial_table_reads_and_is_pinned() {
-        let camp = campaign();
+        let mut camp = campaign();
+        let identities = Arc::make_mut(&mut camp.facts.identities);
+        identities.known(camp.span.first(), camp.span.last());
+        for (slot, name) in [(1, "Member"), (2, "Other")] {
+            let name = TextValue::Known(widget_data::Text::new(name).unwrap());
+            identities.push_slot("U01", slot, 0, dataset::Identity { name, paint: widget_data::model::Paint::Series(0), art: None });
+        }
         let registration = Registration::Chain(&DATASET);
         let instance = FACTION_RULES.instance(FACTION_RULES.defaults());
         let states = dataset_fixtures::states(&camp, registration, &instance);
@@ -330,6 +336,11 @@ mod tests {
             t.cell(t.position(&RowKey::from(row)).unwrap(), t.column(col_name).unwrap()).clone()
         };
         let fk = crate::factions::key(CINDER);
+        let member = format!("{fk}/member#55#1#104");
+        let (_, _, keys) = dataset_fixtures::keyed_states(&camp, registration, &instance).into_iter().find(|(hour, ..)| *hour == 15).unwrap();
+        let Some(dataset::keyed::Named::Cells(named)) = crate::faction_rules::named(&camp.facts, &member, keys.get(&member), 15) else { panic!("missing member label") };
+        assert_eq!(named[1].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Member \u{b7} Armor Corps"));
+        assert_eq!(named[1], cell(15, &member, "subtitle"));
         assert!(matches!(cell(5, &format!("{fk}/rule#0"), "since"), Cell::Value(Value::NotRecorded(why)) if why.as_str() == SINCE_BEFORE), "rule present at stretch start has no recorded start date");
         assert_eq!(cell(15, &format!("{fk}/rule#1"), "since"), Cell::Value(Value::known(widget_data::Fixed::from(10))), "rule enacted during a witnessed stretch keeps its exact hour");
         assert!(matches!(cell(40, &format!("{fk}/rule#0"), "since"), Cell::Value(Value::NotRecorded(why)) if why.as_str() == SINCE_BEFORE), "after a gap the fresh stretch starts again");

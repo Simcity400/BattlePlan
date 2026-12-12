@@ -42,7 +42,7 @@ impl RunLooks {
                 spans.push((number, look, first, last));
             }
         }
-        Self { spans: one_look_a_tag(spans, &looks), unknown, looks, raw_looks, tags, boundary: None }
+        Self { spans: one_look_per_holder(spans, &looks), unknown, looks, raw_looks, tags, boundary: None }
     }
 
     pub fn with_boundary(self, boundary: Option<u32>) -> Self {
@@ -54,13 +54,18 @@ impl RunLooks {
     }
 }
 
-fn one_look_a_tag(mut spans: Vec<(u32, u32, i32, i32)>, looks: &HashMap<u32, Look>) -> Vec<(u32, u32, i32, i32)> {
-    spans.sort_unstable_by_key(|&(number, _, first, last)| (number, first, last));
-    if spans.windows(2).all(|pair| pair[0].0 != pair[1].0 || pair[0].3 < pair[1].2) {
+fn one_look_per_holder(mut spans: Vec<(u32, u32, i32, i32)>, looks: &HashMap<u32, Look>) -> Vec<(u32, u32, i32, i32)> {
+    let holder = |&(number, look, _, _): &(u32, u32, i32, i32)| (number, looks.get(&look).map(|shown| shown.slot));
+    spans.sort_unstable_by_key(|span| (holder(span), span.2, span.3, span.1));
+    if spans.windows(2).all(|pair| holder(&pair[0]) != holder(&pair[1]) || pair[0].3 < pair[1].2) {
         return spans;
     }
     let mut out: Vec<(u32, u32, i32, i32)> = Vec::with_capacity(spans.len());
-    for held in spans.chunk_by(|a, b| a.0 == b.0) {
+    for held in spans.chunk_by(|a, b| holder(a) == holder(b)) {
+        if held.windows(2).all(|pair| pair[0].3 < pair[1].2) {
+            out.extend_from_slice(held);
+            continue;
+        }
         let mut edges: Vec<i64> = held.iter().flat_map(|&(_, _, first, last)| [i64::from(first), i64::from(last) + 1]).collect();
         edges.sort_unstable();
         edges.dedup();
@@ -130,7 +135,7 @@ pub struct Built {
     pub names: Vec<String>,
     pub reasons: Vec<String>,
     pub chains: Vec<Chain>,
-    pub countries: Vec<(String, Vec<[i32; 5]>)>,
+    pub countries: Vec<(String, u32, Vec<[i32; 5]>)>,
 }
 
 #[derive(Default)]
@@ -166,9 +171,9 @@ pub fn build(stretches: &[Stretch], looks: &mut dyn FnMut(u32) -> io::Result<Arc
     let (mut names, mut reasons) = (Dictionary::default(), Dictionary::default());
     let mut known: Vec<[i32; 2]> = Vec::new();
     let mut runs_read: HashMap<u32, Arc<RunLooks>> = HashMap::new();
-    let mut unique_index: HashMap<(Arc<str>, Box<[u8]>), usize> = HashMap::new();
+    let mut unique_index = HashMap::new();
     let mut unique_looks: Vec<(Arc<str>, u32, u32)> = Vec::new();
-    let mut raw_segments: HashMap<Arc<str>, Vec<(i32, i32, u32, usize)>> = HashMap::new();
+    let mut raw_segments: BTreeMap<(Arc<str>, u32), Vec<(i32, i32, u32, usize)>> = BTreeMap::new();
     for stretch in stretches {
         check(cancelled)?;
         if let std::collections::hash_map::Entry::Vacant(slot) = runs_read.entry(stretch.run) {
@@ -193,16 +198,16 @@ pub fn build(stretches: &[Stretch], looks: &mut dyn FnMut(u32) -> io::Result<Arc
                 continue;
             }
             let Some(tag) = run.tags.get(&number) else { continue };
-            let Some(raw) = run.raw_looks.get(&look_number) else {
+            let (Some(raw), Some(look)) = (run.raw_looks.get(&look_number), run.looks.get(&look_number)) else {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "A look span names no look"));
             };
-            let key = (Arc::clone(tag), raw.clone());
+            let key = (Arc::clone(tag), run.vacant(look), raw.clone());
             let id = *unique_index.entry(key).or_insert_with(|| {
                 let id = unique_looks.len();
                 unique_looks.push((Arc::clone(tag), stretch.run, look_number));
                 id
             });
-            raw_segments.entry(Arc::clone(tag)).or_default().push((first, last, stretch.run, id));
+            raw_segments.entry((Arc::clone(tag), look.slot)).or_default().push((first, last, stretch.run, id));
         }
     }
     let mut chains: Vec<Chain> = Vec::new();
@@ -249,7 +254,7 @@ pub fn build(stretches: &[Stretch], looks: &mut dyn FnMut(u32) -> io::Result<Arc
         };
         resolved_facts.push(entry);
     }
-    let mut segments: Vec<(Arc<str>, Vec<(i32, i32, Option<[i32; 4]>)>)> = Vec::with_capacity(raw_segments.len());
+    let mut segments = Vec::with_capacity(raw_segments.len());
     struct ScriptedSpan {
         tag_idx: usize,
         first: i32,
@@ -257,19 +262,19 @@ pub fn build(stretches: &[Stretch], looks: &mut dyn FnMut(u32) -> io::Result<Arc
         fact_id: usize,
     }
     let mut scripted_by_run: BTreeMap<u32, Vec<ScriptedSpan>> = BTreeMap::new();
-    for (tag, held) in raw_segments {
+    for (holder, held) in raw_segments {
         let tag_idx = segments.len();
         let mut out = Vec::with_capacity(held.len());
         for (first, last, run_id, id) in held {
             match &resolved_facts[id] {
-                FactEntry::Vacant => out.push((first, last, Some(VACANT))),
-                FactEntry::Fixed(fact) => out.push((first, last, Some(*fact))),
+                FactEntry::Vacant => out.push((first, last, VACANT)),
+                FactEntry::Fixed(fact) => out.push((first, last, *fact)),
                 FactEntry::Scripted { .. } => {
                     scripted_by_run.entry(run_id).or_default().push(ScriptedSpan { tag_idx, first, last, fact_id: id });
                 }
             }
         }
-        segments.push((tag, out));
+        segments.push((holder, out));
     }
     {
         struct ActiveSpan {
@@ -309,7 +314,7 @@ pub fn build(stretches: &[Stretch], looks: &mut dyn FnMut(u32) -> io::Result<Arc
                     match item.run_fact {
                         Some(prev) if prev == fact => {}
                         Some(prev) => {
-                            segments[item.tag_idx].1.push((item.run_start, hour - 1, Some(prev)));
+                            segments[item.tag_idx].1.push((item.run_start, hour - 1, prev));
                             item.run_start = hour;
                             item.run_fact = Some(fact);
                         }
@@ -320,7 +325,7 @@ pub fn build(stretches: &[Stretch], looks: &mut dyn FnMut(u32) -> io::Result<Arc
                     }
                     if hour >= item.last {
                         if let Some(prev) = item.run_fact {
-                            segments[item.tag_idx].1.push((item.run_start, item.last, Some(prev)));
+                            segments[item.tag_idx].1.push((item.run_start, item.last, prev));
                         }
                         active.swap_remove(i);
                     } else {
@@ -342,52 +347,35 @@ pub fn build(stretches: &[Stretch], looks: &mut dyn FnMut(u32) -> io::Result<Arc
         }
     }
     let known = joined;
-    let not_a_country = [-1, -1, -2, -1];
-    let mut countries: Vec<(String, Vec<[i32; 5]>)> = segments
+    let countries = segments
         .into_iter()
-        .map(|(tag, mut held)| {
+        .map(|((tag, slot), mut held)| {
             held.sort_unstable_by_key(|segment| segment.0);
             let mut runs: Vec<[i32; 5]> = Vec::new();
-            let mut last: Option<[i32; 4]> = None;
+            let mut previous = None;
             let mut give = |hour: i32, fact: [i32; 4], runs: &mut Vec<[i32; 5]>| {
-                if last != Some(fact) {
+                if previous != Some(fact) {
                     runs.push([hour, fact[0], fact[1], fact[2], fact[3]]);
-                    last = Some(fact);
+                    previous = Some(fact);
                 }
             };
-            let mut next = 0;
-            for &[first, end] in &known {
-                let mut cursor = first;
-                while next < held.len() && held[next].0 <= end {
-                    let (a, b, fact) = held[next];
-                    if a > cursor {
-                        give(cursor, not_a_country, &mut runs);
-                    }
-                    give(a.max(cursor), fact.unwrap_or(not_a_country), &mut runs);
-                    cursor = b + 1;
-                    next += 1;
-                }
-                if cursor <= end {
-                    give(cursor, not_a_country, &mut runs);
+            for (index, &(first, last, fact)) in held.iter().enumerate() {
+                give(first, fact, &mut runs);
+                if let Some(after) = last.checked_add(1)
+                    && held.get(index + 1).is_none_or(|next| next.0 > after)
+                {
+                    give(after, ENDED, &mut runs);
                 }
             }
-            (tag.to_string(), runs)
+            (tag.to_string(), slot, runs)
         })
-        .filter(|(_, runs)| !runs.is_empty())
+        .filter(|(_, _, runs)| !runs.is_empty())
         .collect();
-    countries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    if countries.iter().flat_map(|(_, runs)| runs).any(|run| run[3] == -2) {
-        let reason = reasons.number(NOT_A_COUNTRY);
-        for run in countries.iter_mut().flat_map(|(_, runs)| runs.iter_mut()) {
-            if run[3] == -2 {
-                run[3] = reason;
-            }
-        }
-    }
     Ok(Built { known, names: names.texts, reasons: reasons.texts, chains, countries })
 }
 
 const VACANT: [i32; 4] = [-2, -1, -1, -1];
+const ENDED: [i32; 4] = [-1, -1, -2, -1];
 
 fn text(index: i32, from: &[String]) -> Option<&str> {
     usize::try_from(index).ok().and_then(|i| from.get(i)).map(String::as_str)
@@ -413,12 +401,14 @@ pub fn identities(built: &Built) -> Identities {
     for &[first, last] in &built.known {
         out.known(first, last);
     }
-    for (tag, runs) in &built.countries {
+    for (tag, slot, runs) in &built.countries {
         for &run in runs {
             if run[1..] == VACANT {
-                out.vacant(tag, run[0]);
+                out.vacant_slot(tag, *slot, run[0]);
+            } else if run[1..] == ENDED {
+                out.end_slot(tag, *slot, run[0]);
             } else {
-                out.push(tag, run[0], identity(built, tag, run));
+                out.push_slot(tag, *slot, run[0], identity(built, tag, run));
             }
         }
     }
@@ -450,6 +440,53 @@ mod tests {
         assert!(!identities.holds_country("D01", 2), "a dynamic slot whose country has no original tag is the game's placeholder, not a country");
         assert!(identities.holds_country("D01", 6), "the slot holds a country once the game creates one with an original tag");
         assert!(identities.holds_country("AAA", 2), "a slot below the dynamic boundary is a country whatever its original tag");
+
+        use content_reader_country_names::country_names::Operands;
+        let occupied = |slot, id, key: &str| {
+            let mut shown = look(slot, id, 3);
+            shown.chain.push((slot, Ok(Operands::for_tag(key, None))));
+            shown.flag.appearance = Some((Vec::new(), Recorded::Value(Some(3)), Recorded::Value(Some(key.as_bytes().to_vec()))));
+            shown.flag.ruling = Some(Some(1));
+            shown.flag.group = Some(b"red".to_vec());
+            shown
+        };
+        let looks = HashMap::from([(1, look(9, 9, 0)), (2, occupied(9, 40, "SOU")), (3, occupied(10, 20, "NOR")), (4, occupied(10, 30, "OLD"))]);
+        let raw = looks.iter().map(|(&number, shown)| (number, shown.encode().into_boxed_slice())).collect();
+        let key = |look: u128| 1u128 << 64 | look << 32;
+        let spans = [(key(1), 0, 4), (key(2), 5, 9), (key(3), 0, 7), (key(4), 2, 7)];
+        let tags = HashMap::from([(1, Arc::from("D01"))]);
+        let run = Arc::new(super::RunLooks::from_lifetimes(spans, looks, raw, tags, Vec::new()).with_boundary(Some(5)));
+        let localisation = [("SOU".into(), "South".into()), ("NOR".into(), "North".into()), ("OLD".into(), "Alias".into())].into_iter().collect();
+        let built = super::build(&[super::Stretch { run: 0, first: 0, last: 9 }], &mut |_| Ok(Arc::clone(&run)), Ok(&localisation), &mut |_, _, _, _, _| Err("unexpanded".into()), &AtomicBool::new(false)).unwrap();
+        let identities = super::identities(&built);
+        assert!(identities.holds_country("D01", 2), "the lower-id placeholder must not hide the other slot");
+        assert!(!identities.holds_country_at_slot("D01", 9, 2));
+        assert_eq!(identities.country_from_slot("D01", 9, 0, 9), Some(5));
+        let north = identities.at_slot("D01", 10, 6);
+        let south = identities.at_slot("D01", 9, 6);
+        assert!(matches!(&north.name, super::TextValue::Known(text) if text.as_str() == "North"), "aliases on one canonical slot use the lowest object id");
+        assert!(matches!(&south.name, super::TextValue::Known(text) if text.as_str() == "South"));
+        assert_eq!(north.art.as_ref().unwrap().handle.as_ref(), "flag-chain/1/NOR_red;NOR");
+        assert_eq!(south.art.as_ref().unwrap().handle.as_ref(), "flag-chain/1/SOU_red;SOU");
+        assert_eq!(identities.at("D01", 2), north);
+        let ambiguous = identities.at("D01", 6);
+        assert!(matches!(ambiguous.name, super::TextValue::Partial { reason, .. } if reason.as_str().contains("Several countries")));
+        assert!(ambiguous.art.is_none());
+        assert_eq!(identities.at("D01", 8), south, "the tag is unique again after the other look ends");
+        assert!(identities.at_slot("D01", 10, 8).art.is_none());
+        assert_eq!(identities.vacancy_after_slot("D01", 10, 6, 9), None);
+
+        let run = |boundary| {
+            let shown = look(9, 9, 0);
+            let raw = HashMap::from([(1, shown.encode().into_boxed_slice())]);
+            let tags = HashMap::from([(1, Arc::from("D01"))]);
+            Arc::new(super::RunLooks::from_lifetimes([(key(1), 0, 9)], HashMap::from([(1, shown)]), raw, tags, Vec::new()).with_boundary(boundary))
+        };
+        let stretches = [super::Stretch { run: 1, first: 0, last: 2 }, super::Stretch { run: 2, first: 5, last: 9 }];
+        let built = super::build(&stretches, &mut |id| Ok(run((id == 1).then_some(5))), Ok(&localisation), &mut |_, _, _, _, _| unreachable!(), &AtomicBool::new(false)).unwrap();
+        let identities = super::identities(&built);
+        assert!(!identities.holds_country_at_slot("D01", 9, 2));
+        assert_eq!([3, 6].map(|hour| identities.holds_country_at_slot("D01", 9, hour)), [true, true], "the gap and second run have no evidence that the slot was vacant");
     }
 
     #[test]
@@ -459,9 +496,9 @@ mod tests {
             names: vec!["Zedland".into()],
             reasons: Vec::new(),
             chains: vec![Chain { candidates: vec!["ZZA_red".into(), "ZZA".into()], refusal: None }],
-            countries: vec![("ZZA".into(), vec![[0, 0, 0x10_20_30, -1, 0]])],
+            countries: vec![("ZZA".into(), 1, vec![[0, 0, 0x10_20_30, -1, 0]])],
         };
-        let identity = super::identity(&built, "ZZA", built.countries[0].1[0]);
+        let identity = super::identity(&built, "ZZA", built.countries[0].2[0]);
         let key = identity.art.map(|art| art.handle.to_string());
         assert_eq!(key.as_deref(), Some("flag-chain/1/ZZA_red;ZZA"), "the row carries what the recording says the flag is, not the file an installation gave");
         assert_eq!(key.as_deref().and_then(Chain::from_art_key).as_ref(), Some(&built.chains[0]), "the loader rebuilds the chain from the key alone");

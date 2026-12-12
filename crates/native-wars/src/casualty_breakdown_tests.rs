@@ -540,14 +540,43 @@ fn every_casualty_falls_in_its_owners_own_war_once_and_unread_wars_name_their_ho
 
 #[test]
 fn a_war_naming_a_country_by_another_id_of_its_slot_still_groups_its_casualties() {
+    use dataset::keyed::Named;
+
     let reg = Registration::Chain(&casualty_breakdown::DATASET);
-    let aliased = dataset_fixtures::states(&campaign_with(ORDINARY, true), reg, &defaults(reg));
+    let mut camp = campaign_with(ORDINARY, true);
+    let identities = Arc::make_mut(&mut camp.facts.identities);
+    let country = |name: &str| Identity {
+        name: TextValue::Known(Text::new(name).unwrap()),
+        paint: Paint::Series(4),
+        art: Some(widget_data::Art::new(name, name)),
+    };
+    identities.push_slot("Z04", 4, 0, country("Old Fourth"));
+    identities.push_slot("Z04", 4, 35, country("New Fourth"));
+    identities.push_slot("Z04", 14, 0, country("Other Fourth"));
+    let aliased = dataset_fixtures::states(&camp, reg, &defaults(reg));
     let plain = breakdown_states(ORDINARY);
     for h in [12, 25, 32] {
         let war = cell(&aliased[&h], "Z00#0/10.0", dataset::parts::VALUE);
         assert_eq!(war, cell(&plain[&h], "Z00#0/10.0", dataset::parts::VALUE), "hour {h}: the war tables name Z02 by a link of its slot, as the game names the Spanish Republic, and its casualties are still the war's");
         assert!(war.is_some(), "hour {h}: the war holds Z02's casualties");
         assert_eq!(cell(&aliased[&h], &format!("Z00#0/{WAR_NOT_READ}"), dataset::parts::VALUE), None, "hour {h}: nothing is left ungrouped");
+    }
+
+    let state = &aliased[&40];
+    let (_, _, keys) = dataset_fixtures::keyed_states(&camp, reg, &defaults(reg)).into_iter().find(|(hour, ..)| *hour == 40).unwrap();
+    let war = "Z00#0/15.0";
+    let key = keys.get(war);
+    let Some(Named::Cells(label)) = war_history::named(&camp.facts, "w:15.0", key, 40) else { panic!("missing war label") };
+    let Some(Named::Cells(breakdown)) = casualty_breakdown::named(&camp.facts, war, key, 40) else { panic!("missing breakdown label") };
+    assert_eq!(label[0].text().and_then(TextValue::text).map(|text| text.as_str()), Some("Z00_ADJ-Z04_ADJ War"));
+    assert_eq!(label[0], breakdown[0]);
+    assert_eq!(Some(&label[0]), cell(state, war, "name"));
+    let enemy = "Z05#5@34/own:21.0/Z04#4@34";
+    let Some(Named::Cells(named)) = casualty_breakdown::named(&camp.facts, enemy, keys.get(enemy), 40) else { panic!("missing opponent") };
+    assert_eq!(named, country("Old Fourth").cells());
+    for (column, cell_value) in ["name", "paint", "art"].into_iter().zip(named) {
+        assert_eq!(cell(state, enemy, column), Some(&cell_value));
+        assert_eq!(cell(state, "Z04#4@34", column), Some(&cell_value));
     }
 }
 

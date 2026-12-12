@@ -1647,6 +1647,10 @@ fn settled(name: String) -> Vec<Value> {
     vec![frames(1), json!("settle"), frames(1), json!("settle"), frames(1), json!({ "snapshot": name })]
 }
 
+fn pictured(name: String) -> Vec<Value> {
+    vec![frames(1), json!("settle"), json!({ "until-pictured": { "name": name, "seconds": 10 } }), json!({ "snapshot": name })]
+}
+
 fn seek(hour: i64) -> Value {
     app(json!({ "Playback": { "Seek": hour } }))
 }
@@ -1679,7 +1683,7 @@ fn alone(run: &Run, recording: &str, hours: &[i64]) -> Vec<Value> {
     let mut steps = vec![opened(recording)];
     for hour in hours {
         steps.push(vec![seek(*hour)]);
-        steps.push(settled(run.path(&format!("alone-{hour}.json"))));
+        steps.push(pictured(run.path(&format!("alone-{hour}.json"))));
     }
     run.play(script(steps), &[]);
     hours.iter().map(|hour| run.snapshot(&format!("alone-{hour}.json"))).collect()
@@ -1698,11 +1702,11 @@ fn a_widget_reads_a_second_campaign_at_the_same_date_on_one_clock_and_each_recor
         vec![app(json!({ "Load": second }))],
         settled(run.path("start.json")),
         vec![seek(30)],
-        settled(run.path("thirty.json")),
+        pictured(run.path("thirty.json")),
         vec![seek(65)],
         settled(run.path("gap.json")),
         vec![seek(80)],
-        settled(run.path("eighty.json")),
+        pictured(run.path("eighty.json")),
         vec![app(json!({ "Pages": { "Show": "second" } }))],
         settled(run.path("page.json")),
         vec![app(json!({ "Pages": { "Show": "fixture" } })), app(json!({ "Campaign": [1, "Close"] }))],
@@ -1836,7 +1840,7 @@ fn a_stored_layout_with_anchors_aligns_the_second_campaign_at_its_anchor() {
     let second = native_sessions(&run, "second", SECOND, &[(24..96, 0)]);
     let reference = alone(&run, &second, &[24, 30]);
     pages_file(&run, &compared_document(app_state::compare::Alignment::Anchors(BTreeMap::from([(Role(0), 0), (Role(1), 0)]))));
-    let steps = script([opened(&first), vec![app(json!({ "Load": second }))], settled(run.path("anchored.json")), vec![seek(6)], settled(run.path("six.json"))]);
+    let steps = script([opened(&first), vec![app(json!({ "Load": second }))], pictured(run.path("anchored.json")), vec![seek(6)], pictured(run.path("six.json"))]);
     run.play(steps, &[]);
     let anchored = run.snapshot("anchored.json");
     assert_eq!(extent(&anchored), (0, 71), "the second campaign sits on the clock from its anchor");
@@ -4449,6 +4453,8 @@ fn the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_countr
             json!({ "text": "ZZB#7" }), frames(2),
             json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2),
             json!({ "snapshot": run.path("other.json") }),
+            seek(first + 2), frames(2), json!("settle"), frames(2),
+            json!({ "snapshot": run.path("earlier.json") }),
             app(json!({ "Header": [0, "Follow"] })),
             seek(first), frames(2), json!("settle"), frames(2),
             json!({ "press": format!("{HEADER}: Bravo (ZZB)") }), frames(2),
@@ -4466,11 +4472,14 @@ fn the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_countr
     let vacant = run.snapshot("vacant.json");
     assert!(find(&vacant, "Charlie (ZZC)").is_some() && find(&vacant, "Bravo (ZZB)").is_none());
     let shared = run.snapshot("shared.json");
-    assert!(find(&shared, "Bravo (ZZB#7)").is_some() && find(&shared, "Bravo (ZZB#8)").is_some());
+    assert!(find(&shared, "Alpha (ZZB#7)").is_some() && find(&shared, "Bravo (ZZB#8)").is_some());
     assert_eq!(widget(&shared, 1)["resolved"]["country"], json!({"Country":"ZZB#8"}));
     let other = run.snapshot("other.json");
-    assert!(find(&other, &format!("{HEADER}: Bravo (ZZB#7)")).is_some());
+    assert!(find(&other, &format!("{HEADER}: Alpha (ZZB#7)")).is_some());
     assert_eq!(widget(&other, 1)["resolved"]["country"], json!({"Country":"ZZB#7"}));
+    let earlier = run.snapshot("earlier.json");
+    assert!(find(&earlier, &format!("{HEADER}: Charlie (ZZC)")).is_some());
+    assert_eq!(widget(&earlier, 1)["resolved"]["country"], json!({"Country":"ZZC"}));
     let opened_snap = run.snapshot("opened.json");
     assert!(find(&opened_snap, FIND_COUNTRY).is_some(), "opening header country focuses its search field");
     assert!(!labels(&opened_snap).iter().any(|label| label == "Follow The Player"));

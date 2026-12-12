@@ -372,7 +372,7 @@ fn subtitle_cell(names: &Names, definitions: &Definitions, name_of: impl FnOnce(
     })
 }
 
-pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
+pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
     let (names, definitions) = (&*facts.names, &*facts.definitions);
     let [name, subtitle] = key?.list() else { return None };
     let text = match name.list() {
@@ -381,7 +381,14 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Optio
         [NameKey::Code(PROGRAMME), spelled, tag] => programme_text(names, definitions, spelled.spelled()?, tag.text()),
         _ => return None,
     };
-    let subtitle = subtitle_cell(names, definitions, |tag| facts.identities.at(tag, asked).name, subtitle)?;
+    let member_name = |tag: &str| {
+        let slot = row.split_once("/member#").and_then(|(_, fields)| fields.split('#').nth(1)?.parse().ok());
+        match slot {
+            Some(slot) => facts.identities.at_slot(tag, slot, asked).name,
+            None => facts.identities.at(tag, asked).name,
+        }
+    };
+    let subtitle = subtitle_cell(names, definitions, member_name, subtitle)?;
     Some(Named::Cells(vec![Cell::Text(text), subtitle]))
 }
 

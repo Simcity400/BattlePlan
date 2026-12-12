@@ -1084,9 +1084,9 @@ impl<F: Fold> Fold for Lent<F> {
 
 pub fn country(holding: &Holding, identities: &Identities, slot: u32, hour: i32) -> Option<Country> {
     Some(match holding.holder(slot)? {
-        Holder::One { tag, .. } if !identities.holds_country(tag, hour) => return None,
+        Holder::One { tag, .. } if !identities.holds_country_at_slot(tag, slot, hour) => return None,
         Holder::One { tag, shared } => {
-            let [name, paint, art] = identities.at(tag, hour).cells();
+            let [name, paint, art] = identities.at_slot(tag, slot, hour).cells();
             let shown = if shared { format!("{tag}#{slot}") } else { tag.to_owned() };
             let display = Text::new(shown.as_str()).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds no tag for this country")), TextValue::Known);
             Country { key: RowKey::new(format!("{tag}#{slot}")), cells: [name, paint, art, Cell::Text(display)] }
