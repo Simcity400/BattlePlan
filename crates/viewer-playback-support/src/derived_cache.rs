@@ -81,7 +81,7 @@ impl MapCache {
         self.full_key
     }
 
-    fn dir(&self) -> Option<&Path> {
+    pub fn dir(&self) -> Option<&Path> {
         (!self.cache_dir.as_os_str().is_empty()).then_some(self.cache_dir.as_path())
     }
 
@@ -106,6 +106,19 @@ impl MapCache {
             |(map, regions)| encode_map_and_regions(map, regions),
             decode_map_and_regions,
         )
+    }
+
+    pub fn borders_from_disk(&self, border_width: f32) -> io::Result<BorderMeshes> {
+        let Some(dir) = self.dir() else {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no border cache directory"));
+        };
+        let key = self.border_key(border_width);
+        let path = disk_cache::entry_path(dir, NAMESPACE, "borders");
+        let payload = disk_cache::read_verified(&path, VERSION_BORDERS, key)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "border cache entry missing"))?;
+        decode_borders(&payload)
+            .map(|(_, meshes)| meshes)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "border cache entry corrupt"))
     }
 
     pub fn borders(
@@ -429,14 +442,16 @@ fn decode_border_class(tag: u8) -> Option<BorderClass> {
 
 fn encode_border_mesh(mesh: &BorderMesh, out: &mut Vec<u8>) {
     out.push(encode_border_class(mesh.class));
-    push_u32(out, mesh.chunks.len() as u32);
-    for chunk in &mesh.chunks {
-        push_bytes(out, bytemuck::cast_slice(chunk));
-    }
-    push_u32(out, mesh.coarse_chunks.len() as u32);
-    for chunk in &mesh.coarse_chunks {
-        push_bytes(out, bytemuck::cast_slice(chunk));
-    }
+    mesh.with_vertices(|v| {
+        push_u32(out, v.chunks.len() as u32);
+        for chunk in &v.chunks {
+            push_bytes(out, bytemuck::cast_slice(chunk));
+        }
+        push_u32(out, v.coarse_chunks.len() as u32);
+        for chunk in &v.coarse_chunks {
+            push_bytes(out, bytemuck::cast_slice(chunk));
+        }
+    });
     push_bytes(out, bytemuck::cast_slice(&mesh.draws));
 }
 
@@ -453,12 +468,7 @@ fn decode_border_mesh(cur: &mut Cursor<'_>) -> Option<BorderMesh> {
         coarse_chunks.push(cur.pod_vec::<BorderVertex>()?);
     }
     let draws = cur.pod_vec::<BorderDraw>()?;
-    Some(BorderMesh {
-        class,
-        chunks,
-        coarse_chunks,
-        draws,
-    })
+    Some(BorderMesh::from_parts(class, chunks, coarse_chunks, draws))
 }
 
 fn encode_borders(straits: &[StraitVertex], meshes: &BorderMeshes) -> Vec<u8> {
@@ -487,12 +497,7 @@ fn decode_borders(bytes: &[u8]) -> Option<(Vec<StraitVertex>, BorderMeshes)> {
     let one_pixel_provinces = cur.pod_vec::<u32>()?;
     cur.is_empty().then_some((
         straits,
-        BorderMeshes {
-            meshes,
-            hidden,
-            indices,
-            one_pixel_provinces,
-        },
+        BorderMeshes::from_parts(meshes, hidden, indices, one_pixel_provinces),
     ))
 }
 
@@ -689,15 +694,15 @@ mod tests {
             position: [1.0, 2.0, 3.0],
             uv: [0.25, 0.75],
         }];
-        let borders = BorderMeshes {
-            meshes: vec![BorderMesh {
-                class: BorderClass::Country,
-                chunks: vec![vec![BorderVertex {
+        let borders = BorderMeshes::from_parts(
+            vec![BorderMesh::from_parts(
+                BorderClass::Country,
+                vec![vec![BorderVertex {
                     position: [4.0, 5.0, 6.0],
                     uv: [-12, 34],
                 }]],
-                coarse_chunks: vec![Vec::new()],
-                draws: vec![BorderDraw {
+                vec![Vec::new()],
+                vec![BorderDraw {
                     province_a: 1,
                     province_b: 2,
                     chunk: 0,
@@ -707,16 +712,16 @@ mod tests {
                     coarse_base_vertex: 0,
                     coarse_vertex_count: 0,
                 }],
-            }],
-            hidden: BorderMesh {
-                class: BorderClass::Province,
-                chunks: vec![Vec::new()],
-                coarse_chunks: vec![Vec::new()],
-                draws: Vec::new(),
-            },
-            indices: vec![0, 1, 2, 2, 1, 3],
-            one_pixel_provinces: vec![99],
-        };
+            )],
+            BorderMesh::from_parts(
+                BorderClass::Province,
+                vec![Vec::new()],
+                vec![Vec::new()],
+                Vec::new(),
+            ),
+            vec![0, 1, 2, 2, 1, 3],
+            vec![99],
+        );
         let bbuf = encode_borders(&straits, &borders);
         let (decoded_straits, decoded_borders) = decode_borders(&bbuf).unwrap();
         assert_eq!(decoded_straits, straits);

@@ -110,6 +110,9 @@ impl ProvinceGeometry {
             );
             edges = &edges[count..];
         }
+        border_keys.shrink_to_fit();
+        border_ends.shrink_to_fit();
+        border_points.shrink_to_fit();
         let borders = BorderPixels {
             keys: border_keys,
             ends: border_ends,

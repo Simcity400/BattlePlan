@@ -1861,14 +1861,14 @@ pub fn read_layers_kept_at(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::R
 
 fn read_layers_kept_with(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Result<Guis> {
     let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("gui_windows_kept/v1");
+    hasher.update_str("gui_windows_kept/v2");
     hasher.update_fixed(&layers.context_digest());
     hasher.update_u32(viewport[0] as u32);
     hasher.update_u32(viewport[1] as u32);
     let key = hasher.finish();
     let cache_name = format!("windows_{}x{}", viewport[0], viewport[1]);
-    if let Some(guis) = layers.cached_entry("gui", &cache_name, 1, key, |bytes, at| {
-        Guis::from_kept_bytes(Arc::new(bytes[at..].to_vec()))
+    if let Some(guis) = layers.cached_entry("gui", &cache_name, 2, key, |bytes, at| {
+        Guis::from_kept_bytes(&bytes[at..])
     }) {
         return Ok(guis);
     }
@@ -1897,11 +1897,11 @@ fn read_layers_kept_with(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Res
                 .name("gui windows cache encode".into())
                 .spawn(move || {
                     content_reader_layers::disk_cache::write_witnessed(
-                        path, 1, key, &witnesses, &to_write,
+                        path, 2, key, &witnesses, &to_write,
                     );
                 });
         }
-        if let Some(compact) = Guis::from_kept_bytes(payload) {
+        if let Some(compact) = Guis::from_kept_bytes(&payload) {
             return Ok(compact);
         }
     }
@@ -1954,7 +1954,7 @@ fn read_layer_definitions(layers: &ResolvedLayers) -> io::Result<Vec<(String, Gu
 }
 
 struct KeptGuis {
-    table: content_reader_layers::kept::Table,
+    table: content_reader_layers::kept::CompressedIndexedTable,
     decoded: Arc<[std::sync::OnceLock<Option<Box<Element>>>]>,
     default_sounds: DefaultSounds,
     text_boxes: BTreeSet<Vec<u8>>,
@@ -2137,16 +2137,18 @@ impl Guis {
             let bytes = rmp_serde::to_vec(&self.files[*file].1.templates[*template]).ok()?;
             encoded.push((key.as_slice(), bytes));
         }
-        content_reader_layers::kept::Table::write(&mut out, encoded.into_iter());
+        let table = content_reader_layers::kept::CompressedIndexedTable::pack(encoded.into_iter()).ok()?;
+        table.write(&mut out);
         Some(out)
     }
 
-    fn from_kept_bytes(bytes: Arc<Vec<u8>>) -> Option<Self> {
-        let mut input = content_reader_layers::kept::Input::new(&bytes, 0);
+    fn from_kept_bytes(bytes: &[u8]) -> Option<Self> {
+        let shared = Arc::new(bytes.to_vec());
+        let mut input = content_reader_layers::kept::Input::new(&shared, 0);
         let meta_bytes = input.bytes().ok()?;
         let meta: KeptGuisMeta = rmp_serde::from_slice(meta_bytes).ok()?;
-        let (table, end) = content_reader_layers::kept::Table::read(&bytes, input.at()).ok()?;
-        if end != bytes.len() {
+        let (table, end) = content_reader_layers::kept::CompressedIndexedTable::read(&shared, input.at()).ok()?;
+        if end != shared.len() {
             return None;
         }
         let decoded: Arc<[std::sync::OnceLock<Option<Box<Element>>>]> =

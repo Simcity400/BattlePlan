@@ -1215,8 +1215,10 @@ impl PrebuiltScene {
                 pass.upload(device, border_meshes, straits)?;
                 Ok(pass)
             });
-            let demil = DemilitarizedPass::new(device, samples, queue, SCENE_FORMAT, border_assets)?;
-            Ok((content_reader_layers::parallel::join(h_borders)?, demil))
+            let mut demil = DemilitarizedPass::new(device, samples, queue, SCENE_FORMAT, border_assets)?;
+            let pass = content_reader_layers::parallel::join(h_borders)?;
+            demil.set_vertices(pass.shared_vertices());
+            Ok((pass, demil))
         })
     }
 }
@@ -2929,14 +2931,16 @@ impl Scene {
         let mut pass = BorderPass::new(device, self.graphics.samples, queue, SCENE_FORMAT, assets)?;
         pass.upload(device, meshes, straits)?;
         self.surface_view = None;
-        self.borders = Some(pass);
-        self.demilitarized = Some(DemilitarizedPass::new(
+        let mut demil = DemilitarizedPass::new(
             device,
             self.graphics.samples,
             queue,
             SCENE_FORMAT,
             assets,
-        )?);
+        )?;
+        demil.set_vertices(pass.shared_vertices());
+        self.borders = Some(pass);
+        self.demilitarized = Some(demil);
         self.faction_highlight_regions.clear();
         self.selection_outlined = false;
         Ok(())

@@ -117,40 +117,187 @@ pub struct BorderDraw {
     pub coarse_vertex_count: u32,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct BorderMesh {
-    pub class: BorderClass,
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BorderMeshVertices {
     pub chunks: Vec<Vec<Vertex>>,
     pub coarse_chunks: Vec<Vec<Vertex>>,
+}
+
+pub struct BorderMesh {
+    pub class: BorderClass,
+    chunk_count: usize,
+    vertices: std::sync::Mutex<BorderMeshVertices>,
     pub draws: Vec<BorderDraw>,
+}
+
+impl Clone for BorderMesh {
+    fn clone(&self) -> Self {
+        let vertices = self.vertices.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Self {
+            class: self.class,
+            chunk_count: self.chunk_count,
+            vertices: std::sync::Mutex::new(vertices),
+            draws: self.draws.clone(),
+        }
+    }
+}
+
+impl std::fmt::Debug for BorderMesh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BorderMesh")
+            .field("class", &self.class)
+            .field("chunk_count", &self.chunk_count)
+            .field("draws", &self.draws.len())
+            .finish()
+    }
+}
+
+impl PartialEq for BorderMesh {
+    fn eq(&self, other: &Self) -> bool {
+        self.class == other.class
+            && self.chunk_count == other.chunk_count
+            && self.draws == other.draws
+            && *self.vertices.lock().unwrap_or_else(|e| e.into_inner())
+                == *other.vertices.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 impl BorderMesh {
     fn new(class: BorderClass) -> Self {
+        Self::from_parts(class, vec![Vec::new()], vec![Vec::new()], Vec::new())
+    }
+
+    pub fn from_parts(
+        class: BorderClass,
+        chunks: Vec<Vec<Vertex>>,
+        coarse_chunks: Vec<Vec<Vertex>>,
+        draws: Vec<BorderDraw>,
+    ) -> Self {
+        let chunk_count = chunks.len();
         Self {
             class,
-            chunks: vec![Vec::new()],
-            coarse_chunks: vec![Vec::new()],
-            draws: Vec::new(),
+            chunk_count,
+            vertices: std::sync::Mutex::new(BorderMeshVertices { chunks, coarse_chunks }),
+            draws,
         }
     }
 
+    pub fn chunk_count(&self) -> usize {
+        self.chunk_count
+    }
+
+    pub fn with_vertices<R>(&self, f: impl FnOnce(&BorderMeshVertices) -> R) -> R {
+        let guard = self.vertices.lock().unwrap_or_else(|e| e.into_inner());
+        f(&guard)
+    }
+
+    pub fn release_vertices(&self) {
+        let mut guard = self.vertices.lock().unwrap_or_else(|e| e.into_inner());
+        guard.chunks = Vec::new();
+        guard.coarse_chunks = Vec::new();
+    }
+
+    pub fn vertices_released(&self) -> bool {
+        self.chunk_count > 0 && self.with_vertices(|v| v.chunks.is_empty())
+    }
+
     pub fn vertex_count(&self) -> usize {
-        self.chunks.iter().map(Vec::len).sum()
+        self.with_vertices(|v| v.chunks.iter().map(Vec::len).sum())
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+type BorderReload = std::sync::Arc<dyn Fn() -> io::Result<BorderMeshes> + Send + Sync>;
+
 pub struct BorderMeshes {
     pub meshes: Vec<BorderMesh>,
     pub hidden: BorderMesh,
     pub indices: Vec<u16>,
     pub one_pixel_provinces: Vec<u32>,
+    reload: Option<BorderReload>,
+}
+
+impl Clone for BorderMeshes {
+    fn clone(&self) -> Self {
+        Self {
+            meshes: self.meshes.clone(),
+            hidden: self.hidden.clone(),
+            indices: self.indices.clone(),
+            one_pixel_provinces: self.one_pixel_provinces.clone(),
+            reload: self.reload.clone(),
+        }
+    }
+}
+
+impl std::fmt::Debug for BorderMeshes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BorderMeshes")
+            .field("meshes", &self.meshes)
+            .field("hidden", &self.hidden)
+            .field("indices", &self.indices.len())
+            .field("one_pixel_provinces", &self.one_pixel_provinces.len())
+            .finish()
+    }
+}
+
+impl PartialEq for BorderMeshes {
+    fn eq(&self, other: &Self) -> bool {
+        self.meshes == other.meshes
+            && self.hidden == other.hidden
+            && self.indices == other.indices
+            && self.one_pixel_provinces == other.one_pixel_provinces
+    }
 }
 
 impl BorderMeshes {
+    pub fn from_parts(
+        meshes: Vec<BorderMesh>,
+        hidden: BorderMesh,
+        indices: Vec<u16>,
+        one_pixel_provinces: Vec<u32>,
+    ) -> Self {
+        Self {
+            meshes,
+            hidden,
+            indices,
+            one_pixel_provinces,
+            reload: None,
+        }
+    }
+
+    pub fn with_reload(
+        mut self,
+        reload: impl Fn() -> io::Result<BorderMeshes> + Send + Sync + 'static,
+    ) -> Self {
+        self.reload = Some(std::sync::Arc::new(reload));
+        self
+    }
+
     pub fn mesh(&self, class: BorderClass) -> &BorderMesh {
         &self.meshes[class.bucket()]
+    }
+
+    pub fn release_vertices(&self) {
+        if self.reload.is_none() {
+            return;
+        }
+        for mesh in &self.meshes {
+            mesh.release_vertices();
+        }
+        self.hidden.release_vertices();
+    }
+
+    pub fn vertices_released(&self) -> bool {
+        self.meshes.iter().any(BorderMesh::vertices_released) || self.hidden.vertices_released()
+    }
+
+    pub fn reload_if_released(&self) -> io::Result<Option<BorderMeshes>> {
+        if !self.vertices_released() {
+            return Ok(None);
+        }
+        let Some(reload) = &self.reload else {
+            return Err(invalid("border vertices were released without a reload source"));
+        };
+        reload().map(Some)
     }
 }
 
@@ -431,12 +578,12 @@ fn build_with_limit(
         let base = (segment * 2) as u16;
         indices.extend_from_slice(&[base, base + 2, base + 1, base + 2, base + 3, base + 1]);
     }
-    Ok(BorderMeshes {
+    Ok(BorderMeshes::from_parts(
         meshes,
         hidden,
         indices,
-        one_pixel_provinces: traced.one_pixel_provinces,
-    })
+        traced.one_pixel_provinces,
+    ))
 }
 
 fn emit(
@@ -464,25 +611,27 @@ fn emit(
     let kept = coarse_points(strip, closed, heights, &runs);
     let coarse: Vec<[f32; 2]> = kept.iter().map(|&index| strip[index]).collect();
     let mut first_kept = 0_usize;
+    let mut vertices = mesh.vertices.lock().unwrap_or_else(|e| e.into_inner());
     for (start, take) in runs {
-        let chunk = mesh.chunks.last().map(Vec::len).unwrap_or(0);
-        if (chunk + take * 2 > limit && chunk > 0) || mesh.chunks.is_empty() {
-            mesh.chunks.push(Vec::new());
+        let chunk = vertices.chunks.last().map(Vec::len).unwrap_or(0);
+        if (chunk + take * 2 > limit && chunk > 0) || vertices.chunks.is_empty() {
+            vertices.chunks.push(Vec::new());
         }
-        mesh.coarse_chunks.resize_with(mesh.chunks.len(), Vec::new);
-        let at = mesh.chunks.len() - 1;
-        let base_vertex = mesh.chunks[at].len() as u32;
+        let count = vertices.chunks.len();
+        vertices.coarse_chunks.resize_with(count, Vec::new);
+        let at = vertices.chunks.len() - 1;
+        let base_vertex = vertices.chunks[at].len() as u32;
         for index in start..start + take {
-            rails(strip, index, index, closed, heights, width, &mut mesh.chunks[at]);
+            rails(strip, index, index, closed, heights, width, &mut vertices.chunks[at]);
         }
         let last_kept = first_kept
             + kept[first_kept..]
                 .iter()
                 .position(|&index| index == start + take - 1)
                 .expect("run ends are kept");
-        let coarse_base_vertex = mesh.coarse_chunks[at].len() as u32;
+        let coarse_base_vertex = vertices.coarse_chunks[at].len() as u32;
         for at_coarse in first_kept..=last_kept {
-            rails(&coarse, at_coarse, kept[at_coarse], closed, heights, width, &mut mesh.coarse_chunks[at]);
+            rails(&coarse, at_coarse, kept[at_coarse], closed, heights, width, &mut vertices.coarse_chunks[at]);
         }
         mesh.draws.push(BorderDraw {
             province_a: polyline.province_a,
@@ -497,6 +646,7 @@ fn emit(
         *longest_run = (*longest_run).max(take);
         first_kept = last_kept;
     }
+    mesh.chunk_count = vertices.chunks.len();
 }
 
 fn rails(

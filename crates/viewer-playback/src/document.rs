@@ -1667,18 +1667,25 @@ impl Content {
     pub fn release_loading(&self) {
         self.loading.finish();
         self.scene_textures.release_loading_caches();
+        self.icons.counters.window_cache.release_loading_caches();
+        content_reader_layers::release_playback_caches();
+        shader_pipeline::artwork::release_caches();
     }
 
     pub fn finish_loading(&self) -> bool {
         self.release_loading();
+        self.border_meshes.release_vertices();
         if !self.audio.is_ready() {
             let audio = self.audio.clone();
             let textures = self.scene_textures.clone();
+            let windows = Arc::clone(&self.icons.counters.window_cache);
             let _ = std::thread::Builder::new()
                 .name("map audio".into())
                 .spawn(move || {
                     let _ = audio.get();
                     textures.release_loading_caches();
+                    windows.release_loading_caches();
+                    content_reader_layers::release_playback_caches();
                 });
         }
         if self
@@ -2815,6 +2822,13 @@ impl Document {
                             )?;
                             Ok((straits, border_meshes))
                         })?;
+                    let border_width = map_defines.border_width;
+                    let border_meshes = if map_cache.dir().is_some() {
+                        let reload_cache = map_cache.clone();
+                        border_meshes.with_reload(move || reload_cache.borders_from_disk(border_width))
+                    } else {
+                        border_meshes
+                    };
                     let straits = Arc::new(straits);
                     let border_meshes = Arc::new(border_meshes);
                     if let Some(tx) = borders_tx

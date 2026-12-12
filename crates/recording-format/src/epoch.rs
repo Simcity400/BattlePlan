@@ -530,6 +530,8 @@ thread_local! {
 pub struct EpochCursor<P> {
     parts: Vec<P>,
     heads: Vec<PartHead>,
+    part_count: usize,
+    streaming: bool,
     first: Hour,
     keys: usize,
     snapshot: Range<usize>,
@@ -543,7 +545,7 @@ pub struct EpochCursor<P> {
 impl<P> Default for EpochCursor<P> {
     fn default() -> Self {
         let prior = Prior { kind: ColumnKind::Number, numbers: Vec::new(), states: Vec::new(), heap: Vec::new(), spans: Vec::new(), live_bytes: 0 };
-        EpochCursor { parts: Vec::new(), heads: Vec::new(), first: 0, keys: 0, snapshot: 0..0, prior, part: 0, run: Run::default(), through: 0, decoded: 0 }
+        EpochCursor { parts: Vec::new(), heads: Vec::new(), part_count: 0, streaming: false, first: 0, keys: 0, snapshot: 0..0, prior, part: 0, run: Run::default(), through: 0, decoded: 0 }
     }
 }
 
@@ -595,6 +597,8 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
         self.first = first;
         self.keys = keys;
         self.snapshot = snapshot;
+        self.part_count = self.heads.len();
+        self.streaming = false;
         self.restart(sink)
     }
 
@@ -627,7 +631,7 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
     }
 
     pub fn done(&self) -> bool {
-        self.part + 1 == self.heads.len() && self.run.group == self.run.groups.len()
+        self.part + 1 == self.part_count && self.run.group == self.run.groups.len()
     }
 
     pub fn held(&self) -> usize {
@@ -696,11 +700,17 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
         Ok(())
     }
 
+    pub fn current_part_bounds(&self) -> (Hour, Hour, usize) {
+        let head = self.heads[self.part];
+        (head.after, head.through, head.count)
+    }
+
     fn finish_part(&self) -> Result<(), Refused> {
         if self.run.group < self.run.groups.len() {
             return Ok(());
         }
-        let length = self.parts[self.part].as_ref().len();
+        let slot = if self.streaming { 0 } else { self.part };
+        let length = self.parts[slot].as_ref().len();
         if self.run.edits == length {
             return Ok(());
         }
@@ -710,8 +720,8 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
 
     fn group<S: EpochSink + ?Sized>(&mut self, upto: Hour, sink: &mut S) -> Result<(), Refused> {
         let bad = |detail: &'static str| Refused::damaged("an epoch's change run", detail);
-        let EpochCursor { parts, part, run, prior, decoded, .. } = self;
-        let raw = parts[*part].as_ref();
+        let EpochCursor { parts, part, streaming, run, prior, decoded, .. } = self;
+        let raw = parts[if *streaming { 0 } else { *part }].as_ref();
         let (hour, mut held) = run.groups[run.group];
         let start = run.at;
         let mut end = run.group + 1;
@@ -844,6 +854,127 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
         run.group = end;
         *decoded += held as u64;
         self.finish_part()
+    }
+}
+
+impl EpochCursor<Vec<u8>> {
+    pub fn reopen_streaming<S: EpochSink + ?Sized>(
+        &mut self,
+        part_count: usize,
+        mut load_part: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Refused>,
+        sink: &mut S,
+    ) -> Result<(), Refused> {
+        if part_count == 0 {
+            return Err(Refused::damaged("an epoch", "names no parts"));
+        }
+        self.parts.truncate(1);
+        if self.parts.is_empty() {
+            self.parts.push(Vec::new());
+        }
+        load_part(0, &mut self.parts[0])?;
+        let mut bytes = open_section(SectionKind::Epoch, &self.parts[0])?;
+        let kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch", "names an unknown column kind"))?;
+        let first = bytes.hour()?;
+        let span = bytes.varint_u32()?;
+        let through = Hour::try_from(i64::from(first) + i64::from(span)).map_err(|_| Refused::damaged("an epoch", "ends out of range"))?;
+        let keys = bytes.count()?;
+        let count = bytes.count()?;
+        let snapshot_bytes = bytes.count()?;
+        if keys > snapshot_bytes.saturating_mul(CHUNK).saturating_add(CHUNK) || count > bytes.remaining().saturating_mul(8) {
+            return Err(Refused::damaged("an epoch", "counts more keys or changes than its bytes can hold"));
+        }
+        let snapshot = bytes.at();
+        bytes.raw(snapshot_bytes)?;
+        let snapshot = snapshot..bytes.at();
+        self.heads.clear();
+        self.heads.push(PartHead { start: bytes.at(), after: first, through, count });
+        self.prior.kind = kind;
+        self.first = first;
+        self.keys = keys;
+        self.snapshot = snapshot;
+        self.part_count = part_count;
+        self.streaming = true;
+        self.restart(sink)?;
+        if self.run.group == self.run.groups.len() {
+            self.parts[0] = Vec::new();
+        }
+        Ok(())
+    }
+
+    pub fn restart_streaming<S: EpochSink + ?Sized>(
+        &mut self,
+        mut load_part: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Refused>,
+        sink: &mut S,
+    ) -> Result<(), Refused> {
+        if !self.streaming {
+            return self.restart(sink);
+        }
+        if self.part != 0 || self.parts[0].is_empty() {
+            load_part(0, &mut self.parts[0])?;
+            self.heads.truncate(1);
+        }
+        self.restart(sink)?;
+        if self.run.group == self.run.groups.len() {
+            self.parts[0] = Vec::new();
+        }
+        Ok(())
+    }
+
+    pub fn advance_streaming<S: EpochSink + ?Sized>(
+        &mut self,
+        upto: Hour,
+        mut load_part: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Refused>,
+        mut check_part: impl FnMut(usize, Hour, Hour, usize) -> Result<(), Refused>,
+        sink: &mut S,
+    ) -> Result<(), Refused> {
+        if !self.streaming {
+            return self.advance(upto, sink);
+        }
+        loop {
+            while let Some(&(hour, _)) = self.run.groups.get(self.run.group) {
+                if hour > upto {
+                    self.through = self.through.max(upto);
+                    return Ok(());
+                }
+                self.group(upto, sink)?;
+            }
+            if !self.parts[0].is_empty() {
+                self.finish_part()?;
+                self.parts[0] = Vec::new();
+            }
+            if self.part + 1 < self.part_count && upto > self.heads[self.part].through {
+                let next_part = self.part + 1;
+                let prev_through = self.heads[self.part].through;
+                load_part(next_part, &mut self.parts[0])?;
+                let mut bytes = open_section(SectionKind::EpochPart, &self.parts[0])?;
+                let part_kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch's part", "names an unknown column kind"))?;
+                let after = bytes.hour()?;
+                let span = bytes.varint_u32()?;
+                let through = Hour::try_from(i64::from(after) + i64::from(span)).map_err(|_| Refused::damaged("an epoch's part", "ends out of range"))?;
+                let count = bytes.count()?;
+                if part_kind != self.prior.kind || after != prev_through || count > bytes.remaining().saturating_mul(8) {
+                    return Err(Refused::damaged("an epoch's part", format!("does not continue the epoch of hour {} from hour {prev_through}", self.first)));
+                }
+                check_part(next_part, after, through, count)?;
+                let head = PartHead { start: bytes.at(), after, through, count };
+                if next_part == self.heads.len() {
+                    self.heads.push(head);
+                } else {
+                    self.heads[next_part] = head;
+                }
+                self.part = next_part;
+                sink.part(head.after, head.through, head.count)?;
+                self.run.parse(&self.parts[0], head)?;
+                self.finish_part()?;
+                if self.run.group == self.run.groups.len() {
+                    self.parts[0] = Vec::new();
+                }
+            } else {
+                break;
+            }
+        }
+        self.through = self.through.max(upto);
+        Ok(())
     }
 }
 

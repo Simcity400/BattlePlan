@@ -36,7 +36,7 @@ const FLAG_HAS_TEXTURE: u8 = 1 << 2;
 const EFFECT_SHIFT: u8 = 3;
 const EFFECT_OVERFLOW: u8 = 31;
 const MAX_INDEXED_EFFECTS: usize = 30;
-const KEPT_REGISTRY_VERSION: u32 = 2;
+const KEPT_REGISTRY_VERSION: u32 = 3;
 
 fn sprite_summary_of(facts: &SpriteFacts) -> SpriteSummary<'_> {
     match &facts.kind {
@@ -68,7 +68,7 @@ fn sprite_summary_of(facts: &SpriteFacts) -> SpriteSummary<'_> {
 }
 
 struct KeptRegistry {
-    table: content_reader_layers::kept::Table,
+    table: content_reader_layers::kept::CompressedIndexedTable,
     decoded: Arc<[OnceLock<Option<Box<(String, SpriteFacts)>>>]>,
     lazy_effects: Vec<Vec<u8>>,
     sprite_flags: Vec<u8>,
@@ -125,12 +125,12 @@ impl Registry {
 
     pub fn load_object_layers_kept(layers: &ResolvedLayers) -> io::Result<Self> {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-        hasher.update_str("gui_registry_kept/v2");
+        hasher.update_str("gui_registry_kept/v3");
         hasher.update_fixed(&layers.context_digest());
         hasher.update_fixed(&layers.art_stack_key());
         let key = hasher.finish();
         if let Some(registry) = layers.cached_entry("gui", "registry", KEPT_REGISTRY_VERSION, key, |bytes, at| {
-            Self::from_kept_bytes(Arc::new(bytes[at..].to_vec()))
+            Self::from_kept_bytes(&bytes[at..])
         }) {
             if let Some(kept) = &registry.kept {
                 for refusal in &kept.overlay_fallbacks {
@@ -156,7 +156,7 @@ impl Registry {
                         );
                     });
             }
-            if let Some(compact) = Self::from_kept_bytes(payload) {
+            if let Some(compact) = Self::from_kept_bytes(&payload) {
                 return Ok(compact);
             }
         }
@@ -230,16 +230,18 @@ impl Registry {
         let meta_bytes = rmp_serde::to_vec(&meta).ok()?;
         let mut out = Vec::with_capacity(meta_bytes.len() + encoded.len() * 128);
         content_reader_layers::kept::put_bytes(&mut out, &meta_bytes);
-        content_reader_layers::kept::Table::write(&mut out, encoded.into_iter());
+        let table = content_reader_layers::kept::CompressedIndexedTable::pack(encoded.into_iter()).ok()?;
+        table.write(&mut out);
         Some(out)
     }
 
-    fn from_kept_bytes(bytes: Arc<Vec<u8>>) -> Option<Self> {
-        let mut input = content_reader_layers::kept::Input::new(&bytes, 0);
+    fn from_kept_bytes(bytes: &[u8]) -> Option<Self> {
+        let shared = Arc::new(bytes.to_vec());
+        let mut input = content_reader_layers::kept::Input::new(&shared, 0);
         let meta_bytes = input.bytes().ok()?;
         let meta: KeptRegistryMeta = rmp_serde::from_slice(meta_bytes).ok()?;
-        let (table, end) = content_reader_layers::kept::Table::read(&bytes, input.at()).ok()?;
-        if end != bytes.len() || meta.sprite_flags.len() != table.len() {
+        let (table, end) = content_reader_layers::kept::CompressedIndexedTable::read(&shared, input.at()).ok()?;
+        if end != shared.len() || meta.sprite_flags.len() != table.len() {
             return None;
         }
         let fonts = Fonts::new(meta.font_events.iter().collect::<Vec<&FontEvent>>());
@@ -1029,7 +1031,7 @@ mod tests {
             },
         )]);
         let bytes = Arc::new(full.to_kept_bytes().expect("encode kept registry"));
-        let kept = Arc::new(Registry::from_kept_bytes(bytes).expect("decode kept registry"));
+        let kept = Arc::new(Registry::from_kept_bytes(&bytes).expect("decode kept registry"));
 
         for name in [&b"GFX_plain"[..], &b"GFX_leader_a"[..], &b"GFX_fx"[..]] {
             assert_eq!(kept.sprite_summary(name), full.sprite_summary(name), "summary mismatch for {name:?}");
