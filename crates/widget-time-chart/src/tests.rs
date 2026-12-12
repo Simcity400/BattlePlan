@@ -143,8 +143,11 @@ fn picks_four_or_five_value_ticks_at_default_size_and_labels_dates_from_the_firs
     let wide = draw(&kit, &m, None, &ChartState::default(), 958.0, 314.0);
     assert_eq!(y_ticks(&wide.layout), vec![0.0, 50.0, 100.0, 150.0, 200.0]);
     let dates: Vec<&str> = wide.layout.time_ticks.iter().filter_map(|t| t.0.label.as_deref()).collect();
-    assert_eq!(dates[..2], ["Apr", "Jul"], "a chart starting after New Year labels from its first quarter, with no faded label before it: {dates:?}");
-    assert!(dates.contains(&"1937"), "{dates:?}");
+    assert_eq!(dates[..2], ["Jul 1936", "1937"], "a chart starting after New Year labels from its first half-year boundary with the year, the finest step whose 12-point labels fit, with no faded label before it: {dates:?}");
+    for year in 1937..=1941 {
+        assert!(dates.contains(&year.to_string().as_str()), "a default-size chart still names every year of its span: {dates:?}");
+    }
+    assert_eq!(dates.iter().filter(|d| **d == "Jul").count(), 5, "and every half-year between them: {dates:?}");
     let small = draw(&kit, &m, None, &ChartState::default(), 476.0, 186.0);
     assert_eq!(y_ticks(&small.layout), vec![0.0, 100.0, 200.0]);
     assert!(small.layout.axis.lo < 0.0, "room below zero for a negative reading");
