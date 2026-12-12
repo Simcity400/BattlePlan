@@ -696,6 +696,7 @@ def select_vm(state, lane, size, passed):
     began = time.monotonic()
     refused = set()
     queued = size in QUEUED
+    told = False
     while time.monotonic() - began < 1800:
         gate = hold_lock(state / "allocate.lock")
         if gate is None:
@@ -717,6 +718,9 @@ def select_vm(state, lane, size, passed):
                     continue
                 lock = hold_lock(state / (vmid + ".lock"))
                 if lock is None:
+                    if queued and not told:
+                        told = True
+                        say(f"Waiting for {size} sandbox {vmid}: another build is using it")
                     continue
                 try:
                     if stopped:

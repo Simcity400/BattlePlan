@@ -188,10 +188,11 @@ class Pool(unittest.TestCase):
                 with lock:
                     self.assertEqual(vm, "second")
             with bt.hold_lock(state / "second.lock"), mock.patch.object(bt, "boat", return_value=listing) as command, \
-                    mock.patch.object(bt.time, "sleep", side_effect=[None, StopIteration]):
+                    mock.patch.object(bt.time, "sleep", side_effect=[None, StopIteration]), mock.patch.object(bt, "say") as said:
                 with self.assertRaises(StopIteration):
                     bt.select_vm(state, "other lane", "large", set())
                 self.assertEqual({call.args[0] for call in command.call_args_list}, {"list"})
+                said.assert_called_once_with("Waiting for large sandbox second: another build is using it")
             with mock.patch.object(bt, "boat", side_effect=[listing, (None, [])]):
                 vm, lock = bt.select_vm(state, "lane", "large", {"second"})
                 with lock:
