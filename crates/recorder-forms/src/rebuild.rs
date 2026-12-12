@@ -1045,10 +1045,11 @@ impl ColStream {
             if self.next_entry < self.entries.len() && self.entries[self.next_entry].first <= hour {
                 let entry = &self.entries[self.next_entry];
                 let mut noop = NoopEpochSink;
-                let mut cur = file.cursor(entry, &mut noop).map_err(io::Error::from)?;
+                let mut cur = EpochCursor::default();
+                file.reopen_streaming(entry, &mut cur, &mut noop)?;
                 self.pending_snap = self.prev_last.is_some_and(|prev| prev < entry.first && entry.first == hour);
                 if hour > entry.first {
-                    cur.advance(hour - 1, &mut noop).map_err(io::Error::from)?;
+                    file.advance_streaming(entry, &mut cur, hour - 1, &mut noop)?;
                 }
                 self.cursor_last = entry.last;
                 self.cursor = Some(cur);
@@ -1081,7 +1082,7 @@ impl ColStream {
                 }
             }
             let mut sink = HourEpochSink { target: hour, keep_ord, f: &mut f, io_err: None };
-            cur.advance(hour, &mut sink).map_err(io::Error::from)?;
+            file.advance_streaming(&self.entries[self.next_entry - 1], cur, hour, &mut sink)?;
             if let Some(err) = sink.io_err {
                 return Err(err);
             }
@@ -1834,7 +1835,8 @@ fn shared_token_texts(src: &RecordingFile, runs: &[RunDir]) -> io::Result<Shared
         let Some(table) = dir.tables.iter().position(|t| t.spec.table == TableId::from(RecordedTable::LexicalTokens)) else { continue };
         let Some(column) = dir.tables[table].spec.column(Field::Value(0)) else { continue };
         let Some(entry) = src.epoch_entry(dir, table, column, dir.start.first).map_err(io::Error::from)? else { continue };
-        let cursor = src.cursor(&entry, &mut NoopEpochSink).map_err(io::Error::from)?;
+        let mut cursor = EpochCursor::default();
+        src.reopen_streaming(&entry, &mut cursor, &mut NoopEpochSink)?;
         if cursor.keys() > 0 {
             return SharedTexts::from_bytes((0..cursor.keys() as u32).filter_map(|ord| match cursor.current_cell(ord) {
                 FCell::Value(FValue::Bytes(bytes)) => Some(bytes),

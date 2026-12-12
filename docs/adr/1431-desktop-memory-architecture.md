@@ -16,6 +16,8 @@ A layer waiting for a deferred table keeps its last published picture. Once all 
 
 The shell registers a stale recording immediately so progress and cancellation are available. It starts background work after the map loading pass, allowing the rebuild scheduler to see the resident scene when assigning work. After acquiring the update lock, the rebuild compares the on-disk revision with the open recording. A match shares the recording's session fact slice and its decoded pack with playback. A newer revision supplies its own facts. Only one recording rebuild runs in the shell at a time. Closing the recording cancels queued work or joins the active worker.
 
+Playback and the background rebuild stream the same column format. An active cursor holds one part. When it exhausts the changes in a part, the first hour beyond that part is the next wake-up even if the following part has yet to load. The rebuild's immutable lexical pool keeps the text in insertion order in one byte array. Its hash table holds only IDs, resolving collisions against the original bytes.
+
 ## Top baseline consumers
 
 Before any code changes, heap profiling and Windows counters on the untouched release binary (`1920×1080`, Spain recording, Economy page) identified the primary consumers:

@@ -653,7 +653,7 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
 
     pub fn next_change(&self) -> Option<Hour> {
         self.run.groups.get(self.run.group).map(|&(hour, _)| hour).or_else(|| {
-            self.heads.get(self.part + 1).map(|part| part.after.saturating_add(1))
+            (self.part + 1 < self.part_count).then(|| self.heads[self.part].through.saturating_add(1))
         })
     }
 

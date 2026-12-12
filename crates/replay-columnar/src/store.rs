@@ -1878,17 +1878,17 @@ struct TextIndex {
     more: HashMap<u64, Vec<u32>, foldhash::fast::RandomState>,
 }
 
-impl TextIndex {
-    fn digest(&self, text: &[u8]) -> u64 {
-        #[cfg(test)]
-        if COLLIDING.get() {
-            return 0;
-        }
-        std::hash::BuildHasher::hash_one(&self.hasher, text)
+fn text_digest(hasher: &foldhash::fast::RandomState, text: &[u8]) -> u64 {
+    #[cfg(test)]
+    if COLLIDING.get() {
+        return 0;
     }
+    std::hash::BuildHasher::hash_one(hasher, text)
+}
 
+impl TextIndex {
     fn add(&mut self, text: &[u8], id: u32) {
-        let digest = self.digest(text);
+        let digest = text_digest(&self.hasher, text);
         match self.first.entry(digest) {
             std::collections::hash_map::Entry::Vacant(entry) => {
                 entry.insert(id);
@@ -1898,7 +1898,7 @@ impl TextIndex {
     }
 
     fn find(&self, text: &[u8], matches: impl Fn(u32) -> bool) -> Option<u32> {
-        let digest = self.digest(text);
+        let digest = text_digest(&self.hasher, text);
         let first = *self.first.get(&digest)?;
         std::iter::once(first)
             .chain(self.more.get(&digest).into_iter().flatten().copied())
@@ -1920,28 +1920,42 @@ thread_local! {
 
 #[derive(Default)]
 pub struct SharedTexts {
-    texts: Vec<Box<[u8]>>,
-    index: TextIndex,
+    bytes: Vec<u8>,
+    ends: Vec<usize>,
+    hasher: foldhash::fast::RandomState,
+    index: hashbrown::HashTable<u32>,
 }
 
 impl SharedTexts {
     pub fn from_bytes<'a>(values: impl Iterator<Item = &'a [u8]>) -> io::Result<Self> {
         let mut pool = Self::default();
         for value in values {
-            if pool.find(value).is_none() {
-                let id = pool.texts.len() as u32;
-                if id == STRINGS {
-                    return Err(invalid("Shared texts exceed the format's string id width"));
-                }
-                pool.index.add(value, id);
-                pool.texts.push(value.into());
+            if pool.find(value).is_some() {
+                continue;
             }
+            let id = pool.ends.len() as u32;
+            if id == STRINGS {
+                return Err(invalid("Shared texts exceed the format's string id width"));
+            }
+            let Self { bytes, ends, hasher, index } = &mut pool;
+            index.insert_unique(text_digest(hasher, value), id, |&held| text_digest(hasher, Self::at(bytes, ends, held)));
+            bytes.extend_from_slice(value);
+            ends.push(bytes.len());
         }
         Ok(pool)
     }
 
+    fn at<'a>(bytes: &'a [u8], ends: &[usize], id: u32) -> &'a [u8] {
+        let start = id.checked_sub(1).map_or(0, |prev| ends[prev as usize]);
+        &bytes[start..ends[id as usize]]
+    }
+
+    fn get(&self, id: u32) -> Option<&[u8]> {
+        ((id as usize) < self.ends.len()).then(|| Self::at(&self.bytes, &self.ends, id))
+    }
+
     fn find(&self, text: &[u8]) -> Option<u32> {
-        self.index.find(text, |id| *self.texts[id as usize] == *text)
+        self.index.find(text_digest(&self.hasher, text), |&id| self.get(id) == Some(text)).copied()
     }
 }
 
@@ -1951,7 +1965,7 @@ impl Strings {
     }
 
     pub fn get(&self, id: u32) -> Option<&[u8]> {
-        if let Some(text) = self.shared.as_ref().and_then(|pool| pool.texts.get(id as usize)) {
+        if let Some(text) = self.shared.as_ref().and_then(|pool| pool.get(id)) {
             return Some(text);
         }
         self.held.get(&id).or_else(|| self.pinned.get(&id)).map(|text| &**text).or_else(|| self.restored.iter().find_map(|table| table.get(id)))
@@ -1970,7 +1984,7 @@ impl Strings {
 
     pub fn iter(&self) -> impl Iterator<Item = (u32, &[u8])> {
         let own = self.held.iter().chain(&self.pinned).map(|(&id, text)| (id, &**text));
-        let shared = self.shared.iter().flat_map(|pool| pool.texts.iter().enumerate().map(|(id, text)| (id as u32, &**text)));
+        let shared = self.shared.iter().flat_map(|pool| (0..pool.ends.len() as u32).map(|id| (id, SharedTexts::at(&pool.bytes, &pool.ends, id))));
         shared.chain(own).chain(self.restored.iter().flat_map(|table| table.iter()).filter(|&(id, _)| !self.held.contains_key(&id) && !self.pinned.contains_key(&id)))
     }
 
@@ -2056,7 +2070,7 @@ impl Strings {
     }
 
     fn named(&mut self, id: u32, source: &mut dyn StringSource) -> io::Result<()> {
-        if id >= self.next || self.shared.as_ref().is_some_and(|pool| (id as usize) < pool.texts.len()) || self.held.contains_key(&id) {
+        if id >= self.next || self.shared.as_ref().is_some_and(|pool| (id as usize) < pool.ends.len()) || self.held.contains_key(&id) {
             return Ok(());
         }
         if self.pinned.contains_key(&id) {
@@ -2658,7 +2672,7 @@ impl Store {
 
     pub fn begin_run_with_shared_texts(&mut self, first_hour: i32, shared: Arc<SharedTexts>) {
         self.begin_run(first_hour);
-        self.strings.next = shared.texts.len() as u32;
+        self.strings.next = shared.ends.len() as u32;
         self.strings.shared = Some(shared);
     }
 
