@@ -518,7 +518,7 @@ pub struct TextGlyph {
     pub page: usize,
     pub rect: [f32; 4],
     pub uv: [f32; 4],
-    pub color: Option<[f32; 4]>,
+    pub color: [f32; 4],
 }
 
 pub fn color_runs(text: &str, lookup: impl Fn(char) -> Option<[f32; 4]>) -> Vec<StyledChar> {
@@ -630,8 +630,29 @@ pub fn layout(
     origin: [f32; 2],
     align: Align,
     max_width: Option<f32>,
+    color: [f32; 4],
 ) -> Vec<TextGlyph> {
-    layout_truncated(font, text, origin, align, max_width, true)
+    layout_truncated(font, text, origin, align, max_width, true, color)
+}
+
+struct Exact<'a>(FontGlyphs<'a>);
+
+impl super::native_text::Glyphs for Exact<'_> {
+    fn own(&self, ch: char) -> Option<super::native_text::Glyph> {
+        self.0.own(ch)
+    }
+
+    fn glyph(&self, ch: char) -> Option<super::native_text::Glyph> {
+        self.0.own(ch)
+    }
+
+    fn kerning(&self, a: char, b: char) -> i32 {
+        self.0.kerning(a, b)
+    }
+
+    fn line_height(&self) -> i32 {
+        self.0.line_height()
+    }
 }
 
 pub fn layout_truncated(
@@ -641,125 +662,75 @@ pub fn layout_truncated(
     align: Align,
     max_width: Option<f32>,
     truncate: bool,
+    color: [f32; 4],
 ) -> Vec<TextGlyph> {
-    use super::native_text::{Glyphs as _, Limits, lay_out};
-    let glyphs = FontGlyphs(font);
-    let chars: Vec<char> = text.chars().collect();
-    let (shown, offset) = match max_width {
-        Some(limit) => {
-            let width = limit as i32;
-            if width <= 0 {
-                return Vec::new();
-            }
-            let Ok(prepared) = lay_out(
-                &glyphs,
-                &|_| None,
-                &chars,
-                Limits {
-                    width,
-                    height: i32::MAX,
-                    border: [0, 0],
-                    newlines: false,
-                    preserve_indent: false,
-                    ellipsis: truncate,
-                    multiline: false,
-                    special: true,
-                    icons_add_height: false,
-                },
-            ) else {
-                return Vec::new();
-            };
-            let line_width = lay_out(
-                &glyphs,
-                &|_| None,
-                &prepared.text,
-                Limits {
-                    width: i32::MAX,
-                    height: i32::MAX,
-                    border: [0, 0],
-                    newlines: false,
-                    preserve_indent: false,
-                    ellipsis: false,
-                    multiline: false,
-                    special: true,
-                    icons_add_height: false,
-                },
-            )
-            .ok()
-            .and_then(|laid| laid.widths.first().copied())
-            .unwrap_or(0);
-            let offset = match align {
-                Align::Left => 0,
-                Align::Centre => width / 2 - line_width / 2,
-                Align::Right => width - line_width,
-            };
-            (prepared.text, offset as f32)
-        }
-        None => (chars, 0.0),
+    use super::native_text::{Colors, Glyphs, Limits, Piece, Placement, draw, lay_out};
+    let fallback = FontGlyphs(font);
+    let exact = Exact(FontGlyphs(font));
+    let glyphs: &dyn Glyphs = if max_width.is_some() { &fallback } else { &exact };
+    let line = |width: i32, ellipsis: bool| Limits {
+        width,
+        height: i32::MAX,
+        border: [0, 0],
+        newlines: false,
+        preserve_indent: false,
+        ellipsis,
+        multiline: false,
+        special: true,
+        icons_add_height: false,
     };
-    let bounded = max_width.is_some();
-    let start = origin[0] + offset;
-    let mut out = Vec::with_capacity(shown.len());
-    let mut pen = 0i32;
-    let mut previous: Option<char> = None;
-    let mut color: Option<[f32; 4]> = None;
-    let mut stack: Vec<Option<[f32; 4]>> = Vec::new();
-    let mut iter = shown.into_iter();
-    while let Some(ch) = iter.next() {
-        if ch == COLOR_CODE {
-            match iter.next() {
-                Some('!') if stack.len() > 1 => {
-                    color = stack[stack.len() - 2];
-                    stack.pop();
-                }
-                Some('!') => {
-                    color = None;
-                    stack.push(None);
-                }
-                Some(code) => {
-                    if let Some(found) = font.text_color(code) {
-                        let packed = super::native_text::packed(found);
-                        color = Some(packed);
-                        stack.push(Some(packed));
-                    }
-                }
-                None => {}
-            }
-            previous = None;
-            continue;
+    let mut chars: Vec<char> = text.chars().collect();
+    let width = max_width.map(|limit| limit as i32);
+    if let Some(width) = width {
+        if width <= 0 {
+            return Vec::new();
         }
-        let resolved = if bounded {
-            glyphs.glyph(ch)
-        } else {
-            glyphs.own(ch)
+        let Ok(prepared) = lay_out(glyphs, &|_| None, &chars, line(width, truncate)) else {
+            return Vec::new();
         };
-        if let Some(glyph) = resolved {
-            if let Some(p) = previous {
-                pen += glyphs.kerning(p, ch);
-            }
-            if glyph.height > 0
-                && let (Some(metrics), Some(page)) =
-                    (GlyphMetrics::glyph(font, glyph.ch), font.page_of(glyph.ch))
-                && metrics.width > 0.0
-                && metrics.height > 0.0
-            {
-                out.push(TextGlyph {
+        chars = prepared.text;
+    }
+    let Ok(laid) = lay_out(glyphs, &|_| None, &chars, line(i32::MAX, false)) else {
+        return Vec::new();
+    };
+    let shown = laid.widths.first().copied().unwrap_or(0);
+    let offset = match (width, align) {
+        (None, _) | (Some(_), Align::Left) => 0,
+        (Some(width), Align::Centre) => width / 2 - shown / 2,
+        (Some(width), Align::Right) => width - shown,
+    };
+    let colors = Colors {
+        own: color,
+        font: &font.text_colors,
+        global: &font.global_colors,
+    };
+    let Ok(pieces) = draw(glyphs, &|_| None, &laid, true, &Placement { top: 0, start: &|_, _| 0 }, &colors) else {
+        return Vec::new();
+    };
+    let [x, y] = [origin[0] + offset as f32, origin[1]];
+    let place = |at: [i32; 2], size: [f32; 2]| [x + at[0] as f32, y + at[1] as f32, size[0], size[1]];
+    pieces
+        .into_iter()
+        .filter_map(|piece| match piece {
+            Piece::Glyph { ch, at, color } => {
+                let metrics = GlyphMetrics::glyph(font, ch)?;
+                let page = font.page_of(ch)?;
+                (metrics.width > 0.0 && metrics.height > 0.0).then(|| TextGlyph {
                     page,
-                    rect: [
-                        start + (pen + glyph.xoffset) as f32,
-                        origin[1] + glyph.yoffset as f32,
-                        metrics.width,
-                        metrics.height,
-                    ],
+                    rect: place(at, [metrics.width, metrics.height]),
                     uv: metrics.uv,
                     color,
-                });
+                })
             }
-            pen += glyph.advance;
-            previous = Some(glyph.ch);
-        }
-    }
-    out
+            Piece::Plate { at, size, color } => Some(TextGlyph {
+                page: super::sprites::SOLID_TEXTURE,
+                rect: place(at, size.map(|value| value as f32)),
+                uv: [0.0, 0.0, 1.0, 1.0],
+                color,
+            }),
+            Piece::Icon { .. } | Piece::Flag { .. } | Piece::Undefined(_) => None,
+        })
+        .collect()
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -771,6 +742,8 @@ mod tests {
     use super::*;
     use content_reader_gui::gui::native::fonts::Glyph;
     use std::collections::BTreeMap;
+
+    const INK: [f32; 4] = [1.0; 4];
 
     fn font() -> Font {
         let mut glyphs = BTreeMap::new();
@@ -1252,34 +1225,53 @@ path=\"{art}\"
     }
 
     #[test]
+    fn a_label_holding_a_part_not_recorded_draws_its_box_whole_as_the_window_does() {
+        let mut font = font();
+        for (at, ch) in "Text".chars().enumerate() {
+            font.glyphs.glyphs.insert(ch as u32, Glyph { x: 16 + 8 * at as i32, y: 12, width: 8, height: 12, xoffset: 0, yoffset: 2, xadvance: 10, page: 0, kernings: BTreeMap::new() });
+        }
+        let label = "A\u{2039}text\u{203a}B";
+        let laid = layout(&font, label, [100.0, 50.0], Align::Left, Some(200.0), INK);
+        let plate = laid.iter().position(|glyph| glyph.page == super::super::sprites::SOLID_TEXTURE).expect("the box draws its plate");
+        assert_eq!(laid[plate].rect, [110.0, 50.0, 44.0, 20.0], "the plate spans the box, the word and half a space each side, over the line");
+        let word: Vec<[f32; 4]> = "Text".chars().map(|ch| GlyphMetrics::glyph(&font, ch).unwrap().uv).collect();
+        assert_eq!(laid[plate + 1..plate + 5].iter().map(|glyph| glyph.uv).collect::<Vec<_>>(), word, "the kind's word is drawn on the plate");
+        assert_eq!(laid[plate + 1].rect[0], 112.0);
+        assert_eq!(laid.len(), plate + 6, "nothing of the token itself is drawn");
+        assert_eq!(laid[plate + 5].rect[0], 154.0, "the glyph after the box starts past it");
+        let cut = layout(&font, label, [0.0, 0.0], Align::Left, Some(30.0), INK);
+        assert_eq!(cut.len(), 1, "a box that does not fit is left out whole");
+    }
+
+    #[test]
     fn alignment_places_the_run_inside_the_declared_box() {
         let font = font();
-        let left = layout(&font, "AB", [100.0, 50.0], Align::Left, Some(149.0));
+        let left = layout(&font, "AB", [100.0, 50.0], Align::Left, Some(149.0), INK);
         assert_eq!(left.len(), 2);
         assert_eq!(left[0].page, 7);
         assert_eq!(left[0].rect, [101.0, 52.0, 8.0, 12.0]);
         assert_eq!(left[1].rect[0], 108.0);
         assert_eq!(left[0].uv, [0.0, 0.0, 8.0 / 64.0, 12.0 / 32.0]);
 
-        let centre = layout(&font, "AB", [100.0, 50.0], Align::Centre, Some(50.0));
+        let centre = layout(&font, "AB", [100.0, 50.0], Align::Centre, Some(50.0), INK);
         assert_eq!(centre[0].rect[0], 100.0 + (50.0 - 18.0) * 0.5 + 1.0);
-        let right = layout(&font, "AB", [100.0, 50.0], Align::Right, Some(50.0));
+        let right = layout(&font, "AB", [100.0, 50.0], Align::Right, Some(50.0), INK);
         assert_eq!(right[0].rect[0], 100.0 + 50.0 - 18.0 + 1.0);
-        let exact_cut = layout(&font, "AB", [100.0, 50.0], Align::Centre, Some(10.0));
+        let exact_cut = layout(&font, "AB", [100.0, 50.0], Align::Centre, Some(10.0), INK);
         assert!(exact_cut.is_empty());
-        let tight = layout(&font, "AB", [100.0, 50.0], Align::Centre, Some(11.0));
+        let tight = layout(&font, "AB", [100.0, 50.0], Align::Centre, Some(11.0), INK);
         assert_eq!(tight.len(), 1);
         assert_eq!(tight[0].rect[0], 101.0);
-        let free = layout(&font, "AB", [100.0, 50.0], Align::Centre, None);
+        let free = layout(&font, "AB", [100.0, 50.0], Align::Centre, None, INK);
         assert_eq!(free[0].rect[0], 101.0);
     }
 
     #[test]
     fn the_max_width_cuts_the_run_and_empty_glyphs_draw_nothing() {
         let font = font();
-        let cut = layout(&font, "ABAB", [0.0, 0.0], Align::Left, Some(20.0));
+        let cut = layout(&font, "ABAB", [0.0, 0.0], Align::Left, Some(20.0), INK);
         assert_eq!(cut.len(), 2);
-        let spaced = layout(&font, "A B", [0.0, 0.0], Align::Left, None);
+        let spaced = layout(&font, "A B", [0.0, 0.0], Align::Left, None, INK);
         assert_eq!(spaced.len(), 2);
         assert_eq!(spaced[1].rect[0], 14.0);
     }
@@ -1325,7 +1317,7 @@ path=\"{art}\"
         let a_uv = GlyphMetrics::glyph(&font, 'A').unwrap().uv;
         let b_uv = GlyphMetrics::glyph(&font, 'B').unwrap().uv;
 
-        let replaced_two = layout(&font, "ABABAB", [10.0, 20.0], Align::Left, Some(40.0));
+        let replaced_two = layout(&font, "ABABAB", [10.0, 20.0], Align::Left, Some(40.0), INK);
         assert_eq!(
             replaced_two.iter().map(|g| g.uv).collect::<Vec<_>>(),
             vec![a_uv, b_uv, dot_uv, dot_uv, dot_uv]
@@ -1341,25 +1333,25 @@ path=\"{art}\"
             ]
         );
 
-        let appended = layout(&font, "ABAW", [0.0, 0.0], Align::Left, Some(44.0));
+        let appended = layout(&font, "ABAW", [0.0, 0.0], Align::Left, Some(44.0), INK);
         assert_eq!(
             appended.iter().map(|g| g.uv).collect::<Vec<_>>(),
             vec![a_uv, b_uv, a_uv, dot_uv, dot_uv, dot_uv]
         );
 
-        let replaced_one = layout(&font, "ABAW", [0.0, 0.0], Align::Left, Some(40.0));
+        let replaced_one = layout(&font, "ABAW", [0.0, 0.0], Align::Left, Some(40.0), INK);
         assert_eq!(
             replaced_one.iter().map(|g| g.uv).collect::<Vec<_>>(),
             vec![a_uv, b_uv, dot_uv, dot_uv, dot_uv]
         );
 
-        let short = layout(&font, "ABW", [0.0, 0.0], Align::Left, Some(20.0));
+        let short = layout(&font, "ABW", [0.0, 0.0], Align::Left, Some(20.0), INK);
         assert_eq!(
             short.iter().map(|g| g.uv).collect::<Vec<_>>(),
             vec![a_uv, b_uv]
         );
 
-        let replaced_three = layout(&font, "A BA", [0.0, 0.0], Align::Left, Some(25.0));
+        let replaced_three = layout(&font, "A BA", [0.0, 0.0], Align::Left, Some(25.0), INK);
         assert_eq!(
             replaced_three.iter().map(|g| g.uv).collect::<Vec<_>>(),
             vec![dot_uv, dot_uv, dot_uv]
@@ -1373,49 +1365,49 @@ path=\"{art}\"
             ]
         );
 
-        let centered = layout(&font, "ABABAB", [10.0, 20.0], Align::Centre, Some(40.0));
+        let centered = layout(&font, "ABABAB", [10.0, 20.0], Align::Centre, Some(40.0), INK);
         assert_eq!(centered.len(), 5);
         assert_eq!(centered[0].rect[0], 10.0 + 7.0 + 1.0);
-        let right = layout(&font, "ABABAB", [10.0, 20.0], Align::Right, Some(40.0));
+        let right = layout(&font, "ABABAB", [10.0, 20.0], Align::Right, Some(40.0), INK);
         assert_eq!(right[0].rect[0], 10.0 + (40.0 - 27.0) + 1.0);
 
         let mut colored = font.clone();
         let yellow = [0.9, 0.8, 0.1, 1.0];
         colored.text_colors.insert(b'Y', yellow);
-        let tinted_replaced = layout(&colored, "A\u{11}YBAW", [0.0, 0.0], Align::Left, Some(44.0));
+        let tinted_replaced = layout(&colored, "A\u{11}YBAW", [0.0, 0.0], Align::Left, Some(44.0), INK);
         let expected_yellow = super::super::native_text::packed(yellow);
         assert_eq!(
             tinted_replaced.iter().map(|g| g.color).collect::<Vec<_>>(),
             vec![
-                None,
-                Some(expected_yellow),
-                Some(expected_yellow),
-                Some(expected_yellow),
-                Some(expected_yellow),
+                INK,
+                expected_yellow,
+                expected_yellow,
+                expected_yellow,
+                expected_yellow,
             ]
         );
-        let tinted_appended = layout(&colored, "A\u{11}YBAW", [0.0, 0.0], Align::Left, Some(46.0));
+        let tinted_appended = layout(&colored, "A\u{11}YBAW", [0.0, 0.0], Align::Left, Some(46.0), INK);
         assert_eq!(
             tinted_appended.iter().map(|g| g.color).collect::<Vec<_>>(),
             vec![
-                None,
-                Some(expected_yellow),
-                Some(expected_yellow),
-                Some(expected_yellow),
-                Some(expected_yellow),
-                Some(expected_yellow),
+                INK,
+                expected_yellow,
+                expected_yellow,
+                expected_yellow,
+                expected_yellow,
+                expected_yellow,
             ]
         );
 
         let mut without_dot = font.clone();
         without_dot.glyphs.glyphs.remove(&('.' as u32));
-        let no_dot = layout(&without_dot, "ABABAB", [0.0, 0.0], Align::Left, Some(40.0));
+        let no_dot = layout(&without_dot, "ABABAB", [0.0, 0.0], Align::Left, Some(40.0), INK);
         assert_eq!(
             no_dot.iter().map(|g| g.uv).collect::<Vec<_>>(),
             vec![a_uv, b_uv, a_uv, b_uv]
         );
 
-        let unbounded = layout(&font, "ABABAB", [0.0, 0.0], Align::Left, None);
+        let unbounded = layout(&font, "ABABAB", [0.0, 0.0], Align::Left, None, INK);
         assert_eq!(
             unbounded.iter().map(|g| g.uv).collect::<Vec<_>>(),
             vec![a_uv, b_uv, a_uv, b_uv, a_uv, b_uv]
@@ -1460,26 +1452,26 @@ path=\"{art}\"
         let dot_uv = GlyphMetrics::glyph(&font, '.').unwrap().uv;
         let expected_yellow = super::super::native_text::packed(yellow);
 
-        let exact_boundary = layout(&font, "AAAA", [0.0, 0.0], Align::Left, Some(40.0));
+        let exact_boundary = layout(&font, "AAAA", [0.0, 0.0], Align::Left, Some(40.0), INK);
         assert_eq!(
             exact_boundary.iter().map(|g| g.uv).collect::<Vec<_>>(),
             vec![a_uv, a_uv, dot_uv, dot_uv, dot_uv]
         );
 
         let no_ellipsis =
-            layout_truncated(&font, "AAAA", [0.0, 0.0], Align::Left, Some(40.0), false);
+            layout_truncated(&font, "AAAA", [0.0, 0.0], Align::Left, Some(40.0), false, INK);
         assert_eq!(
             no_ellipsis.iter().map(|g| g.uv).collect::<Vec<_>>(),
             vec![a_uv, a_uv, a_uv]
         );
 
-        let zero_height_space = layout(&font, "AA B", [0.0, 0.0], Align::Left, Some(24.0));
+        let zero_height_space = layout(&font, "AA B", [0.0, 0.0], Align::Left, Some(24.0), INK);
         assert_eq!(
             zero_height_space.iter().map(|g| g.uv).collect::<Vec<_>>(),
             vec![dot_uv, dot_uv, dot_uv]
         );
 
-        let trailing_color = layout(&font, "ABA\u{11}YW", [0.0, 0.0], Align::Left, Some(44.0));
+        let trailing_color = layout(&font, "ABA\u{11}YW", [0.0, 0.0], Align::Left, Some(44.0), INK);
         assert_eq!(
             trailing_color.iter().map(|g| g.uv).collect::<Vec<_>>(),
             vec![a_uv, b_uv, a_uv, dot_uv, dot_uv, dot_uv]
@@ -1487,20 +1479,20 @@ path=\"{art}\"
         assert_eq!(
             trailing_color.iter().map(|g| g.color).collect::<Vec<_>>(),
             vec![
-                None,
-                None,
-                None,
-                Some(expected_yellow),
-                Some(expected_yellow),
-                Some(expected_yellow),
+                INK,
+                INK,
+                INK,
+                expected_yellow,
+                expected_yellow,
+                expected_yellow,
             ]
         );
 
-        let missing_after_color = layout(&font, "A\u{11}YZB", [0.0, 0.0], Align::Left, None);
+        let missing_after_color = layout(&font, "A\u{11}YZB", [0.0, 0.0], Align::Left, None, INK);
         assert_eq!(missing_after_color.len(), 2);
         assert_eq!(missing_after_color[1].rect[0], 10.0);
 
-        let odd_centered = layout(&font, "AAAAW", [0.0, 0.0], Align::Centre, Some(41.0));
+        let odd_centered = layout(&font, "AAAAW", [0.0, 0.0], Align::Centre, Some(41.0), INK);
         assert_eq!(
             odd_centered.iter().map(|g| g.uv).collect::<Vec<_>>(),
             vec![a_uv, a_uv, dot_uv, dot_uv, dot_uv]
@@ -1524,7 +1516,7 @@ path=\"{art}\"
             },
         );
         let q_uv = GlyphMetrics::glyph(&fallback_font, '?').unwrap().uv;
-        let fallback_dots = layout(&fallback_font, "AAAA", [0.0, 0.0], Align::Left, Some(40.0));
+        let fallback_dots = layout(&fallback_font, "AAAA", [0.0, 0.0], Align::Left, Some(40.0), INK);
         assert_eq!(
             fallback_dots.iter().map(|g| g.uv).collect::<Vec<_>>(),
             vec![a_uv, a_uv, q_uv, q_uv, q_uv]
@@ -1534,9 +1526,9 @@ path=\"{art}\"
         dash_font.glyphs.glyphs.insert('-' as u32, Glyph { x: 52, y: 0, width: 5, height: 2, xoffset: 0, yoffset: 6, xadvance: 6, page: 0, kernings: BTreeMap::new() });
         let hyphen_uv = GlyphMetrics::glyph(&dash_font, '-').unwrap().uv;
         assert_eq!(measure(&dash_font, "A\u{2014}B"), measure(&dash_font, "A-B"), "a font without an em dash draws its own hyphen in its place");
-        assert_eq!(layout(&dash_font, "\u{2014}", [0.0, 0.0], Align::Left, None).iter().map(|g| g.uv).collect::<Vec<_>>(), vec![hyphen_uv]);
-        assert_eq!(layout(&dash_font, "\u{2014}", [0.0, 0.0], Align::Left, Some(40.0)).iter().map(|g| g.uv).collect::<Vec<_>>(), vec![hyphen_uv]);
-        let unbounded_missing = layout(&fallback_font, "AZB", [0.0, 0.0], Align::Left, None);
+        assert_eq!(layout(&dash_font, "\u{2014}", [0.0, 0.0], Align::Left, None, INK).iter().map(|g| g.uv).collect::<Vec<_>>(), vec![hyphen_uv]);
+        assert_eq!(layout(&dash_font, "\u{2014}", [0.0, 0.0], Align::Left, Some(40.0), INK).iter().map(|g| g.uv).collect::<Vec<_>>(), vec![hyphen_uv]);
+        let unbounded_missing = layout(&fallback_font, "AZB", [0.0, 0.0], Align::Left, None, INK);
         assert_eq!(
             unbounded_missing.iter().map(|g| g.uv).collect::<Vec<_>>(),
             vec![a_uv, b_uv]
@@ -1571,18 +1563,19 @@ path=\"{art}\"
                 .collect();
         let authored = loc.get("K").unwrap();
         assert_eq!(measure(&font, authored), 50.0);
-        let glyphs = layout(&font, authored, [0.0, 0.0], Align::Left, None);
+        let own = [0.5, 0.5, 0.5, 0.5];
+        let glyphs = layout(&font, authored, [0.0, 0.0], Align::Left, None, own);
         assert_eq!(glyphs.len(), 5);
         let expected_yellow = super::super::native_text::packed(yellow);
         let expected_green = super::super::native_text::packed(green);
         assert_eq!(
             glyphs.iter().map(|g| g.color).collect::<Vec<_>>(),
             vec![
-                None,
-                Some(expected_yellow),
-                Some(expected_green),
-                Some(expected_yellow),
-                None,
+                super::super::native_text::packed(own),
+                expected_yellow,
+                expected_green,
+                expected_yellow,
+                super::super::native_text::packed(own),
             ]
         );
 
@@ -1606,7 +1599,6 @@ path=\"{art}\"
                 self.0.line_height() as i32
             }
         }
-        let own = [0.5, 0.5, 0.5, 0.5];
         let native_glyphs = NativeGlyphs(&font);
         let chars: Vec<char> = authored.chars().collect();
         let laid = super::super::native_text::lay_out(
@@ -1654,12 +1646,12 @@ path=\"{art}\"
         let packed_own = super::super::native_text::packed(own);
         let map_colors: Vec<[f32; 4]> = glyphs
             .iter()
-            .map(|g| g.color.unwrap_or(packed_own))
+            .map(|g| g.color)
             .collect();
         assert_eq!(map_colors, screen_colors);
 
         let mut batch = super::super::sprites::Batch::default();
-        batch.text(&glyphs, packed_own);
+        batch.text(&glyphs);
         let batch_colors: Vec<[f32; 4]> = batch.quads.iter().map(|q| q.color).collect();
         assert_eq!(batch_colors, screen_colors);
         assert_eq!(
