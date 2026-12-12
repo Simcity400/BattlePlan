@@ -1,7 +1,7 @@
 
 use crate::{
     layers::{List, Num, Number, Text},
-    playhead_host::mirror::{Cell, Mirror, Mirrors, not_recorded, reason_words},
+    playhead_host::mirror::{Cell, Mirror, MirrorTexts, Mirrors, not_recorded, reason_words},
 };
 use playhead::changes::Changes;
 use replay_columnar::{manifest::Status, store::Value};
@@ -76,7 +76,7 @@ pub struct Standing {
     reason: Option<(u32, Box<str>)>,
     capture: Option<CaptureMode>,
     format: u16,
-    strings: Option<HashMap<u32, Box<[u8]>>>,
+    strings: Option<MirrorTexts>,
 }
 
 impl Standing {
@@ -90,7 +90,7 @@ impl Standing {
             reason: reason.map(|(id, text)| (id, text.into())),
             capture: mirror.capture(),
             format: mirror.format(),
-            strings: mirror.strings().map(|strings| strings.map(|(id, text)| (id, Box::from(text))).collect()),
+            strings: mirror.strings(),
         }
     }
 
@@ -98,14 +98,14 @@ impl Standing {
         self.gap = false;
         if let Some(strings) = &mut self.strings {
             for (id, text) in changes.texts().iter() {
-                strings.insert(id, text.into());
+                strings.insert(id, text);
             }
         }
         if let Some(status) = changes.status() {
             self.status = Some(status);
             match status.0 {
                 Status::Unavailable { reason } if self.reason.as_ref().is_none_or(|(id, _)| *id != reason) => {
-                    let held = self.strings.as_ref().and_then(|strings| strings.get(&reason)).map(|text| &text[..]);
+                    let held = self.string(reason);
                     self.reason = Some((reason, reason_words(reason, changes, held)));
                 }
                 Status::Unavailable { .. } => {}
@@ -134,11 +134,11 @@ impl Standing {
     }
 
     fn string(&self, id: u32) -> Option<&[u8]> {
-        self.strings.as_ref()?.get(&id).map(|text| &text[..])
+        self.strings.as_ref()?.get(id)
     }
 
     fn bytes(&self) -> usize {
-        self.strings.as_ref().map_or(0, |strings| strings.values().map(|text| text.len() + 40).sum())
+        self.strings.as_ref().map_or(0, MirrorTexts::bytes)
     }
 }
 

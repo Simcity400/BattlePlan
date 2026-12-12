@@ -2713,7 +2713,7 @@ impl Document {
                         height: heightmap.height,
                         values: &heightmap.indices,
                     };
-                    let (mesh, river_defines, trace, build, warning) = load_rivers(
+                    let (mesh, river_defines, mut trace, build, warning) = load_rivers(
                         layers,
                         &art_defines,
                         &defines,
@@ -2724,6 +2724,7 @@ impl Document {
                         },
                         &heights,
                     )?;
+                    trace.rivers = Vec::new();
                     let buffers = match river_defines {
                         Some(river_defines) => {
                             let reload_layers = layers.clone();
@@ -5961,13 +5962,11 @@ fn load_rivers(
         rivers::RiverDefines::load,
     ) {
         Ok(river_defines) => {
-            let (river_mesh, mut river_trace) = rivers::build(image, heights, river_defines)?;
-            river_trace.rivers = Vec::new();
+            let (river_mesh, river_trace) = rivers::build(image, heights, river_defines)?;
             Ok((river_mesh, Some(river_defines), river_trace, started.elapsed(), None))
         }
         Err(error) => {
-            let mut river_trace = rivers::trace(image)?;
-            river_trace.rivers = Vec::new();
+            let river_trace = rivers::trace(image)?;
             Ok((
                 RiverMesh::default(),
                 None,

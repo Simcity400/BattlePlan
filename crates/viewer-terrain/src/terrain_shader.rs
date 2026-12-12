@@ -2259,7 +2259,7 @@ mod tests {
         assert!(kept_view(&before, 0, &near, &patches, &None, &refilled, &None).is_none(), "another rim in the slot");
         assert!(kept_view(&before, 1, &far, &patches, &None, &refilled, &None).is_some(), "a view without rims ignores them");
         assert!(kept_view(&before, 2, &far, &patches, &None, &slots, &None).is_none(), "a view the cut before had not");
-        let mut shifted = patches.clone();
+        let mut shifted = patches;
         shifted.get_mut(&near[1].patch).unwrap().index = 2;
         assert!(kept_view(&before, 0, &near, &shifted, &None, &slots, &None).is_none(), "a patch moved to another slot");
         assert!(kept_view(&before, 1, &far, &shifted, &None, &slots, &None).is_some(), "unchanged patch slot keeps its list");

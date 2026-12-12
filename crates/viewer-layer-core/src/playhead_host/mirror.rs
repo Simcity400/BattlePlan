@@ -16,7 +16,7 @@ use std::{collections::HashMap, io, sync::{Arc, OnceLock}};
 mod at_hour;
 
 pub use at_hour::{Marks, Names, Touched, Visited};
-use at_hour::MirrorTexts;
+pub(crate) use at_hour::MirrorTexts;
 
 const ABSENT: u16 = u16::MAX;
 pub const UNREAD_REASON: &str = "its recorded reason was not read";
@@ -1006,8 +1006,8 @@ impl Mirror {
         (self.status, self.gap, self.reason.as_ref().map(|(id, text)| (*id, &**text)))
     }
 
-    pub fn strings(&self) -> Option<impl Iterator<Item = (u32, &[u8])> + '_> {
-        self.text.then(|| self.texts.iter())
+    pub(crate) fn strings(&self) -> Option<MirrorTexts> {
+        self.text.then(|| self.texts.clone())
     }
 }
 

@@ -738,11 +738,11 @@ pub fn warm_plan(device: &wgpu::Device, plan: &ClassPlan) -> io::Result<Vec<Arc<
 }
 
 fn planned_buffer(device: &wgpu::Device, indices: &Arc<[u16]>) -> io::Result<Arc<wgpu::Buffer>> {
-    let key = Arc::as_ptr(indices) as *const () as usize;
+    let key = Arc::as_ptr(indices).cast::<()>() as usize;
     let lookup = |planned: &PlannedBuffers| {
         planned.lists.get(&key).and_then(|entries| {
             entries.iter().find_map(|entry| {
-                (entry.device == *device && std::ptr::eq(entry.list.as_ptr() as *const (), Arc::as_ptr(indices) as *const ()))
+                (entry.device == *device && std::ptr::eq(entry.list.as_ptr().cast::<()>(), Arc::as_ptr(indices).cast::<()>()))
                     .then(|| entry.buffer.upgrade())
                     .flatten()
             })

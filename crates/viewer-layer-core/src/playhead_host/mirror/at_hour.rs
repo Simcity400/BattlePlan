@@ -96,16 +96,6 @@ impl TextPage {
         self.base + self.ends.len() as u32
     }
 
-    fn iter(&self) -> impl Iterator<Item = (u32, &[u8])> + '_ {
-        let mut start = 0usize;
-        self.ends.iter().enumerate().map(move |(index, &end)| {
-            let end = end as usize;
-            let slice = &self.bytes[start..end];
-            start = end;
-            (self.base + index as u32, slice)
-        })
-    }
-
     fn bytes(&self) -> usize {
         self.bytes.len() + self.ends.len() * 4
     }
@@ -170,17 +160,6 @@ impl MirrorTexts {
         self.pages.clear();
         self.extra.clear();
         self.extra_bytes = 0;
-    }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (u32, &[u8])> + '_ {
-        let extra = &self.extra;
-        let from_pages = self
-            .pages
-            .iter()
-            .flat_map(|page| page.iter())
-            .filter(move |&(id, _)| extra.is_empty() || !extra.contains_key(&id));
-        let from_extra = self.extra.iter().map(|(&id, text)| (id, &text[..]));
-        from_pages.chain(from_extra)
     }
 
     pub(crate) fn bytes(&self) -> usize {

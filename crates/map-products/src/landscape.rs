@@ -822,7 +822,7 @@ mod identity_tests {
     use super::*;
     #[test]
     fn changed_fog_reuses_only_the_same_building_bank_continuation() {
-        let city = Arc::new(vec![true]);
+        let city = Arc::new(viewer_gpu::province_map::BitMask::from_bools(&[true]));
         let old = BuildingKey {
             assets: 1,
             perspective: 7,
@@ -837,7 +837,7 @@ mod identity_tests {
         next.fog_bytes = Some(Operand::new(&fog));
         assert!(old != next);
         assert!(old.same_base(&next));
-        let replacement = Arc::new(vec![true]);
+        let replacement = Arc::new(viewer_gpu::province_map::BitMask::from_bools(&[true]));
         next.city = Operand::new(&replacement);
         assert!(!old.same_base(&next));
         next.city = old.city.clone();
