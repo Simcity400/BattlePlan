@@ -4776,7 +4776,19 @@ fn console_parent_stand_in() {
     app_shell::install();
     use std::io::Write;
     use std::os::windows::io::IntoRawHandle;
-    use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Console::{GetConsoleProcessList, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+    use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
+    const REDIRECTED: &str = "battleplan-console-redirected";
+    if std::env::args().any(|arg| arg == REDIRECTED) {
+        app_shell::console::attach();
+        let mut process = 0;
+        // SAFETY: the single process slot is writable, and the return value counts everyone attached.
+        assert!(unsafe { GetConsoleProcessList(&raw mut process, 1) } >= 2, "the redirected command still shares its parent's console for Ctrl+C");
+        println!("redirected output");
+        eprintln!("redirected error");
+        return;
+    }
     if !std::env::args().any(|arg| arg == CONSOLE_PARENT) {
         return;
     }
@@ -4794,6 +4806,14 @@ fn console_parent_stand_in() {
             std::io::stdout().flush().unwrap();
         }
     }
+    let child = Command::new(std::env::current_exe().unwrap())
+        .creation_flags(DETACHED_PROCESS)
+        .args(["--exact", "acceptance::console_parent_stand_in", "--nocapture", "--", REDIRECTED])
+        .output().unwrap();
+    assert!(child.status.success(), "{}", spoken(&child.stderr));
+    assert!(spoken(&child.stdout).contains("redirected output"));
+    assert!(spoken(&child.stderr).contains("redirected error"));
+    println!("<<redirected command attached>>");
 }
 
 #[cfg(windows)]
@@ -4877,6 +4897,7 @@ fn plain(screen: &str) -> String {
 fn help_a_bad_argument_and_data_reach_the_console_they_were_started_from() {
     app_shell::install();
     let screen = plain(&in_a_pseudo_console(&["--exact", "acceptance::console_parent_stand_in", "--nocapture", "--test-threads=1", "--", CONSOLE_PARENT]));
+    assert!(screen.contains("<<redirectedcommandattached>>"), "{screen}");
     let compact = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
     for inherited in [true, false] {
         let case = |args: &[&str]| -> (String, String) {

@@ -27,7 +27,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use windows_sys::Win32::System::{
-    Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler},
+    Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, GetConsoleCP, SetConsoleCtrlHandler},
     Performance::QueryPerformanceFrequency,
 };
 
@@ -1785,10 +1785,21 @@ fn orphan_unloaded(process: &Process, orphan: &Orphan) -> Result<CollectorPresen
     Ok(CollectorPresence::wait(Some(process), &dll))
 }
 
-fn record(options: Options) -> Result<(), String> {
+fn install_console_control() -> Result<bool, String> {
+    // SAFETY: the handler and its state live for this process's lifetime. Only this process's interrupt handling changes.
     unsafe {
-        SetConsoleCtrlHandler(Some(console_control), 1);
+        if GetConsoleCP() == 0 {
+            return Ok(false);
+        }
+        if SetConsoleCtrlHandler(Some(console_control), 1) == 0 || SetConsoleCtrlHandler(None, 0) == 0 {
+            return Err(format!("Could not enable Ctrl+C to stop recording: {}", std::io::Error::last_os_error()));
+        }
     }
+    Ok(true)
+}
+
+fn record(options: Options) -> Result<(), String> {
+    let console = install_console_control()?;
     let user = options
         .user
         .clone()
@@ -1801,7 +1812,11 @@ fn record(options: Options) -> Result<(), String> {
         )
     })?;
     println!("Paradox user folder: {}", user.display());
-    println!("Waiting for hoi4.exe. Recording is passive; Ctrl+C detaches and finalizes.");
+    if console {
+        println!("Waiting for hoi4.exe. Recording is passive; Ctrl+C detaches and finalizes.");
+    } else {
+        println!("Waiting for hoi4.exe. To stop an active recording, run battleplan-cli dev detach --out \"{}\".", options.output.display());
+    }
     let mut several_named = None;
     loop {
         if CONSOLE.quitting() {
@@ -8230,6 +8245,49 @@ mod tests {
         );
         let completed = json!({"partial":false,"issues":[],"detach_requested":false,"detached":false,"process_exited":true,"drain_complete":null});
         assert!(!completed_detach(&completed).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_recorder_can_receive_ctrl_c_when_started_with_interrupts_disabled() {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Console::{GenerateConsoleCtrlEvent, GetConsoleProcessList};
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS};
+        const PRIVATE: &str = "battleplan-private-console";
+        const DETACHED: &str = "battleplan-no-console";
+        if std::env::args().any(|arg| arg == DETACHED) {
+            assert!(!install_console_control().unwrap());
+            println!("{DETACHED}");
+            return;
+        }
+        if !std::env::args().any(|arg| arg == PRIVATE) {
+            let test = "recording::tests::the_recorder_can_receive_ctrl_c_when_started_with_interrupts_disabled";
+            for (probe, flags) in [(PRIVATE, CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP), (DETACHED, DETACHED_PROCESS)] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .creation_flags(flags)
+                    .args(["--exact", test, "--nocapture", "--", probe])
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                assert!(String::from_utf8_lossy(&output.stdout).contains(probe), "{probe} did not run");
+            }
+            return;
+        }
+        let mut process = 0;
+        // SAFETY: the buffer holds one process ID. Only this child may be attached to the private console.
+        assert_eq!(unsafe { GetConsoleProcessList(&raw mut process, 1) }, 1);
+        assert_eq!(process, std::process::id());
+        assert!(install_console_control().unwrap());
+        let capture = CONSOLE.next_capture().unwrap();
+        // SAFETY: the new process group has its own console and this child is its sole member.
+        assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) }, 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !capture.stopping() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(capture.seal(), Some(Stop::Save(None)));
+        assert!(CONSOLE.quitting());
+        println!("{PRIVATE}");
     }
 
     #[test]

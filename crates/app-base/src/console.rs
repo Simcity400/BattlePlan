@@ -64,9 +64,6 @@ mod windows {
     }
 
     fn attach_once() -> bool {
-        if STREAMS.into_iter().all(|stream| !missing(handle(stream))) && reaches(super::Stream::Out) && reaches(super::Stream::Err) {
-            return false;
-        }
         // SAFETY: attaching to the parent's console changes only this process's console, which a GUI-subsystem process does not have.
         if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } == 0 {
             return false;

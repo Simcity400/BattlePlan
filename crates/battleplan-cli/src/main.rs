@@ -15,7 +15,7 @@ mod platform {
     use std::process::Child;
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, GetConsoleCP, SetConsoleCtrlHandler};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -34,10 +34,15 @@ mod platform {
         }
     }
 
-    pub fn prepare_console() {
-        // SAFETY: ignoring console control signals lets the child process in the same console
-        // handle Ctrl+C / Ctrl+Break and exit cleanly while this shim waits for its status.
-        unsafe { SetConsoleCtrlHandler(None, 1) };
+    pub fn prepare_console() -> std::io::Result<()> {
+        unsafe extern "system" fn wait_for_child(kind: u32) -> i32 {
+            i32::from(matches!(kind, CTRL_C_EVENT | CTRL_BREAK_EVENT))
+        }
+        // SAFETY: the callback lives for the process lifetime and only handles interrupts in this shim.
+        if unsafe { GetConsoleCP() != 0 && SetConsoleCtrlHandler(Some(wait_for_child), 1) == 0 } {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     pub fn bind_lifetime(child: &Child) -> Option<ChildGuard> {
@@ -94,8 +99,7 @@ fn main() {
 
     #[cfg(windows)]
     {
-        platform::prepare_console();
-        let mut child = match command.spawn() {
+        let mut child = match platform::prepare_console().and_then(|()| command.spawn()) {
             Ok(child) => child,
             Err(error) => {
                 eprintln!("battleplan-cli: could not start {}: {error}", target.display());
