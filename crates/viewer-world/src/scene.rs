@@ -503,13 +503,12 @@ impl SceneTextures {
             wgpu::TextureFormat::R8Unorm,
             height_texels,
         )?);
-        let terrain_ids = Arc::new(data_texture(
+        let terrain_ids = Arc::new(viewer_gpu::textures::terrain_id_texture(
             device,
             queue,
-            "TerrainIDMap",
             [assets.heightmap.width, assets.heightmap.height],
-            wgpu::TextureFormat::Rgba8Unorm,
-            &sources.terrain_ids,
+            &sources.terrain_indices,
+            &sources.atlas_of_palette,
         )?);
         let hatch_heights = sources
             .padded_heights
@@ -751,7 +750,7 @@ impl TextureCache {
         let entry = uploads.entry_mut(device);
         entry.icons = Arc::downgrade(&rebound.icon_textures);
         entry.terrain = Arc::downgrade(&rebound);
-        uploads.reader.terrain_ids = None;
+        uploads.reader.terrain_indices = None;
         uploads.predecoded = None;
         Ok(rebound)
     }
@@ -811,7 +810,7 @@ impl TextureCache {
             uploads.icons_for(device, queue)
         })?;
         drop(sources);
-        uploads.reader.terrain_ids = None;
+        uploads.reader.terrain_indices = None;
         viewer_runtime::load_record::count("scene textures uploaded", 1, 0);
         let entry = uploads.entry_mut(device);
         entry.icons = Arc::downgrade(&made.icon_textures);
@@ -5996,7 +5995,7 @@ mod tests {
                 terrain: "map/terrain.bmp".into(),
                 heightmap_is_default: true,
                 atlas_of_palette: [0; 256],
-                terrain_ids: None,
+                terrain_indices: None,
                 quality: 0,
                 decode: content_reader_image::native::Decode::default(),
             },

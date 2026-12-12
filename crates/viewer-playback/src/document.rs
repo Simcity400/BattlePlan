@@ -2287,7 +2287,6 @@ impl Document {
                 })
             };
             let political_gpu = viewer_map_modes::political_gpu::Cache::default();
-            let (bitmaps_tx, bitmaps_rx) = std::sync::mpsc::sync_channel::<Arc<viewer_world::map_assets::AssetBitmaps>>(1);
             let h_bitmaps = {
                 let map_size = MapSize::of(&map);
                 let terrain_ref = &terrain;
@@ -2295,7 +2294,7 @@ impl Document {
                 let map_cache_ref = &map_cache;
                 dag.add(&[], move || {
                     let _stage = viewer_runtime::load_record::stage("assets.bitmaps");
-                    let bitmaps = map_cache_ref
+                    map_cache_ref
                         .asset_bitmaps(|| {
                             viewer_world::map_assets::load_asset_bitmaps(
                                 Some(product_loader),
@@ -2305,9 +2304,6 @@ impl Document {
                                 default_map_ref,
                             )
                         })
-                        .map(Arc::new)?;
-                    let _ = bitmaps_tx.send(Arc::clone(&bitmaps));
-                    Ok(bitmaps)
                 })
             };
             let prebuild_active = prebuild_gpu.is_some();
@@ -2340,7 +2336,8 @@ impl Document {
                 let defines_ref = &defines;
                 let art_defines_ref = &art_defines;
                 let default_map_ref = &default_map;
-                dag.add(&[], move || {
+                let h_bitmaps = h_bitmaps.clone();
+                dag.add(&[h_bitmaps.id()], move || {
                     let _stage = viewer_runtime::load_record::stage("wave1.assets");
                     let _startup = crate::perf_log::StartupSpan::new("document_assets");
                     let mut warnings = Vec::new();
@@ -2351,21 +2348,7 @@ impl Document {
                             art_defines_ref,
                             MapSize::of(map_ref),
                             default_map_ref,
-                            move || {
-                                let bitmaps = bitmaps_rx.recv().map_err(|_| {
-                                    io::Error::other("asset bitmaps failed before shader assembly")
-                                })?;
-                                Ok(viewer_world::map_assets::AssetBitmaps {
-                                    heightmap: Arc::clone(&bitmaps.heightmap),
-                                    rivers: Arc::clone(&bitmaps.rivers),
-                                    trees: Arc::clone(&bitmaps.trees),
-                                    perm_snow: Arc::clone(&bitmaps.perm_snow),
-                                    spawn_city: Arc::clone(&bitmaps.spawn_city),
-                                    atlas_of_palette: bitmaps.atlas_of_palette,
-                                    terrain_ids: Arc::clone(&bitmaps.terrain_ids),
-                                    warnings: bitmaps.warnings.clone(),
-                                })
-                            },
+                            move || h_bitmaps.read().cloned(),
                             &mut warnings,
                             texture_quality,
                             decode,
