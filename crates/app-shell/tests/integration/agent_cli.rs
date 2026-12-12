@@ -692,8 +692,10 @@ fn a_session_render_follows_the_header_only_for_its_own_history_and_unpinned_wid
     let before = render(&recording, 1, &[]);
     let pinned = render(&recording, 2, &[]);
     let header = format!("{}: {}", app_shell::header::HEADER, app_shell::header::CHOOSE_COUNTRY);
+    let country = "Zedland (ZZA)";
     ok(&root, &["app", "click", &header, "--session", "default"]);
-    ok(&root, &["app", "click", "Zedland (ZZA)", "--session", "default"]);
+    ok(&root, &["app", "wait", "--shown", country, "--session", "default"]);
+    ok(&root, &["app", "click", country, "--session", "default"]);
     assert_ne!(render(&recording, 1, &[]), before, "the following card now shows Zedland");
     assert_eq!(render(&recording, 2, &[]), pinned, "the pinned card keeps Bexmark");
     assert_eq!(render(&recording, 1, &["--branch", "0"]), before, "a different branch keeps its player");
