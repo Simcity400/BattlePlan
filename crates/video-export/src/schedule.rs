@@ -3,6 +3,7 @@ pub mod frame_plan;
 use crate::AUDIO_SAMPLE_RATE;
 use serde::{Deserialize, Serialize};
 use std::io;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,6 +92,8 @@ pub struct ScheduleSummary {
     pub total_frames: u64,
     pub output_seconds: f64,
     pub cadence: CadenceInfo,
+    #[serde(skip)]
+    stretches: Arc<[Span]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,7 +109,6 @@ pub struct FrameSchedule {
     pub skip_gaps: bool,
     pub cut_frames: u32,
     pub summary: ScheduleSummary,
-    stretches: Vec<Span>,
     gaps: Vec<Gap>,
     single_fraction: Option<f64>,
 }
@@ -120,17 +122,17 @@ impl FrameSchedule {
         if let Some(frac) = self.single_fraction {
             return Some((self.summary.from_hour, frac));
         }
-        if self.stretches.is_empty() {
+        if self.summary.stretches.is_empty() {
             return None;
         }
         if self.skip_gaps {
-            return Some((self.stretches[0].first, 0.0));
+            return Some((self.summary.stretches[0].first, 0.0));
         }
         let step_hours = self.hours_per_second / f64::from(self.fps.max(1));
         let from = self.summary.from_hour;
         let to = self.summary.to_hour;
         let total_steps = steps_in_span(from, to, step_hours).ok()?;
-        for stretch in &self.stretches {
+        for stretch in self.summary.stretches.iter() {
             let start_delta = (f64::from(stretch.first) - f64::from(from)).max(0.0);
             let mut k = if start_delta == 0.0 {
                 0u64
@@ -156,7 +158,7 @@ impl FrameSchedule {
         } else {
             from
         };
-        if last_step_hour < to && stretch_at(&self.stretches, to).is_some() {
+        if last_step_hour < to && stretch_at(&self.summary.stretches, to).is_some() {
             return Some((to, 0.0));
         }
         None
@@ -183,6 +185,7 @@ impl FrameSchedule {
             total_frames: 1,
             output_seconds: 1.0 / f64::from(safe_fps),
             cadence: cadence_info(safe_hps, safe_fps),
+            stretches: Arc::from([Span { first: hour, last: hour }]),
         };
         Self {
             fps: safe_fps,
@@ -190,7 +193,6 @@ impl FrameSchedule {
             skip_gaps: false,
             cut_frames: 0,
             summary,
-            stretches: vec![Span { first: hour, last: hour }],
 
             gaps: Vec::new(),
             single_fraction: Some(clamped_frac),
@@ -198,7 +200,7 @@ impl FrameSchedule {
     }
 
     pub fn first_recorded_covered(&self, covered: &[Span]) -> Option<(i32, f64)> {
-        if self.stretches.is_empty() || covered.is_empty() {
+        if self.summary.stretches.is_empty() || covered.is_empty() {
             return None;
         }
         if let Some(frac) = self.single_fraction {
@@ -210,7 +212,7 @@ impl FrameSchedule {
         }
         let step_hours = self.hours_per_second / f64::from(self.fps.max(1));
         if self.skip_gaps {
-            for stretch in &self.stretches {
+            for stretch in self.summary.stretches.iter() {
                 let total_steps = steps_in_span(stretch.first, stretch.last, step_hours).ok()?;
                 for cov in covered {
                     let lo = stretch.first.max(cov.first);
@@ -255,7 +257,7 @@ impl FrameSchedule {
         let from = self.summary.from_hour;
         let to = self.summary.to_hour;
         let total_steps = steps_in_span(from, to, step_hours).ok()?;
-        for stretch in &self.stretches {
+        for stretch in self.summary.stretches.iter() {
             for cov in covered {
                 let lo = stretch.first.max(cov.first);
                 let hi = stretch.last.min(cov.last);
@@ -314,9 +316,9 @@ impl FrameSchedule {
         };
         if self.skip_gaps {
             let mut base_index: u64 = 0;
-            for (idx, stretch) in self.stretches.iter().enumerate() {
+            for (idx, stretch) in self.summary.stretches.iter().enumerate() {
                 if idx > 0 {
-                    let prev = &self.stretches[idx - 1];
+                    let prev = &self.summary.stretches[idx - 1];
                     let gap_first = i64::from(prev.last) + 1;
                     let gap_last = i64::from(stretch.first) - 1;
                     if gap_first <= gap_last && target > prev.last && target < stretch.first {
@@ -354,7 +356,7 @@ impl FrameSchedule {
                     }
                 }
                 let span_total = span_frame_count(stretch.first, stretch.last, step_hours).unwrap_or(1);
-                if target <= stretch.last || idx + 1 == self.stretches.len() {
+                if target <= stretch.last || idx + 1 == self.summary.stretches.len() {
                     let eff_target = target.clamp(stretch.first, stretch.last);
                     let (local, whole, fraction) =
                         select_span_sample(stretch.first, stretch.last, eff_target, step_hours);
@@ -370,7 +372,7 @@ impl FrameSchedule {
                             local,
                             whole,
                             step_hours,
-                            &self.stretches,
+                            &self.summary.stretches,
                             self.fps,
                             self.hours_per_second,
                             include_rank_markers,
@@ -413,11 +415,11 @@ impl FrameSchedule {
         } else {
             None
         };
-        if stretch_at(&self.stretches, whole).is_some() {
+        if stretch_at(&self.summary.stretches, whole).is_some() {
             let cut_banner = prev_whole
                 .and_then(|prev| traversed_gap_notice(&self.gaps, prev, whole, &[]));
             let reset_continuity = prev_whole
-                .is_none_or(|prev| has_discontinuity(&self.stretches, prev, whole));
+                .is_none_or(|prev| has_discontinuity(&self.summary.stretches, prev, whole));
             let seed_frames = if reset_continuity {
                 Vec::new()
             } else {
@@ -428,7 +430,7 @@ impl FrameSchedule {
                     local,
                     whole,
                     step_hours,
-                    &self.stretches,
+                    &self.summary.stretches,
                     self.fps,
                     self.hours_per_second,
                     include_rank_markers,
@@ -478,7 +480,7 @@ impl FrameSchedule {
         let mut next = self.clone();
         next.summary.from_hour = next.summary.from_hour.saturating_add(axis_offset);
         next.summary.to_hour = next.summary.to_hour.saturating_add(axis_offset);
-        for stretch in &mut next.stretches {
+        for stretch in Arc::make_mut(&mut next.summary.stretches) {
             stretch.first = stretch.first.saturating_add(axis_offset);
             stretch.last = stretch.last.saturating_add(axis_offset);
         }
@@ -527,9 +529,9 @@ impl FrameSchedule {
         };
         if self.skip_gaps {
             let mut base_index = 0u64;
-            for (idx, stretch) in self.stretches.iter().enumerate() {
+            for (idx, stretch) in self.summary.stretches.iter().enumerate() {
                 if idx > 0 {
-                    let prev = &self.stretches[idx - 1];
+                    let prev = &self.summary.stretches[idx - 1];
                     let gap_first = i64::from(prev.last) + 1;
                     let gap_last = i64::from(stretch.first) - 1;
                     if gap_first <= gap_last
@@ -544,7 +546,7 @@ impl FrameSchedule {
                 }
                 let span_total =
                     span_frame_count(stretch.first, stretch.last, step_hours).unwrap_or(1);
-                if target_pos <= f64::from(stretch.last) || idx + 1 == self.stretches.len() {
+                if target_pos <= f64::from(stretch.last) || idx + 1 == self.summary.stretches.len() {
                     return base_index.saturating_add(select_pos(stretch.first, stretch.last));
                 }
                 base_index = base_index.saturating_add(span_total);
@@ -631,10 +633,10 @@ fn initial_phase(schedule: &FrameSchedule, step_hours: f64) -> CursorPhase {
             hour: schedule.summary.from_hour,
             fraction,
         }
-    } else if schedule.stretches.is_empty() {
+    } else if schedule.summary.stretches.is_empty() {
         CursorPhase::Done
     } else if schedule.skip_gaps {
-        let first = &schedule.stretches[0];
+        let first = &schedule.summary.stretches[0];
         let stretch_count = steps_in_span(first.first, first.last, step_hours).unwrap_or(1);
         CursorPhase::Skip {
             stretch_idx: 0,
@@ -685,11 +687,11 @@ fn emit_linear_sample(
 ) -> FrameKind {
     let prior_sample = *prev_sampled_hour;
     *prev_sampled_hour = Some(whole);
-    if stretch_at(&schedule.stretches, whole).is_some() {
+    if stretch_at(&schedule.summary.stretches, whole).is_some() {
         let cut_banner = prior_sample
             .and_then(|prev| traversed_gap_notice(&schedule.gaps, prev, whole, disclosed_gaps));
         let traversed_join = prev_recorded_hour
-            .is_none_or(|prev| has_discontinuity(&schedule.stretches, prev, whole));
+            .is_none_or(|prev| has_discontinuity(&schedule.summary.stretches, prev, whole));
         *prev_recorded_hour = Some(whole);
         disclosed_gaps.clear();
         FrameKind::Recorded {
@@ -765,7 +767,7 @@ fn advance_cursor(
                     }
                     return Some(make_frame(frame_index, schedule.fps, FrameKind::SkipCutCard(notice)));
                 }
-                let Some(stretch) = schedule.stretches.get(*stretch_idx) else {
+                let Some(stretch) = schedule.summary.stretches.get(*stretch_idx) else {
                     *phase = CursorPhase::Done;
                     return None;
                 };
@@ -804,7 +806,7 @@ fn advance_cursor(
                 }
                 let prev_last = stretch.last;
                 *stretch_idx += 1;
-                let Some(next_stretch) = schedule.stretches.get(*stretch_idx) else {
+                let Some(next_stretch) = schedule.summary.stretches.get(*stretch_idx) else {
                     *phase = CursorPhase::Done;
                     return None;
                 };
@@ -908,6 +910,53 @@ impl Iterator for FrameCursor<'_> {
             &mut self.frame_index,
             &mut self.phase,
         )
+    }
+}
+
+impl ScheduleSummary {
+    pub fn speed_for_frames(&self, frames: u64, fps: u32, skip_gaps: bool, cut_card_seconds: f64) -> Option<f64> {
+        let full = [Span { first: self.from_hour, last: self.to_hour }];
+        let (spans, cards) = if skip_gaps {
+            let cut = cut_card_frames(cut_card_seconds, fps).ok()?;
+            (&*self.stretches, u64::from(cut).checked_mul(self.gap_count as u64)?)
+        } else {
+            (full.as_slice(), 0)
+        };
+        let playing = frames.checked_sub(cards)?;
+        let intervals = playing.checked_sub(spans.len() as u64)?;
+        let hours = spans.iter().map(|span| f64::from(span.last) - f64::from(span.first));
+        let moving = hours.clone().filter(|&length| length > 0.0).count();
+        if moving == 0 || intervals < moving as u64 || fps == 0 {
+            return None;
+        }
+        let fps = f64::from(fps);
+        let mut slow = hours.clone().sum::<f64>() * fps / intervals as f64;
+        let mut fast = hours.fold(0.0, f64::max) * fps;
+        let count = |speed: f64| {
+            spans.iter().try_fold(0u64, |total, span| {
+                total.checked_add(span_frame_count(span.first, span.last, speed / fps).ok()?)
+            })
+        };
+        let mut slower_frames = count(slow)?;
+        if slower_frames <= playing {
+            return Some(slow);
+        }
+        let mut faster_frames = count(fast)?;
+        while faster_frames < playing {
+            let speed = slow.midpoint(fast);
+            if speed == slow || speed == fast {
+                break;
+            }
+            let scheduled = count(speed)?;
+            if scheduled > playing {
+                slow = speed;
+                slower_frames = scheduled;
+            } else {
+                fast = speed;
+                faster_frames = scheduled;
+            }
+        }
+        Some(if slower_frames.abs_diff(playing) < faster_frames.abs_diff(playing) { slow } else { fast })
     }
 }
 
@@ -1054,6 +1103,17 @@ pub fn cover(lines: &[Vec<Piece>], from_hour: i32, to_hour: i32) -> (Vec<Span>, 
     (spans, gaps)
 }
 
+fn cut_card_frames(seconds: f64, fps: u32) -> io::Result<u32> {
+    if seconds == 0.0 {
+        return Ok(0);
+    }
+    let frames = (seconds * f64::from(fps)).round().max(1.0);
+    if !frames.is_finite() || frames > f64::from(u32::MAX) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Export cut card frame count overflowed"));
+    }
+    Ok(frames as u32)
+}
+
 pub fn build_schedule(
     spans: &[Span],
     gaps: &[Gap],
@@ -1111,18 +1171,7 @@ pub fn build_schedule(
 
     let fps_f = f64::from(request.fps);
     let step_hours = request.hours_per_second / fps_f;
-    let cut_frames = if request.cut_card_seconds > 0.0 {
-        let raw = (request.cut_card_seconds * fps_f).round().max(1.0);
-        if !raw.is_finite() || raw > f64::from(u32::MAX) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Export cut card frame count overflowed",
-            ));
-        }
-        raw as u32
-    } else {
-        0
-    };
+    let cut_frames = cut_card_frames(request.cut_card_seconds, request.fps)?;
 
     let mut gap_count = 0usize;
     let total_frames: u64 = if request.skip_gaps {
@@ -1165,6 +1214,7 @@ pub fn build_schedule(
         total_frames,
         output_seconds: total_frames as f64 / fps_f,
         cadence: cadence_info(request.hours_per_second, request.fps),
+        stretches: clipped_stretches.into(),
     };
     Ok(FrameSchedule {
         fps: request.fps,
@@ -1172,7 +1222,6 @@ pub fn build_schedule(
         skip_gaps: request.skip_gaps,
         cut_frames,
         summary,
-        stretches: clipped_stretches,
         gaps: clipped_gaps,
         single_fraction: None,
     })

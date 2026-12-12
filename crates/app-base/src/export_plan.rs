@@ -56,19 +56,20 @@ pub fn clock(seconds: f64) -> String {
 }
 
 pub fn speed_for(seconds: f64, config: &ExportConfig, summary: &ScheduleSummary) -> Option<f64> {
-    let gaps = summary.gap_count as f64;
-    let (hours, cards) = if !config.skip_gaps {
-        (f64::from(config.to - config.from), 0.0)
-    } else if matches!(config.output, Output::Loop(_)) && config.seam == app_state::export::Seam::PingPong {
-        let fps = f64::from(config.loop_fps);
-        let cut_frames = (config.cut_card_seconds * fps).round();
-        let intervals = summary.recorded_hours as f64 - (gaps + 1.0);
-        (intervals, 2.0 * gaps * (cut_frames + 1.0) / fps)
+    let looped = matches!(config.output, Output::Loop(_));
+    let fps = if looped { config.loop_fps } else { config.fps.per_second() };
+    let ping_pong = looped && config.seam == app_state::export::Seam::PingPong;
+    let frames = seconds * f64::from(fps);
+    if !frames.is_finite() || frames <= 0.0 || frames >= u64::MAX as f64 {
+        return None;
+    }
+    let forward = if ping_pong {
+        (frames / 2.0).round() as u64 + 1
     } else {
-        (summary.recorded_hours as f64, gaps * config.cut_card_seconds)
+        frames.round() as u64
     };
-    let playing = seconds - cards;
-    (playing > 0.0 && hours > 0.0).then(|| hours / playing).filter(|speed| speed.is_finite())
+    let speed = summary.speed_for_frames(forward, fps, config.skip_gaps, config.cut_card_seconds)?;
+    Some(if ping_pong { speed / 2.0 } else { speed })
 }
 
 pub fn loop_frames(sources: u64, seam: app_state::export::Seam) -> u64 {
@@ -267,6 +268,44 @@ mod tests {
     }
 
     const NEED: Need = Need { h264: Some(0.06), webp: Some(0.4), gif: Some(6.0) };
+
+    #[test]
+    fn entered_length_counts_each_endpoint_and_the_rounded_cut_frames() {
+        use app_state::export::Seam;
+        use video_export::schedule::{Gap, GapKind, ScheduleRequest, Span, build_schedule};
+
+        let day = [Span { first: 0, last: 24 }];
+        let short = [Span { first: 0, last: 6 }];
+        let interrupted = [Span { first: 0, last: 5 }, Span { first: 9, last: 24 }];
+        let gap = [Gap { first: 6, last: 8, kind: GapKind::Recording }];
+        let joined = [Span { first: 0, last: 8 }, Span { first: 9, last: 24 }];
+        let check = |spans: &[Span], gaps: &[Gap], skip_gaps, output, seam, seconds: f64| {
+            let to = spans.last().unwrap().last;
+            let config = ExportConfig {
+                output, seam, skip_gaps, cut_card_seconds: 0.25, loop_fps: 15,
+                ..ExportConfig::new(Extent { first: 0, last: to })
+            };
+            let fps = if output == Output::Video { config.fps.per_second() } else { config.loop_fps };
+            let schedule = |speed| build_schedule(spans, gaps, &ScheduleRequest {
+                from_hour: 0, to_hour: to, fps, hours_per_second: speed,
+                skip_gaps, cut_card_seconds: config.cut_card_seconds,
+            }).unwrap();
+            let speed = speed_for(seconds, &config, &schedule(1.0).summary).unwrap();
+            let forward = schedule(if seam == Seam::PingPong { speed * 2.0 } else { speed });
+            let frames = loop_frames(forward.cursor().count() as u64, seam);
+            assert_eq!(frames, (seconds * f64::from(fps)).round() as u64, "{spans:?} {output:?} {seam:?} {skip_gaps}");
+        };
+        let straight = Seam::StartEqualsEnd;
+        check(&day, &[], true, Output::Video, straight, 30.0);
+        check(&short, &[], true, Output::Video, straight, 15.0);
+        check(&interrupted, &gap, false, Output::Video, straight, 30.0);
+        check(&interrupted, &gap, true, Output::Video, straight, 30.0);
+        check(&joined, &[], true, Output::Video, straight, 30.0);
+        let gif = Output::Loop(LoopFormat::Gif);
+        check(&day, &[], true, gif, straight, 6.0);
+        check(&interrupted, &gap, true, gif, straight, 6.0);
+        check(&interrupted, &gap, true, gif, Seam::PingPong, 6.0);
+    }
 
     #[test]
     fn the_estimate_reads_size_step_and_level_and_its_hover_the_rates() {
