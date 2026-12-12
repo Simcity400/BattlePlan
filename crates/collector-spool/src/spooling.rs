@@ -1285,6 +1285,7 @@ impl<B: SegmentBackend, S: Schedule> Campaign<B, S> {
                     );
                     continue;
                 }
+                let restarting = !self.spool.is_open();
                 if !cache_staggered {
                     if let Some(cached) = self.staggered_cache.get(&table) {
                         *input = cached.input()?;
@@ -1298,10 +1299,17 @@ impl<B: SegmentBackend, S: Schedule> Campaign<B, S> {
                                 "staggered cache empty on new branch; full refresh required",
                             )?,
                         });
+                    } else if let Some(rows) =
+                        self.encoder
+                            .keyframe_carry(table, source.branch, source.hour, restarting)
+                    {
+                        *input = TableInput::SharedComplete(match self.encoder.shared_baseline(table) {
+                            Some(shared) => Arc::clone(shared),
+                            None => Arc::new(rows.try_clone()?),
+                        });
                     }
                     continue;
                 }
-                let restarting = !self.spool.is_open();
                 let cached = self.staggered_cache.get(&table);
                 if self
                     .encoder
@@ -10569,7 +10577,7 @@ mod tests {
     }
 
     #[test]
-    fn skipped_non_spooled_daily_table_preserves_failure_reason_and_truncated_rows() {
+    fn recorder_oracle_skipped_daily_tables_keep_failures_partial_rows_and_projected_designs() {
         struct TempDir(PathBuf);
         impl Drop for TempDir {
             fn drop(&mut self) {
@@ -10739,6 +10747,47 @@ mod tests {
         campaign
             .write(hour9, 1009, Some(1), 0, &mut WorkSample::default())
             .unwrap();
+
+        let keyframe = replay_frame::KEYFRAME_INTERVAL as i32;
+        let last = keyframe + 2;
+        for hour in 10..=last {
+            let branch = campaign.observe(None, hour, Some(1)).unwrap();
+            let mut input: FrameInput = staggered_frame(branch, hour, true).into();
+            campaign.apply_staggered_inputs(&mut input);
+            assert_eq!(input.metrics.table_ns[TableId::VariantDefinitions.index()], 0);
+            campaign
+                .write(
+                    input,
+                    1000 + i64::from(hour),
+                    Some(1),
+                    0,
+                    &mut WorkSample::default(),
+                )
+                .unwrap();
+            campaign.retired.clear();
+            let projected = campaign
+                .encoder
+                .observed_baseline::<tables::VariantDefinitions>(branch, hour + 1);
+            assert!(
+                matches!(projected, Some([row]) if row.id == 1 && row.equipment_token == 3),
+                "hour {hour}: the next design change needs the updated definitions to project onto"
+            );
+        }
+        let hour = keyframe * 2;
+        campaign
+            .gap(branch, last + 1, hour - 1, "fixture queue gap".into())
+            .unwrap();
+        let branch = campaign.observe(None, hour, Some(1)).unwrap();
+        let mut input: FrameInput = staggered_frame(branch, hour, true).into();
+        campaign.apply_staggered_inputs(&mut input);
+        assert!(
+            matches!(
+                &input.tables[TableId::VariantDefinitions.index()],
+                TableInput::Sampled(TableView::Unavailable { reason })
+                    if reason.contains("full refresh required")
+            ),
+            "a design change during the gap would be missing from the previous definitions"
+        );
         campaign.columnar.finish();
     }
 
