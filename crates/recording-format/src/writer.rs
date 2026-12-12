@@ -1552,6 +1552,14 @@ impl FormRegistry<'_> {
     pub fn declared(&self) -> &[FormDecl] {
         self.0
     }
+
+    pub fn retain_versions(&mut self, keep: impl Fn(&FormDecl) -> bool) {
+        for decl in self.0.iter_mut() {
+            if decl.derived && !keep(decl) {
+                decl.version = 0;
+            }
+        }
+    }
 }
 
 pub struct FileWriter<S: Sink> {

@@ -143,11 +143,7 @@ pub fn stale_forms_with(file: &RecordingFile, force_stale: &BTreeSet<String>) ->
                 present.get(name.as_str()).is_none_or(|decl| decl.derived && decl.version == group.version)
             });
         if fresh {
-            for name in group.mandatory.iter().chain(&group.optional) {
-                if present.contains_key(name.as_str()) {
-                    stale.fresh_forms.insert(name.clone());
-                }
-            }
+            stale.fresh_forms.extend(group.mandatory.iter().chain(&group.optional).cloned());
         } else {
             stale.groups.insert(group.name.clone());
             stale.any_branch_carried |= group.branch_carried;

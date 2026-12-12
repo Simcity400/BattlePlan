@@ -124,6 +124,11 @@ impl<'p> Writing<'p> {
     }
 
     fn hour(&mut self, store: &replay_columnar::store::Store, run: u32, hour: Hour, recorded: bool) -> io::Result<()> {
+        let parent = self.stretches.last().map(|stretch| stretch.run);
+        self.hour_from(store, run, hour, recorded, parent)
+    }
+
+    fn hour_from(&mut self, store: &replay_columnar::store::Store, run: u32, hour: Hour, recorded: bool, parent: Option<RunId>) -> io::Result<()> {
         let continues = matches!(self.open, Some((_, last, at)) if at == run && last + 1 == hour);
         if (!recorded || !continues)
             && let Some((id, last, _)) = self.open.take()
@@ -137,7 +142,6 @@ impl<'p> Writing<'p> {
         if first {
             let id = RunId(self.stretches.len() as u32);
             let mut begun = start(hour);
-            let parent = self.stretches.last().map(|stretch| stretch.run);
             begun.join = parent.zip(self.carried).map(|(parent, carried)| Join { parent, hour, evidence: Evidence::Only, carried });
             let committed = begun.join.is_some().then(|| RecordingFile::open(Arc::new(self.writer.sink().clone()))).transpose().map_err(|why| io::Error::other(why.to_string()))?;
             self.writer.begin_run(id, begun.clone())?;
@@ -2526,6 +2530,54 @@ fn parallel_chunked_rebuild_matches_sequential_recorded_forms_across_loads_and_g
 }
 
 #[test]
+fn a_form_added_on_resume_stays_stale_until_every_run_holds_it() {
+    let run = RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(3) };
+    let plan = Plan { start: 0, begin: Begin::Held, content: None, runs: vec![run.clone(), run.clone(), run] };
+    let facts = Facts { groups: Arc::new(plan.groups()), ..Facts::default() };
+    let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let earlier = RecordedForms::keeping(facts.clone(), |decl, _| decl.name != "production.lines");
+    let mut writing = Writing::with_writer(&facts, &raw, None, (Some(true), earlier), packed_writer());
+    let mut current = Writing::with_writer(&facts, &raw, None, (Some(true), RecordedForms::new(facts.clone())), packed_writer());
+    plan.write_seen_covering(&covering(1234), &mut |store, run, hour, recorded| {
+        if writing.hours == 3 {
+            let (id, last, _) = writing.open.take().unwrap();
+            finish(&mut writing.writer, &mut writing.forms, id, last).unwrap();
+            writing = writing.fork_resumed(store).unwrap();
+        }
+        writing.hour(store, run, hour, recorded).unwrap();
+        current.hour(store, run, hour, recorded).unwrap();
+    });
+    let file = RecordingFile::open(Arc::new(writing.into_bytes())).unwrap();
+    let first = file.run_dir(RunId(0)).unwrap();
+    let second = file.run_dir(RunId(1)).unwrap();
+    let amended = format!("{SERVICE_RECORD}{}", recording::AMENDED);
+    assert!(table_of(&file, &first, &amended).is_none());
+    assert!(table_of(&file, &second, &amended).is_some());
+    let stale = crate::cache::stale_forms(&file);
+    assert_eq!(stale.groups, BTreeSet::from(["production.lines".to_owned()]));
+    let (bytes, report) = crate::rebuild::rebuild_to_memory(&file, &facts, &Default::default()).unwrap();
+    assert_eq!(report.rebuilt_groups, 1);
+    let rebuilt = RecordingFile::open(Arc::new(bytes)).unwrap();
+    assert!(crate::cache::stale_forms(&rebuilt).is_empty());
+    let current = RecordingFile::open(Arc::new(current.into_bytes())).unwrap();
+    for run in current.runs() {
+        let readings = |file: &RecordingFile| {
+            let dir = file.run_dir(run.run).unwrap();
+            let lexicon = file.lexicon(&dir).unwrap();
+            let losses = table_of(file, &dir, "land.losses-months").unwrap();
+            (run.first..=run.through)
+                .map(|hour| {
+                    let added = chain_at(file, &dir, &lexicon, "production.lines", false, hour);
+                    let retained = series_at(file, &dir, &lexicon, losses, hour);
+                    (added, retained)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(readings(&rebuilt), readings(&current), "rebuilt and retained readings in run {:?}", run.run);
+    }
+}
+
+#[test]
 fn partial_rebuild_rebuilds_only_stale_forms_and_preserves_fresh_forms() {
     let runs = vec![
         RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(8) },
@@ -2643,6 +2695,12 @@ fn rebuild_to_path_cancel_aborts_cleans_destination_and_keeps_source_intact() {
         })),
         ..crate::rebuild::RebuildOptions::default()
     };
+    let occupied = dir.join("existing.tmp");
+    std::fs::write(&occupied, b"existing output").unwrap();
+    let err = crate::rebuild::rebuild_to_path(&orig, &occupied, &facts, &opts).expect_err("existing output must be preserved");
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&occupied).unwrap(), b"existing output");
+
     let err = crate::rebuild::rebuild_to_path(&orig, &dst_path, &facts, &opts).expect_err("cancelled rebuild fails");
     assert!(crate::rebuild::is_cancelled(&err), "expected cancellation error, got: {err}");
     assert!(!dst_path.exists(), "cancelled rebuild must remove partial destination file");
@@ -2770,6 +2828,28 @@ fn the_folds_that_take_up_the_hour_of_a_load_are_those_whose_ledgers_start_empty
         "wars.scoreboard",
     ]);
     assert_eq!(taking, want, "every fold summing a ledger the collector starts empty at a load takes up the parent's reading of the hour of the load, and so does the army losses' month so far, which carries the month's unplayed hours across it; no other fold that reads its ledger again does");
+}
+
+#[test]
+fn rebuilding_sibling_loads_keeps_the_parent_hour_each_child_needs() {
+    let facts = taken_up_facts();
+    let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let mut writing = Writing::with_writer(&facts, &raw, None, (Some(true), RecordedForms::new(facts.clone())), packed_writer());
+    let follows = taken_up_across_a_load(40);
+    let behind = taken_up_across_a_load(39);
+    for (run, source, first) in [(0, &follows, 0), (1, &follows, 4), (2, &behind, 4)] {
+        let mut cursor = source.cursor(u32::from(run != 0), &[]);
+        for hour in first..=4 {
+            cursor.at(hour, hour == first);
+            writing.hour_from(cursor.store(), run, hour, true, (run != 0).then_some(RunId(0))).unwrap();
+        }
+    }
+    let force_stale = writing.forms.written().filter(|name| name.starts_with("politics.power-spending")).map(str::to_owned).collect();
+    let file = RecordingFile::open(Arc::new(writing.into_bytes())).unwrap();
+    let opts = crate::rebuild::RebuildOptions { force_stale, ..Default::default() };
+    let (bytes, report) = crate::rebuild::rebuild_to_memory(&file, &facts, &opts).unwrap();
+    assert!(report.rebuilt_groups > 0);
+    compare_form_tables(&file, &RecordingFile::open(Arc::new(bytes)).unwrap());
 }
 
 #[test]

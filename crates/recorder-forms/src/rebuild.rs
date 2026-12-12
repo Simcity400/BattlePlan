@@ -709,29 +709,24 @@ impl Sink for DeferredSyncSink {
 
 pub fn rebuild_to_path(src: &RecordingFile, dst_path: &Path, facts: &Facts, options: &RebuildOptions) -> io::Result<RebuildReport> {
     check_cancelled(options.cancel.as_deref())?;
-    let file = File::options().read(true).write(true).create(true).truncate(true).open(dst_path)?;
+    let file = File::options().read(true).write(true).create_new(true).open(dst_path)?;
+    let result = rebuild_file(src, file, facts, options);
+    if result.is_err() {
+        let _ = std::fs::remove_file(dst_path);
+    }
+    result
+}
+
+fn rebuild_file(src: &RecordingFile, file: File, facts: &Facts, options: &RebuildOptions) -> io::Result<RebuildReport> {
     let sink = DeferredSyncSink(FileSink::new(file)?);
     let mut writer = FileWriter::create(sink)?;
     if let Some(codec) = options.codec {
         writer = writer.with_codec(codec);
     }
-    let result = rebuild_into_writer(src, &mut writer, facts, options);
-    match result {
-        Ok(report) => {
-            if let Err(err) = check_cancelled(options.cancel.as_deref()) {
-                drop(writer);
-                let _ = std::fs::remove_file(dst_path);
-                return Err(err);
-            }
-            writer.into_sink().0.sync()?;
-            Ok(report)
-        }
-        Err(err) => {
-            drop(writer);
-            let _ = std::fs::remove_file(dst_path);
-            Err(err)
-        }
-    }
+    let report = rebuild_into_writer(src, &mut writer, facts, options)?;
+    check_cancelled(options.cancel.as_deref())?;
+    writer.into_sink().0.sync()?;
+    Ok(report)
 }
 
 pub fn rebuild_to_memory(src: &RecordingFile, facts: &Facts, options: &RebuildOptions) -> io::Result<(Vec<u8>, RebuildReport)> {
@@ -2233,7 +2228,6 @@ fn rebuild_bucket_run<'a>(
                 let read = plan.read;
                 let mut replay_first: Vec<usize> = Vec::new();
                 let mut replay_read: Vec<usize> = Vec::new();
-                let mut loaded_first_set: BTreeSet<usize> = BTreeSet::new();
                 let mut outcomes: HashMap<usize, Result<(), String>> = HashMap::new();
 
                 for &d in &carried_locs {
@@ -2251,7 +2245,7 @@ fn rebuild_bucket_run<'a>(
                                 if let Some(mut at_fold) = folds.pop() {
                                     at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
                                     dataset.fold = at_fold;
-                                    loaded_first_set.insert(d);
+                                    outcomes.insert(d, Ok(()));
                                 }
                             }
                             Some(FoldSnapshot::Kept(blob)) if parent.hour_stores.contains_key(&first) => {
@@ -2260,7 +2254,6 @@ fn rebuild_bucket_run<'a>(
                                     if at_fold.import_kept(&load_records).is_ok() {
                                         dataset.fold = at_fold;
                                         replay_first.push(d);
-                                        loaded_first_set.insert(d);
                                     }
                                 }
                             }
@@ -2270,7 +2263,7 @@ fn rebuild_bucket_run<'a>(
                                     if at_fold.import(&load_records).is_ok() {
                                         at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
                                         dataset.fold = at_fold;
-                                        loaded_first_set.insert(d);
+                                        outcomes.insert(d, Ok(()));
                                     }
                                 }
                             }
@@ -2297,6 +2290,7 @@ fn rebuild_bucket_run<'a>(
                         back::settle_replayed(&mut fold, &mut scratch);
                         fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
                         group[d].fold = fold;
+                        outcomes.insert(d, Ok(()));
                     }
                     drop(replay_store);
                 }
@@ -2308,13 +2302,6 @@ fn rebuild_bucket_run<'a>(
                     let dataset = &mut group[d];
                     let name = dataset.name.clone();
                     let cp = parent.checkpoints.get_mut(&read).and_then(|map| map.get_mut(&name)).expect("checked present");
-                    if loaded_first_set.contains(&d) {
-                        if let FoldSnapshot::Ready(folds) = &mut cp.fold {
-                            let _ = folds.pop();
-                        }
-                        outcomes.insert(d, Ok(()));
-                        continue;
-                    }
                     match &mut cp.fold {
                         FoldSnapshot::Ready(folds) => match folds.pop() {
                             Some(mut ready) => {

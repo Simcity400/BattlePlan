@@ -631,6 +631,12 @@ impl Forms for RecordedForms {
             }
         }
         self.engaged.begin_run(begin, tables);
+        if let Some(previous) = begin.committed.filter(|file| !file.runs().is_empty()) {
+            let stale = cache::stale_forms(previous);
+            if !stale.is_empty() {
+                tables.retain_versions(|decl| stale.keep_form(decl));
+            }
+        }
         Ok(())
     }
 

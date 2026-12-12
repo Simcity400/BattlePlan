@@ -115,6 +115,10 @@ impl<'a> FormTables<'a> {
         self.forms.form(decl)
     }
 
+    pub fn retain_versions(&mut self, keep: impl Fn(&FormDecl) -> bool) {
+        self.forms.retain_versions(keep);
+    }
+
     pub fn declare(&mut self, spec: TableSpec) -> u32 {
         assert!(is_form(spec.table), "{:?} is a recorded table; derived forms declare only form and carry tables", spec.table);
         self.run.declare(spec)
