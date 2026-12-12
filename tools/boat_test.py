@@ -176,6 +176,12 @@ class Pool(unittest.TestCase):
 
 
 class Room(unittest.TestCase):
+    def test_the_shared_compile_cache_is_budgeted_from_the_machines_disk(self):
+        gib = room.GIB
+        self.assertEqual(room.cache_budget_gib(79 * gib), 31)
+        self.assertEqual(room.cache_budget_gib(147 * gib), 58)
+        self.assertEqual(room.cache_budget_gib(12 * gib), 10)
+
     GIB = 2 ** 30
 
     def machine(self, root, sizes, base):
