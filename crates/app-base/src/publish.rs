@@ -44,6 +44,10 @@ impl Protection {
         let taken = self.asked.as_deref().filter(|asked| holding(&asked.roots, &asked.protection).is_none());
         self.folders.iter().chain(taken.into_iter().flat_map(|asked| &asked.protection.folders)).cloned().collect()
     }
+
+    pub fn can_refresh_in(&self, folder: &Path) -> bool {
+        std::fs::canonicalize(folder).is_ok_and(|resolved| !within(&resolved, &self.guarded()))
+    }
 }
 
 #[derive(Default)]

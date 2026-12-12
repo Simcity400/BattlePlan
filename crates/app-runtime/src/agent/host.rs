@@ -176,10 +176,27 @@ impl Frames for Headless {
 #[derive(Default)]
 struct Serving {
     stopping: bool,
+    relays: usize,
     active: Option<Arc<AtomicBool>>,
 }
 
 impl Serving {
+    fn stop_if_idle(&mut self) -> bool {
+        if self.stopping || self.relays != 0 || self.active.is_some() {
+            return false;
+        }
+        self.stopping = true;
+        true
+    }
+
+    fn admit(&mut self) -> bool {
+        if self.stopping {
+            return false;
+        }
+        self.relays += 1;
+        true
+    }
+
     fn cancel(&self) {
         if let Some(active) = &self.active {
             active.store(true, Ordering::Release);
@@ -202,17 +219,24 @@ fn serve(mut listener: Listener, asks: Sender<Option<Call>>, serving: Arc<Mutex<
             while let Ok(Some(frame)) = channel::read_frame(&mut stream) {
                 match frame["control"].as_str() {
                     Some("ping") => drop(channel::write_frame(&mut stream, &json!({ "pong": true }))),
-                    Some("stop") => {
-                        if frame["keep"].as_bool() == Some(true) {
-                            keep.store(true, Ordering::Release);
-                        }
-                        {
+                    Some("stop" | "stopIfIdle") => {
+                        let stopping = {
                             let mut serving = serving.lock().unwrap_or_else(PoisonError::into_inner);
-                            serving.stopping = true;
-                            serving.cancel();
+                            if frame["control"] == "stopIfIdle" {
+                                frame["pid"] == std::process::id() && serving.stop_if_idle()
+                            } else {
+                                if frame["keep"] == true {
+                                    keep.store(true, Ordering::Release);
+                                }
+                                serving.stopping = true;
+                                serving.cancel();
+                                true
+                            }
+                        };
+                        let _ = channel::write_frame(&mut stream, &json!({ "stopping": stopping }));
+                        if stopping {
+                            let _ = asks.send(None);
                         }
-                        let _ = asks.send(None);
-                        let _ = channel::write_frame(&mut stream, &json!({ "stopping": true }));
                         return;
                     }
                     Some("cancel") => {
@@ -221,7 +245,13 @@ fn serve(mut listener: Listener, asks: Sender<Option<Call>>, serving: Arc<Mutex<
                     }
                     _ => {
                         let closing = || Reply::failed(Failure::unavailable("session.unknown", "The session is closing.")).into_envelope("session");
-                        if channel::relay(&mut stream, frame, |call| drop(asks.send(Some(call))), closing).is_err() {
+                        if !serving.lock().unwrap_or_else(PoisonError::into_inner).admit() {
+                            let _ = channel::write_frame(&mut stream, &closing());
+                            return;
+                        }
+                        let relayed = channel::relay(&mut stream, frame, |call| drop(asks.send(Some(call))), closing);
+                        serving.lock().unwrap_or_else(PoisonError::into_inner).relays -= 1;
+                        if relayed.is_err() {
                             return;
                         }
                     }
@@ -294,6 +324,7 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
         scale: options.scale,
         gpu,
         started_by: None,
+        stop_if_idle: true,
     };
     sessions::write(&folder, &record).map_err(|error| format!("{}: {error}", folder.display()))?;
     let mut operator = Operator::new(frames);
@@ -305,7 +336,13 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
         let asked = match asked.recv_timeout(wait) {
             Ok(Some(asked)) => asked,
             Ok(None) => break,
-            Err(RecvTimeoutError::Timeout) if idle.is_some_and(|idle| last.elapsed() >= idle) => break,
+            Err(RecvTimeoutError::Timeout) if idle.is_some_and(|idle| last.elapsed() >= idle) => {
+                if serving.lock().unwrap_or_else(PoisonError::into_inner).stop_if_idle() {
+                    break;
+                }
+                last = Instant::now();
+                continue;
+            }
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => {
                 pipe_lost = true;

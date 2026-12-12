@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use playback_clock::Extent;
 
@@ -7,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::layout::{PageId, PlacementId};
 use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Refusal, Token, Transition};
 use crate::map::Place;
-use crate::session::RecordingId;
+use crate::session::{Campaigns, Joins, Recording, RecordingId, Role};
 
 pub const BUSY: &str = "Another video export is already running. Wait for it to finish or cancel it first.";
 pub const TOO_LARGE: &str = "Sizes go up to 2160p (3840 × 2160)";
@@ -529,8 +530,26 @@ pub fn toggle_widget(chosen: &[PlacementId], order: &[PlacementId], widget: Plac
     Ok(order.iter().copied().filter(|held| *held == widget || chosen.contains(held)).collect())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReaderBinding {
+    pub role: Role,
+    pub revision: String,
+    pub joins: Joins,
+}
+
+impl ReaderBinding {
+    pub fn shown(campaigns: &Campaigns) -> Option<Arc<Self>> {
+        let role = campaigns.shown_role()?;
+        let slot = campaigns.slot(role)?;
+        let (recording, _) = slot.shown()?;
+        Some(Arc::new(Self { role, revision: recording.revision.clone(), joins: slot.joins()?.clone() }))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Framed {
+    #[serde(skip)]
+    pub reader: Option<Arc<ReaderBinding>>,
     pub hour: i32,
     pub place: Option<Place>,
     pub viewport: Option<[u32; 2]>,
@@ -805,7 +824,7 @@ impl ExportConfig {
     }
 
     pub fn check(&self, extent: Extent) -> Result<(), Refusal> {
-        if self.from >= self.to || self.from < extent.first || self.to > extent.last {
+        if self.output.moving() && (self.from >= self.to || self.from < extent.first || self.to > extent.last) {
             return Err(Refusal(format!("Choose a time range inside the recording, from hour {} to hour {}, that ends after it starts.", extent.first, extent.last)));
         }
         if !(self.hours_per_second.is_finite() && self.hours_per_second > 0.0) {
@@ -842,6 +861,14 @@ pub struct Job {
 }
 
 impl Job {
+    pub fn bound_recording<'a>(&self, campaigns: &'a Campaigns) -> Option<(Role, &'a Recording)> {
+        let reader = self.framed.reader.as_ref()?;
+        let slot = campaigns.slot(reader.role)?;
+        let (recording, _) = slot.shown()?;
+        let matches = recording.id == self.recording && recording.revision == reader.revision && slot.joins()? == &reader.joins;
+        matches.then_some((reader.role, recording))
+    }
+
     pub fn name(&self) -> String {
         let subject = match &self.target {
             Target::Map => "map".to_owned(),
@@ -946,7 +973,7 @@ pub enum ExportEvent {
     #[serde(skip)]
     Configure { recording: RecordingId, branch: u64, extent: Extent, target: Target, framed: Framed },
     #[serde(skip)]
-    Moved { recording: RecordingId, branch: u64, extent: Extent, hour: i32 },
+    Moved { recording: RecordingId, branch: u64, extent: Extent, hour: i32, reader: Option<Arc<ReaderBinding>> },
     Edit(ExportConfig),
     Drilled(Option<Drill>),
     Camera(CameraSpec),
@@ -1180,13 +1207,18 @@ impl Machine for Export {
                 let job = Job { recording, branch, extent, target, config: ExportConfig::opening(extent, framed.hour, framed.span), destination: None, framed };
                 self.leave_failed(Exporting::Configuring { job, preview: Preview::Stale, picking: None })
             }
-            (Exporting::Configuring { job, .. }, ExportEvent::Moved { recording, branch, .. }) if job.recording == recording && job.branch == branch => Outcome::Ignored(Ignored::Unchanged),
-            (Exporting::Configuring { job, preview, .. }, ExportEvent::Moved { recording, branch, extent, hour }) => {
+            (Exporting::Configuring { job, preview, picking }, ExportEvent::Moved { recording, branch, extent, hour, reader }) => {
+                if job.recording == recording && job.branch == branch && job.extent == extent && job.framed.reader == reader {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
                 let defaults = ExportConfig::opening(extent, hour, job.framed.span);
                 let config = ExportConfig { from: defaults.from, to: defaults.to, at: defaults.at, ..job.config };
-                let framed = Framed { hour: hour.clamp(extent.first, extent.last), ..job.framed.clone() };
+                let mut framed = Framed { reader, hour: hour.clamp(extent.first, extent.last), preview: None, pending: None, ..job.framed.clone() };
+                framed.camera.choose_country(None, None);
+                framed.camera.unit = None;
                 *job = Job { recording, branch, extent, target: job.target.clone(), config, destination: job.destination.clone(), framed };
                 *preview = Preview::Stale;
+                *picking = None;
                 Outcome::none()
             }
             (Exporting::Configuring { job, preview, .. }, ExportEvent::Edit(config)) => {

@@ -73,11 +73,29 @@ impl Countries {
     }
 
     pub fn holder(&self, slot: u32, hour: i32) -> Option<String> {
-        self.holders.get(&slot)?.iter().find(|(_, first, last)| (*first..=*last).contains(&hour)).map(|(tag, ..)| tag.clone())
+        self.held_tag(slot, hour).map(str::to_owned)
+    }
+
+    pub fn held_tag(&self, slot: u32, hour: i32) -> Option<&str> {
+        self.holders.get(&slot)?.iter().find(|(_, first, last)| (*first..=*last).contains(&hour)).map(|(tag, ..)| tag.as_str())
+    }
+
+    pub fn last_tag_before(&self, slot: u32, hour: i32) -> Option<&str> {
+        self.holders.get(&slot)?.iter().filter(|(_, _, last)| *last < hour).max_by_key(|(_, _, last)| *last).map(|(tag, ..)| tag.as_str())
     }
 
     pub fn has_tag(&self, tag: &str, hour: i32) -> bool {
-        self.holders.values().flatten().any(|(held, first, last)| held == tag && (*first..=*last).contains(&hour))
+        self.slot_of(tag, hour).is_some()
+    }
+
+    fn slot_of(&self, tag: &str, hour: i32) -> Option<u32> {
+        self.holders.iter().find_map(|(&slot, tenures)| {
+            tenures.iter().any(|(held, first, last)| held == tag && (*first..=*last).contains(&hour)).then_some(slot)
+        })
+    }
+
+    pub fn by_tag(&self, tag: &str, hour: i32) -> Option<Country> {
+        self.slot_of(tag, hour).map(|slot| self.country(tag, slot, hour))
     }
 
     pub fn is_empty_at(&self, hour: i32) -> bool {

@@ -670,6 +670,18 @@ fn leaving_the_map_page_and_returning_finds_its_place_map_mode_and_country_as_th
     for change in [ViewerChange::Place(place), ViewerChange::Options(options.clone()), ViewerChange::Observe(ObservedCountry { slot: 7, tag: "AAA".into(), sequence: 1 })] {
         assert!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Changed { token: map, generation, change: change.clone() })).applied(), "{change:?}");
     }
+    let mut dashboard = app.clone();
+    let tile = map_tiles(&mut dashboard, 1)[0];
+    dashboard.step(AppEvent::Go(Location::Analytics));
+    assert_eq!(dashboard.map_place(), Some(MapSurface::Widget(tile)));
+    let page = dashboard.pages().shown().clone();
+    let live = dashboard.map_options();
+    for target in [Target::Page(page.clone()), Target::Widget(page, tile)] {
+        assert!(dashboard.step(AppEvent::ExportOf(target.clone())).applied());
+        let Exporting::Configuring { job, .. } = dashboard.export().state() else { panic!() };
+        assert_eq!(*job.framed.map, live, "{target:?} keeps the live map mode, observing country and fog");
+        assert_eq!(job.framed.place, Some(place), "{target:?} keeps the live camera");
+    }
     app.step(AppEvent::Go(Location::Analytics));
     let back = app.step(AppEvent::Go(Location::Map)).effects();
     let (_, kept) = made(&back).unwrap_or_else(|| panic!("{back:?}"));
@@ -1308,6 +1320,47 @@ fn an_export_identifies_its_branch() {
     app.step(AppEvent::Export(crate::export::ExportEvent::Destination("/videos/out.mp4".into())));
     let [AppEffect::Export(ExportEffect::Start { ref job, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
     assert_eq!((job.branch, job.config.from, job.config.to), (0, 0, 50), "the job names the shown branch and covers its hours");
+}
+
+#[test]
+fn an_export_follows_the_shown_revision_of_the_same_campaign() {
+    use crate::export::ExportEvent;
+    let mut app = start();
+    let first = open(&mut app, 0);
+    let (second, token) = opening(&app.step(AppEvent::Load(path(1))).effects());
+    let mut continued = recording(&path(0), 2);
+    continued.path = path(1);
+    continued.revision = "continued".into();
+    continued.branches[1].extent.last = 200;
+    app.step(AppEvent::Campaign(second, CampaignEvent::Opened { token, recording: continued }));
+    app.step(AppEvent::Show(first));
+    let opening_detail = super::details::sendable(app.details().shown().unwrap()).into_iter().find(|event| matches!(event, crate::details::DetailsEvent::Open(_))).unwrap();
+    assert!(app.step(AppEvent::Details(opening_detail)).applied());
+    app.step(AppEvent::ExportOf(Target::Map));
+    app.step(AppEvent::Export(ExportEvent::Seek(120)));
+    let [AppEffect::Export(ExportEffect::RenderPreview { token, .. })] = app.step(AppEvent::Export(ExportEvent::Preview)).effects()[..] else { panic!() };
+    app.step(AppEvent::Show(second));
+    assert!(app.details().windows().is_empty(), "the first role's detail and backdrop cannot survive switching to another copy");
+    assert_eq!(app.step(AppEvent::Export(ExportEvent::PreviewShown { token })), Outcome::Ignored(Ignored::Stale));
+    let Exporting::Configuring { job, .. } = app.export().state() else { panic!() };
+    assert_eq!((job.extent.last, job.config.to, job.framed.preview), (200, 200, None));
+    let [AppEffect::Export(ExportEffect::Pick { token: picking, .. })] = app.step(AppEvent::Export(ExportEvent::Start)).effects()[..] else { panic!() };
+    let (mut newest, token) = followed(&mut app, second);
+    newest.revision = "refreshed".into();
+    app.step(AppEvent::Campaign(second, CampaignEvent::Opened { token, recording: newest }));
+    let picked = ExportEvent::Picked { token: picking, path: Some("/videos/continued.mp4".into()) };
+    assert_eq!(app.step(AppEvent::Export(picked)), Outcome::Ignored(Ignored::Stale), "a refresh at the same extent cannot start the previous export");
+    let [AppEffect::Export(ExportEffect::RenderPreview { token: preview, ref job })] = app.step(AppEvent::Export(ExportEvent::Preview)).effects()[..] else { panic!() };
+    let reader = job.framed.reader.as_ref().unwrap();
+    assert_eq!((reader.role, reader.revision.as_str()), (second, "refreshed"));
+
+    let held = app.campaigns().shown().unwrap().0.clone();
+    let change = AppEvent::ChooseJoin { role: second, segment: "s1".into(), parent: Some("p1".into()) };
+    let (_, token) = opening(&app.step(change).effects());
+    app.step(AppEvent::Campaign(second, CampaignEvent::Opened { token, recording: held }));
+    assert_eq!(app.step(AppEvent::Export(ExportEvent::PreviewShown { token: preview })), Outcome::Ignored(Ignored::Stale));
+    let Exporting::Configuring { job, .. } = app.export().state() else { panic!() };
+    assert_eq!(job.framed.reader.as_ref().unwrap().joins["s1"], "p1");
 }
 
 #[test]

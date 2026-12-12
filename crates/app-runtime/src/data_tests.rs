@@ -111,7 +111,7 @@ fn assert_streams(store: &mut dyn super::Reads, instance: &dataset::Instance, as
 }
 
 fn head() -> super::Header {
-    super::Header { recording: "invented.battleplan".to_owned(), branch: 1 }
+    super::Header { recording: "invented.battleplan".to_owned(), branch: 1, refreshed: false }
 }
 
 fn read(store: &mut dyn super::Reads, dataset: &str, ask: &super::Ask) -> Json {

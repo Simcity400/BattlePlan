@@ -157,10 +157,13 @@ impl UpdateProgress {
     }
 }
 
+pub type CanWriteIn = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
 #[derive(Clone, Default)]
 pub struct OpenControl {
     pub cancel: Option<Arc<AtomicBool>>,
     pub progress: Option<Arc<dyn Fn(UpdateProgress) + Send + Sync>>,
+    pub can_write_in: Option<CanWriteIn>,
 }
 
 pub fn is_cancelled(error: &io::Error) -> bool {
@@ -437,6 +440,7 @@ impl Recorded {
             progress: Some(Arc::new(move |update| {
                 let _ = tx.send(update);
             })),
+            ..OpenControl::default()
         };
         let result = Self::open_path_with(path, &control);
         drop(control);
@@ -877,12 +881,19 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<&Recorded>)
         Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
     }
     let options = rebuild_options_from(control);
-    let read_only = std::fs::metadata(path).is_ok_and(|held| held.permissions().readonly());
-    let fallback = || rebuild_temporary(src, &std::env::temp_dir(), &options, opened).map(|(path, _)| (path, false));
-    let result = if read_only {
+    let parent = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let temp = std::env::temp_dir();
+    let writable = |folder: &Path| control.can_write_in.as_ref().is_none_or(|allow| allow(folder));
+    let fallback = || {
+        if !writable(&temp) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "The temporary folder is protected."));
+        }
+        rebuild_temporary(src, &temp, &options, opened).map(|(path, _)| (path, false))
+    };
+    let result = if !writable(parent) || std::fs::metadata(path).is_ok_and(|held| held.permissions().readonly()) {
         fallback()
     } else {
-        match rebuild_temporary(src, path.parent().unwrap_or(Path::new(".")), &options, opened) {
+        match rebuild_temporary(src, parent, &options, opened) {
             Ok((beside, _)) => Ok((beside, true)),
             Err(error) if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => fallback(),
             Err(error) => Err(error),
@@ -908,11 +919,11 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<&Recorded>)
                 return Ok(RefreshOutcome::Kept(views));
             }
         };
-        if locked.as_file().metadata().is_ok_and(|held| !held.permissions().readonly()) && std::fs::rename(&tmp, path).is_ok() {
+        if writable(parent) && locked.as_file().metadata().is_ok_and(|held| !held.permissions().readonly()) && std::fs::rename(&tmp, path).is_ok() {
             return Ok(RefreshOutcome::ReplacedInPlace);
         }
-        let fallback = refresh_path(&std::env::temp_dir());
-        if std::fs::hard_link(&tmp, &fallback).is_ok() {
+        let fallback = refresh_path(&temp);
+        if writable(&temp) && std::fs::hard_link(&tmp, &fallback).is_ok() {
             let _ = std::fs::remove_file(&tmp);
             return Ok(RefreshOutcome::TempFallback(fallback));
         }
@@ -1352,6 +1363,7 @@ mod open_refresh_tests {
             progress: Some(Arc::new(move |update| {
                 let _ = tx.send(update);
             })),
+            ..OpenControl::default()
         };
         let (recorded, replaced) = Recorded::open_path_reporting(&path, &control).expect("open refreshes stale form");
         drop(control);
@@ -1448,6 +1460,7 @@ mod open_refresh_tests {
             progress: Some(Arc::new(move |_| {
                 committed.get_or_init(|| live::revise(&writing, None, None, true).unwrap());
             })),
+            ..OpenControl::default()
         };
         let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &control, || {}).unwrap();
         assert_eq!(file::newest(&path).unwrap().revision, *written.get().unwrap());
@@ -1489,6 +1502,7 @@ mod open_refresh_tests {
                     std::fs::rename(copy, &destination).unwrap();
                 });
             })),
+            ..OpenControl::default()
         };
         let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &control, || {}).unwrap();
         assert_eq!(file::newest(&path).unwrap().revision, original);
@@ -1531,6 +1545,7 @@ mod open_refresh_tests {
             progress: Some(Arc::new(move |_| {
                 trigger.store(true, Ordering::Release);
             })),
+            ..OpenControl::default()
         };
         let err = match Recorded::open_path_with(&path, &control) {
             Ok(_) => panic!("cancelled open must not succeed"),
@@ -1566,6 +1581,7 @@ mod open_refresh_tests {
             progress: Some(Arc::new(move |update| {
                 let _ = tx.send(update);
             })),
+            ..OpenControl::default()
         };
         let opened = Recorded::open_path_reporting(&path, &control);
         drop(control);
@@ -1605,6 +1621,7 @@ mod open_refresh_tests {
             progress: Some(Arc::new(move |update| {
                 let _ = tx.send(update);
             })),
+            ..OpenControl::default()
         };
         let refreshed = Recorded::refresh_from_reader(&path, Threads::Global, &control, || {}, Some(&opened_now)).expect("background refresh succeeds while initial handle is open");
         drop(control);
@@ -1666,6 +1683,19 @@ mod open_refresh_tests {
         assert_eq!(entries_during, vec!["campaign.battleplan".to_owned()], "nothing beside a read-only recording");
         assert_eq!(std::fs::read(&path).expect("read after"), original_bytes);
         drop(updated);
+
+        let protected = dir.clone();
+        let watched = dir.clone();
+        let control = OpenControl {
+            can_write_in: Some(Arc::new(move |folder| folder != protected)),
+            progress: Some(Arc::new(move |_| {
+                assert_eq!(std::fs::read_dir(&watched).unwrap().count(), 1, "a protected folder must never contain the work file");
+            })),
+            ..Default::default()
+        };
+        let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &control, || {}).unwrap();
+        assert!(matches!(refreshed, Refreshed::Updated { recorded, replaced_in_place: false } if recorded.views == Views::ThisSession));
+        assert!(std::fs::read(&path).unwrap() == original_bytes);
         drop(opened_now);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1708,6 +1738,7 @@ mod open_refresh_tests {
             progress: Some(Arc::new(move |_| {
                 trigger.store(true, Ordering::Release);
             })),
+            ..OpenControl::default()
         };
         let err = match Recorded::refresh_in_background(&path, Threads::Global, &control, || {}) {
             Ok(_) => panic!("cancelled background refresh must return Interrupted"),
@@ -1749,6 +1780,7 @@ mod open_refresh_tests {
                         let _ = rx.recv();
                     }
                 })),
+                ..OpenControl::default()
             };
             Recorded::refresh_in_background(&path1, Threads::Global, &control, || {})
         });
@@ -1771,6 +1803,7 @@ mod open_refresh_tests {
                 progress: Some(Arc::new(move |_| {
                     win2_progress_cb.fetch_add(1, Ordering::Relaxed);
                 })),
+                ..OpenControl::default()
             };
             Recorded::refresh_in_background(&path2, Threads::Global, &control, move || {
                 waited_flag.store(true, Ordering::Release);
@@ -1822,6 +1855,7 @@ mod open_refresh_tests {
                         let _ = rx.recv();
                     }
                 })),
+                ..OpenControl::default()
             };
             Recorded::refresh_in_background(&path1, Threads::Global, &control, || {})
         });

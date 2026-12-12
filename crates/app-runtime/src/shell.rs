@@ -624,7 +624,7 @@ pub enum Done {
     Panicked { job: &'static str, why: String, then: Box<Done> },
     ExportPicked { token: Token, path: Option<PathBuf> },
     ExportPreviewed { token: Token, result: Result<(app_capture::Shot, u64, f64, Vec<app_base::ui_types::Band>), String> },
-    ExportUnits { key: (app_state::session::RecordingId, u64, u32, i32, i32), units: Vec<app_base::ui_types::UnitChoice> },
+    ExportUnits { key: ExportUnitsKey, units: Vec<app_base::ui_types::UnitChoice> },
     ExportNeed { key: Box<app_state::export::Job>, need: Result<app_base::export_plan::Need, String> },
     ExportThumb { framing: app_state::export::KeyFraming, shot: Result<app_capture::Shot, String> },
     MapStill { work: video_export::Work, result: Result<app_capture::Shot, String> },
@@ -643,6 +643,15 @@ pub struct Exporting {
     control: crate::export::Control,
     progress: Arc<Mutex<Option<app_state::export::Progress>>>,
 }
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ExportSource {
+    recording: RecordingId,
+    branch: u64,
+    reader: Arc<app_state::export::ReaderBinding>,
+}
+
+type ExportUnitsKey = (ExportSource, u32, i32, i32);
 
 struct Progressing {
     latest: Arc<Mutex<Option<app_state::export::Progress>>>,
@@ -749,6 +758,7 @@ pub struct FrameOutput {
 
 #[derive(Clone, PartialEq)]
 struct MapStillKey {
+    role: Role,
     selection: app_state::session::Selection,
     hour: i32,
     place: Option<app_state::map::Place>,
@@ -965,6 +975,7 @@ pub struct Shell {
     cancelled_refreshes: Vec<std::thread::JoinHandle<()>>,
     exporting: Option<Exporting>,
     export_held: Option<(Token, Box<crate::export::Held>)>,
+    export_source: Option<ExportSource>,
     export_shot: Option<(Token, app_capture::Shot, u64, f64)>,
     export_texture: Option<(Token, egui::TextureHandle, [u32; 2])>,
     backdrop_pixels: Option<crate::theme_file::Pixels>,
@@ -980,7 +991,7 @@ pub struct Shell {
     export_thumbs: Vec<(app_state::export::KeyFraming, Option<egui::TextureHandle>)>,
     export_thumb_busy: bool,
     export_thumb_ids: Vec<(app_state::export::KeyFraming, egui::TextureId)>,
-    export_units: Option<((app_state::session::RecordingId, u64, u32, i32, i32), Option<Vec<app_base::ui_types::UnitChoice>>)>,
+    export_units: Option<(ExportUnitsKey, Option<Vec<app_base::ui_types::UnitChoice>>)>,
     export_need: Option<(app_state::export::Job, Option<Result<app_base::export_plan::Need, String>>)>,
     encoders: Option<(app_state::settings::ExportBackend, Option<app_base::chrome_host::Encoders>)>,
     dispatched: Vec<(app_state::snapshot::Request, Token, Arc<std::sync::atomic::AtomicBool>)>,
@@ -1060,6 +1071,7 @@ pub struct Shell {
     pub(crate) full_screen: Option<FullScreen>,
     pub agent: Option<String>,
     pub agent_stop: bool,
+    agent_refresh: BTreeMap<PathBuf, replay::campaign::recorded::CanWriteIn>,
     overlaying: Option<Overlaying>,
     popout_central: egui::Rect,
     popout_menu_scene: Option<(scene_render::WidgetId, scene_marks::Scene)>,
@@ -1222,7 +1234,7 @@ fn make_opening(token: Token, wake: &Arc<dyn Fn() + Send + Sync>) -> (OpeningPro
     });
     (
         OpeningProgress { token, cancel: Arc::clone(&cancel), rx, latest: None },
-        replay::campaign::recorded::OpenControl { cancel: Some(cancel), progress: Some(progress) },
+        replay::campaign::recorded::OpenControl { cancel: Some(cancel), progress: Some(progress), ..Default::default() },
     )
 }
 
@@ -1669,6 +1681,7 @@ impl Shell {
             cancelled_refreshes: Vec::new(),
             exporting: None,
             export_held: None,
+            export_source: None,
             export_shot: None,
             export_texture: None,
             backdrop_pixels: None,
@@ -1759,6 +1772,7 @@ impl Shell {
             full_screen: None,
             agent: None,
             agent_stop: false,
+            agent_refresh: BTreeMap::new(),
             overlaying: None,
             popout_central: egui::Rect::ZERO,
             popout_menu_scene: None,
@@ -2686,20 +2700,24 @@ impl Shell {
             return;
         }
         let campaigns = self.app.campaigns();
-        let slot = campaigns.shown_role().and_then(|role| campaigns.slot(role));
-        let Some(((recording, branch), joins)) = slot.and_then(|slot| slot.shown().zip(slot.joins())) else {
+        let shown = campaigns.shown_role().and_then(|role| {
+            let slot = campaigns.slot(role)?;
+            Some((role, slot.shown()?, slot.joins()?))
+        });
+        let Some((role, (recording, branch), joins)) = shown else {
             self.map_still = None;
             return;
         };
         if !opened && self.map_still.as_ref().is_some_and(|held| {
             let selected = &held.key.selection;
-            selected.recording == recording.id && selected.revision == recording.revision && selected.branch == branch.id && selected.joins == *joins
+            held.key.role == role && selected.recording == recording.id && selected.revision == recording.revision && selected.branch == branch.id && selected.joins == *joins
         }) {
             return;
         }
         let extent = branch.extent;
         let hour = self.app.sample().map_or(extent.first, |sample| (sample.position.floor() as i32).clamp(extent.first, extent.last));
         let key = MapStillKey {
+            role,
             selection: app_state::session::Selection { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id, joins: joins.clone() },
             hour,
             place: self.app.map().kept().place,
@@ -2715,13 +2733,12 @@ impl Shell {
             reader.native().release_dashboard();
         }
         let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: f64::from(hour), width: MAP_STILL_SIZE[0], height: MAP_STILL_SIZE[1], date_stamp: false, ..app_state::export::ExportConfig::new(extent) };
-        let framed = app_state::export::Framed { hour, place: key.place, map: Box::new(key.options.clone()), ..app_state::export::Framed::default() };
+        let framed = app_state::export::Framed { reader: app_state::export::ReaderBinding::shown(campaigns), hour, place: key.place, map: Box::new(key.options.clone()), ..app_state::export::Framed::default() };
         let job = app_state::export::Job { recording: key.selection.recording.clone(), branch: key.selection.branch, extent, target: app_state::export::Target::Map, config, destination: Some(std::env::temp_dir().join("catalogue-map.png")), framed };
         self.export_jobs += 1;
         let work = video_export::Work { job: self.export_jobs, generation: 1 };
-        let reader = self.readers.values().find(|reader| reader.holds(&job.recording, &key.selection.revision, &key.selection.joins));
-        let (inputs, reader) = match (self.export_inputs(&job), reader) {
-            (Ok(inputs), Some(reader)) => (inputs, Arc::clone(reader)),
+        let (inputs, reader) = match (self.export_inputs(&job), self.export_reader(&job)) {
+            (Ok(inputs), Some(reader)) => (inputs, reader),
             (Err(why), _) => {
                 self.map_still = Some(MapStillHeld { key, work, shown: crate::add_widgets::MapStill::Failed(why), texture: None });
                 return;
@@ -4482,7 +4499,7 @@ impl Shell {
                 unavailable,
                 waiting,
                 recording: recording.clone(),
-                role,
+                role: Some(role),
                 branch: branch.id,
                 extent: branch.extent,
                 revision: self.revision,
@@ -5307,7 +5324,7 @@ impl Shell {
         let extent = branch.extent;
         let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: f64::from(want.hour), width: want.key.size[0], height: want.key.size[1], date_stamp: false, ..app_state::export::ExportConfig::new(extent) };
         let place = app_state::map::Place { x, z, height: crate::details::battle::BACKDROP_HEIGHT };
-        let framed = app_state::export::Framed { hour: want.hour, place: Some(place), viewport: None, drill: None, map: Box::new(self.app.map_options()), ..app_state::export::Framed::default() };
+        let framed = app_state::export::Framed { reader: app_state::export::ReaderBinding::shown(self.app.campaigns()), hour: want.hour, place: Some(place), map: Box::new(self.app.map_options()), ..app_state::export::Framed::default() };
         let job = app_state::export::Job { recording: recording.id.clone(), branch: want.branch, extent, target: app_state::export::Target::Map, config, destination: Some(std::env::temp_dir().join("battle-backdrop.png")), framed };
         let (Ok(inputs), Some(reader)) = (self.export_inputs(&job), self.export_reader(&job)) else {
             self.battles.backdrop_waits(want.id);
@@ -7213,16 +7230,20 @@ impl Shell {
         self.pool.run(move || Done::Backdrop { result: crate::theme_file::backdrop_image(&data, &name, largest), name }, move |why| Done::Backdrop { name: failed, result: Err(why) });
     }
 
+    pub(crate) fn export_protection(&self) -> crate::publish::Protection {
+        let mut protection = self.protection();
+        protection.folders.extend(self.folders.roots.iter().cloned());
+        protection
+    }
+
     pub(crate) fn export_profile(&self) -> crate::export::SessionProfile {
         let mut settings = self.app.settings().value().clone();
         settings.folders = self.app.folders();
         let campaigns = self.app.campaigns();
         let header = campaigns.shown_role().and_then(|role| {
             let shown = campaigns.slot(role)?.selection()?;
-            Some((shown, crate::export::Follow::of(self.app.followed(role))))
+            Some((role, shown, crate::export::Follow::at(&self.app, role)))
         });
-        let mut protection = self.protection();
-        protection.folders.extend(self.folders.roots.iter().cloned());
         crate::export::SessionProfile {
             pages: self.app.pages().clone(),
             header,
@@ -7232,19 +7253,19 @@ impl Shell {
             map: self.map_settings(),
             backdrop: self.backdrop_pixels.clone(),
             cache: self.folders.data.clone(),
-            protection,
+            protection: self.export_protection(),
         }
     }
 
     fn export_inputs(&self, job: &app_state::export::Job) -> Result<crate::export::Inputs, String> {
-        let role = self.app.campaigns().shown_role().unwrap_or(Role(0));
+        let (role, recording) = job.bound_recording(self.app.campaigns()).ok_or(NOT_OPEN)?;
         let chosen = crate::export::Chosen {
             pages: self.app.pages(),
             settings: self.app.settings().value(),
             mode: self.look.mode,
-            follow: crate::export::Follow::of(self.app.followed(role)),
-            player: self.app.campaigns().shown().and_then(|(recording, _)| recording.player_slot),
-            role,
+            follow: crate::export::Follow::at(&self.app, role),
+            player: recording.player_slot,
+            role: Some(role),
             grid: self.grid,
             overwrite: crate::publish::Overwrite::Confirmed,
             profile: video_export::schedule::frame_plan::ValidationProfile::Gui,
@@ -7292,7 +7313,8 @@ impl Shell {
         use app_state::export::{CameraMode, FollowTarget};
         let camera = &job.framed.camera;
         let Some(slot) = camera.country_slot.filter(|_| camera.mode == CameraMode::Follow && camera.follow == FollowTarget::Unit) else { return };
-        let key = (job.recording.clone(), job.branch, slot, job.config.from, job.config.to);
+        let Some(source) = self.export_source.clone() else { return };
+        let key = (source, slot, job.config.from, job.config.to);
         if self.export_units.as_ref().is_some_and(|(held, _)| *held == key) {
             return;
         }
@@ -7301,8 +7323,8 @@ impl Shell {
         let failed = key.clone();
         self.pool.run(
             move || {
-                let (_, branch, slot, from, to) = &key;
-                Done::ExportUnits { units: crate::export::units_of(&reader, *branch, *slot, *from, *to), key }
+                let (source, slot, from, to) = &key;
+                Done::ExportUnits { units: crate::export::units_of(&reader, source.branch, *slot, *from, *to), key }
             },
             move |_| Done::ExportUnits { key: failed, units: Vec::new() },
         );
@@ -7366,7 +7388,8 @@ impl Shell {
     }
 
     fn export_reader(&self, job: &app_state::export::Job) -> Option<Arc<Reader>> {
-        self.readers.values().find(|reader| reader.id == job.recording).map(Arc::clone)
+        let bound = job.framed.reader.as_ref()?;
+        self.readers.get(&bound.role).filter(|reader| reader.holds(&job.recording, &bound.revision, &bound.joins)).cloned()
     }
 
     fn export_effect(&mut self, effect: ExportEffect, queue: &mut VecDeque<AppEvent>) {
@@ -7510,8 +7533,28 @@ impl Shell {
         );
     }
 
+    fn sync_export_source(&mut self) {
+        let source = crate::export::dialog::job_of(&self.app).and_then(|job| {
+            Some(ExportSource { recording: job.recording.clone(), branch: job.branch, reader: job.framed.reader.clone()? })
+        });
+        if self.export_source == source {
+            return;
+        }
+        self.export_source = source;
+        self.export_shot = None;
+        self.export_texture = None;
+        self.export_counts = None;
+        self.export_summary = None;
+        self.export_bands.clear();
+        self.export_thumbs.clear();
+        self.export_thumb_ids.clear();
+        self.export_units = None;
+        self.export_need = None;
+    }
+
     fn export_shown(&mut self) -> (Option<(egui::TextureId, [u32; 2])>, Option<(u64, f64)>) {
         use app_state::export::Exporting;
+        self.sync_export_source();
         let configuring = match self.app.export().state() {
             Exporting::Configuring { job, preview, .. } => Some((job.clone(), !matches!(preview, app_state::export::Preview::Failed(_)))),
             Exporting::Running { .. } | Exporting::Saving { .. } | Exporting::Done { .. } | Exporting::Failed { .. } | Exporting::Cancelled { .. } => {
@@ -7521,11 +7564,7 @@ impl Shell {
             Exporting::Idle => None,
         };
         let Some((job, shown)) = configuring else {
-            self.export_shot = None;
-            self.export_texture = None;
-            self.export_counts = None;
             self.export_encoder = None;
-            self.export_summary = None;
             return (None, None);
         };
         let output = job.config.output;
@@ -7625,6 +7664,11 @@ impl Shell {
         }
     }
 
+    pub(crate) fn guard_agent_open(&mut self, path: PathBuf, guard: replay::campaign::recorded::CanWriteIn) {
+        self.agent_refresh.retain(|held, _| self.app.campaigns().holding(held).is_some());
+        self.agent_refresh.insert(path, guard);
+    }
+
     fn queue_analytics_refresh(&mut self, role: Role, reader: &Arc<Reader>, waiting: bool) {
         self.cancel_analytics_refresh(role);
         let Some(slot) = self.app.campaigns().slot(role) else { return };
@@ -7645,7 +7689,15 @@ impl Shell {
             let _ = tx_wait.send(RefreshSignal::Waiting);
             (wake_wait)();
         };
-        let control = replay::campaign::recorded::OpenControl { cancel: Some(Arc::clone(&cancel)), progress: Some(progress) };
+        let published = Arc::clone(&self.published);
+        let caller = self.agent_refresh.get(&path).cloned();
+        let control = replay::campaign::recorded::OpenControl {
+            cancel: Some(Arc::clone(&cancel)),
+            progress: Some(progress),
+            can_write_in: Some(Arc::new(move |folder| {
+                published.now().can_refresh_in(folder) && caller.as_ref().is_none_or(|allow| allow(folder))
+            })),
+        };
         let wake_done = Arc::clone(&self.wake);
         let pending = Box::new(move || {
             let result = io::refresh_analytics(&path, &reader, &joins, &control, on_waiting);
@@ -8150,11 +8202,15 @@ impl Shell {
                 }
                 self.cancel_analytics_refresh(role);
                 self.prewarmed.remove(&role);
-                if self.readers.remove(&role).is_some() {
+                if let Some(reader) = self.readers.remove(&role) {
+                    let path = reader.path();
+                    if self.app.campaigns().holding(&path).is_none() {
+                        self.agent_refresh.remove(&path);
+                    }
                     self.readers_rev = self.readers_rev.wrapping_add(1);
                     self.counts.readers_released += 1;
                 }
-                if self.dashboard.shown().is_some_and(|key| key.role == role && key.recording == recording) {
+                if self.dashboard.shown().is_some_and(|key| key.role == Some(role) && key.recording == recording) {
                     self.dashboard.clear(&mut self.renderer);
                 }
                 content_reader_layers::release_playback_caches();
@@ -8174,6 +8230,9 @@ impl Shell {
             }
             AppEffect::Campaign(role, CampaignEffect::Repoint { path, .. }) => {
                 if let Some(reader) = self.readers.get(&role) {
+                    if let Some(guard) = self.agent_refresh.remove(&reader.path()) {
+                        self.agent_refresh.insert(path.clone(), guard);
+                    }
                     reader.repoint(path);
                 }
             }
@@ -8789,9 +8848,11 @@ impl Shell {
             }
             Done::ExportPreviewed { token, result } => match result {
                 Ok((shot, frames, seconds, bands)) => {
-                    self.export_bands = bands;
-                    self.export_shot = Some((token, shot, frames, seconds));
-                    queue.push_back(AppEvent::Export(ExportEvent::PreviewShown { token }));
+                    if self.step(AppEvent::Export(ExportEvent::PreviewShown { token }), &mut queue).is_none() {
+                        self.sync_export_source();
+                        self.export_bands = bands;
+                        self.export_shot = Some((token, shot, frames, seconds));
+                    }
                 }
                 Err(why) => queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why })),
             },
@@ -9363,7 +9424,7 @@ mod tests {
 
     fn picker_still() -> super::MapStillHeld {
         let selection = app_state::session::Selection { recording: super::RecordingId("campaign".into()), revision: "saved".into(), branch: 2, joins: Default::default() };
-        let key = super::MapStillKey { selection, hour: 40, place: None, options: Default::default(), settings: Default::default(), folders: Default::default(), style: 0 };
+        let key = super::MapStillKey { role: super::Role(0), selection, hour: 40, place: None, options: Default::default(), settings: Default::default(), folders: Default::default(), style: 0 };
         super::MapStillHeld { key, work: video_export::Work { job: 5, generation: 1 }, shown: crate::add_widgets::MapStill::Drawing, texture: None }
     }
 
@@ -9388,6 +9449,9 @@ mod tests {
         let mut changed = held.key.clone();
         changed.options.fog = !changed.options.fog;
         assert!(!held.reusable(&changed), "fog changed");
+        let mut changed = held.key.clone();
+        changed.role = super::Role(1);
+        assert!(!held.reusable(&changed), "another role may follow a different country");
         let mut changed = held.key.clone();
         changed.selection.revision = "continued".into();
         assert!(!held.reusable(&changed), "the recording advanced");
@@ -9616,7 +9680,7 @@ mod tests {
             let _ = entered_tx.send(());
             let _ = tx_progress.send(super::RefreshSignal::Progress(update));
         });
-        let control = replay::campaign::recorded::OpenControl { cancel: Some(Arc::clone(&cancel)), progress: Some(progress) };
+        let control = replay::campaign::recorded::OpenControl { cancel: Some(Arc::clone(&cancel)), progress: Some(progress), ..Default::default() };
         let path_bg = path.clone();
         let reader = Arc::new(reader);
         let reader_bg = Arc::clone(&reader);

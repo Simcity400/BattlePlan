@@ -56,6 +56,8 @@ pub struct Record {
     pub gpu: serde_json::Value,
     #[serde(default)]
     pub started_by: Option<u32>,
+    #[serde(default)]
+    pub stop_if_idle: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -171,7 +173,7 @@ mod tests {
         assert!(!folder.exists(), "probing an unknown session must not add it to the session list");
         let held = hold(&folder).unwrap().expect("the first holder takes the lock");
         assert_eq!(standing(&folder), Standing::Starting, "a held lock without a record is a session starting");
-        let record = Record { id: "one".into(), pid: 1, pipe: "p".into(), build: "b".into(), schema_version: 1, started: now(), idle_minutes: 15, keep: false, size: [1500, 950], scale: 1.0, gpu: serde_json::Value::Null, started_by: None };
+        let record = Record { id: "one".into(), pid: 1, pipe: "p".into(), build: "b".into(), schema_version: 1, started: now(), idle_minutes: 15, keep: false, size: [1500, 950], scale: 1.0, gpu: serde_json::Value::Null, started_by: None, stop_if_idle: true };
         write(&folder, &record).unwrap();
         assert_eq!(standing(&folder), Standing::Live(record.clone()));
         std::fs::rename(folder.join(LOCK), root.0.join("retiring")).unwrap();

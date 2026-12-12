@@ -85,16 +85,28 @@ pub fn execute(request: &Request, ctx: &mut Ctx<'_>) -> Reply {
     if ctx.local.is_none() && (command.runs == Runs::App || (command.runs == Runs::SessionOptional && request.session().is_some())) {
         return app_route(request, ctx);
     }
-    execute_here(request, ctx, None)
+    let snapshot = ctx.local.as_deref().map(|app| SessionSnapshot::for_request(request, app.view())).unwrap_or_default();
+    execute_here(request, ctx, snapshot)
 }
 
-fn execute_here(request: &Request, ctx: &mut Ctx<'_>, profile: Option<crate::export::SessionProfile>) -> Reply {
+#[derive(Default)]
+struct SessionSnapshot {
+    data: Option<crate::publish::Protection>,
+    media: Option<crate::export::SessionProfile>,
+}
+
+impl SessionSnapshot {
+    fn for_request(request: &Request, shell: &crate::shell::Shell) -> Self {
+        match request.command.name {
+            "data read" | "data export" => Self { data: Some(shell.export_protection()), media: None },
+            "render" | "export" => Self { data: None, media: Some(shell.export_profile()) },
+            _ => Self::default(),
+        }
+    }
+}
+
+fn execute_here(request: &Request, ctx: &mut Ctx<'_>, snapshot: SessionSnapshot) -> Reply {
     let command = request.command;
-    let profile = if command.effect == Effect::WritesFile {
-        profile.or_else(|| ctx.local.as_deref().map(ops::App::export_profile))
-    } else {
-        None
-    };
     let result = match command.name {
         "schema" => schema(request),
         "library list" => library_list(request),
@@ -102,8 +114,8 @@ fn execute_here(request: &Request, ctx: &mut Ctx<'_>, profile: Option<crate::exp
         "recording branches" => recording_branches(request),
         "data datasets" => Ok(data::datasets(request.str("match"), request.str("kind"))),
         "data describe" => data::describe(request.str("dataset").unwrap_or_default()),
-        "data read" | "data export" => return data_run(request, ctx, app_agent::channel::LONGEST_FRAME, profile.map(|p| p.protection)).unwrap_or_else(Reply::failed),
-        "render" | "export" => return export_command(request, ctx, profile),
+        "data read" | "data export" => return data_run(request, ctx, app_agent::channel::LONGEST_FRAME, snapshot.data).unwrap_or_else(Reply::failed),
+        "render" | "export" => return export_command(request, ctx, snapshot.media),
         "session start" => session_start(request, ctx),
         "session list" => session_list(request),
         "session stop" => session_stop(request),
@@ -325,7 +337,17 @@ struct PreparedData {
     out: Option<Output>,
 }
 
-fn prepare_data(request: &Request, ctx: &Ctx<'_>) -> Result<PreparedData, Failure> {
+fn refresh_guard(request: &Request, session: Option<&crate::publish::Protection>) -> replay::campaign::recorded::CanWriteIn {
+    let data = request.data.clone();
+    let session = session.cloned();
+    Arc::new(move |folder| {
+        let Ok((mut caller, extra)) = protected_roots(data.as_deref()) else { return false };
+        caller.folders.extend(extra);
+        caller.can_refresh_in(folder) && session.as_ref().is_none_or(|guard| guard.can_refresh_in(folder))
+    })
+}
+
+fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publish::Protection>) -> Result<PreparedData, Failure> {
     let path = recording_of(request)?;
     let params = request.pairs("param");
     let instance = data::instance(request.str("dataset").unwrap_or_default(), &params)?;
@@ -344,24 +366,31 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>) -> Result<PreparedData, Failur
         let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
         readers.held.iter().position(|(held, _)| *held == key).map(|at| readers.held.remove(at).1)
     };
-    let mut opened = match held.filter(|opened| {
+    let (mut opened, refreshed) = match held.filter(|opened| {
         !opened.needs_refresh(&instance) && replay::campaign::file::newest(path).is_ok_and(|current| current.saved == Some(opened.revision))
     }) {
-        Some(opened) => opened,
-        None => data::reader::open_for(path, branch, &key.joins, key.show_hidden, Some(&instance), Some(Arc::clone(ctx.cancel)), &|| {
-            (ctx.progress)(json!({ "what": "waiting", "reason": app_details::native::ANALYTICS_UPDATING }));
-        })
-        .map_err(|why| {
-            if ctx.cancel.load(Ordering::Acquire) {
-                cancelled()
-            } else if why.contains(data::reader::NO_SUCH_BRANCH) {
-                Failure::usage("branch.unknown", why).hint("`recording branches` lists the history numbers.")
-            } else if why.contains(data::reader::NO_JOIN) {
-                Failure::usage("join.invalid", why)
-            } else {
-                data::open_failure(path, &why)
-            }
-        })?,
+        Some(opened) => (opened, false),
+        None => {
+            let control = replay::campaign::recorded::OpenControl {
+                cancel: Some(Arc::clone(ctx.cancel)),
+                can_write_in: Some(refresh_guard(request, session)),
+                ..Default::default()
+            };
+            data::reader::open_for(path, branch, &key.joins, key.show_hidden, Some(&instance), &control, &|| {
+                (ctx.progress)(json!({ "what": "waiting", "reason": app_details::native::ANALYTICS_UPDATING }));
+            })
+            .map_err(|why| {
+                if ctx.cancel.load(Ordering::Acquire) {
+                    cancelled()
+                } else if why.contains(data::reader::NO_SUCH_BRANCH) {
+                    Failure::usage("branch.unknown", why).hint("`recording branches` lists the history numbers.")
+                } else if why.contains(data::reader::NO_JOIN) {
+                    Failure::usage("join.invalid", why)
+                } else {
+                    data::open_failure(path, &why)
+                }
+            })?
+        }
     };
     if let Some(outside) = [from, to].into_iter().find(|hour| !(opened.span.first()..=opened.span.last()).contains(hour)).map(|hour| data::outside(hour, opened.branch, opened.span)) {
         return_reader(key, opened);
@@ -369,7 +398,7 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>) -> Result<PreparedData, Failur
     }
     let every = request.int("every").map(|hours| u32::try_from(hours.max(1)).unwrap_or(u32::MAX));
     let ask = data::Ask { from, to, every, columns: request.list("columns"), keys: request.list("keys"), sort: request.str("sort").map(str::to_owned), desc: request.flag("desc") };
-    let head = data::Header { recording: path.display().to_string(), branch: opened.branch };
+    let head = data::Header { recording: path.display().to_string(), branch: opened.branch, refreshed };
     opened.reading.cancel = Some(Arc::clone(ctx.cancel));
     Ok(PreparedData { instance, ask, head, key, opened, out })
 }
@@ -382,13 +411,15 @@ fn return_reader(key: ReaderKey, mut opened: data::reader::Opened) {
 }
 
 fn data_run(request: &Request, ctx: &Ctx<'_>, reply_bytes: usize, protection: Option<crate::publish::Protection>) -> Result<Reply, Failure> {
-    let mut prepared = prepare_data(request, ctx)?;
+    let mut prepared = prepare_data(request, ctx, protection.as_ref())?;
     let result = match prepared.out.take() {
         Some(out) => export_data(request, ctx, &mut prepared, out, protection),
         None => read_data(request, ctx, &mut prepared, reply_bytes),
     };
     return_reader(prepared.key, prepared.opened);
-    result.map_err(|failure| if ctx.cancel.load(Ordering::Acquire) { cancelled() } else { failure })
+    let mut reply = result.map_err(|failure| if ctx.cancel.load(Ordering::Acquire) { cancelled() } else { failure })?;
+    reply.warnings.extend(data::refresh_warning(prepared.head.refreshed));
+    Ok(reply)
 }
 
 impl PreparedData {
@@ -445,6 +476,7 @@ fn read_data(request: &Request, ctx: &Ctx<'_>, prepared: &mut PreparedData, repl
     if let Some(session) = request.session() {
         let mut blank = Reply::ok(if csv { json!({ "format": "csv", "csv": "" }) } else { json!("") });
         blank.session = Some(session.to_owned());
+        blank.warnings.extend(data::refresh_warning(prepared.head.refreshed));
         let overhead = serde_json::to_vec(&blank.into_envelope(request.command.name)).map_err(|e| Failure::internal(e.to_string()))?.len() - 2;
         let mut frame = app_agent::channel::Frame::new(reply_bytes.saturating_sub(overhead));
         let result = if csv {
@@ -522,7 +554,7 @@ fn stream_cli_data_read(request: &Request, ctx: &Ctx<'_>) -> Option<u8> {
     }
     let is_csv = request.str("format") == Some("csv");
     let page_limit = if is_csv { request.int("limit").map_or(0, |l| usize::try_from(l.max(0)).unwrap_or(0)) } else { limit(request, 200) };
-    let mut prepared = match prepare_data(request, ctx) {
+    let mut prepared = match prepare_data(request, ctx, None) {
         Ok(prepared) => prepared,
         Err(failure) => {
             let reply = Reply::failed(failure);
@@ -545,7 +577,8 @@ fn stream_cli_data_read(request: &Request, ctx: &Ctx<'_>) -> Option<u8> {
     let progress = |done: usize, of: usize| (ctx.progress)(json!({ "done": done, "of": of, "what": "hours" }));
     let result = if is_csv {
         let mut out = std::io::BufWriter::with_capacity(64 << 10, std::io::stdout().lock());
-        let prefix = format!("{{\"schemaVersion\":{},\"ok\":true,\"command\":\"data read\",\"result\":{{\"format\":\"csv\",\"csv\":\"", app_agent::SCHEMA_VERSION);
+        let mut prefix = prepared.head.stream_prefix(request.command.name);
+        prefix.push_str("{\"format\":\"csv\",\"csv\":\"");
         let (res, wrote_prefix) = {
             let mut esc = JsonStringEscape { out: &mut out, prefix: Some(prefix.as_bytes()) };
             let res = data::stream_csv(&mut prepared.opened.reading, &prepared.instance, &prepared.ask, page_ask, &mut esc, &progress);
@@ -727,12 +760,12 @@ fn export_argv(request: &Request, out: &Path) -> Result<Vec<OsString>, Failure> 
 
 fn export_command(request: &Request, ctx: &Ctx<'_>, mut profile: Option<crate::export::SessionProfile>) -> Reply {
     let render = request.command.name == "render";
-    let run = || -> Result<Value, Failure> {
+    let run = || -> Result<Reply, Failure> {
         let recording = recording_of(request)?;
         let output = check_out(request, if render { &["png"] } else { &["mp4", "gif", "webp"] }, Some(&recording))?;
-        let out = match &mut profile {
-            Some(session) => output.protect(&mut session.protection)?,
-            None => output.path,
+        let (out, caller_folders) = match &mut profile {
+            Some(session) => (output.protect(&mut session.protection)?, Vec::new()),
+            None => (output.path, output.protected),
         };
         let argv = export_argv(request, &out)?;
         let name = if render { crate::args::RENDER } else { crate::args::EXPORT_VIDEO };
@@ -743,11 +776,11 @@ fn export_command(request: &Request, ctx: &Ctx<'_>, mut profile: Option<crate::e
         }
         let progress = ctx.progress;
         let cancel = Arc::clone(ctx.cancel);
-        let finished = std::thread::scope(|scope| {
+        let (finished, refreshed) = std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .name("battleplan export".into())
                 .stack_size(crate::window::FRAME_STACK)
-                .spawn_scoped(scope, move || crate::export::command_for_profile(&parsed, &mut crate::export::Machine::new(), &mut Forward(progress), cancel, profile))
+                .spawn_scoped(scope, move || crate::export::command_for_profile(&parsed, &mut crate::export::Machine::new(), &mut Forward(progress), cancel, profile, caller_folders))
                 .map_err(|error| error.to_string())
                 .and_then(|thread| thread.join().map_err(|_| "The export stopped unexpectedly.".to_owned()))
                 .and_then(|done| done)
@@ -770,20 +803,12 @@ fn export_command(request: &Request, ctx: &Ctx<'_>, mut profile: Option<crate::e
         if let Some(backend) = finished.backend {
             out["backend"] = json!(backend);
         }
-        out["warnings"] = json!(finished.warnings);
-        Ok(out)
+        let mut reply = Reply::ok(out);
+        reply.warnings.extend(data::refresh_warning(refreshed));
+        reply.warnings.extend(finished.warnings.into_iter().map(|warning| Warning::new("export.warning", warning)));
+        Ok(reply)
     };
-    match run() {
-        Ok(mut value) => {
-            let warnings: Vec<String> = value.as_object_mut().and_then(|object| object.remove("warnings")).and_then(|w| serde_json::from_value(w).ok()).unwrap_or_default();
-            let mut reply = Reply::ok(value);
-            for warning in warnings {
-                reply = reply.warn(Warning::new("export.warning", warning));
-            }
-            reply
-        }
-        Err(failure) => Reply::failed(failure),
-    }
+    run().unwrap_or_else(Reply::failed)
 }
 
 fn window_endpoint(data: Option<&Path>) -> Result<String, Failure> {
@@ -916,10 +941,9 @@ fn remote_session(id: &str, start: bool, ctx: &Ctx<'_>, warnings: &mut Vec<Warni
         if record.build == build_id() {
             return Ok(record);
         }
-        if id != sessions::DEFAULT {
-            return Err(Failure::unavailable("session.stale", format!("Session {id} runs another BattlePlan build ({}).", record.build)).hint(format!("`{CLI_NAME} session stop {id}`, then start it again.")));
+        if id != sessions::DEFAULT || !stop_if_idle(&folder, &record) {
+            return Err(Failure::unavailable("session.stale", format!("Session {id} runs another BattlePlan build ({}).", record.build)).hint(format!("When its work finishes, run `{CLI_NAME} session stop {id}`, then start it again.")));
         }
-        stop_one(&agent, id, &record, false)?;
         warnings.push(Warning::new("session.restarted", "The default session ran another BattlePlan build, so it was restarted."));
     } else if !start || id != sessions::DEFAULT {
         let running: Vec<String> = sessions::list(&agent).into_iter().filter(|(_, standing)| matches!(standing, Standing::Live(_))).map(|(id, _)| id).collect();
@@ -1115,20 +1139,43 @@ fn session_list(request: &Request) -> Result<Value, Failure> {
     Ok(json!({ "sessions": listed, "window": { "open": open } }))
 }
 
+fn stop_if_idle(folder: &Path, record: &sessions::Record) -> bool {
+    use app_agent::channel;
+
+    if !record.stop_if_idle {
+        return false;
+    }
+    let within = Duration::from_secs(2);
+    let Ok(mut stream) = channel::connect(&record.pipe, within) else { return false };
+    if channel::write_frame(&mut stream, &json!({ "control": "stopIfIdle", "pid": record.pid })).is_err() {
+        return false;
+    }
+    let (sent, answer) = std::sync::mpsc::channel();
+    let reader = std::thread::Builder::new().name("battleplan idle stop".into()).spawn(move || {
+        let accepted = matches!(channel::read_frame(&mut stream), Ok(Some(reply)) if reply["stopping"] == true);
+        let _ = sent.send(accepted);
+    });
+    reader.is_ok() && answer.recv_timeout(within) == Ok(true) && wait_for_stop(folder)
+}
+
+fn wait_for_stop(folder: &Path) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if matches!(sessions::standing(folder), Standing::Gone(_)) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    matches!(sessions::standing(folder), Standing::Gone(_))
+}
+
 fn stop_one(agent: &Path, id: &str, record: &sessions::Record, keep: bool) -> Result<(), Failure> {
     let folder = sessions::folder(agent, id);
     let mut stream = app_agent::channel::connect(&record.pipe, Duration::from_secs(2)).ok();
     if let Some(stream) = &mut stream {
         let _ = app_agent::channel::write_frame(stream, &json!({ "control": "stop", "keep": keep }));
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        if matches!(sessions::standing(&folder), Standing::Gone(_)) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    if !matches!(sessions::standing(&folder), Standing::Gone(_)) {
+    if !wait_for_stop(&folder) {
         let timed_out = || Failure::timeout(format!("Session {id} didn't stop in time."));
         if sessions::read(&folder).as_ref() != Some(record) {
             return Err(timed_out());
@@ -1520,7 +1567,7 @@ mod tests {
         let ctx = Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None };
         for req in [cli, mcp] {
             let asked = Request::from_wire(&req.wire()).unwrap();
-            assert!(prepare_data(&asked, &ctx).unwrap().key.show_hidden, "{}", req.command.name);
+            assert!(prepare_data(&asked, &ctx, None).unwrap().key.show_hidden, "{}", req.command.name);
         }
     }
 
@@ -1533,7 +1580,7 @@ mod tests {
         let ctx = Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None };
         for every in ["4294967295", "4294967296", "9223372036854775807"] {
             let req = request(&["data", "read", path.to_str().unwrap(), "world.factories", "--from", "1", "--to", "7", "--every", every]);
-            assert_eq!(prepare_data(&req, &ctx).unwrap().ask.hours(), [1, 7], "{every}");
+            assert_eq!(prepare_data(&req, &ctx, None).unwrap().ask.hours(), [1, 7], "{every}");
         }
     }
 
@@ -1600,13 +1647,15 @@ mod tests {
             .split('#')
             .next()
             .unwrap();
-        if crate::details::reading::registered(ds_name).is_some() {
-            let read_req = request(&["data", "read", path.to_str().unwrap(), ds_name, "--hour", "0"]);
-            let read = execute(&read_req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
-            assert!(read.result.is_ok(), "data read brings stale form up to date before answering: {:?}", read.result);
-            let after_info = execute(&info_req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None }).result.unwrap();
-            assert_eq!(after_info["analytics"]["state"], "current", "recording is current after data read refreshed it");
-        }
+        let read_req = request(&["data", "read", path.to_str().unwrap(), ds_name, "--hour", "0"]);
+        let read = || execute(&read_req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
+        let refreshed = read();
+        assert!(refreshed.result.is_ok(), "data read brings stale form up to date before answering: {:?}", refreshed.result);
+        let after_info = execute(&info_req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None }).result.unwrap();
+        assert_eq!(after_info["analytics"]["state"], "current", "recording is current after data read refreshed it");
+        assert_eq!(refreshed.warnings.len(), 1);
+        assert_eq!(refreshed.warnings[0].code, "recording.refreshed");
+        assert!(read().warnings.is_empty(), "a warm read did not replace the recording");
 
         let open_path = root.0.join("still-recording.battleplan");
         dashboard_base::test_fixtures::fixture_recording(&open_path, b"agent-open", 4);
@@ -1676,6 +1725,7 @@ mod tests {
                         let _ = rx.recv();
                     }
                 })),
+                ..Default::default()
             };
             replay::campaign::recorded::Recorded::refresh_in_background(&bg_path, replay::campaign::recorded::Threads::Global, &control, || {})
         });
@@ -1704,6 +1754,7 @@ mod tests {
         bg.join().expect("bg join").expect("bg refresh succeeds");
         let reply = reader_thread.join().expect("reader join");
         assert!(reply.result.is_ok(), "data read waited for the running update and answered with current data: {:?}", reply.result);
+        assert!(reply.warnings.is_empty(), "the background task replaced the recording, not this read");
     }
 
     #[test]

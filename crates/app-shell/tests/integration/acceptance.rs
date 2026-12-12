@@ -406,14 +406,18 @@ fn a_map_export_reaches_the_job_and_without_the_game_s_folders_ends_with_the_map
 fn the_app_exports_the_chosen_page_as_a_verified_picture_through_the_one_job() {
     app_shell::install();
     let run = Run::new("export-picture");
+    let backup = run.dir.join("backup.battleplan");
+    synthetic_hours(&backup, dashboard_core::test_fixtures::CAMPAIGN, 12);
     let recording = native_recording(&run, "campaign");
     pages_file(&run, &fixture::of(&[("factories", "race"), ("army-size", "race")]));
     let out = run.path("page.png");
     std::fs::write(&out, b"the picture before").unwrap();
     let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: 20.0, width: 1280, height: 720, ..app_state::export::ExportConfig::new(playback_clock::Extent { first: 0, last: 47 }) };
     let steps = script([
+        opened(backup.to_str().unwrap()),
         opened(&recording),
         vec![
+            app(json!({ "Show": 1 })),
             app(json!({ "ExportOf": { "Page": fixture::PAGE } })),
             app(json!({ "Export": { "Edit": config } })),
             app(json!({ "Export": { "Destination": out } })),
@@ -424,6 +428,7 @@ fn the_app_exports_the_chosen_page_as_a_verified_picture_through_the_one_job() {
         ],
     ]);
     let end = run.play(steps, &[]);
+    assert_eq!(end["resources"]["readers"], 2, "the same campaign is open from two paths");
     assert_eq!(end["app"]["export"]["state"], "done", "{:#}", end["app"]["export"]);
     assert_eq!(end["app"]["export"]["output"].as_str().map(|path| path.replace('\\', "/")), Some(out.replace('\\', "/")));
     let shot = app_harness::Shot::read_png(std::path::Path::new(&out)).expect("the published picture reads back");

@@ -131,7 +131,7 @@ fn gui(job: &Job, document: &PagesDocument, recording: &Recording, reader: &app_
         mode: scene_style::Mode::Dark,
         follow: Follow::Player,
         player: recording.player_slot,
-        role: Role(0),
+        role: Some(Role(0)),
         grid: app_shell::export::grid(),
         overwrite: Overwrite::Confirmed,
         profile: ValidationProfile::Gui,

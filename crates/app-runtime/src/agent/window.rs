@@ -67,7 +67,7 @@ impl Agents {
         }
     }
 
-    fn start(&mut self, call: Call, request: Request, profile: Option<crate::export::SessionProfile>) {
+    fn start(&mut self, call: Call, request: Request, snapshot: super::SessionSnapshot) {
         let call = Arc::new(call);
         let work = Arc::clone(&call);
         let worker = std::thread::Builder::new().name("battleplan window session".into()).stack_size(crate::window::FRAME_STACK).spawn(move || {
@@ -76,7 +76,7 @@ impl Agents {
             }
             let progress = |value| work.progress(value);
             let mut ctx = super::Ctx { progress: &progress, cancel: &work.cancel, local: None, started: None };
-            super::execute_here(&request, &mut ctx, profile)
+            super::execute_here(&request, &mut ctx, snapshot)
         });
         match worker {
             Ok(worker) => self.job = Some(Job { call, worker }),
@@ -175,8 +175,8 @@ pub fn answer(agents: &mut Agents, mut live: Live<'_>, call: Call) {
     }
     if request.command.runs == Runs::SessionOptional {
         request.args.insert("session".into(), sessions::WINDOW.into());
-        let profile = (request.command.effect == app_agent::registry::Effect::WritesFile).then(|| live.shell.export_profile());
-        return agents.start(call, request, profile);
+        let snapshot = super::SessionSnapshot::for_request(&request, live.shell);
+        return agents.start(call, request, snapshot);
     }
     live.lease = agents.active().is_some();
     live.shell.agent = agents.active().map(str::to_owned);

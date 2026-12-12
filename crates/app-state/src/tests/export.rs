@@ -62,7 +62,7 @@ fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
                     _ => ExportEvent::Reframe(Gesture { from: Place { x: 1.0, z: 1.0, height: 300.0 }, drag: None, notches: (pick % 3) as i32 - 1, at: [0.0, 0.0], frame: [1920, 1080] }),
                 },
                 13 if pick % 4 == 1 => ExportEvent::Drilled((pick % 8 == 1).then(|| crate::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into() })),
-                13 if pick % 2 == 0 => ExportEvent::Moved { recording: RecordingId(format!("r{}", pick / 2 % 2)), branch: u64::from(pick / 4 % 2), extent: EXTENT, hour: (pick % 3) as i32 * 200 },
+                13 if pick % 2 == 0 => ExportEvent::Moved { recording: RecordingId(format!("r{}", pick / 2 % 2)), branch: u64::from(pick / 4 % 2), extent: EXTENT, hour: (pick % 3) as i32 * 200, reader: None },
                 _ => ExportEvent::Closed(RecordingId(format!("r{}", pick % 2))),
             }
         },
@@ -93,7 +93,7 @@ fn a_picture_is_first_set_to_the_playhead_and_a_video_to_the_whole_history() {
     export.step(at_playhead(320));
     let Exporting::Configuring { job, .. } = export.state() else { panic!() };
     assert_eq!((job.config.at, job.config.from, job.config.to), (320.0, EXTENT.first, EXTENT.last), "the picture shows the playhead's hour; the video runs the whole history");
-    export.step(ExportEvent::Moved { recording: RecordingId("r0".into()), branch: 1, extent: EXTENT, hour: 140 });
+    export.step(ExportEvent::Moved { recording: RecordingId("r0".into()), branch: 1, extent: EXTENT, hour: 140, reader: None });
     let Exporting::Configuring { job, .. } = export.state() else { panic!() };
     assert_eq!((job.config.at, job.framed.hour), (140.0, 140), "another branch takes the playhead's hour there");
 }
@@ -104,7 +104,7 @@ fn a_widget_export_keeps_the_drill_it_was_opened_with_and_another_target_takes_n
     let mut export = Export::default();
     export.step(ExportEvent::Configure { recording: RecordingId("r0".into()), branch: 0, extent: EXTENT, target: Target::Widget(PageId("overview".into()), PlacementId(3)), framed: crate::export::Framed::default() });
     assert_eq!(export.step(ExportEvent::Drilled(Some(land.clone()))), Outcome::none());
-    export.step(ExportEvent::Moved { recording: RecordingId("r0".into()), branch: 1, extent: EXTENT, hour: 40 });
+    export.step(ExportEvent::Moved { recording: RecordingId("r0".into()), branch: 1, extent: EXTENT, hour: 40, reader: None });
     export.step(ExportEvent::Destination(PathBuf::from("land.mp4")));
     let [ExportEffect::Start { ref job, .. }] = export.step(ExportEvent::Start).effects()[..] else { panic!() };
     assert_eq!(job.framed.drill.as_ref(), Some(&land), "the drill rides with the job, across a branch change, into the export");
@@ -115,12 +115,21 @@ fn a_widget_export_keeps_the_drill_it_was_opened_with_and_another_target_takes_n
 
 #[test]
 fn a_picture_starts_at_its_own_hour_not_at_the_start_of_the_range() {
-    let mut export = Export::default();
-    export.step(configure(0));
-    export.step(ExportEvent::Edit(ExportConfig { output: Output::Picture, at: 300.0, ..ExportConfig::new(EXTENT) }));
-    export.step(ExportEvent::Destination(PathBuf::from("army.png")));
-    export.step(ExportEvent::Start);
-    assert!(matches!(export.state(), Exporting::Running { progress: Progress { hour: 300, .. }, .. }), "{:?}", export.state());
+    let only = Extent { first: 300, last: 300 };
+    for extent in [EXTENT, only] {
+        let mut export = Export::default();
+        export.step(ExportEvent::Configure { recording: RecordingId("r0".into()), branch: 0, extent, target: Target::Map, framed: crate::export::Framed::default() });
+        let picture = ExportConfig { output: Output::Picture, at: 300.0, ..ExportConfig::new(extent) };
+        assert_eq!(export.step(ExportEvent::Edit(picture)), Outcome::none());
+        export.step(ExportEvent::Destination(PathBuf::from("army.png")));
+        export.step(ExportEvent::Start);
+        assert!(matches!(export.state(), Exporting::Running { progress: Progress { hour: 300, .. }, .. }), "{:?}", export.state());
+    }
+    let config = ExportConfig::new(only);
+    assert!(ExportConfig { output: Output::Picture, at: 301.0, ..config }.check(only).is_err());
+    for output in [Output::Video, Output::Loop(crate::export::LoopFormat::Gif), Output::Loop(crate::export::LoopFormat::Webp)] {
+        assert!(ExportConfig { output, ..config }.check(only).is_err(), "{output:?} requires a positive duration");
+    }
 }
 
 #[test]

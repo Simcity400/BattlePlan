@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use app_agent::envelope::{self, Reasons, State as CellState};
-use app_agent::{Failure, SCHEMA_VERSION};
+use app_agent::{Failure, SCHEMA_VERSION, Warning};
 use dashboard_engine::{Content, Found, Request};
 use dataset::log_read::Page;
 use dataset::stream::Dark;
@@ -324,6 +324,26 @@ pub struct Ask {
 pub struct Header {
     pub recording: String,
     pub branch: u64,
+    pub refreshed: bool,
+}
+
+pub fn refresh_warning(replaced_in_place: bool) -> Option<Warning> {
+    replaced_in_place.then(|| Warning::new("recording.refreshed", "BattlePlan updated the recording’s saved analytics."))
+}
+
+impl Header {
+    pub fn stream_prefix(&self, command: &str) -> String {
+        let mut prefix = format!("{{\"schemaVersion\":{SCHEMA_VERSION},\"ok\":true,\"command\":{}", json!(command));
+        if command.starts_with("dev ") {
+            prefix.push_str(",\"unstable\":true");
+        }
+        if let Some(warning) = refresh_warning(self.refreshed) {
+            prefix.push_str(",\"warnings\":");
+            prefix.push_str(&json!([{ "code": warning.code, "message": warning.message }]).to_string());
+        }
+        prefix.push_str(",\"result\":");
+        prefix
+    }
 }
 
 impl Ask {
@@ -844,17 +864,9 @@ fn open_json_array(out: &mut dyn Write, comma: &mut bool, key: &str) -> io::Resu
 
 fn write_stream_head(out: &mut dyn Write, comma: &mut bool, instance: &Instance, ask: &Ask, head: &Header, envelope_command: Option<&str>, pretty: bool) -> io::Result<()> {
     if let Some(command) = envelope_command {
-        out.write_all(b"{\"schemaVersion\":")?;
-        write!(out, "{SCHEMA_VERSION}")?;
-        out.write_all(b",\"ok\":true,\"command\":")?;
-        serde_json::to_writer(&mut *out, command).map_err(io::Error::other)?;
-        if command.starts_with("dev ") {
-            out.write_all(b",\"unstable\":true")?;
-        }
-        out.write_all(b",\"result\":{")?;
-    } else {
-        out.write_all(b"{")?;
+        out.write_all(head.stream_prefix(command).as_bytes())?;
     }
+    out.write_all(b"{")?;
     for (key, value) in header(instance, ask, head) {
         write_json_field(out, comma, &key, &value, pretty)?;
     }

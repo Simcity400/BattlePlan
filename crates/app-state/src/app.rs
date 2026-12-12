@@ -800,6 +800,7 @@ impl App {
 
     fn apply(&mut self, event: AppEvent) -> Outcome<AppEffect> {
         let shown = self.shown();
+        let role = self.campaigns.shown_role();
         let at = self.sample().map(|sample| (sample.branch, sample.hour()));
         let settings = self.settings.value().clone();
         let from = self.location;
@@ -809,6 +810,9 @@ impl App {
         };
         if matches!(self.location, Location::Settings(_)) && !matches!(from, Location::Settings(_)) {
             self.back = from;
+        }
+        if role != self.campaigns.shown_role() && !self.details.windows().is_empty() {
+            effects.extend(self.detailed(DetailsEvent::Shown(None)).effects());
         }
         self.settle(shown, at, &settings, &mut effects);
         Outcome::Applied(effects)
@@ -1254,10 +1258,7 @@ impl App {
             AppEvent::ExportOf(target) => {
                 let Some((recording, branch)) = self.campaigns.shown() else { return Outcome::refuse(NOTHING_TO_EXPORT) };
                 let hour = self.playhead(branch.extent);
-                let map = matches!(target, crate::export::Target::Map);
-                let place = map.then(|| self.map.kept().place).flatten();
-                let options = if map { self.map_options() } else { ViewerOptions::default() };
-                let framed = crate::export::Framed { hour, place, viewport: None, drill: None, map: Box::new(options), span: self.timeline_span, ..crate::export::Framed::default() };
+                let framed = crate::export::Framed { reader: crate::export::ReaderBinding::shown(&self.campaigns), hour, place: self.map.kept().place, map: Box::new(self.map_options()), span: self.timeline_span, ..crate::export::Framed::default() };
                 let event = ExportEvent::Configure { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, target, framed };
                 self.export.step(event).map(AppEffect::Export)
             }
@@ -1790,7 +1791,16 @@ impl App {
         let open = |recording: &RecordingId| self.campaigns.roles().any(|(_, slot)| slot.shown().is_some_and(|(held, _)| held.id == *recording));
         let event = match (self.export.state(), self.campaigns.shown()) {
             (Exporting::Configuring { job, .. }, _) if !open(&job.recording) => ExportEvent::Closed(job.recording.clone()),
-            (Exporting::Configuring { .. }, Some((recording, branch))) => ExportEvent::Moved { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, hour: self.playhead(branch.extent) },
+            (Exporting::Configuring { job, .. }, Some((recording, branch))) => {
+                if job.branch == branch.id && job.extent == branch.extent
+                    && let Some((role, _)) = job.bound_recording(&self.campaigns)
+                    && self.campaigns.shown_role() == Some(role)
+                {
+                    return;
+                }
+                let reader = crate::export::ReaderBinding::shown(&self.campaigns);
+                ExportEvent::Moved { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, hour: self.playhead(branch.extent), reader }
+            }
             (Exporting::Running { job, .. }, _) if !open(&job.recording) => ExportEvent::Cancel,
             _ => return,
         };

@@ -36,7 +36,7 @@ pub trait Frames {
 }
 
 pub trait App {
-    fn export_profile(&self) -> crate::export::SessionProfile;
+    fn view(&self) -> &Shell;
     fn run(&mut self, request: &Request, cancel: &Arc<AtomicBool>) -> Reply;
 }
 
@@ -648,9 +648,6 @@ impl<F: Frames> Operator<F> {
     }
 
     fn shot_of(&mut self, region: Option<[f32; 4]>, edge: u32, popout: bool) -> Result<Value, Failure> {
-        if popout && self.frames.window() {
-            return Err(Failure::refused("window.popoutUnsupported", "The window session can only capture its main window."));
-        }
         self.turn(0.0, Vec::new(), Vec::new())?;
         let shot = if popout { self.frames.popout_shot() } else { self.frames.shot() }.map_err(|why| if why == crate::headless::NO_POPOUT_TO_SHOOT { Failure::usage("popout.none", why) } else { Failure::failed("gpu.lost", why) })?;
         let ppp = self.frames.view().pixels_per_point;
@@ -822,6 +819,7 @@ impl<F: Frames> Operator<F> {
                 let camera = request.str("camera").map(|text| triple(text, "--camera")).transpose()?.map(|[x, z, height]| app_state::map::Place { x, z, height });
                 let joins = super::joins(request)?;
                 let deadline = Instant::now() + Duration::from_secs_f64(request.number("timeout").unwrap_or(60.0).max(1.0));
+                self.frames.shell().guard_agent_open(path.clone(), super::refresh_guard(request, None));
                 if !joins.is_empty() {
                     let campaigns = self.frames.view().app.campaigns();
                     let role = match campaigns.holding(&path) {
@@ -1135,7 +1133,7 @@ impl<F: Frames> Operator<F> {
         let deadline = Instant::now() + Duration::from_secs_f64(timeout);
         loop {
             let met = match (request.str("shown"), request.str("gone"), request.flag("pictured")) {
-                (Some(name), _, _) => self.listing().iter().any(|node| node.name == name),
+                (Some(name), _, _) => self.listing().iter().any(|node| node.visible && node.name == name),
                 (_, Some(name), _) => !self.listing().iter().any(|node| node.name == name),
                 (_, _, true) => self.pictured().0,
                 _ => return Err(Failure::usage("args.missing", "`app wait` needs --shown, --gone, --pictured or --seconds.")),
@@ -1153,8 +1151,8 @@ impl<F: Frames> Operator<F> {
 }
 
 impl<F: Frames> App for Operator<F> {
-    fn export_profile(&self) -> crate::export::SessionProfile {
-        self.frames.view().export_profile()
+    fn view(&self) -> &Shell {
+        self.frames.view()
     }
 
     fn run(&mut self, request: &Request, cancel: &Arc<AtomicBool>) -> Reply {
@@ -1172,7 +1170,10 @@ impl<F: Frames> App for Operator<F> {
             "app state" => Ok(self.state(&request.list("fields"))),
             "app ui" => data::cursor(request.str("after")).and_then(|after| self.ui(request.str("within"), request.str("role"), request.str("match"), request.int("depth").map(|d| d.max(0) as usize), request.flag("all"), request.int("limit").map_or(150, |l| l.max(0) as usize), after)),
             "app shot" => {
+                let popout = request.flag("popout");
                 let region = match (request.str("widget"), request.str("target"), request.str("region")) {
+                    _ if popout && self.frames.window() => Err(Failure::refused("window.popoutUnsupported", "The window session can only capture its main window.")),
+                    (Some(_), _, _) | (_, Some(_), _) if popout => Err(Failure::usage("region.invalid", "Widgets and UI targets belong to the main window. Use --region to crop the popped-out map.")),
                     (Some(widget), _, _) => self.widget(widget, !self.frames.window()).map(|(at, _)| {
                         let shell = self.frames.view();
                         let shown = shell.dashboard.shown_rect(&shell.dashboard.widgets()[at]);
@@ -1191,7 +1192,7 @@ impl<F: Frames> App for Operator<F> {
                 };
                 region.and_then(|region| {
                     let edge = request.int("maxEdge").or_else(|| request.int("max-edge")).map_or(0, |edge| u32::try_from(edge.max(0)).unwrap_or(u32::MAX));
-                    let mut shot = self.shot_of(region, edge, request.flag("popout"))?;
+                    let mut shot = self.shot_of(region, edge, popout)?;
                     if request.flag("inline") {
                         let bytes = std::fs::read(shot["path"].as_str().unwrap_or_default()).map_err(|error| Failure::failed("write.failed", error.to_string()))?;
                         shot["png"] = json!(base64(&bytes));

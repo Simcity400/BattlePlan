@@ -12,7 +12,7 @@ use dataset::{CellKind, Descriptor, Identities, Instance, State};
 use recorder_forms::back::{self, Route};
 use recording::{Candidate, Choices, Evidence, Line, Run, RunId};
 use recording_facts::session::NO_IDENTITIES;
-use replay::campaign::recorded::Recorded;
+use replay::campaign::recorded::{OpenControl, Recorded};
 use views::{Base, Gain, Scope};
 use widget_core::model::Cell;
 use widget_core::TextValue;
@@ -204,11 +204,11 @@ pub fn lines(reader: &recording::Reader, choices: &Choices) -> Result<Vec<(u64, 
 }
 
 pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool) -> Result<Opened, String> {
-    open_for(path, branch, joins, show_hidden, None, None, &|| {})
+    open_for(path, branch, joins, show_hidden, None, &OpenControl::default(), &|| {}).map(|(opened, _)| opened)
 }
 
-pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool, instance: Option<&Instance>, cancel: Option<Arc<AtomicBool>>, on_waiting: &dyn Fn()) -> Result<Opened, String> {
-    use replay::campaign::recorded::{OpenControl, Refreshed, Threads, Views};
+pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool, instance: Option<&Instance>, control: &OpenControl, on_waiting: &dyn Fn()) -> Result<(Opened, bool), String> {
+    use replay::campaign::recorded::{Refreshed, Threads, Views};
     let immediate = Recorded::open_path_immediate(path, Threads::Global).map_err(|error| error.to_string())?;
     let stale_before = immediate
         .reader()
@@ -217,14 +217,14 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
         .unwrap_or_default();
     let should_refresh = matches!(immediate.views, Views::Stale { .. } | Views::Updating)
         && instance.is_none_or(|inst| needs_group(&stale_before, inst));
-    let recorded = if should_refresh {
+    let (recorded, replaced) = if should_refresh {
         drop(immediate);
-        match Recorded::refresh_in_background(path, Threads::Global, &OpenControl { cancel, progress: None }, on_waiting).map_err(|error| error.to_string())? {
-            Refreshed::Updated { recorded, .. } => *recorded,
-            Refreshed::Kept(_) => Recorded::open_path_immediate(path, Threads::Global).map_err(|error| error.to_string())?,
+        match Recorded::refresh_in_background(path, Threads::Global, control, on_waiting).map_err(|error| error.to_string())? {
+            Refreshed::Updated { recorded, replaced_in_place } => (*recorded, replaced_in_place),
+            Refreshed::Kept(_) => (Recorded::open_path_immediate(path, Threads::Global).map_err(|error| error.to_string())?, false),
         }
     } else {
-        immediate
+        (immediate, false)
     };
     let stale_groups = recorded
         .reader()
@@ -254,7 +254,8 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
     });
     let on = Arc::new(OnReader::new(reader.clone(), line, facts));
     let live = Live::on_reader(on, crate::details::reading::registered, catalogue::recorded_series);
-    Ok(Opened { reading: Reading { live, identities_asked, cancel: None }, revision: recorded.revision(), branch: number, span, stale_groups })
+    let opened = Opened { reading: Reading { live, identities_asked, cancel: None }, revision: recorded.revision(), branch: number, span, stale_groups };
+    Ok((opened, replaced))
 }
 
 #[cfg(test)]

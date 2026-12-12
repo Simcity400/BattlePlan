@@ -33,7 +33,7 @@ pub struct Content {
     pub unavailable: BTreeMap<PlacementId, String>,
     pub waiting: std::collections::BTreeSet<PlacementId>,
     pub recording: RecordingId,
-    pub role: app_state::session::Role,
+    pub role: Option<Role>,
     pub branch: u64,
     pub extent: Extent,
     pub revision: u64,
@@ -345,9 +345,13 @@ enum Resolved {
 
 fn part_of(content: &Content, placement: &Placement) -> Option<Option<usize>> {
     match placement.reads {
-        app_state::layout::Reads::Role(role) if role != content.role => Some(content.compared.iter().position(|track| track.role == role)),
+        app_state::layout::Reads::Role(role) if Some(role) != content.role => Some(content.compared.iter().position(|track| track.role == role)),
         _ => None,
     }
+}
+
+pub(crate) fn map_tile(content: &Content, placement: &Placement) -> bool {
+    crate::catalogue::is_map(&placement.view) && part_of(content, placement).is_none()
 }
 
 fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Resolved) {
@@ -367,6 +371,9 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
     match (built, content.unavailable.get(&placement.id)) {
         _ if crate::catalogue::is_map(&placement.view) => {
             let title = placement.title.clone().unwrap_or_else(|| crate::catalogue::MAP_TITLE.to_owned());
+            if !map_tile(content, placement) {
+                return lone(title, ASSIGNED.to_owned());
+            }
             let mut panel = alone(&title, &presentation, String::new(), rect);
             panel.set_body(Body::Waiting);
             (title, Resolved::Alone(Box::new(panel)))
@@ -449,7 +456,7 @@ impl Dashboard {
     }
 
     pub fn set_analytics_updating(&mut self, role: Role, updating: Option<(Option<String>, String)>) {
-        if self.content.as_ref().is_some_and(|content| content.role == role)
+        if self.content.as_ref().is_some_and(|content| content.role == Some(role))
             && let Some(page) = &mut self.page
         {
             page.set_analytics_updating(updating.clone());
@@ -463,7 +470,7 @@ impl Dashboard {
 
     pub fn refresh_not_up_to_date(&mut self, role: Role) -> bool {
         let mut retried = false;
-        if self.content.as_ref().is_some_and(|content| content.role == role)
+        if self.content.as_ref().is_some_and(|content| content.role == Some(role))
             && let Some(page) = &mut self.page
         {
             retried |= page.retry_not_up_to_date();
@@ -585,7 +592,7 @@ impl Dashboard {
         let mut parts: Vec<Lists> = content.compared.iter().map(|_| (Vec::new(), Vec::new(), Vec::new())).collect();
         for placement in &content.placements {
             let Some(rect) = rects.get(&placement.id).copied() else { continue };
-            let map = crate::catalogue::is_map(&placement.view);
+            let map = map_tile(content, placement);
             let (title, drawn) = match resolve(content, placement, rect) {
                 (title, Resolved::Engine(resolved)) => {
                     let (built, presentation, time) = *resolved;
@@ -644,7 +651,7 @@ impl Dashboard {
         content.placements == shown.placements
             && content.page == *shown.page
             && content.recording == *shown.recording
-            && (content.role, content.branch, content.extent, content.revision) == (shown.role, shown.branch, shown.extent, shown.revision)
+            && (content.role, content.branch, content.extent, content.revision) == (Some(shown.role), shown.branch, shown.extent, shown.revision)
             && inputs.player.as_deref() == shown.player
             && inputs.editing == shown.editing
             && inputs.expanded == shown.expanded
@@ -892,7 +899,7 @@ impl Dashboard {
 
     pub fn campaign_of(&self, at: usize) -> Option<Role> {
         match self.widgets.get(at)?.drawn {
-            Drawn::Engine(_) => self.content.as_ref().map(|content| content.role),
+            Drawn::Engine(_) => self.content.as_ref().and_then(|content| content.role),
             Drawn::Part(part, _) => self.parts.get(part).map(|part| part.track.role),
             Drawn::Alone(_) => None,
         }
@@ -1746,7 +1753,7 @@ mod tests {
             unavailable: std::collections::BTreeMap::new(),
             waiting: std::collections::BTreeSet::new(),
             recording: app_state::session::RecordingId("one campaign".into()),
-            role: app_state::session::Role(0),
+            role: Some(app_state::session::Role(0)),
             branch,
             extent: playback_clock::Extent { first: 0, last },
             revision: 3,
