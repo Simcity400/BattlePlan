@@ -1781,17 +1781,18 @@ impl Forms for RecordedForms {
                 }
             }
         } else {
-            let (dispatch, jobs_rx) = std::sync::mpsc::channel::<(usize, Vec<Recorded>, recording_format::TableLane)>();
+            use std::sync::mpsc;
+
+            let (dispatch, jobs_rx) = mpsc::channel::<(Vec<Recorded>, recording_format::TableLane, mpsc::SyncSender<std::thread::Result<JobDone>>)>();
             let jobs_rx = std::sync::Mutex::new(jobs_rx);
-            let (done_tx, done_rx) = std::sync::mpsc::channel();
             let worker = || {
                 loop {
                     let next = jobs_rx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv();
-                    let Ok((idx, active, lane)) = next else { break };
+                    let Ok((active, lane, done)) = next else { break };
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         run_job(active, lane, &held_keys, &held_chunks, freeze_threshold, next_spill.as_ref())
                     }));
-                    if done_tx.send((idx, result)).is_err() {
+                    if done.send(result).is_err() {
                         break;
                     }
                 }
@@ -1799,14 +1800,14 @@ impl Forms for RecordedForms {
             std::thread::scope(|scope| {
                 let mut remaining = jobs.iter().enumerate();
                 let mut workers = 0;
-                let mut in_flight = 0;
+                let mut in_flight = std::collections::VecDeque::new();
                 let mut emergency_sheds = 0;
                 loop {
                     let stopping = finalizing || job_priority::is_packing_promoted();
                     let limit = if stopping { foreground_workers } else { live_workers };
-                    while in_flight < limit && first_err.is_none() {
+                    while in_flight.len() < limit && first_err.is_none() {
                         let Some((idx, job)) = remaining.next() else { break };
-                        let lane = match target.checkout_lane(run, &job.tables, Arc::clone(&shared_lex)) {
+                        let mut lane = match target.checkout_lane(run, &job.tables, Arc::clone(&shared_lex)) {
                             Ok(lane) => lane,
                             Err(err) => {
                                 first_err = Some(err);
@@ -1814,19 +1815,19 @@ impl Forms for RecordedForms {
                             }
                         };
                         let active = job.indices.iter().map(|&idx| slots[idx].take().expect("dataset slot")).collect();
-                        if in_flight == workers {
+                        if in_flight.len() == workers {
                             job_priority::spawn_in(scope, worker);
                             workers += 1;
                         }
-                        dispatch.send((idx, active, lane)).expect("batch workers are listening");
-                        in_flight += 1;
+                        let (grant, turn) = mpsc::sync_channel(1);
+                        lane.order_new_strings(turn);
+                        let (done, result) = mpsc::sync_channel(1);
+                        dispatch.send((active, lane, done)).expect("batch workers are listening");
+                        in_flight.push_back((idx, grant, result));
                     }
-                    if in_flight == 0 {
-                        break;
-                    }
-                    let (idx, result) = done_rx.recv().expect("a batch worker is active");
-                    let done = result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-                    in_flight -= 1;
+                    let Some((idx, grant, result)) = in_flight.pop_front() else { break };
+                    let _ = grant.send(());
+                    let done = result.recv().expect("a batch worker is active").unwrap_or_else(|panic| std::panic::resume_unwind(panic));
                     retire_job(idx, done, &mut slots, target, &mut table_refs, &mut first_err);
                     if !stopping && emergency_sheds < 2
                         && engine_allocation::process_memory_bytes().is_some_and(|(working, _)| working >= WAVE_EMERGENCY_MEMORY_BYTES)

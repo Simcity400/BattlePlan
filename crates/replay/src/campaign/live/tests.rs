@@ -548,7 +548,7 @@ fn a_capture_is_written_once_into_its_recording() {
 }
 
 #[test]
-fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
+fn recorder_oracle_a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
     let template = Folder::new("unbroken-template");
     let mut records = vec![session(), branch(1, 100)];
     records.extend(hours(1, 100..=219, 19));
@@ -598,7 +598,7 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
             taken.get() >= records
         }
     };
-    for (at, stops) in [vec![5], vec![30], vec![80, 12], vec![125], vec![130, 6, 4]].into_iter().enumerate() {
+    for (at, stops) in [vec![], vec![5], vec![30], vec![80, 12], vec![125], vec![130, 6, 4]].into_iter().enumerate() {
         let folder = Folder::new(&format!("killed-{at}"));
         folder.copy_journal_from(&template);
         for stop in stops {
@@ -622,7 +622,7 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
         assert!(writer.finished() && folder.segments().is_empty());
         drop(writer);
         let resumed = fs::read(folder.recording()).unwrap();
-        assert!(resumed == expected, "killed at {at}: the resumed file is the unbroken one, byte for byte: {}", where_files_differ(&expected, &resumed));
+        assert!(resumed == expected, "case {at}: each replay must produce the unbroken file, byte for byte: {}", where_files_differ(&expected, &resumed));
     }
 
     let folder = Folder::new("killed-letting-go");
@@ -725,7 +725,7 @@ fn a_run_whose_forms_were_saved_in_a_state_this_build_does_not_take_up_goes_on_i
 #[derive(Default)]
 struct Writes {
     began: Vec<u8>,
-    ops: Vec<(u8, u64, Vec<u8>)>,
+    ops: Vec<Wrote<Vec<u8>>>,
 }
 
 type States = Arc<std::sync::Mutex<Writes>>;
@@ -733,12 +733,12 @@ type States = Arc<std::sync::Mutex<Writes>>;
 fn keeping_every_state(writer: &LiveWriter) -> States {
     let states = States::new(std::sync::Mutex::new(Writes { began: fs::read(writer.path()).unwrap_or_default(), ops: Vec::new() }));
     let kept = Arc::clone(&states);
-    writer.watched(Some(Box::new(move |wrote: Wrote<'_>| {
+    writer.watched(Some(Box::new(move |wrote| {
         let op = match wrote {
-            Wrote::Appended(bytes) => (0, 0, bytes.to_vec()),
-            Wrote::Synced => (1, 0, Vec::new()),
-            Wrote::At(at, bytes) => (2, at, bytes.to_vec()),
-            Wrote::Cut(length) => (3, length, Vec::new()),
+            Wrote::Appended(bytes) => Wrote::Appended(bytes.to_vec()),
+            Wrote::Synced => Wrote::Synced,
+            Wrote::At(at, bytes) => Wrote::At(at, bytes.to_vec()),
+            Wrote::Cut(length) => Wrote::Cut(length),
         };
         kept.lock().expect("the writes kept").ops.push(op);
     })));
@@ -768,16 +768,15 @@ fn stops_taken_up_finish(states: &States, unbroken: &[u8], what: &str, written: 
     let mut synced = committed_prefix(&began).unwrap_or_default();
     let mut taken: BTreeSet<Option<Vec<u8>>> = BTreeSet::new();
     for applied in 0..=ops.len() {
-        if let Some((kind, at, written_bytes)) = applied.checked_sub(1).map(|op| &ops[op]) {
-            let at = *at as usize;
-            match kind {
-                0 => bytes.extend_from_slice(written_bytes),
-                1 => synced.clone_from(&bytes),
-                2 => bytes[at..at + written_bytes.len()].copy_from_slice(written_bytes),
-                _ => bytes.truncate(at),
+        if let Some(op) = applied.checked_sub(1) {
+            match &ops[op] {
+                Wrote::Appended(written) => bytes.extend_from_slice(written),
+                Wrote::Synced => synced.clone_from(&bytes),
+                Wrote::At(at, written) => bytes[*at as usize..][..written.len()].copy_from_slice(written),
+                Wrote::Cut(length) => bytes.truncate(*length as usize),
             }
         }
-        if !stops.contains(&applied) {
+        if !stops.contains(&applied) && !matches!(ops.get(applied), Some(Wrote::Synced)) {
             continue;
         }
         for (lost, survived) in [(false, &bytes), (true, &synced)] {
@@ -1351,11 +1350,11 @@ fn interrupt_compaction(folder: &Folder, finalizing: bool) -> Revision {
     drop(writer);
 
     let Writes { mut began, ops } = std::mem::take(&mut *states.lock().unwrap());
-    for (kind, _, bytes) in ops {
-        match kind {
-            0 => began.extend_from_slice(&bytes),
-            1 => {}
-            _ => break,
+    for op in ops {
+        match op {
+            Wrote::Appended(bytes) => began.extend_from_slice(&bytes),
+            Wrote::Synced => {}
+            Wrote::At(..) | Wrote::Cut(_) => break,
         }
     }
     fs::write(folder.recording(), began).unwrap();

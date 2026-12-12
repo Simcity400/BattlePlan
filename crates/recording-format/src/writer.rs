@@ -4504,6 +4504,7 @@ pub struct TableLane {
     first: Hour,
     tables: Vec<(u32, TableWriter)>,
     lexicon: Arc<std::sync::Mutex<LexiconWriter>>,
+    string_turn: Option<std::sync::mpsc::Receiver<()>>,
     pending: Vec<Pending>,
 }
 
@@ -4526,7 +4527,18 @@ impl TableLane {
         })
     }
 
+    pub fn order_new_strings(&mut self, turn: std::sync::mpsc::Receiver<()>) {
+        self.string_turn = Some(turn);
+    }
+
     pub fn intern(&mut self, text: &str) -> StringId {
+        if let Some(turn) = &self.string_turn {
+            if let Some(id) = self.lexicon.lock().unwrap_or_else(std::sync::PoisonError::into_inner).known_id(text) {
+                return id;
+            }
+            let _ = turn.recv();
+            self.string_turn = None;
+        }
         self.lexicon.lock().unwrap_or_else(std::sync::PoisonError::into_inner).id(text)
     }
 
@@ -5383,7 +5395,7 @@ impl<S: Sink> FileWriter<S> {
                 tables.push((idx, tw));
             }
         }
-        Ok(TableLane { run, first, tables, lexicon: shared_lex, pending: Vec::new() })
+        Ok(TableLane { run, first, tables, lexicon: shared_lex, string_turn: None, pending: Vec::new() })
     }
 
     pub fn checkin_lane(

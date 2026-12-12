@@ -441,15 +441,15 @@ pub enum Kept {
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
-enum Wrote<'a> {
-    Appended(&'a [u8]),
+enum Wrote<Bytes> {
+    Appended(Bytes),
     Synced,
-    At(u64, &'a [u8]),
+    At(u64, Bytes),
     Cut(u64),
 }
 
 #[cfg(test)]
-type Watch = Arc<std::sync::Mutex<Option<Box<dyn FnMut(Wrote<'_>) + Send>>>>;
+type Watch = Arc<std::sync::Mutex<Option<Box<dyn FnMut(Wrote<&[u8]>) + Send>>>>;
 
 struct Disk {
     file: FileSink,
@@ -459,7 +459,7 @@ struct Disk {
 
 #[cfg(test)]
 impl Disk {
-    fn done(&mut self, wrote: Wrote<'_>) -> io::Result<()> {
+    fn done(&mut self, wrote: Wrote<&[u8]>) -> io::Result<()> {
         if let Some(watch) = self.watch.lock().map_err(|_| io::Error::other("a watch of the recording's writes was poisoned"))?.as_mut() {
             watch(wrote);
         }
@@ -856,7 +856,7 @@ impl LiveWriter {
     }
 
     #[cfg(test)]
-    fn watched(&self, watch: Option<Box<dyn FnMut(Wrote<'_>) + Send>>) {
+    fn watched(&self, watch: Option<Box<dyn FnMut(Wrote<&[u8]>) + Send>>) {
         *self.watch.lock().expect("the watch of the recording's writes") = watch;
     }
 

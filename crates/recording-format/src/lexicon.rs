@@ -44,11 +44,12 @@ impl LexiconWriter {
         LexiconWriter { base, index: HashMap::new(), count, pending: Vec::new(), shared: Some(parent) }
     }
 
+    pub(crate) fn known_id(&self, text: &str) -> Option<StringId> {
+        self.base.as_deref().and_then(|base| base.get(text)).or_else(|| self.index.get(text)).copied()
+    }
+
     pub fn id(&mut self, text: &str) -> StringId {
-        if let Some(&id) = self.base.as_deref().and_then(|base| base.get(text)) {
-            return id;
-        }
-        if let Some(&id) = self.index.get(text) {
+        if let Some(id) = self.known_id(text) {
             return id;
         }
         if let Some(shared) = &self.shared {
