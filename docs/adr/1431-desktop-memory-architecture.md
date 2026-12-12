@@ -14,7 +14,7 @@ The playhead interns text once across its tables. Each layer borrows the immutab
 
 A layer waiting for a deferred table keeps its last published picture. Once all of its inputs catch up it composes from the current mirrors, just as it does after a seek. A parked layer previously kept every intervening step, including changes to unrelated tables, for as long as the playhead stayed ahead of the worker.
 
-The shell registers a stale recording immediately so progress and cancellation are available. It starts background work after the map loading pass, allowing the rebuild scheduler to see the resident scene when assigning work. Only one recording rebuild runs in the shell at a time. Closing the recording cancels queued work or joins the active worker.
+The shell registers a stale recording immediately so progress and cancellation are available. It starts background work after the map loading pass, allowing the rebuild scheduler to see the resident scene when assigning work. After acquiring the update lock, the rebuild compares the on-disk revision with the open recording. A match shares the recording's session fact slice and its decoded pack with playback. A newer revision supplies its own facts. Only one recording rebuild runs in the shell at a time. Closing the recording cancels queued work or joins the active worker.
 
 ## Top baseline consumers
 

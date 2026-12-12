@@ -54,7 +54,10 @@ fn assemble(content: &Result<Arc<Content>, Arc<str>>, identities: Identities) ->
 }
 
 pub fn facts(pack: Option<(u32, Arc<Vec<u8>>)>, identity: Option<&Identity>, withheld: Option<&str>) -> Facts {
-    let pack = pack.map(|(fmt, bytes)| (fmt, FactSlice::Bytes(bytes)));
+    from_slice(pack.map(|(fmt, bytes)| (fmt, FactSlice::Bytes(bytes))), identity, withheld)
+}
+
+pub fn from_slice(pack: Option<(u32, FactSlice)>, identity: Option<&Identity>, withheld: Option<&str>) -> Facts {
     Facts { show_hidden: true, ..assemble(&content(pack, identity, withheld).map(Arc::new), Identities::unavailable(NO_IDENTITIES)) }
 }
 

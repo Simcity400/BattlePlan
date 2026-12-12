@@ -327,13 +327,13 @@ pub fn reopen_immediate(path: &Path, joins: &app_state::session::Joins) -> Resul
 
 pub fn refresh_analytics(
     path: &Path,
-    id: RecordingId,
+    reader: &Reader,
     joins: &app_state::session::Joins,
     control: &replay::campaign::recorded::OpenControl,
     on_waiting: impl Fn(),
 ) -> io::Result<Result<(Recording, Reader), replay::campaign::recorded::Views>> {
     off_frame();
-    match crate::native::Native::refresh_analytics(path, id, joins, control, on_waiting)? {
+    match reader.native().refresh_analytics(path, reader.id.clone(), joins, control, on_waiting)? {
         Ok((opened, _)) => Ok(Ok(wrap_opened(path, opened))),
         Err(views) => Ok(Err(views)),
     }
