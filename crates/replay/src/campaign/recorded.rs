@@ -74,6 +74,8 @@ pub fn is_not_saved(error: &io::Error) -> bool {
 }
 
 pub const UPDATING_RECORDING: &str = "Updating Recording";
+#[cfg(feature = "recording")]
+const DAMAGED_SAVE: &str = "The recording has a damaged revision. Its saved analytics were left in place.";
 const CANCELLED_MESSAGE: &str = "recording update cancelled";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -353,7 +355,7 @@ impl Recorded {
         Ok(Refreshed::Updated { recorded: Box::new(recorded), replaced_in_place: false })
     }
 
-    fn classify_views(path: &Path, recorded: &Self, newest: Revision) -> Views {
+    fn classify_views(path: &Path, recorded: &Self, newest: Revision, damaged_roots: usize) -> Views {
         #[cfg(feature = "recording")]
         {
             let Some(file) = recorded.reader.file() else {
@@ -366,6 +368,9 @@ impl Recorded {
             if stale.is_empty() {
                 return Views::Current;
             }
+            if damaged_roots > 0 {
+                return Views::NotUpdated(DAMAGED_SAVE.to_owned());
+            }
             if !file.root().open.is_empty() || recorded.revision != newest {
                 return Views::StillRecording;
             }
@@ -376,28 +381,14 @@ impl Recorded {
         }
         #[cfg(not(feature = "recording"))]
         {
-            let _ = (path, recorded, newest);
+            let _ = (path, recorded, newest, damaged_roots);
             Views::Current
         }
     }
 
     fn open_saved_from(path: &Path, fallback: Option<PathBuf>, threads: Threads) -> io::Result<Self> {
-        let temporary = fallback.is_some();
-        let read_path = fallback.as_deref().unwrap_or(path);
-        let newest = file::newest(read_path)?;
-        let revision = newest.saved.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NotSaved))?;
-        let file: Arc<dyn ReadAt + Send + Sync> = match fallback {
-            Some(temp) => Arc::new(TempReadFile::open(temp)?),
-            None => Arc::new(file::reading(path)?),
-        };
-        let held: Arc<dyn ReadAt + Send + Sync> = Arc::new(Upto { file, length: revision.length });
-        let mut recorded = Self::read(held, newest.campaign.unwrap_or_default(), threads)?;
-        if recorded.revision != revision {
-            return Err(invalid_static("the recording changed while it was opened"));
-        }
-        recorded.path = Some(path.to_path_buf());
-        recorded.views = if temporary { Views::ThisSession } else { Self::classify_views(path, &recorded, newest.revision) };
-        Ok(recorded)
+        let views = fallback.is_some().then_some(Views::ThisSession);
+        Self::open_revision(path, fallback, Which::Saved, threads, views)
     }
 
     pub fn open_path_cli(path: &Path) -> io::Result<Self> {
@@ -448,6 +439,12 @@ impl Recorded {
         if let Some(handle) = printer {
             let _ = handle.join();
         }
+        if let Ok(recorded) = &result {
+            use std::io::Write;
+            for warning in &recorded.warnings {
+                let _ = writeln!(io::stderr(), "{warning}");
+            }
+        }
         result
     }
 
@@ -483,31 +480,35 @@ impl Recorded {
         #[cfg(not(feature = "recording"))]
         let (fallback, replaced_in_place, views): (Option<PathBuf>, bool, Views) = (None, false, Views::Current);
 
-        let read_path = fallback.as_deref().unwrap_or(path);
-        let newest = file::newest(read_path)?;
-        let revision = match which {
-            Which::Newest => newest.revision,
-            Which::Saved => newest.saved.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NotSaved))?,
-        };
+        let recorded = Self::open_revision(path, fallback, which, threads, Some(views))?;
+        Ok((recorded, replaced_in_place))
+    }
+
+    fn open_revision(path: &Path, fallback: Option<PathBuf>, which: Which, threads: Threads, views: Option<Views>) -> io::Result<Self> {
         let file: Arc<dyn ReadAt + Send + Sync> = match fallback {
             Some(temp) => Arc::new(TempReadFile::open(temp)?),
             None => Arc::new(file::reading(path)?),
         };
+        let newest = file::newest_in(&recording_format::RecordingFile::open(Arc::clone(&file))?)?;
+        let revision = match which {
+            Which::Newest => newest.revision,
+            Which::Saved => newest.saved.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NotSaved))?,
+        };
         let held: Arc<dyn ReadAt + Send + Sync> = Arc::new(Upto { file, length: revision.length });
-        let mut recorded = Self::read(held, newest.campaign.unwrap_or_default(), threads)?;
+        let mut recorded = Self::read(held, newest.campaign.unwrap_or_default(), threads, newest.damaged_roots)?;
         if recorded.revision != revision {
             return Err(invalid_static("the recording changed while it was opened"));
         }
         recorded.path = Some(path.to_path_buf());
-        recorded.views = views;
-        Ok((recorded, replaced_in_place))
+        recorded.views = views.unwrap_or_else(|| Self::classify_views(path, &recorded, newest.revision, newest.damaged_roots));
+        Ok(recorded)
     }
 
     pub fn from_bytes(bytes: Vec<u8>, campaign_id: Vec<u8>) -> io::Result<Self> {
-        Self::read(Arc::new(bytes), campaign_id, Threads::Global)
+        Self::read(Arc::new(bytes), campaign_id, Threads::Global, 0)
     }
 
-    fn read(held: Arc<dyn ReadAt + Send + Sync>, campaign_id: Vec<u8>, threads: Threads) -> io::Result<Self> {
+    fn read(held: Arc<dyn ReadAt + Send + Sync>, campaign_id: Vec<u8>, threads: Threads, damaged_roots: usize) -> io::Result<Self> {
         let reader = Reader::open_with(held, Limits::ASSIGNED, threads).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
         let file = reader.file().ok_or_else(|| invalid_static("the reader opened no recording file"))?;
         let revision = file.revision();
@@ -521,7 +522,10 @@ impl Recorded {
             return Err(invalid_static("the recording's sessions name different capture modes"));
         }
         let mut warnings = Vec::new();
-        let mut damaged_parts = 0;
+        let mut damaged_parts = damaged_roots + file.damaged_roots();
+        if damaged_parts > 0 {
+            warnings.push(format!("The latest revision failed its integrity check. BattlePlan opened earlier revision {}. Later changes may be missing.", revision.number));
+        }
         validate_records(&identity, &campaign_id, &sessions, &branches, &mut gaps, &mut controls, &mut warnings, &mut damaged_parts)?;
         let mut index = Vec::new();
         let mut lines = BTreeMap::new();
@@ -876,6 +880,9 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<&Recorded>)
     if stale.is_empty() {
         return Ok(RefreshOutcome::Unchanged);
     }
+    if src.damaged_roots() > 0 {
+        return Ok(RefreshOutcome::Kept(Views::NotUpdated(DAMAGED_SAVE.to_owned())));
+    }
     match source.still_recording() {
         Ok(true) => return Ok(RefreshOutcome::Kept(Views::StillRecording)),
         Ok(false) => {}
@@ -943,7 +950,7 @@ pub fn refresh_if_stale(path: &Path) -> io::Result<Option<recorder_forms::rebuil
     if src.runs().is_empty() || !src.root().forms.iter().any(|decl| decl.derived) {
         return Ok(None);
     }
-    if recorder_forms::cache::stale_forms(src).is_empty() || source.still_recording()? {
+    if src.damaged_roots() > 0 || recorder_forms::cache::stale_forms(src).is_empty() || source.still_recording()? {
         return Ok(None);
     }
     let (tmp, report) = rebuild_temporary(src, path.parent().unwrap_or(Path::new(".")), &recorder_forms::rebuild::RebuildOptions::default(), None)?;
@@ -965,6 +972,9 @@ pub fn rebuild_forms_file(src_path: &Path, dst_path: &Path, options: &recorder_f
     let src = file::open_reading(src_path)?;
     if dst_path.try_exists()? && same_file::is_same_file(src_path, dst_path)? {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "A rebuild needs a different output file from its input recording"));
+    }
+    if src.damaged_roots() > 0 {
+        return Err(invalid_static(DAMAGED_SAVE));
     }
     if file::saved_revision(&src)?.is_some_and(|saved| saved != src.revision()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "The recording has unsaved changes"));
@@ -1448,6 +1458,22 @@ mod open_refresh_tests {
         assert_eq!(file::newest(&path).unwrap().revision, latest);
         assert!(std::fs::read(&path).unwrap() == original);
         live::cut_back(&path, saved).expect("the recorder can still discard the unsaved tail");
+
+        let mut damaged = original;
+        let root = damaged.len() - recording_format::envelope::FOOTER_BYTES - 2;
+        damaged[root] ^= 0x5a;
+        std::fs::write(&path, &damaged).unwrap();
+        let (opened, replaced) = Recorded::open_path_reporting(&path, &OpenControl::default()).unwrap();
+        assert_eq!(opened.revision(), saved);
+        assert_eq!(opened.damaged_parts, 1);
+        assert!(matches!(opened.views, Views::NotUpdated(_)));
+        assert!(!replaced);
+        drop(opened);
+        assert!(refresh_if_stale(&path).unwrap().is_none());
+        let copy = dir.join("rebuilt.battleplan");
+        assert!(rebuild_forms_file(&path, &copy, &recorder_forms::rebuild::RebuildOptions::default()).is_err());
+        assert!(!copy.exists());
+        assert!(std::fs::read(&path).unwrap() == damaged);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

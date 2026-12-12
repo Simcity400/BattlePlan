@@ -58,11 +58,22 @@ pub fn create_unsaved_folder(folder: &Path) -> io::Result<std::path::PathBuf> {
 
 #[cfg(windows)]
 pub fn posix_delete(path: &Path) -> io::Result<()> {
+    delete_with(path, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, || Ok(()))
+}
+
+#[cfg(windows)]
+pub fn discard_recording(path: &Path, verify: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    delete_with(path, FILE_SHARE_READ, verify)
+}
+
+#[cfg(windows)]
+fn delete_with(path: &Path, share: u32, verify: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     let directory = publication_directory(&std::path::absolute(path)?)?;
     let file = OpenOptions::new()
         .access_mode(DELETE)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .share_mode(share)
         .open(path)?;
+    verify()?;
     let info = FILE_DISPOSITION_INFO_EX { Flags: 0x1 | 0x2 };
     if unsafe {
         SetFileInformationByHandle(

@@ -1197,7 +1197,7 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
         None
     };
     let mut options = parse_options(&command, args)?;
-    fs::create_dir_all(&options.output).map_err(|e| e.to_string())?;
+    prepare_destination(&options.output, session.as_deref())?;
     options.output = options.output.canonicalize().map_err(|e| e.to_string())?;
     match command.as_str() {
         "record" => record(options),
@@ -2154,7 +2154,6 @@ pub(crate) fn capture(
         alloc_fault,
     } = *options;
     stage(Stage::Preparing);
-    fs::create_dir_all(target).map_err(|error| failure_text(target, error))?;
     let pid = process.pid;
     let tables = engine_executable::executable_tables::initialize_executable(&process.path)
         .map_err(|error| format!("Cannot prepare game tables: {error}"))?;
@@ -2221,7 +2220,10 @@ pub(crate) fn capture(
     let taking_over = taken.is_some();
     let taken_target = taken.as_ref().map(|(orphan, _)| orphan.target.clone());
     let target: &Path = taken_target.as_deref().unwrap_or(target);
-    fs::create_dir_all(target).map_err(|error| failure_text(target, error))?;
+    if !taking_over {
+        recover_before_attachment(output, target)?;
+    }
+    prepare_destination(target, taken.as_ref().map(|(orphan, _)| orphan.directory.as_path()))?;
     let game_dir = process
         .path
         .parent()
@@ -2359,12 +2361,6 @@ pub(crate) fn capture(
             let scripted_maps = scripted_map_demand::read(&content.layers, &content.language)
                 .map_err(|error| format!("scripted map capture demand: {error}"))?;
             create_failure_witness(&directory, session.id, session.process_start_time)?;
-            for error in end_abandoned_sessions(output).errors {
-                eprintln!("An earlier session could not be ended: {error}");
-            }
-            for ended in session_folders(output) {
-                replay_io::reconcile_session(&ended, target)?;
-            }
             let config = json!({"session_id":session.id,"output_dir":directory,"replay_dir":target,"session_start":session_bytes,"ready_event":ready_name,"detach_event":detach_name,"done_event":done_name,"idle_event":idle_name,"cancel_file":cancel_file,"content_order_note":content.order_note,"expected_mounts":expected_mounts,"mod_descriptors":content.mod_descriptors,"game_score":game_score,"operation_outcomes":operation_outcomes,"politics_capture":politics_capture,"scripted_maps":scripted_maps,"without_history":Vec::<String>::new()});
             let sampler = match std::env::var("BATTLEPLAN_WORKER_SAMPLER") {
                 Ok(value) => Some(value),
@@ -4909,6 +4905,32 @@ pub fn session_folders(output: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+fn recover_before_attachment(output: &Path, target: &Path) -> Result<(), String> {
+    for error in end_abandoned_sessions(output).errors {
+        eprintln!("An earlier session could not be ended: {error}");
+    }
+    for session in session_folders(output) {
+        if replay_io::noted_discards(&session)?.is_empty() {
+            continue;
+        }
+        let (config, _) = collector_config(&session)?;
+        if replay_settings::recorder_settings::same_path(recording_folder(&config)?, target) {
+            return Err(failure_text(&session, "a discard is pending in this recording folder; try again after recovery"));
+        }
+    }
+    Ok(())
+}
+
+fn prepare_destination(target: &Path, session: Option<&Path>) -> Result<(), String> {
+    if let Some(session) = session
+        && !target.is_dir()
+        && !replay_io::noted_discards(session)?.is_empty()
+    {
+        return Err(failure_text(target, "the recording folder for a pending discard is unavailable; journal retained"));
+    }
+    fs::create_dir_all(target).map_err(|error| failure_text(target, error))
+}
+
 pub fn end_abandoned_sessions(output: &Path) -> AbandonedPass {
     let mut pass = AbandonedPass::default();
     for session in session_folders(output) {
@@ -4982,6 +5004,14 @@ fn end_abandoned(output: &Path, directory: &Path) -> Result<Abandoned, String> {
     end_session(output, directory, &config, &session, presence, None)
 }
 
+fn recording_folder(config: &Value) -> Result<&Path, String> {
+    config["replay_dir"]
+        .as_str()
+        .filter(|folder| !folder.is_empty())
+        .map(Path::new)
+        .ok_or_else(|| "collector configuration has no recording folder".to_owned())
+}
+
 fn end_session(
     output: &Path,
     directory: &Path,
@@ -4990,12 +5020,8 @@ fn end_session(
     presence: CollectorPresence,
     restart: Option<&str>,
 ) -> Result<Abandoned, String> {
-    let target = PathBuf::from(
-        config["replay_dir"]
-            .as_str()
-            .ok_or("collector configuration has no recording folder")?,
-    );
-    fs::create_dir_all(&target).map_err(|error| failure_text(&target, error))?;
+    let target = recording_folder(config)?.to_owned();
+    prepare_destination(&target, Some(directory))?;
     let Some(_lock) = try_exclusive_file(&target.join("finalize.lock"))? else {
         return Ok(Abandoned::Busy);
     };
@@ -5888,6 +5914,49 @@ mod tests {
         let completed = read_status(&later.join("completed.json")).unwrap();
         assert_eq!(completed["nothing_recorded"], false);
         assert!(waiting_campaigns(&later).is_empty());
+        assert_eq!(fs::read(path).unwrap(), before);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recorder_oracle_a_busy_discard_waits_for_its_own_folder() {
+        use crate::test_support::{ALLOCATION_CAMPAIGN, allocation_records, allocation_test_directory, write_campaign_journal};
+        let root = allocation_test_directory("recorder-oracle-discard-folder");
+        let campaign = std::str::from_utf8(ALLOCATION_CAMPAIGN).unwrap();
+        let (pid, start) = orphan_game();
+        let (output, target, session, _events) = orphaned_session(&root, pid, start);
+        let first = output.join("sessions/first");
+        write_campaign_journal(&first, &allocation_records());
+        let saved = finalize_with(&first, &output, replay_io::Live::default());
+        let path = &saved.replays[0];
+        let before = fs::read(path).unwrap();
+
+        note_discards(&session, &target, &[campaign.to_owned()]).unwrap();
+        let busy = finalization_lock(&target).unwrap();
+        recover_before_attachment(&output, &output).unwrap();
+        assert!(fs::read(path).is_ok_and(|bytes| bytes == before), "the earlier save in another folder must survive");
+        assert_eq!(replay_io::noted_discards(&session).unwrap(), [campaign]);
+        assert_eq!(replay_io::journal_campaigns(&session).unwrap(), [campaign]);
+        assert!(!session.join("completed.json").exists());
+        assert!(recover_before_attachment(&output, &target).is_err());
+        assert!(replay_io::reconcile_session(&session, &root).is_err());
+        assert_eq!(replay_io::journal_campaigns(&session).unwrap(), [campaign]);
+        drop(busy);
+
+        let legacy = session.join(campaign).join(replay_io::WRITING_FILE);
+        write_json(&legacy, &json!({"before":null, "saved":null, "discarding":true})).unwrap();
+        assert!(replay_io::reconcile_session(&session, &root).is_err());
+        let offline = root.join("offline");
+        fs::rename(&target, &offline).unwrap();
+        assert!(end_abandoned_sessions(&output).retry);
+        assert!(!target.exists());
+        assert_eq!(replay_io::journal_campaigns(&session).unwrap(), [campaign]);
+        fs::rename(&offline, &target).unwrap();
+
+        recover_before_attachment(&output, &target).unwrap();
+        assert!(session.join("completed.json").exists());
+        assert!(replay_io::noted_discards(&session).unwrap().is_empty());
+        assert!(replay_io::journal_campaigns(&session).unwrap().is_empty());
         assert_eq!(fs::read(path).unwrap(), before);
         fs::remove_dir_all(root).unwrap();
     }

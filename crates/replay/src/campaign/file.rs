@@ -246,13 +246,17 @@ pub struct Newest {
     pub revision: Revision,
     pub saved: Option<Revision>,
     pub campaign: Option<Vec<u8>>,
+    pub damaged_roots: usize,
 }
 
 pub fn newest(path: &Path) -> io::Result<Newest> {
-    let recording = open_reading(path)?;
-    let campaign = match recording_writer::caller_state(&recording)? {
+    newest_in(&open_reading(path)?)
+}
+
+pub(super) fn newest_in(recording: &RecordingFile) -> io::Result<Newest> {
+    let campaign = match recording_writer::caller_state(recording)? {
         Some(caller) => ResumeState::decode(&caller)?.campaign_named()?,
         None => None,
     };
-    Ok(Newest { revision: recording.revision(), saved: saved_revision(&recording)?, campaign })
+    Ok(Newest { revision: recording.revision(), saved: saved_revision(recording)?, campaign, damaged_roots: recording.damaged_roots() })
 }

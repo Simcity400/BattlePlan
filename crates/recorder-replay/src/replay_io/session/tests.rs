@@ -618,6 +618,38 @@ fn stop_s_discard_keeps_what_the_user_s_save_made_of_the_recording_in_the_sessio
 }
 
 #[test]
+fn recorder_oracle_a_discard_without_a_checkpoint_only_removes_its_own_recording() {
+    let root = Root::new("session-discard-replaced");
+    let target = root.target();
+    let (first, saved) = root.saved_first();
+    let earlier = root.0.join("earlier.battleplan");
+    fs::rename(&first, &earlier).unwrap();
+    let (session, live) = recording_while_held(&root, false, None);
+    drop(live);
+    let path = locate(&target, campaign()).unwrap().unwrap();
+    let own = root.0.join("own.battleplan");
+    note_discard(&session, &target, campaign()).unwrap();
+    fs::rename(&path, &own).unwrap();
+    fs::rename(&earlier, &path).unwrap();
+    let result = reconcile_session(&session, &target);
+    assert!(fs::read(&path).is_ok_and(|bytes| bytes == saved), "a different session's file must survive");
+    assert!(result.is_err());
+    assert_eq!(noted_discards(&session).unwrap(), [campaign()]);
+    assert_eq!(journal_campaigns(&session).unwrap(), [campaign()]);
+    fs::rename(&path, &earlier).unwrap();
+    fs::rename(&own, &path).unwrap();
+    let writer = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    assert!(reconcile_session(&session, &target).is_err());
+    assert!(path.exists());
+    assert_eq!(noted_discards(&session).unwrap(), [campaign()]);
+    drop(writer);
+    reconcile_session(&session, &target).unwrap();
+    assert!(!path.exists());
+    assert!(noted_discards(&session).unwrap().is_empty());
+    assert!(journal_campaigns(&session).unwrap().is_empty());
+}
+
+#[test]
 fn recorder_oracle_discard_requires_the_exact_saved_checkpoint() {
     for continued in [true, false] {
         let root = Root::new("session-discard-mismatched-save");

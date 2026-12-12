@@ -634,6 +634,7 @@ fn a_file_cut_anywhere_opens_at_its_last_whole_revision_with_the_frontier_it_com
             Ok(file) => {
                 let (revision, frontier) = expected.unwrap_or_else(|| panic!("a file cut at {cut} opens before its first commit"));
                 assert_eq!(file.revision(), revision, "cut at {cut}");
+                assert_eq!(file.damaged_roots(), 0, "cut at {cut}");
                 let dir = file.run_dir(RUN).expect("the run directory reads");
                 assert_eq!(dir.through, frontier, "cut at {cut}");
                 let keys = file.keys(&dir.tables[0]).expect("the keys read");
@@ -652,12 +653,17 @@ fn a_file_cut_anywhere_opens_at_its_last_whole_revision_with_the_frontier_it_com
             Err(other) => panic!("a file cut at {cut} is refused: {other}"),
         }
     }
+    let mut damaged = full[..revisions[0].0.length as usize].to_vec();
+    let root = damaged.len() - crate::envelope::FOOTER_BYTES - 2;
+    damaged[root] ^= 0x5a;
+    assert!(matches!(RecordingFile::open(Arc::new(damaged)), Err(Refused::Damaged { .. })), "a complete but damaged revision must not be mistaken for an unfinished first write");
     let mut damaged = full;
     let (last, _) = revisions[revisions.len() - 1];
     let root = last.length as usize - crate::envelope::FOOTER_BYTES - 2;
     damaged[root] ^= 0x5a;
     let file = open(damaged);
     assert_eq!(file.revision(), revisions[revisions.len() - 2].0, "a damaged last root falls back to the revision before it");
+    assert_eq!(file.damaged_roots(), 1);
 }
 
 #[derive(Clone, Debug, PartialEq)]

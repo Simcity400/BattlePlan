@@ -104,16 +104,28 @@ fn note_restarts(session_dir: &Path, campaign: &str, writer: &mut LiveWriter) ->
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Writing {
     before: Option<Revision>,
     saved: Option<Revision>,
     discarding: bool,
+    target: Option<PathBuf>,
 }
 
 impl Writing {
-    fn checkpoint(self) -> Option<Revision> {
+    fn checkpoint(&self) -> Option<Revision> {
         latest(self.before, self.saved)
+    }
+
+    fn discard_target(&self, session: &Path) -> Result<PathBuf> {
+        if let Some(target) = &self.target {
+            return Ok(target.clone());
+        }
+        let path = session.join("bin/collector.json");
+        let bytes = read_file(&path).map_err(|error| failure(&path, error))?;
+        let config: Value = serde_json::from_slice(&bytes).map_err(|error| failure(&path, error))?;
+        config["replay_dir"].as_str().filter(|folder| !folder.is_empty()).map(PathBuf::from)
+            .ok_or_else(|| failure(&path, "no recording folder for the discard; journal retained"))
     }
 }
 
@@ -134,6 +146,7 @@ fn read_writing(campaign_dir: &Path) -> Result<Option<Writing>> {
             before,
             saved,
             discarding,
+            target: value["target"].as_str().map(PathBuf::from),
         })),
         _ => Err(failure(
             &path,
@@ -149,6 +162,7 @@ fn write_writing(campaign_dir: &Path, writing: Writing) -> Result<()> {
             "before": writing.before.map(revision_json),
             "saved": writing.saved.map(revision_json),
             "discarding": writing.discarding,
+            "target": writing.target,
         }),
     )
 }
@@ -626,7 +640,7 @@ impl Campaign {
         };
         let source = source_of(session_dir)?;
         let writing = read_writing(&campaign_dir)?;
-        let kept = match writing {
+        let kept = match &writing {
             Some(writing) => live::Kept::Through(writing.checkpoint()),
             None => live::Kept::Newest,
         };
@@ -644,7 +658,7 @@ impl Campaign {
             Err(error)
                 if error.kind() == std::io::ErrorKind::InvalidData
                     && is_unsaved_recording(&path)
-                    && writing.is_some_and(|writing| writing.before.is_none())
+                    && writing.as_ref().is_some_and(|writing| writing.before.is_none())
                     && no_revision(&path)
                     && replay_journal::columnar_journal::segments(&campaign_dir).is_ok_and(|held| {
                         held.iter()
@@ -673,6 +687,7 @@ impl Campaign {
                     before: writer.kept(),
                     saved: None,
                     discarding: false,
+                    target: Some(replay_dir.to_path_buf()),
                 },
             )?;
         }
@@ -1329,14 +1344,16 @@ pub fn discard_waiting(replay_dir: &Path, campaign: &str) -> Result<()> {
 }
 
 #[derive(Clone, Copy)]
-enum Keep {
+enum Keep<'a> {
     Saved,
-    Session(Option<Revision>),
+    Session(Option<Revision>, &'a str),
 }
 
-fn cut(path: &Path, campaign: &str, keep: Keep) -> Result<()> {
-    if !matches!(keep, Keep::Session(Some(_))) && is_unsaved_recording(path) && no_revision(path) {
-        return publication::posix_delete(path).map_err(|error| failure(path, error));
+fn cut(path: &Path, campaign: &str, keep: Keep<'_>) -> Result<()> {
+    let changed = || std::io::Error::other("the recording changed; nothing discarded");
+    if !matches!(keep, Keep::Session(Some(_), _)) && is_unsaved_recording(path) && no_revision(path) {
+        return publication::discard_recording(path, || no_revision(path).then_some(()).ok_or_else(changed))
+            .map_err(|error| failure(path, error));
     }
     let newest = live::newest(path).map_err(|error| failure(path, error))?;
     if newest.campaign.as_ref().is_some_and(|held| !held.eq_ignore_ascii_case(campaign.as_bytes())) {
@@ -1347,10 +1364,25 @@ fn cut(path: &Path, campaign: &str, keep: Keep) -> Result<()> {
     }
     let kept = match keep {
         Keep::Saved => newest.saved,
-        Keep::Session(checkpoint) => checkpoint,
+        Keep::Session(checkpoint, _) => checkpoint,
     };
     match kept {
-        None => publication::posix_delete(path).map_err(|error| failure(path, error)),
+        None => publication::discard_recording(path, || {
+            let held = live::newest(path)?;
+            if held.damaged_roots != 0 {
+                return Err(std::io::Error::other("a newer recording revision is damaged; nothing discarded"));
+            }
+            if held.revision != newest.revision {
+                return Err(changed());
+            }
+            if let Keep::Session(_, source) = keep {
+                let recording = Recorded::open_newest(path)?;
+                if recording.cursors.is_empty() || recording.cursors.iter().any(|cursor| cursor.source != source) {
+                    return Err(std::io::Error::other("the recording does not belong to this session; nothing discarded"));
+                }
+            }
+            Ok(())
+        }).map_err(|error| failure(path, error)),
         Some(kept) if kept == newest.revision => Ok(()),
         Some(kept) => live::cut_back(path, kept).map_err(|error| failure(path, error)),
     }
@@ -1378,6 +1410,7 @@ fn note_discard_locked(
             before: newest()?.map(|newest| newest.revision),
             saved: None,
             discarding: false,
+            target: Some(replay_dir.to_path_buf()),
         },
         None => return Ok(()),
     };
@@ -1432,12 +1465,15 @@ fn finish_discard(campaign_dir: &Path, replay_dir: &Path, campaign: &str) -> Res
     let Some(writing) = read_writing(campaign_dir)?.filter(|writing| writing.discarding) else {
         return Ok(());
     };
+    let session_dir = campaign_dir.parent().ok_or_else(|| failure(campaign_dir, "no session folder"))?;
+    let target = writing.discard_target(session_dir)?;
+    if !replay_settings::recorder_settings::same_path(&target, replay_dir) {
+        return Err(failure(replay_dir, format!("the discard belongs to {}; journal retained", target.display())));
+    }
     let checkpoint = writing.checkpoint();
     if let Some(path) = locate(replay_dir, campaign)? {
-        cut(&path, campaign, Keep::Session(checkpoint))?;
-        if checkpoint != writing.before
-            && let Some(session_dir) = campaign_dir.parent()
-        {
+        cut(&path, campaign, Keep::Session(checkpoint, &source_of(session_dir)?))?;
+        if checkpoint != writing.before {
             let _ = attach_facts(session_dir, &path);
         }
     } else if checkpoint.is_some() {

@@ -1397,9 +1397,7 @@ fn recorder_oracle_a_refresh_after_interrupted_final_compaction_can_continue_the
     assert!(compacted_through_every_hour(&path).unwrap());
 }
 
-#[test]
-fn unsaved_hours_are_appended_in_place_and_cut_back_to_the_saved_revision() {
-    let folder = Folder::new("saved");
+fn recording_with_unsaved_hours(folder: &Folder) -> Revision {
     let path = folder.recording();
     let mut records = vec![session(), branch(1, 100)];
     records.extend(hours(1, 100..=105, 19));
@@ -1423,11 +1421,48 @@ fn unsaved_hours_are_appended_in_place_and_cut_back_to_the_saved_revision() {
     assert!(held.revision.number > saved_revision.number);
     assert_eq!(recorded(&newest(&path)), 10);
     assert_eq!(newest(&path).records.sessions.len(), 1);
+    saved_revision
+}
 
+#[test]
+fn unsaved_hours_are_appended_in_place_and_cut_back_to_the_saved_revision() {
+    let folder = Folder::new("saved");
+    let path = folder.recording();
+    let saved_revision = recording_with_unsaved_hours(&folder);
     super::cut_back(&path, saved_revision).unwrap();
     assert_eq!(fs::metadata(&path).unwrap().len(), saved_revision.length);
     assert_eq!(recorded(&newest(&path)), 6);
     assert_eq!(super::newest(&path).unwrap().revision, saved_revision);
+}
+
+#[test]
+fn recorder_oracle_a_damaged_save_reports_the_earlier_revision_and_prevents_truncation() {
+    use crate::campaign::recorded::{Recorded, Threads};
+
+    let folder = Folder::new("recorder-oracle-damaged-save");
+    let path = folder.recording();
+    let saved = recording_with_unsaved_hours(&folder);
+    assert!(Recorded::open_path_immediate(&path, Threads::Global).unwrap().warnings.is_empty(), "an unfinished append is normal");
+    assert!(super::save_recording(&path, CAMPAIGN).unwrap());
+    assert_eq!(Recorded::open_path_immediate(&path, Threads::Global).unwrap().index.last().unwrap().last_hour, 109);
+    let mut bytes = fs::read(&path).unwrap();
+    let root = bytes.len() - recording_format::envelope::FOOTER_BYTES - 2;
+    bytes[root] ^= 0x5a;
+    fs::write(&path, &bytes).unwrap();
+    for opened in [Recorded::open_path_immediate(&path, Threads::Global), Recorded::open_path(&path)] {
+        let recovered = opened.unwrap();
+        assert_eq!(recovered.revision(), saved);
+        assert_eq!(recovered.index.last().unwrap().last_hour, 105);
+        assert_eq!(recovered.damaged_parts, 1, "a failed check on a completed revision must be reported");
+        assert!(recovered.warnings[0].contains("earlier revision"));
+        assert!(recovered.into_history().is_err());
+    }
+    assert_eq!(Recorded::open_newest(&path).unwrap().damaged_parts, 1);
+    assert_eq!(Recorded::from_bytes(bytes.clone(), CAMPAIGN.to_vec()).unwrap().damaged_parts, 1);
+    assert!(LiveWriter::open_with(&path, SOURCE, 2, recorder_derive::writers()).is_err());
+    assert!(super::revise(&path, None, None, true).is_err());
+    assert!(super::cut_back(&path, saved).is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
 }
 
 #[test]

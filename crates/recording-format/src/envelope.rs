@@ -190,11 +190,16 @@ pub fn read_footer(bytes: &[u8; FOOTER_BYTES], end: u64) -> Option<Footer> {
     let root = u64::from_le_bytes(bytes[..8].try_into().ok()?);
     let stored = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
     let digest = bytes[16..32].try_into().ok()?;
-    let fits = root >= HEADER_BYTES as u64 && root.checked_add(stored)? + FOOTER_BYTES as u64 == end;
+    let fits = root >= HEADER_BYTES as u64 && root.checked_add(stored)?.checked_add(FOOTER_BYTES as u64)? == end;
     fits.then_some(Footer { root, stored, digest, end })
 }
 
 pub fn last_footer<R: ReadAt + ?Sized>(file: &R) -> Result<(Footer, Vec<u8>), Refused> {
+    let (footer, root, _) = recover_root(file)?;
+    Ok((footer, root))
+}
+
+pub(crate) fn recover_root<R: ReadAt + ?Sized>(file: &R) -> Result<(Footer, Vec<u8>, usize), Refused> {
     let mut tries = 0;
     loop {
         match scan_footers(file) {
@@ -204,12 +209,13 @@ pub fn last_footer<R: ReadAt + ?Sized>(file: &R) -> Result<(Footer, Vec<u8>), Re
     }
 }
 
-fn scan_footers<R: ReadAt + ?Sized>(file: &R) -> Result<(Footer, Vec<u8>), Refused> {
+fn scan_footers<R: ReadAt + ?Sized>(file: &R) -> Result<(Footer, Vec<u8>, usize), Refused> {
     const WINDOW: u64 = 1 << 16;
     let length = file.len()?;
     let lowest = (HEADER_BYTES + FOOTER_BYTES) as u64;
     let mut end = length;
     let mut window = Vec::new();
+    let mut damaged_roots = 0;
     while end >= lowest {
         let start = end.saturating_sub(WINDOW).max(HEADER_BYTES as u64);
         window.resize((end - start) as usize, 0);
@@ -220,10 +226,11 @@ fn scan_footers<R: ReadAt + ?Sized>(file: &R) -> Result<(Footer, Vec<u8>), Refus
             if candidate[32..] == *FOOTER_MAGIC {
                 let footer_end = start + at as u64;
                 let bytes: &[u8; FOOTER_BYTES] = candidate.try_into().map_err(|_| Refused::NoRevision)?;
-                if let Some(footer) = read_footer(bytes, footer_end)
-                    && let Some(root) = verified_root(file, &footer)?
-                {
-                    return Ok((footer, root));
+                if let Some(footer) = read_footer(bytes, footer_end) {
+                    if let Some(root) = verified_root(file, &footer)? {
+                        return Ok((footer, root, damaged_roots));
+                    }
+                    damaged_roots += 1;
                 }
             }
             at -= 1;
@@ -232,6 +239,9 @@ fn scan_footers<R: ReadAt + ?Sized>(file: &R) -> Result<(Footer, Vec<u8>), Refus
             break;
         }
         end = start + FOOTER_BYTES as u64 - 1;
+    }
+    if damaged_roots > 0 {
+        return Err(Refused::damaged("every completed revision", "failed its integrity check"));
     }
     Err(Refused::NoRevision)
 }

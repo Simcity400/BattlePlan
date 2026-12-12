@@ -332,10 +332,17 @@ pub fn create(path: &Path, records: &Records, mode: CaptureMode, campaign: &[u8]
     Ok(revision)
 }
 
+fn writable_revision(file: &File) -> Result<RecordingFile, recording_format::Refused> {
+    let recording = RecordingFile::open(Arc::new(file.try_clone()?))?;
+    if recording.damaged_roots() > 0 {
+        return Err(recording_format::Refused::Damaged { what: "the latest revision", detail: "failed its integrity check. Start a new file to continue recording.".into() });
+    }
+    Ok(recording)
+}
+
 pub fn revise(path: &Path, records: Option<&Records>, facts: Option<&[u8]>, saved: bool) -> io::Result<Revision> {
     let file = open_for_writing(&held(), path)?;
-    let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(reading(path)?);
-    let recording = RecordingFile::open(read)?;
+    let recording = writable_revision(&file)?;
     file.set_len(recording.revision().length)?;
     let taken = recording.revision();
     let (held_records, _) = read_records(&recording)?;
@@ -379,6 +386,7 @@ pub fn attach_facts(path: &Path, session_facts: &[u8]) -> io::Result<bool> {
 
 pub fn cut_back(path: &Path, revision: Revision) -> io::Result<()> {
     let file = open_for_writing(&held(), path)?;
+    writable_revision(&file)?;
     if !super::file::holds_prefix(file.try_clone()?, revision)? {
         return Err(invalid(format!("{} does not hold revision {}", path.display(), revision.number)));
     }
@@ -875,8 +883,7 @@ impl LiveWriter {
     fn take_up(&mut self, newest_kept: bool) -> io::Result<()> {
         let _lt = engine_allocation::labels::enter(engine_allocation::labels::owner("take_up_open"), engine_allocation::labels::Kind::Operator);
         let file = open_for_writing(&held(), &self.path)?;
-        let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(reading(&self.path)?);
-        let recording = match RecordingFile::open(read) {
+        let recording = match writable_revision(&file) {
             Ok(recording) => recording,
             Err(recording_format::Refused::NoRevision) => {
                 drop(file);

@@ -5,7 +5,7 @@ use crate::cell::{Cell, ColumnKind};
 use crate::directory::{
     AmendEntry, DirectoryPage, EpochEntry, FactRef, LogBlockEntry, Revision, Root, RunDir, RunRef, TableDir, YearPage, decode_run_list,
 };
-use crate::envelope::{Extent, FOOTER_BYTES, SectionKind, last_footer, open_section, read_footer, verified_root};
+use crate::envelope::{Extent, FOOTER_BYTES, SectionKind, open_section, read_footer, recover_root, verified_root};
 use crate::epoch::{ChunkRange, Epoch, EpochBuild, EpochCursor, EpochSink, decode_parts_streaming};
 use crate::header::{HEADER_BYTES, check};
 use crate::ids::{Hour, Ordinal, RunId, year_of};
@@ -21,6 +21,7 @@ pub struct RecordingFile {
     read: Arc<dyn ReadAt + Send + Sync>,
     format: u32,
     revision: Revision,
+    damaged_roots: usize,
     root: Root,
     runs: Vec<RunRef>,
     superseded: AtomicBool,
@@ -35,9 +36,17 @@ impl RecordingFile {
             return Err(Refused::NoRevision);
         }
         let format = check(&header)?;
-        let (footer, root) = last_footer(&*read)?;
+        let (footer, root, damaged_roots) = recover_root(&*read)?;
         let root = Root::decode(&root)?;
-        let mut file = RecordingFile { read, format, revision: Revision { number: root.revision, length: footer.end, root: footer.digest }, root, runs: Vec::new(), superseded: AtomicBool::new(false) };
+        let mut file = RecordingFile {
+            read,
+            format,
+            revision: Revision { number: root.revision, length: footer.end, root: footer.digest },
+            damaged_roots,
+            root,
+            runs: Vec::new(),
+            superseded: AtomicBool::new(false),
+        };
         let mut runs = match file.root.finished {
             Some(extent) => decode_run_list(&file.section(&extent)?)?,
             None => Vec::new(),
@@ -53,6 +62,7 @@ impl RecordingFile {
             read,
             format: crate::header::FORMAT,
             revision: Revision { number: 0, length, root: [0; 16] },
+            damaged_roots: 0,
             root: Root {
                 revision: 0,
                 facts: Vec::new(),
@@ -76,6 +86,10 @@ impl RecordingFile {
 
     pub fn revision(&self) -> Revision {
         self.revision
+    }
+
+    pub fn damaged_roots(&self) -> usize {
+        self.damaged_roots
     }
 
     pub fn root(&self) -> &Root {
