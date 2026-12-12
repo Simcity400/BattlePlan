@@ -40,7 +40,6 @@ pub const IDLE_NOT_APPLICABLE: &str = "Slot is idle";
 
 const INPUTS_TABLE: u32 = TableId::ResearchInputs.index() as u32;
 const MODIFIERS_TABLE: u32 = TableId::ResearchModifiers.index() as u32;
-const HOUR_ORIGIN: i128 = 43_800_000;
 
 pub static SLOTS: Descriptor = Descriptor {
     name: "research.slots",
@@ -199,7 +198,7 @@ struct SharedSummary {
 
 #[derive(Clone, Copy)]
 struct ModSummary {
-    total_bonus_raw: i64,
+    modifier_bonus_raw: i128,
     year: i32,
     ahead_factor_raw: i64,
     minimum_speed_raw: i64,
@@ -456,28 +455,20 @@ fn modifiers_summary(input: &SlotInput, shared: &SharedSummary, slot: &[ModRow])
         }
         sharing = sharing.clamp(0, i128::from(shared.sharing_maximum));
     }
-    let total = i128::from(shared.country_speed)
+    let modifier_bonus_raw = i128::from(shared.country_speed)
         + i128::from(category_speed?)
         + i128::from(design_team?)
         + i128::from(experience?)
         + i128::from(license?)
         + i128::from(scientist)
-        + i128::from(input.speed_bonus_raw)
         + sharing;
-    Some(ModSummary { total_bonus_raw: i64::try_from(total).ok()?, year, ahead_factor_raw: shared.ahead_factor_raw, minimum_speed_raw: shared.minimum_speed_raw })
+    Some(ModSummary { modifier_bonus_raw, year, ahead_factor_raw: shared.ahead_factor_raw, minimum_speed_raw: shared.minimum_speed_raw })
 }
 
-fn modifier_rate(summary: &ModSummary, reduction: i64, hour: i32) -> Option<i128> {
-    let reduction = i128::from(reduction) * 365;
-    let rounded = (reduction.abs() + 50_000) / 100_000 * reduction.signum();
-    let days = (i128::from(summary.year) * 365 - (i128::from(hour) - HOUR_ORIGIN) / 24 - rounded).max(0);
-    let penalty = days.checked_mul(i128::from(summary.ahead_factor_raw))? / 365;
-    let numerator = 100_000 + i128::from(summary.total_bonus_raw);
-    let denominator = 100_000 + penalty;
-    if denominator <= 0 {
-        return None;
-    }
-    Some((numerator * 100_000 / denominator).max(i128::from(summary.minimum_speed_raw)))
+fn modifier_rate(summary: &ModSummary, speed_bonus: i64, reduction: i64, hour: i32) -> Option<i128> {
+    let total_bonus = i64::try_from(summary.modifier_bonus_raw + i128::from(speed_bonus)).ok()?;
+    let rate = game_model::research::rate_at_hour(summary.year, summary.ahead_factor_raw, summary.minimum_speed_raw, total_bonus, reduction, hour)?;
+    Some(rate.rate_raw)
 }
 
 fn valid_inputs(inputs: &[&SlotInput]) -> bool {
@@ -1410,7 +1401,7 @@ impl Slots {
                     s
                 }
             };
-            summary.and_then(|s| modifier_rate(&s, input.ahead_reduction_raw, read_hour))
+            summary.and_then(|s| modifier_rate(&s, input.speed_bonus_raw, input.ahead_reduction_raw, read_hour))
         } else {
             None
         };
@@ -1688,12 +1679,13 @@ pub(crate) mod tests {
                     ResearchCoverageRow { holder_slot: 0, holder_id: 100, member: 1, since: 0 },
                 ],
             );
+            let sample_hour = if h >= 25 { 25 } else { 0 };
             snapshot(
                 s,
                 TableId::SliceReads,
                 &[
-                    SliceReadRow { table: INPUTS_TABLE, owner: 100, sample_hour: 0 },
-                    SliceReadRow { table: MODIFIERS_TABLE, owner: 100, sample_hour: 0 },
+                    SliceReadRow { table: INPUTS_TABLE, owner: 100, sample_hour },
+                    SliceReadRow { table: MODIFIERS_TABLE, owner: 100, sample_hour },
                 ],
             );
             snapshot(
@@ -1711,6 +1703,7 @@ pub(crate) mod tests {
                         cost_raw: 100_000,
                         cost_scale_raw: 100_000,
                         research_speed_raw: 100_000,
+                        speed_bonus_raw: if h >= 25 { 100_000 } else { 0 },
                         banked_days_raw: 0,
                         ..Default::default()
                     },
@@ -1829,6 +1822,14 @@ pub(crate) mod tests {
         let row0_24 = s24.table.position(&RowKey::from("KQA#0/s/0")).expect("slot 0 day 1");
         assert_eq!(s24.table.cell(row0_24, col(COL_DAYS_LEFT)).value().and_then(Value::measured), Some(Fixed::integer(2)), "a read the collector carried unchanged past a day still stands: the research has not moved, so neither have its days left");
 
+        let s25 = &states[&(start + 25)];
+        let row0_25 = s25.table.position(&RowKey::from("KQA#0/s/0")).unwrap();
+        assert_eq!(
+            s25.table.cell(row0_25, col(COL_DAYS_LEFT)).value().and_then(Value::measured),
+            Some(Fixed::integer(1)),
+            "a fresh speed bonus changes the estimate even when the technology and modifier rows stay the same"
+        );
+
         let row1 = s0.table.position(&RowKey::from("KQA#0/s/1")).expect("idle slot 1");
         assert_eq!(s0.table.cell(row1, col(COL_STATUS)).text().and_then(TextValue::text).map(|t| t.as_str()), Some(STATUS_IDLE));
         assert_eq!(s0.table.cell(row1, col(COL_BANKED_DAYS)).value().and_then(Value::measured), Fixed::from_i64(1_250_000, 5).ok());
@@ -1839,10 +1840,10 @@ pub(crate) mod tests {
         let refused = &states[&(start + 49)];
         assert!(refused.missing.as_deref().is_some_and(|m| m.contains("Research is")));
 
-        let summary = ModSummary { total_bonus_raw: 20_000, year: 1938, ahead_factor_raw: 200_000, minimum_speed_raw: 10_000 };
+        let summary = ModSummary { modifier_bonus_raw: 20_000, year: 1938, ahead_factor_raw: 200_000, minimum_speed_raw: 10_000 };
         let epoch_hour = 43_800_000 + 1937 * 8760;
-        assert_eq!(modifier_rate(&summary, 0, epoch_hour), Some(40_000));
-        assert_eq!(modifier_rate(&summary, 0, epoch_hour + 23), Some(40_000));
-        assert!(modifier_rate(&summary, 0, epoch_hour + 24).unwrap() > 40_000);
+        assert_eq!(modifier_rate(&summary, 0, 0, epoch_hour), Some(40_000));
+        assert_eq!(modifier_rate(&summary, 0, 0, epoch_hour + 23), Some(40_000));
+        assert!(modifier_rate(&summary, 0, 0, epoch_hour + 24).unwrap() > 40_000);
     }
 }

@@ -71,19 +71,31 @@ struct Seen {
     working: Option<(u32, Value)>,
 }
 
-fn levels_of(state: &State, slot: &str) -> Result<BTreeMap<(String, String), Seen>, String> {
+#[derive(Default)]
+struct Levels {
+    by_upgrade: BTreeMap<(String, String), Seen>,
+    unidentified: Option<Reason>,
+}
+
+fn levels_of(state: &State, slot: &str) -> Result<Levels, String> {
     let c = Column(state);
     let (branch, upgrade, level, reached, started) = (c.at(levels::BRANCH)?, c.at(levels::UPGRADE)?, c.at(levels::LEVEL)?, c.at(levels::REACHED)?, c.at(levels::STARTED)?);
     let t = &state.table;
     let prefix = format!("{slot}/");
-    let mut seen: BTreeMap<(String, String), Seen> = BTreeMap::new();
+    let mut seen = Levels::default();
     for (i, row) in t.rows().iter().enumerate() {
         if !row.key.as_str().starts_with(&prefix) {
             continue;
         }
-        let (Some(b), Some(u)) = (known(t.cell(i, branch)), known(t.cell(i, upgrade))) else { continue };
+        let (Some(b), Some(u)) = (known(t.cell(i, branch)), known(t.cell(i, upgrade))) else {
+            seen.unidentified.get_or_insert_with(|| match (t.cell(i, branch), t.cell(i, upgrade)) {
+                (Cell::Text(TextValue::NotRecorded(why)), _) | (_, Cell::Text(TextValue::NotRecorded(why))) => why.clone(),
+                _ => reason(NO_NAME),
+            });
+            continue;
+        };
         let Some(n) = value(t.cell(i, level)).exact().and_then(|n| u32::try_from(n.trunc()).ok()) else { continue };
-        let entry = seen.entry((b.to_owned(), u.to_owned())).or_default();
+        let entry = seen.by_upgrade.entry((b.to_owned(), u.to_owned())).or_default();
         match value(t.cell(i, reached)) {
             Value::NotApplicable(_) => entry.working = Some((n, value(t.cell(i, started)))),
             at => {
@@ -179,22 +191,17 @@ fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         Err(why) => Err(reason(&why)),
         Ok(mut defined) => {
             let mut starts = BTreeMap::new();
-            match read(beside, &AGENCY_UPGRADES) {
-                Err(why) => {
-                    for u in defined.branches.iter_mut().flat_map(|b| b.upgrades.iter_mut()) {
-                        u.held = Held::NotRecorded(why.clone());
-                    }
-                }
-                Ok(levels) => {
-                    for ((b, u), seen) in levels_of(levels, &slot).map_err(views::not_recorded)? {
-                        let upgrade = defined.upgrade(&b, &u);
-                        let held = held_levels(&seen);
-                        upgrade.levels = upgrade.levels.max(u32::try_from(held.len()).unwrap_or(u32::MAX));
-                        upgrade.held = Held::Levels(held);
-                        if let Some(working) = seen.working {
-                            starts.insert((b, u), working);
-                        }
-                    }
+            let levels = match read(beside, &AGENCY_UPGRADES) {
+                Ok(state) => levels_of(state, &slot).map_err(views::not_recorded)?,
+                Err(why) => Levels { unidentified: Some(why), ..Levels::default() },
+            };
+            for ((b, u), seen) in levels.by_upgrade {
+                let upgrade = defined.upgrade(&b, &u);
+                let held = held_levels(&seen);
+                upgrade.levels = upgrade.levels.max(u32::try_from(held.len()).unwrap_or(u32::MAX));
+                upgrade.held = Held::Levels(held);
+                if let Some(working) = seen.working {
+                    starts.insert((b, u), working);
                 }
             }
             if let (Some(b), Some(u)) = (known(t.cell(i, at(UPGRADE_BRANCH).map_err(views::not_recorded)?)), known(work_key)) {
@@ -204,6 +211,13 @@ fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
                 let upgrade = defined.upgrade(b, u);
                 upgrade.levels = upgrade.levels.max(target.unwrap_or(0));
                 upgrade.work = Some(Work { level, done: value(t.cell(i, at(UPGRADE_PROGRESS).map_err(views::not_recorded)?)), cost: value(t.cell(i, at(UPGRADE_COST).map_err(views::not_recorded)?)), left: value(t.cell(i, at(UPGRADE_DAYS_LEFT).map_err(views::not_recorded)?)), started, unit: Arc::from(DAYS) });
+            }
+            if let Some(why) = levels.unidentified {
+                for upgrade in defined.branches.iter_mut().flat_map(|b| &mut b.upgrades) {
+                    if upgrade.held.count() == Some(0) {
+                        upgrade.held = Held::NotRecorded(why.clone());
+                    }
+                }
             }
             Ok(defined.branches)
         }

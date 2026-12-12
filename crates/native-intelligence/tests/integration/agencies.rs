@@ -442,6 +442,14 @@ impl dataset::definitions::DefinitionSource for UpgradeDays {
     fn operation(&self, _: &str) -> Result<Option<dataset::definitions::Operation>, String> {
         Ok(None)
     }
+    fn agency_upgrades(&self) -> Result<Vec<dataset::definitions::AgencyUpgradeBranch>, String> {
+        use dataset::definitions::{AgencyUpgrade, AgencyUpgradeBranch};
+        let upgrades = ["upgrade_offensive_cyber_operations", "upgrade_cyber_elite"]
+            .into_iter()
+            .map(|key| AgencyUpgrade { key: key.to_owned(), name_key: key.to_owned(), sprite: format!("GFX_{key}"), levels: 4 })
+            .collect();
+        Ok(vec![AgencyUpgradeBranch { key: "branch_cyber".to_owned(), upgrades }])
+    }
     fn define_i32(&self, section: &str, name: &str) -> Result<i32, String> {
         match (section, name) {
             ("NOperatives", "AGENCY_UPGRADE_DAYS") => Ok(45),
@@ -571,6 +579,7 @@ fn the_upgrade_in_progress_reads_a_mod_key_level_progress_and_cost_and_names_eve
 
 #[test]
 fn agency_upgrade_levels_date_every_level_and_the_level_worked_toward_by_when_its_run_began() {
+    use native_intelligence::agency_upgrade_definitions::{AGENCY_UPGRADE_DEFINITIONS, DATASET as DEFINITIONS};
     use native_intelligence::agency_upgrades::{AGENCY_UPGRADES, DATASET as UPGRADES};
     use replay_data::rows::LexicalTokenRow;
     let recording = recording(1, |synthetic, hour| {
@@ -591,7 +600,9 @@ fn agency_upgrade_levels_date_every_level_and_the_level_worked_toward_by_when_it
             rows.push(level(1, 902, if hour >= 8 { 2 } else { 1 }));
             rows.push(level(3, 901, 9));
         }
-        rows.push(AgencyUpgradeLevelRow { country: 100, ordinal: 2, level: 4, identity_status: 6, ..Default::default() });
+        if hour != 1 {
+            rows.push(AgencyUpgradeLevelRow { country: 100, ordinal: 2, level: 4, identity_status: 6, ..Default::default() });
+        }
         snapshot(synthetic, TableId::AgencyUpgradeLevels, &rows);
         let (upgrade, target) = match hour {
             0..=2 => (901, 2),
@@ -610,7 +621,11 @@ fn agency_upgrade_levels_date_every_level_and_the_level_worked_toward_by_when_it
         };
         snapshot(synthetic, TableId::IntelligenceAgencies, &[agency]);
     });
-    let facts = Facts { identities: Arc::new(synthetic_identities()), ..Facts::default() };
+    let facts = Facts {
+        identities: Arc::new(synthetic_identities()),
+        definitions: Arc::new(dataset::definitions::Definitions::with_source(Arc::new(UpgradeDays))),
+        ..Facts::default()
+    };
     let campaign = Campaign { facts, recording, stretches: vec![(0, 0, 5), (0, 8, 10)], span: Span::new(0, 10).unwrap(), witnessed: BTreeMap::new() };
     let states = dataset_fixtures::states(&campaign, Registration::Chain(&UPGRADES), &AGENCY_UPGRADES.instance(AGENCY_UPGRADES.defaults()));
     dataset_fixtures::read_again_at_a_load(&campaign, Registration::Chain(&UPGRADES), &AGENCY_UPGRADES.instance(AGENCY_UPGRADES.defaults()), (0, 0), 4, 10);
@@ -641,4 +656,23 @@ fn agency_upgrade_levels_date_every_level_and_the_level_worked_toward_by_when_it
     assert_eq!(cell(h9, &offensive(2), "reached"), &hour(3), "a level unchanged across a gap keeps its hour");
     assert!(late(h9, &elite(2), "reached", 8), "a level first seen after the gap was reached no later than that hour");
     assert!(late(h9, &offensive(3), "started", 8), "work first seen after the gap was started no later than that hour");
+
+    let view = &native_intelligence::agency_upgrades_view::DEFAULT;
+    let Program::Stamped(views::Stamped::Upgrades(project)) = view.program else { panic!("agency upgrades view") };
+    let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
+    let definitions = dataset_fixtures::states(&campaign, Registration::Chain(&DEFINITIONS), &AGENCY_UPGRADE_DEFINITIONS.instance(AGENCY_UPGRADE_DEFINITIONS.defaults()));
+    let agencies = capture(&campaign);
+    let at = |hour| {
+        let sides = [views::Side::Read(Arc::new(states[&hour].clone())), views::Side::Read(Arc::new(definitions[&hour].clone()))];
+        project(&options, &agencies[&hour], &Population::default(), &Beside::new(view.beside(), &sides), hour).unwrap()
+    };
+    let before = at(0);
+    let upgrades = &before.tree.0.branches.as_ref().unwrap()[0].upgrades;
+    assert_eq!(upgrades[0].held.count(), Some(1));
+    assert!(
+        matches!(&upgrades[1].held, widget_models::upgrades::Held::NotRecorded(why) if why.as_str().contains("could not be identified")),
+        "the refused acquired entry leaves the other upgrade's held levels unknown"
+    );
+    let after = at(1);
+    assert_eq!(after.tree.0.branches.as_ref().unwrap()[0].upgrades[1].held.count(), Some(0), "a complete list confirms no levels are held");
 }
