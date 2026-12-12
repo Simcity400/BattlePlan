@@ -816,6 +816,20 @@ fn license_and_scientist_use_only_matching_equipment_and_category() {
             .iter()
             .any(|r| r.kind == Kind::ScientistCategory && r.raw == 0)
     );
+    engine_sites::with_postern_1_20_2(|| {
+        f.put(0x96f8, 0x8200_u64.to_le_bytes());
+        let result = capture(&f, &mut rows);
+        assert!(rows[..result.len()].iter().any(|r| r.kind == Kind::License && r.raw == 0));
+        f.put(0x96f0, 0_u64.to_le_bytes());
+        f.put(0x96f8, 0x8100_u64.to_le_bytes());
+        let result = capture(&f, &mut rows);
+        assert!(rows[..result.len()].iter().any(|r| r.kind == Kind::License && r.raw == 20_000));
+        f.put(0x96f8, 0_u64.to_le_bytes());
+        assert_eq!(
+            capture(&f, &mut rows),
+            Outcome::Unavailable { reason: "research modifier pointer invalid" }
+        );
+    });
 }
 
 #[test]

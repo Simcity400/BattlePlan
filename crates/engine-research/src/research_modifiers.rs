@@ -880,12 +880,13 @@ fn modifier_entries(
 }
 
 fn licensed(memory: &impl Memory, equipment: Array, licenses: Array) -> Result<bool, &'static str> {
+    let definition = engine_sites::after_strength(engine_native::cequipment_variant::DEFINITION);
     let mut found = false;
     pointer_pages(memory, equipment, |equipment| {
         if !found {
-            pointer_pages(memory, licenses, |license| {
+            pointer_pages(memory, licenses, |variant| {
                 if !found {
-                    found = pointer(memory, at(license, 0x3f0)?)? == equipment;
+                    found = pointer(memory, at(variant, definition)?)? == equipment;
                 }
                 Ok(())
             })?;
