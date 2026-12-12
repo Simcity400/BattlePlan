@@ -46,7 +46,6 @@ unify-ahash = { package = "ahash", version = "0.8.12", default-features = false,
 unify-egui-winit = { package = "egui-winit", version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
 unify-either = { package = "either", version = "1.18.0", default-features = false, features = ["default", "std", "use_std"] }
 unify-getrandom = { package = "getrandom", version = "0.4.3", default-features = false, features = ["std", "sys_rng"] }
-unify-hashbrown = { package = "hashbrown", version = "0.17.1", default-features = false, features = ["default-hasher", "inline-more"] }
 unify-lock_api = { package = "lock_api", version = "0.4.14", default-features = false, features = ["arc_lock", "atomic_usize", "default"] }
 unify-log = { package = "log", version = "0.4.34", default-features = false, features = ["alloc", "std"] }
 unify-naga = { package = "naga", version = "30.0.1", default-features = false, features = ["default", "glsl-out", "hlsl-out", "spv-in", "spv-out", "wgsl-in", "wgsl-out"] }

@@ -2654,6 +2654,9 @@ impl Shell {
         if !stale || self.map_still.as_ref().is_some_and(|held| held.shown == crate::add_widgets::MapStill::Drawing && held.key == key) {
             return;
         }
+        for reader in self.readers.values() {
+            reader.native().release_dashboard();
+        }
         let extent = branch.extent;
         let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: f64::from(hour), width: MAP_STILL_SIZE[0], height: MAP_STILL_SIZE[1], date_stamp: false, ..app_state::export::ExportConfig::new(extent) };
         let framed = app_state::export::Framed { hour, place: self.app.map().kept().place, viewport: None, drill: None, map: Box::new(self.app.map_options()), ..app_state::export::Framed::default() };

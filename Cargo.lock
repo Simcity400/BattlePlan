@@ -1447,7 +1447,6 @@ dependencies = [
  "egui",
  "either",
  "getrandom 0.4.3",
- "hashbrown 0.17.1",
  "lock_api",
  "once_cell",
  "parking_lot",
@@ -12996,7 +12995,6 @@ version = "0.1.0"
 dependencies = [
  "fontdb",
  "harfrust",
- "hashbrown 0.17.1",
  "icu_normalizer",
  "icu_properties",
  "log",
@@ -13572,6 +13570,7 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "foldhash 0.2.0",
+ "hashbrown 0.17.1",
  "libc",
  "memchr",
  "num-traits",

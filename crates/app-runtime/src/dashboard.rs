@@ -512,16 +512,15 @@ impl Dashboard {
         for widget in self.widgets.drain(..) {
             let _ = renderer.remove_widget(widget.id);
         }
-        self.page = None;
-        self.parts.clear();
-        if self.content.take().is_some() {
-            self.generation += 1;
-        }
+        self.forget();
     }
 
     pub fn forget(&mut self) {
         self.turn = Turn::default();
         self.widgets.clear();
+        self.hovered = None;
+        self.inputs = None;
+        self.waiting.clear();
         self.page = None;
         self.parts.clear();
         if self.content.take().is_some() {
@@ -574,6 +573,7 @@ impl Dashboard {
         let mut kept: BTreeMap<PlacementId, WidgetId> = BTreeMap::new();
         let mut gone: Vec<(PlacementId, WidgetId)> = Vec::new();
         let unchanged: std::collections::BTreeSet<PlacementId> = self.content.iter().filter(|_| turning).flat_map(|held| &held.placements).filter(|old| content.placements.iter().any(|new| new.id == old.id && new.view == old.view && new.options == old.options)).map(|old| old.id).collect();
+        let hovered = self.hovered.take().and_then(|at| self.widgets.get(at)).map(|widget| widget.id);
         for widget in self.widgets.drain(..) {
             if !matches!(widget.drawn, Drawn::Alone(_)) {
                 kept.insert(widget.placement, widget.id);
@@ -619,6 +619,9 @@ impl Dashboard {
             };
             let label = crate::catalogue::find(&placement.view).map(|view| view.label).filter(|label| !label.is_empty());
             let name = label.map_or_else(|| title.clone(), |label| format!("{title} · {label}"));
+            if hovered == Some(id) {
+                self.hovered = Some(self.widgets.len());
+            }
             self.widgets.push(Widget { placement: placement.id, title, name, rect, drawn, id, faults: None, patches: 0, seen: u64::MAX, hidden: false, excluded: false, map });
         }
         for (placement, id) in gone.into_iter().chain(kept) {
@@ -1182,11 +1185,11 @@ impl Dashboard {
     }
 
     fn table_saved(&self, at: usize) -> Option<(PlacementId, widget_models::table::Saved)> {
-        Some((self.widgets[at].placement, self.hosted(at)?.table_saved()?))
+        Some((self.widgets.get(at)?.placement, self.hosted(at)?.table_saved()?))
     }
 
     fn folds_saved(&self, at: usize) -> Option<(PlacementId, Vec<String>)> {
-        Some((self.widgets[at].placement, self.hosted(at)?.folded()?))
+        Some((self.widgets.get(at)?.placement, self.hosted(at)?.folded()?))
     }
 
     fn keep(&mut self, at: usize, before: (Option<(PlacementId, widget_models::table::Saved)>, Option<(PlacementId, Vec<String>)>)) {

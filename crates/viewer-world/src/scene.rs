@@ -717,12 +717,13 @@ impl TextureCache {
         })))
     }
 
+    pub fn layers(&self) -> Arc<content_reader_layers::ResolvedLayers> {
+        let uploads = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        Arc::clone(&uploads.reader.layers)
+    }
+
     pub fn release_loading_caches(&self) {
-        let layers = {
-            let uploads = self.0.lock().unwrap_or_else(|error| error.into_inner());
-            Arc::clone(&uploads.reader.layers)
-        };
-        layers.release_caches();
+        self.layers().release_caches();
     }
 
     pub fn uploaded_icons(&self, device: &wgpu::Device) -> Option<Arc<IconTextures>> {

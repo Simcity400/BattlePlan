@@ -88,6 +88,12 @@ pub struct InitialHour {
     pub hour_fraction: f32,
 }
 
+pub(crate) struct SharedScene {
+    options: ResolveOptions,
+    allow_unverified: bool,
+    content: std::sync::Weak<Content>,
+}
+
 pub struct Document {
     pub content: Arc<Content>,
     pub playback: Playback,
@@ -1758,7 +1764,30 @@ impl Document {
         visual_fallback: Option<VisualFallback<'_>>,
         prebuild_gpu: Option<ScenePrebuild>,
     ) -> io::Result<Self> {
-        Self::load_opening(path, options, allow_unverified, initial, on, visual_mods, texture_quality, visual_fallback, prebuild_gpu)
+        if visual_fallback.is_some() {
+            return Self::load_opening(path, options, allow_unverified, initial, on, visual_mods, texture_quality, visual_fallback, prebuild_gpu);
+        }
+        let mut scene = on.scene.lock().unwrap_or_else(|err| err.into_inner());
+        content_reader_layers::stop::check()?;
+        if let Some(held) = scene.as_ref()
+            && held.allow_unverified == allow_unverified
+            && held.options.game_dir == options.game_dir
+            && held.options.user_dir == options.user_dir
+            && held.options.cache_dir == options.cache_dir
+            && let Some(content) = held.content.upgrade()
+            && content.source_path == path
+            && content.texture_quality == texture_quality
+            && content.visual_mods.as_deref() == visual_mods
+            && content.scene_textures.layers().generation_is_current()
+            && content.scene_textures.layers().admit_generation().is_ok()
+            && visual_revision_now(options, &on.recorded().identity, visual_mods).is_none_or(|revision| revision == content.visual_revision)
+        {
+            drop(scene);
+            return Self::from_shared_content(content, Arc::clone(on), initial);
+        }
+        let document = Self::load_opening(path, options, allow_unverified, initial, on, visual_mods, texture_quality, None, prebuild_gpu)?;
+        *scene = Some(SharedScene { options: options.clone(), allow_unverified, content: Arc::downgrade(&document.content) });
+        Ok(document)
     }
 
     #[expect(clippy::too_many_arguments, reason = "each argument is separate state the host lends for one draw or load")]
