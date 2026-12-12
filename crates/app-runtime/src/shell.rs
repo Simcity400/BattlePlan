@@ -660,21 +660,26 @@ enum RefreshSignal {
     Done(Box<std::io::Result<Result<(Recording, Reader), replay::campaign::recorded::Views>>>),
 }
 
+enum RefreshWork {
+    Queued(Box<dyn FnOnce() + Send>),
+    Running(std::thread::JoinHandle<()>),
+}
+
 struct AnalyticsRefresh {
     from_revision: String,
     cancel: Arc<std::sync::atomic::AtomicBool>,
     rx: std::sync::mpsc::Receiver<RefreshSignal>,
     latest: app_base::ui_types::UpdatingRecording,
-    handle: Option<std::thread::JoinHandle<()>>,
+    work: RefreshWork,
 }
 
 fn join_refresh_handles(
     active: &mut BTreeMap<Role, AnalyticsRefresh>,
     cancelled: &mut Vec<std::thread::JoinHandle<()>>,
 ) {
-    for (_, mut entry) in std::mem::take(active) {
+    for (_, entry) in std::mem::take(active) {
         entry.cancel.store(true, std::sync::atomic::Ordering::Release);
-        if let Some(handle) = entry.handle.take() {
+        if let RefreshWork::Running(handle) = entry.work {
             cancelled.push(handle);
         }
     }
@@ -2550,6 +2555,9 @@ impl Shell {
             }
             self.passes.end(Pass::Dashboard);
         }
+        if !self.map.loading() && !self.analytics_refreshes.is_empty() {
+            self.start_next_refresh();
+        }
         if self.opening.values().any(|entry| entry.latest.is_some()) || !self.analytics_refreshes.is_empty() {
             self.due_for("updating recording", 0.05);
         }
@@ -2688,6 +2696,7 @@ impl Shell {
                     let editing = crate::arrange::editing(&self.app).is_some();
                     let staying = *self.app.leaving() == app_state::leaving::Leaving::Staying;
                     if staying
+                        && self.app.page() == Location::Analytics
                         && self.presets_asked != Some(key)
                         && (editing || (self.first_frame_drawn && !self.first_pictures_pending()))
                         && let Some((_, branch)) = self.app.campaigns().shown()
@@ -3690,6 +3699,11 @@ impl Shell {
         self.follow_library();
         if self.app.campaigns().shown().is_none() {
             self.dashboard.clear(&mut self.renderer);
+        } else if self.app.page() == Location::Map && self.dashboard.shown().is_some() {
+            self.dashboard.clear(&mut self.renderer);
+            for reader in self.readers.values() {
+                reader.native().release_dashboard();
+            }
         }
     }
 
@@ -7516,7 +7530,7 @@ impl Shell {
         }
     }
 
-    fn start_analytics_refresh(&mut self, role: Role, reader: &Arc<Reader>, waiting: bool) {
+    fn queue_analytics_refresh(&mut self, role: Role, reader: &Arc<Reader>, waiting: bool) {
         self.cancel_analytics_refresh(role);
         let Some(slot) = self.app.campaigns().slot(role) else { return };
         let Campaign::Open { recording, joins, .. } = slot.state() else { return };
@@ -7537,30 +7551,42 @@ impl Shell {
         };
         let control = replay::campaign::recorded::OpenControl { cancel: Some(Arc::clone(&cancel)), progress: Some(progress) };
         let wake_done = Arc::clone(&self.wake);
-        let handle = std::thread::Builder::new()
-            .name("analytics-refresh".into())
-            .spawn(move || {
-                let result = io::refresh_analytics(&path, id, &joins, &control, on_waiting);
-                let _ = tx.send(RefreshSignal::Done(Box::new(result)));
-                (wake_done)();
-            })
-            .ok();
+        let pending = Box::new(move || {
+            let result = io::refresh_analytics(&path, id, &joins, &control, on_waiting);
+            let _ = tx.send(RefreshSignal::Done(Box::new(result)));
+            (wake_done)();
+        });
         let latest = app_base::ui_types::UpdatingRecording {
             quantity: String::new(),
             hover: Some(if waiting { app_details::native::ANALYTICS_WAITING } else { app_details::native::ANALYTICS_UPDATING }.to_owned()),
             progress: None,
             waiting,
         };
-        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, rx, latest, handle });
+        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, rx, latest, work: RefreshWork::Queued(pending) });
         let updating = self.analytics_updating_for(role);
         self.dashboard.set_analytics_updating(role, updating);
         self.redraw = true;
     }
 
+    fn start_next_refresh(&mut self) {
+        if !self.cancelled_refreshes.is_empty() || self.analytics_refreshes.values().any(|entry| matches!(entry.work, RefreshWork::Running(_))) {
+            return;
+        }
+        let Some((role, mut entry)) = self.analytics_refreshes.pop_first() else { return };
+        let RefreshWork::Queued(work) = entry.work else { unreachable!() };
+        match std::thread::Builder::new().name("analytics-refresh".into()).spawn(work) {
+            Ok(handle) => {
+                entry.work = RefreshWork::Running(handle);
+                self.analytics_refreshes.insert(role, entry);
+            }
+            Err(error) => self.finish_analytics_refresh(role, entry.from_revision, Err(error)),
+        }
+    }
+
     fn cancel_analytics_refresh(&mut self, role: Role) {
-        if let Some(mut entry) = self.analytics_refreshes.remove(&role) {
+        if let Some(entry) = self.analytics_refreshes.remove(&role) {
             entry.cancel.store(true, std::sync::atomic::Ordering::Release);
-            if let Some(handle) = entry.handle.take() {
+            if let RefreshWork::Running(handle) = entry.work {
                 self.cancelled_refreshes.push(handle);
             }
             self.dashboard.set_analytics_updating(role, None);
@@ -8050,12 +8076,6 @@ impl Shell {
                 self.redraw = true;
             }
             AppEffect::Map(surface, MapEffect::Create { token, generation, camera, showing, kept }) => {
-                for reader in self.readers.values() {
-                    reader.native().release_map_caches();
-                }
-                self.art.release_caches();
-                content_reader_layers::release_playback_caches();
-                engine_heap::purge_all();
                 let folders = self.map_folders();
                 let holder = self.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins));
                 let made = match holder.map(|reader| reader.map_source()).transpose() {
@@ -8079,7 +8099,7 @@ impl Shell {
             AppEffect::Map(_, MapEffect::Destroy { token }) => {
                 let Some(teardown) = self.map.destroy_async(token) else { return };
                 for reader in self.readers.values() {
-                    reader.native().release_map_caches();
+                    reader.native().release_map();
                 }
                 content_reader_layers::release_playback_caches();
                 shader_pipeline::artwork::release_caches();
@@ -8242,8 +8262,8 @@ impl Shell {
             }
         }
         for (role, from_revision, result) in finished_refreshes {
-            if let Some(mut entry) = self.analytics_refreshes.remove(&role)
-                && let Some(handle) = entry.handle.take()
+            if let Some(entry) = self.analytics_refreshes.remove(&role)
+                && let RefreshWork::Running(handle) = entry.work
             {
                 let _ = handle.join();
             }
@@ -8321,8 +8341,8 @@ impl Shell {
                         self.prewarmed_art = Some(art_loader);
                     }
                     match reader.native().recorded().views {
-                        replay::campaign::recorded::Views::Stale { .. } => self.start_analytics_refresh(role, &reader, false),
-                        replay::campaign::recorded::Views::Updating => self.start_analytics_refresh(role, &reader, true),
+                        replay::campaign::recorded::Views::Stale { .. } => self.queue_analytics_refresh(role, &reader, false),
+                        replay::campaign::recorded::Views::Updating => self.queue_analytics_refresh(role, &reader, true),
                         _ => self.cancel_analytics_refresh(role),
                     }
                 } else {
@@ -9431,7 +9451,7 @@ mod tests {
                 cancel: Arc::clone(&cancel),
                 rx,
                 latest: app_base::ui_types::UpdatingRecording { quantity: String::new(), hover: None, progress: None, waiting: false },
-                handle: Some(handle),
+                work: super::RefreshWork::Running(handle),
             },
         );
         let mut cancelled = Vec::new();

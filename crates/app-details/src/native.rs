@@ -287,14 +287,15 @@ impl Native {
         }
     }
 
-    pub fn release_map_caches(&self) {
+    pub fn release_dashboard(&self) {
+        let lives = std::mem::take(&mut *self.lives.lock().unwrap_or_else(PoisonError::into_inner));
+        self.memberships.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        drop(lives);
+        self.reader().release_inactive_caches();
+    }
+
+    pub fn release_map(&self) {
         *self.map.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        for held in self.lives.lock().unwrap_or_else(PoisonError::into_inner).values() {
-            if let Ok((live, facts)) = held {
-                live.release_inactive_caches();
-                facts.definitions.release_caches();
-            }
-        }
         self.reader().release_inactive_caches();
     }
 
