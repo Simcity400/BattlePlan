@@ -231,15 +231,16 @@ impl ReadAt for Prefix {
 }
 
 pub fn holds_revision(path: &Path, revision: Revision) -> io::Result<bool> {
-    holds_prefix(reading(path)?, revision)
+    Ok(prefix(reading(path)?, revision)?.is_some())
 }
 
-pub(super) fn holds_prefix(file: File, revision: Revision) -> io::Result<bool> {
+pub(super) fn prefix(file: File, revision: Revision) -> io::Result<Option<RecordingFile>> {
     if file.metadata()?.len() < revision.length {
-        return Ok(false);
+        return Ok(None);
     }
     let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(Prefix { file, length: revision.length });
-    Ok(RecordingFile::open(read)?.revision() == revision)
+    let held = RecordingFile::open(read)?;
+    Ok((held.revision() == revision).then_some(held))
 }
 
 pub struct Newest {
@@ -251,6 +252,19 @@ pub struct Newest {
 
 pub fn newest(path: &Path) -> io::Result<Newest> {
     newest_in(&open_reading(path)?)
+}
+
+pub(super) fn require_intact(recording: &RecordingFile) -> Result<(), recording_format::Refused> {
+    if recording.damaged_roots() > 0 {
+        return Err(recording_format::Refused::Damaged { what: "the latest revision", detail: "failed its integrity check. Start a new file to continue recording.".into() });
+    }
+    Ok(())
+}
+
+pub fn intact_newest(path: &Path) -> io::Result<Newest> {
+    let recording = open_reading(path)?;
+    require_intact(&recording)?;
+    newest_in(&recording)
 }
 
 pub(super) fn newest_in(recording: &RecordingFile) -> io::Result<Newest> {

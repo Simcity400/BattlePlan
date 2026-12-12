@@ -114,7 +114,7 @@ pub struct Applied<'a> {
 
 pub use recording_format::Revision;
 use super::file::{Position, ResumeState, Saved, blob, invalid, open_reading, put_blob, reading};
-pub use super::file::{Newest, RunEntry, SESSION_FACTS, SESSION_FACTS_FORMAT, holds_no_revision, holds_revision, newest, read_records, saved_revision};
+pub use super::file::{Newest, RunEntry, SESSION_FACTS, SESSION_FACTS_FORMAT, holds_no_revision, holds_revision, intact_newest, newest, read_records, saved_revision};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Committed {
@@ -334,15 +334,17 @@ pub fn create(path: &Path, records: &Records, mode: CaptureMode, campaign: &[u8]
 
 fn writable_revision(file: &File) -> Result<RecordingFile, recording_format::Refused> {
     let recording = RecordingFile::open(Arc::new(file.try_clone()?))?;
-    if recording.damaged_roots() > 0 {
-        return Err(recording_format::Refused::Damaged { what: "the latest revision", detail: "failed its integrity check. Start a new file to continue recording.".into() });
-    }
+    super::file::require_intact(&recording)?;
     Ok(recording)
 }
 
 pub fn revise(path: &Path, records: Option<&Records>, facts: Option<&[u8]>, saved: bool) -> io::Result<Revision> {
     let file = open_for_writing(&held(), path)?;
     let recording = writable_revision(&file)?;
+    revise_held(file, recording, records, facts, saved)
+}
+
+fn revise_held(file: File, recording: RecordingFile, records: Option<&Records>, facts: Option<&[u8]>, saved: bool) -> io::Result<Revision> {
     file.set_len(recording.revision().length)?;
     let taken = recording.revision();
     let (held_records, _) = read_records(&recording)?;
@@ -385,10 +387,30 @@ pub fn attach_facts(path: &Path, session_facts: &[u8]) -> io::Result<bool> {
 }
 
 pub fn cut_back(path: &Path, revision: Revision) -> io::Result<()> {
+    discard_tail(path, newest(path)?.revision, revision, None)
+}
+
+pub fn discard_tail(path: &Path, expected: Revision, revision: Revision, source: Option<&str>) -> io::Result<()> {
     let file = open_for_writing(&held(), path)?;
-    writable_revision(&file)?;
-    if !super::file::holds_prefix(file.try_clone()?, revision)? {
+    let recording = writable_revision(&file)?;
+    if recording.revision() != expected {
+        return Err(invalid("the recording changed; nothing discarded"));
+    }
+    if expected == revision {
+        return Ok(());
+    }
+    let Some(kept) = super::file::prefix(file.try_clone()?, revision)? else {
         return Err(invalid(format!("{} does not hold revision {}", path.display(), revision.number)));
+    };
+    if let Some(source) = source {
+        let before = read_records(&kept)?.0.cursors;
+        let after = read_records(&recording)?.0.cursors;
+        let owned = after.strip_prefix(before.as_slice()).is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.iter().all(|cursor| cursor.source == source)
+        });
+        if !owned {
+            return Err(invalid("the continuation does not belong to this session; nothing discarded"));
+        }
     }
     file.set_len(revision.length)?;
     file.sync_all()
@@ -403,7 +425,8 @@ pub fn compacted_through_every_hour(path: &Path) -> io::Result<bool> {
 }
 
 pub fn save_recording(path: &Path, campaign: &[u8]) -> io::Result<bool> {
-    let recording = open_reading(path)?;
+    let file = open_for_writing(&held(), path)?;
+    let recording = writable_revision(&file)?;
     if let Some(caller) = recording_writer::caller_state(&recording)?
         && let Some(held) = ResumeState::decode(&caller)?.campaign_named()?
         && !held.eq_ignore_ascii_case(campaign)
@@ -413,8 +436,7 @@ pub fn save_recording(path: &Path, campaign: &[u8]) -> io::Result<bool> {
     if saved_revision(&recording)? == Some(recording.revision()) {
         return Ok(false);
     }
-    drop(recording);
-    revise(path, None, None, true)?;
+    revise_held(file, recording, None, None, true)?;
     Ok(true)
 }
 

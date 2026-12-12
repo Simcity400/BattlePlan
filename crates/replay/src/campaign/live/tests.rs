@@ -1447,6 +1447,17 @@ fn recorder_oracle_a_damaged_save_reports_the_earlier_revision_and_prevents_trun
     assert_eq!(Recorded::open_path_immediate(&path, Threads::Global).unwrap().index.last().unwrap().last_hour, 109);
     let mut bytes = fs::read(&path).unwrap();
     let root = bytes.len() - recording_format::envelope::FOOTER_BYTES - 2;
+    for field in [root + 2, root + 10] {
+        bytes[field] ^= 1;
+        fs::write(&path, &bytes).unwrap();
+        let recovered = Recorded::open_path_immediate(&path, Threads::Global).unwrap();
+        assert_eq!(recovered.revision(), saved);
+        assert_eq!(recovered.damaged_parts, 1, "a damaged footer bound must be reported");
+        drop(recovered);
+        assert!(LiveWriter::open_with(&path, SOURCE, 2, recorder_derive::writers()).is_err());
+        assert!(fs::read(&path).unwrap() == bytes);
+        bytes[field] ^= 1;
+    }
     bytes[root] ^= 0x5a;
     fs::write(&path, &bytes).unwrap();
     for opened in [Recorded::open_path_immediate(&path, Threads::Global), Recorded::open_path(&path)] {

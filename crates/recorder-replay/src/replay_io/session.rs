@@ -5,7 +5,7 @@ use super::{
 };
 use crate::recording_name::{self, Contents};
 use replay_recording::records::RecoveryNote;
-use replay::campaign::{Revision, live::{self, Admit, Applied, Asked, Committed, Compaction, FactsFile, Host, LiveWriter, Progress}, recorded::Recorded};
+use replay::campaign::{Revision, live::{self, Admit, Applied, Asked, Committed, Compaction, FactsFile, Host, LiveWriter, Progress}, recorded::{Recorded, Which}};
 use replay_journal::columnar_journal::{Journal, Source};
 use replay_settings::{packing::{Packing, Phase}, publication, recorder_settings::RecorderSettings};
 use replay_files::recording_files::{self, NamesLock};
@@ -957,6 +957,8 @@ impl Live {
         let saved = save_locked(replay_dir, campaign, naming, &Named::Live)?;
         if let Some((path, _)) = &saved {
             note_saved(&session_dir.join(campaign), path)?;
+        } else if held.observed.unsaved != 0 {
+            return Err(failure(replay_dir, format!("no recording of campaign {campaign}; nothing saved")));
         }
         held.observed.unsaved = 0;
         held.observed.unsaved_span = None;
@@ -1314,7 +1316,7 @@ pub fn save_recovered(
     let _lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
     let path = locate(replay_dir, campaign)?
         .ok_or_else(|| failure(replay_dir, format!("no recording of campaign {campaign}")))?;
-    let recording = Recorded::open_newest(&path).map_err(|error| failure(&path, error))?;
+    let recording = Recorded::open_as(&path, Which::IntactNewest).map_err(|error| failure(&path, error))?;
     let source = source_of(session)?;
     if recording.cursors.last().is_none_or(|cursor| {
         !cursor.finished || cursor.source != source || cursor.session != session_id
@@ -1355,7 +1357,7 @@ fn cut(path: &Path, campaign: &str, keep: Keep<'_>) -> Result<()> {
         return publication::discard_recording(path, || no_revision(path).then_some(()).ok_or_else(changed))
             .map_err(|error| failure(path, error));
     }
-    let newest = live::newest(path).map_err(|error| failure(path, error))?;
+    let newest = live::intact_newest(path).map_err(|error| failure(path, error))?;
     if newest.campaign.as_ref().is_some_and(|held| !held.eq_ignore_ascii_case(campaign.as_bytes())) {
         return Err(failure(
             path,
@@ -1368,10 +1370,7 @@ fn cut(path: &Path, campaign: &str, keep: Keep<'_>) -> Result<()> {
     };
     match kept {
         None => publication::discard_recording(path, || {
-            let held = live::newest(path)?;
-            if held.damaged_roots != 0 {
-                return Err(std::io::Error::other("a newer recording revision is damaged; nothing discarded"));
-            }
+            let held = live::intact_newest(path)?;
             if held.revision != newest.revision {
                 return Err(changed());
             }
@@ -1383,8 +1382,13 @@ fn cut(path: &Path, campaign: &str, keep: Keep<'_>) -> Result<()> {
             }
             Ok(())
         }).map_err(|error| failure(path, error)),
-        Some(kept) if kept == newest.revision => Ok(()),
-        Some(kept) => live::cut_back(path, kept).map_err(|error| failure(path, error)),
+        Some(kept) => {
+            let source = match keep {
+                Keep::Saved => None,
+                Keep::Session(_, source) => Some(source),
+            };
+            live::discard_tail(path, newest.revision, kept, source).map_err(|error| failure(path, error))
+        }
     }
 }
 
@@ -1401,7 +1405,7 @@ fn note_discard_locked(
 ) -> Result<()> {
     let newest = || -> Result<Option<live::Newest>> {
         locate(replay_dir, campaign)?
-            .map(|path| live::newest(&path).map_err(|error| failure(&path, error)))
+            .map(|path| live::intact_newest(&path).map_err(|error| failure(&path, error)))
             .transpose()
     };
     let writing = match read_writing(campaign_dir)? {
@@ -1451,7 +1455,7 @@ fn note_saved(campaign_dir: &Path, path: &Path) -> Result<()> {
     let Some(writing) = read_writing(campaign_dir)? else {
         return Ok(());
     };
-    let saved = live::newest(path).map_err(|error| failure(path, error))?.revision;
+    let saved = live::intact_newest(path).map_err(|error| failure(path, error))?.revision;
     write_writing(
         campaign_dir,
         Writing {
@@ -1471,11 +1475,9 @@ fn finish_discard(campaign_dir: &Path, replay_dir: &Path, campaign: &str) -> Res
         return Err(failure(replay_dir, format!("the discard belongs to {}; journal retained", target.display())));
     }
     let checkpoint = writing.checkpoint();
-    if let Some(path) = locate(replay_dir, campaign)? {
-        cut(&path, campaign, Keep::Session(checkpoint, &source_of(session_dir)?))?;
-        if checkpoint != writing.before {
-            let _ = attach_facts(session_dir, &path);
-        }
+    let located = locate(replay_dir, campaign)?;
+    if let Some(path) = &located {
+        cut(path, campaign, Keep::Session(checkpoint, &source_of(session_dir)?))?;
     } else if checkpoint.is_some() {
         return Err(failure(replay_dir, format!("no recording of campaign {campaign}; journal retained")));
     }
@@ -1495,7 +1497,11 @@ fn finish_discard(campaign_dir: &Path, replay_dir: &Path, campaign: &str) -> Res
     for path in super::spool_segments(campaign_dir)? {
         gone(&path)?;
     }
-    gone(&campaign_dir.join(WRITING_FILE))
+    gone(&campaign_dir.join(WRITING_FILE))?;
+    if checkpoint != writing.before && let Some(path) = located {
+        let _ = attach_facts(session_dir, &path);
+    }
+    Ok(())
 }
 
 pub fn reconcile_session(session_dir: &Path, replay_dir: &Path) -> Result<()> {
@@ -1515,7 +1521,7 @@ pub fn unsaved(replay_dir: &Path, campaign: &str) -> Result<Option<Unsaved>> {
     let Some(path) = locate(replay_dir, campaign)? else {
         return Ok(None);
     };
-    let newest = Recorded::open_newest(&path).map_err(|error| failure(&path, error))?;
+    let newest = Recorded::open_as(&path, Which::IntactNewest).map_err(|error| failure(&path, error))?;
     if !newest.unsaved() {
         return Ok(None);
     }
@@ -1634,7 +1640,7 @@ pub(super) fn end_campaign(
     };
     if let Some(path) = created.as_ref().or(located.as_ref()) {
         let revision = |path: &Path| {
-            live::newest(path)
+            live::intact_newest(path)
                 .map(|newest| (newest.revision, newest.saved == Some(newest.revision)))
                 .map_err(|error| failure(path, error))
         };

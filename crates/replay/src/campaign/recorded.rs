@@ -37,6 +37,7 @@ pub use recording::{Changed, Field, release_scratch};
 pub enum Which {
     Saved,
     Newest,
+    IntactNewest,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -489,9 +490,14 @@ impl Recorded {
             Some(temp) => Arc::new(TempReadFile::open(temp)?),
             None => Arc::new(file::reading(path)?),
         };
-        let newest = file::newest_in(&recording_format::RecordingFile::open(Arc::clone(&file))?)?;
+        let recording = recording_format::RecordingFile::open(Arc::clone(&file))?;
+        if which == Which::IntactNewest {
+            file::require_intact(&recording)?;
+        }
+        let newest = file::newest_in(&recording)?;
+        drop(recording);
         let revision = match which {
-            Which::Newest => newest.revision,
+            Which::Newest | Which::IntactNewest => newest.revision,
             Which::Saved => newest.saved.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NotSaved))?,
         };
         let held: Arc<dyn ReadAt + Send + Sync> = Arc::new(Upto { file, length: revision.length });
@@ -1473,6 +1479,7 @@ mod open_refresh_tests {
         let copy = dir.join("rebuilt.battleplan");
         assert!(rebuild_forms_file(&path, &copy, &recorder_forms::rebuild::RebuildOptions::default()).is_err());
         assert!(!copy.exists());
+        assert!(live::save_recording(&path, b"open-refresh-test").is_err(), "the earlier save must not acknowledge a damaged continuation");
         assert!(std::fs::read(&path).unwrap() == damaged);
         let _ = std::fs::remove_dir_all(&dir);
     }

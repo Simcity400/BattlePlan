@@ -300,7 +300,7 @@ fn settle(
                 continue;
             }
             match with_history(settling, session, &campaign, || {
-                save_recording(root, target, &campaign, naming)
+                save_if_present(root, target, &campaign, naming)
             }) {
                 None => {
                     locked(&settling.left).insert(campaign);
@@ -335,7 +335,7 @@ fn settle(
         };
         locked(&settling.done).push(match result {
             Ok(None) => SetAside::Discarded(campaign),
-            Ok(Some(saved)) => SetAside::Saved(campaign, saved),
+            Ok(Some(saved)) => SetAside::Saved(campaign, Some(saved)),
             Err(error) => SetAside::Failed(campaign, error),
         });
     }
@@ -3271,7 +3271,7 @@ fn settle_decision(root: &Path, target: &Path, campaign: &str, discard: bool, na
     let settled = if discard {
         discard_recording(root, target, campaign).map(|()| SetAside::Discarded(campaign.to_owned()))
     } else {
-        save_recording(root, target, campaign, naming).map(|saved| SetAside::Saved(campaign.to_owned(), saved))
+        save_recording(root, target, campaign, naming).map(|saved| SetAside::Saved(campaign.to_owned(), Some(saved)))
     };
     let done = settled.unwrap_or_else(|error| SetAside::Failed(campaign.to_owned(), error));
     match settling {
@@ -5273,10 +5273,22 @@ fn save_recording(
     target: &Path,
     campaign: &str,
     naming: replay_io::Naming<'_>,
+) -> Result<PathBuf, String> {
+    save_if_present(root, target, campaign, naming)?
+        .ok_or_else(|| failure_text(target, format!("no recording of campaign {campaign}; nothing saved")))
+}
+
+fn save_if_present(
+    root: &Path,
+    target: &Path,
+    campaign: &str,
+    naming: replay_io::Naming<'_>,
 ) -> Result<Option<PathBuf>, String> {
     replay_io::with_packing(|| {
         let saved = replay_io::save_waiting(target, campaign, naming)?;
-        unlist_waiting_sessions(root, target, campaign, None)?;
+        if saved.is_some() {
+            unlist_waiting_sessions(root, target, campaign, None)?;
+        }
         Ok(saved)
     })
 }
@@ -5314,7 +5326,7 @@ fn save_continued(
         .flat_map(|admitted| admitted.loads.keys())
         .filter(|campaign| !written.contains(campaign) && saves(campaign))
     {
-        match save_recording(root, target, campaign, naming) {
+        match save_if_present(root, target, campaign, naming) {
             Ok(saved) => continued.extend(saved),
             Err(error) => {
                 blocked.insert(campaign.clone(), error);
@@ -5564,7 +5576,7 @@ impl WaitingNames {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct SavedWaiting {
-    pub recording: Option<PathBuf>,
+    pub recording: PathBuf,
     pub by_tag: Option<String>,
 }
 
@@ -5881,9 +5893,15 @@ mod tests {
             completed["waiting"],
             json!([{"campaign":campaign,"hours":3,"first_hour":2,"last_hour":4}])
         );
-        let path = save_recording(&output, &target, campaign, unnamed())
-            .unwrap()
-            .unwrap();
+        let path = replay_io::locate(&target, campaign).unwrap().unwrap();
+        let unavailable = root.join("offline.battleplan");
+        fs::rename(&path, &unavailable).unwrap();
+        let save = || save_waiting_with(&lock_waiting(&session, campaign).unwrap(), &mut WaitingNames::new(Err("test".to_owned())));
+        assert!(save().is_err(), "a missing recording cannot be reported as saved");
+        assert_eq!(read_status(&session.join("completed.json")).unwrap(), completed);
+        assert_eq!(waiting_campaigns(&session)[0].hours, Some(3));
+        fs::rename(&unavailable, &path).unwrap();
+        let path = save_recording(&output, &target, campaign, unnamed()).unwrap();
         assert_eq!(published_hours(&path), [(9, 2), (9, 3), (9, 4)]);
         assert!(end_abandoned_sessions(&output).errors.is_empty());
         assert!(waiting_campaigns(&session).is_empty());
@@ -5914,6 +5932,38 @@ mod tests {
         let completed = read_status(&later.join("completed.json")).unwrap();
         assert_eq!(completed["nothing_recorded"], false);
         assert!(waiting_campaigns(&later).is_empty());
+        assert_eq!(fs::read(path).unwrap(), before);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recorder_oracle_recovery_keeps_a_damaged_continuation_listed_until_repaired() {
+        use crate::test_support::{ALLOCATION_CAMPAIGN, allocation_test_directory};
+        let root = allocation_test_directory("recorder-oracle-damaged-continuation");
+        let campaign = std::str::from_utf8(ALLOCATION_CAMPAIGN).unwrap();
+        let (pid, start) = orphan_game();
+        let (output, target, session, _events) = orphaned_session(&root, pid, start);
+        let listed = json!({"target":target,"waiting":[waiting_json(campaign, None)]});
+        replay_io::write_session_end(&session, &target, WAITING_FILE, &listed).unwrap();
+        let published = finalize_with(&session, &target, replay_io::Live::default());
+        let path = &published.replays[0];
+        let before = fs::read(path).unwrap();
+        replay::campaign::live::revise(path, None, None, false).unwrap();
+        let mut damaged = fs::read(path).unwrap();
+        let last_digest_byte = damaged.len() - b"H4COLEND".len() - 1;
+        damaged[last_digest_byte] ^= 1;
+        fs::write(path, &damaged).unwrap();
+        let recovery = end_abandoned_sessions(&output);
+        assert!(recovery.errors.is_empty(), "{:?}", recovery.errors);
+        assert_eq!(waiting_campaigns(&session).first().map(|pending| pending.hours), Some(None));
+        assert!(save_recording(&output, &target, campaign, unnamed()).is_err());
+        assert!(lock_waiting(&session, campaign).unwrap().discard().is_err());
+        assert_eq!(waiting_campaigns(&session).len(), 1);
+        assert_eq!(fs::read(path).unwrap(), damaged);
+        fs::write(path, &before).unwrap();
+        assert_eq!(save_recording(&output, &target, campaign, unnamed()).unwrap(), *path);
+        assert!(end_abandoned_sessions(&output).errors.is_empty());
+        assert!(waiting_campaigns(&session).is_empty());
         assert_eq!(fs::read(path).unwrap(), before);
         fs::remove_dir_all(root).unwrap();
     }

@@ -137,6 +137,11 @@ fn a_new_campaign_s_hours_wait_unseen_in_one_file_until_a_save_names_it() {
         Some(3)
     );
     let length = fs::metadata(&waiting).unwrap().len();
+    let offline = root.0.join("offline.battleplan");
+    fs::rename(&waiting, &offline).unwrap();
+    assert!(live.save(&session, &target, campaign(), naming).is_err());
+    assert_eq!(live.unsaved(campaign()).unwrap().hours, 3);
+    fs::rename(&offline, &waiting).unwrap();
     let saved = live
         .save(&session, &target, campaign(), naming)
         .unwrap()
@@ -647,6 +652,65 @@ fn recorder_oracle_a_discard_without_a_checkpoint_only_removes_its_own_recording
     assert!(!path.exists());
     assert!(noted_discards(&session).unwrap().is_empty());
     assert!(journal_campaigns(&session).unwrap().is_empty());
+}
+
+#[test]
+fn recorder_oracle_a_discard_only_cuts_its_own_continuation_of_the_checkpoint() {
+    for destination in [Destination::Recording, Destination::Unsaved] {
+        let root = Root::new("session-discard-replaced-continuation");
+        let target = root.target();
+        let (path, saved) = root.saved_first();
+        let (session, live) = recording_while_held(&root, false, None);
+        drop(live);
+        note_discard(&session, &target, campaign()).unwrap();
+        let own = root.0.join("own.battleplan");
+        fs::rename(&path, &own).unwrap();
+        fs::write(&path, &saved).unwrap();
+        root.end(&root.later_session("3"), destination);
+        let replacement = fs::read(&path).unwrap();
+        assert!(replacement.starts_with(&saved) && replacement.len() > saved.len());
+        assert_eq!(newest_frames(&path), BOTH);
+        let result = reconcile_session(&session, &target);
+        assert!(fs::read(&path).unwrap() == replacement, "another continuation of the very same checkpoint must survive");
+        assert!(result.is_err());
+        assert_eq!(noted_discards(&session).unwrap(), [campaign()]);
+        assert_eq!(journal_campaigns(&session).unwrap(), [campaign()]);
+        fs::rename(&path, root.0.join("replacement.battleplan")).unwrap();
+        fs::rename(&own, &path).unwrap();
+        reconcile_session(&session, &target).unwrap();
+        assert_discarded(&root, &session, &path, &saved);
+    }
+}
+
+#[test]
+fn recorder_oracle_a_damaged_continuation_cannot_acknowledge_a_save_or_discard() {
+    let root = Root::new("session-damaged-continuation");
+    let target = root.target();
+    let (path, saved) = root.saved_first();
+    let previous = Recorded::open_newest(&path).unwrap().cursors.last().unwrap().clone();
+    let session = root.later_session("2");
+    note_discard(&session, &target, campaign()).unwrap();
+    live::revise(&path, None, None, false).unwrap();
+    let mut damaged = fs::read(&path).unwrap();
+    let last_digest_byte = damaged.len() - b"H4COLEND".len() - 1;
+    damaged[last_digest_byte] ^= 1;
+    fs::write(&path, &damaged).unwrap();
+    let newest = live::newest(&path).unwrap();
+    assert_eq!(newest.damaged_roots, 1);
+    assert_eq!(newest.saved, Some(newest.revision));
+    let saved_waiting = save_waiting(&target, campaign(), naming(&root.settings()));
+    let recovered = save_recovered(&root.0.join("sessions/1"), previous.session, &target, campaign());
+    let pending = unsaved(&target, campaign());
+    let discarded = discard_waiting(&target, campaign());
+    let reconciled = reconcile_session(&session, &target);
+    assert!(saved_waiting.is_err() && recovered.is_err(), "Save: {saved_waiting:?}, recovery: {recovered:?}");
+    assert!(pending.is_err() && discarded.is_err() && reconciled.is_err(), "unsaved: {pending:?}, Discard: {discarded:?}, recovery: {reconciled:?}");
+    assert!(fs::read(&path).unwrap() == damaged);
+    assert_eq!(noted_discards(&session).unwrap(), [campaign()]);
+    assert_eq!(journal_campaigns(&session).unwrap(), [campaign()]);
+    fs::write(&path, &saved).unwrap();
+    reconcile_session(&session, &target).unwrap();
+    assert_discarded(&root, &session, &path, &saved);
 }
 
 #[test]
