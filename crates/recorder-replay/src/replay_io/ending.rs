@@ -79,6 +79,7 @@ pub fn finalize_session_ahead(
         if campaigns.is_empty() && admissions.is_none() && !ended {
             return Err(failure(session_dir, "no campaign journal found"));
         }
+        let had_journals = !campaigns.is_empty();
         let mut finalized = Finalized::default();
         for campaign in campaigns {
             let save = match destination(&campaign) {
@@ -135,7 +136,8 @@ pub fn finalize_session_ahead(
                 }
             }
         }
-        if admissions.is_some()
+        if (had_journals || !ended)
+            && admissions.is_some()
             && finalized.replays.is_empty()
             && finalized.unsaved.is_empty()
             && finalized.errors.is_empty()

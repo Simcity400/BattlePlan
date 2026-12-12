@@ -37,7 +37,7 @@ pub use ending::{
 pub use session::{
     Discarded, LOADS_FILE, Live, Load, RESTARTS_FILE, Unsaved, WRITING_FILE, discard_waiting, first_loaded_campaign, is_restart,
     is_unsaved_recording, journal_campaigns, locate, note_discard, noted_discards, recorded_before_load,
-    reconcile_session, save_waiting, session_loads, unsaved, unsaved_bytes, waiting_name, written_campaigns,
+    reconcile_session, save_recovered, save_waiting, session_loads, unsaved, unsaved_bytes, waiting_name, written_campaigns,
 };
 use content_reader_localisation::localisation::Localisation;
 use replay_settings::recorder_settings::RecorderSettings;

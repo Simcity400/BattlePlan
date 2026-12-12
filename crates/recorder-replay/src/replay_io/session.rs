@@ -882,12 +882,7 @@ impl Live {
         }
         held.observed.unsaved = 0;
         held.observed.unsaved_span = None;
-        Ok(saved.map(|(path, unrenamed)| {
-            if let Some(unrenamed) = unrenamed {
-                println!("{unrenamed}");
-            }
-            path
-        }))
+        Ok(saved.map(report_saved))
     }
 
     pub fn forget_save(&mut self, campaign: &str) {
@@ -1191,8 +1186,26 @@ fn save_locked(
     let Some(path) = locate(replay_dir, campaign)? else {
         return Ok(None);
     };
-    replay::campaign::live::save_recording(&path, campaign.as_bytes()).map_err(|error| failure(&path, format!("{error}; nothing saved")))?;
-    place(replay_dir, campaign, &path, naming, named).map(Some)
+    save_located(replay_dir, campaign, &path, naming, named).map(Some)
+}
+
+fn save_located(
+    replay_dir: &Path,
+    campaign: &str,
+    path: &Path,
+    naming: Naming<'_>,
+    named: &Named,
+) -> Result<(PathBuf, Option<String>)> {
+    live::save_recording(path, campaign.as_bytes())
+        .map_err(|error| failure(path, format!("{error}; nothing saved")))?;
+    place(replay_dir, campaign, path, naming, named)
+}
+
+fn report_saved((path, unrenamed): (PathBuf, Option<String>)) -> PathBuf {
+    if let Some(unrenamed) = unrenamed {
+        println!("{unrenamed}");
+    }
+    path
 }
 
 pub fn save_waiting(
@@ -1201,14 +1214,35 @@ pub fn save_waiting(
     naming: Naming<'_>,
 ) -> Result<Option<PathBuf>> {
     let _lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
-    Ok(
-        save_locked(replay_dir, campaign, naming, &Named::Ended)?.map(|(path, unrenamed)| {
-            if let Some(unrenamed) = unrenamed {
-                println!("{unrenamed}");
-            }
-            path
-        }),
-    )
+    Ok(save_locked(replay_dir, campaign, naming, &Named::Ended)?.map(report_saved))
+}
+
+pub fn save_recovered(
+    session: &Path,
+    session_id: u64,
+    replay_dir: &Path,
+    campaign: &str,
+) -> Result<PathBuf> {
+    let _lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
+    let path = locate(replay_dir, campaign)?
+        .ok_or_else(|| failure(replay_dir, format!("no recording of campaign {campaign}")))?;
+    let recording = Recorded::open_newest(&path).map_err(|error| failure(&path, error))?;
+    let source = source_of(session)?;
+    if recording.cursors.last().is_none_or(|cursor| {
+        !cursor.finished || cursor.source != source || cursor.session != session_id
+    }) {
+        return Err(failure(&path, "the latest hours do not belong to this finished session"));
+    }
+    if !recording.unsaved() && !is_unsaved_recording(&path) {
+        return Ok(path);
+    }
+    drop(recording);
+    let naming = Naming {
+        localisation: None,
+        settings: &RecorderSettings::path(),
+        report: None,
+    };
+    save_located(replay_dir, campaign, &path, naming, &Named::Ended).map(report_saved)
 }
 
 pub fn discard_waiting(replay_dir: &Path, campaign: &str) -> Result<()> {

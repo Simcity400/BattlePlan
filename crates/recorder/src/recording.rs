@@ -415,6 +415,10 @@ impl replay::campaign::live::Pace for IdlePace {
     }
 }
 
+fn localisation_language(language: &str) -> &str {
+    language.strip_prefix("l_").unwrap_or(language)
+}
+
 impl FinalizingAhead {
     fn start(
         session: &Path,
@@ -435,7 +439,8 @@ impl FinalizingAhead {
             cache.to_owned(),
             stop.clone(),
         );
-        let (layers, language) = (content.layers.clone(), content.language.clone());
+        let layers = content.layers.clone();
+        let language = localisation_language(&content.language).to_owned();
         let names = Arc::<Mutex<BTreeMap<String, String>>>::default();
         let (published, asked) = (Arc::clone(&names), Arc::new(AtomicBool::new(false)));
         let asking = Arc::clone(&asked);
@@ -1149,6 +1154,25 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
     }
 }
 
+fn packed_waiting(session: &Path, output: &Path) -> Result<BTreeSet<String>, String> {
+    let path = waiting_record(session);
+    if !path.try_exists().map_err(|error| failure_text(&path, error))? {
+        return Ok(BTreeSet::new());
+    }
+    let record = read_status(&path).ok_or_else(|| failure_text(&path, "unreadable"))?;
+    if path.ends_with("completed.json") && record.get("waiting").is_none() {
+        return Ok(BTreeSet::new());
+    }
+    let mut listed = waiting_ids(&path, &record)?;
+    for campaign in replay_io::written_campaigns(session)? {
+        listed.remove(&campaign);
+    }
+    if !listed.is_empty() {
+        check_waiting_target(&path, &record, output)?;
+    }
+    Ok(listed)
+}
+
 fn finalize_cli_session(
     session: &Path,
     output: &Path,
@@ -1163,8 +1187,21 @@ fn finalize_cli_session(
         if let Some(witness) = &terminal.witness {
             publish_failure_status(session, witness)?;
         }
+        let packed = packed_waiting(session, output)?;
         let finalized = match replay_io::finalize_session_outcome(session, output) {
-            Ok(finalized) => finalized,
+            Ok(mut finalized) => {
+                for campaign in packed {
+                    match replay_io::save_recovered(session, terminal.session, output, &campaign) {
+                        Ok(path) => {
+                            println!("Saved {}", path.display());
+                            finalized.saved_campaigns.insert(campaign);
+                            finalized.replays.push(path);
+                        }
+                        Err(error) => finalized.errors.push(error),
+                    }
+                }
+                finalized
+            }
             Err(error) => {
                 terminal
                     .issues
@@ -1449,7 +1486,7 @@ fn orphan(
     if session.process_id != pid || session.process_start_time != start_time {
         return Err(refused("it names another game process"));
     }
-    if session_ended(&directory) {
+    if directory.join("completed.json").is_file() || directory.join(WAITING_FILE).is_file() {
         return Err(COLLECTOR_LOADED.into());
     }
     if let Some(active) = read_status(&output.join("active.json"))
@@ -3233,6 +3270,7 @@ fn read_status(path: &Path) -> Option<Value> {
 
 #[derive(Debug)]
 struct TerminalOutcome {
+    session: u64,
     drain_complete: Option<bool>,
     issues: Vec<String>,
     warnings: Vec<String>,
@@ -3249,6 +3287,7 @@ fn classify_terminal(
     error_file: Option<&str>,
 ) -> TerminalOutcome {
     let mut outcome = TerminalOutcome {
+        session,
         drain_complete: None,
         issues: Vec::new(),
         warnings: Vec::new(),
@@ -4819,8 +4858,7 @@ fn end_abandoned(output: &Path, directory: &Path) -> Result<Abandoned, String> {
     {
         return discard_session(directory).map(|()| Abandoned::Settled);
     }
-    let recovering = recovery_listed(directory);
-    if !unload_pending && !cleanup_pending && !recovering && session_ended(directory) {
+    if !unload_pending && !cleanup_pending && completed.is_file() {
         return Ok(Abandoned::Settled);
     }
     if !directory.join("bin/collector.json").is_file() {
@@ -4867,8 +4905,7 @@ fn end_session(
         return Ok(Abandoned::Busy);
     };
     let _completion = completion_lock(directory)?;
-    let recovering = recovery_listed(directory);
-    if !recovering && session_ended(directory) {
+    if directory.join("completed.json").is_file() {
         return Ok(Abandoned::Settled);
     }
     let terminal = terminal_outcome(
@@ -4889,20 +4926,28 @@ fn end_session(
         publish_failure_status(directory, witness)?;
     }
     let spooled = replay_io::written_campaigns(directory)?;
-    let (listed, discarded) = if recovering {
-        let record = read_status(&directory.join(WAITING_FILE))
-            .ok_or_else(|| failure_text(&directory.join(WAITING_FILE), "unreadable"))?;
-        let listed = record["waiting"]
-            .as_array()
-            .cloned()
-            .ok_or_else(|| failure_text(&directory.join(WAITING_FILE), "unreadable"))?;
+    let admissions = replay_io::session_admissions(directory)?;
+    let noted = replay_io::noted_discards(directory)?;
+    let expected: BTreeSet<_> = spooled
+        .iter()
+        .filter(|campaign| publishes(admissions.as_ref(), campaign) && !noted.contains(campaign))
+        .cloned()
+        .collect();
+    let pending = directory.join(WAITING_FILE);
+    let (listed, discarded) = if pending.try_exists().map_err(|error| failure_text(&pending, error))? {
+        let record = read_status(&pending).ok_or_else(|| failure_text(&pending, "unreadable"))?;
+        check_waiting_target(&pending, &record, &target)?;
+        let listed = waiting_ids(&pending, &record)?;
+        if let Some(campaign) = expected.difference(&listed).next() {
+            return Err(failure_text(
+                &pending,
+                format!("waiting list omits campaign {campaign}; spool retained"),
+            ));
+        }
         (listed, record["discarded_campaign"].as_str().map(str::to_owned))
     } else {
-        let admissions = replay_io::session_admissions(directory)?;
-        let noted = replay_io::noted_discards(directory)?;
-        let listed: Vec<Value> = spooled
+        let listed: Vec<Value> = expected
             .iter()
-            .filter(|campaign| publishes(admissions.as_ref(), campaign) && !noted.contains(campaign))
             .map(|campaign| waiting_json(campaign, None))
             .collect();
         let discarded = noted
@@ -4916,12 +4961,8 @@ fn end_session(
                 "target":target,"waiting":listed,"recovered":true,"discarded_campaign":discarded,
             }),
         )?;
-        (listed, discarded)
+        (expected, discarded)
     };
-    let listed: BTreeSet<&str> = listed
-        .iter()
-        .filter_map(|entry| entry["campaign"].as_str())
-        .collect();
     let mut waiting = Vec::new();
     if !listed.is_empty() {
         let settings = RecorderSettings::path();
@@ -4953,7 +4994,7 @@ fn end_session(
     let mut completed = json!({
         "replays":[],"target":target,"waiting":waiting,"recovered":true,
         "discarded_campaign":discarded,
-        "nothing_recorded":spooled.is_empty(),"detach_requested":restart.is_some(),
+        "nothing_recorded":spooled.is_empty() && listed.is_empty(),"detach_requested":restart.is_some(),
         "drain_complete":terminal.drain_complete,"capture_failed":terminal.capture_failed,
         "failure_code":terminal.witness.as_ref().map(|_| "allocation_failed"),
         "failed_hour":terminal.witness.as_ref().and_then(|witness| witness.failed_hour),
@@ -4965,17 +5006,6 @@ fn end_session(
     let _ = fs::remove_file(directory.join(WAITING_FILE));
     remove_active(&output.join("active.json"), directory)?;
     Ok(Abandoned::Settled)
-}
-
-fn recovery_listed(directory: &Path) -> bool {
-    !directory.join("completed.json").is_file()
-        && read_status(&directory.join(WAITING_FILE)).is_some_and(|listed| listed["recovered"] == true)
-}
-
-fn session_ended(directory: &Path) -> bool {
-    ["completed.json", WAITING_FILE]
-        .iter()
-        .any(|name| directory.join(name).is_file())
 }
 
 fn collector_gone(
@@ -5006,6 +5036,35 @@ fn game_alive(session: &SessionStart) -> Result<bool, String> {
 }
 
 const WAITING_FILE: &str = "waiting.json";
+
+fn check_waiting_target(path: &Path, record: &Value, target: &Path) -> Result<(), String> {
+    let folder = record["target"]
+        .as_str()
+        .ok_or_else(|| failure_text(path, "waiting list has no recording folder"))?;
+    if !replay_settings::recorder_settings::same_path(Path::new(folder), target) {
+        return Err(failure_text(
+            path,
+            format!("waiting hours belong to {folder}. Use that folder as --out."),
+        ));
+    }
+    Ok(())
+}
+
+fn waiting_ids(path: &Path, record: &Value) -> Result<BTreeSet<String>, String> {
+    let invalid = || failure_text(path, "invalid waiting list; spool retained");
+    let mut listed = BTreeSet::new();
+    for entry in record["waiting"].as_array().ok_or_else(invalid)? {
+        let id = entry["campaign"]
+            .as_str()
+            .filter(|id| replay_data::identity::is_campaign_uuid(id.as_bytes()))
+            .ok_or_else(invalid)?;
+        if record["discarded_campaign"] == id {
+            return Err(failure_text(path, format!("campaign {id} was discarded")));
+        }
+        listed.insert(id.to_owned());
+    }
+    Ok(listed)
+}
 
 fn waiting_record(session: &Path) -> PathBuf {
     let completed = session.join("completed.json");
@@ -5040,8 +5099,16 @@ pub fn waiting_campaigns(session: &Path) -> Vec<WaitingCampaign> {
         .collect()
 }
 
+fn awaiting_finalization(session: &Path, campaign: &str) -> Result<bool, String> {
+    Ok(!session.join("completed.json").is_file()
+        && replay_io::written_campaigns(session)?.iter().any(|id| id == campaign))
+}
+
 fn unlist_waiting(session: &Path, campaign: &str) -> Result<(), String> {
     let _lock = completion_lock(session)?;
+    if awaiting_finalization(session, campaign)? {
+        return Ok(());
+    }
     let path = waiting_record(session);
     let mut completed = read_status(&path).ok_or_else(|| failure_text(&path, "unreadable"))?;
     if let Some(waiting) = completed["waiting"].as_array_mut() {
@@ -5231,7 +5298,7 @@ impl NamingStack {
             }
             content_reader_localisation::localisation::read(
                 &self.resolved.as_ref().unwrap().layers,
-                &self.identity.language,
+                localisation_language(&self.identity.language),
             )
             .map_err(|error| error.to_string())
         })();
@@ -5391,6 +5458,9 @@ pub fn lock_waiting(session: &Path, campaign: &str) -> Result<WaitingLock, Strin
     let target = waiting_target(session, campaign)?;
     fs::create_dir_all(&target).map_err(|error| failure_text(&target, error))?;
     let lock = finalization_lock(&target)?;
+    if awaiting_finalization(session, campaign)? {
+        return Err(format!("Campaign {campaign} is still waiting for recovery. Try again once recovery finishes."));
+    }
     if waiting_target(session, campaign)? != target {
         return Err(format!("{campaign} moved while BattlePlan Recorder waited to act on it; choose again"));
     }
@@ -5665,6 +5735,155 @@ mod tests {
         recorder_version: "test",
         collector_hash: [3; 32],
     };
+
+    #[test]
+    fn recorder_oracle_recovery_keeps_the_journal_when_stop_is_interrupted() {
+        use crate::test_support::{ALLOCATION_CAMPAIGN, allocation_test_directory};
+        let root = allocation_test_directory("recorder-oracle-recovery");
+        let campaign = std::str::from_utf8(ALLOCATION_CAMPAIGN).unwrap();
+        let (pid, start) = orphan_game();
+        let (output, target, session, _events) = orphaned_session(&root, pid, start);
+        replay_io::write_session_end(
+            &session,
+            &target,
+            WAITING_FILE,
+            &json!({"target":target,"waiting":[waiting_json(campaign, None)]}),
+        )
+        .unwrap();
+        let premature_save = lock_waiting(&session, campaign).is_ok();
+        unlist_waiting_sessions(&output, &target, campaign, None).unwrap();
+        let pass = end_abandoned_sessions(&output);
+        assert!(pass.errors.is_empty(), "{:?}", pass.errors);
+        let completed = read_status(&session.join("completed.json")).expect("stop recovered");
+        assert!(!premature_save);
+        assert_eq!(
+            completed["waiting"],
+            json!([{"campaign":campaign,"hours":3,"first_hour":2,"last_hour":4}])
+        );
+        let path = save_recording(&output, &target, campaign, unnamed())
+            .unwrap()
+            .unwrap();
+        assert_eq!(published_hours(&path), [(9, 2), (9, 3), (9, 4)]);
+        assert!(end_abandoned_sessions(&output).errors.is_empty());
+        assert!(waiting_campaigns(&session).is_empty());
+
+        let (pid, start) = orphan_game();
+        let (output, target, later, _events) = orphaned_session(&root.join("later"), pid, start);
+        let listed = json!({"target":target,"waiting":[waiting_json(campaign, None)]});
+        replay_io::write_session_end(&later, &target, WAITING_FILE, &listed).unwrap();
+        let busy = finalization_lock(&target).unwrap();
+        assert!(end_abandoned_sessions(&output).retry);
+        drop(busy);
+        for broken in [
+            json!({"target":target,"waiting":[{}]}),
+            json!({"target":target,"waiting":[]}),
+            json!({"target":output,"waiting":[waiting_json(campaign, None)]}),
+        ] {
+            write_json(&later.join(WAITING_FILE), &broken).unwrap();
+            let damaged = end_abandoned_sessions(&output);
+            assert!(damaged.retry && !damaged.errors.is_empty());
+            assert!(!later.join("completed.json").exists());
+        }
+        write_json(&later.join(WAITING_FILE), &listed).unwrap();
+        let published = finalize_with(&later, &target, replay_io::Live::default());
+        assert!(published.errors.is_empty(), "{:?}", published.errors);
+        let path = &published.replays[0];
+        let before = fs::read(path).unwrap();
+        assert!(end_abandoned_sessions(&output).errors.is_empty());
+        let completed = read_status(&later.join("completed.json")).unwrap();
+        assert_eq!(completed["nothing_recorded"], false);
+        assert!(waiting_campaigns(&later).is_empty());
+        assert_eq!(fs::read(path).unwrap(), before);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recorder_oracle_waiting_names_countries_in_the_sessions_mod_language() {
+        use crate::test_support::{allocation_records, allocation_test_directory};
+        use content_reader_layers::{ResolvedContent, ResolvedLayers};
+        use replay_data::identity::IdentityCodec as _;
+        let root = allocation_test_directory("recorder-oracle-recovery-language");
+        let (base, addon) = (root.join("base"), root.join("mod"));
+        for (folder, name) in [(&base, "Base"), (&addon, "Modded")] {
+            fs::create_dir_all(folder.join("localisation")).unwrap();
+            fs::write(
+                folder.join("localisation/countries.yml"),
+                format!("\u{feff}l_sample:\n AAA:0 \"{name}\"\nl_other:\n AAA:0 \"Other\"\n"),
+            )
+            .unwrap();
+        }
+        let layers = ResolvedLayers::from_folders(&[(&base, &[]), (&addon, &[])]).unwrap();
+        let replay_capture_spool::spool::Record::SessionStart(mut start) = allocation_records().remove(0)
+        else {
+            unreachable!()
+        };
+        let session = root.join("session");
+        fs::create_dir_all(session.join("bin")).unwrap();
+        let mut names = WaitingNames::new(Err(String::new()));
+        for language in ["l_sample", "sample"] {
+            start.identity.language = language.into();
+            let mut bytes = Vec::new();
+            start.encode(&mut bytes).unwrap();
+            write_json(&session.join("bin/collector.json"), &json!({"session_start":bytes})).unwrap();
+            names.stacks.push(NamingStack {
+                identity: start.identity.clone(),
+                installation: Err(String::new()),
+                resolved: Some(ResolvedContent {
+                    layers: layers.clone(),
+                    stats: Default::default(),
+                    changed: Vec::new(),
+                    notes: Vec::new(),
+                }),
+                localisation: None,
+                retry: None,
+                resolutions: 0,
+                reads: 0,
+            });
+            let text = names.localisation(&session).unwrap();
+            assert_eq!(text.get("AAA"), Some("Modded"), "{language}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recorder_oracle_waiting_explicit_finalize_saves_the_recovered_hours_once() {
+        use crate::test_support::{ALLOCATION_CAMPAIGN, allocation_test_directory};
+        let root = allocation_test_directory("recorder-oracle-recovery-finalize");
+        let campaign = std::str::from_utf8(ALLOCATION_CAMPAIGN).unwrap();
+        let (pid, start) = orphan_game();
+        let (output, target, session, _events) = orphaned_session(&root, pid, start);
+        let pass = end_abandoned_sessions(&output);
+        assert!(pass.errors.is_empty(), "{:?}", pass.errors);
+        assert_eq!(replay_io::unsaved(&target, campaign).unwrap().unwrap().hours, 3);
+        assert!(replay_io::written_campaigns(&session).unwrap().is_empty());
+        let finalize = |session: &Path, folder: &Path| {
+            command(vec![
+                "finalize".into(),
+                session.as_os_str().to_owned(),
+                "--out".into(),
+                folder.as_os_str().to_owned(),
+            ])
+        };
+        let wrong_folder = finalize(&session, &output);
+        let other = session.with_file_name("stale-session");
+        fs::create_dir_all(other.join("bin")).unwrap();
+        for name in ["bin/collector.json", "completed.json", WITNESS_FILE_NAME] {
+            fs::copy(session.join(name), other.join(name)).unwrap();
+        }
+        let stale_session = finalize(&other, &target);
+        assert_eq!(replay_io::unsaved(&target, campaign).unwrap().unwrap().hours, 3);
+        finalize(&session, &target).unwrap();
+        let completed = read_status(&session.join("completed.json")).unwrap();
+        assert_eq!(completed["waiting"], json!([]));
+        assert!(wrong_folder.is_err());
+        assert!(stale_session.is_err());
+        let path = Path::new(completed["replays"][0].as_str().unwrap());
+        assert_eq!(published_hours(path), [(9, 2), (9, 3), (9, 4)]);
+        let before = fs::read(path).unwrap();
+        finalize(&session, &target).unwrap();
+        assert_eq!(fs::read(path).unwrap(), before);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_recorder_takes_over_the_session_a_stopped_recorder_left_loaded() {
