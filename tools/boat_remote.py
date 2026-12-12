@@ -240,6 +240,7 @@ def shared_cache():
         return
     budget = boat_room.cache_budget_gib(shutil.disk_usage(ROOT).total)
     subprocess.run(['mbx', 'settings', 'set', 'gc.max_size', f'{budget}GiB'], stdout=subprocess.DEVNULL)
+    subprocess.run(['mbx', 'settings', 'set', 'gc.min_free_size', f'{boat_room.NEED_BYTES // boat_room.GIB}GiB'], stdout=subprocess.DEVNULL)
     os.environ['MBX_DISPLAY'] = 'plain'
 
 

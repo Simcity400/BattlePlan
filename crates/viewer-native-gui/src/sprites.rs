@@ -665,12 +665,12 @@ impl Batch {
         });
     }
 
-    pub fn text(&mut self, glyphs: &[text::TextGlyph], color: [f32; 4]) {
+    pub fn text(&mut self, glyphs: &[text::TextGlyph]) {
         self.quads.extend(glyphs.iter().map(|glyph| Quad {
             texture: glyph.page,
             rect: glyph.rect,
             uv: glyph.uv,
-            color: glyph.color.unwrap_or(color),
+            color: glyph.color,
             rotation: None,
             layer: self.layer,
             shade: 0.0,
@@ -957,6 +957,7 @@ pub struct SpritePass {
     textures: IconTextures,
     empty: Bound,
     solid: Bound,
+    solid_group: wgpu::BindGroup,
     lazy: Arc<LazyTextures>,
     synced: Option<u64>,
     dynamic: HashMap<usize, DynamicPage>,
@@ -1174,6 +1175,17 @@ impl SpritePass {
             }),
             ColorSpace::Linear,
         )?;
+        let solid_group = shader_pipeline::gpu::stats::create_bind_group(
+            device,
+            &wgpu::BindGroupDescriptor {
+                label: Some("solid sprite slot"),
+                layout: &layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&solid.view),
+                }],
+            },
+        );
         Ok(Self {
             native: shader_pipeline::stream::Stream::gui(),
             uploads: Some(shader_pipeline::gpu::Arena::new(device)),
@@ -1201,6 +1213,7 @@ impl SpritePass {
             textures: textures.clone(),
             empty,
             solid,
+            solid_group,
             lazy: Arc::clone(lazy),
             synced: None,
             dynamic: HashMap::new(),
@@ -1435,6 +1448,9 @@ impl SpritePass {
     }
 
     fn group(&self, texture: usize) -> Option<&wgpu::BindGroup> {
+        if texture == SOLID_TEXTURE {
+            return Some(&self.solid_group);
+        }
         self.bind_groups
             .get(texture)
             .and_then(Option::as_ref)

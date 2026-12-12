@@ -338,8 +338,8 @@ impl PendingValue {
 
 const KEPT_PENDING_CELLS: usize = 64;
 const KEPT_PENDING_BYTES: usize = 4096;
-const PART_FLUSH_BYTES: usize = 1 << 20;
-const SNAPSHOT_FLUSH_BYTES: usize = 512 << 10;
+const SNAPSHOT_FLUSH_BYTES: usize = 128 << 10;
+const PART_FLUSH_BYTES: usize = 2 * SNAPSHOT_FLUSH_BYTES;
 
 #[derive(Debug)]
 struct ColumnWriter {

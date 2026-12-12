@@ -41,7 +41,7 @@ fn process_headroom_mb() -> usize {
 const MAX_LIGHT_BUCKET_MEM: usize = 36;
 const MAX_LIGHT_BUCKET_CPU: usize = 26;
 const GROUP_BASE_MEM_MB: usize = 12;
-const LEXICAL_BASE_MEM_MB: usize = 14;
+const LEXICAL_BASE_MEM_MB: usize = 9;
 const ENGAGED_MEM_MB: usize = 125;
 const PROGRESS_STEP_HOURS: usize = 256;
 
@@ -51,53 +51,61 @@ fn rebuild_threads() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).max(1)
 }
 
-fn paired_bucket_key(spec: &FormSpec) -> Option<&'static str> {
-    match spec.decl.name {
-        "production.spending-month-totals" if spec.instance.params.get("scope") != Some("dockyards") => Some("production.spending-month-totals:land-air"),
-        "production.spending" => Some(match spec.instance.params.get("scope") {
-            Some("military") => "production.spending:military",
-            Some("land") => "production.spending:land",
-            _ => "production.spending:other",
-        }),
-        "politics.power-spending" => Some("politics.power-spending"),
-        _ => None,
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum FoldGroup {
+    EquipmentLedger(String),
+    MonthlySpending,
+    MilitarySpending,
+    LandSpending,
+    OtherSpending,
+    PowerSpending,
+}
+
+impl FoldGroup {
+    fn for_spec(spec: &FormSpec) -> Option<Self> {
+        let params = &spec.instance.params;
+        match spec.decl.name {
+            "land.equipment-losses-months" => Some(Self::EquipmentLedger(params.get("ledger")?.to_owned())),
+            "production.spending-month-totals" if params.get("scope") != Some("dockyards") => Some(Self::MonthlySpending),
+            "production.spending" => Some(match params.get("scope") {
+                Some("military") => Self::MilitarySpending,
+                Some("land") => Self::LandSpending,
+                _ => Self::OtherSpending,
+            }),
+            "politics.power-spending" => Some(Self::PowerSpending),
+            _ => None,
+        }
+    }
+
+    fn cost(&self, forms: &[FormSpec]) -> (usize, usize) {
+        let extra = forms.len().saturating_sub(1);
+        match self {
+            Self::EquipmentLedger(_) => {
+                let by_type = forms.iter().any(|form| form.instance.params.get("stack") != Some("army-group"));
+                let base = if by_type { 95 } else { 70 };
+                (base + 25 * extra, 12 + 6 * extra)
+            }
+            Self::PowerSpending => (95 + 5 * extra, 18),
+            Self::MonthlySpending => (55 + 25 * extra, 6),
+            Self::OtherSpending => (45 + 4 * extra, 26),
+            Self::MilitarySpending | Self::LandSpending => (45 + 4 * extra, 32),
+        }
     }
 }
 
-fn paired_bucket_cost(key: &str, count: usize) -> (usize, usize) {
-    let extra = count.saturating_sub(1);
-    match key {
-        "politics.power-spending" => (95 + 5 * extra, 18),
-        "production.spending-month-totals:land-air" => (55 + 25 * extra, 6),
-        "production.spending:military" | "production.spending:land" => (45 + 4 * extra, 32),
-        _ => (45 + 4 * extra, 26),
-    }
-}
-
-fn is_dedicated_singleton(decl: &decl::Decl) -> bool {
-    matches!(
-        decl.name,
-        "land.leader-career"
-            | "land.equipment-losses-months"
-            | "land.losses-month-totals"
-            | "politics.feed"
-            | "production.losses"
-            | "land.battle-details"
-            | "production.produced-models"
-            | "production.spending-month-totals"
-            | "land.division-choices"
-            | "production.lines"
-            | "wars.casualty-breakdown"
-    )
-}
-
-fn dedicated_priority(name: &str) -> usize {
-    match name {
-        "production.losses" | "production.produced-models" => 20,
-        "land.battle-details" | "production.lines" | "wars.casualty-breakdown" => 15,
-        "land.leader-career" | "land.equipment-losses-months" => 12,
-        _ => 9,
-    }
+fn dedicated_cost(spec: &FormSpec) -> Option<(usize, usize)> {
+    Some(match spec.decl.name {
+        "land.leader-career" => (105, 12),
+        "politics.feed" => (90, 9),
+        "production.losses" if spec.instance.params.get("source") == Some("combat-log") => (55, 15),
+        "production.losses" | "production.produced-models" => (75, 20),
+        "land.battle-details" => (80, 15),
+        "land.losses-month-totals" | "land.division-choices" => (65, 9),
+        "production.spending-month-totals" => (60, 9),
+        "production.lines" => (55, 15),
+        "wars.casualty-breakdown" => (45, 15),
+        _ => return None,
+    })
 }
 
 fn dataset_weight(name: &str) -> usize {
@@ -111,35 +119,7 @@ fn dataset_weight(name: &str) -> usize {
     }
 }
 
-fn memory_cost_mb(spec: &FormSpec, dedicated: bool, same_decl_as_prev: bool) -> usize {
-    if dedicated {
-        return match spec.decl.name {
-            "land.leader-career" => 105,
-            "land.equipment-losses-months" => {
-                if spec.instance.params.get("stack") == Some("army-group") {
-                    70
-                } else {
-                    95
-                }
-            }
-            "politics.feed" => 90,
-            "production.losses" => {
-                if spec.instance.params.get("source") == Some("combat-log") {
-                    55
-                } else {
-                    75
-                }
-            }
-            "land.battle-details" => 80,
-            "production.produced-models" => 75,
-            "land.losses-month-totals" => 65,
-            "production.spending-month-totals" => 60,
-            "land.division-choices" => 65,
-            "production.lines" => 55,
-            "wars.casualty-breakdown" => 45,
-            _ => 60,
-        };
-    }
+fn memory_cost_mb(spec: &FormSpec, same_decl_as_prev: bool) -> usize {
     if same_decl_as_prev {
         return match spec.decl.name {
             "wars.faction-strength" => 0,
@@ -1958,7 +1938,7 @@ struct BudgetQueue {
 impl BudgetQueue {
     fn new(pending: Vec<BucketTask>, headroom: usize) -> Self {
         Self {
-            limit: headroom * 3 / 5,
+            limit: headroom * 2 / 3,
             reserve: headroom / 5,
             state: Mutex::new(BudgetState { pending, used: 0, active: 0, error: None }),
             cv: Condvar::new(),
@@ -2041,7 +2021,7 @@ fn affinity_key(spec: &FormSpec) -> (u8, usize, bool, usize, &'static str, &str)
 
 fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
     let mut tasks: Vec<BucketTask> = Vec::new();
-    let mut paired: BTreeMap<&'static str, Vec<FormSpec>> = BTreeMap::new();
+    let mut paired: BTreeMap<FoldGroup, Vec<FormSpec>> = BTreeMap::new();
     let mut rest: Vec<FormSpec> = Vec::new();
     if stale.groups.contains(engagement_fold::form::NAME) {
         tasks.push(BucketTask { id: 0, mem_mb: ENGAGED_MEM_MB, cpu: 99, engaged: true, forms: Vec::new() });
@@ -2054,23 +2034,17 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
                 continue;
             }
             let spec = FormSpec { decl, registration: reg, name, instance };
-            if let Some(key) = paired_bucket_key(&spec) {
+            if let Some(key) = FoldGroup::for_spec(&spec) {
                 paired.entry(key).or_default().push(spec);
-            } else if is_dedicated_singleton(spec.decl) {
-                tasks.push(BucketTask {
-                    id: 0,
-                    mem_mb: memory_cost_mb(&spec, true, false),
-                    cpu: dedicated_priority(spec.decl.name),
-                    engaged: false,
-                    forms: vec![spec],
-                });
+            } else if let Some((mem_mb, cpu)) = dedicated_cost(&spec) {
+                tasks.push(BucketTask { id: 0, mem_mb, cpu, engaged: false, forms: vec![spec] });
             } else {
                 rest.push(spec);
             }
         }
     }
     for (key, forms) in paired {
-        let (mem_mb, cpu) = paired_bucket_cost(key, forms.len());
+        let (mem_mb, cpu) = key.cost(&forms);
         tasks.push(BucketTask { id: 0, mem_mb, cpu, engaged: false, forms });
     }
     rest.sort_by(|a, b| affinity_key(a).cmp(&affinity_key(b)));
@@ -2081,13 +2055,13 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
     let mut cur_lexical = false;
     for spec in rest {
         let same_decl = cur.last().is_some_and(|prev| prev.decl.name == spec.decl.name);
-        let mem = memory_cost_mb(&spec, false, same_decl);
+        let mem = memory_cost_mb(&spec, same_decl);
         let cpu = dataset_weight(spec.decl.name);
         let spec_lexical = reads_lexical(&spec);
         let lexical_add = if spec_lexical && !cur_lexical { LEXICAL_BASE_MEM_MB } else { 0 };
         if !cur.is_empty() && (cur_mem + mem + lexical_add > MAX_LIGHT_BUCKET_MEM || cur_cpu + cpu > MAX_LIGHT_BUCKET_CPU) {
             tasks.push(BucketTask { id: 0, mem_mb: cur_mem + GROUP_BASE_MEM_MB, cpu: cur_cpu, engaged: false, forms: std::mem::take(&mut cur) });
-            let first_mem = memory_cost_mb(&spec, false, false);
+            let first_mem = memory_cost_mb(&spec, false);
             let first_lexical = if spec_lexical { LEXICAL_BASE_MEM_MB } else { 0 };
             let first_cpu = dataset_weight(spec.decl.name);
             cur.push(spec);
@@ -2106,9 +2080,9 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
     }
 
     tasks.sort_by(|a, b| {
-        (b.cpu * b.mem_mb)
-            .cmp(&(a.cpu * a.mem_mb))
-            .then_with(|| b.cpu.cmp(&a.cpu))
+        b.cpu
+            .cmp(&a.cpu)
+            .then_with(|| b.mem_mb.cmp(&a.mem_mb))
             .then_with(|| b.engaged.cmp(&a.engaged))
             .then_with(|| a.forms.first().map(|s| s.name.as_str()).cmp(&b.forms.first().map(|s| s.name.as_str())))
     });
