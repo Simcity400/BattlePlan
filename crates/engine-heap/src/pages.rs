@@ -125,7 +125,13 @@ fn node(base: usize) -> *mut Node {
 }
 
 impl Kept {
-    fn push(&mut self, base: usize, bytes: usize, freed: Instant) {
+    fn try_push(&mut self, base: usize, bytes: usize, freed: Instant) -> bool {
+        let reserved = KEPT_BYTES.try_update(Relaxed, Relaxed, |kept| {
+            kept.checked_add(bytes).filter(|&total| total <= MAX_KEPT_BYTES)
+        });
+        if reserved.is_err() {
+            return false;
+        }
         // SAFETY: a freed block's committed pages, larger than a header and page aligned.
         unsafe {
             node(base).write(Node {
@@ -139,14 +145,14 @@ impl Kept {
             tail => unsafe { (*node(tail)).next = base },
         }
         self.tail = base;
-        KEPT_BYTES.fetch_add(bytes, Relaxed);
+        true
     }
 
     fn expire(&mut self, now: Instant) -> usize {
         let first = self.head;
         let mut last = 0;
         let mut at = self.head;
-        // SAFETY: every linked base holds a header [`Self::push`] wrote.
+        // SAFETY: every linked base holds a header [`Self::try_push`] wrote.
         while at != 0 && now.duration_since(unsafe { (*node(at)).freed }) >= DELAY {
             last = at;
             at = unsafe { (*node(at)).next };
@@ -196,7 +202,7 @@ impl Kept {
             0 => return None,
             base => base,
         };
-        // SAFETY: a linked base holds a header [`Self::push`] wrote.
+        // SAFETY: a linked base holds a header [`Self::try_push`] wrote.
         let Node { next, bytes, .. } = unsafe { node(base).read() };
         self.head = next;
         if next == 0 {
@@ -213,7 +219,7 @@ impl Kept {
 
 fn release_chain(mut at: usize) {
     while at != 0 {
-        // SAFETY: a header [`Kept::push`] wrote, read before its block goes.
+        // SAFETY: a header [`Kept::try_push`] wrote, read before its block goes.
         let Node { next, bytes, .. } = unsafe { node(at).read() };
         KEPT_BYTES.fetch_sub(bytes, Relaxed);
         release(at as *mut u8, bytes);
@@ -262,9 +268,6 @@ fn reuse(bytes: usize, class: usize, now: Instant) -> Option<(usize, usize)> {
     let mut reused = None;
     if let Some(mut kept) = kept(class) {
         reused = kept.take(bytes);
-        if let Some((_, held)) = reused {
-            KEPT_BYTES.fetch_sub(held, Relaxed);
-        }
         expired = kept.expire(now);
         filled(class, &kept);
     }
@@ -279,8 +282,7 @@ fn reuse(bytes: usize, class: usize, now: Instant) -> Option<(usize, usize)> {
         if let Some(mut kept) = kept(higher) {
             reused = kept.take_oldest();
             filled(higher, &kept);
-            if let Some((_, held)) = reused {
-                KEPT_BYTES.fetch_sub(held, Relaxed);
+            if reused.is_some() {
                 return reused;
             }
         }
@@ -340,23 +342,20 @@ pub(crate) unsafe fn free(pointer: *mut u8, size: usize) {
 unsafe fn free_at(pointer: *mut u8, size: usize, now: Instant) {
     let _call = InFlight::enter();
     let bytes = rounded(size);
-    if bytes > MAX_KEPT_BYTES || KEPT_BYTES.load(Relaxed).saturating_add(bytes) > MAX_KEPT_BYTES {
+    if bytes > MAX_KEPT_BYTES {
         release(pointer, bytes);
         return;
     }
     let class = class_of(bytes);
-    let expired = match kept(class) {
-        Some(mut kept) => {
-            kept.push(pointer as usize, bytes, now);
-            KEPT_BYTES.fetch_add(bytes, Relaxed);
-            let expired = kept.expire(now);
-            filled(class, &kept);
-            expired
-        }
-        None => {
-            release(pointer, bytes);
-            0
-        }
+    let expired = if let Some(mut kept) = kept(class)
+        && kept.try_push(pointer as usize, bytes, now)
+    {
+        let expired = kept.expire(now);
+        filled(class, &kept);
+        expired
+    } else {
+        release(pointer, bytes);
+        0
     };
     release_chain(expired);
     sweep(class, now);
@@ -478,18 +477,22 @@ mod tests {
             assert_eq!(once, before + rounded(size));
             free_at(first, size, started);
             assert_eq!(committed(), once, "a kept block stays committed");
+            assert_eq!(kept_bytes(), rounded(size));
             let again = alloc_at(size, false, started);
             assert_eq!(again, first, "the kept block's own pages were reused");
+            assert_eq!(kept_bytes(), 0);
             assert_eq!(committed(), once);
             free_at(again, size, started);
             let smaller = size / 4;
             let shrunk = alloc_at(smaller, false, started);
             assert_eq!(shrunk, first, "a higher class serves a smaller request");
+            assert_eq!(kept_bytes(), 0);
             assert_eq!(committed(), once - (rounded(size) - rounded(smaller)));
             free_at(shrunk, smaller, started);
         }
         release_expired_at(started + DELAY);
         assert_eq!(committed(), before, "the kept block went back past its delay");
+        assert_eq!(kept_bytes(), 0);
 
         let sizes = [
             LARGE + 1,
@@ -530,6 +533,7 @@ mod tests {
                             );
                             live.lock().unwrap().remove(&(base as usize));
                             unsafe { free(base, size) };
+                            assert!(kept_bytes() <= MAX_KEPT_BYTES);
                         }
                     }
                 });
@@ -561,6 +565,7 @@ mod tests {
         release_expired_at(started + DELAY);
         REFUSED_UNMAP.store(false, Relaxed);
         assert_eq!(committed(), before + 2 * LARGE, "pages the system kept are still counted");
+        assert_eq!(kept_bytes(), 0, "the refused pages cannot be reused");
 
         let before = committed();
         let block_size = 1 << 20;
@@ -574,7 +579,8 @@ mod tests {
         for ptr in blocks {
             unsafe { free_at(ptr, block_size, started) };
         }
-        assert!(kept_bytes() <= MAX_KEPT_BYTES, "kept_bytes {} exceeded MAX_KEPT_BYTES {}", kept_bytes(), MAX_KEPT_BYTES);
+        assert_eq!(kept_bytes(), MAX_KEPT_BYTES);
+        assert_eq!(committed(), before + MAX_KEPT_BYTES);
         release_all();
         assert_eq!(kept_bytes(), 0);
         assert_eq!(committed(), before);
