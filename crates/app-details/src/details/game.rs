@@ -259,7 +259,7 @@ struct Thumb {
 pub struct Held {
     subject: String,
     pub follow: bool,
-    hour: i32,
+    target_hour: i32,
     view: View,
     epoch: u64,
     asked: Option<(u64, i32, f32, Arc<AtomicBool>)>,
@@ -292,7 +292,7 @@ impl Held {
         Self {
             subject,
             follow: false,
-            hour,
+            target_hour: hour,
             view: View::default(),
             epoch: 0,
             asked: None,
@@ -320,11 +320,11 @@ impl Held {
     }
 
     pub fn hour(&self) -> i32 {
-        self.hour
+        self.shown_hour().unwrap_or(self.target_hour)
     }
 
     pub fn shown_hour(&self) -> Option<i32> {
-        self.shown.as_ref().map(|shown| shown.composition.read_hour.unwrap_or(shown.hour))
+        self.shown.as_ref().and_then(|shown| shown.composition.read_hour).or_else(|| self.answered.map(|(_, hour)| hour))
     }
 
     pub fn composition(&self) -> Option<&Arc<Composition>> {
@@ -350,8 +350,8 @@ impl Held {
 
     pub fn follow_to(&mut self, hour: Option<i32>) -> bool {
         match hour {
-            Some(hour) if self.follow && hour != self.hour => {
-                self.hour = hour;
+            Some(hour) if self.follow && hour != self.target_hour => {
+                self.target_hour = hour;
                 true
             }
             _ => false,
@@ -360,10 +360,15 @@ impl Held {
 
     pub fn toggle_follow(&mut self, campaign: Option<i32>) {
         self.follow = !self.follow;
-        if self.follow
-            && let Some(hour) = campaign
-        {
-            self.hour = hour;
+        if self.follow {
+            self.follow_to(campaign);
+        } else {
+            self.target_hour = self.hour();
+            if let Some((_, hour, _, cancel)) = &self.asked
+                && *hour != self.target_hour
+            {
+                cancel.store(true, Ordering::SeqCst);
+            }
         }
         self.drawn = None;
     }
@@ -527,10 +532,10 @@ impl Held {
         if self.asked.is_some() {
             return None;
         }
-        let now = (self.epoch, self.hour);
+        let now = (self.epoch, self.target_hour);
         let drawn = self.shown.as_ref().is_some_and(|shown| (shown.epoch, shown.hour) == now && (shown.scale - scale).abs() < f32::EPSILON);
         let refused = self.shown.is_none() && self.answered == Some(now);
-        (!drawn && !refused).then_some((self.epoch, self.hour, scale))
+        (!drawn && !refused).then_some((self.epoch, self.target_hour, scale))
     }
 
     fn body(&self) -> Option<Rect> {
@@ -718,12 +723,13 @@ impl Games {
 
     pub fn composed(&mut self, reply: Reply) -> bool {
         let Some(held) = self.held.get_mut(&reply.id) else { return false };
-        let Some((epoch, hour, scale, _)) = &held.asked else { return false };
+        let Some((epoch, hour, scale, cancel)) = &held.asked else { return false };
         if (*epoch, *hour) != (reply.epoch, reply.hour) || (*scale - reply.scale).abs() >= f32::EPSILON {
             return false;
         }
+        let cancelled = cancel.load(Ordering::SeqCst);
         held.asked = None;
-        if reply.epoch != held.epoch || matches!(reply.result, Err(GameWindowError::Cancelled)) {
+        if cancelled || reply.epoch != held.epoch || matches!(reply.result, Err(GameWindowError::Cancelled)) {
             return true;
         }
         held.drawn = None;
@@ -971,7 +977,7 @@ fn stamp(window: &Window, held: &Held, rect: Rect, revision: u64, ppp: f32) -> u
     [rect.width().to_bits(), rect.height().to_bits(), ppp.to_bits()].hash(&mut hasher);
     revision.hash(&mut hasher);
     held.follow.hash(&mut hasher);
-    held.hour.hash(&mut hasher);
+    held.hour().hash(&mut hasher);
     held.focus.map(key).map(|key| key.0).hash(&mut hasher);
     held.hover.hash(&mut hasher);
     held.note().hash(&mut hasher);
@@ -1274,6 +1280,24 @@ mod tests {
         assert!(!held.follow);
         assert!(!held.follow_to(Some(60)));
         assert_eq!(held.hour(), 41, "pause holds the date it was showing");
+
+        let id = DetailId(1);
+        let mut games = Games::with_kinds(KINDS);
+        held.toggle_follow(Some(70));
+        held.asked = Some((0, 70, 1.0, Arc::new(AtomicBool::new(false))));
+        games.held.insert(id, held);
+        let reply = |hour| Reply { id, epoch: 0, hour, scale: 1.0, result: Err(GameWindowError::failed(format!("Hour {hour}"))) };
+        assert!(games.composed(reply(70)));
+        let held = games.get_mut(id).unwrap();
+        assert!(held.follow_to(Some(71)));
+        held.asked = Some((0, 71, 1.0, Arc::new(AtomicBool::new(false))));
+        assert!(held.follow_to(Some(72)));
+        held.toggle_follow(Some(72));
+        assert_eq!(held.hour(), 70, "pausing holds the last answer while playback runs ahead");
+        assert!(games.composed(reply(71)));
+        let held = games.get(id).unwrap();
+        assert_eq!(held.note(), Some("Hour 70"), "a late reply cannot replace the held answer");
+        assert_eq!(held.wanted(1.0), None, "the held answer needs no further request");
     }
 
     #[test]
