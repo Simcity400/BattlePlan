@@ -126,6 +126,10 @@ pub fn answer(agents: &mut Agents, live: Live<'_>, call: &app_agent::channel::Ca
     reply.into_envelope(name)
 }
 
+pub fn stopped() -> Failure {
+    Failure::refused("window.stoppedByUser", "The user pressed Stop on the Agent chip, so agents can't change this window until BattlePlan restarts.").hint("Don't retry. Use a headless session (--session default) instead.")
+}
+
 pub fn admit(agents: &mut Agents, request: &Request, value: &Value) -> Result<(), Failure> {
     let handoff = value["handoff"].as_bool() == Some(true);
     let agent = value["agent"].as_str().unwrap_or("agent").to_owned();
@@ -136,7 +140,7 @@ pub fn admit(agents: &mut Agents, request: &Request, value: &Value) -> Result<()
         return Err(super::confirm_refusal(request.command, request));
     }
     if agents.stopped {
-        return Err(Failure::refused("window.stoppedByUser", "The user pressed Stop on the Agent chip, so agents can't change this window until BattlePlan restarts.").hint("Don't retry. Use a headless session (--session default) instead."));
+        return Err(stopped());
     }
     if let Some(holder) = agents.active().filter(|holder| *holder != agent) {
         return Err(Failure::busy("window.otherAgent", format!("Another agent ({holder}) is driving the window.")).hint("Try again in a minute, or use a headless session."));

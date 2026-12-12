@@ -530,6 +530,10 @@ impl Campaigns {
 
     pub fn load(&mut self, path: PathBuf) -> (Role, Outcome<CampaignEffect>) {
         if let Some(role) = self.holding(&path) {
+            if matches!(self.slot(role).map(Slot::state), Some(Campaign::Failed { .. })) {
+                self.shown = Some(role);
+                return (role, self.step(role, CampaignEvent::Retry));
+            }
             if self.shown == Some(role) {
                 return (role, Outcome::Ignored(Ignored::Unchanged));
             }

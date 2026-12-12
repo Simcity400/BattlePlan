@@ -27,7 +27,7 @@ pub struct Held {
 
 impl Held {
     pub fn launch(&self) -> Option<Launch> {
-        Some(Launch { recording: self.recording.clone()?, branch: self.branch, hour: self.hour, camera: self.camera })
+        Some(Launch { recording: self.recording.clone()?, joins: Default::default(), branch: self.branch, hour: self.hour, camera: self.camera })
     }
 }
 

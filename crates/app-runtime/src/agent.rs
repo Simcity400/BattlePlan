@@ -57,6 +57,13 @@ pub fn execute(request: &Request, ctx: &mut Ctx<'_>) -> Reply {
     if ctx.cancel.load(Ordering::Acquire) {
         return Reply::failed(cancelled());
     }
+    if command.runs == Runs::App {
+        for key in ["timeout", "seconds"] {
+            if request.number(key).is_some_and(|seconds| !(0.0..=3600.0).contains(&seconds)) {
+                return Reply::failed(Failure::usage("args.invalid", format!("--{key} takes a duration from 0 to 3600 seconds.")));
+            }
+        }
+    }
     let window = matches!(request.session(), Some(sessions::WINDOW));
     if command.runs != Runs::App && command.needs_confirm(window, &request.args) && !request.flag("confirm") {
         return Reply::failed(confirm_refusal(command, request));
@@ -72,14 +79,14 @@ pub fn execute(request: &Request, ctx: &mut Ctx<'_>) -> Reply {
         "data datasets" => Ok(data::datasets(request.str("match"), request.str("kind"))),
         "data describe" => data::describe(request.str("dataset").unwrap_or_default()),
         "data read" | "data export" => return data_command(request, ctx),
-        "render" | "export" => return export_command(request, ctx),
+        "render" | "export" => return export_command(request, ctx, ctx.local.as_deref().map(ops::App::export_profile)),
         "session start" => session_start(request, ctx),
         "session list" => session_list(request),
         "session stop" => session_stop(request),
         "record status" | "record start" | "record stop" => return record(request),
         name if name.starts_with("dev ") => return dev_child(request),
         name if name.starts_with("app ") => match ctx.local.as_deref_mut() {
-            Some(app) => return app.run(request, ctx.progress),
+            Some(app) => return app.run(request, ctx.cancel),
             None => Err(Failure::internal("an app command reached a process without an app")),
         },
         other => Err(Failure::internal(format!("{other} has no executor"))),
@@ -134,7 +141,7 @@ fn library_list(request: &Request) -> Result<Value, Failure> {
     let entries = crate::io::list(&folder).map_err(|why| Failure::failed("library.unreadable", why))?;
     let after = data::cursor(request.str("after"))?;
     let take = limit(request, 100);
-    let end = if take == 0 { entries.len() } else { (after + take).min(entries.len()) };
+    let end = if take == 0 { entries.len() } else { after.saturating_add(take).min(entries.len()) };
     let listed: Vec<Value> = entries
         .iter()
         .skip(after)
@@ -297,7 +304,7 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>) -> Result<PreparedData, Failur
     let export = request.command.name == "data export";
     let out = if export { Some(check_out(request, &["json", "csv"], Some(&path))?) } else { None };
     let branch = request.int("branch").map(|branch| u64::try_from(branch).unwrap_or(u64::MAX));
-    let key = ReaderKey { path, branch, joins: joins(request)?, show_hidden: request.flag("show-hidden") };
+    let key = ReaderKey { path, branch, joins: joins(request)?, show_hidden: request.flag("showHidden") };
     let path = &key.path;
     let held = {
         let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -675,7 +682,7 @@ fn export_argv(request: &Request, out: &Path) -> Result<Vec<OsString>, Failure> 
     Ok(argv)
 }
 
-fn export_command(request: &Request, ctx: &Ctx<'_>) -> Reply {
+fn export_command(request: &Request, ctx: &Ctx<'_>, mut profile: Option<crate::export::SessionProfile>) -> Reply {
     let render = request.command.name == "render";
     let run = || -> Result<Value, Failure> {
         let recording = recording_of(request)?;
@@ -683,19 +690,22 @@ fn export_command(request: &Request, ctx: &Ctx<'_>) -> Reply {
         let argv = export_argv(request, &out)?;
         let name = if render { crate::args::RENDER } else { crate::args::EXPORT_VIDEO };
         let mut parsed = crate::args::parse_export(name, argv).map_err(|why| Failure::usage(if why.contains("--target") { "target.invalid" } else { "options.invalid" }, why.lines().next().unwrap_or_default().to_owned()))?;
-        let detected = crate::detect::detect_folders(platform::Folders::from_env().config().ok().as_deref());
-        (parsed.game, parsed.user) = (detected.game, detected.user);
+        if let Some(session) = &mut profile {
+            let (caller, extra) = protected_roots(request.data.as_deref());
+            session.protection.folders.extend(caller.folders);
+            session.protection.folders.extend(extra);
+            crate::publish::judge(&session.protection, &out).map_err(|why| Failure::refused("path.protected", why))?;
+        } else {
+            let detected = crate::detect::detect_folders(platform::Folders::from_env().config().ok().as_deref());
+            (parsed.game, parsed.user) = (detected.game, detected.user);
+        }
         let progress = ctx.progress;
         let cancel = Arc::clone(ctx.cancel);
-        let (size, fps) = (parsed.size, match parsed.media {
-            crate::args::Media::Video { fps, .. } => Some(fps),
-            crate::args::Media::Picture { .. } => None,
-        });
         let finished = std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .name("battleplan export".into())
                 .stack_size(crate::window::FRAME_STACK)
-                .spawn_scoped(scope, move || crate::export::command_with_cancel(&parsed, &mut crate::export::Machine::new(), &mut Forward(progress), cancel))
+                .spawn_scoped(scope, move || crate::export::command_for_profile(&parsed, &mut crate::export::Machine::new(), &mut Forward(progress), cancel, profile))
                 .map_err(|error| error.to_string())
                 .and_then(|thread| thread.join().map_err(|_| "The export stopped unexpectedly.".to_owned()))
                 .and_then(|done| done)
@@ -710,10 +720,10 @@ fn export_command(request: &Request, ctx: &Ctx<'_>) -> Reply {
         let bytes = std::fs::metadata(&finished.path).map_or(0, |meta| meta.len());
         let mut out = if render {
             let hour = request.str("hour").map(|hour| data::when(hour).unwrap_or_else(|_| hour.parse::<f64>().map_or(0, |h| h.floor() as i32))).unwrap_or(0);
-            json!({ "path": finished.path, "bytes": bytes, "size": image_size(&finished.path), "at": data::time(hour), "target": request.str("target") })
+            json!({ "path": finished.path, "bytes": bytes, "size": finished.size, "at": data::time(hour), "target": request.str("target") })
         } else {
             let format = out.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            json!({ "path": finished.path, "bytes": bytes, "format": format, "frames": finished.frames, "fps": fps, "size": size, "from": data::time(data::when(request.str("from").unwrap_or_default())?), "to": data::time(data::when(request.str("to").unwrap_or_default())?) })
+            json!({ "path": finished.path, "bytes": bytes, "format": format, "frames": finished.frames, "fps": finished.fps, "size": finished.size, "from": data::time(data::when(request.str("from").unwrap_or_default())?), "to": data::time(data::when(request.str("to").unwrap_or_default())?) })
         };
         if let Some(backend) = finished.backend {
             out["backend"] = json!(backend);
@@ -732,16 +742,6 @@ fn export_command(request: &Request, ctx: &Ctx<'_>) -> Reply {
         }
         Err(failure) => Reply::failed(failure),
     }
-}
-
-fn image_size(path: &Path) -> Value {
-    let Ok(bytes) = std::fs::read(path) else { return Value::Null };
-    if bytes.len() >= 24 && &bytes[1..4] == b"PNG" {
-        let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-        let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-        return json!([width, height]);
-    }
-    Value::Null
 }
 
 fn window_endpoint(data: Option<&Path>) -> Result<String, Failure> {
@@ -787,8 +787,16 @@ fn ask(endpoint: &str, request: &Request, extra: Value, ctx: Option<&Ctx<'_>>) -
     let Some(within) = reply_within(request) else { return app_agent::channel::ask(endpoint, &wire, WAIT) };
     let (sent, answer) = std::sync::mpsc::channel();
     let endpoint = endpoint.to_owned();
-    std::thread::spawn(move || drop(sent.send(app_agent::channel::ask(&endpoint, &wire, WAIT))));
-    answer.recv_timeout(within).unwrap_or_else(|_| Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer within {} seconds; the session may be stuck (`session stop` ends it)", within.as_secs()))))
+    let cancel = ctx.map(|ctx| Arc::clone(ctx.cancel)).unwrap_or_default();
+    let exchange = Arc::clone(&cancel);
+    std::thread::Builder::new().name("battleplan app command".into()).spawn(move || {
+        let reply = app_agent::channel::ask_cancellable(&endpoint, &wire, WAIT, &|_| {}, &exchange);
+        let _ = sent.send(reply);
+    })?;
+    answer.recv_timeout(within).unwrap_or_else(|_| {
+        cancel.store(true, Ordering::Release);
+        Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer within {} seconds; the session may be stuck (`session stop` ends it)", within.as_secs())))
+    })
 }
 
 fn app_route(request: &Request, ctx: &Ctx<'_>) -> Reply {
@@ -816,7 +824,8 @@ fn window(request: &Request, ctx: &Ctx<'_>) -> Reply {
     let extra = json!({ "agent": sessions::agent_name() });
     match ask(&endpoint, request, extra.clone(), Some(ctx)) {
         Ok(reply) => from_wire(&reply, sessions::WINDOW),
-        Err(_) if request.command.name == "app open" && request.flag("launch") => match launch_window(data, &endpoint) {
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Reply::failed(Failure::timeout(format!("The window didn't answer: {error}"))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && request.command.name == "app open" && request.flag("launch") => match launch_window(data, &endpoint) {
             Ok(()) => ask(&endpoint, request, extra, Some(ctx)).map_or_else(|error| Reply::failed(Failure::unavailable("window.notOpen", format!("The window started but didn't answer: {error}"))), |reply| from_wire(&reply, sessions::WINDOW)),
             Err(failure) => Reply::failed(failure),
         },
@@ -932,14 +941,14 @@ fn session_transition(agent: &Path, id: &str) -> Result<std::fs::File, Failure> 
 fn launch_session(agent: &Path, id: &str, request: &Request, started: Option<&StartedSessions>) -> Result<sessions::Record, Failure> {
     let folder = sessions::folder(agent, id);
     let failed = |error: std::io::Error| Failure::failed("session.failedToStart", format!("{}: {error}", folder.display()));
-    if sessions::hold(&folder).map_err(failed)?.is_none() {
+    let Some(held) = sessions::hold(&folder).map_err(failed)? else {
         let exists = Failure::usage("session.exists", format!("Session {id} is already running."));
         return Err(match sessions::read(&folder) {
             Some(record) => exists.details(serde_json::to_value(record).unwrap_or_default()),
             None => exists,
         });
-    }
-    std::fs::remove_dir_all(&folder).map_err(failed)?;
+    };
+    held.remove().map_err(failed)?;
     std::fs::create_dir_all(&folder).map_err(failed)?;
     let exe = std::env::current_exe().map_err(|error| Failure::failed("session.failedToStart", error.to_string()))?;
     let log = std::fs::File::create(folder.join(sessions::LOG)).map_err(|error| Failure::failed("session.failedToStart", error.to_string()))?;
@@ -958,7 +967,7 @@ fn launch_session(agent: &Path, id: &str, request: &Request, started: Option<&St
     if request.flag("keep") {
         command.arg("--keep");
     }
-    if request.flag("from-profile") {
+    if request.flag("fromProfile") {
         let config = user_folders(request.data.as_deref()).config().map_err(|error| Failure::failed("session.failedToStart", error.to_string()))?;
         command.arg("--from-profile").arg(config);
     }
@@ -1391,6 +1400,34 @@ mod tests {
     }
 
     #[test]
+    fn overflowing_app_timeouts_are_refused_before_selecting_a_session() {
+        let req = request(&["app", "open", "not-opened.battleplan", "--session", "window", "--timeout", "1e30"]);
+        let reply = execute(&req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
+        assert_eq!(reply.result.unwrap_err().code, "args.invalid");
+    }
+
+    #[test]
+    fn an_app_command_uses_the_cancellable_session_exchange() {
+        use app_agent::channel;
+        let name = channel::endpoint("test", &[format!("wait-{}", std::process::id()).as_bytes()]).unwrap();
+        let mut listener = channel::Listener::bind(&name).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            let server = scope.spawn(|| {
+                let mut stream = listener.accept().unwrap();
+                let wire = channel::read_frame(&mut stream).unwrap().unwrap();
+                cancel.store(true, Ordering::Release);
+                channel::relay(&mut stream, wire, |call| call.finish(json!({"executed":true})), || unreachable!()).unwrap();
+            });
+            let req = request(&["app", "wait", "--shown", "missing", "--timeout", "30"]);
+            let ctx = Ctx { progress: &quiet(), cancel: &cancel, local: None, started: Some(&StartedSessions::default()) };
+            let answer = ask(&name, &req, json!({}), Some(&ctx)).unwrap();
+            server.join().unwrap();
+            assert_eq!(answer["error"]["code"], "request.cancelled", "{answer}");
+        });
+    }
+
+    #[test]
     fn recording_info_says_how_the_stored_analytics_stand_and_why_they_were_not_brought_up_to_date() {
         use replay::campaign::recorded::Views;
         assert_eq!(analytics(&Views::Current), json!({ "state": "current" }));
@@ -1405,6 +1442,22 @@ mod tests {
             analytics(&Views::NotUpdated("the disk is full".to_owned())),
             json!({ "state": "notUpdated", "reason": app_details::native::ANALYTICS_NOT_UPDATED, "error": "the disk is full" })
         );
+    }
+
+    #[test]
+    fn cli_and_mcp_hidden_content_switches_reach_the_recording_reader() {
+        let root = Scratch(std::env::temp_dir().join(format!("battleplan-hidden-{}", std::process::id())));
+        std::fs::create_dir_all(&root.0).unwrap();
+        let path = root.0.join("campaign.battleplan");
+        dashboard_base::test_fixtures::fixture_recording(&path, b"hidden", 4);
+        let cli = request(&["data", "read", path.to_str().unwrap(), "world.factories", "--hour", "0", "--show-hidden"]);
+        let args = json!({ "recording": path, "dataset": "world.factories", "hour": 0, "showHidden": true, "out": root.0.join("hidden.csv"), "confirm": true });
+        let mcp = request::from_json(registry::find("data export").unwrap(), args.as_object().unwrap(), &root.0).unwrap();
+        let ctx = Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None };
+        for req in [cli, mcp] {
+            let asked = Request::from_wire(&req.wire()).unwrap();
+            assert!(prepare_data(&asked, &ctx).unwrap().key.show_hidden, "{}", req.command.name);
+        }
     }
 
     #[test]

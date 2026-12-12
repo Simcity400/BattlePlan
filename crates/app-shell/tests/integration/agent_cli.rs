@@ -48,6 +48,19 @@ fn ok(root: &Dir, args: &[&str]) -> Value {
 }
 
 #[test]
+fn a_headless_wait_advances_the_clock_once_including_a_fractional_frame() {
+    let root = dir("wait-clock");
+    let recording = root.0.join("campaign.battleplan");
+    common::cached_fixture_recording(&recording, b"wait-clock", 96);
+    ok(&root, &["app", "open", recording.to_str().unwrap(), "--session", "default", "--hour", "10"]);
+    ok(&root, &["app", "playback", "--session", "default", "--play", "--hours-per-second", "60", "--no-settle"]);
+    let hour = || ok(&root, &["app", "playback", "--session", "default"])["playhead"]["hour"].as_i64().unwrap();
+    let before = hour();
+    ok(&root, &["app", "wait", "--session", "default", "--seconds", "0.25"]);
+    assert_eq!(hour() - before, 15);
+}
+
+#[test]
 fn every_command_answers_its_help_and_the_schema_lists_it() {
     let root = dir("schema");
     let schema = ok(&root, &["schema"]);
@@ -102,10 +115,35 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
     let error: Value = serde_json::from_str(refused["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(error["error"]["code"], "dataset.unknown");
 
-    let started = ask(5, "tools/call", json!({ "name": "session_start", "arguments": { "id": "shared" } }));
+    let profile = root.0.join("source");
+    let config = platform::Folders::under(&profile, &profile).config().unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    let mut settings = app_state::settings::Settings::default();
+    settings.appearance.scheme = app_state::settings::Scheme::Light;
+    let mut pages = app_shell::catalogue::build().document();
+    pages.pages[0].label = "My overview".into();
+    let documents = [
+        ("settings.json", json!(app_state::document::Stored(settings))),
+        ("pages.json", json!(app_state::document::Stored(pages))),
+        ("campaign-notes.json", json!(app_state::document::Stored(app_state::session::CampaignNotes::default()))),
+    ];
+    for (name, document) in &documents {
+        std::fs::write(config.join(name), serde_json::to_vec(document).unwrap()).unwrap();
+    }
+    let copied = || {
+        let data = root.0.join("agent/sessions/shared/data");
+        let destination = platform::Folders::under(&data, &data).config().unwrap();
+        for (name, document) in &documents {
+            let bytes = std::fs::read(destination.join(name)).unwrap_or_else(|error| panic!("{name} missing from session: {error}"));
+            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), *document, "{name}");
+        }
+    };
+    let started = ask(5, "tools/call", json!({ "name": "session_start", "arguments": { "id": "shared", "fromProfile": true, "data": profile } }));
     assert_eq!(started["result"]["isError"], false, "{started}");
+    copied();
     ok(&root, &["session", "stop", "shared"]);
-    let replacement = ok(&root, &["session", "start", "shared"]);
+    let replacement = ok(&root, &["session", "start", "shared", "--from-profile", "--data", profile.to_str().unwrap(), "--idle", &i64::MAX.to_string()]);
+    copied();
 
     let default = ok(&root, &["session", "start"]);
     let folder = PathBuf::from(default["folder"].as_str().unwrap());
@@ -116,6 +154,15 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
     assert_eq!(restarted["result"]["isError"], false, "{restarted}");
     let reply: Value = serde_json::from_str(restarted["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(reply["warnings"][0]["code"], "session.restarted");
+    ok(&root, &["app", "open", recording.to_str().unwrap(), "--session", "default"]);
+    let shown = ok(&root, &["app", "show", "analytics", "--session", "default"]);
+    let widget = shown["page"]["widgets"][0]["n"].as_u64().unwrap().to_string();
+    ok(&root, &["app", "widget", &widget, "--session", "default", "--title", "Custom title"]);
+    let reset = ask(7, "tools/call", json!({ "name": "app_widget", "arguments": { "session": "default", "widget": widget, "noTitle": true, "noSettle": true } }));
+    let reset: Value = serde_json::from_str(reset["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(reset["ok"], true, "{reset}");
+    assert_eq!(reset["result"]["settled"], false);
+    assert_ne!(reset["result"]["title"], "Custom title");
     drop(stdin);
     assert!(child.wait().unwrap().success(), "closing stdin ends the server");
     let remaining = ok(&root, &["session", "list"]);
@@ -163,6 +210,180 @@ fn a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself() 
     assert!(!folder.exists(), "a stopped session removes its folder");
 }
 
+#[test]
+fn widget_requests_stay_on_their_named_page() {
+    let root = dir("widget-target");
+    let recording = root.0.join("campaign.battleplan");
+    common::cached_fixture_recording(&recording, b"widget-target", 48);
+    ok(&root, &["app", "open", recording.to_str().unwrap(), "--session", "default"]);
+    ok(&root, &["app", "show", "analytics", "--session", "default"]);
+    let page = || ok(&root, &["app", "state", "--fields", "page", "--session", "default"])["page"].clone();
+    let before = page();
+    let first = &before["widgets"][0];
+    let number = first["n"].as_u64().unwrap();
+    let typo = format!("nonexistent/{number}");
+    let (_, refused) = cli(&root, &["app", "widget", &typo, "--title", "Wrong page", "--session", "default"]);
+    assert_eq!(refused["error"]["code"], "widget.unknown", "{refused}");
+    assert_eq!(page()["widgets"][0]["title"], first["title"]);
+    for args in [
+        &["app", "widget", "economy/999999", "--session", "default"][..],
+        &["app", "shot", "--widget", "economy/999999", "--session", "default"],
+    ] {
+        let (_, refused) = cli(&root, args);
+        assert_eq!(refused["error"]["code"], "widget.unknown", "{refused}");
+        assert_eq!(page()["id"], before["id"]);
+    }
+    let qualified = format!("{}/{number}", before["id"].as_str().unwrap());
+    ok(&root, &["app", "show", "page:economy", "--session", "default"]);
+    let edited = ok(&root, &["app", "widget", &qualified, "--title", "Right page", "--session", "default"]);
+    assert_eq!(edited["page"], before["id"]);
+    assert_eq!(edited["title"], "Right page");
+    ok(&root, &["app", "playback", "--seek", "3", "--play", "--hours-per-second", "30", "--timeout", "0", "--session", "default"]);
+    let hour = || ok(&root, &["app", "playback", "--session", "default"])["playhead"]["hour"].clone();
+    let playing = hour();
+    assert_eq!(playing, 3);
+    ok(&root, &["app", "map", "--session", "default"]);
+    assert_eq!(hour(), playing, "querying the camera must not run the clock");
+}
+
+#[test]
+fn only_a_published_ui_listing_refreshes_stale_refs() {
+    let root = dir("stale-ref");
+    ok(&root, &["app", "show", "analytics", "--session", "default"]);
+    let ui = ok(&root, &["app", "ui", "--session", "default"]);
+    let target = format!("ref:{}", ui["nodes"][0]["ref"].as_str().unwrap());
+    let shown = ok(&root, &["app", "show", "settings", "--session", "default", "--state"]);
+    assert_eq!(shown["location"], "settings");
+    assert_eq!(shown["state"]["settingsSection"], "folders");
+    assert_eq!(shown["state"]["page"], Value::Null);
+    ok(&root, &["app", "wait", "--gone", "not-present", "--session", "default"]);
+    for _ in 0..2 {
+        let (_, refused) = cli(&root, &["app", "shot", "--target", &target, "--session", "default"]);
+        assert_eq!(refused["error"]["code"], "ui.stale", "{refused}");
+    }
+    let fresh = ok(&root, &["app", "ui", "--session", "default"]);
+    assert_ne!(fresh["generation"], ui["generation"]);
+    let (_, refused) = cli(&root, &["app", "shot", "--target", &target, "--session", "default"]);
+    assert_eq!(refused["error"]["code"], "ui.stale", "{refused}");
+    let target = format!("ref:{}", fresh["nodes"][0]["ref"].as_str().unwrap());
+    ok(&root, &["app", "shot", "--target", &target, "--session", "default"]);
+}
+
+#[test]
+fn scrolling_past_the_end_of_the_ui_leaves_the_session_usable() {
+    let root = dir("ui-cursor");
+    let cursor = format!("r{}", usize::MAX);
+    let ui = ok(&root, &["app", "ui", "--after", &cursor, "--session", "default"]);
+    assert_eq!(ui["nodes"], json!([]));
+    assert_eq!(ui["truncated"], false);
+}
+
+#[test]
+fn invalid_shot_regions_are_refused_before_resizing_the_image() {
+    let root = dir("crop-edges");
+    ok(&root, &["session", "start", "--size", "960x600"]);
+    for region in ["2000,0,10,500", "0,900,500,10", "NaN,0,50,50", "0,0,inf,20", "1,2,bad,3,4", "-55,0,10,10"] {
+        let (_, refused) = cli(&root, &["app", "shot", "--region", region, "--max-edge", "128", "--session", "default"]);
+        assert_eq!(refused["error"]["code"], "region.invalid", "{region}: {refused}");
+    }
+    let clipped = ok(&root, &["app", "shot", "--region", "930,550,100,100", "--session", "default"]);
+    assert_eq!(clipped["size"], json!([30, 50]));
+    let (_, refused) = cli(&root, &["app", "shot", "--target", "map:100,100", "--session", "default"]);
+    assert_eq!(refused["error"]["code"], "region.invalid", "{refused}");
+}
+
+#[test]
+fn a_session_render_uses_its_own_pages_even_with_a_different_caller_profile() {
+    let root = dir("session-render");
+    let recording = root.0.join("campaign.battleplan");
+    common::cached_fixture_recording(&recording, b"session-render", 48);
+    let caller = root.0.join("caller");
+    let config = platform::Folders::under(&caller, &caller).config().unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    let mut pages = app_shell::catalogue::build().document();
+    pages.pages.retain(|page| page.id == pages.shown);
+    pages.shown = app_state::layout::PageId("caller".into());
+    pages.pages[0].id = pages.shown.clone();
+    std::fs::write(config.join("pages.json"), serde_json::to_vec(&app_state::document::Stored(pages)).unwrap()).unwrap();
+    let out = root.0.join("overview.png");
+    let args = ["render", recording.to_str().unwrap(), "--target", "page:overview", "--hour", "20", "--size", "640x360", "--out", out.to_str().unwrap(), "--data", caller.to_str().unwrap(), "--confirm"];
+    let (_, direct) = cli(&root, &args);
+    assert!(direct["error"]["message"].as_str().unwrap().contains(app_shell::export::NO_PAGE), "{direct}");
+    ok(&root, &["session", "start", "render-profile", "--size", "960x600"]);
+    let mut session = args.to_vec();
+    session.extend(["--session", "render-profile"]);
+    let rendered = ok(&root, &session);
+    assert_eq!(rendered["target"], "page:overview");
+    assert!(out.is_file());
+}
+
+#[test]
+fn a_size_limited_export_reports_the_dimensions_encoded_in_the_file() {
+    let root = dir("export-metadata");
+    let recording = root.0.join("campaign.battleplan");
+    common::cached_fixture_recording(&recording, b"export-metadata", 48);
+    let out = root.0.join("result.gif");
+    let data = root.0.join("data");
+    let result = ok(&root, &[
+        "export", recording.to_str().unwrap(), "--target", "page:overview", "--from", "20", "--to", "21",
+        "--speed", "15", "--fps", "15", "--size-limit", "10", "--out", out.to_str().unwrap(), "--data", data.to_str().unwrap(), "--confirm",
+    ]);
+    let gif = std::fs::read(out).unwrap();
+    let width = u16::from_le_bytes([gif[6], gif[7]]);
+    let height = u16::from_le_bytes([gif[8], gif[9]]);
+    assert_eq!(result["size"], json!([width, height]));
+    assert_eq!(result["fps"], 15);
+}
+
+#[test]
+fn app_open_uses_the_requested_ancestry_and_rejects_invalid_joins_and_hours() {
+    let root = dir("open-history");
+    let path = root.0.join("history.battleplan");
+    dashboard_base::test_fixtures::fixture_loads(&path, b"agent-history", &[(0..21, 0), (5..16, 1), (40..51, 2)]);
+    let file = path.to_str().unwrap();
+    let histories = ok(&root, &["recording", "branches", file, "--join", "2:0"]);
+    let original = ok(&root, &["recording", "branches", file]);
+    let added = histories["branches"].as_array().unwrap().iter()
+        .find(|branch| !original["branches"].as_array().unwrap().iter().any(|old| old["number"] == branch["number"]))
+        .expect("choosing another parent makes a new tip");
+    let branch = added["number"].to_string();
+    ok(&root, &["session", "start", "history"]);
+    ok(&root, &["app", "open", file, "--session", "history"]);
+    let opened = ok(&root, &["app", "open", file, "--session", "history", "--join", "2:0", "--branch", &branch]);
+    assert_eq!(opened["recording"]["branch"], added["number"]);
+    let other = root.0.join("other.battleplan");
+    common::cached_fixture_recording(&other, b"agent-switch", 48);
+    ok(&root, &["app", "open", other.to_str().unwrap(), "--session", "history", "--hour", "23"]);
+    for invalid in ["2", "2:999"] {
+        let (_, reply) = cli(&root, &["app", "open", file, "--session", "history", "--join", invalid]);
+        assert_eq!(reply["error"]["code"], "join.invalid", "{reply}");
+    }
+    assert_eq!(ok(&root, &["app", "playback", "--session", "history"])["playhead"]["hour"], 23);
+    let main = histories["main"].to_string();
+    let switched = ok(&root, &["app", "open", file, "--session", "history", "--branch", &main, "--hour", "44"]);
+    assert_eq!(switched["recording"]["branch"], histories["main"]);
+    assert_eq!(switched["playhead"]["hour"], 44);
+    let (_, reply) = cli(&root, &["app", "open", file, "--session", "history", "--hour", "999"]);
+    assert_eq!(reply["error"]["code"], "hour.outside", "{reply}");
+}
+
+#[test]
+fn app_open_checks_only_its_requested_recording_and_retries_a_repaired_file() {
+    let root = dir("open-retry");
+    let bad = root.0.join("damaged.battleplan");
+    let good = root.0.join("other.battleplan");
+    std::fs::write(&bad, b"unreadable").unwrap();
+    common::cached_fixture_recording(&good, b"agent-other", 48);
+    ok(&root, &["session", "start", "retry"]);
+    let (_, reply) = cli(&root, &["app", "open", bad.to_str().unwrap(), "--session", "retry"]);
+    assert_eq!(reply["ok"], false, "{reply}");
+    let opened = ok(&root, &["app", "open", good.to_str().unwrap(), "--session", "retry", "--hour", "17"]);
+    assert_eq!(opened["playhead"]["hour"], 17);
+    common::cached_fixture_recording(&bad, b"agent-repaired", 48);
+    let retried = ok(&root, &["app", "open", bad.to_str().unwrap(), "--session", "retry", "--hour", "23"]);
+    assert_eq!(retried["playhead"]["hour"], 23);
+}
+
 #[cfg(windows)]
 fn crash(pid: u32) -> Result<(), String> {
     use windows_sys::Win32::Foundation::CloseHandle;
@@ -197,4 +418,38 @@ fn a_crashed_session_is_listed_gone_and_cleaned_by_stop() {
     let cleaned = ok(&root, &["session", "stop", "crash-1"]);
     assert_eq!(cleaned["cleaned"], json!(["crash-1"]));
     assert!(!PathBuf::from(started["folder"].as_str().unwrap()).exists());
+}
+
+#[test]
+fn headless_widget_switches_restore_the_title_and_skip_settling() {
+    let root = dir("widget-switches");
+    let recording = root.0.join("campaign.battleplan");
+    common::cached_fixture_recording(&recording, b"widget-switches", 48);
+    ok(&root, &["app", "open", recording.to_str().unwrap(), "--session", "default"]);
+    let shown = ok(&root, &["app", "show", "analytics", "--session", "default"]);
+    let number = shown["page"]["widgets"][0]["n"].as_u64().unwrap().to_string();
+    let original = ok(&root, &["app", "widget", &number, "--session", "default"]);
+    let changed = ok(&root, &["app", "widget", &number, "--session", "default", "--title", "Custom title"]);
+    assert_eq!(changed["title"], "Custom title");
+    let reset = ok(&root, &["app", "widget", &number, "--session", "default", "--no-title", "--no-settle"]);
+    assert_eq!(reset["title"], original["title"]);
+    assert_eq!(reset["settled"], false);
+}
+
+#[test]
+fn playback_steps_use_the_whole_signed_distance_and_stop_at_branch_ends() {
+    let root = dir("step-distance");
+    let recording = root.0.join("campaign.battleplan");
+    common::cached_fixture_recording(&recording, b"step-distance", 1205);
+    ok(&root, &["app", "open", recording.to_str().unwrap(), "--session", "default", "--hour", "3"]);
+    let step = |distance: i64| {
+        let result = ok(&root, &["app", "playback", "--step", &distance.to_string(), "--session", "default", "--no-settle"]);
+        result["playhead"]["hour"].as_i64().unwrap()
+    };
+    assert_eq!(step(1200), 1203);
+    assert_eq!(step(-1200), 3);
+    assert_eq!(step(i64::MAX), 1204);
+    assert_eq!(step(i64::MIN), 0);
+    let both = ok(&root, &["app", "playback", "--seek", "1203", "--step", "-1200", "--session", "default"]);
+    assert_eq!(both["playhead"]["hour"], 3);
 }

@@ -88,7 +88,6 @@ pub fn main(args: Vec<OsString>) -> u8 {
     let keep = Arc::new(AtomicBool::new(options.keep));
     let kept = Arc::clone(&keep);
     let hosted = std::thread::Builder::new().name("battleplan session".into()).stack_size(crate::window::FRAME_STACK).spawn(move || host(&options, &kept)).map_err(|error| error.to_string()).and_then(|thread| thread.join().map_err(|_| "the session stopped unexpectedly".to_owned())).and_then(|done| done);
-    drop(held);
     let code = match hosted {
         Ok(()) => 0,
         Err(why) => {
@@ -97,7 +96,7 @@ pub fn main(args: Vec<OsString>) -> u8 {
         }
     };
     if code == 0 && !keep.load(Ordering::Acquire) {
-        let _ = std::fs::remove_dir_all(&folder);
+        let _ = held.remove();
     }
     code
 }
@@ -296,7 +295,7 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
     };
     sessions::write(&folder, &record).map_err(|error| format!("{}: {error}", folder.display()))?;
     let mut operator = Operator::new(frames);
-    let idle = (options.idle > 0).then(|| Duration::from_secs(options.idle * 60));
+    let idle = (options.idle > 0).then(|| Duration::from_secs(options.idle.saturating_mul(60)));
     let mut last = Instant::now();
     let mut pipe_lost = false;
     loop {

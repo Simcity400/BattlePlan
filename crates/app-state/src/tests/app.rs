@@ -465,6 +465,12 @@ fn a_join_choice_is_kept_in_the_campaign_notes_and_restored_on_the_next_open() {
     assert!(effects.iter().any(|e| matches!(e, AppEffect::Notes(SaveEffect::Write { .. }))), "{effects:?}");
     let (_, token) = opening(&effects);
     app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) }));
+    let joins = crate::session::Joins::from([("s1".into(), "p0".into())]);
+    let launch = crate::app::Launch { recording: path(0), joins: joins.clone(), ..Default::default() };
+    let (_, token) = opening(&app.step(AppEvent::Launch(Box::new(launch))).effects());
+    app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) }));
+    assert_eq!(app.campaigns().slot(role).unwrap().joins(), Some(&joins), "an explicit launch overrides the saved choice for this open");
+    assert!(app.campaigns().shown().is_some());
     app.step(AppEvent::Campaign(role, CampaignEvent::Close));
     for count in [1, 2] {
         let (second, token) = opening(&app.step(AppEvent::Load(path(1))).effects());
@@ -2273,18 +2279,43 @@ fn launch_options_choose_the_history_hour_and_camera_of_the_launched_recording_a
         (app, kept)
     };
     let place = Place { x: 1200.0, z: 800.0, height: 450.0 };
-    let (app, kept) = launched(Launch { recording: path(1), branch: Some(0), hour: Some(30), camera: Some(place) });
+    let (app, kept) = launched(Launch { recording: path(1), branch: Some(0), hour: Some(30), camera: Some(place), ..Default::default() });
     assert_eq!(app.campaigns().shown().map(|(_, branch)| branch.id), Some(0), "--branch opens that history, not the main one");
     assert_eq!(app.sample().map(|sample| sample.hour()), Some(30), "--hour opens the clock there");
     assert_eq!(kept, Some(Some(place)), "--camera is where the map opens");
     assert!(app.notices().shown().is_empty(), "{:?}", app.notices().shown());
 
-    let (app, kept) = launched(Launch { recording: path(1), branch: Some(7), hour: Some(999), camera: None });
+    let (app, kept) = launched(Launch { recording: path(1), branch: Some(7), hour: Some(999), ..Default::default() });
     assert_eq!(app.campaigns().shown().map(|(_, branch)| branch.id), Some(1), "a history the recording does not hold leaves the usual one");
     assert_eq!(app.sample().map(|sample| sample.hour()), Some(100), "an hour the history does not hold leaves the usual start");
     assert_eq!(kept, Some(None));
     let texts: Vec<&str> = app.notices().shown().iter().map(|notice| notice.text.as_str()).collect();
     assert_eq!(texts, [crate::app::no_launch_branch(7).as_str(), crate::app::no_launch_hour(1, 999).as_str()], "each option it cannot use is named");
+}
+
+#[test]
+fn launching_a_loaded_campaign_applies_its_history_and_hour_even_when_another_campaign_was_shown() {
+    let mut app = start();
+    let first = open(&mut app, 0);
+    let second = open(&mut app, 1);
+    app.step(AppEvent::Show(second));
+    for hour in [30, 35] {
+        let launch = crate::app::Launch { recording: path(0), branch: Some(0), hour: Some(hour), ..Default::default() };
+        app.step(AppEvent::Launch(Box::new(launch)));
+        assert_eq!(app.campaigns().shown_role(), Some(first));
+        assert_eq!(app.sample().map(|sample| (sample.branch, sample.hour())), Some((0, hour)));
+    }
+}
+
+#[test]
+fn a_failed_launch_cannot_set_the_history_of_the_next_recording_in_that_slot() {
+    let mut app = start();
+    let launch = crate::app::Launch { recording: path(0), branch: Some(0), hour: Some(30), ..Default::default() };
+    let (role, token) = opening(&app.step(AppEvent::Launch(Box::new(launch))).effects());
+    app.step(AppEvent::Campaign(role, CampaignEvent::NotOpened { token, why: "damaged".into(), gone: false }));
+    app.step(AppEvent::Campaign(role, CampaignEvent::Close));
+    assert_eq!(open(&mut app, 1), role);
+    assert_eq!(app.sample().map(|sample| (sample.branch, sample.hour())), Some((1, 100)));
 }
 
 fn on_the_dashboard() -> (App, Role) {

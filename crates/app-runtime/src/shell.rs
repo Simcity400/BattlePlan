@@ -7158,6 +7158,23 @@ impl Shell {
         self.pool.run(move || Done::Backdrop { result: crate::theme_file::backdrop_image(&data, &name, largest), name }, move |why| Done::Backdrop { name: failed, result: Err(why) });
     }
 
+    pub(crate) fn export_profile(&self) -> crate::export::SessionProfile {
+        let mut settings = self.app.settings().value().clone();
+        settings.folders = self.app.folders();
+        let mut protection = self.protection();
+        protection.folders.extend(self.folders.roots.iter().cloned());
+        crate::export::SessionProfile {
+            pages: self.app.pages().clone(),
+            settings,
+            mode: self.look.mode,
+            grid: self.grid,
+            map: self.map_settings(),
+            backdrop: self.backdrop_pixels.clone(),
+            cache: self.folders.data.clone(),
+            protection,
+        }
+    }
+
     fn export_inputs(&self, job: &app_state::export::Job) -> Result<crate::export::Inputs, String> {
         let role = self.app.campaigns().shown_role().unwrap_or(Role(0));
         let chosen = crate::export::Chosen {

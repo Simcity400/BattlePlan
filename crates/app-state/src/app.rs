@@ -69,6 +69,7 @@ pub struct Start {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Launch {
     pub recording: PathBuf,
+    pub joins: crate::session::Joins,
     pub branch: Option<u64>,
     pub hour: Option<i32>,
     pub camera: Option<crate::map::Place>,
@@ -376,14 +377,7 @@ impl App {
         }
         let last = app.notes.value().last.clone();
         match (start.launch, last) {
-            (Some(launch), _) => {
-                let loaded = app.step(AppEvent::Load(launch.recording.clone())).effects();
-                app.launch = loaded.iter().find_map(|effect| match effect {
-                    AppEffect::Campaign(role, CampaignEffect::Open { .. }) => Some((*role, launch.clone())),
-                    _ => None,
-                });
-                effects.extend(loaded);
-            }
+            (Some(launch), _) => effects.extend(app.step(AppEvent::Launch(Box::new(launch))).effects()),
             (None, Some(last)) => {
                 if !matches!(last.location, Location::Settings(_)) {
                     app.location = last.location;
@@ -928,6 +922,12 @@ impl App {
             _ => None,
         }, lost(self));
         let outcome = self.campaigns.step(role, event).map(|effect| AppEffect::Campaign(role, effect));
+        if let Some((held, launch)) = &self.launch
+            && *held == role
+            && self.campaigns.slot(role).is_none_or(|slot| slot.path() != Some(&launch.recording) || matches!(slot.state(), Campaign::Failed { .. }))
+        {
+            self.launch = None;
+        }
         let about = crate::notice::About::Fact(format!("moved {}", role.0));
         match (refused.filter(|_| outcome.applied()), was_lost, lost(self)) {
             (Some(why), false, true) => {
@@ -949,9 +949,13 @@ impl App {
             return outcome;
         }
         let mut effects = outcome.effects();
-        let restored = self.restore(role);
+        let restored = if self.launch.as_ref().is_some_and(|(held, launch)| *held == role && !launch.joins.is_empty()) {
+            Vec::new()
+        } else {
+            self.restore(role)
+        };
         if restored.is_empty() {
-            self.launched(role);
+            effects.extend(self.launched(role));
         }
         effects.extend(restored);
         Outcome::Applied(effects)
@@ -988,10 +992,7 @@ impl App {
                         self.launch = None;
                         Outcome::Refused(refusal)
                     }
-                    (Outcome::Ignored(_), _) => {
-                        self.launched(role);
-                        Outcome::none()
-                    }
+                    _ if self.campaigns.slot(role).and_then(Slot::shown).is_some() => Outcome::Applied(self.launched(role)),
                     (loaded, _) => Outcome::Applied(loaded.effects().into_iter().map(|effect| AppEffect::Campaign(role, effect)).collect()),
                 }
             }
@@ -1632,8 +1633,15 @@ impl App {
         }
     }
 
-    fn launched(&mut self, role: Role) {
-        let Some((_, launch)) = self.launch.as_mut().filter(|(held, _)| *held == role) else { return };
+    fn launched(&mut self, role: Role) -> Vec<AppEffect> {
+        let Some((_, launch)) = self.launch.as_mut().filter(|(held, _)| *held == role) else { return Vec::new() };
+        if !launch.joins.is_empty() {
+            if self.campaigns.slot(role).and_then(Slot::joins) != Some(&launch.joins) {
+                let effects = self.campaigns.step(role, CampaignEvent::Rejoin(launch.joins.clone())).effects();
+                return effects.into_iter().map(|effect| AppEffect::Campaign(role, effect)).collect();
+            }
+            launch.joins.clear();
+        }
         let (branch, hour) = (launch.branch.take(), launch.hour.take());
         let raise = |notices: &mut Notices, about: &str, text: String| {
             notices.step(NoticeEvent::Raise(Notice { about: crate::notice::About::Fact(about.to_owned()), text, dismissal: crate::notice::Dismissal::ByUser }));
@@ -1646,14 +1654,15 @@ impl App {
                 raise(&mut self.notices, "launch branch", no_launch_branch(branch));
             }
         }
-        let Some(hour) = hour else { return };
-        let Some(shown) = self.campaigns.slot(role).and_then(Slot::shown).map(|(_, shown)| (shown.id, shown.extent)) else { return };
+        let Some(hour) = hour else { return Vec::new() };
+        let Some(shown) = self.campaigns.slot(role).and_then(Slot::shown).map(|(_, shown)| (shown.id, shown.extent)) else { return Vec::new() };
         if (shown.1.first..=shown.1.last).contains(&hour) {
             let header = self.resume.take().filter(|(held, _)| *held == role).and_then(|(_, place)| place.header);
             self.resume = Some((role, crate::session::Place { hour, header }));
         } else {
             raise(&mut self.notices, "launch hour", no_launch_hour(shown.0, hour));
         }
+        Vec::new()
     }
 
     fn change_notes(&mut self, next: CampaignNotes) -> Outcome<AppEffect> {
@@ -1801,7 +1810,11 @@ impl App {
         }
         let axis = self.compare().map(|compare| compare.axis());
         let same = self.shown() == before;
+        let resumed = self.resume.as_ref().filter(|(role, _)| self.campaigns.shown_role() == Some(*role)).map(|(_, place)| place.hour);
         if same && self.playback.extent() == axis {
+            if let Some(hour) = resumed {
+                self.playback.step(PlaybackEvent::Seek(hour));
+            }
             return;
         }
         let followed = match (&before, self.campaigns.shown(), axis) {
@@ -1816,7 +1829,7 @@ impl App {
         let event = match (self.campaigns.shown(), axis) {
             (Some((_, branch)), Some(axis)) => {
                 let within = |hour: &i32| (axis.first..=axis.last).contains(hour);
-                let resumed = self.resume.as_ref().filter(|(role, _)| self.campaigns.shown_role() == Some(*role)).map(|(_, place)| place.hour).filter(within);
+                let resumed = resumed.filter(within);
                 let held = self.playback.sample().map(|sample| sample.hour()).filter(within);
                 PlaybackEvent::Open { branch: branch.id, extent: axis, at: resumed.or(held).unwrap_or(branch.extent.first) }
             }
@@ -1865,7 +1878,7 @@ impl App {
         }
         let now = self.sample().map(|sample| (sample.branch, sample.hour()));
         let (Some(role), Some((branch, hour))) = (self.campaigns.shown_role(), now) else { return };
-        if now == before {
+        if now == before && self.resume.is_none() {
             return;
         }
         if let Some((_, header)) = self.headers.get_mut(&role) {
@@ -1930,9 +1943,8 @@ impl App {
             self.map.set_aircraft(aircraft.clone());
         }
         effects.extend(self.map.step(MapEvent::Shows(Some(showing))).effects().into_iter().map(|effect| AppEffect::Map(key, effect)));
-        if let Some((role, launch)) = &mut self.launch
-            && self.campaigns.shown_role() == Some(*role)
-            && let Some(place) = launch.camera.take()
+        if let Some((_, launch)) = self.launch.take_if(|(role, _)| self.campaigns.shown_role() == Some(*role))
+            && let Some(place) = launch.camera
         {
             self.map.keep_place(place);
         }

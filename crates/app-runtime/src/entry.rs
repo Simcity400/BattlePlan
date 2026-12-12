@@ -69,6 +69,7 @@ pub(crate) fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders
 pub(crate) fn overrides(args: &Args, set_aside: app_state::settings::Folders) -> Overrides {
     let launch = args.recording.clone().map(|recording| app_state::app::Launch {
         recording,
+        joins: Default::default(),
         branch: args.branch,
         hour: args.hour,
         camera: args.camera.map(|[x, z, height]| app_state::map::Place { x, z, height }),

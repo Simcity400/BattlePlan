@@ -636,6 +636,8 @@ impl Stopped {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finished {
     pub path: PathBuf,
+    pub size: [u32; 2],
+    pub fps: Option<u32>,
     pub frames: u64,
     pub samples: Option<u64>,
     pub warnings: Vec<String>,
@@ -945,7 +947,7 @@ fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, encodin
     let config = &run.recipe.inputs.job.config;
     let total = app_base::export_plan::loop_frames(plan.summary().schedule.total_frames, config.seam);
     let total = u32::try_from(total).map_err(|_| Stopped::failed("The loop has too many frames for the encoder"))?;
-    let size = run.recipe.size;
+    let mut size = run.recipe.size;
     let destination = &run.recipe.inputs.destination;
     let fail = |error: std::io::Error| run.control.stopped(format!("{} could not be encoded: {error}", destination.display()));
     let stage = MediaStage::create(run.published, destination).map_err(Stopped::failed)?;
@@ -1009,6 +1011,7 @@ fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, encodin
         if bytes as f64 > limit * video_export::size_plan::MB {
             return Err(run.control.stopped(missed(next_size)));
         }
+        size = next_size;
     }
     drop(source);
     drop(scratch);
@@ -1023,7 +1026,7 @@ fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, encodin
         file.read_exact(&mut header).map_err(unreadable)?;
         if header.starts_with(magic) && file.metadata().map_err(unreadable)?.len() == bytes { Ok(()) } else { Err(format!("{} did not read back as the loop that was written", path.display())) }
     }).map_err(|why| run.control.stopped(why))?;
-    Ok(Finished { path: published.path, frames: u64::from(total), samples: None, warnings: published.warning.into_iter().collect(), backend: None })
+    Ok(Finished { path: published.path, size, fps: Some(fps), frames: u64::from(total), samples: None, warnings: published.warning.into_iter().collect(), backend: None })
 }
 
 fn hour_of(frame: &PlannedFrame) -> i32 {
@@ -1049,7 +1052,7 @@ fn picture(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, watch: &mut d
             if [read.width, read.height] == [width, height] && read.rgba == shot.rgba { Ok(()) } else { Err(format!("{} did not read back as the frame that was drawn", path.display())) }
         })
         .map_err(|why| run.control.stopped(why))?;
-    Ok(Finished { path: published.path, frames: 1, samples: None, warnings: published.warning.into_iter().collect(), backend: None })
+    Ok(Finished { path: published.path, size: [width, height], fps: None, frames: 1, samples: None, warnings: published.warning.into_iter().collect(), backend: None })
 }
 
 fn expectation(size: [u32; 2], fps: u32, frames: u64) -> mp4_boxes::MediaExpectation {
@@ -1169,7 +1172,7 @@ fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (quality, cap):
     if !selection.skipped.is_empty() {
         warnings.push(selection.report());
     }
-    Ok(Finished { path: published.path, frames: accepted, samples, warnings, backend: Some(backend) })
+    Ok(Finished { path: published.path, size, fps: Some(fps), frames: accepted, samples, warnings, backend: Some(backend) })
 }
 
 pub fn reveal(path: &Path) -> Result<(), String> {
@@ -1320,11 +1323,48 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
     Ok(Job { recording: recording.id.clone(), branch: branch.id, extent, target: args.target.clone(), config, destination: Some(destination), framed })
 }
 
+pub struct SessionProfile {
+    pub pages: app_state::pages::Pages,
+    pub settings: Settings,
+    pub mode: Mode,
+    pub grid: GridMetrics,
+    pub map: dashboard_core::protocol::ResolvedMapSettings,
+    pub backdrop: Option<crate::theme_file::Pixels>,
+    pub cache: PathBuf,
+    pub protection: crate::publish::Protection,
+}
+
+impl SessionProfile {
+    fn saved(args: &crate::args::Export) -> Result<Self, String> {
+        let folders = match &args.data {
+            Some(data) => platform::Folders::under(data, data),
+            None => platform::Folders::from_env(),
+        };
+        let config = folders.config().map_err(|error| error.to_string())?;
+        let cache = folders.cache().map_err(|error| error.to_string())?;
+        let documents = crate::io::Documents::under(&config);
+        let mut settings = crate::io::read::<Settings>(&documents.settings)?.unwrap_or_default();
+        settings.folders.game = settings.folders.game.take().or_else(|| args.game.clone());
+        settings.folders.user = settings.folders.user.take().or_else(|| args.user.clone());
+        let saved = crate::io::read::<app_state::layout::PagesDocument>(&documents.layouts)?;
+        let pages = app_state::pages::Pages::new(app_state::layout::Catalogue { widgets: settings.widgets.clone(), ..crate::catalogue::build() }, saved);
+        let game = settings.folders.user.as_deref().and_then(|user| dashboard_core::map_settings::read_game(user).ok()).unwrap_or_default();
+        let map = crate::map_settings::resolve(&game, &settings.map.choices);
+        let mode = crate::style::theme_mode(&settings, true);
+        let protection = crate::publish::Protection::of(Vec::new(), &settings.folders, &app_state::settings::Folders::default());
+        Ok(Self { pages, settings, mode, grid: grid(), map, backdrop: None, cache, protection })
+    }
+}
+
 pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch) -> Result<Finished, String> {
-    command_with_control(args, setup, watch, &Control::default())
+    command_with_control(args, setup, watch, &Control::default(), None)
 }
 
 pub fn command_with_cancel(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, cancel: Arc<AtomicBool>) -> Result<Finished, String> {
+    command_for_profile(args, setup, watch, cancel, None)
+}
+
+pub(crate) fn command_for_profile(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, cancel: Arc<AtomicBool>, profile: Option<SessionProfile>) -> Result<Finished, String> {
     let control = Control { stop: cancel, ..Control::default() };
     std::thread::scope(|scope| {
         let (_done, finished) = std::sync::mpsc::channel::<()>();
@@ -1337,51 +1377,40 @@ pub fn command_with_cancel(args: &crate::args::Export, setup: &mut dyn Setup, wa
                 }
             }
         });
-        command_with_control(args, setup, watch, control).map_err(|why| control.stopped(why).why())
+        command_with_control(args, setup, watch, control, profile).map_err(|why| control.stopped(why).why())
     })
 }
 
-fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, control: &Control) -> Result<Finished, String> {
+fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, control: &Control, profile: Option<SessionProfile>) -> Result<Finished, String> {
     let active = || control.check().map_err(|stopped| stopped.why());
     active()?;
     if let Some(why) = app_state::export::size_refusal(args.size[0], args.size[1]) {
         return Err(why.to_owned());
     }
-    let folders = match &args.data {
-        Some(data) => platform::Folders::under(data, data),
-        None => platform::Folders::from_env(),
+    let SessionProfile { pages, settings, mode, grid, map, backdrop, cache, mut protection } = match profile {
+        Some(profile) => profile,
+        None => SessionProfile::saved(args)?,
     };
-    let config = folders.config().map_err(|error| error.to_string())?;
-    let cache = folders.cache().map_err(|error| error.to_string())?;
-    let documents = crate::io::Documents::under(&config);
-    let mut settings = crate::io::read::<Settings>(&documents.settings)?.unwrap_or_default();
-    settings.folders.game = settings.folders.game.take().or_else(|| args.game.clone());
-    settings.folders.user = settings.folders.user.take().or_else(|| args.user.clone());
-    let saved = crate::io::read::<app_state::layout::PagesDocument>(&documents.layouts)?;
     let opening = replay::campaign::recorded::OpenControl { cancel: Some(Arc::clone(&control.stop)), progress: None };
     let (recording, reader) = crate::io::open_watched_with(&args.recording, &args.joins, &opening, active)?;
     active()?;
     let mut job = job_of(args, &recording)?;
-    let pages = app_state::pages::Pages::new(app_state::layout::Catalogue { widgets: settings.widgets.clone(), ..crate::catalogue::build() }, saved);
     job.framed.map.fog = settings.map.fog;
-    let game = settings.folders.user.as_deref().and_then(|user| dashboard_core::map_settings::read_game(user).ok()).unwrap_or_default();
-    let map = crate::map_settings::resolve(&game, &settings.map.choices);
     let chosen = Chosen {
         pages: &pages,
         settings: &settings,
-        mode: crate::style::theme_mode(&settings, true),
+        mode,
         follow: Follow::Player,
         player: recording.player_slot,
         role: Role(0),
-        grid: grid(),
+        grid,
         overwrite: if args.overwrite { Overwrite::Confirmed } else { Overwrite::CreateOnly },
         profile: ValidationProfile::Cli,
         folders: settings.folders.clone(),
         map,
-        backdrop: None,
+        backdrop: backdrop.as_ref(),
     };
     let inputs = Inputs::of(&job, &chosen)?;
-    let mode = chosen.mode;
     let recipe_fps = match args.media {
         crate::args::Media::Video { fps, .. } => Some(fps),
         crate::args::Media::Picture { .. } => None,
@@ -1394,12 +1423,13 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
         schedule.fps = fps;
     }
     let published = Published::default();
-    published.set(crate::publish::Protection::of(vec![args.recording.clone()], &settings.folders, &app_state::settings::Folders::default()));
+    protection.open.push(args.recording.clone());
+    published.set(protection);
     active()?;
     let device = setup.device()?;
     let theme = app_state::look::chosen(&settings);
     let unshown = match &theme.style.backdrop {
-        app_state::settings::Backdrop::Image(name) => match crate::theme_file::backdrop_image(&cache, name, device.device.limits().max_texture_dimension_2d) {
+        app_state::settings::Backdrop::Image(name) if recipe.inputs.backdrop.is_none() => match crate::theme_file::backdrop_image(&cache, name, device.device.limits().max_texture_dimension_2d) {
             Ok(pixels) => {
                 recipe.inputs.backdrop = crate::style::backdrop_image(&theme, mode, Some(&pixels));
                 None

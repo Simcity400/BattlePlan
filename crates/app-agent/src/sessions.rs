@@ -66,18 +66,32 @@ pub enum Standing {
 }
 
 pub struct Held {
-    _lock: File,
+    folder: PathBuf,
+    inner: File,
+    _owner: File,
+}
+
+impl Held {
+    pub fn remove(self) -> io::Result<()> {
+        drop(self.inner);
+        std::fs::remove_dir_all(self.folder)
+    }
 }
 
 pub fn hold(folder: &Path) -> io::Result<Option<Held>> {
+    if let Some(parent) = folder.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let Some(owner) = lock(&folder.with_extension("owner"), true)? else { return Ok(None) };
     std::fs::create_dir_all(folder)?;
-    lock(folder, true)
+    let Some(inner) = lock(&folder.join(LOCK), true)? else { return Ok(None) };
+    Ok(Some(Held { folder: folder.to_owned(), inner, _owner: owner }))
 }
 
-fn lock(folder: &Path, create: bool) -> io::Result<Option<Held>> {
-    let file = File::options().create(create).truncate(false).read(true).write(true).open(folder.join(LOCK))?;
+fn lock(path: &Path, create: bool) -> io::Result<Option<File>> {
+    let file = File::options().create(create).truncate(false).read(true).write(true).open(path)?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(Held { _lock: file })),
+        Ok(()) => Ok(Some(file)),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(error)) => Err(error),
     }
@@ -95,10 +109,10 @@ pub fn write(folder: &Path, record: &Record) -> io::Result<()> {
 
 pub fn standing(folder: &Path) -> Standing {
     let record = read(folder);
-    match lock(folder, false) {
-        Ok(Some(_released)) => Standing::Gone(record),
-        Ok(None) => record.map_or(Standing::Starting, Standing::Live),
-        Err(_) => Standing::Gone(record),
+    if matches!(lock(&folder.with_extension("owner"), false), Ok(None)) || matches!(lock(&folder.join(LOCK), false), Ok(None)) {
+        record.map_or(Standing::Starting, Standing::Live)
+    } else {
+        Standing::Gone(record)
     }
 }
 
@@ -160,9 +174,19 @@ mod tests {
         let record = Record { id: "one".into(), pid: 1, pipe: "p".into(), build: "b".into(), schema_version: 1, started: now(), idle_minutes: 15, keep: false, size: [1500, 950], scale: 1.0, gpu: serde_json::Value::Null, started_by: None };
         write(&folder, &record).unwrap();
         assert_eq!(standing(&folder), Standing::Live(record.clone()));
+        std::fs::rename(folder.join(LOCK), root.0.join("retiring")).unwrap();
+        assert_eq!(standing(&folder), Standing::Live(record.clone()), "removing the inner lock must not announce shutdown before cleanup finishes");
+        assert!(hold(&folder).unwrap().is_none(), "a retiring host still owns the name while removing its files");
         drop(held);
-        assert_eq!(standing(&folder), Standing::Gone(Some(record)), "a released lock is a session that ended or crashed");
+        assert_eq!(standing(&folder), Standing::Gone(Some(record.clone())), "a released lock is a session that ended or crashed");
         assert_eq!(list(&root.0).len(), 1);
+        let legacy = lock(&folder.join(LOCK), true).unwrap().unwrap();
+        assert_eq!(standing(&folder), Standing::Live(record));
+        assert!(hold(&folder).unwrap().is_none(), "an older host owns just the in-folder lock");
+        drop(legacy);
+        hold(&folder).unwrap().unwrap().remove().unwrap();
+        assert!(!folder.exists());
+        assert!(list(&root.0).is_empty());
         for (id, valid) in [("default", true), ("a-1", true), ("window", false), ("UPPER", false), ("", false), ("x".repeat(33).as_str(), false)] {
             assert_eq!(valid_id(id), valid, "{id}");
         }
