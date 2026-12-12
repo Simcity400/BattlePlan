@@ -23,6 +23,11 @@ recorder-oracle-support.workspace = true
 [dev-dependencies]
 recorder-oracle-support = { workspace = true, features = ["test-support"] }
 
+[target.'cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))'.dev-dependencies]
+collector-certificates.workspace = true
+collector-observers = { workspace = true, features = ["test-support"] }
+collector-projects = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true
 
@@ -30,6 +35,13 @@ workspace = true
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
+collector-hooks = { workspace = true, features = ["test-support"] }
+collector-lifetime = { workspace = true, features = ["test-support"] }
+collector-observers = { workspace = true, features = ["advisor_pool_changes", "air_base_carry_changes", "appearance_changes", "census_changes", "character_changes", "counter_changes", "country_input_changes", "default", "focus_changes", "naval_tree_changes", "opinion_changes", "order_membership_changes", "political_status_changes", "projects_changes", "province_combat_changes", "raid_changes", "rail_changes", "retreat_ban_changes", "roster_changes", "technology_changes", "territory_changes", "test-support", "unit_leader_changes", "unit_leader_trait_changes", "visibility_changes", "war_changes", "weather_changes", "wing_changes", "world_input_changes"] }
+collector-primitives = { workspace = true, features = ["test-support"] }
+collector-projects = { workspace = true, features = ["default", "raid_intel_changes", "test-support"] }
+collector-raw = { workspace = true, features = ["test-support"] }
+collector-timing = { workspace = true, features = ["test-support"] }
 content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
 content-reader-events = { workspace = true, features = ["test-support"] }
@@ -46,7 +58,6 @@ content-reader-states = { workspace = true, features = ["test-support"] }
 content-reader-wargoals = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
-engine-native-air = { workspace = true, features = ["layout-fixtures", "test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
@@ -56,6 +67,7 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
+unify-windows-sys = { package = "windows-sys", version = "0.52.0", default-features = false, features = ["Win32", "Win32_Devices", "Win32_Devices_HumanInterfaceDevice", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media", "Win32_Security", "Win32_System", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_Input_Touch", "Win32_UI_Shell", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging", "default"] }
 widget-models = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]

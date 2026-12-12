@@ -145,8 +145,6 @@ pub(super) struct Runtime {
     held_len: usize,
     heap_bytes: usize,
     pending: Vec<(u32, u32)>,
-    seen_owners: std::collections::HashSet<u32>,
-    active_owners: std::collections::HashSet<u32>,
 }
 
 impl Runtime {
@@ -168,61 +166,7 @@ impl Runtime {
         self.by_owner.clear();
         self.held_len = 0;
         self.pending.clear();
-        self.seen_owners.clear();
-        self.active_owners.clear();
         self.heap_bytes = 0;
-    }
-
-    pub(super) fn known_inactive(&self, owner: u32, raws: &[(u32, u32)]) -> bool {
-        if !self.seen_owners.contains(&owner) || self.active_owners.contains(&owner) {
-            return false;
-        }
-        raws.iter().all(|&(_, raw)| {
-            raw == owner || (self.seen_owners.contains(&raw) && !self.active_owners.contains(&raw))
-        })
-    }
-
-    pub(super) fn note_projects_read(
-        &mut self,
-        read_owners: &[(u32, u32)],
-        rows: &[nproject_cproject::Row],
-        force_full: bool,
-    ) {
-        if force_full {
-            self.seen_owners.clear();
-            self.active_owners.clear();
-        }
-        for &(country, raw) in read_owners {
-            if engine_allocation::advisory(|| {
-                self.seen_owners.try_reserve(2)?;
-                Ok::<(), std::collections::TryReserveError>(())
-            })
-            .is_err()
-            {
-                self.seen_owners.clear();
-                self.active_owners.clear();
-                return;
-            }
-            self.seen_owners.insert(country);
-            self.seen_owners.insert(raw);
-            self.active_owners.remove(&country);
-            self.active_owners.remove(&raw);
-        }
-        for row in rows {
-            if row.started != 0 && row.completed == 0 {
-                if self.active_owners.try_reserve(1).is_err() {
-                    self.seen_owners.clear();
-                    self.active_owners.clear();
-                    return;
-                }
-                self.active_owners.insert(row.owner);
-            }
-        }
-    }
-
-    pub(super) fn forget_owner_activity(&mut self) {
-        self.seen_owners.clear();
-        self.active_owners.clear();
     }
 
     pub(super) fn is_empty(&self) -> bool {

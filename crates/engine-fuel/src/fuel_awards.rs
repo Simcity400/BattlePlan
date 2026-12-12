@@ -546,19 +546,9 @@ pub struct Recipient {
     pub owner: u32,
     pub host: u64,
 }
-static REGISTRY_GENERATION: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(1);
 
-pub struct Registry(creference_registry::HeaderResolver, u64);
-
-impl Default for Registry {
-    fn default() -> Self {
-        Self(
-            creference_registry::HeaderResolver::default(),
-            REGISTRY_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        )
-    }
-}
+#[derive(Default)]
+pub struct Registry(creference_registry::HeaderResolver);
 
 pub fn unit(
     memory: &impl Memory,
@@ -607,16 +597,12 @@ pub struct UnitHint {
     pub name_at: usize,
     pub heap_data: usize,
     pub heap_span: usize,
-    pub verified_handle: u64,
-    pub verified_generation: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AirHint {
     pub cell: usize,
     pub slot_at: usize,
-    pub verified_handle: u64,
-    pub verified_generation: u64,
 }
 
 #[inline]
@@ -676,135 +662,6 @@ fn finish_hinted_name(
         0,
         0,
     )
-}
-
-#[inline(always)]
-unsafe fn live_read<T: Copy>(addr: usize) -> Option<T> {
-    if addr < 0x10000
-        || !engine_native_memory::memory::is_canonical_range(addr, core::mem::size_of::<T>())
-    {
-        return None;
-    }
-    Some(unsafe { core::ptr::read_unaligned(addr as *const T) })
-}
-
-#[inline(always)]
-unsafe fn prefetch_t0(addr: usize) {
-    #[cfg(target_arch = "x86_64")]
-    if engine_native_memory::memory::is_canonical_range(addr, 64) {
-        unsafe {
-            core::arch::x86_64::_mm_prefetch(addr as *const i8, core::arch::x86_64::_MM_HINT_T0);
-        }
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = addr;
-}
-
-/// Fast live-thread version of `unit_with_name_hinted` for hooked game-thread callers.
-/// Uses canonical-checked direct reads on the hint-hit path (zero SEH frames, zero cold
-/// `CReferenceRegistry` chase once `(pointer, handle)` was verified in the current epoch &
-/// world generation), falling back to `unit_with_name_capture_hint` on any miss or anomaly.
-///
-/// # Safety
-/// Must be called only on the game thread currently executing a live fuel-award hook.
-pub unsafe fn unit_with_name_hinted_live(
-    memory: &impl Memory,
-    base: usize,
-    pointer: usize,
-    kind: u32,
-    registry: Option<&mut Registry>,
-    mut hint: Option<&mut UnitHint>,
-) -> Result<(Recipient, Result<StoredName, &'static str>, bool), &'static str> {
-    if let Some(hint) = hint.as_deref_mut()
-        && registry
-            .as_deref()
-            .is_some_and(|reg| reg.1 != 0 && hint.verified_generation == reg.1)
-        && pointer != 0
-        && hint.verified_handle != 0
-        && (kind == 0 || kind == 2)
-    {
-        if hint.name_at != 0 {
-            unsafe { prefetch_t0(hint.name_at) };
-        }
-        if hint.heap_data != 0 {
-            unsafe { prefetch_t0(hint.heap_data) };
-        }
-        let class = if kind == 0 { 0_u32 } else { 1_u32 };
-        let sites = cached_sites(base);
-        let expected_vtable = if class == 0 {
-            sites
-                .and_then(|s| s.army_vtable)
-                .or_else(|| engine_sites::at(base, engine_native::carmy::VTABLE_RVA))
-        } else {
-            sites
-                .and_then(|s| s.task_force_vtable)
-                .or_else(|| engine_sites::at(base, engine_native::ctask_force::VTABLE_RVA))
-        }
-        .ok_or("counter unit module overflow")? as u64;
-        if let Some(owner_addr) = pointer.checked_add(cunit::ROSTER_OWNER)
-            && let Some(header) = unsafe { live_read::<[u8; 32]>(pointer) }
-            && let Some(owner) = unsafe { live_read::<u32>(owner_addr) }
-        {
-            let vtable = u64::from_le_bytes(header[..8].try_into().unwrap());
-            let actual_class = u32::from_le_bytes(header[8..12].try_into().unwrap());
-            let handle = u64::from_le_bytes(header[24..32].try_into().unwrap());
-            let actual_name_at = if kind == 0 {
-                if hint.name_at != 0
-                    && let Some(member_addr) =
-                        pointer.checked_add(engine_native::carmy_combat_inputs::NAME_GROUP_MEMBER)
-                    && let Some(member) = unsafe { live_read::<u64>(member_addr) }
-                    && member >= 0x10000
-                {
-                    (member as usize).checked_add(engine_native::cname_group_member::CACHED_NAME)
-                } else {
-                    None
-                }
-            } else {
-                pointer.checked_add(TASK_FORCE_NAME)
-            };
-            if actual_class == class
-                && handle == hint.verified_handle
-                && handle >> 32 != 0
-                && vtable == expected_vtable
-                && let Some(actual_name_at) = actual_name_at
-                && (kind == 2 || actual_name_at == hint.name_at)
-                && let Some(desc) = unsafe { live_read::<[u8; msvc_string::STRIDE]>(actual_name_at) }
-            {
-                let mut heap_bytes = [0_u8; EAGER_NAME_BYTES];
-                let (hint_data, hint_span) = if let Some((source, span)) =
-                    msvc_string::heap_span(&desc)
-                    && span <= EAGER_NAME_BYTES
-                    && memory.copy(source, &mut heap_bytes[..span])
-                {
-                    (source, span)
-                } else {
-                    (0, 0)
-                };
-                let (name, new_heap_data, new_heap_span) = finish_hinted_name(
-                    memory,
-                    actual_name_at,
-                    desc,
-                    hint_data,
-                    hint_span,
-                    &heap_bytes,
-                );
-                hint.name_at = actual_name_at;
-                hint.heap_data = new_heap_data;
-                hint.heap_span = new_heap_span;
-                return Ok((
-                    Recipient {
-                        kind,
-                        reference: handle,
-                        owner,
-                        host: 0,
-                    },
-                    name,
-                    true,
-                ));
-            }
-        }
-    }
-    unit_with_name_capture_hint(memory, base, pointer, kind, registry, hint)
 }
 
 pub fn unit_with_name_hinted(
@@ -1030,7 +887,6 @@ fn unit_with_name_capture_hint(
                     "counter unit identity invalid"
                 });
             }
-            let reg_generation = registry.as_deref().map_or(0, |r| r.1);
             let mut captured_cell = 0_usize;
             let (resolved, taken, gathered_name) = match registry {
                 Some(registry) if kind == 0 => {
@@ -1129,8 +985,6 @@ fn unit_with_name_capture_hint(
                     name_at: captured_name_at,
                     heap_data,
                     heap_span,
-                    verified_handle: handle,
-                    verified_generation: reg_generation,
                 };
             }
             return Ok((
@@ -1171,65 +1025,6 @@ pub fn air_held(
     held: Option<&engine_native_memory::country_identity::Country>,
 ) -> Result<(Recipient, bool), &'static str> {
     air_held_with(memory, base, pointer, container, consuming, held, None)
-}
-
-/// Fast live-thread version of `air_held_with_hinted` for hooked game-thread callers.
-///
-/// # Safety
-/// Must be called only on the game thread currently executing a live fuel-award hook.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors air_held_with_hinted signature for live game-thread hook fast path"
-)]
-pub unsafe fn air_held_with_hinted_live(
-    memory: &impl Memory,
-    base: usize,
-    pointer: usize,
-    container: usize,
-    consuming: u32,
-    held: Option<&engine_native_memory::country_identity::Country>,
-    registry: Option<&mut Registry>,
-    mut hint: Option<&mut AirHint>,
-) -> Result<(Recipient, bool), &'static str> {
-    if let Some(hint) = hint.as_deref_mut()
-        && registry
-            .as_deref()
-            .is_some_and(|reg| reg.1 != 0 && hint.verified_generation == reg.1)
-        && held.is_some_and(|country| country.id == consuming)
-        && pointer != 0
-        && container != 0
-        && hint.verified_handle != 0
-    {
-        let sites = cached_sites(base);
-        if let Some(expected_base) = sites
-            .and_then(|s| s.air_base_vtable)
-            .or_else(|| engine_sites::at(base, engine_native_parts::cair_base_layout::VTABLE_RVA))
-            && let Some(expected_container) = sites
-                .and_then(|s| s.air_container_vtable)
-                .or_else(|| engine_sites::at(base, ccountry_air_container::VTABLE_RVA))
-            && let Some(handle_addr) = pointer.checked_add(engine_native_parts::cair_base_layout::HANDLE)
-            && let Some(host_addr) = pointer.checked_add(engine_native_parts::cair_base_layout::HOST_REFERENCE)
-            && let Some(owner_addr) = container.checked_add(ccountry_air_container::COUNTRY)
-            && unsafe { live_read::<u64>(pointer) } == Some(expected_base as u64)
-            && unsafe { live_read::<u64>(container) } == Some(expected_container as u64)
-            && unsafe { live_read::<u32>(owner_addr) } == Some(consuming)
-            && let Some(reference) = unsafe { live_read::<u64>(handle_addr) }
-            && reference == hint.verified_handle
-            && reference >> 32 != 0
-            && let Some(host) = unsafe { live_read::<u64>(host_addr) }
-        {
-            return Ok((
-                Recipient {
-                    kind: 1,
-                    reference,
-                    owner: consuming,
-                    host,
-                },
-                true,
-            ));
-        }
-    }
-    air_held_with_capture_hint(memory, base, pointer, container, consuming, held, registry, hint)
 }
 
 pub fn air_held_with_hinted(
@@ -1445,8 +1240,6 @@ fn air_held_with_capture_hint(
                         candidate_hint = Some(AirHint {
                             cell,
                             slot_at,
-                            verified_handle: reference,
-                            verified_generation: registry.1,
                         });
                         gathered_backlink = Some(u64::from_le_bytes(backlink));
                         registry.0.resolve_gathered(memory, header, reference, bucket)?

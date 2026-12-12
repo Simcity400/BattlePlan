@@ -271,8 +271,6 @@ pub const MUTATIONS: [(MutationSite, Receiver); 35] = [
 pub const FIRST_ROUTE_SITE: usize = 29;
 pub const ORIGIN_ROUTE_SITE: usize = 34;
 pub const ORIGIN_OWNER: usize = 0x18;
-pub const ORIGIN_ROUTE_KIND_OFFSET: usize =
-    crate::cresource_origin::DELIVERY_ROUTE + crate::resource_map::ROUTE_KIND;
 
 pub fn origin_route_kind(memory: &impl engine_native_memory::Memory, origin: usize) -> Option<u8> {
     engine_native_memory::read(
@@ -689,240 +687,6 @@ pub fn daily_certify(
     Some(stores)
 }
 
-#[inline(always)]
-unsafe fn live_read<T: Copy>(addr: usize) -> Option<T> {
-    if addr < 0x10000
-        || !engine_native_memory::memory::is_canonical_range(addr, core::mem::size_of::<T>())
-    {
-        return None;
-    }
-    Some(unsafe { core::ptr::read_unaligned(addr as *const T) })
-}
-
-#[inline(always)]
-unsafe fn live_prefetch(addr: usize) {
-    #[cfg(target_arch = "x86_64")]
-    if engine_native_memory::memory::is_canonical_range(addr, 64) {
-        unsafe {
-            core::arch::x86_64::_mm_prefetch(addr as *const i8, core::arch::x86_64::_MM_HINT_T0);
-        }
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = addr;
-}
-
-/// Fast live-thread version of `daily_certify` for the hooked mutating game thread.
-/// Uses canonical-checked direct reads (zero SEH frames and zero 2 KB `COUNTRY_LINKS` copy)
-/// with 64-entry batch prefetching for full memory-level parallelism.
-///
-/// # Safety
-/// Must be called only on the game thread currently executing `daily_refresh_base_capacities`
-/// with its live `air` and `pairs` pointers.
-pub unsafe fn daily_certify_live(
-    module: usize,
-    air: usize,
-    pairs: usize,
-    mut on_change: impl FnMut(usize, u32) -> bool,
-) -> Option<u64> {
-    use engine_native_memory::cpdx_array::Array;
-    const PENDING: usize = 64;
-    if air == 0 || pairs == 0 {
-        return None;
-    }
-    let singleton_addr = engine_sites::at(module, engine_native::cgame_state::SINGLETON_RVA)?;
-    let country_addr = air.checked_add(engine_native_air::cstrategic_air::COUNTRY)?;
-    let bases_addr = air.checked_add(DAILY_BASES)?;
-    let game = unsafe { live_read::<u64>(singleton_addr)? } as usize;
-    if game == 0 {
-        return None;
-    }
-    let own = unsafe { live_read::<u32>(country_addr)? };
-    let air_bases = unsafe { live_read::<[u8; 16]>(bases_addr)? };
-    let count = i32::from_le_bytes(air_bases[12..16].try_into().unwrap()).max(0) as usize;
-    if count == 0 {
-        return Some(0);
-    }
-    let bases = u64::from_le_bytes(air_bases[..8].try_into().unwrap()) as usize;
-    let vectors = unsafe { live_read::<u64>(pairs)? } as usize;
-    if bases == 0 || vectors == 0 {
-        return None;
-    }
-    let links_header = unsafe {
-        live_read::<[u8; 16]>(game.checked_add(engine_native::cgame_state::COUNTRY_LINKS)?)?
-    };
-    let links = Array::from_header(links_header, 4)?;
-    let resolve_slot = |raw: u32| -> Option<u32> {
-        if raw == 0 {
-            Some(0)
-        } else {
-            unsafe { live_read::<u32>(links.element(raw, 4)?) }
-        }
-    };
-    let own_slot = resolve_slot(own);
-    let mut elem_ptrs = [0_usize; PENDING];
-    let mut elem_bases = [0_usize; PENDING];
-    let mut elem_raw = [0_u32; PENDING];
-    let mut expected = [0_i64; PENDING];
-    let mut is_own = [false; PENDING];
-    let mut containers_ptrs = [0_usize; PENDING];
-    let mut check_len = 0_usize;
-
-    let flush = |check_len: &mut usize,
-                 elem_ptrs: &[usize; PENDING],
-                 elem_bases: &[usize; PENDING],
-                 elem_raw: &[u32; PENDING],
-                 expected: &[i64; PENDING],
-                 is_own: &[bool; PENDING],
-                 containers_ptrs: &mut [usize; PENDING],
-                 on_change: &mut dyn FnMut(usize, u32) -> bool|
-     -> bool {
-        let total = *check_len;
-        if total == 0 {
-            return true;
-        }
-        *check_len = 0;
-        for &ep in &elem_ptrs[..total] {
-            unsafe { live_prefetch(ep) };
-        }
-        for j in 0..total {
-            let Some(ptr) = (unsafe { live_read::<u64>(elem_ptrs[j]) }) else {
-                return false;
-            };
-            if ptr == 0 {
-                return false;
-            }
-            let ptr = ptr as usize;
-            containers_ptrs[j] = ptr;
-            if let Some(cap_addr) =
-                ptr.checked_add(engine_native_air::ccountry_air_container::CAPACITY_RAW)
-            {
-                unsafe { live_prefetch(cap_addr) };
-            }
-        }
-        for j in 0..total {
-            let Some(cap_addr) =
-                containers_ptrs[j].checked_add(engine_native_air::ccountry_air_container::CAPACITY_RAW)
-            else {
-                return false;
-            };
-            let Some(actual) = (unsafe { live_read::<i64>(cap_addr) }) else {
-                return false;
-            };
-            let changed = if is_own[j] {
-                actual < 1
-            } else {
-                actual != expected[j]
-            };
-            if changed && !on_change(elem_bases[j], elem_raw[j]) {
-                return false;
-            }
-        }
-        true
-    };
-
-    let mut stores = 0_u64;
-    for i in 0..count {
-        if i + 8 < count
-            && let Some(ahead_ptr) = bases
-                .checked_add((i + 8) * 8)
-                .and_then(|a| unsafe { live_read::<u64>(a) })
-        {
-            let ahead = ahead_ptr as usize;
-            if let Some(c) = ahead.checked_add(engine_native_air::cair_base::COUNTRY_CONTAINERS) {
-                unsafe { live_prefetch(c) };
-            }
-            if let Some(s) = ahead.checked_add(engine_native_air::cair_base::STATE) {
-                unsafe { live_prefetch(s) };
-            }
-        }
-        let base_ptr = unsafe { live_read::<u64>(bases.checked_add(i.checked_mul(8)?)?)? } as usize;
-        if base_ptr == 0 {
-            return None;
-        }
-        let containers_hdr = unsafe {
-            live_read::<[u8; 16]>(
-                base_ptr.checked_add(engine_native_air::cair_base::COUNTRY_CONTAINERS)?,
-            )?
-        };
-        let containers = Array::from_header(containers_hdr, 8)?;
-        let state = unsafe {
-            live_read::<u64>(base_ptr.checked_add(engine_native_air::cair_base::STATE)?)?
-        };
-        let vec_addr = vectors.checked_add(i.checked_mul(CAPACITY_PAIR_VECTOR_STRIDE)?)?;
-        let data = unsafe { live_read::<u64>(vec_addr)? } as usize;
-        let entries = usize::try_from(unsafe {
-            live_read::<i32>(vec_addr.checked_add(CAPACITY_PAIR_COUNT)?)?
-        })
-        .ok()?;
-        for entry in 0..entries {
-            let pair_addr = data.checked_add(entry.checked_mul(16)?)?;
-            let raw = unsafe { live_read::<u32>(pair_addr)? };
-            let want = unsafe { live_read::<i64>(pair_addr.checked_add(CAPACITY_PAIR_VALUE)?)? };
-            let slot = resolve_slot(raw)?;
-            let elem = containers.element(slot, 8)?;
-            elem_ptrs[check_len] = elem;
-            elem_bases[check_len] = base_ptr;
-            elem_raw[check_len] = raw;
-            expected[check_len] = want;
-            is_own[check_len] = false;
-            check_len += 1;
-            stores += 1;
-            if check_len == PENDING
-                && !flush(
-                    &mut check_len,
-                    &elem_ptrs,
-                    &elem_bases,
-                    &elem_raw,
-                    &expected,
-                    &is_own,
-                    &mut containers_ptrs,
-                    &mut on_change,
-                )
-            {
-                return None;
-            }
-        }
-        if state != 0 && entries == 0 {
-            let slot = own_slot?;
-            let elem = containers.element(slot, 8)?;
-            elem_ptrs[check_len] = elem;
-            elem_bases[check_len] = base_ptr;
-            elem_raw[check_len] = own;
-            expected[check_len] = 1;
-            is_own[check_len] = true;
-            check_len += 1;
-            stores += 1;
-            if check_len == PENDING
-                && !flush(
-                    &mut check_len,
-                    &elem_ptrs,
-                    &elem_bases,
-                    &elem_raw,
-                    &expected,
-                    &is_own,
-                    &mut containers_ptrs,
-                    &mut on_change,
-                )
-            {
-                return None;
-            }
-        }
-    }
-    if !flush(
-        &mut check_len,
-        &elem_ptrs,
-        &elem_bases,
-        &elem_raw,
-        &expected,
-        &is_own,
-        &mut containers_ptrs,
-        &mut on_change,
-    ) {
-        return None;
-    }
-    Some(stores)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unreadable;
 
@@ -1023,21 +787,32 @@ pub fn pool_capacity(
     }
     let raw = u32::from_le_bytes(raw_bytes);
     let containers = engine_native_memory::cpdx_array::Array::from_header(containers_bytes, 8)?;
+    let links = if raw == 0 || copied < 3 {
+        None
+    } else {
+        let game = usize::try_from(u64::from_le_bytes(game_bytes)).ok()?;
+        if game == 0 {
+            return None;
+        }
+        engine_native_memory::cpdx_array::Array::read(
+            memory,
+            game.checked_add(engine_native::cgame_state::COUNTRY_LINKS)?,
+            4,
+        )
+    };
+    pool_capacity_in(memory, containers, links, raw)
+}
+
+pub fn pool_capacity_in(
+    memory: &impl engine_native_memory::Memory,
+    containers: engine_native_memory::cpdx_array::Array,
+    links: Option<engine_native_memory::cpdx_array::Array>,
+    raw: u32,
+) -> Option<i64> {
     let slot = if raw == 0 {
         0
     } else {
-        if copied < 3 {
-            return None;
-        }
-        let game = u64::from_le_bytes(game_bytes);
-        let links = engine_native_memory::cpdx_array::Array::read(
-            memory,
-            usize::try_from(game)
-                .ok()?
-                .checked_add(engine_native::cgame_state::COUNTRY_LINKS)?,
-            4,
-        )?;
-        engine_native_memory::read::<u32>(memory, links.element(raw, 4)?)?
+        engine_native_memory::read::<u32>(memory, links?.element(raw, 4)?)?
     };
     let container = engine_native_memory::read::<u64>(memory, containers.element(slot, 8)?)?;
     if container == 0 {
@@ -1049,47 +824,6 @@ pub fn pool_capacity(
             .ok()?
             .checked_add(engine_native_air::ccountry_air_container::CAPACITY_RAW)?,
     )
-}
-
-/// Fast live-thread version of `pool_capacity` for the hooked mutating game thread.
-///
-/// # Safety
-/// Must be called only on the game thread currently executing `set_country_pool_capacity`.
-pub unsafe fn pool_capacity_live(module: usize, base: usize, tag: usize) -> Option<i64> {
-    if base == 0 || tag == 0 {
-        return None;
-    }
-    let containers_addr = base.checked_add(engine_native_air::cair_base::COUNTRY_CONTAINERS)?;
-    let singleton_addr = engine_sites::at(module, engine_native::cgame_state::SINGLETON_RVA)?;
-    let raw = unsafe { live_read::<u32>(tag)? };
-    let containers = engine_native_memory::cpdx_array::Array::from_header(
-        unsafe { live_read::<[u8; 16]>(containers_addr)? },
-        8,
-    )?;
-    let slot = if raw == 0 {
-        0
-    } else {
-        let game = unsafe { live_read::<u64>(singleton_addr)? } as usize;
-        if game == 0 {
-            return None;
-        }
-        let links = engine_native_memory::cpdx_array::Array::from_header(
-            unsafe {
-                live_read::<[u8; 16]>(game.checked_add(engine_native::cgame_state::COUNTRY_LINKS)?)?
-            },
-            4,
-        )?;
-        unsafe { live_read::<u32>(links.element(raw, 4)?)? }
-    };
-    let container = unsafe { live_read::<u64>(containers.element(slot, 8)?)? } as usize;
-    if container == 0 {
-        return None;
-    }
-    unsafe {
-        live_read::<i64>(
-            container.checked_add(engine_native_air::ccountry_air_container::CAPACITY_RAW)?,
-        )
-    }
 }
 
 #[cfg(test)]
@@ -1416,5 +1150,15 @@ mod tests {
         assert_eq!(capacity(base + 0x1800), Some(50_000));
         assert_eq!(capacity(base + 0x1804), None);
         assert_eq!(capacity(0x10), None);
+
+        let links = engine_native_memory::cpdx_array::Array::from_header(array(0x800, 8), 4);
+        let containers =
+            engine_native_memory::cpdx_array::Array::from_header(array(0x1100, 4), 8).unwrap();
+        assert_eq!(pool_capacity_in(&memory, containers, links, 7), Some(50_000));
+        let without_container = SliceMemory {
+            base,
+            bytes: &bytes[..0x1200],
+        };
+        assert_eq!(pool_capacity_in(&without_container, containers, links, 7), None);
     }
 }

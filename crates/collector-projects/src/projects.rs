@@ -1870,20 +1870,12 @@ impl Captured {
             captured.history.outcome = Outcome::Unavailable { reason };
         };
         let is_shared = shared_runtime.is_some();
-        let active_filter = shared_runtime
-            .as_deref()
-            .filter(|_| !force_full && self.project_changed.certified);
-        let owners = self.select_project_owners(memory, base, game_state, store, active_filter);
+        let owners = self.select_project_owners(memory, base, game_state, store);
         if let Some(started) = family_started {
             self.acquisition_phases[0] = elapsed(started);
         }
         match owners {
-            Err(reason) => {
-                if let Some(shared) = shared_runtime {
-                    shared.forget_owner_activity();
-                }
-                fail(self, reason);
-            }
+            Err(reason) => fail(self, reason),
             Ok((census, found_country)) => {
                 if census {
                     store.finish_scan();
@@ -1987,15 +1979,6 @@ impl Captured {
                     }
                 }
                 if is_shared {
-                    if census && matches!(self.projects.outcome, Outcome::Rows { .. }) {
-                        runtime_store.note_projects_read(
-                            &self.project_read,
-                            &self.projects.rows[..row_len],
-                            force_full || !self.project_changed.certified,
-                        );
-                    } else if !matches!(self.projects.outcome, Outcome::Rows { .. }) {
-                        runtime_store.forget_owner_activity();
-                    }
                     runtime_store.decode();
                     if !snapshots_ready {
                         runtime_store.snapshot_into(
@@ -2029,7 +2012,6 @@ impl Captured {
         base: usize,
         game_state: usize,
         store: &mut SliceFingerprints,
-        active_filter: Option<&runtime::Runtime>,
     ) -> Result<(bool, bool), &'static str> {
         let countries = ccountry::Reader::new(memory, base, game_state)?;
         let links = countries.arrays()[1];
@@ -2078,23 +2060,15 @@ impl Captured {
                 .project_owners
                 .partition_point(|&(owner, _)| owner <= slot);
             let raws = &self.project_owners[start..end];
-            let inactive = active_filter.is_some_and(|active| active.known_inactive(country.id, raws));
             let exists_cell = std::cell::OnceCell::new();
             let exists = || {
                 *exists_cell
                     .get_or_init(|| crate::country_input_changes::drifts(memory, country.pointer))
             };
             let selection = &mut self.project_selection;
-            if inactive {
-                selection.scan_lazily_settled(store, country.id, || u64::from(exists()));
-                for &(_, raw) in raws {
-                    selection.scan_lazily_settled(store, raw, || u64::from(exists()));
-                }
-            } else {
-                selection.scan_lazily(store, country.id, &exists);
-                for &(_, raw) in raws {
-                    selection.scan_lazily(store, raw, &exists);
-                }
+            selection.scan_lazily(store, country.id, &exists);
+            for &(_, raw) in raws {
+                selection.scan_lazily(store, raw, &exists);
             }
             if selection.contains(country.id)
                 || raws.iter().any(|&(_, raw)| selection.contains(raw))

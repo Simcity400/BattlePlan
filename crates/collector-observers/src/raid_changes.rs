@@ -3,8 +3,10 @@ use crate::{
     hook::Hook,
     hook_timing::CallCounters,
 };
-use engine_mutations::raid_mutations::{DAILY_CAPACITIES, MUTATIONS, ORIGIN_ROUTE_SITE, Receiver};
-use engine_native_memory::Memory;
+use engine_mutations::raid_mutations::{
+    self, DAILY_CAPACITIES, MUTATIONS, ORIGIN_ROUTE_SITE, Receiver,
+};
+use engine_native_memory::{Memory, cpdx_array::Array, memory::LiveMemory, read};
 use std::{
     cell::Cell,
     ops::Range,
@@ -281,46 +283,27 @@ impl Changes for Observer {
 }
 
 #[inline(always)]
-fn live_read_u32(addr: usize) -> Option<u32> {
-    if addr < 0x10000 || !engine_native_memory::memory::is_canonical_range(addr, 4) {
-        return None;
-    }
-    // SAFETY: called only on live game-thread hook receivers with canonical range verified.
-    Some(unsafe { core::ptr::read_unaligned(addr as *const u32) })
-}
-
-#[inline(always)]
-fn live_read_u64(addr: usize) -> Option<u64> {
-    if addr < 0x10000 || !engine_native_memory::memory::is_canonical_range(addr, 8) {
-        return None;
-    }
-    // SAFETY: called only on live game-thread hook receivers with canonical range verified.
-    Some(unsafe { core::ptr::read_unaligned(addr as *const u64) })
-}
-
-#[inline(always)]
 fn target(receiver: Receiver, first: usize, second: usize, third: usize) -> Target {
+    let memory = unsafe { LiveMemory::new() };
+    target_in(&memory, receiver, first, second, third)
+}
+
+fn target_in(
+    memory: &impl Memory,
+    receiver: Receiver,
+    first: usize,
+    second: usize,
+    third: usize,
+) -> Target {
     match receiver {
-        Receiver::CountryResources => Target::Country(
-            first
-                .checked_add(engine_resources::ccountry_resources::OWNER)
-                .and_then(live_read_u32)
-                .filter(|&raw| raw != 0)
-                .map(|raw| raw as usize),
-        ),
+        Receiver::CountryResources => {
+            Target::Country(raid_mutations::country(memory, first).map(|raw| raw as usize))
+        }
         Receiver::StrategicAir | Receiver::CountryTag | Receiver::PoolCapacity => {
-            let link = match receiver {
-                Receiver::StrategicAir => {
-                    first.checked_add(engine_native_air::cstrategic_air::COUNTRY)
-                }
-                Receiver::CountryTag => Some(second),
-                Receiver::PoolCapacity => Some(third),
-                _ => None,
-            };
-            match link.and_then(live_read_u32) {
-                Some(raw) if raw != 0 => Target::Site(Some(raw as usize)),
-                Some(_) => Target::Nothing,
-                None => Target::Site(None),
+            match raid_mutations::site_country(memory, receiver, first, second, third) {
+                Ok(Some(raw)) => Target::Site(Some(raw as usize)),
+                Ok(None) => Target::Nothing,
+                Err(raid_mutations::Unreadable) => Target::Site(None),
             }
         }
         Receiver::EveryCountry => Target::EverySite,
@@ -336,62 +319,18 @@ fn target(receiver: Receiver, first: usize, second: usize, third: usize) -> Targ
             } else {
                 (receiver, first)
             };
-            let link = match receiver {
-                Receiver::Route => first.checked_add(engine_resources::resource_map::ROUTE_LINKS[0]),
-                Receiver::OriginRoute => {
-                    first.checked_add(engine_mutations::raid_mutations::ORIGIN_OWNER)
-                }
-                Receiver::RouteSender => Some(second),
-                _ => None,
-            };
-            match link.and_then(live_read_u32) {
-                Some(raw) if raw != 0 => Target::Route(Some(raw as usize)),
-                Some(_) => Target::Nothing,
-                None => Target::Route(None),
+            match raid_mutations::route_country(memory, receiver, first, second) {
+                Ok(Some(raw)) => Target::Route(Some(raw as usize)),
+                Ok(None) => Target::Nothing,
+                Err(raid_mutations::Unreadable) => Target::Route(None),
             }
         }
         Receiver::EveryRoute => Target::EveryRoute,
-        _ => {
-            let state_ptr = match receiver {
-                Receiver::State => Some(first),
-                Receiver::StatePool => first.checked_sub(engine_native::cstate::RESOURCE_POOL),
-                Receiver::OriginState if third == 0 => return Target::Nothing,
-                Receiver::OriginState => Some(third),
-                Receiver::Origin => {
-                    let Some(p) = first
-                        .checked_add(engine_resources::cresource_origin::STATE)
-                        .and_then(live_read_u64)
-                    else {
-                        return Target::State(None);
-                    };
-                    if p == 0 {
-                        return Target::Nothing;
-                    }
-                    usize::try_from(p).ok()
-                }
-                Receiver::Province => {
-                    let Some(p) = first
-                        .checked_add(engine_native::cprovince::STATE)
-                        .and_then(live_read_u64)
-                    else {
-                        return Target::State(None);
-                    };
-                    if p == 0 {
-                        return Target::Nothing;
-                    }
-                    usize::try_from(p).ok()
-                }
-                _ => None,
-            };
-            match state_ptr
-                .and_then(|s| s.checked_add(engine_native::cstate::ID))
-                .and_then(live_read_u32)
-                .filter(|&id| id != 0)
-            {
-                Some(id) => Target::State(Some(id as usize)),
-                None => Target::State(None),
-            }
-        }
+        _ => match raid_mutations::state(memory, receiver, first, third) {
+            Ok(Some(id)) => Target::State(Some(id as usize)),
+            Ok(None) => Target::Nothing,
+            Err(raid_mutations::Unreadable) => Target::State(None),
+        },
     }
 }
 
@@ -731,22 +670,10 @@ unsafe extern "system" fn refresh_origin_trade_route(
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::RaidChanges);
     let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(ORIGINAL[ORIGIN_ROUTE_SITE].load(Ordering::Acquire)) };
-    let kind_addr = first
-        .checked_add(engine_mutations::raid_mutations::ORIGIN_ROUTE_KIND_OFFSET)
-        .filter(|&at| {
-            first >= 0x10000
-                && at >= 0x10000
-                && engine_native_memory::memory::is_canonical_range(at, 1)
-        });
+    let memory = unsafe { LiveMemory::new() };
     WATCHES.refresh_origin(
         first,
-        || {
-            kind_addr.map(|at| {
-                // SAFETY: `first` is the live `CResourceOrigin` receiver passed into the game's
-                // own `refresh_origin_trade_route` method on the mutating thread.
-                unsafe { std::ptr::read_volatile(at as *const u8) }
-            })
-        },
+        || raid_mutations::origin_route_kind(&memory, first),
         || target(Receiver::OriginRoute, first, second, third),
         || timing.original(|| unsafe { original(first, second, third, fourth) }),
     )
@@ -760,49 +687,16 @@ unsafe extern "system" fn set_country_pool_capacity(
 ) -> usize {
     let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(ORIGINAL[CAPACITY_SITE].load(Ordering::Acquire)) };
-    if let Some((links_data, links_count)) = DAILY_LINKS.get() {
+    let memory = unsafe { LiveMemory::new() };
+    if let Some(links) = DAILY_LINKS.get() {
         DAILY_SEEN.set(DAILY_SEEN.get().wrapping_add(1));
-        let raw = live_read_u32(third);
-        let unchanged = (|| -> Option<bool> {
-            let raw = raw?;
-            let slot = if raw == 0 {
-                0
-            } else {
-                if raw >= links_count {
-                    return None;
-                }
-                live_read_u32(links_data.checked_add((raw as usize).checked_mul(4)?)?)?
-            };
-            if first < 0x10000 {
-                return None;
-            }
-            let header_addr = first.checked_add(engine_native_air::cair_base::COUNTRY_CONTAINERS)?;
-            if header_addr < 0x10000
-                || !engine_native_memory::memory::is_canonical_range(header_addr, 16)
-            {
-                return None;
-            }
-            // SAFETY: `first` is the live `CAirBase` receiver on the mutating game thread.
-            let header = unsafe { core::ptr::read_unaligned(header_addr as *const [u8; 16]) };
-            let containers =
-                engine_native_memory::cpdx_array::Array::from_header(header, 8)?;
-            if slot >= containers.count {
-                return None;
-            }
-            let ptr = live_read_u64(
-                containers
-                    .data
-                    .checked_add((slot as usize).checked_mul(8)?)?,
-            )? as usize;
-            if ptr == 0 {
-                return Some(false);
-            }
-            let cap_addr =
-                ptr.checked_add(engine_native_air::ccountry_air_container::CAPACITY_RAW)?;
-            let held = live_read_u64(cap_addr)? as i64;
-            Some(held == second as i64)
-        })();
-        if unchanged == Some(true) {
+        let raw = read::<u32>(&memory, third);
+        let held = raw.and_then(|raw| {
+            let header = first.checked_add(engine_native_air::cair_base::COUNTRY_CONTAINERS)?;
+            let containers = Array::read(&memory, header, 8)?;
+            raid_mutations::pool_capacity_in(&memory, containers, Some(links), raw)
+        });
+        if held == Some(second as i64) {
             DAILY_UNCHANGED.set(DAILY_UNCHANGED.get().wrapping_add(1));
             return unsafe { original(first, second, third, fourth) };
         }
@@ -818,14 +712,7 @@ unsafe extern "system" fn set_country_pool_capacity(
         return unsafe { original(first, second, third, fourth) };
     }
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::RaidChanges);
-    // SAFETY: `first` and `third` are live arguments on the mutating game thread.
-    let held = unsafe {
-        engine_mutations::raid_mutations::pool_capacity_live(
-            BASE.load(Ordering::Relaxed),
-            first,
-            third,
-        )
-    };
+    let held = raid_mutations::pool_capacity(&memory, BASE.load(Ordering::Relaxed), first, third);
     let changed = held != Some(second as i64);
     let _mark = WATCHES.capacity(CAPACITY_SITE, changed, || {
         target(MUTATIONS[CAPACITY_SITE].1, first, second, third)
@@ -835,22 +722,15 @@ unsafe extern "system" fn set_country_pool_capacity(
 }
 
 #[inline]
-fn daily_links_live(base: usize) -> Option<(usize, u32)> {
+fn daily_links(memory: &impl Memory, base: usize) -> Option<Array> {
     let singleton = engine_sites::at(base, engine_native::cgame_state::SINGLETON_RVA)?;
-    let state = live_read_u64(singleton)? as usize;
-    if state < 0x10000 {
+    let state = usize::try_from(read::<u64>(memory, singleton)?).ok()?;
+    if state == 0 {
         return None;
     }
-    let header_addr = state.checked_add(engine_native::cgame_state::COUNTRY_LINKS)?;
-    if header_addr < 0x10000
-        || !engine_native_memory::memory::is_canonical_range(header_addr, 16)
-    {
-        return None;
-    }
-    // SAFETY: live game-state country link header on the mutating game thread.
-    let header = unsafe { core::ptr::read_unaligned(header_addr as *const [u8; 16]) };
-    let links = engine_native_memory::cpdx_array::Array::from_header(header, 4)?;
-    (links.data != 0 && links.count > 0).then_some((links.data, links.count))
+    let header = state.checked_add(engine_native::cgame_state::COUNTRY_LINKS)?;
+    let links = Array::read(memory, header, 4)?;
+    (links.count != 0).then_some(links)
 }
 
 unsafe extern "system" fn daily_refresh_base_capacities(
@@ -861,8 +741,9 @@ unsafe extern "system" fn daily_refresh_base_capacities(
 ) -> usize {
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::RaidChanges);
     let _daily = DAILY_FLIGHTS.enter(false);
+    let memory = unsafe { LiveMemory::new() };
     let links = collector_extended_support::hourly::any_ticking()
-        .then(|| daily_links_live(BASE.load(Ordering::Relaxed)))
+        .then(|| daily_links(&memory, BASE.load(Ordering::Relaxed)))
         .flatten();
     let _fast = links.map(DailyFastPass::enter);
     WATCHES.stats.increment(if links.is_none() {
@@ -876,19 +757,19 @@ unsafe extern "system" fn daily_refresh_base_capacities(
 }
 
 thread_local! {
-    static DAILY_LINKS: std::cell::Cell<Option<(usize, u32)>> = const { std::cell::Cell::new(None) };
+    static DAILY_LINKS: Cell<Option<Array>> = const { Cell::new(None) };
     static DAILY_SEEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static DAILY_UNCHANGED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 struct DailyFastPass {
-    prev_links: Option<(usize, u32)>,
+    prev_links: Option<Array>,
     prev_seen: u64,
     prev_unchanged: u64,
 }
 
 impl DailyFastPass {
-    fn enter(links: (usize, u32)) -> Self {
+    fn enter(links: Array) -> Self {
         Self {
             prev_links: DAILY_LINKS.replace(Some(links)),
             prev_seen: DAILY_SEEN.replace(0),
@@ -963,6 +844,14 @@ mod tests {
         assert_eq!(
             target(Receiver::Origin, origin.as_ptr() as usize, 0, 0),
             Target::State(Some(42))
+        );
+        let origin_only = engine_native_memory::memory::SliceMemory {
+            base: origin.as_ptr() as usize,
+            bytes: &origin,
+        };
+        assert_eq!(
+            target_in(&origin_only, Receiver::Origin, origin_only.base, 0, 0),
+            Target::State(None)
         );
         origin[engine_resources::cresource_origin::STATE..][..8]
             .copy_from_slice(&0_u64.to_le_bytes());
@@ -1487,12 +1376,20 @@ mod tests {
     #[test]
     fn a_certified_pass_is_thread_local_and_restores_nested_scopes() {
         assert!(DAILY_LINKS.get().is_none());
-        let outer = DailyFastPass::enter((0x1000, 4));
+        let outer_links = Array {
+            data: 0x1000,
+            count: 4,
+        };
+        let inner_links = Array {
+            data: 0x2000,
+            count: 8,
+        };
+        let outer = DailyFastPass::enter(outer_links);
         {
-            let _nested = DailyFastPass::enter((0x2000, 8));
-            assert_eq!(DAILY_LINKS.get(), Some((0x2000, 8)));
+            let _nested = DailyFastPass::enter(inner_links);
+            assert_eq!(DAILY_LINKS.get(), Some(inner_links));
         }
-        assert_eq!(DAILY_LINKS.get(), Some((0x1000, 4)));
+        assert_eq!(DAILY_LINKS.get(), Some(outer_links));
         assert!(std::thread::spawn(|| DAILY_LINKS.get().is_none()).join().unwrap());
         drop(outer);
         assert!(DAILY_LINKS.get().is_none());
@@ -1523,6 +1420,12 @@ mod tests {
         let timed_before = timed();
         let untimed_before = WATCHES.stats.total(STAT_UNTIMED_CAPACITIES);
         let world = DailyWorld::new();
+        let singleton_only = engine_native_memory::memory::SliceMemory {
+            base: world.at(0),
+            bytes: &world.memory[0].to_le_bytes(),
+        };
+        let module = world.at(0) - engine_native::cgame_state::SINGLETON_RVA.0;
+        assert_eq!(daily_links(&singleton_only, module), None);
         collector_extended_support::hourly::in_tick(|| world.pass());
         assert_eq!(counts(), ([certified + 1, per_call], unchanged + 4));
         assert_eq!(timed(), timed_before + 1);

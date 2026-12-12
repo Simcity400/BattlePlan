@@ -1985,32 +1985,28 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
                 if let Some(located) = located {
                     let air_key = (pointer, registers.rdx);
                     if let Some(slot) = state.air_hints.get_mut(&air_key) {
-                        unsafe {
-                            native::air_held_with_hinted_live(
-                                &memory,
-                                base,
-                                pointer,
-                                registers.rdx,
-                                pending.started.country,
-                                Some(&located.country),
-                                Some(&mut state.registry),
-                                Some(slot),
-                            )
-                        }
+                        native::air_held_with_hinted(
+                            &memory,
+                            base,
+                            pointer,
+                            registers.rdx,
+                            pending.started.country,
+                            Some(&located.country),
+                            Some(&mut state.registry),
+                            Some(slot),
+                        )
                     } else {
                         let mut hint = native::AirHint::default();
-                        let res = unsafe {
-                            native::air_held_with_hinted_live(
-                                &memory,
-                                base,
-                                pointer,
-                                registers.rdx,
-                                pending.started.country,
-                                Some(&located.country),
-                                Some(&mut state.registry),
-                                Some(&mut hint),
-                            )
-                        };
+                        let res = native::air_held_with_hinted(
+                            &memory,
+                            base,
+                            pointer,
+                            registers.rdx,
+                            pending.started.country,
+                            Some(&located.country),
+                            Some(&mut state.registry),
+                            Some(&mut hint),
+                        );
                         if res.is_ok()
                             && hint.cell != 0
                             && state.air_hints.len() < 8192
@@ -2036,28 +2032,24 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
                 .map(|(recipient, taken)| (recipient, None, taken))
             } else if located.is_some() {
                 if let Some(slot) = state.unit_hints.get_mut(&pointer) {
-                    unsafe {
-                        native::unit_with_name_hinted_live(
-                            &memory,
-                            base,
-                            pointer,
-                            kind,
-                            Some(&mut state.registry),
-                            Some(slot),
-                        )
-                    }
+                    native::unit_with_name_hinted(
+                        &memory,
+                        base,
+                        pointer,
+                        kind,
+                        Some(&mut state.registry),
+                        Some(slot),
+                    )
                 } else {
                     let mut hint = native::UnitHint::default();
-                    let res = unsafe {
-                        native::unit_with_name_hinted_live(
-                            &memory,
-                            base,
-                            pointer,
-                            kind,
-                            Some(&mut state.registry),
-                            Some(&mut hint),
-                        )
-                    };
+                    let res = native::unit_with_name_hinted(
+                        &memory,
+                        base,
+                        pointer,
+                        kind,
+                        Some(&mut state.registry),
+                        Some(&mut hint),
+                    );
                     if res.is_ok()
                         && hint.cell != 0
                         && state.unit_hints.len() < 8192
