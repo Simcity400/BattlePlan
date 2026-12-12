@@ -49,6 +49,15 @@ pub trait Loader: Send + Sync {
 
     fn shield(&self, handle: &str) -> Result<Image, Unavailable>;
 
+    fn has_caches(&self) -> bool {
+        false
+    }
+
+    fn take_caches(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        self.release_caches();
+        None
+    }
+
     fn release_caches(&self) {}
 }
 
@@ -270,6 +279,22 @@ impl Loader for Installed {
         self.in_scope(|| crate::shield_flag::compose(style, &catalogue.content.layers, flags, handle))
     }
 
+    fn has_caches(&self) -> bool {
+        let caches = self.caches();
+        caches.catalogue.get().is_some()
+            || caches.resources.get().is_some()
+            || caches.shield.get().is_some()
+    }
+
+    fn take_caches(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        let old = std::mem::replace(
+            &mut *self.caches.write().unwrap_or_else(PoisonError::into_inner),
+            Arc::new(InstalledCaches::default()),
+        );
+        let pack = self.pack.clone();
+        Some(Box::new((old, pack)))
+    }
+
     fn release_caches(&self) {
         *self.caches.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(InstalledCaches::default());
         if let Some(pack) = &self.pack {
@@ -425,6 +450,14 @@ impl Art {
 
     pub fn loader(&self) -> Option<Arc<dyn Loader>> {
         self.loader.clone()
+    }
+
+    pub fn take_idle_caches(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        if self.reading || !self.asked.is_empty() {
+            return None;
+        }
+        let loader = self.loader.as_ref()?;
+        loader.has_caches().then(|| loader.take_caches()).flatten()
     }
 
     pub fn release_caches(&self) {

@@ -141,21 +141,24 @@ impl Registry {
         }
         let (files, witnesses) = layers.witnessed(sprites::read_object_layers);
         let registry = Self::from_files(files?);
-        if let Some(path) = layers.cache_entry_path("gui", "registry") {
-            let reg_clone = registry.clone();
-            let _ = std::thread::Builder::new()
-                .name("gui registry cache encode".into())
-                .spawn(move || {
-                    if let Some(payload) = reg_clone.to_kept_bytes() {
+        if let Some(payload) = registry.to_kept_bytes().map(Arc::new) {
+            if let Some(path) = layers.cache_entry_path("gui", "registry") {
+                let to_write = Arc::clone(&payload);
+                let _ = std::thread::Builder::new()
+                    .name("gui registry cache encode".into())
+                    .spawn(move || {
                         content_reader_layers::disk_cache::write_witnessed(
                             path,
                             KEPT_REGISTRY_VERSION,
                             key,
                             &witnesses,
-                            &payload,
+                            &to_write,
                         );
-                    }
-                });
+                    });
+            }
+            if let Some(compact) = Self::from_kept_bytes(payload) {
+                return Ok(compact);
+            }
         }
         Ok(registry)
     }

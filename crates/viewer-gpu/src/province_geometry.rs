@@ -1,12 +1,54 @@
 use content_reader_map::map::MapData;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BorderPixels {
+    keys: Vec<(u32, u32)>,
+    ends: Vec<u32>,
+    points: Vec<[u16; 2]>,
+}
+
+impl BorderPixels {
+    pub fn from_map(map: BTreeMap<(u32, u32), Vec<[i32; 2]>>) -> Self {
+        let mut keys = Vec::with_capacity(map.len());
+        let mut ends = Vec::with_capacity(map.len());
+        let total: usize = map.values().map(Vec::len).sum();
+        let mut points = Vec::with_capacity(total);
+        for (pair, list) in map {
+            keys.push(pair);
+            for [x, z] in list {
+                points.push([
+                    u16::try_from(x).expect("province border x fits in u16"),
+                    u16::try_from(z).expect("province border z fits in u16"),
+                ]);
+            }
+            ends.push(u32::try_from(points.len()).expect("border pixel count fits in u32"));
+        }
+        Self { keys, ends, points }
+    }
+
+    pub fn get(&self, pair: &(u32, u32)) -> Option<&[[u16; 2]]> {
+        let index = self.keys.binary_search(pair).ok()?;
+        let start = index.checked_sub(1).map_or(0, |prev| self.ends[prev] as usize);
+        let end = self.ends[index] as usize;
+        Some(&self.points[start..end])
+    }
+
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProvinceGeometry {
     pub width: u32,
     centroids: Vec<Option<[i32; 2]>>,
     pixels: Vec<u32>,
-    pub borders: BTreeMap<(u32, u32), Vec<[i32; 2]>>,
+    pub borders: BorderPixels,
     pub centers: Centers,
 }
 
@@ -45,7 +87,9 @@ impl ProvinceGeometry {
         }
         edge_pixels.sort_unstable();
         edge_pixels.dedup();
-        let mut borders = BTreeMap::new();
+        let mut border_keys = Vec::new();
+        let mut border_ends = Vec::new();
+        let mut border_points = Vec::with_capacity(edge_pixels.len());
         let mut edges = edge_pixels.as_slice();
         while let Some(&(a, b, _, _)) = edges.first() {
             let count = edges.partition_point(|p| (p.0, p.1) == (a, b));
@@ -53,13 +97,24 @@ impl ProvinceGeometry {
                 .iter()
                 .map(|p| [p.3 as f32, p.2 as f32])
                 .collect();
-            let sorted = sort_edge_pixels(&points)
-                .into_iter()
-                .map(|p| [p[0] as i32, p[1] as i32])
-                .collect();
-            borders.insert((a, b), sorted);
+            let sorted = sort_edge_pixels(&points);
+            border_keys.push((a, b));
+            for p in sorted {
+                border_points.push([
+                    u16::try_from(p[0] as i32).expect("province border x fits in u16"),
+                    u16::try_from(p[1] as i32).expect("province border z fits in u16"),
+                ]);
+            }
+            border_ends.push(
+                u32::try_from(border_points.len()).expect("border pixel count fits in u32"),
+            );
             edges = &edges[count..];
         }
+        let borders = BorderPixels {
+            keys: border_keys,
+            ends: border_ends,
+            points: border_points,
+        };
         let pixels = sums.iter().map(|entry| entry.2 as u32).collect();
         let centroids: Vec<Option<[i32; 2]>> = sums
             .into_iter()

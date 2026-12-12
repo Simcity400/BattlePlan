@@ -2733,7 +2733,8 @@ impl Shell {
                     self.caches_releasing.insert(ptr).then(|| (ptr, Arc::clone(r)))
                 })
                 .collect();
-            if !pending_release.is_empty() {
+            let release_art = self.art.take_idle_caches();
+            if !pending_release.is_empty() || release_art.is_some() {
                 let ptrs: Vec<usize> = pending_release.iter().map(|(ptr, _)| *ptr).collect();
                 let failed_ptrs = ptrs.clone();
                 self.pool.run(
@@ -2741,6 +2742,8 @@ impl Shell {
                         for (_, reader) in pending_release {
                             reader.release_content_caches();
                         }
+                        drop(release_art);
+                        engine_heap::return_freed();
                         Done::CachesReleased(ptrs)
                     },
                     move |_| Done::CachesReleased(failed_ptrs),

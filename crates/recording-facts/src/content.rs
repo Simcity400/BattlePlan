@@ -56,6 +56,16 @@ struct Heavy {
     events: OnceLock<Arc<LazyEvents>>,
 }
 
+impl Heavy {
+    fn any_loaded(&self) -> bool {
+        self.ideas.get().is_some()
+            || self.characters.get().is_some()
+            || self.names.get().is_some()
+            || self.stack.get().is_some()
+            || self.events.get().is_some()
+    }
+}
+
 pub(crate) struct Content {
     pack: FactSlice,
     pack_digest: OnceLock<[u8; 32]>,
@@ -210,7 +220,7 @@ impl Content {
     }
 
     pub(crate) fn has_caches(&self) -> bool {
-        self.holding.load(Ordering::Acquire)
+        self.holding.load(Ordering::Acquire) || self.heavy().any_loaded()
     }
 
     pub(crate) fn release_caches(&self) {

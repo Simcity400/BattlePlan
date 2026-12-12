@@ -1890,15 +1890,20 @@ fn read_layers_kept_with(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Res
     let mut guis = Guis::new(files);
     guis.needs_viewport = tested.needed;
     guis.viewport = Some(tested.comparisons);
-    if let Some(path) = layers.cache_entry_path("gui", &cache_name) {
-        let guis_clone = guis.clone();
-        let _ = std::thread::Builder::new()
-            .name("gui windows cache encode".into())
-            .spawn(move || {
-                if let Some(payload) = guis_clone.to_kept_bytes() {
-                    content_reader_layers::disk_cache::write_witnessed(path, 1, key, &witnesses, &payload);
-                }
-            });
+    if let Some(payload) = guis.to_kept_bytes().map(Arc::new) {
+        if let Some(path) = layers.cache_entry_path("gui", &cache_name) {
+            let to_write = Arc::clone(&payload);
+            let _ = std::thread::Builder::new()
+                .name("gui windows cache encode".into())
+                .spawn(move || {
+                    content_reader_layers::disk_cache::write_witnessed(
+                        path, 1, key, &witnesses, &to_write,
+                    );
+                });
+        }
+        if let Some(compact) = Guis::from_kept_bytes(payload) {
+            return Ok(compact);
+        }
     }
     Ok(guis)
 }
