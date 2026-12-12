@@ -893,7 +893,13 @@ pub fn data_texture(
             data.len()
         )));
     }
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    let texture = create_data_texture(device, label, size, format);
+    write_texels(Some(device), queue, &texture, size, bytes_per_texel, format, data);
+    Ok(Bound::new(texture, &Default::default()))
+}
+
+fn create_data_texture(device: &wgpu::Device, label: &str, size: [u32; 2], format: wgpu::TextureFormat) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
             width: size[0],
@@ -906,9 +912,7 @@ pub fn data_texture(
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
-    });
-    write_texels(Some(device), queue, &texture, size, bytes_per_texel, format, data);
-    Ok(Bound::new(texture, &Default::default()))
+    })
 }
 
 const UPLOAD_STRIP_BYTES: usize = 4 << 20;
@@ -1047,6 +1051,25 @@ pub fn terrain_flag_mask(
         .collect()
 }
 
+pub fn terrain_bit_mask(
+    definitions: &TerrainDefinitions,
+    terrain: &IndexedImage,
+    flag: impl Fn(&content_reader_key_names::terrain::TerrainType) -> bool,
+) -> crate::province_map::BitMask {
+    let mut lookup = [false; 256];
+    for (&index, kind) in &definitions.palette {
+        lookup[index as usize] = flag(kind);
+    }
+    let len = terrain.indices.len();
+    let mut bits = vec![0u8; len.div_ceil(8)];
+    for (i, &index) in terrain.indices.iter().enumerate() {
+        if lookup[index as usize] {
+            bits[i >> 3] |= 1 << (i & 7);
+        }
+    }
+    crate::province_map::BitMask::from_packed(bits, len).expect("packed bitmask matches length")
+}
+
 pub fn atlas_lookup(
     definitions: &TerrainDefinitions,
     terrain: &IndexedImage,
@@ -1079,12 +1102,41 @@ pub fn atlas_lookup(
     lookup
 }
 
-pub fn terrain_id_map(
+pub fn terrain_id_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    size: [u32; 2],
+    indices: &[u8],
+    atlas: &[u8; 256],
+) -> io::Result<Bound> {
+    let [width, height] = size;
+    if size.contains(&0) {
+        return Err(invalid("terrain bitmap has no pixels"));
+    }
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let texture = create_data_texture(device, "TerrainIDMap", size, format);
+    let rows = (UPLOAD_STRIP_BYTES / (width as usize * 4)).max(1);
+    terrain_id_strips(width, height, indices, atlas, rows, |y, strip| {
+        let mut dst = texture.as_image_copy();
+        dst.origin.y = y;
+        let size = wgpu::Extent3d {
+            width,
+            height: (strip.len() / (width as usize * 4)) as u32,
+            depth_or_array_layers: 1,
+        };
+        write_texture_bounded(device, queue, dst, strip, width * 4, size, format);
+    })?;
+    Ok(Bound::new(texture, &Default::default()))
+}
+
+fn terrain_id_strips(
     width: u32,
     height: u32,
     indices: &[u8],
-    atlas_of_palette: &[u8; 256],
-) -> io::Result<Vec<u8>> {
+    atlas: &[u8; 256],
+    rows: usize,
+    mut write: impl FnMut(u32, &[u8]),
+) -> io::Result<()> {
     let (w, h) = (width as usize, height as usize);
     if indices.len() != w * h || w == 0 || h == 0 {
         return Err(invalid(format!(
@@ -1092,25 +1144,32 @@ pub fn terrain_id_map(
             indices.len()
         )));
     }
-    let mut out = vec![0u8; w * h * 4];
     let at = |x: usize, z: usize| -> u8 {
         let row = h - 1 - z.min(h - 1);
-        atlas_of_palette[indices[row * w + x.min(w - 1)] as usize]
+        atlas[indices[row * w + x.min(w - 1)] as usize]
     };
-    for z in 0..h {
-        for x in 0..w {
-            let base = at(x, z);
-            let right = at(x + 1, z);
-            let up = at(x, z + 1);
-            let up_right = at(x + 1, z + 1);
-            let same = base == right && base == up && base == up_right;
-            let texel = &mut out[(z * w + x) * 4..][..4];
-            texel[0] = up;
-            texel[1] = right;
-            texel[2] = if same { base.wrapping_add(100) } else { base };
-            texel[3] = up_right;
+    let mut strip = Vec::with_capacity(rows.min(h) * w * 4);
+    for start in (0..h).step_by(rows) {
+        strip.clear();
+        for z in start..(start + rows).min(h) {
+            for x in 0..w {
+                let base = at(x, z);
+                let right = at(x + 1, z);
+                let up = at(x, z + 1);
+                let up_right = at(x + 1, z + 1);
+                let same = base == right && base == up && base == up_right;
+                strip.extend_from_slice(&[up, right, if same { base.wrapping_add(100) } else { base }, up_right]);
+            }
         }
+        write(start as u32, &strip);
     }
+    Ok(())
+}
+
+#[cfg(test)]
+fn terrain_id_map(width: u32, height: u32, indices: &[u8], atlas: &[u8; 256]) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    terrain_id_strips(width, height, indices, atlas, 1, |_, strip| out.extend_from_slice(strip))?;
     Ok(out)
 }
 

@@ -269,23 +269,20 @@ fn synthetic_map_and_borders() -> (MapData, BorderMeshes, Arc<BTreeMap<u32, [f32
     }
     let vertex = Vertex { position: [0.0; 3], uv: [0; 2] };
     let chunks: Vec<Vec<Vertex>> = (0..4).map(|_| vec![vertex; 128]).collect();
-    let mesh = |class| BorderMesh {
-        class,
-        chunks: if class == BorderClass::Province { chunks.clone() } else { Vec::new() },
-        coarse_chunks: if class == BorderClass::Province { chunks.clone() } else { Vec::new() },
-        draws: if class == BorderClass::Province { draws.clone() } else { Vec::new() },
+    let mesh = |class| {
+        BorderMesh::from_parts(
+            class,
+            if class == BorderClass::Province { chunks.clone() } else { Vec::new() },
+            if class == BorderClass::Province { chunks.clone() } else { Vec::new() },
+            if class == BorderClass::Province { draws.clone() } else { Vec::new() },
+        )
     };
-    let meshes = BorderMeshes {
-        meshes: BorderClass::ALL.iter().map(|&class| mesh(class)).collect(),
-        hidden: BorderMesh {
-            class: BorderClass::Province,
-            chunks: Vec::new(),
-            coarse_chunks: Vec::new(),
-            draws: Vec::new(),
-        },
-        indices: vec![0, 2, 1, 2, 3, 1],
-        one_pixel_provinces: Vec::new(),
-    };
+    let meshes = BorderMeshes::from_parts(
+        BorderClass::ALL.iter().map(|&class| mesh(class)).collect(),
+        BorderMesh::from_parts(BorderClass::Province, Vec::new(), Vec::new(), Vec::new()),
+        vec![0, 2, 1, 2, 3, 1],
+        Vec::new(),
+    );
     let map = MapData {
         width: MAP_WIDTH,
         height: MAP_HEIGHT,

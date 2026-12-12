@@ -4,7 +4,7 @@ use shader_pipeline::gpu::stats::CountedPasses as _;
 use std::{
     ffi::OsString,
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -296,6 +296,7 @@ struct Painting {
 struct Held {
     ctx: egui::Context,
     viewer: app::Viewer,
+    pending: Option<PathBuf>,
     frame: eframe::Frame,
     state: egui_wgpu::RenderState,
     failure: Arc<Mutex<Option<String>>>,
@@ -306,6 +307,14 @@ struct Held {
     apart: Option<Painting>,
     canvas: Option<egui::Color32>,
     loaded: Loaded,
+}
+
+impl Held {
+    fn request_picture(&mut self) {
+        if let Some(path) = self.pending.take() {
+            self.viewer.open(path, &self.ctx, None);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -387,7 +396,8 @@ impl Map {
         ctx.set_request_repaint_callback(move |info| wake(info.delay));
         let mut frame = eframe::Frame::_new_kittest();
         frame.wgpu_render_state = Some(state.clone());
-        let Setup { config, options, error, replay, settings } = setup;
+        let Setup { config, mut options, error, replay, settings } = setup;
+        let pending = options.replay.take();
         let loaded = Loaded::of(settings.as_ref());
         let mut viewer = {
             let _generation = content_reader_layers::content::Generation::enter();
@@ -397,6 +407,7 @@ impl Map {
         Self(Some(Held {
             ctx,
             viewer,
+            pending,
             frame,
             state,
             failure,
@@ -596,6 +607,7 @@ impl Map {
 
     fn frame_at(&mut self, view: View, time: f64) -> Output {
         let held = self.held();
+        held.request_picture();
         let rect = view.area.points(view.pixels_per_point);
         let mut raw = egui::RawInput {
             screen_rect: Some(rect),
@@ -840,6 +852,7 @@ impl Map {
             return refused(&failure);
         }
         let held = self.held();
+        held.request_picture();
         held.painting = None;
         match held.viewer.export_line(branch) {
             None => return picture(),

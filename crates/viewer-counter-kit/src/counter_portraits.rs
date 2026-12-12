@@ -61,10 +61,59 @@ struct TokenSprite {
     frames: u32,
 }
 
+#[derive(Clone, Debug, Default)]
+struct SpriteTable {
+    text: Box<str>,
+    entries: Box<[(u32, u32, u32, u32, u32, u32, u32)]>,
+}
+
+impl SpriteTable {
+    fn from_entries(mut raw: Vec<(String, (String, String, u32))>) -> Self {
+        raw.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let mut text = String::new();
+        let mut entries = Vec::with_capacity(raw.len());
+        for (key, (name, path, frames)) in raw {
+            let key_start = text.len() as u32;
+            text.push_str(&key);
+            let key_end = text.len() as u32;
+            let (name_start, name_end) = if name == key {
+                (key_start, key_end)
+            } else {
+                let s = text.len() as u32;
+                text.push_str(&name);
+                (s, text.len() as u32)
+            };
+            let path_start = text.len() as u32;
+            text.push_str(&path);
+            let path_end = text.len() as u32;
+            entries.push((key_start, key_end, name_start, name_end, path_start, path_end, frames));
+        }
+        Self {
+            text: text.into_boxed_str(),
+            entries: entries.into_boxed_slice(),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<(&str, &str, u32)> {
+        let idx = self
+            .entries
+            .binary_search_by(|&(ks, ke, ..)| self.text[ks as usize..ke as usize].cmp(key))
+            .ok()?;
+        let (_, _, ns, ne, ps, pe, frames) = self.entries[idx];
+        Some((&self.text[ns as usize..ne as usize], &self.text[ps as usize..pe as usize], frames))
+    }
+
+    fn values(&self) -> impl Iterator<Item = (&str, &str, u32)> {
+        self.entries.iter().map(|&(_, _, ns, ne, ps, pe, frames)| {
+            (&self.text[ns as usize..ne as usize], &self.text[ps as usize..pe as usize], frames)
+        })
+    }
+}
+
 pub struct Portraits {
-    tokens: BTreeMap<String, TokenSprite>,
+    tokens: SpriteTable,
     aliases: BTreeMap<String, Vec<String>>,
-    declared: BTreeMap<String, TokenSprite>,
+    declared: SpriteTable,
     images: Arc<LazyImages>,
 }
 
@@ -79,7 +128,7 @@ impl Portraits {
     pub fn sprite(&self, name: &str) -> Resolved {
         self.declared
             .get(name)
-            .and_then(|sprite| self.sheet(sprite))
+            .and_then(|(n, p, f)| self.sheet(n, p, f))
             .unwrap_or(Resolved::Unresolved)
     }
 
@@ -88,27 +137,27 @@ impl Portraits {
             return self
                 .declared
                 .get(key)
-                .and_then(|sprite| self.sheet(sprite))
+                .and_then(|(n, p, f)| self.sheet(n, p, f))
                 .unwrap_or(Resolved::Unresolved);
         }
         for token in self.aliases.get(key).into_iter().flatten() {
-            if let Some(resolved) = self.tokens.get(token).and_then(|sprite| self.sheet(sprite)) {
+            if let Some(resolved) = self.tokens.get(token).and_then(|(n, p, f)| self.sheet(n, p, f)) {
                 return resolved;
             }
         }
         Resolved::Unresolved
     }
 
-    fn sheet(&self, sprite: &TokenSprite) -> Option<Resolved> {
-        match self.images.get(&sprite.path) {
+    fn sheet(&self, name: &str, path: &str, frames: u32) -> Option<Resolved> {
+        match self.images.get(path) {
             Lookup::Pending => Some(Resolved::Pending),
             Lookup::Failed => None,
-            Lookup::Loaded { texture, size } => (sprite.frames != 0 && size[0] >= sprite.frames)
+            Lookup::Loaded { texture, size } => (frames != 0 && size[0] >= frames)
                 .then(|| {
                     Resolved::Sheet(SpriteSheet {
-                        name: sprite.name.clone(),
+                        name: name.to_owned(),
                         texture,
-                        frames: sprite.frames,
+                        frames,
                         size,
                     })
                 }),
@@ -123,11 +172,11 @@ impl Portraits {
         self.tokens
             .values()
             .chain(self.declared.values())
-            .find(|sprite| sprite.path == path)
-            .map(|sprite| SpriteSheet {
-                name: sprite.name.clone(),
+            .find(|&(_, sprite_path, _)| sprite_path == path)
+            .map(|(name, _, frames)| SpriteSheet {
+                name: name.to_owned(),
                 texture,
-                frames: sprite.frames,
+                frames,
                 size,
             })
     }
@@ -322,14 +371,8 @@ pub fn load(
                 Ok((raw_tokens, aliases, raw_declared, warnings))
             },
         )?;
-    let tokens = raw_tokens
-        .into_iter()
-        .map(|(k, (name, path, frames))| (k, TokenSprite { name, path, frames }))
-        .collect();
-    let declared = raw_declared
-        .into_iter()
-        .map(|(k, (name, path, frames))| (k, TokenSprite { name, path, frames }))
-        .collect();
+    let tokens = SpriteTable::from_entries(raw_tokens);
+    let declared = SpriteTable::from_entries(raw_declared);
     let reader = Arc::clone(shared);
     let recorded = reader.without_overlays();
     let images = LazyImages::new(
@@ -414,13 +457,9 @@ mod tests {
             }),
             &lazy,
         );
-        let sprite = |name: &str, path: &str, frames| TokenSprite {
-            name: name.into(),
-            path: path.into(),
-            frames,
-        };
+        let sprite = |name: &str, path: &str, frames| (name.to_owned(), path.to_owned(), frames);
         let portraits = Portraits {
-            tokens: BTreeMap::from([
+            tokens: SpriteTable::from_entries(vec![
                 ("a".into(), sprite("GFX_a", "gfx/leaders/broken.dds", 1)),
                 ("b".into(), sprite("GFX_a", "gfx/leaders/b.dds", 1)),
                 ("wide".into(), sprite("GFX_w", "gfx/leaders/w.dds", 9)),
@@ -429,7 +468,7 @@ mod tests {
                 ("gfx/leaders/a.dds".into(), vec!["a".into(), "b".into()]),
                 ("gfx/leaders/w.dds".into(), vec!["wide".into()]),
             ]),
-            declared: BTreeMap::new(),
+            declared: SpriteTable::default(),
             images,
         };
         assert_eq!(portraits.resolve("gfx/leaders/a.dds"), Resolved::Pending);
@@ -470,15 +509,11 @@ mod tests {
             }),
             &lazy,
         );
-        let sprite = |name: &str, path: &str| TokenSprite {
-            name: name.into(),
-            path: path.into(),
-            frames: 1,
-        };
+        let sprite = |name: &str, path: &str| (name.to_owned(), path.to_owned(), 1);
         let portraits = Portraits {
-            tokens: BTreeMap::from([("a".into(), sprite("GFX_a", "gfx/leaders/a.dds"))]),
+            tokens: SpriteTable::from_entries(vec![("a".into(), sprite("GFX_a", "gfx/leaders/a.dds"))]),
             aliases: BTreeMap::from([("gfx/leaders/a.dds".into(), vec!["a".into()])]),
-            declared: BTreeMap::from([
+            declared: SpriteTable::from_entries(vec![
                 ("GFX_a".into(), sprite("GFX_a", "gfx/leaders/a.dds")),
                 (
                     "GFX_random_17".into(),

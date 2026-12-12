@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use dashboard_base::catalogue::Catalogue;
 use dashboard_base::flags::{Flags, Image, Unavailable};
@@ -48,6 +48,10 @@ pub trait Loader: Send + Sync {
     fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable>;
 
     fn shield(&self, handle: &str) -> Result<Image, Unavailable>;
+
+    fn take_caches(&self) -> Option<Arc<dyn Send + Sync>> {
+        None
+    }
 }
 
 pub fn dispatch(loader: &dyn Loader, handle: &str, size: ArtSize) -> Result<Image, Unavailable> {
@@ -129,13 +133,18 @@ fn contained([width, height]: ArtSize, [room_w, room_h]: ArtSize) -> ArtSize {
 
 type Build = Box<dyn Fn() -> std::io::Result<Arc<Catalogue>> + Send + Sync>;
 
+#[derive(Default)]
+struct InstalledCaches {
+    catalogue: OnceLock<Result<Arc<Catalogue>, String>>,
+    resources: OnceLock<Result<ResourceIcons, String>>,
+    shield: OnceLock<Result<ShieldStyle, String>>,
+}
+
 pub struct Installed {
     pack: Option<Arc<Pack>>,
     flags: Result<Flags, String>,
     build: Build,
-    catalogue: OnceLock<Result<Arc<Catalogue>, String>>,
-    resources: OnceLock<Result<ResourceIcons, String>>,
-    shield: OnceLock<Result<ShieldStyle, String>>,
+    caches: RwLock<Arc<InstalledCaches>>,
 }
 
 fn unavailable(reason: impl Into<String>) -> Unavailable {
@@ -181,8 +190,14 @@ impl Installed {
         dashboard_base::facts::in_scope(self.pack.as_deref(), work)
     }
 
-    fn catalogue(&self) -> Result<&Arc<Catalogue>, Unavailable> {
-        self.catalogue
+    fn caches(&self) -> Arc<InstalledCaches> {
+        Arc::clone(&self.caches.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn catalogue(&self) -> Result<Arc<Catalogue>, Unavailable> {
+        let caches = self.caches();
+        caches
+            .catalogue
             .get_or_init(|| {
                 let result = self.in_scope(|| dashboard_base::stamps::span("art: catalogue", || (self.build)())).map_err(|error| format!("Couldn’t read the art of the installation: {error}"));
                 if let Some(pack) = &self.pack {
@@ -191,6 +206,7 @@ impl Installed {
                 result
             })
             .as_ref()
+            .map(Arc::clone)
             .map_err(|why| unavailable(why.clone()))
     }
 }
@@ -207,7 +223,7 @@ impl Loader for Installed {
             EquipmentIcon::Unresolved(reason) => return Err(unavailable(reason)),
         };
         let catalogue = self.catalogue()?;
-        decode_resolution(self.in_scope(|| resolve_equipment_icon(catalogue, &icon, edge)))
+        decode_resolution(self.in_scope(|| resolve_equipment_icon(&catalogue, &icon, edge)))
     }
 
     fn unit(&self, unit: &str, edge: u32) -> Result<Image, Unavailable> {
@@ -216,24 +232,25 @@ impl Loader for Installed {
 
     fn sprite(&self, name: &str, frame: u32, edge: u32) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
-        decode_resolution(self.in_scope(|| resolve_sprite(catalogue, name, frame, edge)))
+        decode_resolution(self.in_scope(|| resolve_sprite(&catalogue, name, frame, edge)))
     }
 
     fn portrait(&self, kind: u32, identity: &str, edge: u32) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
-        decode_resolution(self.in_scope(|| resolve_portrait_entry(catalogue, kind, identity, edge)))
+        decode_resolution(self.in_scope(|| resolve_portrait_entry(&catalogue, kind, identity, edge)))
     }
 
     fn resource(&self, token: &str, ordinal: u32, edge: u32) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
-        let icons = self.resources.get_or_init(|| self.in_scope(|| ResourceIcons::load(catalogue))).as_ref().map_err(|why| unavailable(why.clone()))?;
-        let resolution = self.in_scope(|| icons.resolve(catalogue, token, ordinal, edge)).map_err(unavailable)?;
+        let caches = self.caches();
+        let icons = caches.resources.get_or_init(|| self.in_scope(|| ResourceIcons::load(&catalogue))).as_ref().map_err(|why| unavailable(why.clone()))?;
+        let resolution = self.in_scope(|| icons.resolve(&catalogue, token, ordinal, edge)).map_err(unavailable)?;
         decode_resolution(resolution)
     }
 
     fn text_icon(&self, name: &str, edge: u32) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
-        decode_resolution(self.in_scope(|| resolve_text_icon(catalogue, name, edge)))
+        decode_resolution(self.in_scope(|| resolve_text_icon(&catalogue, name, edge)))
     }
 
     fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable> {
@@ -250,8 +267,18 @@ impl Loader for Installed {
     fn shield(&self, handle: &str) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
         let flags = self.flags.as_ref().map_err(|why| unavailable(why.clone()))?;
-        let style = self.shield.get_or_init(|| self.in_scope(|| crate::shield_flag::style(catalogue))).as_ref().map_err(|why| unavailable(why.clone()))?;
+        let caches = self.caches();
+        let style = caches.shield.get_or_init(|| self.in_scope(|| crate::shield_flag::style(&catalogue))).as_ref().map_err(|why| unavailable(why.clone()))?;
         self.in_scope(|| crate::shield_flag::compose(style, &catalogue.content.layers, flags, handle))
+    }
+
+    fn take_caches(&self) -> Option<Arc<dyn Send + Sync>> {
+        let mut caches = self.caches.write().unwrap_or_else(PoisonError::into_inner);
+        if caches.catalogue.get().is_none() && caches.resources.get().is_none() && caches.shield.get().is_none() {
+            return None;
+        }
+        let detached = std::mem::take(&mut *caches);
+        Some(detached)
     }
 }
 
@@ -336,7 +363,7 @@ pub fn options(game: &Path, user: &Path, cache: &Path) -> dashboard_base::produc
 }
 
 fn installed(pack: Option<Arc<Pack>>, flags: Result<Flags, String>, build: Build) -> Arc<dyn Loader> {
-    Arc::new(Installed { pack, flags, build, catalogue: OnceLock::new(), resources: OnceLock::new(), shield: OnceLock::new() })
+    Arc::new(Installed { pack, flags, build, caches: RwLock::new(Arc::new(InstalledCaches::default())) })
 }
 
 struct SliceSource(recording::FactSlice);
@@ -402,6 +429,13 @@ impl Art {
 
     pub fn loader(&self) -> Option<Arc<dyn Loader>> {
         self.loader.clone()
+    }
+
+    pub fn take_idle_caches(&self) -> Option<Arc<dyn Send + Sync>> {
+        if self.reading || !self.asked.is_empty() {
+            return None;
+        }
+        self.loader.as_ref()?.take_caches()
     }
 
     pub fn reading(&self) -> bool {

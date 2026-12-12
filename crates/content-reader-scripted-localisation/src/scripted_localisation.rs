@@ -380,6 +380,12 @@ pub fn names(layers: &ResolvedLayers) -> io::Result<Names> {
     Ok(names)
 }
 
+#[derive(Clone)]
+enum LazySource {
+    Bytes(content_reader_layers::content::Bytes),
+    Path(script_files::ScriptPath),
+}
+
 #[derive(Default)]
 pub struct LazyNames {
     pub unknown: Vec<String>,
@@ -388,7 +394,8 @@ pub struct LazyNames {
     unknown_in: Vec<usize>,
     eager: BTreeMap<Vec<u8>, Arc<Entry>>,
     spans: BTreeMap<Vec<u8>, (usize, usize, usize)>,
-    files: Vec<Option<content_reader_layers::content::Bytes>>,
+    sources: Vec<Option<LazySource>>,
+    layers: Option<ResolvedLayers>,
     key_names: Option<Arc<KeyNameProducts>>,
     tables: Option<content_reader_script::ExecutableTables>,
     cache: RwLock<HashMap<Vec<u8>, Arc<Entry>>>,
@@ -419,11 +426,26 @@ impl LazyNames {
             return Some(entry);
         }
         let &(file_idx, start, end) = self.spans.get(name)?;
-        let bytes = self.files.get(file_idx)?.as_ref()?;
+        let source = self.sources.get(file_idx)?.as_ref()?;
+        let (bytes, release_layers) = match source {
+            LazySource::Bytes(bytes) => (bytes.clone(), false),
+            LazySource::Path(path) => {
+                let layers = self.layers.as_ref()?;
+                (path.read(layers).ok()?, true)
+            }
+        };
+        let slice = bytes.get(start..end)?;
         let key_names = self.key_names.as_ref()?;
         let parsed = content_reader_script::scope_tables(self.tables.clone(), || {
-            read_file(&bytes[start..end], key_names)
+            read_file(slice, key_names)
         });
+        drop(bytes);
+        if release_layers
+            && let Some(layers) = self.layers.as_ref()
+            && !layers.is_loading()
+        {
+            layers.release_caches();
+        }
         let entry = parsed
             .entries
             .into_iter()
@@ -451,28 +473,36 @@ pub fn lazy_names(layers: &ResolvedLayers) -> io::Result<LazyNames> {
     let mut loaded: Vec<(usize, content_reader_layers::content::Bytes, String)> =
         raw.into_iter().collect::<io::Result<_>>()?;
     loaded.sort_unstable_by(|a, b| b.1.len().cmp(&a.1.len()));
-    let indexed: Vec<(usize, IndexedFile, content_reader_layers::content::Bytes, String)> =
+    let carried = layers.all_carried();
+    let indexed: Vec<(usize, IndexedFile, Option<content_reader_layers::content::Bytes>, String)> =
         content_reader_layers::parallel::map(&loaded, |(index, bytes, path)| {
-            (*index, index_file(bytes, &key_names), bytes.clone(), path.clone())
+            let file = index_file(bytes, &key_names);
+            let kept = (!carried && matches!(file, IndexedFile::Lazy { .. })).then(|| bytes.clone());
+            (*index, file, kept, path.clone())
         });
-    let mut ordered: Vec<Option<(IndexedFile, content_reader_layers::content::Bytes, String)>> =
+    drop(loaded);
+    let mut ordered: Vec<Option<(IndexedFile, Option<content_reader_layers::content::Bytes>, String)>> =
         Vec::with_capacity(paths.len());
     ordered.resize_with(paths.len(), || None);
-    for (index, file, bytes, path) in indexed {
-        ordered[index] = Some((file, bytes, path));
+    for (index, file, kept, path) in indexed {
+        ordered[index] = Some((file, kept, path));
     }
     let mut names = LazyNames {
         key_names: Some(key_names),
         tables: content_reader_script::current_tables(),
-        files: vec![None; paths.len()],
+        sources: vec![None; paths.len()],
+        layers: carried.then(|| layers.clone()),
         ..LazyNames::default()
     };
-    for (index, item) in ordered.into_iter().enumerate() {
-        let (file, bytes, path) = item.expect("every scripted localisation file is indexed");
+    for (index, (item, script_path)) in ordered.into_iter().zip(paths).enumerate() {
+        let (file, kept, path) = item.expect("every scripted localisation file is indexed");
         match file {
             IndexedFile::Lazy { spans } => {
                 if !spans.is_empty() {
-                    names.files[index] = Some(bytes);
+                    names.sources[index] = Some(match kept {
+                        Some(bytes) => LazySource::Bytes(bytes),
+                        None => LazySource::Path(script_path),
+                    });
                 }
                 for (name, start, end) in spans {
                     names.eager.remove(&name);

@@ -270,9 +270,6 @@ fn decode_sprite_type(name: &str, bytes: &[u8]) -> Result<gfx::SpriteType, Strin
 
 fn try_load_cached_spriteset(layers: &ResolvedLayers) -> Option<gfx::SpriteSet> {
     let key = spriteset_cache_key(layers);
-    if let Some(cached) = layers.peek_retained_product::<gfx::SpriteSet>("gui-spriteset-v1", 1, &key.0) {
-        return Some((*cached).clone());
-    }
     let cache_dir = layers.cache_dir()?;
     let path = content_reader_layers::disk_cache::entry_path(&cache_dir, "gui", "spriteset");
     let payload = content_reader_layers::disk_cache::read_verified(&path, 1, key)?;
@@ -281,17 +278,11 @@ fn try_load_cached_spriteset(layers: &ResolvedLayers) -> Option<gfx::SpriteSet> 
     if end != bytes.len() {
         return None;
     }
-    let _ = layers.retained_product("gui-spriteset-v1", 1, &key.0, |_| {
-        Ok::<_, io::Error>(sprites.clone())
-    });
     Some(sprites)
 }
 
 fn save_cached_spriteset(layers: &ResolvedLayers, sprites: &gfx::SpriteSet) {
     let key = spriteset_cache_key(layers);
-    let _ = layers.retained_product("gui-spriteset-v1", 1, &key.0, |_| {
-        Ok::<_, io::Error>(sprites.clone())
-    });
     let Some(cache_dir) = layers.cache_dir() else {
         return;
     };
