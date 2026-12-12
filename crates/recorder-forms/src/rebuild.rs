@@ -299,6 +299,19 @@ struct ProgressTracker {
 }
 
 impl ProgressTracker {
+    fn new(stale_names: Vec<String>, hours_total: usize, buckets: usize, options: &RebuildOptions) -> Self {
+        Self {
+            forms_total: stale_names.len(),
+            hours_total,
+            work_total: hours_total.saturating_mul(buckets.max(1)),
+            work: Mutex::default(),
+            started: Instant::now(),
+            stale_names,
+            sink: options.progress.clone(),
+            cancel: options.cancel.clone(),
+        }
+    }
+
     fn emit(&self, forms_done: usize, hours_done: usize) {
         if let Some(sink) = &self.sink {
             sink(RebuildProgress {
@@ -785,17 +798,7 @@ fn rebuild_into_writer<S: Sink + Send>(
     };
     let threads = rebuild_threads();
     let buckets = plan_buckets(&stale);
-    let work_total = total_hours.saturating_mul(buckets.len().max(1));
-    let tracker = ProgressTracker {
-        forms_total: stale.groups.len(),
-        hours_total: total_hours,
-        work_total,
-        work: Mutex::default(),
-        started: Instant::now(),
-        stale_names: stale.groups.iter().cloned().collect(),
-        sink: options.progress.clone(),
-        cancel: options.cancel.clone(),
-    };
+    let tracker = ProgressTracker::new(stale.groups.iter().cloned().collect(), total_hours, buckets.len(), options);
     tracker.emit(0, 0);
 
     writer.copy_facts(src)?;
@@ -2604,22 +2607,18 @@ mod tests {
         let gate = Arc::new(std::sync::Barrier::new(2));
         let first_update = Arc::clone(&gate);
         let (send, received) = std::sync::mpsc::channel();
-        let tracker = ProgressTracker {
-            forms_total: 2,
-            hours_total: 2,
-            work_total: 4,
-            work: Mutex::default(),
-            started: Instant::now(),
-            stale_names: Vec::new(),
-            sink: Some(Arc::new(move |update| {
+        let options = RebuildOptions {
+            progress: Some(Arc::new(move |update| {
                 if update.hours_done == 1 {
                     first_update.wait();
                     first_update.wait();
                 }
                 send.send(update.hours_done).unwrap();
             })),
-            cancel: None,
+            ..Default::default()
         };
+        let tracker = ProgressTracker::new(Vec::new(), 2, 2, &options);
+        drop(options);
         std::thread::scope(|scope| {
             scope.spawn(|| tracker.advance_work(2));
             gate.wait();

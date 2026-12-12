@@ -14,10 +14,7 @@ const KEPT_LAW: u8 = 2;
 
 fn write_record(table: &mut StateTable, key: u128, record: &[u8]) -> u32 {
     let ordinal = table.born_for_fill(key);
-    let cell = FileCell::bytes(record);
-    if table.current(ordinal, RECORD) != Some(cell) {
-        table.set(ordinal, RECORD, cell);
-    }
+    table.set(ordinal, RECORD, FileCell::bytes(record));
     ordinal
 }
 
