@@ -190,7 +190,7 @@ pub(crate) struct Inherited {
 
 struct Inherit {
     given: Inherited,
-    read_at: Option<Arc<dyn ReadAt + Send + Sync>>,
+    read_at: Arc<dyn ReadAt + Send + Sync>,
     amended: BTreeMap<(i32, u64), (Origin, Held)>,
 }
 
@@ -217,8 +217,7 @@ fn number(cell: Option<&recording::Cell<'static>>) -> Option<i64> {
 
 impl Inherit {
     fn find(&self, born: i32, id: u64) -> Result<Option<(Origin, Vec<(u8, u64)>)>, String> {
-        let Some(read_at) = &self.read_at else { return Err("the earlier session's recording is not open".to_owned()) };
-        let reader = LineReader::open_with(Arc::clone(read_at), recording::Limits::ASSIGNED, recording::Threads::Inline).map_err(|why| why.to_string())?;
+        let reader = LineReader::open_with(Arc::clone(&self.read_at), recording::Limits::ASSIGNED, recording::Threads::Inline).map_err(|why| why.to_string())?;
         let line = reader.line(u64::from(self.given.parent.0), &Choices::default()).map_err(|why| why.to_string())?;
         let at = At { revision: reader.revision(), line: line.id, hour: self.given.read };
         let generation = Generation::new(0);
@@ -290,14 +289,11 @@ impl LogWriter {
     }
 
     pub(crate) fn inherit(&mut self, read_at: Arc<dyn ReadAt + Send + Sync>, given: Inherited) {
-        self.inherit = Some(Inherit { given, read_at: Some(read_at), amended: BTreeMap::new() });
+        self.inherit = Some(Inherit { given, read_at, amended: BTreeMap::new() });
     }
 
-    pub(crate) fn reopen(&mut self, file: &RecordingFile) -> Result<(), String> {
-        if let Some(inherit) = &mut self.inherit {
-            inherit.read_at = Some(file.read_at());
-        }
-        Ok(())
+    pub(crate) fn inherited_reader(&self) -> Option<Arc<dyn ReadAt + Send + Sync>> {
+        self.inherit.as_ref().map(|parent| Arc::clone(&parent.read_at))
     }
 
     fn file_cells(&self, cells: &[Cell]) -> Vec<Vec<u8>> {
@@ -620,7 +616,7 @@ impl LogWriter {
         w.opt(&self.counts, |w, counts| counts.save(w));
     }
 
-    pub(crate) fn load(&mut self, r: &mut Reader<'_>) -> Result<(), CodecError> {
+    pub(crate) fn load(&mut self, r: &mut Reader<'_>, reader: Option<Arc<dyn ReadAt + Send + Sync>>) -> Result<(), CodecError> {
         self.light = save::light_of(r)?;
         self.held.clear();
         for _ in 0..r.usize()? {
@@ -639,7 +635,10 @@ impl LogWriter {
                 let (occurrence, held) = take_held(r)?;
                 amended.insert(occurrence, (origin, held));
             }
-            Ok(Inherit { given: Inherited { parent, read, form, table }, read_at: None, amended })
+            let read_at = reader.ok_or_else(|| {
+                CodecError::Refused(widget_data::model::Refusal::new("the earlier session's recording is not open"))
+            })?;
+            Ok(Inherit { given: Inherited { parent, read, form, table }, read_at, amended })
         })?;
         self.counts = r.opt(Counts::load)?;
         Ok(())

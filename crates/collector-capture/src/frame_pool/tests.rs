@@ -385,11 +385,12 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
     );
 }
 
-
 #[test]
 fn take_frame_waits_for_returned_pipeline_frame_instead_of_dropping() {
     // SAFETY: Isolated unit test owns this `Shared` fixture and its frame slots exclusively.
-    let shared = unsafe { Shared::new(0, 0, 1) };
+    let mut shared = unsafe { Shared::new(0, 0, 1) };
+    let (waiting, started) = std::sync::mpsc::channel();
+    shared.frames.waiting = Some(waiting);
     let pool = &shared.frames;
     let mut held: Vec<_> = (0..STEADY)
         .map(|_| unsafe { shared.take_frame(&mut 0) }.unwrap())
@@ -399,10 +400,13 @@ fn take_frame_waits_for_returned_pipeline_frame_instead_of_dropping() {
     let returning = held.pop().unwrap();
     pool.stage(returning, FrameStage::Spool, 1);
     assert!(pool.has_pipeline_work());
+    pool.stage(returning, FrameStage::Free, 2);
+    assert!(pool.has_pipeline_work(), "the slot still needs to be published");
 
     let taken = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(15));
+        let shared = &shared;
+        scope.spawn(move || {
+            started.recv_timeout(collector_test_support::TEST_HANG_GUARD).unwrap();
             // SAFETY: Isolated unit test owns this slot.
             unsafe { shared.recycle_frame_prepared(returning) };
         });

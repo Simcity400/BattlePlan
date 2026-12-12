@@ -672,6 +672,71 @@ fn quiet_snapshot_publishes_cow_changes_without_copying_flat_arenas() {
 }
 
 #[test]
+fn a_refused_variable_worker_buffer_leaves_the_serial_walk_available() {
+    let mut bytes = variable_scopes();
+    let watches = Watches::enabled(16);
+    let mut store = VariableStore::new();
+    settled(&bytes, &mut store, &watches);
+    {
+        let _write = watches.notify(STORES[0], site("get_mutable_value"));
+        set_value(&mut bytes, 0, 200);
+    }
+    let memory = SliceMemory { base: 0, bytes: &bytes };
+    let dispatch = |mut shards: Vec<VariableShard>| {
+        let (_, terminal) = engine_allocation::contained(|| {
+            collector_test_support::with_allocations_denied(|| {
+                for shard in &mut shards {
+                    shard.capture(&memory, BASE);
+                }
+            });
+        });
+        assert!(!terminal, "optional worker buffers must not stop acquisition");
+        Some(shards)
+    };
+    let mut reuse = VariableReuse::begin(&mut store, &watches);
+    reuse.prepare_shards(2, &dispatch);
+    assert!(reuse.quiet_hour_snapshot(&memory, BASE, GAME).is_none());
+    let (mut scopes, mut entries, mut names) = (Vec::new(), Vec::new(), Vec::new());
+    let walk = cvariables::walk_scopes_carried(
+        &memory, BASE, GAME,
+        engine_native_memory::walk::Buffer::Growing(&mut scopes),
+        engine_native_memory::walk::Buffer::Growing(&mut entries),
+        engine_native_memory::walk::Buffer::Growing(&mut names),
+        &mut reuse,
+    );
+    assert_eq!(walk.outcome, Outcome::Rows { len: 5 });
+    assert_eq!(entries[scopes[0].entries_start].value_raw, 200);
+}
+
+#[test]
+fn refusing_the_first_deferred_read_requests_a_fresh_roster_walk() {
+    use engine_native_memory::walk::Buffer;
+    let mut bytes = variable_scopes();
+    let watches = Watches::enabled(16);
+    let mut store = VariableStore::new();
+    settled(&bytes, &mut store, &watches);
+    {
+        let _write = watches.notify(STORES[0], site("get_mutable_value"));
+        set_value(&mut bytes, 0, 200);
+    }
+    watches.roster_write();
+    let memory = SliceMemory { base: 0, bytes: &bytes };
+    let (_, mut scopes, mut entries, mut names) = fresh(&bytes);
+    let mut reuse = VariableReuse::begin(&mut store, &watches);
+    reuse.prepare_shards(2, &|_| panic!("no shard should have been admitted"));
+    assert!(reuse.quiet_hour_snapshot(&memory, BASE, GAME).is_none());
+    assert!(reuse.enable_shallow());
+    let walk = collector_test_support::with_allocations_denied(|| {
+        cvariables::walk_scopes_carried(
+            &memory, BASE, GAME, Buffer::Exact(&mut scopes),
+            Buffer::Exact(&mut entries), Buffer::Exact(&mut names), &mut reuse,
+        )
+    });
+    assert_eq!(walk.outcome, Outcome::Rows { len: 5 });
+    assert!(reuse.finish_reads(true).is_none());
+}
+
+#[test]
 fn variable_shards_preserve_scope_order_and_values_across_quiet_and_roster_reads() {
     use engine_native_memory::walk::Buffer;
     let mut bytes = variable_scopes();

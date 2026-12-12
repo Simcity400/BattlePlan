@@ -167,6 +167,8 @@ pub struct FramePool {
     dropped_stalled: AtomicU64,
     dropped_limit: AtomicU64,
     returned_wait: AtomicU32,
+    #[cfg(test)]
+    waiting: Option<std::sync::mpsc::Sender<()>>,
     decode: Fifo,
     ready: Fifo,
 }
@@ -227,6 +229,8 @@ impl FramePool {
             dropped_stalled: AtomicU64::new(0),
             dropped_limit: AtomicU64::new(0),
             returned_wait: AtomicU32::new(0),
+            #[cfg(test)]
+            waiting: None,
             decode: Fifo::new(DECODE),
             ready: Fifo::new(READY),
         }
@@ -453,14 +457,7 @@ impl FramePool {
             }
             let word = slot.stage.load(Ordering::Relaxed);
             let stage = STAGES[(word >> STAGE_SHIFT) as usize % STAGES.len()];
-            if matches!(
-                stage,
-                FrameStage::Queued
-                    | FrameStage::Decoding
-                    | FrameStage::Ready
-                    | FrameStage::Spool
-                    | FrameStage::Recycle
-            ) {
+            if stage != FrameStage::Callback {
                 return true;
             }
         }
@@ -468,6 +465,10 @@ impl FramePool {
     }
 
     pub(crate) fn wait_for_free(&self, max_wait: std::time::Duration) -> bool {
+        #[cfg(test)]
+        if let Some(waiting) = &self.waiting {
+            let _ = waiting.send(());
+        }
         let deadline = std::time::Instant::now() + max_wait;
         loop {
             let observed = self.returned_wait.load(Ordering::Acquire);

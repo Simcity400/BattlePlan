@@ -694,13 +694,15 @@ impl VariableShard {
             if let Some((_, _, _, old_names)) = previous {
                 let _ = allocation::advisory(|| allocation::reserve(&mut names, old_names.len()));
             }
-            let walk = cvariables::walk_head_buffer(
-                memory,
-                base,
-                read.head,
-                Buffer::Growing(&mut entries),
-                Buffer::Growing(&mut names),
-            );
+            let walk = allocation::advisory(|| {
+                cvariables::walk_head_buffer(
+                    memory,
+                    base,
+                    read.head,
+                    Buffer::Growing(&mut entries),
+                    Buffer::Growing(&mut names),
+                )
+            });
             let Outcome::Rows { len } = walk.outcome else { return };
             entries.truncate(len);
             names.truncate(walk.bytes_len);
@@ -1231,11 +1233,11 @@ impl<'a> VariableReuse<'a> {
     }
 
     pub(super) fn finish_reads(&mut self, complete: bool) -> Option<()> {
-        if self.deferred == 0 {
-            return Some(());
-        }
         if !complete || self.store.broken {
             return None;
+        }
+        if self.deferred == 0 {
+            return Some(());
         }
         let dispatch = self.dispatch?;
         let mut missing = self.deferred;

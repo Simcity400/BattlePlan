@@ -1369,7 +1369,15 @@ fn continuing_an_unconfirmed_load_does_not_certify_its_totals() {
 
 #[test]
 fn a_continuation_refuses_an_unreadable_series_baseline() {
-    let plan = Plan::new(vec![RunPlan::new(recorded_hours(1)), RunPlan::new(recorded_hours(1))]);
+    assert_baseline_refused(Plan::new(vec![RunPlan::new(recorded_hours(1)), RunPlan::new(recorded_hours(1))]));
+}
+
+#[test]
+fn an_inline_hour_refuses_an_unreadable_series_baseline() {
+    assert_baseline_refused(Plan::new(vec![RunPlan::new(recorded_hours(2))]));
+}
+
+fn assert_baseline_refused(plan: Plan) {
     let facts = Facts { groups: Arc::new(plan.groups()), ..Facts::default() };
     let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
     let forms = RecordedForms::keeping(facts.clone(), crate::carried);
@@ -1379,7 +1387,11 @@ fn a_continuation_refuses_an_unreadable_series_baseline() {
             let dataset = writing.forms.datasets.iter_mut().find(|ds| {
                 ds.withheld.is_none() && matches!(ds.writer, Writer::Series(_) | Writer::Chain { series: Some(_), .. })
             }).expect("a carried series");
-            dataset.writer = Writer::Frozen { raw_len: 32, blob: crate::drive::FrozenBlob::Memory(Box::default()) };
+            dataset.writer = Writer::Frozen {
+                raw_len: 32,
+                blob: crate::drive::FrozenBlob::Memory(Box::default()),
+                inherited_reader: None,
+            };
         }
         writing.seen(store, run, hour, recorded);
     });
@@ -1742,9 +1754,10 @@ impl Lab {
                 self.writer.commit()?;
                 let committed = RecordingFile::open(Arc::new(self.writer.sink().clone())).map_err(|why| io::Error::other(why.to_string()))?;
                 let Writer::Log(mut taken) = RecordedForms::writer(dataset) else { panic!("the service record is a log") };
-                taken.load(&mut widget_data::model::Reader::new(&saved.bytes)).map_err(|why| io::Error::other(format!("{why:?}")))?;
-                taken.reopen(&committed).map_err(io::Error::other)?;
+                taken.load(&mut widget_data::model::Reader::new(&saved.bytes), Some(committed.read_at())).map_err(crate::save::codec)?;
                 dataset.writer = Writer::Log(taken);
+                dataset.freeze_writer(None);
+                dataset.thaw_writer(None).map_err(io::Error::other)?;
             }
             let Writer::Log(log) = &mut dataset.writer else { panic!("the service record is a log") };
             log.hour(&mut tables(&mut self.writer, id), now, &dataset::log::encoded(entries), None)?;
@@ -1757,6 +1770,27 @@ impl Lab {
 fn log_of(reader: &recording::Reader, run: u32, hour: Hour) -> LogState {
     let line = reader.line(u64::from(run), &recording::Choices::default()).expect("the session's line");
     log_on_line(reader, &reader_at(reader, &line, hour), &line, SERVICE_RECORD)
+}
+
+#[test]
+fn a_large_resumed_log_can_make_its_first_amendment_to_a_parent_occurrence() {
+    use dataset::log::{Amendment, Birth, Entry};
+    let mut lab = Lab::new();
+    let born = |id| Entry::Born(Birth { id, index: Vec::new(), cells: lab.cells(1), children: Vec::new() });
+    let parent = vec![Entry::Seed, Entry::Sight, born(7)];
+    let mut child = vec![Entry::Seed, Entry::Sight];
+    child.extend((8..8_200).map(born));
+    lab.run(0, 100, None, &[parent]).unwrap();
+    let join = Join { parent: RunId(0), hour: 101, evidence: Evidence::Only, carried: true };
+    let amendment = Entry::Amend(Amendment {
+        born: 100, id: 7, index: Vec::new(), cells: lab.cells(2), children: Vec::new(),
+    });
+    lab.run(1, 101, Some(join), &[child, vec![amendment]]).unwrap();
+    let reader = recording::Reader::open_with(
+        Arc::new(lab.writer.into_sink()), recording::Limits::ASSIGNED, recording::Threads::Inline,
+    ).unwrap();
+    let log = log_of(&reader, 1, 102);
+    assert!(log.occurrences.iter().any(|event| event.id == 7 && event.amended == Some(102)));
 }
 
 #[test]
@@ -2801,7 +2835,7 @@ fn frozen_writer_spill_round_trips_save_and_thaw() {
     assert!(matches!(ds.writer, crate::Writer::Frozen { .. }), "writer froze to spill");
 
     let frozen_raw = match &ds.writer {
-        crate::Writer::Frozen { raw_len, blob } => blob.decompress(*raw_len).expect("decompress frozen"),
+        crate::Writer::Frozen { raw_len, blob, .. } => blob.decompress(*raw_len).expect("decompress frozen"),
         _ => unreachable!(),
     };
     assert_eq!(frozen_raw, before.bytes, "frozen writer bytes match serialized writer");

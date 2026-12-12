@@ -76,8 +76,6 @@ pub struct Store {
 
 pub trait VariableCarry {
     fn plan(&mut self, store: &Store) -> (usize, Option<(usize, usize)>);
-    /// A snapshot owner can read the validated header's entries on a worker before
-    /// publication. The flat walk then supplies only the scope and seed for this row.
     fn defer(&mut self, _token: usize, _scope: Scope, _seed: Option<u32>, _head: Head) -> bool {
         false
     }
