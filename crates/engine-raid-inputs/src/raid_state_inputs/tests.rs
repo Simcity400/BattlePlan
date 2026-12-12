@@ -552,6 +552,26 @@ fn reads_every_stored_operand_and_the_state_container() {
 }
 
 #[test]
+fn recorder_oracle_resource_origins_follow_replaced_provinces_at_the_same_address() {
+    let mut memory = fixture();
+    let mut buffers = Buffers::new(&fixture_capacity()).unwrap();
+    let read = |memory: &Mem, buffers: &mut Buffers| {
+        let capture = walk(memory, 0, GS, buffers, Selection::ALL);
+        assert_eq!(capture.outcomes[0], Outcome::Rows { len: 2 });
+        buffers.inputs[0].supply_route
+    };
+    assert_eq!(read(&memory, &mut buffers), 1);
+    let replacement = 0x4700_2000;
+    memory.u64(0x4630_0008, replacement as u64);
+    memory.u64(replacement, memory.rva(cprovince::VTABLE_RVA));
+    memory.u32(replacement + cprovince::ID, 11);
+    memory.u64(replacement + cprovince::STATE, STATE_A as u64);
+    let fresh = read(&memory, &mut Buffers::new(&fixture_capacity()).unwrap());
+    assert_eq!(fresh, 0);
+    assert_eq!(read(&memory, &mut buffers), fresh);
+}
+
+#[test]
 fn no_route_value_and_no_origin_leave_the_factors_unread() {
     let mut m = fixture();
     m.u64(

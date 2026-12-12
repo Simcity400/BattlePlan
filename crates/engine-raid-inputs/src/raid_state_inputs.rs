@@ -410,23 +410,6 @@ impl Default for Nation {
     }
 }
 
-#[derive(Default)]
-struct StateProvincesCache {
-    base: usize,
-    game_state: usize,
-    entries: std::collections::HashMap<u32, (usize, u32, Vec<i32>)>,
-}
-
-impl StateProvincesCache {
-    fn reset_if_changed(&mut self, base: usize, game_state: usize) {
-        if self.base != base || self.game_state != game_state || self.entries.len() > 8192 {
-            self.entries.clear();
-            self.base = base;
-            self.game_state = game_state;
-        }
-    }
-}
-
 pub struct Buffers {
     pub recruitment_enabled: bool,
     pub inputs: Vec<InputRow>,
@@ -453,7 +436,6 @@ pub struct Buffers {
     name_bytes: Vec<u8>,
     batch: Vec<u8>,
     memo: DefinitionMemo,
-    province_cache: StateProvincesCache,
 }
 
 impl Buffers {
@@ -515,7 +497,6 @@ impl Buffers {
             name_bytes: crate::allocation::filled(capacity.name_bytes, 0)?,
             batch: crate::allocation::filled(capacity.batch_bytes, 0)?,
             memo: DefinitionMemo::try_with_capacity(keys)?,
-            province_cache: StateProvincesCache::default(),
         })
     }
 
@@ -546,7 +527,6 @@ impl Buffers {
             name_bytes: Vec::new(),
             batch: Vec::new(),
             memo: DefinitionMemo::default(),
-            province_cache: StateProvincesCache::default(),
         }
     }
 
@@ -1126,9 +1106,7 @@ fn walk_inner(
         name_bytes,
         batch,
         memo,
-        province_cache,
     } = buffers;
-    province_cache.reset_if_changed(base, game_state);
 
     let resources = if select.states.is_some() || select.any_country {
         match resource_database(memory, base, descriptors, resource_keys, bytes)? {
@@ -1691,7 +1669,6 @@ fn walk_inner(
                             bytes,
                             words,
                             addresses,
-                            province_cache,
                             required,
                             totals,
                         )?;
@@ -1710,7 +1687,6 @@ fn walk_inner(
                 bytes,
                 words,
                 addresses,
-                province_cache,
                 required,
                 totals,
             )?;
@@ -2116,7 +2092,6 @@ fn origin_states(
     bytes: &mut Vec<u8>,
     words: &mut Vec<u64>,
     addresses: &mut Vec<usize>,
-    province_cache: &mut StateProvincesCache,
     required: &mut Capacity,
     totals: &mut Totals,
 ) -> Result<(), &'static str> {
@@ -2134,7 +2109,6 @@ fn origin_states(
         bytes,
         words,
         addresses,
-        province_cache,
         &mut required.provinces,
         &mut totals.unread_states,
     )?;
@@ -2247,58 +2221,19 @@ fn route_supply(
     bytes: &mut Vec<u8>,
     words: &mut Vec<u64>,
     addresses: &mut Vec<usize>,
-    province_cache: &mut StateProvincesCache,
     provinces_required: &mut usize,
     unread: &mut u32,
 ) -> Result<(), &'static str> {
     let mut spans = [(0, 0); BATCH];
     let mut kept = [0_usize; BATCH];
     let mut counts = [0_usize; BATCH];
-    let mut cached_rows = [0_usize; BATCH];
-    let mut cached_len = 0;
-    let mut cached_total = 0;
     let mut len = 0;
     let mut total = 0;
     for (row, &index) in members.iter().enumerate() {
-        let state = &states[index as usize];
-        let provinces = Array::from_header(state.header(STATE_PROVINCES), 8)
+        let provinces = Array::from_header(states[index as usize].header(STATE_PROVINCES), 8)
             .ok_or("state provinces invalid")?;
         let count = provinces.count as usize;
         need(provinces_required, count);
-        #[cfg(not(test))]
-        if let Some((data, cached_count, _)) = province_cache.entries.get(&state.id)
-            && *data == provinces.data
-            && *cached_count == provinces.count
-        {
-            grow(words, cached_total + count)?;
-            grow(addresses, cached_total + count)?;
-            grow(bytes, (cached_total + count) * 16)?;
-            if cached_total + count > words.len() || (cached_total + count) * 16 > bytes.len() {
-                if count > words.len() || count * 16 > bytes.len() {
-                    states[index as usize].skipped = true;
-                    *unread += 1;
-                    continue;
-                }
-                origin_states_supply_cached(
-                    memory,
-                    &cached_rows[..cached_len],
-                    members,
-                    states,
-                    nations,
-                    routes,
-                    bytes,
-                    words,
-                    addresses,
-                    province_cache,
-                )?;
-                cached_len = 0;
-                cached_total = 0;
-            }
-            cached_rows[cached_len] = row;
-            cached_len += 1;
-            cached_total += count;
-            continue;
-        }
         grow(words, total + count)?;
         grow(addresses, total + count)?;
         grow(bytes, (total + count) * 16)?;
@@ -2322,7 +2257,6 @@ fn route_supply(
                 bytes,
                 words,
                 addresses,
-                province_cache,
             )?;
             len = 0;
             total = 0;
@@ -2347,102 +2281,7 @@ fn route_supply(
         bytes,
         words,
         addresses,
-        province_cache,
-    )?;
-    origin_states_supply_cached(
-        memory,
-        &cached_rows[..cached_len],
-        members,
-        states,
-        nations,
-        routes,
-        bytes,
-        words,
-        addresses,
-        province_cache,
     )
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "cached origin state supply evaluation shares the caller-owned route and scratch arenas"
-)]
-fn origin_states_supply_cached(
-    memory: &impl Memory,
-    cached_rows: &[usize],
-    members: &[u32],
-    states: &mut [Scratch],
-    nations: &[Nation],
-    routes: &[u8],
-    bytes: &mut [u8],
-    words: &mut [u64],
-    addresses: &mut [usize],
-    province_cache: &StateProvincesCache,
-) -> Result<(), &'static str> {
-    if cached_rows.is_empty() {
-        return Ok(());
-    }
-    let mut found = 0;
-    let mut firsts = [0_usize; BATCH];
-    for (position, &row) in cached_rows.iter().enumerate() {
-        let state = &states[members[row] as usize];
-        let nation = &nations[state.slot as usize];
-        let pairs = nation.routes.count as usize;
-        let routes = &routes[nation.route_start * 8..(nation.route_start + pairs) * 8];
-        firsts[position] = found;
-        let Some((_, _, ids)) = province_cache.entries.get(&state.id) else {
-            continue;
-        };
-        for &id in ids {
-            let (mut low, mut high) = (0, pairs);
-            while low < high {
-                let middle = low + (high - low) / 2;
-                if (u32_at(routes, middle * 8) as i32) < id {
-                    low = middle + 1;
-                } else {
-                    high = middle;
-                }
-            }
-            if low == pairs || u32_at(routes, low * 8) as i32 != id {
-                continue;
-            }
-            let node = u32_at(routes, low * 8 + 4);
-            if node as i32 == -1 {
-                continue;
-            }
-            addresses[found] = nation
-                .nodes
-                .element(node, engine_native_parts::supply_node_layout::STRIDE)
-                .ok_or("supply route node outside the companion's nodes")?;
-            words[found] = u64::from(id as u32) << 32 | u64::from(node);
-            found += 1;
-        }
-    }
-    records(
-        memory,
-        &addresses[..found],
-        &NODE_LAYOUT,
-        bytes,
-        "supply route node unreadable",
-    )?;
-    for position in 0..cached_rows.len() {
-        let end = if position + 1 < cached_rows.len() {
-            firsts[position + 1]
-        } else {
-            found
-        };
-        let mut positive = false;
-        for (node, &expected) in words.iter().enumerate().take(end).skip(firsts[position]) {
-            let identity =
-                u64::from(u32_at(bytes, node * 16 + 4)) << 32 | u64::from(u32_at(bytes, node * 16));
-            if identity != expected {
-                return Err("supply route node identity mismatch");
-            }
-            positive |= u64_at(bytes, node * 16 + 8) as i64 > 0;
-        }
-        states[members[cached_rows[position]] as usize].supply = positive;
-    }
-    Ok(())
 }
 
 #[expect(
@@ -2463,7 +2302,6 @@ fn origin_states_supply(
     bytes: &mut [u8],
     words: &mut [u64],
     addresses: &mut [usize],
-    province_cache: &mut StateProvincesCache,
 ) -> Result<(), &'static str> {
     if spans.is_empty() {
         return Ok(());
@@ -2489,16 +2327,12 @@ fn origin_states_supply(
         let routes = &routes[nation.route_start * 8..(nation.route_start + pairs) * 8];
         firsts[position] = found;
         owners[position] = row;
-        #[cfg(not(test))]
-        let mut cached_ids = Vec::with_capacity(count);
         for _ in 0..count {
             if u64_at(bytes, province * 16) != vtable {
                 return Err("state province vtable mismatch");
             }
             let id = u32_at(bytes, province * 16 + 8) as i32;
             province += 1;
-            #[cfg(not(test))]
-            cached_ids.push(id);
             let (mut low, mut high) = (0, pairs);
             while low < high {
                 let middle = low + (high - low) / 2;
@@ -2521,13 +2355,6 @@ fn origin_states_supply(
                 .ok_or("supply route node outside the companion's nodes")?;
             words[found] = u64::from(id as u32) << 32 | u64::from(node);
             found += 1;
-        }
-        #[cfg(not(test))]
-        if province_cache.entries.len() < 8192 {
-            province_cache.entries.insert(
-                state.id,
-                (spans[position].0, count as u32, cached_ids),
-            );
         }
     }
     records(
