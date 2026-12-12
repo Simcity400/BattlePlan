@@ -102,25 +102,28 @@ impl Frames for Live<'_> {
     }
 }
 
-pub fn answer(agents: &mut Agents, live: Live<'_>, value: &Value) -> Value {
-    let name = value["command"].as_str().unwrap_or("window").to_owned();
+pub fn answer(agents: &mut Agents, live: Live<'_>, call: &app_agent::channel::Call) -> Value {
+    let value = &call.request;
+    let name = value["command"].as_str().unwrap_or("window");
     let mut request = match Request::from_wire(value) {
         Ok(request) => request,
-        Err(failure) => return Reply::failed(failure).envelope(&name),
+        Err(failure) => return Reply::failed(failure).into_envelope(name),
     };
-    let reply = if request.command.runs == Runs::App {
-        run(agents, live, &request, value)
+    if request.command.runs == Runs::SessionOptional {
+        request.args.insert("session".into(), sessions::WINDOW.into());
+    }
+    let mut reply = if request.command.runs == Runs::App && let Err(failure) = admit(agents, &request, value) {
+        Reply::failed(failure)
     } else {
-        if request.command.runs == Runs::SessionOptional {
-            request.args.remove("session");
-        }
-        let cancel = std::sync::atomic::AtomicBool::new(false);
-        let mut ctx = super::Ctx { progress: &|_| {}, cancel: &cancel, local: None, started: None };
-        super::execute(&request, &mut ctx)
+        let mut operator = Operator::with(live, std::mem::take(&mut agents.memory));
+        let progress = |value| call.progress(value);
+        let mut ctx = super::Ctx { progress: &progress, cancel: &call.cancel, local: Some(&mut operator), started: None };
+        let reply = super::execute(&request, &mut ctx);
+        agents.memory = operator.into_memory();
+        reply
     };
-    let mut reply = reply;
     reply.session = Some(sessions::WINDOW.to_owned());
-    reply.envelope(&name)
+    reply.into_envelope(name)
 }
 
 pub fn admit(agents: &mut Agents, request: &Request, value: &Value) -> Result<(), Failure> {
@@ -140,16 +143,6 @@ pub fn admit(agents: &mut Agents, request: &Request, value: &Value) -> Result<()
     }
     agents.lease = Some((agent, Instant::now()));
     Ok(())
-}
-
-fn run(agents: &mut Agents, live: Live<'_>, request: &Request, value: &Value) -> Reply {
-    if let Err(failure) = admit(agents, request, value) {
-        return Reply::failed(failure);
-    }
-    let mut operator = Operator::with(live, std::mem::take(&mut agents.memory));
-    let reply = super::ops::App::run(&mut operator, request, &|_| {});
-    agents.memory = operator.into_memory();
-    reply
 }
 
 #[cfg(test)]

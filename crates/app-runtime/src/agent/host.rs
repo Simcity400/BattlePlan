@@ -1,11 +1,11 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use app_agent::channel::{self, Listener};
+use app_agent::channel::{self, Call, Listener};
 use app_agent::sessions::{self, Record};
 use app_agent::{Failure, Reply, Request, SCHEMA_VERSION};
 use app_state::app::AppEvent;
@@ -172,18 +172,21 @@ impl Frames for Headless {
     }
 }
 
-enum Back {
-    Progress(Value),
-    Done(Value),
+#[derive(Default)]
+struct Serving {
+    stopping: bool,
+    active: Option<Arc<AtomicBool>>,
 }
 
-struct Asked {
-    request: Value,
-    at: Instant,
-    back: Sender<Back>,
+impl Serving {
+    fn cancel(&self) {
+        if let Some(active) = &self.active {
+            active.store(true, Ordering::Release);
+        }
+    }
 }
 
-fn serve(mut listener: Listener, asks: Sender<Asked>, stop: Arc<AtomicBool>, keep: Arc<AtomicBool>, cancel: Arc<AtomicBool>) {
+fn serve(mut listener: Listener, asks: Sender<Option<Call>>, serving: Arc<Mutex<Serving>>, keep: Arc<AtomicBool>) {
     loop {
         let stream = match listener.accept() {
             Ok(stream) => stream,
@@ -192,7 +195,7 @@ fn serve(mut listener: Listener, asks: Sender<Asked>, stop: Arc<AtomicBool>, kee
                 return;
             }
         };
-        let (asks, stop, keep, cancel) = (asks.clone(), Arc::clone(&stop), Arc::clone(&keep), Arc::clone(&cancel));
+        let (asks, serving, keep) = (asks.clone(), Arc::clone(&serving), Arc::clone(&keep));
         let _ = std::thread::Builder::new().name("battleplan session reply".into()).spawn(move || {
             let mut stream = stream;
             while let Ok(Some(frame)) = channel::read_frame(&mut stream) {
@@ -202,33 +205,23 @@ fn serve(mut listener: Listener, asks: Sender<Asked>, stop: Arc<AtomicBool>, kee
                         if frame["keep"].as_bool() == Some(true) {
                             keep.store(true, Ordering::Release);
                         }
-                        stop.store(true, Ordering::Release);
-                        cancel.store(true, Ordering::Release);
-                        let _ = asks.send(Asked { request: json!({ "control": "stop" }), at: Instant::now(), back: mpsc::channel().0 });
+                        {
+                            let mut serving = serving.lock().unwrap_or_else(PoisonError::into_inner);
+                            serving.stopping = true;
+                            serving.cancel();
+                        }
+                        let _ = asks.send(None);
                         let _ = channel::write_frame(&mut stream, &json!({ "stopping": true }));
                         return;
                     }
                     Some("cancel") => {
-                        cancel.store(true, Ordering::Release);
+                        serving.lock().unwrap_or_else(PoisonError::into_inner).cancel();
                         let _ = channel::write_frame(&mut stream, &json!({ "cancelled": true }));
                     }
                     _ => {
-                        let (back, answers) = mpsc::channel();
-                        if asks.send(Asked { request: frame, at: Instant::now(), back }).is_err() {
-                            let _ = channel::write_frame(&mut stream, &Reply::failed(Failure::unavailable("session.unknown", "The session is closing.")).envelope("session"));
+                        let closing = || Reply::failed(Failure::unavailable("session.unknown", "The session is closing.")).into_envelope("session");
+                        if channel::relay(&mut stream, frame, |call| drop(asks.send(Some(call))), closing).is_err() {
                             return;
-                        }
-                        for answer in answers {
-                            let written = match answer {
-                                Back::Progress(value) => channel::write_frame(&mut stream, &json!({ "progress": value })),
-                                Back::Done(value) => {
-                                    let _ = channel::write_frame(&mut stream, &value);
-                                    break;
-                                }
-                            };
-                            if written.is_err() {
-                                break;
-                            }
                         }
                     }
                 }
@@ -280,12 +273,11 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), String> {
 fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) -> Result<(), String> {
     let pipe = sessions::pipe_name(&options.agent, &options.id).map_err(|failure| failure.message)?;
     let listener = Listener::bind(&pipe).map_err(|error| format!("{pipe}: {error}"))?;
-    let (asks, asked): (Sender<Asked>, Receiver<Asked>) = mpsc::channel();
-    let stop = Arc::new(AtomicBool::new(false));
-    let cancel = Arc::new(AtomicBool::new(false));
+    let (asks, asked) = mpsc::channel();
+    let serving = Arc::new(Mutex::new(Serving::default()));
     {
-        let (asks, stop, keep, cancel) = (asks, Arc::clone(&stop), Arc::clone(keep), Arc::clone(&cancel));
-        std::thread::Builder::new().name("battleplan session pipe".into()).spawn(move || serve(listener, asks, stop, keep, cancel)).map_err(|error| error.to_string())?;
+        let (serving, keep) = (Arc::clone(&serving), Arc::clone(keep));
+        std::thread::Builder::new().name("battleplan session pipe".into()).spawn(move || serve(listener, asks, serving, keep)).map_err(|error| error.to_string())?;
     }
     let folder = sessions::folder(&options.agent, &options.id);
     let record = Record {
@@ -310,7 +302,8 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
     loop {
         let wait = idle.map_or(Duration::from_secs(3600), |idle| idle.saturating_sub(last.elapsed()));
         let asked = match asked.recv_timeout(wait) {
-            Ok(asked) => asked,
+            Ok(Some(asked)) => asked,
+            Ok(None) => break,
             Err(RecvTimeoutError::Timeout) if idle.is_some_and(|idle| last.elapsed() >= idle) => break,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => {
@@ -318,10 +311,13 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
                 break;
             }
         };
-        if stop.load(Ordering::Acquire) || asked.request["control"] == "stop" {
-            break;
+        {
+            let mut serving = serving.lock().unwrap_or_else(PoisonError::into_inner);
+            if serving.stopping {
+                break;
+            }
+            serving.active = Some(Arc::clone(&asked.cancel));
         }
-        cancel.store(false, Ordering::Release);
         let waited = asked.at.elapsed();
         let limit = Duration::from_secs(asked.request["wait"].as_u64().unwrap_or(30));
         let command = asked.request["command"].as_str().unwrap_or("session").to_owned();
@@ -330,17 +326,17 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
         } else {
             match Request::from_wire(&asked.request) {
                 Ok(request) => {
-                    let back = asked.back.clone();
-                    let progress = move |value: Value| drop(back.send(Back::Progress(value)));
-                    let mut ctx = super::Ctx { progress: &progress, cancel: &cancel, local: Some(&mut operator), started: None };
+                    let progress = |value| asked.progress(value);
+                    let mut ctx = super::Ctx { progress: &progress, cancel: &asked.cancel, local: Some(&mut operator), started: None };
                     super::execute(&request, &mut ctx)
                 }
                 Err(failure) => Reply::failed(failure),
             }
         };
+        serving.lock().unwrap_or_else(PoisonError::into_inner).active = None;
         let mut reply = reply;
         reply.session = Some(options.id.clone());
-        let _ = asked.back.send(Back::Done(reply.envelope(&command)));
+        asked.finish(reply.into_envelope(&command));
         last = Instant::now();
         if operator.frames.shell.exiting() {
             break;

@@ -436,13 +436,16 @@ macro_rules! errors {
     }};
 }
 
-const PATH_ERRORS: [(&str, Class, &str); 6] = [
+const CANCELLED: (&str, Class, &str) = ("request.cancelled", Class::Failed, "the caller cancelled the request");
+
+const PATH_ERRORS: [(&str, Class, &str); 7] = [
     ("confirm.required", Class::Refused, "writing --out needs --confirm; ask the user first"),
     ("path.exists", Class::Refused, "--out exists; add --overwrite to replace it"),
     ("path.protected", Class::Refused, "--out is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"),
     ("path.extension", Class::Refused, "--out has the wrong extension for this command"),
     ("path.isRecording", Class::Refused, "--out is a recording; BattlePlan never writes into one"),
     ("write.failed", Class::Failed, "the file could not be written"),
+    CANCELLED,
 ];
 
 const UI_ERRORS: [(&str, Class, &str); 4] = [
@@ -649,7 +652,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 ]),
                 obj(&[("format", s()), ("csv", s())]),
             ]}),
-            errors: errors!(DATA_ERRORS, RECORDING_ERRORS, SESSION_ERRORS),
+            errors: errors!(DATA_ERRORS, [CANCELLED, ("session.replyTooLarge", Class::Failed, "the session reply exceeds 256 MiB; use smaller pages or data export")], RECORDING_ERRORS, SESSION_ERRORS),
             notes: "Tables and series: readings[].rows are [key, name, ...cells] in the order of columns. Logs: occurrences born in the hours asked, as known at the last. Histories: runs open at any hour asked.\nA recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i}, where i indexes reasons. A missing value is never 0 or blank.\nFor the whole result in a file, use `data export`.",
             example: "data read spain.battleplan land.army --hour 1939.9.1 --columns manpower --sort manpower --desc --limit 10",
         },

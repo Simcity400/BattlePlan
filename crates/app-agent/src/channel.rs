@@ -1,15 +1,69 @@
 use std::io::{self, Read, Write};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub const LONGEST_FRAME: usize = 256 << 20;
 
+pub struct Frame {
+    bytes: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl Frame {
+    pub fn new(limit: usize) -> Self {
+        Self { bytes: Vec::new(), limit, exceeded: false }
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn exceeded(&self) -> bool {
+        self.exceeded
+    }
+}
+
+impl Write for Frame {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.exceeded || bytes.len() > self.limit - self.bytes.len() {
+            self.exceeded = true;
+            return Err(io::Error::new(io::ErrorKind::FileTooLarge, "a message larger than any frame"));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub fn reply_too_large() -> crate::Failure {
+    crate::Failure::failed("session.replyTooLarge", "The reply exceeds the session's 256 MiB message limit.").hint("Read smaller pages with --limit and --after, or use data export to write the full result to a file.")
+}
+
 pub fn write_frame(stream: &mut impl Write, value: &Value) -> io::Result<()> {
-    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
-    let length = u32::try_from(bytes.len()).ok().filter(|length| (*length as usize) <= LONGEST_FRAME).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a reply larger than any frame"))?;
-    stream.write_all(&length.to_le_bytes())?;
-    stream.write_all(&bytes)?;
+    write_bounded(stream, value, LONGEST_FRAME, false)
+}
+
+fn write_bounded(stream: &mut impl Write, value: &Value, limit: usize, reply: bool) -> io::Result<()> {
+    let mut frame = Frame::new(limit);
+    if let Err(error) = serde_json::to_writer(&mut frame, value) {
+        if !reply || !frame.exceeded() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, error));
+        }
+        let mut failed = crate::Reply::failed(reply_too_large());
+        failed.session = value["session"].as_str().map(str::to_owned);
+        frame = Frame::new(limit);
+        serde_json::to_writer(&mut frame, &failed.into_envelope(value["command"].as_str().unwrap_or("session"))).map_err(io::Error::other)?;
+    }
+    stream.write_all(&(frame.bytes.len() as u32).to_le_bytes())?;
+    stream.write_all(&frame.bytes)?;
     stream.flush()
 }
 
@@ -261,13 +315,119 @@ mod socket {
 }
 
 pub fn ask(name: &str, request: &Value, within: Duration) -> io::Result<Value> {
+    exchange(name, request, within, &|_| {}, None)
+}
+
+pub fn ask_cancellable(name: &str, request: &Value, within: Duration, progress: &(dyn Fn(Value) + Sync), cancel: &AtomicBool) -> io::Result<Value> {
+    if cancel.load(Ordering::Acquire) {
+        return Ok(cancelled(request));
+    }
+    let mut wire = request.clone();
+    wire["cancellable"] = json!(true);
+    exchange(name, &wire, within, progress, Some(cancel))
+}
+
+fn cancelled(request: &Value) -> Value {
+    crate::Reply::failed(crate::Failure::failed("request.cancelled", "The request was cancelled.")).into_envelope(request["command"].as_str().unwrap_or("session"))
+}
+
+fn exchange(name: &str, request: &Value, within: Duration, progress: &dyn Fn(Value), cancel: Option<&AtomicBool>) -> io::Result<Value> {
     let mut stream = connect(name, within)?;
     write_frame(&mut stream, request)?;
     loop {
-        match read_frame(&mut stream)? {
-            Some(reply) if reply.get("progress").is_some() => continue,
-            Some(reply) => return Ok(reply),
-            None => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the other end closed before it answered")),
+        let mut reply = read_frame(&mut stream)?.ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "the other end closed before it answered"))?;
+        let check = cancel.filter(|_| reply["cancelCheck"] == true);
+        if let Some(value) = reply.get_mut("progress") {
+            progress(value.take());
+        } else if check.is_none() {
+            return Ok(reply);
+        }
+        if let Some(cancel) = check {
+            write_frame(&mut stream, &json!({ "cancelled": cancel.load(Ordering::Acquire) }))?;
+        }
+    }
+}
+
+enum Update {
+    Progress(Value, Option<Sender<()>>),
+    Done(Value),
+}
+
+pub struct Call {
+    pub request: Value,
+    pub at: Instant,
+    pub cancel: Arc<AtomicBool>,
+    cancellable: bool,
+    back: Sender<Update>,
+}
+
+impl Call {
+    pub fn progress(&self, value: Value) {
+        if self.cancel.load(Ordering::Acquire) {
+            return;
+        }
+        if !self.cancellable {
+            let _ = self.back.send(Update::Progress(value, None));
+            return;
+        }
+        let (sent, checked) = mpsc::channel();
+        if self.back.send(Update::Progress(value, Some(sent))).is_err() || checked.recv_timeout(Duration::from_secs(2)).is_err() {
+            self.cancel.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn finish(self, reply: Value) {
+        let _ = self.back.send(Update::Done(reply));
+    }
+}
+
+fn check_cancel(stream: &mut Stream, progress: Option<Value>, cancel: &AtomicBool) -> io::Result<()> {
+    let mut frame = json!({ "cancelCheck": true });
+    if let Some(value) = progress {
+        frame["progress"] = value;
+    }
+    write_frame(stream, &frame)?;
+    let response = read_frame(stream)?;
+    match response.as_ref().and_then(|value| value["cancelled"].as_bool()) {
+        Some(true) => cancel.store(true, Ordering::Release),
+        Some(false) => {}
+        None => return Err(io::Error::new(io::ErrorKind::InvalidData, "the client didn't answer the cancellation check")),
+    }
+    Ok(())
+}
+
+pub fn relay(stream: &mut Stream, request: Value, enqueue: impl FnOnce(Call), unavailable: impl FnOnce() -> Value) -> io::Result<()> {
+    let cancellable = request["cancellable"] == true;
+    let cancel = Arc::new(AtomicBool::new(false));
+    if cancellable {
+        check_cancel(stream, None, &cancel)?;
+        if cancel.load(Ordering::Acquire) {
+            return write_frame(stream, &cancelled(&request));
+        }
+    }
+    let (back, answers) = mpsc::channel();
+    enqueue(Call { request, at: Instant::now(), cancel: Arc::clone(&cancel), cancellable, back });
+    loop {
+        let update = if cancellable && !cancel.load(Ordering::Acquire) {
+            match answers.recv_timeout(Duration::from_millis(100)) {
+                Ok(update) => Some(update),
+                Err(RecvTimeoutError::Disconnected) => None,
+                Err(RecvTimeoutError::Timeout) => {
+                    check_cancel(stream, None, &cancel).inspect_err(|_| cancel.store(true, Ordering::Release))?;
+                    continue;
+                }
+            }
+        } else {
+            answers.recv().ok()
+        };
+        match update {
+            Some(Update::Progress(value, Some(sent))) => {
+                check_cancel(stream, Some(value), &cancel).inspect_err(|_| cancel.store(true, Ordering::Release))?;
+                let _ = sent.send(());
+            }
+            Some(Update::Progress(value, None)) => write_frame(stream, &json!({ "progress": value }))?,
+            Some(Update::Done(reply)) => return write_bounded(stream, &reply, LONGEST_FRAME, true),
+            None => return write_frame(stream, &unavailable()),
         }
     }
 }
@@ -289,6 +449,91 @@ mod tests {
         let mut oversized = ((LONGEST_FRAME + 1) as u32).to_le_bytes().to_vec();
         oversized.extend_from_slice(b"{}");
         assert!(read_frame(&mut oversized.as_slice()).is_err(), "a frame past the limit is refused before it is read");
+        let mut reply = crate::Reply::ok(json!("x".repeat(1024)));
+        reply.session = Some("warm".into());
+        let mut sent = Vec::new();
+        let envelope = reply.into_envelope("data read");
+        assert!(write_bounded(&mut sent, &envelope, 512, false).is_err());
+        assert!(sent.is_empty());
+        write_bounded(&mut sent, &envelope, 512, true).unwrap();
+        let failure = read_frame(&mut sent.as_slice()).unwrap().unwrap();
+        assert_eq!(failure["command"], "data read");
+        assert_eq!(failure["session"], "warm");
+        assert_eq!(failure["error"]["code"], "session.replyTooLarge");
+        assert!(failure["error"]["hint"].as_str().unwrap().contains("data export"));
+    }
+
+    #[test]
+    fn cancelling_from_session_progress_reaches_only_that_request() {
+        let name = endpoint("test", &[format!("cancel-{}", std::process::id()).as_bytes()]).unwrap();
+        let mut listener = Listener::bind(&name).unwrap();
+        let (send, calls) = mpsc::channel();
+        let served = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let mut stream = listener.accept().unwrap();
+                let request = read_frame(&mut stream).unwrap().unwrap();
+                relay(&mut stream, request, |call| send.send(call).unwrap(), || unreachable!()).unwrap();
+            }
+        });
+        let worker = std::thread::spawn(move || {
+            for expected in [true, false] {
+                let call = calls.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert!(!call.cancel.load(Ordering::Acquire));
+                call.progress(json!(1));
+                let cancelled = call.cancel.load(Ordering::Acquire);
+                call.finish(json!({ "cancelled": cancelled }));
+                assert_eq!(cancelled, expected);
+            }
+        });
+        let request = json!({ "command": "data export" });
+        let cancel = AtomicBool::new(false);
+        let progress = |value: Value| {
+            assert_eq!(value, 1);
+            cancel.store(true, Ordering::Release);
+        };
+        let reply = ask_cancellable(&name, &request, Duration::from_secs(5), &progress, &cancel).unwrap();
+        assert_eq!(reply["cancelled"], true);
+        let reply = ask(&name, &request, Duration::from_secs(5)).unwrap();
+        assert_eq!(reply["cancelled"], false);
+        served.join().unwrap();
+        worker.join().unwrap();
+        let stopped = ask_cancellable(&name, &request, Duration::ZERO, &progress, &cancel).unwrap();
+        assert_eq!(stopped["error"]["code"], "request.cancelled");
+    }
+
+    #[test]
+    fn a_queued_export_observes_a_cancellation_or_disconnect_even_without_progress() {
+        let name = endpoint("test", &[format!("queue-{}", std::process::id()).as_bytes()]).unwrap();
+        let mut listener = Listener::bind(&name).unwrap();
+        for disconnect in [false, true] {
+            let (send, queued) = mpsc::channel();
+            std::thread::scope(|scope| {
+                let server = scope.spawn(|| {
+                    let mut stream = listener.accept().unwrap();
+                    let request = read_frame(&mut stream).unwrap().unwrap();
+                    relay(&mut stream, request, |call| send.send(call).unwrap(), || unreachable!())
+                });
+                let mut client = connect(&name, Duration::from_secs(5)).unwrap();
+                write_frame(&mut client, &json!({ "command": "data export", "cancellable": true })).unwrap();
+                assert_eq!(read_frame(&mut client).unwrap().unwrap()["cancelCheck"], true);
+                write_frame(&mut client, &json!({ "cancelled": false })).unwrap();
+                let call = queued.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert!(!call.cancel.load(Ordering::Acquire));
+                if disconnect {
+                    drop(client);
+                    assert!(server.join().unwrap().is_err());
+                    assert!(call.cancel.load(Ordering::Acquire));
+                } else {
+                    assert_eq!(read_frame(&mut client).unwrap().unwrap()["cancelCheck"], true);
+                    write_frame(&mut client, &json!({ "cancelled": true })).unwrap();
+                    let flag = Arc::clone(&call.cancel);
+                    call.finish(json!({ "done": true }));
+                    assert_eq!(read_frame(&mut client).unwrap().unwrap()["done"], true);
+                    server.join().unwrap().unwrap();
+                    assert!(flag.load(Ordering::Acquire));
+                }
+            });
+        }
     }
 
     #[test]

@@ -36,6 +36,7 @@ fn kind_of(descriptor: &Descriptor, key: &str) -> Option<CellKind> {
 pub struct Reading {
     live: Live,
     identities_asked: Option<Arc<AtomicBool>>,
+    pub(crate) cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Reading {
@@ -112,6 +113,9 @@ impl Reading {
 
 impl Reads for Reading {
     fn ask(&mut self, instance: &Instance, request: &Request) -> Found {
+        if self.cancel.as_ref().is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
+            return Found::Failed("The request was cancelled.".to_owned());
+        }
         let found = self.found(instance, request).unwrap_or_else(|| Found::Failed(format!("{instance} was not answered at hour {}", request.hour)));
         match self.in_found(instance.descriptor, &found) {
             Some(why) => Found::Failed(not_given(instance, why)),
@@ -200,10 +204,10 @@ pub fn lines(reader: &recording::Reader, choices: &Choices) -> Result<Vec<(u64, 
 }
 
 pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool) -> Result<Opened, String> {
-    open_for(path, branch, joins, show_hidden, None, &|| {})
+    open_for(path, branch, joins, show_hidden, None, None, &|| {})
 }
 
-pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool, instance: Option<&Instance>, on_waiting: &dyn Fn()) -> Result<Opened, String> {
+pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool, instance: Option<&Instance>, cancel: Option<Arc<AtomicBool>>, on_waiting: &dyn Fn()) -> Result<Opened, String> {
     use replay::campaign::recorded::{OpenControl, Refreshed, Threads, Views};
     let immediate = Recorded::open_path_immediate(path, Threads::Global).map_err(|error| error.to_string())?;
     let stale_before = immediate
@@ -215,7 +219,7 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
         && instance.is_none_or(|inst| needs_group(&stale_before, inst));
     let recorded = if should_refresh {
         drop(immediate);
-        match Recorded::refresh_in_background(path, Threads::Global, &OpenControl::default(), on_waiting).map_err(|error| error.to_string())? {
+        match Recorded::refresh_in_background(path, Threads::Global, &OpenControl { cancel, progress: None }, on_waiting).map_err(|error| error.to_string())? {
             Refreshed::Updated { recorded, .. } => *recorded,
             Refreshed::Kept(_) => Recorded::open_path_immediate(path, Threads::Global).map_err(|error| error.to_string())?,
         }
@@ -250,7 +254,7 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
     });
     let on = Arc::new(OnReader::new(reader.clone(), line, facts));
     let live = Live::on_reader(on, crate::details::reading::registered, catalogue::recorded_series);
-    Ok(Opened { reading: Reading { live, identities_asked }, revision: recorded.revision(), branch: number, span, stale_groups })
+    Ok(Opened { reading: Reading { live, identities_asked, cancel: None }, revision: recorded.revision(), branch: number, span, stale_groups })
 }
 
 #[cfg(test)]

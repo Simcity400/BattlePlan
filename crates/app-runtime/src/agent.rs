@@ -26,7 +26,7 @@ type StartedSessions = Mutex<BTreeMap<String, sessions::Record>>;
 
 pub struct Ctx<'a> {
     pub progress: &'a (dyn Fn(Value) + Sync),
-    pub cancel: &'a AtomicBool,
+    pub cancel: &'a Arc<AtomicBool>,
     pub local: Option<&'a mut dyn ops::App>,
     pub started: Option<&'a StartedSessions>,
 }
@@ -48,8 +48,15 @@ pub fn user_folders(data: Option<&Path>) -> platform::Folders {
     }
 }
 
+fn cancelled() -> Failure {
+    Failure::failed("request.cancelled", "The request was cancelled.")
+}
+
 pub fn execute(request: &Request, ctx: &mut Ctx<'_>) -> Reply {
     let command = request.command;
+    if ctx.cancel.load(Ordering::Acquire) {
+        return Reply::failed(cancelled());
+    }
     let window = matches!(request.session(), Some(sessions::WINDOW));
     if command.runs != Runs::App && command.needs_confirm(window, &request.args) && !request.flag("confirm") {
         return Reply::failed(confirm_refusal(command, request));
@@ -296,15 +303,17 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>) -> Result<PreparedData, Failur
         let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
         readers.held.iter().position(|(held, _)| *held == key).map(|at| readers.held.remove(at).1)
     };
-    let opened = match held.filter(|opened| {
+    let mut opened = match held.filter(|opened| {
         !opened.needs_refresh(&instance) && replay::campaign::file::newest(path).is_ok_and(|current| current.saved == Some(opened.revision))
     }) {
         Some(opened) => opened,
-        None => data::reader::open_for(path, branch, &key.joins, key.show_hidden, Some(&instance), &|| {
+        None => data::reader::open_for(path, branch, &key.joins, key.show_hidden, Some(&instance), Some(Arc::clone(ctx.cancel)), &|| {
             (ctx.progress)(json!({ "what": "waiting", "reason": app_details::native::ANALYTICS_UPDATING }));
         })
         .map_err(|why| {
-            if why.contains(data::reader::NO_SUCH_BRANCH) {
+            if ctx.cancel.load(Ordering::Acquire) {
+                cancelled()
+            } else if why.contains(data::reader::NO_SUCH_BRANCH) {
                 Failure::usage("branch.unknown", why).hint("`recording branches` lists the history numbers.")
             } else if why.contains(data::reader::NO_JOIN) {
                 Failure::usage("join.invalid", why)
@@ -319,70 +328,113 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>) -> Result<PreparedData, Failur
     }
     let ask = data::Ask { from, to, every: request.int("every").map(|every| u32::try_from(every.max(1)).unwrap_or(1)), columns: request.list("columns"), keys: request.list("keys"), sort: request.str("sort").map(str::to_owned), desc: request.flag("desc") };
     let head = data::Header { recording: path.display().to_string(), branch: opened.branch };
+    opened.reading.cancel = Some(Arc::clone(ctx.cancel));
     Ok(PreparedData { instance, ask, head, key, opened, out })
 }
 
-fn return_reader(key: ReaderKey, opened: data::reader::Opened) {
+fn return_reader(key: ReaderKey, mut opened: data::reader::Opened) {
+    opened.reading.cancel = None;
     let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
     readers.held.insert(0, (key, opened));
     readers.held.truncate(KEPT_READERS);
 }
 
 fn data_command(request: &Request, ctx: &Ctx<'_>) -> Reply {
-    match data_run(request, ctx) {
+    match data_run(request, ctx, app_agent::channel::LONGEST_FRAME) {
         Ok(reply) => reply,
         Err(failure) => Reply::failed(failure),
     }
 }
 
-fn data_run(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
+fn data_run(request: &Request, ctx: &Ctx<'_>, reply_bytes: usize) -> Result<Reply, Failure> {
     let mut prepared = prepare_data(request, ctx)?;
-    let progress = |done: usize, of: usize| (ctx.progress)(json!({ "done": done, "of": of, "what": "hours" }));
-    if let Some(out) = prepared.out.take() {
-        let csv = out.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("csv"));
-        let mut summary = data::StreamSummary::default();
-        let mut stream_err: Option<Failure> = None;
-        let published = publish_file(&out, Some(&prepared.key.path), |file| {
-            let res = if csv {
-                data::stream_csv(&mut prepared.opened.reading, &prepared.instance, &prepared.ask, data::PageAsk::default(), file, &progress)
-            } else {
-                data::stream_json(&mut prepared.opened.reading, &prepared.instance, &prepared.ask, &prepared.head, data::PageAsk::default(), None, false, file, &progress)
-            };
-            match res {
-                Ok(done) => {
-                    summary = done;
-                    Ok(())
-                }
-                Err(error) => {
-                    let failure = error.into_failure();
-                    let msg = failure.message.clone();
-                    stream_err = Some(failure);
-                    Err(std::io::Error::other(msg))
-                }
-            }
-        });
-        return_reader(prepared.key, prepared.opened);
-        if let Some(failure) = stream_err {
-            return Err(failure);
-        }
-        let bytes = published?;
-        return Ok(Reply::ok(json!({ "path": out, "bytes": bytes, "readings": summary.readings, "rows": summary.rows, "format": if csv { "csv" } else { "json" } })));
-    }
-    let after = data::cursor(request.str("after"))?;
-    let is_csv = request.str("format") == Some("csv");
-    let page_ask = data::PageAsk {
-        limit: if is_csv { request.int("limit").map_or(0, |l| usize::try_from(l.max(0)).unwrap_or(0)) } else { limit(request, 200) },
-        after,
+    let result = match prepared.out.take() {
+        Some(out) => export_data(request, ctx, &mut prepared, &out),
+        None => read_data(request, ctx, &mut prepared, reply_bytes),
     };
-    let read = data::read_paged(&mut prepared.opened.reading, &prepared.instance, &prepared.ask, &prepared.head, page_ask, &progress);
     return_reader(prepared.key, prepared.opened);
-    let value = read?;
-    if is_csv {
+    result.map_err(|failure| if ctx.cancel.load(Ordering::Acquire) { cancelled() } else { failure })
+}
+
+impl PreparedData {
+    fn stream(&mut self, csv: bool, page: data::PageAsk, out: &mut dyn Write, ctx: &Ctx<'_>) -> Result<data::StreamSummary, Failure> {
+        let progress = |done: usize, of: usize| (ctx.progress)(json!({ "done": done, "of": of, "what": "hours" }));
+        let streamed = if csv {
+            data::stream_csv(&mut self.opened.reading, &self.instance, &self.ask, page, out, &progress)
+        } else {
+            data::stream_json(&mut self.opened.reading, &self.instance, &self.ask, &self.head, page, None, false, out, &progress)
+        };
+        if ctx.cancel.load(Ordering::Acquire) {
+            return Err(cancelled());
+        }
+        streamed.map_err(data::StreamError::into_failure)
+    }
+}
+
+fn export_data(request: &Request, ctx: &Ctx<'_>, prepared: &mut PreparedData, out: &Path) -> Result<Reply, Failure> {
+    use crate::publish::{MediaStage, Overwrite, Published};
+    let csv = out.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("csv"));
+    let overwrite = if request.flag("overwrite") { Overwrite::Confirmed } else { Overwrite::CreateOnly };
+    let published = Published::default();
+    let (mut protection, extra) = protected_roots(request.data.as_deref());
+    protection.open.push(prepared.key.path.clone());
+    protection.folders.extend(extra);
+    published.set(protection);
+    let stage = MediaStage::create(&published, out).map_err(|why| Failure::failed("write.failed", why))?;
+    let write_error = |error: std::io::Error| Failure::failed("write.failed", error.to_string());
+    let mut file = std::fs::OpenOptions::new().write(true).open(stage.path()).map_err(write_error)?;
+    let summary = prepared.stream(csv, data::PageAsk::default(), &mut file, ctx)?;
+    file.flush().map_err(write_error)?;
+    let bytes = file.metadata().map_err(write_error)?.len();
+    drop(file);
+    let saved = stage.publish(&published, overwrite, ctx.cancel, |_| Ok(())).map_err(|why| {
+        if overwrite == Overwrite::CreateOnly && out.exists() {
+            already_exists(out)
+        } else {
+            Failure::failed("write.failed", why)
+        }
+    })?;
+    let mut reply = Reply::ok(json!({ "path": out, "bytes": bytes, "readings": summary.readings, "rows": summary.rows, "format": if csv { "csv" } else { "json" } }));
+    if let Some(warning) = saved.warning {
+        reply = reply.warn(Warning::new("export.warning", warning));
+    }
+    Ok(reply)
+}
+
+fn read_data(request: &Request, ctx: &Ctx<'_>, prepared: &mut PreparedData, reply_bytes: usize) -> Result<Reply, Failure> {
+    let csv = request.str("format") == Some("csv");
+    let page = data::PageAsk {
+        limit: if csv { request.int("limit").map_or(0, |l| usize::try_from(l.max(0)).unwrap_or(0)) } else { limit(request, 200) },
+        after: data::cursor(request.str("after"))?,
+    };
+    if let Some(session) = request.session() {
+        let mut blank = Reply::ok(if csv { json!({ "format": "csv", "csv": "" }) } else { json!("") });
+        blank.session = Some(session.to_owned());
+        let overhead = serde_json::to_vec(&blank.into_envelope(request.command.name)).map_err(|e| Failure::internal(e.to_string()))?.len() - 2;
+        let mut frame = app_agent::channel::Frame::new(reply_bytes.saturating_sub(overhead));
+        let result = if csv {
+            let mut escaped = JsonStringEscape { out: &mut frame, prefix: Some(b"\"") };
+            prepared.stream(true, page, &mut escaped, ctx).and_then(|_| frame.write_all(b"\"").map_err(|e| Failure::internal(e.to_string())))
+        } else {
+            prepared.stream(false, page, &mut frame, ctx).map(|_| ())
+        };
+        if frame.exceeded() {
+            return Err(app_agent::channel::reply_too_large());
+        }
+        result?;
+        let value: Value = serde_json::from_slice(frame.bytes()).map_err(|e| Failure::internal(e.to_string()))?;
+        if csv {
+            return Ok(Reply::ok(json!({ "format": "csv", "csv": value })));
+        }
+        return Ok(Reply::ok(value));
+    }
+    if csv {
         let mut text = Vec::new();
-        data::csv(&value, &mut text).map_err(|error| Failure::failed("write.failed", error.to_string()))?;
+        prepared.stream(true, page, &mut text, ctx)?;
         return Ok(Reply::ok(json!({ "format": "csv", "csv": String::from_utf8_lossy(&text) })));
     }
-    Ok(Reply::ok(value))
+    let progress = |done: usize, of: usize| (ctx.progress)(json!({ "done": done, "of": of, "what": "hours" }));
+    data::read_paged(&mut prepared.opened.reading, &prepared.instance, &prepared.ask, &prepared.head, page, &progress).map(Reply::ok)
 }
 
 struct JsonStringEscape<'a, W: Write> {
@@ -403,6 +455,8 @@ impl<W: Write> Write for JsonStringEscape<'_, W> {
                 b'\n' => Some(b"\\n"),
                 b'\r' => Some(b"\\r"),
                 b'\t' => Some(b"\\t"),
+                8 => Some(b"\\b"),
+                12 => Some(b"\\f"),
                 0x00..=0x1f => None,
                 _ => continue,
             };
@@ -549,16 +603,13 @@ pub fn check_out(request: &Request, extensions: &[&str], recording: Option<&Path
         return Err(refuse("path.protected", format!("{} is inside the user's BattlePlan data or the agent's session folders, which agents never write.", out.display())));
     }
     if out.exists() && !request.flag("overwrite") {
-        return Err(refuse("path.exists", format!("{} exists, so nothing was written.", out.display())).hint("Add --overwrite to replace it."));
+        return Err(already_exists(&out));
     }
     Ok(out)
 }
 
-fn publish_file(out: &Path, recording: Option<&Path>, write: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) -> Result<u64, Failure> {
-    let published = crate::publish::Published::default();
-    published.set(crate::publish::Protection::of(recording.into_iter().map(Path::to_owned).collect(), &Default::default(), &Default::default()));
-    crate::publish::publish(&published, out, None, &crate::publish::never(), write).map_err(|why| Failure::failed("write.failed", why))?;
-    Ok(std::fs::metadata(out).map_or(0, |meta| meta.len()))
+fn already_exists(out: &Path) -> Failure {
+    Failure::refused("path.exists", format!("{} exists, so nothing was written.", out.display())).hint("Add --overwrite to replace it.")
 }
 
 struct Forward<'a>(&'a (dyn Fn(Value) + Sync));
@@ -635,6 +686,7 @@ fn export_command(request: &Request, ctx: &Ctx<'_>) -> Reply {
         let detected = crate::detect::detect_folders(platform::Folders::from_env().config().ok().as_deref());
         (parsed.game, parsed.user) = (detected.game, detected.user);
         let progress = ctx.progress;
+        let cancel = Arc::clone(ctx.cancel);
         let (size, fps) = (parsed.size, match parsed.media {
             crate::args::Media::Video { fps, .. } => Some(fps),
             crate::args::Media::Picture { .. } => None,
@@ -643,12 +695,15 @@ fn export_command(request: &Request, ctx: &Ctx<'_>) -> Reply {
             std::thread::Builder::new()
                 .name("battleplan export".into())
                 .stack_size(crate::window::FRAME_STACK)
-                .spawn_scoped(scope, move || crate::export::command(&parsed, &mut crate::export::Machine::new(), &mut Forward(progress)))
+                .spawn_scoped(scope, move || crate::export::command_with_cancel(&parsed, &mut crate::export::Machine::new(), &mut Forward(progress), cancel))
                 .map_err(|error| error.to_string())
                 .and_then(|thread| thread.join().map_err(|_| "The export stopped unexpectedly.".to_owned()))
                 .and_then(|done| done)
         })
         .map_err(|why| {
+            if why == crate::export::CANCELLED {
+                return cancelled();
+            }
             let code = if why.contains("adapter") { "gpu.unavailable" } else if why.contains("encoder") || why.contains("Media Foundation") { "encoder.unavailable" } else if why.contains("outside") { "hour.outside" } else { "export.failed" };
             Failure::failed(code, why)
         })?;
@@ -718,10 +773,16 @@ fn reply_within(request: &Request) -> Option<Duration> {
     Some(Duration::from_secs_f64(own.clamp(0.0, 3600.0)) + WAIT + REPLY_GRACE)
 }
 
-fn ask(endpoint: &str, request: &Request, extra: Value) -> Result<Value, std::io::Error> {
+fn ask(endpoint: &str, request: &Request, extra: Value, ctx: Option<&Ctx<'_>>) -> Result<Value, std::io::Error> {
     let mut wire = request.wire();
     if let (Some(wire), Some(extra)) = (wire.as_object_mut(), extra.as_object()) {
         wire.extend(extra.clone());
+    }
+    if let Some(ctx) = ctx
+        && ctx.started.is_some()
+        && matches!(request.command.name, "data export" | "data read" | "render" | "export")
+    {
+        return app_agent::channel::ask_cancellable(endpoint, &wire, WAIT, ctx.progress, ctx.cancel);
     }
     let Some(within) = reply_within(request) else { return app_agent::channel::ask(endpoint, &wire, WAIT) };
     let (sent, answer) = std::sync::mpsc::channel();
@@ -753,14 +814,13 @@ fn window(request: &Request, ctx: &Ctx<'_>) -> Reply {
         Err(failure) => return Reply::failed(failure),
     };
     let extra = json!({ "agent": sessions::agent_name() });
-    match ask(&endpoint, request, extra.clone()) {
+    match ask(&endpoint, request, extra.clone(), Some(ctx)) {
         Ok(reply) => from_wire(&reply, sessions::WINDOW),
         Err(_) if request.command.name == "app open" && request.flag("launch") => match launch_window(data, &endpoint) {
-            Ok(()) => ask(&endpoint, request, extra).map_or_else(|error| Reply::failed(Failure::unavailable("window.notOpen", format!("The window started but didn't answer: {error}"))), |reply| from_wire(&reply, sessions::WINDOW)),
+            Ok(()) => ask(&endpoint, request, extra, Some(ctx)).map_or_else(|error| Reply::failed(Failure::unavailable("window.notOpen", format!("The window started but didn't answer: {error}"))), |reply| from_wire(&reply, sessions::WINDOW)),
             Err(failure) => Reply::failed(failure),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let _ = ctx;
             Reply::failed(Failure::unavailable("window.notOpen", "No BattlePlan window is open on this data folder.").hint("Pass --session default for a headless session, or `app open FILE --session window --launch --confirm`."))
         }
         Err(error) => Reply::failed(Failure::unavailable("window.notOpen", format!("The BattlePlan window didn't answer: {error}"))),
@@ -820,7 +880,7 @@ fn remote(request: &Request, id: &str, ctx: &Ctx<'_>) -> Reply {
         Ok(record) => record,
         Err(failure) => return Reply::failed(failure),
     };
-    match ask(&record.pipe, request, json!({ "agent": sessions::agent_name(), "wait": WAIT.as_secs() })) {
+    match ask(&record.pipe, request, json!({ "agent": sessions::agent_name(), "wait": WAIT.as_secs() }), Some(ctx)) {
         Ok(reply) => {
             let mut reply = from_wire(&reply, id);
             reply.warnings.splice(0..0, warnings);
@@ -1078,7 +1138,7 @@ fn record(request: &Request) -> Reply {
         Ok(endpoint) => endpoint,
         Err(failure) => return Reply::failed(failure),
     };
-    let asked = |request: &Request| ask(&endpoint, request, json!({})).map(|reply| from_wire(&reply, "recorder")).map(|mut reply| {
+    let asked = |request: &Request| ask(&endpoint, request, json!({}), None).map(|reply| from_wire(&reply, "recorder")).map(|mut reply| {
         reply.session = None;
         reply
     });
@@ -1121,7 +1181,7 @@ pub struct Executor {
 }
 
 impl app_agent::mcp::Executor for Executor {
-    fn execute(&self, request: Request, progress: &(dyn Fn(Value) + Sync), cancel: &AtomicBool) -> Reply {
+    fn execute(&self, request: Request, progress: &(dyn Fn(Value) + Sync), cancel: &Arc<AtomicBool>) -> Reply {
         let mut ctx = Ctx { progress, cancel, local: None, started: Some(&self.started) };
         execute(&request, &mut ctx)
     }
@@ -1215,13 +1275,12 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
             let _ = writeln!(err, "{value}");
         }
     };
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::default();
     let mut ctx = Ctx { progress: &progress, cancel: &cancel, local: None, started: None };
     if let Some(exit) = stream_cli_data_read(&request, &ctx) {
         return exit;
     }
     let reply = execute(&request, &mut ctx);
-    let _ = cancel.load(Ordering::Relaxed);
     let exit = reply.exit();
     print_reply(reply, request.command.name, request.pretty);
     exit
@@ -1258,7 +1317,7 @@ fn end(pid: u32) {
 pub fn tray_recording() -> Option<String> {
     let endpoint = recorder_endpoint().ok()?;
     let status = registry::find("record status")?;
-    let reply = ask(&endpoint, &Request::new(status, Default::default()), json!({})).ok()?;
+    let reply = ask(&endpoint, &Request::new(status, Default::default()), json!({}), None).ok()?;
     let state = reply["result"]["recording"]["state"].as_str()?;
     matches!(state, "recording" | "attaching" | "saving").then(|| reply["result"]["recording"]["campaign"].as_str().unwrap_or("a campaign").to_owned())
 }
@@ -1358,7 +1417,7 @@ mod tests {
         let modified = path.metadata().unwrap().modified().unwrap();
         let read = |hour: &str| {
             let req = request(&["data", "read", path.to_str().unwrap(), "world.factories", "--hour", hour]);
-            execute(&req, &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None }).result
+            execute(&req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None }).result
         };
         read("0").unwrap();
         dashboard_base::test_fixtures::fixture_recording(&replacement, b"warm", 8);
@@ -1393,14 +1452,14 @@ mod tests {
         let stale_bytes = std::fs::read(&path).unwrap();
 
         let info_req = request(&["recording", "info", path.to_str().unwrap()]);
-        let info = execute(&info_req, &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None });
+        let info = execute(&info_req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
         let info_val = info.result.expect("recording info succeeds");
         assert_eq!(info_val["analytics"]["state"], "stale", "recording info reports stale without rewriting: {info_val}");
         assert!(info_val["analytics"]["staleGroups"].as_u64().unwrap_or(0) >= 1);
         assert_eq!(std::fs::read(&path).unwrap(), stale_bytes, "recording info must not rewrite the file");
 
         let br_req = request(&["recording", "branches", path.to_str().unwrap()]);
-        let br = execute(&br_req, &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None });
+        let br = execute(&br_req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
         assert!(br.result.is_ok(), "recording branches succeeds immediately");
         assert_eq!(std::fs::read(&path).unwrap(), stale_bytes, "recording branches must not rewrite the file");
 
@@ -1413,9 +1472,9 @@ mod tests {
             .unwrap();
         if crate::details::reading::registered(ds_name).is_some() {
             let read_req = request(&["data", "read", path.to_str().unwrap(), ds_name, "--hour", "0"]);
-            let read = execute(&read_req, &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None });
+            let read = execute(&read_req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
             assert!(read.result.is_ok(), "data read brings stale form up to date before answering: {:?}", read.result);
-            let after_info = execute(&info_req, &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None }).result.unwrap();
+            let after_info = execute(&info_req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None }).result.unwrap();
             assert_eq!(after_info["analytics"]["state"], "current", "recording is current after data read refreshed it");
         }
 
@@ -1439,10 +1498,10 @@ mod tests {
         out.write_all(&foot).unwrap();
         drop(out);
 
-        let open_info = execute(&request(&["recording", "info", open_path.to_str().unwrap()]), &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None }).result.unwrap();
+        let open_info = execute(&request(&["recording", "info", open_path.to_str().unwrap()]), &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None }).result.unwrap();
         assert_eq!(open_info["analytics"]["state"], "stillRecording");
         if crate::details::reading::registered(&open_ds_name).is_some() {
-            let refused = execute(&request(&["data", "read", open_path.to_str().unwrap(), &open_ds_name, "--hour", "0"]), &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None });
+            let refused = execute(&request(&["data", "read", open_path.to_str().unwrap(), &open_ds_name, "--hour", "0"]), &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
             assert_eq!(refused.result.unwrap_err().code, "data.notUpToDate", "still-recording stale form refuses by name, never prints stale data");
         }
     }
@@ -1493,7 +1552,7 @@ mod tests {
 
         entered_rx.recv().expect("background refresh entered rebuild");
         let info_req = request(&["recording", "info", path.to_str().unwrap()]);
-        let info = execute(&info_req, &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None }).result.unwrap();
+        let info = execute(&info_req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None }).result.unwrap();
         assert_eq!(info["analytics"]["state"], "updating", "recording info reports updating while background refresh holds the lock: {info}");
 
         assert!(crate::details::reading::registered(&ds_name).is_some(), "the fixture's derived form {ds_name} is a dataset data read answers");
@@ -1506,7 +1565,7 @@ mod tests {
                     let _ = waiting_tx.send(value);
                 }
             };
-            execute(&req, &mut Ctx { progress: &progress, cancel: &AtomicBool::new(false), local: None, started: None })
+            execute(&req, &mut Ctx { progress: &progress, cancel: &Arc::default(), local: None, started: None })
         });
         let waiting = waiting_rx.recv().expect("data read reports that it waits for the running update");
         assert_eq!(waiting["reason"], app_details::native::ANALYTICS_UPDATING);
@@ -1515,6 +1574,71 @@ mod tests {
         bg.join().expect("bg join").expect("bg refresh succeeds");
         let reply = reader_thread.join().expect("reader join");
         assert!(reply.result.is_ok(), "data read waited for the running update and answered with current data: {:?}", reply.result);
+    }
+
+    #[test]
+    fn a_data_export_respects_a_competing_destination_until_overwrite_is_confirmed() {
+        let root = Scratch(std::env::temp_dir().join(format!("battleplan-export-race-{}", std::process::id())));
+        std::fs::create_dir_all(&root.0).unwrap();
+        let path = root.0.join("campaign.battleplan");
+        dashboard_base::test_fixtures::fixture_recording(&path, b"race", 4);
+        let out = root.0.join("facts.csv");
+        let mut args = vec!["data", "export", path.to_str().unwrap(), "world.factories", "--from", "0", "--to", "3", "--out", out.to_str().unwrap(), "--confirm"];
+        let competing = |step: Value| {
+            if step["done"] == 0 {
+                std::fs::write(&out, b"other export").unwrap();
+            }
+        };
+        let result = execute(&request(&args), &mut Ctx { progress: &competing, cancel: &Arc::default(), local: None, started: None });
+        assert_eq!(std::fs::read(&out).unwrap(), b"other export");
+        assert_eq!(result.result.unwrap_err().code, "path.exists");
+        args.push("--overwrite");
+        execute(&request(&args), &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None }).result.unwrap();
+        assert!(std::fs::read(&out).unwrap().starts_with(b"hour,date,"));
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn cancelling_a_data_export_at_progress_keeps_the_previous_file_and_stops_reading() {
+        let root = Scratch(std::env::temp_dir().join(format!("battleplan-export-cancel-{}", std::process::id())));
+        std::fs::create_dir_all(&root.0).unwrap();
+        let path = root.0.join("campaign.battleplan");
+        dashboard_base::test_fixtures::fixture_recording(&path, b"cancel", 8);
+        for name in ["facts.json", "facts.csv"] {
+            let out = root.0.join(name);
+            std::fs::write(&out, b"previous").unwrap();
+            let req = request(&["data", "export", path.to_str().unwrap(), "world.factories", "--from", "0", "--to", "7", "--out", out.to_str().unwrap(), "--confirm", "--overwrite"]);
+            let cancel = Arc::new(AtomicBool::new(false));
+            let progress = |step: Value| {
+                if step["done"] == 1 {
+                    cancel.store(true, Ordering::Release);
+                }
+                assert_ne!(step["done"], 2, "read another hour after cancellation");
+            };
+            let result = execute(&req, &mut Ctx { progress: &progress, cancel: &cancel, local: None, started: None });
+            assert_eq!(result.result.unwrap_err().code, "request.cancelled");
+            assert_eq!(std::fs::read(out).unwrap(), b"previous");
+        }
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn a_session_read_that_would_exceed_the_frame_limit_points_to_paging_or_export() {
+        let root = Scratch(std::env::temp_dir().join(format!("battleplan-agent-reply-{}", std::process::id())));
+        std::fs::create_dir_all(&root.0).unwrap();
+        let path = root.0.join("campaign.battleplan");
+        dashboard_base::test_fixtures::fixture_recording(&path, b"bound", 4);
+        let ctx = Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None };
+        for kind in ["json", "csv"] {
+            let req = request(&["data", "read", path.to_str().unwrap(), "world.factories", "--from", "0", "--to", "3", "--session", "warm", "--format", kind, "--limit", "0"]);
+            let mut reply = data_run(&req, &ctx, app_agent::channel::LONGEST_FRAME).unwrap();
+            reply.session = Some("warm".into());
+            let bytes = serde_json::to_vec(&reply.envelope("data read")).unwrap().len();
+            let error = data_run(&req, &ctx, bytes - 1).unwrap_err();
+            assert_eq!(error.code, "session.replyTooLarge");
+            assert!(error.hint.unwrap().contains("data export"));
+            assert_eq!(data_run(&req, &ctx, bytes).unwrap().result.unwrap(), reply.result.unwrap());
+        }
     }
 
     #[test]
@@ -1527,7 +1651,7 @@ mod tests {
             all.extend_from_slice(extra);
             request(&all)
         };
-        let unconfirmed = execute(&words(&[]), &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None });
+        let unconfirmed = execute(&words(&[]), &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
         assert_eq!(unconfirmed.result.as_ref().unwrap_err().code, "confirm.required", "nothing runs before --confirm");
         assert_eq!(unconfirmed.exit(), 3);
         assert!(check_out(&words(&["--confirm"]), &["png"], None).is_ok());

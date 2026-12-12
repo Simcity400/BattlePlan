@@ -1704,6 +1704,16 @@
           "meaning": "the recording was written without a fact this read needs"
         },
         {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "session.replyTooLarge",
+          "meaning": "the session reply exceeds 256 MiB; use smaller pages or data export"
+        },
+        {
           "class": "usage",
           "code": "recording.notFound",
           "meaning": "no file is at that path"
@@ -2099,6 +2109,11 @@
           "meaning": "the file could not be written"
         },
         {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
           "class": "usage",
           "code": "recording.notFound",
           "meaning": "no file is at that path"
@@ -2376,6 +2391,11 @@
           "class": "failed",
           "code": "write.failed",
           "meaning": "the file could not be written"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
         },
         {
           "class": "usage",
@@ -2716,6 +2736,11 @@
           "class": "failed",
           "code": "write.failed",
           "meaning": "the file could not be written"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
         },
         {
           "class": "usage",

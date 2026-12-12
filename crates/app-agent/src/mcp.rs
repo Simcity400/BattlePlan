@@ -50,7 +50,7 @@ fn input_schema(command: &Command) -> Value {
 }
 
 pub trait Executor: Send + Sync {
-    fn execute(&self, request: Request, progress: &(dyn Fn(Value) + Sync), cancel: &AtomicBool) -> Reply;
+    fn execute(&self, request: Request, progress: &(dyn Fn(Value) + Sync), cancel: &Arc<AtomicBool>) -> Reply;
     fn finish(&self);
 }
 

@@ -1031,8 +1031,8 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 target.shot(shell.gpu())
             };
             let live = crate::agent::window::Live { shell: &mut shell, step: &mut step, shoot: &mut shoot, size, scale: ppp, user_active, lease };
-            let reply = crate::agent::window::answer(&mut agents, live, &control.request);
-            let _ = control.back.send(reply);
+            let reply = crate::agent::window::answer(&mut agents, live, &control);
+            control.finish(reply);
         }
         if std::mem::take(&mut shell.agent_stop) {
             agents.stop();

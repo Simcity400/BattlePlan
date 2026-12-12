@@ -5,6 +5,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use app_agent::channel;
+pub use app_agent::channel::Call as Control;
+
 pub const ACKNOWLEDGE_WITHIN: Duration = Duration::from_secs(10);
 pub const NOT_ACKNOWLEDGED: &str = "The BattlePlan already running on this data folder didn’t say it took the recording, so nothing was opened";
 pub const CLOSING: &str = "The BattlePlan already running on this data folder is closing, so it can’t take the recording; open it again once it has closed";
@@ -100,11 +103,6 @@ impl Shared {
     }
 }
 
-pub struct Control {
-    pub request: serde_json::Value,
-    pub back: Sender<serde_json::Value>,
-}
-
 pub struct Arrivals {
     queue: Receiver<Arrival>,
     shared: Arc<Shared>,
@@ -156,20 +154,21 @@ impl Arrivals {
     }
 }
 
-fn answer_control(mut stream: app_agent::channel::Stream, sender: &Sender<Control>, shared: &Shared) {
-    while let Ok(Some(request)) = app_agent::channel::read_frame(&mut stream) {
+fn answer_control(mut stream: channel::Stream, sender: &Sender<Control>, shared: &Shared) {
+    while let Ok(Some(request)) = channel::read_frame(&mut stream) {
         if request["control"] == "ping" {
-            let _ = app_agent::channel::write_frame(&mut stream, &serde_json::json!({ "pong": true }));
+            let _ = channel::write_frame(&mut stream, &serde_json::json!({ "pong": true }));
             continue;
         }
-        let (back, answer) = mpsc::channel();
-        let closing = shared.closed.load(Ordering::Acquire) || sender.send(Control { request, back }).is_err();
-        if !closing && let Some(wake) = shared.wake.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-            wake();
-        }
-        let reply = if closing { None } else { answer.recv().ok() };
-        let reply = reply.unwrap_or_else(|| app_agent::Reply::failed(app_agent::Failure::unavailable("window.notOpen", CLOSING)).envelope("window"));
-        if app_agent::channel::write_frame(&mut stream, &reply).is_err() {
+        let enqueue = |call| {
+            if !shared.closed.load(Ordering::Acquire) && sender.send(call).is_ok()
+                && let Some(wake) = shared.wake.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
+            {
+                wake();
+            }
+        };
+        let closing = || app_agent::Reply::failed(app_agent::Failure::unavailable("window.notOpen", CLOSING)).into_envelope("window");
+        if channel::relay(&mut stream, request, enqueue, closing).is_err() {
             return;
         }
     }
