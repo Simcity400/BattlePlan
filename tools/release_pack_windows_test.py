@@ -648,6 +648,60 @@ class ReleasePackWindowsTests(unittest.TestCase):
         for line in startup:
             self.assertIn(r'"$INSTDIR\battleplan-recorder.exe" --startup', line)
 
+        if os.name == "nt":
+            self.check_locked_rollback(makensis, expanded, install, rollback)
+
+    def check_locked_rollback(self, makensis, expanded, install, rollback):
+        """Run only the file backup and failure hook in a temporary directory, with a stub launcher."""
+        variables = "\n".join(line for line in expanded.splitlines() if line.startswith("Var Bp"))
+        backup = install[install.index('CreateDirectory "$INSTDIR"'):install.index('SetOutPath "$INSTDIR"')]
+        probe = self.root / "rollback.nsi"
+        probe.write_text(rf'''
+Unicode true
+RequestExecutionLevel user
+SilentInstall silent
+OutFile "rollback.exe"
+{variables}
+Function BpLaunchExe
+  SetErrorLevel 41
+  Quit
+FunctionEnd
+Function .onInstFailed
+  {rollback}
+FunctionEnd
+Section
+  StrCpy $INSTDIR "$EXEDIR\isolated"
+  StrCpy $BpClosing 1
+  StrCpy $BpRelaunchReplay 1
+  StrCpy $BpRecorderClosed 1
+  {backup}
+  FileOpen $9 "$INSTDIR\battleplan-recorder.exe" w
+  FileWrite $9 "replacement"
+  FileClose $9
+  FileOpen $9 "$INSTDIR\battleplan.exe" w
+  FileWrite $9 "locked"
+  Abort
+SectionEnd
+''', encoding="utf-8")
+        subprocess.run([str(makensis), "/V1", str(probe)], check=True, timeout=30)
+        for prior in (True, False):
+            with self.subTest(locked="replaced" if prior else "added"):
+                folder = self.root / ("upgrade" if prior else "adding") / "isolated"
+                folder.mkdir(parents=True)
+                test = folder.parent / "rollback.exe"
+                shutil.copyfile(self.root / "rollback.exe", test)
+                if prior:
+                    (folder / "battleplan.exe").write_bytes(b"old app")
+                (folder / "battleplan-recorder.exe").write_bytes(b"old recorder")
+                result = subprocess.run([str(test), "/S"], cwd=folder.parent, timeout=30)
+                self.assertEqual(result.returncode, 1603, "setup must report failed rollback and skip both launches")
+                self.assertEqual((folder / "battleplan.exe").read_bytes(), b"locked")
+                self.assertEqual((folder / "battleplan-recorder.exe").read_bytes(), b"old recorder")
+                saved, = folder.glob("recovery-*")
+                self.assertEqual((saved / "battleplan-recorder.exe").read_bytes(), b"old recorder")
+                if prior:
+                    self.assertEqual((saved / "battleplan.exe").read_bytes(), b"old app")
+
     def test_refuses_writing_inside_user_battleplan_appdata(self):
         local = os.environ.get("LOCALAPPDATA")
         if not local:

@@ -312,11 +312,6 @@ Section "BattlePlan" SecMain
 
   !insertmacro BP_REMOVE_OBSOLETE_FILES
 
-  Delete "$SMPROGRAMS\${BP_OTHER_APP_NAME}.lnk"
-  Delete "$SMPROGRAMS\${BP_OTHER_RECORDER_NAME}.lnk"
-  CreateShortcut "$SMPROGRAMS\${BP_APP_NAME}.lnk" "$INSTDIR\${BP_APP_EXE}" "" "$INSTDIR\${BP_APP_EXE}" 0
-  CreateShortcut "$SMPROGRAMS\${BP_RECORDER_NAME}.lnk" "$INSTDIR\${BP_RECORDER_EXE}" "" "$INSTDIR\${BP_RECORDER_EXE}" 0
-
   ${If} $BpStartRecorder == 1
     WriteRegStr HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}" '"$INSTDIR\${BP_RECORDER_EXE}" --startup'
   ${ElseIf} $BpStartRecorder == 0
@@ -376,11 +371,6 @@ Section "Uninstall"
   !insertmacro BP_REMOVE_OBSOLETE_FILES
   RMDir "$INSTDIR"
 
-  Delete "$SMPROGRAMS\${BP_APP_NAME}.lnk"
-  Delete "$SMPROGRAMS\${BP_RECORDER_NAME}.lnk"
-  Delete "$SMPROGRAMS\${BP_OTHER_APP_NAME}.lnk"
-  Delete "$SMPROGRAMS\${BP_OTHER_RECORDER_NAME}.lnk"
-
   ReadRegStr $0 HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}"
   ${If} $0 == '"$INSTDIR\${BP_RECORDER_EXE}" --startup'
   ${OrIf} $0 == '"$INSTDIR\${BP_RECORDER_EXE}"'
@@ -389,17 +379,12 @@ Section "Uninstall"
   ${EndIf}
 
   !insertmacro BP_USER_PATH "remove"
-  DeleteRegKey HKCU "${BP_UNINST_KEY}"
   DeleteRegKey HKCU "Software\Classes\${BP_PROG_ID}"
   DeleteRegValue HKCU "Software\Classes\${BP_FILE_EXT}\OpenWithProgids" "${BP_PROG_ID}"
-  DeleteRegKey /ifempty HKCU "Software\Classes\${BP_FILE_EXT}\OpenWithProgids"
-  DeleteRegKey /ifempty HKCU "Software\Classes\${BP_FILE_EXT}"
   DeleteRegKey HKCU "Software\Classes\Applications\${BP_APP_EXE}"
   DeleteRegKey HKCU "${BP_CAPABILITIES_KEY}"
   DeleteRegKey /ifempty HKCU "Software\BattlePlan"
   DeleteRegValue HKCU "Software\RegisteredApplications" "${BP_PRODUCT_NAME}"
-
-  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
   !insertmacro BP_HOOK_POSTUNINSTALL
 SectionEnd

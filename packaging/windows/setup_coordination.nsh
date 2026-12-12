@@ -21,6 +21,7 @@ Var BpReplayWasLegacy
 Var BpLegacyInstallDir
 Var BpBackupDir
 Var BpBackedUp
+Var BpRestoreFailures
 Var BpMigratedProgId
 Var BpFoundOwnedProc
 Var BpPipeStatus
@@ -424,6 +425,7 @@ FunctionEnd
 !macroend
 
 !macro BP_RESTORE_FILE name
+  ClearErrors
   ${If} ${FileExists} "$BpBackupDir\${name}"
     CopyFiles /SILENT "$BpBackupDir\${name}" "$INSTDIR\${name}"
   !if "${name}" != "${BP_LEGACY_APP_EXE}"
@@ -431,10 +433,14 @@ FunctionEnd
     Delete "$INSTDIR\${name}"
   !endif
   ${EndIf}
+  ${If} ${Errors}
+    StrCpy $BpRestoreFailures "$BpRestoreFailures ${name}"
+  ${EndIf}
 !macroend
 
 !macro BP_CLEANUP_BACKUP
   ${If} $BpBackupDir != ""
+  ${AndIf} $BpRestoreFailures == ""
     Delete "$BpBackupDir\${BP_APP_EXE}"
     Delete "$BpBackupDir\${BP_RECORDER_EXE}"
     Delete "$BpBackupDir\${BP_CLI_EXE}"
@@ -517,7 +523,7 @@ Function BpRetargetOwnedProgId
       WriteRegStr HKCU "Software\Classes\$0\DefaultIcon" "" '"$INSTDIR\${BP_APP_EXE}",0'
       WriteRegStr HKCU "Software\Classes\$0\shell\open\command" "" '"$INSTDIR\${BP_APP_EXE}" --recording "%1"'
       StrCpy $BpMigratedProgId $0
-      WriteRegStr HKCU "${BP_UNINST_KEY}" "MigratedProgId" "$0"
+      WriteRegStr HKCU "${BP_UNINST_KEY}\MigratedProgIds" "$0" ""
     ${EndIf}
   ${EndIf}
   Pop $2
@@ -541,8 +547,9 @@ Function BpMigrateOwnedProgIds
 
   StrCpy $1 0
   ${Do}
+    ClearErrors
     EnumRegValue $0 HKCU "Software\Classes\${BP_FILE_EXT}\OpenWithProgids" $1
-    ${IfThen} $0 == "" ${|} ${ExitDo} ${|}
+    ${IfThen} ${Errors} ${|} ${ExitDo} ${|}
     Push $0
     Call BpRetargetOwnedProgId
     IntOp $1 $1 + 1
@@ -598,6 +605,23 @@ Function BpIsOwnedRecorderTarget
   Exch $0
 FunctionEnd
 
+!macro BP_CREATE_SHORTCUT path exe kind
+  StrCpy $0 1
+  ${If} ${FileExists} "${path}"
+    Push "${path}"
+    Call BpReadShortcutTarget
+    Push $BpLinkTarget
+    Call BpIsOwned${kind}Target
+    Pop $0
+  ${EndIf}
+  ${If} $0 = 1
+    ClearErrors
+    CreateShortcut "${path}" "$INSTDIR\${exe}" "" "$INSTDIR\${exe}" 0
+  ${Else}
+    SetErrors
+  ${EndIf}
+!macroend
+
 !macro BP_RETARGET_DESKTOP_SHORTCUT name
   ${If} ${FileExists} "$DESKTOP\${name}.lnk"
     Push "$DESKTOP\${name}.lnk"
@@ -606,33 +630,21 @@ FunctionEnd
     Call BpIsOwnedAppTarget
     Pop $0
     ${If} $0 = 1
-      CreateShortcut "$DESKTOP\${BP_APP_NAME}.lnk" "$INSTDIR\${BP_APP_EXE}" "" "$INSTDIR\${BP_APP_EXE}" 0
-      ${If} "${name}" != "${BP_APP_NAME}"
+      !insertmacro BP_CREATE_SHORTCUT "$DESKTOP\${BP_APP_NAME}.lnk" "${BP_APP_EXE}" App
+      ${IfNot} ${Errors}
+      ${AndIf} "${name}" != "${BP_APP_NAME}"
         Delete "$DESKTOP\${name}.lnk"
       ${EndIf}
     ${EndIf}
   ${EndIf}
 !macroend
 
-!macro BP_CLEAN_LEGACY_START_APP name
+!macro BP_CLEAN_LEGACY_START name kind
   ${If} ${FileExists} "$SMPROGRAMS\${name}.lnk"
     Push "$SMPROGRAMS\${name}.lnk"
     Call BpReadShortcutTarget
     Push $BpLinkTarget
-    Call BpIsOwnedAppTarget
-    Pop $0
-    ${If} $0 = 1
-      Delete "$SMPROGRAMS\${name}.lnk"
-    ${EndIf}
-  ${EndIf}
-!macroend
-
-!macro BP_CLEAN_LEGACY_START_RECORDER name
-  ${If} ${FileExists} "$SMPROGRAMS\${name}.lnk"
-    Push "$SMPROGRAMS\${name}.lnk"
-    Call BpReadShortcutTarget
-    Push $BpLinkTarget
-    Call BpIsOwnedRecorderTarget
+    Call BpIsOwned${kind}Target
     Pop $0
     ${If} $0 = 1
       Delete "$SMPROGRAMS\${name}.lnk"
@@ -684,13 +696,15 @@ FunctionEnd
   RMDir "${dir}\LICENSES"
 !macroend
 
-!macro BP_UN_REMOVE_OWNED_DESKTOP name
-  ${If} ${FileExists} "$DESKTOP\${name}.lnk"
-    Push "$DESKTOP\${name}.lnk"
+!macro BP_UN_REMOVE_OWNED_SHORTCUT path exe
+  ${If} ${FileExists} "${path}"
+    Push "${path}"
     Call un.BpReadShortcutTarget
-    ${If} $BpLinkTarget == "$INSTDIR\${BP_APP_EXE}"
-    ${OrIf} $BpLinkTarget == "$INSTDIR\${BP_LEGACY_APP_EXE}"
-      Delete "$DESKTOP\${name}.lnk"
+    ${If} $BpLinkTarget == "$INSTDIR\${exe}"
+      Delete "${path}"
+    ${ElseIf} "${exe}" == "${BP_APP_EXE}"
+    ${AndIf} $BpLinkTarget == "$INSTDIR\${BP_LEGACY_APP_EXE}"
+      Delete "${path}"
     ${EndIf}
   ${EndIf}
 !macroend
@@ -705,6 +719,7 @@ FunctionEnd
   StrCpy $BpReplayWasLegacy 0
   StrCpy $BpBackupDir ""
   StrCpy $BpBackedUp 0
+  StrCpy $BpRestoreFailures ""
   !insertmacro BP_DETECT_LEGACY_INSTALL
 !macroend
 
@@ -743,9 +758,16 @@ FunctionEnd
     !insertmacro BP_WAIT_INSTALLED_FILES "" "$BpLegacyInstallDir"
   ${EndIf}
 
-  InitPluginsDir
-  StrCpy $BpBackupDir "$PLUGINSDIR\rollback"
-  CreateDirectory "$BpBackupDir"
+  CreateDirectory "$INSTDIR"
+  System::Call 'kernel32::GetTickCount() i .r0'
+  StrCpy $0 "$INSTDIR\recovery-$BpMyPid-$0"
+  System::Call 'kernel32::CreateDirectoryW(w r0, p 0) i .r1'
+  ${If} $1 = 0
+    MessageBox MB_ICONEXCLAMATION|MB_OK "Setup couldn't create a backup folder in $INSTDIR, so it stopped before replacing any files." /SD IDOK
+    SetErrorLevel 1603
+    Abort
+  ${EndIf}
+  StrCpy $BpBackupDir $0
   !insertmacro BP_BACKUP_FILE "${BP_APP_EXE}"
   !insertmacro BP_BACKUP_FILE "${BP_RECORDER_EXE}"
   !insertmacro BP_BACKUP_FILE "${BP_CLI_EXE}"
@@ -767,11 +789,19 @@ FunctionEnd
   !insertmacro BP_RETARGET_DESKTOP_SHORTCUT "${BP_OTHER_APP_NAME}"
   !insertmacro BP_RETARGET_DESKTOP_SHORTCUT "${BP_APP_NAME}"
 
-  !insertmacro BP_CLEAN_LEGACY_START_APP "${BP_LEGACY_APP_NAME}"
-  !insertmacro BP_CLEAN_LEGACY_START_APP "${BP_PRODUCT_NAME}"
-  !insertmacro BP_CLEAN_LEGACY_START_RECORDER "${BP_LEGACY_RECORDER_NAME}"
-  !insertmacro BP_CLEAN_LEGACY_START_RECORDER "${BP_LEGACY_APP_NAME} Recorder"
-  !insertmacro BP_CLEAN_LEGACY_START_RECORDER "${BP_PRODUCT_NAME} Recorder"
+  !insertmacro BP_CREATE_SHORTCUT "$SMPROGRAMS\${BP_APP_NAME}.lnk" "${BP_APP_EXE}" App
+  ${IfNot} ${Errors}
+    !insertmacro BP_CLEAN_LEGACY_START "${BP_LEGACY_APP_NAME}" App
+    !insertmacro BP_CLEAN_LEGACY_START "${BP_PRODUCT_NAME}" App
+    !insertmacro BP_CLEAN_LEGACY_START "${BP_OTHER_APP_NAME}" App
+  ${EndIf}
+  !insertmacro BP_CREATE_SHORTCUT "$SMPROGRAMS\${BP_RECORDER_NAME}.lnk" "${BP_RECORDER_EXE}" Recorder
+  ${IfNot} ${Errors}
+    !insertmacro BP_CLEAN_LEGACY_START "${BP_LEGACY_RECORDER_NAME}" Recorder
+    !insertmacro BP_CLEAN_LEGACY_START "${BP_LEGACY_APP_NAME} Recorder" Recorder
+    !insertmacro BP_CLEAN_LEGACY_START "${BP_PRODUCT_NAME} Recorder" Recorder
+    !insertmacro BP_CLEAN_LEGACY_START "${BP_OTHER_RECORDER_NAME}" Recorder
+  ${EndIf}
 
   Call BpMigrateOwnedProgIds
 
@@ -817,24 +847,29 @@ FunctionEnd
 
 !macro BP_HOOK_INSTFAILED
   ${If} $BpClosing == 1
-    ${If} $BpBackedUp == 1
-    ${AndIf} $BpBackupDir != ""
-    ${AndIf} $BpInstalled <> 1
-      !insertmacro BP_RESTORE_FILE "${BP_APP_EXE}"
-      !insertmacro BP_RESTORE_FILE "${BP_RECORDER_EXE}"
-      !insertmacro BP_RESTORE_FILE "${BP_CLI_EXE}"
-      !insertmacro BP_RESTORE_FILE "${BP_COLLECTOR_DLL}"
-      !insertmacro BP_RESTORE_FILE "${BP_DXC_DLL}"
-      !insertmacro BP_RESTORE_FILE "${BP_DXIL_DLL}"
-      !insertmacro BP_RESTORE_FILE "${BP_LICENSE_FILE}"
-      !insertmacro BP_RESTORE_FILE "${BP_NOTICES_FILE}"
-      !insertmacro BP_RESTORE_FILE "${BP_UNINSTALL_EXE}"
-      !insertmacro BP_RESTORE_FILE "${BP_LEGACY_APP_EXE}"
-    ${EndIf}
-    !insertmacro BP_CLEANUP_BACKUP
-    !insertmacro BP_RELEASE_GUARD
-    !insertmacro BP_FREE_IDENTITY
+  ${AndIf} $BpBackedUp == 1
+  ${AndIf} $BpBackupDir != ""
+  ${AndIf} $BpInstalled <> 1
+    !insertmacro BP_RESTORE_FILE "${BP_APP_EXE}"
+    !insertmacro BP_RESTORE_FILE "${BP_RECORDER_EXE}"
+    !insertmacro BP_RESTORE_FILE "${BP_CLI_EXE}"
+    !insertmacro BP_RESTORE_FILE "${BP_COLLECTOR_DLL}"
+    !insertmacro BP_RESTORE_FILE "${BP_DXC_DLL}"
+    !insertmacro BP_RESTORE_FILE "${BP_DXIL_DLL}"
+    !insertmacro BP_RESTORE_FILE "${BP_LICENSE_FILE}"
+    !insertmacro BP_RESTORE_FILE "${BP_NOTICES_FILE}"
+    !insertmacro BP_RESTORE_FILE "${BP_UNINSTALL_EXE}"
+    !insertmacro BP_RESTORE_FILE "${BP_LEGACY_APP_EXE}"
+  ${EndIf}
+  !insertmacro BP_CLEANUP_BACKUP
+  !insertmacro BP_RELEASE_GUARD
+  !insertmacro BP_FREE_IDENTITY
 
+  ${If} $BpRestoreFailures != ""
+    DetailPrint "Setup couldn't roll back$BpRestoreFailures. Backup folder: $BpBackupDir"
+    MessageBox MB_ICONSTOP|MB_OK "Setup couldn't roll back$BpRestoreFailures. Close programs using these files and run setup again before opening BattlePlan. Setup kept the backup folder at $BpBackupDir" /SD IDOK
+    SetErrorLevel 1603
+  ${ElseIf} $BpClosing == 1
     StrCpy $0 "$INSTDIR"
     ${If} $BpLegacyInstallDir != ""
     ${AndIfNot} ${FileExists} "$INSTDIR\${BP_RECORDER_EXE}"
@@ -859,10 +894,6 @@ FunctionEnd
         Call BpLaunchExe
       ${EndIf}
     ${EndIf}
-  ${Else}
-    !insertmacro BP_CLEANUP_BACKUP
-    !insertmacro BP_RELEASE_GUARD
-    !insertmacro BP_FREE_IDENTITY
   ${EndIf}
 !macroend
 
@@ -873,11 +904,9 @@ FunctionEnd
   StrCpy $BpMySid ""
   StrCpy $BpRecorderClosed 0
   StrCpy $BpReplayClosed 0
-  StrCpy $BpUnMigratedProgId ""
 !macroend
 
 !macro BP_HOOK_PREUNINSTALL
-  ReadRegStr $BpUnMigratedProgId HKCU "${BP_UNINST_KEY}" "MigratedProgId"
   !insertmacro BP_TAKE_GUARD
   !insertmacro BP_INIT_IDENTITY
   StrCpy $BpClosing 1
@@ -890,23 +919,45 @@ FunctionEnd
   !insertmacro BP_WAIT_INSTALLED_FILES "un." "$INSTDIR"
 !macroend
 
-!macro BP_HOOK_POSTUNINSTALL
-  !insertmacro BP_UN_REMOVE_OWNED_DESKTOP "${BP_APP_NAME}"
-  !insertmacro BP_UN_REMOVE_OWNED_DESKTOP "${BP_OTHER_APP_NAME}"
-  !insertmacro BP_UN_REMOVE_OWNED_DESKTOP "${BP_PRODUCT_NAME}"
-  !insertmacro BP_UN_REMOVE_OWNED_DESKTOP "${BP_LEGACY_APP_NAME}"
-
+Function un.BpRemoveMigratedProgId
   ${If} $BpUnMigratedProgId != ""
   ${AndIf} $BpUnMigratedProgId != "${BP_PROG_ID}"
     ReadRegStr $0 HKCU "Software\Classes\$BpUnMigratedProgId\shell\open\command" ""
     ${If} $0 == '"$INSTDIR\${BP_APP_EXE}" --recording "%1"'
       DeleteRegKey HKCU "Software\Classes\$BpUnMigratedProgId"
+      ReadRegStr $0 HKCU "Software\Classes\${BP_FILE_EXT}" ""
+      ${If} $0 == $BpUnMigratedProgId
+        DeleteRegValue HKCU "Software\Classes\${BP_FILE_EXT}" ""
+      ${EndIf}
       DeleteRegValue HKCU "Software\Classes\${BP_FILE_EXT}\OpenWithProgids" "$BpUnMigratedProgId"
-      DeleteRegKey /ifempty HKCU "Software\Classes\${BP_FILE_EXT}\OpenWithProgids"
-      DeleteRegKey /ifempty HKCU "Software\Classes\${BP_FILE_EXT}"
-      System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
     ${EndIf}
   ${EndIf}
+FunctionEnd
+
+!macro BP_HOOK_POSTUNINSTALL
+  !insertmacro BP_UN_REMOVE_OWNED_SHORTCUT "$DESKTOP\${BP_APP_NAME}.lnk" "${BP_APP_EXE}"
+  !insertmacro BP_UN_REMOVE_OWNED_SHORTCUT "$DESKTOP\${BP_OTHER_APP_NAME}.lnk" "${BP_APP_EXE}"
+  !insertmacro BP_UN_REMOVE_OWNED_SHORTCUT "$DESKTOP\${BP_PRODUCT_NAME}.lnk" "${BP_APP_EXE}"
+  !insertmacro BP_UN_REMOVE_OWNED_SHORTCUT "$DESKTOP\${BP_LEGACY_APP_NAME}.lnk" "${BP_APP_EXE}"
+  !insertmacro BP_UN_REMOVE_OWNED_SHORTCUT "$SMPROGRAMS\${BP_APP_NAME}.lnk" "${BP_APP_EXE}"
+  !insertmacro BP_UN_REMOVE_OWNED_SHORTCUT "$SMPROGRAMS\${BP_OTHER_APP_NAME}.lnk" "${BP_APP_EXE}"
+  !insertmacro BP_UN_REMOVE_OWNED_SHORTCUT "$SMPROGRAMS\${BP_RECORDER_NAME}.lnk" "${BP_RECORDER_EXE}"
+  !insertmacro BP_UN_REMOVE_OWNED_SHORTCUT "$SMPROGRAMS\${BP_OTHER_RECORDER_NAME}.lnk" "${BP_RECORDER_EXE}"
+
+  ReadRegStr $BpUnMigratedProgId HKCU "${BP_UNINST_KEY}" "MigratedProgId"
+  Call un.BpRemoveMigratedProgId
+  StrCpy $1 0
+  ${Do}
+    ClearErrors
+    EnumRegValue $BpUnMigratedProgId HKCU "${BP_UNINST_KEY}\MigratedProgIds" $1
+    ${IfThen} ${Errors} ${|} ${ExitDo} ${|}
+    Call un.BpRemoveMigratedProgId
+    IntOp $1 $1 + 1
+  ${Loop}
+  DeleteRegKey /ifempty HKCU "Software\Classes\${BP_FILE_EXT}\OpenWithProgids"
+  DeleteRegKey /ifempty HKCU "Software\Classes\${BP_FILE_EXT}"
+  DeleteRegKey HKCU "${BP_UNINST_KEY}"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
   !insertmacro BP_RELEASE_GUARD
   !insertmacro BP_FREE_IDENTITY

@@ -44,10 +44,14 @@ $installDir = Join-Path $env:LOCALAPPDATA 'Programs\BattlePlan'
 $legacyDir = Join-Path $env:LOCALAPPDATA 'BattlePlan'
 $roamingDir = Join-Path $env:APPDATA 'BattlePlan'
 $desktop = [Environment]::GetFolderPath('Desktop')
+$programs = [Environment]::GetFolderPath('Programs')
 $uninstKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BattlePlan'
 $legacyTauriKey = 'HKCU:\Software\BattlePlan\BattlePlan'
 $legacyProgId = 'BattlePlan.battleplan'
 $legacyProgIdKey = "HKCU:\Software\Classes\$legacyProgId"
+$extensionKey = 'HKCU:\Software\Classes\.battleplan'
+$defaultProgId = 'LegacyBattlePlan.Recording'
+$defaultProgIdKey = "HKCU:\Software\Classes\$defaultProgId"
 $foreignProgIdKey = 'HKCU:\Software\Classes\ForeignApp.Recording'
 $openWithKey = 'HKCU:\Software\Classes\.battleplan\OpenWithProgids'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -78,7 +82,11 @@ Set-ItemProperty -LiteralPath "$legacyProgIdKey\shell\open\command" -Name '(defa
 New-Item -Path "$legacyProgIdKey\DefaultIcon" -Force | Out-Null
 Set-ItemProperty -LiteralPath "$legacyProgIdKey\DefaultIcon" -Name '(default)' -Value "`"$legacyDir\replay-desktop.exe`",0"
 New-Item -Path $openWithKey -Force | Out-Null
+Set-ItemProperty -LiteralPath $openWithKey -Name '(default)' -Value ''
 Set-ItemProperty -LiteralPath $openWithKey -Name $legacyProgId -Value ''
+New-Item -Path "$defaultProgIdKey\shell\open\command" -Force | Out-Null
+Set-ItemProperty -LiteralPath "$defaultProgIdKey\shell\open\command" -Name '(default)' -Value $legacyOpenCmd
+Set-ItemProperty -LiteralPath $extensionKey -Name '(default)' -Value $defaultProgId
 
 $foreignCmd = '"C:\Windows\System32\notepad.exe" "%1"'
 New-Item -Path "$foreignProgIdKey\shell\open\command" -Force | Out-Null
@@ -88,8 +96,14 @@ Set-ItemProperty -LiteralPath $openWithKey -Name 'ForeignApp.Recording' -Value '
 New-Item -Path $runKey -Force | Out-Null
 Set-ItemProperty -LiteralPath $runKey -Name 'BattlePlan Recorder' -Value "`"$legacyDir\battleplan-recorder.exe`""
 
-$legacyDesktopLink = Join-Path $desktop 'BattlePlan (Alpha).lnk'
+$legacyDesktopLink = Join-Path $desktop 'Battle Plan.lnk'
 New-ShortcutFile -Path $legacyDesktopLink -Target (Join-Path $legacyDir 'replay-desktop.exe')
+$otherLabel = if ($label -eq 'Alpha') { 'Nightly' } else { 'Alpha' }
+$foreignStartLink = Join-Path $programs "BattlePlan ($otherLabel).lnk"
+$foreignRecorderLink = Join-Path $programs "BattlePlan Recorder ($label).lnk"
+$foreignTarget = Join-Path $env:WINDIR 'System32\notepad.exe'
+New-ShortcutFile -Path $foreignStartLink -Target $foreignTarget
+New-ShortcutFile -Path $foreignRecorderLink -Target $foreignTarget
 
 $proc = Start-Process -FilePath $Installer -ArgumentList '/S /P' -Wait -PassThru
 Assert-Condition ($proc.ExitCode -eq 0) "Legacy upgrade failed with exit $($proc.ExitCode)"
@@ -104,21 +118,39 @@ Assert-Condition ((Get-Content -LiteralPath (Join-Path $roamingDir 'settings.jso
 
 $migratedLink = Join-Path $desktop "BattlePlan ($label).lnk"
 Assert-Condition (Test-Path -LiteralPath $migratedLink) "Migrated desktop shortcut missing: $migratedLink"
+Assert-Condition (-not (Test-Path -LiteralPath $legacyDesktopLink)) "Legacy shortcut survived successful migration"
 Assert-Condition ((Get-ShortcutTarget -Path $migratedLink) -ieq (Join-Path $installDir 'battleplan.exe')) "Migrated desktop shortcut target mismatch"
 
 $retargetedCmd = (Get-ItemProperty -LiteralPath "$legacyProgIdKey\shell\open\command").'(default)'
 $expectedCmd = "`"$installDir\battleplan.exe`" --recording `"%1`""
 Assert-Condition ($retargetedCmd -eq $expectedCmd) "Legacy ProgID command was not retargeted: $retargetedCmd"
+$defaultCmd = (Get-Item -LiteralPath "$defaultProgIdKey\shell\open\command").GetValue('')
+Assert-Condition ($defaultCmd -eq $expectedCmd) "Default ProgID command was not retargeted: $defaultCmd"
 $foreignAfter = (Get-ItemProperty -LiteralPath "$foreignProgIdKey\shell\open\command").'(default)'
 Assert-Condition ($foreignAfter -eq $foreignCmd) "Foreign ProgID was modified: $foreignAfter"
 
 $runAfter = (Get-ItemProperty -LiteralPath $runKey).'BattlePlan Recorder'
 Assert-Condition ($runAfter -eq "`"$installDir\battleplan-recorder.exe`" --startup") "Run value was not retargeted: $runAfter"
 
+New-ShortcutFile -Path $migratedLink -Target $foreignTarget
+New-ShortcutFile -Path $legacyDesktopLink -Target (Join-Path $installDir 'battleplan.exe')
+$upgrade = Start-Process -FilePath $Installer -ArgumentList '/S /P' -WindowStyle Hidden -Wait -PassThru
+Assert-Condition ($upgrade.ExitCode -eq 0) "Repeat upgrade failed with exit $($upgrade.ExitCode)"
+Assert-Condition (Test-Path -LiteralPath $legacyDesktopLink) "A desktop name conflict removed the original shortcut"
+foreach ($link in @($migratedLink, $foreignStartLink, $foreignRecorderLink)) {
+    Assert-Condition ((Get-ShortcutTarget -Path $link) -ieq $foreignTarget) "Upgrade changed a foreign shortcut at $link"
+}
+
 $uninstProc = Start-Process -FilePath (Join-Path $installDir 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
 Assert-Condition ($uninstProc.ExitCode -eq 0) "Uninstall failed with exit $($uninstProc.ExitCode)"
-Assert-Condition (-not (Test-Path -LiteralPath $migratedLink)) "Migrated owned desktop shortcut survived uninstall"
+Assert-Condition (-not (Test-Path -LiteralPath $legacyDesktopLink)) "Owned desktop shortcut survived uninstall"
+foreach ($link in @($migratedLink, $foreignStartLink, $foreignRecorderLink)) {
+    Assert-Condition ((Get-ShortcutTarget -Path $link) -ieq $foreignTarget) "Uninstall changed a foreign shortcut at $link"
+    Remove-Item -LiteralPath $link -ErrorAction Stop
+}
 Assert-Condition (-not (Test-Path -LiteralPath $legacyProgIdKey)) "Migrated owned ProgID survived uninstall"
+Assert-Condition (-not (Test-Path -LiteralPath $defaultProgIdKey)) "Migrated default ProgID survived uninstall"
+Assert-Condition (-not (Get-Item -LiteralPath $extensionKey).GetValue('')) "Uninstall left the default pointing to a removed ProgID"
 Assert-Condition (Test-Path -LiteralPath $foreignProgIdKey) "Foreign ProgID was removed by uninstall"
 Assert-Condition ((Get-Content -LiteralPath (Join-Path $legacyDir 'captures\campaign.battleplan') -Raw).Trim() -eq 'user-recording') "User recording lost on uninstall"
 Assert-Condition ((Get-Content -LiteralPath (Join-Path $roamingDir 'settings.json') -Raw).Trim() -eq '{"channel":"Nightly"}') "Roaming settings lost on uninstall"
