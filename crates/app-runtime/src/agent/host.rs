@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use app_agent::channel::{self, Call, Listener};
 use app_agent::sessions::{self, Record};
-use app_agent::{Failure, Reply, Request, SCHEMA_VERSION};
+use app_agent::{Failure, Reply, SCHEMA_VERSION};
 use app_state::app::AppEvent;
 use serde_json::{Value, json};
 
@@ -317,23 +317,16 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
             }
             serving.active = Some(Arc::clone(&asked.cancel));
         }
-        let waited = asked.at.elapsed();
-        let limit = Duration::from_secs(asked.request["wait"].as_u64().unwrap_or(30));
         let command = asked.request["command"].as_str().unwrap_or("session").to_owned();
-        let reply = if waited > limit {
-            Reply::failed(Failure::busy("session.busy", format!("The session was busy for {} seconds before it reached this request.", waited.as_secs())).hint("Try again, or start another session."))
-        } else {
-            match Request::from_wire(&asked.request) {
-                Ok(request) => {
-                    let progress = |value| asked.progress(value);
-                    let mut ctx = super::Ctx { progress: &progress, cancel: &asked.cancel, local: Some(&mut operator), started: None };
-                    super::execute(&request, &mut ctx)
-                }
-                Err(failure) => Reply::failed(failure),
+        let mut reply = match super::session_request(&asked.request, asked.at.elapsed(), &asked.cancel) {
+            Ok(request) => {
+                let progress = |value| asked.progress(value);
+                let mut ctx = super::Ctx { progress: &progress, cancel: &asked.cancel, local: Some(&mut operator), started: None };
+                super::execute(&request, &mut ctx)
             }
+            Err(failure) => Reply::failed(failure),
         };
         serving.lock().unwrap_or_else(PoisonError::into_inner).active = None;
-        let mut reply = reply;
         reply.session = Some(options.id.clone());
         asked.finish(reply.into_envelope(&command));
         last = Instant::now();

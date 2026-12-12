@@ -376,7 +376,7 @@ impl Call {
         }
     }
 
-    pub fn finish(self, reply: Value) {
+    pub fn finish(&self, reply: Value) {
         let _ = self.back.send(Update::Done(reply));
     }
 }

@@ -872,7 +872,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     let (mut events, mut focused, mut last) = (Vec::new(), true, Instant::now());
     let mut app = Vec::new();
     let mut popped: Option<Popped> = None;
-    let mut controls: Vec<crate::instance::Control> = Vec::new();
+    let mut controls = std::collections::VecDeque::new();
     let mut stash: Vec<Message> = Vec::new();
     let last_user = std::cell::Cell::new(Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now));
     let mut agents = crate::agent::window::Agents::default();
@@ -885,7 +885,16 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
         if !carried {
             let waiting = (!state.visible() && !popout_visible) || turned == Turn::Idle;
             let longest = shell.next_due().into_iter().chain((driver.wait > 0.0 || !driver.actions.is_empty()).then_some(driver.wait.max(0.0))).fold(LONGEST_WAIT, f64::min);
-            let first = inputs.recv_timeout(if waiting { Duration::from_secs_f64(longest) } else { Duration::ZERO });
+            let timeout = if !waiting || !stash.is_empty() {
+                Duration::ZERO
+            } else if agents.busy() {
+                Duration::from_secs_f64(longest.min(0.05))
+            } else if !controls.is_empty() {
+                Duration::ZERO
+            } else {
+                Duration::from_secs_f64(longest)
+            };
+            let first = inputs.recv_timeout(timeout);
             let mut take = |message: Message, events: &mut Vec<egui::Event>, app: &mut Vec<AppEvent>, redraw: &mut bool| match message {
                 Message::Events(more) => {
                     if more.iter().any(crate::agent::window::user_input) {
@@ -893,7 +902,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                     }
                     events.extend(more.into_iter().map(|event| unzoomed(event, zoom)));
                 }
-                Message::Control(control) => controls.push(control),
+                Message::Control(control) => controls.push_back(control),
                 Message::Window(next) => {
                     state = next;
                     shell.display_rate(refresh_rate(&window));
@@ -957,22 +966,28 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                     }
                 }
             };
+            for message in std::mem::take(&mut stash) {
+                take(message, &mut events, &mut app, &mut redraw);
+            }
             match first {
                 Ok(message) => take(message, &mut events, &mut app, &mut redraw),
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
                 Err(RecvTimeoutError::Timeout) => {}
             }
-            for message in inputs.try_iter().chain(std::mem::take(&mut stash)) {
+            for message in inputs.try_iter() {
                 take(message, &mut events, &mut app, &mut redraw);
             }
         }
         driver.before(&mut shell, &mut app, &mut events, carried)?;
-        for control in std::mem::take(&mut controls) {
+        if app.iter().any(|event| matches!(event, AppEvent::Leave(Leave::Close))) {
+            agents.cancel_job();
+            controls.clear();
+        }
+        if !agents.busy() && events.is_empty() && app.is_empty() && let Some(control) = controls.pop_front() {
             let (size, ppp, held_focus) = (state.size, scale, focused);
             let user_active = last_user.get().elapsed() < crate::agent::window::USER_QUIET;
-            let lease = agents.active().is_some();
-            let mut paced = Instant::now();
-            let mut step = |shell: &mut Shell, dt: f64, app: Vec<AppEvent>, events: Vec<egui::Event>| -> Result<(), String> {
+            let cancel = Arc::clone(&control.cancel);
+            let mut step = |shell: &mut Shell, _: f64, actions: Vec<AppEvent>, events: Vec<egui::Event>| -> Result<(), String> {
                 let zoom = shell.interface_zoom();
                 let mut more = Vec::new();
                 for message in inputs.try_iter() {
@@ -987,22 +1002,29 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                         Message::Scale(next) => scale = next,
                         Message::Focused(on) => focused = on,
                         Message::Redraw | Message::Wake => {}
+                        Message::Close => {
+                            controls.clear();
+                            app.push(AppEvent::Leave(Leave::Close));
+                            cancel.store(true, std::sync::atomic::Ordering::Release);
+                            return Ok(());
+                        }
                         other => stash.push(other),
                     }
                 }
                 more.extend(events);
-                let since = paced.elapsed();
+                let since = last.elapsed();
                 if since < crate::measure::FRAME {
                     std::thread::sleep(crate::measure::FRAME - since);
                 }
-                paced = Instant::now();
+                let dt = frame_elapsed(&mut last, Instant::now());
+                driver.wait -= dt;
                 if state.visible() && configured != (state.size, shell.vsync()) {
                     configure(&surface, shell.gpu(), state.size, shell.vsync())?;
                     configured = (state.size, shell.vsync());
                 }
                 let visible = state.visible();
                 let shown = Window { minimised: state.minimised, occluded: state.occluded, size: state.size };
-                let input = FrameInput { dt, redraw: true, pixels_per_point: scale, events: more, app, focused };
+                let input = FrameInput { dt, redraw: true, pixels_per_point: scale, events: more, app: actions, focused };
                 let (stepped, output, texture) = shell.turn(input, &shown, |_| match surface.get_current_texture() {
                     _ if !visible => None,
                     wgpu::CurrentSurfaceTexture::Success(texture) | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => Some(texture),
@@ -1021,6 +1043,9 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 if stepped == Turn::DeviceLost {
                     return Err("the graphics device was lost".to_owned());
                 }
+                if output.exit {
+                    cancel.store(true, std::sync::atomic::Ordering::Release);
+                }
                 Ok(())
             };
             let mut shoot = |shell: &mut Shell| -> Result<app_capture::Shot, String> {
@@ -1030,19 +1055,17 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 shell.turn_offscreen(input, &shown, &target.texture);
                 target.shot(shell.gpu())
             };
-            let live = crate::agent::window::Live { shell: &mut shell, step: &mut step, shoot: &mut shoot, size, scale: ppp, user_active, lease };
-            let reply = crate::agent::window::answer(&mut agents, live, &control);
-            control.finish(reply);
-        }
-        if std::mem::take(&mut shell.agent_stop) {
-            agents.stop();
+            let live = crate::agent::window::Live { shell: &mut shell, step: &mut step, shoot: &mut shoot, size, scale: ppp, user_active, lease: false };
+            crate::agent::window::answer(&mut agents, live, control);
+            if std::mem::take(&mut shell.agent_stop) {
+                agents.stop();
+            }
+            if shell.exiting() {
+                return Ok(());
+            }
         }
         shell.agent = agents.active().map(str::to_owned);
-        let now = Instant::now();
-        let dt = if carried { 0.0 } else { now.saturating_duration_since(last).as_secs_f64() };
-        if !carried {
-            last = now;
-        }
+        let dt = if carried { 0.0 } else { frame_elapsed(&mut last, Instant::now()) };
         driver.wait -= dt;
         let end = crate::input::turn_end(&events);
         let input = FrameInput { dt, redraw, pixels_per_point: scale, events: events.drain(..end).collect(), app: std::mem::take(&mut app), focused };
@@ -1070,6 +1093,10 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             }
         });
         turned = now_turned;
+        if std::mem::take(&mut shell.agent_stop) {
+            agents.stop();
+            shell.agent = None;
+        }
         if let Some(texture) = texture {
             if let Some(path) = driver.shot.take() {
                 crate::headless::write_shot(&shell, &crate::headless::read(shell.gpu(), &texture.texture)?, &path)?;
@@ -1173,10 +1200,15 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     }
     };
     let turned = turns();
+    drop(agents);
     let ended = shell.end(std::mem::take(&mut app), std::mem::take(&mut events));
     shell.shutdown();
     let failures: Vec<String> = [turned, ended].into_iter().filter_map(Result::err).collect();
     if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
+}
+
+fn frame_elapsed(last: &mut Instant, now: Instant) -> f64 {
+    now.saturating_duration_since(std::mem::replace(last, now)).as_secs_f64()
 }
 
 fn popout_turn(shell: &mut Shell, held: &mut Popped, instance: &wgpu::Instance, proxy: &EventLoopProxy<Back>, app: &mut Vec<AppEvent>) -> Result<(), String> {

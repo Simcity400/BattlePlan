@@ -52,6 +52,20 @@ fn cancelled() -> Failure {
     Failure::failed("request.cancelled", "The request was cancelled.")
 }
 
+fn session_request(wire: &Value, waited: Duration, cancel: &AtomicBool) -> Result<Request, Failure> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled());
+    }
+    if waited > Duration::from_secs(wire["wait"].as_u64().unwrap_or(WAIT.as_secs())) {
+        return Err(Failure::busy("session.busy", format!("The session was busy for {} seconds before it reached this request.", waited.as_secs())).hint("Try again, or start another session."));
+    }
+    let request = Request::from_wire(wire)?;
+    if request.command.runs == Runs::Here {
+        return Err(Failure::usage("args.invalid", "This command cannot run in a session."));
+    }
+    Ok(request)
+}
+
 pub fn execute(request: &Request, ctx: &mut Ctx<'_>) -> Reply {
     let command = request.command;
     if ctx.cancel.load(Ordering::Acquire) {
@@ -71,6 +85,11 @@ pub fn execute(request: &Request, ctx: &mut Ctx<'_>) -> Reply {
     if ctx.local.is_none() && (command.runs == Runs::App || (command.runs == Runs::SessionOptional && request.session().is_some())) {
         return app_route(request, ctx);
     }
+    execute_here(request, ctx, None)
+}
+
+fn execute_here(request: &Request, ctx: &mut Ctx<'_>, profile: Option<crate::export::SessionProfile>) -> Reply {
+    let command = request.command;
     let result = match command.name {
         "schema" => schema(request),
         "library list" => library_list(request),
@@ -79,7 +98,7 @@ pub fn execute(request: &Request, ctx: &mut Ctx<'_>) -> Reply {
         "data datasets" => Ok(data::datasets(request.str("match"), request.str("kind"))),
         "data describe" => data::describe(request.str("dataset").unwrap_or_default()),
         "data read" | "data export" => return data_command(request, ctx),
-        "render" | "export" => return export_command(request, ctx, ctx.local.as_deref().map(ops::App::export_profile)),
+        "render" | "export" => return export_command(request, ctx, profile.or_else(|| ctx.local.as_deref().map(ops::App::export_profile))),
         "session start" => session_start(request, ctx),
         "session list" => session_list(request),
         "session stop" => session_stop(request),
@@ -780,7 +799,7 @@ fn ask(endpoint: &str, request: &Request, extra: Value, ctx: Option<&Ctx<'_>>) -
     }
     if let Some(ctx) = ctx
         && ctx.started.is_some()
-        && matches!(request.command.name, "data export" | "data read" | "render" | "export")
+        && request.command.runs == Runs::SessionOptional
     {
         return app_agent::channel::ask_cancellable(endpoint, &wire, WAIT, ctx.progress, ctx.cancel);
     }
@@ -825,7 +844,8 @@ fn window(request: &Request, ctx: &Ctx<'_>) -> Reply {
     match ask(&endpoint, request, extra.clone(), Some(ctx)) {
         Ok(reply) => from_wire(&reply, sessions::WINDOW),
         Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Reply::failed(Failure::timeout(format!("The window didn't answer: {error}"))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound && request.command.name == "app open" && request.flag("launch") => match launch_window(data, &endpoint) {
+        Err(_) if ctx.cancel.load(Ordering::Acquire) => Reply::failed(cancelled()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && request.command.name == "app open" && request.flag("launch") => match launch_window(data, &endpoint, ctx.cancel) {
             Ok(()) => ask(&endpoint, request, extra, Some(ctx)).map_or_else(|error| Reply::failed(Failure::unavailable("window.notOpen", format!("The window started but didn't answer: {error}"))), |reply| from_wire(&reply, sessions::WINDOW)),
             Err(failure) => Reply::failed(failure),
         },
@@ -836,7 +856,7 @@ fn window(request: &Request, ctx: &Ctx<'_>) -> Reply {
     }
 }
 
-fn launch_window(data: Option<&Path>, endpoint: &str) -> Result<(), Failure> {
+fn launch_window(data: Option<&Path>, endpoint: &str, cancel: &AtomicBool) -> Result<(), Failure> {
     let exe = std::env::current_exe().map_err(|error| Failure::failed("window.launch", error.to_string()))?;
     let app = exe.with_file_name(if cfg!(windows) { "battleplan.exe" } else { "battleplan" });
     let mut command = std::process::Command::new(&app);
@@ -849,6 +869,9 @@ fn launch_window(data: Option<&Path>, endpoint: &str) -> Result<(), Failure> {
     command.spawn().map_err(|error| Failure::failed("window.launch", format!("{} couldn't be started: {error}", app.display())))?;
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
+        if cancel.load(Ordering::Acquire) {
+            return Err(cancelled());
+        }
         if app_agent::channel::connect(endpoint, Duration::ZERO).is_ok() {
             return Ok(());
         }
@@ -1404,6 +1427,20 @@ mod tests {
         let req = request(&["app", "open", "not-opened.battleplan", "--session", "window", "--timeout", "1e30"]);
         let reply = execute(&req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
         assert_eq!(reply.result.unwrap_err().code, "args.invalid");
+    }
+
+    #[test]
+    fn a_session_refuses_abandoned_or_expired_changes_before_execution() {
+        let mut wire = request(&["app", "show", "settings", "--confirm"]).wire();
+        let cancel = AtomicBool::new(false);
+        wire["wait"] = json!(2);
+        assert!(session_request(&wire, Duration::from_secs(1), &cancel).is_ok());
+        let refused = |waited| session_request(&wire, waited, &cancel).err().expect("a stale change must not reach the window").code;
+        assert_eq!(refused(Duration::from_secs(3)), "session.busy");
+        cancel.store(true, Ordering::Release);
+        assert_eq!(refused(Duration::ZERO), "request.cancelled");
+        let local = request(&["session", "stop", "--all"]).wire();
+        assert!(session_request(&local, Duration::ZERO, &AtomicBool::new(false)).is_err());
     }
 
     #[test]
