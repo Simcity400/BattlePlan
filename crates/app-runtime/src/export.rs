@@ -120,6 +120,7 @@ pub struct Inputs {
     pub follow: Follow,
     pub player: Option<u32>,
     pub role: Option<Role>,
+    pub campaign: Option<String>,
     pub destination: PathBuf,
     pub overwrite: Overwrite,
     pub profile: ValidationProfile,
@@ -193,6 +194,7 @@ impl Inputs {
             follow: chosen.follow.clone(),
             player: chosen.player,
             role: chosen.role,
+            campaign: None,
             destination,
             overwrite: chosen.overwrite,
             profile: chosen.profile,
@@ -244,16 +246,11 @@ fn stamp_band(inputs: &Inputs, size: [u32; 2]) -> f32 {
 }
 
 pub fn page_order(placements: &[Placement]) -> Vec<Placement> {
-    let mut order = placements.to_vec();
-    order.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
-    order
+    chosen_widgets(placements, &[], app_state::export::Shape::Wide)
 }
 
 pub fn chosen_widgets(placements: &[Placement], wanted: &[PlacementId], shape: app_state::export::Shape) -> Vec<Placement> {
-    let order = page_order(placements);
-    let Some((most, _)) = shape.widget_limit() else { return order };
-    let picked: Vec<Placement> = if wanted.is_empty() { order.into_iter().take(app_state::export::DEFAULT_WIDGETS).collect() } else { order.into_iter().filter(|placement| wanted.contains(&placement.id)).collect() };
-    picked.into_iter().take(most).collect()
+    app_state::export::page_widgets(placements, wanted, shape).into_iter().cloned().collect()
 }
 
 pub struct Recipe {
@@ -397,7 +394,7 @@ fn placed(rect: app_state::layout::Rect, scale: f32, left: f32) -> Rect {
     Rect::new((left + rect.x * scale).round(), (rect.y * scale).round(), (left + (rect.x + rect.w) * scale).round(), ((rect.y + rect.h) * scale).round())
 }
 
-pub fn freeze(inputs: Inputs, reader: &crate::io::Reader) -> Result<Recipe, String> {
+pub fn freeze(mut inputs: Inputs, reader: &crate::io::Reader) -> Result<Recipe, String> {
     let config = inputs.job.config;
     let size = [config.width, config.height];
     if let Some(why) = app_state::export::size_refusal(size[0], size[1]) {
@@ -405,6 +402,13 @@ pub fn freeze(inputs: Inputs, reader: &crate::io::Reader) -> Result<Recipe, Stri
     }
     if let Some(why) = refused(&inputs.job) {
         return Err(why.to_owned());
+    }
+    if config.follow_pinned {
+        for placement in &mut inputs.placements {
+            if matches!(placement.time, TimeMode::Pin(_)) {
+                placement.time = TimeMode::Follow;
+            }
+        }
     }
     let drawing = match &inputs.job.target {
         Target::Page(page) | Target::Widget(page, _) => drawn_page(&inputs, page.clone(), reader, size),
@@ -468,6 +472,7 @@ fn content_of(inputs: &Inputs, page: app_state::layout::PageId, placements: &[Pl
     };
     for presentation in presentations.values_mut() {
         presentation.exported = Some(header);
+        presentation.campaign.clone_from(&inputs.campaign);
         presentation.drill.clone_from(&drill);
     }
     Content {
@@ -548,7 +553,7 @@ pub fn plan(recipe: &Recipe, reader: &crate::io::Reader) -> Result<FramePlan, St
     let tracks = vec![SourceTrack { id: TRACK, revision: native.reader().revision(), line, label: recipe.inputs.job.recording.0.clone(), offset: 0 }];
     let bound = |placement: PlacementKey, label: String, time: ParticipantTime| ParticipantBinding { placement, label, tracks: vec![TRACK], visible: true, policy: ViewWindowPolicy::Moment, time };
     let participants: Vec<ParticipantBinding> = match &recipe.drawing {
-        Drawing::Page { .. } => recipe.inputs.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), placement.title.clone().unwrap_or_else(|| placement.view.kind.clone()), time(placement.time))).collect(),
+        Drawing::Page { content, .. } => content.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), placement.title.clone().unwrap_or_else(|| placement.view.kind.clone()), time(placement.time))).collect(),
         Drawing::Map(composed) => std::iter::once(bound(MAP, "Map".to_owned(), ParticipantTime::Follow))
             .chain(composed.iter().flat_map(|_| recipe.inputs.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), placement.title.clone().unwrap_or_else(|| placement.view.kind.clone()), time(placement.time)))))
             .collect(),
@@ -640,6 +645,17 @@ impl Control {
 
     fn check(&self) -> Result<(), Stopped> {
         if self.cancelled() { Err(Stopped::Cancelled) } else { Ok(()) }
+    }
+
+    fn read<T>(&self, generation: &Generation, read: impl FnOnce() -> T) -> Result<T, Stopped> {
+        let mut reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+        self.check()?;
+        *reading = Some(generation.clone());
+        drop(reading);
+        let answer = read();
+        *self.reading.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.check()?;
+        Ok(answer)
     }
 
     fn stopped(&self, why: impl Into<String>) -> Stopped {
@@ -960,11 +976,7 @@ impl Page {
             return Ok(());
         }
         let held = Generation::new(generation);
-        *control.reading.lock().unwrap_or_else(PoisonError::into_inner) = Some(held.clone());
-        control.check()?;
-        let replies: Vec<Reply> = self.live.ask(&questions, &held);
-        *control.reading.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        control.check()?;
+        let replies: Vec<Reply> = control.read(&held, || self.live.ask(&questions, &held))?;
         for (question, reply) in questions.iter().zip(replies) {
             self.page.answer(question, reply).map_err(|rejected| Stopped::failed(format!("A reply did not fit its question: {rejected:?}")))?;
         }
@@ -1136,7 +1148,7 @@ fn drawn(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     let frames = u32::try_from(plan.summary().schedule.total_frames).unwrap_or(u32::MAX);
     watch.progress(Progress { frame: 0, frames, hour: run.recipe.inputs.job.config.first_hour(), phase: Phase::Preparing });
     run.control.check()?;
-    let mut painter = Painter::new(run).map_err(Stopped::failed)?;
+    let mut painter = Painter::new(run).map_err(|why| run.control.stopped(why))?;
     match &run.recipe.media {
         Media::Picture { .. } => picture(run, &plan, &mut painter, watch),
         Media::Video { quality, cap, .. } => video(run, &plan, &mut painter, (*quality, *cap), frames, watch),

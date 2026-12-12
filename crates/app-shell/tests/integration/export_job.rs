@@ -325,6 +325,9 @@ fn the_gui_job_and_the_command_line_give_equal_frames_for_every_dialog_control_a
     both(ExportConfig { follow_pinned: true, ..still(20.0) }, &["--follow-pinned"], "following");
     let pinned_hour = |follow_pinned: bool| {
         let recipe = gui(&job(&recording, alpha(), ExportConfig { follow_pinned, ..still(20.0) }, &dir.0.join("plan.png")), &document, &recording, &reader).unwrap();
+        let Drawing::Page { content, .. } = &recipe.drawing else { panic!("a page export") };
+        let timed = content.placements.iter().find(|placement| placement.id == PlacementId(2)).unwrap();
+        assert_eq!(timed.time, if follow_pinned { TimeMode::Follow } else { TimeMode::Pin(2) }, "the exported panel labels the time it actually reads");
         let plan = app_shell::export::plan(&recipe, &reader).unwrap();
         let frame = plan.still_cursor(Work { job: 30, generation: 1 }).unwrap().next().unwrap().unwrap();
         match &frame.participant(video_export::schedule::frame_plan::PlacementKey(2)).expect("the pinned widget is in the frame").state {

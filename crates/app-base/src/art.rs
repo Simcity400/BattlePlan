@@ -431,6 +431,10 @@ impl Art {
         self.loader.clone()
     }
 
+    pub fn loader_for(&self, set: &Set) -> Option<Arc<dyn Loader>> {
+        self.loader().filter(|_| self.set.as_ref() == Some(set))
+    }
+
     pub fn take_idle_caches(&self) -> Option<Arc<dyn Send + Sync>> {
         if self.reading || !self.asked.is_empty() {
             return None;

@@ -75,10 +75,13 @@ impl FollowCamera {
         let plan = super::plan(run.recipe, run.reader)?;
         let mut cursor = if plan.is_still() { plan.still_cursor(run.work) } else { plan.video_cursor(run.work) }.map_err(|error| error.to_string())?;
         let mut hours = std::collections::BTreeSet::new();
-        while let Some(frame) = cursor.next_frame().map_err(|error| error.to_string())? {
+        while let Some(frame) = cursor.next_if_active(&run.control.stop).map_err(|error| error.to_string())? {
             if let Some(position) = position(&frame) {
                 hours.insert(position.floor() as i32);
             }
+        }
+        if cursor.is_cancelled() {
+            return Err(super::CANCELLED.to_owned());
         }
         let (fps, hours_per_second) = match &run.recipe.media {
             super::Media::Video { schedule, .. } | super::Media::Loop { schedule, .. } => (f64::from(schedule.fps), schedule.hours_per_second),
@@ -90,21 +93,23 @@ impl FollowCamera {
         Ok(Some(FollowCamera { spec: (*job.framed.camera).clone(), hours: hours.into_iter().collect(), frames, branch: job.branch, radius, views: None, followed: None }))
     }
 
-    fn prepare(&mut self, map: &MapView, size: [u32; 2]) -> Result<(), String> {
-        let provinces = match map.follow_provinces() {
-            Some(provinces) => provinces?,
-            None => return Err(super::follow::NO_PROVINCES.to_owned()),
-        };
-        let followed = super::follow::followed(&self.frames, self.branch, &self.hours, &self.spec, &provinces)?;
-        let [low, high] = map.camera_limits().ok_or(super::follow::NO_PROVINCES)?;
+    fn prepare(&mut self, map: &MapView, size: [u32; 2], control: &Control) -> Result<(), Stopped> {
+        control.check()?;
+        let no_provinces = || control.stopped(super::follow::NO_PROVINCES);
+        let provinces = map.follow_provinces().ok_or_else(no_provinces)?.map_err(|why| control.stopped(why))?;
+        let followed = super::follow::followed(&self.frames, self.branch, &self.hours, &self.spec, &provinces, control)?;
+        let [low, high] = map.camera_limits().ok_or_else(no_provinces)?;
         let limits = video_export::camera::Limits { min_height: low, max_height: high };
         let mut fitted: Vec<video_export::camera::View> = Vec::with_capacity(followed.targets.len());
         for bounds in &followed.targets {
+            control.check()?;
             let place = map.fit_ground([bounds.min[0], bounds.min[1], bounds.max[0], bounds.max[1]], size, FOLLOW_MARGIN);
             let view = place.map(|place| video_export::camera::View { x: place.x, z: place.z, height: place.height }).or_else(|| fitted.last().copied());
-            fitted.push(view.ok_or(super::follow::NO_PROVINCES)?);
+            fitted.push(view.ok_or_else(no_provinces)?);
         }
+        control.check()?;
         let smooth = video_export::camera::smoothed(&fitted, self.radius);
+        control.check()?;
         self.views = Some(self.hours.iter().copied().zip(smooth.into_iter().map(|view| video_export::camera::zoomed(view, self.spec.zoom, limits))).collect());
         self.followed = Some(followed);
         Ok(())
@@ -300,7 +305,7 @@ impl Map {
             }
             let size = [self.surface.view.area.width, self.surface.view.area.height];
             if let Some(follow) = self.follow.as_mut() {
-                follow.prepare(&self.surface.map, size).map_err(|why| control.stopped(why))?;
+                follow.prepare(&self.surface.map, size, control)?;
             }
         }
         let followed = self.follow.as_ref().and_then(|follow| position(frame).and_then(|position| follow.at(position))).or(self.pending);

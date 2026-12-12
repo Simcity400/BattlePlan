@@ -5,7 +5,7 @@ use playback_clock::Extent;
 
 use serde::{Deserialize, Serialize};
 
-use crate::layout::{PageId, PlacementId};
+use crate::layout::{PageId, Placement, PlacementId, Reads};
 use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Refusal, Token, Transition};
 use crate::map::Place;
 use crate::session::{Campaigns, Joins, Recording, RecordingId, Role};
@@ -23,6 +23,7 @@ pub const MAP_INTERFACE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 pub const INTERFACE_STEPS: [u16; 4] = [75, 125, 150, 200];
 pub const TALL_LAYOUT_WIDTH: f32 = 390.0;
 pub const DEFAULT_WIDGETS: usize = 2;
+pub const MIXED_CAMPAIGNS: &str = "An export can show one campaign at a time. Export the widgets separately or choose widgets from the same campaign.";
 pub const SQUARE_LAYOUT_WIDTH: f32 = 540.0;
 pub const BESIDE_SHARE: f32 = 1.0 / 3.0;
 pub const BELOW_SHARE: f32 = 0.42;
@@ -539,7 +540,10 @@ pub struct ReaderBinding {
 
 impl ReaderBinding {
     pub fn shown(campaigns: &Campaigns) -> Option<Arc<Self>> {
-        let role = campaigns.shown_role()?;
+        Self::for_role(campaigns, campaigns.shown_role()?)
+    }
+
+    pub fn for_role(campaigns: &Campaigns, role: Role) -> Option<Arc<Self>> {
         let slot = campaigns.slot(role)?;
         let (recording, _) = slot.shown()?;
         Some(Arc::new(Self { role, revision: recording.revision.clone(), joins: slot.joins()?.clone() }))
@@ -860,7 +864,52 @@ pub struct Job {
     pub framed: Framed,
 }
 
+pub fn page_widgets<'a>(placements: &'a [Placement], wanted: &[PlacementId], shape: Shape) -> Vec<&'a Placement> {
+    let mut order: Vec<_> = placements.iter().collect();
+    order.sort_by_key(|p| (p.cell.y, p.cell.x, p.id));
+    if let Some((most, _)) = shape.widget_limit() {
+        if wanted.is_empty() {
+            order.truncate(DEFAULT_WIDGETS);
+        } else {
+            order.retain(|p| wanted.contains(&p.id));
+        }
+        order.truncate(most);
+    }
+    order
+}
+
 impl Job {
+    pub fn source_role(&self, pages: &crate::pages::Pages, shown: Role) -> Result<Role, &'static str> {
+        fn single(mut roles: impl Iterator<Item = Role>, shown: Role) -> Result<Role, &'static str> {
+            let first = roles.next().unwrap_or(shown);
+            roles.all(|other| other == first).then_some(first).ok_or(MIXED_CAMPAIGNS)
+        }
+
+        let layout = &self.framed.layout;
+        let role = |placement: &Placement| match placement.reads {
+            Reads::Shown => shown,
+            Reads::Role(role) => role,
+        };
+        let widget = |page: &PageId, id: PlacementId| {
+            pages.placements_of(page)?.iter().find(|p| p.id == id).map(role)
+        };
+        match &self.target {
+            Target::Widget(page, id) => Ok(widget(page, *id).unwrap_or(shown)),
+            Target::Map => {
+                let slots = layout.slots.iter().take(layout.template.slots()).flatten();
+                single(std::iter::once(shown).chain(slots.filter_map(|(page, id)| widget(page, *id))), shown)
+            }
+            Target::Page(page) => {
+                let places = pages.placements_of(page).unwrap_or_default();
+                if self.config.shape.widget_limit().is_none() {
+                    return single(places.iter().map(role), shown);
+                }
+                let chosen = page_widgets(places, &layout.widgets, self.config.shape);
+                single(chosen.into_iter().map(role), shown)
+            }
+        }
+    }
+
     pub fn bound_recording<'a>(&self, campaigns: &'a Campaigns) -> Option<(Role, &'a Recording)> {
         let reader = self.framed.reader.as_ref()?;
         let slot = campaigns.slot(reader.role)?;
@@ -973,7 +1022,7 @@ pub enum ExportEvent {
     #[serde(skip)]
     Configure { recording: RecordingId, branch: u64, extent: Extent, target: Target, framed: Framed },
     #[serde(skip)]
-    Moved { recording: RecordingId, branch: u64, extent: Extent, hour: i32, reader: Option<Arc<ReaderBinding>>, map: Box<crate::map::ViewerOptions> },
+    Moved { recording: RecordingId, branch: u64, extent: Extent, hour: i32, span: Option<Extent>, reader: Option<Arc<ReaderBinding>>, map: Box<crate::map::ViewerOptions> },
     Edit(ExportConfig),
     Drilled(Option<Drill>),
     Camera(CameraSpec),
@@ -1207,14 +1256,15 @@ impl Machine for Export {
                 let job = Job { recording, branch, extent, target, config: ExportConfig::opening(extent, framed.hour, framed.span), destination: None, framed };
                 self.leave_failed(Exporting::Configuring { job, preview: Preview::Stale, picking: None })
             }
-            (Exporting::Configuring { job, preview, picking }, ExportEvent::Moved { recording, branch, extent, hour, reader, map }) => {
+            (Exporting::Configuring { job, preview, picking }, ExportEvent::Moved { recording, branch, extent, hour, span, reader, map }) => {
                 let same_source = job.recording == recording && job.branch == branch && job.extent == extent && job.framed.reader == reader;
                 if same_source && job.framed.map == map {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
                 if !same_source {
-                    let defaults = ExportConfig::opening(extent, hour, job.framed.span);
-                    job.config = ExportConfig { from: defaults.from, to: defaults.to, at: defaults.at, ..job.config };
+                    let defaults = ExportConfig::opening(extent, hour, span);
+                    job.framed.span = span;
+                    job.config = job.config.edited(ExportConfig { from: defaults.from, to: defaults.to, at: defaults.at, ..job.config });
                     job.recording = recording;
                     job.branch = branch;
                     job.extent = extent;

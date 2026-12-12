@@ -1202,12 +1202,40 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
     let views = semantics.iter().find(|n| n.role == scene_marks::Role::Button && n.name == "Frontline Force view: Race").expect("view chip");
     assert_eq!(page.activate(0, &kit.cx(), views.key), vec![widget_core::Intent::Control(widget_core::FrameControl::ViewMenu)]);
 
-    page.set_presentation(0, dashboard_engine::Presentation { measure: Some("Fielded Manpower".into()), ..presentation });
+    let measured = dashboard_engine::Presentation { measure: Some("Fielded Manpower".into()), ..presentation };
+    page.set_presentation(0, measured.clone());
     page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
     assert_eq!(page.hosted(0).frame().measure.as_deref(), Some("Fielded Manpower"), "the measure sits beside the title");
     let semantics = page.hosted(0).semantics();
     let measure = semantics.iter().find(|n| n.role == scene_marks::Role::Button && n.name == "Frontline Force: measure, Fielded Manpower").expect("the measure is a button beside the title");
     assert_eq!(page.activate(0, &kit.cx(), measure.key), vec![widget_core::Intent::Control(widget_core::FrameControl::Measure)], "it opens the measure menu");
+
+    use dashboard_engine::TimeBind;
+    let first = widget_core::date::engine_hour(widget_core::date::GameDate { year: 1941, month: 1, day: 1, hour: 1 }).unwrap();
+    page.set_extent(timeline::Span::new(first, first + 480).unwrap());
+    let at = clock(f64::from(first + 216), 0.0, false, 1);
+    let exported = Some(widget_core::Exported { title: true, country: true });
+    page.set_presentation(0, dashboard_engine::Presentation { exported, ..measured });
+    for (time, context) in [
+        (TimeBind::Pin(first), "Fielded Manpower \u{b7} Pinned 1 Jan 1941"),
+        (TimeBind::Range { from: first, to: first + 24 }, "Fielded Manpower \u{b7} 1 Jan 1941 \u{2013} 2 Jan 1941"),
+        (TimeBind::Campaign, "Fielded Manpower \u{b7} Whole campaign"),
+        (TimeBind::Follow, "Fielded Manpower"),
+    ] {
+        page.set_time(0, time);
+        for request in page.requests(&at) {
+            let shows = request.hour;
+            page.deliver(Delivery { request, found: Found::Reading { shows, quality: Quality::Exact, content: Content::Table(swapping(shows)) } });
+        }
+        page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
+        let nodes = page.hosted(0).semantics();
+        assert!(
+            nodes.iter().any(|node| node.role == scene_marks::Role::Label && node.name.ends_with(context)),
+            "{time:?} must retain {context} in the exported footer: {:?}",
+            nodes.iter().map(|node| &node.name).collect::<Vec<_>>()
+        );
+        assert!(!nodes.iter().any(|node| node.role == scene_marks::Role::Button && node.name.starts_with("Frontline Force")));
+    }
 }
 
 #[test]

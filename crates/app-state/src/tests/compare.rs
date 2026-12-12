@@ -234,4 +234,26 @@ fn a_widget_reading_another_campaign_takes_its_dates_and_its_hour_now_from_that_
     assert_eq!((branch.extent, now), (Extent { first: 5000, last: 5100 }, Some(5020)), "a date range or pin is chosen among the compared campaign's dates, and now is its aligned hour");
     let (branch, now) = app.read_by(Reads::Role(Role(2))).unwrap();
     assert_eq!((branch.extent, now), (Extent { first: 300, last: 400 }, None), "a campaign the anchors do not align has its dates but no hour now");
+
+    use crate::export::{ExportEffect, ExportEvent, MIXED_CAMPAIGNS, Shape, Target};
+    let id = app.pages().placements()[1].id;
+    app.step(AppEvent::TimelineSpan(Some(Extent { first: 120, last: 140 })));
+    app.step(AppEvent::ExportOf(Target::Widget(shown.clone(), id)));
+    let [AppEffect::Export(ExportEffect::RenderPreview { ref job, .. })] = app.step(AppEvent::Export(ExportEvent::Preview)).effects()[..] else { panic!() };
+    let source = app.campaigns().slot(B).unwrap();
+    let (recording, branch) = source.shown().unwrap();
+    assert_eq!(job.bound_recording(app.campaigns()), Some((B, recording)));
+    assert_eq!((job.branch, job.extent), (branch.id, branch.extent));
+    assert_eq!((job.config.from, job.config.to, job.config.at), (5010, 5030, 5020.0));
+    assert_eq!(app.campaigns().shown_role(), Some(A));
+    let mut page = job.clone();
+    page.target = Target::Page(shown);
+    assert_eq!(page.source_role(app.pages(), A), Err(MIXED_CAMPAIGNS));
+    page.config.shape = Shape::Tall;
+    page.framed.layout.widgets = vec![id];
+    assert_eq!(page.source_role(app.pages(), A), Ok(B), "only the widgets in the export determine its campaign");
+    app.step(AppEvent::Export(ExportEvent::Destination("/videos/out.mp4".into())));
+    let [AppEffect::Export(ExportEffect::Start { ref job, .. })] = app.step(AppEvent::Export(ExportEvent::Start)).effects()[..] else { panic!() };
+    assert_eq!(job.framed.reader.as_ref().unwrap().role, B);
+    assert_eq!(job.framed.hour, 5020);
 }

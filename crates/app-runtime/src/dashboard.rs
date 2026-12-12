@@ -315,12 +315,18 @@ fn present(page: &mut Page, presentations: Vec<dashboard_engine::Presentation>, 
     }
 }
 
-fn time_bind(mode: app_state::layout::TimeMode) -> dashboard_engine::TimeBind {
+fn time_bind(mode: app_state::layout::TimeMode, export_end: Option<i32>) -> dashboard_engine::TimeBind {
     match mode {
         app_state::layout::TimeMode::Follow => dashboard_engine::TimeBind::Follow,
         app_state::layout::TimeMode::Campaign => dashboard_engine::TimeBind::Campaign,
         app_state::layout::TimeMode::Pin(hour) => dashboard_engine::TimeBind::Pin(hour),
-        app_state::layout::TimeMode::Range { from, to } => dashboard_engine::TimeBind::Range { from, to },
+        app_state::layout::TimeMode::Range { from, to } => {
+            let to = match export_end {
+                Some(last) if from <= last => to.min(last),
+                _ => to,
+            };
+            dashboard_engine::TimeBind::Range { from, to }
+        }
     }
 }
 
@@ -360,8 +366,15 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
             if !map_tile(content, placement) {
                 return lone(title, ASSIGNED.to_owned());
             }
-            let mut panel = alone(&title, &presentation, String::new(), rect);
-            panel.set_body(Body::Waiting);
+            let mut panel = held(&title, &presentation, Body::Waiting, rect);
+            if presentation.exported.is_some() {
+                panel.set_frame(FrameContent {
+                    exported: presentation.exported,
+                    time: Some(time_chip(placement.time)),
+                    campaign: presentation.campaign.clone(),
+                    ..panel.frame().clone()
+                });
+            }
             (title, Resolved::Alone(Box::new(panel)))
         }
         (Some((view, _)), _) if elsewhere => lone(placement.title.clone().unwrap_or_else(|| view.title.to_owned()), ASSIGNED.to_owned()),
@@ -373,7 +386,8 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
         }
         (Some((view, Ok(options))), None) => {
             let built = dashboard_engine::Placement { key: u64::from(placement.id.0), view, options, rect };
-            (titled(&built), Resolved::Engine(Box::new((built, presentation.clone(), time_bind(placement.time)))))
+            let time = time_bind(placement.time, presentation.exported.map(|_| extent.last));
+            (titled(&built), Resolved::Engine(Box::new((built, presentation, time))))
         }
         (Some((view, Err(why))), None) => lone(placement.title.clone().unwrap_or_else(|| view.title.to_owned()), why),
         (None, _) => lone(placement.title.clone().unwrap_or_else(|| placement.view.kind.clone()), NOT_BUILT.to_owned()),
@@ -1756,6 +1770,19 @@ mod tests {
             let (_, super::Resolved::Engine(placed)) = super::resolve(&compared, &trade, scene_marks::Rect::new(0.0, 0.0, 640.0, 300.0)) else { panic!("the trade widget resolves") };
             assert_eq!(placed.0.options.number(views::flow::UNTIL.name), Some(end), "flow totals end on the compared branch's clock");
         }
+
+        let exported = Some(widget_core::Exported { title: false, country: false });
+        trade.time = TimeMode::Range { from: 350, to: 475 };
+        compared.presentations.insert(trade.id, dashboard_engine::Presentation { exported, ..Default::default() });
+        let (_, super::Resolved::Engine(placed)) = super::resolve(&compared, &trade, scene_marks::Rect::new(0.0, 0.0, 640.0, 300.0)) else { panic!("the trade widget resolves") };
+        assert_eq!(placed.2, dashboard_engine::TimeBind::Range { from: 350, to: 400 }, "a saved date range on a shorter recording ends at the last hour the export reads");
+
+        let mut map = crate::catalogue::build().placement(&crate::catalogue::map_view(), PlacementId(2), None).unwrap();
+        map.time = TimeMode::Pin(24);
+        compared.presentations.insert(map.id, dashboard_engine::Presentation { exported, ..Default::default() });
+        let (_, super::Resolved::Alone(tile)) = super::resolve(&compared, &map, scene_marks::Rect::new(0.0, 0.0, 640.0, 300.0)) else { panic!("map tile") };
+        assert_eq!(tile.frame().time, Some(widget_core::TimeChip::Pinned { hour: Some(24) }), "a map tile also needs its date beneath the exported map");
+        assert_eq!(tile.frame().exported, exported, "the tile obeys the same header settings as other exported widgets");
     }
 
     #[test]

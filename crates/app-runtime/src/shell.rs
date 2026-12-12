@@ -4026,12 +4026,15 @@ impl Shell {
         }
     }
 
-    fn campaign_named(&self, track: &crate::dashboard::Track, shown: &RecordingId) -> String {
-        let name = self.app.campaigns().slot(track.role).and_then(app_state::session::Slot::shown).map_or_else(|| format!("Campaign {}", track.role.0), |(recording, _)| self.app.notes().value().name(recording).to_owned());
-        if track.recording == *shown {
-            format!("{name} \u{b7} {} \u{2013} {}", widget_core::date::format_day(track.extent.first), widget_core::date::format_day(track.extent.last))
+    fn campaign_named(&self, role: Role, shown: &RecordingId) -> String {
+        let Some((recording, branch)) = self.app.campaigns().slot(role).and_then(app_state::session::Slot::shown) else {
+            return format!("Campaign {}", role.0);
+        };
+        let name = self.app.notes().value().name(recording);
+        if recording.id == *shown {
+            format!("{name} \u{b7} {} \u{2013} {}", widget_core::date::format_day(branch.extent.first), widget_core::date::format_day(branch.extent.last))
         } else {
-            name
+            name.to_owned()
         }
     }
 
@@ -4463,7 +4466,7 @@ impl Shell {
                 let app_state::layout::Reads::Role(other) = placement.reads else { continue };
                 let Some(track) = compared.iter().find(|track| track.role == other && other != role) else { continue };
                 if let Some(presentation) = presentations.get_mut(&placement.id) {
-                    presentation.campaign = Some(self.campaign_named(track, &recording));
+                    presentation.campaign = Some(self.campaign_named(track.role, &recording));
                 }
             }
             let content = Content {
@@ -7234,6 +7237,10 @@ impl Shell {
 
     fn export_inputs(&self, job: &app_state::export::Job) -> Result<crate::export::Inputs, String> {
         let (role, recording) = job.bound_recording(self.app.campaigns()).ok_or(NOT_OPEN)?;
+        let shown = self.app.campaigns().shown_role().ok_or(NOT_OPEN)?;
+        if job.source_role(self.app.pages(), shown)? != role {
+            return Err(NOT_OPEN.into());
+        }
         let chosen = crate::export::Chosen {
             pages: self.app.pages(),
             settings: self.app.settings().value(),
@@ -7248,7 +7255,11 @@ impl Shell {
             map: self.map_settings(),
             backdrop: self.backdrop_pixels.as_ref(),
         };
-        crate::export::Inputs::of(job, &chosen)
+        let mut inputs = crate::export::Inputs::of(job, &chosen)?;
+        if role != shown && let Some((reference, _)) = self.app.campaigns().shown() {
+            inputs.campaign = Some(self.campaign_named(role, &reference.id));
+        }
+        Ok(inputs)
     }
 
     fn export_thumbs_for(&mut self, job: &app_state::export::Job) {
@@ -7319,7 +7330,7 @@ impl Shell {
         let (Ok(inputs), Some(reader)) = (self.export_inputs(&probed), self.export_reader(&probed)) else { return };
         let kept = self.export_need.as_ref().and_then(|(_, need)| need.clone());
         self.export_need = Some((key.clone(), kept));
-        let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.art.loader(), Arc::clone(&self.published));
+        let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.export_art(&reader), Arc::clone(&self.published));
         self.export_jobs += 1;
         let work = video_export::Work { job: self.export_jobs, generation: 1 };
         let failed = key.clone();
@@ -7330,6 +7341,7 @@ impl Shell {
                 let need = (|| {
                     let preview = previews.begin()?;
                     let recipe = crate::export::freeze(inputs, &reader)?;
+                    let art = art();
                     let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &preview.control, work };
                     crate::export::need(&run)
                 })();
@@ -7367,6 +7379,16 @@ impl Shell {
         self.readers.get(&bound.role).filter(|reader| reader.holds(&job.recording, &bound.revision, &bound.joins)).cloned()
     }
 
+    fn export_art(&self, reader: &Arc<Reader>) -> impl FnOnce() -> Option<Arc<dyn crate::art::Loader>> + use<> {
+        let folders = self.app.folders();
+        let set = crate::art::Set { recording: reader.path(), game: folders.game, user: folders.user };
+        let ready = self.art.loader_for(&set);
+        let reader = Arc::clone(reader);
+        let cache = self.folders.content_cache.clone();
+        let guard = self.guard();
+        move || ready.or_else(|| load_prewarmed_art(&reader, (set.game?, set.user?, cache, guard)).1.ok())
+    }
+
     fn export_effect(&mut self, effect: ExportEffect, queue: &mut VecDeque<AppEvent>) {
         match effect {
             ExportEffect::Pick { token, name, output } => {
@@ -7387,7 +7409,7 @@ impl Shell {
                     (Err(why), _) => return queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why })),
                     (_, None) => return queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why: NOT_OPEN.into() })),
                 };
-                let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.art.loader(), Arc::clone(&self.published));
+                let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.export_art(&reader), Arc::clone(&self.published));
                 let at = job.preview_hour();
                 self.export_jobs += 1;
                 let work = video_export::Work { job: self.export_jobs, generation: 1 };
@@ -7399,6 +7421,7 @@ impl Shell {
                             let preview = previews.begin()?;
                             let recipe = crate::export::freeze(inputs, &reader)?;
                             let summary = crate::export::plan(&recipe, &reader)?.summary().schedule.clone();
+                            let art = art();
                             let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &preview.control, work };
                             let previewed = crate::export::previewed(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(at))?;
                             Ok((previewed.shot, summary.total_frames, summary.output_seconds, previewed.bands))
@@ -7416,7 +7439,7 @@ impl Shell {
                     (Err(why), _) => return queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why, partial: None })),
                     (_, None) => return queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why: NOT_OPEN.into(), partial: None })),
                 };
-                let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.art.loader(), Arc::clone(&self.published));
+                let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.export_art(&reader), Arc::clone(&self.published));
                 let control = crate::export::Control::default();
                 let progress = Arc::new(Mutex::new(None));
                 let mut watch = Progressing { latest: Arc::clone(&progress), wake: Arc::clone(&self.wake) };
@@ -7427,6 +7450,7 @@ impl Shell {
                     "video export".to_owned(),
                     move || {
                         let result = crate::export::freeze(inputs, &reader).map_err(|why| (why, None)).and_then(|recipe| {
+                            let art = art();
                             let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: video_export::WorkerCommand::this_executable().ok(), control: &control, work };
                             crate::export::run(&run, &mut watch).map_err(|stopped| match stopped {
                                 crate::export::Stopped::Cancelled => (crate::export::CANCELLED.to_owned(), None),

@@ -133,7 +133,7 @@ pub fn page_scale(app: &App, job: &Job) -> Option<f32> {
 fn pinned(app: &App, job: &Job) -> Option<&'static str> {
     let placements: Vec<&app_state::layout::Placement> = match &job.target {
         Target::Map => return None,
-        Target::Page(page) => app.pages().placements_of(page)?.iter().collect(),
+        Target::Page(page) => app_state::export::page_widgets(app.pages().placements_of(page)?, &job.framed.layout.widgets, job.config.shape),
         Target::Widget(page, id) => app.pages().placements_of(page)?.iter().filter(|placement| placement.id == *id).collect(),
     };
     placements.iter().any(|placement| matches!(placement.time, TimeMode::Pin(_))).then_some(if matches!(job.target, Target::Widget(..)) { PINNED_WIDGET } else { PINNED_PAGE })
@@ -824,7 +824,8 @@ pub fn draw(ctx: &egui::Context, kit: &Kit, app: &App, shown: &Shown<'_>, viewpo
     let size = crate::menu::modal::fitted(ctx, kit, Vec2::new(c.export_dialog_width, c.export_dialog_height));
     let running = matches!(state, Exporting::Running { .. } | Exporting::Saving { .. });
     let extent = job.extent;
-    let read = app.read_by(app_state::layout::Reads::Shown);
+    let reads = job.framed.reader.as_ref().map_or(app_state::layout::Reads::Shown, |reader| app_state::layout::Reads::Role(reader.role));
+    let read = app.read_by(reads);
     let bounds = read.filter(|(branch, _)| branch.id == job.branch).map_or_else(|| CalendarBounds::from_extent(extent, &[]), |(branch, _)| CalendarBounds::from_branch(branch));
     let playhead = read.and_then(|(_, now)| now);
     let form_state = Form { app, job, shown, bounds, playhead };
@@ -874,7 +875,8 @@ pub fn draw(ctx: &egui::Context, kit: &Kit, app: &App, shown: &Shown<'_>, viewpo
             }
         }
         hair(m, true);
-        let held = creator::held_reason(&form_state).or_else(|| job.framed.camera.refusal().map(str::to_owned));
+        let mixed = app.campaigns().shown_role().and_then(|shown| job.source_role(app.pages(), shown).err());
+        let held = mixed.map(str::to_owned).or_else(|| creator::held_reason(&form_state)).or_else(|| job.framed.camera.refusal().map(str::to_owned));
         foot(m, app, shown, held, acts);
     });
     if close || out.dismissed {
@@ -926,6 +928,24 @@ mod tests {
         let mut app = crate::chrome::tests::listed_app(&["alpha"], &["alpha"]);
         assert!(app.step(AppEvent::ExportOf(Target::Map)).applied(), "the export opens");
         app
+    }
+
+    #[test]
+    fn follow_time_is_offered_only_for_pins_in_the_selected_widgets() {
+        use app_state::frame::FramesEvent;
+        use app_state::layout::Change;
+        let mut app = crate::chrome::tests::listed_app(&["alpha"], &["alpha"]);
+        let page = app.pages().shown().clone();
+        let widgets = app.pages().placements();
+        let (fixed, moving) = (widgets[0].id, widgets[1].id);
+        assert!(app.step(AppEvent::Frames(FramesEvent::Set(fixed, Change::Time(TimeMode::Pin(3))))).applied());
+        app.step(AppEvent::ExportOf(Target::Page(page)));
+        let Exporting::Configuring { mut job, .. } = app.export().state().clone() else { panic!() };
+        job.config.shape = Shape::Tall;
+        job.framed.layout.widgets = vec![fixed];
+        assert_eq!(pinned(&app, &job), Some(PINNED_PAGE));
+        job.framed.layout.widgets = vec![moving];
+        assert_eq!(pinned(&app, &job), None);
     }
 
     fn drawn(ctx: &egui::Context, kit: &Kit, app: &App, size: (f32, f32), events: Vec<egui::Event>) -> (Vec<Act>, Vec<Node>) {

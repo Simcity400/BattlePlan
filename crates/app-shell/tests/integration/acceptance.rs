@@ -1690,6 +1690,56 @@ fn alone(run: &Run, recording: &str, hours: &[i64]) -> Vec<Value> {
 }
 
 #[test]
+fn a_comparison_widget_exports_the_same_picture_as_its_own_campaign_and_a_mixed_page_explains_the_limit() {
+    app_shell::install();
+    let run = Run::new("compared-export");
+    let first = native_recording(&run, "first");
+    let second = native_sessions(&run, "second", SECOND, &[(24..60, 0)]);
+    pages_file(&run, &compared_document(app_state::compare::Alignment::Calendar));
+    let picture = |target: Value, name: &str| {
+        let config = app_state::export::ExportConfig {
+            output: app_state::export::Output::Picture,
+            at: 30.0,
+            width: 640,
+            height: 360,
+            ..app_state::export::ExportConfig::new(playback_clock::Extent { first: 24, last: 47 })
+        };
+        vec![
+            app(json!({ "ExportOf": target })),
+            app(json!({ "Export": { "Edit": config } })),
+            app(json!({ "Export": { "Destination": run.path(&format!("{name}.png")) } })),
+            app(json!({ "Export": "Start" })),
+            frames(1), json!("settle"), frames(2),
+            json!({ "snapshot": run.path(&format!("{name}.json")) }),
+            app(json!({ "Export": "Dismiss" })),
+        ]
+    };
+    let tile = json!({ "Widget": [fixture::PAGE, COMPARED] });
+    run.play(script([
+        opened(&first),
+        vec![app(json!({ "Load": second })), frames(1), json!("settle"), seek(30)],
+        pictured(run.path("shown.json")),
+        picture(tile.clone(), "other"),
+        picture(json!({ "Page": fixture::PAGE }), "mixed"),
+        vec![app(json!({ "Show": 1 })), seek(30)],
+        picture(tile, "own"),
+    ]), &[]);
+    assert_eq!(widget(&run.snapshot("shown.json"), COMPARED)["body"], "picture");
+    for name in ["other", "own"] {
+        let snapshot = run.snapshot(&format!("{name}.json"));
+        assert_eq!(snapshot["app"]["export"]["state"], "done", "{:#}", snapshot["app"]["export"]);
+    }
+    let other = app_harness::Shot::read_png(&run.dir.join("other.png")).unwrap();
+    let own = app_harness::Shot::read_png(&run.dir.join("own.png")).unwrap();
+    let figures = own.rgba.len() * 3 / 4;
+    assert!(other.rgba[..figures] == own.rgba[..figures], "the assigned campaign supplies the figures even when another campaign is shown");
+    assert!(other.rgba[figures..] != own.rgba[figures..], "the comparison also identifies its campaign in the footer");
+    let mixed = run.snapshot("mixed.json");
+    assert!(mixed["app"]["export"]["why"].as_str().is_some_and(|why| why.contains("one campaign")), "{:#}", mixed["app"]["export"]);
+    assert!(!run.dir.join("mixed.png").exists());
+}
+
+#[test]
 fn a_widget_reads_a_second_campaign_at_the_same_date_on_one_clock_and_each_recording_keeps_one_reader() {
     app_shell::install();
     let run = Run::new("compared");

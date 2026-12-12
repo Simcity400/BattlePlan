@@ -64,7 +64,7 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
     let total = frame_plan.summary().schedule.total_frames;
     let samples = windows(total, fps);
     let looped = matches!(recipe.media, Media::Loop { .. });
-    let mut painter = Painter::new(&probing).map_err(Stopped::failed)?;
+    let mut painter = Painter::new(&probing).map_err(|why| run.control.stopped(why))?;
     let stage = MediaStage::create(run.published, &run.recipe.inputs.destination).map_err(Stopped::failed)?;
     let sample_path = video_export::stage_sidecar(stage.path(), ".need.mp4");
     let request = EncodeRequest {

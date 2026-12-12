@@ -651,16 +651,24 @@ impl App {
     }
 
     pub fn map_observer(&self) -> (Option<&str>, Option<u32>) {
-        let header = self.campaigns.shown_role().and_then(|role| self.header(role));
+        self.observer_for(self.campaigns.shown_role())
+    }
+
+    fn observer_for(&self, role: Option<Role>) -> (Option<&str>, Option<u32>) {
+        let header = role.and_then(|role| self.header(role));
         match header.and_then(|header| header.asked().selection()) {
             Some((tag, slot)) => (Some(tag), Some(slot)),
-            None => (None, self.campaigns.shown().and_then(|(_, branch)| branch.player_slot)),
+            None => (None, role.and_then(|role| self.campaigns.slot(role)?.shown()?.1.player_slot)),
         }
     }
 
     pub fn map_options(&self) -> ViewerOptions {
+        self.map_options_for(self.campaigns.shown_role())
+    }
+
+    fn map_options_for(&self, role: Option<Role>) -> ViewerOptions {
         let kept = self.map.kept().options.clone().unwrap_or_default();
-        let (country, country_slot) = self.map_observer();
+        let (country, country_slot) = self.observer_for(role);
         let observed = self.map.feedback().observed.as_ref().map(|observed| observed.sequence);
         ViewerOptions { country: country.map(str::to_owned), country_slot, fog: self.settings.value().map.fog, observed, ..kept }
     }
@@ -1798,16 +1806,24 @@ impl App {
         let open = |recording: &RecordingId| self.campaigns.roles().any(|(_, slot)| slot.shown().is_some_and(|(held, _)| held.id == *recording));
         let event = match (self.export.state(), self.campaigns.shown()) {
             (Exporting::Configuring { job, .. }, _) if !open(&job.recording) => ExportEvent::Closed(job.recording.clone()),
-            (Exporting::Configuring { job, .. }, Some((recording, branch))) => {
+            (Exporting::Configuring { job, .. }, Some(_)) => {
+                let Some(shown) = self.campaigns.shown_role() else { return };
+                let role = job.source_role(&self.pages, shown).unwrap_or(shown);
+                let Some((recording, branch)) = self.campaigns.slot(role).and_then(Slot::shown) else { return };
                 if job.branch == branch.id && job.extent == branch.extent
-                    && let Some((role, _)) = job.bound_recording(&self.campaigns)
-                    && self.campaigns.shown_role() == Some(role)
-                    && (job.framed.map.country.as_deref(), job.framed.map.country_slot) == self.map_observer()
+                    && job.bound_recording(&self.campaigns).is_some_and(|(bound, _)| bound == role)
+                    && (job.framed.map.country.as_deref(), job.framed.map.country_slot) == self.observer_for(Some(role))
                 {
                     return;
                 }
-                let reader = crate::export::ReaderBinding::shown(&self.campaigns);
-                ExportEvent::Moved { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, hour: self.playhead(branch.extent), reader, map: Box::new(self.map_options()) }
+                let reader = crate::export::ReaderBinding::for_role(&self.campaigns, role);
+                let offset = self.comparing([role]).and_then(|tracks| tracks.offset(role));
+                let hour = self.sample().zip(offset).map_or(branch.extent.first, |(sample, shift)| sample.hour().saturating_add(shift));
+                let span = self.timeline_span.zip(offset).map(|(span, shift)| playback_clock::Extent {
+                    first: span.first.saturating_add(shift),
+                    last: span.last.saturating_add(shift),
+                });
+                ExportEvent::Moved { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, hour, span, reader, map: Box::new(self.map_options_for(Some(role))) }
             }
             (Exporting::Running { job, .. }, _) if !open(&job.recording) => ExportEvent::Cancel,
             _ => return,

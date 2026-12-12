@@ -214,9 +214,7 @@ pub(super) fn widgets_row(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
 }
 
 fn crate_order(placements: &[app_state::layout::Placement]) -> Vec<PlacementId> {
-    let mut order: Vec<&app_state::layout::Placement> = placements.iter().collect();
-    order.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
-    order.into_iter().map(|placement| placement.id).collect()
+    app_state::export::page_widgets(placements, &[], Shape::Wide).into_iter().map(|placement| placement.id).collect()
 }
 
 fn title(placement: &app_state::layout::Placement) -> String {

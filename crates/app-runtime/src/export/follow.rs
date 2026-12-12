@@ -6,6 +6,8 @@ use replay_frame::frame::DecodedFrame;
 use video_export::follow::{self, Bounds, Provinces, Seen, Stretch, Target};
 use viewer::embed::reader_frames::{Framed, Frames};
 
+use super::{Control, Stopped};
+
 pub const TABLES: [TableId; 8] = [
     TableId::Provinces,
     TableId::CountryLinks,
@@ -44,20 +46,33 @@ impl Hour<'_> {
         Ok(countries.iter().map(|row| (row.id, row.canonical_slot)).chain(links.iter().map(|row| (row.id, row.canonical_slot))).collect())
     }
 
-    fn slot(&self, camera: &CameraSpec) -> Result<u32, String> {
-        if let Some(slot) = camera.country_slot {
-            return Ok(slot);
+    fn bind_country(&self, camera: &mut CameraSpec) -> Result<(), Stopped> {
+        if camera.country_slot.is_some() || camera.follow == FollowTarget::Unit {
+            return Ok(());
         }
-        let tag = camera.country.as_deref().ok_or(NO_COUNTRY)?;
-        let countries = self.frame.complete::<tables::Countries>().map_err(|why| format!("Not recorded · Countries · {} · {why}", date(self.hour)))?;
-        countries.iter().find(|row| row.tag == tag.as_bytes()).map(|row| row.canonical_slot).ok_or_else(|| format!("{tag} is not a country · {}", date(self.hour)))
+        let tag = camera.country.as_deref().ok_or_else(|| Stopped::failed(NO_COUNTRY))?;
+        let Ok(countries) = self.frame.complete::<tables::Countries>() else { return Ok(()) };
+        let mut matches = countries.iter().filter(|row| row.tag == tag.as_bytes()).map(|row| row.canonical_slot);
+        if let Some(slot) = matches.next() {
+            if matches.any(|other| other != slot) {
+                return Err(Stopped::failed(format!("{tag} names more than one country · {}", date(self.hour))));
+            }
+            camera.country_slot = Some(slot);
+        }
+        Ok(())
     }
 
-    fn land(&self, provinces: &Provinces, camera: &CameraSpec, target: Target) -> Result<(Bounds, bool), String> {
-        let slot = self.slot(camera)?;
+    fn land(&self, provinces: &Provinces, camera: &CameraSpec, target: Target, control: &Control) -> Result<(Bounds, bool), String> {
         let links = self.links()?;
+        let slot = camera.country_slot.ok_or_else(|| format!("{} is not a country · {}", camera.country.as_deref().unwrap_or_default(), date(self.hour)))?;
         let rows = self.frame.complete::<tables::Provinces>().map_err(|why| format!("Not recorded · Provinces · {} · {why}", date(self.hour)))?;
-        let controller: BTreeMap<u32, u32> = rows.iter().filter_map(|row| links.get(&row.controller).map(|slot| (row.id, *slot))).collect();
+        let controller = rows.iter()
+            .take_while(|_| !control.cancelled())
+            .filter_map(|row| links.get(&row.controller).map(|slot| (row.id, *slot)))
+            .collect();
+        if control.cancelled() {
+            return Err(super::CANCELLED.to_owned());
+        }
         let enemies: BTreeSet<u32> = match target {
             Target::Territory => BTreeSet::new(),
             Target::Front => {
@@ -104,35 +119,40 @@ impl Hour<'_> {
     }
 }
 
-pub fn seen(frame: &DecodedFrame, hour: i32, camera: &CameraSpec, provinces: &Provinces) -> (Seen, bool) {
+fn seen(frame: &DecodedFrame, hour: i32, camera: &mut CameraSpec, provinces: &Provinces, control: &Control) -> Result<(Seen, bool), Stopped> {
     let at = Hour { frame, hour };
+    at.bind_country(camera)?;
     let result = match camera.follow {
-        FollowTarget::Front => at.land(provinces, camera, Target::Front),
-        FollowTarget::Territory => at.land(provinces, camera, Target::Territory),
+        FollowTarget::Front => at.land(provinces, camera, Target::Front, control),
+        FollowTarget::Territory => at.land(provinces, camera, Target::Territory, control),
         FollowTarget::Unit => match camera.unit {
             Some(unit) => at.unit(provinces, unit).map(|bounds| (bounds, false)),
             None => Err(app_state::export::CHOOSE_A_UNIT.to_owned()),
         },
     };
-    match result {
+    control.check()?;
+    Ok(match result {
         Ok((bounds, front)) => (Seen::At(bounds), front),
         Err(why) => (Seen::Missing(why), false),
-    }
+    })
 }
 
-pub fn followed(frames: &Frames, branch: u64, hours: &[i32], camera: &CameraSpec, provinces: &Provinces) -> Result<Followed, String> {
+pub fn followed(frames: &Frames, branch: u64, hours: &[i32], camera: &CameraSpec, provinces: &Provinces, control: &Control) -> Result<Followed, Stopped> {
+    let mut camera = camera.clone();
     let mut seen_hours = Vec::with_capacity(hours.len());
     let mut fronts = Vec::with_capacity(hours.len());
     for &hour in hours {
-        let (seen, front) = match frames.at(branch, hour, &TABLES, None) {
-            Framed::Frame(frame) => seen(&frame, hour, camera, provinces),
+        let sample = control.read(frames.generation(), || frames.at(branch, hour, &TABLES, None))?;
+        let (seen, front) = match sample {
+            Framed::Frame(frame) => seen(&frame, hour, &mut camera, provinces, control)?,
             Framed::Gap(why) | Framed::Refused(why) => (Seen::Missing(format!("Not recorded · {} · {why}", date(hour))), false),
             Framed::NotReady => (Seen::Missing(format!("Not recorded · {}", date(hour))), false),
         };
         seen_hours.push(seen);
         fronts.push(front);
     }
-    let held = follow::hold(0, &seen_hours).ok_or(NEVER_SEEN)?;
+    control.check()?;
+    let held = follow::hold(0, &seen_hours).ok_or_else(|| control.stopped(NEVER_SEEN))?;
     let stretches = held.held.iter().map(|stretch| Stretch { first: hours[stretch.first as usize], last: hours[stretch.last as usize], reason: stretch.reason.clone() }).collect();
     let fronts = follow::spans(0, &fronts).into_iter().map(|(first, last)| (hours[first as usize], hours[last as usize])).collect();
     Ok(Followed { targets: held.targets, held: stretches, fronts })
@@ -197,4 +217,96 @@ pub fn bands(followed: &Followed) -> Vec<app_base::ui_types::Band> {
     let fronts = followed.fronts.iter().map(|&(first, last)| Band { first, last, kind: BandKind::Front, said: format!("Front · {} to {}", date(first), date(last)) });
     let held = followed.held.iter().map(|stretch| Band { first: stretch.first, last: stretch.last, kind: BandKind::Held, said: stretch.reason.clone() });
     fronts.chain(held).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use replay_data::rows::{ProvinceRow, TableRows};
+    use replay_frame::frame::TableView;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn recording(name: &str) -> Vec<u8> {
+        let path = std::env::temp_dir().join(format!("battleplan-follow-{name}-{}.battleplan", std::process::id()));
+        dashboard_base::test_fixtures::fixture_loads_with(&path, b"follow", &[(0..3, 0)], &|hour, frame| {
+            let TableView::Complete(TableRows::Countries(rows)) = &*frame.tables[TableId::Countries.index()] else { unreachable!() };
+            let mut rows = rows.clone();
+            for row in &mut rows {
+                row.tag = match (hour, row.id) {
+                    (0, 801) => b"ZZB",
+                    (1, 701) => b"ZZC",
+                    _ => b"ZZA",
+                }.to_vec();
+            }
+            frame.tables[TableId::Countries.index()] = TableView::Complete(TableRows::Countries(rows)).into();
+            let province = |id, controller| ProvinceRow { id, controller, ..Default::default() };
+            let land = if hour == 0 { vec![province(1, 701), province(2, 801)] } else { vec![province(1, 801), province(2, 701)] };
+            frame.tables[TableId::Provinces.index()] = TableView::Complete(TableRows::Provinces(land)).into();
+        });
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        bytes
+    }
+
+    fn frames(file: Arc<dyn recording::ReadAt + Send + Sync>) -> (Frames, u64) {
+        let reader = recording::Reader::open(file, recording::Limits::default()).unwrap();
+        let branch = reader.branches().branches[0].id;
+        (Frames::new(&reader, recording::Choices::default()), branch)
+    }
+
+    #[test]
+    fn cancelling_a_map_read_stops_follow_before_the_next_sample() {
+        struct CancelOnRead {
+            bytes: Vec<u8>,
+            control: Control,
+            armed: AtomicBool,
+        }
+
+        impl recording::ReadAt for CancelOnRead {
+            fn len(&self) -> std::io::Result<u64> {
+                Ok(self.bytes.len() as u64)
+            }
+
+            fn read_at(&self, at: u64, out: &mut [u8]) -> std::io::Result<()> {
+                if self.armed.swap(false, Ordering::AcqRel) {
+                    self.control.cancel();
+                }
+                self.bytes.read_at(at, out)
+            }
+        }
+
+        let file = Arc::new(CancelOnRead { bytes: recording("cancel"), control: Control::default(), armed: AtomicBool::new(false) });
+        let (frames, branch) = frames(file.clone());
+        let camera = CameraSpec { country_slot: Some(7), follow: FollowTarget::Territory, ..CameraSpec::default() };
+        file.armed.store(true, Ordering::Release);
+        let result = followed(&frames, branch, &[0, 1, 2], &camera, &Provinces::default(), &file.control);
+        assert!(file.control.cancelled());
+        assert_eq!(frames.asks(), 1, "cancelling the first read must stop the range scan");
+        assert_eq!(frames.generation().load(), u64::MAX, "cancel the in-flight read as well");
+        assert!(matches!(result, Err(Stopped::Cancelled)));
+
+        let request = Control::default();
+        request.stop.store(true, Ordering::Release);
+        let result = followed(&frames, branch, &[0, 1, 2], &camera, &Provinces::default(), &request);
+        assert!(matches!(result, Err(Stopped::Cancelled)));
+        assert_eq!(frames.asks(), 1, "a stopped request must not start another read");
+    }
+
+    #[test]
+    fn follow_keeps_the_selected_slot_through_a_rename_and_refuses_an_ambiguous_start() {
+        let (frames, branch) = frames(Arc::new(recording("holder")));
+        let a = Bounds::point([1.0, 0.0]);
+        let b = Bounds::point([2.0, 0.0]);
+        let provinces = Provinces { bounds: BTreeMap::from([(1, a), (2, b)]), ..Provinces::default() };
+        let camera = CameraSpec { country: Some("ZZA".to_owned()), follow: FollowTarget::Territory, ..CameraSpec::default() };
+        let control = Control::default();
+        let shown = followed(&frames, branch, &[0, 1, 2], &camera, &provinces, &control).unwrap_or_else(|stop| panic!("{}", stop.why()));
+        assert_eq!(shown.targets, [a, b, b], "the original country moved to province 2 and changed its tag");
+        let why = followed(&frames, branch, &[2], &camera, &provinces, &control).unwrap_err().why();
+        assert!(why.contains("ZZA") && why.contains("more than one"), "{why}");
+        let chosen = CameraSpec { country_slot: Some(8), ..camera };
+        let exact = followed(&frames, branch, &[2], &chosen, &provinces, &control).unwrap_or_else(|stop| panic!("{}", stop.why()));
+        assert_eq!(exact.targets, [a], "a desktop selection already identifies one of the two countries");
+    }
 }
