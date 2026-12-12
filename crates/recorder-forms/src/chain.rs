@@ -368,18 +368,18 @@ impl ChainWriter {
             {
                 return Err(invalid(format!("{}: a removed row {at} is past the rows written", self.decl.name)));
             }
-            let mut kept = Vec::with_capacity(self.rows.len() - delta.removed.len());
             let mut rem = delta.removed.iter().copied().peekable();
-            for (i, row) in self.rows.drain(..).enumerate() {
-                if rem.next_if_eq(&i).is_some() {
-                    self.ids.remove(&row.id);
-                    on_remove(row);
-                } else {
-                    kept.push(row);
-                }
+            let mut at = 0;
+            for row in self.rows.extract_if(.., |_| {
+                let remove = rem.next_if_eq(&at).is_some();
+                at += 1;
+                remove
+            }) {
+                self.ids.remove(&row.id);
+                on_remove(row);
             }
-            let mut merged = Vec::with_capacity(kept.len() + delta.inserted.len());
-            let mut kept_iter = kept.into_iter().peekable();
+            let mut merged = Vec::with_capacity(self.rows.len() + delta.inserted.len());
+            let mut kept_iter = std::mem::take(&mut self.rows).into_iter().peekable();
             let mut relabel = false;
             for (&at, &id) in delta.inserted.iter().zip(ids) {
                 while merged.len() < at {
@@ -437,6 +437,7 @@ impl ChainWriter {
             let row = shown.get(at).ok_or_else(|| invalid(format!("{}: an inserted row {at} is past the table", self.decl.name)))?;
             ids.push(row_id(row.key.as_str()));
         }
+        let rekey = keys.filter(|keys| self.key.is_some() && keys.changed.iter().any(|rk| self.ids.contains(&row_id(rk.as_str()))));
         let mut doomed = Vec::with_capacity(delta.removed.len());
         let Some(relabel) = self.update_rows(shown, delta, &ids, |row| doomed.push(row.id))? else {
             let table = tables.state(self.cells);
@@ -474,10 +475,7 @@ impl ChainWriter {
                 dirty.push(at);
             }
         }
-        if let (Some(_), Some(keys)) = (self.key, keys)
-            && !keys.changed.is_empty()
-            && keys.changed.iter().any(|rk| self.ids.contains(&row_id(rk.as_str())))
-        {
+        if let Some(keys) = rekey {
             let mut changed: HashSet<&str, FastHash> = HashSet::with_capacity_and_hasher(keys.changed.len(), FastHash);
             changed.extend(keys.changed.iter().map(RowKey::as_str));
             for (at, row) in self.rows.iter().enumerate() {
