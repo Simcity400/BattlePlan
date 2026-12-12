@@ -264,8 +264,8 @@ class MainCi(unittest.TestCase):
 
 
 class Resolve(unittest.TestCase):
-    def resolve(self, draft=False, sha="", scheduled=True, **changes):
-        args = argparse.Namespace(channel="nightly", sha=sha, version="", scheduled=scheduled, draft=draft, prepare=False,
+    def resolve(self, draft=False, sha="", scheduled=True, channel="nightly", **changes):
+        args = argparse.Namespace(channel=channel, sha=sha, version="", scheduled=scheduled, draft=draft, prepare=False,
                                   github_output=False)
         settings = dict(repository=mock.Mock(return_value="owner/repo"), git=mock.Mock(return_value=""),
                         on_main=mock.Mock(return_value="b" * 40),
@@ -406,6 +406,23 @@ class Resolve(unittest.TestCase):
                 release.same_workflows("b" * 40)
         with mock.patch.object(release, "git", return_value=""):
             release.same_workflows("b" * 40)
+
+    def test_a_stable_feed_repair_uses_the_published_candidate_even_after_a_rebuild(self):
+        artifacts = [{"expired": False, "created_at": f"2026-11-2{day}", "workflow_run": {"id": run}}
+                     for day, run in ((0, 7), (1, 9))]
+        published = {"body": "Version 1.4.3. Candidate run 7.", "published_at": "2026-11-22"}
+
+        def repair():
+            return self.resolve(channel="stable", scheduled=False, sha="b" * 40,
+                                commit_version=mock.Mock(return_value="1.4.3"), newest_release=mock.Mock(return_value="1.4.3"),
+                                release_by_tag=mock.Mock(return_value=published), find_candidate=release.find_candidate,
+                                produced=mock.Mock(return_value=None), run=answers(json.dumps({"artifacts": artifacts})))
+
+        due = repair()
+        self.assertEqual((due["candidate_run"], due["build"], due["publish"]), ("7", "false", "true"))
+        artifacts[0]["expired"] = True
+        with self.assertRaisesRegex(release.Refused, "original candidate is unavailable"):
+            repair()
 
     def test_only_a_stable_candidate_is_prepared(self):
         for channel in ("nightly", "preview"):

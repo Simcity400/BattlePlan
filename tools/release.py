@@ -948,10 +948,13 @@ def resolve(args):
             raise Refused(f"{commit[:12]}'s CI is not green: {why}.")
         resolved = commit_version("stable", commit, args.version or None)
         newest = newest_release(repo, "stable")
-        if not (newest == resolved and released(repo, f"v{resolved}")):
+        published = release_by_tag(repo, f"v{resolved}") if newest == resolved else None
+        if not published:
             refuse_older(resolved, newest, "the newest stable release")
         name = artifact_name("stable", commit, resolved)
-        built, _ = find_candidate(repo, name)
+        built, why = find_candidate(repo, name, published)
+        if published and not built:
+            raise Refused(f"The original candidate is unavailable for stable {resolved}: {why}.")
         if built and args.prepare:
             say(f"The stable candidate {resolved} of {commit[:12]} is already prepared.")
             return outputs(found, args.github_output) or 0
