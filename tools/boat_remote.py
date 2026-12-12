@@ -17,6 +17,8 @@ import tempfile
 import time
 import tomllib
 
+import boat_room
+
 ROOT = Path('/home/user/hoi4')
 SRC = ROOT / 'src'
 CLAIM = ROOT / 'claim'
@@ -349,6 +351,9 @@ elif mode in {'clippy', 'build', 'artifacts', 'test', 'headless'}:
         leave(job, 'started', {'pid': os.getpid(), 'start': process_start(os.getpid()), 'boot': boot_id()})
         result = {'exit': 1}
         try:
+            if not boat_room.make_room(ROOT, boat_room.NEED_BYTES, *boat_room.job_tree(mode, args)):
+                result['exit'] = boat_room.NO_ROOM
+                sys.exit(result['exit'])
             incoming = receive(source, token)
             try:
                 apply(incoming)
