@@ -90,6 +90,7 @@ pub struct BarsSpec {
     pub total: Option<widget_data::frame::Total>,
     pub legend: widget_data::legend_at::LegendAt,
     pub hidden: Arc<[Arc<str>]>,
+    pub named_parts: Arc<[Arc<str>]>,
     pub own_parts: bool,
     pub part_art: Vec<(Arc<str>, Art)>,
     pub kept: Option<widget_data::drill::Kept>,
@@ -125,19 +126,18 @@ impl Model for BarsModel {
     }
 
     fn check(&self) -> Result<(), Refusal> {
-        check(self.spec.0.form, &self.rows).and_then(|()| hatched_parts(&self.spec.0.hatched, self.rows.columns())).map_err(Refusal::from)
+        check(self.spec.0.form, &self.rows).and_then(|()| check_parts(&self.spec.0, self.rows.columns())).map_err(Refusal::from)
     }
 
     fn admits(&self, d: &BarsDelta) -> Result<(), Refusal> {
-        let form = d.spec.as_ref().map_or(self.spec.0.form, |s| s.form);
-        admits(form, &self.rows, self.spec.0.form, &d.rows).map_err(Refusal::from)?;
-        let hatched = d.spec.as_ref().map_or(&self.spec.0.hatched, |s| &s.hatched);
-        hatched_parts(hatched, d.rows.reset.as_ref().unwrap_or(&self.rows).columns()).map_err(Refusal::from)
+        let spec = d.spec.as_ref().unwrap_or(&self.spec.0);
+        admits(spec.form, &self.rows, self.spec.0.form, &d.rows).map_err(Refusal::from)?;
+        check_parts(spec, d.rows.reset.as_ref().unwrap_or(&self.rows).columns()).map_err(Refusal::from)
     }
 }
 
-fn hatched_parts(hatched: &[Arc<str>], columns: &[Column]) -> Result<(), BuildError> {
-    match hatched.iter().find(|k| !k.starts_with(col::PART) || !columns.iter().any(|c| c.key == **k)) {
+fn check_parts(spec: &BarsSpec, columns: &[Column]) -> Result<(), BuildError> {
+    match spec.hatched.iter().chain(spec.named_parts.iter()).find(|k| !k.starts_with(col::PART) || !columns.iter().any(|c| c.key == **k)) {
         Some(k) => Err(BuildError::UnknownPart(k.clone())),
         None => Ok(()),
     }
@@ -547,6 +547,7 @@ impl BarsBuilder {
                 total: None,
                 legend: widget_data::legend_at::LegendAt::Top,
                 hidden: Arc::from([]),
+                named_parts: Arc::from([]),
                 own_parts: false,
                 part_art: Vec::new(),
                 kept: None,
@@ -969,6 +970,18 @@ impl BarsBuilder {
         Valid::new(self.finish()?).map_err(BuildError::Refused)
     }
 
+    fn keep_followed_beyond_top(&mut self) {
+        let Some(top) = self.spec.top.filter(|&n| n > 0) else { return };
+        let Some(followed) = self.spec.followed.as_ref().and_then(|key| self.table.position(key)) else { return };
+        let section = self.table.column(col::SECTION).expect("section column");
+        let heading = |i| !matches!(self.table.cell(i, section), Cell::Empty);
+        let Some(last) = (0..followed).filter(|&i| !heading(i)).nth(top as usize - 1) else { return };
+        let followed_heading = (last + 1..followed).rfind(|&i| heading(i));
+        let removed: Vec<_> = (last + 1..self.table.len()).filter(|&i| i != followed && Some(i) != followed_heading).collect();
+        self.table.apply_sorted(&removed, Vec::new(), Vec::new());
+        self.spec.top = None;
+    }
+
     pub fn finish(mut self) -> Result<BarsModel, BuildError> {
         self.place_facts();
         if let Some(e) = self.error {
@@ -1066,6 +1079,7 @@ impl BarsBuilder {
                 }
             }
         }
+        self.keep_followed_beyond_top();
         Ok(BarsModel { hour: self.hour, spec: Spec(self.spec), rows: self.table })
     }
 }
@@ -1110,6 +1124,7 @@ impl Codec for BarsSpec {
         w.opt(&self.total, |w, t| t.encode(w));
         self.legend.encode(w);
         w.list(&self.hidden, |w, id| w.str(id));
+        w.list(&self.named_parts, |w, id| w.str(id));
         w.bool(self.own_parts);
         w.list(&self.part_art, |w, (key, art)| {
             w.str(key);
@@ -1161,6 +1176,7 @@ impl Codec for BarsSpec {
         let total = r.opt(widget_data::frame::Total::decode)?;
         let legend = widget_data::legend_at::LegendAt::decode(r)?;
         let hidden = r.list(Reader::str)?.into();
+        let named_parts = r.list(Reader::str)?.into();
         let own_parts = r.bool()?;
         let part_art = r.list(|r| Ok((r.str()?, Art::decode(r)?)))?;
         let kept = r.opt(|r| Ok(widget_data::drill::Kept { opened: r.list(Reader::str)?, colours: r.list(|r| Ok((r.str()?, r.u8()?)))? }))?;
@@ -1199,6 +1215,7 @@ impl Codec for BarsSpec {
             total,
             legend,
             hidden,
+            named_parts,
             own_parts,
             part_art,
             kept,

@@ -9,6 +9,7 @@ use widget_data::{Fixed, Format, TextValue, Value};
 use widget_data::legend_at::LegendAt;
 
 use super::model::{AxisChoice, BarsBuilder, BarsModel, BuildError, Head, PartSpec, RatioTone, Readout, Who};
+use super::parts;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Parts {
@@ -395,23 +396,36 @@ fn unread(table: &Table, measure: usize, picks: &[Pick]) -> usize {
         .count()
 }
 
-fn without_hidden(bind: &Bind, table: &Table) -> Result<Option<Table>, BindError> {
+struct Filtered {
+    table: Table,
+    named: Arc<[Arc<str>]>,
+}
+
+fn without_hidden(bind: &Bind, table: &Table) -> Result<Option<Filtered>, BindError> {
+    if bind.hidden.is_empty() {
+        return Ok(None);
+    }
     let (whole, parts) = match &bind.measure {
         Measure::RaceParts { value, parts } => (value, parts),
         Measure::Shares { whole, parts } | Measure::Stacked { whole, parts } => (whole, parts),
         _ => return Ok(None),
     };
     let columns = part_columns(table, parts)?;
-    let other = folded(table, &columns);
-    let hidden: Vec<usize> = columns
-        .iter()
-        .copied()
-        .filter(|c| widget_data::legend_toggle::is_hidden(&bind.hidden, &format!("{}{}", super::model::col::PART, table.columns()[*c].key)) || other.contains(c) && widget_data::legend_toggle::is_hidden(&bind.hidden, widget_data::legend_toggle::OTHER_ID))
-        .collect();
+    let w = table.column(whole).ok_or_else(|| BindError::Column(whole.clone()))?;
+    let named: Arc<[Arc<str>]> = if bind.own_parts.is_none() && columns.len() > parts::SHOWN + 1 {
+        let (picks, _) = order(bind, table, w, &[], table.column(&bind.name), choose(bind, table), &mut None);
+        let rows = picks.iter().filter_map(|pick| match pick {
+            Pick::Row(i) => Some(*i),
+            Pick::Missing { .. } => None,
+        });
+        parts::largest(table, rows, &columns).into_iter().map(|c| Arc::from(format!("{}{}", super::model::col::PART, table.columns()[c].key))).collect()
+    } else {
+        Arc::from([])
+    };
+    let hidden: Vec<usize> = columns.into_iter().filter(|&c| parts::hidden(&bind.hidden, &named, &table.columns()[c].key)).collect();
     if hidden.is_empty() {
         return Ok(None);
     }
-    let w = table.column(whole).ok_or_else(|| BindError::Column(whole.clone()))?;
     let mut shown = Table::new(table.columns().to_vec());
     for row in table.rows() {
         let mut cells: Vec<Cell> = row.cells.iter().cloned().collect();
@@ -423,25 +437,14 @@ fn without_hidden(bind: &Bind, table: &Table) -> Result<Option<Table>, BindError
         cells[w] = Cell::Value(left);
         shown.push(row.key.clone(), cells).map_err(|_| BindError::Build(BuildError::DuplicateKey(row.key.clone())))?;
     }
-    Ok(Some(shown))
-}
-
-fn folded(table: &Table, columns: &[usize]) -> Vec<usize> {
-    let kept = super::parts::SHOWN;
-    if columns.len() <= kept + 1 {
-        return Vec::new();
-    }
-    let total = |c: usize| (0..table.len()).filter_map(|i| table.cell(i, c).value().and_then(Value::measured)).map(|f| f.approx_f64().max(0.0)).sum::<f64>();
-    let mut ranked: Vec<(usize, f64)> = columns.iter().map(|&c| (c, total(c))).collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-    ranked.into_iter().skip(kept).map(|(c, _)| c).collect()
+    Ok(Some(Filtered { table: shown, named }))
 }
 
 const HIDDEN_OVERFLOW: &str = "The figures left after hiding parts could not be summed.";
 
 pub fn project_population(bind: &Bind, table: &Table, population: &Population, hour: i32) -> Result<Valid<BarsModel>, BindError> {
     let shown = without_hidden(bind, table)?;
-    let table = shown.as_ref().unwrap_or(table);
+    let table = shown.as_ref().map_or(table, |filtered| &filtered.table);
     let column = |key: &Arc<str>| table.column(key).ok_or_else(|| BindError::Column(key.clone()));
     let (name, paint, art) = (table.column(&bind.name), table.column(&bind.paint), table.column(&bind.art));
     let mut followed_rank: Option<(RowKey, i64)> = None;
@@ -707,6 +710,9 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
         builder.info(line);
     }
     let mut model = builder.finish().map_err(BindError::Build)?;
+    if let Some(filtered) = &shown {
+        model.spec.0.named_parts = Arc::clone(&filtered.named);
+    }
     if let (Some(detail), Some(action)) = (bind.detail.as_deref().and_then(|d| widget_data::Text::new(d).ok()), model.rows.column(super::model::col::ACTION)) {
         for i in 0..model.rows.len() {
             model.rows.set(i, action, Cell::Text(TextValue::Known(detail.clone())));

@@ -1631,16 +1631,25 @@ fn a_partial_side_of_a_paired_row_is_a_plain_number() {
 #[test]
 fn top_n_ends_at_the_last_included_row() {
     let kit = Kit::new();
-    let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
-    b.section("north", "North");
-    b.row("a", who("A", 1), known(10));
-    b.section("south", "South");
-    b.row("b", who("B", 2), known(5));
-    b.top(1);
-    let m = b.build().unwrap();
-    let l = layout_of(&kit, &m, None, 600.0, 300.0);
-    assert_eq!(l.shown, 2);
-    assert_eq!(l.visible.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["north", "a"]);
+    let shown = |follow: Option<&str>| {
+        let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+        b.section("north", "North");
+        b.row("a", who("A", 1), known(10));
+        b.section("south", "South");
+        b.row("b", who("B", 2), known(5));
+        b.row("c", who("C", 3), known(3));
+        b.top(1);
+        if let Some(key) = follow {
+            b.follow(key);
+        }
+        let m = b.build().unwrap();
+        let l = layout_of(&kit, &m, None, 600.0, 300.0);
+        assert_eq!(l.shown, l.visible.len());
+        l.visible.iter().map(|p| p.key.as_str().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(None), ["north", "a"]);
+    assert_eq!(shown(Some("a")), ["north", "a"]);
+    assert_eq!(shown(Some("c")), ["north", "a", "south", "c"]);
 }
 
 #[test]
@@ -3150,8 +3159,8 @@ fn army_race() -> Valid<BarsModel> {
 fn a_cut_ranked_race_says_which_of_its_rows_are_in_view_and_keeps_the_followed_row_pinned() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race(1, "Manpower", Format::Integer);
-    b.unit("Manpower").ranked().follow("R40");
-    for i in 0..10i64 {
+    b.unit("Manpower").sorted(Direction::Descending).ranked().top(10).follow("R40");
+    for i in 0..40i64 {
         b.row(&format!("R{i}"), who(&format!("Country {i}"), u8::try_from(i).unwrap()), known(1000 - i));
     }
     b.row("R40", who("Country 40", 10), known(17));
@@ -3160,6 +3169,10 @@ fn a_cut_ranked_race_says_which_of_its_rows_are_in_view_and_keeps_the_followed_r
     let tall = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 900.0));
     assert_eq!(seen(&tall), None, "a race showing every row keeps its foot as it is");
     let l = &tall.layout;
+    let followed = RowKey::from("R40");
+    assert_eq!(l.index_of(&m, &followed), Some(10), "Always Show adds a navigable row after the top ten");
+    let row = l.placed(&followed).expect("the followed row is visible in the full list");
+    assert_eq!(m.rows.cell(row.index, m.rows.column(crate::col::RANK).unwrap()).int(), Some(41));
     let room = l.body.y1 - (l.rows_top + l.viewport);
     let short = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, l.rows_top + 3.0 * l.tops[0].1 + room));
     let placed = short.layout.visible.len();

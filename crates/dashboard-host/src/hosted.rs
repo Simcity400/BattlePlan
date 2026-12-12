@@ -1122,6 +1122,8 @@ where
             && sided.side.follows(held)
             && matches!(held, WindowSide::Read(prev) if self.pictured.is_none_or(|h| prev.through >= h));
         let old_held = std::mem::replace(held, sided.side);
+        self.drop_jobs();
+        self.next_ready = None;
         self.offered = true;
         let old_drawn = (!stepped).then(|| self.drawn.take()).flatten();
         if !stepped {

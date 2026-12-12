@@ -21,6 +21,7 @@ use widget_core::{Fact, Share, Shown};
 use crate::family::Bars;
 
 use crate::model::{AxisChoice, BarsModel, BarsSpec, Form, Head, RatioTone, col};
+use widget_models::bars::parts;
 use crate::ratio::Ratio;
 use widget_core::value::{Direction, compare_rows};
 
@@ -185,17 +186,18 @@ impl Cols {
 }
 
 impl Cols {
-    fn fold(&mut self, t: &Table, shown: usize, count: usize, paint: Paint) {
+    fn fold(&mut self, t: &Table, shown: usize, named: &[Arc<str>], paint: Paint) {
         self.parts.clone_from(&self.every);
         self.other.clear();
         self.other_paint = None;
-        if self.every.len() <= count + 1 {
+        if self.every.len() <= parts::SHOWN + 1 {
             return;
         }
-        let total = |c: usize| part_total(t, shown, c);
-        let mut ranked: Vec<(usize, f64)> = self.every.iter().map(|&c| (c, total(c))).collect();
-        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let kept: Vec<usize> = ranked.iter().take(count).map(|(c, _)| *c).collect();
+        let kept = if named.is_empty() {
+            parts::largest(t, 0..shown, &self.every)
+        } else {
+            named.iter().filter_map(|id| t.column(id)).collect()
+        };
         let (parts, other): (Vec<usize>, Vec<usize>) = self.every.iter().partition(|c| kept.contains(c));
         self.parts = parts;
         self.other = other;
@@ -279,7 +281,7 @@ impl Cols {
 }
 
 fn part_total(t: &Table, shown: usize, c: usize) -> f64 {
-    (0..shown).filter_map(|i| t.cell(i, c).value().and_then(Value::measured)).map(|f| f.approx_f64().max(0.0)).sum()
+    parts::total(t, 0..shown, c)
 }
 
 pub fn cell<'a>(t: &'a Table, row: usize, column: Option<usize>) -> &'a Cell {
@@ -1118,7 +1120,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let side_gap = cx.styles.legend.entry_gap;
     let plot_body = if side { Rect::new(body.x0, body.y0, (body.x1 - cx.styles.legend.side_width - side_gap).max(body.x0), body.y1) } else { body };
     if keyed {
-        cols.fold(t, shown, widget_models::bars::parts::SHOWN, Paint::Role(st.other_part_mark));
+        cols.fold(t, shown, &spec.named_parts, Paint::Role(st.other_part_mark));
     }
     cols.deal(t, (keyed, &spec.hatched), Paint::Role(st.other_part_mark), cx.tokens);
     let same_fold = was.as_ref().is_none_or(|(parts, other, dealt)| cols.folds() == (parts.as_slice(), other.as_slice()) && (&cols.series, &cols.rows) == (&dealt.0, &dealt.1));

@@ -311,6 +311,27 @@ fn a_hidden_part_leaves_each_bar_and_its_total_and_the_bars_rank_by_what_is_left
     assert_eq!(value_at(&model, "GER", col::WHOLE).measured(), Some(Fixed::integer(left.try_into().unwrap())), "hiding Other takes every part folded into it out of the whole");
     assert_eq!(value_at(&model, "GER", format!("part:part:p{}", kept + 1).as_str()), &Value::Zero, "a folded part is drawn at nothing");
     assert_eq!(value_at(&model, "GER", "part:part:p0").measured(), Some(Fixed::integer(many[0].try_into().unwrap())), "a part kept in its own colour stays");
+
+    let mut cells = vec![name("France"), Cell::Paint(Paint::Series(3)), Cell::Empty, known(300)];
+    cells.extend((0..kept).map(|_| known(0)));
+    cells.extend([known(150), known(150)]);
+    t.push(RowKey::from("FRA"), cells).unwrap();
+    for bind in [Bind { top: Some(1), ..other.clone() }, Bind { only: Some(vec![RowKey::from("GER")]), ..other.clone() }] {
+        let model = project(&bind, &t, 0).unwrap();
+        assert_eq!(value_at(&model, "GER", col::WHOLE).measured(), Some(Fixed::integer(i128::from(left))), "a country outside the chart cannot change which parts Other hides");
+    }
+    let tokens = scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE);
+    let styles = scene_style::FamilyStyles::at(scene_style::Scale::ONE);
+    let text = widget_core::testing::MonoMeasure { em: 0.55 };
+    let cx = widget_core::Ctx::new(&tokens, &styles, &text, 0);
+    let legend = |hidden| {
+        let bind = Bind { hidden, top: Some(1), ..other.clone() };
+        let model = project(&bind, &t, 0).unwrap();
+        let body = scene_marks::Rect::new(0.0, 0.0, 640.0, 300.0);
+        let layout = <crate::Bars as widget_core::Family>::layout(&model, None, &crate::BarsState::default(), body, &cx);
+        widget_core::legend_toggle::ids(&layout.legend.unwrap().1)
+    };
+    assert_eq!(legend(vec![Arc::from("part:part:p0")]), legend(Vec::new()), "a hidden part keeps its legend entry so it can be restored");
 }
 
 #[test]

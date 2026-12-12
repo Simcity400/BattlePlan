@@ -294,10 +294,9 @@ fn drillable(r: &Read2<'_>, keys: &[Arc<str>]) -> Drillable {
     Drillable { trail: r.trail.clone(), parts, share: r.share.clone(), held: r.held.clone(), moved: r.moved.map(Arc::from) }
 }
 
-fn total(r: &Read2<'_>, hidden: &[Arc<str>]) -> Total {
-    let keys = part_keys(r);
-    let gone: Vec<usize> = keys.iter().enumerate().filter(|(_, key)| widget_data::legend_toggle::is_hidden(hidden, &format!("{}{key}", widget_models::bars::col::PART))).map(|(at, _)| at).collect();
-    let left = gone.iter().flat_map(|&at| r.level.rows.iter().filter_map(move |(_, f)| f.parts.get(at))).try_fold(r.world.clone(), |acc, v| acc.difference(v));
+fn total(r: &Read2<'_>, hidden: impl Fn(usize) -> bool) -> Total {
+    let gone = (0..r.level.parts.len()).filter(|&at| hidden(at));
+    let left = gone.flat_map(|at| r.level.rows.iter().filter_map(move |(_, f)| f.parts.get(at))).try_fold(r.world.clone(), |acc, v| acc.difference(v));
     let value = left.unwrap_or_else(|_| Value::NotRecorded(dataset::rows::reason(ABSENT)));
     Total { value, format: Format::Integer, unit: Some(Arc::clone(&r.unit)), out: None }
 }
@@ -415,8 +414,7 @@ fn designs(r: &Read2<'_>) -> bool {
 fn with_drill(model: Valid<BarsModel>, r: &Read2<'_>, keys: &[Arc<str>]) -> Result<Valid<BarsModel>, views::Blocked> {
     let mut model = model.into_model();
     model.spec.0.drill = Some(drillable(r, keys));
-    let hidden = model.spec.0.hidden.to_vec();
-    model.spec.0.total = Some(total(r, &hidden));
+    model.spec.0.total = Some(total(r, |at| widget_models::bars::parts::hidden(&model.spec.0.hidden, &model.spec.0.named_parts, &keys[at])));
     Valid::new(model).map_err(|e| e.to_string()).map_err(views::not_recorded)
 }
 
@@ -565,7 +563,7 @@ fn table(w: &'static Widget, options: &Options, state: &State, population: &Popu
     };
     let state = State::new(t);
     let model = views::table::table(look, options, &state, population, beside, hour)?;
-    Valid::new(model.into_model().drilled(drillable(&r, &keys), total(&r, &[]))).map_err(|e| e.to_string()).map_err(views::not_recorded)
+    Valid::new(model.into_model().drilled(drillable(&r, &keys), total(&r, |_| false))).map_err(|e| e.to_string()).map_err(views::not_recorded)
 }
 
 fn lines_look(options: &Options, unit: &str) -> Look {
