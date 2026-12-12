@@ -53,7 +53,6 @@ fn rebuild_threads() -> usize {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum FoldGroup {
-    EquipmentLedger(String),
     MonthlySpending,
     MilitarySpending,
     LandSpending,
@@ -65,7 +64,6 @@ impl FoldGroup {
     fn for_spec(spec: &FormSpec) -> Option<Self> {
         let params = &spec.instance.params;
         match spec.decl.name {
-            "land.equipment-losses-months" => Some(Self::EquipmentLedger(params.get("ledger")?.to_owned())),
             "production.spending-month-totals" if params.get("scope") != Some("dockyards") => Some(Self::MonthlySpending),
             "production.spending" => Some(match params.get("scope") {
                 Some("military") => Self::MilitarySpending,
@@ -80,11 +78,6 @@ impl FoldGroup {
     fn cost(&self, forms: &[FormSpec]) -> (usize, usize) {
         let extra = forms.len().saturating_sub(1);
         match self {
-            Self::EquipmentLedger(_) => {
-                let by_type = forms.iter().any(|form| form.instance.params.get("stack") != Some("army-group"));
-                let base = if by_type { 95 } else { 70 };
-                (base + 25 * extra, 12 + 6 * extra)
-            }
             Self::PowerSpending => (95 + 5 * extra, 18),
             Self::MonthlySpending => (55 + 25 * extra, 6),
             Self::OtherSpending => (45 + 4 * extra, 26),
@@ -96,6 +89,8 @@ impl FoldGroup {
 fn dedicated_cost(spec: &FormSpec) -> Option<(usize, usize)> {
     Some(match spec.decl.name {
         "land.leader-career" => (105, 12),
+        "land.equipment-losses-months" if spec.instance.params.get("stack") == Some("army-group") => (70, 10),
+        "land.equipment-losses-months" => (95, 12),
         "politics.feed" => (90, 9),
         "production.losses" if spec.instance.params.get("source") == Some("combat-log") => (55, 15),
         "production.losses" | "production.produced-models" => (75, 20),
