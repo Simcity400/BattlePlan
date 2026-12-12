@@ -127,7 +127,7 @@ impl Reading {
 
 pub struct HourTables {
     reader: Reader,
-    asker: recording::Asker,
+    asker: Option<recording::Asker>,
     line: Line,
     kinds: Arc<Vec<Vec<Kind>>>,
     capture: Option<CaptureMode>,
@@ -302,7 +302,7 @@ impl HourTables {
 
     fn with_asker(reader: Reader, asker: recording::Asker, line: Line, kinds: Arc<Vec<Vec<Kind>>>, capture: Option<CaptureMode>, names: Arc<std::sync::Mutex<Names>>) -> Self {
         Self {
-            asker,
+            asker: Some(asker),
             reader,
             line,
             kinds,
@@ -386,7 +386,20 @@ impl HourTables {
     }
 
     pub fn declare_interest(&self) {
-        self.asker.declare(&self.line, &self.interest);
+        if let Some(asker) = &self.asker {
+            asker.declare(&self.line, &self.interest);
+        }
+    }
+
+    pub(super) fn resume_following(&mut self) {
+        if self.asker.is_none() {
+            self.asker = Some(self.reader.kept_asker());
+            self.declare_interest();
+        }
+    }
+
+    pub(super) fn stop_following(&mut self) {
+        self.asker = None;
     }
 
     pub fn reader(&self) -> &Reader {

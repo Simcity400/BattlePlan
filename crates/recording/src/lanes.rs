@@ -417,7 +417,10 @@ impl Lanes {
     }
 
     pub fn withdraw(&mut self, asker: u64) {
-        self.interest.withdraw(asker);
+        let released = self.interest.withdraw(asker);
+        if !released.is_empty() {
+            self.held.retain(|(_, column, _), _| released.binary_search(column).is_err());
+        }
         self.recount();
     }
 
