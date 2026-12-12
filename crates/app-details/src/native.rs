@@ -364,7 +364,10 @@ impl Native {
         let facts = self.facts(branch)?;
         let reader = self.reader().clone();
         let line = reader.line(branch, &self.choices).map_err(|refused| format!("Couldn’t read the recording’s history {branch}: {refused}"))?;
-        let made: crate::groups::Held = Ok(Arc::new(self.scoped(|| recording_facts::memberships::memberships(&reader, &line, &facts.tenures, &facts.definitions))));
+        let made: crate::groups::Held = Ok(Arc::new(self.scoped(|| {
+            let occupied = dataset::holders::split_vacancies(&facts.tenures, &facts.identities);
+            recording_facts::memberships::memberships(&reader, &line, occupied.as_ref().unwrap_or(&facts.tenures), &facts.definitions)
+        })));
         self.memberships.lock().unwrap_or_else(PoisonError::into_inner).insert(branch, made.clone());
         made
     }

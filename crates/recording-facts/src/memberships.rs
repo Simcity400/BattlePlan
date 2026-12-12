@@ -1,10 +1,10 @@
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::live::{At, Generation};
-use dataset::tenures::Tenures;
+use dataset::tenures::{Tenure, Tenures};
 use recording::{Cell, ColumnId, Field, Hour, Key, Keys, Line, Reader, Scalar, TableId};
 use replay_data::rows::{GroupSpanRow as Span, TableId as Recorded};
 
@@ -70,10 +70,11 @@ pub struct Memberships {
     wars: Vec<WarRun>,
     unobserved: Unobserved,
     holders: Holders,
+    overlaps: HashMap<Arc<str>, Vec<(Hour, Hour)>>,
     why: Option<Arc<str>>,
 }
 
-type Holders = HashMap<u32, Vec<(Arc<str>, Hour, Hour)>>;
+type Holders = HashMap<u32, Vec<Tenure>>;
 
 #[derive(Clone, Debug, Default)]
 pub struct RunSpans {
@@ -101,9 +102,9 @@ fn settle(spans: &mut Vec<(Hour, Hour)>) {
 }
 
 fn held(holders: &Holders, slot: u32, first: Hour, last: Hour) -> impl Iterator<Item = Run> + '_ {
-    holders.get(&slot).into_iter().flatten().filter_map(move |(tag, held_first, held_last)| {
-        let (a, b) = (first.max(*held_first), last.min(*held_last));
-        (a <= b).then(|| Run { slot, tag: Arc::clone(tag), first: a, last: b })
+    holders.get(&slot).into_iter().flatten().filter_map(move |holder| {
+        let (a, b) = (first.max(holder.first), last.min(holder.last));
+        (a <= b).then(|| Run { slot, tag: Arc::clone(&holder.tag), first: a, last: b })
     })
 }
 
@@ -129,11 +130,22 @@ impl Memberships {
         if let Some(why) = tenures.why() {
             return Self::unavailable(format!("Country groups are not known: {why}"));
         }
-        let mut holders: Holders = HashMap::new();
-        for tenure in tenures.list() {
-            holders.entry(tenure.slot).or_default().push((Arc::clone(&tenure.tag), tenure.first, tenure.last));
-        }
         let mut out = Memberships::default();
+        let mut holders = Holders::new();
+        let mut furthest = HashMap::new();
+        for tenure in tenures.list() {
+            let previous = furthest.entry(tenure.tag.as_ref()).or_insert(tenure);
+            if previous.slot != tenure.slot && previous.last >= tenure.first {
+                out.overlaps.entry(Arc::clone(&tenure.tag)).or_default().push((tenure.first, previous.last.min(tenure.last)));
+            }
+            if tenure.last > previous.last {
+                *previous = tenure;
+            }
+            holders.entry(tenure.slot).or_default().push(tenure.clone());
+        }
+        for spans in out.overlaps.values_mut() {
+            settle(spans);
+        }
         let mut humans = Vec::new();
         let mut members: BTreeMap<u64, Vec<Run>> = BTreeMap::new();
         for (at, run) in runs.iter().enumerate() {
@@ -226,10 +238,34 @@ impl Memberships {
         at.or(before).or_else(|| faction.names.iter().find(named)).and_then(|named| named.name.clone()).unwrap_or_else(|| UNNAMED_FACTION.to_owned())
     }
 
-    fn runs(&self, of: Of<'_>) -> Option<(Cow<'_, [Run]>, Cow<'_, [(Hour, Hour)]>)> {
+    fn qualified(&self, tag: &str, counted: Counted, hour: Hour) -> bool {
+        let Some(spans) = self.overlaps.get(tag) else { return false };
+        match counted {
+            Counted::AtHour => covers(spans, hour),
+            Counted::Ever => spans.first().is_some_and(|&(first, _)| first <= hour),
+        }
+    }
+
+    fn war_choice<'a>(&self, key: &'a str, hour: Hour) -> Result<(&'a str, Option<u32>), String> {
+        if let Some((tag, slot)) = key.rsplit_once('#') {
+            let slot = slot.parse().map_err(|_| UNAVAILABLE.to_owned())?;
+            return Ok((tag, Some(slot)));
+        }
+        if !self.qualified(key, Counted::Ever, hour) {
+            return Ok((key, None));
+        }
+        let mut active = self.holders.values().flatten().filter(|held| held.tag.as_ref() == key && held.covers(hour));
+        match (active.next(), active.next()) {
+            (Some(held), None) => Ok((key, Some(held.slot))),
+            _ => Err(format!("Several countries have held {key}. Choose a country by its slot.")),
+        }
+    }
+
+    fn runs(&self, of: Of<'_>, hour: Hour) -> Result<(Cow<'_, [Run]>, Cow<'_, [(Hour, Hour)]>), String> {
         match of {
-            Of::Humans => Some((Cow::Borrowed(&self.humans), Cow::Borrowed(&self.unobserved.humans))),
-            Of::Faction(id) => self.factions.get(&id).map(|faction| {
+            Of::Humans => Ok((Cow::Borrowed(&self.humans), Cow::Borrowed(&self.unobserved.humans))),
+            Of::Faction(id) => {
+                let faction = self.factions.get(&id).ok_or_else(|| UNAVAILABLE.to_owned())?;
                 let unobserved = if faction.incomplete.is_empty() {
                     Cow::Borrowed(self.unobserved.factions.as_slice())
                 } else {
@@ -237,54 +273,66 @@ impl Memberships {
                     settle(&mut unobserved);
                     Cow::Owned(unobserved)
                 };
-                (Cow::Borrowed(faction.members.as_slice()), unobserved)
-            }),
-            Of::War(tag) => {
+                Ok((Cow::Borrowed(faction.members.as_slice()), unobserved))
+            }
+            Of::War(key) => {
+                let (tag, slot) = self.war_choice(key, hour)?;
+                let matches = |held: &Run| held.tag.as_ref() == tag && slot.is_none_or(|slot| held.slot == slot);
                 let enemies = self
                     .wars
                     .iter()
-                    .filter_map(|war| match (&*war.one.tag == tag, &*war.other.tag == tag) {
+                    .filter_map(|war| match (matches(&war.one), matches(&war.other)) {
                         (true, _) => Some(war.other.clone()),
                         (false, true) => Some(war.one.clone()),
                         (false, false) => None,
                     })
                     .collect();
-                Some((Cow::Owned(joined(enemies)), Cow::Borrowed(self.unobserved.wars.as_slice())))
+                Ok((Cow::Owned(joined(enemies)), Cow::Borrowed(self.unobserved.wars.as_slice())))
             }
         }
     }
 
-    fn tag_at(&self, slot: u32, hour: Hour) -> Option<&Arc<str>> {
-        self.holders.get(&slot)?.iter().find(|(_, first, last)| *first <= hour && hour <= *last).map(|(tag, _, _)| tag)
+    fn member_tag<'a>(&'a self, run: &'a Run, hour: Hour) -> &'a Arc<str> {
+        if hour <= run.last {
+            return &run.tag;
+        }
+        let mut through = run.last;
+        let mut current = None;
+        for held in &self.holders[&run.slot] {
+            if held.first > hour || held.first > through.saturating_add(1) {
+                break;
+            }
+            through = through.max(held.last);
+            if held.covers(hour) {
+                if current.is_some() {
+                    return &run.tag;
+                }
+                current = Some(&held.tag);
+            }
+        }
+        current.unwrap_or(&run.tag)
     }
 
     pub fn members(&self, of: Of<'_>, counted: Counted, hour: Hour) -> Result<Vec<Arc<str>>, String> {
         if let Some(why) = &self.why {
             return Err(why.to_string());
         }
-        let Some((runs, unobserved)) = self.runs(of) else { return Err(UNAVAILABLE.to_owned()) };
-        let mut out: Vec<Arc<str>> = Vec::new();
+        let (runs, unobserved) = self.runs(of, hour)?;
         match counted {
-            Counted::AtHour => {
-                if covers(&unobserved, hour) {
-                    return Err(UNRECORDED_HOUR.to_owned());
-                }
-                for run in runs.iter().filter(|run| run.first <= hour && hour <= run.last) {
-                    if !out.contains(&run.tag) {
-                        out.push(Arc::clone(&run.tag));
-                    }
-                }
-            }
-            Counted::Ever => {
-                if unobserved.iter().any(|&(first, _)| first <= hour) {
-                    return Err(UNRECORDED_EVER.to_owned());
-                }
-                for run in runs.iter().filter(|run| run.first <= hour) {
-                    let tag = self.tag_at(run.slot, hour).unwrap_or(&run.tag);
-                    if !out.contains(tag) {
-                        out.push(Arc::clone(tag));
-                    }
-                }
+            Counted::AtHour if covers(&unobserved, hour) => return Err(UNRECORDED_HOUR.to_owned()),
+            Counted::Ever if unobserved.iter().any(|&(first, _)| first <= hour) => return Err(UNRECORDED_EVER.to_owned()),
+            _ => {}
+        }
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for run in runs.iter().filter(|run| run.first <= hour && (counted == Counted::Ever || hour <= run.last)) {
+            let tag = self.member_tag(run, hour);
+            let slot = self.qualified(tag, counted, hour).then_some(run.slot);
+            if seen.insert((tag, slot)) {
+                out.push(match slot {
+                    Some(slot) => Arc::from(format!("{tag}#{slot}")),
+                    None => Arc::clone(tag),
+                });
             }
         }
         if out.is_empty() {

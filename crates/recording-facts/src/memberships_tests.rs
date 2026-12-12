@@ -56,6 +56,33 @@ fn campaign() -> Memberships {
     Memberships::assemble(&[before, loaded], &holders)
 }
 
+fn duplicate_tags() -> Memberships {
+    let holders = Tenures::new(vec![
+        tenure(4, "ENG", 0, 99),
+        tenure(7, "ZZB", 0, 99),
+        tenure(8, "ZZB", 10, 59),
+        tenure(8, "NEW", 70, 99),
+        tenure(9, "JAP", 0, 99),
+        tenure(10, "ZZB", 71, 71),
+    ]);
+    let run = RunSpans {
+        first: 0,
+        last: 99,
+        spans: vec![
+            (key(Span::MEMBER, Span::HUMANS, 7), 0, 99),
+            (key(Span::MEMBER, Span::HUMANS, 8), 10, 25),
+            (key(Span::MEMBER, 1, 7), 0, 99),
+            (key(Span::MEMBER, 1, 8), 15, 25),
+            (key(Span::WAR, 4, 8), 12, 20),
+            (key(Span::WAR, 7, 9), 14, 30),
+            (key(Span::WAR, 8, 9), 70, 99),
+        ],
+        factions: HashMap::from([(1, 900)]),
+        names: HashMap::new(),
+    };
+    Memberships::assemble(&[run], &holders)
+}
+
 #[test]
 fn a_faction_s_members_are_dated_across_a_change_of_members_and_across_a_load() {
     let held = campaign();
@@ -68,6 +95,14 @@ fn a_faction_s_members_are_dated_across_a_change_of_members_and_across_a_load() 
     assert_eq!(held.faction_name(900, 75), "Axis", "the last recorded name holds after the load");
     assert_eq!(held.faction_name(901, 5), UNNAMED_FACTION);
     assert_eq!(held.factions().collect::<Vec<_>>(), [900, 901]);
+
+    let held = duplicate_tags();
+    assert_eq!(tags(held.members(axis, Counted::AtHour, 9)), Ok(vec!["ZZB".to_owned()]));
+    assert_eq!(tags(held.members(axis, Counted::AtHour, 10)), Ok(vec!["ZZB#7".to_owned()]), "even a nonmember can hold the same tag");
+    assert_eq!(tags(held.members(axis, Counted::AtHour, 15)), Ok(vec!["ZZB#7".to_owned(), "ZZB#8".to_owned()]));
+    assert_eq!(tags(held.members(axis, Counted::AtHour, 60)), Ok(vec!["ZZB".to_owned()]), "the current holder is unambiguous again");
+    assert_eq!(tags(held.members(axis, Counted::AtHour, 71)), Ok(vec!["ZZB#7".to_owned()]), "a later overlap lasts just one hour");
+    assert_eq!(tags(held.members(axis, Counted::AtHour, 72)), Ok(vec!["ZZB".to_owned()]));
 }
 
 #[test]
@@ -78,6 +113,14 @@ fn anyone_ever_counts_each_member_that_had_joined_by_the_hour_under_the_tag_it_h
     assert_eq!(tags(held.members(allies, Counted::Ever, 65)), Ok(vec!["ENG".to_owned(), "VIC".to_owned()]), "France's slot is held by Vichy at hour 65");
     assert_eq!(tags(held.members(Of::Faction(900), Counted::Ever, 50)), Ok(vec!["GER".to_owned(), "ITA".to_owned()]), "Italy had joined before the load");
     assert_eq!(tags(held.members(Of::Faction(900), Counted::Ever, 95)), Err(UNRECORDED_EVER.to_owned()), "from the first unrecorded hour on, Anyone ever is not known, as in the old app");
+
+    let held = duplicate_tags();
+    for group in [Of::Humans, Of::Faction(900)] {
+        assert_eq!(tags(held.members(group, Counted::Ever, 75)), Ok(vec!["ZZB#7".to_owned(), "ZZB#8".to_owned()]), "a later occupant of a vacant slot never joined");
+    }
+    assert_eq!(tags(held.members(Of::War("ZZB#8"), Counted::Ever, 75)), Ok(vec!["ENG".to_owned()]));
+    assert_eq!(tags(held.members(Of::War("ZZB"), Counted::Ever, 75)), Ok(vec!["JAP".to_owned()]), "the sole remaining holder had a different enemy");
+    assert_eq!(tags(held.members(Of::War("ENG"), Counted::Ever, 75)), Ok(vec!["ZZB#8".to_owned()]));
 }
 
 #[test]
@@ -90,6 +133,14 @@ fn human_players_and_a_war_s_enemies_are_read_at_the_hour() {
     assert_eq!(tags(held.members(Of::War("ENG"), Counted::AtHour, 85)), Ok(vec!["GER".to_owned(), "JAP".to_owned()]), "a war joined from either side");
     assert_eq!(tags(held.members(Of::War("ITA"), Counted::Ever, 5)), Err(NO_MEMBERS_YET.to_owned()));
     assert_eq!(tags(held.members(Of::Faction(5), Counted::AtHour, 5)), Err(UNAVAILABLE.to_owned()), "a faction the recording never held");
+
+    let held = duplicate_tags();
+    assert_eq!(tags(held.members(Of::War("ZZB#8"), Counted::AtHour, 15)), Ok(vec!["ENG".to_owned()]));
+    assert_eq!(tags(held.members(Of::War("ZZB#7"), Counted::AtHour, 15)), Ok(vec!["JAP".to_owned()]));
+    assert_eq!(tags(held.members(Of::War("ENG"), Counted::AtHour, 15)), Ok(vec!["ZZB#8".to_owned()]));
+    assert_eq!(tags(held.members(Of::Humans, Counted::AtHour, 15)), Ok(vec!["ZZB#7".to_owned(), "ZZB#8".to_owned()]));
+    assert_eq!(tags(held.members(Of::War("ZZB#8"), Counted::AtHour, 75)), Err(NO_MEMBERS_HOUR.to_owned()));
+    assert!(held.members(Of::War("ZZB"), Counted::AtHour, 15).unwrap_err().contains("ZZB"));
 }
 
 #[test]
