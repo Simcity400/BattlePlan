@@ -301,7 +301,7 @@ pub fn from_json(command: &'static Command, given: &Map<String, Value>, cwd: &Pa
         let value = match (arg.kind, value) {
             (Kind::Switch, _) => Value::Bool(value.as_bool().ok_or_else(wrong)?),
             (Kind::Int, Value::Number(n)) if n.is_i64() => value.clone(),
-            (Kind::Number, Value::Number(_)) => value.clone(),
+            (Kind::Number, Value::Number(n)) if n.as_f64().is_some() => value.clone(),
             (Kind::When, Value::Number(n)) if n.is_i64() => Value::String(n.to_string()),
             (Kind::List, Value::Array(items)) if items.iter().all(Value::is_string) => value.clone(),
             (Kind::Pairs, Value::Object(pairs)) => Value::Object(pairs.iter().map(|(name, value)| (name.clone(), Value::String(value.as_str().map_or_else(|| value.to_string(), str::to_owned)))).collect()),
@@ -505,6 +505,10 @@ mod tests {
         assert_eq!(missing.code, "args.missing");
         let mistyped = run(&["app", "playback", "--step", "two"]).unwrap_err();
         assert_eq!(mistyped.code, "args.invalid");
+        let playback = registry::find("app playback").unwrap();
+        if let Ok(overflow) = serde_json::from_str::<Map<String, Value>>(r#"{"hoursPerSecond":1e999}"#) {
+            assert_eq!(from_json(playback, &overflow, Path::new("/")).unwrap_err().code, "args.invalid");
+        }
         let info = registry::find("recording info").unwrap();
         for path in ["../other", "/tmp/other", r"C:\other", ""] {
             let invalid = run(&["app", "state", "--session", path]).unwrap_err();

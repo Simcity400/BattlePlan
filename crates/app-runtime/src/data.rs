@@ -246,8 +246,8 @@ pub fn log_page_shallow(store: &mut dyn Reads, instance: &Instance, hour: i32, o
     }
 }
 
-fn number_json(text: String) -> Value {
-    serde_json::from_str::<serde_json::Number>(&text).map(Value::Number).unwrap_or(Value::String(text))
+fn number_json(value: Fixed) -> Value {
+    Value::Number(value.to_string().parse().expect("Fixed prints a finite decimal"))
 }
 
 fn paint(paint: Paint) -> String {
@@ -269,9 +269,9 @@ fn bound(bound: Bound) -> CellState {
 pub fn cell(cell: &Cell, reasons: &mut Reasons) -> Value {
     match cell {
         Cell::Empty => Value::Null,
-        Cell::Value(Number::Known(n)) => number_json(n.get().to_string()),
+        Cell::Value(Number::Known(n)) => number_json(n.get()),
         Cell::Value(Number::Zero) => json!(0),
-        Cell::Value(Number::Partial { value, reason, bound: b }) => envelope::cell(bound(*b), Some(number_json(value.to_string())), reasons.index(reason.as_str())),
+        Cell::Value(Number::Partial { value, reason, bound: b }) => envelope::cell(bound(*b), Some(number_json(*value)), reasons.index(reason.as_str())),
         Cell::Value(Number::NotRecorded(reason)) | Cell::Text(TextValue::NotRecorded(reason)) => envelope::cell(CellState::NotRecorded, None, reasons.index(reason.as_str())),
         Cell::Value(Number::NotApplicable(reason)) | Cell::Text(TextValue::NotApplicable(reason)) => envelope::cell(CellState::NotApplicable, None, reasons.index(reason.as_str())),
         Cell::Value(Number::Pending(reason)) | Cell::Text(TextValue::Pending(reason)) => envelope::cell(CellState::Pending, None, reasons.index(reason.as_str())),

@@ -17,7 +17,14 @@ pub struct Speed(f64);
 #[serde(untagged)]
 enum SpeedForm {
     Preset(u8),
-    Custom { hours_per_second: f64 },
+    Custom {
+        #[serde(deserialize_with = "read_rate")]
+        hours_per_second: f64,
+    },
+}
+
+fn read_rate<'de, D: serde::Deserializer<'de>>(input: D) -> Result<f64, D::Error> {
+    serde_json::Number::deserialize(input)?.as_f64().ok_or_else(|| serde::de::Error::custom("Expected a finite playback speed"))
 }
 
 impl TryFrom<SpeedForm> for Speed {

@@ -76,11 +76,17 @@ impl CropRect {
 pub enum SavedPose {
     Map,
     Free {
+        #[serde(deserialize_with = "crate::json_float")]
         yaw: f32,
+        #[serde(deserialize_with = "crate::json_float")]
         pitch: f32,
+        #[serde(deserialize_with = "crate::json_float")]
         roll: f32,
+        #[serde(deserialize_with = "crate::json_float")]
         fov_y: f32,
+        #[serde(deserialize_with = "crate::json_float")]
         near: f32,
+        #[serde(deserialize_with = "crate::json_float")]
         far: f32,
     },
 }
@@ -1837,6 +1843,8 @@ mod tests {
             [1920, 1080],
             CropRect { x: 0.25, y: 0.25, width: 0.5, height: 0.5 },
         );
+        let saved = SavedPlacement::from(cropped);
+        assert_eq!(serde_json::from_str::<SavedPlacement>(&serde_json::to_string(&saved).unwrap()).unwrap(), saved);
         let Pose::Free(after) = cropped.pose else {
             panic!("expected Pose::Free");
         };

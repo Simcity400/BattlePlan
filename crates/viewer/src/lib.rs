@@ -58,6 +58,18 @@ use viewer_playback::worker_pool;
 
 use dashboard_core::config::Config;
 
+fn json_float<'de, D: serde::Deserializer<'de>>(input: D) -> Result<f32, D::Error> {
+    use serde::Deserialize;
+
+    let number = serde_json::Number::deserialize(input)?;
+    let value = f32::deserialize(number).map_err(serde::de::Error::custom)?;
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom("Expected a finite number"))
+    }
+}
+
 #[cfg(test)]
 #[global_allocator]
 static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;

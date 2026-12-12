@@ -145,6 +145,41 @@ fn a_series_reading_puts_each_part_under_its_own_measure_in_fixed_columns() {
     assert_eq!(sorted["readings"][0]["rows"][0][2], 2, "sorting by air puts the air measure before rows with no air cell");
 }
 
+#[test]
+fn binary_fuel_units_stay_exact_in_json_csv_sessions_and_mcp() {
+    use app_agent::{Reply, channel, mcp, registry};
+    use dataset::level::Held;
+    use views::series::part_key;
+
+    let instance = super::instance("economy.fuel", &[]).unwrap();
+    let held = [
+        (part_key(7, 0), Held::Value(50_000 * 32_768 + 1)),
+        (part_key(7, 1), Held::AtLeast(i64::MAX, "partial tank".into())),
+    ].into();
+    let mut store = Store(vec![("economy.fuel", views::series::state(instance.descriptor, &held))], vec![]);
+    for sort in [None, Some("fuel".into())] {
+        let ask = super::Ask { columns: vec!["fuel".into(), "capacity".into()], sort, ..at(5) };
+        let result = read(&mut store, instance.name(), &ask);
+        let rows = &result["readings"][0]["rows"];
+        assert_eq!(rows[0][2].to_string(), "50000.000030517578125");
+        assert_eq!(rows[1][3]["atLeast"].to_string(), "281474976710655.999969482421875");
+        let mut csv = Vec::new();
+        super::csv(&result, &mut csv).unwrap();
+        let text = String::from_utf8(csv).unwrap();
+        assert!(text.contains(",fuel,50000.000030517578125,recorded"), "{text}");
+        assert!(text.contains(",capacity,281474976710655.999969482421875,atLeast: partial tank"), "{text}");
+        assert_streams(&mut store, &instance, &ask, super::PageAsk::default(), &result);
+
+        let envelope = Reply::ok(result).into_envelope("data read");
+        let mut frame = Vec::new();
+        channel::write_frame(&mut frame, &envelope).unwrap();
+        let received = channel::read_frame(&mut frame.as_slice()).unwrap().unwrap();
+        let tool = mcp::result(registry::find("data read").unwrap(), &Reply::from_envelope(&received).unwrap());
+        let answer: Json = serde_json::from_str(tool["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(answer, envelope);
+    }
+}
+
 fn holders(tag: &str, slot: i64, name: &str) -> std::sync::Arc<dataset::State> {
     use widget_core::model::{Cell, Column, RowKey, Table};
     let mut table = Table::new(dataset::holders::HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
