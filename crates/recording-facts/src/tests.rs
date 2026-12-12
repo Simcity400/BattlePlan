@@ -267,7 +267,7 @@ fn a_decision_s_category_keeps_the_spelling_its_localisation_is_keyed_by() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let held = Held { layers: content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap(), tables: Some(content_reader_script::test_game::tables()), localisation: None };
+    let held = Held { layers: Arc::new(content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap()), tables: Some(content_reader_script::test_game::tables()), localisation: None };
     let decision = crate::definitions::Decoded::default().decision(&held, "zz_mobilise");
     std::fs::remove_dir_all(&root).unwrap();
     let decision = decision.expect("the recording's decisions are read").expect("the decision is defined");

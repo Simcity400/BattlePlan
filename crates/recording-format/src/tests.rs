@@ -1089,6 +1089,7 @@ fn frozen_columns_keys_idle_freeze_and_settle_before_forms_read_back_identically
                 } else {
                     st.set(0, 0, Cell::number(hour as i64 * 10));
                     if hour == 11 {
+                        assert_eq!(st.current(1, 1), Some(Cell::number(1001)));
                         st.set(1, 1, Cell::number(9999));
                     }
                 }

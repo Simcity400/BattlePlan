@@ -3436,9 +3436,11 @@ impl StateTable {
         }
     }
 
-    pub fn current(&self, ordinal: Ordinal, field: u16) -> Option<Cell<'_>> {
+    pub fn current(&mut self, ordinal: Ordinal, field: u16) -> Option<Cell<'_>> {
         let column = self.value_columns.get(usize::from(field)).copied().flatten()?;
-        Some(self.columns[column].current(ordinal))
+        let values = &mut self.columns[column];
+        values.ensure_chunk_thawed(ordinal);
+        Some(values.current(ordinal))
     }
 
     pub fn assign(&mut self, keys: &[Key]) {
@@ -3568,11 +3570,6 @@ impl StateTable {
         for (key, values, began) in open {
             let held = self.ordinal(key).filter(|&ordinal| self.is_alive(ordinal));
             let same = held.is_some_and(|ordinal| {
-                for at in 0..values.len() {
-                    if let Some(col) = self.value_columns.get(usize::from(SPAN_VALUES + at as u16)).copied().flatten() {
-                        self.columns[col].ensure_chunk_thawed(ordinal);
-                    }
-                }
                 values.iter().enumerate().all(|(at, value)| self.current(ordinal, SPAN_VALUES + at as u16) == Some(*value))
             });
             let ordinal = match held {
