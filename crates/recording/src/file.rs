@@ -424,6 +424,10 @@ impl Convert {
         !self.alive && !matches!(words, Words::Var(_))
     }
 
+    fn supports_plane_prior(&self) -> bool {
+        !self.alive && !matches!(self.kind, Kind::OptionalI32 | Kind::OptionalU32 | Kind::OptionalI64 | Kind::OptionalU64)
+    }
+
     fn owned(&self, cell: recording_format::Cell<'_>) -> io::Result<Cell<'static>> {
         let mut plane = Plane::new(self.kind);
         self.plane(&mut plane, cell)?;
@@ -543,7 +547,7 @@ struct PlaneSink<'a> {
     undo: Option<&'a mut Undo>,
 }
 
-struct SkipSnapshot;
+struct SkipSnapshot(bool);
 
 impl recording_format::EpochSink for SkipSnapshot {
     fn begin(&mut self, _kind: ColumnKind, _first: Hour, _through: Hour, _keys: usize, _changes: usize) -> Result<(), recording_format::Refused> {
@@ -560,6 +564,10 @@ impl recording_format::EpochSink for SkipSnapshot {
 
     fn change(&mut self, _hour: Hour, _ordinal: u32, _cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
         Ok(())
+    }
+
+    fn provides_prior(&self) -> bool {
+        self.0
     }
 
     fn end(&mut self, _last: Hour) -> Result<(), recording_format::Refused> {
@@ -658,6 +666,18 @@ impl recording_format::EpochSink for PlaneSink<'_> {
             self.change(hour, ordinal, recording_format::number_cell(state, value))?;
         }
         Ok(())
+    }
+
+    fn provides_prior(&self) -> bool {
+        self.convert.supports_plane_prior()
+    }
+
+    fn prior_number(&self, ordinal: u32) -> Option<i64> {
+        self.plane.prior_number(ordinal as usize)
+    }
+
+    fn prior_bytes(&self, ordinal: u32) -> Option<&[u8]> {
+        self.plane.prior_bytes(ordinal as usize)
     }
 
     fn end(&mut self, _last: Hour) -> Result<(), recording_format::Refused> {
@@ -918,7 +938,7 @@ impl Source for File {
         held.title = Arc::clone(&info.title);
         let FileCursor { cursor, convert, .. } = &mut *held;
         if skip_snapshot {
-            self.file.reopen_streaming(entry, cursor, &mut SkipSnapshot).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+            self.file.reopen_streaming(entry, cursor, &mut SkipSnapshot(convert.supports_plane_prior())).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
         } else {
             let mut sink = PlaneSink { convert, plane, undo: None };
             self.file.reopen_streaming(entry, cursor, &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;

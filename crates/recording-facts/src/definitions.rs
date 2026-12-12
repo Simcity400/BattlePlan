@@ -274,6 +274,43 @@ pub struct Decoded {
 }
 
 impl Decoded {
+    fn any_loaded(&self) -> bool {
+        self.technologies.get().is_some()
+            || self.defines.get().is_some()
+            || self.leaders.get().is_some()
+            || self.decisions.get().is_some()
+            || self.focuses.get().is_some()
+            || self.continuous_focuses.get().is_some()
+            || self.sprites.get().is_some()
+            || self.equipment.get().is_some()
+            || self.sub_units.get().is_some()
+            || self.sub_unit_needs.get().is_some()
+            || self.naval_orders.get().is_some()
+            || self.special_projects.get().is_some()
+            || self.faction_upgrades.get().is_some()
+            || self.faction_templates.get().is_some()
+            || self.doctrines.get().is_some()
+            || self.factory_buildings.get().is_some()
+            || self.operations.get().is_some()
+            || self.agency_upgrades.get().is_some()
+            || self.regions.get().is_some()
+            || self.provinces.get().is_some()
+            || self.terrain.get().is_some()
+            || self.states.get().is_some()
+            || self.buildings.get().is_some()
+            || self.ideologies.get().is_some()
+            || self.occupation_laws.get().is_some()
+            || self.power_balances.get().is_some()
+            || self.air_orders.get().is_some()
+            || self.guis.get().is_some()
+            || self.medals.get().is_some()
+            || self.war_names.get().is_some()
+            || self.division_names.get().is_some()
+            || self.province_regions.get().is_some()
+            || self.province_states.get().is_some()
+            || self.province_terrains.get().is_some()
+    }
+
     pub fn agency_upgrades(&self, from: &dyn Holder) -> Result<Vec<dataset::definitions::AgencyUpgradeBranch>, String> {
         loaded(from, &self.agency_upgrades, || {
             let layers = from.layers()?;
@@ -1918,7 +1955,7 @@ mod source {
         }
 
         fn has_caches(&self) -> bool {
-            self.content.has_caches()
+            self.content.has_caches() || self.decoded().any_loaded()
         }
 
         fn release_caches(&self) {

@@ -58,7 +58,7 @@ use viewer_borders::{
     demilitarized::Zone,
 };
 use map_display_data::landscape::Regions;
-use viewer_terrain::rivers::{self, RiverAssets, RiverImage, RiverMesh};
+use viewer_terrain::rivers::{self, RiverAssets, RiverBuffers, RiverImage, RiverMesh};
 use viewer_world::mapframe::FrameAssets;
 use viewer_terrain::trees::{self, TreeAssets, TreeField, TreeGeometry, TreeImage};
 use viewer_buildings::map_buildings::MapBuildingAssets;
@@ -302,7 +302,7 @@ pub struct Content {
     air_order_colors: Result<viewer_aircraft::air_orders::Colors, String>,
     air_transfer_color: Result<[f32; 4], String>,
     pub river_assets: Arc<RiverAssets>,
-    pub river_mesh: Arc<RiverMesh>,
+    pub river_mesh: Arc<RiverBuffers>,
     pub river_trace: rivers::Trace,
     pub river_build: Duration,
     pub raid_hover: Arc<raids::tooltips::Content>,
@@ -1675,6 +1675,7 @@ impl Content {
     pub fn finish_loading(&self) -> bool {
         self.release_loading();
         self.border_meshes.release_vertices();
+        self.river_mesh.release();
         if !self.audio.is_ready() {
             let audio = self.audio.clone();
             let textures = self.scene_textures.clone();
@@ -2846,6 +2847,7 @@ impl Document {
             let h_rivers = {
                 let (defines, art_defines) = (&defines, &art_defines);
                 let h_bitmaps = h_bitmaps.clone();
+                let rivers_path = format!("map/{}", default_map.rivers);
                 dag.add(&[h_bitmaps.id()], move || -> io::Result<_> {
                     let _stage = viewer_runtime::load_record::stage("wave2.rivers");
                     let bitmaps = h_bitmaps.read()?;
@@ -2854,7 +2856,7 @@ impl Document {
                         height: bitmaps.heightmap.height,
                         values: &bitmaps.heightmap.indices,
                     };
-                    let (mesh, trace, build, warning) = load_rivers(
+                    let (mesh, river_defines, trace, build, warning) = load_rivers(
                         layers,
                         &art_defines,
                         &defines,
@@ -2865,7 +2867,35 @@ impl Document {
                         },
                         &heights,
                     )?;
-                    let mesh = Arc::new(mesh);
+                    let buffers = match river_defines {
+                        Some(river_defines) => {
+                            let reload_layers = layers.clone();
+                            let reload_heightmap = Arc::clone(&bitmaps.heightmap);
+                            RiverBuffers::with_reload(mesh, move || {
+                                let rivers = content_reader_map::terrain_images::read_indexed_image(
+                                    &reload_layers,
+                                    &rivers_path,
+                                )?;
+                                let heights = HeightField {
+                                    width: reload_heightmap.width,
+                                    height: reload_heightmap.height,
+                                    values: &reload_heightmap.indices,
+                                };
+                                let (rebuilt, _) = rivers::build(
+                                    &RiverImage {
+                                        width: rivers.width,
+                                        height: rivers.height,
+                                        indices: &rivers.indices,
+                                    },
+                                    &heights,
+                                    river_defines,
+                                )?;
+                                Ok(rebuilt)
+                            })
+                        }
+                        None => RiverBuffers::from_mesh(mesh),
+                    };
+                    let mesh = Arc::new(buffers);
                     if let Some(tx) = river_mesh_tx {
                         let _ = tx.send(Arc::clone(&mesh));
                     }
@@ -6085,7 +6115,7 @@ fn load_rivers(
     defines: &content_reader_defines::defines::Defines,
     image: &RiverImage<'_>,
     heights: &HeightField<'_>,
-) -> io::Result<(RiverMesh, rivers::Trace, Duration, Option<String>)> {
+) -> io::Result<(RiverMesh, Option<rivers::RiverDefines>, rivers::Trace, Duration, Option<String>)> {
     let started = Instant::now();
     match viewer_world::map_assets::graphics_define(
         layers,
@@ -6097,13 +6127,14 @@ fn load_rivers(
         Ok(river_defines) => {
             let (river_mesh, mut river_trace) = rivers::build(image, heights, river_defines)?;
             river_trace.rivers = Vec::new();
-            Ok((river_mesh, river_trace, started.elapsed(), None))
+            Ok((river_mesh, Some(river_defines), river_trace, started.elapsed(), None))
         }
         Err(error) => {
             let mut river_trace = rivers::trace(image)?;
             river_trace.rivers = Vec::new();
             Ok((
                 RiverMesh::default(),
+                None,
                 river_trace,
                 started.elapsed(),
                 Some(format!("Rivers are withheld and draw nothing: {error}")),

@@ -38,7 +38,7 @@ use viewer_buildings::{map_buildings::MapBuildingAssets, sprawl::Sprawl};
 use viewer_world::{mapframe::FrameAssets, scene::{Request, Scene}};
 use viewer_map_modes::political::PoliticalLayers;
 use viewer_rail::railways::{Bridges, RailAssets, RailMesh};
-use viewer_terrain::{rivers::{RiverAssets, RiverMesh}, trees::{TreeAssets, TreeField, TreeGeometry}};
+use viewer_terrain::{rivers::{RiverAssets, RiverBuffers}, trees::{TreeAssets, TreeField, TreeGeometry}};
 use viewer_unit_models::unit_models::UnitModelAssets;
 use map_display_data::SnowMud;
 
@@ -54,7 +54,7 @@ pub struct MapLayers<'a> {
     pub straits: &'a [StraitVertex],
     pub demilitarized: &'a Zone,
     pub river_assets: &'a RiverAssets,
-    pub river_mesh: &'a RiverMesh,
+    pub river_mesh: &'a RiverBuffers,
     pub snow_mud: &'a Arc<SnowMud>,
     pub intel_map: &'a IntelMap,
     pub visibility: viewer_foundation::mode_visibility::Visibility,

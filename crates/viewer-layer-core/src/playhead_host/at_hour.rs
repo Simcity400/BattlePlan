@@ -192,19 +192,22 @@ pub struct Reading {
     line: Line,
     kinds: Arc<Vec<Vec<Kind>>>,
     capture: Option<CaptureMode>,
+    names: Arc<std::sync::Mutex<Names>>,
 }
 
 impl Reading {
     pub fn new(reader: Reader, line: Line, kinds: Arc<Vec<Vec<Kind>>>, capture: Option<CaptureMode>) -> Self {
-        Self { reader, line, kinds, capture }
+        Self { reader, line, kinds, capture, names: Arc::default() }
     }
 
     pub fn tables(&self) -> HourTables {
-        HourTables::new(self.reader.clone(), self.line.clone(), Arc::clone(&self.kinds), self.capture)
+        let asker = self.reader.kept_asker();
+        HourTables::with_asker(self.reader.clone(), asker, self.line.clone(), Arc::clone(&self.kinds), self.capture, Arc::clone(&self.names))
     }
 
     pub(super) fn tables_unkept(&self) -> HourTables {
-        HourTables::unkept(self.reader.clone(), self.line.clone(), Arc::clone(&self.kinds), self.capture)
+        let asker = self.reader.asker();
+        HourTables::with_asker(self.reader.clone(), asker, self.line.clone(), Arc::clone(&self.kinds), self.capture, Arc::clone(&self.names))
     }
 
     pub fn holds(&self, table: TableId) -> bool {
@@ -229,7 +232,7 @@ pub struct HourTables {
     follow: recording::Follow,
     declared: Vec<Declared>,
     interest: Vec<Interest>,
-    names: Names,
+    names: Arc<std::sync::Mutex<Names>>,
     mirrors: Arc<Mirrors>,
     shown: Option<At>,
     standing_in: Vec<(TableId, Hour)>,
@@ -394,15 +397,10 @@ impl<'r> Walking<'_, 'r> {
 impl HourTables {
     pub fn new(reader: Reader, line: Line, kinds: Arc<Vec<Vec<Kind>>>, capture: Option<CaptureMode>) -> Self {
         let asker = reader.kept_asker();
-        Self::with_asker(reader, asker, line, kinds, capture)
+        Self::with_asker(reader, asker, line, kinds, capture, Arc::default())
     }
 
-    pub(super) fn unkept(reader: Reader, line: Line, kinds: Arc<Vec<Vec<Kind>>>, capture: Option<CaptureMode>) -> Self {
-        let asker = reader.asker();
-        Self::with_asker(reader, asker, line, kinds, capture)
-    }
-
-    fn with_asker(reader: Reader, asker: recording::Asker, line: Line, kinds: Arc<Vec<Vec<Kind>>>, capture: Option<CaptureMode>) -> Self {
+    fn with_asker(reader: Reader, asker: recording::Asker, line: Line, kinds: Arc<Vec<Vec<Kind>>>, capture: Option<CaptureMode>, names: Arc<std::sync::Mutex<Names>>) -> Self {
         Self {
             asker,
             reader,
@@ -412,7 +410,7 @@ impl HourTables {
             follow: recording::Follow::Own,
             declared: Vec::new(),
             interest: Vec::new(),
-            names: Names::default(),
+            names,
             mirrors: Arc::default(),
             shown: None,
             standing_in: Vec::new(),
@@ -431,7 +429,6 @@ impl HourTables {
         self.interest.clear();
         self.preloaded.clear();
         self.mirrors = Arc::default();
-        self.names = Names::default();
         self.marks = Marks::default();
         self.shown = None;
         self.standing_in.clear();
@@ -497,7 +494,13 @@ impl HourTables {
     }
 
     pub fn reading(&self) -> Reading {
-        Reading::new(self.reader.clone(), self.line.clone(), Arc::clone(&self.kinds), self.capture)
+        Reading {
+            reader: self.reader.clone(),
+            line: self.line.clone(),
+            kinds: Arc::clone(&self.kinds),
+            capture: self.capture,
+            names: Arc::clone(&self.names),
+        }
     }
 
     pub fn capture(&self) -> Option<CaptureMode> {
@@ -542,7 +545,9 @@ impl HourTables {
     }
 
     pub fn bytes(&self) -> usize {
-        self.mirrors.iter().map(Mirror::bytes).sum::<usize>() + self.names.bytes() + self.marks.bytes()
+        self.mirrors.iter().map(Mirror::bytes).sum::<usize>()
+            + self.names.lock().unwrap_or_else(std::sync::PoisonError::into_inner).bytes()
+            + self.marks.bytes()
     }
 
     pub fn declare(&mut self, reads: &BTreeMap<usize, Read>) {
@@ -672,7 +677,7 @@ impl HourTables {
 
     #[expect(clippy::too_many_arguments, reason = "target hour, generation, deadline, whole flag, view notes, optional table subset, moving columns and seek flag are one answer")]
     fn answer(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>, whole_only: bool, notes: &mut dyn Notes, only: Option<&BTreeSet<usize>>, moving: &[Moving], sought: bool) -> Result<Moved, Unread> {
-        let Self { reader, line, kinds, follow, declared, names, mirrors, shown, standing_in, seek, marks, visited, .. } = self;
+        let Self { reader, line, kinds, follow, declared, names: names_mutex, mirrors, shown, standing_in, seek, marks, visited, .. } = self;
         #[cfg(test)]
         let log_reads = &mut self.log_reads;
         let at = At { revision: reader.revision(), line: line.id, hour };
@@ -788,6 +793,8 @@ impl HourTables {
                 answered[index] = Some(Answer { table: Answered::Log(log_answers.take(slot)), columns: Vec::new() });
             }
         }
+        let mut names_guard = names_mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let names = &mut *names_guard;
         let mut event_hours: Vec<Option<Vec<Changes>>> = (0..declared.len()).map(|_| None).collect();
         let mut fallback_walk = vec![false; declared.len()];
         for index in 0..declared.len() {
@@ -1101,20 +1108,20 @@ impl HourTables {
                     filling.insert(mirror);
                 }
             } else {
+                drop(names_guard);
                 let slots: Vec<std::sync::Mutex<Option<(Box<Mirror>, AliveAt<'_>, Vec<ColumnAt<'_>>)>>> =
                     parallel_fills
                         .into_iter()
                         .map(|(_, mirror, alive, cols)| std::sync::Mutex::new(Some((mirror, alive, cols))))
                         .collect();
                 let next = std::sync::atomic::AtomicUsize::new(0);
-                let shared_names = std::sync::Mutex::new(&mut *names);
+                let shared_names: &std::sync::Mutex<Names> = names_mutex;
                 let kinds_ref: &[Vec<Kind>] = kinds;
                 let filled: Vec<Vec<Box<Mirror>>> = std::thread::scope(|scope| {
                     let mut handles = Vec::with_capacity(workers);
                     for _ in 0..workers {
                         let slots = &slots;
                         let next = &next;
-                        let shared_names = &shared_names;
                         handles.push(job_priority::spawn_in(scope, move || {
                             let mut done = Vec::new();
                             loop {

@@ -2718,9 +2718,14 @@ impl Shell {
             self.presets_asked = None;
             self.app.set_recording_presets(Vec::new());
         }
+        let playing_analytics = self.app.location() == Location::Analytics
+            && (self.app.sample().is_some_and(|sample| sample.playing)
+                || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. }));
         if *self.app.leaving() == app_state::leaving::Leaving::Staying
             && self.first_frame_drawn
             && !self.first_pictures_pending()
+            && self.in_flight() == 0
+            && !playing_analytics
         {
             let live_ptrs: std::collections::HashSet<usize> = self.readers.values().map(|r| Arc::as_ptr(r) as usize).collect();
             self.caches_releasing.retain(|ptr| live_ptrs.contains(ptr));

@@ -123,13 +123,38 @@ impl Registry {
         Self::load_shared(layers).map(|registry| registry.as_ref().clone())
     }
 
+    pub fn load_layers_kept(layers: &ResolvedLayers) -> io::Result<Arc<Self>> {
+        layers.product("interface registry kept", KEPT_REGISTRY_VERSION, &[], |layers| {
+            Self::load_kept_with(
+                layers,
+                "gui_registry_layers_kept/v3",
+                "registry_layers",
+                sprites::read_layers,
+            )
+        })
+    }
+
     pub fn load_object_layers_kept(layers: &ResolvedLayers) -> io::Result<Self> {
+        Self::load_kept_with(
+            layers,
+            "gui_registry_kept/v3",
+            "registry",
+            sprites::read_object_layers,
+        )
+    }
+
+    fn load_kept_with(
+        layers: &ResolvedLayers,
+        salt: &str,
+        cache_name: &str,
+        read_files: fn(&ResolvedLayers) -> io::Result<Vec<SpriteFile>>,
+    ) -> io::Result<Self> {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-        hasher.update_str("gui_registry_kept/v3");
+        hasher.update_str(salt);
         hasher.update_fixed(&layers.context_digest());
         hasher.update_fixed(&layers.art_stack_key());
         let key = hasher.finish();
-        if let Some(registry) = layers.cached_entry("gui", "registry", KEPT_REGISTRY_VERSION, key, |bytes, at| {
+        if let Some(registry) = layers.cached_entry("gui", cache_name, KEPT_REGISTRY_VERSION, key, |bytes, at| {
             Self::from_kept_bytes(&bytes[at..])
         }) {
             if let Some(kept) = &registry.kept {
@@ -139,10 +164,10 @@ impl Registry {
             }
             return Ok(registry);
         }
-        let (files, witnesses) = layers.witnessed(sprites::read_object_layers);
+        let (files, witnesses) = layers.witnessed(read_files);
         let registry = Self::from_files(files?);
         if let Some(payload) = registry.to_kept_bytes().map(Arc::new) {
-            if let Some(path) = layers.cache_entry_path("gui", "registry") {
+            if let Some(path) = layers.cache_entry_path("gui", cache_name) {
                 let to_write = Arc::clone(&payload);
                 let _ = std::thread::Builder::new()
                     .name("gui registry cache encode".into())

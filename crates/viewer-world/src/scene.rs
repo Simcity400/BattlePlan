@@ -70,7 +70,7 @@ use viewer_map_text::name_pass::NamePass;
 use viewer_scene_base::post::PostPass;
 use viewer_runtime::name_draw::Placements;
 use viewer_native_gui::sprites::{Batch, IconTextures, SpritePass};
-use viewer_terrain::rivers::{RiverAssets, RiverMesh, RiverPass};
+use viewer_terrain::rivers::{RiverAssets, RiverBuffers, RiverPass};
 use crate::mapframe::FrameAssets;
 use viewer_terrain::trees::{TreeAssets, TreeField, TreeFrame, TreeGeometry, TreePass};
 use viewer_rail::railways::RailFade;
@@ -898,7 +898,7 @@ pub struct PrebuildChannels {
     pub terrain_sources: std::sync::mpsc::Receiver<(TerrainSources, Vec<String>)>,
     pub borders: std::sync::mpsc::Receiver<(Arc<BorderAssets>, Arc<BorderMeshes>, Arc<Vec<StraitVertex>>)>,
     pub river_assets: std::sync::mpsc::Receiver<Arc<RiverAssets>>,
-    pub river_mesh: std::sync::mpsc::Receiver<Arc<RiverMesh>>,
+    pub river_mesh: std::sync::mpsc::Receiver<Arc<RiverBuffers>>,
     pub orders: std::sync::mpsc::Receiver<Arc<OrderAssets>>,
     pub frame: std::sync::mpsc::Receiver<Arc<FrameAssets>>,
     pub sprites: std::sync::mpsc::Receiver<(
@@ -1086,7 +1086,7 @@ impl PrebuiltScene {
                     };
                     let _s = viewer_runtime::load_record::stage("prebuild.rivers");
                     let mut pass = RiverPass::new(dev_r, samples, queue, SCENE_FORMAT, &river_assets)?;
-                    pass.upload(dev_r, &river_mesh)?;
+                    pass.upload_buffers(dev_r, &river_mesh)?;
                     if graphics.rivers {
                         pass.warm(dev_r, high);
                     }
@@ -2415,10 +2415,10 @@ impl Scene {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         assets: &RiverAssets,
-        mesh: &RiverMesh,
+        mesh: &RiverBuffers,
     ) -> io::Result<()> {
         let mut pass = RiverPass::new(device, self.graphics.samples, queue, SCENE_FORMAT, assets)?;
-        pass.upload(device, mesh)?;
+        pass.upload_buffers(device, mesh)?;
         self.surface_view = None;
         self.rivers = Some(pass);
         Ok(())
