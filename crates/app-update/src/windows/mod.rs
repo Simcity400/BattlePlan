@@ -7,7 +7,7 @@ use std::{
     ffi::OsStr,
     fs::{self, OpenOptions},
     io::Write,
-    os::windows::ffi::OsStrExt,
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -15,7 +15,7 @@ use std::{
     },
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_SUCCESS},
+    Foundation::{CloseHandle, ERROR_SHARING_VIOLATION, ERROR_SUCCESS},
     System::{
         Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW},
         Threading::OpenMutexW,
@@ -147,6 +147,7 @@ fn validate_version(version: &str) -> Result<(), String> {
 struct StagedInstaller {
     dir: PathBuf,
     path: PathBuf,
+    _lock: fs::File,
 }
 
 impl StagedInstaller {
@@ -175,6 +176,13 @@ fn stage_exclusive(profile_root: &Path, version: &str, package: &[u8]) -> Result
     fs::create_dir_all(&stage_root).map_err(|error| {
         format!("The update staging folder {} couldn’t be prepared: {error}", stage_root.display())
     })?;
+    let lock = OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(stage_root.join("stage.lock")).map_err(|error| {
+        if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) {
+            "Another BattlePlan update is starting.".to_owned()
+        } else {
+            format!("The update staging folder {} couldn’t be locked: {error}", stage_root.display())
+        }
+    })?;
     clean_stale_stages(&stage_root);
     let pid = std::process::id();
     let dir = loop {
@@ -199,7 +207,7 @@ fn stage_exclusive(profile_root: &Path, version: &str, package: &[u8]) -> Result
         let _ = fs::remove_dir(&dir);
         return Err(format!("The installer couldn’t be saved to {}: {error}", path.display()));
     }
-    Ok(StagedInstaller { dir, path })
+    Ok(StagedInstaller { dir, path, _lock: lock })
 }
 
 fn mutex_present(guard_name: &str) -> bool {
@@ -329,6 +337,9 @@ mod tests {
         let staged = stage_exclusive(&root, "0.2.0", b"setup-bytes").unwrap();
         assert!(staged.path.starts_with(root.join(STAGE_DIR_NAME)));
         assert_eq!(fs::read(&staged.path).unwrap(), b"setup-bytes");
+        let competing = stage_exclusive(&root, "0.2.1", b"another-setup");
+        assert_eq!(fs::read(&staged.path).unwrap(), b"setup-bytes", "a second launch preserves the pending installer");
+        assert_eq!(competing.err().as_deref(), Some("Another BattlePlan update is starting."));
         let (staged_path, staged_dir) = (staged.path.clone(), staged.dir.clone());
         staged.cleanup();
         assert!(!staged_path.exists());
