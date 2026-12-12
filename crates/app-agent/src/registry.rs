@@ -651,7 +651,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             ]}),
             errors: errors!(DATA_ERRORS, RECORDING_ERRORS, SESSION_ERRORS),
             notes: "Tables and series: readings[].rows are [key, name, ...cells] in the order of columns. Logs: occurrences born in the hours asked, as known at the last. Histories: runs open at any hour asked.\nA recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i}, where i indexes reasons. A missing value is never 0 or blank.\nFor the whole result in a file, use `data export`.",
-            example: "data read spain.battleplan world.countries --hour 1939.9.1 --columns manpower --sort manpower --desc --limit 10",
+            example: "data read spain.battleplan land.army --hour 1939.9.1 --columns manpower --sort manpower --desc --limit 10",
         },
         Command {
             name: "data export",
@@ -669,7 +669,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             result: || obj(&[("path", s()), ("bytes", int()), ("readings", int()), ("rows", int()), ("format", s())]),
             errors: errors!(DATA_ERRORS, PATH_ERRORS, RECORDING_ERRORS, SESSION_ERRORS),
             notes: "The file holds the same JSON as `data read` without a limit, or CSV with a state column.",
-            example: "data export spain.battleplan world.countries --from 1936.1.1 --to 1937.1.1 --every 24 --out countries.csv --confirm",
+            example: "data export spain.battleplan world.countries --from 1936.1.1.12 --to 1937.1.1 --every 24 --out countries.csv --confirm",
         },
         Command {
             name: "render",
@@ -733,7 +733,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             result: || obj(&[("path", s()), ("bytes", int()), ("format", s()), ("frames", int()), ("fps", int()), ("size", arr(int())), ("from", time()), ("to", time()), ("backend?", s())]),
             errors: errors!(EXPORT_ERRORS, PATH_ERRORS, RECORDING_ERRORS, SESSION_ERRORS),
             notes: "Long exports take minutes: run them in the background, or raise your tool timeout. `export-video` is now `export`.",
-            example: "export spain.battleplan --target map --from 1936.1.1 --to 1939.9.1 --out campaign.mp4 --confirm",
+            example: "export spain.battleplan --target map --from 1936.1.1.12 --to 1939.9.1 --out campaign.mp4 --confirm",
         },
         Command {
             name: "session start",
