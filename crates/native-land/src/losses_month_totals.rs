@@ -736,7 +736,7 @@ impl Carried {
                 amount = Some(v.clone());
             }
             if let Some(amount) = amount {
-                let entry = (part_text, name_key.clone(), amount);
+                let entry = (part_text, name_key, amount);
                 w.bytes.clear();
                 handover::StateKey::put(id, &mut w);
                 put_kept_row(&entry, &mut w);

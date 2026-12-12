@@ -3,7 +3,7 @@ mod presentation_tests;
 mod stitch_barrier;
 
 use super::*;
-use engine_native_memory::test_memory::TestMemory;
+use engine_native_memory::{memory::CountedMemory, test_memory::TestMemory};
 
 struct NoDivisionReads;
 impl engine_native_memory::Memory for NoDivisionReads {
@@ -2078,7 +2078,6 @@ fn wars_primary_faults_preserve_native_validation_scope() {
     use collector_states::wars_test_kit as kit;
     use engine_native::{ccountry, cgame_state, crelation};
     use engine_native_memory::memory::SliceMemory;
-    use engine_native_politics::cdiplomacy_status;
     struct Fault<'a> {
         memory: SliceMemory<'a>,
         fault: std::ops::Range<usize>,

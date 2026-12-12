@@ -648,10 +648,11 @@ fn a_run_whose_forms_were_saved_in_a_state_this_build_does_not_take_up_goes_on_i
     let folder = Folder::new("forms-renewed");
     let mut records = vec![session(), branch(1, 100)];
     records.extend(hours(1, 100..=1_100, 19));
+    definitions::include_leader(&mut records, 1_100);
     records.push(detach(1_100));
     fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records], true).unwrap();
     let taken = std::cell::Cell::new(0_u32);
-    let (writer, _, progress) = folder.write_until(0, &mut Deciding::everything(true), &|| {
+    let (writer, _, progress) = folder.write_until(0, &mut definitions::offering(true), &|| {
         taken.set(taken.get() + 1);
         taken.get() >= 250
     });
@@ -674,6 +675,8 @@ fn a_run_whose_forms_were_saved_in_a_state_this_build_does_not_take_up_goes_on_i
     let start = file.run_dir(RunId(1)).unwrap().start;
     assert_eq!((start.reason, start.join), (StartReason::Continuation, Some(Join { parent: RunId(0), hour: through + 1, evidence: Evidence::Process, carried: true })));
     assert_eq!(forms_in_every_run(&folder.recording()), live_forms(), "the new run holds this build's forms");
+    let cells = definitions::form_cells(&folder.recording(), RunId(1), "land.leader-career", 1_100);
+    assert!(cells.iter().any(|cell| cell.contains("the recording's game facts cannot be read")), "the new forms use the original session's facts: {cells:#?}");
     reads_whole(&folder.recording());
 }
 
@@ -1247,7 +1250,12 @@ fn a_capture_its_producer_left_unfinished_ends_where_its_journal_does() {
     assert_eq!(recorded(&held), 3);
     assert!(held.records.cursors.iter().all(|cursor| !cursor.finished), "the capture is under way");
 
-    let (mut writer, mut journal, progress) = folder.write(0, &mut host);
+    let cycles = Cycles::new(CODEC).every(1).timed(Timing::Inline);
+    let mut writer = LiveWriter::open_for_session(&path, SOURCE, 0, recorder_derive::writers(), cycles, super::Kept::Through(None), true).unwrap();
+    assert!(writer.compactions().is_empty(), "recovery should go straight to the final compaction");
+    let mut journal = Journal::open(&folder.journal(), 0);
+    journal.start(writer.segments()).unwrap();
+    let progress = writer.advance(&mut journal, &mut host, &|| false).unwrap();
     assert_eq!(progress, Progress::Waiting);
     assert!(!journal.producing().unwrap());
     writer.finish_stopped(&mut journal, &mut host, "the collector ended before finishing this file").unwrap();
@@ -1378,7 +1386,7 @@ mod definitions {
         LiveWriter::open_compacting(&folder.recording(), SOURCE, 0, leveled(recorder_derive::writers()), cycles, crate::campaign::live::Kept::Through(None)).unwrap()
     }
 
-    fn offering(facts: bool) -> Deciding {
+    pub(super) fn offering(facts: bool) -> Deciding {
         Deciding { facts: facts.then(|| PACK.to_vec()), ..Deciding::everything(true) }
     }
 
@@ -1468,9 +1476,9 @@ mod definitions {
         assert_leveled(&folder.recording(), 1);
     }
 
-    fn form_cells(path: &Path, name: &str, hour: Hour) -> Vec<String> {
+    pub(super) fn form_cells(path: &Path, run: RunId, name: &str, hour: Hour) -> Vec<String> {
         let file = open(path);
-        let dir = file.run_dir(RunId(0)).unwrap();
+        let dir = file.run_dir(run).unwrap();
         let form = file.root().forms.iter().position(|decl| decl.name.split('?').next() == Some(name)).expect("the form is declared");
         let table = recording_format::TableId::Form(recording_format::FormId(u16::try_from(form).unwrap()));
         let at = dir.tables.iter().position(|held| held.spec.table == table).expect("the form's cells");
@@ -1488,24 +1496,28 @@ mod definitions {
             .collect()
     }
 
-    #[test]
-    fn the_forms_of_a_run_whose_facts_are_packed_after_its_first_hour_fold_that_hour_with_them() {
+    pub(super) fn include_leader(records: &mut [Spooled], hour: Hour) {
         use replay_data::rows::UnitLeaderRow;
-        let last = FIRST + 49;
-        let mut records = vec![session(), branch(1, FIRST)];
-        records.extend(hours(1, FIRST..=last, 19));
-        records.push(detach(last));
-        for record in &mut records {
+        for record in records {
             if let Spooled::SessionStart(start) = record {
                 start.identity.verification = Verification::Verified { launcher: Default::default(), memory: Default::default() };
             }
             if let Spooled::Frame(frame) = record
-                && frame.hour == FIRST
+                && frame.hour == hour
             {
                 let leader = UnitLeaderRow { id: 1, reference_type: 7, owner: 3000, kind: 1, skill_valid: 1, skill_level: 3, ..Default::default() };
                 frame.tables[TableId::UnitLeaders.index()] = TableUpdate::Snapshot(TableRows::UnitLeaders(vec![leader]));
             }
         }
+    }
+
+    #[test]
+    fn the_forms_of_a_run_whose_facts_are_packed_after_its_first_hour_fold_that_hour_with_them() {
+        let last = FIRST + 49;
+        let mut records = vec![session(), branch(1, FIRST)];
+        records.extend(hours(1, FIRST..=last, 19));
+        records.push(detach(last));
+        include_leader(&mut records, FIRST);
         let write_all = |folder: &Folder, host: &mut Deciding| {
             fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
             let writers = recorder_derive_framework::framework::Writers::new(vec![Box::new(recorder_derive_world::identity::TagHolders::default())]);
@@ -1524,7 +1536,7 @@ mod definitions {
         assert_eq!(write_all(&early, &mut offering(true)), 0);
         assert!(write_all(&late, &mut Deciding { packing: 5, ..offering(true) }) > 0, "the first hour waits while the session's facts are packed, though no derived writer reads a definition");
         assert_eq!(write_all(&never, &mut offering(false)), 0);
-        let cells = |folder: &Folder| form_cells(&folder.recording(), "land.leader-career", FIRST);
+        let cells = |folder: &Folder| form_cells(&folder.recording(), RunId(0), "land.leader-career", FIRST);
         let (early, late, never) = (cells(&early), cells(&late), cells(&never));
         assert!(early.iter().any(|cell| cell.contains("the recording's game facts cannot be read")), "the commander held at the first hour has his skill ceiling answered from the session's own facts: {early:#?}");
         assert!(never.iter().any(|cell| cell.contains(recording_facts::session::NO_CONTENT)), "with no facts it is refused as the facts not held: {never:#?}");

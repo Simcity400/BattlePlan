@@ -174,9 +174,9 @@ fn licence_totals_updates_design_name_key_when_only_lexical_tokens_recover() {
     let row = widget_data::model::RowKey::from("0>1>1002");
     fold.hour(&cursor.at(0, true));
     let _ = fold.settle();
-    let key_h0 = fold.keys().and_then(|k| k.get(&row)).cloned().expect("key at hour 0");
+    let key_h0 = fold.keys().and_then(|k| k.get(&row)).expect("key at hour 0");
     fold.hour(&cursor.at(1, false));
     let _ = fold.settle();
-    let key_h1 = fold.keys().and_then(|k| k.get(&row)).cloned().expect("key at hour 1");
+    let key_h1 = fold.keys().and_then(|k| k.get(&row)).expect("key at hour 1");
     assert_ne!(key_h0, key_h1, "licence totals refreshes its design NameKey when lexical tokens become available even when displayed cells stay unchanged");
 }

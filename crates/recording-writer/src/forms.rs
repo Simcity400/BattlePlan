@@ -60,7 +60,6 @@ pub trait Forms: Send {
         self.hour(hour, tables)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn fold_batch(
         &mut self,
         _run: RunId,

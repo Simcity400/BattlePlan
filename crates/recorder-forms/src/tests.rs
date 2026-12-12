@@ -2210,9 +2210,6 @@ fn compare_form_tables(orig: &RecordingFile, rebuilt: &RecordingFile) {
         assert_eq!(orig_keys, rebuilt_keys, "run {}: identical set of form and carry tables", run_ref.run.0);
 
         for (key, oidx) in orig_by_name {
-            if key.0 && key.1.starts_with("recorder.") {
-                continue;
-            }
             let ridx = rebuilt_by_name[&key];
             let ot = &od.tables[oidx];
             let rt = &rd.tables[ridx];
@@ -2464,8 +2461,9 @@ fn countries_same_identities_ignores_non_identity_columns_and_detects_identity_c
 #[test]
 fn batched_hour_writer_matches_inline_across_runs_and_resume() {
     use recording_format::{CloseRules, Codec, FileSink};
-    use recording_writer::{Cadence, HourWriter, Settings};
+    use recording_writer::{Cadence, HourTimings, HourWriter, Settings};
 
+    let timings = |hour: Hour| HourTimings { callback_ns: 16_000_000 + hour as u64, ..HourTimings::default() };
     let mut second = recorded_hours(12);
     second[5] = HourPlan::gap();
     let runs = vec![
@@ -2518,6 +2516,7 @@ fn batched_hour_writer_matches_inline_across_runs_and_resume() {
                 inline_hw.begin_run(id, 1, begun, committed.as_ref())?;
                 inline_open = Some((id, hour, run));
             }
+            inline_hw.timed(timings(hour));
             inline_hw.hour(store, hour)?;
             if let Some((_, last, _)) = inline_open.as_mut() {
                 *last = hour;
@@ -2579,6 +2578,7 @@ fn batched_hour_writer_matches_inline_across_runs_and_resume() {
                 hw.begin_run(id, 1, begun, committed.as_ref())?;
                 open = Some((id, hour, run));
             }
+            hw.timed(timings(hour));
             hw.hour(store, hour)?;
             if let Some((_, last, _)) = open.as_mut() {
                 *last = hour;

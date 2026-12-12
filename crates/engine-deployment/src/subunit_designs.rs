@@ -434,7 +434,6 @@ pub fn walk(memory: &impl Memory, base: usize, game_state: usize, buffers: Buffe
     walk_selected(memory, base, game_state, buffers, None, |_| {}, |_| DesignSelection::Read, |_| {})
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn walk_selected<'a>(
     memory: &impl Memory,
     base: usize,

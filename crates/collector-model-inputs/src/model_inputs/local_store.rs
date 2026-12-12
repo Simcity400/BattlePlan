@@ -61,7 +61,6 @@ impl DesignStore {
             + self.grant_stats.capacity() * size_of::<unit_bonuses::Stat>()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn hold(
         &mut self,
         quiet: (u64, u64),
@@ -281,7 +280,6 @@ pub fn capture(
     walk
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn capture_designs(
     memory: &impl engine_native_memory::Memory,
     base: usize,

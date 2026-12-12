@@ -5573,7 +5573,6 @@ dependencies = [
  "engine-executable",
  "game-base",
  "game-model",
- "lz4_flex",
  "proptest",
  "rayon",
  "recorder-derive-framework",
@@ -5588,7 +5587,6 @@ dependencies = [
  "test-unify",
  "timeline",
  "widget-data",
- "zstd",
 ]
 
 [[package]]

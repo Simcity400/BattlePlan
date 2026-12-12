@@ -482,7 +482,7 @@ impl Campaign {
                 else {
                     return Ok(Reached::Journal);
                 };
-                self.open(session_dir, replay_dir, campaign, capture)?;
+                self.open(session_dir, replay_dir, campaign, capture, ended)?;
             }
             let admissions = session_admissions(session_dir)?;
             let (capture, writer, journal) = self.writer.as_mut().expect("opened");
@@ -594,6 +594,7 @@ impl Campaign {
         replay_dir: &Path,
         campaign: &str,
         capture: u32,
+        ended: bool,
     ) -> Result<()> {
         let campaign_dir = session_dir.join(campaign);
         let _lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
@@ -621,7 +622,7 @@ impl Campaign {
             if let Some(pace) = &self.pace {
                 cycles.paced(Arc::clone(pace));
             }
-            LiveWriter::open_compacting(&path, &source, capture, recorder_derive::writers(), cycles, kept)
+            LiveWriter::open_for_session(&path, &source, capture, recorder_derive::writers(), cycles, kept, ended)
         };
         let opened = match open() {
             Err(error)
