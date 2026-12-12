@@ -295,7 +295,11 @@ impl Cycles {
         self.taken_up(writer)?;
         for _ in 0..2 {
             let settled = writer.file().settled()?;
-            if !had_pending && settled.moving.is_none() && settled.revision == writer.file().revision() {
+            if !had_pending
+                && settled.moving.is_none()
+                && settled.revision == writer.file().revision()
+                && settled.hours == writer.file().hours()
+            {
                 return Ok(());
             }
             let length = writer.sink().len();

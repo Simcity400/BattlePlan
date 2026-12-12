@@ -2228,12 +2228,16 @@ fn apply_table_hour(
                 } else if matches!(sc.keys, KeyLookup::Dense(_)) && sc.keys.len() > 0 {
                     wt.ensure_range(0, (sc.keys.len() - 1) as u32, sc.has_read);
                 }
+                let mut status_written = false;
                 while cur.standing_pos < sc.standings.len() && sc.standings[cur.standing_pos].0 == off_u16 {
                     let st = sc.standings[cur.standing_pos].1;
                     cur.standing_pos += 1;
-                    let status = standing_to_status(store, lex, st)?;
-                    store.status(tidx, status, true, None, false)?;
-                    wt.current_status = status;
+                    wt.current_status = standing_to_status(store, lex, st)?;
+                    status_written = true;
+                }
+                let truncated = matches!(wt.current_status, Status::Truncated { .. });
+                if status_written || truncated {
+                    store.status(tidx, wt.current_status, true, None, false)?;
                 }
                 let mut born: Vec<u32> = Vec::new();
                 while cur.alive_pos < sc.alive_events.len() && sc.alive_events[cur.alive_pos].0 == off_u16 {
@@ -2305,13 +2309,11 @@ fn apply_table_hour(
                         }
                     }
                 }
-                let mut read_dirty = false;
                 while cur.read_pos < sc.read_events.len() && sc.read_events[cur.read_pos].0 == off_u16 {
                     let (_, ord, flag) = sc.read_events[cur.read_pos];
                     cur.read_pos += 1;
                     if sc.has_read {
                         wt.set_read_flag(ord, flag);
-                        read_dirty = true;
                     }
                 }
                 for &vc_idx in needed_vc {
@@ -2350,7 +2352,7 @@ fn apply_table_hour(
                         }
                     }
                 }
-                if sc.has_read && matches!(wt.current_status, Status::Truncated { .. }) && (read_dirty || is_first) {
+                if sc.has_read && truncated {
                     let mut read_slots: Vec<u32> = wt
                         .ord_to_slot
                         .iter()
@@ -2358,7 +2360,11 @@ fn apply_table_hour(
                         .filter_map(|(&slot, &flag)| (flag && slot != UNPLACED).then_some(slot))
                         .collect();
                     read_slots.sort_unstable();
-                    store.table(tidx)?.read_rows(&read_slots)?;
+                    let mut changes = store.table(tidx)?;
+                    changes.read_rows(&read_slots)?;
+                    if !is_first {
+                        changes.read_done();
+                    }
                 }
             }
             TableChunk::Log(lc) => {
@@ -2973,7 +2979,7 @@ fn rebuild_run(
             for &(b_idx, d_idx) in &carried_locs {
                 let (reg, rw) = shard_writers[b_idx].run_with_forms();
                 let mut ft = FormTables::new(reg, rw);
-                if let Some(carry_writer) = &buckets[b_idx][d_idx].carry {
+                if let Some(carry_writer) = &mut buckets[b_idx][d_idx].carry {
                     carry_writer.seeded(&mut ft, Ok(()));
                 }
             }
@@ -2983,7 +2989,7 @@ fn rebuild_run(
                 for &(b_idx, d_idx) in &carried_locs {
                     let (reg, rw) = shard_writers[b_idx].run_with_forms();
                     let mut ft = FormTables::new(reg, rw);
-                    if let Some(carry_writer) = &buckets[b_idx][d_idx].carry {
+                    if let Some(carry_writer) = &mut buckets[b_idx][d_idx].carry {
                         carry_writer.seeded(&mut ft, Err(why.clone()));
                     }
                 }
@@ -3081,7 +3087,7 @@ fn rebuild_run(
                     };
                     let (reg, rw) = shard_writers[b].run_with_forms();
                     let mut ft = FormTables::new(reg, rw);
-                    if let Some(carry_writer) = &buckets[b][d].carry {
+                    if let Some(carry_writer) = &mut buckets[b][d].carry {
                         carry_writer.seeded(&mut ft, outcome);
                     }
                 }
@@ -3091,7 +3097,7 @@ fn rebuild_run(
             for &(b_idx, d_idx) in &carried_locs {
                 let (reg, rw) = shard_writers[b_idx].run_with_forms();
                 let mut ft = FormTables::new(reg, rw);
-                if let Some(carry_writer) = &buckets[b_idx][d_idx].carry {
+                if let Some(carry_writer) = &mut buckets[b_idx][d_idx].carry {
                     carry_writer.seeded(&mut ft, Err(carry::NOT_CARRIED.to_owned()));
                 }
             }
@@ -3257,5 +3263,31 @@ mod tests {
         let view = worker.store.view(table.index());
         assert_eq!(view.value(trailing, slot), SValue::Unrecorded, "a column the file does not hold reads as not recorded");
         assert!(held.iter().all(|&col| view.value(col, slot) != SValue::Unrecorded), "a column the file holds reads as it holds it");
+    }
+
+    #[test]
+    fn consecutive_truncated_reads_report_which_rows_changed_witness() {
+        let table = RecordedTable::CountryFactories;
+        let mut store = make_store(&[(table, Vec::new(), false)], 0);
+        let mut tables = [WorkerTable {
+            stream_idx: 0, table, needed_cols: Vec::new(), ord_base: u32::MAX, ord_to_slot: Vec::new(),
+            read_flags: Vec::new(), current_status: Status::NotRecorded, log_forgotten: 0, log_appended: 0,
+        }];
+        let chunks = [TableChunk::State(StateChunk {
+            keys: KeyLookup::Dense(Arc::new(vec![7, 8])),
+            ord_range: None,
+            standings: vec![(0, Standing::Complete), (1, Standing::Truncated { missing: 1 })],
+            alive_events: vec![(0, 0, true), (0, 1, true)],
+            slot_events: vec![(0, 0, 3), (0, 1, 4)],
+            read_events: vec![(1, 0, true), (2, 0, false), (2, 1, true)],
+            has_slot: true,
+            has_read: true,
+            val_cols: Vec::new(),
+        })];
+        let (mut cursors, columns) = init_cursors(&tables, &chunks);
+        for hour in 0..3 {
+            apply_hour_into_store(&mut store, &mut tables, &chunks, &mut cursors, &columns, &Lexicon::default(), hour, hour as usize, hour == 0).unwrap();
+        }
+        assert_eq!(store.log().tables[table.index()].witnessed, [3, 4]);
     }
 }

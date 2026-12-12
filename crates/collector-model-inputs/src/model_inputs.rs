@@ -1,7 +1,7 @@
 use crate::{
     clock::qpc,
     table_capture::{Arena, CaptureRows, grow_capacity},
-    table_conversion::{table, unavailable},
+    table_conversion::{table, table_iter, unavailable},
 };
 use engine_allocation::{copy_vec, map_slice, owned_vec};
 use engine_deployment::{cdeployment_status, subunit_designs, unit_bonuses};
@@ -99,6 +99,7 @@ pub struct Captured {
     bonus_labels: Arena<u8>,
     required_bonus_rows: usize,
     designs: CaptureRows<subunit_designs::Row>,
+    design_groups: Option<local_store::DesignGroups>,
     design_values: Arena<i64>,
     design_requirements: Arena<cdeployment_status::LocalRequirement>,
     design_tokens: Arena<u32>,
@@ -134,6 +135,7 @@ impl Captured {
             bonus_labels: Arena::new(capacity.bonuses.label_bytes),
             required_bonus_rows: 0,
             designs: CaptureRows::new(capacity.designs.rows),
+            design_groups: None,
             design_values: Arena::new(capacity.designs.values),
             design_requirements: Arena::new(capacity.designs.requirements),
             design_tokens: Arena::new(capacity.designs.tokens),
@@ -154,6 +156,7 @@ impl Captured {
         self.bonus_labels.reset();
         self.required_bonus_rows = 0;
         self.designs.reset();
+        self.design_groups = None;
         self.design_values.reset();
         self.design_requirements.reset();
         self.design_tokens.reset();
@@ -305,26 +308,9 @@ impl Captured {
                     force_full,
                     store,
                     &crate::local_subunit_changes::Observer,
-                    &mut self.designs.rows,
-                    &mut self.design_values.first,
-                    &mut self.design_requirements.first,
-                    &mut self.design_tokens.first,
-                    &mut self.design_grants.first,
-                    &mut self.design_grant_stats.first,
+                    self,
                 ),
-                _ => subunit_designs::walk(
-                    memory,
-                    base,
-                    game_state,
-                    subunit_designs::Buffers::growing(
-                        &mut self.designs.rows,
-                        &mut self.design_values.first,
-                        &mut self.design_requirements.first,
-                        &mut self.design_tokens.first,
-                        &mut self.design_grants.first,
-                        &mut self.design_grant_stats.first,
-                    ),
-                ),
+                _ => subunit_designs::walk(memory, base, game_state, self.design_buffers()),
             };
             let (written, required) = (walk.written, walk.required);
             self.designs.outcome = walk.outcome;
@@ -353,7 +339,21 @@ impl Captured {
     pub fn tables(&self) -> [TableView; N] {
         [self.local_table(), self.roster_table(), self.bonus_table(), self.design_table()]
     }
+    fn design_buffers(&mut self) -> subunit_designs::Buffers<'_> {
+        subunit_designs::Buffers::growing(
+            &mut self.designs.rows,
+            &mut self.design_values.first,
+            &mut self.design_requirements.first,
+            &mut self.design_tokens.first,
+            &mut self.design_grants.first,
+            &mut self.design_grant_stats.first,
+        )
+    }
+
     fn design_table(&self) -> TableView {
+        if let Some(groups) = &self.design_groups {
+            return self.design_rows(groups.iter().map(|group| group.view()));
+        }
         let (Some(values), Some(requirements), Some(tokens), Some(grants), Some(grant_stats)) = (
             self.design_values.first.get(..self.design_values.len),
             self.design_requirements.first.get(..self.design_requirements.len),
@@ -366,7 +366,15 @@ impl Captured {
         let Some(rows) = self.designs.rows.get(..self.designs.outcome.len()) else {
             return unavailable("sub-unit design row count invalid");
         };
-        let inside = |row: &subunit_designs::Row| {
+        self.design_rows(std::iter::once(subunit_designs::HeldDesigns {
+            rows, values, requirements, tokens, grants, grant_stats,
+        }))
+    }
+
+    fn design_rows<'a>(&self, groups: impl Iterator<Item = subunit_designs::HeldDesigns<'a>> + Clone) -> TableView {
+        let rows = groups.flat_map(|group| group.rows.iter().map(move |row| (group, row)));
+        let inside = |(group, row): (subunit_designs::HeldDesigns<'_>, &subunit_designs::Row)| {
+            let subunit_designs::HeldDesigns { values, requirements, tokens, grants, grant_stats, .. } = group;
             span(values, row.stats).is_some()
                 && span(requirements, row.requirements).is_some()
                 && span(tokens, row.essentials).is_some()
@@ -375,39 +383,39 @@ impl Captured {
                 && span(grants, row.battalion_mults)
                     .is_some_and(|grants| grants.iter().all(|grant| span(grant_stats, grant.stats).is_some()))
         };
-        if !rows.iter().all(inside) {
+        if !rows.clone().all(inside) {
             return unavailable("sub-unit design spans outside captured arenas");
         }
         let stat = |stat: &unit_bonuses::Stat| UnitBonusStat {
             selector: stat.selector,
             value_raw: stat.value_raw,
         };
-        table::<tables::SubunitDesigns, _>(self.designs.outcome, rows, |row| SubunitDesignRow {
+        table_iter::<tables::SubunitDesigns, _>(self.designs.outcome, rows, |(group, row)| SubunitDesignRow {
             scope: row.scope,
             token: row.token,
             design: SubunitDesign {
-                stats: owned_vec(copy_vec(span(values, row.stats).unwrap())),
+                stats: owned_vec(copy_vec(span(group.values, row.stats).unwrap())),
                 transport: row.transport,
                 fuel_factor: row.fuel_factor,
                 combat_width: row.combat_width,
                 group: row.group,
                 types: row.types,
                 affects_speed: row.affects_speed,
-                requirements: owned_vec(map_slice(span(requirements, row.requirements).unwrap(), |requirement| {
+                requirements: owned_vec(map_slice(span(group.requirements, row.requirements).unwrap(), |requirement| {
                     LocalSubunitRequirement {
                         archetype_token: requirement.archetype_token,
                         amount_raw: requirement.amount_raw,
                     }
                 })),
-                essentials: owned_vec(copy_vec(span(tokens, row.essentials).unwrap())),
-                categories: owned_vec(copy_vec(span(tokens, row.categories).unwrap())),
-                battalion_mults: owned_vec(map_slice(span(grants, row.battalion_mults).unwrap(), |grant| UnitBonusGrant {
+                essentials: owned_vec(copy_vec(span(group.tokens, row.essentials).unwrap())),
+                categories: owned_vec(copy_vec(span(group.tokens, row.categories).unwrap())),
+                battalion_mults: owned_vec(map_slice(span(group.grants, row.battalion_mults).unwrap(), |grant| UnitBonusGrant {
                     category_token: grant.category_token,
                     add: grant.add,
                     display_as_percentage: grant.display_as_percentage,
-                    stats: owned_vec(map_slice(span(grant_stats, grant.stats).unwrap(), stat)),
+                    stats: owned_vec(map_slice(span(group.grant_stats, grant.stats).unwrap(), stat)),
                 })),
-                fill_weights: owned_vec(map_slice(span(requirements, row.weights).unwrap(), |weight| ArchetypeWeight {
+                fill_weights: owned_vec(map_slice(span(group.requirements, row.weights).unwrap(), |weight| ArchetypeWeight {
                     archetype_token: weight.archetype_token,
                     weight_raw: weight.amount_raw,
                 })),

@@ -12,6 +12,7 @@ const KEPT_LAW: u8 = 2;
 
 pub(crate) struct CarryWriter {
     table: u32,
+    seeded: bool,
     blind: bool,
     reach: Option<u32>,
     scratch_bytes: Vec<u8>,
@@ -20,7 +21,7 @@ pub(crate) struct CarryWriter {
 
 impl CarryWriter {
     pub(crate) fn new(table: u32) -> CarryWriter {
-        CarryWriter { table, blind: false, reach: None, scratch_bytes: Vec::new(), scratch_entries: Vec::new() }
+        CarryWriter { table, seeded: false, blind: false, reach: None, scratch_bytes: Vec::new(), scratch_entries: Vec::new() }
     }
 
     pub(crate) fn reaches(&mut self, reach: Option<u32>) {
@@ -154,7 +155,12 @@ impl CarryWriter {
         self.blind = records.is_none();
     }
 
-    pub(crate) fn seeded(&self, tables: &mut FormTables<'_>, outcome: Result<(), String>) {
+    pub(crate) fn was_seeded(&self) -> bool {
+        self.seeded
+    }
+
+    pub(crate) fn seeded(&mut self, tables: &mut FormTables<'_>, outcome: Result<(), String>) {
+        self.seeded = outcome.is_ok();
         let standing = match outcome {
             Ok(()) => Standing::Complete,
             Err(why) => Standing::NotRecorded(tables.intern(&why)),

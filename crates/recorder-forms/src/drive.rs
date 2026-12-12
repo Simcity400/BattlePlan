@@ -432,9 +432,13 @@ pub(crate) struct Driver {
     inputs: Option<StoreInputs>,
     before: Vec<Option<Status>>,
     held: Option<(Listings, Vec<Option<Status>>)>,
-    tick: u64,
     parallel: bool,
     live_lanes: Vec<rayon::ThreadPool>,
+}
+
+fn observation_tick() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 fn on_lanes<T: Send>(pools: &[rayon::ThreadPool], items: &mut [T], work: impl Fn(Vec<(usize, &mut T)>) + Sync) {
@@ -508,7 +512,6 @@ impl Driver {
             inputs: None,
             before: Vec::new(),
             held: None,
-            tick: 0,
             parallel: parallel && registrations.len() >= 16,
             live_lanes: Vec::new(),
         }
@@ -579,8 +582,7 @@ impl Driver {
         self.held = None;
         self.holders.gap();
         inputs.hour(store, true)?;
-        self.tick = self.tick.wrapping_add(1).max(1);
-        let tick = self.tick;
+        let tick = observation_tick();
         if let Some(map) = self.holder_tables {
             let at = Hour::stored(prev, true, inputs.inputs(), store, &map, &self.before).projecting_with_masks(&self.holder_fields, &self.holder_field_masks);
             self.holders.update(&at.input(0), &at.input(1), prev, &self.identities);
@@ -634,8 +636,7 @@ impl Driver {
             self.inputs = Some(inputs);
         }
         let fresh = first;
-        self.tick = self.tick.wrapping_add(1).max(1);
-        let tick = self.tick;
+        let tick = observation_tick();
         let Some(inputs) = self.inputs.as_mut() else { return Ok(extra()) };
         {
             let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("forms:store_inputs"), engine_allocation::labels::Kind::Operator);
@@ -680,8 +681,7 @@ impl Driver {
             self.inputs = Some(inputs);
         }
         let fresh = first;
-        self.tick = self.tick.wrapping_add(1).max(1);
-        let tick = self.tick;
+        let tick = observation_tick();
         let Some(inputs) = self.inputs.as_mut() else { return Ok(extra()) };
         {
             let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("forms:store_inputs"), engine_allocation::labels::Kind::Operator);
@@ -765,8 +765,7 @@ impl Driver {
             self.inputs = Some(inputs);
         }
         let fresh = first;
-        self.tick = self.tick.wrapping_add(1).max(1);
-        let tick = self.tick;
+        let tick = observation_tick();
         let Some(inputs) = self.inputs.as_mut() else { return Ok(extra()) };
         {
             let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("forms:store_inputs"), engine_allocation::labels::Kind::Operator);

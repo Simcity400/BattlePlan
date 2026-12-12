@@ -8,7 +8,7 @@ use dataset::stream_out::Light;
 use dataset::stream_replay::SeriesReplay;
 use widget_data::model::{CodecError, Reader, Writer};
 
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 
 pub fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())

@@ -164,7 +164,6 @@ pub struct FramePool {
     surplus_streak: AtomicU32,
     steady_idle_streak: AtomicU32,
     spool_stalled: AtomicBool,
-    recovering_limit: AtomicBool,
     dropped_stalled: AtomicU64,
     dropped_limit: AtomicU64,
     returned_wait: AtomicU32,
@@ -225,7 +224,6 @@ impl FramePool {
             surplus_streak: AtomicU32::new(0),
             steady_idle_streak: AtomicU32::new(0),
             spool_stalled: AtomicBool::new(false),
-            recovering_limit: AtomicBool::new(false),
             dropped_stalled: AtomicU64::new(0),
             dropped_limit: AtomicU64::new(0),
             returned_wait: AtomicU32::new(0),
@@ -619,29 +617,7 @@ impl FramePool {
     }
 
     pub(crate) fn drop_limit(&self) {
-        self.recovering_limit.store(true, Ordering::Release);
         self.dropped_limit.fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn limit_recovery_blocks(&self) -> bool {
-        if !self.recovering_limit.load(Ordering::Acquire) {
-            return false;
-        }
-        let live = self.live();
-        let free = self.len();
-        let in_flight = live.saturating_sub(free);
-        let ready = if live <= 2 {
-            in_flight == 0 && free >= 1
-        } else {
-            in_flight <= 1 && free >= 2
-        };
-        if ready {
-            self.recovering_limit.store(false, Ordering::Release);
-            false
-        } else {
-            true
-        }
     }
 
     pub fn limit_drops(&self) -> u64 {

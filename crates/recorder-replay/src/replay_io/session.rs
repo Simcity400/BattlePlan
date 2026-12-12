@@ -7,7 +7,7 @@ use crate::recording_name::{self, Contents};
 use replay_recording::records::RecoveryNote;
 use replay::campaign::{Revision, live::{self, Admit, Applied, Asked, Committed, Compaction, FactsFile, Host, LiveWriter, Progress}, recorded::Recorded};
 use replay_journal::columnar_journal::{Journal, Source};
-use replay_settings::{publication, recorder_settings::RecorderSettings};
+use replay_settings::{packing::{Packing, Phase}, publication, recorder_settings::RecorderSettings};
 use replay_files::recording_files::{self, NamesLock};
 use replay_columnar::{manifest::Status, store::Store};
 use replay_data::{
@@ -278,6 +278,7 @@ struct Observed {
     unsaved: u64,
     unsaved_span: Option<(Hour, Hour)>,
     span: Option<(Hour, Hour)>,
+    roster_hours: Option<u64>,
     multiplayer: bool,
     roster_lost: bool,
     latest: Option<(BranchId, Hour)>,
@@ -291,6 +292,9 @@ fn widen(span: &mut Option<(Hour, Hour)>, hour: Hour) {
 
 impl Observed {
     fn hour(&mut self, hour: &Applied<'_>) {
+        if let Some(hours) = &mut self.roster_hours {
+            *hours += 1;
+        }
         self.unsaved += 1;
         widen(&mut self.unsaved_span, hour.hour);
         widen(&mut self.span, hour.hour);
@@ -299,6 +303,11 @@ impl Observed {
             Some(multiplayer) => self.multiplayer |= multiplayer,
             None => self.roster_lost = true,
         }
+    }
+
+    fn complete_roster(&self, recorded: &Recorded) -> Option<bool> {
+        (!self.roster_lost && self.roster_hours == Some(recorded.hours()) && self.span == recorded.hour_span())
+            .then_some(self.multiplayer)
     }
 }
 
@@ -439,12 +448,10 @@ struct Campaign {
     game_saved: Option<Hour>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Named {
+enum Named<'a> {
     Live,
-    Ended,
+    Ended { through: Option<Hour>, observed: Option<&'a Observed> },
     Saved(String),
-    SavedThrough(Hour),
 }
 
 fn report(campaign: &str, outcome: &Compaction) {
@@ -641,6 +648,7 @@ impl Campaign {
             opened => opened,
         };
         let mut writer = opened.map_err(|error| failure(&path, error))?;
+        self.observed.roster_hours = (located.is_none() && self.observed.span.is_none()).then_some(0);
         if let Some((hours, bytes)) = self.cadence {
             writer.set_cadence(hours, bytes);
         } else {
@@ -1110,7 +1118,10 @@ fn place_saved(held: &mut Campaign, replay_dir: &Path, campaign: &str, naming: N
         let placed = NamesLock::wait(replay_dir)
             .map_err(|error| failure(replay_dir, error))
             .and_then(|_lock| match locate(replay_dir, campaign)? {
-                Some(path) if !is_unsaved_recording(&path) => place(replay_dir, campaign, &path, naming, &Named::SavedThrough(hour)).map(Some),
+                Some(path) if !is_unsaved_recording(&path) => {
+                    let named = Named::Ended { through: Some(hour), observed: Some(&held.observed) };
+                    place(replay_dir, campaign, &path, naming, &named).map(Some)
+                }
                 _ => Ok(None),
             });
         match placed {
@@ -1164,15 +1175,22 @@ fn place(
     campaign: &str,
     path: &Path,
     naming: Naming<'_>,
-    named: &Named,
+    named: &Named<'_>,
 ) -> Result<(PathBuf, Option<String>)> {
     let unsaved = is_unsaved_recording(path);
     let current = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_owned();
     let name = |path: &Path| -> Result<recording_name::RecordingName> {
         let recorded = Recorded::open_path(path).map_err(|error| failure(path, error))?;
-        let multiplayer = super::roster(&recorded, path)?;
+        let observed = match named {
+            Named::Ended { observed: Some(observed), .. } => observed.complete_roster(&recorded),
+            _ => None,
+        };
+        let multiplayer = match observed {
+            Some(multiplayer) => multiplayer,
+            None => super::roster(&recorded, path)?,
+        };
         match named {
-            Named::SavedThrough(hour) => Contents::of(&recorded, multiplayer)
+            Named::Ended { through: Some(hour), .. } => Contents::of(&recorded, multiplayer)
                 .map(|contents| contents.through(*hour).name(naming.localisation))
                 .map_err(|error| failure(path, error)),
             _ => super::recording_name(&recorded, naming, multiplayer),
@@ -1180,10 +1198,10 @@ fn place(
     };
     let stem = match named {
         Named::Saved(stem) => stem.clone(),
-        Named::SavedThrough(_) => name(path)?.stem(),
+        Named::Ended { through: Some(_), .. } => name(path)?.stem(),
         Named::Live if unsaved => name(path)?.temporary_stem(),
         Named::Live => return Ok((path.to_owned(), None)),
-        Named::Ended => {
+        Named::Ended { through: None, .. } => {
             let name = name(path)?;
             if !unsaved && !recording_files::stem_is(&current, &name.temporary_stem()) {
                 return Ok((path.to_owned(), None));
@@ -1225,7 +1243,7 @@ fn save_locked(
     replay_dir: &Path,
     campaign: &str,
     naming: Naming<'_>,
-    named: &Named,
+    named: &Named<'_>,
 ) -> Result<Option<(PathBuf, Option<String>)>> {
     let Some(path) = locate(replay_dir, campaign)? else {
         return Ok(None);
@@ -1241,7 +1259,7 @@ pub fn save_waiting(
 ) -> Result<Option<PathBuf>> {
     let _lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
     Ok(
-        save_locked(replay_dir, campaign, naming, &Named::Ended)?.map(|(path, unrenamed)| {
+        save_locked(replay_dir, campaign, naming, &Named::Ended { through: None, observed: None })?.map(|(path, unrenamed)| {
             if let Some(unrenamed) = unrenamed {
                 println!("{unrenamed}");
             }
@@ -1486,6 +1504,7 @@ pub(super) fn end_campaign(
     let save = save || held.saving;
     let before = held.committed.len();
     let stop = || progress().is_err();
+    let pack = Packing::phase(Phase::Pack);
     let reached = held.advance(
         session_dir,
         replay_dir,
@@ -1497,6 +1516,7 @@ pub(super) fn end_campaign(
         false,
         &stop,
     );
+    drop(pack);
     held.reported(campaign);
     progress().map_err(|error| failure(&campaign_dir, error))?;
     match reached? {
@@ -1519,8 +1539,10 @@ pub(super) fn end_campaign(
         .map(|committed| committed.hours)
         .sum();
     let omitted = std::mem::take(&mut held.omitted);
-    let named = held.game_saved.map_or(Named::Ended, Named::SavedThrough);
+    let observed = std::mem::take(&mut held.observed);
+    let named = Named::Ended { through: held.game_saved, observed: Some(&observed) };
     drop(held);
+    let _write = Packing::phase(Phase::Write);
     let _lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
     let writing = read_writing(&campaign_dir)?;
     let located = locate(replay_dir, campaign)?;

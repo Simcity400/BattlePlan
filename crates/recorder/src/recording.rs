@@ -524,7 +524,7 @@ impl FinalizingAhead {
                 live.paced(pace);
                 live.cycle_hours(24 * 7);
                 live.cadence(168, 48 << 20);
-                live.batch_hours(168);
+                live.batch_hours(84);
                 let mut writing = Duration::ZERO;
                 let mut catch_up = false;
                 let mut defer_compactions = false;
@@ -558,7 +558,7 @@ impl FinalizingAhead {
                                 live.batch_hours(240);
                                 live.cadence(240, 64 << 20);
                             } else {
-                                live.batch_hours(168);
+                                live.batch_hours(84);
                                 live.cadence(168, 48 << 20);
                             }
                         }

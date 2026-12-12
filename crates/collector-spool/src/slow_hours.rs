@@ -1,11 +1,11 @@
 use collector_capture::sampling::HourPhases;
 
 const HISTOGRAM_FLOOR_MS: [u64; 12] = [0, 2, 4, 8, 16, 32, 50, 64, 100, 128, 256, 1000];
-const BUDGET_NS: u64 = 50_000_000;
+const BUDGET_NS: u64 = 16_000_000;
 const TOP_TABLES: usize = 4;
 
 pub(crate) fn over_budget(callback_ns: u64, phases: &HourPhases) -> bool {
-    callback_ns.saturating_add(phases.entry_ns) > BUDGET_NS
+    callback_ns.saturating_add(phases.entry_ns) >= BUDGET_NS
 }
 
 pub(crate) fn top_tables(
@@ -158,7 +158,7 @@ impl Recorder {
             if callback_ns >= 8_000_000 {
                 slot.over_8ms = slot.over_8ms.saturating_add(1);
             }
-            if callback_ns >= 16_000_000 {
+            if callback_ns >= BUDGET_NS {
                 slot.over_16ms = slot.over_16ms.saturating_add(1);
             }
         }
@@ -431,16 +431,16 @@ mod tests {
             ..HourPhases::default()
         };
         recorder
-            .record(49_000_000, Some(7), 3, &entry, None)
+            .record(14_000_000, Some(7), 3, &entry, None)
             .unwrap();
         recorder
-            .record(49_000_000, Some(8), 4, &HourPhases::default(), None)
+            .record(15_999_999, Some(8), 4, &HourPhases::default(), None)
             .unwrap();
         let status = serde_json::to_value(recorder.status()).unwrap();
         let slow = status["over_budget"].as_array().unwrap();
         assert_eq!(slow.len(), 1);
         assert_eq!(slow[0]["hour"], 7);
         assert_eq!(slow[0]["seq"], 3);
-        assert_eq!(slow[0]["held_ns"], 51_000_000);
+        assert_eq!(slow[0]["held_ns"], 16_000_000);
     }
 }
