@@ -26,7 +26,6 @@ workspace = true
 test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
-unify-hashbrown = { workspace = true }
 unify-lock_api = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-parking_lot = { workspace = true }
@@ -40,7 +39,6 @@ test-unify = { workspace = true }
 unify-ahash = { workspace = true }
 unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
-unify-hashbrown = { workspace = true }
 unify-lock_api = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-parking_lot = { workspace = true }
