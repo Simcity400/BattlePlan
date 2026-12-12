@@ -1,4 +1,4 @@
-use replay::campaign::Replay;
+use replay::campaign::recorded::Recorded;
 use replay_settings::recorder_settings::{NextLoad, RecorderSettings};
 use replay_files::recording_files;
 use replay_data::scope::CaptureMode;
@@ -82,9 +82,9 @@ fn new_folder_name(root: &Path, campaign: &str) -> String {
     }
 }
 
-fn other_mode(folder: &Path, campaign: &str, mode: CaptureMode) -> bool {
+fn map_mode(folder: &Path, campaign: &str) -> bool {
     let other =
-        |path: &Path| Replay::read_capture_mode(path).is_ok_and(|recorded| recorded != mode);
+        |path: &Path| Recorded::open_newest(path).is_ok_and(|recorded| recorded.capture_mode != CaptureMode::Full);
     let unsaved = replay_settings::publication::unsaved_path(folder, campaign);
     let continued = if unsaved.exists() {
         other(&unsaved)
@@ -99,13 +99,12 @@ pub fn session_target_at(
     root: &Path,
     campaign: &str,
     recorded: bool,
-    mode: CaptureMode,
 ) -> Result<(PathBuf, bool), String> {
     let settings = RecorderSettings::load_from(settings_path)
         .map_err(|error| format!("Recorder settings couldn’t be read: {error}"))?;
     let current = current_folder(&settings, root, campaign);
     if settings.campaigns.get(campaign).map(|choice| choice.next) != Some(NextLoad::NewFile)
-        && !other_mode(&current, campaign, mode)
+        && !map_mode(&current, campaign)
     {
         return Ok((current, false));
     }
@@ -113,7 +112,7 @@ pub fn session_target_at(
         let choice = settings.campaigns.entry(campaign.to_owned()).or_default();
         let current = campaign_folder(root, choice.folder.as_deref());
         let new_file = choice.next == NextLoad::NewFile;
-        let other = other_mode(&current, campaign, mode);
+        let other = map_mode(&current, campaign);
         if !new_file && !other {
             return (current, false);
         }
@@ -130,12 +129,8 @@ pub fn session_target_at(
     .map_err(|error| format!("Recorder settings couldn’t be saved: {error}"))
 }
 
-pub fn session_target(
-    root: &Path,
-    campaign: &str,
-    mode: CaptureMode,
-) -> Result<(PathBuf, bool), String> {
-    session_target_at(&RecorderSettings::path(), root, campaign, false, mode)
+pub fn session_target(root: &Path, campaign: &str) -> Result<(PathBuf, bool), String> {
+    session_target_at(&RecorderSettings::path(), root, campaign, false)
 }
 
 #[cfg(test)]
@@ -146,10 +141,11 @@ pub(crate) mod tests {
     const CAMPAIGN: &str = "00000000-0000-4000-8000-000000000000";
 
     pub(crate) fn recording_file(path: &Path, campaign: &str) {
-        let replay = replay::campaign::Replay::from_records(
+        replay::campaign::fixtures::record(
+            path,
             recorder_derive::writers(),
-            campaign.as_bytes().to_vec(),
-            &[vec![replay_capture_spool::spool::Record::SessionStart(
+            campaign.as_bytes(),
+            &[opened(
                 replay_data::identity::SessionStart {
                     id: 1,
                     process_id: 1,
@@ -171,10 +167,23 @@ pub(crate) mod tests {
                         verification: replay_data::identity::Verification::Unchecked,
                     },
                 },
-            )]],
+            )],
         )
         .unwrap();
-        fs::write(path, replay.bytes()).unwrap();
+    }
+
+    fn opened(session: replay_data::identity::SessionStart) -> Vec<replay_capture_spool::spool::Record> {
+        use replay_capture_spool::spool::Record;
+        use replay_frame::branches::{BranchReason, BranchStart, Parentage};
+        let branch = BranchStart {
+            id: 1,
+            session: session.id,
+            loaded_hour: None,
+            first_hour: 100,
+            parent: Parentage::Unknown,
+            reason: BranchReason::SessionStart,
+        };
+        vec![Record::SessionStart(session), Record::BranchStart(branch)]
     }
 
     fn scratch() -> PathBuf {
@@ -191,7 +200,6 @@ pub(crate) mod tests {
     }
 
     fn recorded_in(folder: &Path, mode: CaptureMode) {
-        use replay_capture_spool::spool::Record;
         use replay_data::identity::{SampleBoundary, SessionStart};
         let session = SessionStart {
             id: 1,
@@ -202,69 +210,47 @@ pub(crate) mod tests {
             capture_mode: mode,
             identity: replay_identity::test_fixtures::identity(),
         };
-        let replay =
-            Replay::from_records(recorder_derive::writers(), CAMPAIGN.into(), &[vec![Record::SessionStart(session)]]).unwrap();
         fs::create_dir_all(folder).unwrap();
-        fs::write(folder.join("Recording.battleplan"), replay.bytes()).unwrap();
+        replay::campaign::fixtures::record(&folder.join("Recording.battleplan"), recorder_derive::writers(), CAMPAIGN.as_bytes(), &[opened(session)]).unwrap();
     }
 
     #[test]
-    fn unsaved_hours_in_another_capture_mode_continue_in_a_new_folder_too() {
+    fn unsaved_hours_recorded_in_map_mode_continue_in_a_new_folder() {
         let scratch = scratch();
         let settings = scratch.join("settings.json");
         let root = scratch.join("recordings");
         let unsaved = replay_settings::publication::unsaved_folder(&root);
-        recorded_in(&unsaved, CaptureMode::Full);
+        recorded_in(&unsaved, CaptureMode::Map);
         fs::rename(
             unsaved.join("Recording.battleplan"),
             replay_settings::publication::unsaved_path(&root, CAMPAIGN),
         )
         .unwrap();
         assert_eq!(
-            session_target_at(&settings, &root, CAMPAIGN, false, CaptureMode::Full).unwrap(),
-            (root.clone(), false)
-        );
-        assert_eq!(
-            session_target_at(&settings, &root, CAMPAIGN, false, CaptureMode::Map).unwrap(),
+            session_target_at(&settings, &root, CAMPAIGN, false).unwrap(),
             (root.join(format!("{CAMPAIGN} (2)")), false)
         );
         fs::remove_dir_all(scratch).unwrap();
     }
 
     #[test]
-    fn a_recording_in_another_capture_mode_continues_in_a_new_folder() {
+    fn a_recording_made_in_map_mode_still_opens_and_a_full_recording_continues_in_a_new_folder() {
         let scratch = scratch();
         let settings = scratch.join("settings.json");
         let root = scratch.join("recordings");
-        recorded_in(&root, CaptureMode::Full);
-        assert_eq!(
-            session_target_at(&settings, &root, CAMPAIGN, false, CaptureMode::Full).unwrap(),
-            (root.clone(), false)
-        );
+        recorded_in(&root, CaptureMode::Map);
         let second = root.join(format!("{CAMPAIGN} (2)"));
+        assert_eq!(session_target_at(&settings, &root, CAMPAIGN, false).unwrap(), (second.clone(), false));
         assert_eq!(
-            session_target_at(&settings, &root, CAMPAIGN, false, CaptureMode::Map).unwrap(),
-            (second.clone(), false)
-        );
-        assert_eq!(
-            Replay::read_capture_mode(&recording(&root, CAMPAIGN).unwrap()).unwrap(),
-            CaptureMode::Full
+            Recorded::open_newest(&recording(&root, CAMPAIGN).unwrap()).unwrap().capture_mode,
+            CaptureMode::Map,
+            "the map-mode recording reads as before"
         );
         let saved = RecorderSettings::load_from(&settings).unwrap();
         assert_eq!(saved.campaigns[CAMPAIGN].next, NextLoad::Continue);
-        assert_eq!(
-            saved.campaigns[CAMPAIGN].folder.as_deref(),
-            Some(&*format!("{CAMPAIGN} (2)"))
-        );
-        recorded_in(&second, CaptureMode::Map);
-        assert_eq!(
-            session_target_at(&settings, &root, CAMPAIGN, false, CaptureMode::Map).unwrap(),
-            (second, false)
-        );
-        assert_eq!(
-            session_target_at(&settings, &root, CAMPAIGN, false, CaptureMode::Full).unwrap(),
-            (root.join(format!("{CAMPAIGN} (3)")), false)
-        );
+        assert_eq!(saved.campaigns[CAMPAIGN].folder.as_deref(), Some(&*format!("{CAMPAIGN} (2)")));
+        recorded_in(&second, CaptureMode::Full);
+        assert_eq!(session_target_at(&settings, &root, CAMPAIGN, false).unwrap(), (second, false), "a full recording continues where it is");
         fs::remove_dir_all(scratch).unwrap();
     }
 
@@ -275,7 +261,7 @@ pub(crate) mod tests {
         let root = scratch.join("recordings");
         fs::create_dir_all(&root).unwrap();
         assert_eq!(
-            session_target_at(&settings, &root, CAMPAIGN, false, CaptureMode::Full).unwrap(),
+            session_target_at(&settings, &root, CAMPAIGN, false).unwrap(),
             (root.clone(), false)
         );
         let _ = RecorderSettings::update_at(&settings, |settings| {
@@ -283,7 +269,7 @@ pub(crate) mod tests {
         })
         .unwrap();
         assert_eq!(
-            session_target_at(&settings, &root, CAMPAIGN, false, CaptureMode::Full).unwrap(),
+            session_target_at(&settings, &root, CAMPAIGN, false).unwrap(),
             (root.clone(), true)
         );
         let saved = RecorderSettings::load_from(&settings).unwrap();
@@ -301,7 +287,7 @@ pub(crate) mod tests {
         .unwrap();
         let second = root.join(format!("{CAMPAIGN} (2)"));
         assert_eq!(
-            session_target_at(&settings, &root, CAMPAIGN, false, CaptureMode::Full).unwrap(),
+            session_target_at(&settings, &root, CAMPAIGN, false).unwrap(),
             (second.clone(), true)
         );
         assert_eq!(fs::read(&earlier).unwrap(), contents);
@@ -313,7 +299,7 @@ pub(crate) mod tests {
             Some(&*format!("{CAMPAIGN} (2)"))
         );
         assert_eq!(
-            session_target_at(&settings, &root, CAMPAIGN, false, CaptureMode::Full).unwrap(),
+            session_target_at(&settings, &root, CAMPAIGN, false).unwrap(),
             (second.clone(), false)
         );
         fs::create_dir_all(&second).unwrap();
@@ -324,7 +310,7 @@ pub(crate) mod tests {
         })
         .unwrap();
         assert_eq!(
-            session_target_at(&settings, &root, CAMPAIGN, false, CaptureMode::Full).unwrap(),
+            session_target_at(&settings, &root, CAMPAIGN, false).unwrap(),
             (root.join(format!("{CAMPAIGN} (4)")), true)
         );
         fs::remove_dir_all(scratch).unwrap();
@@ -343,13 +329,13 @@ pub(crate) mod tests {
         assert_eq!(recording(&root, CAMPAIGN), None);
         let second = root.join(format!("{CAMPAIGN} (2)"));
         assert_eq!(
-            session_target_at(&settings, &root, CAMPAIGN, true, CaptureMode::Full).unwrap(),
+            session_target_at(&settings, &root, CAMPAIGN, true).unwrap(),
             (second.clone(), true)
         );
         let saved = RecorderSettings::load_from(&settings).unwrap();
         assert_eq!(saved.campaigns[CAMPAIGN].next, NextLoad::Continue);
         assert_eq!(
-            session_target_at(&settings, &root, CAMPAIGN, false, CaptureMode::Full).unwrap(),
+            session_target_at(&settings, &root, CAMPAIGN, false).unwrap(),
             (second, false)
         );
         fs::remove_dir_all(scratch).unwrap();

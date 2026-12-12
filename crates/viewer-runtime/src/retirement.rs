@@ -44,6 +44,22 @@ impl Dropper {
             let _ = bin.send(Box::new(value));
         }
     }
+
+    pub fn flush(&self) {
+        struct Barrier(mpsc::SyncSender<()>);
+        impl Drop for Barrier {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let Some(bin) = &self.bin else {
+            return;
+        };
+        let (done, wait) = mpsc::sync_channel::<()>(0);
+        if bin.send(Box::new(Barrier(done))).is_ok() {
+            let _ = wait.recv();
+        }
+    }
 }
 
 #[cfg(test)]

@@ -10,4 +10,4 @@ War Contribution defaults to the most populated observed war at the chosen hour,
 
 The War Goals panel keeps the last accepted snapshot and labels its own hour while a new read loads. Fixed goal terms determine render structure. Justification points and completion dates paint from pushed data, and expiry text follows the playback clock. The progress bar uses a clamped share of cost alongside the exact recorded points.
 
-[War timeline data](../../ui/src/widgets/wars/warsData.ts) · [War colours](../../ui/src/widgets/wars/warsColours.ts) · [War contributions](../../ui/src/widgets/war-contribution/warContributionData.ts) · [War goals](../../ui/src/widgets/war-goals/WarGoalsWidget.tsx)
+War colours · War goals

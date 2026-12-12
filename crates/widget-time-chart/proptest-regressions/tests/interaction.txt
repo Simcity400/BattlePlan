@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7ec82f895f5ff199ba5859585b9df2d754e70b7678a7e8bf1804e92fe53dbc74 # shrinks to script = Script { form: 0, step: false, days: None, keys: ["L0"], born: 1, readings: [], gaps: [], markers: [], hour: 60759384, origin: 60759360, legend: None }, edits = [(Step(1, [Some(V(0)), None, None, None]), []), (Step(1, [None, None, None, None]), []), (Branch(1), [Click(0.21324603, 0.7982453)])], w = 200.0, h = 189.25934
+cc 612433967545e114a1de8d0b7b6572c9f3e6f65d37f0f29b86e9dad8a6fd33b2 # shrinks to script = Script { form: 0, step: false, days: None, keys: ["L0"], born: 1, readings: [], gaps: [], markers: [], hour: 60759384, origin: 60759360, legend: None }, edits = [(AddLine, []), (Step(1, [None, None, None, None]), [Key(2)]), (RemoveLine(0), [])], w = 200.0, h = 140.0
+cc ad15c3362470907e440e910dfadb5b9b05d5139fb6812734b733155341eaabb2 # shrinks to script = Script { form: 0, step: false, days: None, keys: ["L0"], born: 1, readings: [], gaps: [], markers: [], hour: 60759385, origin: 60759360, legend: None }, edits = [(Branch(1), [Wheel(0.5583282, 0.88446665, true)])], w = 200.0, h = 338.23938
+cc 1ececc4688c920bf2dfc77c205e2e42b2823c07ad42b83e4eda3260bf3304e1f # shrinks to script = Script { form: 0, step: false, days: None, keys: ["L0"], born: 1, readings: [], gaps: [], markers: [], hour: 60759385, origin: 60759360, legend: None }, edits = [(Step(1, [None, None, None, None]), []), (Truncate(5), [Wheel(0.39969346, 0.60862684, true)])], w = 200.0, h = 140.0

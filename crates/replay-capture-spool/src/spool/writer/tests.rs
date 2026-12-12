@@ -223,7 +223,7 @@ fn partial_capture_control_roundtrips_and_prevents_later_frames() {
         let mut input = Decoder::new(&encoded[RECORD_HEADER_BYTES..]);
         assert_eq!(
             Record::decode(&mut input).unwrap(),
-            Record::Control(partial.clone())
+            Record::Control(partial)
         );
         input.finish().unwrap();
         let mut segment = valid_segment();
@@ -281,35 +281,6 @@ fn partial_capture_control_roundtrips_and_prevents_later_frames() {
     assert!(recovered.damage.is_none());
 }
 
-#[test]
-fn event_loss_control_needs_its_branch_context_and_ordered_reads() {
-    let loss = |branch, after_hour, hour| ControlRecord::EventLoss {
-        session: 3,
-        branch,
-        after_hour,
-        hour,
-    };
-    let encoded = encode_record(&Record::Control(loss(7, 11, 12))).unwrap();
-    assert_eq!(encoded[RECORD_HEADER_BYTES], 8);
-    let mut segment = valid_segment();
-    segment.extend_from_slice(&encoded);
-    let recovered = recover_prefix(&segment);
-    assert!(recovered.damage.is_none());
-    assert_eq!(recovered.records[3], Record::Control(loss(7, 11, 12)));
-
-    let mut other = valid_segment();
-    other.extend_from_slice(&encode_record(&Record::Control(loss(8, 11, 12))).unwrap());
-    assert!(recover_prefix(&other).damage.is_some());
-    assert!(encode_record(&Record::Control(loss(7, 12, 12))).is_err());
-    let mut reversed = encoded[RECORD_HEADER_BYTES..].to_vec();
-    reversed[17..21].copy_from_slice(&13_i32.to_le_bytes());
-    assert!(Record::decode(&mut Decoder::new(&reversed)).is_err());
-
-    let older = FormatVersion::read(replay_data::rows::compatibility::EVENT_LOSS_FORMAT - 1).unwrap();
-    let error =
-        ControlRecord::decode_version(&mut Decoder::new(&encoded[RECORD_HEADER_BYTES..]), older);
-    assert!(error.is_err());
-}
 
 #[test]
 fn each_byte_cut_recovers_exactly_the_complete_prefix() {

@@ -160,8 +160,7 @@ pub fn header(memory: &impl Memory, command: usize) -> Result<Header, &'static s
 pub struct Player {
     pub key: i32,
     pub country: u32,
-    pub user: Descriptor,
-    pub name: Descriptor,
+    pub name: Option<Descriptor>,
 }
 
 pub fn player(
@@ -212,8 +211,11 @@ pub fn player_at(
     Ok(Player {
         key: read(memory, pointer + chuman::PLAYER_KEY).ok_or("player key unreadable")?,
         country: read(memory, pointer + engine_native_parts::chuman_layout::COUNTRY_TAG).ok_or("player country unreadable")?,
-        user: Descriptor::read(memory, pointer + chuman::FIRST_STRING)?,
-        name: Descriptor::read(memory, pointer + chuman::NAME)?,
+        name: if chuman::name_is_account(memory, pointer)? {
+            None
+        } else {
+            Some(Descriptor::read(memory, pointer + chuman::NAME)?)
+        },
     })
 }
 

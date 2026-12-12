@@ -1605,7 +1605,7 @@ fn state_tables_refuse_gaps_and_name_a_late_country() {
             ),
             (
                 TableView::Truncated {
-                    rows: rows.clone(),
+                    rows: rows,
                     missing: 1,
                 },
                 [

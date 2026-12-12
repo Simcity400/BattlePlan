@@ -2,7 +2,7 @@
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    memory::{RecordField, RecordLayout, RecordSources},
+    memory::{PosternLayout, RecordField, RecordLayout, RecordSources, postern_fields},
     read,
     walk::{Buffer, Outcome},
 };
@@ -3067,8 +3067,11 @@ pub fn walk_region_weights(
             len: 4,
         },
     ];
-    const LAYOUT: RecordLayout<'static> =
-        RecordLayout::new(&FIELDS, 16).expect("valid strategic region layout");
+    const LAYOUT: PosternLayout = PosternLayout::new(
+        &FIELDS,
+        &postern_fields(FIELDS, region::POSTERN_INSERT),
+        16,
+    );
     let mut len = 0;
     let mut unread = 0;
     let result = (|| -> Result<(), &'static str> {
@@ -3109,7 +3112,9 @@ pub fn walk_region_weights(
                 if pointer == 0 {
                     continue;
                 }
-                if at(pointer, region::ID).is_err() || at(pointer, region::ROUTE_WEIGHT).is_err() {
+                if at(pointer, region::ID).is_err()
+                    || at(pointer, region::postern_offset(region::ROUTE_WEIGHT)).is_err()
+                {
                     ptr_stop = Some("resources map address overflow");
                     break;
                 }
@@ -3122,7 +3127,7 @@ pub fn walk_region_weights(
             if live != 0 {
                 let copied = memory.copy_records(
                     RecordSources::Pointers(&pointers[..live]),
-                    &LAYOUT,
+                    LAYOUT.current(),
                     &mut records[..live * 16],
                 );
                 let complete = copied / FIELDS.len();

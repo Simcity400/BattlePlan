@@ -3,7 +3,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
 };
 use viewer_runtime::debug_fields;
 
@@ -45,37 +45,19 @@ fn path_dispatcher(path: RaidPath) -> RaidPathDispatcher {
 type Key = (u32, u32, RaidPath);
 type StateMembers = (BTreeMap<u32, u32>, BTreeMap<u32, usize>);
 
-type Memo = Mutex<HashMap<Key, Weak<Searched>>>;
+const MAX_PATH_MEMO: usize = 65_536;
+
+type Memo = Mutex<HashMap<Key, Held>>;
 
 pub struct Searched {
     result: Search,
-    memo: Option<(Weak<Memo>, Key)>,
 }
 
 pub type Held = Arc<Searched>;
 
 impl Searched {
     fn unkept(result: Search) -> Held {
-        Arc::new(Self { result, memo: None })
-    }
-}
-
-impl Drop for Searched {
-    fn drop(&mut self) {
-        let this: *const Self = self;
-        let Some((memo, key)) = &self.memo else {
-            return;
-        };
-        let Some(memo) = memo.upgrade() else {
-            return;
-        };
-        let mut entries = memo.lock().unwrap_or_else(PoisonError::into_inner);
-        if entries
-            .get(key)
-            .is_some_and(|entry| std::ptr::eq(entry.as_ptr(), this))
-        {
-            entries.remove(key);
-        }
+        Arc::new(Self { result })
     }
 }
 
@@ -107,7 +89,7 @@ impl PathSearch {
         &self.graph
     }
 
-    fn memo(&self) -> MutexGuard<'_, HashMap<Key, Weak<Searched>>> {
+    fn memo(&self) -> MutexGuard<'_, HashMap<Key, Held>> {
         self.searched
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -115,7 +97,7 @@ impl PathSearch {
 
     fn search(&self, geometry: &ProvinceGeometry, from: u32, to: u32, path: RaidPath) -> Held {
         let key = (from, to, path);
-        if let Some(held) = self.memo().get(&key).and_then(Weak::upgrade) {
+        if let Some(held) = self.memo().get(&key).cloned() {
             return held;
         }
         let result = raid_distance(&self.graph, geometry, from, to, path);
@@ -123,14 +105,13 @@ impl PathSearch {
             return Searched::unkept(result);
         }
         let mut memo = self.memo();
-        if let Some(raced) = memo.get(&key).and_then(Weak::upgrade) {
+        if let Some(raced) = memo.get(&key).cloned() {
             return raced;
         }
-        let held = Arc::new(Searched {
-            result,
-            memo: Some((Arc::downgrade(&self.searched), key)),
-        });
-        memo.insert(key, Arc::downgrade(&held));
+        let held = Arc::new(Searched { result });
+        if memo.len() < MAX_PATH_MEMO {
+            memo.insert(key, Arc::clone(&held));
+        }
         held
     }
 }

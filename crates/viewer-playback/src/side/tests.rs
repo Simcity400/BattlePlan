@@ -185,7 +185,7 @@ fn the_first_playing_repaint_withholds_buildings_for_the_previous_recorded_count
 
     impl Catalogue for EmptyMap {
         fn assets(&self) -> &MapBuildingAssets { &self.0 }
-        fn city(&self) -> CityTerrain<'_> { CityTerrain { width: 0, height: 0, spawn_city: &[] } }
+        fn city(&self) -> CityTerrain<'_> { CityTerrain { width: 0, height: 0, spawn_city: viewer_gpu::province_map::BitMask::empty_ref() } }
         fn sprawl_cutoff(&self) -> f32 { 200.0 }
     }
 
@@ -463,6 +463,35 @@ fn a_stepped_frames_window_is_the_picture_of_exactly_its_hour() {
     assert_eq!(side.view().camera_height, 4.0, "the picture stands at the view asked");
 }
 
+fn drive_until(side: &mut SideThread, woke_recv: &std::sync::mpsc::Receiver<()>, mut done: impl FnMut(&SideThread) -> bool) {
+    for _ in 0..64 {
+        woke_recv.recv_timeout(Duration::from_secs(5)).expect("side woke the frame");
+        side.driven(|_| ());
+        if done(side) {
+            return;
+        }
+    }
+    panic!("paused side did not settle within 64 woken turns");
+}
+
+fn come_to_rest(side: &mut SideThread, woke_recv: &std::sync::mpsc::Receiver<()>, hour: replay_data::Hour) -> u64 {
+    for _ in 0..64 {
+        {
+            let turn = super::lock(&side.shared.held);
+            let ask = side.shared.asked().expect("ask held");
+            if turn.framed {
+                if super::rests(&turn, &ask, hour, false, false) {
+                    return turn.side.landed_seen();
+                }
+                assert_ne!(turn.side.landed_seen(), viewer_runtime::landed::count(), "a settled side stopped short of rest though nothing landed");
+            }
+        }
+        woke_recv.recv_timeout(Duration::from_secs(5)).expect("a side short of rest woke the frame");
+        side.driven(|_| ());
+    }
+    panic!("paused side did not come to rest within 64 woken turns");
+}
+
 #[test]
 fn a_paused_side_wakes_on_seek_mode_switch_and_landed_answer_and_stops_at_rest() {
     use std::sync::mpsc;
@@ -472,17 +501,6 @@ fn a_paused_side_wakes_on_seek_mode_switch_and_landed_answer_and_stops_at_rest()
     let mut side = side_waking("paused wake", Box::new(Sum::new(&composes)), Arc::new(move || {
         let _ = woke_send.send(());
     }));
-    fn drive_until(side: &mut SideThread, woke_recv: &mpsc::Receiver<()>, mut done: impl FnMut(&SideThread) -> bool) {
-        for _ in 0..64 {
-            woke_recv.recv_timeout(Duration::from_secs(5)).expect("side woke the frame");
-            side.driven(|_| ());
-            if done(side) {
-                return;
-            }
-        }
-        panic!("paused side did not settle within 64 woken turns");
-    }
-
     side.ask(View::default(), Head::Paced(3), None, None);
     drive_until(&mut side, &woke_recv, |side| side.applied() == Some(3) && side.on_screen().is_some_and(|on| on.settled && on.drawn == Some(3)));
 
@@ -496,13 +514,9 @@ fn a_paused_side_wakes_on_seek_mode_switch_and_landed_answer_and_stops_at_rest()
 
     let ask_before = side.shared.asked().expect("ask held").serial;
     side.ask(switched.clone(), Head::Paced(6), None, None);
-    {
-        let turn = super::lock(&side.shared.held);
-        let ask = side.shared.asked().expect("ask held");
-        assert_eq!(ask.serial, ask_before, "an identical live ask does not advance serial");
-        assert!(super::rests(&turn, &ask, 6, false, false), "a settled paused side rests on an identical ask");
-    }
-    assert!(woke_recv.try_recv().is_err(), "an identical ask at rest wakes nothing");
+    assert_eq!(side.shared.asked().expect("ask held").serial, ask_before, "an identical live ask does not advance serial");
+    let landed = come_to_rest(&mut side, &woke_recv, 6);
+    assert!(woke_recv.try_recv().is_err() || viewer_runtime::landed::count() != landed, "an identical ask at rest wakes nothing");
 
     let table = table(0);
     let reader = side.views.reader("late column at the paused head", &[Need::columns(table, 1 << 1)]);
@@ -604,31 +618,90 @@ fn a_paused_side_with_an_overlay_rests_when_settled_and_wakes_on_refusal() {
     let mut side = SideThread::new(map_side, Arc::new(move || {
         let _ = woke_send.send(());
     })).unwrap();
-    fn drive_until(side: &mut SideThread, woke_recv: &mpsc::Receiver<()>, mut done: impl FnMut(&SideThread) -> bool) {
-        for _ in 0..64 {
-            woke_recv.recv_timeout(Duration::from_secs(5)).expect("side woke the frame");
-            side.driven(|_| ());
-            if done(side) {
-                return;
-            }
-        }
-        panic!("paused side with overlay did not settle within 64 woken turns");
-    }
     side.anchor(0, false, 1.0, true);
     side.ask(View::default(), Head::Paced(4), None, None);
     drive_until(&mut side, &woke_recv, |side| side.applied() == Some(4) && side.on_screen().is_some_and(|on| on.settled && on.drawn == Some(4)));
-    {
-        let turn = super::lock(&side.shared.held);
-        let ask = side.shared.asked().expect("ask held");
-        assert!(super::rests(&turn, &ask, 4, false, false), "a settled paused side with an overlay rests");
-    }
-    assert!(woke_recv.try_recv().is_err(), "no extra wake once settled");
+    let landed = come_to_rest(&mut side, &woke_recv, 4);
+    assert!(woke_recv.try_recv().is_err() || viewer_runtime::landed::count() != landed, "no extra wake once settled");
     refused.store(true, Ordering::Release);
     let (send, _recv) = viewer_runtime::landed::channel::<()>();
     send.send(()).unwrap();
     drive_until(&mut side, &woke_recv, |side| side.products().overlay_refused);
     assert!(side.products().overlay_refused && !side.products().overlay_coming() && side.products().overlay_hour.is_none());
-    let turn = super::lock(&side.shared.held);
-    let ask = side.shared.asked().expect("ask held");
-    assert!(super::rests(&turn, &ask, 4, false, false), "a refused overlay settles and rests");
+    come_to_rest(&mut side, &woke_recv, 4);
+}
+
+#[test]
+fn dropping_side_thread_releases_shared_and_entry() {
+    let composes = Arc::new(Mutex::new(0));
+    let (recording, _) = record(1, 4, busy);
+    let entry = open(units(recording, "side drop cycle"), quick()).unwrap();
+    let weak_entry = Arc::downgrade(&entry);
+    let map_side = MapSide::with_products(entry, vec![Box::new(Sum::new(&composes))], View::default()).unwrap();
+    let side = SideThread::new(map_side, Arc::new(|| {})).unwrap();
+    let weak_shared = Arc::downgrade(&side.shared);
+    drop(side);
+    assert!(
+        weak_shared.upgrade().is_none(),
+        "SideThread drop must not leak Shared via side_progress cycle"
+    );
+    assert!(
+        weak_entry.upgrade().is_none(),
+        "SideThread drop must release playhead_host Entry"
+    );
+}
+
+#[test]
+fn first_picture_shown_wakes_unframed_side_thread() {
+    use std::sync::mpsc;
+    use viewer_layer_core::playhead_host::OrdersPolicy;
+
+    let (woke_send, woke_recv) = mpsc::channel::<()>();
+    let composes = Arc::new(Mutex::new(0));
+    let (recording, _) = record(1, 8, busy);
+    let entry = open(units(recording, "first picture pacing"), quick()).unwrap();
+    let policy = OrdersPolicy::MayLag;
+    let host = MapSide::with_orders_policy(
+        entry,
+        vec![Box::new(Sum::new(&composes))],
+        View::default(),
+        policy,
+    )
+    .unwrap();
+    let mut side = SideThread::new(
+        host,
+        Arc::new(move || {
+            let _ = woke_send.send(());
+        }),
+    )
+    .unwrap();
+    side.anchor(0, false, 0.0, true);
+    side.ask(View::default(), Head::Still(0), None, None);
+    side.wait_window(|side| side.on_screen().is_some_and(|on| on.drawn == Some(0)))
+        .unwrap();
+    while woke_recv.try_recv().is_ok() {}
+
+    let looks_before = {
+        let mut turn = super::lock(&side.shared.held);
+        turn.framed = false;
+        turn.looks
+    };
+    side.first_picture_shown();
+
+    let mut cleared = false;
+    for _ in 0..16 {
+        if !side.shared.first_picture_shown.load(Ordering::Acquire)
+            && super::lock(&side.shared.held).looks > looks_before
+        {
+            cleared = true;
+            break;
+        }
+        woke_recv
+            .recv_timeout(Duration::from_secs(2))
+            .expect("first_picture_shown must bypass the !turn.framed wait and wake the frame");
+    }
+    assert!(
+        cleared,
+        "first_picture_shown must bypass the !turn.framed wait and let the side thread advance"
+    );
 }

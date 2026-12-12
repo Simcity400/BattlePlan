@@ -271,6 +271,13 @@ impl History {
         self.refusals.clear();
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.entities.is_empty()
+            && self.provinces.is_empty()
+            && self.deaths.is_empty()
+            && self.effects.is_empty()
+    }
+
     pub(super) fn holds(&self, province: u32) -> bool {
         !self.provinces.is_empty() && self.provinces.contains_key(&province)
     }

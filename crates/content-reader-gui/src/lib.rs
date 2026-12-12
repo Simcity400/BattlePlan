@@ -9,3 +9,6 @@ pub mod train_gfx;
 
 #[cfg(test)]
 mod layer_tests;
+
+#[cfg(test)]
+mod mod_layers_tests;

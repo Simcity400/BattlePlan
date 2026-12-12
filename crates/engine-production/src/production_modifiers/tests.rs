@@ -301,6 +301,33 @@ fn a_short_factory_arena_grows_and_a_short_native_read_refuses_the_supplement() 
     );
 }
 #[test]
+fn postern_conversion_reads_shifted_type_and_variant_metadata() {
+    let mut fixture = Fixture::new(1, true);
+    let variant = fixture.variant;
+    let equipment = fixture.equipment;
+    fixture.world.u64(variant + cequipment_variant::DEFINITION, 0);
+    fixture.world.u64(variant + cequipment_variant::DEFINITION + 8, equipment as u64);
+    fixture.world.u64(variant + cequipment_variant::CLASSIFIER_FLAGS + 8, 0x40);
+    fixture.world.u64(equipment + ty::ARCHETYPE + 8, equipment as u64);
+    fixture.world.u64(equipment + ty::PRIMARY_CATEGORY_FLAGS + 8, 0x40);
+    fixture.world.put(equipment + ty::CONVERSION_FAMILY + 8, &[1]);
+    fixture.world.put(fixture.lines[0] + line::CONVERSION, &[1]);
+    engine_sites::with_postern_1_20_2(|| {
+        let (result, sample) = acquire(&fixture, 1, 3);
+        assert_eq!(result, Ok(()));
+        let line = &sample.lines[0];
+        assert!(line.naval_efficiency && line.naval_output && line.conversion_output);
+        fixture.world.put(equipment + ty::CONVERSION_FAMILY + 8, &[0]);
+        assert_eq!(conversion_target(&fixture, variant), Ok(false));
+        fixture.world.u32(equipment + ty::CONVERT_FROM_COUNT + 8, 1);
+        assert_eq!(conversion_target(&fixture, variant), Ok(true));
+        fixture.world.u32(equipment + ty::CONVERT_FROM_COUNT + 8, 0);
+        fixture.world.u64(variant + cequipment_variant::PARENT + 8, 1);
+        assert_eq!(conversion_target(&fixture, variant), Ok(true));
+    });
+}
+
+#[test]
 fn reader_keeps_type_classifier_variant_flags_dlc_conversion_and_virtual_refit_separate() {
     let mut fixture = Fixture::new(1, true);
     let pointer = fixture.lines[0];

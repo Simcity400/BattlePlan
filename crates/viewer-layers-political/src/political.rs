@@ -1,5 +1,5 @@
 
-use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Installs, Layer, Num, Scope, Scoped, Shown, Sight, Text, View, Wrote};
+use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Installs, Layer, Num, Scope, Scoped, Shown, Sight, Text, UploadReceipt, View, Wrote};
 use viewer_layer_core::playhead_host::mirror::{Cell, Mirror, Mirrors};
 use content_reader_map::map::{MapData, ProvinceKind};
 use playhead::{Step, changes::Changes};
@@ -62,7 +62,7 @@ impl Content {
         let mut bucket_start = [0; BUCKETS.len() + 1];
         for (at, class) in BUCKETS.iter().enumerate() {
             bucket_start[at] = edges.len();
-            let chunks = meshes.meshes.get(class.bucket()).map_or(0, |mesh| mesh.chunks.len());
+            let chunks = meshes.meshes.get(class.bucket()).map_or(0, |mesh| mesh.chunk_count());
             if let Some(mesh) = meshes.meshes.get(class.bucket()) {
                 if at == 0 {
                     for draw in &mesh.draws {
@@ -1305,6 +1305,8 @@ impl Layer for Political {
         self.marked = marked;
         (self.voided_from, self.undated_from, self.zone_first) = (None, None, None);
         (self.links_from, self.appearance_reslotted) = (None, false);
+        self.clear_inner_diagnostics();
+        self.prepare();
         Ok(())
     }
 
@@ -1323,7 +1325,18 @@ impl Layer for Political {
         for changes in step.tables() {
             let restated = changes.status().is_some_and(|(status, _)| self.statuses.insert(changes.table(), status) != Some(status));
             let left = changes.status_left().or_else(|| restated.then(|| step.first()));
-            if let Some(hour) = left.filter(|_| matches!(TableId::ALL[changes.table()], TableId::Provinces | TableId::Countries | TableId::CountryLinks)) {
+            if let Some(hour) = left.filter(|_| {
+                matches!(
+                    TableId::ALL[changes.table()],
+                    TableId::Provinces
+                        | TableId::Countries
+                        | TableId::CountryLinks
+                        | TableId::Subjects
+                        | TableId::Autonomy
+                        | TableId::StateFlags
+                        | TableId::CountryAppearance
+                )
+            }) {
                 self.undated(hour);
             }
             let touched = |changes: &Changes, wanted: &[usize]| {
@@ -1745,9 +1758,70 @@ impl Installer {
     }
 }
 
+#[derive(Default)]
+struct CountedSink {
+    receipt: UploadReceipt,
+}
+
+impl Sink for CountedSink {
+    fn set_political(&mut self, regions: &Arc<Regions>) -> io::Result<()> {
+        self.receipt.uploads += 1;
+        self.receipt.bytes += (regions.country_of.len() * 4 + regions.country_colors.len() * 16) as u64;
+        self.receipt.draws += 1;
+        self.receipt.instances += regions.country_of.len() as u64;
+        Ok(())
+    }
+
+    fn update_naval(&mut self, _attributes: &dyn Fn(u32) -> Attributes, regions: &[u32]) -> io::Result<bool> {
+        self.receipt.uploads += 1;
+        self.receipt.bytes += (regions.len() * 16) as u64;
+        self.receipt.draws += 1;
+        self.receipt.instances += regions.len() as u64;
+        Ok(true)
+    }
+
+    fn update_political(&mut self, _keys_of: &[u32], _colour: &dyn Fn(u32) -> [u8; 3], provinces: &[usize], keys: &[u32]) -> io::Result<bool> {
+        self.receipt.uploads += 1;
+        self.receipt.bytes += (provinces.len() * 4 + keys.len() * 16) as u64;
+        self.receipt.draws += 1;
+        self.receipt.instances += (provinces.len() + keys.len()) as u64;
+        Ok(true)
+    }
+
+    fn set_border_plans(&mut self, _classes: &ClassPlan, _zone: &ZonePlan) -> io::Result<()> {
+        self.receipt.uploads += 1;
+        self.receipt.draws += 1;
+        self.receipt.instances += 1;
+        Ok(())
+    }
+}
+
 impl Installs for Installer {
     fn name(&self) -> &'static str {
         "political"
+    }
+
+    fn install_counted(&mut self, through: Option<Hour>, _composed: u64) -> io::Result<UploadReceipt> {
+        if !self.live.load(Ordering::Acquire) {
+            self.sets.clear();
+            (self.at, self.dated, self.owed, self.refused) = (None, None, false, false);
+            return Ok(UploadReceipt::default());
+        }
+        let picked = self.pick(through);
+        let mut phases = [0, 0, picked.built_ns, 0];
+        let mut sink = CountedSink::default();
+        let digest_of = self.write(&mut sink, picked, through, &mut phases)?;
+        sink.receipt.carried = self.owed;
+        self.wrote = Wrote {
+            ns: 0,
+            bytes: sink.receipt.bytes,
+            writes: self.uploads,
+            phases,
+        };
+        if viewer_runtime::hour_check::on() {
+            self.judge_hour(digest_of, through);
+        }
+        Ok(sink.receipt)
     }
 
     fn install(&mut self, gpu: &mut Gpu<'_>, through: Option<Hour>, _composed: u64) -> io::Result<()> {
@@ -1820,6 +1894,7 @@ impl Political {
             if let Some(previous) = &self.classes {
                 classes.share(previous);
             }
+            classes.warm_background();
             let zone_plan = ZonePlan::new(&self.content.meshes, &regions, &zone);
             (self.classes, self.zone_plan) = (Some(classes), Some(zone_plan));
             (self.edges_changed, self.zone_plan_stale) = (false, false);
@@ -1844,6 +1919,7 @@ impl Political {
             };
             if let Some(classes) = &mut self.classes {
                 classes.patch_chunks(meshes, &content.draws, &chunks, patch);
+                classes.warm_background();
             }
             self.prepared_plans = true;
         }
@@ -1914,6 +1990,14 @@ impl Political {
             return;
         }
         let hours = step.hours_of(table.index());
+        if hours.is_empty()
+            && step.last() > step.first()
+            && matches!(table, TableId::Subjects | TableId::Autonomy | TableId::CountryLinks | TableId::StateFlags | TableId::CountryAppearance)
+            && (!changes.deleted().is_empty() || !changes.inserted().is_empty() || changes.columns().iter().any(|written| !written.is_empty()))
+        {
+            self.undated(step.first());
+            return;
+        }
         match table {
             TableId::Subjects | TableId::Autonomy | TableId::CountryLinks => {
                 self.recoloured_at = self.recoloured_at.max(hours.iter().filter_map(Changes::head).max());
@@ -2111,10 +2195,20 @@ impl Political {
 
     fn read_hours(&mut self, step: &Step, changes: &Changes, mirror: &Mirror, columns: Columns) {
         let hours = step.hours_of(TableId::Provinces.index());
-        if hours.is_empty() || self.not_recorded.is_some() {
+        if self.not_recorded.is_some() {
             return;
         }
         let read = [columns.province_state.column, columns.province_owner.column, columns.province_controller.column];
+        if hours.is_empty() {
+            if step.last() > step.first()
+                && (!changes.deleted().is_empty()
+                    || !changes.inserted().is_empty()
+                    || changes.columns().iter().any(|written| !written.is_empty() && read.contains(&written.column())))
+            {
+                self.undated(step.first());
+            }
+            return;
+        }
         let lived: BTreeSet<u32> = changes.deleted().keys().unwrap_or_default().iter().chain(changes.inserted().keys().unwrap_or_default()).map(|&key| key as u32).collect();
         let mut written: Vec<(u32, usize, Option<u32>)> = Vec::new();
         for set in hours {

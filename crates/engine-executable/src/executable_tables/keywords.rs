@@ -13,7 +13,7 @@ use memchr::{memchr_iter, memmem};
 use sha2::{Digest, Sha256};
 
 use super::{fixed_tokens, leak_string, pe::PeImage, verify_digest};
-use crate::build::{BUILD_1_19_4_2, BUILD_1_20_1, ExecutableIdentity};
+use crate::build::{BUILD_1_19_4_2, BUILD_1_20_1, BUILD_1_20_2, ExecutableIdentity};
 
 const MODIFIER_ALTERNATIVES: usize = 4;
 const KEYWORD_SHAPE: &[u8] = &[0x8b, 0x10, 0x48, 0x8d, 0x0d];
@@ -24,6 +24,8 @@ pub const KEYWORDS_DIGEST: &str =
     "bdcff1acaf45b0562819380c1c2c0dab053d16e9b18374545e8645f9ef0813fb";
 const KEYWORDS_DIGEST_1_20_1: &str =
     "dcbc76e2013dd6d3cbc6ee7853009f39a26b81c2bb7a8320f1737bf830772d00";
+const KEYWORDS_DIGEST_1_20_2: &str =
+    "3574d20c93d22305ce426e43c7478f543c07986c4aca33101b80ffbd55769af0";
 pub const MODIFIERS_DIGEST: &str =
     "2c399037105446b0acbb08d9865541f94942f8894accd6ba4f91a100e0e57345";
 pub const FIXED_NAMES_WITHHELD: &str = "fixed modifier and token names are withheld on this build";
@@ -176,13 +178,13 @@ impl KeywordTables {
             .map_err(|reason| unpinned("modifier indices", reason))
     }
 
-    pub(super) fn verify_registry_ids(&self, build_1_20_1: bool) -> io::Result<()> {
+    pub(super) fn verify_registry_ids(&self, build_1_20: bool) -> io::Result<()> {
         self.checks
             .registry_keywords
             .as_ref()
             .map(|_| ())
             .map_err(|reason| {
-                if build_1_20_1 {
+                if build_1_20 {
                     io::Error::new(io::ErrorKind::InvalidData, reason.clone())
                 } else {
                     unpinned("token ids", reason)
@@ -1019,7 +1021,7 @@ fn check_names(
     } else {
         (digest, reference)
     };
-    let label = if digest == Some(KEYWORDS_DIGEST_1_20_1) {
+    let label = if matches!(digest, Some(KEYWORDS_DIGEST_1_20_1 | KEYWORDS_DIGEST_1_20_2)) {
         "registry keywords"
     } else {
         "keywords"
@@ -1058,9 +1060,11 @@ fn check_names(
 
 fn keyword_digest(identity: Option<&ExecutableIdentity>) -> Option<&'static str> {
     let identity = identity?;
-    if BUILD_1_20_1.matches(identity) {
+    if BUILD_1_20_2.matches(identity) {
+        Some(KEYWORDS_DIGEST_1_20_2)
+    } else if BUILD_1_20_1.matches(identity) {
         Some(KEYWORDS_DIGEST_1_20_1)
-    } else if identity.recognised() || BUILD_1_19_4_2.matches(identity) {
+    } else if crate::build::PINNED_BUILD.matches(identity) || BUILD_1_19_4_2.matches(identity) {
         Some(KEYWORDS_DIGEST)
     } else {
         None
@@ -1123,19 +1127,21 @@ mod tests {
             })),
             Some(KEYWORDS_DIGEST)
         );
-        let mut identity = ExecutableIdentity {
-            size: BUILD_1_20_1.exe_size,
-            sha256: BUILD_1_20_1.exe_sha256,
-        };
-        assert_eq!(
-            keyword_digest(Some(&identity)),
-            Some(KEYWORDS_DIGEST_1_20_1)
-        );
-        identity.size += 1;
-        assert_eq!(keyword_digest(Some(&identity)), None);
-        identity.size = BUILD_1_20_1.exe_size;
-        identity.sha256[0] ^= 1;
-        assert_eq!(keyword_digest(Some(&identity)), None);
+        for (build, digest) in [
+            (BUILD_1_20_1, KEYWORDS_DIGEST_1_20_1),
+            (BUILD_1_20_2, KEYWORDS_DIGEST_1_20_2),
+        ] {
+            let mut identity = ExecutableIdentity {
+                size: build.exe_size,
+                sha256: build.exe_sha256,
+            };
+            assert_eq!(keyword_digest(Some(&identity)), Some(digest));
+            identity.size += 1;
+            assert_eq!(keyword_digest(Some(&identity)), None);
+            identity.size = build.exe_size;
+            identity.sha256[0] ^= 1;
+            assert_eq!(keyword_digest(Some(&identity)), None);
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./crates/desktop/icons/icon.svg" width="80" height="80" alt="BattlePlan logo" />
+  <img src="./packaging/windows/assets/icon.svg" width="80" height="80" alt="BattlePlan logo" />
 </p>
 
 <h1 align="center">BattlePlan</h1>
@@ -26,23 +26,23 @@ BattlePlan records your Hearts of Iron IV campaign while you play, then replays 
 - **Open.** Completely free and Open Source. Always 
 
 ## Important to Know
-- **You Must Own the Game** You must have an official copy of Hearts of Iron IV otherwise this app will not work. BattlePlan contains no game assets and you must use your owned version of the game. It will check for the assets on your computer and that you have a supported HOI4 EXE.
-- **Performance** When the recorder is running, your game will be slowed down by around 20% when on 5 speed - almost none at all when playing on lower speeds. Weaker PC may not be able to handle this.
-- **Storage Space** Typical 1936 - 1948 campaigns are around 1.2GB.
-- **Your Content** The replayer relies on content being on your computer. That includes mods, if the content changes ie an update to the game or a mod, you may not be able to playback your recording. Downgrade to a previous version to fix this.
-- **This is an Alpha** I am solo developing this so be nice and expect lots of bugs. Please also note that **I cannot guarentee your old replay files will always be playable in the future**. At least until I get things into a more stable state.
+- **Game and artwork.** Use your own copy of Hearts of Iron IV. BattlePlan reads artwork from your installed game, DLC and mods. Missing artwork appears as a labelled placeholder.
+- **Performance and storage.** Recording adds work at high game speeds. The slowdown and recording size depend on your hardware, campaign length and mods.
+- **Recording compatibility.** Format 1 is the first released format. Later releases open these recordings using their recorded facts, even after a game or mod update. BattlePlan may refresh the analytics the first time you open a recording after an update. Campaigns from earlier development formats need a new recording.
 - **Multiplayer Compatibility** The recorder does work in multiplayer games. Please note that it cannot be played back while recording.
-- **Windows Only**  
+- **Platforms.** Record on Windows. Watch replays on Windows or Linux.
 
 
 ## Install
 
-[Download BattlePlan](https://github.com/Simcity400/BattlePlan/releases) for Windows. Installers appear there once the first build is published; until then, [build from source](#build-from-source). One installer gives you two apps:
+[Download BattlePlan](https://github.com/Simcity400/BattlePlan/releases) for Windows or Linux. Linux packages include the replay app and command line. The Windows installer adds `battleplan-cli` to your PATH and installs two apps.
 
 - **BattlePlan**: the replay app, with the campaign map and the dashboard.
 - **BattlePlan Recorder**: a small tray app that records while you play.
 
 Updates arrive in the app. Choose the **stable** or **nightly** channel in **Settings**, and a badge shows when a new version is ready to download.
+
+**Upgrading from a November nightly.** Set up your pages, layouts and appearance again in the new app. The installer keeps your old profile on disk. Campaigns saved in the earlier H4COLUMN and H4RP development formats need to be recorded again.
 
 ## How it works
 
@@ -77,13 +77,34 @@ Recordings go to `%LOCALAPPDATA%\BattlePlan\captures` by default, which is also 
 
 ### With the command line
 
-The command-line recorder, `recorder.exe`, isn't in the installer; [build it from source](#build-from-source).
+`battleplan-cli record start --confirm`, `record status` and `record stop --confirm` drive BattlePlan Recorder, so you and your tools share one recorder.
+
+For development, `battleplan-cli dev record` records standalone into one folder only:
 
 ```powershell
-recorder.exe record --once --out <capture folder> --user-dir <Paradox user folder>
+battleplan-cli dev record --once --out <capture folder> --user-dir <Paradox user folder> --confirm
 ```
 
-With `--once`, quitting the game finishes the recording. Without it, the recorder waits for the next game. Press Ctrl+C to stop, or run `recorder.exe detach --out <capture folder>` from another terminal. Use the command line or the tray app, not both.
+With `--once`, quitting the game finishes the recording. Without it, the recorder waits for the next game. Press Ctrl+C to stop, or run `battleplan-cli dev detach --out <capture folder>` from another terminal. It refuses to start while BattlePlan Recorder is recording.
+
+## Use BattlePlan from AI agents and scripts
+
+`battleplan-cli` (on your PATH after installing) reads recordings and their datasets, renders and exports, drives the app headless or in your open window, and records. Every command replies with one JSON line; values that weren't recorded say why instead of reading as zero. `battleplan-cli --help` lists the commands and `battleplan-cli schema COMMAND` gives one command's full contract. Commands that write a file, record, or change your window need `--confirm`, and an agent driving your window shows an **Agent · Stop** chip in the top bar.
+
+The same commands are MCP tools for agents such as Claude Code and Codex:
+
+```powershell
+claude mcp add --scope user battleplan -- battleplan-cli mcp
+```
+
+or, for Codex, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.battleplan]
+command = "battleplan-cli"
+args = ["mcp"]
+tool_timeout_sec = 600
+```
 
 ## Watch a replay
 
@@ -99,13 +120,9 @@ Damaged recordings open up to their last intact save point, with a notice about 
 - Watch from the recording player's point of view or any other country, with fog of war and day and night.
 - See units, orders and routes, battle plans, land and naval battles, raids, buildings, resources and weather. Hover for game-style detail windows.
 - Map modes include political, terrain, states, factions, players, ideology, resistance, compliance, manpower, infrastructure, diplomacy, operatives, resources, air, navy and raids, plus scripted modes from the recorded mods.
-- Use the normal camera or the free **Fly** and **Walk** cameras (F12 switches), with controller support. **Pop out map** opens a second window.
+- Use F12 to switch between the normal camera and the free **Fly** and **Walk** cameras. **Pop out map** opens a second window.
 - Game sounds, ambience and music play, with volume controls.
-- Export map images from the app, or from the command line:
-
-```powershell
-replay-desktop.exe --window-dump <campaign.battleplan> --hour <n> --branch <id> --out <frame.png> --camera <x,z,height>
-```
+- Export map images from the app.
 
 ### Dashboard
 
@@ -128,24 +145,21 @@ Tooltips and drill-downs show the detail behind each value.
 ## Diagnostics and recovery
 
 - **Settings > Diagnostics** (or Ctrl+F3) shows map diagnostics.
-- The recorder has offline tools:
+- `battleplan-cli dev` has offline developer tools (unstable output):
 
 ```powershell
-recorder.exe inspect <replay>                                     # identity, branches, hours, gaps, coverage
-recorder.exe metrics <replay> <branch> <first hour> <last hour>   # recorded capture timings
-recorder.exe sizes <replay> [--json]                              # size by table
-recorder.exe derived <replay> --game-dir <game> --user-dir <user> # check playback calculations
+battleplan-cli dev inspect <replay>                                     # identity, branches, hours, gaps, coverage
+battleplan-cli dev metrics <replay> <branch> <first hour> <last hour>   # recorded capture timings
+battleplan-cli dev sizes <replay> [--json]                              # size by table
+battleplan-cli dev derived <replay> --game-dir <game> --user-dir <user> # check playback calculations
 ```
 
-- If a recording didn't finish cleanly, its session folder is kept. Once the game has exited, `recorder.exe finalize <session folder> --out <capture folder>` recovers the readable part.
+- If a recording didn't finish cleanly, its session folder is kept. Once the game has exited, `battleplan-cli dev finalize <session folder> --out <capture folder>` recovers the readable part.
 
 ## Build from source
 
 ```powershell
-npm.cmd ci
-npm.cmd run dev          # run the desktop app
-npm.cmd run build:desktop  # release build
-cargo build --release -p recorder -p collector   # command-line recorder and collector.dll
+python tools/cargo.py build -p app-shell -p battleplan-cli -p recorder-app -p collector
 ```
 
 ## License

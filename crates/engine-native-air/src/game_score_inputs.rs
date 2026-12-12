@@ -920,6 +920,38 @@ impl Default for WingRow {
 }
 
 pub fn read_wing(memory: &impl Memory, pointer: usize, row: &cair_wing::ScoreLeaf) -> WingRow {
+    if let Some((index, header, default_stat)) = row.score_stat {
+        let stat_raw = if index == -1 {
+            pointer
+                .checked_add(cair_wing::DEFAULT_STATS)
+                .and_then(|record| record.checked_add(0x33 * 8))
+                .map(|_| default_stat)
+                .ok_or("air wing mission stat address overflow")
+        } else {
+            u32::try_from(index)
+                .map_err(|_| cair_wing::MissionStatError::IndexNegative.reason())
+                .and_then(|idx| {
+                    Array::from_header(header, cair_wing::mission_stat_stride())
+                        .ok_or(cair_wing::MissionStatError::HeaderInvalid.reason())?
+                        .element(idx, cair_wing::mission_stat_stride())
+                        .ok_or(cair_wing::MissionStatError::IndexOutsideArray.reason())
+                })
+                .and_then(|record| {
+                    field(
+                        memory,
+                        record,
+                        0x33 * 8,
+                        "game score air superiority stat unreadable",
+                    )
+                })
+        };
+        return WingRow {
+            id: row.id,
+            planes: row.planes,
+            stat_raw,
+            mission_index: Ok(i32::from(index)),
+        };
+    }
     let index = cair_wing::mission_stat_index(memory, pointer, 1);
     let stat_raw = index
         .and_then(|index| cair_wing::mission_stat_record(memory, pointer, index))

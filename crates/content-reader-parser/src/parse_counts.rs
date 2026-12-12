@@ -28,11 +28,7 @@ pub fn parse(parser: &'static str, bytes: &[u8]) {
 
 pub fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("BATTLEPLAN_CONTENT_COUNTS_FILE")
-            .or_else(|| std::env::var_os("HOI4_CONTENT_COUNTS_FILE"))
-            .is_some()
-    })
+    *ENABLED.get_or_init(|| std::env::var_os("BATTLEPLAN_CONTENT_COUNTS_FILE").is_some())
 }
 
 pub fn snapshot() -> Vec<ParseCount> {

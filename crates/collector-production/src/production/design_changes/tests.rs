@@ -178,6 +178,17 @@ fn variant_version_ceiling_observes_only_its_native_ancestry_owner() {
             .unwrap(),
         0x2000
     );
+    engine_sites::with_postern_1_20_2(|| {
+        let mut updated = bytes.clone();
+        updated.resize(updated.len() + 8, 0);
+        for object in [0, 0x800] {
+            let at = object + native::PARENT;
+            updated.copy_within(at..at + 8, at + 8);
+            updated[at..at + 8].fill(0);
+        }
+        let memory = engine_native_memory::memory::SliceMemory { base: 0x1000, bytes: &updated };
+        assert_eq!(version_owner(&memory, 0x1000, 3).unwrap(), 0x2000);
+    });
     origin(&mut bytes, 0x1000, 9);
     origin(&mut bytes, 0x1800, 9);
     let memory = engine_native_memory::memory::SliceMemory {

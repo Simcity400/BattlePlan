@@ -537,8 +537,21 @@ impl DivisionEquipment {
     }
 
     fn stock_shift(&mut self, hour: &Hour<'_>, slot: u32, variant: u64, amount: Option<i64>, sign: i64) {
-        add_stock(&mut self.stock, slot, inputs::archetype(hour, variant), amount, sign);
-        self.stock_moved(slot);
+        let archetype = inputs::archetype(hour, variant);
+        let prev_unknown = self.stock.get(&slot).map_or(0, |s| s.unknown);
+        add_stock(&mut self.stock, slot, archetype, amount, sign);
+        let now_unknown = self.stock.get(&slot).map_or(0, |s| s.unknown);
+        if prev_unknown != now_unknown || archetype.is_none() {
+            self.stock_moved(slot);
+        } else if !self.rebuilding {
+            for side in 0..SIDES as u8 {
+                if let Some(held) = self.sides.get(&(slot, side))
+                    && held.types.contains_key(&archetype)
+                {
+                    self.dirty.types.insert((slot, side, archetype));
+                }
+            }
+        }
     }
 
     fn stock_moved(&mut self, slot: u32) {
@@ -764,6 +777,9 @@ impl DivisionEquipment {
             let (owner, variant) = inputs::stock_of(key);
             if !inserted.contains(&slot) {
                 let was = earlier.get(&slot).map_or(amount, |cell| kept_amount(cell));
+                if was == amount {
+                    continue;
+                }
                 self.stock_shift(hour, owner, variant, was, -1);
             }
             self.stock_shift(hour, owner, variant, amount, 1);
@@ -891,7 +907,7 @@ impl Writer for DivisionEquipment {
     }
 
     fn version(&self) -> u32 {
-        3
+        1
     }
 
     fn tables(&self) -> &'static [Output] {

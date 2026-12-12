@@ -7,6 +7,80 @@ use replay_data::{
 };
 use replay_frame::frame::TableView;
 
+#[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
+#[test]
+fn daily_capture_records_a_newly_started_project_and_its_history() {
+    use collector_certificates::slicing::SliceFingerprints;
+    use collector_observers::country_input_changes::{Domain, Table};
+    use collector_projects::projects::{
+        Captured, ProjectDispatch, ProjectRuntimeStore, projects_test_kit as kit,
+    };
+    use engine_projects::{nproject_cproject, nproject_sproject_history};
+
+    let mut bytes = kit::fixture();
+    let changes = Domain::enabled(64);
+    let mut fingerprints = SliceFingerprints::new();
+    let mut runtime = ProjectRuntimeStore::default();
+    let mut capture = |hour, bytes: &[u8]| {
+        let memory = kit::memory(bytes);
+        let mut captured = Captured::vacant();
+        captured.acquire_selected_partitioned_shared(
+            &memory,
+            &memory,
+            kit::BASE,
+            kit::GAME_STATE,
+            hour,
+            false,
+            &mut fingerprints,
+            &mut runtime,
+            &changes,
+            ProjectDispatch {
+                lanes: 2,
+                acquire: &mut |mut parts| {
+                    for part in &mut parts {
+                        part.capture(&memory, kit::BASE, kit::GAME_STATE);
+                    }
+                    Ok(parts)
+                },
+            },
+        );
+        captured.decode_owned();
+        captured
+    };
+
+    let started = kit::PROJ1 + nproject_cproject::STARTED;
+    bytes[started] = 0;
+    let before = capture(23, &bytes);
+    assert!(before.project_selection().reads(1));
+    bytes[started] = 1;
+    let date = kit::HIST1 + nproject_sproject_history::DATE;
+    bytes[date..date + 4].copy_from_slice(&444_i32.to_le_bytes());
+    changes.write(Table::Projects, 1);
+    let after = capture(24, &bytes);
+    assert!(after.projects_certified());
+    let tables = after.tables();
+    let TableView::Complete(TableRows::Projects(projects)) = &tables[1] else {
+        panic!("missing daily projects");
+    };
+    let TableView::Complete(TableRows::ProjectHistory(history)) = &tables[2] else {
+        panic!("missing daily history");
+    };
+    assert_eq!(projects.len(), 1);
+    assert_eq!((projects[0].owner, projects[0].started), (1, 1));
+    assert_eq!(history.len(), 1);
+    assert_eq!((history[0].owner, history[0].date), (1, 444));
+    assert!(after.project_selection().reads(1));
+    assert!(after.project_selection().reads(2));
+
+    let states = kit::C1 + engine_native::ccountry::OWNED_STATE_COUNT;
+    bytes[states..states + 4].copy_from_slice(&0_i32.to_le_bytes());
+    assert!(capture(48, &bytes).project_selection().reads(1));
+    assert!(!capture(72, &bytes).project_selection().reads(1));
+    bytes[started] = 0;
+    changes.write(Table::Projects, 1);
+    assert!(capture(96, &bytes).project_selection().reads(1));
+}
+
 fn scientist_pack() -> characters_saved::Pack {
     characters_saved::parse(
         &content_reader_parser::parser::parse(

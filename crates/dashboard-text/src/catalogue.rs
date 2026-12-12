@@ -2,7 +2,7 @@ use content_reader_politics::faction_templates::FactionTemplateProducts as _;
 
 use crate::scripted_text::EffectDescriberFactory;
 use crate::{artwork::png_url, invalid};
-use content_reader_defines::defines::Defines;
+use content_reader_defines::defines::{Defines, LayerDefines};
 use dashboard_core::{
     findings::{Finding, Kind},
     presentation::Presentation,
@@ -201,15 +201,8 @@ pub fn text_icon<'a>(
     Ok((text_icon_sprite(sprites, stem)?, frame))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum View {
-    Plain,
-    Scripted,
-}
+pub use content_reader_localisation::localisation::{View, elide_scripted, localised, localised_with};
 
-pub fn localised(localisation: &Localisation, key: &str, view: View) -> Result<String, String> {
-    localised_with(localisation, key, &[], view)
-}
 
 pub fn localised_bytes(
     localisation: &Localisation,
@@ -221,16 +214,6 @@ pub fn localised_bytes(
     plain_text(&text)
 }
 
-pub fn localised_with(
-    localisation: &Localisation,
-    key: &str,
-    arguments: &[(&str, Argument<'_>)],
-    view: View,
-) -> Result<String, String> {
-    localised_with_reason(localisation, key, arguments, view, Kind::Unsupported)
-        .0
-        .map_err(|finding| finding.message)
-}
 
 pub fn localised_details(
     localisation: &Localisation,
@@ -315,28 +298,8 @@ fn scripted(
     view: View,
     country_kind: Kind,
 ) -> Result<(String, Option<&'static str>), String> {
-    let Some(open) = text.find('[') else {
-        return Ok((text.to_owned(), None));
-    };
-    let closed = text[open + 1..].find(']');
-    let country_reason = if country_kind == Kind::Offline {
-        "recorded country context is unavailable offline"
-    } else {
-        "this product does not pass that country"
-    };
-    match (view, closed) {
-        (View::Plain, _) => Ok((text.to_owned(), None)),
-        (View::Scripted, None) => Ok((
-            String::new(),
-            Some("an unclosed scripted expression; the game omits the text"),
-        )),
-        (View::Scripted, Some(length)) => Err(format!(
-            "the scripted expression {:?}, which the game evaluates for the country the text is shown for, and {country_reason}",
-            &text[open..open + length + 2],
-        )),
-    }
+    content_reader_localisation::localisation::scripted(text, view, country_kind == Kind::Offline)
 }
-
 pub fn localised_in(
     localisation: &Localisation,
     key: &str,
@@ -699,58 +662,7 @@ impl replay_spool::Spooled for Catalogue {
     }
 }
 
-#[derive(Default)]
-struct LayerDefines {
-    settled: std::sync::OnceLock<(Result<Defines, Arc<io::Error>>, Diagnostics)>,
-    reading: Mutex<()>,
-}
-
-impl LayerDefines {
-    fn entry(
-        (result, diagnostics): &(Result<Defines, Arc<io::Error>>, Diagnostics),
-    ) -> io::Result<&Defines> {
-        diagnostics.credit();
-        match result {
-            Ok(defines) => Ok(defines),
-            Err(error) => Err(io::Error::new(error.kind(), Arc::clone(error))),
-        }
-    }
-
-    fn read(&self, layers: &ResolvedLayers) -> io::Result<&Defines> {
-        if let Some(entry) = self.settled.get() {
-            return Self::entry(entry);
-        }
-        let _guard = self
-            .reading
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(entry) = self.settled.get() {
-            return Self::entry(entry);
-        }
-        let (result, diagnostics) =
-            diagnostics::capture(|| content_reader_defines::defines::read(layers));
-        match result {
-            Ok(defines) => {
-                let entry = self.settled.get_or_init(|| (Ok(defines), diagnostics));
-                Self::entry(entry)
-            }
-            Err(error) if content_reader_defines::defines::is_script_error(&error) => {
-                let entry = self
-                    .settled
-                    .get_or_init(|| (Err(Arc::new(error)), diagnostics));
-                Self::entry(entry)
-            }
-            Err(error) => {
-                diagnostics.credit();
-                Err(error)
-            }
-        }
-    }
-}
-
-pub fn defines_for_layers(layers: &ResolvedLayers) -> io::Result<Defines> {
-    layers.derived::<LayerDefines>().read(layers).cloned()
-}
+pub use content_reader_defines::defines::for_layers as defines_for_layers;
 
 pub struct Catalogue {
     pub content: Arc<ResolvedContent>,
@@ -1201,13 +1113,14 @@ impl Catalogue {
         read_shared();
         let mut lines = Vec::new();
         let environment_warnings = if let Some(Ok(scripted)) = self.scripted.get() {
-            lines.extend(
-                scripted
-                    .names
-                    .warnings
-                    .iter()
-                    .map(|(_, message)| message.clone()),
-            );
+            if let Some(names) = scripted.loaded_names() {
+                lines.extend(
+                    names
+                        .warnings
+                        .iter()
+                        .map(|(_, message)| message.clone()),
+                );
+            }
             let environment_warnings = scripted
                 .environment
                 .get()
@@ -1238,10 +1151,10 @@ impl Catalogue {
         let mut lines = Vec::new();
         if readers.contains(&Reader::Scripted)
             && let Ok(scripted) = self.scripted_content()
+            && let Ok(names) = scripted.names()
         {
             lines.extend(
-                scripted
-                    .names
+                names
                     .warnings
                     .iter()
                     .map(|(_, message)| message.clone()),
@@ -1930,16 +1843,11 @@ pub mod tests {
             }
             #[cfg(unix)]
             {
-                let parent = mod_dir.join("map/strategicregions");
-                let backup = mod_dir.join("map/strategicregions_bak");
-                std::fs::rename(&parent, &backup).unwrap();
-                std::fs::write(&parent, b"").unwrap();
-                let error = cache
-                    .get_or_init(|| content_reader_regions::regions::read(&layers))
-                    .unwrap_err();
-                std::fs::remove_file(&parent).unwrap();
-                std::fs::rename(&backup, &parent).unwrap();
-                error
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&mod_region, std::fs::Permissions::from_mode(0o000)).unwrap();
+                let error = cache.get_or_init(|| content_reader_regions::regions::read(&layers));
+                std::fs::set_permissions(&mod_region, std::fs::Permissions::from_mode(0o644)).unwrap();
+                error.unwrap_err()
             }
         };
         assert_ne!(io_error.kind(), io::ErrorKind::InvalidData, "{io_error}");
@@ -2380,7 +2288,7 @@ pub mod tests {
             assert_eq!(parses(), 0);
             catalogue.read_readers();
             assert_eq!(parses(), 1);
-            assert!(catalogue.defines.settled.get().is_some());
+            assert!(catalogue.defines.is_settled());
             assert_eq!(defines_for_layers(layers).unwrap().int32("Probe", "Value").unwrap(), expected);
             assert_eq!(catalogue.defines().unwrap().int32("Probe", "Value").unwrap(), expected);
             assert_eq!(parses(), 1);

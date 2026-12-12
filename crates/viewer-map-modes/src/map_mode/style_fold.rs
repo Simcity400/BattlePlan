@@ -74,7 +74,7 @@ impl Styles {
         inputs: &Inputs,
         selected: u32,
         warnings: &mut Vec<String>,
-    ) -> io::Result<Option<Paint>> {
+    ) -> io::Result<Option<(Paint, bool)>> {
         self.selected_states
             .operatives(inputs, selected, self.bank.as_ref(), warnings)
     }
@@ -84,7 +84,7 @@ impl Styles {
         selected: u32,
         compliance: bool,
         warnings: &mut Vec<String>,
-    ) -> io::Result<Option<Paint>> {
+    ) -> io::Result<Option<(Paint, bool)>> {
         self.selected_states
             .occupation(inputs, selected, compliance, self.bank.as_ref(), warnings)
     }

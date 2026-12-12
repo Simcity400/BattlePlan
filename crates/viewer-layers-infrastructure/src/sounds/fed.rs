@@ -1,6 +1,6 @@
 
 use super::{Columns, Sounds, TABLES};
-use viewer_layer_core::{layers::{Carried, Settling, Fed as Products, Inputs, Layer, Published, Scope, Scoped, Sight, View}, playhead_host::mirror::{Mirror, Mirrors}};
+use viewer_layer_core::{layers::{Carried, Settling, Fed as Products, Inputs, Layer, Published, Scope, Scoped, Sight, Upstream, View}, playhead_host::mirror::{Mirror, Mirrors}};
 use playhead::Step;
 use replay_data::Hour;
 use std::{
@@ -205,6 +205,10 @@ impl Layer for SoundsFed {
         self.spec.placed(view)
     }
 
+    fn inputs_changed(&self) -> bool {
+        self.spec.inputs_changed()
+    }
+
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
         self.declared = true;
         self.spec.inputs(view, inputs)
@@ -215,7 +219,7 @@ impl Layer for SoundsFed {
             let (jobs, receive) = mpsc::channel();
             let (send, made) = landed::channel();
             thread::Builder::new().name("battle sounds".into()).spawn(move || {
-                viewer_runtime::worker_priority::background_priority();
+                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
                 run(receive, send)
             })?;
             (self.jobs, self.made) = (Some(jobs), Some(made));
@@ -254,8 +258,7 @@ impl Layer for SoundsFed {
         self.waiting.retain(|step| kept.is_some_and(|kept| step.last() <= kept));
     }
 
-    fn settle(&mut self, _mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        let whole = settling.waits();
+    fn ask(&mut self, _mirrors: &Mirrors, _upstream: &Upstream<'_>) -> io::Result<bool> {
         self.exchange(false);
         let applied = self.products.applied_hour();
         let mut steps = Vec::new();
@@ -266,8 +269,18 @@ impl Layer for SoundsFed {
         if !steps.is_empty() || declared.is_some() {
             self.send(Job::Frame { epoch: self.epoch, stamp: applied, steps, declared });
         }
-        self.exchange(whole);
+        Ok(!self.products.arrived())
+    }
+
+    fn join(&mut self, _mirrors: &Mirrors, _upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
+        self.exchange(settling.waits());
         Ok(())
+    }
+
+    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
+        let upstream = Upstream::new(&[]);
+        self.ask(mirrors, &upstream)?;
+        self.join(mirrors, &upstream, settling)
     }
 
 

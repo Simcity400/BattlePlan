@@ -100,6 +100,35 @@ value_struct!(ConstructionCompletion {
 });
 impl OpaqueValue for ConstructionCompletion {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EquipmentDomain {
+    Land,
+    Air,
+    Naval,
+}
+
+impl EquipmentDomain {
+    pub fn of(classifier_flags: u64) -> Self {
+        use engine_reference_values::native_values::equipment_type::{PLANE_MASK, SHIP_MASK};
+        if classifier_flags & PLANE_MASK != 0 {
+            Self::Air
+        } else if classifier_flags & SHIP_MASK != 0 {
+            Self::Naval
+        } else {
+            Self::Land
+        }
+    }
+
+    pub fn flags(self) -> u64 {
+        use engine_reference_values::native_values::equipment_type::{PLANE_MASK, SHIP_MASK};
+        match self {
+            Self::Land => 0,
+            Self::Air => PLANE_MASK,
+            Self::Naval => SHIP_MASK,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct VariantDefinitionRow {
@@ -244,10 +273,9 @@ impl Value for FuelAwardDayHour {
     }
     const MINIMUM_ENCODED_BYTES: usize = 1;
     fn encoded_bytes(&self) -> io::Result<usize> {
-        Ok(match (replay_rows::rows::historical_stamp(), self) {
-            (Some(_), _) => size_of::<i32>(),
-            (None, Self::Host) => 1,
-            (None, Self::Stamped(_) | Self::Historical(_)) => 1 + size_of::<i32>(),
+        Ok(match self {
+            Self::Host => 1,
+            Self::Stamped(_) | Self::Historical(_) => 1 + size_of::<i32>(),
         })
     }
     fn recorded_bytes(&self) -> io::Result<usize> {
@@ -261,12 +289,9 @@ impl Value for FuelAwardDayHour {
         Ok(*self)
     }
     fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
-        match (replay_rows::rows::historical_stamp(), *self) {
-            (Some(hour), Self::Host) | (Some(_), Self::Stamped(hour) | Self::Historical(hour)) => {
-                output.extend_from_slice(&hour.to_le_bytes())
-            }
-            (None, Self::Host) => output.push(0),
-            (None, Self::Stamped(hour) | Self::Historical(hour)) => {
+        match *self {
+            Self::Host => output.push(0),
+            Self::Stamped(hour) | Self::Historical(hour) => {
                 output.push(1);
                 output.extend_from_slice(&hour.to_le_bytes());
             }
@@ -274,9 +299,6 @@ impl Value for FuelAwardDayHour {
         Ok(())
     }
     fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-        if input.format < replay_rows::rows::compatibility::RECORDING_SIZE_FORMAT {
-            return input.i32().map(Self::Historical);
-        }
         match input.u8()? {
             0 => Ok(Self::Host),
             1 => input.i32().map(Self::Stamped),
@@ -550,24 +572,17 @@ fn check_design_state(value: &Recorded<VariantDesignState>) -> io::Result<()> {
         return Err(invalid("design has a null bonus snapshot reference"));
     }
     for entry in state.mission_stats.iter().flat_map(|source| &source.stats) {
-        if entry.index >= engine_reference_values::native_values::equipment_variant::STAT_COUNT as u32 {
+        if entry.index as usize >= VariantStatsRow::MAX_STAT_COUNT {
             return Err(invalid("design stat index outside native metadata"));
         }
     }
-    let expected = (0..engine_reference_values::native_values::equipment_variant::STAT_COUNT as u32).filter(|index| {
-        ![0x2e, 0x2f, 0x30, 0x31, 0x3e, 0x41, 0x43, 0x44, 0x45, 0x4d].contains(index)
-    });
-    if (state.named_bonuses.is_empty() && !state.unresolved_stats.is_empty())
-        || (!state.named_bonuses.is_empty()
-            && !state
-                .unresolved_stats
-                .iter()
-                .map(|entry| entry.index)
-                .eq(expected))
-    {
-        return Err(invalid(
-            "named bonus stat residuals are incomplete or unordered",
-        ));
+    if !state.stat_cache.is_empty() {
+        let stat_count = state.stat_cache.len() + VariantStatsRow::LANE_STATS.len();
+        if !(VariantStatsRow::BASE_STAT_COUNT..=VariantStatsRow::MAX_STAT_COUNT).contains(&stat_count)
+            || !state.stat_cache.iter().map(|entry| entry.index).eq(VariantStatsRow::cache_stats_for(stat_count))
+        {
+            return Err(invalid("design stat cache is incomplete or unordered"));
+        }
     }
     Ok(())
 }
@@ -1113,7 +1128,7 @@ mod design_contract_tests {
     }
 
     #[test]
-    fn variant_design_contract_refuses_bad_stat_residuals_and_null_live_team() {
+    fn variant_design_contract_refuses_a_partial_stat_cache_and_null_live_team() {
         let mut row = VariantDefinitionRow {
             id: 70,
             design: Recorded::Value(VariantDesignState::default()),
@@ -1128,20 +1143,41 @@ mod design_contract_tests {
         let state = row.design.require_mut("design").unwrap();
         state.design_team_serialized = false;
         state.design_team = u64::MAX;
-        state.named_bonuses.push(9);
+        state.stat_cache.push(VariantStatEntry { index: 0, value: 1 });
         assert!(row.check_key_fields().is_err());
         let state = row.design.require_mut("design").unwrap();
-        state.unresolved_stats = (0..engine_reference_values::native_values::equipment_variant::STAT_COUNT as u32)
-            .filter(|index| {
-                ![0x2e, 0x2f, 0x30, 0x31, 0x3e, 0x41, 0x43, 0x44, 0x45, 0x4d].contains(index)
-            })
+        state.stat_cache = VariantStatsRow::cache_stats()
             .map(|index| VariantStatEntry {
                 index,
                 value: i64::MIN,
             })
             .collect();
         row.check_key_fields().unwrap();
-        row.design.require_mut("design").unwrap().unresolved_stats[0].index = 1;
+        row.design.require_mut("design").unwrap().stat_cache.push(VariantStatEntry { index: 78, value: -12_345 });
+        row.check_key_fields().unwrap();
+        let delta = row.delta(None).unwrap().unwrap();
+        assert_eq!(VariantDefinitionRow::apply_delta(&delta, None).unwrap(), row);
+        row.design.require_mut("design").unwrap().stat_cache[0].index = 1;
         assert!(row.check_key_fields().is_err());
+    }
+
+    #[test]
+    fn subunit_designs_round_trip_both_complete_equipment_stat_blocks() {
+        let mut row = SubunitDesignRow::default();
+        for count in [77, 78, 79, 80] {
+            row.design.stats.resize(count, -1234);
+            if matches!(count, 78 | 79) {
+                let delta = row.delta(None).unwrap().unwrap();
+                assert_eq!(SubunitDesignRow::apply_delta(&delta, None).unwrap(), row);
+                row.design.battalion_mults.push(UnitBonusGrant {
+                    stats: vec![UnitBonusStat { selector: count as u32, value_raw: 1 }],
+                    ..Default::default()
+                });
+                assert!(row.check_key_fields().is_err());
+                row.design.battalion_mults.clear();
+            } else {
+                assert!(row.check_key_fields().is_err());
+            }
+        }
     }
 }

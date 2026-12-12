@@ -1,45 +1,9 @@
 use super::*;
 use crate::{
-    cadence::{self, Cadence},
-    format::FormatVersion,
+    cadence,
     frame::{DecodedFrame, FrameDecoder, FrameEncoder, FrameInput, Metrics, TableInput, TableView},
-    rows::compatibility::{ChangeKind, EXPERIENCE_FORMAT, PACKET_HOUR_FORMAT, SCRIPTED_MAP_FORMAT},
-    value::Value,
 };
 
-#[test]
-fn host_hours_cost_no_bytes_and_historical_stamps_decode_only_from_their_format() {
-    let mut bytes = Vec::new();
-    Value::encode(&PacketHour::Host, &mut bytes).unwrap();
-    assert!(bytes.is_empty());
-    assert_eq!(Value::recorded_bytes(&PacketHour::Host).unwrap(), 0);
-    let mut input = Decoder::new(&[]);
-    assert_eq!(PacketHour::decode(&mut input).unwrap(), PacketHour::Host);
-    input.finish().unwrap();
-
-    for stamp in [i32::MIN, -1, 0, i32::MAX] {
-        let wire = stamp.to_le_bytes();
-        let mut input = Decoder::new(&wire);
-        input.format = STAMPED_PACKET_FORMAT;
-        let historical = PacketHour::decode(&mut input).unwrap();
-        input.finish().unwrap();
-        assert_eq!(historical, PacketHour::Stamped(stamp));
-        assert_eq!(historical.stamp(), Some(stamp));
-        assert_eq!(Value::recorded_bytes(&historical).unwrap(), wire.len());
-        assert!(historical.fresh_at(stamp));
-        assert!(!historical.fresh_at(stamp.wrapping_add(1)));
-        assert!(Value::encode(&historical, &mut Vec::new()).is_err());
-        assert!(Value::encoded_bytes(&historical).is_err());
-        let mut input = Decoder::new(&wire);
-        assert_eq!(PacketHour::decode(&mut input).unwrap(), PacketHour::Host);
-        assert_eq!(input.remaining(), wire.len());
-    }
-    assert!(PacketHour::Host.fresh_at(i32::MIN) && PacketHour::Host.fresh_at(i32::MAX));
-    assert_eq!(PacketHour::Host.stamp(), None);
-    let mut input = Decoder::new(&[0, 0, 0]);
-    input.format = STAMPED_PACKET_FORMAT;
-    assert!(PacketHour::decode(&mut input).is_err());
-}
 
 fn host_rows(table: TableId, tick: usize) -> TableRows {
     sample_extended_table(table, tick)
@@ -154,7 +118,7 @@ fn keyframes_seeks_and_refusals_prove_freshness_from_the_frame_alone() {
                 frame(
                     frames.last().unwrap().hour + 1,
                     table,
-                    TableView::Complete(rows.clone()),
+                    TableView::Complete(rows),
                 ),
                 false,
             )

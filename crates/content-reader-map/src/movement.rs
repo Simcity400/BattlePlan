@@ -38,7 +38,7 @@ pub fn raster_neighbours(
     adjacency::raster(width, height, &bottom_up, count)
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProvinceTerrain {
     pub flags: u8,
     pub index: i32,
@@ -129,7 +129,7 @@ impl MovementDefines {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Edge {
     distance: Option<i64>,
     kind: Option<u8>,
@@ -137,7 +137,7 @@ struct Edge {
     crossing: Crossing,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct MovementMap {
     terrain: Vec<Option<ProvinceTerrain>>,
     neighbours: Vec<Vec<u32>>,

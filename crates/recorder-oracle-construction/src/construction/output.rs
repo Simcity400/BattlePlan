@@ -12,7 +12,7 @@ pub(super) const OUTPUT_TABLES: [TableId; 8] = [
 ];
 
 pub fn compare_output(
-    replay: &Replay,
+    replay: &Recording,
     frame: &DecodedFrame,
     report: &mut Report,
 ) -> io::Result<()> {
@@ -49,10 +49,10 @@ pub fn compare_output(
     blocks.sort_by_key(|b| b.first_hour);
     let mut check = OutputCheck::default();
     for block in blocks {
-        replay.visit_blocks(
+        replay.visit(
             &[block],
             &OUTPUT_TABLES,
-            |_, _, hour_frame| {
+            |_, hour_frame| {
             if hour_frame.hour > frame.hour {
                 return Ok(false);
             }
@@ -69,7 +69,7 @@ pub fn compare_output(
     Ok(())
 }
 
-fn observation_start(replay: &Replay, frame: &DecodedFrame) -> io::Result<Option<Hour>> {
+fn observation_start(replay: &Recording, frame: &DecodedFrame) -> io::Result<Option<Hour>> {
     let mut blocks: Vec<_> = replay
         .index
         .iter()
@@ -78,10 +78,10 @@ fn observation_start(replay: &Replay, frame: &DecodedFrame) -> io::Result<Option
     blocks.sort_by_key(|b| std::cmp::Reverse(b.first_hour));
     for block in blocks {
         let mut since = None;
-        replay.visit_blocks(
+        replay.visit(
             &[block],
             &[TableId::ConstructionLineOutput],
-            |_, _, hour_frame| {
+            |_, hour_frame| {
             if hour_frame.hour > frame.hour {
                 return Ok(false);
             }
@@ -153,7 +153,7 @@ pub(super) struct OutputCheck {
 
 impl OutputCheck {
     pub(super) fn observe(&mut self, frame: &DecodedFrame, report: &mut Report) -> io::Result<()> {
-        if !super::daily_read(&frame.metrics, TableId::ConstructionLineOutput) {
+        if !super::daily_read(frame, TableId::ConstructionLineOutput) {
             return Ok(());
         }
         let (Ok(rows), Ok(buildings), Ok(railways)) = (

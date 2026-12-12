@@ -4,14 +4,14 @@ use std::{
     io,
     sync::Arc,
 };
-use eframe::wgpu;
+use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_map::{adjacencies::{Adjacency, IMPASSABLE}, map::{MapData, ProvinceKind}};
 use content_reader_image::native::Decode;
 use content_reader_regions::regions::StrategicRegion;
 use content_reader_states::states::StateDefinition;
 
-use super::{borders::{self, BorderClass, BorderDraw, BorderMesh, BorderMeshes}, demilitarized::Zone};
+use super::{borders::{self, BorderClass, BorderDraw, BorderMeshes}, demilitarized::Zone};
 use map_display_data::landscape::Regions;
 use viewer_gpu::{
     gpu_contract::{DEPTH_FORMAT, buffer, invalid},
@@ -21,7 +21,6 @@ use viewer_gpu::{
 
 pub const STRAIT_WIDTH: f32 = 4.0;
 
-const BORDER_VERTEX_STRIDE: u64 = 16;
 use super::strait_shader::StraitVertex;
 
 pub struct BorderAssets {
@@ -491,39 +490,26 @@ fn nearest_pixels(
     best.1
 }
 
-fn chunk_bytes(chunk: &[borders::Vertex]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(chunk.len() * BORDER_VERTEX_STRIDE as usize);
-    for vertex in chunk {
-        for value in vertex.position {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-        for value in vertex.uv {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-    }
-    bytes
-}
-
-pub(super) fn run_indices(base_vertex: u32, points: u32, out: &mut Vec<u32>) {
+pub(super) fn run_indices(base_vertex: u32, points: u32, out: &mut Vec<u16>) {
     for segment in 0..points.saturating_sub(1) {
-        let base = base_vertex + segment * 2;
+        let base = (base_vertex + segment * 2) as u16;
         out.extend_from_slice(&[base, base + 2, base + 1, base + 2, base + 3, base + 1]);
     }
 }
 
-fn draw_indices(draw: &BorderDraw, fine: &mut Vec<u32>, coarse: &mut Vec<u32>) {
+pub(super) fn draw_indices(draw: &BorderDraw, fine: &mut Vec<u16>, coarse: &mut Vec<u16>) {
     run_indices(draw.base_vertex, draw.vertex_count / 2, fine);
     run_indices(draw.coarse_base_vertex, draw.coarse_vertex_count / 2, coarse);
 }
 
-fn joined(mut fine: Vec<u32>, coarse: Vec<u32>) -> (u32, Vec<u32>) {
+pub(super) fn joined(mut fine: Vec<u16>, coarse: Vec<u16>) -> (u32, Arc<[u16]>) {
     let count = fine.len() as u32;
     fine.extend(coarse);
-    (count, fine)
+    (count, Arc::from(fine))
 }
 
-fn per_chunk(chunks: usize, draws: impl Iterator<Item = BorderDraw>) -> BTreeMap<usize, (u32, Vec<u32>)> {
-    let mut lists: BTreeMap<usize, (Vec<u32>, Vec<u32>)> = BTreeMap::new();
+fn per_chunk(chunks: usize, draws: impl Iterator<Item = BorderDraw>) -> BTreeMap<usize, (u32, Arc<[u16]>)> {
+    let mut lists: BTreeMap<usize, (Vec<u16>, Vec<u16>)> = BTreeMap::new();
     for draw in draws {
         if (draw.chunk as usize) >= chunks {
             continue;
@@ -538,9 +524,16 @@ fn per_chunk(chunks: usize, draws: impl Iterator<Item = BorderDraw>) -> BTreeMap
         .collect()
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct ClassPlan {
     runs: Vec<Vec<PlannedRun>>,
+    warmed: Arc<Vec<Arc<wgpu::Buffer>>>,
+}
+
+impl PartialEq for ClassPlan {
+    fn eq(&self, other: &Self) -> bool {
+        self.runs == other.runs
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -548,7 +541,7 @@ struct PlannedRun {
     source: usize,
     chunk: usize,
     fine: u32,
-    indices: Arc<Vec<u32>>,
+    indices: Arc<[u16]>,
 }
 
 impl ClassPlan {
@@ -584,7 +577,7 @@ impl ClassPlan {
                 _ => Self::runs(meshes, class, draws(class.bucket()).filter(kept)),
             })
             .collect();
-        Self { runs }
+        Self { runs, warmed: Arc::default() }
     }
 
     fn runs(
@@ -595,21 +588,21 @@ impl ClassPlan {
         let chunks = meshes
             .meshes
             .get(source.bucket())
-            .map_or(0, |mesh| mesh.chunks.len());
+            .map_or(0, |mesh| mesh.chunk_count());
         per_chunk(chunks, draws)
             .into_iter()
             .map(|(chunk, (fine, indices))| PlannedRun {
                 source: source.bucket(),
                 chunk,
                 fine,
-                indices: Arc::new(indices),
+                indices,
             })
             .collect()
     }
 
     pub fn chunk_draws(meshes: &BorderMeshes) -> Vec<Vec<u32>> {
         let Some(mesh) = meshes.meshes.get(BorderClass::Province.bucket()) else { return Vec::new() };
-        let mut chunks = vec![Vec::new(); mesh.chunks.len()];
+        let mut chunks = vec![Vec::new(); mesh.chunk_count()];
         for (at, draw) in mesh.draws.iter().enumerate() {
             if let Some(chunk) = chunks.get_mut(draw.chunk as usize) {
                 chunk.push(at as u32);
@@ -636,7 +629,7 @@ impl ClassPlan {
                 if !fine.is_empty() {
                     let place = runs.partition_point(|run| run.chunk < chunk);
                     let (fine, indices) = joined(fine, coarse);
-                    runs.insert(place, PlannedRun { source: BorderClass::Province.bucket(), chunk, fine, indices: Arc::new(indices) });
+                    runs.insert(place, PlannedRun { source: BorderClass::Province.bucket(), chunk, fine, indices });
                 }
             }
         }
@@ -654,6 +647,25 @@ impl ClassPlan {
             }
         }
     }
+
+    pub fn warm_background(&mut self) {
+        let device = WARM_DEVICE.lock().unwrap_or_else(|error| error.into_inner()).clone();
+        if let Some(device) = device
+            && let Ok(buffers) = warm_plan(&device, self)
+        {
+            self.warmed = Arc::new(buffers);
+        }
+    }
+}
+
+static WARM_DEVICE: std::sync::LazyLock<std::sync::Mutex<Option<wgpu::Device>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn remember_device(device: &wgpu::Device) {
+    let mut slot = WARM_DEVICE.lock().unwrap_or_else(|error| error.into_inner());
+    if slot.as_ref() != Some(device) {
+        *slot = Some(device.clone());
+    }
 }
 
 #[derive(Default)]
@@ -664,7 +676,7 @@ struct PlannedBuffers {
 
 struct PlannedBuffer {
     device: wgpu::Device,
-    list: std::sync::Weak<Vec<u32>>,
+    list: std::sync::Weak<[u16]>,
     buffer: std::sync::Weak<wgpu::Buffer>,
 }
 
@@ -677,34 +689,76 @@ impl PlannedBuffer {
 static PLANNED: std::sync::LazyLock<std::sync::Mutex<PlannedBuffers>> =
     std::sync::LazyLock::new(Default::default);
 
-fn index_buffer(device: &wgpu::Device, indices: &[u32]) -> io::Result<wgpu::Buffer> {
-    let indices = indices
-        .iter()
-        .copied()
-        .map(u16::try_from)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| invalid("border chunk index exceeds 16 bits"))?;
+pub fn prune_planned() {
+    let mut planned = PLANNED.lock().unwrap_or_else(|error| error.into_inner());
+    planned.since_sweep = 0;
+    planned.lists.retain(|_, entries| {
+        entries.retain(PlannedBuffer::live);
+        !entries.is_empty()
+    });
+    planned.lists.shrink_to_fit();
+}
+
+pub fn drop_device(device: &wgpu::Device) {
+    let retired_warm = {
+        let mut slot = WARM_DEVICE.lock().unwrap_or_else(|error| error.into_inner());
+        if slot.as_ref() == Some(device) {
+            slot.take()
+        } else {
+            None
+        }
+    };
+    drop(retired_warm);
+    let mut planned = PLANNED.lock().unwrap_or_else(|error| error.into_inner());
+    planned.since_sweep = 0;
+    planned.lists.retain(|_, entries| {
+        entries.retain(|entry| entry.device != *device && entry.live());
+        !entries.is_empty()
+    });
+    planned.lists.shrink_to_fit();
+}
+
+fn index_buffer(device: &wgpu::Device, indices: &[u16]) -> io::Result<wgpu::Buffer> {
     buffer(
         device,
         "border indices",
         wgpu::BufferUsages::INDEX,
-        bytemuck::cast_slice(&indices),
+        bytemuck::cast_slice(indices),
     )
 }
 
-fn planned_buffer(device: &wgpu::Device, indices: &Arc<Vec<u32>>) -> io::Result<Arc<wgpu::Buffer>> {
-    let key = Arc::as_ptr(indices) as usize;
-    let mut planned = PLANNED.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(held) = planned.lists.get(&key).and_then(|entries| {
-        entries.iter().find_map(|entry| {
-            (entry.device == *device && std::ptr::eq(entry.list.as_ptr(), Arc::as_ptr(indices)))
-                .then(|| entry.buffer.upgrade())
-                .flatten()
+pub fn warm_plan(device: &wgpu::Device, plan: &ClassPlan) -> io::Result<Vec<Arc<wgpu::Buffer>>> {
+    let mut buffers = Vec::new();
+    for runs in &plan.runs {
+        for run in runs {
+            buffers.push(planned_buffer(device, &run.indices)?);
+        }
+    }
+    Ok(buffers)
+}
+
+fn planned_buffer(device: &wgpu::Device, indices: &Arc<[u16]>) -> io::Result<Arc<wgpu::Buffer>> {
+    let key = Arc::as_ptr(indices).cast::<()>() as usize;
+    let lookup = |planned: &PlannedBuffers| {
+        planned.lists.get(&key).and_then(|entries| {
+            entries.iter().find_map(|entry| {
+                (entry.device == *device && std::ptr::eq(entry.list.as_ptr().cast::<()>(), Arc::as_ptr(indices).cast::<()>()))
+                    .then(|| entry.buffer.upgrade())
+                    .flatten()
+            })
         })
-    }) {
-        return Ok(held);
+    };
+    {
+        let planned = PLANNED.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(held) = lookup(&planned) {
+            return Ok(held);
+        }
     }
     let made = Arc::new(index_buffer(device, indices)?);
+    let mut planned = PLANNED.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(held) = lookup(&planned) {
+        return Ok(held);
+    }
     let planned = &mut *planned;
     planned.since_sweep += 1;
     if planned.since_sweep >= planned.lists.len() {
@@ -724,13 +778,21 @@ fn planned_buffer(device: &wgpu::Device, indices: &Arc<Vec<u32>>) -> io::Result<
     Ok(made)
 }
 
+#[derive(Default)]
+pub struct BorderVertices {
+    pub(super) fine: Vec<Vec<wgpu::Buffer>>,
+    pub(super) coarse: Vec<Vec<wgpu::Buffer>>,
+}
+
+pub const HIDDEN_SOURCE: usize = BorderClass::ALL.len();
+
 struct Run {
     source: usize,
     chunk: usize,
     indices: Arc<wgpu::Buffer>,
     fine: u32,
     coarse: u32,
-    planned: Option<Arc<Vec<u32>>>,
+    planned: Option<Arc<[u16]>>,
 }
 
 #[derive(Clone, Copy)]
@@ -761,10 +823,8 @@ pub struct BorderPass {
     compiled: Result<super::border_shader::Border, String>,
     textures: Vec<wgpu::TextureView>,
     pub compiled_straits: super::strait_shader::Straits,
-    vertices: Vec<Vec<wgpu::Buffer>>,
-    coarse_vertices: Vec<Vec<wgpu::Buffer>>,
+    vertices: Arc<BorderVertices>,
     runs: Vec<Vec<Run>>,
-    draws: Vec<Vec<BorderDraw>>,
 }
 
 impl BorderPass {
@@ -779,6 +839,7 @@ impl BorderPass {
         format: wgpu::TextureFormat,
         assets: &BorderAssets,
     ) -> io::Result<Self> {
+        remember_device(device);
         let textures = BorderClass::ALL
             .iter()
             .zip(&assets.classes)
@@ -812,11 +873,13 @@ impl BorderPass {
             .map_err(|error| error.to_string()),
             textures,
             compiled_straits,
-            vertices: Vec::new(),
-            coarse_vertices: Vec::new(),
+            vertices: Arc::default(),
             runs: BorderClass::ALL.iter().map(|_| Vec::new()).collect(),
-            draws: Vec::new(),
         })
+    }
+
+    pub fn shared_vertices(&self) -> Arc<BorderVertices> {
+        Arc::clone(&self.vertices)
     }
 
     pub fn upload(
@@ -825,34 +888,36 @@ impl BorderPass {
         meshes: &BorderMeshes,
         straits: &[StraitVertex],
     ) -> io::Result<()> {
+        let reloaded = meshes.reload_if_released()?;
+        let meshes = reloaded.as_ref().unwrap_or(meshes);
         self.compiled_straits.upload(device, straits)?;
-        let upload = |level: &str, chunks: fn(&BorderMesh) -> &Vec<Vec<borders::Vertex>>| {
+        let upload = |level: &str, coarse: bool| {
             meshes
                 .meshes
                 .iter()
+                .chain(std::iter::once(&meshes.hidden))
                 .map(|mesh| {
-                    chunks(mesh)
-                        .iter()
-                        .enumerate()
-                        .map(|(index, chunk)| {
-                            buffer(
-                                device,
-                                &format!("border {} {level}chunk {index}", mesh.class.texture_name()),
-                                wgpu::BufferUsages::VERTEX,
-                                &chunk_bytes(chunk),
-                            )
-                        })
-                        .collect::<io::Result<Vec<_>>>()
+                    mesh.with_vertices(|v| {
+                        let chunks = if coarse { &v.coarse_chunks } else { &v.chunks };
+                        chunks
+                            .iter()
+                            .enumerate()
+                            .map(|(index, chunk)| {
+                                buffer(
+                                    device,
+                                    &format!("border {} {level}chunk {index}", mesh.class.texture_name()),
+                                    wgpu::BufferUsages::VERTEX,
+                                    bytemuck::cast_slice(chunk),
+                                )
+                            })
+                            .collect::<io::Result<Vec<_>>>()
+                    })
                 })
                 .collect::<io::Result<Vec<_>>>()
         };
-        self.vertices = upload("", |mesh| &mesh.chunks)?;
-        self.coarse_vertices = upload("coarse ", |mesh| &mesh.coarse_chunks)?;
-        self.draws = meshes
-            .meshes
-            .iter()
-            .map(|mesh| mesh.draws.clone())
-            .collect();
+        let fine = upload("", false)?;
+        let coarse = upload("coarse ", true)?;
+        self.vertices = Arc::new(BorderVertices { fine, coarse });
         for class in [
             BorderClass::Impassable,
             BorderClass::Sea,
@@ -876,7 +941,7 @@ impl BorderPass {
 
     pub fn set_plan(&mut self, device: &wgpu::Device, plan: &ClassPlan) -> io::Result<()> {
         for (bucket, runs) in plan.runs.iter().enumerate() {
-            let chunks = |source: usize| self.vertices.get(source).map_or(0, Vec::len);
+            let chunks = |source: usize| self.vertices.fine.get(source).map_or(0, Vec::len);
             let mut held = self
                 .runs
                 .get_mut(bucket)
@@ -919,7 +984,7 @@ impl BorderPass {
         source: BorderClass,
         draws: impl Iterator<Item = BorderDraw>,
     ) -> io::Result<Vec<Run>> {
-        let chunks = self.vertices.get(source.bucket()).map_or(0, Vec::len);
+        let chunks = self.vertices.fine.get(source.bucket()).map_or(0, Vec::len);
         per_chunk(chunks, draws)
             .into_iter()
             .map(|(chunk, (fine, indices))| {
@@ -964,7 +1029,7 @@ impl BorderPass {
                         .iter()
                         .filter(|_| alpha > 0.)
                         .filter_map(|run| {
-                            let level = if frame.coarse { &self.coarse_vertices } else { &self.vertices };
+                            let level = if frame.coarse { &self.vertices.coarse } else { &self.vertices.fine };
                             let range = viewer_scene_base::line_lod::drawn(run.fine, run.coarse, frame.coarse);
                             level
                                 .get(run.source)

@@ -1,5 +1,4 @@
 use replay::campaign::live::Progress;
-use replay_settings::compression::Settings;
 use replay::campaign::encode_report::{self, Everything};
 use replay_journal::{columnar_journal::Source, multiplied::{Factors, Multiplied, Start}};
 use serde_json::json;
@@ -13,7 +12,7 @@ engine_allocation::counting_system_allocator!();
 
 fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = || io::Error::new(io::ErrorKind::InvalidInput, "journal-encode <session directory> <capture> <out.battleplan> [--level=N] [--facts=<file>] [--memory] [--timed] [--pace=<hours a second>,<from hour>] [--times=<factors>] [--start=<block> --start-file=<file>] [--hours=N] [--stop-after=<block of the capture, from 0>] | journal-encode --preroll <session directory> <capture> <block> <file>");
+    let usage = || io::Error::new(io::ErrorKind::InvalidInput, "journal-encode <session directory> <capture> <out.battleplan> [--facts=<file>] [--memory] [--timed] [--pace=<hours a second>,<from hour>] [--times=<factors>] [--start=<block> --start-file=<file>] [--hours=N] [--stop-after=<block of the capture, from 0>] | journal-encode --preroll <session directory> <capture> <block> <file>");
     if let [flag, directory, capture, block, file] = args.as_slice()
         && flag == "--preroll"
     {
@@ -26,13 +25,10 @@ fn main() -> io::Result<()> {
         return Err(usage());
     };
     let capture: u32 = capture.parse().map_err(|_| usage())?;
-    let mut settings = Settings::HIGH;
     let (mut facts, mut memory, mut timed, mut pace, mut times) = (None, false, false, None, None);
     let (mut limit, mut start, mut stop_after, mut start_file) = (u64::MAX, None, None, None);
     for option in rest {
-        if let Some(level) = option.strip_prefix("--level=") {
-            settings.level = level.parse().map_err(|_| usage())?;
-        } else if let Some(given) = option.strip_prefix("--pace=") {
+        if let Some(given) = option.strip_prefix("--pace=") {
             let (rate, from) = given.split_once(',').ok_or_else(usage)?;
             pace = Some((rate.parse().map_err(|_| usage())?, from.parse().map_err(|_| usage())?));
         } else if let Some(given) = option.strip_prefix("--hours=") {
@@ -40,8 +36,7 @@ fn main() -> io::Result<()> {
         } else if let Some(path) = option.strip_prefix("--times=") {
             times = Some(Factors::read(Path::new(path))?);
         } else if let Some(given) = option.strip_prefix("--start=") {
-            let block = given.rsplit_once(',').map_or(given, |(_, block)| block);
-            start = Some(block.parse::<u32>().map_err(|_| usage())?);
+            start = Some(given.parse::<u32>().map_err(|_| usage())?);
         } else if let Some(path) = option.strip_prefix("--start-file=") {
             start_file = Some(std::path::PathBuf::from(path));
         } else if let Some(given) = option.strip_prefix("--stop-after=") {
@@ -56,11 +51,15 @@ fn main() -> io::Result<()> {
             return Err(usage());
         }
     }
-    let facts = journal_facts(Path::new(directory), capture, facts)?;
+    let out = Path::new(out);
+    let facts = if facts.is_none() && out.exists() && encode_report::tables(None, out).is_ok() {
+        None
+    } else {
+        journal_facts(Path::new(directory), capture, facts)?
+    };
     eprintln!("{}", json!({ "facts": facts.as_ref().map(|(path, pack)| json!({ "file": path, "pack_bytes": pack.len() })) }));
     let facts = facts.map(|(_, pack)| pack);
-    let out = Path::new(out);
-    let state = out.with_extension("state");
+    encode_report::tables(facts.as_deref(), out)?.enter();
     if let (Some(start), Some(block)) = (start, stop_after)
         && block <= u64::from(start)
     {
@@ -85,8 +84,8 @@ fn main() -> io::Result<()> {
     }
     let multiplied = times.as_ref().is_some_and(|times| times.factor.iter().any(|&factor| factor > 1));
     let encoded_as = encode_report::encoder_source(multiplied, start.as_ref().map(|start| start.block));
-    let mut writer = encode_report::open_encoded(out, &state, capture, settings, &encoded_as, recorder_derive::writers())?;
-    writer.time(timed);
+    let mut writer = encode_report::open_encoded(out, capture, &encoded_as, recorder_derive::writers())?;
+    writer.set_cadence(168, 32 << 20);
     let multiplication_enabled = replay_journal::FEATURES.contains(&"multiplied");
     if (times.is_some() || start.is_some()) && !multiplication_enabled {
         return Err(io::Error::other("--times and --start need a build with the feature recorder-replay/multiplied"));
@@ -94,14 +93,25 @@ fn main() -> io::Result<()> {
     let tables = replay_data::rows::TableId::ALL.len();
     let factors = times.unwrap_or_else(|| Factors { factor: vec![1; tables], in_phase: vec![false; tables] });
     let started_after = start.as_ref().map(|start| u64::from(start.block) + 1);
-    let mut source = Multiplied::open(Path::new(directory), capture, factors, start)?;
-    let first_hours = source.hours_before(writer.segments());
-    source.start(writer.segments())?;
-    eprintln!("{}", json!({ "in_phase": source.in_phase(), "journal_schema_digest_is_a_prefix": source.exact_schema, "taken_up_at_segment": writer.segments(),
-        "build": { "memory_labels": engine_allocation::labels::ENABLED, "multiplied": multiplication_enabled, "keep_journal": replay_journal::FEATURES.contains(&"keep-journal") } }));
+    let mut plain_journal;
+    let mut multiplied_source;
+    let (source, first_hours): (&mut dyn Source, u64) = if !multiplied && start.is_none() && writer.segments() > 0 {
+        plain_journal = replay_journal::columnar_journal::Journal::open_read_only(Path::new(directory), capture);
+        plain_journal.start(writer.segments())?;
+        eprintln!("{}", json!({ "taken_up_at_segment": writer.segments(),
+            "build": { "memory_labels": engine_allocation::labels::ENABLED, "multiplied": multiplication_enabled, "keep_journal": replay_journal::FEATURES.contains(&"keep-journal") } }));
+        (&mut plain_journal, 0)
+    } else {
+        multiplied_source = Multiplied::open(Path::new(directory), capture, factors, start)?;
+        let first_hours = multiplied_source.hours_before(writer.segments());
+        multiplied_source.start(writer.segments())?;
+        eprintln!("{}", json!({ "in_phase": multiplied_source.in_phase(), "journal_schema_digest_is_a_prefix": multiplied_source.exact_schema, "taken_up_at_segment": writer.segments(),
+            "build": { "memory_labels": engine_allocation::labels::ENABLED, "multiplied": multiplication_enabled, "keep_journal": replay_journal::FEATURES.contains(&"keep-journal") } }));
+        (&mut multiplied_source, first_hours)
+    };
     let facts = facts.filter(|_| !writer.carries_facts());
     let mut host = Everything::new(facts, pace);
-    host.blocks = started_after.unwrap_or_else(|| source.blocks_before(writer.segments()));
+    host.blocks = started_after.unwrap_or(0);
     if let Some(block) = stop_after.filter(|&block| block < host.blocks) {
         return Err(io::Error::other(match started_after {
             Some(first) => format!("Block {block} of capture {capture} comes before block {first}, the first this start writes"),
@@ -111,7 +121,7 @@ fn main() -> io::Result<()> {
     let taken = host.taken.clone();
     loop {
         let stop = || memory || stop_after.is_some() || taken.get() >= limit;
-        let progress = writer.advance(&mut source, &mut host, &stop)?;
+        let progress = writer.advance(source, &mut host, &stop)?;
         if std::mem::take(&mut host.committed) {
             if memory {
                 eprintln!("{}", serde_json::Value::Object(encode_report::revision_line(&writer, host.revisions, host.hours + first_hours, started)));
@@ -123,14 +133,14 @@ fn main() -> io::Result<()> {
         match progress {
             Progress::Finished => break,
             Progress::Waiting => {
-                writer.finish_stopped(&mut source, &mut host, "the journal ends")?;
+                writer.finish_stopped(source, &mut host, "the journal ends")?;
                 if std::mem::take(&mut host.committed) {
                     encode_report::stopped_after(stop_after, host.blocks, host.hours + first_hours);
                 }
                 break;
             }
             Progress::Paused if host.hours >= limit => {
-                writer.finish_stopped(&mut source, &mut host, "the hours asked are written")?;
+                writer.finish_stopped(source, &mut host, "the hours asked are written")?;
                 if std::mem::take(&mut host.committed) {
                     encode_report::stopped_after(stop_after, host.blocks, host.hours + first_hours);
                 }
@@ -146,7 +156,6 @@ fn main() -> io::Result<()> {
     }
     eprintln!("{}", encode_report::unwritten_line(&writer));
     let mut line = encode_report::written(&writer, out, host.revisions, host.hours, started, timed)?;
-    line.insert("multiplier_s".into(), json!(source.spent.as_secs_f64()));
     line.insert("build".into(), json!({ "memory_labels": engine_allocation::labels::ENABLED, "multiplied": multiplication_enabled }));
     println!("{}", serde_json::Value::Object(line));
     Ok(())

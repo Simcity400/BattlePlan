@@ -42,12 +42,15 @@ pub(crate) struct Hover<T> {
     reads: Option<Reads<Hovered, T>>,
     loading: Loading,
     asked: bool,
-    times: Option<Vec<u64>>,
 }
 
 impl<T: Clone + Send + 'static> Hover<T> {
     fn new(name: &'static str) -> Self {
-        Self { name, at: AtHead::learning(name), reads: None, loading: Loading::default(), asked: false, times: None }
+        Self { name, at: AtHead::learning(name), reads: None, loading: Loading::default(), asked: false }
+    }
+
+    fn with_tables(name: &'static str, tables: &[TableId]) -> Self {
+        Self { name, at: AtHead::new(name, tables, crate::playhead_host::views::Pace::Step).keeps_its_answer(), reads: None, loading: Loading::default(), asked: false }
     }
 
     fn ask(&mut self, views: Head<'_>, (target, exact): ([u64; 3], impl FnOnce(&DecodedFrame) -> u64), build: impl FnOnce(&DecodedFrame) -> T + Send + 'static, wake: impl Fn() + Send + 'static) -> Option<T> {
@@ -66,14 +69,7 @@ impl<T: Clone + Send + 'static> Hover<T> {
             rows
         };
         let key = Hovered { target, exact: exact(&frame), frame: Arc::downgrade(&frame) };
-        let (name, timing) = (self.name, self.times.is_some());
-        let reads = self.reads.get_or_insert_with(|| {
-            let reads = Reads::new(name);
-            if timing {
-                reads.time();
-            }
-            reads
-        });
+        let reads = self.reads.get_or_insert_with(|| Reads::new(self.name));
         reads.ask(key, move || build(&frame), wake);
         self.latest(target)
     }
@@ -85,27 +81,11 @@ impl<T: Clone + Send + 'static> Hover<T> {
     fn end_frame(&mut self) {
         if !std::mem::take(&mut self.asked) {
             self.loading = Loading::default();
-            if let Some(reads) = self.reads.take()
-                && let Some(times) = &mut self.times
-            {
-                times.extend(reads.times());
-            }
+            self.reads = None;
         }
         self.at.end_frame();
     }
 
-    fn time(&mut self) {
-        self.times.get_or_insert_with(Vec::new);
-        if let Some(reads) = &self.reads {
-            reads.time();
-        }
-    }
-
-    fn times(&self) -> Vec<u64> {
-        let mut times = self.times.clone().unwrap_or_default();
-        times.extend(self.reads.as_ref().map(Reads::times).unwrap_or_default());
-        times
-    }
 }
 
 pub(crate) struct CombatRows {
@@ -142,8 +122,8 @@ impl Default for CombatRows {
             naval_marker: Hover::new("naval marker hover"),
             division_panel: Hover::new("division panel"),
             extended: None,
-            terrain: Hover::new("terrain hover"),
-            infrastructure: Hover::new("infrastructure hover"),
+            terrain: Hover::with_tables("terrain hover", terrain_mode::TABLES),
+            infrastructure: Hover::with_tables("infrastructure hover", viewer_map_modes::map_mode::infrastructure::TABLES),
             raid: AtHead::learning("raid tooltip"),
             raid_lane: Lane::default(),
             raid_asked: false,
@@ -155,6 +135,15 @@ impl Default for CombatRows {
 }
 
 impl CombatRows {
+    pub(crate) fn prepare(&mut self, head: Head<'_>, mode: &viewer_map_modes::map_mode::MapMode) {
+        use viewer_map_modes::map_mode::{MapMode, Stock};
+        match mode {
+            MapMode::Stock(Stock::Terrain) => self.terrain.at.keep(head),
+            MapMode::Stock(Stock::Infrastructure) => self.infrastructure.at.keep(head),
+            _ => {}
+        }
+    }
+
     pub(crate) fn end_frame(&mut self) {
         for at in [&mut self.selector, &mut self.raid] {
             at.end_frame();
@@ -180,35 +169,6 @@ impl CombatRows {
         let hovers = [&self.land_marker, &self.naval_marker, &self.division_panel, &self.terrain].into_iter().filter_map(|hover| hover.loading.reason(&format!("the {}", hover.name)));
         let more = [self.window_loading.as_ref().map(|state| format!("the combat window: loading: {state}")), self.infrastructure.loading.reason("the infrastructure hover"), self.raid_loading.reason("the raid tooltip")];
         hovers.chain(more.into_iter().flatten()).map(|reason| (reason, 1)).collect()
-    }
-
-    pub(crate) fn learned(&mut self, name: &str, tables: &[TableId]) {
-        let at = match name {
-            "land_marker" => &mut self.land_marker.at,
-            "naval_marker" => &mut self.naval_marker.at,
-            "division_panel" => &mut self.division_panel.at,
-            "terrain" => &mut self.terrain.at,
-            "infrastructure" => &mut self.infrastructure.at,
-            _ => return,
-        };
-        at.learn(tables);
-    }
-
-    pub(crate) fn time(&mut self) {
-        for hover in [&mut self.land_marker, &mut self.naval_marker, &mut self.division_panel, &mut self.terrain] {
-            hover.time();
-        }
-        self.infrastructure.time();
-    }
-
-    pub(crate) fn times(&self) -> [(&'static str, Vec<u64>); 5] {
-        [
-            ("land_marker", self.land_marker.times()),
-            ("naval_marker", self.naval_marker.times()),
-            ("division_panel", self.division_panel.times()),
-            ("terrain", self.terrain.times()),
-            ("infrastructure", self.infrastructure.times()),
-        ]
     }
 
     #[expect(clippy::too_many_arguments, reason = "the tooltip's inputs, each from another owner")]
@@ -257,7 +217,12 @@ impl CombatRows {
 
     fn terrain_from(&mut self, from: Head<'_>, document: &Document, province: u32, vision: &Arc<Vision>, wake: impl Fn() + Send + 'static) -> Option<Arc<Tooltip>> {
         let (content, vision) = (Arc::clone(&document.combat), Arc::clone(vision));
-        self.terrain.ask(from, ([u64::from(province), u64::from(vision.ours()), 0], |_| 0), move |frame| Arc::new(terrain_mode::hover(&content, frame, province, &vision)), wake)
+        self.terrain
+            .ask(from, ([u64::from(province), u64::from(vision.ours()), 0], |_| 0), move |frame| Arc::new(terrain_mode::hover(&content, frame, province, &vision)), wake)
+            .or_else(|| {
+                (self.terrain.loading.state().is_some() || self.terrain.reads.as_ref().is_some_and(Reads::busy))
+                    .then(|| Arc::new(Tooltip { title: viewer_counter_products::map::province_tooltips::READING.to_owned(), ..Tooltip::default() }))
+            })
     }
 
     pub(crate) fn infrastructure(&mut self, head: Head<'_>, document: &Document, province: u32, wake: impl Fn() + Send + 'static) -> Result<i32, String> {
@@ -267,12 +232,7 @@ impl CombatRows {
     fn infrastructure_from(&mut self, from: Head<'_>, document: &Document, province: u32, wake: impl Fn() + Send + 'static) -> Result<i32, String> {
         let modes = Arc::clone(&document.map_modes);
         let level = self.infrastructure.ask(from, ([u64::from(province), 0, 0], |_| 0), move |frame| modes.infrastructure.hover_level(frame, province), wake);
-        level.unwrap_or_else(|| {
-            Err(match self.infrastructure.loading.state() {
-                Some(loading) => format!("the infrastructure level of province {province} is loading: {loading}"),
-                None => format!("the infrastructure level of province {province} is being read"),
-            })
-        })
+        level.unwrap_or_else(|| Err(format!("the infrastructure level of province {province}: {}", replay_frame::frame::NOT_DECLARED)))
     }
 
     pub(crate) fn raid(&mut self, views: Head<'_>, document: &Document, ours: u32, nato: bool, key: Key, ctx: &egui::Context) -> Option<Arc<Tooltip>> {

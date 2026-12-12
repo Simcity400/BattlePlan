@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 162928f97b48e3a45c17a41edecce753a415c8fd050b91183092129aecd526dd # shrinks to a = [("a", Empty)], b = [("b", Empty), ("a", Empty)]

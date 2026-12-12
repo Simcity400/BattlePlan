@@ -48,7 +48,7 @@ impl ProductionLineRow {
         let sum = values
             .iter()
             .fold(0_u64, |sum, &value| sum.wrapping_add(value as u64));
-        Some(game_model::production::efficiency_average(sum, count))
+        Some(game_base::production::efficiency_average(sum, count))
     }
 }
 typed_codec!(ProductionLineRow, 64, |row| row.handle as u128, |key| Self { handle: key as u64, ..Default::default() },
@@ -103,6 +103,35 @@ typed_codec!(ProductionLineOutputRow, 96, |row| (row.line as u128) << 32 | row.o
     Recorded::Value(raw) if OutputPurpose::from_raw(raw).is_none() => Err(invalid("production output purpose invalid")),
     _ => Ok(()),
 });
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct ProductionLineConversionRow {
+    pub line: u64,
+    pub ordinal: u32,
+    pub source: u64,
+    pub state: u8,
+    pub latest_hour: i32,
+}
+typed_codec!(ProductionLineConversionRow, 96, |row| (row.line as u128) << 32 | row.ordinal as u128, |key| Self { line: (key >> 32) as u64, ordinal: key as u32, ..Default::default() },
+{ 0 => (source): U64, 1 => (state): U8, 2 => (latest_hour): I32 },
+|row| match ConversionSource::from_raw(row.state) {
+    None => Err(invalid("production conversion source state invalid")),
+    Some(ConversionSource::Design) if row.source == 0 => Err(invalid("production conversion source design missing")),
+    Some(ConversionSource::Design) => Ok(()),
+    Some(_) if row.source != 0 => Err(invalid("production conversion source design without a design state")),
+    Some(_) => Ok(()),
+});
+
+impl ProductionLineConversionRow {
+    pub fn source(&self) -> Result<Option<u64>, &'static str> {
+        match ConversionSource::from_raw(self.state).unwrap_or(ConversionSource::Unreadable) {
+            ConversionSource::Design => Ok(Some(self.source)),
+            ConversionSource::NoStock => Ok(None),
+            state => Err(state.refusal().unwrap_or(ConversionSource::UNREADABLE)),
+        }
+    }
+}
 
 impl ProductionLineOutputRow {
     pub fn purpose(&self) -> OutputPurpose {
@@ -186,6 +215,78 @@ typed_codec!(CountryLocalSubunitRow, 64, |row| (row.country as u128) << 32 | row
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct SubunitDesignRow {
+    pub scope: u32,
+    pub token: u32,
+    pub design: SubunitDesign,
+}
+impl SubunitDesignRow {
+    pub const GLOBAL: u32 = 0;
+}
+typed_codec!(SubunitDesignRow, 64, |row| (row.scope as u128) << 32 | row.token as u128,
+ |key| Self { scope: (key >> 32) as u32, token: key as u32, ..Default::default() },
+ { 0 => (design): Opaque }, |row| {
+    row.design.check_stats()
+ });
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct SubunitDesign {
+    pub stats: Vec<i64>,
+    pub transport: u32,
+    pub fuel_factor: i64,
+    pub combat_width: i64,
+    pub group: u32,
+    pub types: u64,
+    pub affects_speed: u8,
+    pub requirements: Vec<LocalSubunitRequirement>,
+    pub essentials: Vec<u32>,
+    pub categories: Vec<u32>,
+    pub battalion_mults: Vec<UnitBonusGrant>,
+    pub fill_weights: Vec<ArchetypeWeight>,
+}
+
+impl SubunitDesign {
+    pub fn check_stats(&self) -> io::Result<()> {
+        if !(VariantStatsRow::BASE_STAT_COUNT..=VariantStatsRow::MAX_STAT_COUNT).contains(&self.stats.len()) {
+            return Err(invalid("a sub-unit design holds the whole stat block"));
+        }
+        if self.battalion_mults.iter().flat_map(|grant| &grant.stats).any(|stat| stat.selector as usize >= self.stats.len()) {
+            return Err(invalid("sub-unit battalion multiplier outside the stat block"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct ArchetypeWeight {
+    pub archetype_token: u32,
+    pub weight_raw: i64,
+}
+value_struct!(ArchetypeWeight {
+    archetype_token: u32,
+    weight_raw: i64
+});
+
+value_struct!(SubunitDesign {
+    stats: Vec<i64>,
+    transport: u32,
+    fuel_factor: i64,
+    combat_width: i64,
+    group: u32,
+    types: u64,
+    affects_speed: u8,
+    requirements: Vec<LocalSubunitRequirement>,
+    essentials: Vec<u32>,
+    categories: Vec<u32>,
+    battalion_mults: Vec<UnitBonusGrant>,
+    fill_weights: Vec<ArchetypeWeight>
+});
+opaque_value!(SubunitDesign);
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct AvailableEquipmentVariantRow {
     pub country: u32,
     pub roster_kind: u8,
@@ -255,6 +356,19 @@ impl VariantStatsRow {
         "fuel_consumption",
         "build_cost_ic",
     ];
+    pub const LANE_STATS: [u32; 10] = [0x2e, 0x2f, 0x30, 0x31, 0x3e, 0x41, 0x43, 0x44, 0x45, 0x4d];
+
+    pub const BASE_STAT_COUNT: usize = engine_reference_values::native_values::equipment_variant::STAT_COUNT;
+    pub const MAX_STAT_COUNT: usize = engine_reference_values::native_values::equipment_variant::MAX_STAT_COUNT;
+    pub const CACHE_STAT_COUNT: usize = Self::BASE_STAT_COUNT - Self::LANE_STATS.len();
+
+    pub fn cache_stats() -> impl Iterator<Item = u32> {
+        Self::cache_stats_for(Self::BASE_STAT_COUNT)
+    }
+
+    pub fn cache_stats_for(stat_count: usize) -> impl Iterator<Item = u32> {
+        (0..stat_count as u32).filter(|index| !Self::LANE_STATS.contains(index))
+    }
 
     pub fn stat(&self, lane: usize) -> Result<i64, String> {
         let name = Self::LANE_NAMES.get(lane).copied().unwrap_or("unknown");
@@ -385,12 +499,14 @@ pub struct CountryFactoriesRow {
     pub license_imports: i32,
     pub trade_imports: i32,
     pub contract_payments: i32,
+    pub sinks: CivilianFactorySinks,
 }
 typed_codec!(CountryFactoriesRow, 32, |row| row.country as u128, |key| Self { country: key as u32, ..Default::default() },
  { 0 => (military_levels): I32, 1 => (military_total_raw): I64, 2 => (military_controlled_raw): I64, 3 => (military_owned_raw): I64, 4 => (military_damaged_raw): I64, 5 => (military_used): I32, 6 => (military_unavailable): I32, 7 => (military_from_subjects): I32, 8 => (military_to_overlord): I32, 9 => (military_from_others): I32, 10 => (military_to_others): I32,
    11 => (naval_levels): I32, 12 => (naval_total_raw): I64, 13 => (naval_controlled_raw): I64, 14 => (naval_owned_raw): I64, 15 => (naval_damaged_raw): I64, 16 => (naval_used): I32, 17 => (naval_unavailable): I32, 18 => (naval_from_subjects): I32, 19 => (naval_to_overlord): I32, 20 => (naval_from_others): I32, 21 => (naval_to_others): I32,
    22 => (civilian_levels): I32, 23 => (civilian_total_raw): I64, 24 => (civilian_controlled_raw): I64, 25 => (civilian_owned_raw): I64, 26 => (civilian_damaged_raw): I64, 27 => (civilian_used): I32, 28 => (civilian_unavailable): I32, 29 => (civilian_from_subjects): I32, 30 => (civilian_to_overlord): I32, 31 => (civilian_from_others): I32, 32 => (civilian_to_others): I32,
-   33 => (civilian_license_exports): I32, 34 => (civilian_trade_exports): I32, 35 => (consumer_goods): I32, 36 => (special_projects): I32, 37 => (license_imports): I32, 38 => (trade_imports): I32, 39 => (contract_payments): I32 }, |_row| Ok(()));
+   33 => (civilian_license_exports): I32, 34 => (civilian_trade_exports): I32, 35 => (consumer_goods): I32, 36 => (special_projects): I32, 37 => (license_imports): I32, 38 => (trade_imports): I32, 39 => (contract_payments): I32,
+   40 => (sinks): Opaque }, |row| row.sinks.check());
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -843,7 +959,7 @@ pub struct VariantBonusSnapshotRow {
 typed_codec!(VariantBonusSnapshotRow, 64, |row| row.id as u128,
 |key| Self { id: key as u64, ..Default::default() }, { 0 => (source): Opaque }, |row| {
     if row.id == 0
-        || row.source.stats.iter().any(|entry| entry.index >= engine_reference_values::native_values::equipment_variant::STAT_COUNT as u32) {
+        || row.source.stats.iter().any(|entry| entry.index as usize >= VariantStatsRow::MAX_STAT_COUNT) {
         return Err(invalid("invalid applied equipment bonus snapshot"));
     }
     Ok(())
@@ -868,7 +984,7 @@ pub struct IndustrialOrganisationDetailsRow {
     pub allowed_policies: Vec<u32>,
     pub tasks: Vec<IndustrialOrganisationTask>,
     pub variables: IndustrialOrganisationVariables,
-    pub flags: Vec<game_model::script_flag::Row>,
+    pub flags: Vec<game_base::script_flag::Row>,
 }
 typed_codec!(IndustrialOrganisationDetailsRow, 64, |row| row.organisation as u128,
     |key| Self { organisation: key as u64, ..Default::default() }, {

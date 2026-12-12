@@ -661,7 +661,7 @@ fn construction_rest_first_decode_grows_settings_and_shared_law_bytes() {
 
 const GARRISON_OPERANDS: usize = 5;
 
-fn garrison_equipment_fixture() -> Vec<u8> {
+fn garrison_equipment_fixture(extra: usize) -> Vec<u8> {
     use super::construction_rest_test_kit as kit;
     use engine_native_parts::cequipment_type as ty;
     use engine_native::cequipment_variant::pool as pool;
@@ -696,9 +696,9 @@ fn garrison_equipment_fixture() -> Vec<u8> {
     put(EQUIPMENT, &(ty::VTABLE_RVA.0 as u64).to_le_bytes());
     put(EQUIPMENT + ty::TOKEN, &700_u32.to_le_bytes());
     put(EQUIPMENT + ty::ACTIVE, &[1]);
-    put(EQUIPMENT + ty::ARCHETYPE, &(EQUIPMENT as u64).to_le_bytes());
-    put(EQUIPMENT + ty::ARCHETYPE_ID, &1_i32.to_le_bytes());
-    put(EQUIPMENT + ty::BUILD_COST_IC, &200_003_i64.to_le_bytes());
+    put(EQUIPMENT + ty::ARCHETYPE + extra, &(EQUIPMENT as u64).to_le_bytes());
+    put(EQUIPMENT + ty::ARCHETYPE_ID + extra, &1_i32.to_le_bytes());
+    put(EQUIPMENT + ty::BUILD_COST_IC + extra, &200_003_i64.to_le_bytes());
     put(ALLOCATED, &(EQUIPMENT as u64).to_le_bytes());
     put(ALLOCATED + 16, &50_000_i64.to_le_bytes());
     for index in 0..GARRISON_OPERANDS {
@@ -713,8 +713,13 @@ fn garrison_equipment_fixture() -> Vec<u8> {
 
 #[test]
 fn garrison_equipment_first_acquisition_grows_operands_and_matches_owned_read_witness() {
+    check_garrison_equipment(0);
+    engine_sites::with_postern_1_20_2(|| check_garrison_equipment(8));
+}
+
+fn check_garrison_equipment(extra: usize) {
     use super::construction_rest_test_kit as kit;
-    let bytes = garrison_equipment_fixture();
+    let bytes = garrison_equipment_fixture(extra);
     let memory = engine_native_memory::memory::SliceMemory {
         base: kit::BASE,
         bytes: &bytes,
@@ -765,7 +770,7 @@ fn failed_garrison_equipment_read_keeps_scalar_siblings_and_names_the_local_refu
             .copy(address, output)
         }
     }
-    let bytes = garrison_equipment_fixture();
+    let bytes = garrison_equipment_fixture(0);
     let memory = MissingWeight { bytes: &bytes };
     let (split, _, job) = kit::split(&memory, &kit::capacities());
     let mut capacity = kit::capacities();

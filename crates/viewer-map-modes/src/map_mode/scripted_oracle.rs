@@ -108,5 +108,6 @@ pub(super) fn fill(name: &str, inputs: &Inputs) -> io::Result<ModeFill> {
                 layers: kept,
             })
         }),
+        quiet: None,
     })
 }

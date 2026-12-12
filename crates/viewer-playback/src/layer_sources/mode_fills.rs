@@ -16,6 +16,7 @@ impl Paint for crate::document::Content {
         viewer_foundation::perspective::VISION_TABLES.iter().copied()
             .chain([TableId::Campaign, TableId::NavalSupremacy, TableId::RelationTuples])
             .chain(mode.tables().iter().copied())
+            .chain(matches!(mode, Stock::Resistance | Stock::Compliance | Stock::Operatives).then_some(content_reader_country_names::country_names::TABLES).into_iter().flatten())
             .collect()
     }
 
@@ -24,6 +25,15 @@ impl Paint for crate::document::Content {
         let regions = product.layers.regions;
         let classes = ClassPlan::new(&self.border_meshes, &regions, &product.zone);
         let highlighted = ZonePlan::new(&self.border_meshes, &regions, &product.zone);
-        Ok(Fill { mode: mode.clone(), regions, zone: product.zone, classes, highlighted })
+        let quiet = match &*product.projection {
+            map_display_data::landscape::ModeProjection::Stock { fill } => fill.quiet,
+            map_display_data::landscape::ModeProjection::Scripted { .. } => None,
+        };
+        let quiet = quiet.and_then(|quiet| {
+            let (map_display_data::landscape::Quiet::Occupies { country } | map_display_data::landscape::Quiet::Networks { country }) = quiet;
+            let names = content_reader_country_names::country_names::CountryNames::read_selected(frame, &self.combat.localisation, [country]);
+            names.name(country).ok().map(|name| (quiet, name))
+        });
+        Ok(Fill { mode: mode.clone(), regions, zone: product.zone, classes, highlighted, quiet })
     }
 }

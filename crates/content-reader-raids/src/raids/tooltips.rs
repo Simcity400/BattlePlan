@@ -1,7 +1,7 @@
 
 use crate::{fields, parser::Item};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Definition {
     pub days_to_prepare: i32,
     pub target_loc_key: String,
@@ -32,13 +32,13 @@ pub(super) fn standard(folded: &[u8]) -> Option<&'static str> {
     STANDARD.into_iter().find(|name| name.as_bytes() == folded)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Formula {
     pub base: i64,
     pub modifiers: Vec<Modifier>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Modifier {
     pub name: String,
     pub weight: i64,

@@ -8,6 +8,133 @@ pub(super) use crate::test_support::{Record, zip_records};
 use crate::test_support::{file_timestamps, set_file_timestamps};
 
 #[test]
+fn a_windows_mod_path_resolves_only_to_the_same_mod_installed_here() {
+    let root = std::env::temp_dir().join(format!("windows-mod-path-{}", std::process::id()));
+    let user = root.join("user");
+    let workshop = root.join("steamapps/workshop/content/1234");
+    fs::create_dir_all(user.join("mod/local mod")).unwrap();
+    fs::create_dir_all(workshop.join("99")).unwrap();
+    fs::write(workshop.join("99/pack.zip"), b"synthetic").unwrap();
+    let here = |value: &str| same_mod_here(value, &user, Some(&workshop), None, Location::Folder);
+    assert!(windows_absolute("C:/Program Files (x86)/Steam/steamapps/workshop/content/1234/99"));
+    assert!(windows_absolute(r"D:\mods") && windows_absolute(r"\\server\share") && !windows_absolute("mod/a"));
+    assert_eq!(
+        here(r"C:\Steam\steamapps\workshop\content\1234\99").unwrap(),
+        fs::canonicalize(workshop.join("99")).unwrap()
+    );
+    assert_eq!(
+        same_mod_here("C:/Steam/steamapps/workshop/content/1234/99/pack.zip", &user, Some(&workshop), None, Location::Archive).unwrap(),
+        fs::canonicalize(workshop.join("99/pack.zip")).unwrap()
+    );
+    assert_eq!(
+        here("D:/Profiles/player/Paradox Interactive/Game/mod/local mod").unwrap(),
+        fs::canonicalize(user.join("mod/local mod")).unwrap()
+    );
+    for refused in [
+        "C:/Steam/steamapps/workshop/content/1234/100",
+        "C:/Steam/steamapps/workshop/content/4321/99",
+        "D:/Profiles/player/Paradox Interactive/Game/mod/missing",
+        "D:/Profiles/player/mod/local mod/../../user",
+        "D:/Profiles/player/mod/..",
+        "C:/Steam/steamapps/workshop/content/1234/../1234/99",
+        "C:/Games/elsewhere",
+    ] {
+        let error = here(refused).unwrap_err().to_string();
+        assert!(error.contains("names the Windows path") && error.contains(refused), "{refused}: {error}");
+    }
+    assert!(same_mod_here("C:/Steam/steamapps/workshop/content/1234/99", &user, None, None, Location::Folder).is_err());
+    let named = |value: &str, remote: &str| same_mod_here(value, &user, Some(&workshop), Some(remote), Location::Folder);
+    assert_eq!(named("C:/Steam/steamapps/workshop/content/1234/99", "0099").unwrap(), fs::canonicalize(workshop.join("99")).unwrap());
+    let error = named("C:/Steam/steamapps/workshop/content/1234/98/mod/local mod", "99").unwrap_err().to_string();
+    assert!(error.contains("Workshop item 98") && error.contains("99"), "{error}");
+    fs::create_dir_all(user.join("mod/numbered")).unwrap();
+    fs::write(user.join("mod/numbered/descriptor.mod"), "name=\"N\"\nremote_file_id=\"0055\"\n").unwrap();
+    assert_eq!(named("D:/Profiles/player/mod/numbered", "55").unwrap(), fs::canonicalize(user.join("mod/numbered")).unwrap());
+    fs::create_dir_all(user.join("mod/unparsed")).unwrap();
+    fs::write(user.join("mod/unparsed/descriptor.mod"), "name = {").unwrap();
+    #[cfg(unix)]
+    {
+        fs::create_dir_all(user.join("mod/unreadable")).unwrap();
+        std::os::unix::fs::symlink(user.join("nowhere"), user.join("mod/unreadable/descriptor.mod")).unwrap();
+    }
+    for folder in ["unparsed"].into_iter().chain(cfg!(unix).then_some("unreadable")) {
+        let error = named(&format!("D:/Profiles/player/mod/{folder}"), "55").unwrap_err().to_string();
+        assert!(error.contains(&fs::canonicalize(user.join("mod").join(folder)).unwrap().join("descriptor.mod").display().to_string()), "{folder}: {error}");
+    }
+    fs::create_dir_all(workshop.join("97")).unwrap();
+    fs::write(workshop.join("97/descriptor.mod"), "name=\"W\"\nremote_file_id=\"96\"\n").unwrap();
+    for (value, root_here, names) in [
+        ("C:/Steam/steamapps/workshop/content/4321/98/mod/local mod", Some(workshop.as_path()), ["4321", "1234"]),
+        ("C:/Steam/steamapps/workshop/content/1234/99/mod/local mod", None, ["Workshop", "1234"]),
+        ("C:/Steam/steamapps/workshop/content/1234/97", Some(workshop.as_path()), ["97", "96"]),
+        ("D:/Profiles/player/mod/A/mod/local mod", Some(workshop.as_path()), ["mod/A/mod", "ambiguous"]),
+    ] {
+        let error = same_mod_here(value, &user, root_here, None, Location::Folder).expect_err(value).to_string();
+        assert!(error.contains(value) && names.iter().all(|name| error.contains(name)), "{value}: {error}");
+    }
+    fs::create_dir_all(user.join("mod/Group/Actual")).unwrap();
+    fs::write(user.join("mod/Group/Actual/descriptor.mod"), "name=\"A\"\nremote_file_id=\"61\"\n").unwrap();
+    let error = named("D:/Profiles/player/mod/Group/Actual", "62").expect_err("the resolved folder's own descriptor is checked").to_string();
+    assert!(error.contains("61") && error.contains("62"), "{error}");
+    assert_eq!(
+        here("D:/Profiles/player/mod/LOCAL MOD").unwrap(),
+        fs::canonicalize(user.join("mod/local mod")).unwrap(),
+        "a relocated path's case is folded like any descriptor path"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[cfg(not(windows))]
+fn a_relocated_mod_is_the_installation_its_descriptor_names() {
+    let root = std::env::temp_dir().join(format!("windows-mod-identity-{}", std::process::id()));
+    let user = root.join("user");
+    let workshop = root.join("steamapps/workshop/content/1234");
+    fs::create_dir_all(workshop.join("99")).unwrap();
+    fs::create_dir_all(user.join("mod/local mod")).unwrap();
+    fs::write(user.join("mod/local mod/descriptor.mod"), "name=\"Local\"\nremote_file_id=\"55\"\n").unwrap();
+    let layer = |name: &str, text: &str| {
+        let descriptor = user.join("mod").join(name);
+        fs::write(&descriptor, text).unwrap();
+        descriptor_layer(name.into(), descriptor, &user, true, Some(&workshop), CoveragePolicy::default())
+    };
+    assert!(layer("same.mod", "name=\"W\"\nremote_file_id=\"99\"\npath=\"C:/Steam/steamapps/workshop/content/1234/99\"\n").is_ok());
+    for (name, text) in [
+        ("other.mod", "name=\"W\"\nremote_file_id=\"98\"\npath=\"C:/Steam/steamapps/workshop/content/1234/99\"\n"),
+        ("local.mod", "name=\"L\"\nremote_file_id=\"56\"\npath=\"D:/Profiles/player/mod/local mod\"\n"),
+    ] {
+        let error = layer(name, text).err().expect("a folder holding another mod is refused").to_string();
+        assert!(error.contains("names the Windows path"), "{name}: {error}");
+    }
+    assert!(layer("local-same.mod", "name=\"L\"\nremote_file_id=\"55\"\npath=\"D:/Profiles/player/mod/local mod\"\n").is_ok());
+    fs::write(user.join("mod/pack.zip"), b"synthetic").unwrap();
+    let packed = layer("packed.mod", "name=\"P\"\nremote_file_id=\"57\"\narchive=\"D:/Profiles/player/mod/pack.zip\"\n").map(|(layer, _)| layer.source);
+    assert!(matches!(&packed, Ok(LayerSource::Archive(path)) if path.ends_with("pack.zip")), "an archive is not probed as a folder: {packed:?}");
+    fs::create_dir_all(user.join("mod/capital")).unwrap();
+    fs::write(user.join("mod/capital/Descriptor.mod"), "name=\"C\"\nremote_file_id=\"58\"\n").unwrap();
+    let error = layer("capital.mod", "name=\"C\"\nremote_file_id=\"59\"\npath=\"D:/Profiles/player/mod/capital\"\n").err().expect("a descriptor in another case still names its mod").to_string();
+    assert!(error.contains("58") && error.contains("59"), "{error}");
+    fs::create_dir_all(user.join("layers/upper")).unwrap();
+    let relative = layer("relative.mod", "name=\"R\"\npath=\"layers/Upper\"\n").map(|(layer, _)| layer.source);
+    assert!(matches!(&relative, Ok(LayerSource::Folder(path)) if path.ends_with("layers/upper")), "a relative path's case is folded: {relative:?}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[cfg(windows)]
+fn a_mod_folder_on_a_drive_that_is_not_there_is_refused_by_its_path() {
+    let root = std::env::temp_dir().join(format!("windows-mod-gone-{}", std::process::id()));
+    let user = root.join("user");
+    fs::create_dir_all(user.join("mod")).unwrap();
+    let gone = root.join("unmounted/steamapps/workshop/content/394360/77").display().to_string().replace('\\', "/");
+    let descriptor = user.join("mod/gone.mod");
+    fs::write(&descriptor, format!("name=\"Gone\"\nremote_file_id=\"77\"\npath=\"{gone}\"\n")).unwrap();
+    let error = descriptor_layer("gone.mod".into(), descriptor, &user, true, None, CoveragePolicy::default()).err().expect("a missing mod folder is refused").to_string();
+    assert!(error.contains(&gone) && error.contains("not on this system"), "{error}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn prepared_metadata_inputs_keep_mount_order_and_archive_files_as_single_inputs() {
     let root = std::env::temp_dir().join(format!("prepared-inputs-{}", std::process::id()));
     let base = root.join("base");
@@ -449,7 +576,7 @@ fn coverage_policy_four_hashes_and_verifies_event_tooltip_font_effect_and_volume
             [0; 32],
         )
         .unwrap();
-    assert_eq!(identity.coverage_policy, 5);
+    assert_eq!(identity.coverage_policy, COVERAGE_POLICY_VERSION);
     let options = ResolveOptions {
         game_dir: game.clone(),
         user_dir: user,
@@ -487,198 +614,15 @@ fn coverage_policy_four_hashes_and_verifies_event_tooltip_font_effect_and_volume
         );
         fs::write(game.join(path), b"original").unwrap();
     }
-    for policy in [1, COVERAGE_POLICY_VERSION + 1] {
+    for policy in [0, COVERAGE_POLICY_VERSION + 1] {
         let mut old = identity.clone();
         old.coverage_policy = policy;
         assert_eq!(
             resolve(&old, &options).unwrap_err().to_string(),
             format!(
-                "unsupported recorded content coverage policy {policy} (supported 2 through {COVERAGE_POLICY_VERSION})"
+                "unsupported recorded content coverage policy {policy} (supported {COVERAGE_POLICY_VERSION})"
             )
         );
-    }
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn older_coverage_policies_verify_their_own_roots_and_leave_newer_roots_uncovered() {
-    let root = std::env::temp_dir().join(format!(
-        "hoi4_older_coverage_{}_{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let (game, user, cache) = (root.join("game"), root.join("user"), root.join("cache"));
-    fs::create_dir_all(&user).unwrap();
-    fs::create_dir_all(&game).unwrap();
-    fs::write(game.join("hoi4.exe"), b"synthetic executable").unwrap();
-    let policy_two = ["map/root.txt", "gfx/entities/root.asset"];
-    let policy_three = [
-        "events/nested/outcomes.txt",
-        "gfx/texticons/nested/icon.dds",
-        "gfx/leaders/nested/portrait.tga",
-    ];
-    let policy_four = [
-        "gfx/fonts/nested/font.fnt",
-        "gfx/FX/nested/effect.shader",
-        "gfx/posteffect_volumes.txt",
-    ];
-    for path in policy_two
-        .into_iter()
-        .chain(policy_three)
-        .chain(policy_four)
-    {
-        let file = game.join(path);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, b"original").unwrap();
-    }
-    let options = ResolveOptions {
-        game_dir: game.clone(),
-        user_dir: user,
-        cache_dir: cache,
-    };
-    for policy in [2, 3] {
-        let kept: Vec<_> = policy_two
-            .into_iter()
-            .chain(policy_three.into_iter().filter(|_| policy == 3))
-            .collect();
-        let hashes = kept
-            .iter()
-            .map(|path| {
-                (
-                    path.as_bytes().to_vec(),
-                    <[u8; 32]>::from(Sha256::digest(b"original")),
-                )
-            })
-            .collect();
-        let identity = Identity {
-            game_version: "synthetic build".into(),
-            exe_hash: Sha256::digest(b"synthetic executable").into(),
-            exe_size: 20,
-            vanilla_hash: layer_hash(&hashes).unwrap(),
-            dlc: Vec::new(),
-            mods: Vec::new(),
-            coverage_policy: policy,
-            language: "l_english".into(),
-            recorder_version: "test".into(),
-            collector_hash: [0; 32],
-            verification: Verification::Unchecked,
-        };
-        let resolved = resolve(&identity, &options).unwrap();
-        assert_eq!(resolved.layers.paths().unwrap().count(), kept.len());
-        for path in &kept {
-            assert!(resolved.layers.covered(path), "policy {policy}: {path}");
-            assert_eq!(resolved.layers.read(path).unwrap(), b"original");
-            fs::write(game.join(path), b"changed covered bytes").unwrap();
-            assert_eq!(
-                resolved.layers.read_uncovered(path).unwrap_err().kind(),
-                io::ErrorKind::InvalidData
-            );
-            let changed = resolve(&identity, &options).unwrap();
-            assert_eq!(changed.layers.read(path).unwrap(), b"changed covered bytes");
-            let error = changed.exact().unwrap_err().to_string();
-            assert!(
-                error.contains("Game vanilla: content hash mismatch"),
-                "{error}"
-            );
-            fs::write(game.join(path), b"original").unwrap();
-        }
-        let uncovered = policy_three
-            .into_iter()
-            .filter(|_| policy == 2)
-            .chain(policy_four);
-        for path in uncovered {
-            assert!(!resolved.layers.covered(path), "policy {policy}: {path}");
-            assert!(covered(path), "current policy: {path}");
-            assert_eq!(resolved.layers.read_uncovered(path).unwrap(), b"original");
-            fs::write(game.join(path), b"changed uncovered bytes").unwrap();
-            assert_eq!(
-                resolved.layers.read_uncovered(path).unwrap(),
-                b"changed uncovered bytes"
-            );
-            let fresh = resolve(&identity, &options).unwrap();
-            assert!(!fresh.layers.covered(path));
-            assert_eq!(
-                fresh.layers.read_uncovered(path).unwrap(),
-                b"changed uncovered bytes"
-            );
-            fs::write(game.join(path), b"original").unwrap();
-        }
-    }
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn historical_coverage_reads_newer_folder_and_archive_files_with_counted_notes() {
-    let root = std::env::temp_dir().join(format!(
-        "hoi4_coverage_reads_{}_{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let folder = root.join("folder");
-    let archive = root.join("content.zip");
-    let files: [(&str, &[u8]); 8] = [
-        ("common/check.txt", b"covered"),
-        ("gfx/models/check.txt", b"model"),
-        ("events/check.txt", b"event"),
-        ("gfx/leaders/check.tga", b"portrait"),
-        ("gfx/texticons/check.dds", b"icon"),
-        ("gfx/fonts/check.fnt", b"font"),
-        ("gfx/FX/check.shader", b"effect"),
-        ("gfx/posteffect_volumes.txt", b"posteffect_volumes = {}"),
-    ];
-    for (path, bytes) in files {
-        let path = folder.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
-    }
-    let members: Vec<_> = files
-        .iter()
-        .map(|(path, bytes)| (path.as_bytes(), 0, *bytes))
-        .collect();
-    fs::write(&archive, raw_zip(&members)).unwrap();
-    for source in [&folder, &archive] {
-        for policy in [2, 3, COVERAGE_POLICY_VERSION] {
-            let layers =
-                ResolvedLayers::from_folders_with_coverage_policy(&[(source, &[])], policy)
-                    .unwrap();
-            let error = layers.read("gfx/models/check.txt").unwrap_err();
-            assert!(
-                error
-                    .to_string()
-                    .contains("this reader does not report uncovered reads")
-            );
-            let reads = layers.report_uncovered_reads();
-            assert!(layers.has_file("gfx/posteffect_volumes.txt").unwrap());
-            assert!(layers.read("gfx/fonts/missing.fnt").is_err());
-            assert_eq!(layers.read("common/check.txt").unwrap(), b"covered");
-            assert_eq!(reads.warning(), None);
-            for (path, bytes) in files {
-                assert_eq!(layers.read(path).unwrap(), bytes);
-                assert_eq!(layers.clone().read_path(path.as_bytes()).unwrap(), bytes);
-            }
-            let mut uncovered: Vec<_> = files
-                .iter()
-                .filter_map(|(path, _)| (!layers.covered(path)).then_some(*path))
-                .collect();
-            uncovered.sort();
-            let expected = (!uncovered.is_empty()).then(|| {
-                format!(
-                    "Content: {} file(s) read outside the recorded content coverage policy {policy}; these bytes are not hash-verified: {}.",
-                    uncovered.len(),
-                    uncovered.join(", ")
-                )
-            });
-            assert_eq!(reads.warning(), expected);
-            if source == &folder {
-                fs::write(folder.join("common/check.txt"), b"changed").unwrap();
-                assert_eq!(
-                    layers.read("common/check.txt").unwrap_err().kind(),
-                    io::ErrorKind::InvalidData
-                );
-                assert_eq!(reads.warning(), expected);
-                fs::write(folder.join("common/check.txt"), b"covered").unwrap();
-            }
-        }
     }
     fs::remove_dir_all(root).unwrap();
 }
@@ -709,259 +653,6 @@ fn reported_uncovered_reads_refresh_diagnostics_after_lazy_reads() {
     assert_eq!(warnings[0], "Another diagnostic");
     assert!(warnings[1].starts_with("Content: 2 file(s)"));
     assert!(warnings[1].contains("gfx/models/first.txt, gfx/models/late.txt"));
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn older_coverage_policy_roots_apply_to_builtin_dlc_and_mod_layers() {
-    let root = std::env::temp_dir().join(format!(
-        "hoi4_layer_older_coverage_{}_{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let (game, user) = (root.join("game"), root.join("user"));
-    let write = |path: &Path, bytes: &[u8]| {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
-    };
-    let integrated = b"name=Integrated";
-    let dlc = b"name=Synthetic path=dlc/synthetic";
-    let mod_descriptor = b"name=Synthetic archive=layers/synthetic.zip";
-    write(&game.join("hoi4.exe"), b"synthetic executable");
-    write(
-        &game.join("integrated_dlc/synthetic/content.dlc"),
-        integrated,
-    );
-    write(&game.join("dlc/synthetic/content.dlc"), dlc);
-    write(&user.join("mod/synthetic.mod"), mod_descriptor);
-    let folder_pairs = [
-        ("", "base"),
-        ("integrated_dlc/synthetic/", "integrated"),
-        ("dlc/synthetic/", "dlc"),
-        ("tweakergui_assets/", "tweaker"),
-    ];
-    for (prefix, name) in folder_pairs {
-        write(
-            &game.join(format!("{prefix}events/{name}.txt")),
-            b"original",
-        );
-        write(
-            &game.join(format!("{prefix}gfx/fonts/{name}.fnt")),
-            b"original",
-        );
-    }
-    let archive = user.join("layers/synthetic.zip");
-    write(
-        &archive,
-        &raw_zip(&[
-            (b"events/mod.txt", 0, b"original"),
-            (b"gfx/fonts/mod.fnt", 0, b"original"),
-        ]),
-    );
-    let hash = |files: &[(&str, &[u8])]| {
-        layer_hash(
-            &files
-                .iter()
-                .map(|(path, bytes)| {
-                    (
-                        path.as_bytes().to_vec(),
-                        <[u8; 32]>::from(Sha256::digest(bytes)),
-                    )
-                })
-                .collect(),
-        )
-        .unwrap()
-    };
-    let identity = Identity {
-        game_version: "synthetic build".into(),
-        exe_hash: Sha256::digest(b"synthetic executable").into(),
-        exe_size: 20,
-        vanilla_hash: hash(&[
-            ("events/base.txt", b"original"),
-            ("integrated_dlc/synthetic/content.dlc", integrated),
-            (
-                "integrated_dlc/synthetic/events/integrated.txt",
-                b"original",
-            ),
-            ("tweakergui_assets/events/tweaker.txt", b"original"),
-        ]),
-        dlc: vec![Dlc {
-            id: "synthetic".into(),
-            hash: hash(&[("content.dlc", dlc), ("events/dlc.txt", b"original")]),
-            declared_checksum: None,
-        }],
-        mods: vec![Mod {
-            id: "synthetic.mod".into(),
-            display_name: "Synthetic".into(),
-            declared_version: String::new(),
-            hash: hash(&[
-                ("synthetic.mod", mod_descriptor),
-                ("events/mod.txt", b"original"),
-            ]),
-        }],
-        coverage_policy: 3,
-        language: "l_english".into(),
-        recorder_version: "test".into(),
-        collector_hash: [0; 32],
-        verification: Verification::Unchecked,
-    };
-    let options = ResolveOptions {
-        game_dir: game.clone(),
-        user_dir: user,
-        cache_dir: root.join("cache"),
-    };
-    let layers = resolve(&identity, &options).unwrap().layers;
-    assert_eq!(layers.layers.len(), 5);
-    assert!(!layers.base_only().unwrap().covered("gfx/fonts/base.fnt"));
-    for name in ["base", "integrated", "dlc", "tweaker", "mod"] {
-        assert_eq!(
-            layers.read(&format!("events/{name}.txt")).unwrap(),
-            b"original"
-        );
-        assert!(!layers.covered(&format!("gfx/fonts/{name}.fnt")));
-        assert_eq!(
-            layers
-                .read_uncovered(&format!("gfx/fonts/{name}.fnt"))
-                .unwrap(),
-            b"original"
-        );
-    }
-    for (prefix, name) in folder_pairs {
-        write(
-            &game.join(format!("{prefix}gfx/fonts/{name}.fnt")),
-            b"newer uncovered bytes",
-        );
-    }
-    write(
-        &archive,
-        &raw_zip(&[
-            (b"events/mod.txt", 0, b"original"),
-            (b"gfx/fonts/mod.fnt", 0, b"newer uncovered bytes"),
-        ]),
-    );
-    let fresh = resolve(&identity, &options).unwrap().layers;
-    for name in ["base", "integrated", "dlc", "tweaker", "mod"] {
-        assert_eq!(
-            fresh
-                .read_uncovered(&format!("gfx/fonts/{name}.fnt"))
-                .unwrap(),
-            b"newer uncovered bytes"
-        );
-    }
-    for (relative, named) in [
-        ("events/base.txt", "Game vanilla"),
-        (
-            "integrated_dlc/synthetic/events/integrated.txt",
-            "Game vanilla",
-        ),
-        ("tweakergui_assets/events/tweaker.txt", "Game vanilla"),
-        ("dlc/synthetic/events/dlc.txt", "DLC synthetic"),
-    ] {
-        write(&game.join(relative), b"changed covered bytes");
-        let changed = resolve(&identity, &options).unwrap();
-        let names: Vec<_> = changed
-            .changed
-            .iter()
-            .map(|layer| format!("{} {}", layer.kind, layer.id))
-            .collect();
-        assert_eq!(names, [named]);
-        let error = changed.exact().unwrap_err().to_string();
-        assert!(
-            error.contains(&format!("{named}: content hash mismatch")),
-            "{error}"
-        );
-        write(&game.join(relative), b"original");
-    }
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn older_coverage_policies_inventory_and_verify_archive_roots() {
-    let root = std::env::temp_dir().join(format!(
-        "hoi4_archive_older_coverage_{}_{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    fs::create_dir_all(&root).unwrap();
-    let archive = root.join("synthetic.zip");
-    let paths: &[&[u8]] = &[
-        b"map/root.txt",
-        b"events/root.txt",
-        b"gfx/fonts/root.fnt",
-        b"gfx/FX/root.shader",
-        b"gfx/posteffect_volumes.txt",
-    ];
-    fs::write(
-        &archive,
-        raw_zip(
-            &paths
-                .iter()
-                .map(|path| (*path, 0, &b"original"[..]))
-                .collect::<Vec<_>>(),
-        ),
-    )
-    .unwrap();
-    for policy in [2, 3] {
-        let layers =
-            ResolvedLayers::from_folders_with_coverage_policy(&[(&archive, &[])], policy).unwrap();
-        let expected = if policy == 2 {
-            &paths[..1]
-        } else {
-            &paths[..2]
-        };
-        assert_eq!(
-            layers.layers[0]
-                .hashes
-                .keys()
-                .map(Vec::as_slice)
-                .collect::<Vec<_>>(),
-            expected
-                .iter()
-                .copied()
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>()
-        );
-        for path in expected {
-            assert_eq!(layers.read_path(path).unwrap(), b"original");
-        }
-        for path in &paths[expected.len()..] {
-            assert!(!layers.covered_path(path));
-            assert_eq!(layers.read_uncovered_path(path).unwrap(), b"original");
-        }
-        let members: Vec<_> = paths
-            .iter()
-            .map(|path| {
-                (
-                    *path,
-                    0,
-                    if *path == b"map/root.txt" {
-                        &b"changed"[..]
-                    } else {
-                        &b"original"[..]
-                    },
-                )
-            })
-            .collect();
-        fs::write(&archive, raw_zip(&members)).unwrap();
-        assert_eq!(
-            layers
-                .read_uncovered_path(b"gfx/fonts/root.fnt")
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidData
-        );
-        fs::write(
-            &archive,
-            raw_zip(
-                &paths
-                    .iter()
-                    .map(|path| (*path, 0, &b"original"[..]))
-                    .collect::<Vec<_>>(),
-            ),
-        )
-        .unwrap();
-    }
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1021,7 +712,7 @@ fn coverage_policy_four_verifies_archive_event_tooltip_font_effect_and_volume_ro
 
 #[test]
 fn overlay_replacement_removes_subdirectories_without_prefix_collisions() {
-    let mut effective = BTreeMap::new();
+    let mut effective = HashMap::new();
     let base = ["map/a", "map/sub/b", "maps/c", "common/a"].map(|path| path.as_bytes().to_vec());
     apply_overlay(&mut effective, 0, false, base.iter().map(Vec::as_slice), &[], None).unwrap();
     let additions = [b"map/new".to_vec(), b"common/a".to_vec()];
@@ -1049,7 +740,7 @@ fn overlay_replacement_removes_subdirectories_without_prefix_collisions() {
 
 #[test]
 fn overlay_refuses_to_guess_folder_and_archive_case_precedence() {
-    let mut effective = BTreeMap::new();
+    let mut effective = HashMap::new();
     apply_overlay(
         &mut effective,
         0,
@@ -1138,13 +829,14 @@ fn recorded_selection_preserves_order_and_ignores_unrequested_layers() {
             ("b".into(), PathBuf::from("dlc/b/b.dlc")),
             ("extra".into(), PathBuf::from("dlc/extra/second.dlc")),
         ],
+        exact_id,
     )
     .unwrap();
     assert_eq!(
         selected,
         [PathBuf::from("dlc/b/b.dlc"), PathBuf::from("dlc/a/a.dlc")]
     );
-    let missing = select_recorded_paths("DLC", ["missing"].into_iter(), Vec::new()).unwrap_err();
+    let missing = select_recorded_paths("DLC", ["missing"].into_iter(), Vec::new(), exact_id).unwrap_err();
     assert_eq!(missing.kind(), io::ErrorKind::NotFound);
     assert!(missing.to_string().contains("DLC missing"));
     let ambiguous = select_recorded_paths(
@@ -1154,6 +846,7 @@ fn recorded_selection_preserves_order_and_ignores_unrequested_layers() {
             ("123".into(), PathBuf::from("mod/one.mod")),
             ("123".into(), PathBuf::from("mod/two.mod")),
         ],
+        mod_id_key,
     )
     .unwrap_err();
     assert!(ambiguous.to_string().contains("Mod 123"));
@@ -1174,6 +867,7 @@ fn remote_mod_ids_take_precedence_over_local_descriptor_names() {
             "Mod",
             ["example.mod"].into_iter(),
             vec![(mod_id(&remote, descriptor).unwrap(), descriptor.to_owned())],
+            mod_id_key,
         )
         .is_err()
     );
@@ -1230,6 +924,57 @@ fn listed_paths_keep_case_variants_and_honour_replace_path() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn a_layer_read_folds_case_past_entries_of_the_wrong_kind_and_names_what_it_cannot_decide() {
+    let base = std::env::temp_dir().join(format!("folded-reads-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(base.join("common/B.txt")).unwrap();
+    fs::write(base.join("Common"), b"a file beside the folder").unwrap();
+    fs::write(base.join("common/a.txt"), b"a").unwrap();
+    fs::write(base.join("common/b.txt"), b"b").unwrap();
+    std::os::unix::fs::symlink(base.join("nowhere"), base.join("common/Dangling.txt")).unwrap();
+    fs::write(base.join("common/\u{c4}rger.txt"), b"umlaut").unwrap();
+    for (folder, text) in [("Data", "upper"), ("data", "lower")] {
+        fs::create_dir_all(base.join(folder)).unwrap();
+        fs::write(base.join(folder).join("f.txt"), text).unwrap();
+    }
+    let read = |relative: &str| {
+        folder_file(&base, relative).map(|(mut file, path)| {
+            let mut text = String::new();
+            io::Read::read_to_string(&mut file, &mut text).unwrap();
+            (text, path)
+        })
+    };
+    assert_eq!(read("Common/a.txt").unwrap(), ("a".into(), fs::canonicalize(base.join("common/a.txt")).unwrap()));
+    assert_eq!(read("common/B.txt").unwrap().0, "b", "an exact folder where a file is asked for falls through");
+    assert_eq!(read("data/f.txt").unwrap().0, "lower", "the exact name first");
+    assert_eq!(read("DATA/f.txt").unwrap().0, "upper", "otherwise the first in byte order");
+    let unreadable = read("common/dangling.txt").expect_err("a candidate that cannot be read is not a miss").to_string();
+    assert!(unreadable.contains("Dangling.txt"), "{unreadable}");
+    let unfolded = read("common/\u{e4}rger.txt").expect_err("non-ASCII case folding is refused").to_string();
+    assert!(unfolded.contains("rger.txt") && unfolded.contains("case"), "{unfolded}");
+    let (lower, upper) = (base.join("lower"), base.join("upper"));
+    fs::create_dir_all(lower.join("common")).unwrap();
+    fs::create_dir_all(upper.join("common")).unwrap();
+    fs::write(lower.join("common/Flag.txt"), b"lower flag").unwrap();
+    fs::write(upper.join("common/other.txt"), b"upper").unwrap();
+    let layers = ResolvedLayers::from_folders(&[(&lower, &[]), (&upper, &[])]).unwrap();
+    std::os::unix::fs::symlink(upper.join("nowhere"), upper.join("common/Flag.txt")).unwrap();
+    let shadowed = layers.read("common/Flag.txt").map(|bytes| bytes.to_vec());
+    let refused = shadowed.expect_err("an upper layer's file that cannot be read is not the lower layer's").to_string();
+    assert!(refused.contains("Flag.txt"), "{refused}");
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(lower.join("common/locked.txt"), b"lower locked").unwrap();
+    fs::write(upper.join("common/Locked.txt"), b"upper locked").unwrap();
+    fs::set_permissions(upper.join("common/Locked.txt"), fs::Permissions::from_mode(0o000)).unwrap();
+    let locked = layers.read("common/locked.txt").map(|bytes| bytes.to_vec());
+    fs::set_permissions(upper.join("common/Locked.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+    let locked = locked.expect_err("an upper layer's candidate that cannot be opened is not the lower layer's");
+    assert!(locked.kind() != io::ErrorKind::NotFound && locked.to_string().contains("Locked.txt"), "{locked}");
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn uncovered_reads_follow_load_order_replacement_and_folder_case() {
     let root = std::env::temp_dir().join(format!(
         "hoi4_content_reader_uncovered_{}_{:?}",
@@ -1249,6 +994,9 @@ fn uncovered_reads_follow_load_order_replacement_and_folder_case() {
     );
     assert_eq!(folded_path(&base, "gfx/world/absent.fnt").unwrap(), None);
     assert_eq!(folded_path(&base, "no/such/dir.fnt").unwrap(), None);
+    fs::create_dir_all(base.join("gfx/world")).unwrap();
+    fs::write(base.join("gfx/world/extra.fnt"), b"base").unwrap();
+    assert!(folded_path(&base, "GFX/WORLD/EXTRA.FNT").unwrap().is_some_and(|path| path.is_file()));
 
     let mut layers = ResolvedLayers {
         layers: vec![
@@ -1256,7 +1004,7 @@ fn uncovered_reads_follow_load_order_replacement_and_folder_case() {
             folder_layer("over", &over, Vec::new()),
         ],
         coverage: CoveragePolicy::default(),
-        effective: Arc::new(BTreeMap::new()),
+        effective: Arc::new(EffectiveList::default()),
         uncovered_reads: Default::default(),
         context: [0; 32],
         recorded_projection: Default::default(),
@@ -1268,6 +1016,7 @@ fn uncovered_reads_follow_load_order_replacement_and_folder_case() {
         presentation_defines: None,
         defines_visible: false,
         overlay_reads: Default::default(),
+        cache_dir: Default::default(),
     };
     assert_eq!(layers.read_uncovered("gfx/world/hoi.fnt").unwrap(), b"over");
     assert!(!layers.uncovered_from_base("gfx/world/hoi.fnt").unwrap());
@@ -1281,7 +1030,7 @@ fn uncovered_reads_follow_load_order_replacement_and_folder_case() {
             folder_layer("over", &root.join("empty"), vec!["gfx/world".into()]),
         ],
         coverage: CoveragePolicy::default(),
-        effective: Arc::new(BTreeMap::new()),
+        effective: Arc::new(EffectiveList::default()),
         uncovered_reads: Default::default(),
         context: [0; 32],
         recorded_projection: Default::default(),
@@ -1293,6 +1042,7 @@ fn uncovered_reads_follow_load_order_replacement_and_folder_case() {
         presentation_defines: None,
         defines_visible: false,
         overlay_reads: Default::default(),
+        cache_dir: Default::default(),
     };
     assert_eq!(
         replacing
@@ -1348,6 +1098,7 @@ fn descriptor_paths_list_nested_files_in_layer_order_and_honour_replace_path() {
             fs::write(path, b"x").unwrap();
         }
     }
+    let folds_case = base.join("GFX").exists();
     let mut layers = ResolvedLayers {
         layers: vec![
             folder_layer("base", &base, Vec::new()),
@@ -1360,7 +1111,7 @@ fn descriptor_paths_list_nested_files_in_layer_order_and_honour_replace_path() {
             .descriptor_paths("gfx/particles", &[".asset"])
             .unwrap(),
         [
-            "gfx/Particles/deep/b.ASSET",
+            if folds_case { "gfx/Particles/deep/b.ASSET" } else { "gfx/particles/deep/b.ASSET" },
             "gfx/Particles/a.asset",
             "gfx/particles/A.asset",
             "gfx/particles/z.asset"
@@ -2301,14 +2052,9 @@ fn a_covered_folder_file_gone_or_appearing_after_verification_is_a_change() {
     layers.finish().unwrap();
     let layer = &layers.layers[0];
     let name = b"common/a.txt".as_slice();
-    let (file, _) = layer.files.get_key_value(name).unwrap();
-    let listed = layer.inventory_paths.as_ref().unwrap().get(name).unwrap();
-    let (folded, authored) = layer.lookup.folders.get_key_value(name).unwrap();
-    let paths: BTreeSet<_> = [file, listed, folded, authored]
-        .into_iter()
-        .map(|path| path.as_ptr())
-        .collect();
-    assert_eq!(paths.len(), 1);
+    assert!(layer.files.contains_key(name));
+    assert!(layer.inventory_paths.as_ref().unwrap().iter().any(|path| path == name));
+    assert_eq!(layer.lookup.folders.get(name), Some(name));
     let assert_changed = |error: io::Error, path: &str| {
         assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
         assert!(
@@ -3013,6 +2759,11 @@ fn a_mod_descriptor_is_listed_by_its_exact_suffix() {
         recorded_mod_paths(&user_dir, &[recorded("8")]).unwrap(),
         ["mod/lower.mod"]
     );
+    assert_eq!(
+        recorded_mod_paths(&user_dir, &[recorded("0008")]).unwrap(),
+        ["mod/lower.mod"],
+        "a recorded id is a number"
+    );
     fs::remove_dir_all(&root).unwrap();
 }
 
@@ -3172,7 +2923,7 @@ fn has_file_dollar_lookup_precedes_the_effective_file_without_payload_reads() {
         ..ResolvedLayers::default()
     };
     layers.finish().unwrap();
-    assert_eq!(layers.effective.get(request.as_slice()).unwrap().layer, 0);
+    assert_eq!(layers.effective.get_layer(request.as_slice()), Some(0));
     LOADS.with(|loads| loads.set(0));
     for _ in 0..2 {
         assert!(layers.has_file("gfx/interface/e.dds$secret").unwrap());
@@ -3982,7 +3733,7 @@ fn playback_and_visual_share_workshop_mod_discovery_with_empty_user_dir() {
         "{installed:?}"
     );
 
-    let descriptors = Descriptors::installed(Some(&game_dir), Some(&empty_user));
+    let descriptors = Descriptors::installed(Some(&game_dir), Some(&empty_user), true);
     let (source, descriptor) = descriptors.find_mod("2777392649").unwrap();
     let expected_folder = fs::canonicalize(&workshop_item).unwrap();
     match source {
@@ -4003,8 +3754,28 @@ fn playback_and_visual_share_workshop_mod_discovery_with_empty_user_dir() {
         ),
     )
     .unwrap();
-    let deduped = Descriptors::installed(Some(&game_dir), Some(&empty_user));
+    let deduped = Descriptors::installed(Some(&game_dir), Some(&empty_user), true);
     assert!(deduped.find_mod("2777392649").is_ok());
+    assert!(deduped.find_mod("02777392649").is_ok(), "a mod id is a number");
+    let claimed = root.join("steamapps/workshop/content/394360/1001");
+    fs::create_dir_all(&claimed).unwrap();
+    fs::write(claimed.join("descriptor.mod"), "name=\"Claimed\"\nremote_file_id=\"1002\"\n").unwrap();
+    let claiming = Descriptors::installed(Some(&game_dir), Some(&empty_user), true);
+    for id in ["1001", "1002"] {
+        let refused = claiming.find_mod(id).expect_err(id);
+        assert!(refused.contains("1001") && refused.contains("1002"), "{id}: {refused}");
+    }
+    let pointed = root.join("steamapps/workshop/content/394360/99");
+    fs::create_dir_all(&pointed).unwrap();
+    fs::write(pointed.join("descriptor.mod"), "name=\"Pointed\"\nremote_file_id=\"99\"\n").unwrap();
+    let native = fs::canonicalize(&pointed).unwrap().to_string_lossy().replace('\\', "/");
+    let native = native.strip_prefix("//?/").unwrap_or(&native).to_owned();
+    fs::write(empty_user.join("mod/launcher.mod"), format!("name=\"Pointed\"\nremote_file_id=\"98\"\npath=\"{native}\"\n")).unwrap();
+    let contradicting = Descriptors::installed(Some(&game_dir), Some(&empty_user), true);
+    for id in ["98", "99"] {
+        let refused = contradicting.find_mod(id).expect_err(id);
+        assert!(refused.contains("98") && refused.contains("99"), "{id}: {refused}");
+    }
 
     let _ = fs::remove_dir_all(&root);
 }

@@ -4,7 +4,9 @@ use content_reader_save::{PartialMapMembership, ProvinceMembership, Save};
 use replay_data::{rows::CountryGameScoreInputRow, rows::CountryRow, rows::tables};
 use replay_frame::frame::DecodedFrame;
 
-use super::{Report, complete, invalid};
+use content_reader_defines::defines::Defines;
+
+use super::{ContentRead, Report, complete, invalid};
 
 fn country_inputs<'a>(
     frame: &'a DecodedFrame,
@@ -220,7 +222,11 @@ pub fn wings(frame: &DecodedFrame, saved: &Save, report: &mut Report) -> io::Res
     Ok(())
 }
 
-pub fn multipliers(frame: &DecodedFrame, report: &mut Report) -> io::Result<()> {
+pub fn multipliers(
+    frame: &DecodedFrame,
+    defines: ContentRead<'_, Defines>,
+    report: &mut Report,
+) -> io::Result<()> {
     report.limitation("the industry score reads CountryFactories' effective naval/civilian/military totals and civilian/military transfers. The production save writer omits these runtime totals; factory-total recalculation rebuilds them. The existing factories oracle compares only saved building inputs, so a fresh save does not certify Industry's effective factory operands", "Game score Industry / CountryFactories effective totals and transfers");
     let [row] = complete::<tables::GameScoreMultipliers>(frame)? else {
         return Err(invalid("game score multipliers must contain one row"));
@@ -230,7 +236,33 @@ pub fn multipliers(frame: &DecodedFrame, report: &mut Report) -> io::Result<()> 
             "game score multipliers row has nonzero singleton id",
         ));
     }
-    report.limitation("the six NCountry *_SCORE_MULTIPLIER values are runtime NDefines fixed5 words consumed by the endgame getters, with no established save fields; compare with matched native score cells and tooltips, not guessed defaults", "GameScoreMultipliers");
+    let defines = defines.map_err(|error| {
+        invalid(format!(
+            "game score multipliers need the recorded mod stack's defines: {error}"
+        ))
+    })?;
+    let mut compared = 0;
+    for (name, recorded, error) in [
+        ("COUNTRY_SCORE_MULTIPLIER", row.total_raw, &row.total_error),
+        ("ARMY_SCORE_MULTIPLIER", row.army_raw, &row.army_error),
+        ("NAVY_SCORE_MULTIPLIER", row.navy_raw, &row.navy_error),
+        ("AIR_SCORE_MULTIPLIER", row.air_raw, &row.air_error),
+        ("INDUSTRY_SCORE_MULTIPLIER", row.industry_raw, &row.industry_error),
+        ("PROVINCE_SCORE_MULTIPLIER", row.land_raw, &row.land_error),
+    ] {
+        let expected = defines.fixed5("NCountry", name)?;
+        let label = format!("GameScoreMultipliers NDefines.NCountry.{name} multiplier");
+        match recorded {
+            Some(recorded) if recorded == expected => compared += 1,
+            Some(recorded) => report.difference(label, recorded, expected),
+            None => report.difference(
+                label,
+                format!("not recorded: {}", String::from_utf8_lossy(error)),
+                expected,
+            ),
+        }
+    }
+    report.compared("GameScoreMultipliers", compared);
     Ok(())
 }
 

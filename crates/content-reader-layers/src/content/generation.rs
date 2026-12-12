@@ -30,14 +30,23 @@ pub struct Generation {
 
 pub struct Loading {
     graph: Arc<super::graph::Graph>,
+    packs: Vec<Arc<super::facts::Pack>>,
     open: std::sync::atomic::AtomicBool,
 }
 
 impl Loading {
     pub(super) fn new(graph: Arc<super::graph::Graph>) -> Self {
+        Self::with_packs(graph, Vec::new())
+    }
+
+    pub(super) fn with_packs(
+        graph: Arc<super::graph::Graph>,
+        packs: Vec<Arc<super::facts::Pack>>,
+    ) -> Self {
         graph.acquire();
         Self {
             graph,
+            packs,
             open: std::sync::atomic::AtomicBool::new(true),
         }
     }
@@ -45,6 +54,9 @@ impl Loading {
     pub fn finish(&self) -> bool {
         if self.open.swap(false, std::sync::atomic::Ordering::AcqRel) {
             self.graph.release();
+            for pack in &self.packs {
+                pack.release_loading();
+            }
             true
         } else {
             false
@@ -403,8 +415,8 @@ pub(super) fn listing(path: &Path) -> io::Result<()> {
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Stamp {
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Stamp {
     directory: bool,
     length: u64,
     modified: SystemTime,
@@ -467,7 +479,7 @@ impl Stamp {
         })
     }
 
-    fn path(path: &Path) -> io::Result<Option<Self>> {
+    pub(super) fn path(path: &Path) -> io::Result<Option<Self>> {
         let mut options = OpenOptions::new();
         options.read(true);
         #[cfg(windows)]
@@ -585,6 +597,22 @@ impl Witnesses {
         self.1.lock().unwrap_or_else(|error| error.into_inner())
             .entry(path.to_owned()).or_insert(probe);
         canonical
+    }
+
+    pub(super) fn snapshot_paths(&self) -> Vec<(PathBuf, Option<Stamp>)> {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .map(|(path, stamp)| (path.clone(), stamp.clone()))
+            .collect()
+    }
+
+    pub(super) fn restore_paths(&self, entries: Vec<(PathBuf, Option<Stamp>)>) {
+        let mut held = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        for (path, stamp) in entries {
+            held.entry(path).or_insert(stamp);
+        }
     }
 
     pub(super) fn inherit_listing(&self, root: &Path, prefix: &[u8], inventory: &Self) {

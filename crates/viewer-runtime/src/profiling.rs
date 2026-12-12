@@ -13,13 +13,13 @@ pub const SWEEP_START: u32 = 121;
 
 pub fn hz() -> f64 {
     static HZ: OnceLock<f64> = OnceLock::new();
-    *HZ.get_or_init(|| parse_hz(std::env::var("BATTLEPLAN_VIEWER_PROFILE_HZ").or_else(|_| std::env::var("HOI4_VIEWER_PROFILE_HZ")).ok().as_deref()))
+    *HZ.get_or_init(|| parse_hz(std::env::var("BATTLEPLAN_VIEWER_PROFILE_HZ").ok().as_deref()))
 }
 
 pub fn sweep() -> Range<u32> {
     static FRAMES: OnceLock<u32> = OnceLock::new();
     let frames = *FRAMES
-        .get_or_init(|| parse_sweep(std::env::var("BATTLEPLAN_VIEWER_PROFILE_SWEEP").or_else(|_| std::env::var("HOI4_VIEWER_PROFILE_SWEEP")).ok().as_deref()));
+        .get_or_init(|| parse_sweep(std::env::var("BATTLEPLAN_VIEWER_PROFILE_SWEEP").ok().as_deref()));
     sweep_range(frames)
 }
 
@@ -130,7 +130,7 @@ std::thread_local! {
 pub struct Span {
     name: &'static str,
     start: Option<Instant>,
-    cycles: Option<u64>,
+    cycles: Option<Option<u64>>,
 }
 
 pub fn span(name: &'static str) -> Span {
@@ -277,7 +277,7 @@ pub fn take_pass_counts() -> Vec<(&'static str, Vec<(&'static str, u64)>)> {
 pub struct CpuLaps {
     last: Option<Instant>,
     laps: Vec<(&'static str, f64)>,
-    cycles: Option<u64>,
+    cycles: Option<Option<u64>>,
     walls: Option<(Instant, Option<std::time::Duration>)>,
 }
 
@@ -532,5 +532,5 @@ mod tests {
 
 pub fn counting() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("BATTLEPLAN_VIEWER_COUNT_OVERLAY").or_else(|| std::env::var_os("HOI4_VIEWER_COUNT_OVERLAY")).is_some())
+    *ON.get_or_init(|| std::env::var_os("BATTLEPLAN_VIEWER_COUNT_OVERLAY").is_some())
 }

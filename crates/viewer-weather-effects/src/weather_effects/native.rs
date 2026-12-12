@@ -3,9 +3,9 @@ use shader_pipeline::gpu::stats::CountedPasses as _;
 mod packing;
 
 use super::{Emitter, Simulation};
-use eframe::wgpu;
+use wgpu;
 #[cfg(test)]
-use eframe::wgpu::util::DeviceExt;
+use wgpu::util::DeviceExt;
 use content_reader_mesh::{mesh::Transform, particles::RenderDescriptor};
 use content_reader_gui::pdxshader::program::Stage;
 use shader_pipeline::{binding, gpu, library::Effect};

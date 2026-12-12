@@ -111,3 +111,45 @@ fn a_strike_appended_and_forgotten_inside_a_step_reaches_the_layer_in_birth_orde
     assert_eq!(layer.take_events(), (Vec::new(), 0), "taken once");
     assert_eq!(ids(&layer.product()), [3], "an impact forgotten is not at the head");
 }
+
+fn anywhere() -> Place {
+    Arc::new(|province| Some(([province as f32, 0.0, 1.0], [0.0, 0.0, 2.0, 2.0])))
+}
+
+fn struck_today(campaign: &viewer_layer_core::test_support::dual::Campaign, hour: replay_data::Hour) -> Impacts {
+    let mut strikes = Strikes::new(anywhere());
+    let mut inputs = Inputs::new(&campaign.kinds, "strikes");
+    strikes.inputs(&View::default(), &mut inputs).expect("the strikes layer declares its log");
+    let mut mirrors = Mirrors::default();
+    for (index, read) in inputs.into_tables() {
+        drop(mirrors.insert(Box::new(campaign.old_mirror(TableId::ALL[index], &read.columns, read.keyed, hour))));
+    }
+    strikes.compose(&mirrors).expect("the strikes layer composes from today's mirrors");
+    strikes.product()
+}
+
+#[test]
+fn the_strikes_layer_reads_its_log_through_the_reader_at_any_hour_as_it_does_today() {
+    use viewer_layer_core::playhead_host::at_hour::{Composer, HourTables, LayerAt};
+    let campaign = viewer_layer_core::test_support::dual::campaign(97, &[TableId::NuclearStrikes], 160);
+    let tables = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    let mut composer = Composer::new(tables, 0, vec![Box::new(Strikes::new(anywhere()))], View::default());
+    assert!(composer.tables().interest().is_empty(), "a log is read through its births, never as materialised columns");
+    let generation = recording::Generation::new(0);
+    let mut rng = viewer_layer_core::test_support::dual::Rng::new(98);
+    let (mut hour, mut struck): (replay_data::Hour, usize) = (0, 0);
+    for _ in 0..60 {
+        hour = match rng.below(3) {
+            0 => (hour + 1).min(159),
+            1 => (hour - 1 - rng.below(12) as replay_data::Hour).max(0),
+            _ => rng.below(160) as replay_data::Hour,
+        };
+        composer.compose(hour, &generation, None).expect("an hour on the line is composed");
+        assert_eq!(composer.state(0), LayerAt::Shown(hour));
+        let shown = composer.layers()[0].any().downcast_ref::<Strikes>().expect("the strikes layer").product();
+        let today = struck_today(&campaign, hour);
+        assert_eq!(shown, today, "the strikes of hour {hour}");
+        struck += today.impacts.len();
+    }
+    assert!(struck > 50, "the campaign drew {struck} impacts");
+}

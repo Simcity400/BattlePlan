@@ -5,7 +5,7 @@ mod tests;
 mod worker;
 
 use viewer_layer_core::{layers::{Carried, Settling, Gpu, Inputs, Layer, Published, Retirement, RetirementFlag, Upstream, View}, vision::Vision};
-use viewer_layer_core::playhead_host::{Entry, mirror::{Mirror, Mirrors}, views::{Stepped, view}};
+use viewer_layer_core::playhead_host::{mirror::{Mirror, Mirrors}, views::{RowsFrom, Stepped, view}};
 use content_reader_localisation::localisation::Localisation;
 use playhead::{Step, changes::Changes};
 use replay_columnar::{manifest::Status, state::Kind};
@@ -119,7 +119,7 @@ pub struct MapText {
     presented: Option<Hour>,
     order: Vec<(u128, u32)>,
     frame: u64,
-    rows: Mutex<Option<(Arc<Entry>, Option<Result<Stepped, String>>)>>,
+    rows: Mutex<Option<(RowsFrom, Option<Result<Stepped, String>>)>>,
     worker: Option<worker::Worker>,
     marked: [u64; 3],
 }
@@ -147,20 +147,21 @@ impl MapText {
         }
     }
 
-    pub fn attach(&self, entry: Arc<Entry>) {
-        let stepped = Stepped::new(&entry, &worker_tables()).map_err(|error| format!("map text context: its tables cannot be declared: {error}"));
-        *self.rows.lock().unwrap_or_else(PoisonError::into_inner) = Some((entry, Some(stepped)));
+    pub fn attach(&self, from: impl Into<RowsFrom>) {
+        let from = from.into();
+        let stepped = from.stepped(&worker_tables()).map_err(|error| format!("map text context: its tables cannot be declared: {error}"));
+        *self.rows.lock().unwrap_or_else(PoisonError::into_inner) = Some((from, Some(stepped)));
     }
 
-    pub fn with_rows(self, entry: Arc<Entry>) -> Self {
-        self.attach(entry);
+    pub fn with_rows(self, from: impl Into<RowsFrom>) -> Self {
+        self.attach(from);
         self
     }
 
     pub fn fresh(&self) -> Self {
         let fresh = Self { kinds: self.kinds.clone(), ..Self::new(Arc::clone(&self.source), self.branch) };
-        if let Some((entry, _)) = &*self.rows.lock().unwrap_or_else(PoisonError::into_inner) {
-            fresh.attach(Arc::clone(entry));
+        if let Some((from, _)) = &*self.rows.lock().unwrap_or_else(PoisonError::into_inner) {
+            fresh.attach(from.clone());
         }
         fresh
     }
@@ -242,7 +243,7 @@ impl MapText {
     }
 
     fn entry(&self) -> Option<Arc<viewer_layer_core::playhead_host::Entry>> {
-        self.rows.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(entry, _)| Arc::clone(entry))
+        self.rows.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|(from, _)| from.entry().cloned())
     }
 
     fn take(&mut self, wait: Option<Duration>) -> io::Result<()> {

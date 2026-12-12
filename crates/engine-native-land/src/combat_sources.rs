@@ -1,7 +1,7 @@
 
 use engine_native_memory::{
     Memory,
-    memory::{Raw, RecordField, RecordLayout, RecordSources},
+    memory::{PosternLayout, Raw, RecordField, RecordLayout, RecordSources, postern_fields},
     read,
 };
 use std::{
@@ -191,7 +191,11 @@ const STAT_FIELDS: [RecordField; 6] = [
 ];
 const STAT_STRIDE: usize = 0x78;
 const ARMY_LAYOUT: RecordLayout<'static> = RecordLayout::new(&ARMY_FIELDS, ARMY_STRIDE).unwrap();
-const STAT_LAYOUT: RecordLayout<'static> = RecordLayout::new(&STAT_FIELDS, STAT_STRIDE).unwrap();
+const STAT_LAYOUT: PosternLayout = PosternLayout::new(
+    &STAT_FIELDS,
+    &postern_fields(STAT_FIELDS, engine_native_parts::csub_unit_definition::MAXIMUM_SPEED),
+    STAT_STRIDE,
+);
 const STAT_POINTER: usize = 0x060;
 const _: () = assert!(
     ARMY_FIELDS[3].source_offset == engine_native::cunit::STAT_BLOCK
@@ -254,7 +258,7 @@ impl Images {
         gather(
             memory,
             &self.stats,
-            &STAT_LAYOUT,
+            STAT_LAYOUT.current(),
             &mut self.stat_bytes,
             &mut self.stat_complete,
         );
@@ -336,7 +340,7 @@ impl<'a, M: Memory> DivisionImage<'a, M> {
             return None;
         }
         within(self.army, self.army_row, &ARMY_FIELDS)
-            .or_else(|| within(self.stat, self.stat_row, &STAT_FIELDS))
+            .or_else(|| within(self.stat, self.stat_row, STAT_LAYOUT.current().fields()))
     }
 
     fn copy_served<const N: usize>(

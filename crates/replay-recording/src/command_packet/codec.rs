@@ -1,8 +1,8 @@
-use super::{Actor, Batch, Category, Event, Kind, Origin, Span, invalid};
+use super::{Actor, Batch, Category, ClockAction, Control, Event, Kind, Layout, Origin, SPEEDS, Span, invalid};
 use replay_data::codec::{Decoder, put_bytes, put_string, put_varint};
 use std::io;
 
-pub(super) fn encode_batch(batch: &Batch, from: u64, to: u64) -> io::Result<Vec<u8>> {
+pub(super) fn encode_batch(batch: &Batch, from: u64, to: u64, layout: Layout) -> io::Result<Vec<u8>> {
     let mut names = engine_allocation::mul(batch.departures.len(), 20)?;
     for kind in &batch.kinds {
         names = engine_allocation::add(names, engine_allocation::add(kind.name.len(), 32)?)?;
@@ -11,10 +11,7 @@ pub(super) fn encode_batch(batch: &Batch, from: u64, to: u64) -> io::Result<Vec<
         names = engine_allocation::add(
             names,
             engine_allocation::add(
-                engine_allocation::add(
-                    engine_allocation::add(actor.user.len(), actor.name.len())?,
-                    actor.tag.len(),
-                )?,
+                engine_allocation::add(actor.name.len(), actor.tag.len())?,
                 64,
             )?,
         )?;
@@ -24,7 +21,10 @@ pub(super) fn encode_batch(batch: &Batch, from: u64, to: u64) -> io::Result<Vec<
             names,
             engine_allocation::add(
                 engine_allocation::mul(batch.events.len(), 90)?,
-                engine_allocation::mul(batch.spans.len(), 32)?,
+                engine_allocation::add(
+                    engine_allocation::mul(batch.spans.len(), 40)?,
+                    engine_allocation::mul(batch.clock.len(), 40)?,
+                )?,
             )?,
         )?
         .checked_add(64)
@@ -52,7 +52,7 @@ pub(super) fn encode_batch(batch: &Batch, from: u64, to: u64) -> io::Result<Vec<
         put_varint(&mut out, actor.country.into());
         put_varint(&mut out, actor.since_qpc.into());
         put_varint(&mut out, actor.at_qpc.into());
-        put_bytes(&mut out, &actor.user)?;
+        put_bytes(&mut out, &[])?;
         put_bytes(&mut out, &actor.name)?;
         put_bytes(&mut out, &actor.tag)?;
     }
@@ -154,6 +154,41 @@ pub(super) fn encode_batch(batch: &Batch, from: u64, to: u64) -> io::Result<Vec<
             )
         }),
     );
+    if layout == Layout::Earlier {
+        if spans.iter().any(|s| s.speed.is_some()) || !batch.clock.is_empty() {
+            return Err(invalid("an earlier command packet holds no game speed or clock action"));
+        }
+        return Ok(out);
+    }
+    let mut speeds = Vec::new();
+    for span in spans {
+        engine_allocation::reserve(&mut speeds, 1)?;
+        speeds.push(span.speed.filter(|speed| SPEEDS.contains(speed)).ok_or_else(|| invalid("unknown game speed"))?);
+    }
+    column(&mut out, speeds.iter().map(|&speed| speed as u128));
+    let clock = &batch.clock;
+    out.extend_from_slice(
+        &u32::try_from(clock.len())
+            .map_err(|_| invalid("too many clock actions"))?
+            .to_le_bytes(),
+    );
+    let mut time = from;
+    for action in clock {
+        if action.qpc < time || action.qpc > to {
+            return Err(invalid("clock action timestamps out of order"));
+        }
+        put_varint(&mut out, (action.qpc - time).into());
+        time = action.qpc;
+    }
+    column(&mut out, clock.iter().map(|a| u128::from(a.control as u8)));
+    column(&mut out, clock.iter().map(|a| a.actor.into()));
+    column(
+        &mut out,
+        clock
+            .iter()
+            .map(|a| zigzag(i128::from(a.player) - i128::from(a.actor))),
+    );
+    column(&mut out, clock.iter().map(|a| a.kind.into()));
     Ok(out)
 }
 
@@ -172,7 +207,7 @@ fn column(out: &mut Vec<u8>, values: impl Iterator<Item = u128> + Clone) {
     }
 }
 
-pub(super) fn decode_batch(bytes: &[u8], from: u64, to: u64) -> io::Result<Batch> {
+pub(super) fn decode_batch(bytes: &[u8], from: u64, to: u64, layout: Layout) -> io::Result<Batch> {
     let mut input = Decoder::new(bytes);
     let mut batch = Batch::default();
     let count = input.count(7)?;
@@ -194,8 +229,12 @@ pub(super) fn decode_batch(bytes: &[u8], from: u64, to: u64) -> io::Result<Batch
             country: narrow(input.varint()?)?,
             since_qpc: narrow(input.varint()?)?,
             at_qpc: narrow(input.varint()?)?,
-            user: input.bytes()?,
-            name: input.bytes()?,
+            name: {
+                let length = input.u32()? as usize;
+                let platform_user = input.take(length)?;
+                let name = input.bytes()?;
+                if name == platform_user { Vec::new() } else { name }
+            },
             tag: input.bytes()?,
         });
     }
@@ -289,6 +328,7 @@ pub(super) fn decode_batch(bytes: &[u8], from: u64, to: u64) -> io::Result<Batch
             hour: 0,
             complete: false,
             paused: false,
+            speed: None,
         });
     }
     let mut previous_end = from;
@@ -322,6 +362,59 @@ pub(super) fn decode_batch(bytes: &[u8], from: u64, to: u64) -> io::Result<Batch
             .checked_add(unzigzag(v))
             .ok_or_else(|| invalid("command hour overflow"))?;
         s.hour = signed(hour)?;
+        Ok(())
+    })?;
+    if layout == Layout::Earlier {
+        input.finish()?;
+        return Ok(batch);
+    }
+    read_column(&mut input, &mut batch.spans, |s, v| {
+        s.speed = Some(
+            narrow::<i32>(v)
+                .ok()
+                .filter(|speed| SPEEDS.contains(speed))
+                .ok_or_else(|| invalid("unknown game speed"))?,
+        );
+        Ok(())
+    })?;
+    let count = input.count(1)?;
+    batch.clock = engine_allocation::vec(count)?;
+    let mut time = from;
+    for _ in 0..count {
+        time = time
+            .checked_add(narrow::<u64>(input.varint()?)?)
+            .filter(|&t| t <= to)
+            .ok_or_else(|| invalid("clock action timestamp overflow"))?;
+        batch.clock.push(ClockAction {
+            qpc: time,
+            control: Control::Pause,
+            actor: 0,
+            player: 0,
+            kind: 0,
+        });
+    }
+    read_column(&mut input, &mut batch.clock, |a, v| {
+        a.control = match v {
+            0 => Control::Pause,
+            1 => Control::Speed,
+            _ => return Err(invalid("unknown clock control")),
+        };
+        Ok(())
+    })?;
+    read_column(&mut input, &mut batch.clock, |a, v| {
+        a.actor = narrow(v)?;
+        Ok(())
+    })?;
+    read_column(&mut input, &mut batch.clock, |a, v| {
+        a.player = signed(
+            i128::from(a.actor)
+                .checked_add(unzigzag(v))
+                .ok_or_else(|| invalid("clock action player overflow"))?,
+        )?;
+        Ok(())
+    })?;
+    read_column(&mut input, &mut batch.clock, |a, v| {
+        a.kind = narrow(v)?;
         Ok(())
     })?;
     input.finish()?;

@@ -35,7 +35,7 @@ fn reaches_sharing(
 }
 
 pub(super) fn read(layers: &ResolvedLayers, language: &str) -> io::Result<serde_json::Value> {
-    let language = language.strip_prefix("l_").unwrap_or(language);
+    let language = super::localisation_language(language);
     let modes = content_reader_map::scripted_map_modes::read(layers)?;
     let templates = if modes.modes.is_empty() {
         Default::default()
@@ -97,7 +97,7 @@ pub(super) fn read(layers: &ResolvedLayers, language: &str) -> io::Result<serde_
             }
             if let Some(text) = localisation.get(&key) {
                 let expanded = localisation.localise(key.as_bytes()).ok();
-                let text = expanded.as_deref().unwrap_or(text);
+                let text = expanded.as_deref().unwrap_or(&text);
                 let mut rest = text;
                 while let Some(at) = rest.find('$') {
                     rest = &rest[at + 1..];

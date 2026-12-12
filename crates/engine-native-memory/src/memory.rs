@@ -114,6 +114,67 @@ impl<'a> RecordLayout<'a> {
     }
 }
 
+pub struct PosternLayout {
+    original: RecordLayout<'static>,
+    updated: RecordLayout<'static>,
+}
+
+impl PosternLayout {
+    pub const fn new(
+        original: &'static [RecordField],
+        updated: &'static [RecordField],
+        stride: usize,
+    ) -> Self {
+        Self {
+            original: RecordLayout::new(original, stride).expect("original record layout"),
+            updated: RecordLayout::new(updated, stride).expect("Postern 1.20.2 record layout"),
+        }
+    }
+
+    #[inline]
+    pub fn current(&'static self) -> &'static RecordLayout<'static> {
+        if engine_sites::postern_1_20_2() {
+            &self.updated
+        } else {
+            &self.original
+        }
+    }
+}
+
+pub const fn postern_fields<const N: usize>(
+    mut fields: [RecordField; N],
+    inserted_at: usize,
+) -> [RecordField; N] {
+    let mut index = 0;
+    while index < N {
+        let field = &mut fields[index];
+        if field.source_offset >= inserted_at {
+            field.source_offset += size_of::<i64>();
+        } else {
+            assert!(field.source_offset + field.len <= inserted_at);
+        }
+        index += 1;
+    }
+    fields
+}
+
+pub const fn postern_spans<const N: usize>(
+    mut spans: [(usize, usize); N],
+    inserted_at: usize,
+) -> [(usize, usize); N] {
+    let mut index = 0;
+    while index < N {
+        let (source_offset, len) = &mut spans[index];
+        if *source_offset >= inserted_at {
+            *source_offset += size_of::<i64>();
+        } else {
+            assert!(*source_offset + *len <= inserted_at);
+        }
+        index += 1;
+    }
+    spans
+}
+
 pub const fn packed_fields<const N: usize>(spans: [(usize, usize); N]) -> [RecordField; N] {
     let mut fields = [RecordField {
         source_offset: 0,

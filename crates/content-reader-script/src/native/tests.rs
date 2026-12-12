@@ -1598,3 +1598,30 @@ fn recover_declared_names_explores_mixed_unknown_dispatch_and_merges_states() {
     assert!(!exhausted, "long deterministic file must not exhaust ambiguity budget");
     assert_eq!(names, ["linear_tail".to_owned()].into_iter().collect());
 }
+
+#[test]
+fn sparse_punctuation_scalars_and_skip_mark_bom_spans() {
+    let input = b"a = > b = < c = =";
+    let mut seen_current = Vec::new();
+    let read = super::read(input, Mode::KeepMark, Top::File(()), None, &mut |(), field| {
+        seen_current.push(field.current.text.clone());
+        if field.keyword_is("a") {
+            Shape::ListIfOpen
+        } else if field.keyword_is("b") {
+            Shape::ObjectIfOpen(())
+        } else {
+            Shape::SkipIfOpen
+        }
+    });
+    assert_eq!(seen_current, vec![b">".to_vec(), b"<".to_vec(), b"=".to_vec()]);
+    assert_eq!(read.items[0].value.scalar(), Some(&b">"[..]));
+    assert_eq!(read.items[1].value.scalar(), Some(&b"<"[..]));
+    assert_eq!(read.items[2].value.scalar(), Some(&b"="[..]));
+    let read = test_read(b"a = { n = 2 n =");
+    assert_eq!(block(&read.items, "a")[1].value, Value::Scalar(b"=".to_vec()), "a text ending after an operator leaves the operator as the value");
+
+    let bom = b"\xef\xbb\xbfx = { y = 1 } ";
+    let read = super::read(bom, Mode::SkipMark, Top::File(()), None, &mut |(), _| Shape::Object(()));
+    assert_eq!(read.item_spans, vec![(3, bom.len())]);
+    assert_eq!(&bom[read.item_spans[0].0..read.item_spans[0].1], b"x = { y = 1 } ");
+}

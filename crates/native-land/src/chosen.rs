@@ -1,0 +1,62 @@
+use views::Population;
+use views::common::COUNTRY;
+use views::Options;
+use widget_data::model::{Cell, Table};
+use widget_data::{Reason, TextValue, Value};
+
+pub const ABSENT: &str = "Not recorded at this hour";
+
+pub fn absent() -> Reason {
+    dataset::rows::reason(ABSENT)
+}
+
+pub fn tag<'o>(options: &'o Options) -> Result<&'o str, views::Blocked> {
+    options.country(COUNTRY.name).ok_or_else(views::common::choose_country)
+}
+
+fn owner(t: &Table, row: usize, column: usize) -> Option<&str> {
+    match t.cell(row, column) {
+        Cell::Text(text) => text.text().map(|t| t.as_str()),
+        _ => None,
+    }
+}
+
+pub fn rows(t: &Table, country: usize, tag: &str) -> Result<Vec<usize>, views::Blocked> {
+    let rows: Vec<usize> = (0..t.len()).filter(|&row| owner(t, row, country).is_some_and(|o| o.split_once('#').map_or(o, |(tag, _)| tag) == tag)).collect();
+    let mut owners: Vec<&str> = rows.iter().filter_map(|&row| owner(t, row, country)).collect();
+    owners.sort_unstable();
+    owners.dedup();
+    match owners.as_slice() {
+        [_, _, ..] => Err(views::common::shared_tag()),
+        _ => Ok(rows),
+    }
+}
+
+pub fn text(t: &Table, row: usize, column: usize) -> TextValue {
+    match t.cell(row, column) {
+        Cell::Text(text) => text.clone(),
+        _ => TextValue::NotRecorded(absent()),
+    }
+}
+
+pub fn value(t: &Table, row: usize, column: usize) -> Value {
+    t.cell(row, column).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent()))
+}
+
+pub fn number(t: &Table, row: usize, column: usize) -> Option<i128> {
+    match t.cell(row, column).value() {
+        Some(Value::Known(v)) => Some(v.get().trunc()),
+        Some(Value::Zero) => Some(0),
+        _ => None,
+    }
+}
+
+pub fn withheld(population: &Population, what: &str) -> Option<String> {
+    let why = population.refused.as_ref().map(|r| r.as_str().to_owned());
+    match (why, population.unplaced) {
+        (_, 0) => None,
+        (Some(why), 1) => Some(format!("{why} (1 {what}).")),
+        (Some(why), n) => Some(format!("{why} ({n} {what}s).")),
+        (None, n) => Some(format!("{n} {what}s are not listed.")),
+    }
+}

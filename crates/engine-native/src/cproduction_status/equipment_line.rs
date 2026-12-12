@@ -11,6 +11,8 @@ use engine_native_parts::{
 use crate::cequipment_variant;
 use engine_sites::Rva;
 
+pub const CONVERSION_SOURCES: usize = 0x70;
+pub const CONVERSION_SOURCE_COUNT: usize = 0x7c;
 pub const EQUIPMENT_VARIANT: usize = 0x88;
 pub const INDUSTRIAL_ORGANISATION_CID: usize = 0x90;
 pub const CONVERSION: usize = 0xec;
@@ -57,7 +59,7 @@ pub struct Row {
     pub efficiency_raw: i64,
 }
 
-pub use game_model::production::efficiency_average;
+pub use game_base::production::efficiency_average;
 
 #[derive(Debug, Default)]
 pub struct Defines(Option<[i32; 6]>);
@@ -98,7 +100,9 @@ fn max_factories(
     } - cequipment_type::MAX_MIL_FACTORIES;
     let expected = engine_sites::at(base, cequipment_type::VTABLE_RVA)
         .ok_or("production line equipment type module overflow")? as u64;
-    let at = |pointer: usize, offset| pointer.checked_add(offset).unwrap_or(0);
+    let at = |pointer: usize, offset| {
+        pointer.checked_add(engine_sites::after_strength(offset)).unwrap_or(0)
+    };
     let mut definition = [0; 8];
     let mut flags = [0; 8];
     if memory.copy_scattered(

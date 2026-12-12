@@ -20,10 +20,3 @@ pub mod naval_trees;
 mod unit_history;
 pub use unit_history::*;
 
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub mod test_rows;
-
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub mod test_support;

@@ -9,7 +9,7 @@ mod fade;
 mod motion;
 mod native;
 mod sort;
-use eframe::wgpu;
+use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_parser::parser::{self, Item, Value};
 use content_reader_mesh::particles::Catalog;
@@ -2344,7 +2344,7 @@ impl Pass {
             events,
         )?;
         static PROFILE: OnceLock<bool> = OnceLock::new();
-        if *PROFILE.get_or_init(|| std::env::var_os("BATTLEPLAN_ANIMATION_PROFILE").or_else(|| std::env::var_os("HOI4_ANIMATION_PROFILE")).is_some()) {
+        if *PROFILE.get_or_init(|| std::env::var_os("BATTLEPLAN_ANIMATION_PROFILE").is_some()) {
             eprintln!(
                 "Entity effects: events={} lights={} particles={}",
                 events.len(),

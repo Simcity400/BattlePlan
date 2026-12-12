@@ -18,7 +18,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-pub const MAX_PARTS: usize = 4;
+pub const MAX_PARTS: usize = 8;
 const SHIPS_PER_PART: usize = 512;
 
 pub fn parts_for(ships: usize) -> usize {
@@ -218,7 +218,7 @@ struct Hot {
     receivers: [usize; 3],
     certificate: Certificate,
     slots: Slots,
-    variants: [usize; 2],
+    variants: [usize; 8],
     terms_identity: u64,
     modifier_guard: u16,
     criticals: bool,
@@ -364,10 +364,9 @@ impl ShipStore {
             return true;
         }
         let certified = if variant.unchanged.is_none() && variant.certificate.is_some() {
-            if variant_quiet.is_some_and(|quiet| changes.variant_quiet() == Some(quiet)) {
+            if variant_quiet.is_some() {
                 true
             } else {
-                *variant_quiet = None;
                 changes.variant_sequence(variant.fields.pointer()) == variant.certificate
             }
         } else {
@@ -473,7 +472,11 @@ impl ShipStore {
         if !held.fields.revalidation_complete() {
             return None;
         }
-        let [first, second] = held.fields.variants();
+        let held_variants = held.fields.variants();
+        let mut variants = [usize::MAX; 8];
+        for (dst, variant) in variants.iter_mut().zip(held_variants) {
+            *dst = self.remember_variant(variant)?;
+        }
         Some(Hot {
             pointer: held.pointer,
             ship: held.ship,
@@ -482,10 +485,7 @@ impl ShipStore {
             receivers: receivers(held.pointer, &held.fields),
             certificate: held.certificate,
             slots: held.slots,
-            variants: [
-                self.remember_variant(first)?,
-                self.remember_variant(second)?,
-            ],
+            variants,
             terms_identity: if held
                 .row
                 .as_ref()
@@ -849,6 +849,7 @@ pub struct Captured {
     row_versions: Vec<u64>,
     unchanged_rows: usize,
     witness: Option<u64>,
+    night_factors: Vec<(usize, Option<u64>)>,
 }
 
 #[derive(Default)]
@@ -945,6 +946,7 @@ impl Captured {
             row_versions: owned_vec(filled(capacity.rows, 0)),
             unchanged_rows: 0,
             witness: None,
+            night_factors: Vec::new(),
         }
     }
     pub fn reset(&mut self) {
@@ -1128,11 +1130,42 @@ impl Captured {
     pub fn split_details(&mut self, parts: usize) -> usize {
         let parts = parts.clamp(1, 1 + self.extra.len());
         let ships = self.seed_len;
-        let bound = |part: usize| ships * part / parts;
-        self.split = parts;
-        self.detail_len = bound(1);
+        let mut bounds = [0_usize; 1 + MAX_PARTS];
+        bounds[parts] = ships;
         for part in 1..parts {
-            let (first, end) = (bound(part), bound(part + 1));
+            let target = ships * part / parts;
+            let mut cut = target.max(bounds[part - 1]);
+            if cut > bounds[part - 1] && cut < ships {
+                let tf = self.seeds[cut].row.task_force;
+                let mut forward = cut;
+                while forward < ships && self.seeds[forward].row.task_force == tf {
+                    forward += 1;
+                }
+                let mut backward = cut;
+                while backward > bounds[part - 1] && self.seeds[backward - 1].row.task_force == tf {
+                    backward -= 1;
+                }
+                let cap_prev = if part == 1 {
+                    self.seeds.len().min(self.rows.rows.len())
+                } else {
+                    let prev = &self.extra[part - 2];
+                    prev.seeds.len().min(prev.rows.rows.len())
+                };
+                if forward - bounds[part - 1] <= cap_prev
+                    && (backward == bounds[part - 1]
+                        || forward.saturating_sub(target) <= target.saturating_sub(backward))
+                {
+                    cut = forward;
+                } else if backward > bounds[part - 1] {
+                    cut = backward;
+                }
+            }
+            bounds[part] = cut;
+        }
+        self.split = parts;
+        self.detail_len = bounds[1];
+        for part in 1..parts {
+            let (first, end) = (bounds[part], bounds[part + 1]);
             let capture = &mut self.extra[part - 1];
             capture.begin_sources();
             capture.context = self.context;
@@ -1197,6 +1230,7 @@ impl Captured {
         self.optional_refusals = [0; OPTIONAL_REFUSAL_REASONS.len()];
         self.doctrine.reset_hour();
         self.model.reset();
+        self.night_factors.clear();
     }
     fn begin_task(
         &mut self,
@@ -1214,9 +1248,16 @@ impl Captured {
         let fleet_sequence = (task.fleet != 0)
             .then(|| carrying.changes.sequence(task.fleet))
             .flatten();
-        let night_factor = held
-            .and_then(|held| held.weather)
-            .and_then(|(weather, _, _)| engine_native_memory::read::<u64>(memory, weather.night_factor()));
+        let night_factor = held.and_then(|held| held.weather).and_then(|(weather, _, _)| {
+            let addr = weather.night_factor();
+            if let Some(&(_, cached)) = self.night_factors.iter().find(|&&(a, _)| a == addr) {
+                cached
+            } else {
+                let val = engine_native_memory::read::<u64>(memory, addr);
+                self.night_factors.push((addr, val));
+                val
+            }
+        });
         carrying.task_modifiers = None;
         let mut modifiers_ok = false;
         let mut country_ok = false;
@@ -1420,6 +1461,12 @@ impl Captured {
             return;
         };
         if carrying.task.as_ref().map(|state| state.fields.pointer) != Some(task.pointer) {
+            if carrying
+                .variant_quiet
+                .is_some_and(|quiet| carrying.changes.variant_quiet() != Some(quiet))
+            {
+                carrying.variant_quiet = None;
+            }
             self.begin_task(memory, task, carrying);
         }
         if let Some(state) = carrying.task.as_ref()
@@ -2781,8 +2828,8 @@ mod tests;
 mod acquisition_tests;
 
 fn naval_power_certificate() -> Option<(u64, u64, u64)> {
-    use collector_model_inputs::local_subunit_changes::Changes;
     let world = collector_lifetime::world_lifetime::token()?;
-    let (epoch, sequence) = collector_model_inputs::local_subunit_changes::Observer.quiet()?;
+    let (epoch, sequence) =
+        collector_model_inputs::local_subunit_changes::equipment_content_quiet()?;
     Some((world, epoch, sequence))
 }

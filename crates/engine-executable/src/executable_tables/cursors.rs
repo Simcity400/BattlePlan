@@ -1,6 +1,6 @@
 use super::{
-    TABLES_BUILD_1_20_1,
     pe::{Anchor, Hashed, PeImage},
+    verified_1_20,
 };
 use crate::build::ExecutableIdentity;
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
@@ -174,7 +174,7 @@ struct Anchors {
 }
 
 fn verified_action_slots(identity: &ExecutableIdentity) -> io::Result<&'static [(CursorAction, u32)]> {
-    if identity.recognised() || TABLES_BUILD_1_20_1.matches(identity) {
+    if crate::build::PINNED_BUILD.matches(identity) || verified_1_20(identity) {
         Ok(&PINNED_ACTION_SLOTS)
     } else {
         Err(invalid(
@@ -3242,7 +3242,8 @@ mod tests {
     #[test]
     fn unrecognised_build_withholds_the_cursor_registry_by_name() {
         let image = build_synthetic_image(FixtureOptions::default());
-        for build in [crate::build::PINNED_BUILD, TABLES_BUILD_1_20_1] {
+        use crate::build::{BUILD_1_20_1, BUILD_1_20_2, PINNED_BUILD};
+        for build in [PINNED_BUILD, BUILD_1_20_1, BUILD_1_20_2] {
             let identity = ExecutableIdentity {
                 size: build.exe_size,
                 sha256: build.exe_sha256,
@@ -3250,8 +3251,8 @@ mod tests {
             assert_eq!(verified_action_slots(&identity).unwrap(), PINNED_ACTION_SLOTS);
         }
         let mut unrecognised = ExecutableIdentity {
-            size: TABLES_BUILD_1_20_1.exe_size,
-            sha256: TABLES_BUILD_1_20_1.exe_sha256,
+            size: BUILD_1_20_2.exe_size,
+            sha256: BUILD_1_20_2.exe_sha256,
         };
         unrecognised.sha256[0] ^= 1;
         let error = CursorTable::decode(&image, &unrecognised)

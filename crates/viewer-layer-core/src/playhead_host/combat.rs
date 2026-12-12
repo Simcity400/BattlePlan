@@ -192,6 +192,7 @@ impl<A: Asking> Maker<A> {
     fn open(store: &views::Store, learned: &[TableId]) -> Self {
         let declared = Self::tables(learned);
         let rows = Arc::new(store.reader("combat window", &declared.iter().copied().map(views::Need::every).collect::<Vec<_>>()));
+        rows.set_lagging(true);
         Self { reads: Reads::new("combat window reads"), rows, declared, last: None, newest: Arc::default(), took: Arc::default() }
     }
 

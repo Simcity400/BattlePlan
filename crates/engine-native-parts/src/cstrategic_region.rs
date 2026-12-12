@@ -5,6 +5,7 @@ pub const SECONDARY_VTABLE_RVA: Rva = Rva(0x029e_a0c8);
 pub const SECONDARY: usize = 0x08;
 pub const ID: usize = 0x58;
 pub const RUNTIME_SLOT: usize = 0x60;
+pub const POSTERN_INSERT: usize = 0x68;
 pub const PROVINCES: usize = 0x18;
 pub const PROVINCES_COUNT: usize = 0x24;
 pub const ROUTE_WEIGHT: usize = 0xe0;
@@ -14,6 +15,10 @@ pub const TEMPLATE: usize = 0x30;
 pub const TEMPLATE_VTABLE_RVA: Rva = Rva(0x02a5_5348);
 pub const TEMPLATE_MODIFIERS_CAPACITY: usize = 0x140;
 pub const TEMPLATE_MODIFIERS_COUNT: usize = 0x144;
+
+pub fn postern_offset(offset: usize) -> usize {
+    offset + usize::from(engine_sites::postern_1_20_2() && offset >= POSTERN_INSERT) * 8
+}
 
 pub fn id(
     memory: &impl engine_native_memory::Memory,

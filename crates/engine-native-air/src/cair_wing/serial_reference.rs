@@ -25,7 +25,11 @@ pub(super) fn walk_projected(
         let reader = Reader {
             memory,
             base,
+            expected_primary: engine_sites::at(base, VTABLE_RVA),
+            expected_secondary: engine_sites::at(base, SECONDARY_VTABLE_RVA),
             regions: RegionMemo::new(),
+            groups: GroupMemo::new(),
+            resolver: std::cell::RefCell::new(creference_registry::ScopedResolver::new(base)),
         };
         let countries = ccountry::Reader::new(memory, base, game_state)?;
         let manager = reader.pointer(game_state, cgame_state::STRATEGIC_AIR_MANAGER)?;
@@ -196,6 +200,8 @@ pub(super) fn walk_projected(
                                         cumulative: None,
                                         group_handle: None,
                                         replacement_setting: None,
+                                        pool_definition: None,
+                                        raid_reference_raw: None,
                                     },
                                 );
                                 if map_needs {

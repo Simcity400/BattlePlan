@@ -10,6 +10,16 @@ pub enum Receiver {
 }
 
 const SET_LEVEL_RVA: Rva = Rva(0x1163f20);
+pub const DAMAGE_STEP: usize = 1;
+
+pub fn sites() -> impl Iterator<Item = (usize, MutationSite)> {
+    let shared_damage = engine_sites::postern_1_20_2();
+    MUTATIONS
+        .into_iter()
+        .enumerate()
+        .filter(move |(index, _)| !shared_damage || *index != DAMAGE_STEP)
+        .map(|(index, (site, _))| (index, site))
+}
 
 pub const MUTATIONS: [(MutationSite, Receiver); 8] = [
     (

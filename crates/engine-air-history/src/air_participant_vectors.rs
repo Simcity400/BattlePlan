@@ -8,7 +8,7 @@ use engine_native::ccountry;
 
 pub const RECIPROCAL_DONORS: usize = 0x1410;
 
-pub use game_model::air_participants::{DONOR, ALLY, ENEMY};
+pub use game_base::air_participants::{DONOR, ALLY, ENEMY};
 
 pub const BATCH: usize = 64;
 

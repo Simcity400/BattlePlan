@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+import struct
 import sys
 import tempfile
 import unittest
@@ -13,13 +14,12 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import dev_exports
 import machine
-import perflog
 import record
 import recordings
 import scratch
 import stats
-import threads
 
 
 class Stats(unittest.TestCase):
@@ -48,6 +48,59 @@ class Stats(unittest.TestCase):
     def test_a_paired_percentage_uses_each_pairs_own_base(self):
         self.assertEqual(stats.paired_percent({1: 10.0, 2: 100.0, 3: 100.0}, {1: 20.0, 2: None}), {1: 100.0})
         self.assertEqual(stats.paired_percent({1: 0.0, 2: 4.0}, {1: 1.0, 2: 3.0}), {2: -25.0})
+
+
+def portable_executable(functions):
+    """A minimal PE32+ image with one section; an export directory with `functions` entries unless it is None."""
+    pe, section_rva, raw = 0x40, 0x1000, 0x200
+    image = bytearray(raw + 0x40)
+    image[0:2] = b"MZ"
+    image[0x3C:0x40] = struct.pack("<I", pe)
+    image[pe:pe + 4] = b"PE\0\0"
+    image[pe + 4:pe + 24] = struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, 240, 0x2022)
+    image[pe + 24:pe + 26] = struct.pack("<H", 0x20B)
+    if functions is not None:
+        image[pe + 24 + 112:pe + 24 + 120] = struct.pack("<II", section_rva + 0x10, 40)
+        image[raw + 0x10 + 20:raw + 0x10 + 28] = struct.pack("<II", functions, functions)
+    image[pe + 24 + 240:pe + 24 + 280] = b".edata\0\0" + struct.pack("<IIII", 0x40, section_rva, 0x40, raw) + bytes(16)
+    return bytes(image)
+
+
+class DevExports(unittest.TestCase):
+    def test_the_export_count_is_read_from_the_export_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "a.dll"
+            path.write_bytes(portable_executable(52_429))
+            self.assertEqual(dev_exports.export_count(path), 52_429)
+            path.write_bytes(portable_executable(None))
+            self.assertEqual(dev_exports.export_count(path), 0)
+            path.write_bytes(b"not a library")
+            with self.assertRaises(ValueError):
+                dev_exports.export_count(path)
+
+    def test_the_report_names_each_dylib_lowest_first_and_fails_only_above_the_threshold(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root, built = Path(folder) / "repo", Path(folder) / "built"
+            manifests = {
+                "dev-dylib-top": '[features]\nlink = ["dev-dylib-low/link", "dep:top-a"]\n',
+                "dev-dylib-low": '[features]\nlink = ["dep:low-a", "dep:low-b"]\n',
+                "dev-dylib-unbuilt": '[features]\nlink = ["dev-dylib-top/link"]\n',
+            }
+            for name, manifest in manifests.items():
+                (root / "crates" / name).mkdir(parents=True)
+                (root / "crates" / name / "Cargo.toml").write_text(manifest, encoding="utf-8")
+            built.mkdir()
+            (built / "dev_dylib_low.dll").write_bytes(portable_executable(52_428))
+            (built / "dev_dylib_top.dll").write_bytes(portable_executable(100))
+            self.assertEqual(dev_exports.dylibs(root), [("dev_dylib_low", ["low-a", "low-b"]), ("dev_dylib_top", ["top-a"]), ("dev_dylib_unbuilt", [])])
+            lines, within = dev_exports.report(built, root)
+            self.assertTrue(within)
+            self.assertEqual(lines, ["dev_dylib_low: 52,428 exports, 80.0% of 65,535 (low-a, low-b)", "dev_dylib_top: 100 exports, 0.2% of 65,535 (top-a)",
+                                     "dev_dylib_unbuilt: not built"])
+            (built / "dev_dylib_low.dll").write_bytes(portable_executable(52_429))
+            lines, within = dev_exports.report(built, root)
+            self.assertFalse(within)
+            self.assertEqual(lines[0], "dev_dylib_low: 52,429 exports, 80.0% of 65,535, above 80% (low-a, low-b)")
 
 
 class Record(unittest.TestCase):
@@ -212,150 +265,67 @@ class GameLockTest(unittest.TestCase):
             self.assertTrue(path.exists())
 
 
-def sample(at, capacity, idle, job, thread_ticks, sampler=0.0):
-    return {"at": at, "capacity": capacity, "idle": idle, "job": job, "threads": thread_ticks, "sampler": sampler}
+class FrameCostTest(unittest.TestCase):
+    def test_budget_loads_from_adr_1432_and_evaluates_conditions(self):
+        import frame_cost
+        budget = frame_cost.load_budget(HERE.parents[1])
+        self.assertGreaterEqual(budget["min_fps"], 58.0)
+        self.assertEqual(budget["cpu_extrapolation_factor"], 4.0)
+        good = {
+            "gpu": {"name": "Test iGPU", "deviceType": "IntegratedGpu", "backend": "Vulkan"},
+            "steps": {"playback": {"runs": [{
+                "speed": 3, "hoursPerSecond": 24.0, "frames": 180, "seconds": 3.0,
+                "frameMs": {"p50": 11.0, "p95": 14.0, "p99": 15.0, "max": 18.0},
+                "frameThreadCpuMsPerFrame": {"p50": 3.0, "p99": 5.0},
+                "gpuMs": {"p50": 4.0, "p99": 4.5},
+                "framesWithWidgetsBehind": 0,
+            }]}},
+        }
+        ok, _ = frame_cost.evaluate(good, budget, expect_igpu=True, check_extrapolated_cpu=True)
+        self.assertTrue(ok)
+        wrong_gpu = {**good, "gpu": {"name": "Discrete", "deviceType": "DiscreteGpu", "backend": "Vulkan"}}
+        ok, lines = frame_cost.evaluate(wrong_gpu, budget, expect_igpu=True, check_extrapolated_cpu=True)
+        self.assertFalse(ok)
+        self.assertTrue(any("IntegratedGpu" in line for line in lines))
+        slow_cpu = json.loads(json.dumps(good))
+        slow_cpu["steps"]["playback"]["runs"][0]["frameThreadCpuMsPerFrame"] = {"p50": 5.0, "p99": 7.0}
+        ok, lines = frame_cost.evaluate(slow_cpu, budget, expect_igpu=True, check_extrapolated_cpu=True)
+        self.assertFalse(ok)
+        self.assertTrue(any("4x-cpu-p50" in line and "4x-cpu-p99" in line for line in lines))
 
+    def test_dense_compact_pages_packs_minimum_grid_cells_with_and_without_map(self):
+        import frame_cost
+        placements = [
+            {"id": 1, "view": {"kind": "scoreboard", "view": "default"}, "cell": {"x": 0, "y": 0, "w": 6, "h": 12}},
+            {"id": 2, "view": {"kind": "map", "view": "default"}, "cell": {"x": 6, "y": 0, "w": 6, "h": 12}},
+            {"id": 3, "view": {"kind": "game-score", "view": "lines"}, "cell": {"x": 0, "y": 12, "w": 6, "h": 10}},
+            {"id": 4, "view": {"kind": "eapm", "view": "table"}, "cell": {"x": 6, "y": 12, "w": 6, "h": 10}},
+            {"id": 5, "view": {"kind": "event-feed", "view": "default"}, "cell": {"x": 0, "y": 22, "w": 6, "h": 10}},
+        ]
+        doc = {"version": 16, "document": {"shown": "p1", "pages": [{"id": "p1", "current": 1, "layouts": [{"id": 1, "placements": placements}]}]}}
+        with tempfile.TemporaryDirectory() as base:
+            with_map = Path(base) / "with_map.json"
+            with_map.write_text(json.dumps(doc), encoding="utf-8")
+            self.assertEqual(frame_cost.compact_pages_file(with_map, include_map=True), 5)
+            packed = json.loads(with_map.read_text(encoding="utf-8"))["document"]["pages"][0]["layouts"][0]["placements"]
+            self.assertEqual(json.loads(with_map.read_text(encoding="utf-8"))["version"], 2, "the cells are written as shares of the page")
+            self.assertEqual(packed[0]["view"]["kind"], "map")
+            self.assertEqual(packed[0]["cell"], {"x": "0", "y": 0, "w": "1/4", "h": 8})
+            for pl in packed[1:]:
+                self.assertEqual((pl["cell"]["w"], pl["cell"]["h"]), ("1/4", 6))
+            for i, a in enumerate(packed):
+                ca = a["cell"]
+                for b in packed[i + 1:]:
+                    cb = b["cell"]
+                    share = lambda text: __import__("fractions").Fraction(text)
+                    overlap = share(ca["x"]) < share(cb["x"]) + share(cb["w"]) and share(cb["x"]) < share(ca["x"]) + share(ca["w"]) and ca["y"] < cb["y"] + cb["h"] and cb["y"] < ca["y"] + ca["h"]
+                    self.assertFalse(overlap, f"cells overlap: {ca} vs {cb}")
 
-class Threads(unittest.TestCase):
-    INFOS = {
-        "1:10": {"exe": "msedgewebview2.exe", "name": "CrRendererMain", "bornMs": 0.0},
-        "1:11": {"exe": "msedgewebview2.exe", "name": "DedicatedWorker thread", "bornMs": 0.0},
-        "1:12": {"exe": "msedgewebview2.exe", "name": "DedicatedWorker thread", "bornMs": 1500.0},
-        "2:20": {"exe": "replay-desktop.exe", "name": "loader 3", "bornMs": 0.0},
-        "2:21": {"exe": "replay-desktop.exe", "name": "late", "bornMs": 100.0},
-        "1:13": {"exe": "msedgewebview2.exe", "name": "CPUThrottlingThread", "bornMs": 0.0},
-    }
-
-    def samples(self):
-        first = sample(1000.0, 0, 0, 0, {"1:10": 0, "1:11": 50_000, "2:20": 10_000, "1:13": 0}, sampler=1.0)
-        middle = sample(1500.0, 40_000_000, 20_000_000, 5_000_000, {"1:10": 1_000_000, "1:11": 60_000, "2:20": 20_000, "2:21": 10_000})
-        last = sample(2000.0, 80_000_000, 40_000_000, 10_000_000,
-                      {"1:10": 2_000_000, "1:11": 150_000, "1:12": 30_000, "2:20": 110_000, "2:21": 40_000, "1:13": 5_000_000}, sampler=11.0)
-        return [first, middle, last]
-
-    def test_a_window_counts_each_threads_cpu_by_name_and_a_thread_born_inside_from_zero(self):
-        summary = threads.summarise(self.samples(), self.INFOS, 1000.0, 2000.0)
-        self.assertEqual(summary["seconds"], 1.0)
-        self.assertEqual(summary["ms"]["rendererMain"], 200.0)
-        self.assertEqual(summary["ms"]["workers"], 13.0)
-        self.assertEqual(summary["ms"]["webview"], 213.0)
-        self.assertEqual(summary["ms"]["throttler"], 500.0)
-        self.assertIsNone(summary["ms"]["app"])
-        self.assertIsNone(summary["ms"]["viewer"])
-        self.assertEqual(summary["groups"]["msedgewebview2.exe: DedicatedWorker thread"], {"ms": 13.0, "threads": 2})
-        self.assertEqual(summary["groups"]["replay-desktop.exe: loader"], {"ms": 10.0, "threads": 1})
-        self.assertEqual(summary["threadsLeftOut"], 1)
-        self.assertEqual(summary["samplerMsPerSecond"], 10.0)
-
-    def test_load_outside_the_apps_job_is_busy_time_less_the_jobs_own(self):
-        summary = threads.summarise(self.samples(), self.INFOS, 1000.0, 2000.0)
-        self.assertEqual(summary["systemPercent"], 50.0)
-        self.assertEqual(summary["outsidePercent"], 37.5)
-        no_job = [dict(entry, job=None) for entry in self.samples()]
-        self.assertIsNone(threads.summarise(no_job, self.INFOS, 1000.0, 2000.0)["outsidePercent"])
-
-    def test_playback_samples_omit_ended_threads_while_local_measurements_keep_their_final_ticks(self):
-        with patch.object(threads, "kernel32"):
-            counters = threads.ThreadCounters()
-        counters.handles = {"1:10": 10, "1:11": 11, "1:12": 12}
-        times = {10: (1, 0, 25), 11: (1, 2, 30), 12: None}
-        accounting = SimpleNamespace(user=40, kernel=10)
-        with patch.object(machine, "system_times", return_value=(60, 200)), \
-                patch.object(machine, "job_accounting", return_value=accounting), \
-                patch.object(counters, "times", side_effect=times.get):
-            playback = counters.sample(1, live_only=True)
-            local = counters.sample(1, strict=False)
-        self.assertEqual(playback, {"idle": 60, "capacity": 200, "job": 50, "threads": {"1:10": 25}})
-        self.assertEqual(local, {**playback, "threads": {"1:10": 25, "1:11": 30}})
-
-    def test_every_counter_is_interpolated_to_the_exact_window(self):
-        summary = threads.summarise(self.samples(), self.INFOS, 1200.0, 1800.0)
-        self.assertEqual((summary["seconds"], summary["ms"]["rendererMain"]), (0.6, 120.0))
-        self.assertEqual((summary["systemPercent"], summary["samplerMsPerSecond"]), (50.0, 10.0))
-        later = threads.summarise(self.samples(), self.INFOS, 1500.0, 1700.0)
-        self.assertEqual((later["seconds"], later["ms"]["rendererMain"]), (0.2, 40.0))
-
-    def test_a_thread_born_after_the_window_is_not_charged_to_it(self):
-        infos = {"1:30": {"exe": "msedgewebview2.exe", "name": "DedicatedWorker thread", "bornMs": 1900.0}}
-        samples = [sample(1000.0, 0, 0, 0, {}), sample(2000.0, 10, 5, 0, {"1:30": 1_000_000})]
-        self.assertEqual(threads.summarise(samples, infos, 1000.0, 1800.0)["ms"]["workers"], 0.0)
-        self.assertEqual(threads.summarise(samples, infos, 1000.0, 1950.0)["ms"]["workers"], 50.0)
-
-    def test_a_window_the_sampler_did_not_cover_is_refused(self):
-        with self.assertRaises(ValueError):
-            threads.summarise(self.samples(), self.INFOS, 900.0, 1800.0)
-        with self.assertRaises(ValueError):
-            threads.summarise(self.samples(), self.INFOS, 1200.0, 2100.0)
-
-    def test_per_unit_figures_are_not_recorded_when_there_are_no_units(self):
-        self.assertEqual(threads.per_unit({"rendererMain": 200.0}, 40), {"rendererMain": 5.0})
-        self.assertEqual(threads.per_unit({"rendererMain": 200.0}, 0), {"rendererMain": None})
-        self.assertEqual(threads.per_unit({"rendererMain": None}, 40), {"rendererMain": None})
-        with self.assertRaises(ValueError):
-            threads.summarise(self.samples()[:1], self.INFOS, 0, 1)
-
-    def test_a_thread_family_drops_its_number(self):
-        self.assertEqual(threads.family("map worker 3"), "map worker")
-        self.assertEqual(threads.family("tokio-runtime-worker"), "tokio-runtime-worker")
-        self.assertEqual(threads.family("42"), "42")
-
-
-class PerfLog(unittest.TestCase):
-    RECORDS = [
-        {"t": "tick", "at": 900, "hour": 100, "playing": False, "seek": 1},
-        {"t": "tick", "at": 1000, "hour": 100, "playing": True, "seek": 1},
-        {"t": "frame", "at": 1010, "dt": 16, "playing": True, "pictures": 2, "paint": {"a": 1.0, "b": 2.0}, "paint_ms": 3.0},
-        {"t": "frame", "at": 1026, "dt": 17, "playing": True, "pictures": 0, "paint": {"a": 1.0}, "paint_ms": 1.0},
-        {"t": "frame", "at": 1043, "dt": 40, "playing": True, "pictures": 1},
-        {"t": "frame", "at": 1060, "dt": 16, "playing": False, "pictures": 5},
-        {"t": "tick", "at": 1100, "hour": 124, "playing": True, "seek": 1},
-        {"t": "tick", "at": 1150, "hour": 5000, "playing": True, "seek": 2},
-        {"t": "tick", "at": 1200, "hour": 5048, "playing": True, "seek": 2},
-        {"t": "q", "at": 1050, "product": "x"}, {"t": "q", "at": 1051, "product": "x", "cache": True},
-        {"t": "loaf", "at": 1052, "dur": 80},
-        {"t": "frame", "at": 5000, "dt": 16, "playing": True, "pictures": 9},
-    ]
-
-    def test_counts_inside_the_window_skip_seek_jumps_and_paused_frames(self):
-        counts, wall, reasons = perflog.window(self.RECORDS, 1000, 1200)
-        self.assertEqual(reasons, [])
-        self.assertEqual(counts["playingFrames"], 3)
-        self.assertEqual(counts["frames"], 4)
-        self.assertEqual(counts["gameHours"], 72)
-        self.assertEqual(counts["pictures"], 3)
-        self.assertEqual((counts["framesWithPicture"], counts["framesWithPaint"], counts["framesPaintedWithoutPicture"]), (2, 2, 1))
-        self.assertEqual(counts["widgetPaints"], 3)
-        self.assertEqual((counts["requests"], counts["longAnimationFrames"], counts["seeks"]), (1, 1, 1))
-        self.assertEqual((wall["frameMsP50"], wall["frameMsMax"], wall["paintMs"]), (17, 40, 4.0))
-
-    def test_lost_records_a_cut_log_or_no_playing_frames_make_the_counts_incomplete(self):
-        lost = self.RECORDS + [{"t": "lost", "at": 1100, "count": 4}]
-        self.assertIn("the perf log lost 4 records in the window", perflog.window(lost, 1000, 1200)[2])
-        self.assertIn("the perf log ends in a cut line", perflog.window(self.RECORDS, 1000, 1200, cut=True)[2])
-        empty = perflog.window(self.RECORDS, 2000, 3000)
-        self.assertEqual(empty[2][0], "no playing frames in the window")
-        self.assertIsNone(empty[0]["gameHours"])
-        unpictured = [dict(record) for record in self.RECORDS]
-        del unpictured[2]["pictures"]
-        counts, _, reasons = perflog.window(unpictured, 1000, 1200)
-        self.assertIsNone(counts["pictures"])
-        self.assertIn("1 playing frames carry no picture count: new pictures are not recorded", reasons)
-
-    def test_percentiles_follow_the_apps_nearest_rank(self):
-        twenty = list(range(1, 20)) + [1000]
-        self.assertEqual(perflog.rank(twenty, 0.95), 19)
-        self.assertEqual(perflog.rank(twenty, 0.5), 10)
-        self.assertEqual(perflog.rank([5], 0.99), 5)
-        self.assertIsNone(perflog.rank([], 0.5))
-
-    def test_reading_a_log_keeps_a_cut_last_line_out_and_refuses_a_broken_middle(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "perf.jsonl"
-            path.write_text('{"t":"frame","at":1}\n{"t":"fra', encoding="utf-8")
-            self.assertEqual(perflog.read(path), ([{"t": "frame", "at": 1}], True))
-            path.write_text('{"t":"fra\n{"t":"frame","at":1}\n', encoding="utf-8")
-            with self.assertRaises(ValueError):
-                perflog.read(path)
+            no_map = Path(base) / "no_map.json"
+            no_map.write_text(json.dumps(doc), encoding="utf-8")
+            self.assertEqual(frame_cost.compact_pages_file(no_map, include_map=False), 4)
+            packed_no_map = json.loads(no_map.read_text(encoding="utf-8"))["document"]["pages"][0]["layouts"][0]["placements"]
+            self.assertTrue(all(pl["view"]["kind"] != "map" for pl in packed_no_map))
 
 
 if __name__ == "__main__":

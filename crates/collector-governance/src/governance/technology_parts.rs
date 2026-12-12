@@ -4,7 +4,508 @@ pub struct TechnologyDispatch<'a> {
     pub lanes: usize,
     pub acquire:
         &'a mut dyn FnMut(Vec<TechnologyPart>) -> Result<Vec<TechnologyPart>, &'static str>,
+    pub acquire_focus: Option<
+        &'a mut dyn FnMut(Vec<FocusPart>) -> Result<Vec<FocusPart>, &'static str>,
+    >,
+    pub acquire_delayed: Option<
+        &'a mut dyn FnMut(Vec<DelayedCensusPart>) -> Result<Vec<DelayedCensusPart>, &'static str>,
+    >,
 }
+pub struct DelayedCensusPart {
+    pub(super) context: collector_observers::event_feed_observer::DelayedCensus,
+    pub(super) countries: Vec<(engine_native_memory::country_identity::Country, [bool; 2])>,
+    pub(super) results: Vec<collector_observers::event_feed_observer::PreparedRegistries>,
+}
+impl DelayedCensusPart {
+    pub fn capture(&mut self, memory: &impl Memory) {
+        self.results.clear();
+        if engine_allocation::reserve(&mut self.results, self.countries.len()).is_err() {
+            return;
+        }
+        for &(country, work) in &self.countries {
+            self.results.push(
+                collector_observers::event_feed_observer::read_delayed_country(
+                    memory,
+                    self.context,
+                    country,
+                    work,
+                ),
+            );
+        }
+    }
+}
+pub struct FocusPart {
+    ordinal: usize,
+    countries: Vec<engine_native_memory::country_identity::Country>,
+    focus: Vec<cnational_focus_progress::Row>,
+    completed: Vec<cnational_focus_progress::CompletedRow>,
+    text: Vec<u8>,
+    focus_ranges: Vec<std::ops::Range<usize>>,
+    completed_ranges: Vec<std::ops::Range<usize>>,
+    text_ranges: Vec<std::ops::Range<usize>>,
+    outcomes: Vec<(Outcome, Outcome, usize)>,
+    complete: bool,
+}
+impl FocusPart {
+    pub fn capture(&mut self, memory: &impl Memory, base: usize) {
+        let _reads = read_accounting::table(TABLES[0]);
+        self.complete = false;
+        self.focus_ranges.clear();
+        self.completed_ranges.clear();
+        self.text_ranges.clear();
+        self.outcomes.clear();
+        let (mut f_end, mut c_end, mut t_end) = (0usize, 0usize, 0usize);
+        for country in &self.countries {
+            let result = cnational_focus_progress::walk_buffer(
+                memory,
+                base,
+                country.pointer,
+                country.id,
+                engine_native_memory::walk::Buffer::Growing(&mut self.focus).suffix(f_end),
+                engine_native_memory::walk::Buffer::Growing(&mut self.completed).suffix(c_end),
+                engine_native_memory::walk::Buffer::Growing(&mut self.text).suffix(t_end),
+            );
+            let f_len = result.outcome.len();
+            let c_len = result.completed_outcome.len();
+            let t_len = result.bytes_len;
+            self.focus_ranges.push(f_end..f_end + f_len);
+            self.completed_ranges.push(c_end..c_end + c_len);
+            self.text_ranges.push(t_end..t_end + t_len);
+            self.outcomes.push((
+                result.outcome,
+                result.completed_outcome,
+                result.required_bytes,
+            ));
+            f_end += f_len;
+            c_end += c_len;
+            t_end += t_len;
+        }
+        self.complete = true;
+    }
+}
+pub(super) struct PreparedFocus {
+    parts: Vec<FocusPart>,
+    part: usize,
+    country: usize,
+}
+impl PreparedFocus {
+    #[expect(clippy::too_many_arguments, reason = "internal focus row splice")]
+    pub(super) fn copy_country(
+        &mut self,
+        country: u32,
+        focus: &mut Vec<cnational_focus_progress::Row>,
+        completed: &mut Vec<cnational_focus_progress::CompletedRow>,
+        focus_text: &mut Vec<u8>,
+        first: usize,
+        completed_first: usize,
+        text_first: usize,
+    ) -> Option<(Outcome, Outcome, usize, usize)> {
+        let part = self.parts.get(self.part)?;
+        if part.countries.get(self.country)?.id != country {
+            return None;
+        }
+        let (f_outcome, c_outcome, req_bytes) = part.outcomes[self.country];
+        let f_range = part.focus_ranges[self.country].clone();
+        let c_range = part.completed_ranges[self.country].clone();
+        let t_range = part.text_ranges[self.country].clone();
+        let f_end = first + f_range.len();
+        let c_end = completed_first + c_range.len();
+        let t_len = t_range.len();
+        let t_end = text_first + t_len;
+        if !grow_vec(focus, f_end) || !grow_vec(completed, c_end) || !grow_vec(focus_text, t_end) {
+            return None;
+        }
+        focus[first..f_end].copy_from_slice(&part.focus[f_range]);
+        for row in &mut focus[first..f_end] {
+            for span in [&mut row.tree, &mut row.current, &mut row.continuous]
+                .into_iter()
+                .flatten()
+            {
+                span.start += text_first;
+            }
+        }
+        completed[completed_first..c_end].copy_from_slice(&part.completed[c_range]);
+        for row in &mut completed[completed_first..c_end] {
+            row.token.start += text_first;
+        }
+        focus_text[text_first..t_end].copy_from_slice(&part.text[t_range]);
+        self.country += 1;
+        if self.country == part.countries.len() {
+            self.part += 1;
+            self.country = 0;
+        }
+        Some((f_outcome, c_outcome, t_len, req_bytes))
+    }
+}
+pub(super) struct FocusPreparation {
+    pub(super) roster:
+        Option<Vec<Result<Option<engine_native_memory::country_identity::Country>, &'static str>>>,
+    pub(super) prepared: Option<PreparedFocus>,
+    pub(super) scanned: bool,
+}
+
+pub(super) fn prepare_focus(
+    memory: &impl Memory,
+    countries: &ccountry::Reader<'_, impl Memory>,
+    existing_roster: Option<
+        &[Result<Option<engine_native_memory::country_identity::Country>, &'static str>],
+    >,
+    lanes: usize,
+    acquire: &mut dyn FnMut(Vec<FocusPart>) -> Result<Vec<FocusPart>, &'static str>,
+    mut needs_read: impl FnMut(engine_native_memory::country_identity::Country) -> bool,
+) -> Option<FocusPreparation> {
+    if lanes <= 1 {
+        return None;
+    }
+    let owned_roster = if existing_roster.is_some() {
+        None
+    } else {
+        let mut roster = engine_allocation::advisory(|| {
+            engine_allocation::vec(countries.count() as usize).ok()
+        })?;
+        for slot in 1..countries.count() {
+            let country = countries.at(slot);
+            roster.push(country);
+            if country.is_err() {
+                break;
+            }
+        }
+        Some(roster)
+    };
+    let roster_slice = existing_roster.or(owned_roster.as_deref())?;
+    if roster_slice.last().is_some_and(Result::is_err) {
+        return Some(FocusPreparation {
+            roster: owned_roster,
+            prepared: None,
+            scanned: false,
+        });
+    }
+    let _ = memory;
+    let mut scanned = false;
+    let parts = engine_allocation::advisory(|| {
+        let mut live = engine_allocation::vec(roster_slice.len()).ok()?;
+        for country in roster_slice.iter().filter_map(|c| c.ok().flatten()) {
+            if needs_read(country) {
+                live.push(country);
+            }
+        }
+        scanned = true;
+        if live.len() < 4 {
+            return None;
+        }
+        let width = live.len().div_ceil(lanes);
+        let mut parts = engine_allocation::vec(live.len().div_ceil(width)).ok()?;
+        for (ordinal, chunk) in live.chunks(width).enumerate() {
+            parts.push(FocusPart {
+                ordinal,
+                countries: copy_vec(chunk).ok()?,
+                focus: Vec::new(),
+                completed: Vec::new(),
+                text: Vec::new(),
+                focus_ranges: engine_allocation::vec(chunk.len()).ok()?,
+                completed_ranges: engine_allocation::vec(chunk.len()).ok()?,
+                text_ranges: engine_allocation::vec(chunk.len()).ok()?,
+                outcomes: engine_allocation::vec(chunk.len()).ok()?,
+                complete: false,
+            });
+        }
+        Some(parts)
+    });
+    let Some(parts) = parts else {
+        return Some(FocusPreparation {
+            roster: owned_roster,
+            prepared: None,
+            scanned,
+        });
+    };
+    let expected = parts.len();
+    let Ok(mut parts) = acquire(parts) else {
+        return Some(FocusPreparation {
+            roster: owned_roster,
+            prepared: None,
+            scanned,
+        });
+    };
+    parts.sort_unstable_by_key(|p| p.ordinal);
+    if parts.len() != expected
+        || parts
+            .iter()
+            .enumerate()
+            .any(|(i, p)| p.ordinal != i || !p.complete)
+    {
+        return Some(FocusPreparation {
+            roster: owned_roster,
+            prepared: None,
+            scanned,
+        });
+    }
+    Some(FocusPreparation {
+        roster: owned_roster,
+        prepared: Some(PreparedFocus {
+            parts,
+            part: 0,
+            country: 0,
+        }),
+        scanned,
+    })
+}
+pub struct ResearchChunk {
+    ordinal: usize,
+    game_state: usize,
+    countries: Vec<engine_native_memory::country_identity::Country>,
+    enabled_modifiers: bool,
+    take_available: bool,
+    force_full: bool,
+    research_context: Result<engine_research::research_inputs::Context, &'static str>,
+    modifier_context: Result<engine_research::research_modifiers::Context, &'static str>,
+    inputs: Vec<engine_research::research_inputs::Row>,
+    bonuses: Vec<engine_research::research_inputs::BonusRow>,
+    modifiers: Vec<engine_research::research_modifiers::Row>,
+    input_ranges: Vec<std::ops::Range<usize>>,
+    bonus_ranges: Vec<std::ops::Range<usize>>,
+    modifier_ranges: Vec<std::ops::Range<usize>>,
+    outcomes: Vec<[Outcome; 3]>,
+    hold_metas: Vec<Option<crate::drift::ResearchMeta>>,
+    complete: bool,
+}
+
+impl ResearchChunk {
+    pub fn capture(&mut self, memory: &impl Memory, base: usize) {
+        let _reads = read_accounting::table(TABLES[RESEARCH[0]]);
+        let Ok(countries) = ccountry::Reader::new(memory, base, self.game_state) else {
+            self.complete = false;
+            return;
+        };
+        let mut input_len = 0_usize;
+        let mut bonus_len = 0_usize;
+        let mut modifier_len = 0_usize;
+        let mut witnesses = engine_research::research_modifiers::Witnesses::default();
+        for &country in &self.countries {
+            let input_start = input_len;
+            let bonus_start = bonus_len;
+            let modifier_start = modifier_len;
+            let (inputs, bonuses, status_pointer) =
+                engine_research::research_inputs::walk_country_buffer_with_status(
+                    memory,
+                    base,
+                    country.pointer,
+                    country.id,
+                    self.research_context,
+                    engine_native_memory::walk::Buffer::Growing(&mut self.inputs)
+                        .suffix(input_start),
+                    engine_native_memory::walk::Buffer::Growing(&mut self.bonuses)
+                        .suffix(bonus_start),
+                );
+            let mut modifiers = Outcome::Rows { len: 0 };
+            if self.enabled_modifiers {
+                modifiers = match inputs {
+                    Outcome::Rows { len } if self.take_available || self.force_full => {
+                        engine_research::research_modifiers::grants::walk_country_with_applied_certified_with_witnesses(
+                            memory,
+                            base,
+                            &countries,
+                            country,
+                            self.modifier_context,
+                            &self.inputs[input_start..input_start + len],
+                            status_pointer,
+                            &self.bonuses[bonus_start..bonus_start + bonuses.len()],
+                            engine_native_memory::walk::Buffer::Growing(&mut self.modifiers)
+                                .suffix(modifier_start),
+                            self.take_available,
+                            &mut witnesses,
+                        )
+                    }
+                    Outcome::Rows { len } => {
+                        engine_research::research_modifiers::walk_country_buffer_certified_with_witnesses(
+                            memory,
+                            base,
+                            &countries,
+                            country,
+                            self.modifier_context,
+                            &self.inputs[input_start..input_start + len],
+                            engine_native_memory::walk::Buffer::Growing(&mut self.modifiers)
+                                .suffix(modifier_start),
+                            self.take_available,
+                            &mut witnesses,
+                        )
+                    }
+                    _ => Outcome::Unavailable {
+                        reason: "research modifier assignments incomplete",
+                    },
+                };
+            }
+            let i_written = inputs.len().min(self.inputs.len().saturating_sub(input_start));
+            let b_written = bonuses.len().min(self.bonuses.len().saturating_sub(bonus_start));
+            let m_written = modifiers
+                .len()
+                .min(self.modifiers.len().saturating_sub(modifier_start));
+            input_len = input_start + i_written;
+            bonus_len = bonus_start + b_written;
+            modifier_len = modifier_start + m_written;
+            self.input_ranges.push(input_start..input_len);
+            self.bonus_ranges.push(bonus_start..bonus_len);
+            self.modifier_ranges.push(modifier_start..modifier_len);
+            self.outcomes.push([inputs, bonuses, modifiers]);
+            let hold_meta = if self.enabled_modifiers
+                && matches!(inputs, Outcome::Rows { .. })
+                && matches!(bonuses, Outcome::Rows { .. })
+                && matches!(modifiers, Outcome::Rows { .. })
+                && crate::country_input_changes::drifts(memory, country.pointer)
+            {
+                crate::drift::read_research_meta(memory, base, country.pointer, Some(status_pointer))
+            } else {
+                None
+            };
+            self.hold_metas.push(hold_meta);
+        }
+        self.complete = true;
+    }
+}
+
+pub(super) struct PreparedResearch {
+    parts: Vec<ResearchChunk>,
+    cursor: usize,
+}
+
+impl PreparedResearch {
+    pub(super) fn take(
+        &mut self,
+        country: engine_native_memory::country_identity::Country,
+        inputs_out: &mut Vec<engine_research::research_inputs::Row>,
+        inputs_first: usize,
+        bonuses_out: &mut Vec<engine_research::research_inputs::BonusRow>,
+        bonuses_first: usize,
+        modifiers_out: &mut Vec<engine_research::research_modifiers::Row>,
+        modifiers_first: usize,
+    ) -> Option<([Outcome; 3], Option<crate::drift::ResearchMeta>)> {
+        let count = self.parts.len();
+        if count == 0 {
+            return None;
+        }
+        let part_idx = self.cursor % count;
+        let country_idx = self.cursor / count;
+        let part = self.parts.get_mut(part_idx)?;
+        if *part.countries.get(country_idx)? != country {
+            return None;
+        }
+        let outcomes = part.outcomes[country_idx];
+        let i_range = part.input_ranges[country_idx].clone();
+        let b_range = part.bonus_ranges[country_idx].clone();
+        let m_range = part.modifier_ranges[country_idx].clone();
+        let i_end = inputs_first + i_range.len();
+        let b_end = bonuses_first + b_range.len();
+        let m_end = modifiers_first + m_range.len();
+        if engine_native_memory::walk::Buffer::Growing(inputs_out)
+            .ensure(i_end)
+            .is_err()
+            || engine_native_memory::walk::Buffer::Growing(bonuses_out)
+                .ensure(b_end)
+                .is_err()
+            || engine_native_memory::walk::Buffer::Growing(modifiers_out)
+                .ensure(m_end)
+                .is_err()
+        {
+            return None;
+        }
+        for (dst, src) in inputs_out[inputs_first..i_end]
+            .iter_mut()
+            .zip(&mut part.inputs[i_range])
+        {
+            std::mem::swap(dst, src);
+        }
+        for (dst, src) in bonuses_out[bonuses_first..b_end]
+            .iter_mut()
+            .zip(&mut part.bonuses[b_range])
+        {
+            std::mem::swap(dst, src);
+        }
+        for (dst, src) in modifiers_out[modifiers_first..m_end]
+            .iter_mut()
+            .zip(&mut part.modifiers[m_range])
+        {
+            std::mem::swap(dst, src);
+        }
+        let hold_meta = part.hold_metas[country_idx].take();
+        self.cursor += 1;
+        Some((outcomes, hold_meta))
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "research partitioning threads the read-only research and modifier contexts into worker chunks"
+)]
+pub(super) fn prepare_research(
+    countries: &ccountry::Reader<'_, impl Memory>,
+    game_state: usize,
+    enabled_modifiers: bool,
+    take_available: bool,
+    force_full: bool,
+    research_context: Result<engine_research::research_inputs::Context, &'static str>,
+    modifier_context: Result<engine_research::research_modifiers::Context, &'static str>,
+    lanes: usize,
+    acquire: &mut dyn FnMut(Vec<ResearchChunk>) -> Result<Vec<ResearchChunk>, &'static str>,
+    mut needs_fresh: impl FnMut(engine_native_memory::country_identity::Country) -> bool,
+) -> Option<PreparedResearch> {
+    let lanes = lanes.min(8);
+    if lanes <= 1 {
+        return None;
+    }
+    let parts = engine_allocation::advisory(|| {
+        let mut live = engine_allocation::vec(countries.count() as usize).ok()?;
+        for slot in 1..countries.count() {
+            match countries.at(slot) {
+                Ok(Some(country)) if needs_fresh(country) => live.push(country),
+                Ok(_) => {}
+                Err(_) => return None,
+            }
+        }
+        if live.len() < 4 {
+            return None;
+        }
+        let chunk_count = lanes.min(live.len());
+        let width = live.len().div_ceil(chunk_count);
+        let mut parts = engine_allocation::vec(chunk_count).ok()?;
+        for ordinal in 0..chunk_count {
+            parts.push(ResearchChunk {
+                ordinal,
+                game_state,
+                countries: engine_allocation::vec(width).ok()?,
+                enabled_modifiers,
+                take_available,
+                force_full,
+                research_context,
+                modifier_context,
+                inputs: Vec::new(),
+                bonuses: Vec::new(),
+                modifiers: Vec::new(),
+                input_ranges: engine_allocation::vec(width).ok()?,
+                bonus_ranges: engine_allocation::vec(width).ok()?,
+                modifier_ranges: engine_allocation::vec(width).ok()?,
+                outcomes: engine_allocation::vec(width).ok()?,
+                hold_metas: engine_allocation::vec(width).ok()?,
+                complete: false,
+            });
+        }
+        for (idx, &country) in live.iter().enumerate() {
+            parts[idx % chunk_count].countries.push(country);
+        }
+        Some(parts)
+    })?;
+    let expected = parts.len();
+    let mut parts = acquire(parts).ok()?;
+    parts.sort_unstable_by_key(|p| p.ordinal);
+    if parts.len() != expected
+        || parts
+            .iter()
+            .enumerate()
+            .any(|(i, p)| p.ordinal != i || !p.complete)
+    {
+        return None;
+    }
+    Some(PreparedResearch { parts, cursor: 0 })
+}
+
 pub struct TechnologyPart {
     ordinal: usize,
     countries: Vec<engine_native_memory::country_identity::Country>,
@@ -68,12 +569,14 @@ impl Prepared {
         rows: &mut Vec<ctechnology::Row>,
         pointers: &mut Vec<usize>,
         first: usize,
-    ) -> Outcome {
+    ) -> Option<Outcome> {
         if let Some(reason) = self.failure {
-            return Outcome::Unavailable { reason };
+            return Some(Outcome::Unavailable { reason });
         }
-        let part = &self.parts[self.part];
-        assert_eq!(part.countries[self.country].id, country);
+        let part = self.parts.get(self.part)?;
+        if part.countries.get(self.country)?.id != country {
+            return None;
+        }
         let outcome = part.outcomes[self.country];
         let range = part.ranges[self.country].clone();
         let len = range.len();
@@ -88,27 +591,32 @@ impl Prepared {
             self.part += 1;
             self.country = 0;
         }
-        if grown {
+        Some(if grown {
             outcome
         } else {
             Outcome::Unavailable {
                 reason: "technology row allocation failed",
             }
-        }
+        })
     }
 }
 pub(super) struct Preparation {
     pub(super) definition_ticks: u64,
     pub(super) roster: Vec<Result<Option<engine_native_memory::country_identity::Country>, &'static str>>,
     pub(super) prepared: Option<Prepared>,
+    pub(super) scanned: bool,
 }
 pub(super) fn prepare(
     memory: &impl Memory,
     countries: &ccountry::Reader<'_, impl Memory>,
-    dispatch: Option<TechnologyDispatch<'_>>,
+    lanes: usize,
+    acquire: &mut dyn FnMut(Vec<TechnologyPart>) -> Result<Vec<TechnologyPart>, &'static str>,
     dictionary: &mut ctechnology_template::Dictionary<'_>,
+    needs_read: impl FnMut(engine_native_memory::country_identity::Country) -> bool,
 ) -> Option<Preparation> {
-    let dispatch = dispatch.filter(|dispatch| dispatch.lanes > 1 && countries.count() >= 32)?;
+    if lanes <= 1 {
+        return None;
+    }
     let mut roster =
         engine_allocation::advisory(|| engine_allocation::vec(countries.count() as usize).ok())?;
     for slot in 1..countries.count() {
@@ -119,33 +627,54 @@ pub(super) fn prepare(
         }
     }
     let mut definition_ticks = 0;
+    let mut scanned = false;
     let prepared = if roster.last().is_some_and(Result::is_err) {
         None
     } else {
-        prepare_roster(memory, &roster, dispatch, dictionary, &mut definition_ticks)
+        prepare_roster(
+            memory,
+            &roster,
+            lanes,
+            acquire,
+            dictionary,
+            &mut definition_ticks,
+            &mut scanned,
+            needs_read,
+        )
     };
     Some(Preparation {
         roster,
         prepared,
         definition_ticks,
+        scanned,
     })
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "technology partitioning threads roster, dispatch, dictionary and scan state together"
+)]
 fn prepare_roster(
     memory: &impl Memory,
     roster: &[Result<Option<engine_native_memory::country_identity::Country>, &'static str>],
-    dispatch: TechnologyDispatch<'_>,
+    lanes: usize,
+    acquire: &mut dyn FnMut(Vec<TechnologyPart>) -> Result<Vec<TechnologyPart>, &'static str>,
     dictionary: &mut ctechnology_template::Dictionary<'_>,
     definition_ticks: &mut u64,
+    scanned: &mut bool,
+    mut needs_read: impl FnMut(engine_native_memory::country_identity::Country) -> bool,
 ) -> Option<Prepared> {
     let parts = engine_allocation::advisory(|| {
-        let live = engine_allocation::collect_vec(
-            roster.iter().filter_map(|country| country.ok().flatten()),
-        )
-        .ok()?;
-        if live.len() < 2 {
+        let mut live = engine_allocation::vec(roster.len()).ok()?;
+        for country in roster.iter().filter_map(|country| country.ok().flatten()) {
+            if needs_read(country) {
+                live.push(country);
+            }
+        }
+        *scanned = true;
+        if live.len() < 4 {
             return None;
         }
-        let width = live.len().div_ceil(dispatch.lanes);
+        let width = live.len().div_ceil(lanes);
         let mut parts = engine_allocation::vec(live.len().div_ceil(width)).ok()?;
         for (ordinal, countries) in live.chunks(width).enumerate() {
             parts.push(TechnologyPart {
@@ -164,7 +693,7 @@ fn prepare_roster(
         Some(parts)
     })?;
     let expected = parts.len();
-    let mut parts = match (dispatch.acquire)(parts) {
+    let mut parts = match acquire(parts) {
         Ok(parts) => parts,
         Err(reason) => {
             dictionary.refuse(reason);
@@ -364,6 +893,8 @@ mod tests {
                 (lanes > 1).then_some(TechnologyDispatch {
                     lanes,
                     acquire: &mut acquire,
+                    acquire_focus: None,
+                    acquire_delayed: None,
                 }),
             );
             captured.decode_owned();

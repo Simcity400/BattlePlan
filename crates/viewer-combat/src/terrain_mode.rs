@@ -14,6 +14,14 @@ mod local;
 
 const LAND_OR_LAKE: u8 = 1 | 2;
 
+pub const TABLES: &[replay_data::rows::TableId] = &[
+    replay_data::rows::TableId::ModifierDefinitions,
+    replay_data::rows::TableId::LexicalTokens,
+    replay_data::rows::TableId::SimulationFeatures,
+    replay_data::rows::TableId::Countries,
+    replay_data::rows::TableId::WeatherProvinces,
+];
+
 pub fn hover(content: &Content, frame: &DecodedFrame, province: u32, vision: &Vision) -> Tooltip {
     let mut out = Tooltip::default();
     let mut dropped = Vec::new();

@@ -228,6 +228,30 @@ type Refusal = String;
 type FacilityChoice<'c, 'r> = (&'r BuildingRow, &'c (String, IconTemplate));
 
 impl BuildingIconContent {
+    pub fn records(&self) -> &BTreeMap<(u32, String), [f32; 3]> {
+        &self.records
+    }
+
+    pub fn from_records(
+        buildings: &Buildings,
+        [headquarter, facility]: [[f32; 3]; 2],
+        records: BTreeMap<(u32, String), [f32; 3]>,
+    ) -> Self {
+        let mut content = Self::load(
+            buildings,
+            &[],
+            &ProvinceMap {
+                width: 0,
+                height: 0,
+                ids: &[],
+            },
+            |_, _, _| SlotAdmission::Admitted,
+            [headquarter, facility],
+        );
+        content.records = records;
+        content
+    }
+
     pub fn load(
         buildings: &Buildings,
         slots: &[positions::BuildingPosition],

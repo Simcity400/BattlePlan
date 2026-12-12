@@ -1,0 +1,51 @@
+pub use app_base::{
+    args, art, brand, catalogue, console, detect, dev_session, dev_styles, groups, header, input, lane, map, map_settings, missing, pool, popout, presets, publish, shield_flag, style, table_choices, theme_file, watch,
+};
+pub use app_details::{io, native, revision};
+pub use app_runtime::{
+    dashboard, data, export_nv, export_nv12, headless, instance, measure, passes, script, seen, shell, snapshot, update_host, window,
+};
+#[cfg(target_os = "linux")]
+pub use app_runtime::reveal;
+#[cfg(windows)]
+pub use app_runtime::recorder_launch;
+pub use app_ui::{
+    access, add_widgets, arrange, chrome, components, frame, icons, kept, library_controls, map_controls, map_gear, map_mods, map_rows, menu, overlay, popovers, recording_diagnostics, settings_map, settings_page, table_menu, theme_editor, theme_library, update_entry,
+};
+
+pub mod details {
+    pub use app_details::details::*;
+    pub use app_ui::aircraft;
+}
+
+pub mod export {
+    pub use app_runtime::export::*;
+    pub use app_ui::export_dialog as dialog;
+}
+
+#[path = "../../dashboard-host/src/widgets.rs"]
+mod widgets;
+
+pub fn install() {
+    widget_frame::install();
+    widgets::install();
+    app_details_ui::install();
+    viewer_chrome::install();
+    viewer_tooltip::install();
+    app_ui::install();
+}
+
+pub mod dev;
+
+pub mod entry {
+    pub fn main() -> std::process::ExitCode {
+        dashboard_base::stamps::start();
+        dashboard_base::stamps::span("startup: install", crate::install);
+        app_runtime::entry::main()
+    }
+
+    pub fn cli() -> std::process::ExitCode {
+        crate::install();
+        app_runtime::entry::cli()
+    }
+}

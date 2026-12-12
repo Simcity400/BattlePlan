@@ -1,0 +1,1292 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use app_state::app::AppEvent;
+use app_state::playback::{PlaybackEvent, Speed};
+use app_state::session::Campaign;
+use dashboard_engine::Shown;
+use serde_json::{Map, Value, json};
+use widget_core::Body;
+
+use crate::passes::Pass;
+use crate::shell::Shell;
+
+pub const FRAME: Duration = Duration::from_nanos(16_666_667);
+pub const VERSION: u32 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    Current,
+    Named(&'static str),
+    Pending(&'static str),
+}
+
+pub fn standing(body: Option<&Body>, shown: Option<Shown>, wanted: impl Fn(i32) -> bool) -> Standing {
+    match body {
+        None => Standing::Pending("absent"),
+        Some(Body::Picture) => match shown {
+            Some(Shown::Fixed) => Standing::Current,
+            Some(Shown::Hour(hour)) if wanted(hour) => Standing::Current,
+            Some(Shown::Hour(_)) => Standing::Pending("other-hour"),
+            None => Standing::Pending("unverified"),
+        },
+        Some(body @ (Body::Loading { .. } | Body::Waiting | Body::Held { .. })) => Standing::Pending(body.kind().name()),
+        Some(body) => Standing::Named(body.kind().name()),
+    }
+}
+
+impl Standing {
+    pub fn name(self) -> &'static str {
+        match self {
+            Standing::Current => "picture",
+            Standing::Named(name) | Standing::Pending(name) => name,
+        }
+    }
+
+    pub fn settled(self) -> bool {
+        !matches!(self, Standing::Pending(_))
+    }
+}
+
+pub struct Census {
+    pub widgets: Vec<(usize, Standing)>,
+}
+
+impl Census {
+    pub fn visible(&self) -> usize {
+        self.widgets.len()
+    }
+
+    pub fn pending(&self) -> usize {
+        self.widgets.iter().filter(|(_, standing)| !standing.settled()).count()
+    }
+
+    pub fn states(&self) -> BTreeMap<&'static str, usize> {
+        let mut states = BTreeMap::new();
+        for (_, standing) in &self.widgets {
+            *states.entry(standing.name()).or_default() += 1;
+        }
+        states
+    }
+}
+
+pub const MAP: usize = usize::MAX;
+
+fn on_map(shell: &Shell) -> bool {
+    shell.app.page() == app_state::app::Location::Map
+}
+
+pub fn playhead(shell: &Shell) -> Option<playback_clock::Sample> {
+    let shown = shell.app.campaigns().shown()?.0;
+    let showing = if on_map(shell) {
+        shell.map.showing().is_some_and(|showing| showing.recording == shown.id)
+    } else {
+        shell.app.page() == app_state::app::Location::Analytics && shell.dashboard.shown().is_some_and(|content| content.recording == shown.id)
+    };
+    showing.then(|| shell.app.sample()).flatten()
+}
+
+pub fn map_standing(shell: &Shell, wanted: impl Fn(i32) -> bool) -> Standing {
+    if shell.map.refused.is_some() {
+        return Standing::Named("map-refused");
+    }
+    if shell.map.loading() {
+        return Standing::Pending("map-loading");
+    }
+    match shell.map.showing().and_then(|showing| showing.shown) {
+        None => Standing::Pending("map-loading"),
+        Some((_, _, true)) => Standing::Pending("map-stale"),
+        Some((_, hour, false)) if wanted(hour) => Standing::Current,
+        Some(_) => Standing::Pending("map-other-hour"),
+    }
+}
+
+pub fn map_hour(shell: &Shell) -> Option<i32> {
+    shell.map.showing().and_then(|showing| showing.shown).map(|(_, hour, _)| hour)
+}
+
+pub fn widget_standing(
+    is_map: bool,
+    map_live: bool,
+    body: Option<&Body>,
+    shown: Option<Shown>,
+    map: impl FnOnce() -> Standing,
+    wanted: impl Fn(i32) -> bool,
+) -> Standing {
+    if is_map && map_live && matches!(body, Some(Body::Picture)) {
+        return map();
+    }
+    standing(body, shown, wanted)
+}
+
+pub fn census(shell: &Shell, wanted: impl Fn(i32) -> bool) -> Census {
+    if on_map(shell) {
+        return Census { widgets: vec![(MAP, map_standing(shell, wanted))] };
+    }
+    let dashboard = &shell.dashboard;
+    let sample = shell.app.sample();
+    let widgets = dashboard
+        .widgets()
+        .iter()
+        .enumerate()
+        .filter(|(_, widget)| !widget.hidden)
+        .map(|(at, widget)| {
+            let live = widget.map && shell.app.map_shows(app_state::map::MapSurface::Widget(widget.placement)) == app_state::map::Shows::Live;
+            let offset = dashboard.hour_offset(at);
+            let pinned_map = live
+                && shell.app.pages().placement(widget.placement).is_some_and(|placement| placement.time != app_state::layout::TimeMode::Follow);
+            let map_check = || {
+                if pinned_map {
+                    let expected = sample.map(|sample| shell.tile_sample(widget.placement, sample).hour());
+                    map_standing(shell, |shown| expected.is_some_and(|hour| shown == hour))
+                } else {
+                    map_standing(shell, &wanted)
+                }
+            };
+            (
+                at,
+                widget_standing(
+                    widget.map,
+                    live,
+                    dashboard.body(at),
+                    dashboard.shown_hour(at),
+                    map_check,
+                    |shown| wanted(shown.saturating_sub(offset)),
+                ),
+            )
+        })
+        .collect();
+    Census { widgets }
+}
+
+pub fn widget(shell: &Shell, at: usize) -> Value {
+    match shell.dashboard.widgets().get(at) {
+        Some(widget) if at != MAP => json!({ "title": widget.title, "view": widget.name }),
+        _ => json!({ "title": "Map", "view": "map" }),
+    }
+}
+
+fn page(shell: &Shell) -> Option<String> {
+    if on_map(shell) { Some("map".into()) } else { shell.dashboard.shown().map(|content| content.page.0.clone()) }
+}
+
+fn shows(shell: &Shell, at: usize) -> Option<i32> {
+    if at == MAP {
+        return map_hour(shell);
+    }
+    if let Some(widget) = shell.dashboard.widgets().get(at)
+        && widget.map
+        && shell.app.map_shows(app_state::map::MapSurface::Widget(widget.placement)) == app_state::map::Shows::Live
+    {
+        return map_hour(shell);
+    }
+    match (shell.dashboard.body(at), shell.dashboard.shown_hour(at)) {
+        (Some(Body::Held { since }), _) => Some(*since),
+        (_, Some(Shown::Hour(shown))) => Some(shown),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Reading {
+    pub at: Instant,
+    pub app_ns: u64,
+    pub frame_ns: u64,
+    pub pool_ns: u64,
+    pub machine: Option<(u64, u64)>,
+}
+
+fn ms(ns: u64) -> f64 {
+    (ns as f64 / 1e4).round() / 100.0
+}
+
+fn round(ms: f64) -> f64 {
+    (ms * 100.0).round() / 100.0
+}
+
+impl Reading {
+    pub fn now(shell: &Shell) -> Self {
+        Reading {
+            at: Instant::now(),
+            app_ns: platform::meter::process_cpu_ns(),
+            frame_ns: platform::meter::thread_cpu_ns(),
+            pool_ns: shell.pool_cpu_ns(),
+            machine: imp::machine(),
+        }
+    }
+
+    pub fn wall_ms(&self, start: &Reading) -> f64 {
+        round(self.at.duration_since(start.at).as_secs_f64() * 1000.0)
+    }
+
+    pub fn since(&self, start: &Reading) -> Value {
+        let app = self.app_ns.saturating_sub(start.app_ns);
+        let frame = self.frame_ns.saturating_sub(start.frame_ns);
+        let pool = self.pool_ns.saturating_sub(start.pool_ns);
+        let others = self.machine.zip(start.machine).and_then(|((busy, total), (busy0, total0))| {
+            let total = total.saturating_sub(total0);
+            (total > 0).then(|| busy.saturating_sub(busy0).saturating_sub(app) as f64 / total as f64)
+        });
+        json!({
+            "wallMs": self.wall_ms(start),
+            "appCpuMs": ms(app),
+            "frameThreadCpuMs": ms(frame),
+            "poolCpuMs": ms(pool),
+            "otherThreadsCpuMs": ms(app.saturating_sub(frame).saturating_sub(pool)),
+            "machineBusyOthers": others.map(|share| (share.clamp(0.0, 1.0) * 1000.0).round() / 1000.0),
+        })
+    }
+}
+
+pub fn percentile(sorted: &[f64], share: f64) -> Option<f64> {
+    let rank = ((share * sorted.len() as f64).ceil() as usize).clamp(1, sorted.len().max(1));
+    sorted.get(rank - 1).copied().filter(|value| value.is_finite())
+}
+
+pub fn summary(samples: &[Option<f64>]) -> Value {
+    let mut sorted: Vec<f64> = samples.iter().map(|sample| sample.unwrap_or(f64::INFINITY)).collect();
+    sorted.sort_by(f64::total_cmp);
+    json!({
+        "ms": samples,
+        "p50": percentile(&sorted, 0.5),
+        "p95": percentile(&sorted, 0.95),
+        "max": sorted.last().copied().filter(|value| value.is_finite()),
+        "timedOut": samples.iter().filter(|sample| sample.is_none()).count(),
+    })
+}
+
+pub struct Pace {
+    next: Instant,
+    last: Instant,
+}
+
+impl Pace {
+    pub fn new() -> Self {
+        let now = Instant::now();
+        Pace { next: now, last: now }
+    }
+
+    pub fn wait(&mut self) -> f64 {
+        let now = Instant::now();
+        if self.next > now {
+            std::thread::sleep(self.next - now);
+        }
+        let now = Instant::now();
+        self.next = (self.next + FRAME).max(now);
+        let dt = now.duration_since(self.last).as_secs_f64();
+        self.last = now;
+        dt
+    }
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub type Turn<'a> = dyn FnMut(&mut Shell, f64, Vec<AppEvent>, Vec<egui::Event>) -> Result<(), String> + 'a;
+
+fn presented(shell: &Shell) -> Result<(), String> {
+    shell.gpu().device().poll(wgpu::PollType::wait_indefinitely()).map(drop).map_err(|error| error.to_string())
+}
+
+fn playback(event: PlaybackEvent) -> AppEvent {
+    AppEvent::Playback(event)
+}
+
+fn failed_open(shell: &Shell) -> Option<String> {
+    shell.app.campaigns().roles().find_map(|(_, slot)| match slot.state() {
+        Campaign::Failed { why, .. } => Some(why.clone()),
+        _ => None,
+    })
+}
+
+fn extent(shell: &Shell) -> Result<(i32, i32), String> {
+    let (_, branch) = shell.app.campaigns().shown().ok_or("A measurement step needs an open recording; load one first.")?;
+    Ok((branch.extent.first, branch.extent.last))
+}
+
+fn hour_at(extent: (i32, i32), share: f64) -> i32 {
+    let (first, last) = extent;
+    first + (f64::from(last - first) * share.clamp(0.0, 1.0)).round() as i32
+}
+
+fn spread(values: &mut [f64]) -> Value {
+    values.sort_by(f64::total_cmp);
+    let at = |share| percentile(values, share).map(round);
+    json!({ "p50": at(0.5), "p95": at(0.95), "p99": at(0.99), "max": values.last().copied().map(round) })
+}
+
+#[derive(Default)]
+struct Work {
+    requests: Vec<f64>,
+    rebuilt: Vec<f64>,
+    patch_bytes: Vec<f64>,
+    rows_projected: Vec<f64>,
+    model_ms: Vec<f64>,
+    build_ms: Vec<f64>,
+    chart_lines: Vec<f64>,
+    chart_points: Vec<f64>,
+}
+
+impl Work {
+    fn add(&mut self, shell: &Shell) {
+        if on_map(shell) {
+            return;
+        }
+        let stats = &shell.dashboard.stats;
+        self.requests.push(stats.requests as f64);
+        self.rebuilt.push(stats.rebuilt as f64);
+        self.patch_bytes.push(stats.patch_bytes as f64);
+        self.rows_projected.push(stats.rows_projected as f64);
+        self.model_ms.push(stats.model_ns as f64 / 1e6);
+        self.build_ms.push(stats.build_ns as f64 / 1e6);
+        let charts: Vec<(usize, u64)> = (0..shell.dashboard.widgets().len()).filter_map(|at| shell.dashboard.chart(at)).collect();
+        if !charts.is_empty() {
+            self.chart_lines.push(charts.iter().map(|(lines, _)| *lines as f64).sum());
+            self.chart_points.push(charts.iter().map(|(_, points)| *points as f64).sum());
+        }
+    }
+
+    fn report(mut self) -> Value {
+        json!({
+            "requestsPerFrame": spread(&mut self.requests),
+            "modelsRebuiltPerFrame": spread(&mut self.rebuilt),
+            "patchBytesPerFrame": spread(&mut self.patch_bytes),
+            "rowsProjectedPerFrame": spread(&mut self.rows_projected),
+            "modelMsPerFrame": spread(&mut self.model_ms),
+            "buildMsPerFrame": spread(&mut self.build_ms),
+            "chartLinesDrawn": (!self.chart_lines.is_empty()).then(|| spread(&mut self.chart_lines)),
+            "chartPointsDrawn": (!self.chart_points.is_empty()).then(|| spread(&mut self.chart_points)),
+        })
+    }
+}
+
+#[derive(Default)]
+struct Passes {
+    rows: Vec<Value>,
+    columns: Vec<Vec<f64>>,
+    reads: u32,
+}
+
+impl Passes {
+    fn columns() -> Vec<String> {
+        let passes = Pass::ALL.iter().map(|pass| format!("{}CpuMs", pass.name()));
+        std::iter::once("frameCpuMs".to_owned()).chain(passes).chain(std::iter::once("answerWaitWallMs".to_owned())).collect()
+    }
+
+    fn add(&mut self, shell: &Shell) {
+        let passes = shell.passes();
+        let fine = |ns: u64| (ns as f64 / 1e3).round() / 1e3;
+        let cpu = std::iter::once(passes.frame_ns()).chain(Pass::ALL.iter().map(|pass| passes.cpu_ns(*pass))).map(fine);
+        let mut row: Vec<Option<f64>> = cpu.map(Some).collect();
+        row.push(passes.answer_wait().map(|wall| fine(u64::try_from(wall.as_nanos()).unwrap_or(u64::MAX))));
+        self.columns.resize_with(row.len(), Vec::new);
+        for (column, value) in self.columns.iter_mut().zip(&row) {
+            column.extend(*value);
+        }
+        self.reads = self.reads.max(passes.reads());
+        self.rows.push(json!(row));
+    }
+
+    fn report(mut self) -> Value {
+        let spreads: Map<String, Value> = Self::columns().into_iter().zip(self.columns.iter_mut()).map(|(name, column)| (name, spread(column))).collect();
+        json!({ "rowColumns": Self::columns(), "rows": self.rows, "spread": spreads, "clockReadsPerFrame": self.reads })
+    }
+}
+
+pub fn clock_read_ns() -> f64 {
+    const READS: u32 = 10_000;
+    let began = Instant::now();
+    let mut last = 0;
+    for _ in 0..READS {
+        last = std::hint::black_box(platform::meter::precise_thread_ns()).max(last);
+    }
+    std::hint::black_box(last);
+    began.elapsed().as_nanos() as f64 / f64::from(READS)
+}
+
+fn pending(shell: &Shell, census: Option<&Census>) -> Vec<Value> {
+    let Some(census) = census else { return Vec::new() };
+    let content = shell.dashboard.shown();
+    census
+        .widgets
+        .iter()
+        .filter(|(_, standing)| !standing.settled())
+        .map(|(at, standing)| {
+            let instances = content.zip(shell.dashboard.widgets().get(*at)).and_then(|(content, widget)| widget_columns(content, widget.placement)).map(|(instances, _)| instances);
+            json!({ "widget": widget(shell, *at), "state": standing.name(), "instances": instances })
+        })
+        .collect()
+}
+
+fn within(lags: &[Option<usize>]) -> Value {
+    let reach = |frames: usize| share(lags.iter().filter(|lag| lag.is_some_and(|lag| lag <= frames)).count(), lags.len());
+    json!({ "0": reach(0), "1": reach(1), "2": reach(2), "3": reach(3), "5": reach(5) })
+}
+
+fn share(part: usize, whole: usize) -> Option<f64> {
+    (whole > 0).then(|| (part as f64 / whole as f64 * 10_000.0).round() / 10_000.0)
+}
+
+struct Settled {
+    frames: u32,
+    passes: Passes,
+    first_frame_ms: Option<f64>,
+    same_frame: Option<(usize, usize)>,
+    done_ms: Option<f64>,
+    failed: Option<String>,
+    since: BTreeMap<usize, f64>,
+    last: Option<(i32, Census)>,
+}
+
+fn settle(shell: &mut Shell, turn: &mut Turn<'_>, start: &Reading, seconds: f64, target: Option<i32>, first: Vec<AppEvent>) -> Result<Settled, String> {
+    let mut pace = Pace::new();
+    let mut first = Some(first);
+    let mut out = Settled { frames: 0, passes: Passes::default(), first_frame_ms: None, same_frame: None, done_ms: None, failed: None, since: BTreeMap::new(), last: None };
+    loop {
+        let dt = pace.wait();
+        turn(shell, dt, first.take().unwrap_or_default(), Vec::new())?;
+        let _ = shell.take_gpu_frame_ms();
+        out.frames += 1;
+        out.passes.add(shell);
+        let elapsed = round(start.at.elapsed().as_secs_f64() * 1000.0);
+        if let Some(why) = failed_open(shell) {
+            out.failed = Some(why);
+            return Ok(out);
+        }
+        if let Some(sample) = playhead(shell)
+            && target.is_none_or(|hour| sample.hour() == hour)
+        {
+            let hour = sample.hour();
+            let census = census(shell, |shown| shown == hour);
+            if census.visible() > 0 {
+                out.first_frame_ms.get_or_insert(elapsed);
+                out.same_frame.get_or_insert((census.visible() - census.pending(), census.visible()));
+            }
+            for (at, standing) in &census.widgets {
+                if standing.settled() {
+                    out.since.entry(*at).or_insert(elapsed);
+                } else {
+                    out.since.remove(at);
+                }
+            }
+            let done = census.visible() > 0 && census.pending() == 0;
+            if census.widgets.iter().any(|(_, standing)| *standing == Standing::Current) {
+                dashboard_base::stamps::first("first widget at the hour");
+            }
+            if done {
+                dashboard_base::stamps::first("every visible widget at the hour");
+            }
+            out.last = Some((hour, census));
+            if done {
+                out.done_ms = Some(elapsed);
+                return Ok(out);
+            }
+        }
+        if elapsed > seconds * 1000.0 {
+            return Ok(out);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Lag {
+    frames: usize,
+    exact: usize,
+    lag_frames: usize,
+    lag_hours: i32,
+}
+
+pub fn tree_bytes(path: &Path, skip: Option<&Path>) -> (u64, u64) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return (0, 0) };
+    if skip.is_some_and(|skip| skip == path) || meta.file_type().is_symlink() {
+        return (0, 0);
+    }
+    if !meta.is_dir() {
+        return (meta.len(), 1);
+    }
+    let Ok(entries) = std::fs::read_dir(path) else { return (0, 0) };
+    entries.flatten().map(|entry| tree_bytes(&entry.path(), skip)).fold((0, 0), |(bytes, files), (more, count)| (bytes + more, files + count))
+}
+
+fn outermost(roots: &[PathBuf]) -> Vec<&Path> {
+    roots.iter().filter(|root| !roots.iter().any(|other| other != *root && root.starts_with(other))).map(PathBuf::as_path).collect()
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Bytes {
+    pub data: (u64, u64),
+    pub beside: Option<(u64, u64)>,
+}
+
+impl Bytes {
+    pub fn now(shell: &Shell, recording: Option<&Path>) -> Self {
+        let data = outermost(shell.data_roots()).into_iter().map(|root| tree_bytes(root, None)).fold((0, 0), |(bytes, files), (more, count)| (bytes + more, files + count));
+        let beside = recording.and_then(|recording| Some(tree_bytes(recording.parent()?, Some(recording))));
+        Bytes { data, beside }
+    }
+
+    pub fn since(&self, start: &Bytes) -> Value {
+        let delta = |now: (u64, u64), then: (u64, u64)| json!({ "bytes": now.0, "files": now.1, "addedBytes": now.0 as i64 - then.0 as i64, "addedFiles": now.1 as i64 - then.1 as i64 });
+        json!({
+            "dataFolder": delta(self.data, start.data),
+            "besideRecording": self.beside.zip(start.beside).map(|(now, then)| delta(now, then)),
+        })
+    }
+}
+
+fn recording(shell: &Shell) -> Option<PathBuf> {
+    shell.app.campaigns().shown().map(|(recording, _)| recording.path.clone())
+}
+
+struct Start {
+    reading: Reading,
+    bytes: Bytes,
+    beside: Option<PathBuf>,
+}
+
+type Column = (String, &'static str);
+
+fn widget_columns(content: &crate::dashboard::Content, placement: app_state::layout::PlacementId) -> Option<(Vec<String>, std::collections::BTreeSet<Column>)> {
+    let placed = content.placements.iter().find(|placed| placed.id == placement)?;
+    let view = crate::catalogue::find(&placed.view)?;
+    let given = content.effective_options.get(&placement).unwrap_or(&placed.options);
+    let instances = crate::catalogue::options(view, given).ok().and_then(|options| view.sources(&options).ok())?;
+    let mut columns = std::collections::BTreeSet::new();
+    for instance in &instances {
+        if let Some(registration) = ::catalogue::dataset(instance.name()) {
+            for input in registration.inputs() {
+                columns.extend(input.columns.iter().map(|column| (format!("{:?}", input.table), *column)));
+            }
+        }
+    }
+    Some((instances.iter().map(ToString::to_string).collect(), columns))
+}
+
+pub fn reads(shell: &Shell) -> Value {
+    if on_map(shell) {
+        let decoded = dashboard_base::map_tables::selected_tables();
+        return json!({
+            "decodedTables": decoded.len(),
+            "decodedColumns": decoded.iter().map(|table| table.field_count()).sum::<usize>(),
+            "perLayer": "not counted: which of the decoded tables and columns each layer uses needs a per-layer log in the viewer crates",
+        });
+    }
+    let Some(content) = shell.dashboard.shown() else { return Value::Null };
+    let holders: std::collections::BTreeSet<Column> = dataset::fold::HOLDER_TABLES.iter().flat_map(|input| input.columns.iter().map(|column| (format!("{:?}", input.table), *column))).collect();
+    let mut distinct: std::collections::BTreeSet<Column> = std::collections::BTreeSet::new();
+    let (mut per, mut widgets) = (Vec::new(), Vec::new());
+    for (at, widget) in shell.dashboard.widgets().iter().enumerate().filter(|(_, widget)| !widget.hidden) {
+        let Some((instances, columns)) = widget_columns(content, widget.placement) else {
+            widgets.push(json!({ "widget": self::widget(shell, at), "columns": Value::Null }));
+            continue;
+        };
+        let own: std::collections::BTreeSet<Column> = columns.difference(&holders).cloned().collect();
+        let tables: std::collections::BTreeSet<_> = own.iter().map(|(table, _)| table).collect();
+        per.push(own.len() as f64);
+        distinct.extend(own.iter().cloned());
+        widgets.push(json!({ "widget": self::widget(shell, at), "instances": instances, "columns": own.len(), "tables": tables.len() }));
+    }
+    let sum: f64 = per.iter().sum();
+    let tables: std::collections::BTreeSet<_> = distinct.iter().map(|(table, _)| table).collect();
+    let mut sorted = per.clone();
+    json!({
+        "distinctColumns": distinct.len(),
+        "distinctTables": tables.len(),
+        "sumOfWidgetColumns": sum,
+        "sharing": (sum > 0.0).then(|| (distinct.len() as f64 / sum * 1000.0).round() / 1000.0),
+        "holderColumnsBesides": holders.len(),
+        "columnsPerWidget": { "each": per, "spread": spread(&mut sorted), "min": sorted.first() },
+        "widgets": widgets,
+        "cacheHitRate": "no cache",
+    })
+}
+
+#[derive(Default)]
+pub struct PeakState {
+    since: Option<Instant>,
+    private: u64,
+    working: u64,
+    private_working: u64,
+    at_peak: Value,
+}
+
+pub type Peak = std::rc::Rc<std::cell::RefCell<PeakState>>;
+
+pub fn sample_memory(peak: &Peak, shell: &Shell) {
+    let now = platform::meter::memory();
+    let mut state = peak.borrow_mut();
+    let since = *state.since.get_or_insert_with(Instant::now);
+    state.working = state.working.max(now.working_set);
+    state.private_working = state.private_working.max(now.private_working_set);
+    if now.private > state.private {
+        state.private = now.private;
+        state.at_peak = json!({
+            "ms": round(since.elapsed().as_secs_f64() * 1000.0),
+            "appPrivateBytes": now.private,
+            "workingSetBytes": now.working_set,
+            "privateWorkingSetBytes": now.private_working_set,
+            "allocatorCommittedBytes": engine_heap::committed(),
+            "rendererGpuBytes": shell.renderer_memory().gpu.tracked_total(),
+            "rendererCpuBytes": shell.renderer_memory().cpu.tracked_total(),
+            "openReaders": shell.readers.len(),
+        });
+    }
+}
+
+fn reader_owners(shell: &Shell) -> Vec<Value> {
+    shell
+        .readers
+        .iter()
+        .map(|(role, reader)| {
+            let native = reader.native();
+            let (memory, followers_kept) = native.memory();
+            let live = native.live_memory();
+            json!({
+                "role": role.0,
+                "directory": memory.directory,
+                "cache": memory.cache,
+                "cacheCap": memory.cache_cap,
+                "materialised": memory.materialised,
+                "materialisedCap": memory.materialised_cap,
+                "kept": memory.kept,
+                "keptEpochs": memory.kept_epochs,
+                "followedOwn": memory.followed_own,
+                "followersKept": followers_kept,
+                "lexicons": memory.lexicons,
+                "facts": memory.facts,
+                "marks": memory.marks,
+                "hasMapReader": native.has_map_reader(),
+                "live": {
+                    "followedBytes": live.followed_bytes,
+                    "formedCount": live.formed_count,
+                    "formedBytes": live.formed_bytes,
+                    "standingsBytes": live.standings_bytes,
+                    "walksKept": live.walks_kept,
+                    "windowsStocks": live.windows_stocks,
+                    "windowsShutBuckets": live.windows_shut_buckets,
+                    "windowsShutEntries": live.windows_shut_entries,
+                    "windowsShutBytes": live.windows_shut_bytes,
+                    "windowsOpenEntries": live.windows_open_entries,
+                    "windowsOpenBytes": live.windows_open_bytes,
+                    "windowsKeptHeld": live.windows_kept_held,
+                    "windowsKeptBytes": live.windows_kept_bytes,
+                    "windowsCursorBytes": live.windows_cursor_bytes,
+                    "spansCount": live.spans_count,
+                    "logsCount": live.logs_count,
+                    "rawLogsCount": live.raw_logs_count,
+                },
+            })
+        })
+        .collect()
+}
+
+fn memory(shell: &Shell, state: &PeakState) -> Value {
+    let peak = (state.private, state.working, state.private_working);
+    let now = platform::meter::memory();
+    let renderer = shell.renderer_memory();
+    let heap = engine_heap::stats().map(|s| {
+        json!({
+            "mimallocCommittedBytes": s.mimalloc_committed,
+            "pagesCommittedBytes": s.pages_committed,
+            "pagesKeptBytes": s.pages_kept,
+            "windowsHeapCommittedBytes": s.windows_heap_committed,
+            "totalCommittedBytes": s.total_committed(),
+        })
+    });
+    json!({
+        "privateBytes": now.private,
+        "workingSetBytes": now.working_set,
+        "privateWorkingSetBytes": now.private_working_set,
+        "peakPrivateBytes": peak.0.max(now.private),
+        "peakWorkingSetBytes": peak.1.max(now.working_set),
+        "peakPrivateWorkingSetBytes": peak.2.max(now.private_working_set),
+        "processPeakPrivateBytes": now.peak_private,
+        "atPeak": state.at_peak,
+        "owners": {
+            "gpu": gpu_by_label(shell),
+            "rendererGpuBytes": renderer.gpu.tracked_total(),
+            "rendererCpuBytes": renderer.cpu.tracked_total(),
+            "openReaders": shell.readers.len(),
+            "allocatorCommittedBytes": engine_heap::committed(),
+            "heap": heap,
+            "readers": reader_owners(shell),
+            "notNamed": NOT_NAMED,
+        },
+    })
+}
+
+pub const NOT_NAMED: &[&str] = &[
+    "the floor's split (device and driver, egui and fonts, pool stacks, swapchain): no counters",
+    "the map's CPU owners: no typed census, only per-subsystem counters in viewer crates",
+    "copies of the recording's facts and the art catalogue: not counted",
+    "widget models: not sized",
+];
+
+fn gpu_by_label(shell: &Shell) -> Value {
+    let Some(report) = shell.gpu().device().generate_allocator_report() else { return Value::Null };
+    let mut groups: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+    for allocation in &report.allocations {
+        let label = allocation.name.split([':', '#', '[']).next().unwrap_or("").trim();
+        let group = groups.entry(if label.is_empty() { "unlabelled" } else { label }).or_default();
+        *group = (group.0 + allocation.size, group.1 + 1);
+    }
+    let mut ranked: Vec<(&str, (u64, u64))> = groups.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+    json!({
+        "allocatedBytes": report.total_allocated_bytes,
+        "reservedBytes": report.total_reserved_bytes,
+        "largest": ranked.iter().take(20).map(|(label, (bytes, count))| json!({ "label": label, "bytes": bytes, "allocations": count })).collect::<Vec<_>>(),
+    })
+}
+
+#[derive(Default)]
+pub struct Session {
+    watches: BTreeMap<String, Start>,
+    report: Map<String, Value>,
+    peak: Peak,
+}
+
+impl Session {
+    pub fn peak(&self) -> Peak {
+        std::rc::Rc::clone(&self.peak)
+    }
+
+    pub fn start(&mut self, shell: &Shell, name: String, beside: Option<PathBuf>) {
+        let beside = beside.or_else(|| recording(shell));
+        let bytes = Bytes::now(shell, beside.as_deref());
+        let reading = Reading::now(shell);
+        if std::env::var_os("BATTLEPLAN_MAP_LOAD_RECORD").is_some_and(|v| !v.is_empty()) {
+            viewer_runtime::load_record::begin(reading.at);
+        }
+        self.watches.insert(name, Start { reading, bytes, beside });
+    }
+
+    fn begun(&mut self, shell: &Shell, name: &str) -> Start {
+        *self.peak.borrow_mut() = PeakState::default();
+        self.watches.remove(name).unwrap_or_else(|| {
+            let beside = recording(shell);
+            let bytes = Bytes::now(shell, beside.as_deref());
+            let reading = Reading::now(shell);
+            if !viewer_runtime::load_record::on()
+                && std::env::var_os("BATTLEPLAN_MAP_LOAD_RECORD").is_some_and(|v| !v.is_empty())
+            {
+                viewer_runtime::load_record::begin(reading.at);
+            }
+            Start { reading, bytes, beside }
+        })
+    }
+
+    fn insert(&mut self, shell: &Shell, name: String, start: &Start, mut entry: Value) {
+        let end = Reading::now(shell);
+        entry["cpu"] = end.since(&start.reading);
+        entry["disk"] = Bytes::now(shell, start.beside.as_deref()).since(&start.bytes);
+        entry["memory"] = memory(shell, &self.peak.borrow());
+        self.report.insert(name, entry);
+    }
+
+    pub fn until_pictured(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, seconds: f64) -> Result<(), String> {
+        let start = self.begun(shell, &name);
+        let settled = settle(shell, turn, &start.reading, seconds, None, Vec::new())?;
+        let (stages, counts) = if on_map(shell) {
+            viewer_runtime::load_record::take()
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let (hour, census) = settled.last.as_ref().map_or((None, None), |(hour, census)| (Some(*hour), Some(census)));
+        let widgets: Vec<Value> = census
+            .map(|census| census.widgets.iter().map(|(at, standing)| json!({ "widget": widget(shell, *at), "state": standing.name(), "ms": settled.since.get(at) })).collect())
+            .unwrap_or_default();
+        let load_stages: Vec<Value> = stages
+            .into_iter()
+            .map(|stage| json!({
+                "name": stage.name,
+                "thread": stage.thread,
+                "startMs": round(stage.start_us / 1000.0),
+                "wallMs": round(stage.wall_us / 1000.0),
+                "cpuMs": stage.cpu_us.map(|cpu| round(cpu / 1000.0)),
+            }))
+            .collect();
+        let load_counts: Vec<Value> = counts
+            .into_iter()
+            .map(|count| json!({ "kind": count.kind, "n": count.n, "bytes": count.bytes }))
+            .collect();
+        let entry = json!({
+            "done": settled.done_ms.is_some(),
+            "failed": settled.failed,
+            "firstFrameMs": settled.first_frame_ms,
+            "picturedMs": settled.done_ms,
+            "frames": settled.frames,
+            "page": page(shell),
+            "hour": hour,
+            "visible": census.map(Census::visible),
+            "pending": census.map(Census::pending),
+            "states": census.map(Census::states),
+            "widgets": widgets,
+            "reads": reads(shell),
+            "passes": settled.passes.report(),
+            "loadStages": load_stages,
+            "loadCounts": load_counts,
+        });
+        self.insert(shell, name, &start, entry);
+        Ok(())
+    }
+
+    pub fn seeks(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, at: &[f64], seconds: f64) -> Result<(), String> {
+        let start = self.begun(shell, &name);
+        turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)], Vec::new())?;
+        let extent = extent(shell)?;
+        let hours: Vec<i32> = at.iter().map(|share| hour_at(extent, *share)).collect();
+        let mut passes = Map::new();
+        for pass in ["cold", "warm"] {
+            let (mut ms, mut frames, mut same, mut visible, mut stuck) = (Vec::new(), Vec::new(), 0, 0, Vec::new());
+            let mut frames_by_hour = Vec::new();
+            for &hour in &hours {
+                let begun = Reading::now(shell);
+                let settled = settle(shell, turn, &begun, seconds, Some(hour), vec![playback(PlaybackEvent::Seek(hour))])?;
+                if let Some(why) = settled.failed {
+                    return Err(why);
+                }
+                if settled.done_ms.is_none() {
+                    stuck.push(json!({ "hour": hour, "pending": pending(shell, settled.last.as_ref().map(|(_, census)| census)) }));
+                }
+                ms.push(settled.done_ms);
+                frames.push(settled.done_ms.map(|_| settled.frames));
+                frames_by_hour.push(settled.passes.report());
+                let (now, shown) = settled.same_frame.unwrap_or((0, 0));
+                same += now;
+                visible += shown;
+            }
+            let mut entry = summary(&ms);
+            entry["frames"] = json!(frames);
+            entry["sameFrameShare"] = json!(share(same, visible));
+            entry["timedOutPending"] = json!(stuck);
+            entry["passes"] = json!(frames_by_hour);
+            passes.insert(pass.into(), entry);
+        }
+        let mut entry = Value::Object(passes);
+        entry["page"] = json!(page(shell));
+        entry["hours"] = json!(hours);
+        self.insert(shell, name, &start, entry);
+        Ok(())
+    }
+
+    pub fn drag(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, sweeps: &[u32], seconds: f64) -> Result<(), String> {
+        let start = self.begun(shell, &name);
+        turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)], Vec::new())?;
+        let extent = extent(shell)?;
+        let mut runs = Vec::new();
+        let (mut all_exact, mut all_frames) = (0usize, 0usize);
+        for (frames, forward) in sweeps.iter().flat_map(|frames| [(*frames, true), (*frames, false)]) {
+            let frames = frames.max(2);
+            let begun = Reading::now(shell);
+            let hours: Vec<i32> = (0..frames).map(|i| hour_at(extent, f64::from(if forward { i } else { frames - 1 - i }) / f64::from(frames - 1))).collect();
+            turn(shell, 0.0, vec![playback(PlaybackEvent::ScrubBegin(f64::from(hours[0])))], Vec::new())?;
+            let mut pace = Pace::new();
+            let mut seen: BTreeMap<i32, usize> = BTreeMap::new();
+            let (mut frame_ms, mut lag_frames, mut lag_hours) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut exact, mut widget_frames, mut blank, mut unknown) = (0usize, 0usize, 0usize, 0usize);
+            let mut per: BTreeMap<usize, Lag> = BTreeMap::new();
+            let mut work = Work::default();
+            let mut passes = Passes::default();
+            let mut lags: Vec<Option<usize>> = Vec::new();
+            for (index, &hour) in hours.iter().enumerate() {
+                let dt = pace.wait();
+                let began = Instant::now();
+                turn(shell, dt, vec![playback(PlaybackEvent::ScrubMove(f64::from(hour)))], Vec::new())?;
+                presented(shell)?;
+                let _ = shell.take_gpu_frame_ms();
+                frame_ms.push(began.elapsed().as_secs_f64() * 1000.0);
+                work.add(shell);
+                passes.add(shell);
+                seen.insert(hour, index);
+                let census = census(shell, |shown| shown == hour);
+                for (at, standing) in &census.widgets {
+                    widget_frames += 1;
+                    let lag = per.entry(*at).or_default();
+                    lag.frames += 1;
+                    if standing.settled() {
+                        exact += 1;
+                        lag.exact += 1;
+                        lags.push(Some(0));
+                        continue;
+                    }
+                    let Some(shown) = shows(shell, *at) else {
+                        blank += 1;
+                        lags.push(None);
+                        continue;
+                    };
+                    let behind = (hour - shown).abs();
+                    lag_hours.push(f64::from(behind));
+                    lag.lag_hours = lag.lag_hours.max(behind);
+                    match seen.get(&shown) {
+                        Some(&then) => {
+                            lag_frames.push((index - then) as f64);
+                            lag.lag_frames = lag.lag_frames.max(index - then);
+                            lags.push(Some(index - then));
+                        }
+                        None => {
+                            unknown += 1;
+                            lags.push(None);
+                        }
+                    }
+                }
+            }
+            turn(shell, 0.0, vec![playback(PlaybackEvent::ScrubEnd)], Vec::new())?;
+            let after = settle(shell, turn, &Reading::now(shell), seconds, None, Vec::new())?;
+            all_exact += exact;
+            all_frames += widget_frames;
+            let end = Reading::now(shell);
+            runs.push(json!({
+                "direction": if forward { "forward" } else { "backward" },
+                "frames": frames,
+                "hoursPerFrame": round(f64::from(extent.1 - extent.0) / f64::from(frames - 1)),
+                "widgetFrames": widget_frames,
+                "exact": exact,
+                "exactShare": share(exact, widget_frames),
+                "withinFrames": within(&lags),
+                "blank": blank,
+                "lagFrames": spread(&mut lag_frames),
+                "lagFramesUnknown": unknown,
+                "lagHours": spread(&mut lag_hours),
+                "presentMs": spread(&mut frame_ms),
+                "work": work.report(),
+                "passes": passes.report(),
+                "widgets": per.iter().map(|(at, lag)| json!({ "widget": widget(shell, *at), "exactShare": share(lag.exact, lag.frames), "maxLagFrames": lag.lag_frames, "maxLagHours": lag.lag_hours })).collect::<Vec<_>>(),
+                "settledAfterMs": after.done_ms,
+                "cpu": end.since(&begun),
+            }));
+        }
+        self.insert(shell, name, &start, json!({ "page": page(shell), "exactShare": share(all_exact, all_frames), "widgetFrames": all_frames, "sweeps": runs }));
+        Ok(())
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "playback run takes the shell, turn driver, step label, speed list, start position, duration and optional hover sweep")]
+    pub fn play(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, speeds: &[u8], from: f64, seconds: f64, hover: &[[f32; 2]]) -> Result<(), String> {
+        let start = self.begun(shell, &name);
+        let extent = extent(shell)?;
+        let from = hour_at(extent, from);
+        let mut runs = Vec::new();
+        for &index in speeds {
+            let speed = Speed::try_from(index)?;
+            turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)], Vec::new())?;
+            let ready = settle(shell, turn, &Reading::now(shell), seconds.max(60.0), Some(from), vec![playback(PlaybackEvent::Seek(from))])?;
+            let begun = Reading::now(shell);
+            let mut pace = Pace::new();
+            let mut first = Some(vec![playback(PlaybackEvent::Speed(speed)), playback(PlaybackEvent::Play)]);
+            let (mut frame_ms, mut frame_cpu_ms, mut gpu_ms) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut over, mut behind_frames, mut behind, mut widget_frames, mut frames) = (0usize, 0usize, 0usize, 0usize, 0usize);
+            let mut last = from;
+            let mut work = Work::default();
+            let mut passes = Passes::default();
+            while begun.at.elapsed().as_secs_f64() < seconds {
+                let dt = pace.wait();
+                let pointer = if !hover.is_empty() && frames % 4 == 0 {
+                    let [x, y] = hover[(frames / 4) % hover.len()];
+                    vec![egui::Event::PointerMoved(egui::pos2(x, y))]
+                } else {
+                    Vec::new()
+                };
+                let began = Instant::now();
+                turn(shell, dt, first.take().unwrap_or_default(), pointer)?;
+                presented(shell)?;
+                let wall = began.elapsed();
+                if let Some(gpu) = shell.take_gpu_frame_ms() {
+                    gpu_ms.push(gpu);
+                }
+                frames += 1;
+                frame_ms.push(wall.as_secs_f64() * 1000.0);
+                frame_cpu_ms.push(shell.frame_cpu_ns() as f64 / 1e6);
+                work.add(shell);
+                passes.add(shell);
+                over += usize::from(wall > FRAME);
+                let Some(sample) = playhead(shell) else { continue };
+                last = sample.hour();
+                let stride = dashboard_engine::cadence::stride(sample.hours_per_second, crate::shell::frame_rate(shell.app.settings().value(), None));
+                let slot = dashboard_engine::cadence::on_grid(last, stride);
+                let census = census(shell, |shown| (slot..=last).contains(&shown));
+                widget_frames += census.visible();
+                behind += census.pending();
+                behind_frames += usize::from(census.pending() > 0);
+                if !sample.playing {
+                    break;
+                }
+            }
+            turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)], if hover.is_empty() { Vec::new() } else { vec![egui::Event::PointerGone] })?;
+            let _ = shell.take_gpu_frame_ms();
+            let end = Reading::now(shell);
+            let wall = end.at.duration_since(begun.at).as_secs_f64();
+            let mut cpu = end.since(&begun);
+            for key in ["appCpuMs", "frameThreadCpuMs", "poolCpuMs", "otherThreadsCpuMs"] {
+                cpu[key.replace("CpuMs", "CpuMsPerSecond")] = json!(cpu[key].as_f64().map(|ms| round(ms / wall)));
+            }
+            runs.push(json!({
+                "speed": index,
+                "hoursPerSecond": speed.hours_per_second(),
+                "readyMs": ready.done_ms,
+                "seconds": round(wall),
+                "hoursAdvanced": last - from,
+                "frames": frames,
+                "framesOverBudget": over,
+                "framesWithWidgetsBehind": behind_frames,
+                "widgetFramesBehind": behind,
+                "widgetFrames": widget_frames,
+                "frameMs": spread(&mut frame_ms),
+                "frameThreadCpuMsPerFrame": spread(&mut frame_cpu_ms),
+                "gpuMs": (!gpu_ms.is_empty()).then(|| spread(&mut gpu_ms)),
+                "work": work.report(),
+                "passes": passes.report(),
+                "cpu": cpu,
+            }));
+        }
+        self.insert(shell, name, &start, json!({ "page": page(shell), "from": from, "runs": runs }));
+        Ok(())
+    }
+
+    pub fn startup_report(&mut self, shell: &Shell, name: String) -> Result<(), String> {
+        presented(shell)?;
+        dashboard_base::stamps::first("first frame presented");
+        let start = self.begun(shell, &name);
+        let adapter = shell.gpu().map.adapter.get_info();
+        let entry = json!({
+            "page": page(shell),
+            "frames": shell.frames_drawn(),
+            "adapter": { "name": adapter.name, "backend": format!("{:?}", adapter.backend), "deviceType": format!("{:?}", adapter.device_type) },
+        });
+        self.insert(shell, name, &start, entry);
+        Ok(())
+    }
+
+    pub fn print(&self, shell: &Shell) -> Result<(), String> {
+        if self.report.is_empty() {
+            return Ok(());
+        }
+        let info = shell.gpu_info();
+        let out = json!({
+            "measure": VERSION,
+            "build": if cfg!(debug_assertions) { "debug" } else { "release" },
+            "cores": std::thread::available_parallelism().map(std::num::NonZero::get).ok(),
+            "gpu": {
+                "name": info.name,
+                "deviceType": format!("{:?}", info.device_type),
+                "backend": format!("{:?}", info.backend),
+            },
+            "clockReadNs": round(clock_read_ns()),
+            "steps": self.report,
+            "timeline": timeline(),
+        });
+        crate::script::say(&out.to_string())
+    }
+}
+
+pub fn catalogue(shell: &Shell, path: &Path) -> Result<(), String> {
+    shell.confine(path, false)?;
+    let views: Vec<Value> = ::catalogue::views()
+        .map(|view| {
+            let options: Vec<Value> = view
+                .options
+                .iter()
+                .map(|option| {
+                    let kind = match option.kind.plain() {
+                        views::OptionKind::Choice { .. } => "choice",
+                        views::OptionKind::Toggle { .. } => "toggle",
+                        views::OptionKind::Count { .. } => "count",
+                        views::OptionKind::Number { .. } => "number",
+                        views::OptionKind::Country => "country",
+                        views::OptionKind::Countries => "countries",
+                        views::OptionKind::Row(_) => "row",
+                        views::OptionKind::Rows(_) => "rows",
+                        views::OptionKind::Keys => "keys",
+                        views::OptionKind::Shown { kind, .. } => unreachable!("{kind:?} is plain"),
+                    };
+                    json!({ "name": option.name, "kind": kind })
+                })
+                .collect();
+            json!({ "kind": view.kind, "view": view.view, "title": view.title, "group": view.group, "options": options })
+        })
+        .collect();
+    let countries: Vec<Value> = shell.countries_shown().map(|((_, list), _)| list.iter().map(|country| json!({ "tag": country.tag, "slot": country.slot, "name": country.name })).collect()).unwrap_or_default();
+    let text = serde_json::to_string_pretty(&json!({ "views": views, "countries": countries })).map_err(|error| error.to_string())?;
+    std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+pub fn timeline() -> Value {
+    let since_start = dashboard_base::stamps::start().elapsed().as_nanos() as f64;
+    let offset = imp::process_age_ns().map(|age| age as f64 - since_start);
+    let stamps: Vec<Value> = dashboard_base::stamps::taken()
+        .iter()
+        .map(|stamp| {
+            json!({
+                "name": stamp.name,
+                "msFromMain": round(stamp.at_ns as f64 / 1e6),
+                "msFromProcessStart": offset.map(|offset| round((offset + stamp.at_ns as f64) / 1e6)),
+                "tookMs": (stamp.took_ns > 0).then(|| round(stamp.took_ns as f64 / 1e6)),
+                "threadCpuMs": (stamp.took_ns > 0).then(|| round(stamp.cpu_ns as f64 / 1e6)),
+                "thread": stamp.thread,
+            })
+        })
+        .collect();
+    json!({ "mainMsFromProcessStart": offset.map(|offset| round(offset / 1e6)), "stamps": stamps })
+}
+
+pub struct ProcessCpu(imp::Handle, Option<platform::meter::ProcessHandle>);
+
+impl ProcessCpu {
+    pub fn open(pid: u32) -> Self {
+        ProcessCpu(imp::Handle::open(pid), platform::meter::ProcessHandle::from_pid(pid).ok())
+    }
+
+    pub fn cpu_ns(&self) -> Option<u64> {
+        self.0.cpu_ns()
+    }
+
+    pub fn memory(&self) -> Option<platform::meter::ProcessMemory> {
+        self.1.as_ref()?.sample().ok()
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::Foundation::{FILETIME, HANDLE};
+    use windows_sys::Win32::System::Threading::{GetProcessTimes, GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    pub struct Handle(Option<OwnedHandle>);
+
+    fn ns(time: FILETIME) -> u64 {
+        ((u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)) * 100
+    }
+
+    const ZERO: FILETIME = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+
+    impl Handle {
+        pub fn open(pid: u32) -> Self {
+            // SAFETY: OpenProcess takes no pointers; a null return is checked before wrapping.
+            let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            // SAFETY: raw was just opened by OpenProcess and is owned by nothing else.
+            Handle((!raw.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(raw.cast()) }))
+        }
+
+        pub fn cpu_ns(&self) -> Option<u64> {
+            let handle = self.0.as_ref()?;
+            let mut times = [ZERO; 4];
+            let [created, exited, kernel, user] = &mut times;
+            // SAFETY: the handle is open with query rights and the four out-pointers are distinct locals.
+            let ok = unsafe { GetProcessTimes(handle.as_raw_handle() as HANDLE, created, exited, kernel, user) };
+            (ok != 0).then(|| ns(*kernel) + ns(*user))
+        }
+    }
+
+    pub fn process_age_ns() -> Option<u64> {
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut times = [ZERO; 4];
+        let [created, exited, kernel, user] = &mut times;
+        // SAFETY: the pseudo-handle of the current process is always valid and the four out-pointers are distinct locals.
+        let ok = unsafe { GetProcessTimes(GetCurrentProcess(), created, exited, kernel, user) };
+        let since_1601 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64 + 11_644_473_600_000_000_000;
+        (ok != 0).then(|| since_1601.saturating_sub(ns(*created)))
+    }
+
+    pub fn machine() -> Option<(u64, u64)> {
+        let mut times = [ZERO; 3];
+        let [idle, kernel, user] = &mut times;
+        // SAFETY: the three out-pointers are distinct locals.
+        let ok = unsafe { GetSystemTimes(idle, kernel, user) };
+        let total = ns(*kernel) + ns(*user);
+        (ok != 0).then(|| (total.saturating_sub(ns(*idle)), total))
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    pub struct Handle;
+
+    impl Handle {
+        pub fn open(_pid: u32) -> Self {
+            Handle
+        }
+
+        pub fn cpu_ns(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    pub fn machine() -> Option<(u64, u64)> {
+        None
+    }
+
+    pub fn process_age_ns() -> Option<u64> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_widget_counts_as_shown_only_when_its_picture_is_of_the_hour_asked() {
+        let at = |hour| move |shown: i32| shown == hour;
+        assert_eq!(standing(Some(&Body::Picture), Some(Shown::Hour(40)), at(40)), Standing::Current);
+        assert_eq!(standing(Some(&Body::Picture), Some(Shown::Hour(39)), at(40)), Standing::Pending("other-hour"), "a picture of the hour before is stale");
+        assert_eq!(standing(Some(&Body::Picture), None, at(40)), Standing::Pending("unverified"));
+        assert_eq!(standing(Some(&Body::Picture), Some(Shown::Fixed), at(40)), Standing::Current, "a pinned widget does not follow the playhead");
+        assert_eq!(standing(Some(&Body::Held { since: 39 }), None, at(40)), Standing::Pending("held"));
+        assert_eq!(standing(Some(&Body::Waiting), None, at(40)), Standing::Pending("waiting"));
+        assert_eq!(standing(Some(&Body::NotRecorded { reason: None, span: None }), None, at(40)), Standing::Named("not-recorded"));
+        assert_eq!(standing(None, None, at(40)), Standing::Pending("absent"));
+        assert_eq!(
+            widget_standing(
+                true,
+                true,
+                Some(&Body::Failed { failure: widget_core::body::Failure { reason: None, detail: "map failed".into() }, retry: widget_core::body::Retry::Render }),
+                None,
+                || Standing::Pending("map-loading"),
+                at(40),
+            ),
+            Standing::Named("failed-retry"),
+            "a failed live map widget is terminal and never stays pending",
+        );
+        assert_eq!(
+            widget_standing(true, true, Some(&Body::Picture), None, || Standing::Pending("map-loading"), at(40)),
+            Standing::Pending("map-loading"),
+            "a pictured live map widget delegates its readiness to the live map",
+        );
+        assert_eq!(
+            standing(Some(&Body::Picture), Some(Shown::Hour(124)), |shown| shown.saturating_sub(24) == 100),
+            Standing::Current,
+            "a comparison widget showing its offset hour is current",
+        );
+    }
+
+    #[test]
+    fn a_timed_out_sample_is_never_a_percentile() {
+        let all = summary(&[Some(10.0), Some(20.0), None]);
+        assert_eq!(all["p50"], json!(20.0));
+        assert_eq!(all["p95"], Value::Null, "the slowest sample never finished, so its percentile is unknown");
+        assert_eq!(all["timedOut"], json!(1));
+    }
+
+    #[test]
+    fn a_live_map_tile_on_an_analytics_page_is_judged_by_the_maps_shown_hour() {
+        let at = |hour| move |shown: i32| shown == hour;
+        assert_eq!(
+            widget_standing(true, true, Some(&Body::Picture), None, || Standing::Current, at(40)),
+            Standing::Current,
+            "a live map tile draws outside the dashboard engine so its hour comes from the map, not dashboard.shown_hour"
+        );
+        assert_eq!(
+            widget_standing(true, true, Some(&Body::Picture), None, || Standing::Pending("map-other-hour"), at(40)),
+            Standing::Pending("map-other-hour")
+        );
+        assert_eq!(
+            widget_standing(true, false, Some(&Body::Unavailable { message: "In Pop-Out".into() }), None, || Standing::Current, at(40)),
+            Standing::Named("unavailable"),
+            "a map tile showing a plate falls back to its panel body"
+        );
+    }
+}

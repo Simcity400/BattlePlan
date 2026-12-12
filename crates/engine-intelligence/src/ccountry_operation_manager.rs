@@ -1030,6 +1030,17 @@ mod tests {
             bytes: &bytes,
         };
         assert_eq!(demand(&memory, BASE, GAME).unwrap().parts, 7);
+        let mut shifted = bytes;
+        u64_at(&mut shifted, EQUIPMENT_TYPE + cequipment_type::ARCHETYPE, 0);
+        u64_at(&mut shifted, EQUIPMENT_TYPE + cequipment_type::ARCHETYPE + 8, ARCHETYPE as u64);
+        u64_at(&mut shifted, VARIANT + cequipment_variant::DEFINITION, 0);
+        u64_at(&mut shifted, VARIANT + cequipment_variant::DEFINITION + 8, EQUIPMENT_TYPE as u64);
+        engine_sites::with_postern_1_20_2(|| {
+            let mut parts = vec![Part::default(); 7];
+            let (result, _) = walk_parts(&shifted, &mut parts);
+            assert_eq!(result.outcome, Outcome::Rows { len: 1 });
+            assert_eq!(parts, arena);
+        });
     }
 
     #[test]

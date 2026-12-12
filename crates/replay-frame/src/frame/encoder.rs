@@ -5,7 +5,6 @@ use super::{
 use crate::{
     BranchId, Hour, KEYFRAME_INTERVAL,
     codec::{invalid_static as invalid, put_bytes, put_string},
-    format::FormatVersion,
     rows::{ChangedRows, Field, RowCodec, RowsPairVisit, RowsVisit, TableId, TableRows, TableSchema},
 };
 use engine_allocation as allocation;
@@ -53,6 +52,9 @@ fn validate_recorded(rows: &TableRows) -> io::Result<()> {
 
         fn rows<R: RowCodec>(self, rows: &[R]) -> io::Result<()> {
             u32::try_from(rows.len()).map_err(|_| invalid("too many rows"))?;
+            if !rows.first().is_some_and(RowCodec::has_recorded_fields) {
+                return Ok(());
+            }
             for row in rows {
                 if row.not_recorded_fields() != 0 {
                     row.visit_wire(&mut |_, field| {
@@ -253,7 +255,7 @@ impl Default for FrameEncoder {
             revision: 0,
             deleted: Vec::new(),
             identity: NEXT_ID
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                 .expect("encoder identity space exhausted"),
         }
     }
@@ -623,6 +625,28 @@ impl FrameEncoder {
         })
     }
 
+    pub fn validate_unencoded_segment(
+        &self,
+        context: &FrameContext,
+        table: TableId,
+        input: &TableInput,
+    ) -> io::Result<TableSegment> {
+        if context.encoder != self.identity || context.revision != self.revision {
+            return Err(invalid("segment context does not name this encoder state"));
+        }
+        let unchanged = crate::codec::with_error_details(|| {
+            self.validate_unencoded_table(context, table, input)
+                .map_err(|error| crate::codec::error_context(error, format_args!("{table:?}")))
+        })?;
+        Ok(TableSegment {
+            context: *context,
+            table,
+            bytes: Vec::new(),
+            unchanged,
+            changed: None,
+        })
+    }
+
     pub fn prepare_bytes(
         &mut self,
         source: FrameInput,
@@ -689,7 +713,7 @@ impl FrameEncoder {
         output.push(mode.byte());
         output.extend_from_slice(&source.metrics.total_ns.to_le_bytes());
         for table in TableId::ALL {
-            if !table_stored(table, FormatVersion::CURRENT, mode) {
+            if !table_stored(table, mode) {
                 continue;
             }
             output.extend_from_slice(&source.metrics.table_ns[table.index()].to_le_bytes());
@@ -701,7 +725,7 @@ impl FrameEncoder {
         let mut changed_rows = Vec::new();
         let mut deleted = std::mem::take(&mut self.deleted);
         for table in TableId::ALL {
-            if !table_stored(table, FormatVersion::CURRENT, mode) {
+            if !table_stored(table, mode) {
                 continue;
             }
             let mut changed = None;
@@ -1258,10 +1282,7 @@ impl FrameEncoder {
             let Some(view) = view else {
                 continue;
             };
-            let retention = if table
-                .last_change()
-                .present(FormatVersion::CURRENT.version())
-            {
+            let retention = if !table.retired() {
                 keep_baseline(table)
             } else {
                 BaselineRetention::Drop

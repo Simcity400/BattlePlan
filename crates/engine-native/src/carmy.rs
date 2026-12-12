@@ -344,6 +344,7 @@ pub struct DivisionSeed {
     pub selected: Option<crate::carmy_leader::Selected>,
     pub theatre: Option<usize>,
     pub queued_actions: Option<i32>,
+    pub experience: Option<i64>,
 }
 
 impl DivisionSeed {
@@ -393,9 +394,10 @@ impl DivisionSeed {
     pub const AIR_SUPPLY: u64 = 1 << 43;
     pub const THEATRE: u64 = 1 << 44;
     pub const QUEUED_ACTIONS: u64 = 1 << 45;
+    pub const EXPERIENCE: u64 = 1 << 46;
 }
 
-const DIVISION_SEED_SPANS: [(usize, usize); 46] = [
+const DIVISION_SEED_SPANS: [(usize, usize); 47] = [
     (0, 8),
     (SECONDARY_BASE, 8),
     (cunit::HANDLE, 8),
@@ -442,13 +444,15 @@ const DIVISION_SEED_SPANS: [(usize, usize); 46] = [
     (AIR_SUPPLY, 8),
     (cunit::THEATRE, 8),
     (cunit::QUEUED_ACTION_COUNT, 4),
+    (EXPERIENCE, 8),
 ];
-const DIVISION_SEED_FIELDS: [engine_native_memory::memory::RecordField; 46] =
+const DIVISION_SEED_FIELDS: [engine_native_memory::memory::RecordField; 47] =
     engine_native_memory::memory::packed_fields(DIVISION_SEED_SPANS);
 const DIVISION_SEED_STRIDE: usize = engine_native_memory::memory::packed_stride(DIVISION_SEED_SPANS);
 
 pub fn capture_division_seeds(memory: &impl Memory, seeds: &mut [DivisionSeed]) -> u64 {
     const BATCH: usize = 64;
+    const ALL_VALID: u64 = (1_u64 << DIVISION_SEED_FIELDS.len()) - 1;
     let mut bytes = [0u8; BATCH * DIVISION_SEED_STRIDE];
     let mut pointers = [0usize; BATCH];
     let mut total = 0u64;
@@ -466,28 +470,35 @@ pub fn capture_division_seeds(memory: &impl Memory, seeds: &mut [DivisionSeed]) 
             &LAYOUT,
             &mut bytes,
         );
+        let all_copied = copied == chunk.len() * DIVISION_SEED_FIELDS.len();
         for (row, seed) in chunk.iter_mut().enumerate() {
-            let mut valid = 0u64;
             let record = &mut bytes[row * DIVISION_SEED_STRIDE..(row + 1) * DIVISION_SEED_STRIDE];
-            for (field, layout) in DIVISION_SEED_FIELDS.iter().enumerate() {
-                let ordinal = row * DIVISION_SEED_FIELDS.len() + field;
-                let success = ordinal < copied
-                    || (ordinal > copied
-                        && seed
-                            .pointer
-                            .checked_add(layout.source_offset)
-                            .is_some_and(|at| {
-                                memory.copy(
-                                    at,
-                                    &mut record[layout.destination_offset
-                                        ..layout.destination_offset + layout.len],
-                                )
-                            }));
-                if success {
-                    valid |= 1 << field;
-                    total += layout.len as u64;
+            let valid = if all_copied {
+                total += DIVISION_SEED_STRIDE as u64;
+                ALL_VALID
+            } else {
+                let mut valid = 0u64;
+                for (field, layout) in DIVISION_SEED_FIELDS.iter().enumerate() {
+                    let ordinal = row * DIVISION_SEED_FIELDS.len() + field;
+                    let success = ordinal < copied
+                        || (ordinal > copied
+                            && seed
+                                .pointer
+                                .checked_add(layout.source_offset)
+                                .is_some_and(|at| {
+                                    memory.copy(
+                                        at,
+                                        &mut record[layout.destination_offset
+                                            ..layout.destination_offset + layout.len],
+                                    )
+                                }));
+                    if success {
+                        valid |= 1 << field;
+                        total += layout.len as u64;
+                    }
                 }
-            }
+                valid
+            };
             seed.primary_vtable = (valid & DivisionSeed::PRIMARY_VTABLE != 0)
                 .then(|| u64::from_le_bytes(record[0..8].try_into().unwrap()));
             seed.secondary_vtable = (valid & DivisionSeed::SECONDARY_VTABLE != 0)
@@ -576,6 +587,8 @@ pub fn capture_division_seeds(memory: &impl Memory, seeds: &mut [DivisionSeed]) 
                 .then(|| u64::from_le_bytes(record[371..379].try_into().unwrap()) as usize);
             seed.queued_actions = (valid & DivisionSeed::QUEUED_ACTIONS != 0)
                 .then(|| i32::from_le_bytes(record[379..383].try_into().unwrap()));
+            seed.experience = (valid & DivisionSeed::EXPERIENCE != 0)
+                .then(|| i64::from_le_bytes(record[383..391].try_into().unwrap()));
         }
     }
     total
@@ -1033,12 +1046,21 @@ pub fn movement_speed_key_demands(
     use engine_native_parts::csub_unit_definition as unit;
 
     let selected = movement_priority_unit(memory, base, template)?;
-    let token = presentation_field::<u32>(memory, selected, unit::SPEED_MODIFIER_KEY)?;
+    let token = presentation_field::<u32>(
+        memory,
+        selected,
+        engine_sites::after_strength(unit::SPEED_MODIFIER_KEY),
+    )?;
     if token != 0 {
         engine_allocation::reserve(keys, 1).map_err(|_| "movement speed key allocation failed")?;
         keys.push(token);
     }
-    let categories = presentation_array(memory, selected, unit::CATEGORIES, 8)?;
+    let categories = presentation_array(
+        memory,
+        selected,
+        engine_sites::after_strength(unit::CATEGORIES),
+        8,
+    )?;
     engine_allocation::reserve(keys, categories.count as usize)
         .map_err(|_| "movement speed key allocation failed")?;
     for index in 0..categories.count {
@@ -2619,13 +2641,18 @@ impl StatusPacket {
                         .pointer
                         .checked_add(cunit::SCHEDULED_MEMBER)
                         .ok_or("division membership address overflow")?;
-                    if status_parts::census_authenticated(seed) {
-                        let _ = self.membership.admit_group(group);
+                    if defer_membership {
+                        self.units[unit].membership = usize::MAX;
+                    } else {
+                        if status_parts::census_authenticated(seed) {
+                            let _ = self.membership.admit_group(group);
+                        }
+                        self.units[unit].membership =
+                            self.membership.push_query(MembershipQuery {
+                                member,
+                                own_group: group,
+                            })?;
                     }
-                    self.units[unit].membership = self.membership.push_query(MembershipQuery {
-                        member,
-                        own_group: group,
-                    })?;
                     Ok(())
                 })();
                 if let Err(reason) = result {
@@ -3116,7 +3143,7 @@ impl AcclimatizationBatch {
                 self.lengths[index] = (array.count as usize).min(32) * entry::STRIDE;
             }
         }
-        if self.lengths.iter().all(|&len| len == 0) {
+        if self.lengths[..seeds.len()].iter().all(|&len| len == 0) {
             self.copied = 0;
             return;
         }
@@ -3753,6 +3780,6 @@ mod border_tests;
 #[cfg(test)]
 mod tests;
 
-pub use game_model::movement::army::{MovementSpeedInputs, NormalEdgeOperands, NormalSpeedOperands, PreparedNormalSpeed};
+pub use game_base::movement::army::{MovementSpeedInputs, NormalEdgeOperands, NormalSpeedOperands, PreparedNormalSpeed};
 
-use game_model::movement::army::MOVEMENT_ONE;
+use game_base::movement::army::MOVEMENT_ONE;

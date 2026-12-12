@@ -1,0 +1,1048 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::marker::PhantomData;
+use std::ops::{Deref, Range, RangeInclusive};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use rayon::prelude::*;
+
+use crate::answers::Answer;
+use crate::cache::{Held, Item, KeyMap, View};
+use crate::cells::{AliveRef, ColumnRef, Filter};
+use crate::lanes::{Follow, Lane, LaneKey};
+use crate::line::Resolved;
+use crate::plane::{Plane, VALUE};
+use crate::reader::{Inner, unreadable};
+use crate::source::{Chunks, Epoch, EpochEntry, RunInfo, TableInfo, YearPage};
+use crate::{
+    AliveAt, At, Births, CarriedAt, CarriedView, CellsAt, Changed, ColumnAt, ColumnId, CountryId, Field, FormId, Generation, History, Hour, HourRows, Key, Keys, Kind, Lifetimes, Line, LineId, LogAt,
+    Moves, OpenSpan, Place, Reader, Refusal, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, SampledAt, SpansAt, Standing, Standings, Stretch, TableId, TableMaskChanges, Upcoming,
+};
+
+pub const INLINE_LANES: usize = 16;
+
+pub struct Slot<T> {
+    index: usize,
+    _answer: PhantomData<fn() -> T>,
+}
+
+impl<T> Slot<T> {
+    fn new(index: usize) -> Self {
+        Self { index, _answer: PhantomData }
+    }
+
+    pub(crate) fn index(&self) -> usize {
+        self.index
+    }
+}
+
+impl<T> Clone for Slot<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Slot<T> {}
+
+impl<T> std::fmt::Debug for Slot<T> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "Slot({})", self.index)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Scope {
+    All,
+    Chunks(Range<u32>),
+    Owned(CountryId),
+    Listed(Arc<[Key]>),
+}
+
+impl From<Keys<'_>> for Scope {
+    fn from(keys: Keys<'_>) -> Self {
+        match keys {
+            Keys::All => Scope::All,
+            Keys::Chunks(chunks) => Scope::Chunks(chunks),
+            Keys::Owned(country) => Scope::Owned(country),
+            Keys::Listed(keys) => Scope::Listed(Arc::from(keys)),
+        }
+    }
+}
+
+pub(crate) enum Ask {
+    Column { at: At, column: ColumnId, scope: Scope, events: bool },
+    Alive { at: At, table: TableId, scope: Scope, events: bool },
+    Rows { at: At, tables: Vec<TableId>, since: Option<Hour> },
+    Changed { from: At, to: At, columns: Vec<ColumnId> },
+    TableChanges { from: At, to: At, watched: Vec<(TableId, u64)> },
+    Moves { from: At, to: At, column: ColumnId },
+    Next { at: At, columns: Vec<ColumnId>, scope: Scope },
+    History { line: Line, column: ColumnId, key: Key, hours: RangeInclusive<Hour> },
+    Born { line: Line, table: TableId, hours: RangeInclusive<Hour> },
+    Lifetimes { line: Line, table: TableId, hours: RangeInclusive<Hour> },
+    Log { at: At, table: TableId, rows: Range<u64> },
+    LineLog { at: At, table: TableId, stretch: usize, rows: Range<u64> },
+    Spans { at: At, form: FormId, scope: Scope },
+    Carried { at: At, form: FormId },
+    CarriedView { at: At, form: FormId },
+    Appended { at: At, table: TableId },
+    Sampled { at: At, table: TableId },
+    Standings { line: Line, table: TableId, hours: RangeInclusive<Hour> },
+    Cells { at: At, column: ColumnId, ordinals: Vec<u32> },
+}
+
+impl Ask {
+    fn lines(&self) -> [Option<LineId>; 2] {
+        match self {
+            Ask::Column { at, .. }
+            | Ask::Alive { at, .. }
+            | Ask::Rows { at, .. }
+            | Ask::Next { at, .. }
+            | Ask::Log { at, .. }
+            | Ask::LineLog { at, .. }
+            | Ask::Spans { at, .. }
+            | Ask::Carried { at, .. }
+            | Ask::CarriedView { at, .. }
+            | Ask::Appended { at, .. }
+            | Ask::Sampled { at, .. }
+            | Ask::Cells { at, .. } => [Some(at.line), None],
+            Ask::Changed { from, to, .. } | Ask::TableChanges { from, to, .. } | Ask::Moves { from, to, .. } => [Some(from.line), Some(to.line)],
+            Ask::History { line, .. } | Ask::Born { line, .. } | Ask::Lifetimes { line, .. } | Ask::Standings { line, .. } => [Some(line.id), None],
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct EntryRef {
+    page: Arc<YearPage>,
+    at: usize,
+}
+
+impl Deref for EntryRef {
+    type Target = EpochEntry;
+
+    fn deref(&self) -> &EpochEntry {
+        &self.page.epochs[self.at]
+    }
+}
+
+pub(crate) struct Need {
+    pub run: RunId,
+    pub table: TableId,
+    pub column: ColumnId,
+    pub kind: Kind,
+    pub hour: Hour,
+    pub chunks: Chunks,
+    pub events: bool,
+    pub entry: Option<Result<EntryRef, Refusal>>,
+    pub epoch: Option<Result<Arc<Epoch>, Refusal>>,
+    pub keys: Option<Arc<KeyMap>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Needs {
+    pub list: Vec<Need>,
+    index: HashMap<(RunId, ColumnId, Hour, Chunks), usize>,
+}
+
+impl Needs {
+    pub fn need(&mut self, run: RunId, table: &TableInfo, field: Field, hour: Hour) -> Result<usize, Refusal> {
+        self.need_chunks(run, table, field, hour, Chunks::ALL)
+    }
+
+    pub fn need_chunks(&mut self, run: RunId, table: &TableInfo, field: Field, hour: Hour, chunks: Chunks) -> Result<usize, Refusal> {
+        self.need_events(run, table, field, hour, chunks, false)
+    }
+
+    pub fn need_events(&mut self, run: RunId, table: &TableInfo, field: Field, hour: Hour, chunks: Chunks, events: bool) -> Result<usize, Refusal> {
+        let column = ColumnId { table: table.table, field };
+        let kind = table.kind(field).ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {field:?}", table.title)))?;
+        if let Some(&at) = self.index.get(&(run, column, hour, chunks)) {
+            self.list[at].events |= events;
+            return Ok(at);
+        }
+        self.list.push(Need { run, table: table.table, column, kind, hour, chunks, events, entry: None, epoch: None, keys: None });
+        let at = self.list.len() - 1;
+        self.index.insert((run, column, hour, chunks), at);
+        Ok(at)
+    }
+
+    fn clear(&mut self) {
+        self.list.clear();
+        self.index.clear();
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Scratch {
+    asks: Vec<Ask>,
+    needs: Needs,
+    planned: Vec<Result<Planned, Refusal>>,
+    planes: Vec<Result<Arc<Plane>, Refusal>>,
+    lines: Vec<(LineId, Arc<Resolved>)>,
+    order: Vec<usize>,
+    lanes: Vec<(LaneKey, Lane, Range<usize>)>,
+    moved: Vec<Moved>,
+}
+
+impl Scratch {
+    fn clear(&mut self) {
+        self.asks.clear();
+        self.needs.clear();
+        self.planned.clear();
+        self.planes.clear();
+        self.lines.clear();
+        self.order.clear();
+        self.lanes.clear();
+        self.moved.clear();
+    }
+}
+
+pub(crate) type Stored = Vec<Option<Result<Answer, Refusal>>>;
+
+thread_local! {
+    static SCRATCH: RefCell<Vec<Scratch>> = const { RefCell::new(Vec::new()) };
+    static ANSWERS: RefCell<Vec<Stored>> = const { RefCell::new(Vec::new()) };
+}
+
+fn scratch() -> Scratch {
+    SCRATCH.try_with(|held| held.borrow_mut().pop()).ok().flatten().unwrap_or_default()
+}
+
+fn keep(mut scratch: Scratch) {
+    scratch.clear();
+    let _ = SCRATCH.try_with(move |held| held.borrow_mut().push(scratch));
+}
+
+fn stored() -> Stored {
+    ANSWERS.try_with(|held| held.borrow_mut().pop()).ok().flatten().unwrap_or_default()
+}
+
+pub(crate) fn keep_stored(mut answers: Stored) {
+    answers.clear();
+    let _ = ANSWERS.try_with(move |held| held.borrow_mut().push(answers));
+}
+
+pub(crate) fn release_scratch() {
+    let _ = SCRATCH.try_with(|held| *held.borrow_mut() = Vec::new());
+    let _ = ANSWERS.try_with(|held| *held.borrow_mut() = Vec::new());
+}
+
+pub struct Batch<'r> {
+    reader: &'r Reader,
+    generation: Generation,
+    expected: u64,
+    follow: Option<Follow>,
+    scratch: Scratch,
+}
+
+impl<'r> Batch<'r> {
+    pub(crate) fn new(reader: &'r Reader, generation: Generation) -> Self {
+        let expected = generation.load();
+        Self { reader, generation, expected, follow: None, scratch: scratch() }
+    }
+
+    pub fn follow(&mut self, follow: Follow) {
+        self.follow = Some(follow);
+    }
+
+    fn ask<T>(&mut self, ask: Ask) -> Slot<T> {
+        self.scratch.asks.push(ask);
+        Slot::new(self.scratch.asks.len() - 1)
+    }
+
+    pub fn column(&mut self, at: &At, column: ColumnId, keys: Keys<'_>) -> Slot<ColumnAt<'r>> {
+        self.ask(Ask::Column { at: *at, column, scope: keys.into(), events: false })
+    }
+
+    pub fn column_events(&mut self, at: &At, column: ColumnId, keys: Keys<'_>) -> Slot<ColumnAt<'r>> {
+        self.ask(Ask::Column { at: *at, column, scope: keys.into(), events: true })
+    }
+
+    pub fn alive(&mut self, at: &At, table: TableId, keys: Keys<'_>) -> Slot<AliveAt<'r>> {
+        self.ask(Ask::Alive { at: *at, table, scope: keys.into(), events: false })
+    }
+
+    pub fn alive_events(&mut self, at: &At, table: TableId, keys: Keys<'_>) -> Slot<AliveAt<'r>> {
+        self.ask(Ask::Alive { at: *at, table, scope: keys.into(), events: true })
+    }
+
+    pub fn rows(&mut self, at: &At, tables: &[TableId]) -> Slot<HourRows> {
+        self.ask(Ask::Rows { at: *at, tables: tables.to_vec(), since: None })
+    }
+
+    pub fn rows_since(&mut self, at: &At, tables: &[TableId], since: Hour) -> Slot<HourRows> {
+        self.ask(Ask::Rows { at: *at, tables: tables.to_vec(), since: Some(since) })
+    }
+
+    pub fn changed(&mut self, from: &At, to: &At, columns: &[ColumnId]) -> Slot<Changed> {
+        self.ask(Ask::Changed { from: *from, to: *to, columns: columns.to_vec() })
+    }
+
+    pub fn table_changes(&mut self, from: &At, to: &At, watched: &[(TableId, u64)]) -> Slot<TableMaskChanges> {
+        self.ask(Ask::TableChanges { from: *from, to: *to, watched: watched.to_vec() })
+    }
+
+    pub fn moves(&mut self, from: &At, to: &At, column: ColumnId) -> Slot<Moves> {
+        self.ask(Ask::Moves { from: *from, to: *to, column })
+    }
+
+    pub fn next(&mut self, at: &At, columns: &[ColumnId], keys: Keys<'_>) -> Slot<Vec<(Key, Upcoming)>> {
+        self.ask(Ask::Next { at: *at, columns: columns.to_vec(), scope: keys.into() })
+    }
+
+    pub fn history(&mut self, line: &Line, column: ColumnId, key: Key, hours: RangeInclusive<Hour>) -> Slot<History> {
+        self.ask(Ask::History { line: line.clone(), column, key, hours })
+    }
+
+    pub fn born(&mut self, line: &Line, table: TableId, hours: RangeInclusive<Hour>) -> Slot<Births> {
+        self.ask(Ask::Born { line: line.clone(), table, hours })
+    }
+
+    pub fn lifetimes(&mut self, line: &Line, table: TableId, hours: RangeInclusive<Hour>) -> Slot<Lifetimes> {
+        self.ask(Ask::Lifetimes { line: line.clone(), table, hours })
+    }
+
+    pub fn log(&mut self, at: &At, table: TableId, rows: Range<u64>) -> Slot<LogAt> {
+        self.ask(Ask::Log { at: *at, table, rows })
+    }
+
+    pub fn line_log(&mut self, at: &At, table: TableId, stretch: usize, rows: Range<u64>) -> Slot<LogAt> {
+        self.ask(Ask::LineLog { at: *at, table, stretch, rows })
+    }
+
+    pub fn spans(&mut self, at: &At, form: FormId, keys: Keys<'_>) -> Slot<SpansAt> {
+        self.ask(Ask::Spans { at: *at, form, scope: keys.into() })
+    }
+
+    pub fn carried(&mut self, at: &At, form: FormId) -> Slot<CarriedAt> {
+        self.ask(Ask::Carried { at: *at, form })
+    }
+
+    pub fn carried_view(&mut self, at: &At, form: FormId) -> Slot<CarriedView> {
+        self.ask(Ask::CarriedView { at: *at, form })
+    }
+
+    pub fn appended(&mut self, at: &At, table: TableId) -> Slot<LogAt> {
+        self.ask(Ask::Appended { at: *at, table })
+    }
+
+    pub fn sampled(&mut self, at: &At, table: TableId) -> Slot<SampledAt> {
+        self.ask(Ask::Sampled { at: *at, table })
+    }
+
+    pub fn cells(&mut self, at: &At, column: ColumnId, ordinals: &[u32]) -> Slot<CellsAt> {
+        self.ask(Ask::Cells { at: *at, column, ordinals: ordinals.to_vec() })
+    }
+
+    pub fn standings(&mut self, line: &Line, table: TableId, hours: RangeInclusive<Hour>) -> Slot<Standings> {
+        self.ask(Ask::Standings { line: line.clone(), table, hours })
+    }
+
+    pub fn run(mut self, deadline: Option<Instant>) -> crate::Answers<'r> {
+        let reader: &'r Reader = self.reader;
+        let inner: &'r Inner = &reader.inner;
+        let mut s = std::mem::take(&mut self.scratch);
+        let mut answers = stored();
+        let mut ctx = Ctx { inner, generation: self.generation.clone(), expected: self.expected, deadline, follow: self.follow, held: Mutex::new(HashMap::new()), lines: std::mem::take(&mut s.lines) };
+        if ctx.admit_generation().is_err() {
+            answers.extend(s.asks.iter().map(|_| Some(Err(Refusal::Cancelled))));
+            s.lines = ctx.lines;
+            keep(s);
+            return crate::Answers::new(answers);
+        }
+        {
+            let view = inner.cache.read();
+            for ask in &s.asks {
+                for id in ask.lines().into_iter().flatten() {
+                    if !ctx.lines.iter().any(|(held, _)| *held == id)
+                        && let Some(resolved) = view.line(id)
+                    {
+                        ctx.lines.push((id, resolved));
+                    }
+                }
+            }
+            for ask in &s.asks {
+                let planned = plan(&ctx, &mut s.needs, ask);
+                s.planned.push(planned);
+            }
+            for need in &mut s.needs.list {
+                ctx.locate_resident(&view, need);
+            }
+        }
+        ctx.locate_rest(&mut s.needs.list);
+        ctx.warm(&mut s.needs.list, &mut s.order);
+        ctx.materialise(&mut s);
+        for (ask, planned) in s.asks.iter().zip(s.planned.drain(..)) {
+            let answer = planned.and_then(|planned| answer(&ctx, ask, planned, &s.planes, &s.needs.list));
+            let answer = match answer {
+                Ok(_) if ctx.admit_generation().is_err() => Err(Refusal::Cancelled),
+                other => other,
+            };
+            answers.push(Some(answer));
+        }
+        ctx.prefetch(&s.moved);
+        s.lines = std::mem::take(&mut ctx.lines);
+        keep(s);
+        crate::Answers::new(answers)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Placed {
+    pub line: Arc<Resolved>,
+    pub index: usize,
+    pub stretch: Stretch,
+    pub hour: Hour,
+}
+
+impl Placed {
+    pub fn frontier(&self) -> Option<Hour> {
+        Some(self.line.frontier().through)
+    }
+}
+
+pub(crate) struct Moved {
+    pub run: RunId,
+    pub table: TableId,
+    pub column: ColumnId,
+    pub chunks: Chunks,
+    pub entry: EntryRef,
+    pub direction: i8,
+}
+
+pub(crate) struct Ctx<'r> {
+    pub inner: &'r Inner,
+    generation: Generation,
+    expected: u64,
+    deadline: Option<Instant>,
+    follow: Option<Follow>,
+    held: Mutex<HashMap<(RunId, ColumnId, Hour, Chunks), Result<Arc<Epoch>, Refusal>>>,
+    lines: Vec<(LineId, Arc<Resolved>)>,
+}
+
+pub(crate) fn has_values(standing: &Standing) -> bool {
+    matches!(standing, Standing::Complete | Standing::Truncated { .. })
+}
+
+fn holding(epochs: &[EpochEntry], hour: Hour) -> Option<usize> {
+    let closing = epochs.partition_point(|entry| entry.first < hour);
+    match closing.checked_sub(1) {
+        Some(at) if epochs[at].last >= hour => Some(at),
+        _ => epochs.get(closing).filter(|entry| entry.first == hour).map(|_| closing).or_else(|| closing.checked_sub(1)),
+    }
+}
+
+fn located(view: &View<'_>, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Option<Result<EntryRef, Refusal>> {
+    let none = || Refusal::refused("damaged", format!("no epoch of {} holds hour {hour}", table.title));
+    if table.years == 0 {
+        return Some(Err(none()));
+    }
+    let mut year = run.year_of(hour).min(table.years - 1);
+    loop {
+        let Some(Held::Page(page)) = view.get(&Item::Page { run: run.id, column, year }) else { return None };
+        if let Some(at) = holding(&page.epochs, hour) {
+            return Some(if page.epochs[at].last >= hour { Ok(EntryRef { page, at }) } else { Err(none()) });
+        }
+        if year == 0 {
+            return Some(Err(none()));
+        }
+        year -= 1;
+    }
+}
+
+impl<'r> Ctx<'r> {
+    pub fn admit_generation(&self) -> Result<(), Refusal> {
+        if self.generation.load() != self.expected { Err(Refusal::Cancelled) } else { Ok(()) }
+    }
+
+    pub fn admit(&self) -> Result<(), Refusal> {
+        self.admit_generation()?;
+        match self.deadline {
+            Some(deadline) if self.inner.clock.now() >= deadline => Err(Refusal::Late),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn runs(&self) -> &'r [RunInfo] {
+        self.inner.source.runs()
+    }
+
+    pub fn run(&self, run: RunId) -> Result<&'r RunInfo, Refusal> {
+        self.inner.run(run).ok_or_else(|| Refusal::refused("no such session", format!("session {} is not in this recording", run.0)))
+    }
+
+    pub fn table(&self, run: RunId, table: TableId) -> Result<(&'r RunInfo, &'r TableInfo), Refusal> {
+        self.table_if_held(run, table)?.ok_or_else(|| Refusal::refused("not in format", format!("session {}: {table:?} {}", run.0, replay_data::scope::NOT_IN_SESSION)))
+    }
+
+    pub fn table_if_held(&self, run: RunId, table: TableId) -> Result<Option<(&'r RunInfo, &'r TableInfo)>, Refusal> {
+        let held = self.run(run)?;
+        match held.table(table) {
+            None => Ok(None),
+            Some(info) => match &info.refused {
+                Some(refused) => Err(refused.clone().into()),
+                None => Ok(Some((held, info))),
+            },
+        }
+    }
+
+    fn resolved(&self, line: LineId) -> Result<Arc<Resolved>, Refusal> {
+        self.lines
+            .iter()
+            .find(|(held, _)| *held == line)
+            .map(|(_, resolved)| Arc::clone(resolved))
+            .ok_or_else(|| Refusal::refused("unknown line", "the line was not resolved by this reader"))
+    }
+
+    pub fn line(&self, line: &Line) -> Result<Arc<Resolved>, Refusal> {
+        self.resolved(line.id)
+    }
+
+    pub fn place(&self, at: &At) -> Result<Placed, Refusal> {
+        if at.revision != self.inner.revision {
+            return Err(Refusal::refused("another revision", "the hour was asked of another revision of the recording"));
+        }
+        let line = self.resolved(at.line)?;
+        match line.place(self.runs(), at.hour) {
+            Place::Recorded { .. } => {
+                let (index, stretch) = line.stretch_at(at.hour).ok_or_else(|| Refusal::refused("damaged", "a recorded hour holds no stretch"))?;
+                Ok(Placed { line, index, stretch, hour: at.hour })
+            }
+            Place::Gap(gap) => Err(Refusal::Gap(gap)),
+            Place::Outside { first, last } => Err(Refusal::Outside { first, last }),
+            Place::Beyond { through } => Err(Refusal::Beyond { through }),
+        }
+    }
+
+    pub fn page(&self, run: RunId, column: ColumnId, year: u32) -> Result<Arc<YearPage>, Refusal> {
+        if let Some(page) = self.inner.cached_page(run, column, year) {
+            return Ok(page);
+        }
+        self.admit()?;
+        self.inner.page(run, column, year).map_err(|error| unreadable(&error).into())
+    }
+
+    pub fn entry(&self, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Result<EntryRef, Refusal> {
+        let none = || Refusal::refused("damaged", format!("no epoch of {} holds hour {hour}", table.title));
+        if table.years == 0 {
+            return Err(none());
+        }
+        let mut year = run.year_of(hour).min(table.years - 1);
+        loop {
+            let page = self.page(run.id, column, year)?;
+            if let Some(at) = holding(&page.epochs, hour) {
+                return if page.epochs[at].last >= hour { Ok(EntryRef { page, at }) } else { Err(none()) };
+            }
+            if year == 0 {
+                return Err(none());
+            }
+            year -= 1;
+        }
+    }
+
+    pub fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry) -> Result<Arc<Epoch>, Refusal> {
+        self.epoch_chunks(run, column, entry, Chunks::ALL)
+    }
+
+    pub fn epoch_chunks(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> Result<Arc<Epoch>, Refusal> {
+        let key = (run, column, entry.first, chunks);
+        if let Some(held) = self.held().get(&key) {
+            return held.clone();
+        }
+        let result = match self.inner.cached_epoch(run, column, entry.first, chunks) {
+            Some(epoch) => Ok(epoch),
+            None => self.admit().and_then(|()| self.inner.decode(run, column, entry, chunks).map_err(|error| unreadable(&error).into())),
+        };
+        self.held().insert(key, result.clone());
+        result
+    }
+
+    fn closing_entry(&self, need: &Need, first: Hour) -> Option<EntryRef> {
+        let (run, table) = self.table(need.run, need.table).ok()?;
+        self.entry(run, table, need.column, first).ok().filter(|entry| entry.first < first && entry.last == first)
+    }
+
+    fn closing(&self, need: &Need, first: Hour) -> Option<Arc<Epoch>> {
+        let entry = self.closing_entry(need, first)?;
+        self.epoch_chunks(need.run, need.column, &entry, need.chunks).ok()
+    }
+
+    pub fn epoch_at(&self, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Result<(EntryRef, Arc<Epoch>), Refusal> {
+        let entry = self.entry(run, table, column, hour)?;
+        let epoch = self.epoch(run.id, column, &entry)?;
+        Ok((entry, epoch))
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, HashMap<(RunId, ColumnId, Hour, Chunks), Result<Arc<Epoch>, Refusal>>> {
+        #[cfg(test)]
+        crate::counts::lock();
+        self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn keys(&self, run: RunId, table: TableId) -> Result<Arc<KeyMap>, Refusal> {
+        if let Some(keys) = self.inner.cached_keys(run, table) {
+            return Ok(keys);
+        }
+        self.admit()?;
+        self.inner.keys(run, table).map_err(|error| unreadable(&error).into())
+    }
+
+    fn locate_resident(&self, view: &View<'_>, need: &mut Need) {
+        let (run, table) = match self.table(need.run, need.table) {
+            Ok(found) => found,
+            Err(refusal) => {
+                need.entry = Some(Err(refusal));
+                return;
+            }
+        };
+        if let Some(Held::Keys(keys)) = view.get(&Item::Keys { run: need.run, table: need.table }) {
+            need.keys = Some(keys);
+        }
+        need.entry = located(view, run, table, need.column, need.hour);
+        if let Some(Ok(entry)) = &need.entry
+            && let Some(Held::Epoch(epoch)) = view.get(&Item::Epoch { run: need.run, column: need.column, first: entry.first, chunks: need.chunks })
+        {
+            need.epoch = Some(Ok(epoch));
+        }
+    }
+
+    fn locate_rest(&self, needs: &mut [Need]) {
+        for need in needs.iter_mut() {
+            if need.entry.is_none() {
+                need.entry = Some(self.table(need.run, need.table).and_then(|(run, table)| self.entry(run, table, need.column, need.hour)));
+            }
+            if need.keys.is_none() && matches!(need.entry, Some(Ok(_))) {
+                need.keys = self.keys(need.run, need.table).ok();
+            }
+        }
+    }
+
+    fn warm(&self, needs: &mut [Need], order: &mut Vec<usize>) {
+        order.clear();
+        if self.inner.source.cursors() {
+            return;
+        }
+        order.extend(needs.iter().enumerate().filter(|(_, need)| need.epoch.is_none() && matches!(need.entry, Some(Ok(_)))).map(|(at, _)| at));
+        if order.is_empty() {
+            return;
+        }
+        order.sort_unstable_by_key(|&at| needs[at].entry.as_ref().and_then(|entry| entry.as_ref().ok()).map_or(0, |entry| crate::source::stored(entry)));
+        let decode = |need: &Need| match &need.entry {
+            Some(Ok(entry)) => self.epoch_chunks(need.run, need.column, entry, need.chunks),
+            _ => Err(Refusal::Late),
+        };
+        if !self.inner.threads.spread(order.len(), self.inner.inline) {
+            for &at in order.iter() {
+                let result = decode(&needs[at]);
+                needs[at].epoch = Some(result);
+            }
+            return;
+        }
+        let shared: &[Need] = needs;
+        let order: &[usize] = order;
+        let results: Vec<(usize, Result<Arc<Epoch>, Refusal>)> = self.inner.threads.run(|| {
+            order
+                .par_iter()
+                .with_max_len(1)
+                .map(|&at| {
+                    let result = decode(&shared[at]);
+                    engine_allocation::collect();
+                    (at, result)
+                })
+                .collect()
+        });
+        for (at, result) in results {
+            needs[at].epoch = Some(result);
+        }
+    }
+
+    fn materialise(&self, s: &mut Scratch) {
+        let needs = &s.needs.list;
+        s.planes.clear();
+        s.planes.extend(needs.iter().map(|need| match (&need.entry, &need.epoch) {
+            (Some(Err(refusal)), _) | (_, Some(Err(refusal))) => Err(refusal.clone()),
+            _ => Err(Refusal::Late),
+        }));
+        s.order.clear();
+        let cursors = self.inner.source.cursors();
+        s.order.extend(needs.iter().enumerate().filter(|(_, need)| matches!(need.epoch, Some(Ok(_))) || (cursors && need.epoch.is_none() && matches!(need.entry, Some(Ok(_))))).map(|(at, _)| at));
+        s.order.sort_unstable_by_key(|&at| (needs[at].run, needs[at].column, needs[at].chunks, needs[at].hour));
+        if s.order.is_empty() {
+            let mut lanes = self.inner.lanes();
+            lanes.begin();
+            lanes.trim(self.inner.limits.materialised, self.decoder_room());
+            return;
+        }
+        {
+            let mut lanes = self.inner.lanes();
+            lanes.begin();
+            let mut start = 0;
+            while start < s.order.len() {
+                let first = &needs[s.order[start]];
+                let key: LaneKey = (first.run, first.column, first.chunks);
+                let mut end = start + 1;
+                while end < s.order.len() && {
+                    let next = &needs[s.order[end]];
+                    (next.run, next.column, next.chunks) == key
+                } {
+                    end += 1;
+                }
+                s.lanes.push((key, lanes.take(key), start..end));
+                start = end;
+            }
+        }
+        let order = &s.order;
+        let serve = |(_, lane, range): &mut (LaneKey, Lane, Range<usize>)| {
+            lane.served.clear();
+            for &at in &order[range.clone()] {
+                let need = &needs[at];
+                let Some(Ok(entry)) = &need.entry else {
+                    lane.served.push(Err(Refusal::Late));
+                    continue;
+                };
+                let epoch = match &need.epoch {
+                    Some(Ok(epoch)) => Some(epoch),
+                    _ => None,
+                };
+                let open = |plane: &mut Plane, reuse, skip_snapshot| {
+                    self.admit()?;
+                    self.inner.source.cursor(need.run, need.column, entry, plane, reuse, skip_snapshot).map_err(|error| unreadable(&error).into())
+                };
+                let via = (epoch.is_some() && lane.crossing(entry.first, self.follow)).then(|| self.closing(need, entry.first)).flatten();
+                let via_cursor = (epoch.is_none() && lane.crossing(entry.first, self.follow)).then(|| self.closing_entry(need, entry.first).map(|entry| entry.first)).flatten();
+                let plane = lane.serve(need.kind, entry.first, entry.last, epoch, via.as_ref(), via_cursor, need.hour, need.events, self.follow, &self.inner.work, open);
+                lane.served.push(plane);
+            }
+        };
+        if !self.inner.threads.spread(s.lanes.len(), self.inner.inline) {
+            s.lanes.iter_mut().for_each(serve);
+        } else {
+            let lanes = &mut s.lanes;
+            self.inner.threads.run(|| {
+                lanes.par_iter_mut().with_max_len(1).for_each(|lane| {
+                    serve(lane);
+                    engine_allocation::collect();
+                });
+            });
+        }
+        for (_, lane, range) in &mut s.lanes {
+            for (&at, plane) in order[range.clone()].iter().zip(lane.served.drain(..)) {
+                s.planes[at] = plane;
+            }
+            if self.deadline.is_some() {
+                let need = &needs[order[range.start]];
+                if let Some(Ok(entry)) = &need.entry {
+                    s.moved.push(Moved { run: need.run, table: need.table, column: need.column, chunks: need.chunks, entry: entry.clone(), direction: lane.direction });
+                }
+            }
+        }
+        let mut lanes = self.inner.lanes();
+        for (key, lane, _) in s.lanes.drain(..) {
+            lanes.put_back(key, lane);
+        }
+        lanes.trim(self.inner.limits.materialised, self.decoder_room());
+    }
+
+    fn decoder_room(&self) -> u64 {
+        self.inner.limits.epoch_cache.saturating_sub(self.inner.cache.held())
+    }
+
+    fn prefetch(&self, moved: &[Moved]) {
+        if self.inner.source.cursors() || self.deadline.is_none() || moved.is_empty() {
+            return;
+        }
+        let mut next: Vec<(RunId, ColumnId, Chunks, EntryRef)> = Vec::new();
+        for item in moved {
+            if self.admit().is_err() {
+                return;
+            }
+            let Ok((run, table)) = self.table(item.run, item.table) else { continue };
+            let hour = if item.direction < 0 { item.entry.first - 1 } else { item.entry.last + 1 };
+            if hour < run.first || hour > run.last {
+                continue;
+            }
+            if let Ok(entry) = self.entry(run, table, item.column, hour)
+                && !self.inner.has_epoch(item.run, item.column, entry.first, item.chunks)
+            {
+                next.push((item.run, item.column, item.chunks, entry));
+            }
+        }
+        next.sort_unstable_by_key(|(.., entry)| crate::source::stored(entry));
+        next.dedup_by_key(|(run, column, chunks, entry)| (*run, *column, *chunks, entry.first));
+        for (run, column, chunks, entry) in next {
+            if self.admit().is_err() {
+                return;
+            }
+            match self.inner.decode_if_room(run, column, &entry, chunks) {
+                Ok(true) => {}
+                Ok(false) | Err(_) => return,
+            }
+        }
+    }
+}
+pub(crate) enum Planned {
+    Column { placed: Placed, standing: Standing, value: Option<usize>, read: Option<usize>, owner: Option<usize> },
+    Alive { placed: Placed, standing: Standing, alive: Option<usize>, owner: Option<usize> },
+    Rows { placed: Placed, tables: Vec<crate::rows::Planned> },
+    Spans { placed: Placed, standing: Standing, alive: Option<usize>, from: Option<usize>, began: Option<usize>, values: Vec<usize>, owner: Option<usize> },
+    Next { placed: Placed, alive: Option<usize>, owner: Option<usize> },
+    Carried(crate::carry::Plan),
+    Sampled(Option<usize>),
+    Later,
+}
+
+fn owner_need(needs: &mut Needs, run: RunId, table: &TableInfo, scope: &Scope, hour: Hour) -> Result<Option<usize>, Refusal> {
+    match scope {
+        Scope::Owned(_) => {
+            let column = table.owner.ok_or_else(|| Refusal::refused("no owner", format!("{} has no owning country to choose rows by", table.title)))?;
+            needs.need(run, table, Field::Value(column), hour).map(Some)
+        }
+        Scope::All | Scope::Chunks(_) | Scope::Listed(_) => Ok(None),
+    }
+}
+
+fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal> {
+    match ask {
+        Ask::Column { at, column, scope, events } => {
+            let placed = ctx.place(at)?;
+            let run = placed.stretch.run;
+            let (_, table) = ctx.table(run, column.table)?;
+            let standing = table.standing_at(at.hour);
+            if !has_values(&standing) {
+                return Ok(Planned::Column { placed, standing, value: None, read: None, owner: None });
+            }
+            let chunks = match scope {
+                Scope::Chunks(range) => Chunks::of(range),
+                Scope::All | Scope::Owned(_) | Scope::Listed(_) => Chunks::ALL,
+            };
+            let value = Some(needs.need_events(run, table, column.field, at.hour, chunks, *events)?);
+            let read = match standing {
+                Standing::Truncated { .. } if table.truncatable && column.field != Field::Read => Some(needs.need_chunks(run, table, Field::Read, at.hour, chunks)?),
+                _ => None,
+            };
+            let owner = owner_need(needs, run, table, scope, at.hour)?;
+            Ok(Planned::Column { placed, standing, value, read, owner })
+        }
+        Ask::Alive { at, table, scope, events } => {
+            let placed = ctx.place(at)?;
+            let run = placed.stretch.run;
+            let (_, info) = ctx.table(run, *table)?;
+            let standing = info.standing_at(at.hour);
+            if !has_values(&standing) {
+                return Ok(Planned::Alive { placed, standing, alive: None, owner: None });
+            }
+            let alive = Some(needs.need_events(run, info, Field::Alive, at.hour, Chunks::ALL, *events)?);
+            let owner = owner_need(needs, run, info, scope, at.hour)?;
+            Ok(Planned::Alive { placed, standing, alive, owner })
+        }
+        Ask::Rows { at, tables, .. } => {
+            let placed = ctx.place(at)?;
+            let planned = crate::rows::plan(ctx, needs, &placed, tables)?;
+            Ok(Planned::Rows { placed, tables: planned })
+        }
+        Ask::Spans { at, form, scope } => {
+            let placed = ctx.place(at)?;
+            let run = placed.stretch.run;
+            let (_, table) = ctx.table(run, TableId::Form(*form))?;
+            let standing = table.standing_at(at.hour);
+            if !has_values(&standing) {
+                return Ok(Planned::Spans { placed, standing, alive: None, from: None, began: None, values: Vec::new(), owner: None });
+            }
+            let alive = Some(needs.need(run, table, Field::Alive, at.hour)?);
+            let from = Some(needs.need(run, table, Field::Value(SPAN_FROM), at.hour)?);
+            let began = Some(needs.need(run, table, Field::Value(SPAN_BEGAN), at.hour)?);
+            let values = (SPAN_VALUES..table.kinds.len() as u16).map(|column| needs.need(run, table, Field::Value(column), at.hour)).collect::<Result<Vec<_>, _>>()?;
+            let owner = owner_need(needs, run, table, scope, at.hour)?;
+            Ok(Planned::Spans { placed, standing, alive, from, began, values, owner })
+        }
+        Ask::Next { at, columns, scope } => {
+            let placed = ctx.place(at)?;
+            let run = placed.stretch.run;
+            let first = columns.first().ok_or_else(|| Refusal::refused("no columns", "a next change was asked of no column"))?;
+            if columns.iter().any(|column| column.table != first.table) {
+                return Err(Refusal::refused("columns of several tables", "a next change is asked of one table's columns"));
+            }
+            let (_, table) = ctx.table(run, first.table)?;
+            let standing = table.standing_at(at.hour);
+            if !has_values(&standing) {
+                return Ok(Planned::Next { placed, alive: None, owner: None });
+            }
+            let alive = Some(needs.need(run, table, Field::Alive, at.hour)?);
+            let owner = owner_need(needs, run, table, scope, at.hour)?;
+            Ok(Planned::Next { placed, alive, owner })
+        }
+        Ask::Carried { at, form } | Ask::CarriedView { at, form } => {
+            let placed = ctx.place(at)?;
+            crate::carry::plan(ctx, needs, placed, *form).map(Planned::Carried)
+        }
+        Ask::Changed { .. } | Ask::TableChanges { .. } | Ask::Moves { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Lifetimes { .. } | Ask::Log { .. } | Ask::LineLog { .. } | Ask::Appended { .. } | Ask::Standings { .. } | Ask::Cells { .. } => Ok(Planned::Later),
+        Ask::Sampled { at, table } => crate::reads::plan(ctx, needs, at, *table).map(Planned::Sampled),
+    }
+}
+
+pub(crate) fn plane(planes: &[Result<Arc<Plane>, Refusal>], at: Option<usize>) -> Result<Option<Arc<Plane>>, Refusal> {
+    match at {
+        None => Ok(None),
+        Some(at) => planes.get(at).cloned().unwrap_or(Err(Refusal::Late)).map(Some),
+    }
+}
+
+pub(crate) fn filter(scope: &Scope, keys: &KeyMap, owner: Option<Arc<Plane>>) -> Filter {
+    match scope {
+        Scope::All => Filter::All,
+        Scope::Chunks(chunks) => Filter::Chunks(chunks.clone()),
+        Scope::Owned(country) => match owner {
+            Some(plane) => Filter::Owned { plane, country: u64::from(country.0) },
+            None => Filter::Listed(Arc::from(Vec::new())),
+        },
+        Scope::Listed(listed) => {
+            let mut ordinals: Vec<u32> = listed.iter().filter_map(|&key| keys.ordinal(key)).collect();
+            ordinals.sort_unstable();
+            ordinals.dedup();
+            Filter::Listed(ordinals.into())
+        }
+    }
+}
+
+fn keys_of(ctx: &Ctx<'_>, needs: &[Need], at: Option<usize>, run: RunId, table: TableId) -> Result<Arc<KeyMap>, Refusal> {
+    match at.and_then(|at| needs.get(at)).and_then(|need| need.keys.clone()) {
+        Some(keys) => Ok(keys),
+        None if at.is_none() => Ok(Arc::clone(&ctx.inner.empty_keys)),
+        None => ctx.keys(run, table),
+    }
+}
+
+fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane>, Refusal>], needs: &[Need]) -> Result<Answer, Refusal> {
+    match (ask, planned) {
+        (Ask::Column { at, column, scope, .. }, Planned::Column { placed, standing, value, read, owner }) => {
+            let run = placed.stretch.run;
+            let (_, table) = ctx.table(run, column.table)?;
+            let keys = keys_of(ctx, needs, value, run, column.table)?;
+            let value = plane(planes, value)?;
+            let read = plane(planes, read)?;
+            let owner = plane(planes, owner)?;
+            let values = match value {
+                None => ColumnRef::unrecorded(keys, run),
+                Some(value) => {
+                    let filter = filter(scope, &keys, owner);
+                    ColumnRef::new(value, keys, run, filter, read)
+                }
+            };
+            let sampled = crate::reads::column_sampled(ctx, run, table, at.hour, placed.stretch.first);
+            Ok(Answer::Column(ColumnAt { at: *at, standing, sampled, frontier: placed.frontier(), values }))
+        }
+        (Ask::Alive { at, table, scope, .. }, Planned::Alive { placed, standing, alive, owner }) => {
+            let run = placed.stretch.run;
+            let opened = ctx.run(run)?.first;
+            let keys = keys_of(ctx, needs, alive, run, *table)?;
+            let alive = plane(planes, alive)?;
+            let owner = plane(planes, owner)?;
+            let filter = filter(scope, &keys, owner);
+            Ok(Answer::Alive(AliveAt { at: *at, standing, frontier: placed.frontier(), keys: AliveRef::new(alive, keys, opened, filter) }))
+        }
+        (Ask::Rows { at, since, .. }, Planned::Rows { placed, tables }) => crate::rows::answer(ctx, at, &placed, tables, planes, *since).map(|rows| Answer::Rows(Box::new(rows))),
+        (Ask::Spans { at, form, scope }, Planned::Spans { placed, standing, alive, from, began, values, owner }) => {
+            let run = placed.stretch.run;
+            let keys = keys_of(ctx, needs, alive, run, TableId::Form(*form))?;
+            let mut spans = Vec::new();
+            if let (Some(alive), Some(from), Some(began)) = (plane(planes, alive)?, plane(planes, from)?, plane(planes, began)?) {
+                let values = values.iter().map(|&at| plane(planes, Some(at)).map(|held| held.expect("a planned value column"))).collect::<Result<Vec<_>, _>>()?;
+                let owner = plane(planes, owner)?;
+                let filter = filter(scope, &keys, owner);
+                for ordinal in filter.ordinals(alive.len() as u32) {
+                    let at_ordinal = ordinal as usize;
+                    if alive.state(at_ordinal) != VALUE || from.state(at_ordinal) != VALUE {
+                        continue;
+                    }
+                    let Some(key) = keys.key(at_ordinal) else { continue };
+                    let opened = from.word(at_ordinal) as u32 as i32;
+                    let begun = began.state(at_ordinal) == VALUE && began.word(at_ordinal) != 0 && opened == at.hour;
+                    spans.push(OpenSpan { key, from: opened, began: begun, values: values.iter().map(|plane| plane.cell(at_ordinal).into_owned()).collect() });
+                }
+            }
+            Ok(Answer::Spans(SpansAt { at: *at, standing, spans }))
+        }
+        (Ask::Next { at, columns, scope }, Planned::Next { placed, alive, owner }) => {
+            let alive = plane(planes, alive)?;
+            let owner = plane(planes, owner)?;
+            crate::scan::next(ctx, at, &placed, columns, scope, alive, owner).map(Answer::Next)
+        }
+        (Ask::Carried { at, .. }, Planned::Carried(plan)) => crate::carry::answer(ctx, at, plan, planes).map(Answer::Carried),
+        (Ask::CarriedView { at, .. }, Planned::Carried(plan)) => crate::carry::answer_view(ctx, at, plan, planes).map(Answer::CarriedView),
+        (Ask::Changed { from, to, columns }, Planned::Later) => crate::scan::changed(ctx, from, to, columns).map(Answer::Changed),
+        (Ask::TableChanges { from, to, watched }, Planned::Later) => crate::scan::table_changes(ctx, from, to, watched).map(|c| Answer::TableChanges(Box::new(c))),
+        (Ask::Moves { from, to, column }, Planned::Later) => crate::scan::moves(ctx, from, to, *column).map(Answer::Moves),
+        (Ask::History { line, column, key, hours }, Planned::Later) => crate::scan::history(ctx, line, *column, *key, hours.clone()).map(Answer::History),
+        (Ask::Born { line, table, hours }, Planned::Later) => born(ctx, line, *table, hours.clone()).map(Answer::Born),
+        (Ask::Lifetimes { line, table, hours }, Planned::Later) => crate::lives::lifetimes(ctx, line, *table, hours.clone()).map(Answer::Lifetimes),
+        (Ask::Log { at, table, rows }, Planned::Later) => log(ctx, at, *table, rows.clone()).map(Answer::Log),
+        (Ask::LineLog { at, table, stretch, rows }, Planned::Later) => crate::carry::line_log(ctx, at, *table, *stretch, rows.clone()).map(Answer::Log),
+        (Ask::Appended { at, table }, Planned::Later) => crate::logs::appended(ctx, at, *table).map(Answer::Log),
+        (Ask::Standings { line, table, hours }, Planned::Later) => crate::scan::standings(ctx, line, *table, hours.clone()).map(Answer::Standings),
+        (Ask::Cells { at, column, ordinals }, Planned::Later) => crate::scan::cells(ctx, at, *column, ordinals).map(Answer::Cells),
+        (Ask::Sampled { at, table }, Planned::Sampled(reads)) => {
+            let slices = match reads.and_then(|index| needs.get(index)) {
+                None => None,
+                Some(need) => {
+                    let keys = keys_of(ctx, needs, reads, need.run, need.table)?;
+                    plane(planes, reads)?.map(|plane| (plane, keys))
+                }
+            };
+            crate::reads::answer(ctx, at, *table, slices).map(Answer::Sampled)
+        }
+        _ => Err(Refusal::refused("damaged", "an ask was planned as another")),
+    }
+}
+
+fn born(ctx: &Ctx<'_>, line: &Line, table: TableId, hours: RangeInclusive<Hour>) -> Result<Births, Refusal> {
+    let resolved = ctx.line(line)?;
+    let mut stretches = Vec::new();
+    for stretch in resolved.line.stretches.iter() {
+        let first = stretch.first.max(*hours.start());
+        let last = stretch.last.min(*hours.end());
+        if first > last {
+            continue;
+        }
+        let (_, info) = ctx.table(stretch.run, table)?;
+        if !info.log {
+            return Err(Refusal::refused("not a log", format!("{} is not a log table", info.title)));
+        }
+        ctx.admit()?;
+        let rows = ctx.inner.source.births(stretch.run, table, first..=last).map_err(|error| Refusal::from(unreadable(&error)))?;
+        stretches.push((*stretch, rows));
+    }
+    Ok(Births { table, stretches })
+}
+
+fn log(ctx: &Ctx<'_>, at: &At, table: TableId, rows: Range<u64>) -> Result<LogAt, Refusal> {
+    let placed = ctx.place(at)?;
+    let run = placed.stretch.run;
+    let (_, info) = ctx.table(run, table)?;
+    if !info.log {
+        return Err(Refusal::refused("not a log", format!("{} is not a log table", info.title)));
+    }
+    ctx.admit()?;
+    let read = ctx.inner.source.log(run, table, rows).map_err(|error| Refusal::from(unreadable(&error)))?;
+    let standing = info.standing_at(at.hour);
+    let columns = read.columns;
+    let mut cells = read.cells;
+    for amendment in read.amendments.iter().take_while(|amendment| amendment.hour <= at.hour) {
+        if let Ok(index) = read.rows.binary_search_by_key(&amendment.row, |row| row.row)
+            && let Some(cell) = cells.get_mut(index * columns + usize::from(amendment.column))
+        {
+            *cell = amendment.cell.clone();
+        }
+    }
+    let mut kept_rows = Vec::with_capacity(read.rows.len());
+    let mut kept_cells = Vec::with_capacity(cells.len());
+    for (index, row) in read.rows.iter().enumerate() {
+        if row.born > at.hour {
+            continue;
+        }
+        kept_rows.push(*row);
+        kept_cells.extend(cells[index * columns..(index + 1) * columns].iter().cloned());
+    }
+    Ok(LogAt { at: *at, run, standing, columns, rows: kept_rows, cells: kept_cells })
+}

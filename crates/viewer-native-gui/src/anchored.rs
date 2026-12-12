@@ -368,6 +368,7 @@ mod tests {
                 moves: None,
             }),
             present: None,
+            zoom: None,
         });
         batch.no_window();
     }
@@ -533,6 +534,7 @@ mod tests {
             }),
             anchor: None,
             present: None,
+            zoom: None,
         };
         shift(&mut quad, [3, -2]);
         let exact = quad.exact.as_ref().unwrap();

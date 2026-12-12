@@ -243,16 +243,24 @@ fn range(items: &[Item], notes: &mut Vec<String>, registry: modifiers::Registry<
     range
 }
 
-pub fn read(layers: &ResolvedLayers, registry: modifiers::Registry<'_>) -> io::Result<Database> {
+pub fn read(
+    layers: &ResolvedLayers,
+    registry: &(dyn Fn(&[u8]) -> Option<bool> + Sync),
+) -> io::Result<Database> {
     let mut database = Database::default();
     let names = layers.key_names()?;
-    for path in layers.directory_files("common/bop", ".txt")? {
-        let read = read_file(&path.read_uncovered(layers)?, registry, &names).map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{path}: 1 unread balance file: {e}"),
-            )
-        })?;
+    let paths = layers.directory_files("common/bop", ".txt")?;
+    let parsed: Vec<io::Result<_>> =
+        content_reader_layers::parallel::map(&paths, |path| {
+            read_file(&path.read_uncovered(layers)?, registry, &names).map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{path}: 1 unread balance file: {e}"),
+                )
+            })
+        });
+    for (path, item) in paths.iter().zip(parsed) {
+        let read = item?;
         database
             .notes
             .extend(read.misreads.iter().map(|n| format!("{path}: {n}")));

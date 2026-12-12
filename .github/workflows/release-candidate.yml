@@ -44,24 +44,27 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  PYTHONUTF8: '1'
+  CARGO_TERM_COLOR: always
+
 jobs:
-  windows:
-    name: Windows x64 installer
-    runs-on: windows-latest
-    timeout-minutes: 240
-    env:
-      CHANNEL: ${{ inputs.channel || 'nightly' }}
-      PROFILE: ${{ inputs.channel == 'stable' && 'release-lto' || 'release' }}
-      CARGO_TERM_COLOR: always
-    defaults:
-      run:
-        shell: bash
+  version:
+    name: Name the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+      profile: ${{ steps.version.outputs.profile }}
+      feed: ${{ steps.version.outputs.feed }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.commit || github.sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: Set up Python
@@ -69,82 +72,524 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-
-      - name: Install the Rust toolchain
-        run: rustup toolchain install
-
-      - name: Reuse downloaded crates
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-targets: false
-          shared-key: candidate
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Name the version
+      - name: Name the version, profile and feed
         id: version
         env:
+          CHANNEL: ${{ inputs.channel || 'nightly' }}
           VERSION: ${{ inputs.version }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           if [[ -n "$VERSION" && "$CHANNEL" != stable ]]; then
             echo "::error::Only a stable candidate takes a version; the others take their commit's."
             exit 1
           fi
           python tools/release.py version --channel "$CHANNEL" --sha HEAD ${VERSION:+--version "$VERSION"} --github-output
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            if [[ "$CHANNEL" == preview ]]; then echo "profile=release"; else echo "profile=release-lto"; fi
+            if [[ "$CHANNEL" == preview ]]; then echo "feed=none"; else echo "feed=https://github.com/$REPOSITORY/releases"; fi
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Install UI dependencies
-        run: npm ci
+  windows-sdk:
+    name: Prepare Windows SDK
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Restore Windows SDK cache
+        id: xwin-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .xwin-sdk
+          key: release-xwin-sdk-v1-x86_64
+          enableCrossOsArchive: true
 
-      - name: Build the installer
+      - name: Checkout SDK helper
+        if: steps.xwin-cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          fetch-depth: 1
+          sparse-checkout: tools/release_cache.py
+          persist-credentials: false
+
+      - name: Set up Python
+        if: steps.xwin-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Stage Windows CRT and SDK
+        if: steps.xwin-cache.outputs.cache-hit != 'true'
         shell: powershell
-        env:
-          FEED: ${{ (inputs.channel || 'nightly') != 'preview' && format('https://github.com/{0}/releases', github.repository) || '' }}
-          VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:FEED) { $env:BATTLEPLAN_RELEASES = $env:FEED }
-          $env:BATTLEPLAN_VERSION = $env:VERSION
-          $env:CARGO_TARGET_DIR = Join-Path $env:GITHUB_WORKSPACE 'target'
-          $userHome = $env:USERPROFILE
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $userHome '.cargo' }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $userHome '.rustup' }
-          $maps = @(
-            "$userHome=/home", "$cargoHome=/cargo", "$rustupHome=/rustup",
-            "$env:GITHUB_WORKSPACE=/battleplan", "$(Join-Path $env:GITHUB_WORKSPACE 'target')=/target")
-          $flags = @($maps | ForEach-Object { "--remap-path-prefix=$_" }) + '-Clink-arg=/PDBALTPATH:%_PDB%'
-          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1F
-          npm run build:desktop -- -- --profile $env:PROFILE
-          if ($LASTEXITCODE -ne 0) { throw "The installer build failed (exit $LASTEXITCODE)." }
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
+          python tools/release_cache.py stage-xwin --out (Join-Path $env:GITHUB_WORKSPACE '.xwin-sdk')
+          if ($LASTEXITCODE -ne 0) { throw "stage-xwin failed (exit $LASTEXITCODE)" }
 
-      - name: Collect the candidate
-        id: collect
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
+      - name: Save Windows SDK cache
+        if: steps.xwin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .xwin-sdk
+          key: release-xwin-sdk-v1-x86_64
+          enableCrossOsArchive: true
+
+  windows-build:
+    name: Windows x64 ${{ matrix.label }}
+    needs: [version, windows-sdk]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: app
+            label: app + CLI
+            package: app-shell
+            target_args: "--bin battleplan"
+            artifact_file: battleplan.exe
+            cache_slot: win-app
+            save_cache: true
+          - id: recorder
+            label: recorder
+            package: recorder-app
+            target_args: "--bin battleplan-recorder"
+            artifact_file: battleplan-recorder.exe
+            cache_slot: win-recorder
+            save_cache: true
+          - id: collector
+            label: collector
+            package: collector
+            target_args: "--lib"
+            artifact_file: collector.dll
+            cache_slot: win-collector
+            save_cache: true
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PROFILE: ${{ needs.version.outputs.profile }}
+      FEED: ${{ needs.version.outputs.feed }}
+      COMMIT: ${{ needs.version.outputs.commit }}
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      XWIN_ARCH: x86_64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Rust and cross-compilation tools
         run: |
-          shopt -s nullglob
-          built=("target/$PROFILE/bundle/nsis/"*"_${VERSION}_x64-setup.exe")
-          if [[ ${#built[@]} -ne 1 ]]; then
-            echo "::error::Expected one installer for $VERSION, found ${#built[@]}."
+          (rustup toolchain install && rustup target add x86_64-pc-windows-msvc) &
+          pid_rust=$!
+          tools/linux-setup.sh --cross
+          python -m pip install --disable-pip-version-check --quiet cargo-xwin==0.23.1
+          wait "$pid_rust"
+          mkdir -p "$RUNNER_TEMP/xwin-bin"
+          cat > "$RUNNER_TEMP/xwin-bin/clang-cl" <<'EOF'
+          #!/usr/bin/env python3
+          import os, sys
+          args = ['/FIstring.h' if arg == '-includestring.h' else arg for arg in sys.argv[1:]]
+          extra = ['/D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH'] if not any(a in ('--version', '-v', '/?', '-?') for a in args) else []
+          os.execv('/usr/bin/clang-19', ['clang-cl', '--driver-mode=cl', *extra, *args])
+          EOF
+          chmod +x "$RUNNER_TEMP/xwin-bin/clang-cl"
+          echo "$RUNNER_TEMP/xwin-bin" >> "$GITHUB_PATH"
+          echo "/usr/lib/llvm-19/bin" >> "$GITHUB_PATH"
+          echo "XWIN_CACHE_DIR=$GITHUB_WORKSPACE/.xwin-sdk" >> "$GITHUB_ENV"
+
+      - name: Restore Windows SDK cache
+        id: xwin-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .xwin-sdk
+          key: release-xwin-sdk-v1-x86_64
+          enableCrossOsArchive: true
+
+      - name: Prepare Windows SDK
+        run: |
+          if [[ "${{ steps.xwin-cache.outputs.cache-hit }}" == true ]]; then
+            python tools/release_cache.py lowercase-xwin --dir "$XWIN_CACHE_DIR"
+          else
+            cargo xwin cache xwin
+          fi
+
+      - name: Restore Cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: release-v3-${{ matrix.cache_slot }}-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
+          restore-keys: |
+            release-v3-${{ matrix.cache_slot }}-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+            release-v3-${{ matrix.cache_slot }}-${{ needs.version.outputs.profile }}-
+
+      - name: Set cached file times
+        run: python tools/ci.py times --target target
+
+      - name: Build ${{ matrix.label }}
+        run: |
+          [[ "$FEED" == none ]] || export BATTLEPLAN_RELEASES="$FEED"
+          export BATTLEPLAN_VERSION="$VERSION"
+          extra=""
+          if [[ "$PROFILE" == release-lto ]]; then
+            extra="-Cllvm-args=-import-instr-limit=10"
+          fi
+          export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="--remap-path-prefix=$HOME=/home --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup --remap-path-prefix=$GITHUB_WORKSPACE=/battleplan --remap-path-prefix=$GITHUB_WORKSPACE/target=/target --remap-path-prefix=$XWIN_CACHE_DIR=/xwin -Clink-arg=/PDBALTPATH:%_PDB% -Clink-arg=/Brepro $extra"
+          cargo xwin build --locked --profile "$PROFILE" --target x86_64-pc-windows-msvc \
+            -p "${{ matrix.package }}" ${{ matrix.target_args }} --timings \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/cargo.jsonl"
+          python tools/release_cache.py timings --target target
+          mkdir -p "$RUNNER_TEMP/out"
+          cp "target/x86_64-pc-windows-msvc/$PROFILE/${{ matrix.artifact_file }}" "$RUNNER_TEMP/out/"
+          if [[ "${{ matrix.id }}" == app ]]; then
+            cargo xwin build --locked --profile "$PROFILE" --target x86_64-pc-windows-msvc \
+              -p battleplan-cli --bin battleplan-cli \
+              --message-format=json-render-diagnostics >> "$RUNNER_TEMP/cargo.jsonl"
+            cp "target/x86_64-pc-windows-msvc/$PROFILE/battleplan-cli.exe" "$RUNNER_TEMP/out/"
+          fi
+          ls -lh "$RUNNER_TEMP/out/"
+
+      - name: Prune Cargo cache
+        if: matrix.save_cache && steps.cargo-cache.outputs.cache-hit != 'true'
+        run: python tools/release_cache.py prune --target target --messages "$RUNNER_TEMP/cargo.jsonl" --commit "$COMMIT"
+
+      - name: Save Cargo cache
+        if: matrix.save_cache && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: release-v3-${{ matrix.cache_slot }}-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
+
+      - name: Keep ${{ matrix.label }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: win-bin-${{ matrix.id }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
+  windows:
+    name: Windows x64 setup
+    needs: [version, windows-build]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PROFILE: ${{ needs.version.outputs.profile }}
+      FEED: ${{ needs.version.outputs.feed }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Exclude build folders from Defender
+        shell: powershell
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:RUNNER_TEMP, $env:GITHUB_WORKSPACE
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Take the built Windows binaries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: win-bin-*-${{ github.run_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/prebuilt
+
+      - name: Fetch the pinned shader compiler and NSIS
+        run: |
+          mkdir -p "$RUNNER_TEMP/inputs"
+          url=$(python -c "import json; print(json.load(open('packaging/windows/shipped.json'))['tools']['dxc']['source_url'])")
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/dxc.zip" "$url"
+          version=$(python -c "import json; print(json.load(open('packaging/windows/shipped.json'))['tools']['nsis']['version'])")
+          digest=$(python -c "import json; print(json.load(open('packaging/windows/shipped.json'))['tools']['nsis'].get('archive_sha256', ''))")
+          if [[ -z "$digest" ]]; then
+            echo "::error::packaging/windows/shipped.json pins no tools.nsis.archive_sha256 for nsis-$version.zip, whose stub and plugins go into the setup."
             exit 1
           fi
-          rm -rf dist && mkdir dist
-          cp "${built[0]}" "dist/battleplan-${VERSION}-x64-setup.exe"
-          python tools/release.py candidate --installer "dist/battleplan-${VERSION}-x64-setup.exe" --channel "$CHANNEL" \
-            --version "$VERSION" --commit "$(git rev-parse HEAD)" --output dist/candidate.json
-          name="candidate-${CHANNEL}-$(git rev-parse HEAD)"
-          if [[ "$CHANNEL" == stable ]]; then name="${name}-${VERSION}"; fi
-          echo "artifact=$name" >> "$GITHUB_OUTPUT"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/nsis.zip" "https://downloads.sourceforge.net/project/nsis/NSIS%203/$version/nsis-$version.zip"
+          if ! echo "$digest  $RUNNER_TEMP/inputs/nsis.zip" | sha256sum --check --quiet; then
+            echo "::error::nsis-$version.zip is not the archive tools.nsis.archive_sha256 pins."
+            exit 1
+          fi
+          7z x -y "-o$RUNNER_TEMP/inputs" "$RUNNER_TEMP/inputs/nsis.zip" > /dev/null
+          echo "NSIS=$RUNNER_TEMP/inputs/nsis-$version/makensis.exe" >> "$GITHUB_ENV"
+
+      - name: Pack the setup
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python tools/package_release.py pack --platform windows-x86_64 --version $env:VERSION --profile $env:PROFILE `
+            --feed $env:FEED --out (Join-Path $env:RUNNER_TEMP 'windows') --dxc-archive (Join-Path $env:RUNNER_TEMP 'inputs\dxc.zip') `
+            --prebuilt-dir (Join-Path $env:RUNNER_TEMP 'prebuilt') --makensis $env:NSIS --seven-zip 'C:\Program Files\7-Zip\7z.exe'
+          if ($LASTEXITCODE -ne 0) { throw "The Windows package was not built (exit $LASTEXITCODE)." }
+
+      - name: Smoke the setup's layout
+        run: |
+          python tools/release_smoke_windows.py --manifest "$RUNNER_TEMP/windows/windows-package-manifest.json" \
+            --installer "$RUNNER_TEMP/windows/battleplan-$VERSION-x64-setup.exe" --out "$RUNNER_TEMP/windows-smoke" \
+            --require-resources --require-gui-subsystem
+          cli="$RUNNER_TEMP/windows-smoke/extracted/\$INSTDIR/battleplan-cli.exe"
+          [[ -f "$cli" ]] || cli="$RUNNER_TEMP/windows-smoke/extracted/battleplan-cli.exe"
+          "$cli" --help | grep -q "battleplan-cli:"
+          "$cli" dev --help | grep -q "battleplan-cli dev:"
+
+      - name: Verify install, session shutdown, legacy migration and uninstall
+        shell: powershell
+        env:
+          BATTLEPLAN_AGENT_DIR: ${{ runner.temp }}\setup-session
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = @{
+            Installer = Join-Path $env:RUNNER_TEMP "windows\battleplan-$env:VERSION-x64-setup.exe"
+            Manifest = Join-Path $env:RUNNER_TEMP 'windows\windows-package-manifest.json'
+          }
+          & ./packaging/windows/disposable-install-check.ps1 @package
+          & ./packaging/windows/disposable-migration-check.ps1 @package
 
       - name: Check for leaks
         env:
           LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}
-        run: python tools/leak-gate.py dist ui/dist
+        run: python tools/leak-gate.py "$RUNNER_TEMP/windows"
 
-      - name: Smoke the installed layout
-        run: python tools/release_smoke.py --installer dist/battleplan-*-x64-setup.exe --out "$RUNNER_TEMP/release-smoke" --layout-only
+      - name: Keep the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-windows-x86_64-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/windows/package.json
+            ${{ runner.temp }}/windows/windows-package-manifest.json
+            ${{ runner.temp }}/windows/battleplan-*-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  linux:
+    name: Linux packages
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PROFILE: ${{ needs.version.outputs.profile }}
+      FEED: ${{ needs.version.outputs.feed }}
+      COMMIT: ${{ needs.version.outputs.commit }}
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Rust, packing tools, and pinned runtime inputs
+        run: |
+          mkdir -p "$RUNNER_TEMP/inputs"
+          rustup toolchain install &
+          pid_rust=$!
+          (
+            url=$(python -c "import sys; sys.path.insert(0, 'tools'); import ci; print(ci.LINUX_SHADER_COMPILER[0])")
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/dxc.tar.gz" "$url"
+            release=$(python -c "import json; print(json.load(open('packaging/linux/appimage/shipped.json'))['runtime']['release'])")
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/runtime-x86_64" \
+              "https://github.com/AppImage/type2-runtime/releases/download/$release/runtime-x86_64"
+          ) &
+          pid_fetch=$!
+          tools/linux-setup.sh --pack
+          wait "$pid_rust"
+          wait "$pid_fetch"
+
+      - name: Restore Cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: release-v3-linux-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
+          restore-keys: |
+            release-v3-linux-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+            release-v3-linux-${{ needs.version.outputs.profile }}-
+
+      - name: Set cached file times
+        run: python tools/ci.py times --target target
+
+      - name: Build the replay once for both packages
+        run: |
+          [[ "$FEED" == none ]] || export BATTLEPLAN_RELEASES="$FEED"
+          export BATTLEPLAN_VERSION="$VERSION"
+          maps=("$HOME=/home" "${CARGO_HOME:-$HOME/.cargo}=/cargo" "${RUSTUP_HOME:-$HOME/.rustup}=/rustup"
+                "$GITHUB_WORKSPACE=/battleplan" "$GITHUB_WORKSPACE/target=/target")
+          flags=("-Cstrip=symbols")
+          for map in "${maps[@]}"; do flags+=("--remap-path-prefix=$map"); done
+          if [[ "$PROFILE" == release-lto ]]; then
+            flags+=("-Cllvm-args=-import-instr-limit=10")
+          fi
+          export CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; echo "${flags[*]}")"
+          cargo build --locked --profile "$PROFILE" -p app-shell --bin battleplan --timings \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/cargo.jsonl"
+          python tools/release_cache.py timings --target target
+          mkdir -p "$RUNNER_TEMP/bin"
+          cp "target/$PROFILE/battleplan" "$RUNNER_TEMP/bin/battleplan"
+          ls -lh "$RUNNER_TEMP/bin/battleplan"
+
+      - name: Prune Cargo cache
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        run: python tools/release_cache.py prune --target target --messages "$RUNNER_TEMP/cargo.jsonl" --commit "$COMMIT"
+
+      - name: Save Cargo cache
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: release-v3-linux-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
+
+      - name: Pack the Debian package and the AppImage
+        env:
+          MAINTAINER: ${{ vars.BATTLEPLAN_DEB_MAINTAINER }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if [[ -z "$MAINTAINER" ]]; then
+            echo "::error::The Debian package names its maintainer from the BATTLEPLAN_DEB_MAINTAINER variable (\"NAME <EMAIL>\"), which is not set."
+            exit 1
+          fi
+          date=$(git log -1 --format=%ct HEAD)
+          common=(--version "$VERSION" --profile "$PROFILE" --feed "$FEED" --dxc-archive "$RUNNER_TEMP/inputs/dxc.tar.gz"
+                  --app "$RUNNER_TEMP/bin/battleplan" --commit "$COMMIT" --source-date "$date")
+          python tools/package_release.py pack --platform linux-deb-amd64 "${common[@]}" --out "$RUNNER_TEMP/deb" \
+            --maintainer "$MAINTAINER" --homepage "https://github.com/$REPOSITORY" &
+          pid_deb=$!
+          python tools/package_release.py pack --platform linux-appimage-x86_64 "${common[@]}" --out "$RUNNER_TEMP/appimage" \
+            --runtime "$RUNNER_TEMP/inputs/runtime-x86_64" &
+          pid_app=$!
+          wait "$pid_deb"
+          wait "$pid_app"
+
+      - name: Smoke both packages
+        run: |
+          python tools/release_smoke_deb.py "$RUNNER_TEMP"/deb/*.deb --dpkg --run &
+          pid_deb=$!
+          python tools/release_smoke_appimage.py "$RUNNER_TEMP"/appimage/*.AppImage --run &
+          pid_app=$!
+          wait "$pid_deb"
+          wait "$pid_app"
+
+      - name: Check for leaks
+        env:
+          LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}
+        run: python tools/leak-gate.py "$RUNNER_TEMP/deb" "$RUNNER_TEMP/appimage"
+
+      - name: Keep the Debian package
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-linux-deb-amd64-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/deb/package.json
+            ${{ runner.temp }}/deb/*.deb
+            ${{ runner.temp }}/deb/*.deb.inventory.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Keep the AppImage
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-linux-appimage-x86_64-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/appimage/package.json
+            ${{ runner.temp }}/appimage/*.AppImage
+            ${{ runner.temp }}/appimage/*.AppImage.inventory.json
+          if-no-files-found: error
+          retention-days: 1
+
+  candidate:
+    name: Candidate
+    needs: [version, windows, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CHANNEL: ${{ inputs.channel || 'nightly' }}
+      VERSION: ${{ needs.version.outputs.version }}
+      COMMIT: ${{ needs.version.outputs.commit }}
+      FEED: ${{ needs.version.outputs.feed }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Take the three packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: package-*-${{ github.run_id }}
+          path: ${{ runner.temp }}/packages
+
+      - name: Gather and check the candidate
+        id: collect
+        run: |
+          python tools/package_release.py aggregate --channel "$CHANNEL" --version "$VERSION" --commit "$COMMIT" \
+            --feed "$FEED" --out dist "$RUNNER_TEMP"/packages/*/
+          name="candidate-${CHANNEL}-${COMMIT}"
+          if [[ "$CHANNEL" == stable ]]; then name="${name}-${VERSION}"; fi
+          echo "artifact=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Check the candidate's records for leaks
+        env:
+          LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}
+        run: python tools/leak-gate.py dist/*.json
 
       - name: Keep the candidate
         uses: actions/upload-artifact@v7

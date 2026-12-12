@@ -76,7 +76,7 @@ impl Viewer {
             naval_missions: held.naval_missions || more.naval_missions,
         });
         let strategic_air = matches!(self.shown_mode(), MapMode::Stock(Stock::StrategicAir));
-        let figures = super::live_of(&self.playhead_map).is_some_and(|side| !side.products().pick_divisions.is_empty());
+        let figures = super::live_of(&self.playhead_map).is_some_and(|side| side.products().has_pick_divisions);
         let raids = self.overlay_hits.raids.iter().any(|hit| matches!(hit.key, viewer_raids::map::raids::tooltips::Key::Offer(_)));
         super::head_rows::Clickable { shown, air: shown.bases || strategic_air || !self.air_selection.wings().is_empty(), divisions: shown.units || figures, raids }
     }
@@ -301,9 +301,10 @@ impl Viewer {
             None => None,
         };
         self.ground_selection = selection;
+        let opener = self.map_click_at;
         let open = |combat: &mut super::combat::Window, window: Window| {
             if combat.selection != Some(window) {
-                combat.open(window);
+                combat.open_at(window, opener);
             }
         };
         match route(mode, &picked) {
@@ -322,7 +323,7 @@ impl Viewer {
     }
 
     fn answer_sounds(&mut self, document: &Document, added: &[Unit], fleet: bool, viewer: u32, frame: Option<&DecodedFrame>, order: usize) -> Answer {
-        let Some(audio) = document.audio.as_ref() else { return Answer::Done };
+        let Some(audio) = document.audio() else { return Answer::Done };
         let mut queued = selection_sounds::Queued::default();
         if !added.is_empty() {
             let sub_units = &document.content.unit_models.sub_units;
@@ -366,7 +367,7 @@ impl Viewer {
     }
 
     pub(super) fn selection_sounds(&mut self, document: &Document, added: &[Unit], fleet: bool, ours: Option<u32>, frame: Option<&DecodedFrame>, order: usize) {
-        if document.audio.is_none() || (added.is_empty() && !fleet) {
+        if document.audio().is_none() || (added.is_empty() && !fleet) {
             return;
         }
         let Some(viewer) = ours.or(added.is_empty().then_some(0)) else { return };
@@ -387,9 +388,9 @@ mod tests {
 
     #[test]
     fn a_click_before_the_installed_layout_is_drawn_hits_the_icons_on_screen() {
-        let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None, None);
+        let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None);
         viewer.overlay_hits.raids.push(Hit { origin: [100.0, 100.0], size: [40.0, 40.0], key: Key::Offer(Arc::from([])), province: 9, layer: layer(15, 0, 0), supported: true });
-        viewer.counter_report.base_hits.push(unit_hits::Blocker { rect: [300.0, 100.0, 40.0, 40.0], layer: layer(3, 0, 0) });
+        Arc::make_mut(&mut viewer.counter_report).base_hits.push(unit_hits::Blocker { rect: [300.0, 100.0, 40.0, 40.0], layer: layer(3, 0, 0) });
         viewer.hits_stamp += 1;
         assert_eq!(viewer.map_hit([110.0, 110.0]), Some(MapHit::Raid));
         assert_eq!(viewer.raid_hit([110.0, 110.0]).map(|hit| hit.province), Some(9), "the bubble the index found is the one its click reads");

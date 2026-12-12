@@ -35,7 +35,26 @@ use windows_sys::Win32::{
 const DLL_THREAD_DETACH: u32 = 3;
 
 #[unsafe(no_mangle)]
-unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, reserved: *mut c_void) -> i32 {
+#[used]
+pub static _pRawDllMain: unsafe extern "system" fn(HINSTANCE, u32, *mut c_void) -> i32 =
+    raw_dll_main;
+
+unsafe extern "system" fn raw_dll_main(
+    _module: HINSTANCE,
+    reason: u32,
+    reserved: *mut c_void,
+) -> i32 {
+    if reason == DLL_THREAD_DETACH {
+        // SAFETY: CRT thread detach has finished and this thread's collector work has ended.
+        unsafe { collector_workers::private_heap::PRIVATE_HEAP.thread_exit() };
+    }
+    // SAFETY: CRT process detach and Rust atexit/FLS destructors have finished before raw detach.
+    unsafe { collector_workers::private_heap::PRIVATE_HEAP.detach(reason, reserved) };
+    1
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _reserved: *mut c_void) -> i32 {
     if reason == 1 {
         if !collector_workers::private_heap::PRIVATE_HEAP.ready() {
             return 0;
@@ -57,10 +76,5 @@ unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, reserved: *mut
             CloseHandle(thread);
         }
     }
-    if reason == DLL_THREAD_DETACH {
-        // SAFETY: Windows is detaching the current thread after its collector work has ended.
-        unsafe { collector_workers::private_heap::PRIVATE_HEAP.thread_exit() };
-    }
-    unsafe { collector_workers::private_heap::PRIVATE_HEAP.detach(reason, reserved) };
     1
 }

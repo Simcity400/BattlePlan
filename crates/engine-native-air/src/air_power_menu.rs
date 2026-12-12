@@ -1,1 +1,1 @@
-pub use game_model::air_power::*;
+pub use game_base::air_power::*;

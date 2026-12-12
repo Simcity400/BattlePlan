@@ -55,6 +55,10 @@ impl WindowCache {
         }
     }
 
+    pub fn release_loading_caches(&self) {
+        self.shared.release_caches();
+    }
+
     pub fn at(&self, viewport: [u32; 2]) -> io::Result<NativeWindows> {
         let mut layouts = self.layouts.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         layouts.retain(|layout| layout.strong_count() > 0);
@@ -82,16 +86,14 @@ impl std::ops::Deref for NativeWindows {
 #[derive(Debug, PartialEq)]
 pub struct WindowLayout {
     pub guis: Arc<native::Guis>,
-    navy: (usize, usize),
-    naval_combat: (usize, usize),
-    tiny: Option<(usize, usize)>,
-    naval_base: Option<(usize, usize)>,
-    naval_result: Option<(usize, usize)>,
+    has_tiny: bool,
+    has_naval_base: bool,
+    has_naval_result: bool,
 }
 
 impl NativeWindows {
     pub fn load_at(layers: &ResolvedLayers, viewport: [u32; 2]) -> io::Result<Self> {
-        Self::of(native::read_layers_at(
+        Self::of(native::read_layers_kept_at(
             layers,
             viewport.map(|value| value as i32),
         )?)
@@ -99,32 +101,25 @@ impl NativeWindows {
 
     pub fn of(guis: impl Into<Arc<native::Guis>>) -> io::Result<Self> {
         let guis = guis.into();
-        let index = |name: &str| {
-            let found = guis
-                .template(name.as_bytes())
-                .filter(|window| window.kind == native::Kind::Container)?;
-            guis.files.iter().enumerate().find_map(|(file, (_, gui))| {
-                gui.templates()
-                    .iter()
-                    .position(|template| std::ptr::eq(template, found))
-                    .map(|index| (file, index))
-            })
+        let has = |name: &str| {
+            guis.template(name.as_bytes())
+                .is_some_and(|window| window.kind == native::Kind::Container)
         };
         let required = |name: &str| {
-            index(name).ok_or_else(|| invalid(format!("no .gui file declares {name}")))
+            has(name)
+                .then_some(())
+                .ok_or_else(|| invalid(format!("no .gui file declares {name}")))
         };
-        let navy = required(NAVY_WINDOW)?;
-        let naval_combat = required(NAVAL_COMBAT_WINDOW)?;
-        let tiny = index(TINY_UNIT_COUNTER_WINDOW);
-        let naval_base = index(NAVAL_BASE_WINDOW);
-        let naval_result = index(NAVAL_RESULT_WINDOW);
+        required(NAVY_WINDOW)?;
+        required(NAVAL_COMBAT_WINDOW)?;
+        let has_tiny = has(TINY_UNIT_COUNTER_WINDOW);
+        let has_naval_base = has(NAVAL_BASE_WINDOW);
+        let has_naval_result = has(NAVAL_RESULT_WINDOW);
         Ok(Self(Arc::new(WindowLayout {
             guis,
-            navy,
-            naval_combat,
-            tiny,
-            naval_base,
-            naval_result,
+            has_tiny,
+            has_naval_base,
+            has_naval_result,
         })))
     }
 
@@ -136,28 +131,31 @@ impl NativeWindows {
         )]))
     }
 
-    fn at(&self, (file, index): (usize, usize)) -> &native::Element {
-        &self.guis.files[file].1.templates()[index]
+    fn named(&self, name: &str) -> &native::Element {
+        self.guis
+            .template(name.as_bytes())
+            .expect("validated native window")
     }
 
     pub fn navy(&self) -> &native::Element {
-        self.at(self.navy)
+        self.named(NAVY_WINDOW)
     }
 
     pub fn naval_combat(&self) -> &native::Element {
-        self.at(self.naval_combat)
+        self.named(NAVAL_COMBAT_WINDOW)
     }
 
     pub fn tiny(&self) -> Option<&native::Element> {
-        self.tiny.map(|at| self.at(at))
+        self.has_tiny.then(|| self.named(TINY_UNIT_COUNTER_WINDOW))
     }
 
     pub fn naval_base(&self) -> Option<&native::Element> {
-        self.naval_base.map(|at| self.at(at))
+        self.has_naval_base.then(|| self.named(NAVAL_BASE_WINDOW))
     }
 
     pub fn naval_result(&self) -> Option<&native::Element> {
-        self.naval_result.map(|at| self.at(at))
+        self.has_naval_result
+            .then(|| self.named(NAVAL_RESULT_WINDOW))
     }
 
     pub fn gui_type(&self, name: &[u8]) -> Option<&native::Element> {

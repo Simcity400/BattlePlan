@@ -96,18 +96,14 @@ pub struct RecordedScopes<'a> {
     links: OnceLock<BTreeMap<u32, u32>>,
     tags: OnceLock<BTreeMap<u32, String>>,
     raw_ids: OnceLock<BTreeMap<u32, u32>>,
-    countries_complete: bool,
     slots: OnceLock<BTreeMap<String, u32>>,
     states: OnceLock<BTreeMap<u32, (u32, u32)>>,
     capitals: OnceLock<crate::triggers::refusal::Resolved<CountryValues>>,
     overlords: OnceLock<crate::triggers::refusal::Resolved<CountryValues>>,
-    faction_members_complete: bool,
     characters: OnceLock<crate::triggers::refusal::Resolved<CharactersByToken>>,
     owned: OnceLock<crate::triggers::refusal::Resolved<CountryValues>>,
     original_tags: OriginalTagLists<'a>,
     aliases: Arc<TagAliases>,
-    saved_targets_complete: bool,
-    gaps: BTreeMap<&'static str, String>,
 }
 
 const LINK: u64 = mask::<CountryLinkRow>(&["canonical_slot"]);
@@ -381,34 +377,22 @@ impl<'a> RecordedScopes<'a> {
         aliases: Arc<TagAliases>,
     ) -> Self {
         let frame = frame.into();
-        let complete = |id: replay_data::rows::TableId| whole(frame.status(id));
-        let gap = |id: replay_data::rows::TableId| status_gap(frame.status(id));
-        let mut gaps = BTreeMap::new();
-        gaps.insert("CountryLinks", gap(tables::CountryLinks::ID));
-        gaps.insert("Countries", gap(tables::Countries::ID));
-        gaps.insert("States", gap(tables::States::ID));
-        gaps.insert("Politics", gap(tables::Politics::ID));
-        gaps.insert("CountryAppearance", gap(tables::CountryAppearance::ID));
-        gaps.insert("FactionMembers", gap(tables::FactionMembers::ID));
-        gaps.insert("CountryCounterInputs", gap(tables::CountryCounterInputs::ID));
-        gaps.insert(
-            "GlobalSavedEventTargets",
-            gap(tables::GlobalSavedEventTargets::ID),
-        );
         Self {
             frame: Some(frame),
-            countries_complete: complete(tables::Countries::ID),
-            faction_members_complete: complete(tables::FactionMembers::ID),
-            saved_targets_complete: complete(tables::GlobalSavedEventTargets::ID),
             original_tags,
             aliases,
-            gaps,
             ..Self::default()
         }
     }
 
     fn complete(&self, table: replay_data::rows::TableId) -> bool {
         self.frame.is_some_and(|frame| whole(frame.status(table)))
+    }
+
+    fn gap_of(&self, table: replay_data::rows::TableId) -> String {
+        self.frame
+            .map(|frame| status_gap(frame.status(table)))
+            .unwrap_or_default()
     }
 
     fn input<T: TableSchema>(
@@ -624,17 +608,16 @@ impl<'a> RecordedScopes<'a> {
         &self,
         name: &[u8],
     ) -> Result<Option<Cow<'a, GlobalSavedEventTargetRow>>, Failure> {
-        if !self.saved_targets_complete {
+        if !self.complete(tables::GlobalSavedEventTargets::ID) {
             return Err(self.input::<tables::GlobalSavedEventTargets>(
                 "",
                 None,
                 format!(
                     "saved event target {}: global saved event targets: {}",
                     String::from_utf8_lossy(name),
-                    self.gaps
-                        .get("GlobalSavedEventTargets")
-                        .map(String::as_str)
-                        .unwrap_or("is not recorded")
+                    self.frame
+                        .map(|frame| status_gap(frame.status(tables::GlobalSavedEventTargets::ID)))
+                        .unwrap_or_else(|| "is not recorded".to_owned())
                 ),
             ));
         }
@@ -838,13 +821,13 @@ impl<'a> RecordedScopes<'a> {
     }
 
     fn roster_unrecorded(&self) -> Result<impl Iterator<Item = u32> + '_, Failure> {
-        if !self.countries_complete {
+        if !self.complete(tables::Countries::ID) {
             return Err(self.input::<tables::Countries>(
                 "",
                 None,
                 format!(
                     "the country roster is not complete: {}",
-                    self.gaps.get("Countries").cloned().unwrap_or_default()
+                    self.gap_of(tables::Countries::ID)
                 ),
             ));
         }
@@ -870,7 +853,7 @@ impl<'a> RecordedScopes<'a> {
         }
         Err(self.input::<tables::CountryCounterInputs>("owned_state_count", Some(crate::triggers::Store::Country(slot)), format!(
             "the owned state count of {} is not recorded: {}",
-            self.describe(Target::Country(slot)), self.gaps.get("CountryCounterInputs").cloned().unwrap_or_default()
+            self.describe(Target::Country(slot)), self.gap_of(tables::CountryCounterInputs::ID)
         )))
     }
 
@@ -915,7 +898,7 @@ impl<'a> RecordedScopes<'a> {
 
     fn country_unrecorded(&self, tag: &str) -> Option<u32> {
         let found = self.slots().get(tag).copied();
-        crate::triggers::refusal::membership(found.is_some(), self.countries_complete, || {
+        crate::triggers::refusal::membership(found.is_some(), self.complete(tables::Countries::ID), || {
             self.input::<tables::Countries>("", None, "country-tag membership is not complete")
         });
         found
@@ -958,13 +941,13 @@ impl<'a> RecordedScopes<'a> {
                 return Ok(Some(member.faction));
             }
         }
-        if !self.faction_members_complete {
+        if !self.complete(tables::FactionMembers::ID) {
             return Err(self.input::<tables::FactionMembers>(
                 "",
                 None,
                 format!(
                     "the faction of country slot {slot} is unknown: faction members: {}",
-                    self.gaps["FactionMembers"]
+                    self.gap_of(tables::FactionMembers::ID)
                 ),
             ));
         }
@@ -973,7 +956,7 @@ impl<'a> RecordedScopes<'a> {
             if row.country != 0 && self.slot(row.country).is_none() {
                 return Err(self.input::<tables::CountryLinks>("canonical_slot", None, format!(
                     "the faction of country slot {slot} is unknown: a faction member's country link {} resolves to no country: country links: {}",
-                    row.country, self.gaps["CountryLinks"]
+                    row.country, self.gap_of(tables::CountryLinks::ID)
                 )));
             }
         }
@@ -1002,7 +985,7 @@ impl<'a> RecordedScopes<'a> {
                     None,
                     format!(
                         "faction {faction} has no first member: faction members: {}",
-                        self.gaps["FactionMembers"]
+                        self.gap_of(tables::FactionMembers::ID)
                     ),
                 )
             })
@@ -1035,7 +1018,7 @@ impl<'a> RecordedScopes<'a> {
         self.slot(raw).map(Some).ok_or_else(|| -> Failure {
             format!(
                 "the faction leader link {raw} resolves to no country: country links: {}",
-                self.gaps["CountryLinks"]
+                self.gap_of(tables::CountryLinks::ID)
             )
             .into()
         })
@@ -1083,7 +1066,6 @@ impl<'a> RecordedScopes<'a> {
 
     fn resolve_unrecorded(&self, scope: &Scope, context: &Context) -> Result<Target, Unresolved> {
         use Unresolved::{Missing, Nothing};
-        let gap = |table: &str| self.gaps.get(table).cloned().unwrap_or_default();
         match scope {
             Scope::State(id) => {
                 let id = u32::try_from(*id)
@@ -1094,7 +1076,7 @@ impl<'a> RecordedScopes<'a> {
                     Err(Missing(self.input::<tables::States>(
                         "",
                         Some(crate::triggers::Store::State(id)),
-                        format!("state {id} has no recorded States row: {}", gap("States")),
+                        format!("state {id} has no recorded States row: {}", self.gap_of(tables::States::ID)),
                     )))
                 }
             }
@@ -1153,7 +1135,7 @@ impl<'a> RecordedScopes<'a> {
                 self.resolve(then, &context)
             }
             Scope::Variable(name) => Err(Missing(
-                format!("var:{name}: runtime script variables are not recorded").into(),
+                format!("var:{name}: script variables resolve in the trigger evaluator").into(),
             )),
             Scope::EventTarget { name, .. } => Err(Missing(
                 format!("event_target:{name}: saved targets resolve in the trigger evaluator")
@@ -1191,7 +1173,7 @@ impl<'a> RecordedScopes<'a> {
                     None,
                     format!(
                         "{name}: {of}'s {what} has no recorded country link: {}",
-                        self.gaps.get("CountryLinks").cloned().unwrap_or_default()
+                        self.gap_of(tables::CountryLinks::ID)
                     ),
                 ))
             })
@@ -1206,7 +1188,7 @@ impl<'a> RecordedScopes<'a> {
                     let (owner, controller) = self.states().get(&id).copied().ok_or_else(|| {
                         Missing(self.input::<tables::States>("", Some(crate::triggers::Store::State(id)), format!(
                             "{name}: state {id} has no recorded States row: {}",
-                            self.gaps["States"]
+                            self.gap_of(tables::States::ID)
                         )))
                     })?;
                     let link = if keyword == Keyword::Owner {
@@ -1227,7 +1209,7 @@ impl<'a> RecordedScopes<'a> {
                         Missing(self.input::<tables::Politics>("capital", Some(crate::triggers::Store::Country(slot)), format!(
                             "{name}: {} has no recorded Politics row: {}",
                             self.describe(Target::Country(slot)),
-                            self.gaps["Politics"]
+                            self.gap_of(tables::Politics::ID)
                         )))
                     })?;
                     u32::try_from(capital)
@@ -1252,7 +1234,7 @@ impl<'a> RecordedScopes<'a> {
                         Missing(self.input::<tables::CountryAppearance>("overlord", Some(crate::triggers::Store::Country(slot)), format!(
                             "{name}: {} has no recorded country appearance row: {}",
                             self.describe(Target::Country(slot)),
-                            self.gaps["CountryAppearance"]
+                            self.gap_of(tables::CountryAppearance::ID)
                         )))
                     })?;
                     country(
@@ -1282,7 +1264,7 @@ impl<'a> RecordedScopes<'a> {
                     self.slot(raw).map(Target::Country).ok_or_else(|| {
                         Missing(self.input::<tables::CountryLinks>("canonical_slot", None, format!(
                             "{name}: the faction leader has no recorded country link: {}",
-                            self.gaps["CountryLinks"]
+                            self.gap_of(tables::CountryLinks::ID)
                         )))
                     })
                 }
@@ -1795,7 +1777,7 @@ pub mod tests {
         assert_eq!(resolve("overlord.PREV", &sov), Ok(Target::Country(2)));
         for (text, reason) in [
             ("FROM", "from is not set in this context"),
-            ("var:x", "var:x: runtime script variables are not recorded"),
+            ("var:x", "var:x: script variables resolve in the trigger evaluator"),
             (
                 "event_target:hq",
                 "event_target:hq: saved targets resolve in the trigger evaluator",

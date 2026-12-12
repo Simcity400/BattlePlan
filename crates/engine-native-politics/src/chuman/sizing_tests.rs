@@ -14,7 +14,7 @@ struct World {
 }
 
 impl World {
-    fn new(country_count: u32, player_count: u32, user_len: usize) -> Self {
+    fn new(country_count: u32, player_count: u32) -> Self {
         let slots = country_count as usize + 1;
         let countries = HUMANS + player_count as usize * STRIDE;
         let links = countries + slots * 8;
@@ -22,7 +22,7 @@ impl World {
         let objects = (counts + slots + 7) & !7;
         let heap = objects + slots * 16;
         let mut world = Self {
-            bytes: vec![0; heap - MEMORY_BASE + player_count as usize * (user_len + 20)],
+            bytes: vec![0; heap - MEMORY_BASE + player_count as usize * 20],
             countries,
             counts,
         };
@@ -46,7 +46,7 @@ impl World {
         }
         for index in 0..player_count {
             let address = HUMANS + index as usize * STRIDE;
-            let text = heap + index as usize * (user_len + 20);
+            let text = heap + index as usize * 20;
             world.put(address, &((BASE + VTABLE_RVA.0) as u64).to_le_bytes());
             world.put(address + PLAYER_KEY, &(index as i32).to_le_bytes());
             world.put(
@@ -54,8 +54,7 @@ impl World {
                 &(index % country_count + 1).to_le_bytes(),
             );
             world.put(address + FLAGS, &[index as u8]);
-            world.string(address + FIRST_STRING, text, user_len, index as u8);
-            world.string(address + NAME, text + user_len + 1, 18, (index + 1) as u8);
+            world.string(address + NAME, text, 18, (index + 1) as u8);
         }
         world
     }
@@ -101,7 +100,7 @@ impl Memory for TraceMemory<'_> {
 
 #[test]
 fn growing_controllers_keep_original_count_bounds() {
-    let mut world = World::new(50, 1, 29);
+    let mut world = World::new(50, 1);
     let mut rows = Vec::new();
     assert_eq!(
         walk_controllers(&world.memory(), BASE, GS, &mut rows),

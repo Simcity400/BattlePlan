@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn air_region_hover_rebuilds_for_each_views_ordered_wing_selection() {
-    let replay = Arc::new(air_region::Sampler::today(air_region::tests::recording(80, &[]), None));
+    let replay = air_region::tests::samples(80, &[]);
     let mut holder = Holder::<ModeHover>::default();
     let mut built = 0;
     let mut ask = |holder: &mut Holder<ModeHover>, selected: &[u64]| {
@@ -97,7 +97,7 @@ fn native_multiline_indentation_keeps_gaps_and_refusals_out_of_text() {
 
 #[test]
 fn a_tooltip_built_with_a_pending_history_rebuilds_once_answered() {
-    let replay = Arc::new(air_region::Sampler::today(air_region::tests::recording(80, &[]), None));
+    let replay = air_region::tests::samples(80, &[]);
     let mut holder = Holder::<u32>::default();
     let built = std::sync::atomic::AtomicUsize::new(0);
     let ask = |holder: &mut Holder<u32>| {
@@ -137,7 +137,7 @@ fn a_tooltip_built_with_a_pending_history_rebuilds_once_answered() {
 
 #[test]
 fn navy_hover_rebuilds_when_prepared_source_coverage_finishes_without_an_hour_change() {
-    let replay = Arc::new(air_region::Sampler::today(air_region::tests::recording(80, &[]), None));
+    let replay = air_region::tests::samples(80, &[]);
     let mut holder = Holder::<ModeHover>::default();
     let mut built = 0;
     let mut ask = |holder: &mut Holder<ModeHover>, sources| {
@@ -187,4 +187,40 @@ Click to view State");
         assert!(out.refused.is_empty());
     }
     assert_eq!(footer(None).refused.len(), 1);
+}
+
+#[test]
+fn undeclared_table_errors_show_reading_once_without_refusing() {
+    let mut tooltip = Tooltip::default();
+    let undeclared = format!("States: {}", replay_frame::frame::NOT_DECLARED);
+    line(&mut tooltip, "location", 0, Ok("Porto".into()));
+    line(&mut tooltip, "owner", 1, Err(undeclared.clone()));
+    line(&mut tooltip, "weather", 1, Err(undeclared.clone()));
+    refuse_or_reading(&mut tooltip, "resources", 1, undeclared);
+    line(&mut tooltip, "real failure", 1, Err("missing operand".into()));
+    assert_eq!(tooltip.title, format!("Porto\n    {READING}"));
+    assert_eq!(tooltip.refused.len(), 1);
+    assert_eq!(tooltip.refused["province real failure: missing operand"], 1);
+}
+
+#[test]
+fn mode_table_declarations_include_their_shared_readers() {
+    let resources = tables_for(&ModeHover::Resources);
+    for &table in viewer_runtime::resource_origins::Hour::TABLES {
+        assert!(resources.contains(&table), "Resources hover omitted {table:?}");
+    }
+    let location = tables_for(&ModeHover::Location { category: false });
+    for &table in &content_reader_country_names::country_names::TABLES {
+        assert!(location.contains(&table), "Location hover omitted {table:?}");
+    }
+    for &table in naval_mines::TABLES {
+        assert!(
+            tables_for(&ModeHover::StrategicNavy(Arc::new(Ok(Default::default())))).contains(&table),
+            "StrategicNavy hover omitted {table:?}"
+        );
+        assert!(
+            tables_for(&ModeHover::StrategicAir(Arc::new(Vec::new()))).contains(&table),
+            "StrategicAir hover omitted {table:?}"
+        );
+    }
 }

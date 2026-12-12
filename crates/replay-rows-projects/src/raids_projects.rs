@@ -137,6 +137,21 @@ value_struct!(ProjectFacilityOperand {
 });
 impl OpaqueValue for ProjectFacilityOperand {}
 
+pub mod facility_operand {
+    pub const BUILDING: u32 = 2;
+    pub const SUPPLY: u32 = 3;
+    pub const RESOURCES: u32 = 4;
+    pub const SKILL: u32 = 5;
+    pub const COUNTRY: u32 = 6;
+    pub const STATE: u32 = 7;
+    pub const TRAIT: u32 = 8;
+    pub const INJURY: u32 = 9;
+    pub const BASIC: u32 = 10;
+    pub const BREAKTHROUGH: u32 = 11;
+    pub const TECHNOLOGY: u32 = 12;
+    pub const EXPERIENCE: u32 = 13;
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ProjectScientistAssignment {

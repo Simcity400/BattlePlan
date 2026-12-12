@@ -1,0 +1,1277 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use app_agent::envelope::{self, Reasons, State as CellState};
+use app_agent::{Failure, Reply, Request, Warning};
+use app_state::app::{AppEvent, Location, MapPage, Section};
+use serde_json::{Map, Value, json};
+
+use crate::data;
+use crate::shell::Shell;
+
+pub const HOVER_SECONDS: f64 = 1.0;
+pub const USER_QUIET: Duration = Duration::from_secs(2);
+
+pub trait Frames {
+    fn shell(&mut self) -> &mut Shell;
+    fn view(&self) -> &Shell;
+    fn turn(&mut self, dt: f64, app: Vec<AppEvent>, events: Vec<egui::Event>) -> Result<(), String>;
+    fn shot(&mut self) -> Result<app_capture::Shot, String>;
+    fn popout_shot(&mut self) -> Result<app_capture::Shot, String>;
+    fn resize(&mut self, size: [u32; 2], scale: Option<f32>) -> Result<(), String>;
+    fn size(&self) -> [u32; 2];
+    fn scale(&self) -> f32;
+    fn window(&self) -> bool;
+    fn out(&self) -> PathBuf;
+    fn session(&self) -> String;
+    fn user_active(&self) -> bool {
+        false
+    }
+    fn lease(&self) -> bool {
+        false
+    }
+}
+
+pub trait App {
+    fn view(&self) -> &Shell;
+    fn run(&mut self, request: &Request, cancel: &Arc<AtomicBool>) -> Reply;
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Node {
+    role: String,
+    name: String,
+    value: Option<String>,
+    rect: egui::Rect,
+    visible: bool,
+    depth: usize,
+    actions: Vec<String>,
+    state: Vec<String>,
+}
+
+impl Node {
+    fn inside(&self, outer: &Node) -> bool {
+        outer.rect.expand(0.5).contains_rect(self.rect) && self != outer
+    }
+
+    fn json(&self, at: usize) -> Value {
+        let mut out = json!({ "ref": format!("e{}", at + 1), "role": self.role, "name": self.name, "box": edges(self.rect).map(|v| (v * 10.0).round() / 10.0), "depth": self.depth });
+        if let Some(value) = &self.value {
+            out["value"] = json!(value);
+        }
+        if !self.actions.is_empty() {
+            out["actions"] = json!(self.actions);
+        }
+        if !self.state.is_empty() {
+            out["state"] = json!(self.state);
+        }
+        out
+    }
+}
+
+#[derive(Default)]
+pub struct Memory {
+    generation: u64,
+    ref_offset: usize,
+    published: bool,
+    nodes: Vec<Node>,
+    shots: u64,
+}
+
+pub struct Operator<F: Frames> {
+    pub frames: F,
+    memory: Memory,
+    cancel: Arc<AtomicBool>,
+}
+
+impl<F: Frames> Operator<F> {
+    pub fn new(frames: F) -> Self {
+        Self::with(frames, Memory::default())
+    }
+
+    pub fn with(frames: F, memory: Memory) -> Self {
+        Operator { frames, memory, cancel: Arc::default() }
+    }
+
+    pub fn into_memory(self) -> Memory {
+        self.memory
+    }
+}
+
+fn body_reading(body: Option<&widget_core::Body>, out: &mut Map<String, Value>) {
+    out.insert("body".into(), json!(body.map_or("absent", |body| body.kind().name())));
+    let Some(body) = body else { return };
+    if let widget_core::Body::Blocked { ask, .. } = body {
+        if let Some(says) = &ask.title {
+            out.insert("says".into(), json!(&**says));
+        }
+        if let Some(control) = &ask.control {
+            out.insert("control".into(), json!(control.label()));
+        }
+    }
+    if let Some(reason) = body.reason() {
+        out.insert("reason".into(), json!(reason));
+    }
+}
+
+fn lower(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (at, c) in text.chars().enumerate() {
+        if c.is_uppercase() && at > 0 {
+            out.push('-');
+        }
+        out.extend(c.to_lowercase());
+    }
+    out
+}
+
+fn edges(rect: egui::Rect) -> [f32; 4] {
+    [rect.min.x, rect.min.y, rect.max.x, rect.max.y]
+}
+
+fn nodes(shell: &Shell, size: [f32; 2]) -> Vec<Node> {
+    let mut out = Vec::new();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0], size[1]));
+    let tree = shell.chrome.tree();
+    let mut published = HashMap::new();
+    let ppp = shell.pixels_per_point;
+    let pixels = |rect: egui::Rect| edges(rect).map(|point| (point * ppp).round() as i32);
+    for node in &tree {
+        let name = node.label.as_deref().unwrap_or_default();
+        if name.is_empty() && node.actions.is_empty() && node.value.is_none() {
+            continue;
+        }
+        let Some(bounds) = node.bounds else { continue };
+        let mut state = Vec::new();
+        if node.focused {
+            state.push("focused".to_owned());
+        }
+        if shell.app.location() == Location::Analytics {
+            published.insert((node.role.as_str(), name, pixels(bounds)), out.len());
+        }
+        out.push(Node {
+            role: lower(&node.role),
+            name: name.to_owned(),
+            value: node.value.clone(),
+            rect: bounds,
+            visible: bounds.intersect(screen).is_positive(),
+            depth: node.depth,
+            actions: node.actions.iter().map(|action| lower(action)).collect(),
+            state,
+        });
+    }
+    if shell.app.location() == Location::Map && !out.iter().any(|node| node.role == "map") {
+        out.push(Node { role: "map".into(), name: "Map".into(), value: None, rect: screen, visible: true, depth: 1, actions: vec!["hover".into(), "click".into(), "scroll".into()], state: Vec::new() });
+    }
+    if shell.app.location() != Location::Analytics {
+        return out;
+    }
+    let area = shell.points(shell.dashboard_area()).intersect(screen);
+    for (at, widget) in shell.dashboard.widgets().iter().enumerate() {
+        if widget.hidden {
+            continue;
+        }
+        let shown = shell.points(shell.dashboard.shown_rect(widget));
+        let clip = shown.intersect(area);
+        for node in shell.dashboard.semantics(at) {
+            let Some(bounds) = crate::access::node_rect(shown, egui::Rect::EVERYTHING, node.bounds, ppp) else { continue };
+            let clipped = bounds.intersect(clip);
+            let visible = clipped.is_positive();
+            let bounds = if visible { clipped } else { bounds };
+            let role = format!("{:?}", node.role);
+            let index = published.get(&(role.as_str(), node.name.as_str(), pixels(bounds))).copied().unwrap_or_else(|| {
+                let index = out.len();
+                out.push(Node {
+                    role: lower(&role),
+                    name: node.name,
+                    value: node.value.map(|value| value.spoken),
+                    rect: bounds,
+                    visible,
+                    depth: 4,
+                    actions: Vec::new(),
+                    state: Vec::new(),
+                });
+                index
+            });
+            let target = &mut out[index];
+            for action in ["hover", "click"] {
+                if !target.actions.iter().any(|held| held == action) {
+                    target.actions.push(action.to_owned());
+                }
+            }
+            if node.pressed == Some(true) {
+                target.state.push("pressed".to_owned());
+            }
+        }
+    }
+    out
+}
+
+fn pair(text: &str, what: &str) -> Result<[f32; 2], Failure> {
+    let parts: Vec<f32> = text.split(',').map(|part| part.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|_| Failure::usage("args.invalid", format!("{what} takes X,Y numbers, not {text:?}.")))?;
+    match parts[..] {
+        [x, y] if x.is_finite() && y.is_finite() => Ok([x, y]),
+        _ => Err(Failure::usage("args.invalid", format!("{what} takes X,Y numbers, not {text:?}."))),
+    }
+}
+
+fn triple(text: &str, what: &str) -> Result<[f32; 3], Failure> {
+    let parts: Vec<f32> = text.split(',').map(|part| part.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|_| Failure::usage("args.invalid", format!("{what} takes X,Z,HEIGHT, not {text:?}.")))?;
+    match parts[..] {
+        [x, z, h] if parts.iter().all(|v| v.is_finite()) && h > 0.0 => Ok([x, z, h]),
+        _ => Err(Failure::usage("args.invalid", format!("{what} takes X,Z,HEIGHT with a height above zero, not {text:?}."))),
+    }
+}
+
+fn size_of(text: &str) -> Result<[u32; 2], Failure> {
+    let (w, h) = text.split_once('x').ok_or_else(|| Failure::usage("args.invalid", format!("A size is WxH, not {text:?}.")))?;
+    match (w.parse::<u32>(), h.parse::<u32>()) {
+        (Ok(w), Ok(h)) if w > 0 && h > 0 && w <= 7680 && h <= 4320 => Ok([w, h]),
+        _ => Err(Failure::usage("args.invalid", format!("A size is WxH in whole pixels up to 7680x4320, not {text:?}."))),
+    }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = u32::from(chunk[0]) << 16 | u32::from(*chunk.get(1).unwrap_or(&0)) << 8 | u32::from(*chunk.get(2).unwrap_or(&0));
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { TABLE[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+fn crop(shot: &app_capture::Shot, region: [f32; 4], ppp: f32) -> Result<app_capture::Shot, Failure> {
+    if !region.iter().all(|v| v.is_finite()) {
+        return Err(Failure::usage("region.invalid", "The region needs finite coordinates."));
+    }
+    let clamp = |v: f32, max: u32| ((v * ppp).round().max(0.0) as u32).min(max);
+    let (x0, y0, x1, y1) = (clamp(region[0], shot.width), clamp(region[1], shot.height), clamp(region[2], shot.width), clamp(region[3], shot.height));
+    shot.crop(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
+        .map_err(|why| Failure::usage("region.invalid", why))
+}
+
+fn shrink(shot: app_capture::Shot, edge: u32) -> app_capture::Shot {
+    let longest = shot.width.max(shot.height);
+    if edge == 0 || longest <= edge {
+        return shot;
+    }
+    let scale = f64::from(edge) / f64::from(longest);
+    let (width, height) = (((f64::from(shot.width) * scale).round() as u32).max(1), ((f64::from(shot.height) * scale).round() as u32).max(1));
+    let mut rgba = vec![0_u8; (width * height * 4) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let (sx0, sy0) = ((f64::from(x) / scale) as u32, (f64::from(y) / scale) as u32);
+            let (sx1, sy1) = ((((f64::from(x) + 1.0) / scale) as u32).clamp(sx0 + 1, shot.width), (((f64::from(y) + 1.0) / scale) as u32).clamp(sy0 + 1, shot.height));
+            let mut sum = [0_u64; 4];
+            let mut count = 0;
+            for sy in sy0..sy1 {
+                for sx in sx0..sx1 {
+                    let at = ((sy * shot.width + sx) * 4) as usize;
+                    for c in 0..4 {
+                        sum[c] += u64::from(shot.rgba[at + c]);
+                    }
+                    count += 1;
+                }
+            }
+            let at = ((y * width + x) * 4) as usize;
+            for c in 0..4 {
+                rgba[at + c] = (sum[c] / count.max(1)) as u8;
+            }
+        }
+    }
+    app_capture::Shot { width, height, rgba }
+}
+
+fn modifiers(names: &[&str]) -> Result<egui::Modifiers, Failure> {
+    let mut out = egui::Modifiers::NONE;
+    for name in names {
+        match name.to_lowercase().as_str() {
+            "ctrl" | "control" => {
+                out.ctrl = true;
+                out.command = true;
+            }
+            "shift" => out.shift = true,
+            "alt" => out.alt = true,
+            other => return Err(Failure::usage("key.unknown", format!("{other} isn't a modifier: use ctrl, shift or alt."))),
+        }
+    }
+    Ok(out)
+}
+
+fn key_events(combo: &str) -> Result<Vec<egui::Event>, Failure> {
+    let parts: Vec<&str> = combo.split('+').map(str::trim).filter(|part| !part.is_empty()).collect();
+    let (last, held) = parts.split_last().ok_or_else(|| Failure::usage("key.unknown", "An empty key was given."))?;
+    let key = egui::Key::from_name(last).or_else(|| egui::Key::from_name(&last.to_uppercase())).or_else(|| {
+        let mut chars = last.chars();
+        let first = chars.next()?.to_uppercase().collect::<String>();
+        egui::Key::from_name(&format!("{first}{}", chars.as_str().to_lowercase()))
+    });
+    let key = key.ok_or_else(|| Failure::usage("key.unknown", format!("{last:?} isn't a key name (try Escape, Enter, Tab, Space, ArrowUp, A, F1).")))?;
+    let modifiers = modifiers(held)?;
+    let event = |pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers };
+    Ok(vec![event(true), event(false)])
+}
+
+enum DragStep {
+    Frame(f64, Vec<egui::Event>),
+    Cancel,
+}
+
+fn drag(from: egui::Pos2, to: egui::Pos2, mut send: impl FnMut(DragStep) -> Result<(), Failure>) -> Result<(), Failure> {
+    let mut turn = |dt, events| {
+        send(DragStep::Frame(dt, events)).inspect_err(|_| {
+            let _ = send(DragStep::Cancel);
+        })
+    };
+    turn(0.0, crate::script::down(from))?;
+    for step in 1..=10 {
+        let at = from + (to - from) * (step as f32 / 10.0);
+        turn(1.0 / 60.0, vec![egui::Event::PointerMoved(at)])?;
+    }
+    turn(0.0, crate::script::up(to))
+}
+
+struct Settled {
+    settled: bool,
+    pictured: bool,
+    waiting: Vec<Value>,
+}
+
+impl<F: Frames> Operator<F> {
+    fn logical(&self) -> [f32; 2] {
+        let [w, h] = self.frames.size();
+        let scale = self.frames.view().pixels_per_point;
+        [w as f32 / scale, h as f32 / scale]
+    }
+
+    fn turn(&mut self, dt: f64, app: Vec<AppEvent>, events: Vec<egui::Event>) -> Result<(), Failure> {
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(super::cancelled());
+        }
+        self.frames.turn(dt, app, events).map_err(|why| Failure::failed("gpu.lost", why))?;
+        if self.frames.view().agent_stop {
+            return Err(super::window::stopped());
+        }
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(super::cancelled());
+        }
+        Ok(())
+    }
+
+    fn pictured(&self) -> (bool, Vec<Value>) {
+        let shell = self.frames.view();
+        if shell.app.campaigns().shown().is_none() {
+            return (true, Vec::new());
+        }
+        let Some(sample) = crate::measure::playhead(shell) else { return (false, Vec::new()) };
+        let hour = sample.hour();
+        let census = crate::measure::census(shell, |shown| shown == hour);
+        let waiting: Vec<Value> = census
+            .widgets
+            .iter()
+            .filter(|(_, standing)| !standing.settled())
+            .map(|(at, _)| {
+                let title = shell.dashboard.widgets().get(*at).map_or_else(|| "Map".to_owned(), |widget| widget.title.clone());
+                json!({ "widget": shell.dashboard.widgets().get(*at).map_or(0, |widget| widget.placement.0), "title": title })
+            })
+            .collect();
+        let mut waiting = waiting;
+        let mut pictured = census.visible() > 0 && census.pending() == 0;
+        if shell.app.page() == Location::Map && shell.map.loading() {
+            pictured = false;
+            let parts = shell.map.loading_parts().map(|parts| parts.join(", ")).unwrap_or_default();
+            waiting.push(json!({ "widget": 0, "title": "Map", "reason": format!("the map is still loading {parts}") }));
+        }
+        (pictured, waiting)
+    }
+
+    fn settle(&mut self, request: &Request) -> Result<Settled, Failure> {
+        if request.flag("noSettle") {
+            self.turn(0.0, Vec::new(), Vec::new())?;
+            return Ok(Settled { settled: false, pictured: false, waiting: Vec::new() });
+        }
+        let timeout = Duration::from_secs_f64(request.number("timeout").unwrap_or(10.0).clamp(0.0, 600.0));
+        let deadline = Instant::now() + timeout;
+        self.turn(0.0, Vec::new(), Vec::new())?;
+        loop {
+            let (pictured, waiting) = self.pictured();
+            if pictured {
+                return Ok(Settled { settled: true, pictured: true, waiting: Vec::new() });
+            }
+            let shell = self.frames.view();
+            if shell.app.page() == Location::Map && !shell.map.is_open() && !shell.map.loading() {
+                let failed = serde_json::to_value(shell.app.snapshot()).ok().and_then(|snapshot| snapshot["map"]["why"].as_str().map(str::to_owned));
+                let why = failed.or_else(|| shell.map.refused.clone()).unwrap_or_else(|| "The map isn't open, so nothing on it can be pictured.".to_owned());
+                return Ok(Settled { settled: true, pictured: false, waiting: vec![json!({ "widget": 0, "title": "Map", "reason": why })] });
+            }
+            if Instant::now() >= deadline {
+                return Ok(Settled { settled: true, pictured: false, waiting });
+            }
+            self.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
+            self.breathe();
+        }
+    }
+
+    fn breathe(&self) {
+        if !self.frames.window() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn observed(&mut self, request: &Request, out: Map<String, Value>) -> Result<Value, Failure> {
+        let settled = self.settle(request)?;
+        self.with_observations(request, out, settled)
+    }
+
+    fn with_observations(&mut self, request: &Request, mut out: Map<String, Value>, settled: Settled) -> Result<Value, Failure> {
+        out.insert("settled".into(), json!(settled.settled));
+        out.insert("pictured".into(), json!(settled.pictured));
+        if !settled.waiting.is_empty() {
+            out.insert("waiting".into(), Value::Array(settled.waiting));
+        }
+        if request.flag("state") {
+            out.insert("state".into(), self.state(&[]));
+        }
+        if request.flag("ui") {
+            out.insert("ui".into(), self.ui(None, None, None, None, false, 150, 0)?);
+        }
+        if request.flag("shot") {
+            out.insert("shot".into(), self.shot_of(None, 0, false)?);
+        }
+        Ok(Value::Object(out))
+    }
+
+    fn listing(&mut self) -> &[Node] {
+        let size = self.logical();
+        let fresh = nodes(self.frames.view(), size);
+        if fresh != self.memory.nodes {
+            self.memory.generation += 1;
+            self.memory.ref_offset += self.memory.nodes.len();
+            self.memory.published = false;
+            self.memory.nodes = fresh;
+        }
+        &self.memory.nodes
+    }
+
+    fn target(&mut self, request: &Request, key: &str) -> Result<(egui::Pos2, Option<Value>), Failure> {
+        let text = request.str(key).ok_or_else(|| Failure::usage("args.missing", "A target is needed: a name, ref:eN, at:X,Y or map:X,Z."))?;
+        if let Some(at) = text.strip_prefix("at:") {
+            let [x, y] = pair(at, "at:")?;
+            return Ok((egui::pos2(x, y), None));
+        }
+        if let Some(at) = text.strip_prefix("map:") {
+            let [x, z] = pair(at, "map:")?;
+            if self.frames.view().app.location() != Location::Map {
+                return Err(Failure::usage("map.notOpen", "The map isn't showing; `app show map` first."));
+            }
+            let height = self.frames.view().map.camera().map_or(600.0, |place| place.height);
+            self.frames.shell().map.place(app_state::map::Place { x, z, height });
+            self.turn(0.0, Vec::new(), Vec::new())?;
+            let size = self.logical();
+            return Ok((egui::pos2(size[0] / 2.0, size[1] / 2.0), Some(json!({ "map": [x, z], "cameraMoved": true }))));
+        }
+        let (at, node) = self.target_node(request, text)?;
+        Ok((node.rect.center(), Some(node.json(at))))
+    }
+
+    fn target_node(&mut self, request: &Request, text: &str) -> Result<(usize, &Node), Failure> {
+        self.listing();
+        let listing = &self.memory.nodes;
+        let offset = self.memory.ref_offset;
+        if let Some(reference) = text.strip_prefix("ref:") {
+            let index = reference.trim_start_matches('e').parse::<usize>().ok().and_then(|n| n.checked_sub(1)).ok_or_else(|| Failure::usage("args.invalid", format!("{text} isn't a ref like ref:e12.")))?;
+            let Some(node) = index.checked_sub(offset).and_then(|at| listing.get(at)).filter(|_| self.memory.published) else {
+                return Err(Failure::usage("ui.stale", format!("{text} is from an older UI; what is on screen changed.")).hint("Run `app ui` again for fresh refs."));
+            };
+            if !node.visible {
+                return Err(Failure::usage("ui.notFound", format!("{text} is off screen.")));
+            }
+            return Ok((index, node));
+        }
+        let role = request.str("role");
+        let within = request.str("within").map(|name| listing.iter().filter(|node| node.name == name).cloned().collect::<Vec<_>>());
+        if let Some(outer) = &within
+            && outer.is_empty()
+        {
+            return Err(Failure::usage("ui.notFound", format!("Nothing is named {:?} to look within.", request.str("within").unwrap_or_default())));
+        }
+        let found: Vec<(usize, &Node)> = listing
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.name == text && role.is_none_or(|role| node.role == role) && within.as_ref().is_none_or(|outer| outer.iter().any(|outer| node.inside(outer))))
+            .filter(|(_, node)| node.visible)
+            .collect();
+        match found.as_slice() {
+            [] => {
+                let near = app_agent::request::nearest(text, listing.iter().filter(|node| !node.name.is_empty()).map(|node| node.name.as_str()));
+                Err(Failure::usage("ui.notFound", format!("Nothing on screen is named {text:?}.")).hint(format!("Nearest: {}. `app ui --match TEXT` lists names.", near.join(", "))).details(json!({ "nearest": near })))
+            }
+            [(at, node)] => Ok((offset + at, node)),
+            many => Err(Failure::usage("ui.ambiguous", format!("{} nodes are named {text:?}.", many.len())).hint("Narrow with --role or --within, or use a ref.").details(json!({ "candidates": many.iter().take(8).map(|(at, node)| node.json(offset + at)).collect::<Vec<_>>() }))),
+        }
+    }
+
+    fn hands_off(&self) -> Result<(), Failure> {
+        if self.frames.user_active() || self.frames.view().app.input().holder(crate::input::POINTER).is_some() {
+            return Err(Failure::busy("window.userActive", "The user is using the window right now, so pointer and key commands wait.").hint("Try again in a few seconds."));
+        }
+        Ok(())
+    }
+
+    fn state(&mut self, fields: &[String]) -> Value {
+        let session = self.frames.session();
+        let window = self.frames.window();
+        let lease = self.frames.lease();
+        let shell = self.frames.view();
+        let app = &shell.app;
+        let snapshot = serde_json::to_value(app.snapshot()).unwrap_or(Value::Null);
+        let location = match app.location() {
+            Location::Map => "map",
+            Location::Analytics => "analytics",
+            Location::Settings(_) => "settings",
+        };
+        let section = match app.location() {
+            Location::Settings(Section::Map(_)) => Some("map".to_owned()),
+            Location::Settings(section) => Some(lower(&format!("{section:?}"))),
+            _ => None,
+        };
+        let shown = &snapshot["shown"];
+        let recording = (!shown.is_null()).then(|| json!({ "path": shown["path"], "name": shown["name"], "branch": shown["branch"], "first": data::time(shown["first"].as_i64().unwrap_or(0) as i32), "last": data::time(shown["last"].as_i64().unwrap_or(0) as i32) }));
+        let playback = &snapshot["playback"];
+        let playhead = playback["hour"].as_i64().map(|hour| {
+            let hour = hour as i32;
+            json!({ "hour": hour, "date": data::date(hour), "shownDate": data::shown_date(hour) })
+        });
+        let level = match app.chosen_speed() {
+            app_state::speeds::Chosen::Level(level) => Some(level),
+            app_state::speeds::Chosen::Speed(_) => None,
+        };
+        let page = &snapshot["page"];
+        let widgets: Vec<Value> = shell
+            .dashboard
+            .widgets()
+            .iter()
+            .enumerate()
+            .filter(|(_, widget)| !widget.hidden)
+            .map(|(at, widget)| {
+                let body = shell.dashboard.body(at);
+                let mut out = Map::new();
+                out.insert("n".into(), json!(widget.placement.0));
+                out.insert("title".into(), json!(widget.title));
+                body_reading(body, &mut out);
+                Value::Object(out)
+            })
+            .collect();
+        let page_json = (location == "analytics" && !page.is_null()).then(|| json!({ "id": page["id"], "title": page["label"], "widgets": widgets }));
+        let menu = page["widgets"].as_array().and_then(|all| all.iter().find(|widget| !widget["popover"].is_null())).map(|widget| json!({ "widget": widget["placement"], "menu": lower(widget["popover"].as_str().unwrap_or_default()) }));
+        let map = (location == "map" || shell.map.is_open()).then(|| {
+            let mut map = json!({ "open": shell.map.is_open(), "camera": shell.map.camera().map(|place| json!({ "x": place.x, "z": place.z, "height": place.height })) });
+            if let Some(why) = snapshot["map"]["why"].as_str().or(shell.map.refused.as_deref()) {
+                map["failed"] = json!(why);
+            }
+            map
+        });
+        let notices: Vec<Value> = snapshot["notices"].as_array().into_iter().flatten().map(|notice| json!({ "kind": notice["about"].as_object().and_then(|about| about.keys().next().cloned()).unwrap_or_else(|| "notice".into()), "text": notice["text"] })).collect();
+        let dialog = snapshot["leaving"]["prompt"].as_object().map(|prompt| json!({ "title": prompt.get("title"), "detail": prompt.get("detail") }));
+        let mut loading = Vec::new();
+        if shell.map.loading() {
+            loading.push("map".to_owned());
+        }
+        for (at, widget) in shell.dashboard.widgets().iter().enumerate() {
+            if !widget.hidden && matches!(shell.dashboard.body(at), Some(widget_core::Body::Loading { .. } | widget_core::Body::Waiting) | None) {
+                loading.push(widget.title.clone());
+            }
+        }
+        let mut out = json!({
+            "session": session,
+            "kind": if window { "window" } else { "headless" },
+            "location": location,
+            "settingsSection": section,
+            "recording": recording,
+            "playhead": playhead,
+            "playing": playback["playing"].as_bool().unwrap_or(false),
+            "speed": { "level": level, "hoursPerSecond": playback["hours_per_second"].as_f64().unwrap_or(0.0) },
+            "page": page_json,
+            "pages": snapshot["pages"].as_array().into_iter().flatten().map(|entry| json!({ "id": entry["id"], "title": entry["label"] })).collect::<Vec<_>>(),
+            "expanded": page["expanded"],
+            "menu": menu,
+            "details": app.details().windows().iter().map(|window| json!({ "id": window.id.0, "subject": window.subject, "title": window.title })).collect::<Vec<_>>(),
+            "map": map,
+            "notices": notices,
+            "dialog": dialog,
+            "loading": loading,
+            "agent": { "lease": lease },
+        });
+        if !fields.is_empty()
+            && let Some(object) = out.as_object_mut()
+        {
+            object.retain(|key, _| fields.iter().any(|field| field == key));
+        }
+        out
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the ui command's filters are its arguments")]
+    fn ui(&mut self, within: Option<&str>, role: Option<&str>, matching: Option<&str>, depth: Option<usize>, all: bool, limit: usize, after: usize) -> Result<Value, Failure> {
+        let size = self.logical();
+        self.listing();
+        let listing = &self.memory.nodes;
+        let outer: Option<Vec<Node>> = within.map(|name| listing.iter().filter(|node| node.name == name).cloned().collect());
+        if let Some(outer) = &outer
+            && outer.is_empty()
+        {
+            return Err(Failure::usage("ui.notFound", format!("Nothing is named {:?} to look within.", within.unwrap_or_default())));
+        }
+        let needle = matching.map(str::to_lowercase);
+        let kept: Vec<Value> = listing
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| all || node.visible)
+            .filter(|(_, node)| role.is_none_or(|role| node.role == role))
+            .filter(|(_, node)| depth.is_none_or(|depth| node.depth <= depth))
+            .filter(|(_, node)| needle.as_ref().is_none_or(|needle| node.name.to_lowercase().contains(needle) || node.value.as_ref().is_some_and(|value| value.to_lowercase().contains(needle))))
+            .filter(|(_, node)| outer.as_ref().is_none_or(|outer| outer.iter().any(|outer| node.inside(outer))))
+            .map(|(at, node)| node.json(self.memory.ref_offset + at))
+            .collect();
+        let end = if limit == 0 { kept.len() } else { after.saturating_add(limit).min(kept.len()) };
+        let mut out = json!({ "generation": self.memory.generation, "size": size, "nodes": kept[after.min(kept.len())..end], "truncated": end < kept.len() });
+        if end < kept.len() {
+            out["next"] = json!(format!("r{end}"));
+        }
+        Ok(out)
+    }
+
+    fn shot_of(&mut self, region: Option<[f32; 4]>, edge: u32, popout: bool) -> Result<Value, Failure> {
+        self.turn(0.0, Vec::new(), Vec::new())?;
+        let shot = if popout { self.frames.popout_shot() } else { self.frames.shot() }.map_err(|why| if why == crate::headless::NO_POPOUT_TO_SHOOT { Failure::usage("popout.none", why) } else { Failure::failed("gpu.lost", why) })?;
+        let ppp = self.frames.view().pixels_per_point;
+        let shot = match region {
+            Some(region) => crop(&shot, region, ppp)?,
+            None => shot,
+        };
+        let shot = shrink(shot, edge);
+        let out = self.frames.out();
+        std::fs::create_dir_all(&out).map_err(|error| Failure::failed("write.failed", error.to_string()))?;
+        self.memory.shots += 1;
+        let path = out.join(format!("shot-{:04}.png", self.memory.shots));
+        let mut bytes = Vec::new();
+        shot.png_into(&mut bytes).map_err(|error| Failure::failed("write.failed", error.to_string()))?;
+        std::fs::write(&path, &bytes).map_err(|error| Failure::failed("write.failed", format!("{}: {error}", path.display())))?;
+        Ok(json!({ "path": path, "size": [shot.width, shot.height], "bytes": bytes.len(), "generation": self.memory.generation }))
+    }
+
+    fn widget(&mut self, text: &str, allow_navigation: bool) -> Result<(usize, app_state::layout::PlacementId), Failure> {
+        let mut wanted = text;
+        if let Some((page, number)) = text.rsplit_once('/')
+            && let Ok(placement) = number.parse::<u32>()
+        {
+            let id = app_state::layout::PageId(page.to_owned());
+            let app = &self.frames.view().app;
+            if !app.pages().placements_of(&id).is_some_and(|all| all.iter().any(|placed| placed.id.0 == placement)) {
+                return Err(Failure::usage("widget.unknown", format!("No widget is {text:?}.")));
+            }
+            if allow_navigation && (app.location() != Location::Analytics || app.pages().shown() != &id) {
+                self.turn(0.0, vec![AppEvent::Go(Location::Analytics), AppEvent::Pages(app_state::pages::PagesEvent::Show(id.clone()))], Vec::new())?;
+                self.turn(0.0, Vec::new(), Vec::new())?;
+            }
+            if self.frames.view().app.pages().shown() != &id {
+                return Err(Failure::usage("widget.unknown", format!("Page {page:?} isn't showing.")).hint(format!("Run `app show page:{page}` first.")));
+            }
+            wanted = number;
+        }
+        let shell = self.frames.view();
+        if shell.app.location() != Location::Analytics || shell.dashboard.shown().is_none_or(|content| &content.page != shell.app.pages().shown()) {
+            return Err(Failure::usage("widget.unknown", "The requested analytics page isn't showing.").hint("Run `app show page:PAGE` first."));
+        }
+        let widgets = shell.dashboard.widgets();
+        let matches: Vec<usize> = match wanted.parse::<u32>() {
+            Ok(number) => widgets.iter().enumerate().filter(|(_, widget)| widget.placement.0 == number && !widget.hidden).map(|(at, _)| at).collect(),
+            Err(_) => widgets.iter().enumerate().filter(|(_, widget)| widget.title == wanted && !widget.hidden).map(|(at, _)| at).collect(),
+        };
+        match matches.as_slice() {
+            [at] => Ok((*at, widgets[*at].placement)),
+            [] => Err(Failure::usage("widget.unknown", format!("No widget on the shown page is {text:?}.")).hint("`app state --fields page` lists the widgets.").details(json!({ "widgets": widgets.iter().filter(|w| !w.hidden).map(|w| json!({ "n": w.placement.0, "title": w.title })).collect::<Vec<_>>() }))),
+            _ => Err(Failure::usage("widget.ambiguous", format!("Several widgets are titled {text:?}; use the number."))),
+        }
+    }
+
+    fn option_value(kind: &views::OptionKind, text: &str) -> Option<app_state::layout::OptionValue> {
+        use app_state::layout::OptionValue;
+        let none = matches!(text, "none" | "");
+        Some(match kind {
+            views::OptionKind::Choice { choices, .. } => {
+                let found = choices.iter().find(|(key, label)| *key == text || label.eq_ignore_ascii_case(text))?;
+                OptionValue::Choice(found.0.to_owned())
+            }
+            views::OptionKind::Toggle { .. } => OptionValue::Toggle(match text {
+                "on" | "true" | "yes" => true,
+                "off" | "false" | "no" => false,
+                _ => return None,
+            }),
+            views::OptionKind::Count { min, max, .. } => OptionValue::Count(if none { None } else { Some(text.parse::<u32>().ok().filter(|n| (*min..=*max).contains(n))?) }),
+            views::OptionKind::Number { min, max } => OptionValue::Number(if none { None } else { Some(text.parse::<i64>().ok().filter(|n| (*min..=*max).contains(n))?) }),
+            views::OptionKind::Country if none => OptionValue::NoCountry,
+            views::OptionKind::Country => OptionValue::Country(Some(text.to_uppercase())),
+            views::OptionKind::Countries => OptionValue::Countries(text.split(',').map(|tag| tag.trim().to_uppercase()).filter(|tag| !tag.is_empty()).collect()),
+            views::OptionKind::Row(_) => OptionValue::Row(if none { None } else { Some(text.to_owned()) }),
+            views::OptionKind::Rows(_) | views::OptionKind::Keys | views::OptionKind::Shown { .. } => return None,
+        })
+    }
+
+    fn choices_json(kind: &views::OptionKind) -> Value {
+        match kind {
+            views::OptionKind::Choice { choices, .. } => json!(choices.iter().map(|(key, _)| key).collect::<Vec<_>>()),
+            views::OptionKind::Toggle { .. } => json!(["on", "off"]),
+            views::OptionKind::Count { min, max, .. } => json!([format!("{min}..{max}"), "none"]),
+            views::OptionKind::Number { min, max } => json!([format!("{min}..{max}"), "none"]),
+            views::OptionKind::Country => json!(["TAG", "none"]),
+            views::OptionKind::Countries => json!(["TAG,TAG,…"]),
+            views::OptionKind::Row(_) => json!(["a row key", "none"]),
+            views::OptionKind::Rows(_) | views::OptionKind::Keys | views::OptionKind::Shown { .. } => json!(["set through the widget's menu"]),
+        }
+    }
+
+    fn widget_json(&mut self, at: usize, placement: app_state::layout::PlacementId, values: bool) -> Map<String, Value> {
+        let shell = self.frames.view();
+        let widget = &shell.dashboard.widgets()[at];
+        let placed = shell.app.pages().placement(placement).cloned();
+        let body = shell.dashboard.body(at);
+        let mut out = Map::new();
+        out.insert("page".into(), json!(shell.app.pages().shown().0));
+        out.insert("n".into(), json!(placement.0));
+        out.insert("title".into(), json!(widget.title));
+        out.insert("view".into(), json!(widget.name));
+        body_reading(body, &mut out);
+        let snapshot = serde_json::to_value(shell.app.snapshot()).unwrap_or(Value::Null);
+        let entry = snapshot["page"]["widgets"].as_array().and_then(|all| all.iter().find(|w| w["placement"] == json!(placement.0)).cloned()).unwrap_or(Value::Null);
+        out.insert("expanded".into(), json!(snapshot["page"]["expanded"] == json!(placement.0)));
+        out.insert("menu".into(), entry["popover"].as_str().map_or(Value::Null, |menu| json!(lower(menu))));
+        let options: Vec<Value> = placed
+            .as_ref()
+            .and_then(|placed| crate::catalogue::find(&placed.view).map(|view| (placed, view)))
+            .map(|(placed, view)| view.options.iter().map(|spec| json!({ "name": spec.name, "label": spec.label, "value": placed.options.get(spec.name).map(|value| serde_json::to_value(value).unwrap_or(Value::Null)).unwrap_or(json!("default")), "choices": Self::choices_json(&spec.kind.plain()) })).collect())
+            .unwrap_or_default();
+        out.insert("options".into(), Value::Array(options));
+        if values {
+            let semantics: Vec<Value> = shell.dashboard.semantics(at).iter().take(200).map(|node| json!({ "role": lower(&format!("{:?}", node.role)), "name": node.name, "hour": node.hour, "value": node.value.as_ref().map(|value| value.spoken.clone()) })).collect();
+            out.insert("values".into(), Value::Array(semantics));
+        }
+        out
+    }
+
+    fn tooltip(&self) -> Value {
+        let shell = self.frames.view();
+        let mut reasons = Reasons::default();
+        let tips = shell.dashboard.tooltips();
+        let Some((_, tip)) = tips.first() else { return Value::Null };
+        let rows: Vec<Value> = tip
+            .rows
+            .iter()
+            .map(|row| {
+                let value = match &row.value {
+                    widget_core::tooltip::TipValue::Figure(text) | widget_core::tooltip::TipValue::Text(text) => json!(text),
+                    widget_core::tooltip::TipValue::Partial { figure, reason } => envelope::cell(CellState::Partial, Some(json!(figure)), reasons.index(reason.as_str())),
+                    widget_core::tooltip::TipValue::NotRecorded(reason) => envelope::cell(CellState::NotRecorded, None, reasons.index(reason.as_str())),
+                    widget_core::tooltip::TipValue::NotApplicable(reason) => envelope::cell(CellState::NotApplicable, None, reasons.index(reason.as_str())),
+                    widget_core::tooltip::TipValue::Pending(reason) => envelope::cell(CellState::Pending, None, reasons.index(reason.as_str())),
+                };
+                json!({ "label": row.label, "value": value })
+            })
+            .collect();
+        json!({ "title": tip.title, "at": tip.hour.map(data::time), "rows": rows, "reasons": reasons.into_json() })
+    }
+
+    fn opened_role(&mut self, path: &PathBuf, deadline: Instant) -> Result<app_state::session::Role, Failure> {
+        use app_state::session::Campaign;
+        let interrupted = || Failure::failed("recording.unreadable", format!("Opening {} was interrupted.", path.display()));
+        let role = self.frames.view().app.campaigns().holding(path).ok_or_else(interrupted)?;
+        loop {
+            let app = &self.frames.view().app;
+            let campaigns = app.campaigns();
+            let slot = campaigns.slot(role).filter(|slot| slot.path() == Some(path)).ok_or_else(interrupted)?;
+            match slot.state() {
+                Campaign::Failed { why, .. } => return Err(data::open_failure(path, why)),
+                Campaign::Open { .. } if campaigns.shown_role() == Some(role) && app.sample().is_some() => return Ok(role),
+                Campaign::Opening { .. } => {}
+                _ => return Err(interrupted()),
+            }
+            if Instant::now() > deadline {
+                return Err(Failure::timeout(format!("{} didn't open within the timeout.", path.display())));
+            }
+            self.turn(1.0 / 60.0, Vec::new(), Vec::new())?;
+            self.breathe();
+        }
+    }
+
+    fn act(&mut self, request: &Request) -> Result<Value, Failure> {
+        let name = request.command.name;
+        let mut out = Map::new();
+        match name {
+            "app open" => {
+                let path = data::recording_path(request.path("recording").unwrap_or_default())?;
+                let hour = request.str("hour").map(data::when).transpose()?;
+                let camera = request.str("camera").map(|text| triple(text, "--camera")).transpose()?.map(|[x, z, height]| app_state::map::Place { x, z, height });
+                let joins = super::joins(request)?;
+                let deadline = Instant::now() + Duration::from_secs_f64(request.number("timeout").unwrap_or(60.0).max(1.0));
+                self.frames.shell().guard_agent_open(path.clone(), super::refresh_guard(request, None));
+                if !joins.is_empty() {
+                    let campaigns = self.frames.view().app.campaigns();
+                    let role = match campaigns.holding(&path) {
+                        Some(role) if campaigns.assignable(role).is_ok() => role,
+                        _ => {
+                            self.turn(0.0, vec![AppEvent::Open(path.clone())], Vec::new())?;
+                            self.opened_role(&path, deadline)?
+                        }
+                    };
+                    let reader = self.frames.view().readers.get(&role).ok_or_else(|| Failure::internal("The opened campaign has no reader."))?;
+                    data::reader::chosen(&reader.native().reader().branches().runs, &joins).map_err(|why| Failure::usage("join.invalid", why))?;
+                }
+                let launch = app_state::app::Launch {
+                    recording: path.clone(),
+                    joins: joins.into_iter().map(|(child, parent)| (child.to_string(), parent.to_string())).collect(),
+                    branch: request.int("branch").and_then(|b| u64::try_from(b).ok()),
+                    hour,
+                    camera,
+                };
+                self.turn(0.0, vec![AppEvent::Launch(Box::new(launch))], Vec::new())?;
+                self.opened_role(&path, deadline)?;
+                let app = &self.frames.view().app;
+                let (recording, shown) = app.campaigns().shown().ok_or_else(|| Failure::internal("The opened campaign has no history."))?;
+                if let Some(branch) = request.int("branch") && u64::try_from(branch).ok() != Some(shown.id) {
+                    return Err(Failure::usage("branch.unknown", format!("The recording holds no history {branch}.")).hint("`recording branches` lists them."));
+                }
+                let (first, last) = (shown.extent.first, shown.extent.last);
+                if let Some(hour) = hour && !(first..=last).contains(&hour) {
+                    return Err(data::outside(hour, shown.id, timeline::Span::new(first, last).expect("a loaded history has a valid extent")));
+                }
+                out.insert("recording".into(), json!({ "path": recording.path, "name": app.notes().value().name(recording), "branch": shown.id, "first": data::time(first), "last": data::time(last) }));
+                out.insert("playhead".into(), app.sample().map(|sample| data::time(sample.hour())).unwrap_or(Value::Null));
+            }
+            "app playback" => {
+                use app_state::playback::PlaybackEvent;
+                if self.frames.view().app.campaigns().shown().is_none() && request.command.actions.iter().any(|action| request.get(&app_agent::registry::camel(action)).is_some()) {
+                    return Err(Failure::usage("app.noRecording", "No recording is open.").hint("`app open FILE` first."));
+                }
+                let mut events = Vec::new();
+                let seek = request.str("seek").map(data::when).transpose()?;
+                let steps = request.int("step").unwrap_or(0);
+                if seek.is_some() || steps != 0 {
+                    let playback = self.frames.view().app.playback();
+                    let (Some(extent), Some(sample)) = (playback.extent(), playback.sample()) else {
+                        return Err(Failure::usage("app.noRecording", "No history is open."));
+                    };
+                    let hour = seek.unwrap_or_else(|| sample.hour());
+                    let (first, last) = (extent.first, extent.last);
+                    if !(first..=last).contains(&hour) {
+                        return Err(Failure::usage("hour.outside", format!("Hour {hour} is outside the history, which holds {first} to {last}.")).details(json!({ "first": data::time(first), "last": data::time(last) })));
+                    }
+                    let target = i64::from(hour).saturating_add(steps).clamp(i64::from(first), i64::from(last));
+                    events.push(AppEvent::Playback(PlaybackEvent::Seek(target as i32)));
+                }
+                if let Some(level) = request.int("speed") {
+                    let level = u8::try_from(level).ok().filter(|level| (1..=app_state::speeds::LEVELS as u8).contains(level)).ok_or_else(|| Failure::usage("speed.invalid", format!("{level} isn't a speed level: the app has levels 1 to {}.", app_state::speeds::LEVELS)).hint("Or give --hours-per-second."))?;
+                    events.push(AppEvent::Speeds(app_state::speeds::SpeedEvent::Level(level)));
+                }
+                if let Some(rate) = request.number("hours-per-second").or_else(|| request.number("hoursPerSecond")) {
+                    let speed: app_state::playback::Speed = serde_json::from_value(json!({ "hours_per_second": rate })).map_err(|error| Failure::usage("speed.invalid", error.to_string()))?;
+                    events.push(AppEvent::Playback(PlaybackEvent::Speed(speed)));
+                }
+                if request.flag("play") {
+                    events.push(AppEvent::Playback(PlaybackEvent::Play));
+                }
+                if request.flag("pause") {
+                    events.push(AppEvent::Playback(PlaybackEvent::Pause));
+                }
+                if events.is_empty() {
+                    let state = self.state(&[]);
+                    return Ok(json!({ "playhead": state["playhead"], "playing": state["playing"], "speed": state["speed"], "branch": state["recording"]["branch"], "span": state["recording"].as_object().map(|r| json!({ "first": r["first"], "last": r["last"] })), "settled": true, "pictured": self.pictured().0 }));
+                }
+                self.turn(0.0, events, Vec::new())?;
+                let state = self.state(&[]);
+                out.insert("playhead".into(), state["playhead"].clone());
+                out.insert("playing".into(), state["playing"].clone());
+                out.insert("speed".into(), state["speed"].clone());
+                out.insert("branch".into(), state["recording"]["branch"].clone());
+                out.insert("span".into(), state["recording"].as_object().map_or(Value::Null, |r| json!({ "first": r["first"], "last": r["last"] })));
+            }
+            "app show" => {
+                let place = request.str("place").unwrap_or_default();
+                let events = match place {
+                    "map" => vec![AppEvent::Go(Location::Map)],
+                    "analytics" => vec![AppEvent::Go(Location::Analytics)],
+                    other => match (other.strip_prefix("page:"), other.strip_prefix("settings")) {
+                        (Some(page), _) => {
+                            let pages = serde_json::to_value(self.frames.view().app.snapshot()).unwrap_or(Value::Null)["pages"].clone();
+                            let id = pages.as_array().into_iter().flatten().find(|entry| entry["id"] == json!(page) || entry["label"].as_str().is_some_and(|label| label.eq_ignore_ascii_case(page))).map(|entry| entry["id"].as_str().unwrap_or_default().to_owned());
+                            let id = id.ok_or_else(|| Failure::usage("page.unknown", format!("No page is {page:?}.")).details(json!({ "pages": pages })))?;
+                            vec![AppEvent::Go(Location::Analytics), AppEvent::Pages(app_state::pages::PagesEvent::Show(app_state::layout::PageId(id)))]
+                        }
+                        (None, Some(section)) if section.is_empty() || section.starts_with(':') => {
+                            let section = section.strip_prefix(':').unwrap_or(section);
+                            let parsed = match section.to_ascii_lowercase().as_str() {
+                                "" | "folders" => Section::Folders,
+                                "appearance" => Section::Appearance,
+                                "map" => Section::Map(MapPage::Graphics),
+                                "widgets" => Section::Widgets,
+                                "key-bindings" | "keybindings" => Section::KeyBindings,
+                                "about" => Section::About,
+                                _ => return Err(Failure::usage("section.unknown", format!("Settings has no section {section:?}."))),
+                            };
+                            vec![AppEvent::Go(Location::Settings(parsed))]
+                        }
+                        _ => return Err(Failure::usage("args.invalid", format!("`app show` takes map, analytics, page:PAGE or settings[:SECTION], not {other:?}."))),
+                    },
+                };
+                self.turn(0.0, events, Vec::new())?;
+                let mut value = self.observed(request, out)?;
+                let state = self.state(&["location".into(), "page".into()]);
+                value["location"] = state["location"].clone();
+                value["page"] = state["page"].clone();
+                return Ok(value);
+            }
+            "app widget" => {
+                use app_state::frame::FramesEvent;
+                use app_state::layout::Change;
+                let allow_navigation = !self.frames.window() || request.command.needs_confirm(true, &request.args);
+                let (at, placement) = self.widget(request.str("widget").unwrap_or_default(), allow_navigation)?;
+                let page = self.frames.view().app.pages().shown().clone();
+                let mut events = Vec::new();
+                let placed = self.frames.view().app.pages().placement(placement).cloned();
+                for (option, text) in request.pairs("option") {
+                    let placed = placed.as_ref().ok_or_else(|| Failure::usage("widget.option", "This widget takes no options."))?;
+                    let view = crate::catalogue::find(&placed.view).ok_or_else(|| Failure::usage("widget.option", "This widget's view isn't known."))?;
+                    let spec = view.options.iter().find(|spec| spec.name == option).ok_or_else(|| Failure::usage("widget.option", format!("The widget has no option {option}.")).details(json!({ "options": view.options.iter().map(|spec| spec.name).collect::<Vec<_>>() })))?;
+                    let value = Self::option_value(&spec.kind.plain(), &text).ok_or_else(|| Failure::usage("widget.option", format!("{option} can't be {text:?}.")).details(json!({ "choices": Self::choices_json(&spec.kind.plain()) })))?;
+                    events.push(AppEvent::Frames(FramesEvent::Set(placement, Change::Option(option, value))));
+                }
+                if let Some(title) = request.str("title") {
+                    events.push(AppEvent::Frames(FramesEvent::Set(placement, Change::Title(Some(title.to_owned())))));
+                }
+                if request.flag("noTitle") {
+                    events.push(AppEvent::Frames(FramesEvent::Set(placement, Change::Title(None))));
+                }
+                if let Some(zoom) = request.int("zoom") {
+                    events.push(AppEvent::Frames(FramesEvent::Set(placement, Change::Zoom(u16::try_from(zoom.max(0)).unwrap_or(u16::MAX)))));
+                }
+                if request.flag("expand") || request.flag("restore") {
+                    let expanded = serde_json::to_value(self.frames.view().app.snapshot()).unwrap_or(Value::Null)["page"]["expanded"] == json!(placement.0);
+                    if request.flag("expand") != expanded {
+                        events.push(AppEvent::Expand(if request.flag("restore") { app_state::frame::Expand::Restore } else { app_state::frame::Expand::Toggle(placement) }));
+                    }
+                }
+                match request.str("menu") {
+                    Some("close") => events.push(AppEvent::Frames(FramesEvent::Close)),
+                    Some(menu) => {
+                        let popover: app_state::frame::Popover = serde_json::from_value(json!(menu.chars().next().map(|c| c.to_uppercase().collect::<String>() + &menu[1..]).unwrap_or_default())).map_err(|_| Failure::usage("args.invalid", format!("{menu} isn't a widget menu.")))?;
+                        events.push(AppEvent::Frames(FramesEvent::Open(placement, popover)));
+                    }
+                    None => {}
+                }
+                if request.flag("reset") {
+                    events.push(AppEvent::ResetWidget(placement));
+                }
+                if request.flag("undo") {
+                    events.push(AppEvent::Frames(FramesEvent::Undo));
+                }
+                if events.is_empty() {
+                    let mut read = self.widget_json(at, placement, request.flag("values"));
+                    read.insert("settled".into(), json!(true));
+                    read.insert("pictured".into(), json!(self.pictured().0));
+                    return Ok(Value::Object(read));
+                }
+                self.turn(0.0, events, Vec::new())?;
+                let settled = self.observed(request, Map::new())?;
+                let (at, placement) = self.widget(&format!("{}/{}", page.0, placement.0), false)?;
+                let mut read = self.widget_json(at, placement, request.flag("values"));
+                if let Value::Object(more) = settled {
+                    read.extend(more);
+                }
+                return Ok(Value::Object(read));
+            }
+            "app map" => {
+                let moving = request.str("move").is_some() || request.str("frame").is_some();
+                if moving && self.frames.view().app.location() != Location::Map {
+                    return Err(Failure::usage("map.notOpen", "The map isn't showing.").hint("`app show map` first."));
+                }
+                let mut moved = None;
+                if let Some(text) = request.str("move") {
+                    let [x, z, height] = triple(text, "--move")?;
+                    moved = Some(json!({ "x": x, "z": z, "height": height }));
+                    self.frames.shell().map.place(app_state::map::Place { x, z, height });
+                }
+                if let Some(text) = request.str("frame") {
+                    let province = text.strip_prefix("province:").and_then(|id| id.parse::<u32>().ok()).ok_or_else(|| Failure::usage("map.frameUnsupported", format!("{text} can't be framed: only province:ID can, for now; fronts, territory and units come with the export Follow camera.")))?;
+                    if !self.frames.shell().map.focus(province) {
+                        return Err(Failure::usage("map.notOpen", "The map isn't open."));
+                    }
+                    out.insert("framed".into(), json!(text));
+                }
+                if moving {
+                    self.turn(0.0, Vec::new(), Vec::new())?;
+                    for _ in 0..30 {
+                        self.turn(1.0 / 60.0, Vec::new(), Vec::new())?;
+                    }
+                }
+                out.insert("open".into(), json!(self.frames.view().map.is_open()));
+                out.insert("camera".into(), moved.unwrap_or_else(|| self.frames.view().map.camera().map_or(Value::Null, |place| json!({ "x": place.x, "z": place.z, "height": place.height }))));
+                if !moving {
+                    let (pictured, waiting) = self.pictured();
+                    return self.with_observations(request, out, Settled { settled: true, pictured, waiting });
+                }
+            }
+            "app hover" => {
+                self.hands_off()?;
+                let (at, node) = self.target(request, "target")?;
+                self.turn(0.0, Vec::new(), vec![egui::Event::PointerMoved(at)])?;
+                let frames = (HOVER_SECONDS * 20.0) as usize;
+                for _ in 0..frames {
+                    self.turn(0.05, Vec::new(), Vec::new())?;
+                    if !self.tooltip().is_null() {
+                        break;
+                    }
+                }
+                out.insert("target".into(), node.unwrap_or_else(|| json!({ "at": [at.x, at.y] })));
+                out.insert("tooltip".into(), self.tooltip());
+            }
+            "app click" => {
+                self.hands_off()?;
+                let (at, node) = self.target(request, "target")?;
+                let button = if request.str("button") == Some("secondary") { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
+                let mut events = crate::script::click(at, button);
+                if request.flag("double") {
+                    events.extend(crate::script::click(at, button));
+                }
+                self.turn(0.0, Vec::new(), events)?;
+                out.insert("target".into(), node.unwrap_or_else(|| json!({ "at": [at.x, at.y] })));
+            }
+            "app key" => {
+                self.hands_off()?;
+                let mut events = Vec::new();
+                for combo in request.list("combo") {
+                    events.extend(key_events(&combo)?);
+                }
+                self.turn(0.0, Vec::new(), events)?;
+            }
+            "app type" => {
+                self.hands_off()?;
+                self.turn(0.0, Vec::new(), vec![egui::Event::Text(request.str("text").unwrap_or_default().to_owned())])?;
+            }
+            "app scroll" => {
+                self.hands_off()?;
+                let (at, node) = self.target(request, "target")?;
+                let unit = match request.str("unit") {
+                    Some("point") => egui::MouseWheelUnit::Point,
+                    Some("page") => egui::MouseWheelUnit::Page,
+                    _ => egui::MouseWheelUnit::Line,
+                };
+                let delta = egui::vec2(request.number("dx").unwrap_or(0.0) as f32, request.number("by").unwrap_or(0.0) as f32);
+                self.turn(0.0, Vec::new(), vec![egui::Event::PointerMoved(at), egui::Event::MouseWheel { unit, delta, phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE }])?;
+                out.insert("target".into(), node.unwrap_or_else(|| json!({ "at": [at.x, at.y] })));
+            }
+            "app drag" => {
+                self.hands_off()?;
+                let (from, node) = self.target(request, "target")?;
+                let to = match (request.str("to"), request.str("by")) {
+                    (Some(_), _) => self.target(request, "to")?.0,
+                    (None, Some(by)) => {
+                        let [dx, dy] = pair(by, "--by")?;
+                        from + egui::vec2(dx, dy)
+                    }
+                    (None, None) => return Err(Failure::usage("args.missing", "`app drag` needs --to or --by.")),
+                };
+                drag(from, to, |step| match step {
+                    DragStep::Frame(dt, events) => self.turn(dt, Vec::new(), events),
+                    DragStep::Cancel => {
+                        self.frames.shell().cancel_agent_drag();
+                        Ok(())
+                    }
+                })?;
+                out.insert("target".into(), node.unwrap_or_else(|| json!({ "at": [from.x, from.y] })));
+            }
+            "app resize" => {
+                if self.frames.window() {
+                    return Err(Failure::refused("window.resizeRefused", "The user owns the window's size."));
+                }
+                let size = size_of(request.str("size").unwrap_or_default())?;
+                let scale = request.number("scale").map(|scale| scale as f32).filter(|scale| *scale > 0.0);
+                self.frames.resize(size, scale).map_err(|why| Failure::failed("gpu.lost", why))?;
+                self.turn(0.0, Vec::new(), Vec::new())?;
+                return Ok(json!({ "size": self.frames.size(), "scale": self.frames.scale() }));
+            }
+            other => return Err(Failure::internal(format!("{other} isn't an app action"))),
+        }
+        self.observed(request, out)
+    }
+
+    fn wait(&mut self, request: &Request) -> Result<Value, Failure> {
+        let started = Instant::now();
+        let timeout = request.number("timeout").unwrap_or(30.0).clamp(0.0, 3600.0);
+        if let Some(seconds) = request.number("seconds") {
+            let seconds = seconds.clamp(0.0, 3600.0);
+            if self.frames.window() {
+                let deadline = Instant::now() + Duration::from_secs_f64(seconds);
+                while Instant::now() < deadline {
+                    self.turn(1.0 / 60.0, Vec::new(), Vec::new())?;
+                }
+            } else {
+                let frames = seconds * 30.0;
+                for _ in 0..frames.floor() as usize {
+                    self.turn(1.0 / 30.0, Vec::new(), Vec::new())?;
+                }
+                if frames.fract() > 0.0 {
+                    self.turn(frames.fract() / 30.0, Vec::new(), Vec::new())?;
+                }
+            }
+            return Ok(json!({ "met": true, "waitedSeconds": started.elapsed().as_secs_f64() }));
+        }
+        let deadline = Instant::now() + Duration::from_secs_f64(timeout);
+        loop {
+            let met = match (request.str("shown"), request.str("gone"), request.flag("pictured")) {
+                (Some(name), _, _) => self.listing().iter().any(|node| node.visible && node.name == name),
+                (_, Some(name), _) => !self.listing().iter().any(|node| node.name == name),
+                (_, _, true) => self.pictured().0,
+                _ => return Err(Failure::usage("args.missing", "`app wait` needs --shown, --gone, --pictured or --seconds.")),
+            };
+            if met {
+                return Ok(json!({ "met": true, "waitedSeconds": started.elapsed().as_secs_f64() }));
+            }
+            if Instant::now() >= deadline {
+                return Err(Failure::timeout(format!("The condition wasn't met within {timeout} seconds.")).details(json!({ "waiting": self.pictured().1 })));
+            }
+            self.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
+            self.breathe();
+        }
+    }
+}
+
+impl<F: Frames> App for Operator<F> {
+    fn view(&self) -> &Shell {
+        self.frames.view()
+    }
+
+    fn run(&mut self, request: &Request, cancel: &Arc<AtomicBool>) -> Reply {
+        self.cancel = Arc::clone(cancel);
+        let name = request.command.name;
+        let result = match name {
+            "app state" if request.flag("debug") => {
+                let out = self.frames.out();
+                let path = out.join(format!("snapshot-{}.json", std::process::id()));
+                std::fs::create_dir_all(&out).map_err(|error| Failure::failed("write.failed", error.to_string())).and_then(|()| {
+                    let text = serde_json::to_string_pretty(&crate::snapshot::snapshot(self.frames.view())).unwrap_or_default();
+                    std::fs::write(&path, text).map(|()| json!({ "path": path, "unstable": true })).map_err(|error| Failure::failed("write.failed", error.to_string()))
+                })
+            }
+            "app state" => Ok(self.state(&request.list("fields"))),
+            "app ui" => data::cursor(request.str("after")).and_then(|after| self.ui(request.str("within"), request.str("role"), request.str("match"), request.int("depth").map(|d| d.max(0) as usize), request.flag("all"), request.int("limit").map_or(150, |l| l.max(0) as usize), after)),
+            "app shot" => {
+                let popout = request.flag("popout");
+                let region = match (request.str("widget"), request.str("target"), request.str("region")) {
+                    _ if popout && self.frames.window() => Err(Failure::refused("window.popoutUnsupported", "The window session can only capture its main window.")),
+                    (Some(_), _, _) | (_, Some(_), _) if popout => Err(Failure::usage("region.invalid", "Widgets and UI targets belong to the main window. Use --region to crop the popped-out map.")),
+                    (Some(widget), _, _) => self.widget(widget, !self.frames.window()).map(|(at, _)| {
+                        let shell = self.frames.view();
+                        let shown = shell.dashboard.shown_rect(&shell.dashboard.widgets()[at]);
+                        Some(edges(shell.points(shown).intersect(shell.points(shell.dashboard_area()))))
+                    }),
+                    (_, Some(text), _) if text.starts_with("map:") || text.starts_with("at:") => Err(Failure::usage("region.invalid", "That target has no box to shoot.")),
+                    (_, Some(text), _) => self.target_node(request, text).map(|(_, node)| Some(edges(node.rect))),
+                    (_, _, Some(region)) => {
+                        let parts = region.split(',').map(|part| part.trim().parse::<f32>()).collect::<Result<Vec<_>, _>>();
+                        match parts.as_deref() {
+                            Ok(&[x, y, w, h]) if w > 0.0 && h > 0.0 => Ok(Some([x, y, x + w, y + h])),
+                            _ => Err(Failure::usage("region.invalid", format!("--region takes X,Y,W,H, not {region:?}."))),
+                        }
+                    }
+                    _ => Ok(None),
+                };
+                region.and_then(|region| {
+                    let edge = request.int("maxEdge").or_else(|| request.int("max-edge")).map_or(0, |edge| u32::try_from(edge.max(0)).unwrap_or(u32::MAX));
+                    let mut shot = self.shot_of(region, edge, popout)?;
+                    if request.flag("inline") {
+                        let bytes = std::fs::read(shot["path"].as_str().unwrap_or_default()).map_err(|error| Failure::failed("write.failed", error.to_string()))?;
+                        shot["png"] = json!(base64(&bytes));
+                    }
+                    Ok(shot)
+                })
+            }
+            "app wait" => self.wait(request),
+            _ => self.act(request),
+        };
+        if result.as_ref().is_ok_and(|value| name == "app ui" || value.get("ui").is_some()) {
+            self.memory.published = true;
+        }
+        let mut reply = match result {
+            Ok(value) => Reply::ok(value),
+            Err(failure) => Reply::failed(failure),
+        };
+        reply.session = Some(self.frames.session());
+        if name == "app hover" && self.frames.view().app.location() == Location::Map && reply.result.as_ref().is_ok_and(|value| value["tooltip"].is_null()) {
+            reply = reply.warn(Warning::new("map.tooltipNotRead", "The map's own hover card isn't readable yet; `app shot` shows it."));
+        }
+        reply
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_interrupted_drag_releases_capture_before_the_next_move() {
+        use app_state::input::{Input, InputEffect, InputEvent, Surface};
+        use app_state::machine::Machine;
+        use crate::input::{POINTER, Routed};
+
+        let mut input = Input::default();
+        let detail = Surface::Detail(app_state::details::DetailId(1));
+        let result = drag(egui::pos2(10.0, 10.0), egui::pos2(110.0, 110.0), |step| {
+            match step {
+                DragStep::Frame(_, events) => {
+                    for event in &events {
+                        let Routed::Router(routed) = crate::input::route(event, |_| detail, None) else { panic!("expected pointer input") };
+                        input.step(routed);
+                    }
+                    if matches!(events.as_slice(), [egui::Event::PointerMoved(_)]) {
+                        assert_eq!(input.holder(POINTER), Some(detail));
+                        return Err(super::super::cancelled());
+                    }
+                }
+                DragStep::Cancel => {
+                    input.step(InputEvent::PointerCancel { pointer: POINTER });
+                }
+            }
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err().code, "request.cancelled");
+        let moved = input.step(InputEvent::PointerMove { pointer: POINTER, over: Some(Surface::Dashboard) });
+        assert!(matches!(moved.effects().as_slice(), [InputEffect::Deliver { to: Surface::Dashboard, .. }]));
+    }
+
+    #[test]
+    fn keys_name_their_modifiers_and_refuse_what_isnt_a_key() {
+        let events = key_events("ctrl+shift+z").unwrap();
+        assert!(matches!(events[0], egui::Event::Key { key: egui::Key::Z, pressed: true, modifiers, .. } if modifiers.ctrl && modifiers.shift));
+        assert!(matches!(key_events("Escape").unwrap()[1], egui::Event::Key { key: egui::Key::Escape, pressed: false, .. }));
+        assert_eq!(key_events("hyper+q").unwrap_err().code, "key.unknown");
+        assert_eq!(key_events("Smarch").unwrap_err().code, "key.unknown");
+    }
+
+    #[test]
+    fn a_shot_is_cropped_by_logical_pixels_and_shrunk_to_its_longest_edge() {
+        let shot = app_capture::Shot { width: 4, height: 2, rgba: (0..32).collect() };
+        let cropped = crop(&shot, [1.0, 0.0, 3.0, 1.0], 1.0).unwrap();
+        assert_eq!((cropped.width, cropped.height, cropped.rgba), (2, 1, (4..12).collect::<Vec<u8>>()));
+        let small = shrink(app_capture::Shot { width: 400, height: 200, rgba: vec![9; 400 * 200 * 4] }, 100);
+        assert_eq!((small.width, small.height, small.rgba[0]), (100, 50, 9));
+        let pixel = shrink(app_capture::Shot { width: 4120, height: 4120, rgba: vec![255; 4120 * 4120 * 4] }, 1);
+        assert_eq!(pixel.rgba, [255; 4]);
+        assert_eq!(base64(b"Man"), "TWFu");
+        assert_eq!(base64(b"Ma"), "TWE=");
+    }
+}

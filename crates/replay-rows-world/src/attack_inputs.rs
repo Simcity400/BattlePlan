@@ -256,32 +256,15 @@ mod tests {
     fn witnessed_packets_are_empty_unless_a_payload_holds_one() {
         let empty = Witnessed::<CountryAttackInputs>(None);
         assert!(round_trip(&empty).is_empty());
-        for format in [STAMPED_PACKET_FORMAT, replay_rows::FORMAT_VERSION] {
-            let mut input = Decoder::new(&[]);
-            input.format = format;
-            assert_eq!(
-                Witnessed::<CountryAttackInputs>::decode(&mut input).unwrap(),
-                empty
-            );
-        }
+        assert_eq!(
+            Witnessed::<CountryAttackInputs>::decode(&mut Decoder::new(&[])).unwrap(),
+            empty
+        );
         let packet = CountryAttackInputs {
             sample_hour: PacketHour::Host,
             land_night_attack: Some(-20_000),
             land_bunker_effectiveness_factor: None,
         };
-        let mut wire = 1234_i32.to_le_bytes().to_vec();
-        Value::encode(&packet, &mut wire).unwrap();
-        let mut input = Decoder::new(&wire);
-        input.format = STAMPED_PACKET_FORMAT;
-        let decoded = Witnessed::<CountryAttackInputs>::decode(&mut input).unwrap();
-        input.finish().unwrap();
-        assert_eq!(
-            decoded.get(),
-            Some(&CountryAttackInputs {
-                sample_hour: PacketHour::Stamped(1234),
-                ..packet
-            })
-        );
         let witnessed = Witnessed(Some(packet));
         assert!(!round_trip(&witnessed).is_empty());
     }

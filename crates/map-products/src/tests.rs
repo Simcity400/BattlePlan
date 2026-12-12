@@ -59,6 +59,10 @@ fn trigger_content() -> TriggerContent {
         continents: Ok(Vec::new()),
         character_traits: None,
         tag_aliases: Default::default(),
+        country_tags: Ok(content_reader_key_names::country_tags::TagIndex {
+            files: [("ZZD".into(), "countries/ZZD.txt".into())].into(),
+            skipped: Vec::new(),
+        }),
         buildings: Default::default(),
         dlcs: Default::default(),
         state_provinces: Default::default(),
@@ -207,7 +211,7 @@ fn building_bank_survives_dependency_binding_changes_and_replacement() {
             ..Default::default()
         }]),
     );
-    let city = Arc::new(vec![false; 72]);
+    let city = Arc::new(viewer_gpu::province_map::BitMask::from_bools(&[false; 72]));
     let dependencies = || {
         content
             .reads
@@ -1908,7 +1912,7 @@ fn frozen_fog_covers_nonclear_perspectives_intel_and_directed_sharing() {
             for country in [
                 perspective::Country::Recorded,
                 perspective::Country::Tag("z2".into()),
-                third.country.clone(),
+                third.country,
                 perspective::Country::Tag("ABSENT".into()),
             ] {
                 for fog in [true, false] {
@@ -2917,7 +2921,6 @@ impl CertifiedFrames {
                 let mut input = replay_data::codec::Decoder::new(&bytes);
                 encoded.tables[index] = replay_frame::frame::decode_update(
                     table,
-                    table.last_change(),
                     replay_data::format::FormatVersion::CURRENT,
                     false,
                     &mut input,
@@ -3765,3 +3768,19 @@ fn incremental_vision_keeps_carried_values_across_decoder_certificate_epochs() {
     }
 }
 
+
+#[test]
+fn the_map_trigger_world_decides_a_tag_key_from_the_recorded_mod_stacks_country_tags() {
+    let stack = fixture("map_trigger_country_tags");
+    let content = content(&stack);
+    let frame = frame(2);
+    let hour = ProductHour::new(&content, &frame, 0.0);
+    let decided = |script: &str| {
+        let items = content_reader_parser::parser::parse(script.as_bytes()).unwrap().items;
+        engine_executable::executable_tables::scope(Some(content_reader_script::test_game::tables()), || {
+            hour.trigger_world().evaluate(&items, dashboard_text::triggers::Scopes::empty()).decided()
+        })
+    };
+    assert_eq!(decided("ZZX = { always = no }"), Ok(true));
+    assert_eq!(decided("ZZD = { exists = yes }"), Ok(false));
+}

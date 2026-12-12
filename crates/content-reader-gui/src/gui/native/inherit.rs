@@ -41,7 +41,7 @@ enum Edit {
 
 type Place = (usize, usize, Vec<usize>);
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Comparisons([BTreeMap<i32, bool>; 2]);
 
 impl Comparisons {

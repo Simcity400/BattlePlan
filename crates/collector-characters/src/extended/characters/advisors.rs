@@ -7,7 +7,7 @@ const DIAGNOSTIC_SLOTS: usize = 5;
 #[cfg(feature = "advisor_profile")]
 pub mod profile;
 
-pub trait Changes {
+pub trait Changes: Sync {
     fn quiet(&self) -> Option<(u64, u64)>;
     fn revision(&self, map: usize) -> Option<(u64, u64)>;
 }
@@ -29,11 +29,17 @@ struct Entry {
     rows: std::ops::Range<usize>,
     bytes: std::ops::Range<usize>,
 }
-#[derive(Debug, Default)]
+fn empty_owned() -> std::sync::Arc<Owned> {
+    static EMPTY: std::sync::OnceLock<std::sync::Arc<Owned>> = std::sync::OnceLock::new();
+    std::sync::Arc::clone(EMPTY.get_or_init(|| std::sync::Arc::new(Owned::default())))
+}
+
+#[derive(Debug, Default, Clone)]
 struct Owned {
     rows: Vec<cadvisor::Row>,
     bytes: Vec<u8>,
     entries: Vec<Entry>,
+    by_pointer: Vec<(usize, usize)>,
 }
 impl Owned {
     fn new(rows: usize, bytes: usize, characters: usize) -> Self {
@@ -41,12 +47,40 @@ impl Owned {
             rows: owned_vec(default_vec(rows)),
             bytes: owned_vec(default_vec(bytes)),
             entries: owned_vec(vec(characters)),
+            by_pointer: owned_vec(vec(characters)),
         }
     }
     fn allocated(&self) -> u64 {
         collector_primitives::raw_memory::vector_bytes(&self.rows)
             + collector_primitives::raw_memory::vector_bytes(&self.bytes)
             + collector_primitives::raw_memory::vector_bytes(&self.entries)
+            + collector_primitives::raw_memory::vector_bytes(&self.by_pointer)
+    }
+    fn build_index(&mut self) {
+        self.by_pointer.clear();
+        if engine_allocation::advisory(|| reserve(&mut self.by_pointer, self.entries.len())).is_ok()
+        {
+            self.by_pointer.extend(
+                self.entries
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, entry)| (entry.pointer, idx)),
+            );
+            self.by_pointer.sort_unstable_by_key(|&(ptr, _)| ptr);
+        }
+    }
+    fn find_entry(&self, index: usize, pointer: usize) -> Option<&Entry> {
+        if let Some(entry) = self.entries.get(index)
+            && entry.pointer == pointer
+        {
+            return Some(entry);
+        }
+        let pos = self
+            .by_pointer
+            .binary_search_by_key(&pointer, |&(ptr, _)| ptr)
+            .ok()?;
+        let (_, entry_idx) = self.by_pointer[pos];
+        self.entries.get(entry_idx)
     }
 }
 #[derive(Debug)]
@@ -57,7 +91,7 @@ pub struct Section {
     #[cfg(feature = "advisor_profile")]
     diagnostic: [u64; DIAGNOSTIC_SLOTS],
     current: Owned,
-    previous: Owned,
+    previous: std::sync::Arc<Owned>,
     valid: bool,
     scope: (usize, usize),
     observation: Option<(u64, u64)>,
@@ -87,7 +121,7 @@ impl Section {
             #[cfg(feature = "advisor_profile")]
             diagnostic: [0; DIAGNOSTIC_SLOTS],
             current: Owned::new(rows, bytes, characters),
-            previous: Owned::default(),
+            previous: empty_owned(),
             valid: false,
             scope: (0, 0),
             observation: None,
@@ -134,7 +168,7 @@ impl Section {
         {
             return;
         }
-        self.previous = Owned::default();
+        self.previous = empty_owned();
         self.update_charge();
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -215,6 +249,229 @@ impl Section {
         count_only: bool,
     ) {
         self.capture_section_mode(memory, context, observer, source, count_only)
+    }
+
+    fn capture_section_mode_parallel(
+        &mut self,
+        memory: &impl Memory,
+        context: CharactersCopyContext,
+        observer: &'static dyn Changes,
+        source: Source<'_>,
+        roles_arc: Option<&engine_allocation::SharedBox<census::RoleCensus>>,
+        count_only: bool,
+        lanes: usize,
+        run_def_shards: &mut dyn FnMut(
+            Vec<AdvisorDefShard>,
+            &mut dyn FnMut(),
+        ) -> Option<Vec<AdvisorDefShard>>,
+    ) {
+        let scope = (context.base, context.game_state);
+        let before = observer.quiet();
+        let counted = Counted::new(memory);
+        let same_source = || match &source {
+            Source::Roster { geometry, .. } => !self.census && self.geometry == *geometry,
+            Source::Census { roles, range } => {
+                self.census
+                    && self.current.entries.len() == range.len()
+                    && self
+                        .current
+                        .entries
+                        .iter()
+                        .zip(range.clone())
+                        .all(|(entry, index)| {
+                            let occurrence = roles.occurrence(index);
+                            entry.pointer == occurrence.pointer
+                                && entry.id == occurrence.id()
+                                && entry.header == occurrence.advisors()
+                        })
+            }
+        };
+        let certified = self.valid
+            && self.scope == scope
+            && !count_only
+            && before.is_some()
+            && same_source()
+            && (self.observation == before
+                || self.current.entries.iter().all(|entry| {
+                    entry.revision.is_some()
+                        && observer.revision(entry.pointer + ccharacter::ADVISOR_MAP_HEAD)
+                            == entry.revision
+                }));
+        let census_certified = matches!(source, Source::Census { .. }) && certified;
+        let (Source::Census { range, .. }, Some(roles_shared)) = (&source, roles_arc) else {
+            self.capture_section_mode(memory, context, observer, source, count_only);
+            return;
+        };
+        if census_certified || count_only || lanes <= 1 || range.len() < 128 {
+            self.capture_section_mode(memory, context, observer, source, count_only);
+            return;
+        }
+        let range = range.clone();
+        self.geometry = (0, 0);
+        self.census = true;
+        self.plan.invalidate();
+        {
+            let prev = std::sync::Arc::make_mut(&mut self.previous);
+            std::mem::swap(&mut self.current, prev);
+        }
+        self.current.entries.clear();
+        self.current.by_pointer.clear();
+        self.counts = Counts::default();
+        let reuse = self.valid && self.scope == scope && before.is_some();
+        if reuse {
+            let prev = std::sync::Arc::make_mut(&mut self.previous);
+            if prev.by_pointer.len() != prev.entries.len() {
+                prev.build_index();
+            }
+        }
+        self.valid = false;
+        self.scope = scope;
+        self.characters = range.len();
+        let same_observation = self.observation == before;
+        let shard_count = lanes.clamp(1, 4).min(range.len() / 64);
+        if shard_count < 2 {
+            self.capture_section_mode(memory, context, observer, source, count_only);
+            return;
+        }
+        let width = range.len().div_ceil(shard_count);
+        let prepared = engine_allocation::advisory(|| {
+            let mut shards = engine_allocation::vec(shard_count).ok()?;
+            for ordinal in 0..shard_count {
+                let sub_start = range.start + ordinal * width;
+                if sub_start >= range.end {
+                    break;
+                }
+                let sub_end = (sub_start + width).min(range.end);
+                shards.push(AdvisorDefShard {
+                    ordinal,
+                    start_index: sub_start - range.start,
+                    context,
+                    roles: engine_allocation::SharedBox::clone(roles_shared),
+                    range: sub_start..sub_end,
+                    previous: std::sync::Arc::clone(&self.previous),
+                    observer,
+                    reuse,
+                    same_observation,
+                    rows: Vec::new(),
+                    bytes: Vec::new(),
+                    entries: Vec::new(),
+                    counts: Counts::default(),
+                    result: ReadResult::rows(Outcome::Rows { len: 0 }),
+                });
+            }
+            Some(shards)
+        });
+        let Some(mut shards) = prepared else {
+            self.result = ReadResult::rows(Outcome::Unavailable {
+                reason: "collector allocation failed",
+            });
+            self.previous = empty_owned();
+            return;
+        };
+        if shards.len() < 2 {
+            self.capture_section_mode(memory, context, observer, source, count_only);
+            return;
+        }
+        let mut local = shards.remove(0);
+        let returned = run_def_shards(shards, &mut || {
+            local.capture(memory);
+        });
+        let result: Result<(), &'static str> = (|| {
+            let mut completed = returned.ok_or("advisor definition worker failed")?;
+            engine_allocation::advisory(|| engine_allocation::reserve(&mut completed, 1))
+                .map_err(|_| "advisor definition shard allocation failed")?;
+            completed.push(local);
+            completed.sort_unstable_by_key(|s| s.ordinal);
+            let mut total_rows = 0usize;
+            let mut total_bytes = 0usize;
+            let mut total_required_bytes = 0usize;
+            let mut unread = 0u32;
+            for shard in &completed {
+                match shard.result.outcome {
+                    Outcome::Rows { len } => total_rows += len,
+                    Outcome::Truncated { len, unread_rows } => {
+                        total_rows += len;
+                        unread = unread
+                            .checked_add(unread_rows)
+                            .ok_or("character missing row count overflow")?;
+                    }
+                    Outcome::Unavailable { reason } => return Err(reason),
+                }
+                total_bytes = total_bytes
+                    .checked_add(shard.result.bytes_len)
+                    .ok_or("character byte count overflow")?;
+                total_required_bytes = total_required_bytes
+                    .checked_add(shard.result.required_bytes)
+                    .ok_or("character byte count overflow")?;
+            }
+            if reserve(&mut self.current.entries, self.characters).is_err() {
+                return Err("collector allocation failed");
+            }
+            engine_native_memory::walk::Buffer::Growing(&mut self.current.rows)
+                .ensure(total_rows)?;
+            engine_native_memory::walk::Buffer::Growing(&mut self.current.bytes)
+                .ensure(total_bytes)?;
+            let mut row_base = 0usize;
+            let mut byte_base = 0usize;
+            for shard in completed {
+                let s_rows = shard.result.outcome.len();
+                let s_bytes = shard.result.bytes_len;
+                self.current.bytes[byte_base..byte_base + s_bytes]
+                    .copy_from_slice(&shard.bytes[..s_bytes]);
+                for (dst, src) in self.current.rows[row_base..row_base + s_rows]
+                    .iter_mut()
+                    .zip(&shard.rows[..s_rows])
+                {
+                    let mut row = *src;
+                    if !(relocate(&mut row.key_start, byte_base)
+                        && relocate(&mut row.idea_start, byte_base)
+                        && relocate(&mut row.slot_start, byte_base)
+                        && relocate(&mut row.modifier_start, byte_base))
+                    {
+                        return Err("character byte count overflow");
+                    }
+                    *dst = row;
+                }
+                for mut entry in shard.entries {
+                    entry.rows = (entry.rows.start + row_base)..(entry.rows.end + row_base);
+                    entry.bytes = (entry.bytes.start + byte_base)..(entry.bytes.end + byte_base);
+                    if self.current.entries.len() < self.current.entries.capacity() {
+                        self.current.entries.push(entry);
+                    }
+                }
+                row_base += s_rows;
+                byte_base += s_bytes;
+                self.counts.planned += shard.counts.planned;
+                self.counts.reused += shard.counts.reused;
+                self.counts.read += shard.counts.read;
+                self.counts.roles += shard.counts.roles;
+            }
+            self.result = ReadResult {
+                outcome: if unread == 0 {
+                    Outcome::Rows { len: total_rows }
+                } else {
+                    Outcome::Truncated {
+                        len: total_rows,
+                        unread_rows: unread,
+                    }
+                },
+                bytes_len: total_bytes,
+                required_bytes: total_required_bytes,
+            };
+            if before != observer.quiet() {
+                return Err("advisor mutated during acquisition");
+            }
+            Ok(())
+        })();
+        if let Err(reason) = result {
+            self.result = ReadResult::rows(Outcome::Unavailable { reason });
+        }
+        self.valid = matches!(self.result.outcome, Outcome::Rows { .. })
+            && before.is_some()
+            && self.current.entries.len() == self.characters;
+        self.observation = before;
+        self.previous = empty_owned();
+        let _ = counted;
     }
 
     fn capture_section_mode(
@@ -309,10 +566,20 @@ impl Section {
             Source::Census { .. } => (0, 0),
         };
         self.census = matches!(source, Source::Census { .. });
-        std::mem::swap(&mut self.current, &mut self.previous);
+        {
+            let prev = std::sync::Arc::make_mut(&mut self.previous);
+            std::mem::swap(&mut self.current, prev);
+        }
         self.current.entries.clear();
+        self.current.by_pointer.clear();
         self.counts = Counts::default();
         let reuse = self.valid && self.scope == scope && before.is_some();
+        if reuse {
+            let prev = std::sync::Arc::make_mut(&mut self.previous);
+            if prev.by_pointer.len() != prev.entries.len() {
+                prev.build_index();
+            }
+        }
         self.valid = false;
         self.scope = scope;
         let observed = self.plan.view(&counted);
@@ -352,7 +619,7 @@ impl Section {
                 ($character:expr, $map:expr) => {{
                     let character = $character;
                     let map = $map;
-                    let previous = self.previous.entries.get(index);
+                    let previous = self.previous.find_entry(index, character.pointer);
                     let revision = if reuse
                         && self.observation == before
                         && previous.is_some_and(|entry| {
@@ -568,7 +835,204 @@ impl Section {
             && before.is_some()
             && self.current.entries.len() == self.characters;
         self.observation = before;
-        self.previous = Owned::default();
+        self.previous = empty_owned();
+    }
+}
+
+pub struct AdvisorDefShard {
+    pub ordinal: usize,
+    start_index: usize,
+    context: CharactersCopyContext,
+    roles: engine_allocation::SharedBox<census::RoleCensus>,
+    range: std::ops::Range<usize>,
+    previous: std::sync::Arc<Owned>,
+    observer: &'static dyn Changes,
+    reuse: bool,
+    same_observation: bool,
+    rows: Vec<cadvisor::Row>,
+    bytes: Vec<u8>,
+    entries: Vec<Entry>,
+    counts: Counts,
+    result: ReadResult,
+}
+
+impl AdvisorDefShard {
+    pub fn capture(&mut self, memory: &impl Memory) {
+        let _reads = read_accounting::table(TableId::AdvisorRoles);
+        let Some(admitted) = self.roles.admitted(self.context.base, self.context.game_state) else {
+            self.result = ReadResult::rows(Outcome::Unavailable {
+                reason: "advisor role census unavailable",
+            });
+            return;
+        };
+        if engine_allocation::advisory(|| reserve(&mut self.entries, self.range.len())).is_err() {
+            self.result = ReadResult::rows(Outcome::Unavailable {
+                reason: "collector allocation failed",
+            });
+            return;
+        }
+        let mut batch = Batch::storage(
+            engine_native_memory::walk::Buffer::Growing(&mut self.rows),
+            engine_native_memory::walk::Buffer::Growing(&mut self.bytes),
+        );
+        let result = (|| {
+            use census::{SENTINEL, SENTINEL_BATCH};
+            let mut heads = [0; SENTINEL_BATCH];
+            let mut sentinels = [0; SENTINEL_BATCH * SENTINEL];
+            let mut next = self.range.start;
+            let mut index = self.start_index;
+            while next < self.range.end && batch.active() {
+                let mut staged = 0;
+                while staged < SENTINEL_BATCH && next + staged < self.range.end {
+                    let occurrence = admitted.occurrence(next + staged);
+                    match census::map_head(occurrence.advisors()) {
+                        Some((head, _))
+                            if !census::inside_view(occurrence.pointer, head, SENTINEL) =>
+                        {
+                            heads[staged] = head;
+                        }
+                        _ => break,
+                    }
+                    staged += 1;
+                }
+                let completed =
+                    census::gather_sentinels(memory, &heads[..staged], &mut sentinels);
+                let end = if staged == SENTINEL_BATCH {
+                    next + staged
+                } else {
+                    self.range.end.min(next + staged + 1)
+                };
+                for position in next..end {
+                    if !batch.active() {
+                        break;
+                    }
+                    let occurrence = admitted.occurrence(position);
+                    let view = ccharacter::View::acquired(
+                        memory,
+                        self.context.base,
+                        occurrence.identity(admitted.historical),
+                        occurrence.fields([false, false, false, true]),
+                    )?;
+                    let character = view.entry()?;
+                    let slot = position - next;
+                    let map = if slot < staged {
+                        let gathered = (slot < completed).then(|| {
+                            sentinels[slot * SENTINEL..][..SENTINEL].try_into().unwrap()
+                        });
+                        cadvisor::MapView::with_sentinel(&view, character.pointer, |_| gathered)?
+                    } else {
+                        cadvisor::MapView::read(&view, character.pointer)?
+                    };
+                    let previous = self.previous.find_entry(index, character.pointer);
+                    let revision = if self.reuse
+                        && self.same_observation
+                        && previous.is_some_and(|entry| {
+                            entry.pointer == character.pointer
+                                && entry.id == character.id
+                                && entry.revision.is_some()
+                        }) {
+                        previous.unwrap().revision
+                    } else {
+                        self.observer
+                            .revision(character.pointer + ccharacter::ADVISOR_MAP_HEAD)
+                    };
+                    if let Some(entry) = previous {
+                        batch.rows.ensure(
+                            batch
+                                .len
+                                .checked_add(entry.rows.len())
+                                .ok_or("advisor row count overflow")?,
+                        )?;
+                        batch.bytes.ensure(
+                            batch
+                                .bytes_len
+                                .checked_add(entry.bytes.len())
+                                .ok_or("advisor byte count overflow")?,
+                        )?;
+                    }
+                    let hit = self.reuse
+                        && batch.unread == 0
+                        && previous.is_some_and(|entry| {
+                            entry.pointer == character.pointer
+                                && entry.id == character.id
+                                && entry.header == map.header
+                                && entry.sentinel == map.sentinel
+                                && revision.is_some()
+                                && entry.revision == revision
+                                && entry.rows.len() <= batch.rows.len() - batch.len
+                                && entry.bytes.len() <= batch.bytes.len() - batch.bytes_len
+                        });
+                    let row_start = batch.len;
+                    let byte_start = batch.bytes_len;
+                    if hit {
+                        let entry = previous.unwrap();
+                        let rows = entry.rows.len();
+                        let bytes = entry.bytes.len();
+                        batch.bytes[byte_start..byte_start + bytes]
+                            .copy_from_slice(&self.previous.bytes[entry.bytes.clone()]);
+                        for (target, source) in batch.rows[row_start..row_start + rows]
+                            .iter_mut()
+                            .zip(&self.previous.rows[entry.rows.clone()])
+                        {
+                            *target = *source;
+                            target.country = character.country;
+                            target.key_start = source.key_start - entry.bytes.start + byte_start;
+                            target.idea_start = source.idea_start - entry.bytes.start + byte_start;
+                            target.slot_start = source.slot_start - entry.bytes.start + byte_start;
+                            target.modifier_start =
+                                source.modifier_start - entry.bytes.start + byte_start;
+                        }
+                        batch.len += rows;
+                        batch.bytes_len += bytes;
+                        batch.required_bytes = batch
+                            .required_bytes
+                            .checked_add(bytes)
+                            .ok_or("character byte count overflow")?;
+                        self.counts.reused += 1;
+                        self.counts.roles += rows as u64;
+                    } else {
+                        batch.append(
+                            |rows, bytes| {
+                                cadvisor::walk_definitions_entry_buffer(
+                                    &map,
+                                    self.context.base,
+                                    character,
+                                    rows,
+                                    bytes,
+                                )
+                                .into()
+                            },
+                            |row, offset| {
+                                relocate(&mut row.key_start, offset)
+                                    && relocate(&mut row.idea_start, offset)
+                                    && relocate(&mut row.slot_start, offset)
+                                    && relocate(&mut row.modifier_start, offset)
+                            },
+                        );
+                        self.counts.read += 1;
+                    }
+                    if self.entries.len() < self.entries.capacity() {
+                        self.entries.push(Entry {
+                            pointer: character.pointer,
+                            id: character.id,
+                            country_offset: None,
+                            header: map.header,
+                            sentinel: map.sentinel,
+                            revision,
+                            rows: row_start..batch.len,
+                            bytes: byte_start..batch.bytes_len,
+                        });
+                    }
+                    index += 1;
+                }
+                next = end;
+            }
+            Ok::<_, &'static str>(())
+        })();
+        if let Err(reason) = result {
+            batch.fail(reason);
+        }
+        self.result = batch.result();
     }
 }
 
@@ -594,6 +1058,7 @@ struct ModifierSpan {
     tooltip_failure: Option<&'static str>,
     certificate: Option<RoleCertificate>,
     carried: bool,
+    held_index: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -626,11 +1091,230 @@ impl std::fmt::Debug for RoleObservation {
     }
 }
 
-#[derive(Debug, Default)]
+fn empty_held() -> std::sync::Arc<HeldModifiers> {
+    static EMPTY: std::sync::OnceLock<std::sync::Arc<HeldModifiers>> = std::sync::OnceLock::new();
+    std::sync::Arc::clone(EMPTY.get_or_init(|| std::sync::Arc::new(HeldModifiers::default())))
+}
+
+#[derive(Debug, Default, Clone)]
 struct HeldModifiers {
     spans: Vec<ModifierSpan>,
     bytes: Vec<u8>,
+    by_role: Vec<(usize, usize)>,
     rows: usize,
+    last_quiet: Option<(u64, u64)>,
+}
+
+impl HeldModifiers {
+    fn clear(&mut self) {
+        self.rows = 0;
+        self.by_role.clear();
+        self.last_quiet = None;
+    }
+
+    fn held_span_quiet(
+        &self,
+        index: usize,
+        character: Option<usize>,
+        role: usize,
+    ) -> Option<(usize, ModifierSpan)> {
+        let character = character?;
+        if let Some(&span) = self.spans[..self.rows].get(index)
+            && span
+                .certificate
+                .is_some_and(|c| c.role == role && c.character == character)
+            && span.recorded
+            && span.tooltip_recorded
+        {
+            return Some((index, span));
+        }
+        let pos = self
+            .by_role
+            .binary_search_by_key(&role, |&(r, _)| r)
+            .ok()?;
+        let (_, span_idx) = self.by_role[pos];
+        let span = *self.spans[..self.rows].get(span_idx)?;
+        (span
+            .certificate
+            .is_some_and(|c| c.role == role && c.character == character)
+            && span.recorded
+            && span.tooltip_recorded)
+            .then_some((span_idx, span))
+    }
+
+    fn held_span(
+        &self,
+        index: usize,
+        certificate: Option<RoleCertificate>,
+    ) -> Option<(usize, ModifierSpan)> {
+        let certificate = certificate?;
+        if let Some(&span) = self.spans[..self.rows].get(index)
+            && span.certificate == Some(certificate)
+            && span.recorded
+            && span.tooltip_recorded
+        {
+            return Some((index, span));
+        }
+        let pos = self
+            .by_role
+            .binary_search_by_key(&certificate.role, |&(role, _)| role)
+            .ok()?;
+        let (_, span_idx) = self.by_role[pos];
+        let span = *self.spans[..self.rows].get(span_idx)?;
+        (span.certificate == Some(certificate) && span.recorded && span.tooltip_recorded)
+            .then_some((span_idx, span))
+    }
+}
+
+pub struct AdvisorModShard {
+    pub ordinal: usize,
+    start_row: usize,
+    items: Vec<(Option<usize>, usize)>,
+    held: std::sync::Arc<HeldModifiers>,
+    roles: RoleObservation,
+    quiet_unchanged: bool,
+    spans: Vec<ModifierSpan>,
+    bytes: Vec<u8>,
+    len: usize,
+    required_bytes: usize,
+    shortfall: usize,
+    role_counts: collector_observers::character_changes::Counts,
+    failure: Option<&'static str>,
+}
+
+impl AdvisorModShard {
+    pub fn capture(&mut self, memory: &impl Memory) {
+        let _reads = read_accounting::table(TableId::AdvisorRoles);
+        let counted = Counted::new(memory);
+        let result: Result<(), &'static str> = (|| {
+            engine_native_memory::walk::Buffer::Growing(&mut self.spans)
+                .ensure(self.items.len())?;
+            for (local_idx, &(character, role_ptr)) in self.items.iter().enumerate() {
+                let global_idx = self.start_row + local_idx;
+                let (certificate, carried) = if self.quiet_unchanged
+                    && let Some((held_idx, held)) =
+                        self.held.held_span_quiet(global_idx, character, role_ptr)
+                {
+                    (held.certificate, Some((held_idx, held)))
+                } else {
+                    let certificate = character.and_then(|character| {
+                        let (epoch, sequence) = self.roles.changes.sequence(character)?;
+                        Some(RoleCertificate {
+                            role: role_ptr,
+                            character,
+                            epoch,
+                            sequence,
+                        })
+                    });
+                    let carried = self.held.held_span(global_idx, certificate);
+                    (certificate, carried)
+                };
+                let (array, len) = match carried {
+                    Some((_, held)) => (None, held.len),
+                    None => {
+                        let array = cadvisor::modifier_entries(&counted, role_ptr)?;
+                        let len = (array.count as usize)
+                            .checked_mul(engine_native_parts::modifier_entry::STRIDE)
+                            .ok_or("advisor modifier cache size overflow")?;
+                        (Some(array), len)
+                    }
+                };
+                self.required_bytes = self
+                    .required_bytes
+                    .checked_add(len)
+                    .ok_or("advisor byte count overflow")?;
+                engine_native_memory::walk::Buffer::Growing(&mut self.bytes).ensure(
+                    self.len
+                        .checked_add(len)
+                        .ok_or("advisor byte count overflow")?,
+                )?;
+                let mut span = ModifierSpan {
+                    certificate,
+                    carried: carried.is_some(),
+                    held_index: carried.map_or(0, |(idx, _)| idx),
+                    ..ModifierSpan::default()
+                };
+                if local_idx >= self.spans.len() || len > self.bytes.len() - self.len {
+                    self.shortfall += 1;
+                } else {
+                    span.start = self.len;
+                    span.len = len;
+                    span.recorded = true;
+                    let target = &mut self.bytes[self.len..self.len + len];
+                    match (array, carried) {
+                        (Some(array), _) => {
+                            cadvisor::copy_modifier_entries(&counted, array, target)?;
+                        }
+                        (None, Some((_, held))) => {
+                            target.copy_from_slice(&self.held.bytes[held.start..held.start + len])
+                        }
+                        (None, None) => unreachable!("a role is either read or carried"),
+                    }
+                    self.len += len;
+                }
+                if carried.is_some() {
+                    self.role_counts.reused += 1;
+                } else {
+                    self.role_counts.read += 1;
+                }
+                if let Some(target) = self.spans.get_mut(local_idx) {
+                    *target = span;
+                }
+            }
+            for (local_idx, &(_, role_ptr)) in self.items.iter().enumerate() {
+                let mut span = self.spans.get(local_idx).copied().unwrap_or_default();
+                let mut destination =
+                    engine_native_memory::walk::Buffer::GrowingFrom(&mut self.bytes, self.len);
+                let read = if span.carried {
+                    let held = self.held.spans[span.held_index];
+                    let len = held.tooltip_len;
+                    destination.ensure(len)?;
+                    let recorded = len <= destination.len();
+                    if recorded {
+                        destination[..len].copy_from_slice(
+                            &self.held.bytes[held.tooltip_start..held.tooltip_start + len],
+                        );
+                    }
+                    Ok(cadvisor::TooltipRead {
+                        len: if recorded { len } else { 0 },
+                        required: len,
+                        recorded,
+                    })
+                } else {
+                    cadvisor::copy_tooltip_keys_buffer(&counted, role_ptr, destination)
+                };
+                match read {
+                    Ok(read) => {
+                        let required = self.required_bytes.checked_add(read.required);
+                        if let Some(required) = required {
+                            self.required_bytes = required;
+                        }
+                        if required.is_none() {
+                            span.tooltip_failure = Some("advisor tooltip byte count overflow");
+                        } else if read.recorded && local_idx < self.spans.len() {
+                            span.tooltip_start = self.len;
+                            span.tooltip_len = read.len;
+                            span.tooltip_recorded = true;
+                            self.len += read.len;
+                        } else {
+                            span.tooltip_failure = Some(cadvisor::TOOLTIP_CAPACITY_REASON);
+                            if span.recorded {
+                                self.shortfall += 1;
+                            }
+                        }
+                    }
+                    Err(reason) => span.tooltip_failure = Some(reason),
+                }
+                if let Some(target) = self.spans.get_mut(local_idx) {
+                    *target = span;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(reason) = result {
+            self.failure = Some(reason);
+        }
+    }
 }
 
 static LIVE_MODIFIER_ROWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -713,7 +1397,8 @@ pub struct Modifiers {
     pub shortfall: usize,
     failure: Option<&'static str>,
     complete: bool,
-    held: HeldModifiers,
+    last_quiet: Option<(u64, u64)>,
+    held: std::sync::Arc<HeldModifiers>,
     roles: RoleObservation,
     role_counts: collector_observers::character_changes::Counts,
     charge: collector_primitives::raw_memory::Charge,
@@ -748,7 +1433,8 @@ impl Modifiers {
             shortfall: 0,
             failure: None,
             complete: false,
-            held: HeldModifiers::default(),
+            last_quiet: None,
+            held: empty_held(),
             roles: RoleObservation::default(),
             role_counts: Default::default(),
             charge: Default::default(),
@@ -767,8 +1453,16 @@ impl Modifiers {
         });
     }
 
+    fn clear_held(&mut self) {
+        match std::sync::Arc::get_mut(&mut self.held) {
+            Some(held) => held.clear(),
+            None => self.held = empty_held(),
+        }
+    }
+
     fn begin(&mut self) {
-        self.held.rows = 0;
+        let held = std::sync::Arc::make_mut(&mut self.held);
+        held.clear();
         let rows = self.required_rows.min(self.spans.len());
         if !self.complete
             || !self.spans[..rows]
@@ -777,30 +1471,49 @@ impl Modifiers {
         {
             return;
         }
-        if (self.held.spans.len() < self.spans.len() || self.held.bytes.len() < self.bytes.len())
-            && (engine_native_memory::walk::Buffer::Growing(&mut self.held.spans)
+        if (held.spans.len() < self.spans.len() || held.bytes.len() < self.bytes.len())
+            && (engine_native_memory::walk::Buffer::Growing(&mut held.spans)
                     .ensure(self.spans.len())
                     .is_err()
-                || engine_native_memory::walk::Buffer::Growing(&mut self.held.bytes)
+                || engine_native_memory::walk::Buffer::Growing(&mut held.bytes)
                     .ensure(self.bytes.len())
                     .is_err())
         {
             return;
         }
-        std::mem::swap(&mut self.spans, &mut self.held.spans);
-        std::mem::swap(&mut self.bytes, &mut self.held.bytes);
-        self.held.rows = rows;
+        std::mem::swap(&mut self.spans, &mut held.spans);
+        std::mem::swap(&mut self.bytes, &mut held.bytes);
+        held.rows = rows;
+        held.last_quiet = self.last_quiet;
+        held.by_role.clear();
+        if engine_allocation::advisory(|| reserve(&mut held.by_role, rows)).is_ok() {
+            for (idx, span) in held.spans[..rows].iter().enumerate() {
+                if let Some(cert) = span.certificate
+                    && span.recorded
+                    && span.tooltip_recorded
+                {
+                    held.by_role.push((cert.role, idx));
+                }
+            }
+            held.by_role.sort_unstable_by_key(|&(role, _)| role);
+        }
+    }
+
+    fn held_span_quiet(
+        &self,
+        index: usize,
+        character: Option<usize>,
+        role: usize,
+    ) -> Option<(usize, ModifierSpan)> {
+        self.held.held_span_quiet(index, character, role)
     }
 
     fn held_span(
         &self,
         index: usize,
         certificate: Option<RoleCertificate>,
-    ) -> Option<ModifierSpan> {
-        let certificate = certificate?;
-        let span = *self.held.spans[..self.held.rows].get(index)?;
-        (span.certificate == Some(certificate) && span.recorded && span.tooltip_recorded)
-            .then_some(span)
+    ) -> Option<(usize, ModifierSpan)> {
+        self.held.held_span(index, certificate)
     }
 
     fn needs_growth(&self) -> bool {
@@ -835,7 +1548,7 @@ impl Modifiers {
         {
             return;
         }
-        self.held = HeldModifiers::default();
+        self.held = empty_held();
         self.update_charge();
     }
 
@@ -848,12 +1561,237 @@ impl Modifiers {
         self.capture_mode(memory, rows.map(|row| (None, row)))
     }
 
+    fn capture_mode_parallel<'a>(
+        &mut self,
+        memory: &impl Memory,
+        rows: impl Iterator<Item = (Option<usize>, &'a cadvisor::Row)> + Clone,
+        lanes: usize,
+        run_shards: &mut dyn FnMut(
+            Vec<AdvisorModShard>,
+            &mut dyn FnMut(),
+        ) -> Option<Vec<AdvisorModShard>>,
+    ) {
+        if lanes <= 1 {
+            self.capture_mode(memory, rows);
+            return;
+        }
+        let before_quiet = self.roles.changes.quiet();
+        if self.complete
+            && self.shortfall == 0
+            && self.failure.is_none()
+            && self.required_rows <= self.spans.len()
+            && before_quiet.is_some()
+            && before_quiet == self.last_quiet
+        {
+            let mut matched = 0usize;
+            let mut same = true;
+            for (character, row) in rows.clone() {
+                let Some(span) = self.spans.get(matched) else {
+                    same = false;
+                    break;
+                };
+                if matched >= self.required_rows
+                    || !span.certificate.is_some_and(|c| {
+                        Some(c.character) == character && c.role == row.pointer
+                    })
+                    || !span.recorded
+                    || !span.tooltip_recorded
+                    || span.tooltip_failure.is_some()
+                {
+                    same = false;
+                    break;
+                }
+                matched += 1;
+            }
+            if same && matched == self.required_rows && before_quiet == self.roles.changes.quiet() {
+                self.role_counts = collector_observers::character_changes::Counts {
+                    reused: matched as u64,
+                    read: 0,
+                    quiet: true,
+                };
+                collector_observers::character_changes::record(
+                    collector_observers::character_changes::Table::AdvisorRoles,
+                    &self.role_counts,
+                );
+                return;
+            }
+        }
+        let mut all_items = Vec::new();
+        for (character, row) in rows.clone() {
+            if engine_allocation::advisory(|| reserve(&mut all_items, 1)).is_err() {
+                self.capture_mode(memory, rows);
+                return;
+            }
+            all_items.push((character, row.pointer));
+        }
+        let total_rows = all_items.len();
+        let shard_count = lanes.clamp(1, 4).min(total_rows / 64);
+        if shard_count < 2 {
+            self.capture_mode(memory, rows);
+            return;
+        }
+        self.begin();
+        let quiet_unchanged = before_quiet.is_some() && before_quiet == self.held.last_quiet;
+        self.len = 0;
+        self.required_rows = total_rows;
+        self.required_bytes = 0;
+        self.shortfall = 0;
+        self.failure = None;
+        self.role_counts = Default::default();
+        let width = total_rows.div_ceil(shard_count);
+        let prepared = engine_allocation::advisory(|| {
+            let mut shards = engine_allocation::vec(shard_count).ok()?;
+            for (ordinal, chunk) in all_items.chunks(width).enumerate() {
+                let mut items = engine_allocation::vec(chunk.len()).ok()?;
+                items.extend_from_slice(chunk);
+                shards.push(AdvisorModShard {
+                    ordinal,
+                    start_row: ordinal * width,
+                    items,
+                    held: std::sync::Arc::clone(&self.held),
+                    roles: self.roles,
+                    quiet_unchanged,
+                    spans: Vec::new(),
+                    bytes: Vec::new(),
+                    len: 0,
+                    required_bytes: 0,
+                    shortfall: 0,
+                    role_counts: Default::default(),
+                    failure: None,
+                });
+            }
+            Some(shards)
+        });
+        let Some(mut shards) = prepared else {
+            self.failure = Some("advisor modifier shard allocation failed");
+            self.complete = false;
+            self.last_quiet = None;
+            self.clear_held();
+            return;
+        };
+        let mut local = shards.remove(0);
+        let returned = run_shards(shards, &mut || {
+            local.capture(memory);
+        });
+        let result: Result<(), &'static str> = (|| {
+            let mut completed = returned.ok_or("advisor modifier worker failed")?;
+            engine_allocation::advisory(|| engine_allocation::reserve(&mut completed, 1))
+                .map_err(|_| "advisor modifier shard allocation failed")?;
+            completed.push(local);
+            completed.sort_unstable_by_key(|s| s.ordinal);
+            for shard in &completed {
+                if let Some(reason) = shard.failure {
+                    return Err(reason);
+                }
+            }
+            let total_bytes: usize = completed
+                .iter()
+                .try_fold(0usize, |acc, s| acc.checked_add(s.len))
+                .ok_or("advisor byte count overflow")?;
+            engine_native_memory::walk::Buffer::Growing(&mut self.spans).ensure(total_rows)?;
+            engine_native_memory::walk::Buffer::Growing(&mut self.bytes).ensure(total_bytes)?;
+            self.spans[..total_rows].fill(ModifierSpan::default());
+            for shard in completed {
+                let byte_base = self.len;
+                if byte_base + shard.len <= self.bytes.len() {
+                    self.bytes[byte_base..byte_base + shard.len]
+                        .copy_from_slice(&shard.bytes[..shard.len]);
+                    self.len += shard.len;
+                }
+                for (local_i, mut span) in shard.spans.into_iter().take(shard.items.len()).enumerate() {
+                    if span.recorded {
+                        span.start += byte_base;
+                    }
+                    if span.tooltip_recorded {
+                        span.tooltip_start += byte_base;
+                    }
+                    let global_i = shard.start_row + local_i;
+                    if let Some(target) = self.spans.get_mut(global_i) {
+                        *target = span;
+                    }
+                }
+                self.required_bytes = self
+                    .required_bytes
+                    .checked_add(shard.required_bytes)
+                    .ok_or("advisor byte count overflow")?;
+                self.shortfall += shard.shortfall;
+                self.role_counts.reused += shard.role_counts.reused;
+                self.role_counts.read += shard.role_counts.read;
+            }
+            Ok(())
+        })();
+        if let Err(reason) = result {
+            self.failure.get_or_insert(reason);
+        }
+        if quiet_unchanged && before_quiet != self.roles.changes.quiet() {
+            self.failure
+                .get_or_insert("advisor modifier mutated during acquisition");
+        }
+        self.complete = self.failure.is_none();
+        self.last_quiet = if self.complete
+            && self.shortfall == 0
+            && before_quiet.is_some()
+            && before_quiet == self.roles.changes.quiet()
+        {
+            before_quiet
+        } else {
+            None
+        };
+        self.clear_held();
+        collector_observers::character_changes::record(
+            collector_observers::character_changes::Table::AdvisorRoles,
+            &self.role_counts,
+        );
+    }
+
     fn capture_mode<'a>(
         &mut self,
         memory: &impl Memory,
         rows: impl Iterator<Item = (Option<usize>, &'a cadvisor::Row)> + Clone,
     ) {
+        let before_quiet = self.roles.changes.quiet();
+        if self.complete
+            && self.shortfall == 0
+            && self.failure.is_none()
+            && self.required_rows <= self.spans.len()
+            && before_quiet.is_some()
+            && before_quiet == self.last_quiet
+        {
+            let mut matched = 0usize;
+            let mut same = true;
+            for (character, row) in rows.clone() {
+                let Some(span) = self.spans.get(matched) else {
+                    same = false;
+                    break;
+                };
+                if matched >= self.required_rows
+                    || !span.certificate.is_some_and(|c| {
+                        Some(c.character) == character && c.role == row.pointer
+                    })
+                    || !span.recorded
+                    || !span.tooltip_recorded
+                    || span.tooltip_failure.is_some()
+                {
+                    same = false;
+                    break;
+                }
+                matched += 1;
+            }
+            if same && matched == self.required_rows && before_quiet == self.roles.changes.quiet() {
+                self.role_counts = collector_observers::character_changes::Counts {
+                    reused: matched as u64,
+                    read: 0,
+                    quiet: true,
+                };
+                collector_observers::character_changes::record(
+                    collector_observers::character_changes::Table::AdvisorRoles,
+                    &self.role_counts,
+                );
+                return;
+            }
+        }
         self.begin();
+        let quiet_unchanged = before_quiet.is_some() && before_quiet == self.held.last_quiet;
         self.len = 0;
         self.required_rows = 0;
         self.required_bytes = 0;
@@ -863,19 +1801,27 @@ impl Modifiers {
         self.spans.fill(ModifierSpan::default());
         let result = (|| {
             for (character, row) in rows.clone() {
-                let certificate = character.and_then(|character| {
-                    let (epoch, sequence) = self.roles.changes.sequence(character)?;
-                    Some(RoleCertificate {
-                        role: row.pointer,
-                        character,
-                        epoch,
-                        sequence,
-                    })
-                });
                 let index = self.required_rows;
-                let carried = self.held_span(index, certificate);
+                let (certificate, carried) = if quiet_unchanged
+                    && let Some((held_idx, held)) =
+                        self.held_span_quiet(index, character, row.pointer)
+                {
+                    (held.certificate, Some((held_idx, held)))
+                } else {
+                    let certificate = character.and_then(|character| {
+                        let (epoch, sequence) = self.roles.changes.sequence(character)?;
+                        Some(RoleCertificate {
+                            role: row.pointer,
+                            character,
+                            epoch,
+                            sequence,
+                        })
+                    });
+                    let carried = self.held_span(index, certificate);
+                    (certificate, carried)
+                };
                 let (array, len) = match carried {
-                    Some(held) => (None, held.len),
+                    Some((_, held)) => (None, held.len),
                     None => {
                         let array = cadvisor::modifier_entries(memory, row.pointer)?;
                         let len = (array.count as usize)
@@ -900,6 +1846,7 @@ impl Modifiers {
                 let mut span = ModifierSpan {
                     certificate,
                     carried: carried.is_some(),
+                    held_index: carried.map_or(0, |(idx, _)| idx),
                     ..ModifierSpan::default()
                 };
                 if index >= self.spans.len() || len > self.bytes.len() - self.len {
@@ -913,7 +1860,7 @@ impl Modifiers {
                         (Some(array), _) => {
                             cadvisor::copy_modifier_entries(memory, array, target)?;
                         }
-                        (None, Some(held)) => {
+                        (None, Some((_, held))) => {
                             target.copy_from_slice(&self.held.bytes[held.start..held.start + len])
                         }
                         (None, None) => unreachable!("a role is either read or carried"),
@@ -933,7 +1880,7 @@ impl Modifiers {
                 let mut span = self.spans.get(index).copied().unwrap_or_default();
                 let mut destination = engine_native_memory::walk::Buffer::GrowingFrom(&mut self.bytes, self.len);
                 let read = if span.carried {
-                    let held = self.held.spans[index];
+                    let held = self.held.spans[span.held_index];
                     let len = held.tooltip_len;
                     destination.ensure(len)?;
                     let recorded = len <= destination.len();
@@ -981,8 +1928,21 @@ impl Modifiers {
         if let Err(reason) = result {
             self.failure.get_or_insert(reason);
         }
+        if quiet_unchanged && before_quiet != self.roles.changes.quiet() {
+            self.failure
+                .get_or_insert("advisor modifier mutated during acquisition");
+        }
         self.complete = self.failure.is_none();
-        self.held = HeldModifiers::default();
+        self.last_quiet = if self.complete
+            && self.shortfall == 0
+            && before_quiet.is_some()
+            && before_quiet == self.roles.changes.quiet()
+        {
+            before_quiet
+        } else {
+            None
+        };
+        self.clear_held();
         collector_observers::character_changes::record(
             collector_observers::character_changes::Table::AdvisorRoles,
             &self.role_counts,
@@ -1127,15 +2087,70 @@ impl Cache {
         observer: &dyn Changes,
         loaned: Option<census::Admitted<'_>>,
     ) {
-        self.capture_mode(memory, context, observer, loaned)
+        self.capture_mode(
+            memory,
+            context,
+            observer,
+            None,
+            loaned,
+            None,
+            1,
+            &mut |_, _| None,
+            &mut |_, _| None,
+        )
     }
 
+    pub fn capture_parallel(
+        &mut self,
+        memory: &impl Memory,
+        context: CharactersCopyContext,
+        observer: &'static dyn Changes,
+        loaned: Option<census::Admitted<'_>>,
+        roles_arc: Option<&engine_allocation::SharedBox<census::RoleCensus>>,
+        lanes: usize,
+        run_def_shards: &mut dyn FnMut(
+            Vec<AdvisorDefShard>,
+            &mut dyn FnMut(),
+        ) -> Option<Vec<AdvisorDefShard>>,
+        run_mod_shards: &mut dyn FnMut(
+            Vec<AdvisorModShard>,
+            &mut dyn FnMut(),
+        ) -> Option<Vec<AdvisorModShard>>,
+    ) {
+        self.capture_mode(
+            memory,
+            context,
+            observer,
+            Some(observer),
+            loaned,
+            roles_arc,
+            lanes,
+            run_def_shards,
+            run_mod_shards,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "parallel advisor capture coordinates section definition shards and modifier shards"
+    )]
     fn capture_mode(
         &mut self,
         memory: &impl Memory,
         context: CharactersCopyContext,
         observer: &dyn Changes,
+        static_observer: Option<&'static dyn Changes>,
         loaned: Option<census::Admitted<'_>>,
+        roles_arc: Option<&engine_allocation::SharedBox<census::RoleCensus>>,
+        lanes: usize,
+        run_def_shards: &mut dyn FnMut(
+            Vec<AdvisorDefShard>,
+            &mut dyn FnMut(),
+        ) -> Option<Vec<AdvisorDefShard>>,
+        run_shards: &mut dyn FnMut(
+            Vec<AdvisorModShard>,
+            &mut dyn FnMut(),
+        ) -> Option<Vec<AdvisorModShard>>,
     ) {
         self.counts = Counts::default();
         let counted = Counted::new(memory);
@@ -1194,7 +2209,22 @@ impl Cache {
             for (section, source) in self.sections.iter_mut().zip(sources) {
                 #[cfg(feature = "advisor_profile")]
                 let stamp = profile::Stamp::start();
-                section.capture_section_mode(memory, context, observer, source, unread != 0);
+                if let Some(static_obs) = static_observer
+                    && lanes > 1
+                {
+                    section.capture_section_mode_parallel(
+                        memory,
+                        context,
+                        static_obs,
+                        source,
+                        roles_arc,
+                        unread != 0,
+                        lanes,
+                        run_def_shards,
+                    );
+                } else {
+                    section.capture_section_mode(memory, context, observer, source, unread != 0);
+                }
                 #[cfg(feature = "advisor_profile")]
                 {
                     let elapsed = stamp.finish();
@@ -1252,7 +2282,7 @@ impl Cache {
                 section.plan.invalidate();
             }
         } else {
-            self.modifiers.capture_mode(
+            self.modifiers.capture_mode_parallel(
                 &counted,
                 self.sections.iter().flat_map(|section| {
                     let entries = &section.current.entries;
@@ -1271,6 +2301,8 @@ impl Cache {
                             (character, row)
                         })
                 }),
+                lanes,
+                run_shards,
             );
             if let Some(reason) = self.modifiers.failure {
                 self.result = ReadResult::rows(Outcome::Unavailable { reason });

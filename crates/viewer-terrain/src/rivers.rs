@@ -1,7 +1,7 @@
 use viewer_gpu::gpu_contract::Targets;
 use std::{cell::RefCell, collections::BTreeMap, io, sync::Arc};
 
-use eframe::wgpu;
+use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_defines::defines::Defines;
 use content_reader_image::native::Decode;
@@ -421,6 +421,88 @@ impl RiverMesh {
     }
 }
 
+type RiverReload = Arc<dyn Fn() -> io::Result<RiverMesh> + Send + Sync>;
+
+pub struct RiverBuffers {
+    pub ribbons: usize,
+    vertex_count: usize,
+    index_count: usize,
+    held: std::sync::Mutex<Option<RiverMesh>>,
+    reload: Option<RiverReload>,
+}
+
+impl std::fmt::Debug for RiverBuffers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RiverBuffers")
+            .field("ribbons", &self.ribbons)
+            .field("vertex_count", &self.vertex_count)
+            .field("index_count", &self.index_count)
+            .finish()
+    }
+}
+
+impl RiverBuffers {
+    pub fn from_mesh(mesh: RiverMesh) -> Self {
+        Self {
+            ribbons: mesh.ribbons,
+            vertex_count: mesh.vertices.len(),
+            index_count: mesh.indices.len(),
+            held: std::sync::Mutex::new(Some(mesh)),
+            reload: None,
+        }
+    }
+
+    pub fn with_reload(
+        mesh: RiverMesh,
+        reload: impl Fn() -> io::Result<RiverMesh> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            ribbons: mesh.ribbons,
+            vertex_count: mesh.vertices.len(),
+            index_count: mesh.indices.len(),
+            held: std::sync::Mutex::new(Some(mesh)),
+            reload: Some(Arc::new(reload)),
+        }
+    }
+
+    pub fn vertex_count(&self) -> usize {
+        self.vertex_count
+    }
+
+    pub fn index_count(&self) -> usize {
+        self.index_count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.index_count == 0
+    }
+
+    pub fn release(&self) {
+        if self.reload.is_some() {
+            *self
+                .held
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+    }
+
+    pub fn with_mesh<R>(&self, f: impl FnOnce(&RiverMesh) -> io::Result<R>) -> io::Result<R> {
+        let guard = self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(mesh) = guard.as_ref() {
+            return f(mesh);
+        }
+        drop(guard);
+        if let Some(reload) = &self.reload {
+            let mesh = reload()?;
+            return f(&mesh);
+        }
+        f(&RiverMesh::default())
+    }
+}
+
 pub fn build(
     image: &RiverImage<'_>,
     heights: &HeightField<'_>,
@@ -769,6 +851,10 @@ impl RiverPass {
             vertices: None,
             indices: None,
         })
+    }
+
+    pub fn upload_buffers(&mut self, device: &wgpu::Device, buffers: &RiverBuffers) -> io::Result<()> {
+        buffers.with_mesh(|mesh| self.upload(device, mesh))
     }
 
     pub fn upload(&mut self, device: &wgpu::Device, mesh: &RiverMesh) -> io::Result<()> {

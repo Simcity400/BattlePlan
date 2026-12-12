@@ -23,6 +23,15 @@ struct Key {
     labels: Result<usize, &'static str>,
 }
 
+const BATTLE_HEIGHT: f32 = 80.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Battle {
+    pub province: u32,
+    pub combat: u64,
+    pub naval: bool,
+}
+
 const LABELS_NOT_DRAWN: &str = "victory points are left out: the map's labels have not been laid \
      out for the viewing country";
 const LABELS_LOADING: &str = "victory points are loading: the map's labels have not been laid out \
@@ -57,8 +66,10 @@ pub struct FindState {
     pub refused: BTreeMap<String, usize>,
     pub window_refused: BTreeMap<String, usize>,
     pending: Option<Target>,
+    battle: Option<Battle>,
+    pending_battle: Option<Battle>,
     focused: Option<u32>,
-    missed: Option<u32>,
+    pub rect: Option<[f32; 4]>,
 }
 
 impl FindState {
@@ -91,18 +102,21 @@ impl FindState {
     pub fn focus(&mut self, province: Option<u32>) {
         if self.focused != province {
             self.focused = province;
-            self.missed = None;
             self.pending = province.map(Target::Province).or(self.pending);
         }
     }
 
-    pub fn missed(&self) -> Option<String> {
-        self.missed.map(|id| format!("Province {id} is not in the recording's map layout, so the map is not centred on it."))
+    pub fn focus_battle(&mut self, battle: Option<Battle>) {
+        if self.battle != battle {
+            self.battle = battle;
+            self.pending_battle = battle.or(self.pending_battle);
+        }
     }
 
     pub fn close(&mut self) {
         self.open = false;
         self.field.focused = false;
+        self.rect = None;
     }
 
     pub fn click(&mut self, control: Control) {
@@ -127,7 +141,8 @@ impl FindState {
                 }
             }
             Control::Back => self.close(),
-            Control::Field | Control::Window => {}
+            Control::Field => self.field.focused = true,
+            Control::Window => {}
         }
     }
 
@@ -138,14 +153,9 @@ impl FindState {
             Target::Country { capital } => state(capital?)?.map(|value| value as f32),
             Target::State(id) => state(id)?.map(|value| value as f32),
             Target::Province(id) => {
-                let Some(point) = document.province_geometry.centroid(id) else {
-                    self.missed = Some(id);
-                    return None;
-                };
-                point
+                document.province_geometry.centroid(id)?
             }
         };
-        self.missed = None;
         let width = document.map.width as f32;
         let turns = ((camera_x - point[0]) / width).round();
         Some([point[0] + turns * width, point[1]])
@@ -232,6 +242,24 @@ fn victory_point_entries(
         .collect()
 }
 
+pub(crate) fn viewing_capital(frame: &DecodedFrame, ours: u32) -> Result<Option<u32>, String> {
+    let raw = frame
+        .complete::<tables::Countries>()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .find(|row| row.canonical_slot == ours)
+        .map(|row| row.id);
+    Ok(match raw {
+        Some(raw) => frame
+            .complete::<tables::Politics>()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .find(|row| row.country == raw && row.capital > 0)
+            .map(|row| row.capital as u32),
+        None => None,
+    })
+}
+
 fn build(
     document: &Document,
     frame: &DecodedFrame,
@@ -251,21 +279,7 @@ fn build(
             refused.insert(why.to_owned(), 1);
         }
     }
-    let raw = frame
-        .complete::<tables::Countries>()
-        .map_err(|e| e.to_string())?
-        .iter()
-        .find(|row| row.canonical_slot == ours)
-        .map(|row| row.id);
-    let capital = match raw {
-        Some(raw) => frame
-            .complete::<tables::Politics>()
-            .map_err(|e| e.to_string())?
-            .iter()
-            .find(|row| row.country == raw && row.capital > 0)
-            .map(|row| row.capital as u32),
-        None => None,
-    };
+    let capital = viewing_capital(frame, ours)?;
     let table = match document.content.tables {
         Some(tables) => tables.folding.as_ref().map_err(ToString::to_string),
         None => Err("diacritic folding table withheld: the recording's executable tables are not loaded".to_owned()),
@@ -335,7 +349,32 @@ impl Viewer {
         self.picker.find.search();
     }
 
+    fn battle_centre(&mut self, document: &Document, camera_x: f32) -> Option<[f32; 2]> {
+        let battle = self.picker.find.pending_battle?;
+        let counters = &document.content.counters;
+        let anchor = |province: u32, kind: u32| counters.anchor(province, kind);
+        let width = document.map.width as f32;
+        let point = if battle.naval {
+            anchor(battle.province, viewer_foundation::unit_rules::STANDSTILL).map(|at| [at[0], at[2]])
+        } else {
+            let side = live_of(&self.playhead_map)?;
+            let attacker = side.products().counters.land_markers.as_ref().and_then(|markers| markers.markers.iter().find(|marker| marker.id == battle.combat).and_then(|marker| marker.attacker));
+            viewer_counter_kit::combat_markers::combat_anchors(anchor, battle.province, attacker)
+                .ok()
+                .map(|(defender, attacker)| viewer_counter_kit::combat_markers::combat_midpoint(width, defender, attacker).0)
+                .map(|at| [at[0], at[2]])
+        };
+        self.picker.find.pending_battle = None;
+        let point = point.or_else(|| document.province_geometry.centroid(battle.province))?;
+        let turns = ((camera_x - point[0]) / width).round();
+        Some([point[0] + turns * width, point[1]])
+    }
+
     pub(super) fn find_view_move(&mut self, document: &Document, camera: &mut Camera, floor: Floor<'_>) {
+        if let Some(center) = self.battle_centre(document, camera.center[0]) {
+            self.camera_manual = true;
+            self.zoom.place(camera, center, Some(BATTLE_HEIGHT), floor);
+        }
         if let Some(center) = self.picker.find.take_pending(document, camera.center[0]) {
             self.camera_manual = true;
             self.zoom.place(camera, center, Some(0.0), floor);
@@ -344,11 +383,11 @@ impl Viewer {
 
     pub(super) fn find_view_keys(
         &mut self,
-        ui: &egui::Ui,
+        ctx: &egui::Context,
         document: &Document,
         extent: [f32; 2],
         now: f32,
-        filter: super::CameraKeyFilter,
+        filter: &super::CameraKeyFilter,
     ) -> bool {
         if !self.picker.find.open {
             return false;
@@ -358,7 +397,7 @@ impl Viewer {
             .into_iter()
             .filter_map(|(control, text)| Some((control, super::picker::parse_shortcut(&text)?)))
             .collect();
-        let events = ui.input(|input| input.events.clone());
+        let events = ctx.input(|input| input.events.clone());
         let find = &mut self.picker.find;
         let typing = find.field.focused;
         for event in events {

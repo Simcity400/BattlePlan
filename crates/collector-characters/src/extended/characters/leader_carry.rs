@@ -86,6 +86,7 @@ struct Entry {
     text: Range<usize>,
     carried: bool,
     seen: bool,
+    daily_complete: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -116,7 +117,12 @@ pub struct LeaderCarry<R> {
     added_text: Vec<u8>,
     token: Option<((u64, u64), u64)>,
     pending: Option<((u64, u64), u64)>,
+    last_quiet: Option<(u64, u64)>,
+    incremental_quiet: bool,
+    allow_carry: bool,
     active: bool,
+    all_carried: bool,
+    all_daily_complete: bool,
     layout: u64,
     carried: (usize, usize),
     counts: Counts,
@@ -149,6 +155,18 @@ impl Default for UnitCarry {
     }
 }
 
+impl UnitCarry {
+    pub(super) fn carried_experience(&self, pointer: usize) -> Option<(u32, i64)> {
+        let entry = self.carried_entry(pointer)?;
+        let row = self.rows.get(entry.rows.start)?;
+        Some((entry.leader, row.native.experience))
+    }
+
+    pub(super) fn carried_leader_id(&self, pointer: usize) -> Option<u32> {
+        Some(self.carried_entry(pointer)?.leader)
+    }
+}
+
 impl Default for TraitCarry {
     fn default() -> Self {
         Self::with(
@@ -172,7 +190,12 @@ impl<R: Held> LeaderCarry<R> {
             added_text: Vec::new(),
             token: None,
             pending: None,
+            last_quiet: None,
+            incremental_quiet: false,
+            allow_carry: false,
             active: false,
+            all_carried: false,
+            all_daily_complete: false,
             layout: fresh_layout(),
             carried: (0, 0),
             counts: Counts::default(),
@@ -197,8 +220,101 @@ impl<R: Held> LeaderCarry<R> {
 
     pub(super) fn begin_hour(&mut self) {
         self.active = false;
+        self.all_carried = false;
+        self.incremental_quiet = false;
+        self.allow_carry = false;
         self.carried = (0, 0);
         self.counts = Counts::default();
+    }
+
+    pub(super) fn begin_incremental(&mut self, active: bool, allow_carry: bool) {
+        self.begin_hour();
+        if !active {
+            return;
+        }
+        self.visits.clear();
+        for entry in &mut self.entries {
+            entry.carried = false;
+        }
+        let quiet = self.changes.quiet();
+        self.incremental_quiet = allow_carry && quiet.is_some() && quiet == self.last_quiet;
+        self.allow_carry = allow_carry;
+        self.pending = quiet.map(|q| (q, 0));
+        self.active = true;
+    }
+
+    pub(super) fn visit_one(
+        &mut self,
+        index: usize,
+        pointer: usize,
+        character: u32,
+        character_pointer: usize,
+        require_daily: bool,
+    ) -> Result<bool, ()> {
+        if !self.active {
+            return Ok(false);
+        }
+        let entry = self.position(pointer);
+        let (certificate, carryable) = if self.incremental_quiet
+            && let Some(at) = entry
+        {
+            let held = &self.entries[at];
+            if held.character == character && (!require_daily || held.daily_complete) {
+                (Some(held.certificate), true)
+            } else {
+                (self.changes.sequence(pointer), false)
+            }
+        } else {
+            let certificate = self.changes.sequence(pointer);
+            let carryable = self.allow_carry
+                && entry.is_some_and(|at| {
+                    let held = &self.entries[at];
+                    held.character == character
+                        && Some(held.certificate) == certificate
+                        && (!require_daily || held.daily_complete)
+                });
+            (certificate, carryable)
+        };
+        engine_allocation::advisory(|| engine_allocation::reserve(&mut self.visits, 1))
+            .map_err(|_| ())?;
+        let carried = if let Some(at) = entry {
+            let held = &mut self.entries[at];
+            if held.carried {
+                held.character == character && carryable
+            } else if carryable {
+                held.carried = true;
+                self.carried.0 += held.rows.len();
+                self.carried.1 += held.text.len();
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        self.visits.push(Visit {
+            index,
+            pointer,
+            character,
+            character_pointer,
+            certificate,
+            entry,
+            carryable: carried,
+        });
+        Ok(carried)
+    }
+
+    pub(super) fn finish_incremental(&mut self) -> bool {
+        if !self.active {
+            return true;
+        }
+        if self.incremental_quiet {
+            let expected = self.pending.map(|(q, _)| q);
+            if expected.is_none() || self.changes.quiet() != expected {
+                return false;
+            }
+        }
+        true
     }
 
     pub(super) fn certify<I: Iterator<Item = (usize, usize, u32, usize)>>(
@@ -207,8 +323,21 @@ impl<R: Held> LeaderCarry<R> {
         bound: usize,
         occurrences: impl FnOnce() -> I,
     ) -> bool {
+        self.certify_with(generation, bound, false, occurrences)
+    }
+
+    pub(super) fn certify_with<I: Iterator<Item = (usize, usize, u32, usize)>>(
+        &mut self,
+        generation: u64,
+        bound: usize,
+        require_daily: bool,
+        occurrences: impl FnOnce() -> I,
+    ) -> bool {
         let token = self.changes.quiet().map(|quiet| (quiet, generation));
-        let unchanged = generation != 0 && token.is_some() && token == self.token;
+        let unchanged = generation != 0
+            && token.is_some()
+            && token == self.token
+            && (!require_daily || self.all_daily_complete);
         self.token = None;
         self.pending = token;
         if !unchanged {
@@ -223,7 +352,9 @@ impl<R: Held> LeaderCarry<R> {
                 let certificate = self.changes.sequence(pointer);
                 let carryable = entry.is_some_and(|at| {
                     let entry = &self.entries[at];
-                    entry.character == character && Some(entry.certificate) == certificate
+                    entry.character == character
+                        && Some(entry.certificate) == certificate
+                        && (!require_daily || entry.daily_complete)
                 });
                 self.visits.push(Visit {
                     index,
@@ -237,20 +368,37 @@ impl<R: Held> LeaderCarry<R> {
             }
         }
         let mut carrying = false;
+        let mut all = true;
         for visit in &self.visits {
             let Some(at) = visit.entry else {
+                all = false;
                 continue;
             };
             let entry = &mut self.entries[at];
-            entry.carried = visit.carryable;
+            entry.carried = visit.carryable && (!require_daily || entry.daily_complete);
             if entry.carried {
                 carrying = true;
                 self.carried.0 += entry.rows.len();
                 self.carried.1 += entry.text.len();
+            } else {
+                all = false;
             }
         }
         self.active = true;
+        self.all_carried = all;
         carrying
+    }
+
+    pub(super) fn all_daily_complete(&self) -> bool {
+        self.all_daily_complete
+    }
+
+    pub(super) fn all_carried(&self) -> bool {
+        self.active && self.all_carried
+    }
+
+    pub(super) fn visit_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.visits.iter().map(|visit| visit.index)
     }
 
     pub(super) fn certified(&self) -> bool {
@@ -332,6 +480,8 @@ impl<R: Held> LeaderCarry<R> {
         self.rows.clear();
         self.text.clear();
         self.token = None;
+        self.last_quiet = None;
+        self.all_daily_complete = false;
     }
 
     pub(super) fn rebuild(
@@ -341,6 +491,17 @@ impl<R: Held> LeaderCarry<R> {
         bytes: &[u8],
         fresh: impl FnMut(&[R]) -> Option<(usize, u32)>,
     ) {
+        self.rebuild_with(outcome, rows, bytes, false, fresh);
+    }
+
+    pub(super) fn rebuild_with(
+        &mut self,
+        outcome: Outcome,
+        rows: &[R],
+        bytes: &[u8],
+        daily: bool,
+        fresh: impl FnMut(&[R]) -> Option<(usize, u32)>,
+    ) {
         if !std::mem::take(&mut self.active) {
             return;
         }
@@ -348,11 +509,17 @@ impl<R: Held> LeaderCarry<R> {
             Outcome::Rows { len } => rows.get(..len),
             _ => None,
         };
-        if rows.is_none_or(|rows| self.hold(rows, bytes, fresh).is_err()) {
+        if rows.is_none_or(|rows| self.hold(rows, bytes, daily, fresh).is_err()) {
             self.forget();
             return;
         }
+        self.all_daily_complete = self.visits.iter().all(|visit| {
+            visit
+                .entry
+                .is_some_and(|at| self.entries[at].daily_complete)
+        });
         self.token = self.pending.take();
+        self.last_quiet = self.token.map(|(q, _)| q);
         (self.family.record)(&self.counts, self.visits.len());
     }
 
@@ -360,6 +527,7 @@ impl<R: Held> LeaderCarry<R> {
         &mut self,
         rows: &[R],
         bytes: &[u8],
+        daily: bool,
         mut fresh: impl FnMut(&[R]) -> Option<(usize, u32)>,
     ) -> Result<(), ()> {
         for entry in &mut self.entries {
@@ -417,10 +585,12 @@ impl<R: Held> LeaderCarry<R> {
             };
             if same {
                 let entry = &mut self.entries[visit.entry.unwrap()];
+                let same_certificate = entry.certificate == certificate;
                 visit.carryable = true;
                 entry.certificate = certificate;
                 entry.character = visit.character;
                 entry.seen = true;
+                entry.daily_complete = daily || (entry.daily_complete && same_certificate);
                 self.added_rows.truncate(rows_start);
                 self.added_text.truncate(text_start);
                 continue;
@@ -439,6 +609,7 @@ impl<R: Held> LeaderCarry<R> {
                 text: text_start..self.added_text.len(),
                 carried: false,
                 seen: true,
+                daily_complete: daily,
             });
         }
         if cursor != rows.len() {

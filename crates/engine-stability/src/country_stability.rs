@@ -231,6 +231,16 @@ impl Keys {
         Ok(Self { keys, table })
     }
 
+    fn bounds(&self) -> (u32, u32) {
+        let mut min = u32::MAX;
+        let mut max = 0;
+        for key in self.keys.iter().flatten().copied() {
+            min = min.min(key);
+            max = max.max(key);
+        }
+        (min, max)
+    }
+
     pub fn current(&self, memory: &impl Memory, base: usize) -> Result<bool, &'static str> {
         modifier_definition::table(memory, base).map(|table| table == self.table)
     }
@@ -362,11 +372,13 @@ struct Signature {
 }
 
 impl Signature {
+    #[inline]
     fn add(&mut self, key: u32, value: i64) {
         self.count += 1;
-        for byte in key.to_le_bytes().into_iter().chain(value.to_le_bytes()) {
-            self.digest = (self.digest ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-        }
+        let mut d = self.digest;
+        d = (d ^ u64::from(key)).wrapping_mul(0x0100_0000_01b3);
+        d = (d ^ (value as u64)).wrapping_mul(0x0100_0000_01b3);
+        self.digest = d;
     }
     fn new() -> Self {
         Self {
@@ -1132,6 +1144,7 @@ fn read_children(
             .map_err(|_| "stability pairing storage allocation failed")?;
     }
     let vtable = site(base, cmodifier::VTABLE_RVA)? as u64;
+    let (min_key, max_key) = context.keys.bounds();
     let mut index = 0;
     let mut heads = [0_u8; 64 * CHILD_HEAD_BYTES];
     pointer_pages_gathered(memory, children, &mut heads, vtable, |child, head| {
@@ -1149,19 +1162,22 @@ fn read_children(
             .ok_or("country modifier child entries invalid")?;
         let mut tracked = [0; TRACKED];
         let signature = signature(memory, entries, |key, value| {
-            for (slot, tracked_key) in tracked.iter_mut().zip(context.keys.keys) {
-                if tracked_key == Some(key) {
-                    *slot = value;
+            if key >= min_key && key <= max_key {
+                for (slot, tracked_key) in tracked.iter_mut().zip(context.keys.keys) {
+                    if tracked_key == Some(key) {
+                        *slot = value;
+                    }
                 }
             }
         })?;
+        let lines = tracked.iter().filter(|value| **value != 0).count() as u32;
         let display = display_digest(memory, address, display)?;
         scratch.children[index] = Child {
             pointer: child,
             entries,
             signature,
             display: (address, display.1),
-            lines: tracked.iter().filter(|value| **value != 0).count() as u32,
+            lines,
             tracked,
         };
         index += 1;
@@ -1256,18 +1272,17 @@ fn display_digest(
 ) -> Result<(usize, u64), &'static str> {
     let descriptor = Descriptor::from_header(memory, address, header)?;
     let mut bytes = [0_u8; 1024];
-    let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+    let mut digest = 0xcbf2_9ce4_8422_2325_u64 ^ (descriptor.len as u64);
     for start in (0..descriptor.len).step_by(bytes.len()) {
         let count = (descriptor.len - start).min(bytes.len());
         descriptor.copy_chunk(memory, start, &mut bytes[..count])?;
-        for value in &bytes[..count] {
-            for byte in u32::from(*value)
-                .to_le_bytes()
-                .into_iter()
-                .chain(0_i64.to_le_bytes())
-            {
-                digest = (digest ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-            }
+        let mut chunks = bytes[..count].chunks_exact(8);
+        for chunk in &mut chunks {
+            let word = u64::from_le_bytes(chunk.try_into().unwrap());
+            digest = (digest ^ word).wrapping_mul(0x0100_0000_01b3);
+        }
+        for &byte in chunks.remainder() {
+            digest = (digest ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
         }
     }
     Ok((descriptor.len, digest))
@@ -1683,33 +1698,15 @@ impl Builder<'_> {
         kind: Kind,
         display: bool,
     ) -> Result<&mut Candidate, &'static str> {
-        let entries = Array::read(
-            memory,
-            at(modifier, cmodifier::ACCUMULATOR)?,
-            modifier_entry::STRIDE,
-        )
-        .ok_or("modifier source entries invalid")?;
-        let display = if display {
-            let address = at(modifier, cmodifier::DISPLAY_NAME)?;
-            let header = read::<[u8; 32]>(memory, address).ok_or("source display unreadable")?;
-            let (len, digest) = display_digest(memory, address, header)?;
-            Some((address, len, digest))
-        } else {
-            None
-        };
-        let keys = self.keys;
-        let mut tracked = false;
-        let signature = signature(memory, entries, |key, _| {
-            tracked |= keys.contains(&Some(key));
-        })?;
-        self.push(Candidate {
-            kind,
-            content: Content::Entries(entries),
-            signature,
-            display,
-            tracked,
-            ..Candidate::default()
-        })
+        let mut min_key = u32::MAX;
+        let mut max_key = 0;
+        for key in self.keys.iter().flatten().copied() {
+            min_key = min_key.min(key);
+            max_key = max_key.max(key);
+        }
+        let candidate =
+            read_source_candidate(memory, modifier, kind, display, self.keys, min_key, max_key)?;
+        self.push(candidate)
     }
 
     fn statics(
@@ -1817,6 +1814,45 @@ impl Builder<'_> {
             ..Candidate::default()
         })
     }
+}
+
+fn read_source_candidate(
+    memory: &impl Memory,
+    modifier: usize,
+    kind: Kind,
+    display: bool,
+    keys: [Option<u32>; TRACKED],
+    min_key: u32,
+    max_key: u32,
+) -> Result<Candidate, &'static str> {
+    let entries = Array::read(
+        memory,
+        at(modifier, cmodifier::ACCUMULATOR)?,
+        modifier_entry::STRIDE,
+    )
+    .ok_or("modifier source entries invalid")?;
+    let display = if display {
+        let address = at(modifier, cmodifier::DISPLAY_NAME)?;
+        let header = read::<[u8; 32]>(memory, address).ok_or("source display unreadable")?;
+        let (len, digest) = display_digest(memory, address, header)?;
+        Some((address, len, digest))
+    } else {
+        None
+    };
+    let mut tracked = false;
+    let signature = signature(memory, entries, |key, _| {
+        if key >= min_key && key <= max_key {
+            tracked |= keys.contains(&Some(key));
+        }
+    })?;
+    Ok(Candidate {
+        kind,
+        content: Content::Entries(entries),
+        signature,
+        display,
+        tracked,
+        ..Candidate::default()
+    })
 }
 
 impl Candidate {
@@ -1961,7 +1997,10 @@ fn pair(
             continue;
         }
         for (source, candidate) in sources[..limit].iter().enumerate().rev() {
-            if takes_part(candidate) && matches(memory, values, &child_rows[index], candidate)? {
+            if takes_part(candidate)
+                && (forward[index] == source as u32
+                    || matches(memory, values, &child_rows[index], candidate)?)
+            {
                 backward[index] = source as u32;
                 limit = source;
                 break;
@@ -2149,7 +2188,7 @@ fn pointer_pages(
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(test, feature = "alloc-fault-injection"))]
+#[cfg(test)]
 #[global_allocator]
 static TEST_ALLOCATOR: crate::allocation::test_support::DeniedAllocator =
     crate::allocation::test_support::DeniedAllocator;

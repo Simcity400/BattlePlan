@@ -148,7 +148,7 @@ typed_codec!(NavalModifierTreeSampleRow, 120,
 });
 
 fn check_naval_trees(kind: u8, trees: &[NavalModifierKeyTree]) -> io::Result<()> {
-    if game_model::naval_modifier_trees::Kind::from_u8(kind).is_none() {
+    if game_base::naval_modifier_trees::Kind::from_u8(kind).is_none() {
         return Err(invalid("unknown naval modifier source kind"));
     }
     let mut previous = None;

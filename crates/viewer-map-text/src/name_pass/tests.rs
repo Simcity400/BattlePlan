@@ -1041,7 +1041,7 @@ fn authored_localized_name_color_runs_survive_glyph_emission() {
 
 #[test]
 fn stock_signature_mapname_shader_renders_authored_color_run_pixels() {
-    use eframe::wgpu::util::DeviceExt;
+    use wgpu::util::DeviceExt;
     use shader_pipeline::{Compiled, ScalarKind, Shader, VertexInput, gpu, library::Effect};
     use viewer_gpu::gpu_contract::{DEPTH_FORMAT, read_texture};
     content_reader_script::test_game::enter();
@@ -1106,7 +1106,7 @@ fn stock_signature_mapname_shader_renders_authored_color_run_pixels() {
         Vec::new(),
         vec![Ok(Arc::new(Compiled { vertex, pixel }))],
     );
-    let format = eframe::wgpu::TextureFormat::Rgba8Unorm;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
     let compiled = super::super::name_shader::Names::with_technique(
         &device,
         &effect,
@@ -1136,77 +1136,77 @@ fn stock_signature_mapname_shader_renders_authored_color_run_pixels() {
     vertices.extend(quad(-0.9, -0.4, [1.0, 1.0, 1.0, 1.0]));
     vertices.extend(quad(-0.25, 0.25, green));
     vertices.extend(quad(0.4, 0.9, [1.0, 1.0, 1.0, 1.0]));
-    let buffer = device.create_buffer_init(&eframe::wgpu::util::BufferInitDescriptor {
+    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("stock mapname tint test"),
         contents: bytemuck::cast_slice(&vertices),
-        usage: eframe::wgpu::BufferUsages::VERTEX,
+        usage: wgpu::BufferUsages::VERTEX,
     });
-    let page_tex = device.create_texture(&eframe::wgpu::TextureDescriptor {
+    let page_tex = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
-        size: eframe::wgpu::Extent3d {
+        size: wgpu::Extent3d {
             width: 1,
             height: 1,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: eframe::wgpu::TextureDimension::D2,
-        format: eframe::wgpu::TextureFormat::Rgba8Unorm,
-        usage: eframe::wgpu::TextureUsages::TEXTURE_BINDING,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let page = gpu::TextureBinding::from(page_tex.create_view(&Default::default()));
     let arena = gpu::Arena::new(&device);
     let binding = compiled.bindings(&arena, &[], [1.0, 0.0], &page).unwrap();
-    let target_size = eframe::wgpu::Extent3d {
+    let target_size = wgpu::Extent3d {
         width: 64,
         height: 16,
         depth_or_array_layers: 1,
     };
-    let color_tex = device.create_texture(&eframe::wgpu::TextureDescriptor {
+    let color_tex = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: target_size,
         mip_level_count: 1,
         sample_count: 1,
-        dimension: eframe::wgpu::TextureDimension::D2,
+        dimension: wgpu::TextureDimension::D2,
         format,
-        usage: eframe::wgpu::TextureUsages::RENDER_ATTACHMENT | eframe::wgpu::TextureUsages::COPY_SRC,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    let depth_tex = device.create_texture(&eframe::wgpu::TextureDescriptor {
+    let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: target_size,
         mip_level_count: 1,
         sample_count: 1,
-        dimension: eframe::wgpu::TextureDimension::D2,
+        dimension: wgpu::TextureDimension::D2,
         format: DEPTH_FORMAT,
-        usage: eframe::wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
     let color_view = color_tex.create_view(&Default::default());
     let depth_view = depth_tex.create_view(&Default::default());
     let mut encoder = device.create_command_encoder(&Default::default());
     {
-        let mut pass = encoder.begin_render_pass(&eframe::wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
-            color_attachments: &[Some(eframe::wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &color_view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: eframe::wgpu::Operations {
-                    load: eframe::wgpu::LoadOp::Clear(eframe::wgpu::Color::BLACK),
-                    store: eframe::wgpu::StoreOp::Store,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
                 },
             })],
-            depth_stencil_attachment: Some(eframe::wgpu::RenderPassDepthStencilAttachment {
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &depth_view,
-                depth_ops: Some(eframe::wgpu::Operations {
-                    load: eframe::wgpu::LoadOp::Clear(1.0),
-                    store: eframe::wgpu::StoreOp::Store,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
                 }),
-                stencil_ops: Some(eframe::wgpu::Operations {
-                    load: eframe::wgpu::LoadOp::Clear(0),
-                    store: eframe::wgpu::StoreOp::Store,
+                stencil_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0),
+                    store: wgpu::StoreOp::Store,
                 }),
             }),
             ..Default::default()

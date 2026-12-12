@@ -1,0 +1,509 @@
+"""Exact-layout and PE verification smoke for standalone Windows x64 packages (Python 3.11+).
+
+Extracts the compiled NSIS setup into a new scratch folder with 7-Zip (never
+running the installer on the host machine) or inspects a staged directory, and
+verifies EVERY path, file type, byte size and SHA-256 hash against the package
+manifest and packaging/windows/shipped.json.
+
+Separates the staged files, W8 (uninstall.exe), the W9-W10 Start Menu shortcut
+definitions and explicitly named NSIS internal archive members. Rejects any
+missing file, extra file, size/hash mismatch, case collision, unexpected symlink,
+unlisted NSIS internal, forbidden PE import or missing/mismatched W1 resource.
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent
+ROOT = TOOLS.parent
+sys.path.insert(0, str(TOOLS))
+
+import release_pack_windows as rpw
+
+SECRET_PREFIXES = (
+    "TAURI_SIGNING_",
+    "TAURI_PRIVATE_KEY",
+    "AZURE_",
+    "LEAK_GATE_TERMS",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+)
+
+
+class SmokeError(Exception):
+    """Named layout, PE or runtime smoke failure."""
+
+
+def extract_installer(installer: Path, destination: Path, seven_zip: Path | None = None) -> Path:
+    tool = rpw.find_seven_zip(seven_zip)
+    if tool is None:
+        raise SmokeError("7-Zip (7z.exe) was not found, so the installer could not be extracted.")
+    if not installer.is_file():
+        raise SmokeError(f"Installer not found: {installer}")
+    destination.mkdir(parents=True, exist_ok=True)
+    done = subprocess.run([str(tool), "x", "-y", f"-o{destination}", str(installer)], capture_output=True)
+    if done.returncode != 0:
+        raise SmokeError(f"7-Zip could not extract {installer.name} (exit {done.returncode}).")
+    return destination / "$INSTDIR" if (destination / "$INSTDIR").is_dir() else destination
+
+
+def validate_manifest_against_spec(manifest: dict, spec: dict) -> list[str]:
+    problems = []
+    if manifest.get("platform") != spec["platform"]:
+        problems.append(f"manifest platform is {manifest.get('platform')!r}, expected {spec['platform']!r}")
+    label = manifest.get("channel_label")
+    if label not in ("Alpha", "Nightly"):
+        problems.append(f"manifest channel_label is {label!r}, expected 'Alpha' or 'Nightly'")
+        label = "Alpha"
+    spec_by_id = {entry["id"]: entry for entry in spec["entries"]}
+    man_entries = manifest.get("entries", [])
+    man_ids = [entry.get("id") for entry in man_entries]
+    expected_ids = [entry["id"] for entry in spec["entries"]]
+    if man_ids != expected_ids:
+        problems.append(f"manifest entry IDs are {man_ids}, expected exactly {expected_ids}")
+        return problems
+    for entry in man_entries:
+        spec_entry = spec_by_id[entry["id"]]
+        expected_path = spec_entry["path"].replace("{label}", label)
+        if entry.get("path") != expected_path:
+            problems.append(f"{entry['id']} path is {entry.get('path')!r}, expected {expected_path!r}")
+        if entry.get("location") != spec_entry["location"]:
+            problems.append(f"{entry['id']} location is {entry.get('location')!r}, expected {spec_entry['location']!r}")
+        if entry.get("type") != spec_entry["type"]:
+            problems.append(f"{entry['id']} type is {entry.get('type')!r}, expected {spec_entry['type']!r}")
+        if entry.get("origin") != spec_entry["origin"]:
+            problems.append(f"{entry['id']} origin is {entry.get('origin')!r}, expected {spec_entry['origin']!r}")
+        if entry.get("startable") != spec_entry["startable"]:
+            problems.append(f"{entry['id']} startable is {entry.get('startable')!r}, expected {spec_entry['startable']!r}")
+        if spec_entry["type"] == "shortcut" and entry.get("target") != spec_entry.get("target"):
+            problems.append(f"{entry['id']} shortcut target is {entry.get('target')!r}, expected {spec_entry.get('target')!r}")
+    return problems
+
+
+def scan_tree(root: Path) -> tuple[dict[str, Path], list[str]]:
+    """Walk every entry under root, flagging unexpected symlinks and case collisions."""
+    found: dict[str, Path] = {}
+    folded: dict[str, str] = {}
+    problems = []
+    for current, dirnames, filenames in os.walk(root, followlinks=False):
+        current_path = Path(current)
+        for name in sorted(dirnames):
+            full = current_path / name
+            rel = full.relative_to(root).as_posix()
+            if full.is_symlink():
+                problems.append(f"unexpected symlink directory: {rel}")
+            key = rel.lower()
+            if key in folded and folded[key] != rel:
+                problems.append(f"case collision: {folded[key]} vs {rel}")
+            folded[key] = rel
+        for name in sorted(filenames):
+            full = current_path / name
+            rel = full.relative_to(root).as_posix()
+            if full.is_symlink():
+                problems.append(f"unexpected symlink file: {rel}")
+            key = rel.lower()
+            if key in folded and folded[key] != rel:
+                problems.append(f"case collision: {folded[key]} vs {rel}")
+            folded[key] = rel
+            found[rel] = full
+    return found, problems
+
+
+RESOURCED = ("W1", "W11")
+
+
+def resource_problems(label: str, file_name: str, rsrc: dict, manifest: dict) -> list[str]:
+    """How a program's embedded heap manifest, icon and version resource differ from the release's."""
+    problems = []
+    manifest_rsrc = rsrc.get("manifest")
+    if not manifest_rsrc:
+        problems.append(f"{label}: missing embedded RT_MANIFEST resource")
+    else:
+        if not manifest_rsrc.get("segment_heap"):
+            problems.append(f"{label}: RT_MANIFEST does not enable SegmentHeap")
+        if not manifest_rsrc.get("common_controls_v6"):
+            problems.append(f"{label}: RT_MANIFEST does not declare Common-Controls v6")
+    if not rsrc.get("group_icon_ids") or rsrc.get("icon_count", 0) < 1:
+        problems.append(f"{label}: missing embedded RT_GROUP_ICON / RT_ICON resources")
+    ver = rsrc.get("version")
+    if not ver:
+        problems.append(f"{label}: missing embedded RT_VERSION resource")
+        return problems
+    strings = ver.get("strings", {})
+    for key, expected in (
+        ("ProductName", f"BattlePlan ({manifest['channel_label']})"),
+        ("OriginalFilename", file_name),
+        ("FileVersion", manifest["version"]),
+        ("ProductVersion", manifest["version"]),
+    ):
+        if strings.get(key) != expected:
+            problems.append(f"{label}: RT_VERSION {key} is {strings.get(key)!r}, expected {expected!r}")
+    return problems
+
+
+def audit_pe_file(
+    path: Path,
+    entry_id: str,
+    spec_entry: dict,
+    spec: dict,
+    manifest: dict,
+    require_resources: bool,
+    require_gui_subsystem: bool,
+) -> tuple[dict | None, list[str]]:
+    problems = []
+    try:
+        pe_info = rpw.inspect_pe(path)
+    except rpw.PackError as error:
+        return None, [f"{entry_id} ({path.name}): {error}"]
+
+    expected_machine = spec_entry.get("expected_machine")
+    if expected_machine and pe_info["machine"] != expected_machine:
+        problems.append(f"{entry_id} ({path.name}): machine is {pe_info['machine']}, expected {expected_machine}")
+
+    forbidden = {name.lower() for name in spec.get("forbidden_imports", [])}
+    for dll in (*pe_info["direct_imports"], *pe_info["delay_imports"]):
+        if dll.lower() in forbidden:
+            problems.append(f"{entry_id} ({path.name}): imports forbidden library {dll}")
+
+    wanted = spec_entry.get("subsystem")
+    if wanted and pe_info["subsystem"] != wanted:
+        problems.append(f"{entry_id} ({path.name}): PE subsystem is {pe_info['subsystem']}, expected {wanted}")
+
+    if entry_id == "W1" and require_gui_subsystem and pe_info["subsystem"] != "gui":
+        problems.append(f"W1 ({path.name}): PE subsystem is {pe_info['subsystem']}, expected gui")
+    if entry_id in RESOURCED and require_resources:
+        problems.extend(resource_problems(f"{entry_id} ({path.name})", path.name, pe_info.get("resources", {}), manifest))
+    return pe_info, problems
+
+
+def verify_directory_layout(
+    tree_root: Path,
+    manifest: dict,
+    spec: dict,
+    *,
+    is_extracted_installer: bool,
+    require_resources: bool = False,
+    require_gui_subsystem: bool = False,
+) -> tuple[dict, list[str]]:
+    """Compare every file under tree_root against manifest + shipped.json."""
+    problems = validate_manifest_against_spec(manifest, spec)
+    found, walk_problems = scan_tree(tree_root)
+    problems.extend(walk_problems)
+
+    spec_by_id = {entry["id"]: entry for entry in spec["entries"]}
+    allowed_internals = set(spec.get("nsis_internals", {}).get("allowed_paths", []))
+    manifest_internals = {item["path"]: item for item in manifest.get("nsis_internals", [])}
+
+    expected_payload: dict[str, dict] = {}
+    w8_entry = None
+    for entry in manifest.get("entries", []):
+        if entry["location"] != "install_dir":
+            continue
+        if entry["origin"] == "nsis_generated":
+            w8_entry = entry
+        else:
+            expected_payload[entry["path"]] = entry
+
+    pe_audit: dict[str, dict] = {}
+    consumed = set()
+
+    for rel, expected in sorted(expected_payload.items()):
+        if rel not in found:
+            problems.append(f"missing {expected['id']} ({rel})")
+            continue
+        consumed.add(rel)
+        actual_path = found[rel]
+        if actual_path.is_symlink() or not actual_path.is_file():
+            problems.append(f"{expected['id']} ({rel}): expected regular file")
+            continue
+        actual_size = actual_path.stat().st_size
+        if actual_size != expected.get("size"):
+            problems.append(f"{expected['id']} ({rel}): size {actual_size} != manifest {expected.get('size')}")
+        actual_sha = rpw.sha256_file(actual_path)
+        if actual_sha != expected.get("sha256"):
+            problems.append(f"{expected['id']} ({rel}): sha256 {actual_sha} != manifest {expected.get('sha256')}")
+        spec_entry = spec_by_id[expected["id"]]
+        if spec_entry.get("pe"):
+            pe_info, pe_problems = audit_pe_file(
+                actual_path,
+                expected["id"],
+                spec_entry,
+                spec,
+                manifest,
+                require_resources=require_resources,
+                require_gui_subsystem=require_gui_subsystem,
+            )
+            problems.extend(pe_problems)
+            if pe_info is not None:
+                pe_audit[expected["id"]] = pe_info
+
+    w8_extracted = False
+    if is_extracted_installer:
+        if w8_entry is None:
+            problems.append("manifest is missing W8 (uninstall.exe)")
+        else:
+            w8_rel = w8_entry["path"]
+            if w8_rel in found:
+                w8_extracted = True
+                consumed.add(w8_rel)
+                w8_path = found[w8_rel]
+                if "size" in w8_entry and w8_path.stat().st_size != w8_entry["size"]:
+                    problems.append(f"W8 ({w8_rel}): size {w8_path.stat().st_size} != manifest {w8_entry['size']}")
+                if "sha256" in w8_entry and rpw.sha256_file(w8_path) != w8_entry["sha256"]:
+                    problems.append(f"W8 ({w8_rel}): sha256 mismatch against manifest")
+                pe_info, pe_problems = audit_pe_file(
+                    w8_path,
+                    "W8",
+                    spec_by_id["W8"],
+                    spec,
+                    manifest,
+                    require_resources=False,
+                    require_gui_subsystem=False,
+                )
+                problems.extend(pe_problems)
+                if pe_info is not None:
+                    pe_audit["W8"] = pe_info
+            elif w8_entry.get("generated_at_install") is False:
+                problems.append(f"missing W8 ({w8_rel}) in extracted installer")
+
+    verified_internals = []
+    for rel in sorted(found):
+        if rel in consumed:
+            continue
+        if is_extracted_installer and rel in allowed_internals:
+            actual_path = found[rel]
+            actual_size = actual_path.stat().st_size
+            actual_sha = rpw.sha256_file(actual_path)
+            if rel in manifest_internals:
+                m_item = manifest_internals[rel]
+                if actual_size != m_item.get("size"):
+                    problems.append(f"NSIS internal {rel}: size {actual_size} != manifest {m_item.get('size')}")
+                if actual_sha != m_item.get("sha256"):
+                    problems.append(f"NSIS internal {rel}: sha256 {actual_sha} != manifest {m_item.get('sha256')}")
+            verified_internals.append({"path": rel, "size": actual_size, "sha256": actual_sha})
+            continue
+        problems.append(f"unexpected extra file: {rel}")
+
+    if is_extracted_installer:
+        for rel in sorted(manifest_internals):
+            if rel not in found:
+                problems.append(f"manifest NSIS internal missing from archive: {rel}")
+
+    if (tree_root / "LICENSES").exists():
+        problems.append("legacy LICENSES folder is present")
+
+    report = {
+        "verified_payload_count": len(consumed) - (1 if w8_extracted else 0),
+        "verified_uninstaller": w8_extracted,
+        "w8_synthesized_at_install": bool(is_extracted_installer and w8_entry is not None and not w8_extracted),
+        "verified_nsis_internals": verified_internals,
+        "pe_audit": pe_audit,
+        "shortcut_entries": [
+            {"id": entry["id"], "path": entry["path"], "target": entry.get("target")}
+            for entry in manifest.get("entries", [])
+            if entry.get("type") == "shortcut"
+        ],
+    }
+    return report, problems
+
+
+def run_headless_smoke(extracted_root: Path, recording: Path, script: Path, out_dir: Path) -> dict:
+    """Run extracted battleplan.exe --headless against isolated scratch data (never touches real user data)."""
+    app = extracted_root / "battleplan.exe"
+    if not app.is_file():
+        raise SmokeError(f"battleplan.exe not found in {extracted_root}")
+    rpw.ensure_not_user_appdata(out_dir)
+    data_dir = out_dir / "isolated-data"
+    elsewhere = out_dir / "isolated-env"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    elsewhere.mkdir(parents=True, exist_ok=True)
+    shot = out_dir / "shot.png"
+    snapshot = out_dir / "snapshot.json"
+
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(SECRET_PREFIXES)}
+    env["LOCALAPPDATA"] = str(elsewhere)
+    env["APPDATA"] = str(elsewhere)
+
+    cmd = [
+        str(app),
+        "--headless",
+        "--data",
+        str(data_dir),
+        "--recording",
+        str(recording),
+        "--script",
+        str(script),
+        "--snapshot",
+        str(snapshot),
+        "--shot",
+        str(shot),
+        "--size",
+        "1280x720",
+    ]
+    done = subprocess.run(cmd, cwd=out_dir, env=env, capture_output=True, timeout=300)
+    (out_dir / "headless.log").write_bytes(done.stdout + done.stderr)
+    if done.returncode != 0:
+        raise SmokeError(
+            f"Headless battleplan.exe failed (exit {done.returncode}): "
+            f"{done.stderr.decode('utf-8', 'replace').strip()[-2000:]}"
+        )
+    if not snapshot.is_file():
+        raise SmokeError("Headless battleplan.exe exited 0 without writing snapshot.json.")
+    if not shot.is_file() or shot.stat().st_size < 64:
+        raise SmokeError("Headless battleplan.exe exited 0 without writing a non-empty shot.png.")
+    return {
+        "snapshot": snapshot.name,
+        "shot": shot.name,
+        "shot_bytes": shot.stat().st_size,
+    }
+
+
+def smoke_windows(
+    *,
+    manifest_path: Path,
+    out_dir: Path,
+    installer: Path | None = None,
+    staged_dir: Path | None = None,
+    spec_path: Path = rpw.DEFAULT_MANIFEST,
+    seven_zip: Path | None = None,
+    require_resources: bool = False,
+    require_gui_subsystem: bool = False,
+    recording: Path | None = None,
+    script: Path | None = None,
+) -> dict:
+    if bool(installer) == bool(staged_dir):
+        raise SmokeError("Pass exactly one of --installer or --staged.")
+    rpw.ensure_not_user_appdata(out_dir)
+    if out_dir.exists() and any(out_dir.iterdir()):
+        raise SmokeError(f"Output directory {out_dir} is not empty; pass a new scratch folder.")
+
+    spec = rpw.load_shipped_spec(spec_path)
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SmokeError(f"Could not read package manifest {manifest_path}: {error}") from error
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    problems = []
+
+    if installer is not None:
+        inst_meta = manifest.get("installer")
+        if not inst_meta:
+            problems.append("manifest has no installer metadata")
+        else:
+            actual_size = installer.stat().st_size
+            actual_sha = rpw.sha256_file(installer)
+            if actual_size != inst_meta.get("size"):
+                problems.append(f"installer size {actual_size} != manifest {inst_meta.get('size')}")
+            if actual_sha != inst_meta.get("sha256"):
+                problems.append(f"installer sha256 {actual_sha} != manifest {inst_meta.get('sha256')}")
+        try:
+            setup_pe = rpw.inspect_pe(installer)
+        except rpw.PackError as error:
+            problems.append(f"installer PE invalid: {error}")
+            setup_pe = None
+        if setup_pe is not None:
+            setup_ver = setup_pe.get("resources", {}).get("version", {}).get("strings", {})
+            expected_name = f"BattlePlan ({manifest['channel_label']})"
+            if setup_ver.get("ProductName") != expected_name:
+                problems.append(
+                    f"installer RT_VERSION ProductName is {setup_ver.get('ProductName')!r}, expected {expected_name!r}"
+                )
+            if setup_ver.get("ProductVersion") != manifest["version"]:
+                problems.append(
+                    f"installer RT_VERSION ProductVersion is {setup_ver.get('ProductVersion')!r}, expected {manifest['version']!r}"
+                )
+            if not setup_pe.get("resources", {}).get("group_icon_ids"):
+                problems.append("installer is missing embedded RT_GROUP_ICON")
+        extracted = extract_installer(installer, out_dir / "extracted", seven_zip)
+        report, tree_problems = verify_directory_layout(
+            extracted,
+            manifest,
+            spec,
+            is_extracted_installer=True,
+            require_resources=require_resources,
+            require_gui_subsystem=require_gui_subsystem,
+        )
+        if setup_pe is not None:
+            report["installer_pe"] = setup_pe
+        problems.extend(tree_problems)
+        target_root = extracted
+    else:
+        report, tree_problems = verify_directory_layout(
+            staged_dir,
+            manifest,
+            spec,
+            is_extracted_installer=False,
+            require_resources=require_resources,
+            require_gui_subsystem=require_gui_subsystem,
+        )
+        problems.extend(tree_problems)
+        target_root = staged_dir
+
+    if problems:
+        raise SmokeError("Windows layout check failed:\n" + "\n".join(f"  - {line}" for line in problems))
+
+    if recording is not None and script is not None:
+        report["headless"] = run_headless_smoke(target_root, recording, script, out_dir / "headless")
+
+    report["version"] = manifest["version"]
+    report["channel_label"] = manifest["channel_label"]
+    report["fixture_mode"] = manifest.get("fixture_mode", False)
+    (out_dir / "smoke-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--manifest", required=True, type=Path, help="windows-package-manifest.json produced by release_pack_windows.py")
+    parser.add_argument("--out", required=True, type=Path, help="New scratch directory for extraction and report")
+    parser.add_argument("--installer", type=Path, help="Compiled battleplan-<version>-x64-setup.exe to extract and verify")
+    parser.add_argument("--staged", type=Path, help="Staged directory (W1-W7) to verify without NSIS extraction")
+    parser.add_argument("--shipped-spec", type=Path, default=rpw.DEFAULT_MANIFEST)
+    parser.add_argument("--seven-zip", type=Path, help="Path to 7z.exe")
+    parser.add_argument("--require-resources", action="store_true", help="Require W1 and W11 RT_MANIFEST, RT_GROUP_ICON and RT_VERSION resources")
+    parser.add_argument("--require-gui-subsystem", action="store_true", help="Require W1 PE subsystem to be Windows GUI (after P2)")
+    parser.add_argument("--recording", type=Path, help="Optional synthetic recording for headless smoke")
+    parser.add_argument("--script", type=Path, help="Optional headless script JSON for headless smoke")
+    args = parser.parse_args(argv)
+    for name in ("manifest", "out", "installer", "staged", "shipped_spec", "seven_zip", "recording", "script"):
+        value = getattr(args, name)
+        if value is not None:
+            setattr(args, name, Path(os.path.abspath(value)))
+    return args
+
+
+def main(argv=None) -> int:
+    try:
+        args = parse_args(argv)
+        report = smoke_windows(
+            manifest_path=args.manifest,
+            out_dir=args.out,
+            installer=args.installer,
+            staged_dir=args.staged,
+            spec_path=args.shipped_spec,
+            seven_zip=args.seven_zip,
+            require_resources=args.require_resources,
+            require_gui_subsystem=args.require_gui_subsystem,
+            recording=args.recording,
+            script=args.script,
+        )
+        print(
+            f"Windows layout verified: {report['verified_payload_count']} staged payload files"
+            + (", W8 uninstall.exe" if report["verified_uninstaller"] else "")
+            + f", {len(report['verified_nsis_internals'])} named NSIS internals, "
+            + f"{len(report['shortcut_entries'])} Start Menu shortcuts defined "
+            + f"({report['version']} / {report['channel_label']})."
+        )
+        return 0
+    except (SmokeError, rpw.PackError) as error:
+        print(error, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

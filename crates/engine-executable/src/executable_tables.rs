@@ -20,7 +20,7 @@ pub use pe::PeImage;
 pub use registries::TriggerReader;
 
 use crate::availability::{Verified, Withheld};
-use crate::build::{self, BUILD_1_20_1 as TABLES_BUILD_1_20_1, ExecutableIdentity};
+use crate::build::{self, ExecutableIdentity};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs;
@@ -29,6 +29,10 @@ use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 pub type Tables = &'static ExecutableTables;
+
+fn verified_1_20(identity: &ExecutableIdentity) -> bool {
+    build::BUILD_1_20_1.matches(identity) || build::BUILD_1_20_2.matches(identity)
+}
 
 static REGISTRY: Mutex<Vec<Tables>> = Mutex::new(Vec::new());
 static PROCESS: OnceLock<Tables> = OnceLock::new();
@@ -279,7 +283,7 @@ pub fn decode(identity: ExecutableIdentity, bytes: Vec<u8>, game_dir: &Path) -> 
             Ok(keywords) => std::thread::scope(|inner| {
                 let auxiliary = inner.spawn(|| {
                     table(AUXILIARY, || {
-                        auxiliary::AuxiliaryTables::decode(image, keywords)
+                        auxiliary::AuxiliaryTables::decode(image, keywords, &table_identity)
                     })
                 });
                 let registries = table(REGISTRIES, || {
@@ -289,7 +293,7 @@ pub fn decode(identity: ExecutableIdentity, bytes: Vec<u8>, game_dir: &Path) -> 
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             format!(
-                                "{} readers or classes have no counterpart in the recognised build",
+                                "{} readers or classes have no counterpart in the reference build",
                                 registries.unmatched_identities()
                             ),
                         ));

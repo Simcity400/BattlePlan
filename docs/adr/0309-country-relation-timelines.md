@@ -10,4 +10,4 @@ Build a viewpoint's war timeline from native groups of recorded relations at the
 
 Naval region views use the recorded map's sea provinces, naval terrain and controlled-ratio setting to establish coverage and minimum supremacy, cached per resolved content. Technology artwork requests are independent of research history and labels, and reject the reserved null template index. Country flag lookup also checks whether the recording identifies a usable country object for the atlas.
 
-[Country looks](../../crates/dashboard-world/src/products/styles.rs) · [Threat events](../../crates/dashboard-world/src/products/scalars/threat_events.rs) · [Subject relations](../../crates/dashboard-world/src/products/subjects.rs) · [Trade](../../crates/dashboard-economy/src/products/trade_flows.rs) · [War groups](../../crates/dashboard-wars/src/products/wars.rs)
+[Threat events](../../crates/native-world/src/threat_events.rs) · [Subjects](../../crates/native-diplomacy/src/subjects.rs) · [War histories](../../crates/native-wars/src/war_histories.rs)

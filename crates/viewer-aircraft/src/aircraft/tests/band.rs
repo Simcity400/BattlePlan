@@ -168,7 +168,7 @@ fn landing_scenarios_keep_their_draws_and_presentation() {
         let flight = &plan.flights[0];
         assert!(flight.lands && flight.terrain.is_none(), "{key}");
         assert!(flight_requests(flight, &rig, &paired::actor_rig(), 2.0).is_empty());
-        let rigs = BTreeMap::from([(key.clone(), diving_rig(kind, outcome))]);
+        let rigs = BTreeMap::from([(key, diving_rig(kind, outcome))]);
         assert!((shown(&plan, &rigs, 2.5).unwrap().position[1] - 9.75).abs() < 1e-3);
         assert!(shown(&plan, &rigs, 3.0 + flight.travel * 0.5).is_some());
     }

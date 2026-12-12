@@ -291,7 +291,7 @@ fn row(id: u32, text: &[u8]) -> ShipRow {
         ..Default::default()
     }
 }
-fn recording(rows: Vec<ShipRow>, fresh: bool) -> Replay {
+fn recording(rows: Vec<ShipRow>, fresh: bool) -> replay::campaign::fixtures::Written {
     let mut records = crate::test_support::allocation_records();
     for record in &mut records {
         match record {
@@ -310,14 +310,14 @@ fn recording(rows: Vec<ShipRow>, fresh: bool) -> Replay {
             _ => {}
         }
     }
-    Replay::from_records(
+    replay::campaign::fixtures::written(
         recorder_derive::writers(),
         crate::test_support::ALLOCATION_CAMPAIGN.to_vec(),
         &[records],
     )
     .unwrap()
 }
-fn report(rows: &[ShipRow], replay: &Replay) -> Report {
+fn report(rows: &[ShipRow], replay: &Recording) -> Report {
     let identity = ContentIdentity::from(&replay.identity);
     let clock = Clock {
         game_state: 8,
@@ -337,7 +337,7 @@ fn report(rows: &[ShipRow], replay: &Replay) -> Report {
         executable: PathBuf::from("synthetic/hoi4.exe"),
         identity,
         recorder_version: "synthetic".into(),
-        recorder_executable: PathBuf::from("synthetic/recorder.exe"),
+        recorder_executable: PathBuf::from("synthetic/battleplan-cli.exe"),
         recorder_hash: [3; 32],
         recorder_size: 1,
         expected_mounts: vec!["C:/synthetic/game".into()],
@@ -625,7 +625,7 @@ fn ship_name_witness_refuses_unavailable_replay_census_and_unverified_content() 
                 _ => {}
             }
         }
-        let replay = Replay::from_records(
+        let replay = Recording::from_records(
             recorder_derive::writers(),
             crate::test_support::ALLOCATION_CAMPAIGN.to_vec(),
             &[records],

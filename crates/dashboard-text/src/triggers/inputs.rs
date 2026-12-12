@@ -6,7 +6,6 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use replay::{campaign::QuietHours, campaign::TableFields};
 use replay_data::{
     BranchId, Hour, rows::DeltaRow, rows::TableId, rows::full_mask, rows::tables,
 };
@@ -22,7 +21,7 @@ pub fn check_reuse() -> bool {
     #[cfg(not(any(test, feature = "test-support")))]
     {
         static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *CHECK.get_or_init(|| std::env::var_os("BATTLEPLAN_REUSE_CHECK").or_else(|| std::env::var_os("HOI4_REUSE_CHECK")).is_some())
+        *CHECK.get_or_init(|| std::env::var_os("BATTLEPLAN_REUSE_CHECK").is_some())
     }
 }
 
@@ -49,6 +48,7 @@ pub fn reusing<T>(f: impl FnOnce() -> T) -> T {
 pub enum Key {
     Table(TableId),
     Fields(TableId, u64),
+    Rows(TableRead),
     World(super::world::Query),
     Scopes(crate::scope::Query),
     Names(crate::scripted_text::recorded_names::Query),
@@ -65,6 +65,7 @@ impl Key {
                 fields,
                 ..TableRead::keys(table)
             }]),
+            Key::Rows(read) => Some(vec![*read]),
             Key::World(query) => query.dependence().map(in_world),
             Key::Scopes(query) => query.dependence().map(in_world),
             Key::Names(query) => Some(query.dependence()),
@@ -80,6 +81,7 @@ impl Key {
     fn table(&self) -> Option<TableId> {
         match self {
             Key::Table(table) | Key::Fields(table, _) => Some(*table),
+            Key::Rows(read) => Some(read.table),
             _ => None,
         }
     }
@@ -106,6 +108,7 @@ pub struct TableRead {
     pub rows: Option<(u128, u128)>,
     pub ends: bool,
     pub owner: Option<Owner>,
+    pub named: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -189,7 +192,29 @@ impl TableRead {
             rows: None,
             ends: false,
             owner: None,
+            named: None,
         }
+    }
+
+    pub fn named(table: TableId, field: &str, name: &[u8]) -> Self {
+        Self {
+            named: Some(name_hash(name)),
+            ..Self::fields(table, &[field])
+        }
+    }
+
+    fn covers(&self, read: &TableRead) -> bool {
+        self.table == read.table
+            && self.rows.is_none()
+            && self.named.is_none()
+            && self.owner.is_none()
+            && read.owner.is_none()
+            && (self.ends || !read.ends)
+            && self.fields & read.fields == read.fields
+    }
+
+    pub fn names(&self, text: &[u8]) -> bool {
+        self.named.is_none_or(|hash| name_hash(text) == hash)
     }
 
     pub fn fields(table: TableId, names: &[&str]) -> Self {
@@ -252,6 +277,10 @@ impl TableRead {
         }
     }
 
+    pub fn owner_read(&self) -> Option<TableRead> {
+        self.owner.map(|owner| owner.by.read())
+    }
+
     #[cfg(test)]
     pub(crate) fn reads_row(&self, key: u128, frame: &'_ DecodedFrame) -> bool {
         self.rows
@@ -264,6 +293,58 @@ impl TableRead {
                 })
             })
     }
+}
+
+fn name_hash(name: &[u8]) -> u64 {
+    name.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte.to_ascii_lowercase())).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+impl From<view_reads::RowRead> for TableRead {
+    fn from(read: view_reads::RowRead) -> Self {
+        Self {
+            fields: read.fields,
+            rows: read.rows,
+            named: read.named,
+            ..Self::keys(read.table)
+        }
+    }
+}
+
+fn coalesced(mut reads: Vec<TableRead>) -> Vec<TableRead> {
+    reads.sort_unstable_by_key(|read| (read.table, read.fields, read.named, read.rows));
+    let mut merged: Vec<TableRead> = Vec::with_capacity(reads.len());
+    for read in reads {
+        if let Some(last) = merged.last_mut()
+            && (last.table, last.fields, last.named) == (read.table, read.fields, read.named)
+        {
+            match (last.rows, read.rows) {
+                (None, _) => continue,
+                (Some((low, high)), Some((first, end)))
+                    if low <= high && first <= end && first <= high.saturating_add(1) =>
+                {
+                    last.rows = Some((low, high.max(end)));
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        merged.push(read);
+    }
+    let mut kept: Vec<TableRead> = merged
+        .iter()
+        .filter(|read| !merged.iter().any(|wide| wide != *read && wide.covers(read)))
+        .copied()
+        .collect();
+    let status = Some(view_reads::RowRead::NO_ROWS);
+    kept.retain(|read| {
+        read.rows != status
+            || !merged
+                .iter()
+                .any(|other| other.table == read.table && other.rows != status)
+    });
+    kept
 }
 
 impl Owner {
@@ -282,70 +363,6 @@ pub enum TableChange<'a> {
 
 pub trait TableChanges {
     fn table(&self, table: TableId) -> TableChange<'_>;
-}
-
-fn watched(fields: &[TableFields], table: TableId) -> Option<u64> {
-    fields
-        .iter()
-        .filter(|watch| watch.table == table)
-        .map(|watch| watch.fields)
-        .reduce(|all, fields| all | fields)
-}
-
-pub struct BlockTables<'a> {
-    watched: &'a [TableFields],
-    changed: &'a [TableId],
-    rebuilt: &'a [TableId],
-}
-
-impl<'a> BlockTables<'a> {
-    pub fn new(watched: &'a [TableFields], changed: &'a [TableId], rebuilt: &'a [TableId]) -> Self {
-        Self {
-            watched,
-            changed,
-            rebuilt,
-        }
-    }
-}
-
-impl TableChanges for BlockTables<'_> {
-    fn table(&self, table: TableId) -> TableChange<'_> {
-        if self.changed.contains(&table) {
-            TableChange::Any
-        } else if !self.rebuilt.contains(&table) {
-            TableChange::Same
-        } else {
-            watched(self.watched, table)
-                .map_or(TableChange::Any, |fields| TableChange::Fields(!fields))
-        }
-    }
-}
-
-pub struct QuietTables<'a> {
-    watched: &'a [TableFields],
-    quiet: &'a QuietHours,
-    hours: usize,
-}
-
-impl<'a> QuietTables<'a> {
-    pub fn new(watched: &'a [TableFields], quiet: &'a QuietHours, hours: usize) -> Self {
-        Self {
-            watched,
-            quiet,
-            hours,
-        }
-    }
-}
-
-impl TableChanges for QuietTables<'_> {
-    fn table(&self, table: TableId) -> TableChange<'_> {
-        if !(0..self.hours).any(|position| self.quiet.rebuilt(position, table)) {
-            TableChange::Same
-        } else {
-            watched(self.watched, table)
-                .map_or(TableChange::Any, |fields| TableChange::Fields(!fields))
-        }
-    }
 }
 
 pub struct Between<'a>(kept::Between<'a>);
@@ -631,18 +648,21 @@ pub fn capture_in<T>(frame: HourFrame<'_>, evaluate: impl FnOnce() -> T) -> (T, 
         }
     }
     let pop = Pop;
-    let (value, views, walked) = view_reads::record_walked(evaluate);
+    let (value, reads) = view_reads::record_reads(evaluate);
     if let Some(decoded) = frame.decoded() {
         for (index, view) in decoded.decoded_frame().tables.iter().enumerate() {
-            if views.iter().any(|read| read.is(view)) {
+            if reads.whole.iter().any(|read| read.is(view)) {
                 record(Key::Table(TableId::ALL[index]), || {
                     Value::View(view.identity())
                 });
             }
         }
     }
-    for table in walked {
+    for table in reads.walked {
         record(Key::Table(table), || view_value(frame, table));
+    }
+    for read in coalesced(reads.rows.into_iter().map(TableRead::from).collect()) {
+        record(Key::Rows(read), || view_value(frame, read.table));
     }
     let mut inputs = RECORDING.with(|recording| {
         let mut recording = recording.borrow_mut();
@@ -667,8 +687,7 @@ pub(crate) struct Handoff {
 
 pub(crate) struct Carried {
     inputs: Option<Inputs>,
-    views: Vec<ViewIdentity>,
-    walked: Vec<TableId>,
+    reads: view_reads::Reads,
 }
 
 pub(crate) fn handoff() -> Handoff {
@@ -683,10 +702,10 @@ impl Handoff {
         if self.inputs {
             RECORDING.with(|recording| recording.borrow_mut().push(Inputs::default()));
         }
-        let (value, views, walked) = if self.views {
-            view_reads::record_walked(compute)
+        let (value, reads) = if self.views {
+            view_reads::record_reads(compute)
         } else {
-            (compute(), Vec::new(), Vec::new())
+            (compute(), view_reads::Reads::default())
         };
         let inputs = self
             .inputs
@@ -695,8 +714,7 @@ impl Handoff {
             value,
             Carried {
                 inputs,
-                views,
-                walked,
+                reads,
             },
         )
     }
@@ -713,8 +731,7 @@ impl Carried {
                 }
             });
         }
-        view_reads::credit(&self.views);
-        view_reads::credit_walked(&self.walked);
+        view_reads::credit_reads(&self.reads);
     }
 }
 
@@ -826,6 +843,32 @@ pub fn fields<'f>(
     if recording() {
         let fields = TableRead::fields(table, names).fields;
         record(Key::Fields(table, fields), || view_value(frame, table));
+    }
+}
+
+pub fn named(table: TableId, field: &str, name: &[u8]) {
+    let read = TableRead::named(table, field, name);
+    view_reads::row_read(view_reads::RowRead {
+        table,
+        fields: read.fields,
+        rows: None,
+        named: read.named,
+    });
+}
+
+pub fn row(table: TableId, fields: u64, key: u128) {
+    view_reads::row_read(view_reads::RowRead {
+        table,
+        fields: fields & table.full_mask(),
+        rows: Some((key, key)),
+        named: None,
+    });
+}
+
+pub fn masked<'f>(frame: impl Into<replay_frame::frame::HourFrame<'f>>, table: TableId, fields: u64) {
+    let frame = frame.into();
+    if recording() {
+        record(Key::Fields(table, fields & table.full_mask()), || view_value(frame, table));
     }
 }
 
@@ -1215,7 +1258,7 @@ impl Inputs {
     }
 
     fn footprint_bit(&mut self, read: &TableRead) -> u64 {
-        let position = match self.footprint.iter().position(|held| held == read) {
+        let position = match self.footprint.iter().position(|held| held == read || held.covers(read)) {
             Some(position) => position,
             None => {
                 self.footprint.push(*read);
@@ -1321,7 +1364,10 @@ impl Inputs {
                 (Key::Table(table) | Key::Fields(table, _), Value::View(view), Some(decoded)) => {
                     view.is(&decoded.tables[table.index()])
                 }
-                (Key::Table(_) | Key::Fields(..), Value::Digest(_), None) => false,
+                (Key::Rows(read), Value::View(view), Some(decoded)) => {
+                    view.is(&decoded.tables[read.table.index()])
+                }
+                (Key::Table(_) | Key::Fields(..) | Key::Rows(_), Value::Digest(_), None) => false,
                 (_, Value::Digest(digest), _) => agrees(*digest, reread(&read.key)) == Some(true),
                 _ => false,
             };

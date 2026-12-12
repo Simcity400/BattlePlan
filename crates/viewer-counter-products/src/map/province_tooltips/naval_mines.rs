@@ -14,6 +14,20 @@ use replay_derive::{
 type Fact<T> = Result<T, String>;
 const ONE: i64 = 100_000;
 
+pub const TABLES: &[replay_data::rows::TableId] = &[
+    replay_data::rows::TableId::CountryLinks,
+    replay_data::rows::TableId::Countries,
+    replay_data::rows::TableId::Capitulation,
+    replay_data::rows::TableId::CountryCounterInputs,
+    replay_data::rows::TableId::CountryIntel,
+    replay_data::rows::TableId::ModifierDefinitions,
+    replay_data::rows::TableId::NavalAccidentReports,
+    replay_data::rows::TableId::NavalRegionalMines,
+    replay_data::rows::TableId::SimulationFeatures,
+    replay_data::rows::TableId::AirCountryRelations,
+    replay_data::rows::TableId::LexicalTokens,
+];
+
 #[derive(Default, Debug, PartialEq, Eq)]
 struct Side {
     mines: i64,
@@ -47,7 +61,7 @@ pub fn build(
             .map(|row| (row.id, row.canonical_slot))
             .collect(),
         Err(e) => {
-            out.refuse("regional mines", e.to_string());
+            super::refuse_or_reading(&mut out, "regional mines", 0, e.to_string());
             return out;
         }
     };
@@ -63,10 +77,10 @@ pub fn build(
         Ok((text, penalty)) => {
             out.title = text;
             if let Some(reason) = penalty {
-                out.refuse("regional mine penalties", reason);
+                super::refuse_or_reading(&mut out, "regional mine penalties", 0, reason);
             }
         }
-        Err(reason) => out.refuse("regional mines", reason),
+        Err(reason) => super::refuse_or_reading(&mut out, "regional mines", 0, reason),
     }
     out
 }

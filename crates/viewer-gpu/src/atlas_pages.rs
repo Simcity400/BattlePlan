@@ -6,7 +6,7 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-use eframe::wgpu;
+use wgpu;
 
 static DEVICE_LIMIT: AtomicU32 = AtomicU32::new(0);
 

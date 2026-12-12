@@ -1,0 +1,62 @@
+[package]
+name = "dev-dylib-base"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["dylib"]
+doctest = false
+
+[features]
+link = [
+    "dep:app-state",
+    "dep:branch-links",
+    "dep:content-reader-script",
+    "dep:engagement-fold",
+    "dep:engine-fuel",
+    "dep:engine-heap",
+    "dep:engine-occupation",
+    "dep:engine-power-balance",
+    "dep:game-model",
+    "dep:map-display-data",
+    "dep:notify",
+    "dep:playhead",
+    "dep:png",
+    "dep:pollster",
+    "dep:recording-writer",
+    "dep:replay-capture-spool",
+    "dep:rfd",
+    "dep:taffy",
+    "dep:timeline",
+    "dep:widget-models",
+    "dep:winit",
+]
+
+[dependencies]
+app-state = { workspace = true, optional = true }
+branch-links = { workspace = true, optional = true }
+content-reader-script = { workspace = true, optional = true }
+engagement-fold = { workspace = true, optional = true }
+engine-fuel = { workspace = true, optional = true }
+engine-heap = { workspace = true, optional = true }
+engine-occupation = { workspace = true, optional = true }
+engine-power-balance = { workspace = true, optional = true }
+game-model = { workspace = true, optional = true }
+map-display-data = { workspace = true, optional = true }
+notify = { workspace = true, optional = true }
+playhead = { path = "../playhead", optional = true }
+png = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
+recording-writer = { workspace = true, optional = true }
+replay-capture-spool = { workspace = true, optional = true }
+rfd = { workspace = true, optional = true }
+taffy = { workspace = true, optional = true }
+timeline = { workspace = true, optional = true }
+widget-models = { workspace = true, optional = true }
+winit = { version = "=0.30.13", default-features = false, optional = true }
+
+[lints]
+workspace = true

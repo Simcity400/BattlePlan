@@ -11,7 +11,6 @@ import tomllib
 
 
 ROW_READERS = {
-    "content-reader",
     "content-reader-country-names",
     "content-reader-equipment-graphics",
     "content-reader-raids",
@@ -50,7 +49,7 @@ def check(lockfile):
                 continue
             seen.add(name)
             if name not in LEAVES and (
-                name in {"engine", "replay", "replay-data", "replay-rows", "replay-rows-derived"}
+                name in {"replay", "replay-data", "replay-rows", "replay-rows-derived"}
                 or name.startswith("engine-")
             ):
                 failures.append(" -> ".join(path))

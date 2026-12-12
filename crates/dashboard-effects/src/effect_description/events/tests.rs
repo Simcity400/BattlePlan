@@ -1,4 +1,3 @@
-use content_reader_key_names::key_name_products::KeyNamesExt as _;
 use super::*;
 use crate::fixtures::{Folder, folder_catalogue};
 use replay_data::{rows::LexicalTokenRow, rows::TableId};

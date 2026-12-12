@@ -3,6 +3,7 @@ use engine_native::carmy_combat_inputs::{EXILE_ORIGIN, NAME_GROUP_MEMBER};
 use engine_native_memory::{Memory, cpdx_array::Array, read, read_slice};
 use engine_native::{carmy, cunit};
 use engine_native_parts::csub_unit_definition;
+use engine_sites::after_strength;
 
 pub const ARMOUR: usize = 0x298;
 pub const AIR_ATTACK: usize = 0x220;
@@ -149,7 +150,7 @@ pub fn capture_stats(
     copy_input_spans(
         memory,
         [
-            (stat, ARMOUR),
+            (stat, after_strength(ARMOUR)),
             (pointer, carmy::ORDERS_GROUP),
             (pointer, NAME_GROUP_MEMBER),
             (pointer, carmy::STRENGTH_FACTOR),
@@ -161,7 +162,7 @@ pub fn capture_stats(
             (stat, 0xe0),
             (pointer, cunit::ATTACK_ACCUMULATOR),
             (pointer, DIRECTION_GROUP),
-            (stat, csub_unit_definition::AIR_FLAGS),
+            (stat, after_strength(csub_unit_definition::AIR_FLAGS)),
         ]
         .map(|(p, offset)| {
             p.checked_add(offset)
@@ -493,7 +494,11 @@ pub fn capture_context_buffer(
             stat_pointer
         }
     };
-    let base_speed = i64::from_le_bytes(bytes(memory, stat_pointer, 0x290)?);
+    let base_speed = i64::from_le_bytes(bytes(
+        memory,
+        stat_pointer,
+        after_strength(csub_unit_definition::MAXIMUM_SPEED),
+    )?);
     let template_pointer =
         u64::from_le_bytes(bytes(memory, pointer, carmy::STANDARD_TEMPLATE)?) as usize;
     let mut template_handle = 0;

@@ -5,34 +5,46 @@ The steps of the release workflows (docs/adr/0001-release-channels.md). The rele
 (.github/workflows/release-candidate.yml), then verifies, signs, smoke-tests and publishes it.
 
   version   --channel stable|nightly|preview [--sha SHA] [--version V] [--github-output]
-  candidate --installer FILE --channel C --version V --commit SHA --output FILE
   resolve   --channel C [--sha SHA] [--version V] [--scheduled] [--draft] [--prepare] [--github-output]
-  publish   --channel C --candidate DIR --commit SHA [--version V] [--draft] [--public-key FILE]
+  publish   --channel C --candidate DIR --commit SHA --signer FILE [--version V] [--draft] [--public-key FILE]
   finalize  --version V
-  verify    --installer FILE --signature FILE --version V [--public-key FILE]
+  verify    --file FILE --signature FILE --version V [--public-key FILE]
   newer     --than OLD NEW   (fails unless NEW is a later version than OLD)
+
+A candidate (tools/package_release.py aggregate) holds the channel's three packages, the Windows
+setup, the Debian package and the AppImage, of one commit and version. Publishing verifies them all,
+signs the setup with Authenticode, signs each package for updates with the release signer
+(tools/release-signer, the minisign library, built from this checkout before the candidate is
+taken), checks every signature and the signed setup's contents, uploads every package, signature,
+SHA256SUMS and notes.json and reads each back by digest, and only then moves the feeds: latest.json
+(`platforms.windows-x86_64`, as every Windows client reads it) and latest-linux.json
+(`appimage-x86_64` and `deb-amd64`, with each package's SHA-256 and size). A run that stops after
+the packages were published takes the release up again, verifying every published package by hash
+and signature, and moves only the feeds that do not yet offer it.
 
 The workspace version in Cargo.toml is the last stable release. Nightly and preview candidates are
 its next patch with `-<channel>.<yyyymmdd>.<n>`: the UTC date of the build and the commit's position
 on main's first-parent line, so candidates built in main's order sort in it. Stable is that next
 patch, or `--version` for a larger step. The build passes the version as BATTLEPLAN_VERSION, which
-only app-update, the recorder and Tauri's bundle read, so a new version recompiles only them. It is
-compiled in, so a candidate belongs to one channel. After a stable release, `finalize` pushes it to main
+only the updaters, the recorder and the Windows resources read, so a new version recompiles only
+them. It is compiled in, so a candidate belongs to one channel. After a stable release, `finalize` pushes it to main
 as the workspace version, over SSH with the release deploy key the checkout carries.
 
 `resolve` decides whether a release is due and from what. A nightly takes `--sha`, or the newest
 commit on main after the nightly feed's whose CI is green, and is due when there is one, unless
 PAUSE_NIGHTLY is true, another nightly release run is going or main's last whole-workspace CI run
 failed or is going; a scheduled one is also due at most once a UTC day, by the date its feed was
-published, and not for a stable release's version bump alone. A stable
+published, and not for a stable release's version bump alone. When no new nightly is due, a run
+can finish publishing the current nightly's feeds from its original candidate. A stable
 takes the commit the nightly feed offers unless `--sha` names one. A preview, a draft with no feed,
 takes main's head or `--sha`. `resolve --prepare` builds a stable candidate ahead, so its release
 only promotes. `publish --draft` is the dry run: everything goes to a new draft
 release, its own latest.json included, and the channel's feed is left alone. `--public-key` stands
 in for the apps' key in a draft only.
 
-Environment: GITHUB_REPOSITORY, whose releases carry the installers and feeds; GH_TOKEN;
-TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD; AZURE_TENANT_ID, AZURE_CLIENT_ID,
+Environment: GITHUB_REPOSITORY, whose releases carry the packages and feeds; GH_TOKEN;
+TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD, the updater key (the secrets keep
+their old names) the signer reads from its environment, never its command line; AZURE_TENANT_ID, AZURE_CLIENT_ID,
 AZURE_CLIENT_SECRET, AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT and AZURE_SIGNING_PROFILE, all or
 none, for Authenticode; LEAK_GATE_TERMS; PAUSE_NIGHTLY; GROQ_API_KEY, for the notes' summary.
 """
@@ -60,7 +72,7 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
-import release_smoke
+import package_release as pr
 
 PUBLIC_KEY = ROOT / "crates" / "app-update" / "updater.pub"
 STABLE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
@@ -87,7 +99,8 @@ AZURE = ("AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET", "AZURE_SIG
          "AZURE_SIGNING_ACCOUNT", "AZURE_SIGNING_PROFILE")
 GB = 2**30
 ASSET_LIMIT = 2 * GB
-INSTALLER = "battleplan-{version}-x64-setup.exe"
+WINDOWS = "windows-x86_64"
+WINDOWS_FEED = "latest.json"
 CANDIDATE_WORKFLOW = "release-candidate.yml"
 RELEASE_WORKFLOW = "release.yml"
 CI_WORKFLOW = "ci.yml"
@@ -97,12 +110,12 @@ BUMP_AUTHOR = "github-actions[bot]"
 BUMP_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 BUMP = re.compile(r"Release: v\S+ is the workspace version")
 SIGNED = re.compile(r"Signed installer SHA-256: ([0-9a-f]{64})\.")
+CANDIDATE_RUN = re.compile(r" Candidate run (\d+)\.\s*\Z")
 SETTLED = ("success", "skipped", "neutral")
 RELEASE_VERSION = re.compile(r"\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?")
 
 
-class Refused(Exception):
-    """A named reason a release step does not go on."""
+Refused = pr.Refused
 
 
 
@@ -352,7 +365,12 @@ def render_notes(notes):
     """The release page's text: the summary the apps show, then every pull request."""
     changes, highlights, more = notes["changes"], notes["highlights"], notes["more"]
     if not changes:
-        return ("No changes since the previous release." if notes["since"] else "The first release on this channel.") + "\n"
+        if notes["since"]:
+            return "No changes since the previous release.\n"
+        return ("The first release on this channel.\n\n"
+                "**Upgrading from the November nightlies.** Set up your pages, layouts and appearance again "
+                "in the new app. Campaigns saved in the earlier H4COLUMN and H4RP development formats "
+                "need to be recorded again.\n")
     lines = [f"**v{notes['version']}** · {changes} {'change' if changes == 1 else 'changes'}", ""]
     if highlights is not None:
         lines += [f"- **{item['label']}.** {item['detail']}" for item in highlights]
@@ -381,25 +399,38 @@ def feed_history(notes, feed):
 
 
 
-def write_manifest(version, signature, url, releases, commit, date, output):
-    """Tauri's static update manifest, with the notes of its newest releases and the commit it was
-    built from, which the next promotion compares main against."""
-    document = {
-        "version": version,
-        "pub_date": date,
-        "commit": commit,
-        "releases": releases,
-        "platforms": {"windows-x86_64": {
-            "signature": Path(signature).read_text(encoding="utf-8").strip(),
-            "url": url,
-        }},
-    }
-    Path(output).write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8", newline="\n")
+def feed_names(index):
+    """The channel feeds, the Windows one first, in the order they move."""
+    return list(dict.fromkeys(spec["feed"] for spec in index["platforms"].values()))
+
+
+def write_feeds(index, version, packages, releases, commit, date, folder):
+    """Each feed's update manifest, with the notes of its newest releases and the commit it was
+    built from, which the next promotion compares main against. latest.json keeps the shape every
+    Windows client reads, `platforms.windows-x86_64` with its signature and URL; latest-linux.json
+    adds each Linux package's SHA-256 and size. `packages` maps each platform to its file, its
+    signature and its URL; the feeds' paths, by name."""
+    documents = {}
+    for platform, spec in index["platforms"].items():
+        if platform not in packages:
+            continue
+        path, signature, url = packages[platform]
+        document = documents.setdefault(spec["feed"], {
+            "version": version, "pub_date": date, "commit": commit, "releases": releases[spec["feed"]], "platforms": {}})
+        entry = {"signature": Path(signature).read_text(encoding="utf-8").strip(), "url": url}
+        if spec["feed"] != WINDOWS_FEED:
+            entry.update(sha256=sha256(path), bytes=Path(path).stat().st_size)
+        document["platforms"][spec["feed_key"]] = entry
+    written = {}
+    for name, document in documents.items():
+        written[name] = Path(folder) / name
+        written[name].write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return written
 
 
 
 def minisign_lines(encoded, what):
-    """A Tauri key or signature: base64 of minisign's text form."""
+    """An updater key or signature: base64 of minisign's text form."""
     try:
         return base64.b64decode(encoded, validate=True).decode("utf-8").splitlines()
     except (ValueError, UnicodeDecodeError) as error:
@@ -407,9 +438,14 @@ def minisign_lines(encoded, what):
 
 
 
+def key_id(public_key):
+    """The updater key's ID as minisign prints it."""
+    return base64.b64decode(minisign_lines(public_key.strip(), "public key")[1])[2:10][::-1].hex().upper()
+
+
 def verify_signature(installer, signature_file, version, public_key):
-    """The installer verifies, as both apps will verify it, against the public key they carry; the
-    signing key's ID."""
+    """The package verifies, as the apps will verify it, against the public key they carry, signed
+    over its BLAKE2b-512 hash (the apps refuse a whole-file signature); the signing key's ID."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -420,17 +456,20 @@ def verify_signature(installer, signature_file, version, public_key):
     signature = base64.b64decode(lines[1])
     trusted = lines[2].removeprefix("trusted comment: ")
     global_signature = base64.b64decode(lines[3])
+    if signature[:2] != b"ED":
+        raise Refused(f"{Path(installer).name}'s signature signs the whole file rather than its BLAKE2b-512 hash, "
+                      "which the apps refuse.")
     if signature[2:10] != key[2:10]:
         raise Refused(f"The updater key is {signature[2:10][::-1].hex().upper()}, not the "
                       f"{key[2:10][::-1].hex().upper()} the apps carry; the signing key does not match.")
     public = Ed25519PublicKey.from_public_bytes(key[10:42])
     data = Path(installer).read_bytes()
-    message = hashlib.blake2b(data, digest_size=64).digest() if signature[:2] == b"ED" else data
+    message = hashlib.blake2b(data, digest_size=64).digest()
     try:
         public.verify(signature[10:74], message)
         public.verify(global_signature, signature[10:74] + trusted.encode("utf-8"))
     except InvalidSignature:
-        raise Refused("The installer's signature does not verify against the apps' public key.")
+        raise Refused(f"{Path(installer).name}'s signature does not verify against the apps' public key.")
     signed = next((field.removeprefix("version:") for field in trusted.split("\t") if field.startswith("version:")), None)
     if signed != version:
         raise Refused(f"The signature is bound to version {signed}, not {version}; the apps require that binding.")
@@ -439,12 +478,12 @@ def verify_signature(installer, signature_file, version, public_key):
 
 
 def key_problem(text, source):
-    """Why `text` is not a Tauri updater secret key as Tauri decodes one: one line of standard
+    """Why `text` is not the updater's secret key as the signer decodes it: one line of standard
     base64 around minisign's text form of an Ed25519 secret key. None when it is one."""
     try:
         lines = base64.b64decode(text, validate=True).decode("utf-8").splitlines()
     except (binascii.Error, ValueError):
-        return f"{source} is not one line of standard base64, which is how Tauri reads it."
+        return f"{source} is not one line of standard base64, which is how the signer reads it."
     except UnicodeDecodeError:
         return f"{source} decodes to bytes that are not minisign text."
     if len(lines) < 2 or not lines[0].startswith("untrusted comment:"):
@@ -461,21 +500,17 @@ def key_problem(text, source):
 
 
 
-def tauri_cli(tree=ROOT):
-    return tree / "node_modules" / "@tauri-apps" / "cli" / "tauri.js"
-
-
-
-def sign_for_updates(file, version, tree=ROOT):
-    """<file>.sig, the updater signature bound to `version`, made by Tauri's own signer."""
+def sign_for_updates(file, version, signer):
+    """<file>.sig, the updater signature bound to `version`, made by the release signer (the command
+    `signer`), which reads the key and its password from its environment."""
     signature = Path(f"{file}.sig")
     signature.unlink(missing_ok=True)
-    signed = run(["node", tauri_cli(tree), "signer", "sign", "--app-version", version, file], check=False)
+    signed = run([*signer, "--version", version, "--file", file, "--output", signature], check=False)
     if signed.returncode != 0 or not signature.is_file():
-        told = signed.stderr + signed.stdout
+        told = (signed.stderr or "") + (signed.stdout or "")
         if "password" in told.lower():
             raise Refused("The updater key's password, TAURI_SIGNING_PRIVATE_KEY_PASSWORD, is wrong.")
-        raise Refused(f"Tauri's signer refused the updater key (exit {signed.returncode}): {told.strip()[-500:]}")
+        raise Refused(f"The release signer refused to sign {Path(file).name} (exit {signed.returncode}): {told.strip()[-500:]}")
     return signature
 
 
@@ -533,14 +568,14 @@ def newest_release(repo, channel):
 
 
 
-def read_feed(repo, channel):
-    """The channel's published latest.json, or None when the channel has no feed yet."""
-    read = run(["gh", "release", "download", channel, "--repo", repo, "--pattern", "latest.json", "--output", "-"], check=False)
+def read_feed(repo, channel, name=WINDOWS_FEED):
+    """The channel's published feed `name`, or None when the channel has none yet."""
+    read = run(["gh", "release", "download", channel, "--repo", repo, "--pattern", name, "--output", "-"], check=False)
     if read.returncode == 0:
         try:
             return json.loads(read.stdout)
         except ValueError:
-            say(f"The {channel} feed's latest.json is empty or damaged, as a failed upload leaves it; it reads as absent.")
+            say(f"The {channel} feed's {name} is empty or damaged, as a failed upload leaves it; it reads as absent.")
             return None
     if any(said in read.stderr.lower() for said in ("release not found", "no assets match", "no assets to download")):
         return None
@@ -591,6 +626,27 @@ def release_of(repo, tag, draft):
 def download(repo, tag, name, into):
     run(["gh", "release", "download", tag, "--repo", repo, "--pattern", name, "--dir", into, "--clobber"])
     return into / name
+
+
+def create_release(repo, tag, commit, title, notes_file, flags, assets):
+    """A new release of `tag` on `commit` carrying `assets`; `flags` are gh's (draft, prerelease, latest)."""
+    run(["gh", "release", "create", tag, "--repo", repo, "--target", commit, "--title", title,
+         "--notes-file", notes_file, *flags, *assets])
+
+
+def create_feed_release(repo, channel, commit):
+    run(["gh", "release", "create", channel, "--repo", repo, "--target", commit, "--prerelease", "--latest=false",
+         "--title", f"{channel.capitalize()} update feed", "--notes",
+         f"latest.json and latest-linux.json, which BattlePlan and BattlePlan Recorder on the {channel} channel check for "
+         "updates. Not an installer."])
+
+
+def upload(repo, tag, paths):
+    run(["gh", "release", "upload", tag, "--repo", repo, "--clobber", *paths])
+
+
+def repo_private(repo):
+    return run(["gh", "api", f"repos/{repo}", "--jq", ".private"]).stdout.strip() != "false"
 
 
 
@@ -676,24 +732,6 @@ def version(args):
     return 0
 
 
-def candidate(args):
-    """The manifest a candidate's artifact carries: what it is, and the key its apps verify updates with."""
-    installer = Path(args.installer)
-    document = {
-        "channel": args.channel, "version": args.version, "commit": args.commit,
-        "feed": feed_url(args.channel, repository()),
-        "built": datetime.datetime.now(datetime.UTC).replace(microsecond=0).isoformat(),
-        "run": os.environ.get("GITHUB_RUN_ID"),
-        "updater_key": PUBLIC_KEY.read_text(encoding="utf-8"),
-        "installer": {"name": installer.name, "sha256": sha256(installer), "size": installer.stat().st_size},
-        "shipped": release_smoke.shipped_binaries(),
-        "notices": release_smoke.shipped_notices(),
-    }
-    Path(args.output).write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8", newline="\n")
-    say(f"Candidate {args.version} of {args.commit[:12]}: {installer.name}, SHA-256 {document['installer']['sha256']}.")
-    return 0
-
-
 def artifact_name(channel, commit, version=None):
     """The name of a candidate's artifact: its channel and commit, and, for stable, its version."""
     return f"candidate-{channel}-{commit}" + (f"-{version}" if channel == "stable" else "")
@@ -719,10 +757,17 @@ def produced(repo, artifact):
     return f"{state['path']} on {state['event']} does not build release candidates"
 
 
-def find_candidate(repo, name):
+def find_candidate(repo, name, published=None):
     """The id of the newest run of this repository's main that built and kept the artifact `name`,
-    or None and why there is none."""
+    or None and why there is none. A published release names its original run; older releases
+    can only have used a candidate built before publication."""
     found = json.loads(run(["gh", "api", f"repos/{repo}/actions/artifacts?name={name}&per_page=100"]).stdout)["artifacts"]
+    if published:
+        hint = CANDIDATE_RUN.search(published.get("body") or "")
+        if hint:
+            found = [item for item in found if item["workflow_run"]["id"] == int(hint[1])]
+        if published.get("published_at"):
+            found = [item for item in found if item["created_at"] <= published["published_at"]]
     if not found:
         return None, f"no candidate {name} was built"
     reasons = []
@@ -815,6 +860,26 @@ def nightly_going(repo):
     return min(others, default=None)
 
 
+def partial_nightly(repo, feed):
+    """The release whose Windows feed moved before a later feed upload failed. An older
+    Windows-only release has no Linux packages to offer."""
+    index = pr.load_index()
+    version = feed["version"]
+    for name in feed_names(index):
+        if name == WINDOWS_FEED:
+            continue
+        other = read_feed(repo, "nightly", name)
+        if other and (other["commit"], other["version"]) == (feed["commit"], version):
+            continue
+        published = release_by_tag(repo, f"v{version}")
+        if not published or newest_release(repo, "nightly") != version:
+            return None
+        assets = {asset["name"] for asset in published["assets"]}
+        if all(pr.asset_name(index, platform, version) in assets for platform in index["channels"]["nightly"]):
+            return published
+    return None
+
+
 def resolve(args):
     """Whether a release of the channel is due, from which commit, and which artifact holds its
     candidate. A stable candidate can be prepared ahead (`--prepare`), so its release only promotes."""
@@ -838,32 +903,39 @@ def resolve(args):
             return outputs(found, args.github_output) or 0
         if not args.draft and (going := nightly_going(repo)):
             return not_yet(f"nightly release run {going} is going")
-        feed = read_feed(repo, "nightly")
-        if args.scheduled and feed and published_today(feed_uploaded(repo, "nightly"), datetime.datetime.now(datetime.UTC)):
-            say(f"Today's nightly, {feed['version']}, is out; the next is due tomorrow (UTC).")
-            return outputs(found, args.github_output) or 0
         if not args.draft and (why := whole_run_state(repo)):
             return not_yet(why)
-        since = feed["commit"] if feed and not args.draft else None
-        if args.sha:
-            commit = on_main(args.sha, "nightly")
-            if since and run(["git", "merge-base", "--is-ancestor", commit, since], check=False).returncode == 0:
+        feed = None if args.draft else read_feed(repo, "nightly")
+        since = feed["commit"] if feed else None
+        today = args.scheduled and feed and published_today(feed_uploaded(repo, "nightly"), datetime.datetime.now(datetime.UTC))
+        requested = on_main(args.sha, "nightly") if args.sha else None
+        green = None if requested or today else newest_green(repo, since)
+        bump = args.scheduled and since and green and only_bumps(since, green)
+        selected = requested or (None if bump else green)
+        partial = partial_nightly(repo, feed) if since and selected in (None, since) else None
+        if today and not partial:
+            return not_yet(f"today's nightly, {feed['version']}, is out; the next is due tomorrow (UTC)")
+        if requested or partial:
+            commit = requested or on_main(since, "nightly")
+            if since and not partial and run(["git", "merge-base", "--is-ancestor", commit, since], check=False).returncode == 0:
                 say(f"{commit[:12]} is already in the nightly of {since[:12]}.")
                 return outputs(found, args.github_output) or 0
             if why := ci_state(repo, commit):
                 return not_yet(f"{commit[:12]}'s CI is not green: {why}")
         else:
-            green = newest_green(repo, since)
             if green is None:
                 return not_yet("no commit on main" + (f" since the nightly of {since[:12]}" if since else "")
                                + " has green CI and main's workflows")
             commit = on_main(green, "nightly")
-            if args.scheduled and since and only_bumps(since, commit):
-                say(f"No release yet: from the nightly of {since[:12]} to {commit[:12]}, main's newest green commit, "
-                    "only a stable release's version bump landed.")
-                return outputs(found, args.github_output) or 0
+            if bump:
+                return not_yet(f"from the nightly of {since[:12]} to {commit[:12]}, main's newest green commit, "
+                               "only a stable release's version bump landed")
         name = artifact_name("nightly", commit)
-        built, _ = find_candidate(repo, name)
+        built, why = find_candidate(repo, name, partial)
+        if partial:
+            if not built:
+                raise Refused(f"The feeds for {feed['version']} are incomplete and its original candidate is unavailable: {why}.")
+            found["version"] = feed["version"]
         found.update(due="true", commit=commit, artifact=name, candidate_run=str(built or ""),
                      build="false" if built else "true", publish="true")
     elif args.channel == "stable":
@@ -876,10 +948,13 @@ def resolve(args):
             raise Refused(f"{commit[:12]}'s CI is not green: {why}.")
         resolved = commit_version("stable", commit, args.version or None)
         newest = newest_release(repo, "stable")
-        if not (newest == resolved and released(repo, f"v{resolved}")):
+        published = release_by_tag(repo, f"v{resolved}") if newest == resolved else None
+        if not published:
             refuse_older(resolved, newest, "the newest stable release")
         name = artifact_name("stable", commit, resolved)
-        built, _ = find_candidate(repo, name)
+        built, why = find_candidate(repo, name, published)
+        if published and not built:
+            raise Refused(f"The original candidate is unavailable for stable {resolved}: {why}.")
         if built and args.prepare:
             say(f"The stable candidate {resolved} of {commit[:12]} is already prepared.")
             return outputs(found, args.github_output) or 0
@@ -898,7 +973,7 @@ def resolve(args):
     return 0
 
 
-def preflight(draft, public_key):
+def preflight(draft, public_key, signer):
     """The named reasons publishing cannot go on, found before anything is signed."""
     problems = []
     text = os.environ.get("TAURI_SIGNING_PRIVATE_KEY", "").strip()
@@ -911,7 +986,7 @@ def preflight(draft, public_key):
             probe = Path(scratch) / "probe.bin"
             probe.write_bytes(b"BattlePlan updater key probe\n")
             try:
-                verify_signature(probe, sign_for_updates(probe, "0.0.0-probe"), "0.0.0-probe", public_key)
+                verify_signature(probe, sign_for_updates(probe, "0.0.0-probe", signer), "0.0.0-probe", public_key)
             except Refused as error:
                 problems.append(str(error))
     try:
@@ -921,80 +996,130 @@ def preflight(draft, public_key):
     if not os.environ.get("LEAK_GATE_TERMS"):
         problems.append("No private terms: the LEAK_GATE_TERMS secret is not set.")
     repo = repository()
-    if not draft and run(["gh", "api", f"repos/{repo}", "--jq", ".private"]).stdout.strip() != "false":
-        problems.append(f"{repo} is private, so installed apps could not read its update feed; publish a draft to test.")
+    if not draft and repo_private(repo):
+        problems.append(f"{repo} is private, so installed apps could not read its update feeds; publish a draft to test.")
     if problems:
         raise Refused("Preflight refused:\n" + "\n".join(f"- {problem}" for problem in problems))
     say("Preflight: ready.")
 
 
-def release_order(repo, channel, version, commit, tag, draft):
-    """The channel's feed, the release of `tag` when this version is already published from this
-    commit, and whether its feed already offers it. It refuses a version not newer than the feed's
-    or the channel's newest release (that release itself excepted, when it is being taken up
-    again), a commit not after the feed's, and a tag on another commit."""
+def release_order(repo, channel, version, commit, tag, draft, names=(WINDOWS_FEED,)):
+    """The channel's feeds by name, the release of `tag` when this version is already published
+    from this commit, and which feeds already offer it. It refuses a version not newer than a feed's
+    or the channel's newest release (that release itself excepted, when it is being taken up again),
+    a commit not after a feed's, a feed offering this commit as another version, and a tag on
+    another commit."""
     on_main(commit, channel)
-    feed = read_feed(repo, channel) if channel in PUBLISHED else None
-    previous = feed["commit"] if feed else ""
-    if previous == commit:
-        if draft:
-            return feed, None, False
-        if feed["version"] != version:
-            raise Refused(f"The {channel} feed already offers {commit[:12]}, as {feed['version']}.")
-        if tag_commit(repo, tag) != commit:
-            raise Refused(f"The feed offers {version}, but its tag {tag} no longer names {commit[:12]}.")
-        return feed, release_by_tag(repo, tag), True
-    if previous and run(["git", "merge-base", "--is-ancestor", previous, commit], check=False).returncode != 0:
-        raise Refused(f"The {channel} feed was built from {previous}, which {commit[:12]} does not contain.")
-    refuse_older(version, feed and feed["version"], f"which the {channel} feed offers")
+    feeds = {name: read_feed(repo, channel, name) if channel in PUBLISHED else None for name in names}
+    offered = {}
+    for name, feed in feeds.items():
+        previous = feed["commit"] if feed else ""
+        if previous == commit and not draft:
+            if feed["version"] != version:
+                raise Refused(f"The {channel} feed's {name} already offers {commit[:12]}, as {feed['version']}.")
+            offered[name] = True
+            continue
+        offered[name] = False
+        if previous == commit:
+            continue
+        if previous and run(["git", "merge-base", "--is-ancestor", previous, commit], check=False).returncode != 0:
+            raise Refused(f"The {channel} feed's {name} was built from {previous}, which {commit[:12]} does not contain.")
+        refuse_older(version, feed and feed["version"], f"which the {channel} feed's {name} offers")
     if draft:
-        return feed, None, False
+        return feeds, None, offered
     tagged = tag_commit(repo, tag)
     if tagged and tagged != commit:
+        if any(offered.values()):
+            raise Refused(f"The feed offers {version}, but its tag {tag} no longer names {commit[:12]}.")
         raise Refused(f"The tag {tag} already names {tagged[:12]}, not {commit[:12]}.")
     existing = release_by_tag(repo, tag) if tagged else None
+    if any(offered.values()) and existing is None:
+        raise Refused(f"The {channel} feed offers {version}, but {repo} has no release {tag}.")
     newest = newest_release(repo, channel)
     if not (existing and newest == version):
         refuse_older(version, newest, f"the newest {channel} release")
     if existing:
-        say(f"{tag} is already published from {commit[:12]}; its feed is what remains.")
-    return feed, existing, False
+        say(f"{tag} is already published from {commit[:12]}; its feeds are what remain.")
+    return feeds, existing, offered
 
 
-def taken_up(repo, tag, existing, chosen, dist, authenticode):
-    """The installer and signature of a release published earlier from this candidate, refused unless
-    its text records the signed installer it serves, its checksum holds and, with Authenticode set
-    up, it carries a valid Authenticode signature."""
+def sums_text(paths):
+    return "".join(f"{sha256(path)}  {Path(path).name}\n" for path in sorted(paths, key=lambda path: Path(path).name))
+
+
+def taken_up(repo, tag, existing, chosen, packages, authenticode, dist, public_key):
+    """The packages and signatures of a release published earlier from this candidate, each checked
+    again: the Windows setup is the signed one its release text records, each Linux package is the
+    candidate's own bytes, every signature verifies, SHA256SUMS lists them all and, with
+    Authenticode set up, the setup carries a valid Authenticode signature. The signatures, by platform."""
     recorded = SIGNED.search(existing.get("body") or "")
     if not recorded:
-        raise Refused(f"{tag} records no signed installer, so it is not taken up; publish its feed by hand or not at all.")
-    shipped = download(repo, tag, chosen["installer"]["name"], dist)
-    if sha256(shipped) != recorded[1]:
-        raise Refused(f"{tag}'s installer is not the one its release records.")
-    signature = download(repo, tag, f"{shipped.name}.sig", dist)
-    sums = download(repo, tag, "SHA256SUMS", dist).read_text(encoding="utf-8").split()
-    if sums[:2] != [sha256(shipped), shipped.name]:
-        raise Refused(f"{tag}'s SHA256SUMS does not match its installer.")
-    if authenticode and not authenticode_valid(shipped):
+        raise Refused(f"{tag} records no signed installer, so it is not taken up; publish its feeds by hand or not at all.")
+    signatures = {}
+    for platform, path in packages.items():
+        shipped = download(repo, tag, path.name, dist)
+        want = recorded[1] if platform == WINDOWS else chosen["packages"][platform]["asset"]["sha256"]
+        if sha256(shipped) != want:
+            raise Refused(f"{tag}'s {path.name} is not the one its release records.")
+        signatures[platform] = download(repo, tag, f"{path.name}.sig", dist)
+        verify_signature(shipped, signatures[platform], chosen["version"], public_key)
+    sums = download(repo, tag, "SHA256SUMS", dist).read_text(encoding="utf-8")
+    if sums != sums_text(packages.values()):
+        raise Refused(f"{tag}'s SHA256SUMS does not match its packages.")
+    if authenticode and not authenticode_valid(packages[WINDOWS]):
         raise Refused(f"{tag}'s installer has no valid Authenticode signature, which this release requires.")
-    return shipped, signature
+    return signatures
 
 
 def taken_notes(repo, tag, existing, dist):
-    """The notes a release published earlier carries, which its feed lists as they were published."""
+    """The notes a release published earlier carries, which its feeds list as they were published."""
     if not any(asset["name"] == "notes.json" for asset in existing.get("assets") or []):
-        raise Refused(f"{tag} has no notes.json, so its feed cannot list what it changed; publish its feed by hand or not at all.")
+        raise Refused(f"{tag} has no notes.json, so its feeds cannot list what it changed; publish its feeds by hand or not at all.")
     return download(repo, tag, "notes.json", dist)
+
+
+def verification_text(version, public_key, packages):
+    """How to check a Linux package before installing or running it, on the release page."""
+    named = {platform: Path(path).name for platform, path in packages.items()}
+    deb, image = named.get("linux-deb-amd64"), named.get("linux-appimage-x86_64")
+    if not deb and not image:
+        return ""
+    example = image or deb
+    lines = [
+        "", "### Check a Linux download", "",
+        f"Each package has a `.sig` beside it: a base64-wrapped minisign signature by BattlePlan's update key {key_id(public_key)}, "
+        "the key in `crates/app-update/updater.pub` of the project's source. Take that key from the source, not from this page, then:", "",
+        "```sh",
+        "base64 -d updater.pub > battleplan.pub    # its first line names the key ID above",
+        f"base64 -d {example}.sig > {example}.minisig",
+        f"minisign -Vm {example} -x {example}.minisig -p battleplan.pub",
+        "```", "",
+        f"minisign must report the signature verified, and its trusted comment must hold `version:{version}`.",
+    ]
+    if deb:
+        lines += ["", f"For the Debian package, check {deb} the same way, then `dpkg-deb -f {deb} Version Architecture` "
+                  f"must print `{pr.rl.debian_version(version)}` and `amd64`. Installing with apt does not check the signature, "
+                  "so check it first."]
+    lines += ["", "SHA256SUMS shows whether a download arrived whole; the signature is what shows it is this release."]
+    return "\n".join(lines) + "\n"
+
+
+def verify_packages(folder, out, signed_setup):
+    """The candidate checked again with its signed setup opened and every installed file compared."""
+    pr.verify(folder, out, {WINDOWS: signed_setup})
 
 
 def publish(args):
     clock = Clock()
-    repo, channel = repository(), args.channel
+    channel = args.channel
     draft = args.draft or channel == "preview"
     if args.public_key and not draft:
         raise Refused("--public-key stands in for the apps' key in a draft only.")
     folder = Path(args.candidate)
-    chosen = json.loads((folder / "candidate.json").read_text(encoding="utf-8"))
+    chosen = pr.read_candidate(folder)
+    if chosen.get("fixture"):
+        raise Refused("The candidate was packed from unpinned fixture inputs, which never publish.")
+    repo = repository()
     if chosen["commit"] != args.commit or (args.version and chosen["version"] != args.version):
         raise Refused(f"The candidate is {chosen['version']} of {chosen['commit'][:12]}, not the "
                       f"{args.version or 'release'} of {args.commit[:12]} that was resolved.")
@@ -1002,11 +1127,13 @@ def publish(args):
     same_workflows(args.commit)
     if channel == "nightly" and not draft and (why := whole_run_state(repo)):
         raise Refused(f"{why}; the candidate is kept, and a later nightly publishes it or a newer one.")
-    public_key =Path(args.public_key).read_text(encoding="utf-8") if args.public_key else chosen["updater_key"]
+    public_key = Path(args.public_key).read_text(encoding="utf-8") if args.public_key else chosen["updater_key"]
+    signer = [str(Path(args.signer))] if isinstance(args.signer, (str, Path)) else list(args.signer)
     with clock.step("Preflight"):
-        preflight(draft, public_key)
+        preflight(draft, public_key, signer)
         authenticode = authenticode_enabled(False)
     version, commit = chosen["version"], chosen["commit"]
+    index = pr.load_index()
     work = Path(tempfile.mkdtemp(prefix="release-", dir=os.environ.get("RUNNER_TEMP")))
     dist = work / "dist"
     dist.mkdir()
@@ -1015,87 +1142,97 @@ def publish(args):
             raise Refused(f"The candidate is for {chosen['channel']}, not {channel}.")
         if chosen["feed"] != feed_url(channel, repo):
             raise Refused(f"The candidate's apps read the feed at {chosen['feed']}, not {feed_url(channel, repo)}.")
-        if not RELEASE_VERSION.fullmatch(version) or chosen["installer"]["name"] != INSTALLER.format(version=version):
-            raise Refused(f"The candidate's installer is named {chosen['installer']['name']!r}, not "
-                          f"{INSTALLER.format(version=version)!r} for its version {version!r}.")
-        shipped = dist / INSTALLER.format(version=version)
-        shutil.copy2(folder / shipped.name, shipped)
-        if sha256(shipped) != chosen["installer"]["sha256"]:
-            raise Refused(f"{shipped.name} is not the installer main's CI built and checked.")
-        if shipped.stat().st_size >= ASSET_LIMIT:
-            raise Refused(f"{shipped.name} is {shipped.stat().st_size / GB:.1f} GB; GitHub takes release assets under 2 GB.")
-        say(f"{version} of {commit[:12]}, built {chosen['built']}.")
+        problems = pr.candidate_problems(folder, chosen, index)
+        if problems:
+            raise Refused("The candidate does not hold together:\n" + "\n".join(f"- {problem}" for problem in problems))
+        packages = {}
+        for platform, record in chosen["packages"].items():
+            packages[platform] = dist / record["asset"]["name"]
+            shutil.copy2(folder / record["asset"]["name"], packages[platform])
+            if record["asset"]["size"] >= ASSET_LIMIT:
+                raise Refused(f"{record['asset']['name']} is {record['asset']['size'] / GB:.1f} GB; GitHub takes release assets under 2 GB.")
+        say(f"{version} of {commit[:12]}, built {chosen['built']}: {', '.join(path.name for path in packages.values())}.")
     stamp_now = datetime.datetime.now(datetime.UTC).strftime("%Y%m%d-%H%M%S")
     tag = f"dry-run-{version}-{stamp_now}" if args.draft else f"v{version}"
+    names = feed_names(index)
     with clock.step("Release order"):
-        feed, existing, offered = release_order(repo, channel, version, commit, tag, draft)
-    if offered:
+        feeds, existing, offered = release_order(repo, channel, version, commit, tag, draft, names)
+    if all(offered.values()):
         with clock.step("Feed check"):
-            feed_check(repo, channel, version)
-        say(f"The {channel} feed already offers {version}, published from {commit[:12]}.")
+            feed_check(repo, channel, version, names)
+        say(f"The {channel} feeds already offer {version}, published from {commit[:12]}.")
         return 0
     if existing:
-        with clock.step("Published installer"):
-            shipped, signature = taken_up(repo, tag, existing, chosen, dist, authenticode)
+        with clock.step("Published packages"):
+            signatures = taken_up(repo, tag, existing, chosen, packages, authenticode, dist, public_key)
     else:
         if authenticode:
             with clock.step("Authenticode"):
+                setup = packages[WINDOWS]
                 run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", TOOLS / "sign-release.ps1",
-                     "-Path", shipped, "-Scratch", work / "signing"])
-                (work / "authenticode.bin").write_bytes(shipped.read_bytes()[chosen["installer"]["size"]:])
+                     "-Path", setup, "-Scratch", work / "signing"])
+                (work / "authenticode.bin").write_bytes(setup.read_bytes()[chosen["packages"][WINDOWS]["asset"]["size"]:])
                 say(leak_gate([work / "authenticode.bin"], work))
-        with clock.step("Updater signature"):
-            signature = sign_for_updates(shipped, version)
-    with clock.step("Smoke of the signed installer"):
-        say(f"Verified: signed by key {verify_signature(shipped, signature, version, public_key)} for version {version}.")
-        release_smoke.installed_layout(shipped, work / "smoke", chosen["shipped"], chosen["notices"])
-        (dist / "SHA256SUMS").write_text(f"{sha256(shipped)}  {shipped.name}\n", encoding="utf-8", newline="\n")
-    url = f"https://github.com/{repo}/releases/download/{tag}/{shipped.name}"
+        with clock.step("Updater signatures"):
+            signatures = {platform: sign_for_updates(path, version, signer) for platform, path in packages.items()}
+    with clock.step("Check the signed packages"):
+        for platform, path in packages.items():
+            say(f"Verified {path.name}: signed by key {verify_signature(path, signatures[platform], version, public_key)} "
+                f"for version {version}.")
+        verify_packages(folder, work / "smoke", packages[WINDOWS])
+        (dist / "SHA256SUMS").write_text(sums_text(packages.values()), encoding="utf-8", newline="\n")
     date = datetime.datetime.now(datetime.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-    with clock.step("Notes and feed"):
+    with clock.step("Notes and feeds"):
         if existing:
             notes = json.loads(taken_notes(repo, tag, existing, dist).read_text(encoding="utf-8"))
         else:
             previous = newest_release(repo, channel)
-            since = (tag_commit(repo, f"v{previous}") if previous else None) or (feed["commit"] if feed else "")
+            since = (tag_commit(repo, f"v{previous}") if previous else None) or (
+                feeds[WINDOWS_FEED]["commit"] if feeds.get(WINDOWS_FEED) else "")
             notes = release_notes(repo, version, previous, since, commit, date)
             (dist / "notes.json").write_text(json.dumps(notes, indent=2) + "\n", encoding="utf-8", newline="\n")
-            (work / "body.md").write_text(render_notes(notes) + f"\nBuilt from commit {commit}. "
-                                          f"Signed installer SHA-256: {sha256(shipped)}.\n", encoding="utf-8", newline="\n")
-        write_manifest(version, signature, url, feed_history(notes, feed), commit, date, work / "latest.json")
-        say(leak_gate(["latest.json", "dist/notes.json", *([] if existing else ["body.md"]), "dist/SHA256SUMS",
-                       f"dist/{signature.name}"], work))
+            source = f" Candidate run {chosen['run']}." if chosen.get("run") else ""
+            (work / "body.md").write_text(
+                render_notes(notes) + verification_text(version, public_key, packages)
+                + f"\nBuilt from commit {commit}. Signed installer SHA-256: {sha256(packages[WINDOWS])}.{source}\n",
+                encoding="utf-8", newline="\n")
+        history = {name: feed_history(notes, feeds.get(name) or feeds.get(WINDOWS_FEED)) for name in names}
+        urls = {platform: f"https://github.com/{repo}/releases/download/{tag}/{path.name}" for platform, path in packages.items()}
+        written = write_feeds(index, version, {platform: (path, signatures[platform], urls[platform]) for platform, path in packages.items()},
+                              history, commit, date, work)
+        say(leak_gate([*written, "dist/notes.json", *([] if existing else ["body.md"]), "dist/SHA256SUMS",
+                       *(f"dist/{signature.name}" for signature in signatures.values())], work))
     if not existing:
-        assets = [shipped, signature, dist / "SHA256SUMS", dist / "notes.json"]
+        assets = [*packages.values(), *signatures.values(), dist / "SHA256SUMS", dist / "notes.json"]
         name = release_name(channel, version)
-        with clock.step("Publish the installer"):
+        with clock.step("Publish the packages"):
             if draft:
                 title = name if channel == "preview" else f"Dry run, delete: {name}"
-                run(["gh", "release", "create", tag, "--repo", repo, "--draft", "--prerelease", "--target", commit,
-                     "--title", title, "--notes-file", work / "body.md", *assets])
+                create_release(repo, tag, commit, title, work / "body.md", ["--draft", "--prerelease"], assets)
             else:
                 flags = ["--prerelease", "--latest=false"] if channel == "nightly" else ["--latest"]
-                run(["gh", "release", "create", tag, "--repo", repo, "--target", commit, "--title", name,
-                     "--notes-file", work / "body.md", *flags, *assets])
+                create_release(repo, tag, commit, name, work / "body.md", flags, assets)
             verify_published(repo, tag, draft, assets)
             if not draft and tag_commit(repo, tag) != commit:
                 raise Refused(f"GitHub tagged {tag} on another commit than {commit[:12]}.")
     if channel == "preview":
         page = release_of(repo, tag, True)["html_url"]
     else:
-        with clock.step("Publish the feed"):
-            if feed != read_feed(repo, channel):
-                raise Refused(f"The {channel} feed changed during this release; run it again to check against it.")
-            feed_release = tag if args.draft else channel
-            if not args.draft and not released(repo, channel):
-                run(["gh", "release", "create", channel, "--repo", repo, "--target", commit, "--prerelease", "--latest=false",
-                     "--title", f"{channel.capitalize()} update feed", "--notes",
-                     f"latest.json, which BattlePlan and BattlePlan Recorder on the {channel} channel check for updates. Not an installer."])
-            run(["gh", "release", "upload", feed_release, "--repo", repo, "--clobber", work / "latest.json"])
-            page = verify_published(repo, feed_release, args.draft, [work / "latest.json"])
+        feed_release = tag if args.draft else channel
+        page = None
+        for feed_name in names:
+            if offered[feed_name]:
+                continue
+            with clock.step(f"Publish {feed_name}"):
+                if feeds[feed_name] != read_feed(repo, channel, feed_name):
+                    raise Refused(f"The {channel} feed's {feed_name} changed during this release; run it again to check against it.")
+                if not args.draft and not released(repo, channel):
+                    create_feed_release(repo, channel, commit)
+                upload(repo, feed_release, [written[feed_name]])
+                page = verify_published(repo, feed_release, args.draft, [written[feed_name]])
         if not args.draft:
             with clock.step("Feed check"):
-                feed_check(repo, channel, version)
+                feed_check(repo, channel, version, names)
     shutil.rmtree(work, ignore_errors=True)
     lines = [f"{step}: {seconds} s" for step, seconds in clock.steps]
     lines.append(f"{'Drafted' if draft else 'Published'} {version} in {clock.total()} s: {page}")
@@ -1106,11 +1243,14 @@ def publish(args):
     return 0
 
 
-def feed_check(repo, channel, version):
-    offered, newest = read_feed(repo, channel), newest_release(repo, channel)
-    if not offered or offered["version"] != version or newest != version:
-        raise Refused(f"The {channel} feed offers {offered and offered['version']}, and its newest release is "
-                      f"{newest}, not both {version}.")
+def feed_check(repo, channel, version, names=(WINDOWS_FEED,)):
+    newest = newest_release(repo, channel)
+    for name in names:
+        offered = read_feed(repo, channel, name)
+        if not offered or offered["version"] != version or newest != version:
+            raise Refused(f"The {channel} feed's {name} offers {offered and offered['version']}, and its newest release is "
+                          f"{newest}, not both {version}.")
+
 
 
 def finalize(args):
@@ -1146,7 +1286,7 @@ def finalize(args):
 
 def verify(args):
     public_key = Path(args.public_key or PUBLIC_KEY).read_text(encoding="utf-8")
-    say(f"Verified: signed by key {verify_signature(args.installer, args.signature, args.version, public_key)} "
+    say(f"Verified: signed by key {verify_signature(args.file, args.signature, args.version, public_key)} "
         f"for version {args.version}.")
     return 0
 
@@ -1167,11 +1307,6 @@ def main():
     command.add_argument("--version")
     command.add_argument("--github-output", action="store_true")
     command.set_defaults(handler=version)
-    command = commands.add_parser("candidate")
-    for name in ("installer", "version", "commit", "output"):
-        command.add_argument(f"--{name}", required=True)
-    command.add_argument("--channel", required=True, choices=CHANNELS)
-    command.set_defaults(handler=candidate)
     command = commands.add_parser("resolve")
     command.add_argument("--channel", required=True, choices=CHANNELS)
     command.add_argument("--sha", default="")
@@ -1188,12 +1323,14 @@ def main():
     command.add_argument("--version", default="")
     command.add_argument("--draft", action="store_true")
     command.add_argument("--public-key")
+    command.add_argument("--signer", required=True, type=Path, help="the release signer built from this checkout")
     command.set_defaults(handler=publish)
     command = commands.add_parser("finalize")
     command.add_argument("--version", required=True)
     command.set_defaults(handler=finalize)
     command = commands.add_parser("verify")
-    for name in ("installer", "signature", "version"):
+    command.add_argument("--file", "--installer", dest="file", required=True)
+    for name in ("signature", "version"):
         command.add_argument(f"--{name}", required=True)
     command.add_argument("--public-key")
     command.set_defaults(handler=verify)

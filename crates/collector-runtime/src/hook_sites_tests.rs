@@ -97,6 +97,32 @@ fn market_inventory_covers_exactly_the_installed_detours_and_fuel_taps() {
 }
 
 #[test]
+fn inlined_building_damage_uses_only_the_bombing_entry() {
+    use engine_events::building_damage_sites::APPLY_DAMAGE_RVA;
+    use engine_mutations::building_mutations::MUTATIONS;
+
+    let owners = |inventory: Vec<Patch>| {
+        inventory
+            .into_iter()
+            .filter(|patch| patch.rva == APPLY_DAMAGE_RVA || patch.name == "apply_damage_step")
+            .map(|patch| patch.family)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(owners(patches()), ["building_changes", "building_bombing"]);
+    engine_sites::with_postern_1_20_2(|| {
+        let inventory = patches();
+        assert_eq!(
+            inventory
+                .iter()
+                .filter(|patch| patch.family == "building_changes")
+                .count(),
+            MUTATIONS.len() - 1
+        );
+        assert_eq!(owners(inventory), ["building_bombing"]);
+    });
+}
+
+#[test]
 fn no_two_hooks_share_a_site_or_overlap() {
     let mut patches = patches();
     for name in [

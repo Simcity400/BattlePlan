@@ -186,7 +186,7 @@ impl Writer for DivisionLog {
     }
 
     fn version(&self) -> u32 {
-        3
+        1
     }
 
     fn tables(&self) -> &'static [Output] {

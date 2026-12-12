@@ -149,7 +149,7 @@ pub fn read(
         return Err("naval air carrier reference mismatch");
     }
     row.source = 3;
-    let task = ptr(memory, carrier, engine_native::cship::TASK_FORCE)?;
+    let task = ptr(memory, carrier, engine_sites::after_strength(engine_native::cship::TASK_FORCE))?;
     auth(memory, base, task, engine_native::ctask_force::VTABLE_RVA)?;
     let country_id = field::<u32>(memory, task, engine_native::cunit::ROSTER_OWNER)?;
     row.mission = field(memory, task, 0x4ec)?;
@@ -171,7 +171,7 @@ pub fn read(
                 engine_native_parts::csub_unit_definition::VTABLE_RVA,
             )?;
             row.pool_type_flags =
-                field(memory, definition, engine_native_parts::csub_unit_definition::AIR_FLAGS)?;
+                field(memory, definition, engine_sites::after_strength(engine_native_parts::csub_unit_definition::AIR_FLAGS))?;
             break;
         }
     }
@@ -277,7 +277,7 @@ fn capture_kills_buffer(
     for index in 0..wings.count {
         let reference = field(memory, element(wings, index, 8)?, 0)?;
         if let Some(primary) = wing(memory, base, reference)? {
-            let kills = array(memory, primary, 0x9f8, 16)?;
+            let kills = array(memory, primary, engine_sites::after_strength(0x9f8), 16)?;
             required = required
                 .checked_add(kills.count as usize)
                 .ok_or("naval air kill demand overflow")?;

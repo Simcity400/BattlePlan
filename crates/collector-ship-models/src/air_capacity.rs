@@ -27,19 +27,21 @@ impl Store {
         self.current.clear();
     }
     pub fn finish(&mut self) {
-        self.current.sort_unstable_by_key(|row| row.pointer);
-        let mut index = 0;
-        while index < self.current.len() {
-            let mut end = index + 1;
-            while end < self.current.len()
-                && self.current[end].pointer == self.current[index].pointer
-            {
-                end += 1;
-            }
-            if end > index + 1 {
-                self.current.drain(index..end);
-            } else {
-                index = end;
+        if !self.current.windows(2).all(|w| w[0].pointer < w[1].pointer) {
+            self.current.sort_unstable_by_key(|row| row.pointer);
+            let mut index = 0;
+            while index < self.current.len() {
+                let mut end = index + 1;
+                while end < self.current.len()
+                    && self.current[end].pointer == self.current[index].pointer
+                {
+                    end += 1;
+                }
+                if end > index + 1 {
+                    self.current.drain(index..end);
+                } else {
+                    index = end;
+                }
             }
         }
         self.previous.clear();
@@ -81,7 +83,7 @@ impl Store {
         if self.current.len() == self.current.capacity() {
             return None;
         }
-        let receiver = pointer.checked_add(cship::MODULE_PREDICATE)?;
+        let receiver = pointer.checked_add(engine_sites::after_strength(cship::MODULE_PREDICATE))?;
         let certificate = sequence(receiver)?;
         let held = self
             .previous
@@ -91,11 +93,14 @@ impl Store {
             .filter(|row| row.ship == ship && row.certificate == certificate);
         let kind = match held {
             Some(row) => row.kind,
-            None => read(),
+            None => {
+                let value = read();
+                if sequence(receiver) != Some(certificate) {
+                    return None;
+                }
+                value
+            }
         };
-        if sequence(receiver) != Some(certificate) {
-            return None;
-        }
         if self.current.len() < self.current.capacity() {
             self.current.push(Entry {
                 pointer,

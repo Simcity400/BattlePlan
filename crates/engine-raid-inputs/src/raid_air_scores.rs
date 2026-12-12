@@ -2,7 +2,7 @@
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    memory::{RecordField, RecordLayout, RecordSources},
+    memory::{PosternLayout, RecordField, RecordLayout, RecordSources, postern_fields},
     read,
     walk::{Buffer, Outcome},
 };
@@ -316,8 +316,11 @@ const REGION_FIELDS: [RecordField; 4] = [
     ),
     field(cstrategic_region::AIR_PHASE, 24, 4),
 ];
-const REGION_LAYOUT: RecordLayout<'static> =
-    RecordLayout::new(&REGION_FIELDS, 28).expect("valid region layout");
+const REGION_LAYOUT: PosternLayout = PosternLayout::new(
+    &REGION_FIELDS,
+    &postern_fields(REGION_FIELDS, cstrategic_region::POSTERN_INSERT),
+    28,
+);
 
 const fn field(source_offset: usize, destination_offset: usize, len: usize) -> RecordField {
     RecordField {
@@ -334,7 +337,7 @@ fn read_region_serial(memory: &impl Memory, pointer: usize, out: &mut [u8; 28]) 
     let (Some(p_provinces), Some(p_identity), Some(p_phase)) = (
         pointer.checked_add(cstrategic_region::PROVINCES_COUNT),
         pointer.checked_add(cstrategic_region::ID),
-        pointer.checked_add(cstrategic_region::AIR_PHASE),
+        pointer.checked_add(cstrategic_region::postern_offset(cstrategic_region::AIR_PHASE)),
     ) else {
         return false;
     };
@@ -386,7 +389,7 @@ fn read_regions(
         } else {
             memory.copy_records(
                 RecordSources::Pointers(&pointers[..live]),
-                &REGION_LAYOUT,
+                REGION_LAYOUT.current(),
                 &mut bytes[..live * 28],
             )
         };

@@ -772,7 +772,7 @@ fn native_foreign_unwind_probe() {
         System::LibraryLoader::{GetProcAddress, LoadLibraryW},
     };
     let _observation = Observation::new();
-    let path = std::env::var_os("BATTLEPLAN_NAVAL_UNWIND_PROBE").or_else(|| std::env::var_os("HOI4_NAVAL_UNWIND_PROBE")).expect("probe DLL path");
+    let path = std::env::var_os("BATTLEPLAN_NAVAL_UNWIND_PROBE").expect("probe DLL path");
     let path: Vec<_> = path.encode_wide().chain(Some(0)).collect();
     let module = unsafe { LoadLibraryW(path.as_ptr()) };
     assert!(!module.is_null());

@@ -5,10 +5,7 @@ use super::{
 use crate::{
     codec::{Decoder, invalid_static as invalid, put_string},
     format::FormatVersion,
-    rows::{
-        self, TableId, TableRows,
-        compatibility::{CAPTURE_MODE_FORMAT, HISTORY, LastChange},
-    },
+    rows::{self, TableId, TableRows},
     scope::{self, CaptureMode},
 };
 use engine_allocation as allocation;
@@ -41,7 +38,7 @@ impl Frame {
         let mode = self.capture_mode()?;
         TableId::ALL
             .map(|table| {
-                if !table_stored(table, format, mode) {
+                if !table_stored(table, mode) {
                     return Ok(0);
                 }
                 let bytes = match &self.tables[table.index()] {
@@ -93,7 +90,7 @@ impl Frame {
         out.push(mode.byte());
         out.extend_from_slice(&self.metrics.total_ns.to_le_bytes());
         for table in TableId::ALL {
-            if !table_stored(table, FormatVersion::CURRENT, mode) {
+            if !table_stored(table, mode) {
                 continue;
             }
             out.extend_from_slice(&self.metrics.table_ns[table.index()].to_le_bytes());
@@ -102,7 +99,7 @@ impl Frame {
         out.extend_from_slice(&self.metrics.dropped_frames.to_le_bytes());
         let mut sizes = [0; TABLE_COUNT];
         for table in TableId::ALL {
-            if !table_stored(table, FormatVersion::CURRENT, mode) {
+            if !table_stored(table, mode) {
                 continue;
             }
             allocation::reserve(out, 9)?;
@@ -188,28 +185,15 @@ impl Frame {
         selected: Option<&[TableId]>,
         format: FormatVersion,
     ) -> io::Result<Self> {
-        Self::decode_with_history(input, selected, format, &HISTORY)
-    }
-
-    pub fn decode_with_history(
-        input: &mut Decoder<'_>,
-        selected: Option<&[TableId]>,
-        format: FormatVersion,
-        history: &[LastChange; HISTORY.len()],
-    ) -> io::Result<Self> {
         input.format = format.version();
         let branch = input.u64()?;
         let hour = input.i32()?;
         let keyframe = input.bool()?;
-        let mode = if format.version() < CAPTURE_MODE_FORMAT {
-            CaptureMode::Full
-        } else {
-            CaptureMode::from_byte(input.u8()?)?
-        };
+        let mode = CaptureMode::from_byte(input.u8()?)?;
         let total_ns = input.u64()?;
         let mut table_ns = [0; TABLE_COUNT];
         for table in TableId::ALL {
-            if history[table.index()].present(format.version()) && scope::records(mode, table) {
+            if !table.retired() && scope::records(mode, table) {
                 table_ns[table.index()] = input.u64()?;
             }
         }
@@ -221,19 +205,15 @@ impl Frame {
         };
         let mut tables = allocation::vec(TABLE_COUNT)?;
         for table in TableId::ALL {
-            let change = &history[table.index()];
-            if change.present(format.version()) && !scope::records(mode, table) {
+            if !table.retired() && !scope::records(mode, table) {
                 tables.push(TableUpdate::NotRecorded { mode });
                 continue;
             }
             let retain = selected.is_none_or(|tables| tables.contains(&table));
             let update =
-                decode_retained_update(table, change, format, Some(mode), keyframe, retain, input)?;
+                decode_retained_update(table, format, Some(mode), keyframe, retain, input)?;
             tables.push(
-                if retain
-                    || matches!(update, TableUpdate::Incompatible { .. })
-                    || !change.present(format.version())
-                {
+                if retain || table.retired() {
                     update
                 } else {
                     TableUpdate::Unavailable {
@@ -254,28 +234,25 @@ impl Frame {
 
 pub fn decode_update(
     table: TableId,
-    change: &LastChange,
     format: FormatVersion,
     keyframe: bool,
     input: &mut Decoder<'_>,
 ) -> io::Result<TableUpdate> {
-    decode_retained_update(table, change, format, None, keyframe, true, input)
+    decode_retained_update(table, format, None, keyframe, true, input)
 }
 
 pub fn decode_recorded_update(
     table: TableId,
-    change: &LastChange,
     format: FormatVersion,
     mode: CaptureMode,
     keyframe: bool,
     input: &mut Decoder<'_>,
 ) -> io::Result<TableUpdate> {
-    decode_retained_update(table, change, format, Some(mode), keyframe, true, input)
+    decode_retained_update(table, format, Some(mode), keyframe, true, input)
 }
 
 fn decode_retained_update(
     table: TableId,
-    change: &LastChange,
     format: FormatVersion,
     mode: Option<CaptureMode>,
     keyframe: bool,
@@ -283,55 +260,19 @@ fn decode_retained_update(
     input: &mut Decoder<'_>,
 ) -> io::Result<TableUpdate> {
     input.format = format.version();
-    let gap = change.table_gap(table, format.version());
-    if !change.present(format.version()) {
-        let reason = gap.ok_or_else(|| invalid("absent table has no catalogued lifetime gap"))?;
+    if let Some(reason) = table.retired_refusal() {
         return Ok(TableUpdate::Unavailable { reason });
     }
-    input.recorded_fields = change.fields(table, format.version());
-    let update_start = input.remaining();
+    input.recorded_fields = table.field_count();
     let status = input.u8()?;
     if status == 5 {
         return mode
             .map(|mode| TableUpdate::NotRecorded { mode })
             .ok_or_else(|| invalid("unknown table status"));
     }
-    if let Some(reason) = gap {
-        if keyframe && status != 0 && status != 4 {
-            return Err(invalid("keyframe contains a dependent or partial table"));
-        }
-        let fields = change.fields(table, format.version());
-        match status {
-            0 => table.skip_snapshot(fields, input)?,
-            1 => {
-                input.i32()?;
-                table.skip_delta(fields, input)?;
-            }
-            2 => {
-                input.i32()?;
-            }
-            3 => {
-                if input.u32()? == 0 {
-                    return Err(invalid("truncated table has no missing rows"));
-                }
-                table.skip_snapshot(fields, input)?;
-            }
-            4 => {
-                if input.string()?.is_empty() {
-                    return Err(invalid("unavailable table needs a reason"));
-                }
-            }
-            _ => return Err(invalid("unknown table status")),
-        }
-        return Ok(TableUpdate::Incompatible {
-            reason,
-            source_format: format,
-            recorded_bytes: update_start - input.remaining(),
-        });
-    }
     if status == 1 && !retain {
         input.i32()?;
-        let count = decode_row_count(table, input, table.minimum_delta_bytes_at(input.format))?;
+        let count = decode_row_count(table, input, table.minimum_delta_bytes())?;
         let mut changed = allocation::vec(count)?;
         let mut previous_key = 0;
         for _ in 0..count {
@@ -359,7 +300,7 @@ fn decode_retained_update(
         0 => TableUpdate::Snapshot(decode_rows(table, input)?),
         1 => {
             let baseline = input.i32()?;
-            let count = decode_row_count(table, input, table.minimum_delta_bytes_at(input.format))?;
+            let count = decode_row_count(table, input, table.minimum_delta_bytes())?;
             let mut changed = allocation::vec(count)?;
             let mut previous_key = 0;
             for _ in 0..count {
@@ -415,8 +356,8 @@ fn decode_retained_update(
     Ok(update)
 }
 
-pub(super) fn table_stored(table: TableId, format: FormatVersion, mode: CaptureMode) -> bool {
-    table.last_change().present(format.version()) && scope::records(mode, table)
+pub(super) fn table_stored(table: TableId, mode: CaptureMode) -> bool {
+    !table.retired() && scope::records(mode, table)
 }
 
 fn encode_rows(table: TableId, values: &TableRows, out: &mut Vec<u8>) -> io::Result<()> {
@@ -425,7 +366,7 @@ fn encode_rows(table: TableId, values: &TableRows, out: &mut Vec<u8>) -> io::Res
     values.encode_rows(out)
 }
 pub(super) fn decode_rows(table: TableId, input: &mut Decoder<'_>) -> io::Result<TableRows> {
-    let count = decode_row_count(table, input, table.minimum_row_bytes_at(input.format))?;
+    let count = decode_row_count(table, input, table.minimum_row_bytes())?;
     let values = table.decode_rows(count, input)?;
     validate_rows(table, &values)?;
     Ok(values)

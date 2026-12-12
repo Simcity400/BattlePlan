@@ -618,7 +618,124 @@ pub struct BuiltTemplate {
 
 pub type Lookup<'a, T> = Result<Option<&'a T>, &'a Gap>;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaticAdvisor {
+    pub character: Box<str>,
+    pub slot: Box<str>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StaticCharacters {
+    advisors: Vec<(Box<str>, StaticAdvisor)>,
+    names: Vec<(Box<str>, Authored)>,
+    small_portraits: Vec<(Box<str>, Box<[(u8, Authored)]>)>,
+    advisor_coverage: Coverage,
+    character_coverage: Coverage,
+}
+
+impl StaticCharacters {
+    pub fn advisor(&self, idea_token: &str) -> Lookup<'_, StaticAdvisor> {
+        let identity = idea_token.to_ascii_lowercase();
+        match self
+            .advisor_coverage
+            .unknown(&identity)
+            .or_else(|| self.advisor_coverage.before_first(&identity))
+        {
+            Some(gap) => Err(gap),
+            None => Ok(self
+                .advisors
+                .binary_search_by(|(k, _)| k.as_ref().cmp(identity.as_str()))
+                .ok()
+                .map(|at| &self.advisors[at].1)),
+        }
+    }
+
+    pub fn name(&self, character: &str) -> Lookup<'_, Authored> {
+        match self.character_coverage.unknown(character) {
+            Some(gap) => Err(gap),
+            None => Ok(self
+                .names
+                .binary_search_by(|(k, _)| k.as_ref().cmp(character))
+                .ok()
+                .map(|at| &self.names[at].1)),
+        }
+    }
+
+    pub fn small_portraits(&self, character: &str) -> Lookup<'_, [(u8, Authored)]> {
+        match self.character_coverage.unknown(character) {
+            Some(gap) => Err(gap),
+            None => Ok(self
+                .small_portraits
+                .binary_search_by(|(k, _)| k.as_ref().cmp(character))
+                .ok()
+                .map(|at| self.small_portraits[at].1.as_ref())),
+        }
+    }
+}
+
 impl Characters {
+    pub fn to_static_lookup(&self) -> StaticCharacters {
+        let advisors = self
+            .advisors
+            .iter()
+            .map(|(k, role)| {
+                (
+                    k.as_str().into(),
+                    StaticAdvisor {
+                        character: role.character.as_str().into(),
+                        slot: role.slot.as_str().into(),
+                    },
+                )
+            })
+            .collect();
+        let names = self
+            .names
+            .iter()
+            .map(|(k, authored)| (k.as_str().into(), authored.clone()))
+            .collect();
+        let mut small_portraits = Vec::new();
+        for (k, sizes) in &self.portraits {
+            let mut entries: Vec<(u8, Authored)> = Vec::new();
+            for (role_idx, role) in PORTRAIT_ROLES.iter().enumerate() {
+                if let Some(authored) = sizes.get(&((*role).to_owned(), PORTRAIT_SIZES[0].to_owned())) {
+                    entries.push((role_idx as u8, authored.clone()));
+                }
+            }
+            if !entries.is_empty() {
+                small_portraits.push((k.as_str().into(), entries.into_boxed_slice()));
+            }
+        }
+        StaticCharacters {
+            advisors,
+            names,
+            small_portraits,
+            advisor_coverage: self.advisor_coverage.clone(),
+            character_coverage: self.character_coverage.clone(),
+        }
+    }
+
+    pub fn strip_for_names(&mut self) {
+        self.advisor_spellings.clear();
+        self.ambiguous_advisors.clear();
+        self.leaders.clear();
+        self.ambiguous_leaders.clear();
+        self.leader_sets.clear();
+        self.ambiguous_leader_sets.clear();
+        self.unconditional_startup.clear();
+        self.built.clear();
+        self.unplaced.clear();
+        self.notes = Vec::new();
+        for advisor in self.advisors.values_mut() {
+            advisor.traits = Vec::new();
+            advisor.modifiers = Modifiers::default();
+            advisor.research_bonuses = Vec::new();
+        }
+        for sizes in self.portraits.values_mut() {
+            sizes.retain(|(_, size), _| size == PORTRAIT_SIZES[0]);
+        }
+        self.portraits.retain(|_, sizes| !sizes.is_empty());
+    }
+
     pub fn declared_tokens(&self) -> impl Iterator<Item = &str> {
         self.names.keys().map(String::as_str)
     }
@@ -1023,28 +1140,35 @@ fn merge<K: Ord + Clone, R: PartialEq>(
 }
 
 pub fn tokens(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
+    let paths = paths(layers)?;
+    let per_file: Vec<io::Result<Vec<Vec<u8>>>> =
+        content_reader_layers::parallel::map(&paths, |path| {
+            let read = native::read(
+                &path.read(layers)?,
+                native::Mode::SkipMark,
+                native::Top::File(false),
+                None,
+                &mut |table, field| match table {
+                    true => Shape::SkipIfOpen,
+                    false if field.keyword_is("characters") => Shape::Object(true),
+                    false => Shape::Skip,
+                },
+            );
+            let mut found = Vec::new();
+            for table in read
+                .items
+                .iter()
+                .filter(|item| item.keyword_is("characters"))
+            {
+                found.extend(table.value.items().unwrap_or_default().iter().map(|item| {
+                    parser::c_string(item.key.as_deref().unwrap_or_default()).to_ascii_lowercase()
+                }));
+            }
+            Ok(found)
+        });
     let mut tokens = BTreeSet::new();
-    for path in paths(layers)? {
-        let read = native::read(
-            &path.read(layers)?,
-            native::Mode::SkipMark,
-            native::Top::File(false),
-            None,
-            &mut |table, field| match table {
-                true => Shape::SkipIfOpen,
-                false if field.keyword_is("characters") => Shape::Object(true),
-                false => Shape::Skip,
-            },
-        );
-        for table in read
-            .items
-            .iter()
-            .filter(|item| item.keyword_is("characters"))
-        {
-            tokens.extend(table.value.items().unwrap_or_default().iter().map(|item| {
-                parser::c_string(item.key.as_deref().unwrap_or_default()).to_ascii_lowercase()
-            }));
-        }
+    for found in per_file {
+        tokens.extend(found?);
     }
     Ok(tokens)
 }
@@ -1217,26 +1341,37 @@ pub fn officer_template(
     Ok(template)
 }
 
-pub fn read(
-    layers: &ResolvedLayers,
+pub type ParsedFile = (String, std::sync::Arc<Result<(Characters, Option<String>), String>>);
+
+pub fn read_files(layers: &ResolvedLayers) -> io::Result<Vec<ParsedFile>> {
+    let names = layers.key_names()?;
+    let listed_paths = paths(layers)?;
+    let per_file: Vec<io::Result<ParsedFile>> =
+        content_reader_layers::parallel::map(&listed_paths, |listed| {
+            let path = listed.to_string();
+            let parsed =
+                layers.recorded_product("character file templates", 1, listed.as_bytes(), |layers| {
+                    let input = listed.read(layers)?;
+                    Ok(parse_file(&input, &names)
+                        .map(|(mut file, stop, roles)| {
+                            file.place(listed, &input, roles);
+                            (file, stop)
+                        })
+                        .map_err(|error| error.to_string()))
+                })?;
+            Ok((path, parsed))
+        });
+    per_file.into_iter().collect()
+}
+
+pub fn merge_files(
     templates: Characters,
-) -> io::Result<(Characters, Vec<content_reader_parser::Diagnostic>)> {
+    per_file: Vec<ParsedFile>,
+) -> (Characters, Vec<content_reader_parser::Diagnostic>) {
     let mut result = templates;
     let mut warnings = Vec::new();
-    let names = layers.key_names()?;
-    for listed in paths(layers)? {
-        let path = listed.to_string();
+    for (path, parsed) in per_file {
         result.next_file();
-        let parsed =
-            layers.recorded_product("character file templates", 1, listed.as_bytes(), |layers| {
-                let input = listed.read(layers)?;
-                Ok(parse_file(&input, &names)
-                    .map(|(mut file, stop, roles)| {
-                        file.place(&listed, &input, roles);
-                        (file, stop)
-                    })
-                    .map_err(|error| error.to_string()))
-            })?;
         match parsed.as_ref() {
             Ok((file, stop)) => {
                 let mut file = file.clone();
@@ -1260,7 +1395,15 @@ pub fn read(
             }
         }
     }
-    Ok((result, warnings))
+    (result, warnings)
+}
+
+pub fn read(
+    layers: &ResolvedLayers,
+    templates: Characters,
+) -> io::Result<(Characters, Vec<content_reader_parser::Diagnostic>)> {
+    let per_file = read_files(layers)?;
+    Ok(merge_files(templates, per_file))
 }
 
 const UNIT_LEADER_ROLES: [&str; 3] = ["corps_commander", "field_marshal", "navy_leader"];
@@ -1277,7 +1420,7 @@ fn is_key(item: &Item, key: &str) -> bool {
     item.keyword_is(key)
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LeaderTemplate {
     pub path: ScriptPath,
     pub tag: String,
@@ -1506,7 +1649,10 @@ fn uses_constant(items: &[Item]) -> bool {
 }
 
 pub fn leader_templates(layers: &ResolvedLayers) -> Result<Vec<LeaderTemplate>, String> {
-    visibility_templates(layers, &UNIT_LEADER_ROLES)
+    layers.cached_content("raids", "leader_templates", 1, |layers| {
+        visibility_templates(layers, &UNIT_LEADER_ROLES).map_err(io::Error::other)
+    })
+    .map_err(|error| error.to_string())
 }
 fn visibility_templates(
     layers: &ResolvedLayers,
@@ -1515,15 +1661,17 @@ fn visibility_templates(
     let paths = layers
         .directory_files("common/characters", ".txt")
         .map_err(|error| format!("common/characters cannot be listed: {error}"))?;
+    let parsed: Vec<Result<Vec<LeaderTemplate>, String>> =
+        content_reader_layers::parallel::map(&paths, |path| {
+            let bytes = path
+                .read_uncovered(layers)
+                .map_err(|error| format!("{path} cannot be read: {error}"))?;
+            parse_visibility_templates(path, &bytes, roles)
+                .map_err(|error| format!("{path} cannot be parsed: {error}"))
+        });
     let mut templates = Vec::new();
-    for path in paths {
-        let bytes = path
-            .read_uncovered(layers)
-            .map_err(|error| format!("{path} cannot be read: {error}"))?;
-        templates.extend(
-            parse_visibility_templates(&path, &bytes, roles)
-                .map_err(|error| format!("{path} cannot be parsed: {error}"))?,
-        );
+    for item in parsed {
+        templates.extend(item?);
     }
     Ok(templates)
 }
@@ -2350,6 +2498,64 @@ other = { ignored = { navy_leader = { } } }
         assert_eq!(
             role(10),
             Err("its unit leader role's visible is not a block".into())
+        );
+    }
+
+    #[test]
+    fn static_characters_match_characters_and_preserve_coverage() {
+        content_reader_script::test_game::enter();
+        let mut chars = parse(
+            br#"characters = {
+                GER_hero = {
+                    name = GER_HERO_NAME
+                    portraits = {
+                        civilian = { large = GFX_large_only }
+                        army = { small = GFX_army_small }
+                    }
+                    advisor = { slot = political_advisor idea_token = GER_Hero_Token }
+                }
+                GER_large_only = {
+                    portraits = {
+                        civilian = { large = GFX_only_large }
+                    }
+                }
+            }"#,
+            &KeyNames::default(),
+        )
+        .unwrap();
+        let static_clean = chars.to_static_lookup();
+
+        let adv_full = chars.advisor("ger_hero_token").unwrap().unwrap();
+        let adv_slim = static_clean.advisor("ger_hero_token").unwrap().unwrap();
+        assert_eq!(adv_slim.character.as_ref(), adv_full.character.as_str());
+        assert_eq!(adv_slim.slot.as_ref(), adv_full.slot.as_str());
+        assert_eq!(static_clean.advisor("missing").unwrap(), None);
+
+        assert_eq!(static_clean.name("GER_hero").unwrap(), chars.name("GER_hero").unwrap());
+        assert_eq!(static_clean.name("missing").unwrap(), None);
+
+        let small = static_clean.small_portraits("GER_hero").unwrap().unwrap();
+        let army_idx = PORTRAIT_ROLES.iter().position(|&r| r == "army").unwrap() as u8;
+        assert!(small.iter().any(|(idx, a)| *idx == army_idx && *a == Authored::Asset("GFX_army_small".into())));
+        assert_eq!(
+            static_clean.small_portraits("GER_large_only").unwrap().map(|s| s.iter().any(|(_, a)| matches!(a, Authored::Asset(_)))),
+            Some(false)
+        );
+
+        chars.next_file();
+        chars.gap("broken.txt", "unread");
+        let static_gapped = chars.to_static_lookup();
+        assert_eq!(
+            static_gapped.advisor("missing").unwrap_err().path,
+            chars.advisor("missing").unwrap_err().path
+        );
+        assert_eq!(
+            static_gapped.name("missing").unwrap_err().path,
+            chars.name("missing").unwrap_err().path
+        );
+        assert_eq!(
+            static_gapped.small_portraits("missing").unwrap_err().path,
+            chars.portraits("missing").unwrap_err().path
         );
     }
 }

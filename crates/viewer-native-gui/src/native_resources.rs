@@ -30,6 +30,37 @@ pub use content_reader_gui::gui::native::resources::SHIELD_OVERLAY_EFFECT;
 
 pub const DEFAULT_SPRITE_EFFECT: &str = "gfx/FX/buttonstate.lua";
 
+fn load_cached_gui_effect(
+    layers: &Arc<ResolvedLayers>,
+    globals: &[String],
+    file: &[u8],
+    masked: bool,
+) -> (Result<Effect, String>, Diagnostics) {
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("gui_effect/v1");
+    hasher.update_bytes(file);
+    hasher.update_u8(u8::from(masked));
+    hasher.update_u64(globals.len() as u64);
+    for g in globals {
+        hasher.update_str(g);
+    }
+    let key = hasher.finish();
+    match layers.retained_product("gui-compiled-effect-v1", 1, &key.0, |_| {
+        let mut library = shader_pipeline::library::Library::new(Arc::clone(layers))
+            .with_globals(globals.to_vec());
+        let c_file = content_reader_parser::parser::c_string(file);
+        let defines = if masked {
+            vec!["MASKING".into()]
+        } else {
+            Vec::new()
+        };
+        Ok(diagnostics::observe(|| Effect::load(&mut library, c_file, &defines)))
+    }) {
+        Ok(arc) => (*arc).clone(),
+        Err(error) => (Err(error.to_string()), Diagnostics::default()),
+    }
+}
+
 fn record_alpha_mask(
     alpha: &mut BTreeMap<usize, AlphaMask>,
     texture: usize,
@@ -59,7 +90,7 @@ struct Loaded {
     refused: Option<(RefusalKind, String)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Stack {
     Retried,
     Shown,
@@ -146,7 +177,7 @@ pub struct GuiResources {
     font_diagnostics: BTreeMap<FontKey, Diagnostics>,
     font_names: BTreeMap<Vec<u8>, FontKey>,
     effects: [BTreeMap<Vec<u8>, (Result<Effect, String>, Diagnostics)>; 2],
-    compiler: Option<shader_pipeline::library::Library>,
+    prefetched: HashMap<(Stack, Vec<u8>), (io::Result<Result<resources::Texture, NoTexture>>, Diagnostics)>,
     globals: Vec<String>,
     uncovered: BTreeSet<Vec<u8>>,
     shared_layers: Option<Arc<ResolvedLayers>>,
@@ -190,7 +221,7 @@ impl GuiResources {
             font_diagnostics: BTreeMap::new(),
             font_names: BTreeMap::new(),
             effects: std::array::from_fn(|_| BTreeMap::new()),
-            compiler: None,
+            prefetched: HashMap::new(),
             globals,
             uncovered: BTreeSet::new(),
             shared_layers: None,
@@ -209,11 +240,14 @@ impl GuiResources {
         &self.registry
     }
 
+    pub fn set_registry(&mut self, registry: impl Into<Arc<Registry>>) {
+        self.registry = registry.into();
+    }
+
     pub fn defer_window_art(&mut self, layers: &ResolvedLayers, assets: &Assets, textures: &Arc<LazyTextures>) {
         let mut reader = Self::unloaded(Arc::clone(&self.registry), &self.language, self.globals.clone(), self.decode);
         reader.recorded_registry.clone_from(&self.recorded_registry);
         reader.effects.clone_from(&self.effects);
-        reader.compiler = self.compiler.take();
         reader.uploads = Some(Arc::clone(textures));
         self.window = Some(WindowArt::new(reader, layers.clone(), assets, textures));
     }
@@ -259,6 +293,64 @@ impl GuiResources {
             name.to_vec(),
             LazyPlain { prepared: OnceLock::new(), diagnostics },
         );
+        Ok(())
+    }
+
+    pub fn load_lazy_plains_batch(
+        &mut self,
+        layers: &ResolvedLayers,
+        names: &[&String],
+    ) -> Result<(), String> {
+        let mut effects: BTreeSet<Vec<u8>> = BTreeSet::new();
+        let registry = Arc::clone(&self.registry);
+        let mut resolved: Vec<(&[u8], Vec<u8>)> = Vec::with_capacity(names.len());
+        for name in names {
+            let key = name.as_bytes();
+            let effect = if let Some(summary) = registry.sprite_summary(key)
+                && let Some(effect) = summary.lazy_effect
+            {
+                effect
+            } else {
+                let Some(facts) = registry.sprite(key) else {
+                    return Err(format!("undeclared lazy sprite {name}"));
+                };
+                let Declared::Plain(plain) = &facts.kind else {
+                    return Err(format!("lazy sprite {name} is not plain"));
+                };
+                if !plain.masking_texture.is_empty()
+                    || (!plain.legacy_lazy_load && !plain.animations.is_empty())
+                    || !facts.refusals.is_empty()
+                {
+                    return Err(format!("lazy sprite {name} requires eager resources"));
+                }
+                plain.effect()
+            };
+            if !effects.contains(effect) {
+                effects.insert(effect.to_vec());
+            }
+            resolved.push((key, effect.to_vec()));
+        }
+        let mut effect_diag: BTreeMap<Vec<u8>, Diagnostics> = BTreeMap::new();
+        for effect in effects {
+            let (_, diag) = diagnostics::capture(|| {
+                let _ = self.effect_result(layers, &effect, false);
+            });
+            effect_diag.insert(effect, diag);
+        }
+        self.lazy_plain.reserve(resolved.len());
+        for (key, effect) in resolved {
+            let diag = effect_diag.get(&effect).cloned().unwrap_or_default();
+            diag.credit();
+            self.sprites.remove(key);
+            self.sprite_diagnostics.remove(key);
+            self.lazy_plain.insert(
+                key.to_vec(),
+                LazyPlain {
+                    prepared: OnceLock::new(),
+                    diagnostics: diag,
+                },
+            );
+        }
         Ok(())
     }
 
@@ -356,6 +448,77 @@ impl GuiResources {
         effects
     }
 
+    fn prefetch_textures(&mut self, layers: &ResolvedLayers, assets: &Assets) {
+        if self.uploads.is_some() {
+            return;
+        }
+        let mut keys = BTreeSet::<(Stack, Vec<u8>)>::new();
+        for name in assets
+            .sprites
+            .iter()
+            .map(Vec::as_slice)
+            .chain([FALLBACK_SPRITE])
+        {
+            if self.sprites.contains_key(name) || self.has_lazy_plain(name) {
+                continue;
+            }
+            let Some(facts) = self.registry.sprite(name) else {
+                continue;
+            };
+            let stack = Stack::Retried;
+            let mut push = |p: &[u8]| {
+                if !p.is_empty() && !self.textures.contains_key(&(stack, p.to_vec())) {
+                    keys.insert((stack, p.to_vec()));
+                }
+            };
+            match &facts.kind {
+                Declared::Plain(plain) | Declared::FrameAnimated { plain, .. } | Declared::Tile { plain, .. } => {
+                    push(&plain.texture);
+                    push(&plain.masking_texture);
+                }
+                Declared::MaskedShield { plain, shield } => {
+                    push(&shield.texture1);
+                    push(&shield.texture2);
+                    push(&plain.masking_texture);
+                }
+                Declared::CorneredTile(c) => push(&c.texture),
+                Declared::Progress(p) => {
+                    push(&p.texture1);
+                    push(&p.texture2);
+                }
+                Declared::Resizeable(r) => push(&r.texture),
+                Declared::CircularProgress(c) => {
+                    push(&c.texture1);
+                    push(&c.texture2);
+                }
+                _ => {}
+            }
+        }
+        for path in &assets.textures {
+            if !path.is_empty() && !self.textures.contains_key(&(Stack::Retried, path.clone())) {
+                keys.insert((Stack::Retried, path.clone()));
+            }
+        }
+        if keys.len() <= 1 {
+            return;
+        }
+        let recorded = self.recorded_layers(layers);
+        let decode = self.decode;
+        let list: Vec<(Stack, Vec<u8>)> = keys.into_iter().collect();
+        let decoded: Vec<_> = content_reader_layers::parallel::map(&list, |(stack, name)| {
+            let rec = match stack {
+                Stack::Retried => recorded.as_deref(),
+                Stack::Shown | Stack::Recorded => None,
+            };
+            diagnostics::capture(|| {
+                resources::stack_texture_or_recorded_transient(layers, rec, name, decode)
+            })
+        });
+        for (key, res) in list.into_iter().zip(decoded) {
+            self.prefetched.insert(key, res);
+        }
+    }
+
     pub fn load(
         &mut self,
         layers: &ResolvedLayers,
@@ -363,6 +526,7 @@ impl GuiResources {
         images: &mut Vec<GuiSource>,
     ) -> io::Result<()> {
         self.shared_layers = Some(Arc::new(layers.clone()));
+        self.prefetch_textures(layers, assets);
         let result = (|| {
             for effect in [TEXT_EFFECT, SHIELD_OVERLAY_EFFECT, DEFAULT_SPRITE_EFFECT] {
                 let _ = self.effect_result(layers, effect.as_bytes(), false);
@@ -386,8 +550,67 @@ impl GuiResources {
             }
             Ok(())
         })();
+        self.prefetched.clear();
         self.shared_layers = None;
         result
+    }
+
+    pub fn shift_texture_ids(&mut self, offset: usize) {
+        if offset == 0 {
+            return;
+        }
+        debug_assert!(
+            self.window.is_none() && self.uploads.is_none(),
+            "shift_texture_ids must run before dynamic or deferred window art binds"
+        );
+        let shift = |texture: &mut usize| {
+            if *texture != NO_TEXTURE && *texture < crate::lazy_icons::DYNAMIC_BASE {
+                *texture += offset;
+            }
+        };
+        for loaded in self.textures.values_mut() {
+            shift(&mut loaded.texture);
+        }
+        for prepared in self.sprites.values_mut() {
+            shift(&mut prepared.sheet.texture);
+            if let Some(second) = &mut prepared.second {
+                shift(&mut second.texture);
+            }
+            if let Some(masking) = &mut prepared.masking {
+                shift(&mut masking.texture);
+            }
+            for animation in &mut prepared.animations {
+                shift(&mut animation.mask);
+                shift(&mut animation.texture);
+            }
+        }
+        for lazy in self.lazy_plain.values_mut() {
+            if let Some(prepared) = lazy.prepared.get_mut() {
+                shift(&mut prepared.sheet.texture);
+                if let Some(second) = &mut prepared.second {
+                    shift(&mut second.texture);
+                }
+                if let Some(masking) = &mut prepared.masking {
+                    shift(&mut masking.texture);
+                }
+                for animation in &mut prepared.animations {
+                    shift(&mut animation.mask);
+                    shift(&mut animation.texture);
+                }
+            }
+        }
+        if !self.alpha.is_empty() {
+            let old = std::mem::take(&mut self.alpha);
+            for (mut id, mask) in old {
+                shift(&mut id);
+                self.alpha.insert(id, mask);
+            }
+        }
+        for font in self.fonts.values_mut() {
+            for page in font.pages.iter_mut().flatten() {
+                shift(&mut page.texture);
+            }
+        }
     }
 
     fn effect_result(
@@ -397,25 +620,12 @@ impl GuiResources {
         masked: bool,
     ) -> Result<Effect, String> {
         let globals = &self.globals;
-        let library = self.compiler.get_or_insert_with(|| {
-            shader_pipeline::library::Library::new(Arc::new(layers.clone()))
-                .with_globals(globals.clone())
-        });
+        let shared_layers = self.shared_layers.clone();
         let (effect, fallbacks) = self.effects[usize::from(masked)]
             .entry(file.to_vec())
             .or_insert_with(|| {
-                let file = content_reader_parser::parser::c_string(file);
-                diagnostics::observe(|| {
-                    Effect::load(
-                        library,
-                        file,
-                        &if masked {
-                            vec!["MASKING".into()]
-                        } else {
-                            Vec::new()
-                        },
-                    )
-                })
+                let shared = shared_layers.unwrap_or_else(|| Arc::new(layers.clone()));
+                load_cached_gui_effect(&shared, globals, file, masked)
             });
         fallbacks.credit();
         effect.clone()
@@ -472,18 +682,22 @@ impl GuiResources {
             Stack::Shown | Stack::Recorded => None,
         };
         let transient = self.uploads.is_none();
-        let (loaded, diagnostics) = diagnostics::capture(|| {
-            if transient {
-                resources::stack_texture_or_recorded_transient(
-                    layers,
-                    recorded.as_deref(),
-                    name,
-                    self.decode,
-                )
-            } else {
-                resources::stack_texture_or_recorded(layers, recorded.as_deref(), name, self.decode)
-            }
-        });
+        let (loaded, diagnostics) = if let Some(pre) = self.prefetched.remove(&key) {
+            pre
+        } else {
+            diagnostics::capture(|| {
+                if transient {
+                    resources::stack_texture_or_recorded_transient(
+                        layers,
+                        recorded.as_deref(),
+                        name,
+                        self.decode,
+                    )
+                } else {
+                    resources::stack_texture_or_recorded(layers, recorded.as_deref(), name, self.decode)
+                }
+            })
+        };
         diagnostics.credit();
         let loaded = match loaded? {
             Ok(texture) => {
@@ -502,28 +716,15 @@ impl GuiResources {
                     }
                 } else {
                     let source_layers = match stack {
-                        Stack::Recorded => self
-                            .recorded
-                            .as_ref()
-                            .map(Arc::clone)
-                            .unwrap_or_else(|| Arc::new(layers.clone())),
-                        Stack::Retried | Stack::Shown => self
-                            .shared_layers
-                            .as_ref()
-                            .map(Arc::clone)
-                            .unwrap_or_else(|| Arc::new(layers.clone())),
-                    };
+                        Stack::Recorded => self.recorded.clone(),
+                        Stack::Retried | Stack::Shown => self.shared_layers.clone(),
+                    }
+                    .unwrap_or_else(|| Arc::new(layers.clone()));
                     let id = images.len();
                     if need_alpha {
                         record_alpha_mask(&mut self.alpha, id, &texture.image);
                     }
-                    images.push(GuiSource::deferred_stack(
-                        source_layers,
-                        recorded,
-                        name.to_vec(),
-                        self.decode,
-                        &texture.image,
-                    ));
+                    images.push(GuiSource::deferred_stack(source_layers, recorded, name.to_vec(), self.decode, &texture.image));
                     id
                 };
                 Loaded {

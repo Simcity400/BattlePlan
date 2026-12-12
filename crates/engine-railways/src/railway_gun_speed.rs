@@ -1,5 +1,5 @@
 
-use engine_sites::Rva;
+use engine_sites::{Rva, after_strength};
 use engine_native_memory::{Memory, cpdx_array::Array, fixed5, read, walk::Buffer};
 use engine_native::{ccountry, cequipment_variant, cproduction_status};
 use engine_native_parts::{
@@ -14,7 +14,11 @@ use engine_native_politics::{equipment_module_entry, equipment_upgrade_entry};
 pub use engine_native_memory::cpdx_lexer::MAXIMUM_SPEED_TOKEN;
 const SPEED_STAT: u32 = 0x3e;
 
-const TYPE_STATS: usize = 0x148;
+fn speed_stat() -> u32 {
+    engine_sites::native_stat_index(SPEED_STAT as usize) as u32
+}
+
+const TYPE_STATS: usize = cequipment_type::STATS_BASE;
 const DIRECT_BONUSES: usize = 0xd0;
 const NAMED_HANDLES: usize = 0xe8;
 const NAMED_BONUSES: usize = 0x178;
@@ -136,7 +140,7 @@ fn bonus_speed(
         at(bonus, 0x38)?
     };
     authenticate(memory, base, embedded, BONUS_VTABLE_RVA)?;
-    Ok(first_value(memory, array(memory, embedded, 8, 16)?, SPEED_STAT)?.unwrap_or(0))
+    Ok(first_value(memory, array(memory, embedded, 8, 16)?, speed_stat())?.unwrap_or(0))
 }
 
 fn country(
@@ -215,7 +219,7 @@ fn group(
     for (offset, mode) in [(0x08, 0), (0x48, 1), (0x28, 2)] {
         let stats = at(source, offset)?;
         authenticate(memory, base, stats, STATS_VTABLE_RVA)?;
-        if let Some(value) = first_value(memory, array(memory, stats, 8, 16)?, SPEED_STAT)? {
+        if let Some(value) = first_value(memory, array(memory, stats, 8, 16)?, speed_stat())? {
             let value = value.wrapping_mul(level) / fixed5::SCALE;
             match mode {
                 0 => sum.add = sum.add.wrapping_add(value),
@@ -237,7 +241,7 @@ pub fn variant_speed(
     variant: usize,
     named: &mut NamedBonuses<'_>,
 ) -> Result<i64, &'static str> {
-    let definition = pointer(memory, variant, cequipment_variant::DEFINITION)?;
+    let definition = pointer(memory, variant, after_strength(cequipment_variant::DEFINITION))?;
     authenticate(memory, base, definition, cequipment_type::VTABLE_RVA)?;
     if field::<u32>(memory, definition, cequipment_type::TOKEN)?
         != field::<u32>(memory, variant, cequipment_variant::EQUIPMENT_TOKEN)?
@@ -245,7 +249,7 @@ pub fn variant_speed(
         return Err("railway speed equipment definition token mismatch");
     }
     let mut sum = Accumulator {
-        add: field(memory, definition, TYPE_STATS + SPEED_STAT as usize * 8)?,
+        add: field(memory, definition, TYPE_STATS + speed_stat() as usize * 8)?,
         ..Accumulator::default()
     };
     let direct = array(memory, variant, DIRECT_BONUSES, 8)?;
@@ -266,7 +270,7 @@ pub fn variant_speed(
             .factor
             .wrapping_add(bonus_speed(memory, base, bonus, true)?);
     }
-    let mio = at(variant, MIO_BONUS)?;
+    let mio = at(variant, after_strength(MIO_BONUS))?;
     authenticate(memory, base, mio, MIO_VTABLE_RVA)?;
     sum.factor = sum.factor.wrapping_add(
         first_value(memory, array(memory, mio, 8, 16)?, MAXIMUM_SPEED_TOKEN)?.unwrap_or(0),

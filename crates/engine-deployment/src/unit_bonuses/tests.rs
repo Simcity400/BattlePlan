@@ -220,6 +220,17 @@ fn entries_keep_their_source_targets_grants_and_labels_in_stored_order() {
             stat(5, 7)
         ]
     );
+    engine_sites::with_postern_1_20_2(|| {
+        let mut expanded = fixture();
+        expanded.definition(EXACT, 41, -50_000, &[(62, 111), (63, 222), (77, 0), (78, -1)]);
+        expanded.put(GRANT_VALUES, &78_u32.to_le_bytes());
+        expanded.put(GRANT_VALUES + GRANT_STAT_STRIDE, &62_u32.to_le_bytes());
+        let (walk, captured) = capture(&expanded);
+        assert_eq!(walk.outcome, Outcome::Rows { len: 2 });
+        assert_eq!(&captured.stats[..6], &[
+            stat(0, 25_000), stat(62, 222), stat(77, -1), stat(78, 111), stat(77, 10_000), stat(78, 0)
+        ]);
+    });
 }
 
 fn walk_demand(memory: &Fixture) -> Walk {

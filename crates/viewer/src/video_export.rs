@@ -5,7 +5,7 @@ use crate::{
     host::{self, Lost},
 };
 use dashboard_core::config::Config;
-use dashboard_query::timeline::{Join, Timeline};
+use viewer_playback::on_reader::OnReader;
 use eframe::{egui, egui_wgpu, wgpu};
 use replay_data::{BranchId, Hour};
 use serde::{Deserialize, Serialize};
@@ -22,8 +22,8 @@ use std::{
 use video_export::{
     AudioConfig, BackendChoice, Quality, VideoConfig, VideoSink,
     schedule::{
-        CutNotice, FrameKind, FrameSchedule, OwnedFrameCursor, RecordedStretch, ScheduleRequest,
-        ScheduledFrame, StretchJoin, UnheldGap, build_schedule,
+        CutNotice, FrameKind, FrameSchedule, Gap, GapKind, OwnedFrameCursor, Piece, ScheduleRequest,
+        ScheduledFrame, Span, build_schedule, cover,
     },
 };
 use viewer_foundation::perspective::Choice;
@@ -76,11 +76,17 @@ impl CropRect {
 pub enum SavedPose {
     Map,
     Free {
+        #[serde(deserialize_with = "crate::json_float")]
         yaw: f32,
+        #[serde(deserialize_with = "crate::json_float")]
         pitch: f32,
+        #[serde(deserialize_with = "crate::json_float")]
         roll: f32,
+        #[serde(deserialize_with = "crate::json_float")]
         fov_y: f32,
+        #[serde(deserialize_with = "crate::json_float")]
         near: f32,
+        #[serde(deserialize_with = "crate::json_float")]
         far: f32,
     },
 }
@@ -162,8 +168,8 @@ pub struct MapExportSnapshot {
     #[serde(default)]
     pub map_settings: Option<dashboard_core::protocol::ResolvedMapSettings>,
     pub max_texture_dimension: u32,
-    pub stretches: Vec<RecordedStretch>,
-    pub unheld: Vec<UnheldGap>,
+    pub stretches: Vec<Span>,
+    pub unheld: Vec<Gap>,
     pub first_hour: Hour,
     pub last_hour: Hour,
 }
@@ -243,41 +249,24 @@ pub enum MapVideoOutcome {
     },
 }
 
-pub fn branch_schedule_inputs(
-    path: &Path,
-    branch: BranchId,
-) -> Result<(Vec<RecordedStretch>, Vec<UnheldGap>), String> {
-    let replay = replay::campaign::Replay::open_timelines(path)
-        .map_err(|e| format!("Couldn’t open recording for export: {e}"))?;
-    let timeline = dashboard_query::timeline::resolve(&replay, branch)
-        .map_err(|e| format!("Couldn’t read branch timeline: {e}"))?;
-    Ok(timeline_to_schedule_inputs(&timeline))
+fn schedule_inputs(reader: &OnReader) -> Vec<Piece> {
+    let line = reader.line(reader.main()).expect("the selected history is open");
+    let mut previous = None;
+    line.stretches.iter().map(|stretch| Piece {
+        first: stretch.first,
+        last: stretch.last,
+        joined: previous.replace(stretch.run).is_some_and(|run| run != stretch.run),
+    }).collect()
 }
 
-pub fn timeline_to_schedule_inputs(timeline: &Timeline) -> (Vec<RecordedStretch>, Vec<UnheldGap>) {
-    let stretches = timeline
-        .stretches
-        .iter()
-        .map(|s| RecordedStretch {
-            first: s.first,
-            last: s.last,
-            join: match s.join {
-                Join::Start => StretchJoin::Start,
-                Join::Load { .. } => StretchJoin::Load,
-                Join::Break => StretchJoin::Break,
-            },
-        })
-        .collect();
-    let unheld = timeline
-        .unheld
-        .iter()
-        .map(|g| UnheldGap {
-            first: g.first,
-            last: g.last,
-            reason: g.reason.clone(),
-        })
-        .collect();
-    (stretches, unheld)
+fn gap_card(kind: GapKind, first: Hour, last: Hour) -> (&'static str, String) {
+    match kind {
+        GapKind::Recording => (
+            "Recording gap",
+            format!("{} to {}", format_campaign_date(first), format_campaign_date(last)),
+        ),
+        GapKind::Outside => ("\u{2014}", String::new()),
+    }
 }
 
 pub fn cropped_placement(camera: &Camera, source_viewport: [u32; 2], crop: CropRect) -> Placement {
@@ -419,6 +408,7 @@ struct OverlayBurner {
     context: egui::Context,
     renderer: egui_wgpu::Renderer,
     card_texture: Option<(wgpu::Texture, wgpu::TextureView, [u32; 2])>,
+    look: viewer_runtime::export_marks::Look,
 }
 
 impl OverlayBurner {
@@ -436,6 +426,7 @@ impl OverlayBurner {
             context,
             renderer,
             card_texture: None,
+            look: viewer_runtime::export_marks::Look::default(),
         }
     }
 
@@ -445,11 +436,15 @@ impl OverlayBurner {
         queue: &wgpu::Queue,
         target: &wgpu::TextureView,
         size: [u32; 2],
-        clear: Option<wgpu::Color>,
-        paint: impl FnMut(&mut egui::Ui),
+        marks: &viewer_runtime::export_marks::Marks<'_>,
     ) {
         let [width, height] = size;
-        let mut output = self.context.run_ui(
+        let clear = marks.ground().map(|ground| {
+            let [r, g, b, a] = ground.to_array().map(|channel| f64::from(channel) / 255.0);
+            wgpu::Color { r, g, b, a }
+        });
+        let mut output = viewer_runtime::export_marks::paint(
+            &self.context,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -457,7 +452,7 @@ impl OverlayBurner {
                 )),
                 ..Default::default()
             },
-            paint,
+            marks,
         );
         let jobs = self.context.tessellate(output.shapes, output.pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor {
@@ -523,96 +518,17 @@ impl OverlayBurner {
             .ok_or_else(|| io::Error::other("Map target unavailable for overlay burn-in"))?;
         let size = targets.size();
         let scale = (size[1] as f32 / 1080.0).clamp(0.65, 2.5);
-        self.draw_on_target(device, queue, targets.output_view(), size, None, |ui| {
-            let painter = ui.painter();
-            if let Some(text) = unverified {
-                let galley = painter.layout(
-                    format!("UNVERIFIED CONTENT\n{text}"),
-                    egui::FontId::proportional(16.0 * scale),
-                    egui::Color32::BLACK,
-                    (size[0] as f32 - 24.0 * scale).max(1.0),
-                );
-                painter.rect_filled(
-                    egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(size[0] as f32, galley.size().y + 20.0 * scale),
-                    ),
-                    0.0,
-                    egui::Color32::from_rgb(238, 173, 49),
-                );
-                painter.galley(
-                    egui::pos2(12.0 * scale, 10.0 * scale),
-                    galley,
-                    egui::Color32::BLACK,
-                );
-            }
-            if let Some(date) = date_text {
-                let font = egui::FontId::proportional(20.0 * scale);
-                let galley = painter.layout_no_wrap(
-                    date.to_owned(),
-                    font,
-                    egui::Color32::from_rgb(240, 243, 248),
-                );
-                let pad_x = 14.0 * scale;
-                let pad_y = 8.0 * scale;
-                let margin = 18.0 * scale;
-                let pill_size = egui::vec2(galley.size().x + pad_x * 2.0, galley.size().y + pad_y * 2.0);
-                let top_left = egui::pos2(
-                    (size[0] as f32 - pill_size.x - margin).max(margin),
-                    margin + if unverified.is_some() { 54.0 * scale } else { 0.0 },
-                );
-                let rect = egui::Rect::from_min_size(top_left, pill_size);
-                painter.rect_filled(
-                    rect,
-                    6.0 * scale,
-                    egui::Color32::from_rgba_unmultiplied(15, 19, 26, 212),
-                );
-                painter.rect_stroke(
-                    rect,
-                    6.0 * scale,
-                    egui::Stroke::new(1.0 * scale, egui::Color32::from_rgba_unmultiplied(140, 160, 190, 110)),
-                    egui::StrokeKind::Inside,
-                );
-                painter.galley(
-                    egui::pos2(rect.min.x + pad_x, rect.min.y + pad_y),
-                    galley,
-                    egui::Color32::from_rgb(240, 243, 248),
-                );
-            }
-            if let Some(cut) = cut_banner {
-                let label = format!(
-                    "Unrecorded gap skipped · {} -> {} ({} h omitted)",
-                    format_campaign_date(cut.from_hour),
-                    format_campaign_date(cut.to_hour),
-                    cut.omitted_hours,
-                );
-                let galley = painter.layout_no_wrap(
-                    label,
-                    egui::FontId::proportional(17.0 * scale),
-                    egui::Color32::from_rgb(246, 232, 196),
-                );
-                let pad_x = 16.0 * scale;
-                let pad_y = 8.0 * scale;
-                let pill_size = egui::vec2(galley.size().x + pad_x * 2.0, galley.size().y + pad_y * 2.0);
-                let rect = egui::Rect::from_min_size(
-                    egui::pos2(
-                        ((size[0] as f32 - pill_size.x) * 0.5).max(12.0),
-                        size[1] as f32 - pill_size.y - 24.0 * scale,
-                    ),
-                    pill_size,
-                );
-                painter.rect_filled(
-                    rect,
-                    6.0 * scale,
-                    egui::Color32::from_rgba_unmultiplied(24, 20, 14, 224),
-                );
-                painter.galley(
-                    egui::pos2(rect.min.x + pad_x, rect.min.y + pad_y),
-                    galley,
-                    egui::Color32::from_rgb(246, 232, 196),
-                );
-            }
+        let cut = cut_banner.map(|cut| {
+            format!(
+                "Unrecorded gap skipped · {} -> {} ({} h omitted)",
+                format_campaign_date(cut.from_hour),
+                format_campaign_date(cut.to_hour),
+                cut.omitted_hours,
+            )
         });
+        let look = self.look;
+        let marks = viewer_runtime::export_marks::Marks::Plates { look: &look, size, scale, unverified, date: date_text, cut: cut.as_deref() };
+        self.draw_on_target(device, queue, targets.output_view(), size, &marks);
         Ok(())
     }
 
@@ -648,49 +564,11 @@ impl OverlayBurner {
             self.card_texture = Some((texture, view, size));
         }
         let scale = (size[1] as f32 / 1080.0).clamp(0.65, 2.5);
-        let clear = Some(wgpu::Color {
-            r: 0.055,
-            g: 0.068,
-            b: 0.09,
-            a: 1.0,
-        });
         let (_, view, _) = self.card_texture.as_ref().expect("allocated above");
         let view = view.clone();
-        self.draw_on_target(device, queue, &view, size, clear, |ui| {
-            let painter = ui.painter();
-            let max_w = (size[0] as f32 * 0.72).max(200.0);
-            let h_galley = painter.layout(
-                heading.to_owned(),
-                egui::FontId::proportional(34.0 * scale),
-                egui::Color32::from_rgb(240, 243, 248),
-                max_w,
-            );
-            let d_galley = painter.layout(
-                dates.to_owned(),
-                egui::FontId::proportional(24.0 * scale),
-                egui::Color32::from_rgb(198, 212, 232),
-                max_w,
-            );
-            let b_galley = painter.layout(
-                detail.to_owned(),
-                egui::FontId::proportional(18.0 * scale),
-                egui::Color32::from_rgb(154, 168, 188),
-                max_w,
-            );
-            let gap = 14.0 * scale;
-            let total_h = h_galley.size().y + d_galley.size().y + b_galley.size().y + gap * 2.0;
-            let mut y = ((size[1] as f32 - total_h) * 0.5).max(20.0);
-            for (galley, color) in [
-                (h_galley, egui::Color32::from_rgb(240, 243, 248)),
-                (d_galley, egui::Color32::from_rgb(198, 212, 232)),
-                (b_galley, egui::Color32::from_rgb(154, 168, 188)),
-            ] {
-                let x = ((size[0] as f32 - galley.size().x) * 0.5).max(16.0);
-                let h = galley.size().y;
-                painter.galley(egui::pos2(x, y), galley, color);
-                y += h + gap;
-            }
-        });
+        let look = self.look;
+        let marks = viewer_runtime::export_marks::Marks::Card { look: &look, size, scale, heading, dates, detail };
+        self.draw_on_target(device, queue, &view, size, &marks);
         let (texture, _, _) = self.card_texture.as_ref().expect("allocated above");
         read_texture(device, queue, texture, 4)
     }
@@ -707,8 +585,8 @@ pub(crate) enum VideoMode {
     },
     Frames {
         tx: std::sync::mpsc::SyncSender<Result<MapFrameChunk, String>>,
-        stretches: Vec<RecordedStretch>,
-        unheld: Vec<UnheldGap>,
+        stretches: Vec<Span>,
+        unheld: Vec<Gap>,
     },
 }
 
@@ -913,34 +791,30 @@ impl VideoSession {
                 return Ok(true);
             }
             if let FrameKind::Recorded { hour, .. } = scheduled.kind {
-                let uncovered_reason = match &self.mode {
+                let uncovered = match &self.mode {
                     VideoMode::Frames { stretches, unheld, .. } => {
                         let covered = stretches.iter().any(|s| s.first <= hour && hour <= s.last);
                         if covered {
                             None
                         } else {
-                            let reason = unheld
-                                .iter()
-                                .find(|g| g.first <= hour && hour <= g.last)
-                                .map_or_else(
-                                    || "Outside this campaign’s recorded branch".to_owned(),
-                                    |g| g.reason.clone(),
-                                );
-                            Some(reason)
+                            Some(unheld.iter().find(|g| g.first <= hour && hour <= g.last).map_or_else(
+                                || gap_card(GapKind::Outside, hour, hour),
+                                |g| gap_card(g.kind, g.first, g.last),
+                            ))
                         }
                     }
                     _ => None,
                 };
-                if let Some(reason) = uncovered_reason {
+                if let Some((title, detail)) = uncovered {
                     let scheduled = self.take_current().expect("checked above");
                     let date = format_campaign_date(hour);
-                    let key = format!("map-missing:{date}:{reason}");
+                    let key = format!("map-missing:{date}:{title}:{detail}");
                     let rgba = if self.cached_card.as_ref().is_some_and(|(k, _)| k == &key) {
                         self.cached_card.as_ref().expect("checked").1.clone()
                     } else {
                         let burner = self.burner.get_or_insert_with(|| OverlayBurner::new(device));
                         let rendered = burner
-                            .render_card_rgba(device, queue, self.size, "Not recorded", &date, &reason)
+                            .render_card_rgba(device, queue, self.size, title, &date, &detail)
                             .map_err(|e| e.to_string())?;
                         self.cached_card = Some((key, rendered.clone()));
                         rendered
@@ -958,7 +832,7 @@ impl VideoSession {
                     hour,
                     gap_first,
                     gap_last,
-                    reason,
+                    kind,
                     crossed_gap,
                 } => {
                     if matches!(self.mode, VideoMode::Frames { .. }) {
@@ -966,28 +840,23 @@ impl VideoSession {
                         self.frames_done += 1;
                         continue;
                     }
-                    let dates = format!(
-                        "{}  (gap: {} to {})",
-                        format_campaign_date(hour),
-                        format_campaign_date(gap_first),
-                        format_campaign_date(gap_last),
-                    );
+                    let (title, span) = gap_card(kind, gap_first, gap_last);
+                    let dates = format_campaign_date(hour);
                     let detail = match crossed_gap {
                         Some(cut) => format!(
-                            "{reason} · earlier gap skipped: {} -> {} ({} h omitted)",
+                            "{span} · Recording gap skipped · {} to {}",
                             format_campaign_date(cut.from_hour),
                             format_campaign_date(cut.to_hour),
-                            cut.omitted_hours,
                         ),
-                        None => reason,
+                        None => span,
                     };
-                    let key = format!("gap:{dates}:{detail}");
+                    let key = format!("gap:{dates}:{title}:{detail}");
                     let rgba = if self.cached_card.as_ref().is_some_and(|(k, _)| k == &key) {
                         self.cached_card.as_ref().expect("checked").1.clone()
                     } else {
                         let burner = self.burner.get_or_insert_with(|| OverlayBurner::new(device));
                         let rendered = burner
-                            .render_card_rgba(device, queue, self.size, "Unrecorded stretch", &dates, &detail)
+                            .render_card_rgba(device, queue, self.size, title, &dates, &detail)
                             .map_err(|e| e.to_string())?;
                         self.cached_card = Some((key, rendered.clone()));
                         rendered
@@ -1007,14 +876,14 @@ impl VideoSession {
                         format_campaign_date(cut.from_hour),
                         format_campaign_date(cut.to_hour),
                     );
-                    let detail = format!("{} unrecorded hours omitted · {}", cut.omitted_hours, cut.reason);
+                    let detail = format!("{} hours omitted", cut.omitted_hours);
                     let key = format!("cut:{dates}:{detail}");
                     let rgba = if self.cached_card.as_ref().is_some_and(|(k, _)| k == &key) {
                         self.cached_card.as_ref().expect("checked").1.clone()
                     } else {
                         let burner = self.burner.get_or_insert_with(|| OverlayBurner::new(device));
                         let rendered = burner
-                            .render_card_rgba(device, queue, self.size, "Unrecorded gap skipped", &dates, &detail)
+                            .render_card_rgba(device, queue, self.size, "Recording gap skipped", &dates, &detail)
                             .map_err(|e| e.to_string())?;
                         self.cached_card = Some((key, rendered.clone()));
                         rendered
@@ -1188,7 +1057,7 @@ impl VideoSession {
             return;
         }
         if self.mixer.is_none() {
-            if let Some(source) = &document.audio {
+            if let Some(source) = document.ensure_audio() {
                 self.mixer = Some(viewer_audio::OfflineMixer::new(Arc::clone(source)));
             } else if !self.audio_warning_recorded {
                 self.audio_warning_recorded = true;
@@ -1478,6 +1347,8 @@ fn run_map_video_on_thread(
             .as_deref()
             .filter(|s| !s.is_empty())
             .map(PathBuf::from),
+        rate: video_export::Rate::Quality,
+        software: false,
     };
     if !matches!(target, VideoTarget::Frames { .. }) {
         video_config.validate().map_err(|e| e.to_string())?;
@@ -1498,13 +1369,8 @@ fn run_map_video_on_thread(
         );
     }
 
-    let replay = Arc::new(
-        replay::campaign::Replay::open_timelines(source_path)
-            .map_err(|e| format!("Couldn’t open recording for export: {e}"))?,
-    );
-    let timeline = dashboard_query::timeline::resolve(&replay, request.branch)
-        .map_err(|e| format!("Couldn’t read branch timeline: {e}"))?;
-    let (map_stretches, map_unheld) = timeline_to_schedule_inputs(&timeline);
+    let reader = OnReader::open(source_path, Some(request.branch)).map_err(|error| error.to_string())?;
+    let (map_stretches, map_unheld) = cover(&[schedule_inputs(&reader)], request.from_hour, request.to_hour);
     let (schedule, mode) = match target {
         VideoTarget::File {
             staged_path,
@@ -1681,7 +1547,7 @@ fn run_map_video_on_thread(
             config,
             options,
             reported,
-            Arc::clone(&replay),
+            Arc::clone(&reader),
             initial_revision.clone(),
             map_settings.clone(),
         );
@@ -1847,17 +1713,9 @@ fn run_cli(args: &[std::ffi::OsString]) -> io::Result<()> {
         config.user_dir = dir;
     }
 
-    let opened = replay::campaign::Replay::open_timelines(&canonical_in)?;
-    let branch_id = branch.unwrap_or_else(|| {
-        opened
-            .timelines()
-            .map(|t| t.main)
-            .unwrap_or_else(|| opened.branches.first().map_or(0, |b| b.id))
-    });
-    let timeline = dashboard_query::timeline::resolve(&opened, branch_id)
-        .map_err(|e| io::Error::other(e.to_string()))?;
-    let first_default = timeline.stretches.first().map_or(0, |s| s.first);
-    let last_default = timeline.stretches.last().map_or(first_default, |s| s.last);
+    let opened = OnReader::open(&canonical_in, branch)?;
+    let branch_id = opened.main();
+    let (first_default, last_default) = opened.range(branch_id).expect("the selected history holds recorded hours");
     drop(opened);
 
     let req = MapVideoRequest {
@@ -1985,6 +1843,8 @@ mod tests {
             [1920, 1080],
             CropRect { x: 0.25, y: 0.25, width: 0.5, height: 0.5 },
         );
+        let saved = SavedPlacement::from(cropped);
+        assert_eq!(serde_json::from_str::<SavedPlacement>(&serde_json::to_string(&saved).unwrap()).unwrap(), saved);
         let Pose::Free(after) = cropped.pose else {
             panic!("expected Pose::Free");
         };

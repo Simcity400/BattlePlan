@@ -154,6 +154,24 @@ fn strategic_bombing_stat_uses_the_signed_mission_index_and_default_only_for_min
         fault: Some(COLLECTION),
     };
     assert_eq!(strategic_bombing_stat(&memory, WING_A), Ok(765_432));
+
+    engine_sites::with_postern_1_20_2(|| {
+        let mut bytes = fixture();
+        bytes.resize(RECORDS + 3 * 0x278, 0);
+        array(&mut bytes, WING_A + 0x970, RECORDS, 3);
+        bytes[WING_A + 0x970 + 0x18 + 3] = 2;
+        p64(&mut bytes, RECORDS + 2 * 0x278 + 0x32 * 8, 89_123);
+        p32(&mut bytes, WING_A + MISSION + air_mission::ENABLED_MASK, 8);
+        p32(&mut bytes, WING_A + 0x9cc, 42);
+        let memory = SliceMemory { base: 0, bytes: &bytes };
+        assert_eq!(strategic_bombing_stat(&memory, WING_A), Ok(89_123));
+        assert_eq!(mission_stat_index(&memory, WING_A, 8), Ok(2));
+        assert_eq!(mission_stat_record(&memory, WING_A, 2), Ok(RECORDS + 2 * 0x278));
+        let mut rows = Vec::new();
+        assert_eq!(capture(&bytes, &mut rows), Outcome::Rows { len: 2 });
+        assert_eq!(rows[0].strategic_bombing_raw, Some(89_123));
+        assert_eq!(rows[0].country_override, 42);
+    });
 }
 
 #[test]
@@ -863,6 +881,8 @@ fn shared_walk_three_capacities_match_independent_walks_with_one_read_sequence()
                             cumulative: None,
                             group_handle: None,
                             replacement_setting: Some(0),
+                            pool_definition: Some(0),
+                            raid_reference_raw: Some(0),
                         }
                     );
                     assert_eq!(source.row, full[index]);
@@ -1078,6 +1098,8 @@ fn shared_walk_leaf_faults_preserve_each_independently_capped_consumer() {
                                 cumulative: None,
                                 group_handle: None,
                                 replacement_setting: Some(0),
+                                pool_definition: Some(0),
+                                raid_reference_raw: Some(0),
                             }
                         );
                     }
@@ -1119,6 +1141,8 @@ fn shared_walk_counting_lanes_do_not_hide_map_source_or_naval_admissions() {
                     cumulative: None,
                     group_handle: None,
                     replacement_setting: Some(0),
+                    pool_definition: Some(0),
+                    raid_reference_raw: Some(0),
                 }
             )
         );

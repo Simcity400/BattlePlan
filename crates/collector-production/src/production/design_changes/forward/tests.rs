@@ -6,7 +6,7 @@ static EVENTS: AtomicU64 = AtomicU64::new(0);
 static LIVE: AtomicBool = AtomicBool::new(false);
 fn event(value: u64) {
     EVENTS
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |old| {
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |old| {
             Some(old * 16 + value)
         })
         .unwrap();

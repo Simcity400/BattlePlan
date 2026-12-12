@@ -32,6 +32,8 @@ pub const THEATER_MANAGER: usize = 0x9f8;
 pub const UPGRADE_STATUS: usize = 0x838;
 pub const ADVISOR_SLOTS: usize = UPGRADE_STATUS + 0x98;
 pub const ADVISOR_SLOT_STRIDE: usize = 0x1a8;
+pub const ADVISOR_SLOT_COUNTRY: usize = 0x08;
+pub const UPGRADE_STATUS_FACTION: usize = UPGRADE_STATUS + 0xb0;
 
 pub const POWER_PROJECTION_TOTAL: usize = 0x818;
 pub const INFLUENCE_TOTAL: usize = 0x820;

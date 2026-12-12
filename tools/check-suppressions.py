@@ -4,7 +4,7 @@ usage: python tools/check-suppressions.py --against REF
        python tools/check-suppressions.py --count
 
 A suppression is `#[allow(..)]`, `#![allow(..)]`, `#[expect(..)]` or `#![expect(..)]`, also
-inside `cfg_attr`, in a Rust file under crates/, fuzz/ or vendor/. It needs `reason = "..."`,
+inside `cfg_attr`, in a Rust file under crates/ or vendor/. It needs `reason = "..."`,
 saying why the lint is wrong here, so the next reader can tell a fix from a silence.
 
 Most of the tree predates this rule, so `--against REF` compares, per Rust file the working tree
@@ -20,61 +20,22 @@ import subprocess
 import sys
 from pathlib import Path
 
+_TOOLS = str(Path(__file__).resolve().parent)
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+import check_support
+
 ROOT = Path(__file__).resolve().parents[1]
-TREES = ("crates", "fuzz", "vendor")
+TREES = ("crates", "vendor")
 START = re.compile(r"#!?\[\s*(?:r#)?(allow|expect|cfg_attr)\s*\(")
 REASON = re.compile(r"\breason\s*=")
-CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\}|.)|[^\\'\n])'")
-RAW_STRING = re.compile(r'[bc]?r(#*)"')
+CFG_ATTR_ITEM = re.compile(r"(?:r#)?(allow|expect|cfg_attr)\s*\(")
 
 
 def mask(text):
     """The text with comments and the insides of string and char literals blanked, newlines and
     length kept, so what is left is code."""
-    out = list(text)
-    length = len(text)
-    index = 0
-
-    def blank(start, end):
-        for position in range(start, end):
-            if out[position] != "\n":
-                out[position] = " "
-
-    while index < length:
-        if text.startswith("//", index):
-            end = text.find("\n", index)
-            end = length if end < 0 else end
-            blank(index, end)
-            index = end
-        elif text.startswith("/*", index):
-            depth, end = 1, index + 2
-            while end < length and depth:
-                if text.startswith("/*", end):
-                    depth, end = depth + 1, end + 2
-                elif text.startswith("*/", end):
-                    depth, end = depth - 1, end + 2
-                else:
-                    end += 1
-            blank(index, end)
-            index = end
-        elif (raw := RAW_STRING.match(text, index)) and not (index and (text[index - 1].isalnum() or text[index - 1] == "_")):
-            close = '"' + raw.group(1)
-            end = text.find(close, raw.end())
-            end = length if end < 0 else end + len(close)
-            blank(raw.end(), max(raw.end(), end - len(close)))
-            index = end
-        elif text[index] == '"':
-            end = index + 1
-            while end < length and text[end] != '"':
-                end += 2 if text[end] == "\\" else 1
-            blank(index + 1, min(end, length))
-            index = end + 1
-        elif text[index] == "'" and (literal := CHAR_LITERAL.match(text, index)):
-            blank(index + 1, literal.end() - 1)
-            index = literal.end()
-        else:
-            index += 1
-    return "".join(out)
+    return check_support.mask_rust(text)
 
 
 def attribute_end(code, start):
@@ -113,7 +74,7 @@ def missing_reasons(name, body):
     total = 0
     for item in split_items(body)[1:]:
         item = item.strip()
-        match = re.match(r"(?:r#)?(allow|expect|cfg_attr)\s*\(", item)
+        match = CFG_ATTR_ITEM.match(item)
         if match:
             total += missing_reasons(match.group(1), item[match.end():item.rfind(")")])
     return total
@@ -121,6 +82,8 @@ def missing_reasons(name, body):
 
 def unreasoned(text):
     """The 1-based line of each suppression with no reason, once per suppression."""
+    if "allow" not in text and "expect" not in text and "cfg_attr" not in text:
+        return []
     code = mask(text)
     found = []
     for match in START.finditer(code):
@@ -156,6 +119,15 @@ def parse_name_status(output):
 def changed_files(revision):
     """The Rust files the working tree adds, changes or renames, with their names at the revision;
     untracked files too, which may be tracked there."""
+    snapshot = check_support.load_ci_snapshot(ROOT)
+    if snapshot and snapshot.get("ratchet_base") == revision and "name_status_M" in snapshot:
+        pairs = [
+            (new, old)
+            for status, old, new in snapshot["name_status_M"]
+            if status[0] in "ACMR"
+        ]
+        pairs.extend((name, name) for name in snapshot.get("untracked", ()))
+        return sorted((new, old) for new, old in pairs if rust_files([new]))
     diff = git("diff", "--name-status", "-z", "-M", "--diff-filter=ACMR", revision).stdout
     pairs = parse_name_status(diff)
     for name in git("ls-files", "-z", "--others", "--exclude-standard").stdout.split("\0"):
@@ -170,13 +142,22 @@ def at_revision(revision, name):
 
 
 def compare(revision):
-    failures = []
+    candidates = []
     for name, old in changed_files(revision):
         path = ROOT / name
         if not path.is_file():
             continue
         now = unreasoned(path.read_text(encoding="utf-8", errors="replace"))
-        before = unreasoned(at_revision(revision, old))
+        if now:
+            candidates.append((name, old, now))
+    if not candidates:
+        return []
+    specs = [f"{revision}:{old}" for _, old, _ in candidates]
+    blobs = check_support.git_cat_batch(ROOT, specs)
+    failures = []
+    for name, old, now in candidates:
+        raw = blobs.get(f"{revision}:{old}")
+        before = unreasoned(raw.decode("utf-8", errors="replace")) if raw is not None else []
         if len(now) > len(before):
             lines = ", ".join(str(n) for n in now)
             failures.append(f"{name}: {len(now)} without a reason (was {len(before)}), at lines {lines}")

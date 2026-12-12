@@ -15,7 +15,7 @@ pub struct EffectiveValue {
     pub effective: i64,
 }
 
-pub use game_model::modifiers::RequestedOperand;
+pub use game_base::modifiers::RequestedOperand;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SnapshotCapacity {
@@ -768,7 +768,7 @@ pub fn requested_effective_memo(
     requested_operand(memory, base, address, key, Some(memo)).map(|operand| operand.effective)
 }
 
-const REQUESTED_EFFECTIVE_BULK_MAX: usize = 1024;
+const REQUESTED_EFFECTIVE_BULK_MAX: usize = 4096;
 
 pub fn requested_effective_many_memo(
     memory: &impl Memory,

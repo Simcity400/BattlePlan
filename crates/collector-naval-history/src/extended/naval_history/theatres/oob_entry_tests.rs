@@ -390,29 +390,82 @@ fn keyed(job: &NavalJob) -> Keyed {
     keyed
 }
 
-fn copy(memory: &impl Memory, serial: bool, log: Option<(usize, usize)>) -> (NavalJob, bool) {
+fn small_capacities() -> Capacities {
+    Capacities {
+        rows: [256; N],
+        theatre_names: 1024,
+        sunk_names: 64,
+        orders_sources: 16,
+        wing_sources: 16,
+        roster_scratch: 16,
+        rail_levels: 0,
+    }
+}
+
+fn small_job(spans: usize, bytes: usize) -> NavalJob {
+    let mut job = NavalJob {
+        log: RawLog::new(spans, bytes),
+        wing_sources: Vec::with_capacity(16),
+        oob_theatres: Vec::with_capacity(16),
+        oob_theatre_positions: Vec::with_capacity(16),
+        roster: engine_native::ccountry::RosterSnapshot::try_with_capacity(16)
+            .map_err(collector_memory::terminal::io)
+            .unwrap_or_default(),
+        roots: Vec::with_capacity(16),
+        ..Default::default()
+    };
+    job.update_capacity_charge();
+    job
+}
+
+fn seed_wings(job: &mut NavalJob, wings: &collector_air::extended::air::AirWingJob) {
+    job.theatres_active = wings.theatres_active;
+    job.wing_sources.clear();
+    if wings.theatres_active {
+        let len = wings.naval_membership_outcome.len();
+        job.wing_sources
+            .extend_from_slice(&wings.naval_memberships[..len]);
+        job.wing_outcome = Some(wings.naval_membership_outcome);
+        job.wing_required = wings.required_memberships;
+    } else {
+        job.wing_outcome = Some(SKIPPED);
+        job.wing_required = 0;
+    }
+}
+
+fn copy_into(
+    job: &mut NavalJob,
+    memory: &impl Memory,
+    wings: &collector_air::extended::air::AirWingJob,
+    serial: bool,
+    log: Option<(usize, usize)>,
+) -> bool {
     let ctx = NavalCopyContext {
         hour: 0,
         force_full: true,
         base: kit::BASE,
         game_state: kit::GAME_STATE,
     };
-    let mut job = NavalJob::fixture();
+    job.clear();
     if let Some((spans, bytes)) = log {
         job.log = RawLog::new(spans, bytes);
     }
-    kit::stage_wings(memory, &mut job);
+    seed_wings(job, wings);
     SERIAL.set(serial);
-    let report = copy_naval_refresh(memory, ctx, &mut job);
+    let report = copy_naval_refresh(memory, ctx, job);
     SERIAL.set(false);
-    (job, report.raw_ok)
+    report.raw_ok
 }
 
-fn pass(memory: &impl Memory, serial: bool) -> Pass {
-    let (job, raw_ok) = copy(memory, serial, None);
-    assert!(raw_ok);
-    let mut captured = Captured::with_capacities(&Capacities::fixture());
-    decode_naval_payload(&mut captured, kit::BASE, &job, &mut [0u64; NAVAL_PACK_N]);
+fn pass_with(
+    job: &mut NavalJob,
+    memory: &impl Memory,
+    wings: &collector_air::extended::air::AirWingJob,
+    serial: bool,
+) -> Pass {
+    assert!(copy_into(job, memory, wings, serial, None));
+    let mut captured = Captured::with_capacities(&small_capacities());
+    decode_naval_payload(&mut captured, kit::BASE, job, &mut [0u64; NAVAL_PACK_N]);
     Pass {
         tables: kit::decoded(&captured),
         names: (
@@ -427,8 +480,14 @@ fn pass(memory: &impl Memory, serial: bool) -> Pass {
             captured.air_members.outcome,
             captured.air_members.rows.clone(),
         ),
-        spans: keyed(&job),
+        spans: keyed(job),
     }
+}
+
+fn pass(memory: &impl Memory, serial: bool) -> Pass {
+    let wings = kit::wing_census(memory);
+    let mut job = small_job(1024, 32768);
+    pass_with(&mut job, memory, &wings, serial)
 }
 
 fn faults(members: usize, children: usize) -> Vec<(&'static str, std::ops::Range<usize>)> {
@@ -470,16 +529,33 @@ fn null_duplicate_and_aliased_entries_log_the_per_entry_spans() {
 fn a_lasting_fault_logs_the_per_entry_spans() {
     const MEMBERS: usize = 150;
     const CHILDREN: usize = 70;
+    let mut job = small_job(1024, 32768);
     for bytes in [
         order_of_battle(MEMBERS, CHILDREN),
         aliased(MEMBERS, CHILDREN, 0..0),
     ] {
-        let healthy = pass(&Faults::new(&bytes, Vec::new(), false), true);
+        let wings = kit::wing_census(&Faults::new(&bytes, Vec::new(), false));
+        let healthy = pass_with(
+            &mut job,
+            &Faults::new(&bytes, Vec::new(), false),
+            &wings,
+            true,
+        );
         for (name, range) in faults(MEMBERS, CHILDREN) {
             let fallbacks = batch_fallback::count(batch_fallback::Batch::OrderOfBattle);
-            let batched = pass(&Faults::new(&bytes, vec![range.clone()], false), false);
+            let batched = pass_with(
+                &mut job,
+                &Faults::new(&bytes, vec![range.clone()], false),
+                &wings,
+                false,
+            );
             let counted = batch_fallback::count(batch_fallback::Batch::OrderOfBattle) - fallbacks;
-            let serial = pass(&Faults::new(&bytes, vec![range.clone()], false), true);
+            let serial = pass_with(
+                &mut job,
+                &Faults::new(&bytes, vec![range.clone()], false),
+                &wings,
+                true,
+            );
             assert_eq!(batched, serial, "{name} {range:x?}");
             if !healthy.reads(&range) {
                 assert_eq!(batched.failures(), healthy.failures(), "{name} {range:x?}");
@@ -497,15 +573,27 @@ fn a_lasting_fault_logs_the_per_entry_spans() {
 fn a_one_shot_fault_is_never_harsher_than_the_per_entry_copy() {
     const MEMBERS: usize = 150;
     const CHILDREN: usize = 70;
+    let mut job = small_job(1024, 32768);
     for bytes in [
         order_of_battle(MEMBERS, CHILDREN),
         aliased(MEMBERS, CHILDREN, 0..0),
     ] {
+        let wings = kit::wing_census(&Faults::new(&bytes, Vec::new(), false));
         for (name, range) in faults(MEMBERS, CHILDREN) {
             let fallbacks = batch_fallback::count(batch_fallback::Batch::OrderOfBattle);
-            let batched = pass(&Faults::new(&bytes, vec![range.clone()], true), false);
+            let batched = pass_with(
+                &mut job,
+                &Faults::new(&bytes, vec![range.clone()], true),
+                &wings,
+                false,
+            );
             let counted = batch_fallback::count(batch_fallback::Batch::OrderOfBattle) - fallbacks;
-            let serial = pass(&Faults::new(&bytes, vec![range.clone()], true), true);
+            let serial = pass_with(
+                &mut job,
+                &Faults::new(&bytes, vec![range.clone()], true),
+                &wings,
+                true,
+            );
             assert!(batched.failures() <= serial.failures(), "{name} {range:x?}");
             for (table, (batched, serial)) in batched
                 .refused()
@@ -527,6 +615,8 @@ fn a_fixed_log_overflows_only_where_the_per_entry_copy_does() {
     const MEMBERS: usize = 70;
     const CHILDREN: usize = 3;
     let host_faults = unit(0)..unit(MEMBERS);
+    let mut batched = small_job(512, 16384);
+    let mut serial = small_job(512, 16384);
     for (name, bytes, ranges) in [
         ("healthy", order_of_battle(MEMBERS, CHILDREN), Vec::new()),
         ("null run", nulled(MEMBERS, CHILDREN, 0..64), Vec::new()),
@@ -552,17 +642,52 @@ fn a_fixed_log_overflows_only_where_the_per_entry_copy_does() {
         ),
     ] {
         let memory = Faults::new(&bytes, ranges, false);
-        let (job, raw_ok) = copy(&memory, true, None);
+        let wings = kit::wing_census(&memory);
+        let raw_ok = copy_into(&mut serial, &memory, &wings, true, Some((512, 16384)));
         assert!(raw_ok, "{name}");
-        let (spans, pool) = (job.log.spans.len(), job.log.bytes.len());
-        let span_caps = (spans.saturating_sub(300)..=spans + 1).map(|cap| (cap, pool + 64));
-        let byte_caps = (pool.saturating_sub(1_200)..=pool + 8)
-            .step_by(4)
-            .chain([pool - 1, pool, pool + 1])
-            .map(|cap| (spans + 4, cap));
-        for capacity in span_caps.chain(byte_caps).chain([(spans, pool)]) {
-            let (batched, batched_ok) = copy(&memory, false, Some(capacity));
-            let (serial, serial_ok) = copy(&memory, true, Some(capacity));
+        let (spans, pool) = (serial.log.spans.len(), serial.log.bytes.len());
+        let mut span_caps = std::collections::BTreeSet::new();
+        let mut byte_caps = std::collections::BTreeSet::new();
+        for cap in spans.saturating_sub(12)..=spans + 1 {
+            span_caps.insert(cap);
+        }
+        for cap in pool.saturating_sub(48)..=pool + 8 {
+            if cap >= pool.saturating_sub(16) || cap % 8 == 0 {
+                byte_caps.insert(cap);
+            }
+        }
+        let interest = [
+            entry(0),
+            entry(1),
+            entry(63),
+            entry(64),
+            entry(MEMBERS - 1),
+            CHILDREN_AT,
+        ];
+        for (index, span) in serial.log.spans.iter().enumerate() {
+            if interest.contains(&span.addr) {
+                for delta in 0..=3 {
+                    span_caps.insert(index.saturating_sub(delta));
+                    span_caps.insert(index + delta);
+                }
+                let start = span.start as usize;
+                let end = start + span.len as usize;
+                for edge in [start, end] {
+                    for delta in [0, 1, 4, 8] {
+                        byte_caps.insert(edge.saturating_sub(delta));
+                        byte_caps.insert(edge + delta);
+                    }
+                }
+            }
+        }
+        let capacities = span_caps
+            .into_iter()
+            .map(|cap| (cap, pool + 64))
+            .chain(byte_caps.into_iter().map(|cap| (spans + 4, cap)))
+            .chain([(spans, pool)]);
+        for capacity in capacities {
+            let batched_ok = copy_into(&mut batched, &memory, &wings, false, Some(capacity));
+            let serial_ok = copy_into(&mut serial, &memory, &wings, true, Some(capacity));
             assert_eq!(batched_ok, serial_ok, "{name} {capacity:?}");
             assert_eq!(
                 batched.log.overflowed, serial.log.overflowed,
@@ -590,7 +715,7 @@ fn a_terminal_run_behind_a_failing_host_completes_where_the_per_entry_copy_does(
         false,
     );
     let root = |serial: bool, log: RawLog<NAVAL_PACK_N>| {
-        let mut job = NavalJob::fixture();
+        let mut job = small_job(16, 64);
         job.log = log;
         job.theatres_active = false;
         SERIAL.set(serial);

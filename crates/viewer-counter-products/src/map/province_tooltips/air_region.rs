@@ -1,21 +1,19 @@
 use job_priority::SpawnCarried as _;
 use super::{Arg, Context, line};
-use replay::campaign::Replay;
-use replay_recording::columnar_natives::{Cursor, Natives};
-use replay_data::{BranchId, Hour, rows::TableId, rows::tables};
+use replay_data::{BranchId, Hour, rows::tables};
 use replay_derive::air_region_derive as derive;
 use replay_frame::frame::DecodedFrame;
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     sync::{
-        Arc, Condvar, Mutex, OnceLock,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
 use viewer_foundation::tooltip_text::Tooltip;
 
 pub trait RosterSamples {
-    fn first_hour(&self, branch: BranchId) -> Option<Hour>;
+    fn first_hour(&self, branch: BranchId, hour: Hour) -> Option<Hour>;
     fn eligible(&self, branch: BranchId, hour: Hour, slot: u32) -> Result<bool, String>;
 }
 
@@ -85,84 +83,13 @@ pub struct Span {
     pub samples: Vec<(Hour, Result<Roster, String>)>,
 }
 
-pub fn sample_hour(hour: Hour) -> bool {
-    matches!(hour.rem_euclid(derive::DAY), 0 | 23)
-}
-
 pub trait SampleSource: Send + Sync {
     fn span(&self, branch: BranchId, hour: Hour, superseded: &dyn Fn() -> bool) -> Result<Span, String>;
+
+    fn first_hour(&self, branch: BranchId, hour: Hour) -> Option<Hour>;
 }
 
-struct Blocks(Arc<Replay>);
-
-impl SampleSource for Blocks {
-    fn span(&self, branch: BranchId, hour: Hour, _: &dyn Fn() -> bool) -> Result<Span, String> {
-        let Some(index) = self.0.index.iter().find(|index| {
-            index.branch == branch && index.first_hour <= hour && hour <= index.last_hour
-        }) else {
-            return Ok(Span { first: hour, last: hour, samples: Vec::new() });
-        };
-        let mut samples = Vec::new();
-        let tables = [TableId::AirDailyRoster, TableId::CountryLinks];
-        let read = self.0.read_block_alone(
-            index,
-            &tables,
-            |_, decoded| {
-                let at = decoded.hour;
-                if sample_hour(at) {
-                    samples.push((at, roster(decoded)));
-                }
-                Ok(())
-            },
-            || Ok(()),
-        );
-        if let Err(error) = read {
-            samples.push((hour, Err(format!("hour {hour} is unreadable: {error}"))));
-        }
-        Ok(Span { first: index.first_hour, last: index.last_hour, samples })
-    }
-}
-
-struct Columnar {
-    replay: Arc<Replay>,
-    natives: Arc<Natives>,
-    cursor: OnceLock<Result<Mutex<Cursor>, String>>,
-}
-
-impl SampleSource for Columnar {
-    fn span(&self, branch: BranchId, hour: Hour, superseded: &dyn Fn() -> bool) -> Result<Span, String> {
-        let cursor = self
-            .cursor
-            .get_or_init(|| {
-                Cursor::new(
-                    Arc::clone(&self.natives),
-                    &[TableId::AirDailyRoster, TableId::CountryLinks],
-                )
-                .map(Mutex::new)
-                .map_err(|error| error.to_string())
-            })
-            .as_ref()
-            .map_err(Clone::clone)?;
-        let mut cursor = cursor
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if superseded() {
-            return Err(SUPERSEDED.into());
-        }
-        let only = |sample| Ok(Span { first: hour, last: hour, samples: vec![(hour, sample)] });
-        let Some(segment) = self.replay.segment_at(branch, hour) else {
-            return only(Err(format!("hour {hour} of branch {branch} is not recorded")));
-        };
-        match cursor.move_to(segment, branch, hour, superseded) {
-            Err(_) if superseded() => Err(SUPERSEDED.into()),
-            Err(error) => only(Err(error.to_string())),
-            Ok(false) => only(Err(format!("hour {hour} of branch {branch} is not recorded"))),
-            Ok(true) => only(cursor.build().map_err(|error| error.to_string()).and_then(|decoded| roster(&decoded))),
-        }
-    }
-}
-
-fn roster(decoded: &DecodedFrame) -> Result<Roster, String> {
+pub fn roster(decoded: &DecodedFrame) -> Result<Roster, String> {
     let rows = decoded
         .complete::<tables::AirDailyRoster>()
         .map_err(|error| error.to_string())?;
@@ -175,8 +102,6 @@ fn roster(decoded: &DecodedFrame) -> Result<Roster, String> {
 const KEPT: usize = 8;
 
 pub struct Sampler {
-    replay: Arc<Replay>,
-    columnar: Option<Arc<Natives>>,
     source: Box<dyn SampleSource>,
     hours: Mutex<BTreeMap<(BranchId, Hour), Sample>>,
     spans: Mutex<VecDeque<(BranchId, Hour, Hour)>>,
@@ -186,22 +111,8 @@ pub struct Sampler {
 }
 
 impl Sampler {
-    pub fn new(replay: Arc<Replay>, source: Box<dyn SampleSource>) -> Self {
-        Self::with(replay, None, source)
-    }
-
-    pub fn today(replay: Arc<Replay>, columnar: Option<Arc<Natives>>) -> Self {
-        let source: Box<dyn SampleSource> = match &columnar {
-            Some(natives) => Box::new(Columnar { replay: Arc::clone(&replay), natives: Arc::clone(natives), cursor: OnceLock::new() }),
-            None => Box::new(Blocks(Arc::clone(&replay))),
-        };
-        Self::with(replay, columnar, source)
-    }
-
-    fn with(replay: Arc<Replay>, columnar: Option<Arc<Natives>>, source: Box<dyn SampleSource>) -> Self {
+    pub fn new(source: Box<dyn SampleSource>) -> Self {
         Self {
-            replay,
-            columnar,
             source,
             hours: Mutex::default(),
             spans: Mutex::default(),
@@ -209,14 +120,6 @@ impl Sampler {
             blocks: AtomicUsize::new(0),
             reading: Mutex::default(),
         }
-    }
-
-    pub fn replay(&self) -> &Arc<Replay> {
-        &self.replay
-    }
-
-    pub fn columnar(&self) -> Option<&Arc<Natives>> {
-        self.columnar.as_ref()
     }
 
     pub fn held(&self) -> (usize, usize, usize, usize) {
@@ -301,13 +204,8 @@ impl Sampler {
 struct Asking<'a>(&'a Sampler, &'a dyn Fn() -> bool);
 
 impl RosterSamples for Asking<'_> {
-    fn first_hour(&self, branch: BranchId) -> Option<Hour> {
-        self.0
-            .replay
-            .branches
-            .iter()
-            .find(|start| start.id == branch)
-            .map(|start| start.first_hour)
+    fn first_hour(&self, branch: BranchId, hour: Hour) -> Option<Hour> {
+        self.0.source.first_hour(branch, hour)
     }
 
     fn eligible(&self, branch: BranchId, hour: Hour, slot: u32) -> Result<bool, String> {
@@ -329,7 +227,7 @@ impl RosterHistory {
     pub fn visited(&self, branch: BranchId, pass: Hour, slot: u32) -> Result<bool, String> {
         let asking = Asking(&self.0, &|| false);
         let first = asking
-            .first_hour(branch)
+            .first_hour(branch, pass)
             .ok_or_else(|| format!("branch {branch} is not recorded"))?;
         if pass <= first {
             return Ok(false);
@@ -495,20 +393,8 @@ pub struct PassRosters {
 }
 
 impl PassRosters {
-    pub fn new(replay: Arc<Replay>, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        Self::with_worker(replay, wake, true)
-    }
-
     pub fn of(sampler: Arc<Sampler>, wake: impl Fn() + Send + Sync + 'static) -> Self {
         Self::with_sampler(sampler, wake, true)
-    }
-
-    fn with_worker(
-        replay: Arc<Replay>,
-        wake: impl Fn() + Send + Sync + 'static,
-        spawn: bool,
-    ) -> Self {
-        Self::with_sampler(Arc::new(Sampler::today(replay, None)), wake, spawn)
     }
 
     fn with_sampler(
@@ -772,7 +658,7 @@ fn visiting_pass(
     slot: u32,
 ) -> Result<Option<Hour>, String> {
     let first = samples
-        .first_hour(branch)
+        .first_hour(branch, hour)
         .ok_or_else(|| format!("branch {branch} is not recorded"))?;
     derive::visiting_pass(hour, first, |pass| {
         derive::pass_visited(
@@ -832,7 +718,7 @@ pub(super) mod tests {
 
     struct Fixture(BTreeMap<Hour, bool>);
     impl RosterSamples for Fixture {
-        fn first_hour(&self, branch: BranchId) -> Option<Hour> {
+        fn first_hour(&self, branch: BranchId, _: Hour) -> Option<Hour> {
             (branch == 1).then_some(24)
         }
         fn eligible(&self, _: BranchId, hour: Hour, slot: u32) -> Result<bool, String> {
@@ -863,82 +749,22 @@ pub(super) mod tests {
         assert!(visiting_pass(&eligible(80), 2, hour, 5).is_err());
     }
 
-    pub(in super::super) fn recording(until: Hour, missing: &[Hour]) -> Arc<Replay> {
-        use replay_capture_spool::spool::Record;
-        use replay_data::{
-            identity::Identity, identity::Roster as Verified, identity::SessionStart,
-            identity::Verification, rows::AirDailyRosterRow, rows::CampaignRow,
-            rows::CountryLinkRow, rows::TableRows,
-        };
-        use replay_frame::{
-            branches::BranchReason, branches::BranchStart, branches::Parentage,
-            frame::FrameEncoder, frame::Metrics, frame::TableView,
-        };
-        let mut records = vec![
-            Record::SessionStart(SessionStart {
-                id: 1,
-                process_id: 1,
-                process_start_time: 1,
-                qpc_frequency: 10_000_000,
-                sample_boundary: replay_data::identity::SampleBoundary::EndOfHour,
-                capture_mode: replay_data::identity::CaptureMode::Full,
-                identity: Identity {
-                    game_version: "synthetic".into(),
-                    exe_hash: [1; 32],
-                    exe_size: 1,
-                    vanilla_hash: [2; 32],
-                    dlc: Vec::new(),
-                    mods: Vec::new(),
-                    coverage_policy: 1,
-                    language: "l_english".into(),
-                    recorder_version: "test".into(),
-                    collector_hash: [3; 32],
-                    verification: Verification::Verified {
-                        launcher: Verified::default(),
-                        memory: Verified::default(),
-                    },
-                },
-            }),
-            Record::BranchStart(BranchStart {
-                id: 1,
-                session: 1,
-                loaded_hour: Some(19),
-                first_hour: 20,
-                parent: Parentage::Unknown,
-                reason: BranchReason::SessionStart,
-            }),
-        ];
-        let mut encoder = FrameEncoder::new();
-        for hour in (20..=130).filter(|hour| !missing.contains(hour)) {
-            let mut tables: [TableView; replay_data::rows::TableId::ALL.len()] =
-                std::array::from_fn(|_| TableView::Unavailable {
-                    reason: "outside the roster fixture".into(),
-                });
-            for rows in [
-                TableRows::Campaign(vec![CampaignRow {
-                    id: b"campaign".to_vec(),
-                }]),
-                TableRows::CountryLinks(vec![CountryLinkRow {
-                    id: 7,
-                    canonical_slot: 5,
-                }]),
-                TableRows::AirDailyRoster(vec![AirDailyRosterRow {
-                    country: 7,
-                    eligible: hour <= until,
-                }]),
-            ] {
-                let index = rows.table().index();
-                tables[index] = TableView::Complete(rows);
+    pub(in super::super) fn samples(until: Hour, missing: &[Hour]) -> Arc<Sampler> {
+        struct Samples { until: Hour, missing: Vec<Hour> }
+        impl SampleSource for Samples {
+            fn first_hour(&self, branch: BranchId, _: Hour) -> Option<Hour> { (branch == 1).then_some(20) }
+            fn span(&self, branch: BranchId, hour: Hour, _: &dyn Fn() -> bool) -> Result<Span, String> {
+                let mut samples = Vec::new();
+                if branch == 1 && (20..=130).contains(&hour) && !self.missing.contains(&hour) {
+                    let mut roster = Roster::default();
+                    Roster::set(&mut roster.listed, 5);
+                    if hour <= self.until { Roster::set(&mut roster.eligible, 5); }
+                    samples.push((hour, Ok(roster)));
+                }
+                Ok(Span { first: hour, last: hour, samples })
             }
-            let frame = replay_frame::frame::DecodedFrame {
-                branch: 1,
-                hour,
-                tables: tables.map(Into::into),
-                metrics: Metrics::default(),
-            };
-            records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
         }
-        Arc::new(Replay::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap())
+        Arc::new(Sampler::new(Box::new(Samples { until, missing: missing.to_vec() })))
     }
 
     fn answered(rosters: &PassRosters, hour: Hour, slot: u32) -> Answer {
@@ -966,15 +792,15 @@ pub(super) mod tests {
                 woken.fetch_add(1, Ordering::AcqRel);
             }
         };
-        let rosters = PassRosters::new(recording(80, &[]), wake);
+        let rosters = PassRosters::of(samples(80, &[]), wake);
         assert_eq!(answered(&rosters, 127, 5), Ok(Some(72)));
         assert_eq!(rosters.generation(), 1);
         assert_eq!(woken.load(Ordering::Acquire), 1);
         assert_eq!(rosters.visiting_pass(1, 127, 5), Some(Ok(Some(72))));
         assert_eq!(rosters.generation(), 1);
-        let never = PassRosters::new(recording(0, &[]), || {});
+        let never = PassRosters::of(samples(0, &[]), || {});
         assert_eq!(answered(&never, 127, 5), Ok(None));
-        let gap = PassRosters::new(recording(0, &[95]), || {});
+        let gap = PassRosters::of(samples(0, &[95]), || {});
         assert_eq!(
             answered(&gap, 127, 5),
             Err("hour 95 of branch 1 is not recorded".into())
@@ -997,7 +823,7 @@ pub(super) mod tests {
                 rang.send(()).unwrap();
             }
         };
-        let rosters = Arc::new(PassRosters::new(recording(80, &[]), wake));
+        let rosters = Arc::new(PassRosters::of(samples(80, &[]), wake));
         rosters.shared.fail.store(true, Ordering::Release);
         assert_eq!(
             rosters.visiting_pass(1, 127, 5),
@@ -1027,7 +853,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_worker_that_cannot_start_refuses_every_later_question() {
-        let rosters = PassRosters::with_worker(recording(80, &[]), || {}, false);
+        let rosters = PassRosters::with_sampler(samples(80, &[]), || {}, false);
         let reason = "the air roster worker failed to start: no threads".to_owned();
         assert_eq!(
             rosters
@@ -1043,7 +869,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_newer_question_supersedes_pending_and_running_searches() {
-        let rosters = PassRosters::with_worker(recording(0, &[]), || {}, false);
+        let rosters = PassRosters::with_sampler(samples(0, &[]), || {}, false);
         assert_eq!(rosters.visiting_pass(1, 127, 5), None);
         assert_eq!(rosters.visiting_pass(1, 103, 5), None);
         assert!(rosters.shared.run_one());
@@ -1053,7 +879,7 @@ pub(super) mod tests {
             rosters.shared.demand.0.lock().unwrap().latest,
             Some((1, 127, 5))
         );
-        let fresh = PassRosters::with_worker(recording(0, &[]), || {}, false);
+        let fresh = PassRosters::with_sampler(samples(0, &[]), || {}, false);
         assert_eq!(fresh.visiting_pass(1, 127, 5), None);
         fresh.shared.demand.0.lock().unwrap().searching = Some((1, 127, 5));
         assert_eq!(fresh.visiting_pass(1, 103, 5), None);
@@ -1062,7 +888,7 @@ pub(super) mod tests {
             Err(SUPERSEDED.into())
         );
         assert_eq!(fresh.shared.samples.blocks.load(Ordering::Acquire), 0);
-        let closed = PassRosters::with_worker(recording(0, &[]), || {}, false);
+        let closed = PassRosters::with_sampler(samples(0, &[]), || {}, false);
         assert_eq!(closed.visiting_pass(1, 127, 5), None);
         let shared = Arc::clone(&closed.shared);
         drop(closed);
@@ -1072,7 +898,7 @@ pub(super) mod tests {
 
     #[test]
     fn unchanged_rosters_share_one_snapshot() {
-        let rosters = PassRosters::with_worker(recording(80, &[]), || {}, false);
+        let rosters = PassRosters::with_sampler(samples(80, &[]), || {}, false);
         let samples = &rosters.shared.samples;
         assert_eq!(rosters.visiting_pass(1, 127, 5), None);
         assert!(rosters.shared.run_one());
@@ -1080,9 +906,10 @@ pub(super) mod tests {
         let held = samples.hours.lock().unwrap();
         assert!(held.len() >= 6, "{}", held.len());
         assert_eq!(samples.distinct.lock().unwrap().len(), 2);
-        let first = held[&(1, 23)].as_ref().unwrap();
-        let later = held[&(1, 48)].as_ref().unwrap();
-        assert!(Arc::ptr_eq(first, later));
+        let at = |hour: Hour| held[&(1, hour)].as_ref().unwrap();
+        assert!(Arc::ptr_eq(at(71), at(72)), "the eligible roster before hour 80 is one snapshot");
+        assert!(Arc::ptr_eq(at(95), at(120)), "the listed-only roster after it is another");
+        assert!(!Arc::ptr_eq(at(72), at(95)));
     }
 
     #[test]

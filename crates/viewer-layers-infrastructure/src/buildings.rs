@@ -216,6 +216,12 @@ impl Seen for Sight {
 
 pub trait Catalogue: Send + Sync {
     fn assets(&self) -> &MapBuildingAssets;
+    fn try_assets(&self) -> io::Result<&MapBuildingAssets> {
+        Ok(self.assets())
+    }
+    fn shrink_distance(&self) -> f32 {
+        self.assets().defines.shrink_distance
+    }
     fn city(&self) -> CityTerrain<'_>;
     fn sprawl_cutoff(&self) -> f32;
 }
@@ -283,6 +289,7 @@ fn not_whole(mirror: Option<&Mirror>, table: TableId, hour: Option<i32>) -> Opti
 
 pub struct Buildings {
     content: Arc<dyn Catalogue>,
+    assets_seeded: bool,
     columns: Option<Columns>,
     reads_layer: bool,
     seen_state: Option<(Option<u32>, bool, u64)>,
@@ -355,19 +362,8 @@ pub struct Buildings {
 
 impl Buildings {
     pub fn new(content: Arc<dyn Catalogue>) -> Self {
-        let assets = content.assets();
-        let mut seas: HashMap<u32, Vec<u32>> = HashMap::new();
-        for index in 0..assets.harbour_count() {
-            seas.entry(assets.harbour_sea(index)).or_default().push(index as u32);
-        }
-        let templates = assets.city_templates();
-        let types = assets.types().len();
-        let mut fog_provinces: Vec<u32> = assets.slotted_provinces().chain(seas.keys().copied()).collect();
-        fog_provinces.sort_unstable();
-        fog_provinces.dedup();
-        let mut fog_seen = vec![NOT_SLOTTED; fog_provinces.last().map_or(0, |&last| last as usize + 1)];
-        fog_provinces.iter().for_each(|&province| fog_seen[province as usize] = UNSEEN);
-        let layer = Self {
+        Self {
+            assets_seeded: false,
             columns: None,
             given: Mutex::new(None),
             fresh_vision: AtomicBool::new(false),
@@ -377,11 +373,11 @@ impl Buildings {
             slots: Vec::new(),
             gate_reads: Vec::new(),
             harbours: Vec::new(),
-            seas,
-            templates,
+            seas: HashMap::new(),
+            templates: Ok(Vec::new()),
             rows_of: HashMap::new(),
             classes: HashMap::new(),
-            tokens_of: vec![Vec::new(); types],
+            tokens_of: Vec::new(),
             city: [HashMap::new(), HashMap::new()],
             city_refused: None,
             first_unnamed: None,
@@ -437,8 +433,32 @@ impl Buildings {
             #[cfg(any(test, feature = "test-support"))]
             applied_reads: 0,
             content,
-        };
-        Self { fog_provinces, fog_seen, ..layer }
+        }
+    }
+
+    pub(super) fn ensure_seeded(&mut self) -> io::Result<()> {
+        if self.assets_seeded {
+            return Ok(());
+        }
+        let assets = self.content.try_assets()?;
+        let mut seas: HashMap<u32, Vec<u32>> = HashMap::new();
+        for index in 0..assets.harbour_count() {
+            seas.entry(assets.harbour_sea(index)).or_default().push(index as u32);
+        }
+        let templates = assets.city_templates();
+        let types = assets.types().len();
+        let mut fog_provinces: Vec<u32> = assets.slotted_provinces().chain(seas.keys().copied()).collect();
+        fog_provinces.sort_unstable();
+        fog_provinces.dedup();
+        let mut fog_seen = vec![NOT_SLOTTED; fog_provinces.last().map_or(0, |&last| last as usize + 1)];
+        fog_provinces.iter().for_each(|&province| fog_seen[province as usize] = UNSEEN);
+        self.seas = seas;
+        self.templates = templates;
+        self.tokens_of = vec![Vec::new(); types];
+        self.fog_provinces = fog_provinces;
+        self.fog_seen = fog_seen;
+        self.assets_seeded = true;
+        Ok(())
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -581,7 +601,7 @@ impl Buildings {
     }
 
     fn placement(&self) -> Placement {
-        Placement { models: self.assets().defines.shrink_distance, cities: self.content.sprawl_cutoff() }
+        Placement { models: self.content.shrink_distance(), cities: self.content.sprawl_cutoff() }
     }
 
     fn assets(&self) -> &MapBuildingAssets {
@@ -931,6 +951,9 @@ impl Buildings {
         let Some((choice, new)) = self.given.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() else { return };
         let old = self.vision.replace((choice, Arc::clone(&new))).map(|(_, old)| old);
         let Some(old) = old else { return };
+        if !self.assets_seeded {
+            return;
+        }
         if Arc::ptr_eq(&old, &new) {
             return;
         }
@@ -1142,6 +1165,7 @@ impl Buildings {
     fn settle_dirty(&mut self, mirrors: &Mirrors, upper: Option<&dyn Upper>) -> io::Result<()> {
         self.frame += 1;
         let Some(columns) = self.columns else { return Ok(()) };
+        self.ensure_seeded()?;
         self.take_vision();
         if self.reads_layer
             && let Some(upper) = upper
@@ -1539,6 +1563,7 @@ impl Layer for Buildings {
             self.declare(Declared { columns: None, fog: view.fog });
             return Ok(());
         }
+        self.ensure_seeded()?;
         if self.reads_layer {
             inputs.after("vision");
         }
@@ -1685,7 +1710,8 @@ impl Layer for Buildings {
 
 fn install(gpu: &mut Gpu<'_>, (product, continues): Install) -> io::Result<()> {
     let continued: &[&wire::Buildings] = &[];
-    gpu.scene.set_map_buildings(&gpu.content.map_buildings, product, continues.then_some(continued))
+    let map_buildings = gpu.content.map_buildings.try_load()?;
+    gpu.scene.set_map_buildings(map_buildings, product, continues.then_some(continued))
 }
 
 pub fn summary(side: &viewer_layer_core::playhead_host::MapSide<impl viewer_layer_core::playhead_host::PlaybackProducts>) -> serde_json::Value {

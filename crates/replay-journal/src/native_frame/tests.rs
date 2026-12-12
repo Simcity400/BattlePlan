@@ -1,12 +1,33 @@
 use super::*;
-use crate::{columnar_file::HourWriter, fixtures};
+use crate::synthetic::JournalStore;
 use replay_frame::frame::{DecodedFrame, FrameDecoder, FrameEncoder, TableSegment};
-use replay_data::rows::{CountryRow, DivisionRow, ResearchInputRow, TableRows, sample_extended_table, tables};
-use replay_columnar::{envelope, writer::Work};
-use std::sync::Arc;
+use replay_data::rows::{CountryRow, DivisionRow, ResearchInputRow, RowCodec, TableRows, sample_extended_table, tables};
+use std::{cell::RefCell, sync::Arc};
+
+thread_local! {
+    static WRITTEN: RefCell<Option<(u64, crc32fast::Hasher)>> = const { RefCell::new(None) };
+}
+
+fn digest(bytes: &[u8]) {
+    WRITTEN.with_borrow_mut(|written| {
+        if let Some((count, hasher)) = written {
+            *count += bytes.len() as u64;
+            hasher.update(&(bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        }
+    });
+}
+
+fn written(hour: &FrameHour) {
+    digest(&hour.manifest);
+    for (table, section) in hour.sections() {
+        digest(&table.to_le_bytes());
+        digest(section);
+    }
+}
 
 struct Applied {
-    writer: HourWriter<std::io::Cursor<Vec<u8>>>,
+    writer: JournalStore,
     tables: Vec<TableId>,
     mode: CaptureMode,
     running: bool,
@@ -14,7 +35,7 @@ struct Applied {
 
 impl Applied {
     fn new(tables: &[TableId], mode: CaptureMode) -> Self {
-        Self { writer: fixtures::writer(recorder_derive::writers(), fixtures::identity(b"native frame", mode.byte()), |_| {}), tables: tables.to_vec(), mode, running: false }
+        Self { writer: JournalStore::new(recorder_derive::writers()), tables: tables.to_vec(), mode, running: false }
     }
 
     fn cut(&mut self) {
@@ -23,12 +44,19 @@ impl Applied {
 
     fn hour(&mut self, input: &FrameInput, prepared: &FrameHour) -> DecodedFrame {
         if !self.running {
-            self.writer.start_run(input.branch, envelope::epoch::START, input.hour).unwrap();
+            self.writer.begin(input.hour);
             self.running = true;
         }
         let sections: Vec<u8> = prepared.sections().flat_map(|(_, bytes)| bytes.iter().copied()).collect();
-        self.writer.hour(&prepared.manifest, &sections).unwrap();
-        let mut frame = self.writer.frame(&self.tables, (input.branch, input.hour), self.mode).unwrap();
+        let store = self.writer.apply(&prepared.manifest, &sections);
+        let mut frame = replay_frame::frame::stored_frame(self.tables.iter().map(|&table| (table, store.view(table.index()))), (input.branch, input.hour), self.mode, replay_data::FORMAT_VERSION).unwrap();
+        for &table in &self.tables {
+            let view = store.view(table.index());
+            if matches!(view.status(), replay_columnar::manifest::Status::Complete) {
+                let held = std::mem::replace(&mut frame.tables[table.index()], replay_frame::frame::not_selected());
+                frame.tables[table.index()] = held.with_sampled_at(view.sampled_at());
+            }
+        }
         let columns: Vec<usize> = replay_recording::schema::schema().unwrap().iter().map(Vec::len).collect();
         let manifest = replay_columnar::manifest::Manifest::read(&prepared.manifest, &columns).unwrap();
         frame.metrics.total_ns = manifest.total_ns;
@@ -123,6 +151,7 @@ impl Paths {
             changed: row_frame.changed_rows(),
         });
         let laned = self.laned.hour_on(&input, &[], baselines, &Threads).unwrap();
+        written(&prepared);
         for other in [&staged, &swept, &laned] {
             assert_eq!(other.manifest, prepared.manifest, "hour {}", input.hour);
             assert!(other.sections().eq(prepared.sections()), "hour {}", input.hour);
@@ -156,9 +185,72 @@ impl Lanes for Threads {
     }
 }
 
+use replay_columnar::{state::{Column, Table}, restart::Last};
+
+struct RestartState {
+    bytes: Vec<u8>,
+    ids: Vec<u32>,
+}
+
+fn referenced_ids(table: &Table, refusal: Option<u32>) -> io::Result<Vec<u32>> {
+    let mut ids = Vec::new();
+    if let Some(id) = refusal {
+        engine_allocation::reserve(&mut ids, 1)?;
+        ids.push(id);
+    }
+    for column in 0..table.kinds().count() {
+        if let Some(Column::Bytes(texts)) = table.column(column) {
+            for slot in table.live().ones() {
+                if table.recorded(column, slot)
+                    && let Some(&id) = texts.get(slot as usize)
+                {
+                    engine_allocation::reserve(&mut ids, 1)?;
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    Ok(ids)
+}
+
+impl FrameWriter {
+    fn restart(&mut self) -> io::Result<(Vec<Box<[u8]>>, Vec<RestartState>)> {
+        if self.poisoned {
+            return Err(invalid("A failed hour ended this columnar run"));
+        }
+        if self.pending {
+            return Err(invalid("A restart follows the last hour's commit"));
+        }
+        let mut tables = Vec::new();
+        engine_allocation::reserve(&mut tables, self.tables.len())?;
+        for writer in &self.tables {
+            let mut ids = referenced_ids(writer.table(), writer.acquisition().refusal)?;
+            if let Some(Last::Apart(apart, _)) = writer.last() {
+                let more = referenced_ids(apart, None)?;
+                engine_allocation::reserve(&mut ids, more.len())?;
+                ids.extend(more);
+            }
+            tables.push(RestartState {
+                bytes: writer.restart()?,
+                ids,
+            });
+        }
+        let appends = self.dictionary.slice_from(self.since_restart_from)?;
+        self.since_restart_from = self.dictionary.len() as u32;
+        Ok((appends, tables))
+    }
+}
+
 fn same_restarts(writers: &mut [&mut FrameWriter]) {
     let restarts: Vec<_> = writers.iter_mut().map(|writer| writer.restart().unwrap()).collect();
     let (strings, tables) = &restarts[0];
+    for string in strings {
+        digest(string);
+    }
+    for table in tables {
+        digest(&table.bytes);
+        digest(&table.ids.iter().flat_map(|id| id.to_le_bytes()).collect::<Vec<u8>>());
+    }
     for (other_strings, other_tables) in &restarts[1..] {
         assert_eq!(other_strings, strings);
         assert_eq!(other_tables.len(), tables.len());
@@ -573,12 +665,11 @@ fn a_map_recording_walks_its_unrecorded_tables_as_not_recorded() {
 
 #[test]
 fn omitted_tables_walk_as_decoded_and_keep_no_read_bit() {
-    let format = FormatVersion::CURRENT.version();
     let mut tables = vec![TableId::Countries, TableId::DivisionModelInputs];
     assert!(!scope::records(CaptureMode::Full, TableId::DivisionModelInputs));
     let retired = TableId::ALL
         .into_iter()
-        .find(|table| !table.last_change().present(format));
+        .find(|table| table.retired());
     tables.extend(retired);
     let mut paths = Paths::of(&tables, CaptureMode::Full);
     for hour in 1..=2 {
@@ -650,10 +741,6 @@ fn complete_tables_in_their_held_order_walk_to_the_row_recordings_views() {
     paths.check(6, hour(2..=22, |id| i64::from(id % 3), 900_000));
 }
 
-fn works(writer: &FrameWriter) -> Vec<Work> {
-    writer.tables().iter().map(TableWriter::work).collect()
-}
-
 struct Converters {
     live: FrameWriter,
     converted: FrameWriter,
@@ -698,6 +785,7 @@ fn recorded_hour(
     let staged = rows.hour_with(&input, &recorded).unwrap();
     let every = swept.hour_with(&input, &recorded).unwrap();
     let on_lanes = laned.hour_on(&input, &recorded, None, &Threads).unwrap();
+    written(&expected);
     for other in [&actual, &staged, &every, &on_lanes] {
         assert_eq!(other.manifest, expected.manifest, "hour {hour}");
         assert!(other.sections().eq(expected.sections()), "hour {hour}");
@@ -986,7 +1074,7 @@ fn unchanged_opaque_cells_of_a_dense_table_are_kept_with_the_complete_bytes() {
                 6 => 2..=count,
                 _ => 1..=count,
             };
-            let full_rows: Vec<_> = range.clone().map(|p| make_row(p, hour)).collect();
+            let full_rows: Vec<_> = range.map(|p| make_row(p, hour)).collect();
             let ref_input = frame_of(
                 hour,
                 TableInput::SharedComplete(Arc::new(TableRows::RailCooldowns(full_rows.clone()))),
@@ -1004,6 +1092,7 @@ fn unchanged_opaque_cells_of_a_dense_table_are_kept_with_the_complete_bytes() {
                     &OneThread,
                 )
                 .unwrap();
+            written(&ref_hour);
             let ref_sections: Vec<(usize, Vec<u8>)> = ref_hour
                 .sections()
                 .map(|(i, b)| (i, b.to_vec()))
@@ -1047,6 +1136,7 @@ fn unchanged_opaque_cells_of_a_dense_table_are_kept_with_the_complete_bytes() {
                     &OneThread,
                 )
                 .unwrap();
+            written(&uni_hour);
             let uni_sections: Vec<(usize, Vec<u8>)> = uni_hour
                 .sections()
                 .map(|(i, b)| (i, b.to_vec()))
@@ -1056,6 +1146,7 @@ fn unchanged_opaque_cells_of_a_dense_table_are_kept_with_the_complete_bytes() {
             w_uni_with.commit(uni_hour).unwrap();
 
             let no_base_hour = w_uni_no_base.hour(&uni_input).unwrap();
+            written(&no_base_hour);
             let no_base_sections: Vec<(usize, Vec<u8>)> = no_base_hour
                 .sections()
                 .map(|(i, b)| (i, b.to_vec()))
@@ -1064,6 +1155,7 @@ fn unchanged_opaque_cells_of_a_dense_table_are_kept_with_the_complete_bytes() {
             w_uni_no_base.commit(no_base_hour).unwrap();
 
             let rows_hour = w_uni_rows.hour(&uni_input).unwrap();
+            written(&rows_hour);
             let rows_sections: Vec<(usize, Vec<u8>)> = rows_hour
                 .sections()
                 .map(|(i, b)| (i, b.to_vec()))
@@ -1132,6 +1224,7 @@ impl Conversion {
             .collect();
         let prepared = self.writer.hour_with(&input, &recorded).unwrap();
         let on_lanes = self.laned.hour_on(&input, &recorded, None, &Threads).unwrap();
+        written(&prepared);
         assert_eq!(on_lanes.manifest, prepared.manifest, "hour {hour}");
         assert!(on_lanes.sections().eq(prepared.sections()), "hour {hour}");
         let walked = self.applied.hour(&input, &prepared);
@@ -1324,6 +1417,7 @@ fn lanes_that_stop_leave_their_tables_to_the_caller() {
         );
         let expected = alone.hour(&input).unwrap();
         let actual = laned.hour_on(&input, &[], None, &lanes).unwrap();
+        written(&expected);
         assert_eq!(actual.manifest, expected.manifest, "hour {hour}");
         assert!(actual.sections().eq(expected.sections()), "hour {hour}");
         alone.commit(expected).unwrap();
@@ -1389,6 +1483,7 @@ fn a_baseline_of_an_hour_the_writer_missed_is_not_taken() {
             });
             let actual = diffed.hour_on(&input, &[], with_baselines, &OneThread).unwrap();
             let expected = plain.hour_on(&input, &[], without, &OneThread).unwrap();
+            written(&actual);
             assert_eq!(actual.manifest, expected.manifest, "hour {hour}");
             assert!(actual.sections().eq(expected.sections()), "hour {hour}");
             diffed.commit(actual).unwrap();
@@ -1474,6 +1569,7 @@ fn slice_updates_without_row_changes_match_recorded_changes() {
     let actual = diff_writer
         .hour_on(&initial, &[], row_empty, &OneThread)
         .unwrap();
+    written(&expected);
     assert_eq!(actual.manifest, expected.manifest);
     assert!(actual.sections().eq(expected.sections()));
     expected_writer.commit(expected).unwrap();
@@ -1565,6 +1661,7 @@ fn slice_updates_without_row_changes_match_recorded_changes() {
         let actual = diff_writer
             .hour_on(&input, &[], row_empty, &OneThread)
             .unwrap();
+        written(&expected);
         assert_eq!(actual.manifest, expected.manifest, "hour {hour}");
         assert!(actual.sections().eq(expected.sections()), "hour {hour}");
         expected_writer.commit(expected).unwrap();
@@ -1636,6 +1733,7 @@ fn mixed_and_keyed_slice_updates_keep_owner_cache_and_match_full_rows() {
     );
     let p_cached = cached.hour(&h1).unwrap();
     let p_full = full.hour(&h1).unwrap();
+    written(&p_cached);
     cached.commit(p_cached).unwrap();
     full.commit(p_full).unwrap();
     let prepared = encoder.prepare_bytes(h1, true).unwrap();
@@ -1727,6 +1825,7 @@ fn mixed_and_keyed_slice_updates_keep_owner_cache_and_match_full_rows() {
         );
         let p_cached = cached.hour(&slice_frame).unwrap();
         let p_full = full.hour(&full_frame).unwrap();
+        written(&p_cached);
         assert_eq!(p_cached.manifest, p_full.manifest, "hour {hour}");
         assert!(p_cached.sections().eq(p_full.sections()), "hour {hour}");
         cached.commit(p_cached).unwrap();
@@ -1736,4 +1835,146 @@ fn mixed_and_keyed_slice_updates_keep_owner_cache_and_match_full_rows() {
         encoder.commit(prepared).unwrap();
     }
     same_restarts(&mut [&mut cached, &mut full]);
+}
+
+#[test]
+fn every_table_walks_each_form_of_its_rows() {
+    let samples: Vec<(TableId, TableRows, TableRows)> = TableId::ALL
+        .into_iter()
+        .filter_map(|table| {
+            let first = sample_extended_table(table, 1)?;
+            let second = sample_extended_table(table, 2)?;
+            (scope::records(CaptureMode::Full, table)
+                && !table.retired()
+                && !replay_data::rows::LOGS.contains(&table)
+                && !first.is_empty())
+            .then_some((table, first, second))
+        })
+        .collect();
+    assert!(samples.len() > 100, "{} tables have fixtures", samples.len());
+    let tables: Vec<TableId> = samples.iter().map(|(table, ..)| *table).collect();
+    let mut paths = Paths::of(&tables, CaptureMode::Full);
+    let shared: Vec<Arc<TableRows>> = samples.iter().map(|(_, _, second)| Arc::new(second.clone())).collect();
+    for hour in 1..=10 {
+        let inputs = samples
+            .iter()
+            .zip(&shared)
+            .map(|((_, first, second), held)| {
+                let complete = |rows: &TableRows| TableInput::Sampled(TableView::Complete(rows.clone()));
+                match hour {
+                    1 | 5 => (complete(first), true),
+                    2 | 10 => (complete(second), true),
+                    3 => (complete(second), false),
+                    4 => (
+                        TableInput::Sampled(TableView::Truncated {
+                            rows: first.clone(),
+                            missing: 1,
+                        }),
+                        true,
+                    ),
+                    6 | 7 => (TableInput::SharedComplete(Arc::clone(held)), true),
+                    8 => (TableInput::SharedComplete(Arc::new(first.clone())), true),
+                    _ => (unavailable("refused this hour"), true),
+                }
+            })
+            .collect();
+        paths.check(hour, inputs);
+    }
+}
+
+#[test]
+fn masked_slice_updates_write_what_each_staging_writes() {
+    let token = (0..)
+        .map_while(|field| TableId::ResearchInputs.field_name(field))
+        .position(|name| name == "token")
+        .expect("research inputs carry a token");
+    let kept = 1_u64 << token;
+    let key = |country, index| input(country, index, 0).key();
+    let others = || {
+        [
+            (countries(vec![country(1, 10)]), true),
+            (divisions(vec![division(1, 1_000_000)]), true),
+        ]
+    };
+    let complete = |rows: &[ResearchInputRow]| {
+        TableInput::Sampled(TableView::Complete(TableRows::ResearchInputs(rows.to_vec())))
+    };
+    let mut columns = FrameWriter::new().unwrap();
+    let mut staged = FrameWriter::with_staging(native_columns::Staging::Rows).unwrap();
+    let mut laned = FrameWriter::new().unwrap();
+    let mut encoder = FrameEncoder::new();
+    let mut held = vec![input(1, 0, 10), input(1, 1, 11), input(2, 0, 20)];
+    let steps: [(Vec<u128>, Vec<ResearchInputRow>, Vec<u64>); 3] = [
+        (vec![key(1, 0), key(2, 0)], vec![input(1, 0, 15), input(2, 0, 20)], vec![kept, 0]),
+        (vec![key(1, 1), key(3, 0)], vec![input(1, 1, 12), input(3, 0, 30)], vec![kept, 0]),
+        (vec![key(1, 0), key(2, 0)], vec![input(1, 0, 16)], vec![kept]),
+    ];
+    let mut steps = steps.into_iter();
+    for hour in 1..=4 {
+        let research = match hour {
+            1 => complete(&held),
+            _ => {
+                let (keys, rows, masks) = steps.next().unwrap();
+                held.retain(|row| !keys.contains(&row.key()));
+                held.extend(rows.iter().cloned());
+                held.sort_by_key(RowCodec::key);
+                TableInput::SliceUpdate {
+                    token: encoder
+                        .untracked_slice_token(TableId::ResearchInputs, 1, hour, false)
+                        .unwrap(),
+                    update: Arc::new(SliceUpdate::keyed_masked(
+                        keys,
+                        TableRows::ResearchInputs(rows),
+                        masks,
+                    )),
+                }
+            }
+        };
+        let [first, second] = others();
+        let input = frame(hour, [first, second, (research, true)]);
+        let expected = columns.hour(&input).unwrap();
+        let rows = staged.hour(&input).unwrap();
+        let on_lanes = laned.hour_on(&input, &[], None, &Threads).unwrap();
+        written(&expected);
+        for other in [&rows, &on_lanes] {
+            assert_eq!(other.manifest, expected.manifest, "hour {hour}");
+            assert!(other.sections().eq(expected.sections()), "hour {hour}");
+        }
+        columns.commit(expected).unwrap();
+        staged.commit(rows).unwrap();
+        laned.commit_on(on_lanes, &Threads).unwrap();
+        let [first, second] = others();
+        let full = frame(hour, [first, second, (complete(&held), true)]);
+        let prepared = encoder.prepare_bytes(full, hour == 1).unwrap();
+        encoder.commit(prepared).unwrap();
+    }
+    same_restarts(&mut [&mut columns, &mut staged, &mut laned]);
+}
+
+#[test]
+fn the_capture_paths_write_their_pinned_bytes() {
+    WRITTEN.set(Some((0, crc32fast::Hasher::new())));
+    every_conversion_form_walks_to_the_row_recordings_views();
+    an_off_slot_refusal_carries_complete_rows_as_the_row_encoder_does();
+    a_map_recording_walks_its_unrecorded_tables_as_not_recorded();
+    omitted_tables_walk_as_decoded_and_keep_no_read_bit();
+    a_truncated_first_hour_walks_as_the_keyframe_refusal();
+    a_reread_shared_table_writes_only_its_differing_rows();
+    complete_tables_in_their_held_order_walk_to_the_row_recordings_views();
+    a_recorded_delta_writes_what_its_complete_rows_write();
+    new_strings_on_lanes_are_interned_in_table_order();
+    complete_tables_diffed_with_the_encoders_baselines_write_their_complete_bytes();
+    unchanged_opaque_cells_of_a_dense_table_are_kept_with_the_complete_bytes();
+    an_unread_snapshot_of_the_held_rows_keeps_no_sample_hour();
+    a_cut_runs_first_hour_keeps_a_truncated_view_and_the_recordings_sample_hours();
+    lanes_that_stop_leave_their_tables_to_the_caller();
+    an_unread_table_at_a_row_keyframe_keeps_its_sample();
+    a_baseline_of_an_hour_the_writer_missed_is_not_taken();
+    a_complete_table_emptied_and_refilled_writes_its_complete_bytes();
+    slice_updates_without_row_changes_match_recorded_changes();
+    mixed_and_keyed_slice_updates_keep_owner_cache_and_match_full_rows();
+    every_table_walks_each_form_of_its_rows();
+    masked_slice_updates_write_what_each_staging_writes();
+    let (bytes, hasher) = WRITTEN.take().expect("the digest was started");
+    assert_eq!((bytes, hasher.finalize()), (3_478_514, 3_111_906_416));
 }

@@ -58,11 +58,11 @@ impl Identity {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct Row {
-    owner: u32,
-    slot: u32,
-    target: u32,
-    opinion: i32,
+pub(super) struct Row {
+    pub(super) owner: u32,
+    pub(super) slot: u32,
+    pub(super) target: u32,
+    pub(super) opinion: i32,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -541,6 +541,36 @@ impl Baseline {
         rows.clear();
         rows.extend_from_slice(&self.scratch[..self.scratch_len]);
         self.owners[slot] = identity;
+    }
+
+    pub(super) fn expected_identity(&self, slot: u32) -> Option<Identity> {
+        self.owners
+            .get(slot as usize)
+            .copied()
+            .filter(Identity::valid)
+    }
+
+    pub(super) fn apply_full_owner(&mut self, slot: u32, identity: Identity, recorded: &[Row]) {
+        self.visit(slot, identity);
+        let count = recorded.len();
+        self.scratch_count = count;
+        if !self.recording {
+            self.visiting = None;
+            return;
+        }
+        self.counts.read_owners += 1;
+        self.required[1] = self.required[1].max(count);
+        let rows = &mut self.rows[slot as usize];
+        if count > self.scratch.len() || count > rows.capacity() {
+            self.demand[slot as usize][0] = count;
+            self.invalidate(slot);
+            self.visiting = None;
+            return;
+        }
+        rows.clear();
+        rows.extend_from_slice(recorded);
+        self.owners[slot as usize] = identity;
+        self.visiting = None;
     }
 
     pub(super) fn finish(&mut self, complete: bool, observed: Option<(u64, u64)>) {

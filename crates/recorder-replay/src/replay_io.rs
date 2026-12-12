@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use replay::campaign::{Replay, Revision, SeekResult};
+use replay::campaign::{Revision, SeekResult, recorded::Recorded};
 use replay_settings::packing::Budgeted;
 use replay_recording::control::ControlRecord;
 use replay_capture_spool::spool::{Recovered, Recovery};
@@ -22,7 +22,7 @@ use replay_data::{
 };
 use replay_frame::{
     branches::BranchStart, branches::BranchTracker, branches::Gap, branches::Parentage,
-    frame::DecodedFrame, frame::TableUpdate, frame::TableView,
+    frame::DecodedFrame, frame::TableView,
 };
 
 use crate::windows;
@@ -37,7 +37,7 @@ pub use ending::{
 pub use session::{
     Discarded, LOADS_FILE, Live, Load, RESTARTS_FILE, Unsaved, WRITING_FILE, discard_waiting, first_loaded_campaign, is_restart,
     is_unsaved_recording, journal_campaigns, locate, note_discard, noted_discards, recorded_before_load,
-    reconcile_session, save_waiting, session_loads, unsaved, unsaved_bytes, waiting_name, written_campaigns,
+    reconcile_session, save_recovered, save_waiting, session_loads, unsaved, unsaved_bytes, waiting_name, written_campaigns,
 };
 use content_reader_localisation::localisation::Localisation;
 use replay_settings::recorder_settings::RecorderSettings;
@@ -391,26 +391,26 @@ pub fn segment_paths(directory: &Path) -> Result<Vec<(u32, PathBuf)>> {
     Ok(paths)
 }
 
-static ROSTERS: std::sync::Mutex<BTreeMap<Vec<u8>, (Revision, usize, bool)>> = std::sync::Mutex::new(BTreeMap::new());
+type Roster = (Revision, Vec<replay::campaign::recorded::Span>, bool);
 
-fn roster(replay: &Replay, path: &Path) -> Result<bool> {
+static ROSTERS: std::sync::Mutex<BTreeMap<Vec<u8>, Roster>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn roster(replay: &Recorded, path: &Path) -> Result<bool> {
     let key = replay.campaign_id.to_ascii_lowercase();
     let known = ROSTERS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(&key)
-        .copied()
-        .filter(|(revision, blocks, _)| {
-            *blocks <= replay.index.len() && replay.contains_revision(*revision).unwrap_or(false)
-        });
-    let (read, mut multiplayer) = known.map_or((0, false), |(_, blocks, multiplayer)| (blocks, multiplayer));
+        .cloned()
+        .filter(|(revision, _, _)| replay.contains_revision(*revision).unwrap_or(false));
+    let (read, mut multiplayer) = known.map_or((Vec::new(), false), |(_, spans, multiplayer)| (spans, multiplayer));
     if !multiplayer {
-        multiplayer = crate::recording_name::multiplayer_after(replay, read).map_err(|error| failure(path, error))?;
+        multiplayer = crate::recording_name::multiplayer_after(replay, &read).map_err(|error| failure(path, error))?;
     }
     ROSTERS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(key, (replay.revision(), replay.index.len(), multiplayer));
+        .insert(key, (replay.revision(), replay.index.clone(), multiplayer));
     Ok(multiplayer)
 }
 
@@ -604,21 +604,14 @@ fn revision_of(value: &Value) -> Option<Revision> {
     })
 }
 
-fn block_settings() -> replay_settings::compression::Settings {
-    RecorderSettings::load()
-        .map(|settings| settings.compression)
-        .unwrap_or_default()
-        .block_settings()
-}
-
-fn recording_stem(replay: &Replay, naming: Naming<'_>, multiplayer: bool) -> Result<String> {
+fn recording_name(replay: &Recorded, naming: Naming<'_>, multiplayer: bool) -> Result<crate::recording_name::RecordingName> {
     let _phase = replay_settings::packing::Packing::phase(replay_settings::packing::Phase::Publication);
     let name = crate::recording_name::recording_name(replay, naming.localisation, multiplayer)
         .map_err(|error| error.to_string())?;
     if let Some(report) = naming.report {
         report(name.by_tag.as_deref());
     }
-    Ok(name.stem())
+    Ok(name)
 }
 
 fn keeps_name(
@@ -762,12 +755,12 @@ fn failure_tracker(
     Ok(tracker)
 }
 
-fn held_signal(recording: &Replay, branch: BranchId) -> Result<Option<i64>> {
-    let Some(block) = recording
+fn held_signal(recording: &Recorded, branch: BranchId) -> Result<Option<i64>> {
+    let Some(span) = recording
         .index
         .iter()
         .rev()
-        .find(|block| block.branch == branch)
+        .find(|span| span.branch == branch)
     else {
         return Ok(recording
             .controls
@@ -780,28 +773,19 @@ fn held_signal(recording: &Replay, branch: BranchId) -> Result<Option<i64>> {
                 _ => None,
             }));
     };
-    let mut signal = None;
-    recording
-        .read_block_alone(
-            block,
-            &[TableId::Clock],
-            |_, decoded| {
-                signal = decoded
-                    .complete::<tables::Clock>()
-                    .ok()
-                    .and_then(|rows| rows.first())
-                    .map(|clock| clock.play_session_started_at);
-                Ok(())
-            },
-            || Ok(()),
-        )
+    let decoded = recording
+        .frame(span, span.last_hour, &[TableId::Clock])
         .map_err(|error| error.to_string())?;
-    Ok(signal)
+    Ok(decoded
+        .complete::<tables::Clock>()
+        .ok()
+        .and_then(|rows| rows.first())
+        .map(|clock| clock.play_session_started_at))
 }
 
 #[derive(Clone, Copy)]
 struct Held<'a> {
-    recording: &'a Replay,
+    recording: &'a Recorded,
     path: &'a Path,
 }
 
@@ -1473,7 +1457,7 @@ fn failure_records_inner(
         })
         .chain(
             held.iter()
-                .flat_map(|held| &held.recording.controls)
+                .flat_map(|held| held.recording.controls.iter())
                 .filter(|control| {
                     matches!(control, ControlRecord::Partial { session, .. } if *session == witness.session)
                 }),
@@ -1708,8 +1692,8 @@ fn failure_segment_ranges(
     Ok(Some(segment))
 }
 
-fn held_recording(path: &Path) -> Result<Replay> {
-    Replay::open_newest(path).map_err(|error| failure(path, error))
+fn held_recording(path: &Path) -> Result<Recorded> {
+    Recorded::open_newest(path).map_err(|error| failure(path, error))
 }
 
 fn print_script_events(branch: BranchId, state: &replay_data::event_feed_rows::ScriptEventState) {
@@ -1798,7 +1782,7 @@ fn print_owner_refusals(
     counts
 }
 
-fn stop_lines(replay: &Replay) -> Vec<String> {
+fn stop_lines(replay: &Recorded) -> Vec<String> {
     replay
         .stops
         .iter()
@@ -1816,14 +1800,14 @@ pub fn inspect(path: &Path) -> Result<()> {
     println!(
         "replay={} format={} bytes={} campaign={:?} revision={}",
         path.display(),
-        replay.format.version(),
+        replay.declared_format().map_or_else(|| "not-recorded".to_owned(), |format| format.to_string()),
         replay.saved_length(),
         String::from_utf8_lossy(&replay.campaign_id),
         replay.revision().number
     );
     print_identity("header", &replay.identity);
     println!(
-        "content_verified={} sessions={} branches={} blocks={}",
+        "content_verified={} sessions={} branches={} runs={}",
         replay.content_verified(),
         replay.sessions.len(),
         replay.branches.len(),
@@ -1846,21 +1830,21 @@ pub fn inspect(path: &Path) -> Result<()> {
         replay_data::event_feed_rows::ScriptEventState,
     >::new();
     let mut owner_refusals = std::collections::BTreeMap::<BranchId, (u64, u64)>::new();
-    let blocks: Vec<_> = replay.index.iter().collect();
+    let spans: Vec<_> = replay.index.iter().collect();
     let mut shown = None;
     replay
-        .visit_blocks(
-            &blocks,
+        .visit(
+            &spans,
             &TableId::ALL,
-            |index, recorded, decoded| {
-                if shown != Some((index.run, index.page)) {
-                    shown = Some((index.run, index.page));
+            |index, decoded| {
+                if shown != Some(index.run) {
+                    shown = Some(index.run);
                     println!(
-                        "block branch={} hours={}..={} run={} page={}",
-                        index.branch, index.first_hour, index.last_hour, index.run, index.page
+                        "run branch={} hours={}..={} run={}",
+                        index.branch, index.first_hour, index.last_hour, index.run.0
                     );
                 }
-                summary.observe(recorded, decoded).map_err(std::io::Error::other)?;
+                summary.observe(decoded).map_err(std::io::Error::other)?;
                 match decoded.complete::<replay_data::rows::tables::EventFeedHistory>() {
                     Ok(rows) => {
                         for row in rows {
@@ -1939,7 +1923,7 @@ pub fn inspect(path: &Path) -> Result<()> {
             note.session, note.segment, note.valid_bytes, note.reason
         );
     }
-    for control in &replay.controls {
+    for control in replay.controls.iter() {
         match control {
             ControlRecord::Detach { session, last_hour } => {
                 println!("detach session={session} last_hour={last_hour:?}")
@@ -1993,18 +1977,18 @@ pub fn inspect(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn print_map_events(path: &Path, replay: &Replay) -> Result<()> {
+fn print_map_events(path: &Path, replay: &Recorded) -> Result<()> {
     use replay_data::{rows::MapEventFamily, rows::MapEventPayload, rows::TableId, rows::tables};
     let selected = [TableId::MapEvents];
     let mut complete = [0_usize; MapEventFamily::COUNT];
     let mut incomplete: [BTreeMap<String, usize>; MapEventFamily::COUNT] = Default::default();
     let mut events = [0_usize; MapEventFamily::COUNT];
-    let blocks: Vec<_> = replay.index.iter().collect();
+    let spans: Vec<_> = replay.index.iter().collect();
     replay
-        .visit_blocks(
-            &blocks,
+        .visit(
+            &spans,
             &selected,
-            |_, _, decoded| {
+            |_, decoded| {
                 let Ok([row]) = decoded.complete::<tables::MapEvents>() else {
                     return Ok(true);
                 };
@@ -2246,23 +2230,9 @@ struct Issue {
     reason: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UpdateKind {
-    Snapshot,
-    Delta,
-    Unchanged,
-    Truncated,
-    Unavailable,
-    NotRecorded,
-}
-
 struct Summary {
-    totals: Vec<u64>,
-    table_times: [Vec<u64>; TABLE_COUNT],
-    untimed_hours: u64,
-    states: [[u64; 5]; TABLE_COUNT],
-    max_pool: u64,
-    max_dropped: u64,
+    observed: u64,
+    states: [[u64; 3]; TABLE_COUNT],
     hours: BTreeMap<BranchId, BTreeSet<Hour>>,
     issues: [Vec<Issue>; TABLE_COUNT],
 }
@@ -2270,12 +2240,8 @@ struct Summary {
 impl Default for Summary {
     fn default() -> Self {
         Self {
-            totals: Vec::new(),
-            table_times: std::array::from_fn(|_| Vec::new()),
-            untimed_hours: 0,
-            states: [[0; 5]; TABLE_COUNT],
-            max_pool: 0,
-            max_dropped: 0,
+            observed: 0,
+            states: [[0; 3]; TABLE_COUNT],
             hours: BTreeMap::new(),
             issues: std::array::from_fn(|_| Vec::new()),
         }
@@ -2283,47 +2249,22 @@ impl Default for Summary {
 }
 
 impl Summary {
-    fn observe(
-        &mut self,
-        recorded: &replay_frame::frame::RecordedFrame,
-        decoded: &DecodedFrame,
-    ) -> Result<()> {
-        let metrics = &decoded.metrics;
-        self.totals.push(metrics.total_ns);
-        self.max_pool = self.max_pool.max(metrics.pool_bytes);
-        self.max_dropped = self.max_dropped.max(metrics.dropped_frames);
+    fn observe(&mut self, decoded: &DecodedFrame) -> Result<()> {
+        self.observed += 1;
         if !self.hours.entry(decoded.branch).or_default().insert(decoded.hour) {
             return Err(format!(
                 "duplicate hour on branch {} at hour {}",
                 decoded.branch, decoded.hour
             ));
         }
-        let timed = metrics.table_times_recorded();
-        self.untimed_hours += u64::from(!timed);
         for table in TableId::ALL {
             let i = table.index();
             let view = &*decoded.tables[i];
-            let kind = match (&recorded.tables[i], view) {
-                (_, TableView::NotRecorded { .. }) => UpdateKind::NotRecorded,
-                (_, TableView::Unavailable { .. }) => UpdateKind::Unavailable,
-                (_, TableView::Truncated { .. }) => UpdateKind::Truncated,
-                (TableUpdate::Snapshot(_), _) => UpdateKind::Snapshot,
-                (TableUpdate::Delta { .. }, _) => UpdateKind::Delta,
-                _ => UpdateKind::Unchanged,
-            };
-            if kind == UpdateKind::NotRecorded {
-                continue;
-            }
-            if timed {
-                self.table_times[i].push(metrics.table_ns[i]);
-            }
-            let state = match kind {
-                UpdateKind::Snapshot => 0,
-                UpdateKind::Delta => 1,
-                UpdateKind::Unchanged => 2,
-                UpdateKind::Truncated => 3,
-                UpdateKind::Unavailable => 4,
-                UpdateKind::NotRecorded => unreachable!("skipped above"),
+            let state = match view {
+                TableView::NotRecorded { .. } => continue,
+                TableView::Complete(_) => 0,
+                TableView::Truncated { .. } => 1,
+                TableView::Unavailable { .. } => 2,
             };
             self.states[i][state] += 1;
             let reason = match view {
@@ -2358,53 +2299,25 @@ impl Summary {
     }
 
     fn write(&mut self, output: &mut impl std::io::Write) -> std::io::Result<()> {
-        let hours = self.totals.len();
-        if hours == 0 {
-            writeln!(
-                output,
-                "hours=0 total_p50_ms=not_observed total_p95_ms=not_observed total_max_ms=not_observed pool_max_bytes=not_observed dropped_counter_max=not_observed"
-            )?;
+        writeln!(
+            output,
+            "hours={} read_times=not_recorded pool_max_bytes=not_recorded dropped_counter_max=not_recorded",
+            self.observed
+        )?;
+        if self.observed == 0 {
             return Ok(());
         }
-        let [p50, p95, maximum] = percentiles(&mut self.totals);
-        writeln!(
-            output,
-            "hours={hours} untimed_hours={} total_p50_ms={p50:.3} total_p95_ms={p95:.3} total_max_ms={maximum:.3} pool_max_bytes={} dropped_counter_max={}",
-            self.untimed_hours, self.max_pool, self.max_dropped
-        )?;
-        writeln!(
-            output,
-            "table read_p50_ms read_p95_ms read_max_ms snapshots deltas unchanged truncated unavailable"
-        )?;
+        writeln!(output, "table complete truncated unavailable")?;
         for table in TableId::ALL {
             let i = table.index();
             if self.states[i].iter().all(|&count| count == 0) {
                 continue;
             }
-            let times = self.read_times(table);
-            let [snapshots, deltas, unchanged, truncated, unavailable] = self.states[i];
-            writeln!(
-                output,
-                "{table:?} {times} {snapshots} {deltas} {unchanged} {truncated} {unavailable}"
-            )?;
+            let [complete, truncated, unavailable] = self.states[i];
+            writeln!(output, "{table:?} {complete} {truncated} {unavailable}")?;
         }
         Ok(())
     }
-
-    fn read_times(&mut self, table: TableId) -> String {
-        let times = &mut self.table_times[table.index()];
-        if times.is_empty() {
-            return "not_recorded not_recorded not_recorded".into();
-        }
-        let [p50, p95, maximum] = percentiles(times);
-        format!("{p50:.3} {p95:.3} {maximum:.3}")
-    }
-}
-
-fn percentiles(values: &mut [u64]) -> [f64; 3] {
-    crate::metrics::percentiles_ns(values)
-        .unwrap_or([0; 3])
-        .map(|ns| ns as f64 / 1_000_000.0)
 }
 
 #[derive(Default)]

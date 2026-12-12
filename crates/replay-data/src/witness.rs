@@ -6,7 +6,7 @@ use crate::codec::invalid_static;
 pub const WITNESS_FILE_NAME: &str = "collector-failure.bin";
 pub const WITNESS_BYTES: usize = 256;
 const MAGIC: &[u8; 8] = b"H4OOM\0\0\0";
-const VERSION: u16 = 2;
+const VERSION: u16 = 1;
 const CHECKSUM_OFFSET: usize = WITNESS_BYTES - 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -8,6 +8,9 @@ use collector_status::status;
 use collector_test_support as test_support;
 use collector_timing::hook_timing;
 
+#[cfg(all(debug_assertions, windows, target_env = "msvc", target_arch = "x86_64"))]
+#[doc(hidden)]
+pub mod instances;
 pub mod peace_bids;
 #[cfg(test)]
 mod peace_settlement_tests;

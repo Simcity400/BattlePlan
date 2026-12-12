@@ -1,7 +1,7 @@
 
 use std::time::Instant;
 use super::{Buildings, Declared, FromLayer, Inspected, Install, NOT_SLOTTED, Placement, READ, Seen, Upper};
-use viewer_layer_core::{layers::{Carried, Change, Changed, Settling, Fed as Products, Gpu, Inputs, Layer, Published, Scope, Scoped, Sight, Upstream, View}, playhead_host::{Entry, OrdersPolicy, mirror::{Mirror, Mirrors}, views::Store}};
+use viewer_layer_core::{layers::{Carried, Change, Changed, Settling, Fed as Products, Gpu, Inputs, Layer, Published, Scope, Scoped, Sight, Upstream, View}, playhead_host::{OrdersPolicy, mirror::{Mirror, Mirrors}, views::{Store, Views}}};
 use playhead::Step;
 use replay_columnar::state::Kind;
 use replay_data::{Hour, rows::TableId};
@@ -126,9 +126,17 @@ impl Work {
             None => {}
             Some(Seeing::Absent) => self.vision = None,
             Some(Seeing::Seen { state, refused, whole, bytes, moved }) => {
+                if self.model.columns.is_some() {
+                    let _ = self.model.ensure_seeded();
+                }
                 let size = self.model.fog_seen.len();
                 let copy = match (&mut self.vision, whole) {
-                    (Some(copy), false) => copy,
+                    (Some(copy), false) => {
+                        if copy.bytes.len() < size {
+                            copy.bytes.resize(size, None);
+                        }
+                        copy
+                    }
                     (held, _) => held.insert(VisionCopy { state, refused: None, bytes: vec![None; size], changed: Changed::default() }),
                 };
                 (copy.state, copy.refused) = (state, refused);
@@ -287,7 +295,7 @@ pub struct BuildingsFed {
     spec: Buildings,
     policy: OrdersPolicy,
     lag_after_first_picture: bool,
-    entry: Option<Arc<Entry>>,
+    views: Option<Views>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
     seek: Option<u64>,
     view: Option<View>,
@@ -335,7 +343,7 @@ impl BuildingsFed {
             spec: buildings,
             policy,
             lag_after_first_picture: false,
-            entry: None,
+            views: None,
             wake: None,
             seek: None,
             view: None,
@@ -482,7 +490,7 @@ impl BuildingsFed {
     }
 
     fn current_seek(&self) -> bool {
-        self.entry.as_ref().map(|entry| entry.playhead().epoch()) == self.seek
+        self.views.as_ref().map(Views::source_seek) == self.seek
     }
 
     fn revise(&mut self) {
@@ -657,7 +665,7 @@ impl Layer for BuildingsFed {
 
     fn views(&mut self, store: &Store) -> io::Result<()> {
         if self.tracks_request() {
-            self.entry = Some(Arc::clone(store.handle().entry()));
+            self.views = Some(store.handle());
             self.wake = Some(store.handle().progress_notifier());
         }
         Ok(())
@@ -692,7 +700,7 @@ impl Layer for BuildingsFed {
         self.declared_new = false;
         self.epoch += 1;
         if self.tracks_request() {
-            self.seek = self.entry.as_ref().map(|entry| entry.playhead().epoch());
+            self.seek = self.views.as_ref().map(Views::source_seek);
             self.revise();
         }
         self.owed = 0;
@@ -740,15 +748,20 @@ impl Layer for BuildingsFed {
         let before = self.tracks_request().then(|| self.given.clone()).flatten();
         let seeing = self.seeing(upstream);
         let given = self.take_given();
+        let seek_changed = self.tracks_request() && !self.current_seek();
+        if seek_changed {
+            self.seek = self.views.as_ref().map(Views::source_seek);
+        }
         if self.tracks_request() && (
-            vision != self.seen_sent.as_ref().map(|(state, refused)| (*state, refused.is_some()))
+            seek_changed
+            || vision != self.seen_sent.as_ref().map(|(state, refused)| (*state, refused.is_some()))
             || given.as_ref().is_some_and(|(choice, vision)| {
                 before.as_ref().is_none_or(|(old, prior)| (old, prior.ours(), prior.fog()) != (choice, vision.ours(), vision.fog()))
             })
         ) {
             self.revise();
         }
-        if declared.is_some() || !steps.is_empty() || seeing.is_some() || given.is_some() {
+        if seek_changed || declared.is_some() || !steps.is_empty() || seeing.is_some() || given.is_some() {
             self.send_frame(declared, steps, seeing, given, None);
         }
         self.exchange(whole)
@@ -1341,5 +1354,37 @@ mod tests {
         let inspected = side.layer_parts().drawn::<BuildingsFed>("buildings").unwrap().inspect().unwrap();
         assert!(inspected.refused.is_none(), "{:?}", inspected.refused);
         assert!(inspected.slots.iter().all(|slot| !slot.has_entity()));
+    }
+
+    #[test]
+    fn deferred_buildings_seeds_vision_buffer_on_zoom_in() {
+        let mut layer = layer(OrdersPolicy::MayLag);
+        let model = Box::new(layer.spec.fresh());
+        assert!(model.fog_seen.is_empty(), "buildings starts unseeded until zoomed in");
+        declare(&mut layer, &View::default(), &replay_recording::schema::schema().unwrap());
+        let declared = layer.declared_now();
+        assert!(declared.columns.is_some());
+        let mut work = Work {
+            model,
+            mirrors: Box::default(),
+            vision: None,
+            scene: None,
+            unchecked_install: false,
+        };
+        work.take(
+            Some(declared),
+            Vec::new(),
+            Some(Seeing::Seen {
+                state: (Some(1), true, 1),
+                refused: None,
+                whole: true,
+                bytes: vec![(1, Some(255))],
+                moved: Vec::new(),
+            }),
+            None,
+            None,
+        );
+        assert!(!work.model.fog_seen.is_empty(), "ensure_seeded populates fog_seen before storing vision");
+        assert_eq!(work.vision.as_ref().and_then(|v| v.byte(1)), Some(255));
     }
 }

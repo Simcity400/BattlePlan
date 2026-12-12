@@ -8,7 +8,8 @@ use replay_data::{
 };
 use std::{collections::HashMap, io};
 
-type Fact = (u32, Box<[u8]>, Option<u32>, Option<i32>);
+pub(super) type Fact = (u32, Box<[u8]>, Option<u32>, Option<i32>);
+pub(super) type DecisionIndex = HashMap<Fact, (u128, i32)>;
 
 #[derive(Default)]
 pub(super) struct Links {
@@ -17,8 +18,8 @@ pub(super) struct Links {
     pub(super) covered: bool,
 }
 
-fn event_key(kind: u32, id: u32, instance: u32, receiver: u32) -> u128 {
-    u128::from(kind) << 96 | u128::from(id) << 64 | u128::from(instance) << 32 | u128::from(receiver)
+fn event_key(kind: u32, id: u32, instance: u32) -> u128 {
+    u128::from(kind) << 96 | u128::from(id) << 64 | u128::from(instance) << 32
 }
 
 fn number(view: &TableView<'_>, column: usize, slot: u32) -> io::Result<u64> {
@@ -40,10 +41,16 @@ fn optional(view: &TableView<'_>, column: usize, slot: u32) -> io::Result<Option
 pub(super) struct Open {
     events: HashMap<u128, Option<(u64, u64, i32)>>,
     decisions: HashMap<u128, Option<(Fact, i32)>>,
-    index: Option<HashMap<Fact, (u128, i32)>>,
+    index: Option<DecisionIndex>,
 }
 
 impl Open {
+    pub(super) fn with_index(index: Option<DecisionIndex>) -> Self {
+        Self {
+            index,
+            ..Self::default()
+        }
+    }
     fn event(&self, out: &Rows<'_>, key: u128) -> io::Result<Option<(u64, u64, i32)>> {
         if let Some(open) = self.events.get(&key) {
             return Ok(*open);
@@ -110,11 +117,7 @@ impl Open {
             links.generation = Some(event.generation);
         }
         let Some(script) = event.script else { return Ok(None) };
-        let receiver = match event.source {
-            Source::ScriptEvent | Source::NewsEvent => event.target.id,
-            _ => event.actor.id,
-        };
-        let dispatch = script.native_event.zip(script.instance).map(|(native, instance)| event_key(native.kind, native.id, instance, receiver));
+        let dispatch = script.native_event.zip(script.instance).map(|(native, instance)| event_key(native.kind, native.id, instance));
         let decision = token.filter(|token| !token.is_empty() && links.covered).map(|token| -> Fact { (event.actor.id, token.into(), script.country_target, script.numeric_target) });
         let own = u128::from(event.generation) << 64 | u128::from(event.sequence);
         Ok(match event.source {
@@ -169,8 +172,9 @@ impl Open {
         })
     }
 
-    pub(super) fn flush(self, out: &mut Rows<'_>) {
-        let mut events: Vec<_> = self.events.into_iter().collect();
+    pub(super) fn flush(self, out: &mut Rows<'_>) -> Option<DecisionIndex> {
+        let Self { events, decisions, index } = self;
+        let mut events: Vec<_> = events.into_iter().collect();
         events.sort_unstable_by_key(|(key, _)| *key);
         for (key, open) in events {
             match open {
@@ -178,7 +182,7 @@ impl Open {
                 None => out.delete(TableId::FeedOpenEvents, key),
             }
         }
-        let mut decisions: Vec<_> = self.decisions.into_iter().collect();
+        let mut decisions: Vec<_> = decisions.into_iter().collect();
         decisions.sort_unstable_by_key(|(key, _)| *key);
         for (key, open) in decisions {
             match open {
@@ -189,5 +193,6 @@ impl Open {
                 None => out.delete(TableId::FeedOpenDecisions, key),
             }
         }
+        index
     }
 }

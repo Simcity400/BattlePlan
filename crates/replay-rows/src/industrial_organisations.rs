@@ -1,5 +1,5 @@
-use game_model::equipment::OrganisationBonus as IndustrialOrganisationBonus;
-use game_model::industrial_organisations::{
+use game_base::equipment::OrganisationBonus as IndustrialOrganisationBonus;
+use game_base::industrial_organisations::{
     Policy as IndustrialOrganisationPolicy, State as IndustrialOrganisationState,
     Task as IndustrialOrganisationTask, Technology as IndustrialOrganisationTechnology,
     Variable as IndustrialOrganisationVariable, Variables as IndustrialOrganisationVariables,
@@ -36,7 +36,7 @@ value_struct!(IndustrialOrganisationTechnology {
 value_struct!(IndustrialOrganisationTask { technology: Option<IndustrialOrganisationTechnology>, line: Option<u64> });
 value_struct!(IndustrialOrganisationVariable { name: Vec<u8>, value_raw: i64 });
 value_struct!(IndustrialOrganisationVariables { seed: Option<u32>, entries: Vec<IndustrialOrganisationVariable> });
-value_struct!(game_model::script_flag::Row {
+value_struct!(game_base::script_flag::Row {
     token: u32,
     set_hour: i32,
     value: i16,
@@ -46,4 +46,4 @@ opaque_value!(Option<[u32; 2]>);
 opaque_value!(Vec<IndustrialOrganisationBonus>);
 opaque_value!(Vec<IndustrialOrganisationTask>);
 opaque_value!(IndustrialOrganisationVariables);
-opaque_value!(Vec<game_model::script_flag::Row>);
+opaque_value!(Vec<game_base::script_flag::Row>);

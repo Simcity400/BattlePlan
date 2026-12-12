@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Memory::{
-    HEAP_SUMMARY, HEAP_ZERO_MEMORY, HeapAlloc, HeapCreate, HeapFree, HeapReAlloc,
+    GetProcessHeap, HEAP_SUMMARY, HEAP_ZERO_MEMORY, HeapAlloc, HeapCompact, HeapFree, HeapReAlloc,
 };
 
 const ALIGNMENT: usize = 2 * size_of::<usize>();
@@ -22,9 +22,8 @@ pub(super) fn for_layout(layout: Layout) -> Option<PrivateHeap> {
         return None;
     }
     *HEAP.get_or_init(|| {
-        // SAFETY: flags zero creates a serialized heap with no fixed maximum size.
-        // The process keeps the handle for its lifetime.
-        NonZeroUsize::new(unsafe { HeapCreate(0, 0, 0) } as usize).map(PrivateHeap)
+        // SAFETY: GetProcessHeap returns the process's default heap, which honors the SegmentHeap manifest.
+        NonZeroUsize::new(unsafe { GetProcessHeap() } as usize).map(PrivateHeap)
     })
 }
 
@@ -70,4 +69,11 @@ pub(super) fn committed() -> Option<usize> {
     // SAFETY: the handle is live and summary is writable with the size HeapSummary requires.
     let read = unsafe { summary_fn(heap.handle(), 0, &raw mut summary) };
     (read != 0).then_some(summary.cbCommitted)
+}
+
+pub(super) fn compact() {
+    if let Some(Some(heap)) = HEAP.get() {
+        // SAFETY: the process keeps this private heap handle live for its lifetime.
+        unsafe { HeapCompact(heap.handle(), 0) };
+    }
 }

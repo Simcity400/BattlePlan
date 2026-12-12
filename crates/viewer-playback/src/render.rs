@@ -20,7 +20,7 @@ use viewer_gpu::gpu_contract::{
 
 use std::{fs::File, io, path::Path, sync::Arc};
 
-use eframe::wgpu;
+use wgpu;
 
 use map_display_data::buildings::Buildings as PreparedBuildings;
 use viewer_gpu::{
@@ -38,7 +38,7 @@ use viewer_buildings::{map_buildings::MapBuildingAssets, sprawl::Sprawl};
 use viewer_world::{mapframe::FrameAssets, scene::{Request, Scene}};
 use viewer_map_modes::political::PoliticalLayers;
 use viewer_rail::railways::{Bridges, RailAssets, RailMesh};
-use viewer_terrain::{rivers::{RiverAssets, RiverMesh}, trees::{TreeAssets, TreeField, TreeGeometry}};
+use viewer_terrain::{rivers::{RiverAssets, RiverBuffers}, trees::{TreeAssets, TreeField, TreeGeometry}};
 use viewer_unit_models::unit_models::UnitModelAssets;
 use map_display_data::SnowMud;
 
@@ -54,7 +54,7 @@ pub struct MapLayers<'a> {
     pub straits: &'a [StraitVertex],
     pub demilitarized: &'a Zone,
     pub river_assets: &'a RiverAssets,
-    pub river_mesh: &'a RiverMesh,
+    pub river_mesh: &'a RiverBuffers,
     pub snow_mud: &'a Arc<SnowMud>,
     pub intel_map: &'a IntelMap,
     pub visibility: viewer_foundation::mode_visibility::Visibility,
@@ -82,13 +82,13 @@ pub struct MapLayers<'a> {
     pub tree_field: &'a TreeField,
 }
 
-pub fn configuration() -> eframe::egui_wgpu::WgpuConfiguration {
-    let mut configuration = eframe::egui_wgpu::WgpuConfiguration::default();
-    configuration.surface = eframe::egui_wgpu::SurfaceConfig::LOW_LATENCY;
-    if std::env::var_os("BATTLEPLAN_VIEWER_NO_VSYNC").or_else(|| std::env::var_os("HOI4_VIEWER_NO_VSYNC")).is_some() {
+pub fn configuration() -> egui_wgpu::WgpuConfiguration {
+    let mut configuration = egui_wgpu::WgpuConfiguration::default();
+    configuration.surface = egui_wgpu::SurfaceConfig::LOW_LATENCY;
+    if std::env::var_os("BATTLEPLAN_VIEWER_NO_VSYNC").is_some() {
         configuration.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
     }
-    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut configuration.wgpu_setup {
+    if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut configuration.wgpu_setup {
         setup.device_descriptor = Arc::new(map_device_descriptor);
         setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
             select_adapter(adapters, surface).map_err(|error| error.to_string())
@@ -113,14 +113,17 @@ pub fn render_banner(
     queue: &wgpu::Queue,
     text: &str,
 ) -> io::Result<()> {
-    use eframe::{egui, egui_wgpu};
+    
 
     let targets = scene
         .targets()
         .ok_or_else(|| invalid("render a map before adding a banner"))?;
     let [width, height] = targets.size();
     let context = egui::Context::default();
-    let mut output = context.run_ui(
+    let look = viewer_runtime::export_marks::Look::default();
+    let marks = viewer_runtime::export_marks::Marks::Plates { look: &look, size: [width, height], scale: 1.0, unverified: Some(text), date: None, cut: None };
+    let mut output = viewer_runtime::export_marks::paint(
+        &context,
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -128,24 +131,7 @@ pub fn render_banner(
             )),
             ..Default::default()
         },
-        |ui| {
-            let painter = ui.painter();
-            let galley = painter.layout(
-                format!("UNVERIFIED CONTENT\n{text}"),
-                egui::FontId::proportional(16.0),
-                egui::Color32::BLACK,
-                (width as f32 - 24.0).max(1.0),
-            );
-            painter.rect_filled(
-                egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(width as f32, galley.size().y + 20.0),
-                ),
-                0.0,
-                egui::Color32::from_rgb(238, 173, 49),
-            );
-            painter.galley(egui::pos2(12.0, 10.0), galley, egui::Color32::BLACK);
-        },
+        &marks,
     );
     let jobs = context.tessellate(output.shapes, output.pixels_per_point);
     let screen = egui_wgpu::ScreenDescriptor {
@@ -475,7 +461,7 @@ pub fn dump_png(
             render_banner(&scene, &device, &queue, text)?;
         }
         write_png(&scene, &device, &queue, path)?;
-        if let Some(path) = std::env::var_os("BATTLEPLAN_MAP_SCENE_RGBA16F").or_else(|| std::env::var_os("HOI4_MAP_SCENE_RGBA16F")) {
+        if let Some(path) = std::env::var_os("BATTLEPLAN_MAP_SCENE_RGBA16F") {
             use std::io::Write;
             let targets = scene
                 .targets()
@@ -549,7 +535,7 @@ fn model_frames(
     path: &Path,
     banner: Option<&str>,
 ) -> io::Result<()> {
-    let Some(value) = std::env::var_os("BATTLEPLAN_VIEWER_MODEL_FRAMES").or_else(|| std::env::var_os("HOI4_VIEWER_MODEL_FRAMES")) else {
+    let Some(value) = std::env::var_os("BATTLEPLAN_VIEWER_MODEL_FRAMES") else {
         return Ok(());
     };
     let count: u32 = value
@@ -589,7 +575,7 @@ fn bench_frames(
     queue: &wgpu::Queue,
     request: Request<'_>,
 ) -> io::Result<()> {
-    let Some(frames) = std::env::var("BATTLEPLAN_VIEWER_BENCH_FRAMES").or_else(|_| std::env::var("HOI4_VIEWER_BENCH_FRAMES"))
+    let Some(frames) = std::env::var("BATTLEPLAN_VIEWER_BENCH_FRAMES")
         .ok()
         .and_then(|frames| frames.parse::<u32>().ok())
     else {
@@ -604,7 +590,7 @@ fn bench_frames(
             .map(|_| ())
             .map_err(io::Error::other)
     };
-    if std::env::var_os("BATTLEPLAN_VIEWER_BENCH_MODELS").or_else(|| std::env::var_os("HOI4_VIEWER_BENCH_MODELS")).is_some() {
+    if std::env::var_os("BATTLEPLAN_VIEWER_BENCH_MODELS").is_some() {
         scene.restart_live_models();
     }
     for frame in 0..frames {

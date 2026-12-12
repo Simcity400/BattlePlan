@@ -1,5 +1,5 @@
 use crate::fixed_point::{fixed5_to_q15, q15_to_fixed5};
-pub use game_model::war_participation::{DeliveryHistory, Scores};
+pub use game_base::war_participation::{DeliveryHistory, Scores};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Factors {

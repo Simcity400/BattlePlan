@@ -4,31 +4,24 @@ use std::{
     io,
     os::windows::io::{AsRawHandle, BorrowedHandle},
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentThread, GetThreadId, SetThreadPriority, SetThreadPriorityBoost,
-    THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL, WaitOnAddress, WakeByAddressAll,
+    GetCurrentThread, GetThreadId, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+    THREAD_PRIORITY_NORMAL, WaitOnAddress, WakeByAddressAll,
 };
 
 pub(crate) fn beside_readers() -> usize {
-    let logical = collector_workers::acquisition::usable_cpus()
-        .saturating_mul(5)
-        .div_ceil(8);
-    let physical = collector_workers::cpu_sets::physical_cores()
-        .map(|cores| cores.saturating_sub(2))
-        .unwrap_or(logical);
-    logical
-        .min(physical)
-        .clamp(3, collector_workers::acquisition::MAX_WORKERS)
+    collector_workers::acquisition::usable_cpus()
+        .saturating_sub(3)
+        .clamp(4, collector_workers::acquisition::MAX_WORKERS)
 }
 
 pub(crate) fn hurried_readers() -> usize {
     collector_workers::acquisition::usable_cpus()
-        .saturating_mul(5)
-        .div_ceil(8)
+        .saturating_sub(2)
         .clamp(4, collector_workers::acquisition::MAX_WORKERS)
 }
 
@@ -49,6 +42,7 @@ static THREAD: AtomicIsize = AtomicIsize::new(0);
 static GAME: AtomicU32 = AtomicU32::new(0);
 static HURRIED: AtomicBool = AtomicBool::new(false);
 static HURRY_GEN: AtomicU64 = AtomicU64::new(0);
+static CAPTURE_PRIORITY: AtomicI32 = AtomicI32::new(i32::MIN);
 static AWAY_CLEARED_GEN: AtomicU64 = AtomicU64::new(0);
 static CONFINED: AtomicBool = AtomicBool::new(false);
 static FAILED: AtomicBool = AtomicBool::new(false);
@@ -77,7 +71,7 @@ pub enum Update {
 
 fn count(step: u64) -> bool {
     HOURS
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |hours| {
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |hours| {
             (hours & CLOSED == 0).then_some(hours.wrapping_add(step))
         })
         .is_ok()
@@ -313,10 +307,13 @@ fn hurry() {
     unsafe { sampling::hurry() };
     let thread = THREAD.load(Ordering::SeqCst);
     if thread != 0 {
-        HURRY_GEN.fetch_add(1, Ordering::Release);
         // SAFETY: `Thread::stop` joins, closing the handle, only once no waiter is counted.
         let thread = unsafe { BorrowedHandle::borrow_raw(thread as _) };
-        unsafe { SetThreadPriority(thread.as_raw_handle(), THREAD_PRIORITY_ABOVE_NORMAL) };
+        if CAPTURE_PRIORITY.load(Ordering::Acquire) != THREAD_PRIORITY_ABOVE_NORMAL {
+            HURRY_GEN.fetch_add(1, Ordering::Release);
+            unsafe { SetThreadPriority(thread.as_raw_handle(), THREAD_PRIORITY_ABOVE_NORMAL) };
+            CAPTURE_PRIORITY.store(THREAD_PRIORITY_ABOVE_NORMAL, Ordering::Release);
+        }
         let keep_away = collector_workers::cpu_sets::away_covers(
             GAME.load(Ordering::Relaxed).checked_sub(1),
             hurried_readers().saturating_add(1),
@@ -434,18 +431,27 @@ fn beside(
         *seen_away_cleared = away_cleared_gen;
         *away = collector_workers::cpu_sets::AwayFromGame::default();
     }
-    let own = unsafe { GetCurrentThread() };
-    if *priority != THREAD_PRIORITY_NORMAL {
-        unsafe { SetThreadPriority(own, THREAD_PRIORITY_NORMAL) };
-        *priority = THREAD_PRIORITY_NORMAL;
-    }
     // SAFETY: Called on the collector-owned beside capture thread applying session affinity policy.
     unsafe { away.follow(game) };
     CONFINED.store(away.confined(), Ordering::SeqCst);
+    let own = unsafe { GetCurrentThread() };
+    let desired = if away.confined()
+        && collector_workers::cpu_sets::away_covers(game, beside_readers().saturating_add(1))
+    {
+        THREAD_PRIORITY_ABOVE_NORMAL
+    } else {
+        THREAD_PRIORITY_NORMAL
+    };
+    if *priority != desired {
+        unsafe { SetThreadPriority(own, desired) };
+        *priority = desired;
+        CAPTURE_PRIORITY.store(desired, Ordering::Release);
+    }
     if HURRIED.load(Ordering::SeqCst) {
         if *priority != THREAD_PRIORITY_ABOVE_NORMAL {
             unsafe { SetThreadPriority(own, THREAD_PRIORITY_ABOVE_NORMAL) };
             *priority = THREAD_PRIORITY_ABOVE_NORMAL;
+            CAPTURE_PRIORITY.store(THREAD_PRIORITY_ABOVE_NORMAL, Ordering::Release);
         }
         if !collector_workers::cpu_sets::away_covers(game, hurried_readers().saturating_add(1)) {
             CONFINED.store(false, Ordering::SeqCst);
@@ -459,7 +465,6 @@ fn beside(
 fn run() {
     // SAFETY: This dedicated thread is the collector-owned capture thread that reads under the gate.
     unsafe { capture_gate::reader() };
-    unsafe { SetThreadPriorityBoost(GetCurrentThread(), 1) };
     let mut priority = i32::MIN;
     let mut seen_hurry = 0;
     let mut seen_away_cleared = 0;

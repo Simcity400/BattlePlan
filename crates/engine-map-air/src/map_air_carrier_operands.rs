@@ -82,12 +82,12 @@ pub fn read(
     };
     authenticate(memory, base, ship, engine_native::cship::VTABLE_RVA)?;
     if field::<u64>(memory, ship, engine_native::cship::HANDLE)? != ship_handle
-        || (carrier && pointer(memory, ship, engine_native::cship::CARRIER_AIR_BASE)? != air_base)
+        || (carrier && pointer(memory, ship, engine_sites::after_strength(engine_native::cship::CARRIER_AIR_BASE))? != air_base)
     {
         return Err("map air carrier ship backlink mismatch");
     }
 
-    let task = pointer(memory, ship, engine_native::cship::TASK_FORCE)?;
+    let task = pointer(memory, ship, engine_sites::after_strength(engine_native::cship::TASK_FORCE))?;
     if task == 0 {
         return Ok(Some(Row::default()));
     }

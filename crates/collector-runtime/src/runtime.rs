@@ -16,7 +16,7 @@ use collector_spool::history::PreparedCampaigns;
 use collector_spool::spooling::HistoryReply;
 use collector_spool::spooling::Processor;
 use collector_workers::spool_phases::Phase;
-use engine_executable::build::hash_executable;
+use engine_executable::build::{PINNED_BUILD, hash_executable};
 use engine_native::cgame_state;
 use engine_native_memory::{memory::LiveMemory, read};
 use engine_native_intelligence::country_memory::SeedStatus;
@@ -137,7 +137,6 @@ pub(crate) fn configure_alloc_fault(fault: Option<&AllocFault>) -> Result<(), &'
     let Some(fault) = fault else {
         return Ok(());
     };
-    #[cfg(feature = "alloc-fault-injection")]
     {
         let phase = collector_memory::terminal::Phase::parse(&fault.phase)
             .ok_or("alloc_fault names an unsupported phase")?;
@@ -146,11 +145,6 @@ pub(crate) fn configure_alloc_fault(fault: Option<&AllocFault>) -> Result<(), &'
         }
         collector_memory::terminal::inject_after(phase, fault.ordinal, fault.after_hours);
         Ok(())
-    }
-    #[cfg(not(feature = "alloc-fault-injection"))]
-    {
-        let _ = (&fault.phase, fault.ordinal, fault.after_hours);
-        Err("alloc_fault requires collector feature alloc-fault-injection")
     }
 }
 fn observer_default() -> bool {
@@ -537,7 +531,10 @@ fn run(
     );
     let tables = engine_executable::executable_tables::initialize_executable(&executable_path)
         .map_err(|error| error_reason(error, "collector executable tables preparation failed"))?;
-    collector_primitives::build_gate::record(tables.recognised(), tables.build_warning());
+    collector_primitives::build_gate::record(
+        PINNED_BUILD.matches(tables.identity()),
+        tables.build_warning(),
+    );
     let dll = hash_executable(
         File::open(&dll_path).map_err(|e| error_reason(e, "collector bootstrap I/O failed"))?,
     )
@@ -1200,6 +1197,49 @@ fn run(
     }
     // SAFETY: Runtime attach prepares operation-log storage before callback publication.
     unsafe { sizing.extended.operation_outcomes.prepare() };
+    collector_observers::event_feed_observer::presize(slots);
+    collector_observers::naval_tree_changes::division_trees(slots.saturating_mul(8).max(1024));
+    collector_observers::air_base_carry_changes::demand(sizing.core[3].max(1024));
+    collector_governance::party_changes::demand(slots.saturating_mul(8).max(2048));
+    collector_governance::party_leader_changes::demand(slots.saturating_mul(8).max(2048));
+    collector_intel::flag_changes::presize();
+    collector_construction::building_changes::presize();
+    // SAFETY: Runtime attach owns live watch presizing before hooks are published.
+    unsafe { collector_observers::advisor_pool_changes::presize() };
+    collector_governance::party_leader_changes::presize();
+    collector_intel::variable_changes::presize();
+    collector_governance::party_changes::presize();
+    collector_observers::wing_changes::presize();
+    // SAFETY: Runtime attach owns live mission-watch presizing before hooks are published.
+    unsafe { collector_missions::mission_changes::presize() };
+    collector_observers::rail_changes::presize();
+    collector_observers::territory_changes::presize();
+    collector_division_parts::army_stat_changes::presize();
+    collector_observers::country_input_changes::presize();
+    collector_production::production::design_changes::presize();
+    collector_observers::raid_changes::presize();
+    collector_observers::naval_tree_changes::presize();
+    collector_observers::unit_leader_changes::presize();
+    collector_observers::orders_group_changes::presize();
+    collector_observers::retreat_ban_changes::presize();
+    collector_observers::unit_leader_trait_changes::presize();
+    collector_model_inputs::local_subunit_changes::presize();
+    collector_divisions::province_unit_changes::presize();
+    collector_observers::province_combat_changes::presize();
+    // SAFETY: Runtime attach offers faction/template watch storage before hooks are published.
+    unsafe {
+        collector_factions::faction_goal_changes::presize();
+        collector_factions::faction_companion_changes::presize();
+        collector_division_templates::template_changes::presize();
+    }
+    collector_ship_models::ship_model_changes::presize();
+    collector_observers::air_base_carry_changes::presize();
+    collector_observers::character_changes::presize(
+        collector_characters::extended::characters::census::initial_len()
+            .max(slots.saturating_mul(16))
+            .max(1024),
+    );
+    collector_workers::private_heap::PRIVATE_HEAP.prewarm();
     progress.step("inputs_sized", None);
     let combat_hints = CombatHints::observe(&memory, base);
     for reason in combat_hints.failures.into_iter().flatten() {
@@ -1703,14 +1743,14 @@ fn run(
         installation_error = Some(error);
     }
     if installation_error.is_none() && !collector_memory::terminal::failed() {
-        // SAFETY: Attach has published Shared and is opening admission for this session.
-        unsafe { HOURLY_ADMISSION.open() };
-        // SAFETY: Attach selects the capture mode before hourly hook publication.
+        // SAFETY: Attach selects the capture mode before opening hourly admission.
         unsafe {
             collector_capture::capture_point::set_beside(
                 capture_thread.is_some() && collector_capture::command_batch::enabled(),
             )
         };
+        // SAFETY: Attach has published Shared and hooks and is opening admission for this session.
+        unsafe { HOURLY_ADMISSION.open() };
         progress.step("ready", None);
         // SAFETY: The tick exit owns the session's idle event and sets it after leaving the gate.
         unsafe { ready.set() };
@@ -2988,6 +3028,7 @@ fn decode_status_from(shared: Option<&Shared>) -> impl serde::Serialize + '_ {
         "propaganda_changes": collector_intel::propaganda_changes::status(),
         "intel_sources": collector_intel::source_changes::status(),
         "combat_log_history": collector_combat_log::history_events::refusals(),
+        "combat_log_prune": collector_combat_log::combat_log_prune::status(),
         "politics_changes": collector_politics::politics_changes::refusals(),
         "variant_stat_witness": collector_production::production::design_changes::stat_witness_status(),
         "supply_truck_demand_witness": collector_supply_trains::supply_trains::truck_demand_witness_status(),
@@ -4839,12 +4880,12 @@ fn spool_loop(
                 &processor,
                 shared,
                 &session,
-                if
-                // SAFETY: The current runtime or its spool owns the session's terminal stop.
-                unsafe { shared.recording() }.load(Ordering::Acquire) {
+                if !unsafe { shared.recording() }.load(Ordering::Acquire) {
+                    "detaching"
+                } else if HOURLY_ADMISSION.has_opened() {
                     "recording"
                 } else {
-                    "detaching"
+                    "attaching"
                 },
                 last_warning,
                 None,
@@ -5476,7 +5517,7 @@ fn handle_id(thread: &std::thread::JoinHandle<()>) -> Option<u32> {
 }
 
 fn frame_builder(shared: &Shared, sizing: &SizingShared) {
-    frame_builder_with_grace(shared, sizing, Duration::from_millis(35), |_| {});
+    frame_builder_with_grace(shared, sizing, Duration::from_millis(16), |_| {});
 }
 
 #[cfg(test)]
@@ -5539,7 +5580,7 @@ fn sizing_loop(shared: &Shared, sizing: &SizingShared) {
     let mut next_pass = Instant::now();
     let mut last_pass = Instant::now() - SIZING_IDLE_WAIT;
     let mut last_reclaim = Instant::now();
-    let mut followup_reclaims: u8 = 2;
+    let mut followup_reclaims: u8 = 1;
     let mut last_freed =
         // SAFETY: This is the runtime's frame pool for the current session.
         unsafe { shared.frames() }.freed_count();
@@ -5584,12 +5625,14 @@ fn sizing_loop(shared: &Shared, sizing: &SizingShared) {
         }
         let reclaim_interval = |followups: u8| {
             if followups > 0 {
-                Duration::from_secs(15)
+                Duration::from_secs(120)
             } else {
-                Duration::from_secs(60)
+                Duration::from_secs(300)
             }
         };
-        if reclaim_now || last_reclaim.elapsed() >= reclaim_interval(followup_reclaims) {
+        if (reclaim_now && last_reclaim.elapsed() >= Duration::from_secs(300))
+            || last_reclaim.elapsed() >= reclaim_interval(followup_reclaims)
+        {
             last_reclaim = Instant::now();
             if reclaim_now {
                 followup_reclaims = followup_reclaims.max(1);
@@ -6404,13 +6447,14 @@ mod tests {
             // attachment.
             unsafe { shared.recycle_frame(index) };
         }
+        assert_eq!(status(&shared)["frames"]["ahead_ready"], built - 1);
+        shared.idle_until_steady();
         let caught_up = status(&shared);
         assert_eq!(caught_up["frames"]["in_flight"], 0);
         assert_eq!(caught_up["frames"]["in_flight_bytes"], 0);
         assert_eq!(caught_up["frames"]["freed"], hours as u64 + built - steady);
         assert_eq!(caught_up["frames"]["live"], steady);
         assert_eq!(caught_up["frames"]["free"], steady);
-        assert_eq!(caught_up["frames"]["ahead_ready"], built - 1);
     }
 
     #[test]
@@ -7691,6 +7735,7 @@ mod tests {
                     // attachment.
                     unsafe { shared.recycle_frame_prepared(index) };
                 }
+                shared.idle_until_steady();
                 let gauge =
                     // SAFETY: This is the runtime's frame pool for the current session.
                     unsafe { shared.frames() }.gauge();
@@ -7794,6 +7839,7 @@ mod tests {
                     // attachment.
                     unsafe { shared.recycle_frame_prepared(index) };
                 }
+                shared.idle_until_steady();
                 assert_eq!(
                     // SAFETY: This code uses the frame pool belonging to its own recording or fixture.
                     unsafe { shared.frames() }.len(),
@@ -7861,6 +7907,8 @@ mod tests {
                     "{gauge:?}"
                 );
                 let surplus = taken.pop().unwrap();
+                // SAFETY: This code uses the frame pool belonging to its own recording or fixture.
+                unsafe { shared.frames() }.ripen_surplus();
                 let spool = {
                     let fixture = Arc::clone(&fixture);
                     collector_test_support::spawn_ending(move || {
@@ -7928,6 +7976,7 @@ mod tests {
                     // attachment.
                     unsafe { shared.recycle_frame(index) };
                 }
+                shared.idle_until_steady();
                 let gauge =
                     // SAFETY: This is the runtime's frame pool for the current session.
                     unsafe { shared.frames() }.gauge();
@@ -8175,13 +8224,7 @@ mod tests {
         let config: Config = serde_json::from_value(requested).unwrap();
         assert_eq!(config.alloc_fault.as_ref().unwrap().after_hours, 0);
         let refused = configure_alloc_fault(config.alloc_fault.as_ref());
-        #[cfg(feature = "alloc-fault-injection")]
         assert_eq!(refused, Err("alloc_fault ordinal must be nonzero"));
-        #[cfg(not(feature = "alloc-fault-injection"))]
-        assert_eq!(
-            refused,
-            Err("alloc_fault requires collector feature alloc-fault-injection")
-        );
         let fault: AllocFault = serde_json::from_value(json!({
             "phase": "encode", "ordinal": 1, "after_hours": 3,
         }))

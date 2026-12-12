@@ -12,9 +12,8 @@ use crate::{
     state::{PendingStates, Flight, Rebuild, State, PendingState},
     step::{Built, Fetching, Rebuilt, Seeking, Step},
 };
-use replay::campaign::timelines;
 use replay_columnar::unit::BLOCK;
-use replay_data::{BranchId, Hour};
+use replay_data::Hour;
 use std::{
     cmp::Ordering as Order,
     collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque},
@@ -102,24 +101,6 @@ impl Timeline {
     pub fn whole(pages: &dyn Pages) -> io::Result<Self> {
         let pieces = pages.runs().iter().enumerate().map(|(run, held)| Piece { run, first: held.first_hour, last: held.last_hour() }).collect();
         Self::new(pages, pieces)
-    }
-
-    pub fn branch(pages: &dyn Pages, branches: &[BranchId], branch: BranchId, pieces: &[timelines::Piece]) -> io::Result<Self> {
-        let mut cut = Vec::new();
-        for piece in pieces {
-            let from = cut.len();
-            for (run, (held, &segment)) in pages.runs().iter().zip(branches).enumerate() {
-                let (first, last) = (piece.first_hour.max(held.first_hour), piece.last_hour.min(held.last_hour()));
-                if segment == piece.segment && first <= last {
-                    cut.push(Piece { run, first, last });
-                }
-            }
-            cut[from..].sort_unstable_by_key(|piece| piece.first);
-        }
-        if cut.is_empty() {
-            return Err(io::Error::other(format!("Branch {branch} holds no readable hour of the recording")));
-        }
-        Self::new(pages, cut).map_err(|error| io::Error::new(error.kind(), format!("Branch {branch} of the recording: {error}")))
     }
 
     pub fn pieces(&self) -> &[Piece] {
@@ -1615,6 +1596,11 @@ impl Playhead {
             }
             control = self.shared.wake.wait(control).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_ring(&self) -> impl Sized + '_ {
+        lock(&self.shared.ring)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -3512,6 +3498,7 @@ impl Stepper {
         if !left.is_empty() {
             self.shared.free(left);
         }
+        held.delivery_id = Step::next_delivery_id();
         held.epoch = self.epoch;
         held.restep = self.restep;
         held.built = Built::default();
@@ -3983,7 +3970,7 @@ impl Stepper {
         held.hours = hours.into_iter().flatten().flatten().collect();
         (held.first, held.last, held.piece, held.reset) = (start, end, Some(piece), false);
         built.ns = started.elapsed().as_nanos() as u64;
-        built.cycles = replay_frame::cpu::thread_cycles().saturating_sub(cycles);
+        built.cycles = replay_frame::cpu::cycles_since(cycles);
         held.built = built;
         self.publish(step)?;
         Ok(())

@@ -477,14 +477,16 @@ fn a_compose_lets_the_product_built_before_it_go() {
     let mut side = window_side_with(record(), &gate, true);
     let _opens = Opens(Arc::clone(&gate));
     wait_probe_product(&mut side);
-    let hour = side.applied().expect("the head has reached an hour");
+    side.entry().playhead().pause();
+    let sought = side.applied().expect("the head has reached an hour") + 1;
+    assert!(sought < 40, "the recording holds hour {sought}");
     let before = probe_of(&side).product().map(|built| built.generation).unwrap();
-    side.entry().playhead().seek(hour);
+    side.entry().playhead().seek(sought);
     recorded::frames_until(&mut side, |side, frame| frame.swapped.is_some() && !side.composing());
     wait_probe_product(&mut side);
     let built = probe_of(&side).product().unwrap();
     assert!(built.generation > before, "rebuilt after compose: {}", window_state(&side, &gate));
-    assert_eq!(built.hour, hour, "built again at the hour sought: {}", window_state(&side, &gate));
+    assert_eq!(built.hour, sought, "built again at the hour sought: {}", window_state(&side, &gate));
 }
 
 #[test]
@@ -554,6 +556,8 @@ fn steady_side(units: Units, reads: &[TableId]) -> MapSide {
     entry.playhead().play(4.0);
     entry.playhead().seek(0);
     recorded::frames_until(&mut side, |side, frame| frame.swapped.is_some() && !side.composing());
+    let composed = side.applied().expect("the seek composed an hour");
+    steady_of(&side).rebuilt().wait(composed, Duration::from_secs(30)).expect("a product of the seek's composed rows");
     side
 }
 
@@ -587,6 +591,7 @@ fn next_hour(side: &mut MapSide) -> i32 {
 #[test]
 fn a_layer_builds_nothing_while_no_table_it_reads_changes_and_its_product_stands_at_the_newer_hours() {
     let mut side = steady_side(ticking(200), &[TableId::LocalPlayer]);
+    let first = steady_of(&side).rebuilt().builds().count;
     let mut last = 0;
     for _ in 0..40 {
         last = next_hour(&mut side);
@@ -594,12 +599,29 @@ fn a_layer_builds_nothing_while_no_table_it_reads_changes_and_its_product_stands
     }
     let built = steady_of(&side).rebuilt().wait(last, Duration::from_secs(30)).unwrap();
     let builds = steady_of(&side).rebuilt().builds();
-    assert_eq!(builds.count, 1, "the Clock changed every hour and LocalPlayer never: one build, the first ({builds:?})");
+    assert_eq!(builds.count, first, "the Clock changed every hour and LocalPlayer never: no build past the seek's ({builds:?})");
     assert!(builds.confirmed >= 39, "the product stood at each newer hour's rows: {builds:?}");
     assert_eq!(built.current(), last, "the product is current at the newest rows");
     side.settle_all().unwrap();
     assert_eq!(steady_of(&side).published(), Published::Cadence(last), "it shows the newest hour its product stands at");
     assert_eq!(steady_of(&side).carried().entities, 0);
+}
+
+#[test]
+fn a_seek_to_the_hour_shown_composes_no_layer_and_builds_nothing() {
+    let mut side = steady_side(ticking(200), &[TableId::LocalPlayer]);
+    let entry = Arc::clone(side.entry());
+    entry.playhead().pause();
+    let hour = side.applied().expect("the first seek composed an hour");
+    let (builds, composed) = (steady_of(&side).rebuilt().builds().count, side.composed().load(Ordering::Acquire));
+    entry.playhead().seek(hour);
+    let epoch = entry.playhead().epoch();
+    recorded::frames_at(&mut side, hour, "the seek to the hour shown", |side, _| !side.composing() && side.parts().is_some_and(|(mirrors, _)| mirrors.epoch() == epoch));
+    assert_eq!(side.applied(), Some(hour));
+    assert_eq!(side.composed().load(Ordering::Acquire), composed, "neither the vision nor the steady layer composed");
+    let built = steady_of(&side).rebuilt().wait(hour, Duration::from_secs(30)).unwrap();
+    assert_eq!(steady_of(&side).rebuilt().builds().count, builds, "the rows did not change: no build");
+    assert!(built.of(hour), "the product held stands at the hour shown");
 }
 
 #[test]

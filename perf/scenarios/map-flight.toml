@@ -1,0 +1,104 @@
+schema = 1
+scenario = "map-flight"
+tier = "core"
+package = "viewer"
+target = { kind = "lib" }
+test = "playback_cost::fixed_turn::tests::map_flight_paused_and_playing_traces_are_identical_and_cover_all_legs"
+definition = ["fixture", "flight", "schedule", "allowances", "item_boundaries", "coverage"]
+phases = { turn = 48 }
+owners = "lanes"
+
+[fixture]
+generator_version = "viewer-fixed-turn-v1"
+profile = "mod-synthetic"
+countries = 1500
+provinces = 64
+land_provinces = 60
+states = 16
+weather_regions = 8
+radar_groups = 4
+hours = 1440
+start_hour = 240
+branch = 1
+generation = 1
+map_width = 32
+map_height = 32
+viewport = [1920, 1080]
+actor_targets = 64
+
+[flight]
+start = [24.0, 16.0]
+height = 80.0
+climb_to = 600.0
+short_turns = 48
+legs = ["tilted", "pan", "turn", "climb", "high"]
+
+[schedule]
+turns = 48
+clock_hz = 60
+dependency_order = ["replay", "compose", "layers", "overlay", "install_draw", "actors"]
+
+[variants.paused]
+paused = true
+stride_hours = 0
+max_layer_lag_hours = 0
+max_overlay_lag_hours = 0
+
+[variants.playing]
+paused = false
+stride_hours = 24
+max_layer_lag_hours = 24
+max_overlay_lag_hours = 24
+
+[allowances]
+replay_advances = 1
+compose_steps = 1
+layer_builds = 1
+layer_installs = 1
+overlay_builds = 1
+overlay_installs = 1
+actor_candidate_visits = 32
+
+[item_boundaries]
+replay = "one playhead step covering the requested stride (0 h paused, 24 h playing)"
+compose = "one resumable layer compose_with step in topological/stable key order"
+layer_build = "one ready build continuation (apply/settle/stage/timed_at) per required layer"
+layer_install = "one post-merge install/upload batch per required layer"
+overlay_build = "one deterministic overlay build continuation"
+overlay_install = "one overlay install/upload batch"
+actors = "32 actor-candidate visits at the Province::visit candidate boundary"
+
+[coverage]
+required_layers = ["political", "vision", "intel", "weather", "radar"]
+require_overlay = true
+require_all_legs = true
+require_high_altitude_actor_cull = true
+reject_missing_required = true
+reject_cross_branch = true
+reject_stale_generation = true
+reject_future_only = true
+reject_carried_layer = true
+
+[[metric]]
+name = "draws"
+unit = "draws"
+phase = "turn"
+reduction = "max-per-frame"
+
+[[metric]]
+name = "upload_bytes"
+unit = "bytes"
+phase = "turn"
+reduction = "max-per-frame"
+
+[[metric]]
+name = "worst_layer_lag_hours"
+unit = "hours"
+phase = "turn"
+reduction = "max-per-frame"
+
+[[metric]]
+name = "worst_overlay_lag_hours"
+unit = "hours"
+phase = "turn"
+reduction = "max-per-frame"

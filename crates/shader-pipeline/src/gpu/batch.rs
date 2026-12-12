@@ -50,7 +50,7 @@ pub(super) fn instanced(
     compiled: &Compiled,
     pass: &super::Pass,
     label: &str,
-) -> Option<Arc<batch_shader::Instanced>> {
+) -> Option<batch_shader::Instanced> {
     let mask = pass.instanced;
     let retain = |reason: String| {
         eprintln!("native per-draw constants retained {label}: {reason}");
@@ -79,7 +79,7 @@ pub(super) fn instanced(
     if shader.pixel.is_some() && shader.varying >= limits.max_inter_stage_shader_variables {
         return retain("carrying the instance index exceeds the device's stage interface".into());
     }
-    Some(Arc::new(shader))
+    Some(shader)
 }
 
 pub(super) fn rows_layout() -> wgpu::BindGroupLayoutEntry {
@@ -152,7 +152,7 @@ impl Program {
             Err(reason) => return retain(format!("GUI batch translation: {reason}")),
         };
         if shader.input >= limits.max_vertex_attributes
-            || shader.varying >= limits.max_inter_stage_shader_variables
+            || shader.varying + 1 >= limits.max_inter_stage_shader_variables
         {
             return retain("interfaces exceed the device's batch limits".into());
         }
@@ -348,7 +348,7 @@ impl Batch {
             && rows <= u32::MAX as usize
     }
 
-    fn append(&mut self, data: &Data, layers: &[u32], scissor: [u32; 4]) {
+    fn append(&mut self, data: &Data, layers: &[u32], clip: [f32; 4]) {
         for ((target, (_, bytes)), (_, stride)) in self
             .constants
             .iter_mut()
@@ -360,9 +360,7 @@ impl Batch {
             let length = bytes.len().min(*stride as usize);
             target[at..at + length].copy_from_slice(&bytes[..length]);
         }
-        let [x, y, width, height] = scissor;
-        self.metadata
-            .extend([x, y, x + width, y + height].map(|value| (value as f32).to_bits()));
+        self.metadata.extend(clip.map(f32::to_bits));
         let at = self.metadata.len();
         self.metadata
             .resize(at + super::TEXTURE_BINDINGS + super::CONSTANT_BINDINGS, 0);
@@ -612,6 +610,11 @@ impl OverlapIndex {
     }
 }
 
+pub(crate) fn viewport_clip([x, y, width, height]: [u32; 4], [w, h]: [u32; 2]) -> [f32; 4] {
+    let across = |at: u32, extent: u32| (f64::from(at) / f64::from(extent.max(1))) as f32 * 2.0;
+    [across(x, w) - 1.0, 1.0 - across(y + height, h), across(x + width, w) - 1.0, 1.0 - across(y, h)]
+}
+
 fn bounds(item: &Item, size: [u32; 2], scratch: &mut Vec<(f64, f64)>) -> Option<[f32; 4]> {
     let data = item.packet.batched()?;
     let bounds = data
@@ -746,7 +749,7 @@ pub fn prepare(
                     );
                     continue;
                 }
-                batch.append(data, &layers[..texture_count], item.scissor);
+                batch.append(data, &layers[..texture_count], viewport_clip(item.scissor, size));
                 index.insert(item_index, at);
             }
         }

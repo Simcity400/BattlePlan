@@ -46,7 +46,7 @@ pub(super) fn expected_tables(family: Family) -> &'static [TableId] {
             LandDivisionDamage,
         ],
         Family::Construction => &[ConstructionLineOutput],
-        Family::LineOutput => &[ProductionLineOutput, RocketProductionOutput],
+        Family::LineOutput => &[ProductionLineOutput, RocketProductionOutput, ProductionLineConversions],
         Family::WorldInputs => &[
             DoctrineFolders,
             DoctrineTracks,
@@ -194,7 +194,7 @@ fn constructor_sites(family: Family) -> Vec<engine_sites::Rva> {
         Family::Relation => sites!(diplomacy_mutations::MUTATIONS, s => s.rva),
         Family::History => sites!(air_history_mutations::MUTATIONS, s => s.rva),
         Family::Flags => sites!(script_flag_mutations::MUTATIONS, (s, _) => s.rva),
-        Family::Buildings => sites!(building_mutations::MUTATIONS, (s, _) => s.rva),
+        Family::Buildings => sites!(building_mutations::sites(), (_, s) => s.rva),
         Family::AdvisorPools => {
             sites!(&advisor_pool_mutations::MUTATIONS[..advisor_pool_mutations::MUTATIONS.len()-1], (s, _) => s.rva)
         }
@@ -630,6 +630,25 @@ fn real_silent_constructors_refuse_and_propagate_their_family() {
             .contains(engine_events::equipment_destruction::SITES[0].name)
     );
     assert!(root["cause"].as_str().unwrap().contains("withheld"));
+    let refuse_damage = || {
+        reset_session();
+        refuse(
+            crate::hook_inventory::patches,
+            Family::BuildingBombing,
+            "construction",
+            "unavailable building damage entry",
+        )
+        .unwrap();
+    };
+    refuse_damage();
+    assert!(!failed(Family::Buildings));
+    engine_sites::with_postern_1_20_2(|| {
+        refuse_damage();
+        assert!(failed(Family::Buildings));
+        assert!(failed(Family::Territory));
+        assert!(failed(Family::Rails));
+        assert!(failed(Family::Raid));
+    });
     reset_session();
     let building =
         FamilyHooks::<collector_construction::building_changes::Hooks>::construct(0, || unsafe {
@@ -979,7 +998,7 @@ fn every_hook_capture_producer_table_has_an_explicit_classification() {
     producer!(collector_land_events::extended::land_events; []);
     producer!(collector_leaders::leader_paths; []);
     producer!(collector_leaders::leader_portraits; []);
-    producer!(collector_model_inputs::model_inputs; [CountryUnitBonuses]);
+    producer!(collector_model_inputs::model_inputs; [CountryUnitBonuses,SubunitDesigns]);
     producer!(collector_naval_details::naval_details; [NavalCombatDetails,NavalCombatShips,NavalCombatAirBaseWingHandles]);
     producer!(collector_division_templates::extended::group_counters; []);
     producer!(collector_naval_counters::naval_counters; [TaskForceCounterInputs,TaskForceMapMotion,TaskForceMissions]);

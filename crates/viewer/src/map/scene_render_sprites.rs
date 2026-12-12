@@ -171,6 +171,7 @@ impl Sprites {
             layer: 0,
             shade: 0.,
             anchor: None,
+            zoom: None,
             present: (frame % 8 == 6).then_some(viewer_native_gui::free_icons::Present {
                 pivot: [8., 8.],
                 scale: 0.5,

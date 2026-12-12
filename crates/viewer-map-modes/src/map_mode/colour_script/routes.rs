@@ -55,6 +55,7 @@ impl Ranges {
                 rows: Some((first, last)),
                 ends,
                 owner: None,
+                named: None,
             },
         )
     }

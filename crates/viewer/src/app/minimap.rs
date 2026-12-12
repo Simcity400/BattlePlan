@@ -22,10 +22,13 @@ pub struct MinimapState {
     armed: Armed,
     dragging: bool,
     swallow: bool,
-    ping: Option<bool>,
+    pub(super) ping: Option<bool>,
     image: Option<[i32; 4]>,
-    now: f32,
+    pub(super) now: f32,
     dlc: Option<u32>,
+    footprint: Option<([i32; 2], [i32; 2])>,
+    rested_for: Option<([i32; 2], [i32; 2], bool)>,
+    chosen: bool,
     pub refused: BTreeMap<String, usize>,
 }
 
@@ -62,6 +65,7 @@ impl Viewer {
     pub(super) fn toggle_minimap(&mut self, document: &Document) {
         if let Ok(defines) = &document.minimap_defines {
             let state = &mut self.picker.minimap;
+            state.chosen = true;
             state.slide.toggle(state.now, defines.duration);
         }
     }
@@ -83,7 +87,7 @@ impl Viewer {
     )]
     pub(super) fn map_windows_pointer(
         &mut self,
-        ui: &egui::Ui,
+        ctx: &egui::Context,
         document: &Document,
         camera: &mut Camera,
         floor: Floor<'_>,
@@ -104,7 +108,7 @@ impl Viewer {
         }) {
             self.picker.minimap.dlc = Some(mask);
         }
-        let modifiers = ui.input(|input| input.modifiers);
+        let modifiers = ctx.input(|input| input.modifiers);
         let state = &mut self.picker.minimap;
         let ping_with = |armed: Armed, modifiers: egui::Modifiers| minimap::ping_mode(armed, modifiers.ctrl, modifiers.alt, modifiers.shift);
         state.ping = ping_with(state.armed, modifiers);
@@ -144,7 +148,7 @@ impl Viewer {
             self.zoom.place(camera, at, None, floor);
         }
         let over = point.and_then(|at| topmost(controls, at).cloned());
-        let lines: Vec<f32> = ui.input(|input| {
+        let lines: Vec<f32> = ctx.input(|input| {
             input
                 .raw
                 .events
@@ -206,13 +210,16 @@ impl Viewer {
         out: &mut PickerDrawn,
     ) {
         self.picker.minimap.now = time;
-        let picker_rects: Vec<[f32; 4]> = out.controls.iter().map(|placed| placed.rect).collect();
-        let free = |at: [f32; 2]| {
-            !picker_rects
-                .iter()
-                .any(|&rect| viewer_runtime::geometry::contains(rect, at))
+        let covered = |rects: &[[f32; 4]], at: [f32; 2]| rects.iter().any(|&rect| viewer_runtime::geometry::contains(rect, at));
+        let mut over_minimap: Vec<[f32; 4]> = out.every_control().map(|placed| placed.rect).collect();
+        over_minimap.extend(self.picker.find.rect.filter(|_| self.picker.find.open));
+        let over_find: Vec<[f32; 4]> = if self.picker.stack.above(viewer_combat::stack::Pane::Modes, Some(viewer_combat::stack::Pane::Find)) {
+            out.popup_rects().collect()
+        } else {
+            Vec::new()
         };
-        let input = input.map(|input| input.filter(free));
+        let find_input = input.clone().map(|input| input.filter(|at| !covered(&over_find, at)));
+        let input = input.map(|input| input.filter(|at| !covered(&over_minimap, at)));
         let footprint = self.camera.map(|placement| {
             let camera = placement.on(
                 viewer_gpu::camera::MapSize::of(&document.map),
@@ -224,6 +231,26 @@ impl Viewer {
             )
         });
         let mut refused = BTreeMap::new();
+        let viewport = extent.map(|value| value as i32);
+        let state = &mut self.picker.minimap;
+        if !state.chosen {
+            let footprint = match state.footprint {
+                Some((at, footprint)) if at == viewport => Ok(footprint),
+                _ => minimap::footprint(&document.combat, extent).inspect(|&footprint| state.footprint = Some((viewport, footprint))),
+            };
+            match footprint.map(|footprint| minimap::beside(footprint, out.beside)) {
+                Ok(footprint) => {
+                    let met = self.combat_painted.any(|rect| minimap::meets(rect, footprint, viewport));
+                    if state.rested_for != Some((viewport, footprint, met)) {
+                        state.slide.rest(!minimap::crowds(footprint, viewport) && !met);
+                        state.rested_for = Some((viewport, footprint, met));
+                    }
+                }
+                Err(why) => {
+                    refused.insert(format!("its footprint is unknown, so it rests open: {why}"), 1);
+                }
+            }
+        }
         let slide = match &document.minimap_defines {
             Ok(defines) => self.picker.minimap.slide.offset(time, *defines),
             Err(why) => {
@@ -244,12 +271,13 @@ impl Viewer {
         let state = minimap::State {
             footprint,
             map: [document.map.width as i32, document.map.height as i32],
-            slide,
+            slide: slide + out.beside.round() as i32,
             handle_tooltip: handle.as_deref(),
             offensive_tooltip: offensive.each_ref().map(Option::as_deref),
             defensive_tooltip: defensive.each_ref().map(Option::as_deref),
             ping: self.picker.minimap.ping,
         };
+        let mut under = viewer_combat::Drawn::default();
         match self.picker.minimap.view.draw(
             &document.combat,
             &state,
@@ -257,13 +285,13 @@ impl Viewer {
             hovers,
             time,
             advance,
-            input.clone(),
-            &mut out.drawn,
+            input,
+            &mut under,
             &mut refused,
         ) {
             Ok(drawn) => {
                 self.picker.minimap.image = drawn.image;
-                out.controls.extend(drawn.controls);
+                out.put_under(under, drawn.controls);
                 out.clicked.extend(drawn.clicked);
             }
             Err(error) => {
@@ -273,6 +301,7 @@ impl Viewer {
         }
         self.picker.minimap.refused = refused;
         if !self.picker.find.open {
+            self.picker.find.rect = None;
             return;
         }
         let find = &self.picker.find;
@@ -291,6 +320,7 @@ impl Viewer {
             results: &results,
             fingerprint: find.fingerprint(),
         };
+        let mut pane = viewer_combat::Drawn::default();
         match self.picker.find.view.draw(
             &document.combat,
             &state,
@@ -298,15 +328,20 @@ impl Viewer {
             hovers,
             time,
             advance,
-            input,
-            &mut out.drawn,
+            find_input,
+            &mut pane,
             &mut refused,
         ) {
             Ok(drawn) => {
                 if let Some(caret) = drawn.caret {
                     self.picker.find.field.press(caret, time);
                 }
-                out.controls.extend(drawn.controls);
+                self.picker.find.rect = drawn.controls.iter().find(|placed| placed.control == PickerControl::Find(find_view::Control::Window)).map(|placed| placed.rect);
+                out.drawn.sounds.append(&mut pane.sounds);
+                for (reason, count) in std::mem::take(&mut pane.refused) {
+                    *out.drawn.refused.entry(reason).or_default() += count;
+                }
+                out.set_find(pane, drawn.controls);
                 out.clicked.extend(drawn.clicked);
             }
             Err(error) => {

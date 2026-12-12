@@ -1,34 +1,48 @@
-use base64::{Engine, engine::general_purpose::STANDARD};
-use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
 
-const PUBLIC_KEY: &str = include_str!("../updater.pub");
-const PLATFORM: &str = "windows-x86_64";
-const FEED_TIMEOUT: Duration = Duration::from_secs(30);
-const STALL_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const PUBLIC_KEY: &str = include_str!("../updater.pub");
+pub(crate) const MAX_FEED_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Package {
+    pub(crate) key: &'static str,
+    pub(crate) named: &'static str,
+    pub(crate) digest: bool,
+    pub(crate) floor: Option<semver::Version>,
+}
 
 #[derive(Deserialize)]
 struct Manifest {
     version: String,
     #[serde(default)]
     releases: Vec<ReleaseNotes>,
-    platforms: HashMap<String, Platform>,
+    platforms: HashMap<String, serde_json::Value>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Deserialize)]
+struct Entry {
+    url: String,
+    signature: String,
+    #[serde(default)]
+    sha256: Option<String>,
+    #[serde(default)]
+    bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Highlight {
     pub label: String,
     pub detail: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Pull {
     pub number: u64,
     pub title: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ReleaseNotes {
     pub version: String,
     pub since: Option<String>,
@@ -39,24 +53,32 @@ pub struct ReleaseNotes {
     pub pulls: Vec<Pull>,
 }
 
-#[derive(Deserialize)]
-struct Platform {
-    signature: String,
-    url: String,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Release {
+    pub(crate) version: String,
+    pub(crate) releases: Vec<ReleaseNotes>,
+    pub(crate) unlisted: bool,
+    pub(crate) older: bool,
+    pub(crate) url: String,
+    pub(crate) signature: String,
+    pub(crate) sha256: Option<[u8; 32]>,
+    pub(crate) bytes: Option<u64>,
 }
 
-#[derive(Clone, Debug)]
-pub struct Release {
-    pub version: String,
-    pub releases: Vec<ReleaseNotes>,
-    pub unlisted: bool,
-    pub older: bool,
-    url: String,
-    signature: String,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OfferError {
+    Feed(String),
+    Incompatible { version: String, min_native: String },
 }
 
 fn offered(version: &semver::Version, current: &semver::Version, switching: bool) -> bool {
     version > current || (switching && version != current)
+}
+
+pub(crate) fn allowed_url(url: &str, allow_loopback_http: bool) -> bool {
+    url.starts_with("https://")
+        || (allow_loopback_http
+            && (url.starts_with("http://127.0.0.1:") || url.starts_with("http://[::1]:")))
 }
 
 fn listed(
@@ -89,208 +111,104 @@ fn listed(
     (kept.into_iter().map(|(_, notes)| notes).collect(), unlisted)
 }
 
-pub fn client(current: &str) -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .user_agent(format!("battleplan/{current}"))
-        .connect_timeout(FEED_TIMEOUT)
-        .read_timeout(STALL_TIMEOUT)
-        .build()
-        .map_err(|error| format!("The update client couldn’t start: {error}"))
+fn hex_digest(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 {
+        return None;
+    }
+    let mut digest = [0; 32];
+    for (byte, pair) in digest.iter_mut().zip(text.as_bytes().chunks_exact(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(digest)
 }
 
-pub async fn offer(
-    client: &reqwest::Client,
-    feed: &str,
+pub(crate) fn parse_offer(
+    body: &[u8],
+    package: &Package,
     current: &semver::Version,
     switching: bool,
-) -> Result<Option<Release>, String> {
-    let mut response = client
-        .get(feed)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .timeout(FEED_TIMEOUT)
-        .send()
-        .await
-        .map_err(|error| format!("it couldn’t be reached: {error}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("it answered HTTP {status}"));
-    }
-    let mut body = Body::new("its answer", response.content_length())?;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| format!("its answer was cut off: {error}"))?
-    {
-        body.take(&chunk)?;
-    }
-    let body = body.finish()?;
-    let manifest: Manifest =
-        serde_json::from_slice(&body).map_err(|error| format!("it isn’t a release: {error}"))?;
+    allow_loopback_http: bool,
+) -> Result<Option<Release>, OfferError> {
+    let feed = OfferError::Feed;
+    let manifest: Manifest = serde_json::from_slice(body)
+        .map_err(|error| feed(format!("it isn’t a release: {error}")))?;
     let version = semver::Version::parse(&manifest.version)
-        .map_err(|error| format!("its version {} isn’t valid: {error}", manifest.version))?;
+        .map_err(|error| feed(format!("its version {} isn’t valid: {error}", manifest.version)))?;
     if !offered(&version, current, switching) {
         return Ok(None);
     }
-    let platform = manifest
+    if let Some(floor) = package.floor.as_ref().filter(|&floor| version < *floor) {
+        return Err(OfferError::Incompatible {
+            version: manifest.version,
+            min_native: floor.to_string(),
+        });
+    }
+    let named = package.named;
+    let entry = manifest
         .platforms
-        .get(PLATFORM)
-        .ok_or_else(|| format!("its release {version} has no Windows build"))?;
+        .get(package.key)
+        .ok_or_else(|| feed(format!("its release {version} has no {named}")))?;
+    let entry = Entry::deserialize(entry)
+        .map_err(|error| feed(format!("its release {version}’s {named} entry isn’t valid: {error}")))?;
+    if !allowed_url(&entry.url, allow_loopback_http) {
+        return Err(feed(format!(
+            "its release {version} is not offered over HTTPS: {}",
+            entry.url
+        )));
+    }
+    let sha256 = entry
+        .sha256
+        .as_deref()
+        .map(|text| {
+            hex_digest(text).ok_or_else(|| {
+                feed(format!("its release {version}’s {named} SHA-256 {text:?} isn’t 64 hex digits"))
+            })
+        })
+        .transpose()?;
+    if entry.bytes == Some(0) {
+        return Err(feed(format!("its release {version}’s {named} declares no bytes")));
+    }
+    if package.digest && (sha256.is_none() || entry.bytes.is_none()) {
+        return Err(feed(format!(
+            "its release {version}’s {named} doesn’t declare its SHA-256 and size"
+        )));
+    }
     let (releases, unlisted) = listed(manifest.releases, &version, current);
     Ok(Some(Release {
         older: version < *current,
         version: manifest.version,
         releases,
         unlisted,
-        url: platform.url.clone(),
-        signature: platform.signature.clone(),
+        url: entry.url,
+        signature: entry.signature,
+        sha256,
+        bytes: entry.bytes,
     }))
 }
 
-pub async fn download(
-    client: &reqwest::Client,
-    release: &Release,
-    mut progress: impl FnMut(u64, Option<u64>),
-) -> Result<Vec<u8>, String> {
-    let mut response = client
-        .get(&release.url)
-        .header(reqwest::header::ACCEPT, "application/octet-stream")
-        .send()
-        .await
-        .map_err(|error| format!("the download couldn’t start: {error}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("the download answered HTTP {status}"));
-    }
-    let total = response.content_length();
-    let mut body = Body::new("the download", total)?;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| format!("the download was cut off: {error}"))?
-    {
-        body.take(&chunk)?;
-        progress(body.bytes.len() as u64, total);
-    }
-    let package = body.finish()?;
-    verify(&package, &release.signature, &release.version)?;
-    Ok(package)
-}
-
-struct Body {
-    what: &'static str,
-    declared: Option<usize>,
-    bytes: Vec<u8>,
-}
-
-impl Body {
-    fn new(what: &'static str, declared: Option<u64>) -> Result<Self, String> {
-        let declared = declared
-            .map(|declared| {
-                usize::try_from(declared)
-                    .ok()
-                    .filter(|&declared| declared <= isize::MAX as usize)
-                    .ok_or_else(|| {
-                        format!("{what} declares {declared} bytes, more than this app can hold")
-                    })
-            })
-            .transpose()?;
-        Ok(Self {
-            what,
-            declared,
-            bytes: Vec::new(),
-        })
-    }
-
-    fn take(&mut self, chunk: &[u8]) -> Result<(), String> {
-        let what = self.what;
-        let limit = self.declared.unwrap_or(isize::MAX as usize);
-        let needed = self
-            .bytes
-            .len()
-            .checked_add(chunk.len())
-            .filter(|&needed| needed <= limit)
-            .ok_or_else(|| match self.declared {
-                Some(declared) => format!("{what} ran past the {declared} bytes it declared"),
-                None => format!("{what} is larger than this app can hold"),
-            })?;
-        if needed > self.bytes.capacity() {
-            let grown = needed
-                .max(self.bytes.capacity().saturating_mul(2))
-                .min(limit);
-            self.bytes
-                .try_reserve_exact(grown - self.bytes.len())
-                .map_err(|_| format!("{what} needs more memory than is free"))?;
-        }
-        self.bytes.extend_from_slice(chunk);
-        Ok(())
-    }
-
-    fn finish(self) -> Result<Vec<u8>, String> {
-        if let Some(declared) = self.declared.filter(|&declared| self.bytes.len() < declared) {
-            return Err(format!(
-                "{} stopped at {} of the {declared} bytes it declared",
-                self.what,
-                self.bytes.len()
-            ));
-        }
-        Ok(self.bytes)
-    }
-}
-
-fn minisign_text(encoded: &str, what: &str) -> Result<String, String> {
-    STANDARD
-        .decode(encoded.trim())
-        .ok()
-        .and_then(|text| String::from_utf8(text).ok())
-        .ok_or_else(|| format!("its {what} isn’t a Tauri {what}"))
-}
-
-fn verify(package: &[u8], signature: &str, version: &str) -> Result<(), String> {
-    let key = PublicKey::decode(&minisign_text(PUBLIC_KEY, "public key")?)
-        .map_err(|error| format!("this build’s updater key isn’t valid: {error}"))?;
-    let signature = Signature::decode(&minisign_text(signature, "signature")?)
-        .map_err(|error| format!("its signature isn’t valid: {error}"))?;
-    key.verify(package, &signature, true)
-        .map_err(|error| format!("it failed signature verification: {error}"))?;
-    let signed = signature
-        .trusted_comment()
-        .split('\t')
-        .find_map(|field| field.strip_prefix("version:"))
-        .ok_or("its signature names no version, which this updater requires")?;
-    let bound = semver::Version::parse(signed)
-        .is_ok_and(|signed| semver::Version::parse(version).is_ok_and(|offered| offered == signed));
-    if !bound {
-        return Err(format!(
-            "its signature is for version {signed}, not the {version} its feed offers"
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
-mod tests {
-    use super::{Body, ReleaseNotes, listed, offered};
+pub(crate) mod tests {
+    use super::{OfferError, Package, ReleaseNotes, listed, offered, parse_offer};
 
-    #[test]
-    fn a_body_is_held_to_the_length_its_response_declares() {
-        let read = |declared: Option<u64>, chunks: &[&[u8]]| -> Result<Vec<u8>, String> {
-            let mut body = Body::new("the download", declared)?;
-            for chunk in chunks {
-                body.take(chunk)?;
-            }
-            body.finish()
-        };
-        assert_eq!(read(Some(6), &[b"abc", b"def"]), Ok(b"abcdef".to_vec()));
-        assert!(read(Some(4), &[b"abc", b"def"]).is_err());
-        assert!(read(Some(5), &[b"abc"]).is_err());
-        assert_eq!(read(None, &[b"abc", b"def"]), Ok(b"abcdef".to_vec()));
-        assert!(read(Some(u64::MAX), &[b"abc"]).is_err());
-        assert!(read(Some(isize::MAX as u64), &[b"abc"]).is_err());
+    pub(crate) fn windows() -> Package {
+        Package {
+            key: "windows-x86_64",
+            named: "Windows build",
+            digest: false,
+            floor: Some(semver::Version::parse("0.1.1-nightly.20261202.0").unwrap()),
+        }
+    }
+
+    pub(crate) fn appimage() -> Package {
+        Package { key: "appimage-x86_64", named: "AppImage", digest: true, floor: None }
+    }
+
+    fn version(text: &str) -> semver::Version {
+        semver::Version::parse(text).unwrap()
     }
 
     #[test]
     fn a_channel_switch_offers_the_chosen_channels_release_even_when_it_is_older() {
-        let version = |text: &str| semver::Version::parse(text).unwrap();
         let nightly = version("0.1.2-nightly.20261123.5");
         let stable = version("0.1.1");
         assert!(!offered(&stable, &nightly, false));
@@ -301,8 +219,67 @@ mod tests {
     }
 
     #[test]
+    fn native_nightly_refuses_legacy_stable_and_accepts_native_stable_downgrade() {
+        let package = windows();
+        let floor = package.floor.clone().unwrap();
+        let native_nightly = version("0.2.0-nightly.20261210.4");
+        let feed_json = |ver: &str| {
+            format!(
+                r#"{{"version":"{ver}","platforms":{{"windows-x86_64":{{"url":"https://example.invalid/battleplan-{ver}-x64-setup.exe","signature":"c2ln"}}}}}}"#
+            )
+            .into_bytes()
+        };
+        let legacy_stable = parse_offer(&feed_json("0.1.0"), &package, &native_nightly, true, false);
+        assert_eq!(
+            legacy_stable.unwrap_err(),
+            OfferError::Incompatible { version: "0.1.0".to_owned(), min_native: floor.to_string() }
+        );
+        let legacy_nightly = parse_offer(&feed_json("0.1.1-nightly.20261128.5145"), &package, &native_nightly, true, false);
+        assert!(matches!(legacy_nightly, Err(OfferError::Incompatible { .. })));
+
+        let native_stable = parse_offer(&feed_json("0.1.1"), &package, &native_nightly, true, false).unwrap().unwrap();
+        assert_eq!(native_stable.version, "0.1.1");
+        assert!(native_stable.older);
+        assert_eq!((native_stable.sha256, native_stable.bytes), (None, None), "the Windows feed keeps its shape");
+
+        let insecure = parse_offer(
+            br#"{"version":"0.2.0","platforms":{"windows-x86_64":{"url":"http://example.invalid/setup.exe","signature":"c2ln"}}}"#,
+            &package,
+            &native_nightly,
+            false,
+            false,
+        );
+        assert!(matches!(insecure, Err(OfferError::Feed(msg)) if msg.contains("HTTPS")));
+    }
+
+    #[test]
+    fn each_package_takes_only_its_own_entry_and_a_linux_entry_must_declare_its_digest_and_size() {
+        let sha = "ab".repeat(32);
+        let feed = |url: &str, sha: &str, bytes: &str| {
+            format!(
+                r#"{{"version":"0.2.0-nightly.20261202.5","platforms":{{
+                    "appimage-x86_64":{{"url":"{url}","signature":"c2ln","sha256":"{sha}","bytes":{bytes}}},
+                    "deb-amd64":{{"url":"https://example.invalid/battleplan_amd64.deb","signature":"c2ln","sha256":"{sha}","bytes":4}}}}}}"#
+            )
+            .into_bytes()
+        };
+        let current = version("0.1.9");
+        let image = parse_offer(&feed("https://example.invalid/x86_64.AppImage", &sha, "4"), &appimage(), &current, false, false).unwrap().unwrap();
+        assert_eq!((image.bytes, image.sha256, image.url.as_str()), (Some(4), Some([0xab; 32]), "https://example.invalid/x86_64.AppImage"));
+        let refused = |body: Vec<u8>, package: &Package| match parse_offer(&body, package, &current, false, false) {
+            Err(OfferError::Feed(why)) => why,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        assert!(refused(feed("http://example.invalid/x86_64.AppImage", &sha, "4"), &appimage()).contains("not offered over HTTPS"));
+        assert!(refused(feed("https://example.invalid/x86_64.AppImage", "abc", "4"), &appimage()).contains("isn’t 64 hex digits"));
+        assert!(refused(feed("https://example.invalid/x86_64.AppImage", &sha, "0"), &appimage()).contains("declares no bytes"));
+        assert_eq!(refused(feed("https://example.invalid/x86_64.AppImage", &sha, "4"), &windows()), "its release 0.2.0-nightly.20261202.5 has no Windows build");
+        let undeclared = br#"{"version":"0.2.0","platforms":{"appimage-x86_64":{"url":"https://example.invalid/a","signature":"c2ln"}}}"#.to_vec();
+        assert!(refused(undeclared, &appimage()).contains("doesn’t declare its SHA-256 and size"));
+    }
+
+    #[test]
     fn an_app_several_releases_behind_lists_each_one_newest_first_and_names_a_gap() {
-        let version = |text: &str| semver::Version::parse(text).unwrap();
         let notes = |text: &str, since: Option<&str>| ReleaseNotes {
             version: text.into(),
             since: since.map(Into::into),
@@ -325,45 +302,17 @@ mod tests {
         };
         let offered = version("0.1.2-nightly.20261123.5");
         assert_eq!(
-            shown(listed(
-                history(),
-                &offered,
-                &version("0.1.2-nightly.20261121.3")
-            )),
-            (
-                vec![
-                    "0.1.2-nightly.20261123.5".to_owned(),
-                    "0.1.2-nightly.20261122.4".to_owned()
-                ],
-                false
-            )
+            shown(listed(history(), &offered, &version("0.1.2-nightly.20261121.3"))),
+            (vec!["0.1.2-nightly.20261123.5".to_owned(), "0.1.2-nightly.20261122.4".to_owned()], false)
         );
-        let behind = shown(listed(
-            history(),
-            &offered,
-            &version("0.1.2-nightly.20261119.1"),
-        ));
+        let behind = shown(listed(history(), &offered, &version("0.1.2-nightly.20261119.1")));
         assert_eq!((behind.0.len(), behind.1), (3, true));
-        let switched = shown(listed(
-            history(),
-            &version("0.1.2-nightly.20261121.3"),
-            &version("0.1.3-nightly.20261201.9"),
-        ));
-        assert_eq!(
-            switched,
-            (vec!["0.1.2-nightly.20261121.3".to_owned()], false)
-        );
+        let switched = shown(listed(history(), &version("0.1.2-nightly.20261121.3"), &version("0.1.3-nightly.20261201.9")));
+        assert_eq!(switched, (vec!["0.1.2-nightly.20261121.3".to_owned()], false));
         let mut skipped = history();
         skipped.retain(|notes| notes.version != "0.1.2-nightly.20261122.4");
         assert!(listed(skipped, &offered, &version("0.1.2-nightly.20261120.2")).1);
         assert!(listed(Vec::new(), &offered, &version("0.1.1")).1);
-        assert!(
-            !listed(
-                vec![notes("0.1.2", None)],
-                &version("0.1.2"),
-                &version("0.1.1")
-            )
-            .1
-        );
+        assert!(!listed(vec![notes("0.1.2", None)], &version("0.1.2"), &version("0.1.1")).1);
     }
 }

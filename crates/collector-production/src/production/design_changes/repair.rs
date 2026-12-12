@@ -180,7 +180,7 @@ impl<M: Memory> Surviving<'_, M> {
                 pointer != self.receiver
                     && (address
                         .checked_sub(pointer)
-                        .is_some_and(|offset| offset < ROOT_BYTES)
+                        .is_some_and(|offset| offset < engine_sites::after_strength(ROOT_BYTES))
                         || pointer
                             .checked_sub(address)
                             .is_some_and(|offset| offset < len))

@@ -106,7 +106,7 @@ fn navy_totals_follow_task_forces_and_say_what_is_not_known() {
                 (2, Some(vec![Some(1), Some(200), None, Some(3), Some(1000), None])),
                 (3, Some(vec![Some(2), Some(800), None, Some(0), Some(0), None])),
             ],
-            _ => [(1, unknown.clone()), (2, unknown.clone()), (3, unknown.clone())],
+            _ => [(1, unknown.clone()), (2, unknown.clone()), (3, unknown)],
         };
         for (slot, cells) in expected {
             assert_eq!(totals(&store, slot), cells, "hour {hour}, slot {slot}");

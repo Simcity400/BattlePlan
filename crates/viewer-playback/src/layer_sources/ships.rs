@@ -9,11 +9,11 @@ use viewer_unit_models::{equipment_graphics::{Decided, LimitValues, Limits}, uni
 
 impl Naval for Content {
     fn drawn_at(&self, height: f32) -> bool {
-        self.unit_models.gates.ships(height)
+        self.unit_model_gates.ships(height)
     }
 
     fn bounds(&self) -> &BTreeMap<u32, [f32; 4]> {
-        &self.unit_models.bounds
+        &self.counters.bounds
     }
 
     fn map(&self) -> (MapSize, MapDefines) {

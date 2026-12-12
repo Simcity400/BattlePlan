@@ -25,6 +25,7 @@ pub struct Carry {
     order: Vec<usize>,
     order_entries: Vec<usize>,
     carried: Vec<usize>,
+    carried_flags: Vec<bool>,
     pub(super) generation: u64,
     pub(super) version: u64,
     demand: Option<((u64, u64), (usize, usize))>,
@@ -64,6 +65,7 @@ impl Carry {
             order: Vec::new(),
             order_entries: Vec::new(),
             carried: Vec::new(),
+            carried_flags: Vec::new(),
             generation: 0,
             version: fresh_version(),
             certified: Vec::new(),
@@ -90,6 +92,7 @@ impl Carry {
             + collector_primitives::raw_memory::vector_bytes(&self.order)
             + collector_primitives::raw_memory::vector_bytes(&self.order_entries)
             + collector_primitives::raw_memory::vector_bytes(&self.carried)
+            + collector_primitives::raw_memory::vector_bytes(&self.carried_flags)
             + collector_primitives::raw_memory::vector_bytes(&self.certified)
             + collector_primitives::raw_memory::vector_bytes(&self.visits)
     }
@@ -110,7 +113,27 @@ impl Carry {
     fn drop_carried(&mut self) {
         if !self.carried.is_empty() {
             self.carried.clear();
+            self.carried_flags.fill(false);
             self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
+    fn sync_carried_flags(&mut self) {
+        self.carried_flags.clear();
+        if self.entries.is_empty() {
+            return;
+        }
+        if engine_allocation::advisory(|| {
+            engine_allocation::reserve_exact(&mut self.carried_flags, self.entries.len())
+        })
+        .is_err()
+        {
+            return;
+        }
+        let mut carried = self.carried.iter().peekable();
+        for entry in &self.entries {
+            let held = carried.next_if_eq(&&entry.pointer).is_some();
+            self.carried_flags.push(held);
         }
     }
 
@@ -121,6 +144,7 @@ impl Carry {
         self.order.clear();
         self.order_entries.clear();
         self.certified.clear();
+        self.carried_flags.clear();
         self.promote = false;
         self.drop_carried();
     }
@@ -136,11 +160,16 @@ impl Carry {
             return;
         }
         let changes = self.changes;
-        let token = changes.quiet();
+        let token = changes.identity_quiet();
         let quiet = token.is_some()
             && token == self.certified_quiet
             && self.certified.len() == self.entries.len();
-        if !quiet {
+        if quiet {
+            self.counts.quiet = true;
+            if !self.promote && !self.carried.is_empty() {
+                return;
+            }
+        } else {
             self.certified.clear();
             self.certified_quiet = None;
         }
@@ -154,12 +183,10 @@ impl Carry {
             self.forget();
             return;
         }
-        if quiet {
-            self.counts.quiet = true;
-        } else {
+        if !quiet {
             for entry in &self.entries {
                 self.certified
-                    .push(changes.sequence(entry.pointer) == Some(entry.certificate));
+                    .push(changes.identity_sequence(entry.pointer) == Some(entry.certificate));
             }
             self.certified_quiet = token;
         }
@@ -175,6 +202,7 @@ impl Carry {
             self.carried = next;
             self.generation = self.generation.wrapping_add(1);
         }
+        self.sync_carried_flags();
     }
 
     pub(super) fn certifies(&self, occurrences: &[ccharacter_manager::PortraitIdentity]) -> bool {
@@ -217,11 +245,68 @@ impl Carry {
         next.extend(certified(&self.entries, &self.certified));
         self.carried = next;
         self.generation = self.generation.wrapping_add(1);
+        self.sync_carried_flags();
         true
     }
 
     pub(super) fn carries(&self, pointer: usize) -> bool {
         self.active && self.carried.binary_search(&pointer).is_ok()
+    }
+
+    #[inline]
+    pub(super) fn carried_entry_at(&self, index: usize, pointer: usize) -> Option<usize> {
+        if !self.active || self.carried.is_empty() {
+            return None;
+        }
+        if self.carried_flags.len() == self.entries.len() {
+            let entry = self.position_at(index, pointer)?;
+            self.carried_flags[entry].then_some(entry)
+        } else if self.carried.binary_search(&pointer).is_ok() {
+            self.position_at(index, pointer)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(super) fn carried_row_entry(&self, entry: usize, id: u32) -> Option<(ccharacter::Row, &[u8])> {
+        if !self.active {
+            return None;
+        }
+        if self.carried_flags.len() == self.entries.len() {
+            if !*self.carried_flags.get(entry)? {
+                return None;
+            }
+        } else {
+            let pointer = self.entries.get(entry)?.pointer;
+            if self.carried.binary_search(&pointer).is_err() {
+                return None;
+            }
+        }
+        let item = self.entries.get(entry)?;
+        (item.id == id).then(|| (item.row, &self.bytes[item.bytes.clone()]))
+    }
+
+    #[inline]
+    pub(super) fn carried_bytes_entry(&self, entry: usize) -> usize {
+        self.text_len(Some(entry))
+    }
+
+    pub(super) fn visit_entry(&mut self, pointer: usize, entry: Option<usize>) {
+        let certificate = if let Some(index) = entry {
+            Some(self.entries[index].certificate)
+        } else {
+            self.changes.identity_sequence(pointer)
+        };
+        if engine_allocation::advisory(|| engine_allocation::reserve(&mut self.visits, 1)).is_err()
+        {
+            self.visits_failed = true;
+            return;
+        }
+        self.visits.push(Visit {
+            pointer,
+            certificate,
+        });
     }
 
     pub(super) fn carried_row(&self, pointer: usize, id: u32) -> Option<(ccharacter::Row, &[u8])> {
@@ -259,26 +344,13 @@ impl Carry {
     pub(super) fn uncarry(&mut self, pointer: usize) {
         if let Ok(index) = self.carried.binary_search(&pointer) {
             self.carried.remove(index);
+            if let Some(entry) = self.position(pointer)
+                && let Some(flag) = self.carried_flags.get_mut(entry)
+            {
+                *flag = false;
+            }
             self.generation = self.generation.wrapping_add(1);
         }
-    }
-
-    pub(super) fn visit(&mut self, pointer: usize, carried: bool) {
-        let certificate = if carried {
-            self.position(pointer)
-                .map(|index| self.entries[index].certificate)
-        } else {
-            self.changes.sequence(pointer)
-        };
-        if engine_allocation::advisory(|| engine_allocation::reserve(&mut self.visits, 1)).is_err()
-        {
-            self.visits_failed = true;
-            return;
-        }
-        self.visits.push(Visit {
-            pointer,
-            certificate,
-        });
     }
 
     pub(super) fn finish_pass(&mut self, complete: bool) {
@@ -403,8 +475,7 @@ impl Carry {
         self.order = order;
         self.order_entries = order_entries;
         self.certified.clear();
-        self.promote =
-            newly != 0 && (self.carried.is_empty() || newly.saturating_mul(32) >= rows.len());
+        self.promote = newly != 0;
         let entries = &self.entries;
         let before = self.carried.len();
         self.carried
@@ -412,6 +483,7 @@ impl Carry {
         if self.carried.len() != before {
             self.generation = self.generation.wrapping_add(1);
         }
+        self.sync_carried_flags();
     }
 }
 

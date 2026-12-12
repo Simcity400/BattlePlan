@@ -9,12 +9,14 @@ slow-timeout = { period = "60s", terminate-after = 60 }
 filter = '''
 test(/5000|5_000|five_thousand/)
 | (package(replay) & test(/^acceptance::/))
+| (package(dashboard-live) & test(/every_listed_dataset/))
+| (package(app-shell) & test(/(?:export_job|look::|random_user_sequences)/))
 | (package(collector-naval-history) & test(/oob_entry_tests|oob_root_fields/))
 '''
 priority = 60
 
 [[profile.default.overrides]]
-filter = 'package(/^dashboard(?:-(?:air|economy|effects|intelligence|land|naval|players|politics|production|research|wars|world))?$/)'
+filter = 'package(/^dashboard(?:-(?:air|battles|economy|effects|intelligence|land|naval|naval-battles|players|politics|production|research|wars|world))?$/)'
 priority = 50
 
 [profile.hosted]

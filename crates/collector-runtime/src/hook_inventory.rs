@@ -163,7 +163,7 @@ pub(crate) fn patches() -> Vec<Patch> {
     for (site, _) in script_flag_mutations::MUTATIONS {
         add("flag_changes", site.name, site.rva, FIVE);
     }
-    for (site, _) in building_mutations::MUTATIONS {
+    for (_, site) in building_mutations::sites() {
         add("building_changes", site.name, site.rva, FIVE);
     }
     for site in engine_mutations::doctrine_mutations::SITES {

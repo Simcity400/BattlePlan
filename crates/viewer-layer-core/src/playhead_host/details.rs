@@ -16,8 +16,34 @@ use viewer_foundation::tables::Seen;
 pub const REPORT_WAIT: Duration = Duration::from_secs(60);
 
 pub fn of_map(side: &MapSide<impl crate::playhead_host::PlaybackProducts>) -> Vec<String> {
-    lines(side.entry(), side.applied(), side.parts().map(|(mirrors, _)| mirrors))
+    let mirrors = side.parts().map(|(mirrors, _)| mirrors);
+    match side.playhead_entry() {
+        Some(entry) => lines(entry, side.applied(), mirrors),
+        None => read_lines(side.applied(), mirrors),
+    }
 }
+
+pub const NOT_READ_BY_THE_MAP: &str = "not read by the map's layers here";
+
+fn read_lines(hour: Option<Hour>, mirrors: Option<&Mirrors>) -> Vec<String> {
+    let Some(hour) = hour else {
+        return vec!["At the playback head: no hour reached yet".to_owned()];
+    };
+    let mut lines = Vec::with_capacity(TableId::ALL.len() + 2);
+    lines.push(format!("At the playback head: hour {hour}"));
+    for table in TableId::ALL {
+        let held = mirrors.and_then(|mirrors| mirrors.get(table)).filter(|mirror| mirror.head() == Some(hour));
+        lines.push(match held {
+            None => format!("{table:?}: {NOT_READ_BY_THE_MAP}"),
+            Some(mirror) if mirror.complete() => format!("{table:?}: {} rows", mirror.rows().count()),
+            Some(mirror) => mirror.not_recorded().map_or_else(|| format!("{table:?}: {NOT_READ_BY_THE_MAP}"), |why| format!("{table:?}: {why}")),
+        });
+    }
+    lines.push("Capture time: not recorded in the map's tables".to_owned());
+    lines
+}
+
+pub const NO_DIFFER: &str = "the head's tables are compared only over the older recording format's playhead";
 
 pub fn lines(entry: &Entry, hour: Option<Hour>, mirrors: Option<&Mirrors>) -> Vec<String> {
     let Some(hour) = hour else {
@@ -63,7 +89,8 @@ fn row_count(entry: &Entry, table: TableId, run: usize, hour: Hour) -> io::Resul
 pub fn differ(side: &MapSide<impl crate::playhead_host::PlaybackProducts>, today: &replay_frame::frame::DecodedFrame) -> (u64, u64, Option<String>, Vec<TableId>) {
     use replay_frame::frame::TableView;
     let Some(hour) = side.applied() else { return (1, 1, Some("the head has reached no hour".into()), Vec::new()) };
-    let (entry, mirrors) = (side.entry(), side.parts().map(|(mirrors, _)| mirrors));
+    let Some(entry) = side.playhead_entry() else { return (1, 1, Some(NO_DIFFER.into()), Vec::new()) };
+    let mirrors = side.parts().map(|(mirrors, _)| mirrors);
     let (mut entries, mut differing, mut first, mut absent) = (0, 0, None, Vec::new());
     let written = entry.pages().written_tables(&super::timeline_runs(entry), TableId::ALL.len());
     for table in TableId::ALL {
@@ -111,6 +138,18 @@ pub fn differ(side: &MapSide<impl crate::playhead_host::PlaybackProducts>, today
 
 pub fn held_at_all(entry: &Entry, table: TableId) -> bool {
     entry.pages().table_has_activity(table.index())
+}
+
+pub fn seen_in(mirrors: Option<&Mirrors>, table: TableId, hour: Hour) -> Seen {
+    let Some(mirror) = mirrors.and_then(|mirrors| mirrors.get(table)).filter(|mirror| mirror.head() == Some(hour)) else {
+        return Seen::Unavailable(NOT_READ_BY_THE_MAP.to_owned());
+    };
+    match mirror.status() {
+        Some(Status::Complete) => Seen::Complete,
+        Some(Status::Truncated { missing }) => Seen::Truncated(missing),
+        Some(Status::Unavailable { .. }) => Seen::Unavailable(mirror.reason().unwrap_or_default().to_owned()),
+        Some(Status::NotRecorded) | None => Seen::NotRecorded(mirror.capture()),
+    }
 }
 
 pub fn seen(entry: &Entry, table: TableId, hour: Hour, wait: Duration) -> Seen {

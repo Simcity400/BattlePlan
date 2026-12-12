@@ -61,10 +61,59 @@ struct TokenSprite {
     frames: u32,
 }
 
+#[derive(Clone, Debug, Default)]
+struct SpriteTable {
+    text: Box<str>,
+    entries: Box<[(u32, u32, u32, u32, u32, u32, u32)]>,
+}
+
+impl SpriteTable {
+    fn from_entries(mut raw: Vec<(String, (String, String, u32))>) -> Self {
+        raw.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let mut text = String::new();
+        let mut entries = Vec::with_capacity(raw.len());
+        for (key, (name, path, frames)) in raw {
+            let key_start = text.len() as u32;
+            text.push_str(&key);
+            let key_end = text.len() as u32;
+            let (name_start, name_end) = if name == key {
+                (key_start, key_end)
+            } else {
+                let s = text.len() as u32;
+                text.push_str(&name);
+                (s, text.len() as u32)
+            };
+            let path_start = text.len() as u32;
+            text.push_str(&path);
+            let path_end = text.len() as u32;
+            entries.push((key_start, key_end, name_start, name_end, path_start, path_end, frames));
+        }
+        Self {
+            text: text.into_boxed_str(),
+            entries: entries.into_boxed_slice(),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<(&str, &str, u32)> {
+        let idx = self
+            .entries
+            .binary_search_by(|&(ks, ke, ..)| self.text[ks as usize..ke as usize].cmp(key))
+            .ok()?;
+        let (_, _, ns, ne, ps, pe, frames) = self.entries[idx];
+        Some((&self.text[ns as usize..ne as usize], &self.text[ps as usize..pe as usize], frames))
+    }
+
+    fn values(&self) -> impl Iterator<Item = (&str, &str, u32)> {
+        self.entries.iter().map(|&(_, _, ns, ne, ps, pe, frames)| {
+            (&self.text[ns as usize..ne as usize], &self.text[ps as usize..pe as usize], frames)
+        })
+    }
+}
+
 pub struct Portraits {
-    tokens: BTreeMap<String, TokenSprite>,
+    tokens: SpriteTable,
     aliases: BTreeMap<String, Vec<String>>,
-    declared: BTreeMap<String, TokenSprite>,
+    declared: SpriteTable,
     images: Arc<LazyImages>,
 }
 
@@ -79,7 +128,7 @@ impl Portraits {
     pub fn sprite(&self, name: &str) -> Resolved {
         self.declared
             .get(name)
-            .and_then(|sprite| self.sheet(sprite))
+            .and_then(|(n, p, f)| self.sheet(n, p, f))
             .unwrap_or(Resolved::Unresolved)
     }
 
@@ -88,27 +137,27 @@ impl Portraits {
             return self
                 .declared
                 .get(key)
-                .and_then(|sprite| self.sheet(sprite))
+                .and_then(|(n, p, f)| self.sheet(n, p, f))
                 .unwrap_or(Resolved::Unresolved);
         }
         for token in self.aliases.get(key).into_iter().flatten() {
-            if let Some(resolved) = self.tokens.get(token).and_then(|sprite| self.sheet(sprite)) {
+            if let Some(resolved) = self.tokens.get(token).and_then(|(n, p, f)| self.sheet(n, p, f)) {
                 return resolved;
             }
         }
         Resolved::Unresolved
     }
 
-    fn sheet(&self, sprite: &TokenSprite) -> Option<Resolved> {
-        match self.images.get(&sprite.path) {
+    fn sheet(&self, name: &str, path: &str, frames: u32) -> Option<Resolved> {
+        match self.images.get(path) {
             Lookup::Pending => Some(Resolved::Pending),
             Lookup::Failed => None,
-            Lookup::Loaded { texture, size } => (sprite.frames != 0 && size[0] >= sprite.frames)
+            Lookup::Loaded { texture, size } => (frames != 0 && size[0] >= frames)
                 .then(|| {
                     Resolved::Sheet(SpriteSheet {
-                        name: sprite.name.clone(),
+                        name: name.to_owned(),
                         texture,
-                        frames: sprite.frames,
+                        frames,
                         size,
                     })
                 }),
@@ -123,11 +172,11 @@ impl Portraits {
         self.tokens
             .values()
             .chain(self.declared.values())
-            .find(|sprite| sprite.path == path)
-            .map(|sprite| SpriteSheet {
-                name: sprite.name.clone(),
+            .find(|&(_, sprite_path, _)| sprite_path == path)
+            .map(|(name, _, frames)| SpriteSheet {
+                name: name.to_owned(),
                 texture,
-                frames: sprite.frames,
+                frames,
                 size,
             })
     }
@@ -181,97 +230,149 @@ pub fn load(
     lazy: &Arc<LazyTextures>,
 ) -> io::Result<(Portraits, Vec<String>)> {
     let layers: &ResolvedLayers = shared;
-    let paths = characters::paths(layers)?;
-    let names = layers.key_names()?;
-    type Parsed = (BTreeMap<String, Authored>, Option<String>);
-    let parsed: Vec<io::Result<Parsed>> = map(&paths, |path| {
-        characters::portraits(&path.read(layers)?, &names, "army", "large")
-            .map_err(|error| io::Error::new(error.kind(), format!("{path}: {error}")))
-    });
-    let mut characters = BTreeMap::<String, Authored>::new();
-    let mut coverage = content_reader_parser::coverage::Coverage::default();
-    for (path, parsed_path) in paths.iter().zip(parsed) {
-        coverage.next_file();
-        let (found, stop) = parsed_path?;
-        for (token, portrait) in found {
-            coverage.add(&token);
-            characters
-                .entry(token)
-                .and_modify(|previous| previous.agree(portrait.clone()))
-                .or_insert(portrait);
-        }
-        if let Some(cause) = stop {
-            coverage.gap(&path.text(), cause);
-        }
-    }
-    for (token, portrait) in &mut characters {
-        if let Some(gap) = coverage.unknown(token) {
-            *portrait = Authored::Unknown(gap.to_string());
-        }
-    }
-    let mut entries: Vec<(String, String)> = Vec::new();
-    let mut ambiguous = Vec::new();
-    let mut unknown = Vec::new();
-    for (token, portrait) in &characters {
-        match portrait {
-            Authored::Missing => {}
-            Authored::Asset(name) => entries.push((token.clone(), name.clone())),
-            Authored::Ambiguous(names) => {
-                ambiguous.push(token.clone());
-                entries.extend(names.iter().map(|name| (name.clone(), name.clone())));
-            }
-            Authored::Unknown(cause) => unknown.push(format!("{token}: {cause}")),
-        }
-    }
-    let mut tokens = BTreeMap::new();
-    let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut textures = BTreeSet::new();
-    let mut rejected = Vec::new();
-    for (token, name) in entries {
-        let (path, frames) = match portrait_source(sprites, &name) {
-            PortraitSource::Texture(path, frames) => (path, frames),
-            PortraitSource::NoTexture => {
-                rejected.push(format!("{token}: {name} has no texture"));
-                continue;
-            }
-            PortraitSource::Undeclared => {
-                rejected.push(format!("{token}: undeclared sprite {name}"));
-                continue;
-            }
-            PortraitSource::Refused(why) => {
-                rejected.push(format!("{token}: {why}"));
-                continue;
-            }
-        };
-        let mut alias = |key: String| {
-            let tokens = aliases.entry(key).or_default();
-            if !tokens.contains(&token) {
-                tokens.push(token.clone());
-            }
-        };
-        if !name.starts_with("GFX_") {
-            alias(identity_key(&name));
-        }
-        if frames == 1 {
-            alias(path.to_ascii_lowercase());
-        }
-        textures.insert(path.clone());
-        tokens.insert(token, TokenSprite { name, path, frames });
-    }
-    let declared = sprites
-        .iter()
-        .filter_map(|(name, sprite)| {
-            let path = asset_path(sprite.texture.as_deref()?);
-            Some((
-                name.clone(),
-                TokenSprite {
-                    name: name.clone(),
-                    path,
-                    frames: sprite.frames,
-                },
-            ))
-        })
-        .collect();
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("counter_portraits/v2");
+    hasher.update_fixed(&layers.context_digest());
+    hasher.update_fixed(&layers.art_stack_key());
+    let key = hasher.finish();
+    type RawTokenSprite = (String, String, u32);
+    type CachedPortraits = (
+        Vec<(String, RawTokenSprite)>,
+        BTreeMap<String, Vec<String>>,
+        Vec<(String, RawTokenSprite)>,
+        Vec<String>,
+    );
+    let (raw_tokens, aliases, raw_declared, warnings): CachedPortraits =
+        layers.cached_serde(
+            "counters",
+            "portraits",
+            2,
+            key,
+            |layers| {
+                let paths = characters::paths(layers)?;
+                let names = layers.key_names()?;
+                type Parsed = (BTreeMap<String, Authored>, Option<String>);
+                let parsed: Vec<io::Result<Parsed>> = map(&paths, |path| {
+                    characters::portraits(&path.read(layers)?, &names, "army", "large")
+                        .map_err(|error| io::Error::new(error.kind(), format!("{path}: {error}")))
+                });
+                let mut characters = BTreeMap::<String, Authored>::new();
+                let mut coverage = content_reader_parser::coverage::Coverage::default();
+                for (path, parsed_path) in paths.iter().zip(parsed) {
+                    coverage.next_file();
+                    let (found, stop) = parsed_path?;
+                    for (token, portrait) in found {
+                        coverage.add(&token);
+                        characters
+                            .entry(token)
+                            .and_modify(|previous| previous.agree(portrait.clone()))
+                            .or_insert(portrait);
+                    }
+                    if let Some(cause) = stop {
+                        coverage.gap(&path.text(), cause);
+                    }
+                }
+                for (token, portrait) in &mut characters {
+                    if let Some(gap) = coverage.unknown(token) {
+                        *portrait = Authored::Unknown(gap.to_string());
+                    }
+                }
+                let mut entries: Vec<(String, String)> = Vec::new();
+                let mut ambiguous = Vec::new();
+                let mut unknown = Vec::new();
+                for (token, portrait) in &characters {
+                    match portrait {
+                        Authored::Missing => {}
+                        Authored::Asset(name) => entries.push((token.clone(), name.clone())),
+                        Authored::Ambiguous(names) => {
+                            ambiguous.push(token.clone());
+                            entries.extend(names.iter().map(|name| (name.clone(), name.clone())));
+                        }
+                        Authored::Unknown(cause) => unknown.push(format!("{token}: {cause}")),
+                    }
+                }
+                let mut tokens = BTreeMap::new();
+                let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                let mut textures = BTreeSet::new();
+                let mut rejected = Vec::new();
+                for (token, name) in entries {
+                    let (path, frames) = match portrait_source(sprites, &name) {
+                        PortraitSource::Texture(path, frames) => (path, frames),
+                        PortraitSource::NoTexture => {
+                            rejected.push(format!("{token}: {name} has no texture"));
+                            continue;
+                        }
+                        PortraitSource::Undeclared => {
+                            rejected.push(format!("{token}: undeclared sprite {name}"));
+                            continue;
+                        }
+                        PortraitSource::Refused(why) => {
+                            rejected.push(format!("{token}: {why}"));
+                            continue;
+                        }
+                    };
+                    let mut alias = |key: String| {
+                        let tokens = aliases.entry(key).or_default();
+                        if !tokens.contains(&token) {
+                            tokens.push(token.clone());
+                        }
+                    };
+                    if !name.starts_with("GFX_") {
+                        alias(identity_key(&name));
+                    }
+                    if frames == 1 {
+                        alias(path.to_ascii_lowercase());
+                    }
+                    textures.insert(path.clone());
+                    tokens.insert(token, TokenSprite { name, path, frames });
+                }
+                let raw_declared: Vec<(String, RawTokenSprite)> = sprites
+                    .iter()
+                    .filter_map(|(name, sprite)| {
+                        let path = asset_path(sprite.texture.as_deref()?);
+                        Some((name.clone(), (name.clone(), path, sprite.frames)))
+                    })
+                    .collect();
+                let mut warnings = vec![format!(
+                    "HQ portraits: {} character tokens, {} distinct authored textures, decoded when a counter first draws them and kept while drawn; a texture that cannot be decoded is not drawn. Portrait textures outside the content coverage roots remain unverified. Formats before 23 draw the authored token and do not preserve runtime character portrait overrides or non-character portrait strings; format 23 resolves a recorded sprite identity against every declared sprite and a recorded texture path against this authored set only.",
+                    tokens.len(),
+                    textures.len()
+                )];
+                for gap in coverage.gaps() {
+                    warnings.push(format!(
+                        "HQ portraits: {gap}; any character it could define draws no token portrait."
+                    ));
+                }
+                if !unknown.is_empty() {
+                    warnings.push(format!(
+                        "HQ portraits: {} character tokens are unknown, so no token draws from them ({}).",
+                        unknown.len(),
+                        examples(&unknown)
+                    ));
+                }
+                if !ambiguous.is_empty() {
+                    warnings.push(format!(
+                        "HQ portraits: {} character tokens have ambiguous or incomplete army.large alternatives, so no token draws from them ({}); instance/DLC triggers are not guessed, but a recorded identity still resolves each alternative's own sprite.",
+                        ambiguous.len(),
+                        examples(&ambiguous)
+                    ));
+                }
+                if !rejected.is_empty() {
+                    warnings.push(format!(
+                        "HQ portraits: {} asset declarations could not be loaded ({}).",
+                        rejected.len(),
+                        examples(&rejected)
+                    ));
+                }
+                let raw_tokens: Vec<(String, RawTokenSprite)> = tokens
+                    .into_iter()
+                    .map(|(k, v)| (k, (v.name, v.path, v.frames)))
+                    .collect();
+                Ok((raw_tokens, aliases, raw_declared, warnings))
+            },
+        )?;
+    let tokens = SpriteTable::from_entries(raw_tokens);
+    let declared = SpriteTable::from_entries(raw_declared);
     let reader = Arc::clone(shared);
     let recorded = reader.without_overlays();
     let images = LazyImages::new(
@@ -288,37 +389,6 @@ pub fn load(
         }),
         lazy,
     );
-    let mut warnings = vec![format!(
-        "HQ portraits: {} character tokens, {} distinct authored textures, decoded when a counter first draws them and kept while drawn; a texture that cannot be decoded is not drawn. Portrait textures outside the content coverage roots remain unverified. Formats before 23 draw the authored token and do not preserve runtime character portrait overrides or non-character portrait strings; format 23 resolves a recorded sprite identity against every declared sprite and a recorded texture path against this authored set only.",
-        tokens.len(),
-        textures.len()
-    )];
-    for gap in coverage.gaps() {
-        warnings.push(format!(
-            "HQ portraits: {gap}; any character it could define draws no token portrait."
-        ));
-    }
-    if !unknown.is_empty() {
-        warnings.push(format!(
-            "HQ portraits: {} character tokens are unknown, so no token draws from them ({}).",
-            unknown.len(),
-            examples(&unknown)
-        ));
-    }
-    if !ambiguous.is_empty() {
-        warnings.push(format!(
-            "HQ portraits: {} character tokens have ambiguous or incomplete army.large alternatives, so no token draws from them ({}); instance/DLC triggers are not guessed, but a recorded identity still resolves each alternative's own sprite.",
-            ambiguous.len(),
-            examples(&ambiguous)
-        ));
-    }
-    if !rejected.is_empty() {
-        warnings.push(format!(
-            "HQ portraits: {} asset declarations could not be loaded ({}).",
-            rejected.len(),
-            examples(&rejected)
-        ));
-    }
     Ok((
         Portraits {
             tokens,
@@ -387,13 +457,9 @@ mod tests {
             }),
             &lazy,
         );
-        let sprite = |name: &str, path: &str, frames| TokenSprite {
-            name: name.into(),
-            path: path.into(),
-            frames,
-        };
+        let sprite = |name: &str, path: &str, frames| (name.to_owned(), path.to_owned(), frames);
         let portraits = Portraits {
-            tokens: BTreeMap::from([
+            tokens: SpriteTable::from_entries(vec![
                 ("a".into(), sprite("GFX_a", "gfx/leaders/broken.dds", 1)),
                 ("b".into(), sprite("GFX_a", "gfx/leaders/b.dds", 1)),
                 ("wide".into(), sprite("GFX_w", "gfx/leaders/w.dds", 9)),
@@ -402,7 +468,7 @@ mod tests {
                 ("gfx/leaders/a.dds".into(), vec!["a".into(), "b".into()]),
                 ("gfx/leaders/w.dds".into(), vec!["wide".into()]),
             ]),
-            declared: BTreeMap::new(),
+            declared: SpriteTable::default(),
             images,
         };
         assert_eq!(portraits.resolve("gfx/leaders/a.dds"), Resolved::Pending);
@@ -443,15 +509,11 @@ mod tests {
             }),
             &lazy,
         );
-        let sprite = |name: &str, path: &str| TokenSprite {
-            name: name.into(),
-            path: path.into(),
-            frames: 1,
-        };
+        let sprite = |name: &str, path: &str| (name.to_owned(), path.to_owned(), 1);
         let portraits = Portraits {
-            tokens: BTreeMap::from([("a".into(), sprite("GFX_a", "gfx/leaders/a.dds"))]),
+            tokens: SpriteTable::from_entries(vec![("a".into(), sprite("GFX_a", "gfx/leaders/a.dds"))]),
             aliases: BTreeMap::from([("gfx/leaders/a.dds".into(), vec!["a".into()])]),
-            declared: BTreeMap::from([
+            declared: SpriteTable::from_entries(vec![
                 ("GFX_a".into(), sprite("GFX_a", "gfx/leaders/a.dds")),
                 (
                     "GFX_random_17".into(),

@@ -1,5 +1,4 @@
 use super::*;
-use crate::controls::Pad;
 use eframe::egui;
 use viewer_gpu::camera::{MapDefines, MapSize};
 use viewer_gpu::province_map::HeightField;
@@ -43,14 +42,6 @@ fn frame(keys: &[egui::Key]) -> Frame {
     Frame {
         dt: STEP,
         held: keys.iter().copied().collect(),
-        ..Frame::default()
-    }
-}
-
-fn pad(pad: Pad) -> Frame {
-    Frame {
-        dt: STEP,
-        pad,
         ..Frame::default()
     }
 }
@@ -216,130 +207,6 @@ fn flying_rises_over_the_ground_and_stays_under_the_highest_camera() {
     let third_cam = walker.camera(base(), FIGURE, &world);
     assert!(third_cam.height <= ceiling);
     third_cam.validate().unwrap();
-}
-
-#[test]
-fn a_controller_walks_flies_rises_descends_grows_and_turns_the_view() {
-    let ground = |_: f32, _: f32| 20.0;
-    let world = world(&ground);
-    let mut walker = Walker::standing([10.0, 10.0], 0.0, 1.0, &world);
-    run(
-        &mut walker,
-        &pad(Pad {
-            left: [0.0, 1.0],
-            ..Pad::default()
-        }),
-        1.0,
-        &world,
-    );
-    assert!(walker.feet[2] > 10.0 + WALK_PACE * FIGURE * 0.5);
-    assert_eq!(walker.instance(FIGURE).animation, MOVE);
-    let south = GamepadButton::South.bit();
-    walker.update(
-        &pad(Pad {
-            double_tapped: south,
-            ..Pad::default()
-        }),
-        0.0,
-        FIGURE,
-        &world,
-    );
-    assert_eq!(walker.gait, Gait::Flying);
-    run(
-        &mut walker,
-        &pad(Pad {
-            held: south,
-            ..Pad::default()
-        }),
-        1.0,
-        &world,
-    );
-    assert!(walker.feet[1] > 20.0 + FLY_PACE * FIGURE * 0.5);
-    let before = walker.feet[1];
-    run(
-        &mut walker,
-        &pad(Pad {
-            triggers: [0.0, 1.0],
-            ..Pad::default()
-        }),
-        0.5,
-        &world,
-    );
-    assert!(walker.feet[1] > before);
-    run(
-        &mut walker,
-        &pad(Pad {
-            held: GamepadButton::East.bit(),
-            ..Pad::default()
-        }),
-        5.0,
-        &world,
-    );
-    assert_eq!((walker.gait, walker.feet[1]), (Gait::Ground, 20.0));
-    run(
-        &mut walker,
-        &pad(Pad {
-            held: GamepadButton::DpadUp.bit(),
-            ..Pad::default()
-        }),
-        1.0,
-        &world,
-    );
-    assert!(close(walker.scale, 2.0, 1e-3), "{}", walker.scale);
-    run(
-        &mut walker,
-        &pad(Pad {
-            held: GamepadButton::DpadDown.bit(),
-            ..Pad::default()
-        }),
-        1.0,
-        &world,
-    );
-    assert!(close(walker.scale, 1.0, 1e-3), "{}", walker.scale);
-    walker.update(
-        &pad(Pad {
-            pressed: GamepadButton::North.bit(),
-            ..Pad::default()
-        }),
-        0.0,
-        FIGURE,
-        &world,
-    );
-    assert_eq!(walker.view, View::Third);
-    run(
-        &mut walker,
-        &pad(Pad {
-            right: [1.0, 0.0],
-            ..Pad::default()
-        }),
-        1.0,
-        &world,
-    );
-    assert!(walker.view_yaw > 0.8 * STICK_LOOK[0] && walker.view_yaw < STICK_LOOK[0]);
-    let distance = walker.distance;
-    run(
-        &mut walker,
-        &pad(Pad {
-            held: GamepadButton::RightBumper.bit(),
-            ..Pad::default()
-        }),
-        0.5,
-        &world,
-    );
-    assert!(walker.distance > distance * 1.3);
-    walker.update(
-        &pad(Pad {
-            pressed: GamepadButton::RightStick.bit(),
-            ..Pad::default()
-        }),
-        0.0,
-        FIGURE,
-        &world,
-    );
-    assert_eq!(
-        (walker.view_yaw, walker.view_pitch),
-        (walker.facing, VIEW_PITCH_START)
-    );
 }
 
 #[test]

@@ -2,7 +2,7 @@ use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_native::{ccountry, cgame_state};
 use engine_native_parts::creference_registry::HeaderResolver;
 use engine_executable::executable_tables::commands::{Object, Source, Target};
-use engine_sites::Rva;
+use engine_sites::{Rva, after_strength};
 use std::io;
 
 struct Building {
@@ -229,13 +229,13 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
                 return self.owner(conveyor, Conveyor);
             }
             Ship => {
-                let unit = field::<u64>(self.memory, pointer, engine_native::cship::TASK_FORCE)? as usize;
+                let unit = field::<u64>(self.memory, pointer, after_strength(engine_native::cship::TASK_FORCE))? as usize;
                 self.object(unit, Unit)?;
                 field(self.memory, unit, engine_native::cunit::ROSTER_OWNER)?
             }
             Wing => {
                 let direct =
-                    field::<i32>(self.memory, pointer, crate::cair_wing::COUNTRY_OVERRIDE)?;
+                    field::<i32>(self.memory, pointer, after_strength(crate::cair_wing::COUNTRY_OVERRIDE))?;
                 if direct > 0 {
                     direct as u32
                 } else {

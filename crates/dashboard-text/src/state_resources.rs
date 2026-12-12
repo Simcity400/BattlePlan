@@ -189,6 +189,16 @@ fn get<T>(
 }
 
 impl<'a> StateResources<'a> {
+    pub const TABLES: &[replay_data::rows::TableId] = &[
+        replay_data::rows::TableId::ResourceDefinitions,
+        replay_data::rows::TableId::StateResourceInputs,
+        replay_data::rows::TableId::SliceReads,
+        replay_data::rows::TableId::StateResources,
+        replay_data::rows::TableId::StateBaseResources,
+        replay_data::rows::TableId::StateBuildings,
+        replay_data::rows::TableId::CountryBuildingResources,
+    ];
+
     pub fn new(
         frame: impl Into<HourFrame<'a>>,
         buildings: &'a Buildings,

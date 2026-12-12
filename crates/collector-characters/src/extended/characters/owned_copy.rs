@@ -34,7 +34,6 @@ pub struct CharactersJob {
     pub(super) published: quiet::Published,
     pub(super) unit_carry: leader_carry::UnitCarry,
     pub(super) experience: daily_experience::Store,
-    pub(super) daily_training: Option<bool>,
     pub(super) trait_carry: leader_carry::TraitCarry,
     pub(super) census_carry: census::CensusCarry,
     pub(super) census_charge: collector_primitives::raw_memory::Charge,
@@ -265,7 +264,6 @@ impl CharactersJob {
             published: quiet::Published::default(),
             unit_carry: leader_carry::UnitCarry::default(),
             experience: daily_experience::Store::default(),
-            daily_training: None,
             trait_carry: leader_carry::TraitCarry::default(),
             census_carry: census::CensusCarry::default(),
             census_charge,
@@ -548,6 +546,7 @@ pub(super) struct ViewCopy {
     pub(super) starts: [u32; 8],
     pub(super) unit_id: Option<u32>,
     pub(super) carried: bool,
+    pub(super) carry_entry: u32,
 }
 
 impl Default for ViewCopy {
@@ -556,6 +555,7 @@ impl Default for ViewCopy {
             starts: [u32::MAX; 8],
             unit_id: None,
             carried: false,
+            carry_entry: u32::MAX,
         }
     }
 }
@@ -2034,6 +2034,7 @@ pub(super) fn copy_character_body(
     memory: &impl Memory,
     base: usize,
     pointer: usize,
+    roster_index: usize,
     view: &mut ViewCopy,
     dead: &mut Dead,
 ) -> bool {
@@ -2045,10 +2046,22 @@ pub(super) fn copy_character_body(
             .try_into()
             .unwrap(),
     );
-    if view.carried && job.carry.carried_row(pointer, id).is_none() {
+    let carried_ok = if view.carried {
+        if view.carry_entry != u32::MAX {
+            job.carry
+                .carried_row_entry(view.carry_entry as usize, id)
+                .is_some()
+        } else {
+            job.carry.carried_row(pointer, id).is_some()
+        }
+    } else {
+        true
+    };
+    if view.carried && !carried_ok {
         job.carry.uncarry(pointer);
         job.log.invalidate_read_plan();
         view.carried = false;
+        view.carry_entry = u32::MAX;
         let mask = job.source_mask();
         for index in CARRIED_SPANS {
             let len = VIEW_LENS[index];
@@ -2065,8 +2078,12 @@ pub(super) fn copy_character_body(
         }
     }
     if view.carried {
-        job.character_demand
-            .add(1, job.carry.carried_bytes(pointer));
+        let bytes = if view.carry_entry != u32::MAX {
+            job.carry.carried_bytes_entry(view.carry_entry as usize)
+        } else {
+            job.carry.carried_bytes(pointer)
+        };
+        job.character_demand.add(1, bytes);
     } else {
         copy_character_text(job, memory, view, pointer, dead);
         if job.log.overflowed {
@@ -2093,16 +2110,47 @@ pub(super) fn copy_character_body(
                 .unwrap(),
         )
     };
-    if !copy_unit(
-        job,
-        memory,
-        base,
-        unit,
-        pointer,
-        character_id,
-        &mut view.unit_id,
-        dead,
-    ) {
+    let carried_unit = if !dead.units
+        && let Some(unit_ptr) = unit
+        && job.unit_carry.certified()
+    {
+        let cid = character_id(job);
+        match job
+            .unit_carry
+            .visit_one(roster_index, unit_ptr, cid, pointer, job.active[5])
+        {
+            Ok(true) => {
+                if job.active[5] {
+                    if let Some((leader, experience)) = job.unit_carry.carried_experience(unit_ptr) {
+                        job.experience.put((unit_ptr, cid, leader), experience);
+                    }
+                } else {
+                    job.experience.touch(unit_ptr, cid);
+                }
+                view.unit_id = job.unit_carry.carried_leader_id(unit_ptr);
+                true
+            }
+            Ok(false) => false,
+            Err(()) => {
+                job.log.overflowed = true;
+                return false;
+            }
+        }
+    } else {
+        false
+    };
+    if !carried_unit
+        && !copy_unit(
+            job,
+            memory,
+            base,
+            unit,
+            pointer,
+            character_id,
+            &mut view.unit_id,
+            dead,
+        )
+    {
         return false;
     }
     match view_unit(job, view) {
@@ -2139,6 +2187,16 @@ pub(super) fn copy_pass(
     context: CharactersCopyContext,
     job: &mut CharactersJob,
     section: Option<Array>,
+) {
+    copy_pass_with_roles(memory, context, job, section, false);
+}
+
+pub(super) fn copy_pass_with_roles(
+    memory: &impl Memory,
+    context: CharactersCopyContext,
+    job: &mut CharactersJob,
+    section: Option<Array>,
+    fuse_roles: bool,
 ) {
     let _reads = read_accounting::table(TABLES[anchor(context.active)]);
     job.log.clear();
@@ -2194,16 +2252,37 @@ pub(super) fn copy_pass(
         if bound {
             job.source_bindings.as_mut().unwrap().begin();
         }
+        job.unit_carry.begin_incremental(
+            section.is_none() && context.active[3],
+            !context.force_full,
+        );
         let mut owned = job.portrait_census.take();
         let census = owned.as_mut().and_then(SharedBox::get_mut);
+        let mut owned_roles = if fuse_roles && section.is_none() {
+            job.role_census.take()
+        } else {
+            None
+        };
+        let role_census = owned_roles.as_mut().and_then(SharedBox::get_mut);
         copy_roster(
             memory,
             context.base,
             context.game_state,
             job,
             census,
+            role_census,
             section,
         );
+        if let Some(roles) = owned_roles {
+            job.role_census = Some(roles);
+        }
+        if job.unit_carry.certified() {
+            let (rows, bytes) = job.unit_carry.carried_demand();
+            job.unit_demand.add(rows, bytes);
+            if !job.unit_carry.finish_incremental() {
+                job.log.fault[3] = true;
+            }
+        }
         copy_appended_roles(job, memory, context.base);
         job.carry.finish_pass(!job.overflowed());
         if bound {
@@ -2258,6 +2337,7 @@ pub(super) fn copy_roster(
     game_state: usize,
     job: &mut CharactersJob,
     mut census: Option<&mut ccharacter_manager::PortraitCensus>,
+    mut role_census: Option<&mut census::RoleCensus>,
     section: Option<Array>,
 ) {
     if let Some(census) = census.as_mut() {
@@ -2280,8 +2360,9 @@ pub(super) fn copy_roster(
         };
         arrays
     };
+    let total = arrays[0].count as usize + arrays[1].count as usize;
     if let Some(census) = census.as_mut() {
-        census.expect(arrays[0].count as usize + arrays[1].count as usize);
+        census.expect(total);
         if census
             .grow()
             .map_err(collector_memory::terminal::io)
@@ -2291,7 +2372,32 @@ pub(super) fn copy_roster(
         }
         job.census_historical = arrays[0].count as usize;
     }
-    copy_roster_entries(memory, base, game_state, job, census, arrays, &mut dead);
+    let scope = (base, game_state);
+    let census_token = role_census.as_ref().and_then(|_| job.census_carry.quiet_token());
+    let fused_roles = match (census.as_ref(), role_census.as_deref_mut()) {
+        (Some(_), Some(roles))
+            if part0_batchable(job, source_mask)
+                && !(job.census_carry.matches_token(census_token, roles, scope)
+                    && total == roles.len()
+                    && arrays[0].count as usize == roles.historical()) =>
+        {
+            roles
+                .begin_fused(scope, total, arrays[0].count as usize)
+                .then_some(roles)
+        }
+        _ => None,
+    };
+    copy_roster_entries(
+        memory,
+        base,
+        game_state,
+        job,
+        census,
+        fused_roles,
+        census_token,
+        arrays,
+        &mut dead,
+    );
 }
 
 pub(super) fn copy_roster_headers(
@@ -2329,16 +2435,189 @@ pub(super) fn copy_roster_headers(
     Some(arrays)
 }
 
+use engine_native_memory::memory::{RecordField, RecordLayout, RecordSources};
+
+const CARRIED_PART0_FIELDS: [RecordField; 3] = [
+    RecordField {
+        source_offset: 0,
+        destination_offset: 0,
+        len: 16,
+    },
+    RecordField {
+        source_offset: ccharacter::COUNTRY,
+        destination_offset: 16,
+        len: 4,
+    },
+    RecordField {
+        source_offset: ccharacter::UNIT_LEADER,
+        destination_offset: 20,
+        len: 8,
+    },
+];
+const CARRIED_PART0_STRIDE: usize = 28;
+const CARRIED_PART0_LAYOUT: RecordLayout<'static> =
+    match RecordLayout::new(&CARRIED_PART0_FIELDS, CARRIED_PART0_STRIDE) {
+        Some(layout) => layout,
+        None => panic!("carried part0 layout"),
+    };
+
+const FRESH_PART0_NAME_OFF: usize = 20 + ccharacter::NAME_TOKEN_SPAN;
+const FRESH_PART0_UNIT_OFF: usize = FRESH_PART0_NAME_OFF + 64;
+const FRESH_PART0_GENDER_OFF: usize = FRESH_PART0_UNIT_OFF + 8;
+const FRESH_PART0_STRIDE: usize = FRESH_PART0_GENDER_OFF + 4;
+const FRESH_PART0_FIELDS: [RecordField; 6] = [
+    RecordField {
+        source_offset: 0,
+        destination_offset: 0,
+        len: 16,
+    },
+    RecordField {
+        source_offset: ccharacter::COUNTRY,
+        destination_offset: 16,
+        len: 4,
+    },
+    RecordField {
+        source_offset: ccharacter::NAME_TOKEN_ID,
+        destination_offset: 20,
+        len: ccharacter::NAME_TOKEN_SPAN,
+    },
+    RecordField {
+        source_offset: ccharacter::NAME,
+        destination_offset: FRESH_PART0_NAME_OFF,
+        len: 64,
+    },
+    RecordField {
+        source_offset: ccharacter::UNIT_LEADER,
+        destination_offset: FRESH_PART0_UNIT_OFF,
+        len: 8,
+    },
+    RecordField {
+        source_offset: ccharacter::GENDER,
+        destination_offset: FRESH_PART0_GENDER_OFF,
+        len: 4,
+    },
+];
+const FRESH_PART0_LAYOUT: RecordLayout<'static> =
+    match RecordLayout::new(&FRESH_PART0_FIELDS, FRESH_PART0_STRIDE) {
+        Some(layout) => layout,
+        None => panic!("fresh part0 layout"),
+    };
+
+const ROLE_UNIT_OFFSET: usize = ccharacter::UNIT_LEADER - ccharacter::LEADER_MAP_HEAD;
+const ROLE_TAIL_OFFSET: usize = ROLE_UNIT_OFFSET + 8;
+const ROLE_TAIL_LEN: usize = census::ROLE_SPAN - ROLE_TAIL_OFFSET;
+const _: () = assert!(ROLE_TAIL_OFFSET <= census::ROLE_SPAN);
+
+const CARRIED_FUSED_FIELDS: [RecordField; 5] = [
+    RecordField {
+        source_offset: 0,
+        destination_offset: 0,
+        len: 16,
+    },
+    RecordField {
+        source_offset: ccharacter::COUNTRY,
+        destination_offset: 16,
+        len: 4,
+    },
+    RecordField {
+        source_offset: ccharacter::UNIT_LEADER,
+        destination_offset: 20 + ROLE_UNIT_OFFSET,
+        len: 8,
+    },
+    RecordField {
+        source_offset: ccharacter::LEADER_MAP_HEAD,
+        destination_offset: 20,
+        len: ROLE_UNIT_OFFSET,
+    },
+    RecordField {
+        source_offset: ccharacter::UNIT_LEADER + 8,
+        destination_offset: 20 + ROLE_TAIL_OFFSET,
+        len: ROLE_TAIL_LEN,
+    },
+];
+const CARRIED_FUSED_STRIDE: usize = 20 + census::ROLE_SPAN;
+const CARRIED_FUSED_LAYOUT: RecordLayout<'static> =
+    match RecordLayout::new(&CARRIED_FUSED_FIELDS, CARRIED_FUSED_STRIDE) {
+        Some(layout) => layout,
+        None => panic!("carried fused layout"),
+    };
+
+const FRESH_FUSED_GENDER_OFF: usize = FRESH_PART0_NAME_OFF + 64;
+const FRESH_FUSED_ROLE_OFF: usize = FRESH_FUSED_GENDER_OFF + 4;
+const FRESH_FUSED_STRIDE: usize = FRESH_FUSED_ROLE_OFF + census::ROLE_SPAN;
+const FRESH_FUSED_FIELDS: [RecordField; 8] = [
+    RecordField {
+        source_offset: 0,
+        destination_offset: 0,
+        len: 16,
+    },
+    RecordField {
+        source_offset: ccharacter::COUNTRY,
+        destination_offset: 16,
+        len: 4,
+    },
+    RecordField {
+        source_offset: ccharacter::NAME_TOKEN_ID,
+        destination_offset: 20,
+        len: ccharacter::NAME_TOKEN_SPAN,
+    },
+    RecordField {
+        source_offset: ccharacter::NAME,
+        destination_offset: FRESH_PART0_NAME_OFF,
+        len: 64,
+    },
+    RecordField {
+        source_offset: ccharacter::UNIT_LEADER,
+        destination_offset: FRESH_FUSED_ROLE_OFF + ROLE_UNIT_OFFSET,
+        len: 8,
+    },
+    RecordField {
+        source_offset: ccharacter::GENDER,
+        destination_offset: FRESH_FUSED_GENDER_OFF,
+        len: 4,
+    },
+    RecordField {
+        source_offset: ccharacter::LEADER_MAP_HEAD,
+        destination_offset: FRESH_FUSED_ROLE_OFF,
+        len: ROLE_UNIT_OFFSET,
+    },
+    RecordField {
+        source_offset: ccharacter::UNIT_LEADER + 8,
+        destination_offset: FRESH_FUSED_ROLE_OFF + ROLE_TAIL_OFFSET,
+        len: ROLE_TAIL_LEN,
+    },
+];
+const FRESH_FUSED_LAYOUT: RecordLayout<'static> =
+    match RecordLayout::new(&FRESH_FUSED_FIELDS, FRESH_FUSED_STRIDE) {
+        Some(layout) => layout,
+        None => panic!("fresh fused layout"),
+    };
+
+#[inline]
+fn part0_batchable(job: &CharactersJob, source_mask: u32) -> bool {
+    job.part == 0
+        && (source_mask & (MASK_LEADERS | MASK_ADVISORS)) == 0
+        && (source_mask & MASK_CHARACTERS) != 0
+        && (source_mask & MASK_UNIT_LINK) != 0
+        && job.log.can_batch_records()
+}
+
 pub(super) fn copy_roster_entries(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
     job: &mut CharactersJob,
     mut census: Option<&mut ccharacter_manager::PortraitCensus>,
+    mut role_census: Option<&mut census::RoleCensus>,
+    census_token: Option<(u64, u64)>,
     arrays: [Array; 2],
     dead: &mut Dead,
 ) {
     let source_mask = job.source_mask();
+    let expected_vtable = engine_sites::at(base, ccharacter::VTABLE_RVA).map(|addr| addr as u64);
+    let mut roster_index = 0usize;
+    let mut fused_ok = role_census.is_some();
+    let mut fused_attempted = false;
     for array in arrays.iter() {
         let mut ordinal = 0u32;
         while ordinal < array.count {
@@ -2352,15 +2631,28 @@ pub(super) fn copy_roster_entries(
             else {
                 return;
             };
-            for bytes in job.log.bytes[page_start..page_start + chunk as usize * 8].chunks_exact(8)
+            let mut ptrs = [0usize; ROSTER_PAGE as usize];
+            let mut carry_entries = [u32::MAX; ROSTER_PAGE as usize];
+            let mut ptr_count = 0usize;
+            let mut terminal = false;
+            for (slot, bytes) in job.log.bytes[page_start..page_start + chunk as usize * 8]
+                .chunks_exact(8)
+                .enumerate()
             {
                 let Some(pointer) = usize::try_from(u64::from_le_bytes(bytes.try_into().unwrap()))
                     .ok()
                     .filter(|&pointer| pointer != 0)
                 else {
+                    terminal = true;
                     break;
                 };
-                let carried = job.carry.carries(pointer);
+                ptrs[ptr_count] = pointer;
+                let entry = job
+                    .carry
+                    .carried_entry_at(roster_index + slot, pointer)
+                    .map_or(u32::MAX, |e| e as u32);
+                carry_entries[ptr_count] = entry;
+                let carried = entry != u32::MAX;
                 for (index, (offset, len)) in VIEW_OFFSETS.into_iter().zip(VIEW_LENS).enumerate() {
                     if VIEW_MASKS[index] & source_mask == 0
                         || (carried && CARRIED_SPANS.contains(&index))
@@ -2371,63 +2663,380 @@ pub(super) fn copy_roster_entries(
                         job.log.prefetch(address, len);
                     }
                 }
+                if fused_ok
+                    && let Some(address) = pointer.checked_add(ccharacter::LEADER_MAP_HEAD)
+                {
+                    job.log.prefetch(address, census::ROLE_SPAN);
+                }
+                ptr_count += 1;
             }
             let mut views: [Option<ViewCopy>; ROSTER_PAGE as usize] = std::array::from_fn(|_| None);
-            let mut staged = 0;
-            let mut terminal = false;
-            for index in 0..chunk {
-                let at = page_start + index as usize * 8;
-                let pointer = usize::try_from(u64::from_le_bytes(
-                    job.log.bytes[at..at + 8].try_into().unwrap(),
-                ))
-                .ok()
-                .filter(|&pointer| pointer != 0);
-                let Some(pointer) = pointer else {
-                    terminal = true;
-                    break;
-                };
-                let carried = job.carry.carries(pointer);
-                if job.carry.active {
-                    job.carry.visit(pointer, carried);
+            let mut staged = 0usize;
+            if part0_batchable(job, source_mask) && expected_vtable.is_some() {
+                let expected = expected_vtable.unwrap();
+                let unit_mask = source_mask & MASK_UNIT_LINK;
+                let carried_masks = [source_mask, MASK_CHARACTERS, unit_mask];
+                let fresh_masks = [
+                    source_mask,
+                    MASK_CHARACTERS,
+                    MASK_CHARACTERS,
+                    MASK_CHARACTERS,
+                    unit_mask,
+                    MASK_CHARACTERS,
+                ];
+                let mut pos = 0usize;
+                let mut raw_buf = [0u8; ROSTER_PAGE as usize * FRESH_FUSED_STRIDE];
+                let mut commit_buf = [0u8; ROSTER_PAGE as usize * FRESH_PART0_STRIDE];
+                while pos < ptr_count {
+                    let carried = carry_entries[pos] != u32::MAX;
+                    let mut end = pos + 1;
+                    while end < ptr_count && (carry_entries[end] != u32::MAX) == carried {
+                        end += 1;
+                    }
+                    let run_len = end - pos;
+                    let run_ptrs = &ptrs[pos..end];
+                    let use_fused = fused_ok && role_census.is_some();
+                    if use_fused {
+                        fused_attempted = true;
+                    }
+                    let (read_layout, read_stride) = match (carried, use_fused) {
+                        (true, true) => (&CARRIED_FUSED_LAYOUT, CARRIED_FUSED_STRIDE),
+                        (false, true) => (&FRESH_FUSED_LAYOUT, FRESH_FUSED_STRIDE),
+                        (true, false) => (&CARRIED_PART0_LAYOUT, CARRIED_PART0_STRIDE),
+                        (false, false) => (&FRESH_PART0_LAYOUT, FRESH_PART0_STRIDE),
+                    };
+                    let completed = memory.copy_records(
+                        RecordSources::Pointers(run_ptrs),
+                        read_layout,
+                        &mut raw_buf[..run_len * read_stride],
+                    );
+                    let width = read_layout.fields().len();
+                    let full_rows = completed / width;
+                    let mut valid = 0usize;
+                    for r in 0..full_rows {
+                        let rec = &raw_buf[r * read_stride..(r + 1) * read_stride];
+                        if u64::from_le_bytes(rec[..8].try_into().unwrap()) != expected
+                            || u32::from_le_bytes(
+                                rec[ccharacter::TYPE..ccharacter::TYPE + 4]
+                                    .try_into()
+                                    .unwrap(),
+                            ) != ccharacter::REFERENCE_TYPE
+                        {
+                            break;
+                        }
+                        valid += 1;
+                    }
+                    if valid > 0 {
+                        let (commit_layout, commit_stride, masks): (
+                            &RecordLayout<'static>,
+                            usize,
+                            &[u32],
+                        ) = if carried {
+                            (&CARRIED_PART0_LAYOUT, CARRIED_PART0_STRIDE, &carried_masks)
+                        } else {
+                            (&FRESH_PART0_LAYOUT, FRESH_PART0_STRIDE, &fresh_masks)
+                        };
+                        let commit_slice = if use_fused {
+                            for r in 0..valid {
+                                let src = &raw_buf[r * read_stride..(r + 1) * read_stride];
+                                let dst = &mut commit_buf[r * commit_stride..(r + 1) * commit_stride];
+                                if carried {
+                                    dst[0..20].copy_from_slice(&src[0..20]);
+                                    let role = &src[20..20 + census::ROLE_SPAN];
+                                    dst[20..28].copy_from_slice(
+                                        &role[ROLE_UNIT_OFFSET..ROLE_UNIT_OFFSET + 8],
+                                    );
+                                } else {
+                                    dst[0..FRESH_FUSED_GENDER_OFF]
+                                        .copy_from_slice(&src[0..FRESH_FUSED_GENDER_OFF]);
+                                    let role = &src[FRESH_FUSED_ROLE_OFF
+                                        ..FRESH_FUSED_ROLE_OFF + census::ROLE_SPAN];
+                                    dst[FRESH_PART0_UNIT_OFF..FRESH_PART0_UNIT_OFF + 8]
+                                        .copy_from_slice(
+                                            &role[ROLE_UNIT_OFFSET..ROLE_UNIT_OFFSET + 8],
+                                        );
+                                    dst[FRESH_PART0_GENDER_OFF..FRESH_PART0_GENDER_OFF + 4]
+                                        .copy_from_slice(
+                                            &src[FRESH_FUSED_GENDER_OFF
+                                                ..FRESH_FUSED_GENDER_OFF + 4],
+                                        );
+                                }
+                            }
+                            &commit_buf[..valid * commit_stride]
+                        } else {
+                            &raw_buf[..valid * commit_stride]
+                        };
+                        let Some(log_start) = job.log.commit_precopied_records(
+                            &run_ptrs[..valid],
+                            commit_layout,
+                            masks,
+                            commit_slice,
+                        ) else {
+                            return;
+                        };
+                        for r in 0..valid {
+                            let pointer = run_ptrs[r];
+                            let entry = carry_entries[pos + r];
+                            if job.carry.active {
+                                job.carry.visit_entry(
+                                    pointer,
+                                    (entry != u32::MAX).then_some(entry as usize),
+                                );
+                            }
+                            let row_base = log_start + r * commit_stride;
+                            let mut view = ViewCopy {
+                                carried,
+                                carry_entry: entry,
+                                ..ViewCopy::default()
+                            };
+                            if carried {
+                                view.starts[0] = row_base as u32;
+                                view.starts[1] = (row_base + 16) as u32;
+                                view.starts[5] = (row_base + 20) as u32;
+                            } else {
+                                view.starts[0] = row_base as u32;
+                                view.starts[1] = (row_base + 16) as u32;
+                                view.starts[2] = (row_base + 20) as u32;
+                                view.starts[3] = (row_base + FRESH_PART0_NAME_OFF) as u32;
+                                view.starts[5] = (row_base + FRESH_PART0_UNIT_OFF) as u32;
+                                view.starts[7] = (row_base + FRESH_PART0_GENDER_OFF) as u32;
+                            }
+                            let id = u32::from_le_bytes(
+                                commit_slice[r * commit_stride + ccharacter::ID
+                                    ..r * commit_stride + ccharacter::ID + 4]
+                                    .try_into()
+                                    .unwrap(),
+                            );
+                            if let Some(census) = census.as_mut() {
+                                census.push(ccharacter_manager::PortraitIdentity {
+                                    pointer,
+                                    character: id,
+                                });
+                            }
+                            if use_fused
+                                && let Some(roles) = role_census.as_deref_mut()
+                            {
+                                let src = &raw_buf[r * read_stride..(r + 1) * read_stride];
+                                let country: [u8; 4] = src[16..20].try_into().unwrap();
+                                let role_off = if carried { 20 } else { FRESH_FUSED_ROLE_OFF };
+                                let role_bytes: &[u8; census::ROLE_SPAN] = src
+                                    [role_off..role_off + census::ROLE_SPAN]
+                                    .try_into()
+                                    .unwrap();
+                                roles.push_fused(pointer, id, country, role_bytes);
+                            }
+                            hint_character_targets(job, &view, dead, |address, len| {
+                                job.log.prefetch(address, len)
+                            });
+                            views[staged] = Some(view);
+                            staged += 1;
+                        }
+                    }
+                    if valid < run_len {
+                        fused_ok = false;
+                        let (commit_layout, masks, view_slots): (
+                            &RecordLayout<'static>,
+                            &[u32],
+                            &[usize],
+                        ) = if carried {
+                            (&CARRIED_PART0_LAYOUT, &carried_masks, &[0, 1, 5])
+                        } else {
+                            (&FRESH_PART0_LAYOUT, &fresh_masks, &[0, 1, 2, 3, 5, 7])
+                        };
+                        let pointer = run_ptrs[valid];
+                        let entry = carry_entries[pos + valid];
+                        let rec = &raw_buf[valid * read_stride..(valid + 1) * read_stride];
+                        if valid < full_rows {
+                            let _ = job.log.commit_precopied_span(pointer, &rec[..16], source_mask);
+                            terminal = true;
+                            break;
+                        }
+                        let fail_field = completed % width;
+                        if fail_field == 0 {
+                            job.log.record_failed_span(pointer, 16, source_mask);
+                            terminal = true;
+                            break;
+                        }
+                        let read_fields = read_layout.fields();
+                        let part0_fields = commit_layout.fields();
+                        if job.carry.active {
+                            job.carry.visit_entry(
+                                pointer,
+                                (entry != u32::MAX).then_some(entry as usize),
+                            );
+                        }
+                        let mut view = ViewCopy {
+                            carried,
+                            carry_entry: entry,
+                            ..ViewCopy::default()
+                        };
+                        let ident_slice = &rec[..16];
+                        let Some(ident_start) =
+                            job.log.commit_precopied_span(pointer, ident_slice, source_mask)
+                        else {
+                            return;
+                        };
+                        view.starts[0] = ident_start as u32;
+                        if u64::from_le_bytes(ident_slice[..8].try_into().unwrap()) != expected
+                            || u32::from_le_bytes(
+                                ident_slice[ccharacter::TYPE..ccharacter::TYPE + 4]
+                                    .try_into()
+                                    .unwrap(),
+                            ) != ccharacter::REFERENCE_TYPE
+                        {
+                            terminal = true;
+                            break;
+                        }
+                        let copied_part0 = fail_field.min(part0_fields.len());
+                        for f in 1..copied_part0 {
+                            let field = &read_fields[f];
+                            let slice =
+                                &rec[field.destination_offset..field.destination_offset + field.len];
+                            let Some(start) = job.log.commit_precopied_span(
+                                pointer.wrapping_add(field.source_offset),
+                                slice,
+                                masks[f],
+                            ) else {
+                                return;
+                            };
+                            view.starts[view_slots[f]] = start as u32;
+                        }
+                        if fail_field < part0_fields.len() {
+                            let fail = &part0_fields[fail_field];
+                            job.log.record_failed_span(
+                                pointer.wrapping_add(fail.source_offset),
+                                fail.len as u32,
+                                masks[fail_field],
+                            );
+                            if job.log.overflowed {
+                                return;
+                            }
+                            for f in (fail_field + 1)..part0_fields.len() {
+                                let field = &part0_fields[f];
+                                let addr = pointer.checked_add(field.source_offset).unwrap_or(0);
+                                if let Some(start) =
+                                    job.log.take(memory, addr, field.len, masks[f])
+                                {
+                                    view.starts[view_slots[f]] = start as u32;
+                                }
+                                if job.log.overflowed {
+                                    return;
+                                }
+                            }
+                        }
+                        if view.starts[1] != u32::MAX
+                            && let Some(census) = census.as_mut()
+                        {
+                            let id = u32::from_le_bytes(
+                                ident_slice[ccharacter::ID..ccharacter::ID + 4]
+                                    .try_into()
+                                    .unwrap(),
+                            );
+                            census.push(ccharacter_manager::PortraitIdentity {
+                                pointer,
+                                character: id,
+                            });
+                        }
+                        hint_character_targets(job, &view, dead, |address, len| {
+                            job.log.prefetch(address, len)
+                        });
+                        views[staged] = Some(view);
+                        staged += 1;
+                        for index in (pos + valid + 1)..ptr_count {
+                            let pointer = ptrs[index];
+                            let entry = carry_entries[index];
+                            let row_carried = entry != u32::MAX;
+                            if job.carry.active {
+                                job.carry.visit_entry(
+                                    pointer,
+                                    row_carried.then_some(entry as usize),
+                                );
+                            }
+                            let Some(mut view) =
+                                copy_view_carrying(job, memory, base, pointer, row_carried)
+                            else {
+                                terminal = true;
+                                break;
+                            };
+                            view.carry_entry = entry;
+                            if job.log.overflowed {
+                                return;
+                            }
+                            if view.starts[1] != u32::MAX
+                                && let Some(census) = census.as_mut()
+                            {
+                                let identity = view.field(job, 0);
+                                census.push(ccharacter_manager::PortraitIdentity {
+                                    pointer,
+                                    character: u32::from_le_bytes(
+                                        identity[ccharacter::ID..ccharacter::ID + 4]
+                                            .try_into()
+                                            .unwrap(),
+                                    ),
+                                });
+                            }
+                            hint_character_targets(job, &view, dead, |address, len| {
+                                job.log.prefetch(address, len)
+                            });
+                            views[staged] = Some(view);
+                            staged += 1;
+                        }
+                        break;
+                    }
+                    pos = end;
                 }
-                let Some(view) = copy_view_carrying(job, memory, base, pointer, carried) else {
-                    terminal = true;
-                    break;
-                };
-                if job.log.overflowed {
-                    return;
-                }
-                if view.starts[1] != u32::MAX
-                    && let Some(census) = census.as_mut()
-                {
-                    let identity = view.field(job, 0);
-                    census.push(ccharacter_manager::PortraitIdentity {
-                        pointer,
-                        character: u32::from_le_bytes(
-                            identity[ccharacter::ID..ccharacter::ID + 4]
-                                .try_into()
-                                .unwrap(),
-                        ),
+            } else {
+                fused_ok = false;
+                for index in 0..ptr_count {
+                    let pointer = ptrs[index];
+                    let entry = carry_entries[index];
+                    let carried = entry != u32::MAX;
+                    if job.carry.active {
+                        job.carry
+                            .visit_entry(pointer, carried.then_some(entry as usize));
+                    }
+                    let Some(mut view) = copy_view_carrying(job, memory, base, pointer, carried)
+                    else {
+                        terminal = true;
+                        break;
+                    };
+                    view.carry_entry = entry;
+                    if job.log.overflowed {
+                        return;
+                    }
+                    if view.starts[1] != u32::MAX
+                        && let Some(census) = census.as_mut()
+                    {
+                        let identity = view.field(job, 0);
+                        census.push(ccharacter_manager::PortraitIdentity {
+                            pointer,
+                            character: u32::from_le_bytes(
+                                identity[ccharacter::ID..ccharacter::ID + 4]
+                                    .try_into()
+                                    .unwrap(),
+                            ),
+                        });
+                    }
+                    hint_character_targets(job, &view, dead, |address, len| {
+                        job.log.prefetch(address, len)
                     });
+                    views[staged] = Some(view);
+                    staged += 1;
                 }
-                hint_character_targets(job, &view, dead, |address, len| {
-                    job.log.prefetch(address, len)
-                });
-                views[staged] = Some(view);
-                staged += 1;
             }
             if job.log.overflowed {
                 return;
             }
             for (index, view) in views[..staged].iter_mut().enumerate() {
-                let at = page_start + index * 8;
-                let pointer =
-                    u64::from_le_bytes(job.log.bytes[at..at + 8].try_into().unwrap()) as usize;
+                let pointer = ptrs[index];
+                let current_roster_index = roster_index;
+                roster_index += 1;
                 if !copy_character_body(
                     job,
                     memory,
                     base,
                     pointer,
+                    current_roster_index,
                     view.as_mut().expect("staged character view"),
                     dead,
                 ) {
@@ -2444,8 +3053,30 @@ pub(super) fn copy_roster_entries(
     if !job.overflowed()
         && let Some(census) = census
     {
-        census.finish(arrays[0].count as usize + arrays[1].count as usize);
+        let total = arrays[0].count as usize + arrays[1].count as usize;
+        census.finish(total);
         job.census_current = census.rows(base, game_state).is_some();
+        if job.census_current
+            && let Some(roles) = role_census
+        {
+            if fused_ok {
+                let admitted = roles.finish_fused(total);
+                let stamp = census.stamp();
+                let counts = job.census_carry.accept_fused(census_token, stamp, admitted);
+                job.role_census_current = admitted;
+                if admitted {
+                    job.log.raw_bytes[0] += (total * (census::ROW - 4)) as u64;
+                    job.roster.gathered = true;
+                }
+                collector_observers::census_changes::record(&counts);
+            } else if fused_attempted {
+                let stamp = census.stamp();
+                let counts = job.census_carry.accept_fused(census_token, stamp, false);
+                job.role_census_current = false;
+                job.roster.gathered = true;
+                collector_observers::census_changes::record(&counts);
+            }
+        }
     }
 }
 
@@ -2473,6 +3104,44 @@ pub(super) fn gather_role_census(
         let (admitted, counts) =
             job.census_carry
                 .acquire(memory, roles, scope, rows, stamp, job.census_historical);
+        job.role_census_current = admitted;
+        if admitted && counts.gathered {
+            job.log.raw_bytes[0] += (rows.len() * (census::ROW - 4)) as u64;
+        }
+        collector_observers::census_changes::record(&counts);
+    }
+}
+
+pub(super) fn gather_role_census_parallel(
+    memory: &impl Memory,
+    ctx: CharactersCopyContext,
+    job: &mut CharactersJob,
+    lanes: usize,
+    run_shards: &mut dyn FnMut(
+        Vec<census::RoleCensusShard>,
+        &mut dyn FnMut(),
+    ) -> Option<Vec<census::RoleCensusShard>>,
+) {
+    if !job.census_current {
+        return;
+    }
+    let _reads = read_accounting::table(TABLES[anchor(ctx.active)]);
+    let scope = (ctx.base, ctx.game_state);
+    let portraits = job.portrait_census.as_ref();
+    let rows = portraits.and_then(|census| census.rows(ctx.base, ctx.game_state));
+    let stamp = portraits.map_or(0, |census| census.stamp());
+    let roles = job.role_census.as_mut().and_then(SharedBox::get_mut);
+    if let (Some(rows), Some(roles)) = (rows, roles) {
+        let (admitted, counts) = job.census_carry.acquire_parallel(
+            memory,
+            roles,
+            scope,
+            rows,
+            stamp,
+            job.census_historical,
+            lanes,
+            run_shards,
+        );
         job.role_census_current = admitted;
         if admitted && counts.gathered {
             job.log.raw_bytes[0] += (rows.len() * (census::ROW - 4)) as u64;
@@ -2633,6 +3302,17 @@ pub(super) fn copy_census_units(
     if !dead.traits && dead.units {
         job.trait_carry
             .certify(census.generation, census.len(), || quiet::leaders(census));
+        if job.trait_carry.all_carried() {
+            let count = job.trait_carry.visit_count();
+            if reserve(&mut job.census_visited, count).is_err() {
+                job.census_required = job.census_visited.len() + count.max(1);
+                return;
+            }
+            for index in job.trait_carry.visit_indices() {
+                job.census_visited.push(census.occurrence(index).visited());
+            }
+            return;
+        }
     }
     for index in 0..census.len() {
         if dead.traits {

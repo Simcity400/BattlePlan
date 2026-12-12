@@ -1,5 +1,5 @@
 function Get-GameBlockingRecorder {
-    Get-CimInstance Win32_Process -Filter "Name = 'recorder.exe' OR Name = 'battleplan-recorder.exe'" | Where-Object {
-        $_.Name -ine 'recorder.exe' -or $_.CommandLine -cnotmatch '^\s*(?:"[^"]+"|[^\s"]+)\s+(?:"(?:answers|inspect|clock)"|answers|inspect|clock)(?:\s|$)'
+    Get-CimInstance Win32_Process -Filter "Name = 'battleplan-cli.exe' OR Name = 'battleplan.exe' OR Name = 'battleplan-recorder.exe'" | Where-Object {
+        $_.Name -ieq 'battleplan-recorder.exe' -or $_.CommandLine -cmatch '^\s*(?:"[^"]+"|[^\s"]+)\s+(?:"dev"|dev)\s+(?:"record"|record)(?:\s|$)'
     }
 }

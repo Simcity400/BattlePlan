@@ -8,7 +8,7 @@ use crate::{
     fields::{block, invalid},
 };
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StrategicRegion {
     pub id: u32,
     pub name_key: String,
@@ -20,7 +20,7 @@ pub struct StrategicRegion {
     pub periods_refused: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StrategicRegions {
     pub regions: BTreeMap<u32, StrategicRegion>,
     pub notes: Vec<String>,

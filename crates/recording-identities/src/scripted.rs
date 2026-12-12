@@ -1,0 +1,485 @@
+use std::collections::HashMap;
+use std::io;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use dashboard_text::scripted_text::scoped::{self, Evaluation, Scope};
+use dashboard_text::scripted_text::{EventObject, EventScope, EventScopes, Link, ScopeName, ScriptedContent, TextQuery};
+use dashboard_text::triggers::inputs::{Inputs, Key, Since, TableChange, TableChanges, TableRead};
+use dataset::ScriptedSource;
+use dataset::live::{At, Generation};
+use engine_executable::executable_tables;
+use recording::{Line, Reader, TableId, TableMaskChanges};
+use recording_facts::{Localised, Scripting, refused};
+use replay_data::rows::{TableId as Recorded, full_mask};
+use replay_frame::frame::DecodedFrame;
+
+const CACHE_CAP: usize = 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum OwnedScope {
+    Country(u32),
+    Tag(String),
+    Faction(u64),
+    Occurrence(dataset::Occurrence),
+}
+
+const OCCURRENCE_RANDOM: &str = "the random values an event's text draws are not recorded";
+
+fn occurrence_scopes(occurrence: &dataset::Occurrence) -> EventScopes {
+    let link = |at: u32| match usize::try_from(at) {
+        Ok(at) if at < occurrence.scopes.len() => Link::Scope(at),
+        _ => Link::Unknown,
+    };
+    let recorded = |names: &Option<[Arc<str>; 3]>| names.as_ref().map_or(ScopeName::Hour, |names| ScopeName::Recorded(names.clone().map(|name| name.as_bytes().to_vec())));
+    let (scopes, names) = occurrence
+        .scopes
+        .iter()
+        .map(|held| {
+            let (this, name) = match &held.holds {
+                dataset::Holds::Country(slot) => (EventObject::Country(*slot), recorded(&held.names)),
+                dataset::Holds::CountryState { country, state } => (EventObject::CountryState { country: *country, state: *state }, recorded(&held.names)),
+                dataset::Holds::State(state) => (EventObject::State(*state), ScopeName::Hour),
+                dataset::Holds::Character(character) => (EventObject::Character(*character), ScopeName::Hour),
+                dataset::Holds::Unproven(why) => (EventObject::Country(0), ScopeName::Unproven(why.to_string())),
+            };
+            let scope = EventScope { root: link(held.root), from: link(held.from), prev: link(held.prev), random_seed_refusal: Some(OCCURRENCE_RANDOM), ..EventScope::of(this) };
+            (scope, name)
+        })
+        .unzip();
+    EventScopes::occurrence(scopes, names)
+}
+
+type CacheKey = (OwnedScope, String, String);
+
+struct CachedExpansion {
+    inputs: Inputs,
+    result: Result<String, String>,
+}
+
+struct MaskChanges<'a>(&'a TableMaskChanges);
+
+impl TableChanges for MaskChanges<'_> {
+    fn table(&self, table: Recorded) -> TableChange<'_> {
+        match self.0.changed_fields(table) {
+            Some(0) => TableChange::Same,
+            Some(fields) => TableChange::Fields(fields),
+            None => TableChange::Any,
+        }
+    }
+}
+
+fn watch_read(watched: &mut Vec<(TableId, u64)>, read: &TableRead) {
+    let table = TableId::from(read.table);
+    if let Some((_, mask)) = watched.iter_mut().find(|(held, _)| *held == table) {
+        *mask |= read.fields;
+    } else {
+        watched.push((table, read.fields));
+    }
+}
+
+fn watch_footprint(watched: &mut Vec<(TableId, u64)>, footprint: &[TableRead]) {
+    for read in footprint {
+        watch_read(watched, read);
+        if let Some(owner) = read.owner_read() {
+            watch_read(watched, &owner);
+        }
+    }
+}
+
+fn table_full_mask(table: Recorded) -> u64 {
+    full_mask(table.schema().len())
+}
+
+fn stale_tables(loaded: &[(Recorded, u64)], inputs: Option<&Inputs>) -> Vec<Recorded> {
+    let mut stale = Vec::new();
+    let mut check_read = |read: &TableRead| {
+        if let Some(&(_, valid)) = loaded.iter().find(|&&(table, _)| table == read.table)
+            && read.fields & !valid != 0
+            && !stale.contains(&read.table)
+        {
+            stale.push(read.table);
+        }
+    };
+    let all_partial = || {
+        loaded
+            .iter()
+            .filter_map(|&(table, valid)| (valid != table_full_mask(table)).then_some(table))
+            .collect()
+    };
+    let Some(inputs) = inputs else {
+        return all_partial();
+    };
+    if let Some(footprint) = inputs.footprint() {
+        for read in footprint {
+            check_read(read);
+            if let Some(owner) = read.owner_read() {
+                check_read(&owner);
+            }
+        }
+        return stale;
+    }
+    for key in inputs.keys() {
+        if matches!(key, Key::Text(TextQuery::DateProperty(_))) {
+            continue;
+        }
+        match key.dependence() {
+            Some(reads) => {
+                for read in &reads {
+                    check_read(read);
+                    if let Some(owner) = read.owner_read() {
+                        check_read(&owner);
+                    }
+                }
+            }
+            None => return all_partial(),
+        }
+    }
+    stale
+}
+
+fn record_seen_read(seen: &mut Vec<(Recorded, u64)>, read: &TableRead) {
+    if let Some((_, mask)) = seen.iter_mut().find(|(held, _)| *held == read.table) {
+        *mask |= read.fields;
+    } else {
+        seen.push((read.table, read.fields));
+    }
+}
+
+fn record_seen_inputs(seen: &mut Vec<(Recorded, u64)>, inputs: &Inputs) {
+    if let Some(footprint) = inputs.footprint() {
+        for read in footprint {
+            record_seen_read(seen, read);
+            if let Some(owner) = read.owner_read() {
+                record_seen_read(seen, &owner);
+            }
+        }
+        return;
+    }
+    for key in inputs.keys() {
+        if matches!(key, Key::Text(TextQuery::DateProperty(_))) {
+            continue;
+        }
+        if let Some(reads) = key.dependence() {
+            for read in &reads {
+                record_seen_read(seen, read);
+                if let Some(owner) = read.owner_read() {
+                    record_seen_read(seen, &owner);
+                }
+            }
+        }
+    }
+}
+
+struct HeldFrame {
+    revision: recording::Revision,
+    hour: i32,
+    branch: Option<u64>,
+    frame: DecodedFrame,
+    loaded: Vec<(Recorded, u64)>,
+    seen_fields: Vec<(Recorded, u64)>,
+    cache: HashMap<CacheKey, CachedExpansion>,
+    watched: Vec<(TableId, u64)>,
+}
+
+impl HeldFrame {
+    fn unread(revision: recording::Revision, hour: i32) -> Self {
+        Self { revision, hour, branch: None, frame: scoped::unread(hour), loaded: Vec::new(), seen_fields: Vec::new(), cache: HashMap::new(), watched: Vec::new() }
+    }
+
+    fn clear_loaded(&mut self) {
+        for (table, _) in self.loaded.drain(..) {
+            scoped::evict(&mut self.frame, table);
+        }
+    }
+
+    fn rebuild_watched(&mut self) {
+        self.watched.clear();
+        for entry in self.cache.values() {
+            if let Some(footprint) = entry.inputs.footprint() {
+                watch_footprint(&mut self.watched, footprint);
+            }
+        }
+    }
+
+    fn advance(&mut self, reader: &Reader, line: &Line, hour: i32) -> Result<(), String> {
+        let revision = reader.revision();
+        if self.revision != revision {
+            *self = Self::unread(revision, hour);
+            return Ok(());
+        }
+        if self.hour == hour {
+            return Ok(());
+        }
+        let prev = self.hour;
+        self.hour = hour;
+        self.frame.hour = hour;
+        if self.cache.is_empty() && self.loaded.is_empty() {
+            return Ok(());
+        }
+        let mut query_watched = self.watched.clone();
+        let mut queried_masks: Vec<(Recorded, u64)> = Vec::with_capacity(self.loaded.len());
+        for &(table, valid_mask) in &self.loaded {
+            let table_id = TableId::from(table);
+            let seen = self.seen_fields.iter().find(|&&(held, _)| held == table).map_or(0, |&(_, mask)| mask);
+            let cached = self.watched.iter().find(|&&(held, _)| held == table_id).map_or(0, |&(_, mask)| mask);
+            let query_mask = valid_mask & (seen | cached);
+            queried_masks.push((table, query_mask));
+            if let Some((_, mask)) = query_watched.iter_mut().find(|(held, _)| *held == table_id) {
+                *mask |= query_mask;
+            } else {
+                query_watched.push((table_id, query_mask));
+            }
+        }
+        let (low, high) = if prev < hour { (prev, hour) } else { (hour, prev) };
+        let from = At { revision, line: line.id, hour: low };
+        let to = At { revision, line: line.id, hour: high };
+        let generation = Generation::new(0);
+        let mut batch = reader.batch(&generation);
+        batch.follow(recording::Follow::Own);
+        let asked = batch.table_changes(&from, &to, &query_watched);
+        let changes = batch.run(None).take(asked).map_err(refused)?;
+        let branch = changes.branch();
+        let same_branch = self.branch.is_none_or(|held| held == branch);
+        self.branch = Some(branch);
+        self.frame.branch = branch;
+        if !same_branch {
+            self.clear_loaded();
+            self.cache.clear();
+            self.watched.clear();
+            return Ok(());
+        }
+        let mut kept_loaded = Vec::with_capacity(self.loaded.len());
+        self.loaded.clear();
+        for (table, query_mask) in queried_masks {
+            if let Some(changed) = changes.changed_fields(table) {
+                kept_loaded.push((table, query_mask & !changed));
+            } else {
+                scoped::evict(&mut self.frame, table);
+            }
+        }
+        self.loaded = kept_loaded;
+        if self.cache.is_empty() {
+            return Ok(());
+        }
+        let mask_changes = MaskChanges(&changes);
+        let since = Since::span(branch, prev, hour, None, &mask_changes);
+        let before_len = self.cache.len();
+        self.cache.retain(|_, entry| entry.inputs.advance(&since));
+        if self.cache.len() != before_len {
+            self.rebuild_watched();
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct Scripted<'a> {
+    reader: &'a Reader,
+    line: &'a Line,
+    scripting: Result<Scripting, String>,
+    content: OnceLock<Result<ScriptedContent, String>>,
+    frame: Option<(u32, HeldFrame)>,
+}
+
+impl<'a> Scripted<'a> {
+    pub(crate) fn new(reader: &'a Reader, line: &'a Line, scripting: Result<Scripting, String>) -> Self {
+        Self { reader, line, scripting, content: OnceLock::new(), frame: None }
+    }
+
+    pub(crate) fn expand(&mut self, run: u32, hour: i32, slot: u32, key: &str, text: &str) -> Result<String, String> {
+        if let Some(plain) = scoped::unscripted(key, text) {
+            return plain;
+        }
+        let Self { reader, line, scripting, content, frame } = self;
+        let scripting = scripting.as_ref().map_err(|why| scoped::not_evaluated(key, why))?;
+        let content = content_of(content, scripting).map_err(|why| scoped::not_evaluated(key, why))?;
+        let held = match frame {
+            Some((held_run, held)) if *held_run == run => {
+                held.advance(reader, line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
+                held
+            }
+            slot => &mut slot.insert((run, HeldFrame::unread(reader.revision(), hour))).1,
+        };
+        expand_on(reader, line, scripting, content, held, (Scope::Country(slot), OwnedScope::Country(slot)), key, text, &[])
+    }
+}
+
+fn content_of<'c>(content: &'c OnceLock<Result<ScriptedContent, String>>, scripting: &Scripting) -> Result<&'c ScriptedContent, &'c String> {
+    content.get_or_init(|| ScriptedContent::read(Arc::clone(&scripting.content), scripting.language.clone())).as_ref()
+}
+
+fn load_tables(reader: &Reader, line: &Line, hour: i32, needed: &[Recorded], held: &mut HeldFrame) -> io::Result<()> {
+    let missing: Vec<Recorded> = needed.iter().copied().filter(|table| !held.loaded.iter().any(|&(held_table, _)| held_table == *table)).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let at = At { revision: reader.revision(), line: line.id, hour };
+    let tables: Vec<TableId> = missing.iter().map(|&table| TableId::from(table)).collect();
+    let generation = Generation::new(0);
+    let mut batch = reader.batch(&generation);
+    batch.follow(recording::Follow::Own);
+    let asked = batch.rows(&at, &tables);
+    let rows = batch.run(None).take(asked).map_err(|refusal| io::Error::other(refused(refusal)))?;
+    scoped::merge(&mut held.frame, &missing, rows.frame());
+    held.branch = Some(held.frame.branch);
+    held.loaded.extend(missing.into_iter().map(|table| (table, table_full_mask(table))));
+    Ok(())
+}
+
+#[expect(clippy::too_many_arguments, reason = "scripted expansion needs the reader, line, scripting content, frame cache, scope, text and any pre-probed table needs")]
+fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &ScriptedContent, held: &mut HeldFrame, scope: (Scope<'_>, OwnedScope), key: &str, text: &str, pre_needed: &[Recorded]) -> Result<String, String> {
+    let (scope, owned) = scope;
+    let cache_key: CacheKey = (owned, key.to_owned(), text.to_owned());
+    if let Some(cached) = held.cache.get(&cache_key) {
+        return cached.result.clone();
+    }
+    if !pre_needed.is_empty()
+        && let Err(error) = load_tables(reader, line, held.hour, pre_needed, held)
+    {
+        return Err(scoped::not_evaluated(key, &error.to_string()));
+    }
+    let at = At { revision: reader.revision(), line: line.id, hour: held.hour };
+    loop {
+        let mut loaded = std::mem::take(&mut held.loaded);
+        let mut read = |needed: &[Recorded], frame: &mut DecodedFrame| -> io::Result<()> {
+            let tables: Vec<TableId> = needed.iter().map(|&table| TableId::from(table)).collect();
+            let generation = Generation::new(0);
+            let mut batch = reader.batch(&generation);
+            batch.follow(recording::Follow::Own);
+            let asked = batch.rows(&at, &tables);
+            let rows = batch.run(None).take(asked).map_err(|refusal| io::Error::other(refused(refusal)))?;
+            scoped::merge(frame, needed, rows.frame());
+            for &table in needed {
+                let full = table_full_mask(table);
+                if let Some((_, valid)) = loaded.iter_mut().find(|(held_table, _)| *held_table == table) {
+                    *valid = full;
+                } else {
+                    loaded.push((table, full));
+                }
+            }
+            Ok(())
+        };
+        let evaluation = Evaluation { localisation: &scripting.localisation, content, scope, key, text };
+        let expanded = executable_tables::scope(scripting.tables, || scoped::expand_captured(&mut held.frame, evaluation, &mut read));
+        held.loaded = loaded;
+        if !held.loaded.is_empty() {
+            held.branch = Some(held.frame.branch);
+        }
+        match expanded {
+            Ok((result, inputs)) => {
+                let stale = stale_tables(&held.loaded, inputs.as_ref());
+                if !stale.is_empty() {
+                    for table in &stale {
+                        held.loaded.retain(|&(held_table, _)| held_table != *table);
+                        scoped::evict(&mut held.frame, *table);
+                    }
+                    if let Err(error) = load_tables(reader, line, held.hour, &stale, held) {
+                        return Err(scoped::not_evaluated(key, &error.to_string()));
+                    }
+                    continue;
+                }
+                if let Some(inputs) = inputs {
+                    record_seen_inputs(&mut held.seen_fields, &inputs);
+                    if let Some(footprint) = inputs.footprint() {
+                        if held.cache.len() >= CACHE_CAP {
+                            held.cache.clear();
+                            held.watched.clear();
+                        }
+                        watch_footprint(&mut held.watched, footprint);
+                        held.cache.insert(cache_key, CachedExpansion { inputs, result: result.clone() });
+                    }
+                }
+                return result;
+            }
+            Err(error) => return Err(scoped::not_evaluated(key, &error.to_string())),
+        }
+    }
+}
+
+pub(crate) struct OnLine {
+    reader: Reader,
+    line: Line,
+    localised: Localised,
+    content: OnceLock<Result<ScriptedContent, String>>,
+    frame: Mutex<Option<HeldFrame>>,
+}
+
+impl OnLine {
+    pub(crate) fn new(reader: Reader, line: Line, localised: Localised) -> Self {
+        Self { reader, line, localised, content: OnceLock::new(), frame: Mutex::new(None) }
+    }
+}
+
+impl ScriptedSource for OnLine {
+    fn expand(&self, scope: dataset::Scope<'_>, hour: i32, key: &str, text: &str) -> Result<String, String> {
+        if let Some(plain) = scoped::unscripted(key, text) {
+            return plain;
+        }
+        let scripting = self.localised.scripting().map_err(|why| scoped::not_evaluated(key, &why))?;
+        let content = content_of(&self.content, &scripting).map_err(|why| scoped::not_evaluated(key, why))?;
+        let occurrence;
+        let eval_scope = match scope {
+            dataset::Scope::Country(slot) => Scope::Country(slot),
+            dataset::Scope::Tag(tag) => Scope::Tag(tag),
+            dataset::Scope::Faction(faction) => Scope::Faction(faction),
+            dataset::Scope::Occurrence(held) => {
+                occurrence = occurrence_scopes(held);
+                Scope::Occurrence(&occurrence)
+            }
+        };
+        let evaluation = Evaluation { localisation: &scripting.localisation, content, scope: eval_scope, key, text };
+        let (needed, probed) = executable_tables::scope(scripting.tables, || scoped::probe_unread(hour, evaluation));
+        if needed.is_empty() {
+            return probed;
+        }
+        let owned = match scope {
+            dataset::Scope::Country(slot) => OwnedScope::Country(slot),
+            dataset::Scope::Tag(tag) => OwnedScope::Tag(tag.to_owned()),
+            dataset::Scope::Faction(faction) => OwnedScope::Faction(faction),
+            dataset::Scope::Occurrence(held) => OwnedScope::Occurrence(held.clone()),
+        };
+        let mut guard = self.frame.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = match &mut *guard {
+            Some(held) => {
+                held.advance(&self.reader, &self.line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
+                held
+            }
+            slot => slot.insert(HeldFrame::unread(self.reader.revision(), hour)),
+        };
+        expand_on(&self.reader, &self.line, &scripting, content, held, (eval_scope, owned), key, text, &needed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_tables_flags_only_tables_with_invalid_read_columns() {
+        let countries = Recorded::Countries;
+        let links = Recorded::CountryLinks;
+        let tag_read = TableRead::fields(countries, &["tag"]);
+        let slot_read = TableRead::fields(countries, &["canonical_slot"]);
+        let loaded = vec![(countries, tag_read.fields), (links, table_full_mask(links))];
+        let frame = scoped::unread(1);
+
+        let (_, tag_inputs) = dashboard_text::triggers::inputs::capture(&frame, || {
+            dashboard_text::triggers::inputs::read(Key::Fields(countries, tag_read.fields), &());
+        });
+        assert!(stale_tables(&loaded, Some(&tag_inputs)).is_empty(), "a read covered by valid_mask needs no reload");
+
+        let (_, slot_inputs) = dashboard_text::triggers::inputs::capture(&frame, || {
+            dashboard_text::triggers::inputs::read(Key::Fields(countries, slot_read.fields), &());
+        });
+        assert_eq!(stale_tables(&loaded, Some(&slot_inputs)), vec![countries], "a read touching a cleared column flags only that table");
+
+        let (_, date_inputs) = dashboard_text::triggers::inputs::capture(&frame, || {
+            dashboard_text::triggers::inputs::read(Key::Text(TextQuery::DateProperty("GetYear".to_owned())), &());
+            dashboard_text::triggers::inputs::read(Key::Fields(countries, tag_read.fields), &());
+        });
+        assert!(stale_tables(&loaded, Some(&date_inputs)).is_empty(), "a date property reads frame.hour and triggers no table reload");
+
+        let mut seen = Vec::new();
+        record_seen_inputs(&mut seen, &slot_inputs);
+        assert_eq!(seen, vec![(countries, slot_read.fields)]);
+    }
+}

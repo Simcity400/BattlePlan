@@ -68,20 +68,19 @@ fn encode_keeping_with_steps(
     steps: &Steps<impl PhaseObserver + Sync>,
 ) -> [Option<TableSegment>; TABLE_COUNT] {
     let context = encoder.frame_context(branch, hour, force);
-    let mut order = [(0_usize, 0_usize); TABLE_COUNT];
+    let mut order = [(0_usize, 0_usize, false); TABLE_COUNT];
     let mut count = 0;
     for table in TableId::ALL {
-        if !kept(table) {
-            continue;
-        }
+        let keep = kept(table);
         let rows = weight(encoder, table, &source.tables[table.index()]);
         if rows >= SEGMENT_ROWS {
-            order[count] = (rows, table.index());
+            order[count] = (rows, table.index(), keep);
             count += 1;
         }
     }
     let order = &mut order[..count];
-    if order.len() < 2 {
+    let total_rows: usize = order.iter().map(|&(rows, _, _)| rows).sum();
+    if order.len() < 2 || total_rows < 2048 {
         return std::array::from_fn(|_| None);
     }
     order.sort_unstable_by(|a, b| b.cmp(a));
@@ -91,14 +90,19 @@ fn encode_keeping_with_steps(
     let order = &*order;
     let work = || loop {
         let slot = next.fetch_add(1, Ordering::Relaxed);
-        let Some(&(_, index)) = order.get(slot) else {
+        let Some(&(_, index, keep)) = order.get(slot) else {
             break;
         };
         if collector_memory::terminal::failed() {
             break;
         }
         let table = TableId::ALL[index];
-        if let Ok(segment) = encoder.encode_segment(&context, table, &source.tables[index]) {
+        let segment = if keep {
+            encoder.encode_segment(&context, table, &source.tables[index])
+        } else {
+            encoder.validate_unencoded_segment(&context, table, &source.tables[index])
+        };
+        if let Ok(segment) = segment {
             *segments[index]
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some(segment);
@@ -149,7 +153,7 @@ mod tests {
                         .collect(),
                 ),
                 TableId::Provinces => TableRows::Provinces(
-                    (0..500)
+                    (0..2000)
                         .map(|id| replay_data::rows::ProvinceRow {
                             id,
                             owner: owner + id % 7,

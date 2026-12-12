@@ -125,6 +125,24 @@ impl Decision {
     }
 }
 
+#[derive(Clone, Debug)]
+struct Cut {
+    file: usize,
+    why: String,
+    partial: Option<Vec<u8>>,
+    tail: Vec<u8>,
+}
+
+impl Cut {
+    fn withholds(&self, key: &[u8]) -> bool {
+        self.partial.as_deref() == Some(key)
+            || self.tail.windows(key.len().max(1)).enumerate().any(|(at, window)| {
+                let word = |byte: Option<&u8>| byte.is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
+                window == key && !word(at.checked_sub(1).and_then(|before| self.tail.get(before))) && !word(self.tail.get(at + key.len()))
+            })
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Database {
     pub entries: BTreeMap<Vec<u8>, Decision>,
@@ -132,11 +150,37 @@ pub struct Database {
     power_balance_categories: BTreeSet<Vec<u8>>,
     pub notes: Vec<String>,
     unread: Option<String>,
+    cuts: Vec<Cut>,
+    files: BTreeMap<Vec<u8>, usize>,
 }
 
 impl Database {
+    pub fn strip_scripts(&mut self) {
+        self.categories.clear();
+        self.power_balance_categories.clear();
+        self.notes = Vec::new();
+        for decision in self.entries.values_mut() {
+            decision.cost = Vec::new();
+            decision.days_remove = Vec::new();
+            decision.highlight_conditions = Vec::new();
+            decision.target_root_trigger = Vec::new();
+            decision.target_trigger = Vec::new();
+            decision.target_arrays = Vec::new();
+            decision.target_states = Vec::new();
+            decision.complete_effect = Vec::new();
+            decision.remove_effect = Vec::new();
+            decision.cancel_effect = Vec::new();
+            decision.timeout_effect = Vec::new();
+            decision.modifier = Vec::new();
+            decision.targeted_modifier = Vec::new();
+            for icon in &mut decision.icons {
+                icon.trigger = Vec::new();
+            }
+        }
+    }
+
     pub fn roster(&self) -> Result<impl Iterator<Item = &Decision>, String> {
-        if let Some(why) = &self.unread {
+        if let Some(why) = self.unread.as_ref().or_else(|| self.cuts.first().map(|cut| &cut.why)) {
             return Err(why.clone());
         }
         Ok(self.entries.values())
@@ -155,9 +199,12 @@ impl Database {
         if let Some(why) = &self.unread {
             return Err(why.clone());
         }
-        Ok(self
-            .entries
-            .get(&parser::c_string(token).to_ascii_lowercase()))
+        let key = parser::c_string(token).to_ascii_lowercase();
+        let file = self.files.get(&key);
+        if let Some(cut) = self.cuts.iter().find(|cut| file.is_none_or(|file| *file > cut.file) && cut.withholds(&key)) {
+            return Err(format!("decision {} may be defined where its file is not read: {}", String::from_utf8_lossy(parser::c_string(token)), cut.why));
+        }
+        Ok(self.entries.get(&key))
     }
 }
 
@@ -197,9 +244,9 @@ fn targets(field: &Field<'_>) -> Option<Shape<Node>> {
 
 fn append(
     database: &mut Database,
+    file: usize,
     bytes: &[u8],
     source: &str,
-    categories: &BTreeSet<Vec<u8>>,
     names: &KeyNames,
 ) {
     let mut positions = Vec::new();
@@ -304,28 +351,46 @@ fn append(
     if let Some(why) = undecided.first() {
         database.unread = Some(format!("{source}: unread decisions: {why}"));
     }
+    let partial = read.unsettled.as_ref().and_then(|_| {
+        let last = read.items.last()?.value.items()?.last()?;
+        Some(parser::c_string(last.key.as_deref().unwrap_or_default()).to_ascii_lowercase())
+    });
     if let Some(why) = &read.unsettled {
-        database.unread = Some(format!("{source}: unread decisions: {why}"));
+        let from = bytes
+            .split_inclusive(|byte| *byte == b'\n')
+            .take(why.line.saturating_sub(1) as usize)
+            .map(<[u8]>::len)
+            .sum::<usize>();
+        database.cuts.push(Cut {
+            file,
+            why: format!("{source} is read only up to {why}"),
+            partial: partial.clone(),
+            tail: bytes[from..].to_ascii_lowercase(),
+        });
     }
     let mut ordinal = 0;
-    for category in &read.items {
+    for (at, category) in read.items.iter().enumerate() {
         let category_key =
             parser::c_string(category.key.as_deref().unwrap_or_default()).to_ascii_lowercase();
-        for item in category.value.items().unwrap_or_default() {
+        let items = category.value.items().unwrap_or_default();
+        for (place, item) in items.iter().enumerate() {
             let id = parser::c_string(item.key.as_deref().unwrap_or_default()).to_vec();
             let source = format!("{source}:{}", positions.get(ordinal).copied().unwrap_or(1));
             ordinal += 1;
-            if !categories.contains(&category_key) {
+            if partial.is_some() && at + 1 == read.items.len() && place + 1 == items.len() {
+                continue;
+            }
+            let Some(spelled) = database.categories.get(&category_key) else {
                 database.notes.push(format!(
                     "{source}: decision {} ignored: category {} is not registered",
                     String::from_utf8_lossy(&id),
                     String::from_utf8_lossy(&category_key)
                 ));
                 continue;
-            }
+            };
             let mut decision = Decision {
                 name: id.clone(),
-                category: category_key.clone(),
+                category: spelled.clone(),
                 seed_component: seed_component(&id),
                 id: id.clone(),
                 source,
@@ -468,6 +533,7 @@ fn append(
             }
             let key = id.to_ascii_lowercase();
             if let std::collections::btree_map::Entry::Vacant(entry) = database.entries.entry(key) {
+                database.files.insert(entry.key().clone(), file);
                 entry.insert(decision);
             } else {
                 database.notes.push(format!(
@@ -517,7 +583,6 @@ pub fn check_sources(layers: &ResolvedLayers) -> io::Result<()> {
 
 fn read_sources(layers: &ResolvedLayers, parse: bool) -> io::Result<Database> {
     let names = layers.key_names()?;
-    let mut categories = BTreeSet::new();
     let mut database = Database::default();
     for path in layers.directory_files("common/decisions/categories", ".txt")? {
         let bytes = path.read(layers)?;
@@ -548,9 +613,6 @@ fn read_sources(layers: &ResolvedLayers, parse: bool) -> io::Result<Database> {
         if let Some(why) = read.unsettled {
             database.unread = Some(format!("{path}: unread decision categories: {why}"));
         }
-        categories.extend(read.items.iter().map(|item| {
-            parser::c_string(item.key.as_deref().unwrap_or_default()).to_ascii_lowercase()
-        }));
         for item in &read.items {
             let id = parser::c_string(item.key.as_deref().unwrap_or_default());
             database
@@ -606,10 +668,10 @@ fn read_sources(layers: &ResolvedLayers, parse: bool) -> io::Result<Database> {
             .into_values()
             .filter(|category| !category.is_empty()),
     );
-    for path in layers.directory_files("common/decisions", ".txt")? {
+    for (file, path) in layers.directory_files("common/decisions", ".txt")?.into_iter().enumerate() {
         let bytes = path.read(layers)?;
         if parse {
-            append(&mut database, &bytes, &path.text(), &categories, &names);
+            append(&mut database, file, &bytes, &path.text(), &names);
         }
     }
     Ok(database)

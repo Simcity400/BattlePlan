@@ -1,6 +1,6 @@
 
 use viewer_layer_core::{layers::{Carried, Settling, Dirty, Due, Fed, Gpu, Inputs, Layer, Num, Published, Text, View}, owned::{Shape, Table, Tables}, rebuilt::{Build, Built, Seen, Whole}};
-use viewer_layer_core::playhead_host::{Entry, mirror::{Cell, Mirror, Mirrors}, views::Recording};
+use viewer_layer_core::playhead_host::{mirror::{Cell, Mirror, Mirrors}, views::Recording};
 use engine_executable::executable_tables::Tables as Executable;
 use replay_frame::frame::DecodedFrame;
 use content_reader_country_names::country_names::{CountryNames, NamingAppearance, NamingRows, Operands, naming_operands};
@@ -14,7 +14,7 @@ use std::{
     io,
     sync::{Arc, Condvar, Mutex, mpsc},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use viewer_runtime::{landed::{self, Landed}, name_draw::next_generation};
 use viewer_map_modes::map_mode::{MapMode, NameLayer, NameLayers};
@@ -129,6 +129,13 @@ pub trait Atlas: Send + Sync {
 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExchangeWait {
+    None,
+    Bounded(Duration),
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Countries,
     Whole,
@@ -228,7 +235,7 @@ impl Placers {
             .filter_map(|_| {
                 let (held, atlas, sender) = (Arc::clone(&queue), Arc::clone(atlas), sender.clone());
                 thread::Builder::new().name("names placement".into()).spawn(move || {
-                    viewer_runtime::worker_priority::background_priority();
+                    viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
                     place_jobs(&held, &*atlas, &sender)
                 }).ok()
             })
@@ -958,7 +965,7 @@ impl Names {
         }
     }
 
-    pub fn in_window(mut self, entry: Arc<Entry>, recording: Recording) -> io::Result<Self> {
+    pub fn in_window(mut self, entry: impl Into<viewer_layer_core::playhead_host::views::RowsFrom>, recording: Recording) -> io::Result<Self> {
         let build = ModeNames { atlas: Arc::clone(&self.content), mode: Mutex::new(MapMode::default()) };
         let tables: Vec<TableId> = CORE.into_iter().chain(NAMING).collect();
         let modes = Whole::new("mode names", build, whole_drawn, placement_bytes, &tables, false)?.exact();
@@ -999,7 +1006,7 @@ impl Names {
             let (send, made) = landed::channel();
             let (content, due) = (Arc::clone(&self.content), self.fed.due());
             thread::Builder::new().name("names fold".into()).spawn(move || {
-                viewer_runtime::worker_priority::background_priority();
+                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
                 run(content, receive, send, due)
             })?;
             (self.jobs, self.made) = (Some(jobs), Some(made));
@@ -1140,10 +1147,25 @@ impl Names {
         Ok(())
     }
 
-    fn exchange(&mut self, wait: bool) {
+    fn exchange(&mut self, wait: ExchangeWait) {
         if let Some(receive) = &self.made {
+            let deadline = match wait {
+                ExchangeWait::Bounded(limit) => Some(Instant::now() + limit),
+                ExchangeWait::None | ExchangeWait::Full => None,
+            };
             loop {
-                let made = if wait && !self.fed.arrived() { receive.recv().ok() } else { receive.try_recv().ok() };
+                let made = if !self.fed.arrived() {
+                    match wait {
+                        ExchangeWait::Full => receive.recv().ok(),
+                        ExchangeWait::Bounded(_) => {
+                            let Some(left) = deadline.and_then(|until| until.checked_duration_since(Instant::now())) else { break };
+                            receive.recv_timeout(left).ok()
+                        }
+                        ExchangeWait::None => receive.try_recv().ok(),
+                    }
+                } else {
+                    receive.try_recv().ok()
+                };
                 let Some(made) = made else { break };
                 if made.epoch == self.epoch {
                     self.fed.receive(made.stamp, made);
@@ -1318,7 +1340,7 @@ impl Layer for Names {
                 self.kept.clear();
                 self.start(mirrors)?;
                 let marked = self.marked;
-                self.exchange(true);
+                self.exchange(ExchangeWait::Full);
                 self.marked = marked;
                 Ok(())
             }
@@ -1389,7 +1411,7 @@ impl Layer for Names {
     fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
         self.frame += 1;
         match self.kind {
-            Kind::Countries => self.exchange(settling.waits()),
+            Kind::Countries => self.exchange(if settling.waits() { ExchangeWait::Full } else { ExchangeWait::Bounded(Duration::from_millis(8)) }),
             Kind::Whole => {
                 if let Some(modes) = &mut self.modes {
                     modes.settle(mirrors, settling)?;
@@ -1403,7 +1425,7 @@ impl Layer for Names {
 
     fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
         if self.kind == Kind::Countries {
-            self.exchange(false);
+            self.exchange(ExchangeWait::None);
         }
         let pushed = self.push_any(&mut OnScene(gpu));
         if viewer_runtime::view_record::on() {

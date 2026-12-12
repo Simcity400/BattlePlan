@@ -1,6 +1,6 @@
 use crate::value::value_struct;
 
-pub use game_model::air_power::{Contribution as AirPowerContribution, Menu as AirPowerMenu};
+pub use game_base::air_power::{Contribution as AirPowerContribution, Menu as AirPowerMenu};
 value_struct!(AirPowerContribution {
     country: u32,
     amount: i64

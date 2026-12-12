@@ -21,7 +21,7 @@ const CURRENCY_ADVANCE: f32 = viewer_native_gui::native_text::CURRENCY_ADVANCE a
 
 use viewer_gpu::province_map::ProvinceMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProvinceBounds {
     pub min_x: u32,
     pub min_y: u32,
@@ -30,28 +30,47 @@ pub struct ProvinceBounds {
 }
 
 pub fn scan_province_bounds(map: &ProvinceMap<'_>) -> HashMap<u32, ProvinceBounds> {
-    let mut bounds: HashMap<u32, ProvinceBounds> = HashMap::new();
     if !map.is_well_formed() {
-        return bounds;
+        return HashMap::new();
     }
+    let max_id = map.ids.iter().copied().max().unwrap_or(0) as usize;
+    let mut flat: Vec<Option<ProvinceBounds>> = vec![None; max_id + 1];
+    let width = map.width as usize;
     for y in 0..map.height {
-        let row = y as usize * map.width as usize;
-        for x in 0..map.width {
-            let id = map.ids[row + x as usize];
-            bounds
-                .entry(id)
-                .and_modify(|b| {
-                    b.min_x = b.min_x.min(x);
-                    b.max_x = b.max_x.max(x);
-                    b.min_y = b.min_y.min(y);
-                    b.max_y = b.max_y.max(y);
-                })
-                .or_insert(ProvinceBounds {
-                    min_x: x,
-                    min_y: y,
-                    max_x: x,
-                    max_y: y,
-                });
+        let row = &map.ids[y as usize * width..(y as usize + 1) * width];
+        for (x_idx, &id) in row.iter().enumerate() {
+            let x = x_idx as u32;
+            let slot = &mut flat[id as usize];
+            match slot {
+                Some(b) => {
+                    if x < b.min_x {
+                        b.min_x = x;
+                    }
+                    if x > b.max_x {
+                        b.max_x = x;
+                    }
+                    if y < b.min_y {
+                        b.min_y = y;
+                    }
+                    if y > b.max_y {
+                        b.max_y = y;
+                    }
+                }
+                None => {
+                    *slot = Some(ProvinceBounds {
+                        min_x: x,
+                        min_y: y,
+                        max_x: x,
+                        max_y: y,
+                    });
+                }
+            }
+        }
+    }
+    let mut bounds = HashMap::with_capacity(flat.iter().filter(|entry| entry.is_some()).count());
+    for (id, entry) in flat.into_iter().enumerate() {
+        if let Some(b) = entry {
+            bounds.insert(id as u32, b);
         }
     }
     bounds

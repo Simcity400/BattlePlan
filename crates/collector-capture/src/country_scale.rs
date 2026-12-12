@@ -2116,7 +2116,7 @@ mod tests {
     fn growing_a_menu_sized_frame_reaches_the_registry_sizing() {
         let menu = Sizing::for_slots(0);
         let mut loaded = menu;
-        loaded.raise_for_slots(COUNTRIES + 1);
+        loaded.raise_for_slots(64 + 1);
         let mut frame =
             // SAFETY: The session or isolated fixture owns this frame's observer allocations and
             // excludes teardown.

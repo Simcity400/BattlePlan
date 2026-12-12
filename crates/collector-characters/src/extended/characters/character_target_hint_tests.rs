@@ -378,6 +378,6 @@ fn character_fresh_view_hints_observe_no_targets_and_ignore_failed_fields() {
             }
         }
     }
-    assert_eq!(size_of::<ViewCopy>(), 44);
+    assert_eq!(size_of::<ViewCopy>(), 48);
 }
 

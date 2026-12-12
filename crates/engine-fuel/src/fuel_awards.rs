@@ -194,7 +194,14 @@ pub fn start_held(
         let countries = ccountry::Reader::new(memory, base, game_state)?;
         let owner = value::<u64>(memory, status, fuel::COUNTRY)? as usize;
         let (country, taken) = match held {
-            Some(held) if held.owner == owner => (held.country, true),
+            Some(held)
+                if held.owner == owner
+                    && value::<u32>(memory, owner, ccountry::ID).ok() == Some(held.country.id)
+                    && countries.verify_canonical_pointer(owner, held.country.id)
+                        == Some(held.country) =>
+            {
+                (held.country, true)
+            }
             _ => (countries.of_pointer(owner)?, false),
         };
         if value::<u64>(memory, owner, ccountry::FUEL_STATUS)? != status as u64 {
@@ -212,81 +219,102 @@ pub fn start_held(
     }
     let owner = u64_at(fuel::COUNTRY) as usize;
     let game_state = u64::from_le_bytes(singleton_bytes) as usize;
-    let expected_country = sites
-        .and_then(|s| s.country_vtable)
-        .or_else(|| engine_sites::at(base, ccountry::VTABLE_RVA))
-        .map(|at| at as u64);
-    let mut owner_vtable = [0_u8; 8];
-    let mut backlink = [0_u8; 8];
-    let mut surrender = [0_u8; 4];
-    let mut owner_id = [0_u8; 4];
-    let mut countries_header = [0_u8; 16];
-    let mut links_header = [0_u8; 16];
-    let second_ok = (|| -> Option<()> {
-        let addresses = [
-            owner,
-            owner.checked_add(ccountry::FUEL_STATUS)?,
-            owner.checked_add(ccountry::SURRENDER_TARGET)?,
-            owner.checked_add(ccountry::ID)?,
-            game_state.checked_add(cgame_state::COUNTRIES)?,
-            game_state.checked_add(cgame_state::COUNTRY_LINKS)?,
-        ];
-        (memory.copy_scattered_prefetched(
-            addresses,
-            &mut [
-                &mut owner_vtable[..],
-                &mut backlink[..],
-                &mut surrender[..],
-                &mut owner_id[..],
-                &mut countries_header[..],
-                &mut links_header[..],
-            ],
-        ) == 6)
-            .then_some(())
-    })()
-    .is_some();
-    let (country, taken, country_instance) = if second_ok {
-        let authenticated = memory.authenticated_countries(base, game_state).is_some();
-        let countries = if authenticated {
-            ccountry::Reader::new(memory, base, game_state)?
-        } else {
-            let countries = Array::from_header(countries_header, 8)
-                .ok_or("country array unreadable or invalid")?;
-            let links = Array::from_header(links_header, 4)
-                .ok_or("country links unreadable or invalid")?;
-            ccountry::Reader::from_arrays(memory, base, game_state, [countries, links])?
-        };
-        let vtable_ok = expected_country == Some(u64::from_le_bytes(owner_vtable));
-        let (country, taken) = match held {
-            Some(held) if held.owner == owner => (held.country, true),
-            _ if authenticated || vtable_ok => {
-                let id = u32::from_le_bytes(owner_id);
-                let resolved = match (id != 0)
-                    .then(|| countries.verify_canonical_pointer(owner, id))
-                    .flatten()
+    let (country, taken, country_instance) = {
+        let expected_country = sites
+            .and_then(|s| s.country_vtable)
+            .or_else(|| engine_sites::at(base, ccountry::VTABLE_RVA))
+            .map(|at| at as u64);
+        let mut owner_vtable = [0_u8; 8];
+        let mut backlink = [0_u8; 8];
+        let mut surrender = [0_u8; 4];
+        let mut owner_id = [0_u8; 4];
+        let mut countries_header = [0_u8; 16];
+        let mut links_header = [0_u8; 16];
+        let second_ok = (|| -> Option<()> {
+            let addresses = [
+                owner,
+                owner.checked_add(ccountry::FUEL_STATUS)?,
+                owner.checked_add(ccountry::SURRENDER_TARGET)?,
+                owner.checked_add(ccountry::ID)?,
+                game_state.checked_add(cgame_state::COUNTRIES)?,
+                game_state.checked_add(cgame_state::COUNTRY_LINKS)?,
+            ];
+            (memory.copy_scattered_prefetched(
+                addresses,
+                &mut [
+                    &mut owner_vtable[..],
+                    &mut backlink[..],
+                    &mut surrender[..],
+                    &mut owner_id[..],
+                    &mut countries_header[..],
+                    &mut links_header[..],
+                ],
+            ) == 6)
+                .then_some(())
+        })()
+        .is_some();
+        if second_ok {
+            let authenticated = memory.authenticated_countries(base, game_state).is_some();
+            let countries = if authenticated {
+                ccountry::Reader::new(memory, base, game_state)?
+            } else {
+                let countries = Array::from_header(countries_header, 8)
+                    .ok_or("country array unreadable or invalid")?;
+                let links = Array::from_header(links_header, 4)
+                    .ok_or("country links unreadable or invalid")?;
+                ccountry::Reader::from_arrays(memory, base, game_state, [countries, links])?
+            };
+            let vtable_ok = expected_country == Some(u64::from_le_bytes(owner_vtable));
+            let id = u32::from_le_bytes(owner_id);
+            let (country, taken) = match held {
+                Some(held)
+                    if held.owner == owner
+                        && (authenticated || vtable_ok)
+                        && id == held.country.id
+                        && countries.verify_canonical_pointer(owner, held.country.id)
+                            == Some(held.country) =>
                 {
-                    Some(country) => country,
-                    None => countries.of_pointer(owner)?,
-                };
-                (resolved, false)
+                    (held.country, true)
+                }
+                _ => {
+                    let country = if authenticated || vtable_ok {
+                        match (id != 0)
+                            .then(|| countries.verify_canonical_pointer(owner, id))
+                            .flatten()
+                        {
+                            Some(country) => country,
+                            None => countries.of_pointer(owner)?,
+                        }
+                    } else {
+                        countries.of_pointer(owner)?
+                    };
+                    (country, false)
+                }
+            };
+            if u64::from_le_bytes(backlink) != status as u64 {
+                return Err("fuel award owner backlink mismatch");
             }
-            _ => (countries.of_pointer(owner)?, false),
-        };
-        if u64::from_le_bytes(backlink) != status as u64 {
-            return Err("fuel award owner backlink mismatch");
+            (country, taken, u32::from_le_bytes(surrender))
+        } else {
+            let countries = ccountry::Reader::new(memory, base, game_state)?;
+            let (country, taken) = match held {
+                Some(held)
+                    if held.owner == owner
+                        && value::<u32>(memory, owner, ccountry::ID).ok() == Some(held.country.id)
+                        && countries.verify_canonical_pointer(owner, held.country.id)
+                            == Some(held.country) =>
+                {
+                    (held.country, true)
+                }
+                _ => (countries.of_pointer(owner)?, false),
+            };
+            if value::<u64>(memory, owner, ccountry::FUEL_STATUS)? != status as u64 {
+                return Err("fuel award owner backlink mismatch");
+            }
+            let country_instance =
+                value(memory, owner, ccountry::SURRENDER_TARGET).map_err(|_| UNREADABLE)?;
+            (country, taken, country_instance)
         }
-        (country, taken, u32::from_le_bytes(surrender))
-    } else {
-        let countries = ccountry::Reader::new(memory, base, game_state)?;
-        let (country, taken) = match held {
-            Some(held) if held.owner == owner => (held.country, true),
-            _ => (countries.of_pointer(owner)?, false),
-        };
-        if value::<u64>(memory, owner, ccountry::FUEL_STATUS)? != status as u64 {
-            return Err("fuel award owner backlink mismatch");
-        }
-        let country_instance = value(memory, owner, ccountry::SURRENDER_TARGET).map_err(|_| UNREADABLE)?;
-        (country, taken, country_instance)
     };
     let started = Started {
         status,
@@ -518,6 +546,7 @@ pub struct Recipient {
     pub owner: u32,
     pub host: u64,
 }
+
 #[derive(Default)]
 pub struct Registry(creference_registry::HeaderResolver);
 
@@ -562,12 +591,245 @@ pub fn unit_with(
     ))
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnitHint {
+    pub cell: usize,
+    pub name_at: usize,
+    pub heap_data: usize,
+    pub heap_span: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AirHint {
+    pub cell: usize,
+    pub slot_at: usize,
+}
+
+#[inline]
+fn finish_hinted_name(
+    memory: &impl Memory,
+    address: usize,
+    header: [u8; msvc_string::STRIDE],
+    hint_heap_data: usize,
+    hint_heap_span: usize,
+    hint_heap_bytes: &[u8; EAGER_NAME_BYTES],
+) -> (Result<StoredName, &'static str>, usize, usize) {
+    let len_u64 = u64::from_le_bytes(
+        header[msvc_string::LENGTH..msvc_string::LENGTH + 8]
+            .try_into()
+            .unwrap(),
+    );
+    let cap_u64 = u64::from_le_bytes(
+        header[msvc_string::CAPACITY..msvc_string::CAPACITY + 8]
+            .try_into()
+            .unwrap(),
+    );
+    if cap_u64 == msvc_string::INLINE_CAPACITY && len_u64 <= msvc_string::INLINE_CAPACITY {
+        let len = len_u64 as usize;
+        if header[len] != 0 {
+            return (Err("string terminator unreadable or invalid"), 0, 0);
+        }
+        let mut bytes = [0_u8; EAGER_NAME_BYTES];
+        bytes[..len].copy_from_slice(&header[..len]);
+        return (Ok(StoredName(StoredNameInner::Loaded { bytes, len })), 0, 0);
+    }
+    if let Some((source, span)) = msvc_string::heap_span(&header)
+        && span <= EAGER_NAME_BYTES
+    {
+        if source == hint_heap_data && span == hint_heap_span {
+            let len = span - 1;
+            if hint_heap_bytes[len] != 0 {
+                return (Err("string terminator unreadable or invalid"), source, span);
+            }
+            return (
+                Ok(StoredName(StoredNameInner::Loaded {
+                    bytes: *hint_heap_bytes,
+                    len,
+                })),
+                source,
+                span,
+            );
+        }
+        return (
+            StoredName::from_header_eager(memory, address, header),
+            source,
+            span,
+        );
+    }
+    (
+        msvc_string::Descriptor::from_header(memory, address, header)
+            .map(|desc| StoredName(StoredNameInner::Deferred(desc))),
+        0,
+        0,
+    )
+}
+
+pub fn unit_with_name_hinted(
+    memory: &impl Memory,
+    base: usize,
+    pointer: usize,
+    kind: u32,
+    mut registry: Option<&mut Registry>,
+    mut hint: Option<&mut UnitHint>,
+) -> Result<(Recipient, Result<StoredName, &'static str>, bool), &'static str> {
+    if let Some(hint) = hint.as_deref_mut()
+        && let Some(registry) = registry.as_deref_mut()
+        && pointer != 0
+        && hint.cell != 0
+        && (kind == 0 || kind == 2)
+    {
+        let class = if kind == 0 { 0_u32 } else { 1_u32 };
+        let sites = cached_sites(base);
+        let expected_vtable = if class == 0 {
+            sites
+                .and_then(|s| s.army_vtable)
+                .or_else(|| engine_sites::at(base, engine_native::carmy::VTABLE_RVA))
+        } else {
+            sites
+                .and_then(|s| s.task_force_vtable)
+                .or_else(|| engine_sites::at(base, engine_native::ctask_force::VTABLE_RVA))
+        }
+        .ok_or("counter unit module overflow")? as u64;
+        if let Some(owner_addr) = pointer.checked_add(cunit::ROSTER_OWNER) {
+            let mut header = [0_u8; 32];
+            let mut owner_bytes = [0_u8; 4];
+            let mut bucket = [0_u8; 24];
+            let mut desc = [0_u8; msvc_string::STRIDE];
+            let mut heap_bytes = [0_u8; EAGER_NAME_BYTES];
+            let want_heap = hint.heap_data != 0
+                && hint.heap_span > 0
+                && hint.heap_span <= EAGER_NAME_BYTES;
+            let spec_ok = if kind == 0 {
+                let mut member_bytes = [0_u8; 8];
+                if hint.name_at != 0
+                    && let Some(member_addr) =
+                        pointer.checked_add(engine_native::carmy_combat_inputs::NAME_GROUP_MEMBER)
+                {
+                    let copied = if want_heap {
+                        memory.copy_scattered_prefetched(
+                            [
+                                pointer,
+                                owner_addr,
+                                member_addr,
+                                hint.cell,
+                                hint.name_at,
+                                hint.heap_data,
+                            ],
+                            &mut [
+                                &mut header[..],
+                                &mut owner_bytes[..],
+                                &mut member_bytes[..],
+                                &mut bucket[..],
+                                &mut desc[..],
+                                &mut heap_bytes[..hint.heap_span],
+                            ],
+                        ) == 6
+                    } else {
+                        memory.copy_scattered_prefetched(
+                            [pointer, owner_addr, member_addr, hint.cell, hint.name_at],
+                            &mut [
+                                &mut header[..],
+                                &mut owner_bytes[..],
+                                &mut member_bytes[..],
+                                &mut bucket[..],
+                                &mut desc[..],
+                            ],
+                        ) == 5
+                    };
+                    copied.then(|| {
+                        (u64::from_le_bytes(member_bytes) as usize)
+                            .checked_add(engine_native::cname_group_member::CACHED_NAME)
+                    })
+                } else {
+                    None
+                }
+            } else if let Some(name_addr) = pointer.checked_add(TASK_FORCE_NAME) {
+                let copied = if want_heap {
+                    memory.copy_scattered_prefetched(
+                        [pointer, owner_addr, name_addr, hint.cell, hint.heap_data],
+                        &mut [
+                            &mut header[..],
+                            &mut owner_bytes[..],
+                            &mut desc[..],
+                            &mut bucket[..],
+                            &mut heap_bytes[..hint.heap_span],
+                        ],
+                    ) == 5
+                } else {
+                    memory.copy_scattered_prefetched(
+                        [pointer, owner_addr, name_addr, hint.cell],
+                        &mut [
+                            &mut header[..],
+                            &mut owner_bytes[..],
+                            &mut desc[..],
+                            &mut bucket[..],
+                        ],
+                    ) == 4
+                };
+                copied.then_some(Some(name_addr))
+            } else {
+                None
+            };
+            if let Some(Some(actual_name_at)) = spec_ok {
+                let vtable = u64::from_le_bytes(header[..8].try_into().unwrap());
+                let actual_class = u32::from_le_bytes(header[8..12].try_into().unwrap());
+                let handle = u64::from_le_bytes(header[24..32].try_into().unwrap());
+                if actual_class == class
+                    && handle >> 32 != 0
+                    && vtable == expected_vtable
+                    && (kind == 2 || actual_name_at == hint.name_at)
+                    && let Ok(Some((reg_header, expected_cell, taken))) =
+                        registry.0.first_cell(memory, base, handle)
+                    && expected_cell == hint.cell
+                    && let Ok(resolved) =
+                        registry.0.resolve_gathered(memory, reg_header, handle, bucket)
+                    && resolved == pointer.checked_add(0x10)
+                {
+                    let (name, new_heap_data, new_heap_span) = finish_hinted_name(
+                        memory,
+                        actual_name_at,
+                        desc,
+                        if want_heap { hint.heap_data } else { 0 },
+                        if want_heap { hint.heap_span } else { 0 },
+                        &heap_bytes,
+                    );
+                    hint.name_at = actual_name_at;
+                    hint.heap_data = new_heap_data;
+                    hint.heap_span = new_heap_span;
+                    return Ok((
+                        Recipient {
+                            kind,
+                            reference: handle,
+                            owner: u32::from_le_bytes(owner_bytes),
+                            host: 0,
+                        },
+                        name,
+                        taken,
+                    ));
+                }
+            }
+        }
+    }
+    unit_with_name_capture_hint(memory, base, pointer, kind, registry, hint)
+}
+
 pub fn unit_with_name(
     memory: &impl Memory,
     base: usize,
     pointer: usize,
     kind: u32,
     registry: Option<&mut Registry>,
+) -> Result<(Recipient, Result<StoredName, &'static str>, bool), &'static str> {
+    unit_with_name_capture_hint(memory, base, pointer, kind, registry, None)
+}
+
+fn unit_with_name_capture_hint(
+    memory: &impl Memory,
+    base: usize,
+    pointer: usize,
+    kind: u32,
+    registry: Option<&mut Registry>,
+    mut out_hint: Option<&mut UnitHint>,
 ) -> Result<(Recipient, Result<StoredName, &'static str>, bool), &'static str> {
     let class = match kind {
         0 => 0_u32,
@@ -625,11 +887,13 @@ pub fn unit_with_name(
                     "counter unit identity invalid"
                 });
             }
+            let mut captured_cell = 0_usize;
             let (resolved, taken, gathered_name) = match registry {
                 Some(registry) if kind == 0 => {
                     if let Some((header, cell, taken)) =
                         registry.0.first_cell(memory, base, handle)?
                     {
+                        captured_cell = cell;
                         if let Some(name_at) =
                             name_ptr.checked_add(engine_native::cname_group_member::CACHED_NAME)
                         {
@@ -656,29 +920,73 @@ pub fn unit_with_name(
                     }
                 }
                 Some(registry) => {
-                    let taken = registry.0.holds(base, handle);
-                    (registry.0.resolve(memory, base, handle)?, taken, None)
+                    if let Some((header, cell, taken)) =
+                        registry.0.first_cell(memory, base, handle)?
+                    {
+                        captured_cell = cell;
+                        let mut bucket = [0_u8; 24];
+                        if engine_native_memory::read_slice(memory, cell, &mut bucket) {
+                            (
+                                registry.0.resolve_gathered(memory, header, handle, bucket)?,
+                                taken,
+                                None,
+                            )
+                        } else {
+                            (registry.0.resolve(memory, base, handle)?, taken, None)
+                        }
+                    } else {
+                        (None, false, None)
+                    }
                 }
                 None => (creference_registry::resolve(memory, base, handle)?, false, None),
             };
             if resolved != pointer.checked_add(0x10) {
                 return Err("counter unit registry identity mismatch");
             }
-            let name = if kind == 0 {
+            let (name, captured_name_at, captured_desc) = if kind == 0 {
                 match gathered_name {
-                    Some((at, desc)) => StoredName::from_header_eager(memory, at, desc),
-                    None => name_ptr
+                    Some((at, desc)) => (
+                        StoredName::from_header_eager(memory, at, desc),
+                        at,
+                        Some(desc),
+                    ),
+                    None => match name_ptr
                         .checked_add(engine_native::cname_group_member::CACHED_NAME)
                         .ok_or("fuel recipient name address overflow")
                         .and_then(|at| {
                             read::<[u8; msvc_string::STRIDE]>(memory, at)
                                 .ok_or("string header unreadable")
-                                .and_then(|desc| StoredName::from_header_eager(memory, at, desc))
-                        }),
+                                .map(|desc| (at, desc))
+                        }) {
+                        Ok((at, desc)) => (
+                            StoredName::from_header_eager(memory, at, desc),
+                            at,
+                            Some(desc),
+                        ),
+                        Err(reason) => (Err(reason), 0, None),
+                    },
                 }
             } else {
-                StoredName::from_header_eager(memory, name_ptr, name_header)
+                (
+                    StoredName::from_header_eager(memory, name_ptr, name_header),
+                    name_ptr,
+                    Some(name_header),
+                )
             };
+            if let Some(hint) = out_hint.as_deref_mut()
+                && captured_cell != 0
+            {
+                let (heap_data, heap_span) = captured_desc
+                    .and_then(|desc| msvc_string::heap_span(&desc))
+                    .filter(|&(_, span)| span <= EAGER_NAME_BYTES)
+                    .unwrap_or((0, 0));
+                *hint = UnitHint {
+                    cell: captured_cell,
+                    name_at: captured_name_at,
+                    heap_data,
+                    heap_span,
+                };
+            }
             return Ok((
                 Recipient {
                     kind,
@@ -719,6 +1027,115 @@ pub fn air_held(
     air_held_with(memory, base, pointer, container, consuming, held, None)
 }
 
+pub fn air_held_with_hinted(
+    memory: &impl Memory,
+    base: usize,
+    pointer: usize,
+    container: usize,
+    consuming: u32,
+    held: Option<&engine_native_memory::country_identity::Country>,
+    mut registry: Option<&mut Registry>,
+    mut hint: Option<&mut AirHint>,
+) -> Result<(Recipient, bool), &'static str> {
+    if let Some(hint) = hint.as_deref_mut()
+        && let Some(registry) = registry.as_deref_mut()
+        && let Some(country) = held.filter(|country| country.id == consuming)
+        && pointer != 0
+        && container != 0
+        && hint.cell != 0
+        && hint.slot_at != 0
+    {
+        let sites = cached_sites(base);
+        if let Some(expected_base) = sites
+            .and_then(|s| s.air_base_vtable)
+            .or_else(|| engine_sites::at(base, engine_native_parts::cair_base_layout::VTABLE_RVA))
+            && let Some(expected_container) = sites
+                .and_then(|s| s.air_container_vtable)
+                .or_else(|| engine_sites::at(base, ccountry_air_container::VTABLE_RVA))
+            && let Some((
+                base_vtable,
+                handle_bytes,
+                containers_header,
+                host_bytes,
+                container_vtable,
+                owner_bytes,
+                bucket,
+                backlink,
+            )) = (|| -> Option<_> {
+                let mut base_vtable = [0_u8; 8];
+                let mut handle_bytes = [0_u8; 8];
+                let mut containers_header = [0_u8; 16];
+                let mut host_bytes = [0_u8; 8];
+                let mut container_vtable = [0_u8; 8];
+                let mut owner_bytes = [0_u8; 4];
+                let mut bucket = [0_u8; 24];
+                let mut backlink = [0_u8; 8];
+                let addresses = [
+                    pointer,
+                    pointer.checked_add(engine_native_parts::cair_base_layout::HANDLE)?,
+                    pointer.checked_add(cair_base::COUNTRY_CONTAINERS)?,
+                    pointer.checked_add(engine_native_parts::cair_base_layout::HOST_REFERENCE)?,
+                    container,
+                    container.checked_add(ccountry_air_container::COUNTRY)?,
+                    hint.cell,
+                    hint.slot_at,
+                ];
+                (memory.copy_scattered_prefetched(
+                    addresses,
+                    &mut [
+                        &mut base_vtable[..],
+                        &mut handle_bytes[..],
+                        &mut containers_header[..],
+                        &mut host_bytes[..],
+                        &mut container_vtable[..],
+                        &mut owner_bytes[..],
+                        &mut bucket[..],
+                        &mut backlink[..],
+                    ],
+                ) == 8)
+                    .then_some((
+                        base_vtable,
+                        handle_bytes,
+                        containers_header,
+                        host_bytes,
+                        container_vtable,
+                        owner_bytes,
+                        bucket,
+                        backlink,
+                    ))
+            })()
+        {
+            let reference = u64::from_le_bytes(handle_bytes);
+            let owner = u32::from_le_bytes(owner_bytes);
+            if u64::from_le_bytes(base_vtable) == expected_base as u64
+                && u64::from_le_bytes(container_vtable) == expected_container as u64
+                && owner == consuming
+                && reference >> 32 != 0
+                && u64::from_le_bytes(backlink) == container as u64
+                && let Some(containers) = Array::from_header(containers_header, 8)
+                && containers.element(country.canonical_slot, 8) == Some(hint.slot_at)
+                && let Ok(Some((reg_header, expected_cell, _))) =
+                    registry.0.first_cell(memory, base, reference)
+                && expected_cell == hint.cell
+                && let Ok(resolved) =
+                    registry.0.resolve_gathered(memory, reg_header, reference, bucket)
+                && resolved == Some(pointer)
+            {
+                return Ok((
+                    Recipient {
+                        kind: 1,
+                        reference,
+                        owner,
+                        host: u64::from_le_bytes(host_bytes),
+                    },
+                    true,
+                ));
+            }
+        }
+    }
+    air_held_with_capture_hint(memory, base, pointer, container, consuming, held, registry, hint)
+}
+
 pub fn air_held_with(
     memory: &impl Memory,
     base: usize,
@@ -727,6 +1144,19 @@ pub fn air_held_with(
     consuming: u32,
     held: Option<&engine_native_memory::country_identity::Country>,
     registry: Option<&mut Registry>,
+) -> Result<(Recipient, bool), &'static str> {
+    air_held_with_capture_hint(memory, base, pointer, container, consuming, held, registry, None)
+}
+
+fn air_held_with_capture_hint(
+    memory: &impl Memory,
+    base: usize,
+    pointer: usize,
+    container: usize,
+    consuming: u32,
+    held: Option<&engine_native_memory::country_identity::Country>,
+    registry: Option<&mut Registry>,
+    mut out_hint: Option<&mut AirHint>,
 ) -> Result<(Recipient, bool), &'static str> {
     const MISMATCH: &str = "fuel award object identity mismatch";
     let held = held.filter(|country| country.id == consuming);
@@ -793,6 +1223,7 @@ pub fn air_held_with(
         (reference, owner, None, None)
     };
     let mut gathered_backlink: Option<u64> = None;
+    let mut candidate_hint: Option<AirHint> = None;
     let resolved = match (registry, held, containers) {
         (Some(registry), Some(country), Some(containers))
             if owner == consuming && reference >> 32 != 0 =>
@@ -806,6 +1237,10 @@ pub fn air_held_with(
                         &mut [&mut bucket, &mut backlink],
                     ) == 2
                     {
+                        candidate_hint = Some(AirHint {
+                            cell,
+                            slot_at,
+                        });
                         gathered_backlink = Some(u64::from_le_bytes(backlink));
                         registry.0.resolve_gathered(memory, header, reference, bucket)?
                     } else {
@@ -846,6 +1281,9 @@ pub fn air_held_with(
     if let Some(backlink) = gathered_backlink {
         if backlink != container as u64 {
             return Err("fuel air container backlink mismatch");
+        }
+        if let (Some(hint), Some(verified)) = (out_hint.as_deref_mut(), candidate_hint) {
+            *hint = verified;
         }
     } else {
         let containers = match containers {
@@ -948,7 +1386,7 @@ impl StoredName {
             if header[len] != 0 {
                 return Err("string terminator unreadable or invalid");
             }
-            let mut bytes = [0u8; EAGER_NAME_BYTES];
+            let mut bytes = [0_u8; EAGER_NAME_BYTES];
             bytes[..len].copy_from_slice(&header[..len]);
             return Ok(Self(StoredNameInner::Loaded { bytes, len }));
         }
@@ -956,7 +1394,7 @@ impl StoredName {
             && span <= EAGER_NAME_BYTES
         {
             let len = span - 1;
-            let mut bytes = [0u8; EAGER_NAME_BYTES];
+            let mut bytes = [0_u8; EAGER_NAME_BYTES];
             if engine_native_memory::memory::read_slice(memory, source, &mut bytes[..span]) {
                 if bytes[len] != 0 {
                     return Err("string terminator unreadable or invalid");

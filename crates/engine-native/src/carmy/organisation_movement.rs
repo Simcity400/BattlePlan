@@ -59,6 +59,7 @@ pub(super) struct OrganisationMemo {
     identities: crate::carmy_leader::PassTable<Result<(u32, usize), &'static str>>,
     flags: crate::carmy_leader::PassTable<Result<u8, &'static str>>,
     provinces: Option<Array>,
+    key: (usize, usize, usize, u32),
 }
 
 impl OrganisationMemo {
@@ -68,6 +69,7 @@ impl OrganisationMemo {
                 identities: crate::carmy_leader::PassTable::try_with_capacity(units)?,
                 flags: crate::carmy_leader::PassTable::try_with_capacity(units)?,
                 provinces: None,
+                key: (0, 0, 0, 0),
             })
         })
     }
@@ -77,6 +79,7 @@ impl OrganisationMemo {
             identities: crate::carmy_leader::PassTable::vacant(),
             flags: crate::carmy_leader::PassTable::vacant(),
             provinces: None,
+            key: (0, 0, 0, 0),
         }
     }
 
@@ -84,6 +87,30 @@ impl OrganisationMemo {
         self.identities.clear();
         self.flags.clear();
         self.provinces = None;
+        self.key = (0, 0, 0, 0);
+    }
+
+    fn prepare(&mut self, memory: &impl Memory, base: usize, state: usize) {
+        #[cfg(test)]
+        {
+            let _ = (memory, base, state);
+            self.clear();
+            return;
+        }
+        #[cfg(not(test))]
+        {
+            match presentation_array(memory, state, cgame_state::PROVINCES, 8) {
+                Ok(provinces) => {
+                    let next_key = (base, state, provinces.data, provinces.count);
+                    if self.key != next_key {
+                        self.clear();
+                        self.key = next_key;
+                    }
+                    self.provinces = Some(provinces);
+                }
+                Err(_) => self.clear(),
+            }
+        }
     }
 
     pub(super) fn allocated_bytes(&self) -> usize {
@@ -267,7 +294,7 @@ impl StatusPacket {
         let mut refused = 0;
         let mut threshold = None;
         let mut countries = None;
-        self.organisation_memo.clear();
+        self.organisation_memo.prepare(memory, base, state);
         for index in 0..self.units.len() {
             let value = (|| -> Result<Option<[i64; 2]>, &'static str> {
                 let seed = seeds.get(index).ok_or("organisation census missing")?;

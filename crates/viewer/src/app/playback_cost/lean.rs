@@ -90,7 +90,7 @@ pub(super) fn run(run: Run<'_>) -> io::Result<Value> {
     report["wall_seconds"] = json!(wall_seconds);
     report["viewport"] = json!(pixels);
     report["present_mode"] = json!(format!("{:?}", state.surface_config.present_mode));
-    report["attached_display_hz"] = json!(content_reader_settings::settings::display_refresh_hz(Some(window.hwnd())));
+    report["attached_display_hz"] = json!(window.refresh_hz());
     report["adapter"] = json!(state.adapter.get_info().name);
     Ok(report)
 }
@@ -152,7 +152,7 @@ pub(super) fn present(
     output: egui::FullOutput,
     pixels: [u32; 2],
 ) -> io::Result<crate::renderer_host::Painted> {
-    let clear = <Viewer as eframe::App>::clear_color(viewer, &ctx.style_of(egui::Theme::Dark).visuals);
+    let clear = viewer.clear_color(&ctx.style_of(egui::Theme::Dark).visuals);
     let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
     let mut textures = output.textures_delta;
     surface

@@ -6,6 +6,21 @@ use replay_data::rows::tables;
 use replay_frame::frame::DecodedFrame;
 use viewer_foundation::tooltip_text::{self, Tooltip};
 
+pub const TABLES: &[replay_data::rows::TableId] = &[
+    replay_data::rows::TableId::States,
+    replay_data::rows::TableId::StateResistance,
+    replay_data::rows::TableId::CountryLinks,
+    replay_data::rows::TableId::Countries,
+    replay_data::rows::TableId::CountryAppearance,
+    replay_data::rows::TableId::Politics,
+    replay_data::rows::TableId::PoliticalParties,
+    replay_data::rows::TableId::Autonomy,
+    replay_data::rows::TableId::ReservedCountryNaming,
+    replay_data::rows::TableId::LexicalTokens,
+    replay_data::rows::TableId::ModifierDefinitions,
+    replay_data::rows::TableId::SimulationFeatures,
+];
+
 pub fn build(
     content: &counter_content::Content,
     frame: &DecodedFrame,

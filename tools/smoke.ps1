@@ -7,7 +7,7 @@ and a new Out directory. An explicit Checkpoint runs the workspace checks
 before building the three release artifacts.
 It preserves the input save and restores the isolated user
 profile selection/settings after normal exit. Explicit actions remain available. Baseline reads only the game's clock,
-through recorder.exe's clock command on any game build; it sends no input and does not inject.
+through battleplan-cli.exe's dev clock command on any game build; it sends no input and does not inject.
 Launch does not modify settings or certify that a save finished loading.
 Reload requires a held GameLock and its exact LockOwner token, an explicit GameId,
 and UiConfig naming expected_save, expected_hour, expected_seed, menu, load_game,
@@ -71,13 +71,13 @@ refresh) and steps one hour at speed 1 to the saved hour, whose full sample is t
 next hourly update is entered, and compares that sample with the save.
 .PARAMETER BuildReceipt
 JSON with the current source_commit and exactly three binaries entries
-(name, sha256, bytes) for recorder.exe, collector.dll and viewer.exe. A checkpoint
+(name, sha256, bytes) for battleplan-cli.exe, collector.dll and viewer.exe. A checkpoint
 writes build-receipt.json in Out; existing smoke-result.json has the same fields.
 .PARAMETER BinaryDirectory
 Directory of those binaries; defaults to this checkout's target/release.
 All source and copied hashes and the clean current HEAD are verified before launch.
-The other actions read the game clock with the recorder.exe in this directory (same default):
-recorder.exe clock locates the game's sites on any build and names each field it withholds.
+The other actions read the game clock with the battleplan-cli.exe in this directory (same default):
+battleplan-cli.exe dev clock locates the game's sites on any build and names each field it withholds.
 Smoke reads it with its own receipt-verified copy.
 The viewer's pinned shader compiler, dxcompiler.dll and dxil.dll, is copied from beside
 them and checked before launch.
@@ -163,29 +163,56 @@ $script:ShimCursorFlag = 1
 $script:ShimFocusFlag = 2
 $script:ShimLeftFlag = 4
 
-function Get-PinnedGameBuild([string]$Source) {
-    $alias = [regex]::Match($Source, '(?m)^pub const PINNED_BUILD: Build = (\w+);\r?$')
-    $name = if ($alias.Success) { $alias.Groups[1].Value } else { 'PINNED_BUILD' }
+function Get-RecordingFormat([string]$Source) {
+    $declared = [regex]::Match($Source, '(?m)^pub const FORMAT: u32 = (\d+);\r?$')
+    if (-not $declared.Success) { throw 'FORMAT not found in crates/recording-format/src/header.rs.' }
+    [int]$declared.Groups[1].Value
+}
+
+function Assert-PublishedRecording([string]$Path, [int]$Format) {
+    $header = New-Object byte[] 12
+    $stream = [IO.File]::OpenRead($Path)
+    try { $read = $stream.Read($header, 0, 12) } finally { $stream.Dispose() }
+    if ($read -ne 12 -or [Text.Encoding]::ASCII.GetString($header, 0, 8) -cne 'BPRECORD' -or [BitConverter]::ToUInt32($header, 8) -ne $Format) {
+        throw "Smoke did not produce the expected format-$Format recording."
+    }
+}
+
+function Assert-RecordingInspection([string]$Text) {
+    if ($Text -notmatch '(?m)^content_verified=true sessions=1 branches=1 runs=[1-9]\d*\r?$') { throw 'Recording identity/session/branch/run inspection failed.' }
+}
+
+function Get-GameBuildDefinition([string]$Source, [string]$Constant) {
+    $prefix = [regex]::Escape("pub const ${Constant}: Build = ")
+    $alias = [regex]::Match($Source, "(?m)^$prefix" + '(\w+);\r?$')
+    $name = if ($alias.Success) { $alias.Groups[1].Value } else { $Constant }
     $declaration = [regex]::Escape("pub const ${name}: Build = Build {")
-    $pinned = [regex]::Match($Source, "(?m)^$declaration" + '\s*version: "([^"]+)",\s*exe_size: ([\d_]+),\s*exe_sha256: \[([^\]]+)\]')
-    if (-not $pinned.Success) { throw 'PINNED_BUILD not found in crates/engine-executable/src/build.rs.' }
-    $pinned
+    $build = [regex]::Match($Source, "(?m)^$declaration" + '\s*version: "([^"]+)",\s*exe_size: ([\d_]+),\s*exe_sha256: \[([^\]]+)\]')
+    if (-not $build.Success) { throw "$Constant not found in crates/engine-executable/src/build.rs." }
+    [pscustomobject]@{
+        Version = $build.Groups[1].Value
+        Size = [int64]($build.Groups[2].Value -replace '_', '')
+        Sha256 = (-join ([regex]::Matches($build.Groups[3].Value, '0x([0-9a-fA-F]{2})') | ForEach-Object { $_.Groups[1].Value })).ToLowerInvariant()
+    }
 }
 
 function Get-GameBuild([string]$Path) {
     $source = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'crates\engine-executable\src\build.rs'))
-    $pinned = Get-PinnedGameBuild $source
-    $wantedSize = [int64]($pinned.Groups[2].Value -replace '_', '')
-    $wantedHash = (-join ([regex]::Matches($pinned.Groups[3].Value, '0x([0-9a-fA-F]{2})') | ForEach-Object { $_.Groups[1].Value })).ToLowerInvariant()
-    $bytes = [IO.File]::ReadAllBytes($Path)
+    Resolve-GameBuild $source ([IO.File]::ReadAllBytes($Path))
+}
+
+function Resolve-GameBuild([string]$Source, [byte[]]$Bytes) {
+    $current = Get-GameBuildDefinition $Source 'CURRENT_BUILD'
+    $pinned = Get-GameBuildDefinition $Source 'PINNED_BUILD'
     $hash = ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)) -replace '-', '').ToLowerInvariant()
     $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
     $banners = @([regex]::Matches($text, '(?<=\x00)[A-Z][A-Za-z ]{0,63} v\d{1,4}(?:\.\d{1,4}){2,}\.[0-9a-f]{1,8}(?=\x00)') | ForEach-Object Value | Sort-Object -Unique)
     $version = if ($banners.Count -eq 1) { $banners[0] } else { $null }
-    $recognised = $bytes.LongLength -eq $wantedSize -and $hash -eq $wantedHash
+    $recognised = ($bytes.LongLength -eq $current.Size -and $hash -eq $current.Sha256) -or
+                  ($bytes.LongLength -eq $pinned.Size -and $hash -eq $pinned.Sha256)
     $found = "hoi4.exe of $($bytes.LongLength) bytes, SHA-256 $($hash.Substring(0, 12))..."
     $warning = if ($recognised) { $null } else {
-        "Unrecognised game build: this release was made for version $($pinned.Groups[1].Value) (hoi4.exe of $wantedSize bytes, SHA-256 $($wantedHash.Substring(0, 12))...), " +
+        "Unrecognised game build: this release was made for version $($current.Version) (hoi4.exe of $($current.Size) bytes, SHA-256 $($current.Sha256.Substring(0, 12))...), " +
         "but the game is $(if ($version) { "$version ($found)" } else { $found }). Parts that fail their own checks on this build are withheld."
     }
     [pscustomobject]@{ Size = $bytes.LongLength; Sha256 = $hash; Version = $version; Recognised = $recognised; Warning = $warning }
@@ -267,6 +294,18 @@ function Write-LaunchSelection([string]$userPath, [string]$saveName) {
     $json = [ordered]@{ title=$saveName; desc=''; date=$date; filename=$saveName; is_remote=$false } | ConvertTo-Json -Compress
     $json = [regex]::Replace($json, '[^\x00-\x7F]', { param($match) '\u{0:x4}' -f [int][char]$match.Value })
     [IO.File]::WriteAllText((Join-Path $userPath 'continue_game.json'), $json, [Text.UTF8Encoding]::new($false))
+}
+
+function Get-PinnedShaderCompilerProduct { '1.9.0.5402 (0d3ee6b55-dirty)' }
+
+function Test-PinnedShaderCompiler([string]$product, [string]$pinned) {
+    $complete = Get-PinnedShaderCompilerProduct
+    $pin = [regex]::Match($pinned, '^(\d+)\.(\d+) ([0-9a-f]{8})$')
+    $built = [regex]::Match($complete, '^(\d+)\.(\d+)\.\d+\.\d+ \(([0-9a-f]{8})')
+    $same = $pin.Success -and $built.Success
+    foreach ($part in 1..3) { $same = $same -and $pin.Groups[$part].Value -ceq $built.Groups[$part].Value }
+    if (-not $same) { throw "The smoke driver pins DXC $complete, which is not DXC_VERSION $pinned." }
+    $product -ceq $complete
 }
 
 function Copy-ShaderCompiler([string]$source, [string]$destination) {
@@ -911,7 +950,7 @@ function Invoke-FullSmoke {
     $selection = if (Test-Path -LiteralPath $selectionPath) { ,[IO.File]::ReadAllBytes($selectionPath) } else { $null }
     if (-not (Test-Path -LiteralPath $sourceSave -PathType Leaf)) { throw 'Expected save is missing.' }
     $gameProcessName = [IO.Path]::GetFileNameWithoutExtension($gamePath)
-    if (@(Get-Process -Name @($gameProcessName, 'recorder') -ErrorAction SilentlyContinue).Count) { throw 'Smoke will not take over another running game or recorder.' }
+    if (@(Get-Process -Name @($gameProcessName, 'battleplan-cli') -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -ne 'battleplan-cli' -or (Get-CimInstance Win32_Process -Filter "ProcessId = $($_.Id)" -ErrorAction SilentlyContinue).CommandLine -match '\sdev\s+record(\s|$)' }).Count) { throw 'Smoke will not take over another running game or recorder.' }
     $gameBuild = Write-GameBuildWarning $gamePath
     $ui = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $UiConfig)) | ConvertFrom-Json
     foreach ($name in @('menu','speed_up','speed_down','pause','save_menu','save_name','save_confirm','save_back','menu_close','exit_game','exit_confirm','map_center','capture_cursor')) {
@@ -921,8 +960,31 @@ function Invoke-FullSmoke {
     $uiProbes = Resolve-SmokeUiProbes -Ui $ui -MenuPatch $MenuPatch -MenuPatchOrigin $MenuPatchOrigin
     $lock = [IO.Path]::GetFullPath($GameLock)
     $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $lock)
-    if (Test-Path -LiteralPath $lock) { throw "Shared game lock is held: $lock" }
-    $null = New-Item -ItemType Directory -Path $lock -ErrorAction Stop
+    if (-not ('SmokeAtomicLock' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class SmokeAtomicLock {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateDirectoryW(string lpPathName, IntPtr lpSecurityAttributes);
+
+    public static bool TryAcquire(string path, out int lastError) {
+        if (CreateDirectoryW(path, IntPtr.Zero)) {
+            lastError = 0;
+            return true;
+        }
+        lastError = Marshal.GetLastWin32Error();
+        return false;
+    }
+}
+'@
+    }
+    $lockErr = 0
+    if (-not [SmokeAtomicLock]::TryAcquire($lock, [ref]$lockErr)) {
+        if ($lockErr -eq 183) { throw "Shared game lock is held: $lock" }
+        throw "Failed to acquire shared game lock '$lock' (Win32 error $lockErr)."
+    }
     $ownerToken = 'full-smoke-' + [Guid]::NewGuid().ToString()
     try {
         [IO.File]::WriteAllText((Join-Path $lock 'owner'), $ownerToken)
@@ -967,7 +1029,7 @@ function Invoke-FullSmoke {
     }
     function Read-Binaries([string]$directory,[object[]]$expected=@()) {
         $binaries=@()
-        foreach ($name in @('recorder.exe','collector.dll','viewer.exe')) {
+        foreach ($name in @('battleplan-cli.exe','collector.dll','viewer.exe')) {
             $path=Join-Path $directory $name
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing smoke binary: $name" }
             $item=Get-Item -LiteralPath $path
@@ -1124,15 +1186,7 @@ function Invoke-FullSmoke {
         $git=(Get-Command git -ErrorAction Stop).Source
         $report.source_commit=Confirm-Source 'source'
         $report.source_clean=$true
-        $formatMatch=[regex]::Match([IO.File]::ReadAllText((Join-Path $repo 'crates\replay-data\src\lib.rs')),'FORMAT_VERSION: u16 = (?:(\d+)|rows::compatibility::(\w+));')
-        $formatText=$formatMatch.Groups[1].Value
-        if ($formatMatch.Groups[2].Success) {
-            $formatName=[regex]::Escape($formatMatch.Groups[2].Value)
-            $formatCatalog=[IO.File]::ReadAllText((Join-Path $repo 'crates\replay-data\src\rows\compatibility.rs'))
-            $formatText=[regex]::Match($formatCatalog,"const ${formatName}: u16 = (\d+);").Groups[1].Value
-        }
-        $format=[int]$formatText
-        if ($format -lt 1) { throw 'FORMAT_VERSION not found in crates/replay-data/src/lib.rs.' }
+        $format=Get-RecordingFormat ([IO.File]::ReadAllText((Join-Path $repo 'crates\recording-format\src\header.rs')))
         $binarySource=Join-Path $repo 'target\release'
         $expectedBinaries=@()
         if ($Checkpoint) {
@@ -1141,10 +1195,12 @@ function Invoke-FullSmoke {
             $cargo=(Get-Command cargo -ErrorAction Stop).Source
             $null=Run-Tool $cargo @('fmt','--all','--','--check') 'format' 2400
             Remove-Item Env:BATTLEPLAN_WRITE_CONTRACT -ErrorAction SilentlyContinue
-            $null=Run-Tool $cargo @('nextest','run','--workspace') 'checkpoint' 2400
+            $python=(Get-Command python -ErrorAction Stop).Source
+            $entry=Join-Path $repo 'tools/cargo.py'
+            $null=Run-Tool $python @($entry,'--local','nextest','run','--workspace') 'checkpoint' 2400
             $summary=[regex]::Match([IO.File]::ReadAllText((Join-Path $output 'checkpoint.log')),'\d+ tests run: (\d+) passed')
             $report.tests_passed=[int]$summary.Groups[1].Value
-            $null=Run-Tool $cargo @('build','-p','recorder','-p','collector','-p','viewer','--release') 'release' 600
+            $null=Run-Tool $python @($entry,'--local','build','-p','recorder','-p','collector','-p','viewer','--release') 'release' 600
         } else {
             $receiptPath=(Resolve-Path -LiteralPath $BuildReceipt -ErrorAction Stop).ProviderPath
             if (-not (Test-Path -LiteralPath $receiptPath -PathType Leaf)) { throw 'BuildReceipt must identify an existing JSON file.' }
@@ -1167,7 +1223,8 @@ function Invoke-FullSmoke {
         $compiler=Copy-ShaderCompiler $binarySource $bin
         $pinned=[regex]::Match([IO.File]::ReadAllText((Join-Path $repo 'crates\shader-pipeline\src\lib.rs')),'pub const DXC_VERSION: &str = "([^"]+)";').Groups[1].Value
         if (-not $pinned) { throw 'DXC_VERSION not found in crates/shader-pipeline/src/lib.rs.' }
-        if ((Get-Item -LiteralPath $compiler).VersionInfo.ProductVersion -cne $pinned) { throw "The shader compiler is not the pinned DXC $pinned." }
+        $product = (Get-Item -LiteralPath $compiler).VersionInfo.ProductVersion
+        if (-not (Test-PinnedShaderCompiler $product $pinned)) { throw "The shader compiler is $product, not the pinned DXC $pinned." }
         $report.shader_compiler=@{path=$compiler;sha256=(Get-FileHash -LiteralPath $compiler -Algorithm SHA256).Hash}
         if ($null -ne $selection) { [IO.File]::WriteAllBytes((Join-Path $output 'continue-before.json'),$selection) }
         [IO.File]::WriteAllBytes((Join-Path $output 'settings-before.txt'),$settingsBytes)
@@ -1178,12 +1235,12 @@ function Invoke-FullSmoke {
         [IO.File]::WriteAllText((Join-Path $output 'build-receipt.json'),
             (@{source_commit=$report.source_commit;binaries=$report.binaries} | ConvertTo-Json -Depth 8),$utf8)
         $report.map_mode='controller'; $report.perspective=$Perspective
-        $recorder=Join-Path $bin 'recorder.exe'; $viewer=Join-Path $bin 'viewer.exe'
+        $recorder=Join-Path $bin 'battleplan-cli.exe'; $viewer=Join-Path $bin 'viewer.exe'
         Write-LaunchSelection $userPath $ExpectedSave
         $selectionWritten = $true
         Stage 'launch-and-attach'
         $script:smokeStatusPath=$null
-        $recorderRun=Launch-Tool $recorder @('record','--once','--out',$recordRoot,'--user-dir',$userPath) 'record'
+        $recorderRun=Launch-Tool $recorder @('dev','record','--once','--out',$recordRoot,'--user-dir',$userPath,'--confirm') 'record'
         $launch=& $driver -CaptureRoot $CaptureRoot -InputShimDir $InputShimDir -BinaryDirectory $bin -Action Launch -Out $output -GameExe $gamePath -UserDirectory $userPath -ContinueLastSave -ExpectedSave $ExpectedSave -Foreground:$Foreground
         $game=Get-Process -Id $launch.GameId
         $null=$game.Handle
@@ -1245,7 +1302,7 @@ function Invoke-FullSmoke {
         $heldBefore=[long]$status.capture.held; $besideBefore=[long]$status.capture.beside
         if (-not $AllowHeldCaptures -and ($status.capture.placement -ne 'beside the game' -or -not ([string]$status.capture.batch_publication).StartsWith('proven'))) { throw ("Captures are held instead of beside the game: placement '{0}', batch_publication '{1}'. Pass -AllowHeldCaptures if that is expected." -f $status.capture.placement, $status.capture.batch_publication) }
         Speed-Game 1
-        $null=Run-Tool $recorder @('refresh','--out',$recordRoot) 'refresh' 60
+        $null=Run-Tool $recorder @('dev','refresh','--out',$recordRoot) 'refresh' 60
         Pause-Game $false
         $limit=[DateTime]::UtcNow.AddSeconds(30)
         while ((Clock).hour -le $paused) { if ([DateTime]::UtcNow -gt $limit) { throw 'The step to the saved hour did not advance.' }; Start-Sleep -Milliseconds 5 }
@@ -1346,7 +1403,7 @@ function Invoke-FullSmoke {
         [IO.File]::WriteAllText((Join-Path $output 'boundary-status.json'),($status | ConvertTo-Json -Depth 30),$utf8)
         Stage 'detach-drain-finalize'
         $finalize=[Diagnostics.Stopwatch]::StartNew()
-        $null=Run-Tool $recorder @('detach','--out',$recordRoot) 'detach' 120
+        $null=Run-Tool $recorder @('dev','detach','--out',$recordRoot) 'detach' 120
         $null=Finish-Tool $recorderRun 180
         $finalize.Stop(); $report.finalize_seconds=$finalize.Elapsed.TotalSeconds
         $game.Refresh()
@@ -1369,12 +1426,11 @@ function Invoke-FullSmoke {
             $replays=@(Get-ChildItem -LiteralPath $recordRoot -File | Where-Object { $_.Extension -in '.battleplan' })
             if ($replays.Count -ne 1) { throw 'Expected exactly one finalized replay.' }
             $replay=$replays[0].FullName; $report.replay=$replay; $report.replay_bytes=$replays[0].Length
-            $stream=[IO.File]::OpenRead($replay)
-            try { $header=New-Object byte[] 6; $n=$stream.Read($header,0,6); if ($n -ne 6 -or [Text.Encoding]::ASCII.GetString($header,0,4) -cne 'H4RP' -or [BitConverter]::ToUInt16($header,4) -ne $format) { throw "Smoke did not produce the expected format-$format replay." } } finally { $stream.Dispose() }
+            Assert-PublishedRecording $replay $format
             Stage 'fresh-save-oracle'
-            $inspection=Run-Tool $recorder @('inspect',$replay) 'inspect' 180
-            if ($inspection -notmatch 'content_verified=true sessions=1 branches=1 blocks=\d+') { throw 'Replay identity/session/branch inspection failed.' }
-            $oracle=Run-Tool $recorder @('oracle',$replay,$save,'--hour',[string]$target,'--branch','1','--game-dir',(Split-Path -Parent $gamePath),'--user-dir',$userPath) 'oracle' 240
+            $inspection=Run-Tool $recorder @('dev','inspect',$replay) 'inspect' 180
+            Assert-RecordingInspection $inspection
+            $oracle=Run-Tool $recorder @('dev','oracle',$replay,$save,'--hour',[string]$target,'--branch','1','--game-dir',(Split-Path -Parent $gamePath),'--user-dir',$userPath) 'oracle' 240
             if ($oracle -notmatch '(?m)^Differences: 0\s*$' -or $oracle -notmatch 'coverage: complete; 0 table availability issues; 0 failed or skipped comparison groups') { throw 'Fresh-save oracle did not establish complete matching coverage.' }
             $report.oracle_comparisons=[int]([regex]::Match($oracle,'(\d+) exact field comparisons').Groups[1].Value)
             $report.oracle_differences=0; $report.recorded_format=$format
@@ -1419,7 +1475,7 @@ function Invoke-FullSmoke {
             -SendEscape { $null = Drive 'Key' @{Key='Escape'} } `
             -PauseGame { Pause-Game $true }
         Invoke-FailureRecorderCleanup -RecorderRun $recorderRun -ToolTracker $toolTracker -Report $report `
-            -RunDetach { $null = Run-Tool $recorder @('detach','--out',$recordRoot) 'failure-detach' 120 } `
+            -RunDetach { $null = Run-Tool $recorder @('dev','detach','--out',$recordRoot) 'failure-detach' 120 } `
             -WaitRecorder { $null = Finish-Tool $recorderRun 180 }
     } finally {
         if ($reader) { $reader.Dispose() }
@@ -1458,7 +1514,7 @@ function Invoke-FullSmoke {
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (-not $GameExe) {
-    if ($(if (Test-Path Env:BATTLEPLAN_GAME_DIR) { $env:BATTLEPLAN_GAME_DIR } else { $env:HOI4_GAME_DIR })) { $GameExe = Join-Path $(if (Test-Path Env:BATTLEPLAN_GAME_DIR) { $env:BATTLEPLAN_GAME_DIR } else { $env:HOI4_GAME_DIR }) 'hoi4.exe' }
+    if ($env:BATTLEPLAN_GAME_DIR) { $GameExe = Join-Path $env:BATTLEPLAN_GAME_DIR 'hoi4.exe' }
     else { throw 'Supply -GameExe or set BATTLEPLAN_GAME_DIR to the installed game directory.' }
 }
 if ($Action -eq 'Smoke') { Invoke-FullSmoke; return }

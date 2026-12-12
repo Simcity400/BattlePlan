@@ -1,8 +1,13 @@
-use crate::history_capture::{N, Views};
+use crate::history_capture::{N, TABLES, Views};
 use crate::history_reducer::{Group, Store};
 use engine_land_inputs::{combat_log_events as event, combat_log_history as native};
 use replay_data::rows::*;
-use std::{collections::BTreeMap, sync::Arc};
+use replay_data::sliced::SliceUpdate;
+use replay_frame::frame::{BaselineToken, TableInput};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 macro_rules! held_rows {
     ($(($index:literal, $variant:ident, $row:ty)),+ $(,)?) => {
@@ -22,6 +27,20 @@ macro_rules! held_rows {
                 row.clone()
             })).map(TableRows::$variant).map_err(|_| "combat log row materialisation allocation failed")),+, _ => unreachable!("held Combat Log table") }
         }
+        fn materialize_touched(index: usize, rows: &BTreeMap<u128, Row>, touched: &BTreeSet<u128>) -> Result<(Vec<u128>, TableRows), &'static str> {
+            if touched.is_empty() {
+                return Ok((Vec::new(), TableRows::empty(TABLES[index])));
+            }
+            let keys = engine_allocation::collect_vec(touched.iter().copied())
+                .map_err(|_| "combat log touched key allocation failed")?;
+            let table_rows = match index { $($index => engine_allocation::collect_vec(touched.iter().filter_map(|key| {
+                rows.get(key).map(|row| {
+                    let Row::$variant(row) = row else { unreachable!("held Combat Log row type") };
+                    row.clone()
+                })
+            })).map(TableRows::$variant).map_err(|_| "combat log touched row allocation failed")),+, _ => unreachable!("held Combat Log table") }?;
+            Ok((keys, table_rows))
+        }
     };
 }
 held_rows! {
@@ -40,6 +59,7 @@ held_rows! {
 
 pub struct Held {
     rows: [BTreeMap<u128, Row>; N],
+    touched: [BTreeSet<u128>; N],
     dirty: [bool; N],
     views: Views,
     pub edits: usize,
@@ -48,21 +68,32 @@ impl Held {
     pub const fn new() -> Self {
         Self {
             rows: [const { BTreeMap::new() }; N],
+            touched: [const { BTreeSet::new() }; N],
             dirty: [true; N],
             views: [const { Err("combat log conversion baseline unavailable") }; N],
             edits: 0,
         }
     }
+    pub fn clear_touched(&mut self) {
+        for set in &mut self.touched {
+            set.clear();
+        }
+    }
+    pub fn lengths(&self) -> [usize; N] {
+        std::array::from_fn(|i| self.rows[i].len())
+    }
     fn put(&mut self, row: impl Into<Row>) {
         let row = row.into();
         let (index, key) = row.key();
         self.rows[index].insert(key, row);
+        self.touched[index].insert(key);
         self.dirty[index] = true;
         self.edits += 1;
     }
     fn remove(&mut self, index: usize, first: u128, last: u128) {
         while let Some((&key, _)) = self.rows[index].range(first..=last).next() {
             self.rows[index].remove(&key);
+            self.touched[index].insert(key);
             self.edits += 1;
             self.dirty[index] = true;
         }
@@ -322,6 +353,36 @@ impl Held {
             }
         }
         self.views.clone()
+    }
+    pub fn clear_views(&mut self) {
+        self.views = [const { Err("combat log conversion baseline unavailable") }; N];
+        self.dirty = [true; N];
+    }
+    pub fn full_inputs(&mut self) -> Result<[TableInput; N], &'static str> {
+        self.clear_views();
+        let mut out: [Option<TableInput>; N] = std::array::from_fn(|_| None);
+        for (index, slot) in out.iter_mut().enumerate() {
+            let rows = materialize(index, &self.rows[index])?;
+            *slot = Some(TableInput::SharedComplete(Arc::new(rows)));
+        }
+        Ok(out.map(|item| item.expect("filled combat log input")))
+    }
+    pub fn incremental_inputs(&mut self, tokens: [BaselineToken; N]) -> Result<[TableInput; N], &'static str> {
+        self.clear_views();
+        let mut out: [Option<TableInput>; N] = std::array::from_fn(|_| None);
+        for (index, slot) in out.iter_mut().enumerate() {
+            if self.touched[index].is_empty() {
+                *slot = Some(TableInput::ComparedEqual(tokens[index]));
+            } else {
+                let (keys, rows) = materialize_touched(index, &self.rows[index], &self.touched[index])?;
+                let update = SliceUpdate::keyed(keys, rows);
+                *slot = Some(TableInput::SliceUpdate {
+                    token: tokens[index],
+                    update: Arc::new(update),
+                });
+            }
+        }
+        Ok(out.map(|item| item.expect("filled combat log input")))
     }
 }
 

@@ -3,16 +3,15 @@ use super::{Node, Shaper};
 use crate::native::{Field, Shape};
 
 impl Shaper<'_> {
-    pub(super) fn body_value_needs_names(token: u32, field: &Field<'_>) -> bool {
+    pub(super) fn body_value_needs_names(token: u32, keyword: Option<&[u8]>) -> bool {
         matches!(
-            (token, field.keyword().as_deref()),
+            (token, keyword),
             (0x3BE4 | 0x37DC, Some(b"building"))
         )
     }
 
-    pub(super) fn body_value(&mut self, token: u32, field: &Field<'_>) -> Shape<Node> {
-        let key = field.keyword();
-        match (token, key.as_deref()) {
+    pub(super) fn body_value(&mut self, token: u32, field: &Field<'_>, key: Option<&[u8]>) -> Shape<Node> {
+        match (token, key) {
             (0x4967 | 0x49DA | 0x49DB | 0x49DC | 0x47B9, Some(b"target")) if field.opens() => {
                 Shape::ValueList
             }
@@ -56,9 +55,7 @@ impl Shaper<'_> {
         }
     }
 
-    pub(super) fn native_key(&mut self, address: u64, field: &Field<'_>) -> Shape<Node> {
-        let key = field.keyword();
-        let key = key.as_deref();
+    pub(super) fn native_key(&mut self, address: u64, field: &Field<'_>, key: Option<&[u8]>) -> Shape<Node> {
         match address {
             0x14045AC70 if !matches!(key, Some(b"tooltip" | b"var")) && field.opens() => {
                 Shape::Expression
@@ -116,7 +113,7 @@ impl Shaper<'_> {
         }
     }
 
-    pub(super) fn collection_operator(&mut self, field: &Field<'_>) -> Shape<Node> {
+    pub(super) fn collection_operator(&mut self, field: &Field<'_>, key: Option<&[u8]>) -> Shape<Node> {
         if field.key.text.is_empty() {
             return if field.opens() {
                 Shape::Skip
@@ -124,7 +121,7 @@ impl Shaper<'_> {
                 Shape::One
             };
         }
-        match field.keyword().as_deref() {
+        match key {
             Some(b"limit") => Shape::Body(Node::Trigger),
             Some(
                 b"country_and_all_subjects"

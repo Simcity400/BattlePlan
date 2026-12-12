@@ -1,6 +1,6 @@
 
 use super::models::Select;
-use viewer_layer_core::{layers::{RetirementFlag, Settling}, rebuilt::{absent, refusal}, playhead_host::{Entry, timeline::{self, Mark}, views::{self, HeldKeys, Need}}};
+use viewer_layer_core::{layers::{RetirementFlag, Settling}, rebuilt::{absent_from, refusal}, playhead_host::{timeline::{self, Mark}, views::{self, HeldKeys, Need, RowsFrom}}};
 use replay_data::{Hour, rows::TableId};
 use replay_frame::frame::{DecodedFrame, SharedView, TableView, discovering};
 use std::{
@@ -149,16 +149,17 @@ pub struct Meshes {
 
 impl Meshes {
     pub fn start(select: Arc<dyn Select>, store: &views::Views, learned: &[TableId]) -> Self {
-        let entry = Arc::clone(store.entry());
+        let from = store.rows_from();
         let mut tables: Vec<TableId> = TABLES.iter().chain(learned).copied().filter(|table| !KEYED.contains(table)).collect();
         tables.sort_unstable_by_key(|table| table.index());
         tables.dedup();
         let every: Vec<TableId> = tables.iter().chain(&KEYED).copied().collect();
-        let absent = absent(&entry, &every);
+        let absent = absent_from(&from, &every);
         tables.retain(|table| !absent.contains(table));
         let keyed: Vec<TableId> = KEYED.into_iter().filter(|table| !absent.contains(table)).collect();
         let learned: Vec<TableId> = learned.iter().copied().filter(|table| tables.contains(table)).collect();
         let reader = Arc::new(store.telling("unit_meshes", &needs(&tables, &learned)));
+        reader.set_lagging(true);
         let declared = Arc::new(BTreeSet::new());
         for &table in &keyed {
             reader.declare_keyed(table, Arc::clone(&declared));
@@ -167,7 +168,7 @@ impl Meshes {
         let shared = Arc::new(Shared { held: Mutex::new(Held { tables: tables.clone(), clear: true, ..Held::default() }), done: Condvar::new() });
         let run = Run {
             select,
-            entry,
+            from,
             absent: Vec::new(),
             held: HashMap::new(),
             asked: HashSet::new(),
@@ -336,7 +337,7 @@ impl Drop for Meshes {
 
 struct Run {
     select: Arc<dyn Select>,
-    entry: Arc<Entry>,
+    from: RowsFrom,
     absent: Vec<(TableId, SharedView)>,
     held: HashMap<u64, Asked>,
     asked: HashSet<u64>,
@@ -599,7 +600,7 @@ impl Run {
                 (answer.made.selections, answer.made.camouflages, answer.made.contexts) = (made.selections, made.camouflages, made.contexts);
                 let missed: Vec<TableId> = missed.into_iter().filter(|table| !tables.contains(table) && !self.absent.iter().any(|(held, _)| held == table)).collect();
                 if !missed.is_empty() {
-                    let gone = absent(&self.entry, &missed);
+                    let gone = absent_from(&self.from, &missed);
                     self.refuse(&gone);
                     let learned: Vec<TableId> = missed.into_iter().filter(|table| !gone.contains(table)).collect();
                     if !learned.is_empty() {

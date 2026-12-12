@@ -35,7 +35,10 @@ struct Head<'a> {
 
 impl Statuses for Head<'_> {
     fn seen(&self, table: TableId) -> Seen {
-        details::seen(self.side.entry(), table, self.hour, self.wait)
+        match self.side.playhead_entry() {
+            Some(entry) => details::seen(entry, table, self.hour, self.wait),
+            None => details::seen_in(self.side.parts().map(|(mirrors, _)| mirrors), table, self.hour),
+        }
     }
 }
 
@@ -87,7 +90,7 @@ fn rows_of<'a>(head: &Head<'_>, mirrors: Option<&'a Mirrors>, table: TableId, co
     }) {
         return Ok(rows.rows().next().is_some().then_some(WarningRows::Mirrored(rows)));
     }
-    let entry = head.side.entry();
+    let Some(entry) = head.side.playhead_entry() else { return Err(io::Error::other(details::NOT_READ_BY_THE_MAP)) };
     let Some(piece) = entry.playhead().timeline().pieces().iter().find(|piece| piece.first <= head.hour && head.hour <= piece.last) else { return Ok(None) };
     let (pages, index) = (entry.pages(), table.index());
     if let Some(reason) = pages.withheld_at(piece.run, index, head.hour) {
@@ -257,7 +260,7 @@ pub(crate) struct FactsCache {
 pub(crate) fn cached_lines(side: &MapSide, cache: &mut FactsCache) -> Option<Vec<String>> {
     let hour = side.applied()?;
     let head = Head { side, hour, wait: Duration::ZERO };
-    let at = (hour, side.entry().playhead().epoch());
+    let at = (hour, side.clock().epoch());
     if cache.at != Some(at) {
         cache.findings = facts(&head);
         cache.at = Some(at);

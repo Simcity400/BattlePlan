@@ -308,7 +308,7 @@ fn count_planes(
                 0,
             )?;
             if let Some(wing) = engine_native_naval::naval_air_efficiency_inputs::wing(memory, base, handle)? {
-                let kills = Array::read(memory, at(wing, 0x9f8)?, 16)
+                let kills = Array::read(memory, at(wing, engine_sites::after_strength(0x9f8))?, 16)
                     .ok_or("naval demand wing kills invalid")?;
                 add(&mut demand.plane_kills, kills.count as usize)?;
             }

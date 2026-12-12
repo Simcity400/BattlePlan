@@ -2,17 +2,17 @@
 use viewer_foundation::mode_visibility::priority;
 use viewer_gpu::ui_scale::device_corners;
 use shader_pipeline::gpu::stats::CountedPasses as _;
+use shader_pipeline::stream::Alpha;
 #[cfg(test)]
 use viewer_runtime::test_support::test_tga_rgba8;
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::{collections::HashMap, io, sync::Arc};
 
 #[cfg(test)]
 pub(super) mod oracle;
 
-use eframe::wgpu;
+use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_gui::gui::native::resources;
 use content_reader_gfx::gfx;
@@ -180,10 +180,53 @@ pub struct Quad {
     pub exact: Option<Exact>,
     pub anchor: Option<IconAnchor>,
     pub present: Option<Present>,
+    pub zoom: Option<Zoom>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Zoom {
+    pub pivot: [f32; 2],
+    pub scale: f32,
+    pub shift: [f32; 2],
+}
+
+impl Zoom {
+    pub fn rect(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+        let [x, y] = self.point([x, y]);
+        [x, y, w * self.scale, h * self.scale]
+    }
+
+    pub fn point(&self, at: [f32; 2]) -> [f32; 2] {
+        [0, 1].map(|axis| self.pivot[axis] + (at[axis] - self.pivot[axis]) * self.scale + self.shift[axis])
+    }
+
+    pub fn unpoint(&self, at: [f32; 2]) -> [f32; 2] {
+        [0, 1].map(|axis| self.pivot[axis] + (at[axis] - self.shift[axis] - self.pivot[axis]) / self.scale)
+    }
 }
 
 impl Quad {
     pub fn screen_bounds(&self) -> [f32; 4] {
+        let bounds = self.unzoomed_bounds();
+        self.zoom.map_or(bounds, |zoom| zoom.rect(bounds))
+    }
+
+    pub fn art_bounds(&self) -> Option<[f32; 4]> {
+        let bounds = match &self.exact {
+            Some(exact) => {
+                let [x0, y0, x1, y1] = exact.corners.iter().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |[a, b, c, d], [x, y]| [a.min(*x), b.min(*y), c.max(*x), d.max(*y)]);
+                let [x0, y0, x1, y1] = exact.scissor.map_or([x0, y0, x1, y1], |clip| {
+                    let [c0, c1, c2, c3] = clip.map(|value| value as f32);
+                    [x0.max(c0), y0.max(c1), x1.min(c2), y1.min(c3)]
+                });
+                [x0, y0, x1 - x0, y1 - y0]
+            }
+            None => self.unzoomed_bounds(),
+        };
+        (bounds[2] > 0.0 && bounds[3] > 0.0).then(|| self.zoom.map_or(bounds, |zoom| zoom.rect(bounds)))
+    }
+
+    fn unzoomed_bounds(&self) -> [f32; 4] {
         let Some(rotation) = self.rotation else {
             return self.rect;
         };
@@ -535,6 +578,7 @@ impl Batch {
             exact: None,
             anchor: self.current,
             present: None,
+            zoom: None,
         });
     }
 
@@ -557,6 +601,7 @@ impl Batch {
             exact: None,
             anchor: self.current,
             present: None,
+            zoom: None,
         });
     }
 
@@ -616,21 +661,23 @@ impl Batch {
             exact: None,
             anchor: self.current,
             present: None,
+            zoom: None,
         });
     }
 
-    pub fn text(&mut self, glyphs: &[text::TextGlyph], color: [f32; 4]) {
+    pub fn text(&mut self, glyphs: &[text::TextGlyph]) {
         self.quads.extend(glyphs.iter().map(|glyph| Quad {
             texture: glyph.page,
             rect: glyph.rect,
             uv: glyph.uv,
-            color: glyph.color.unwrap_or(color),
+            color: glyph.color,
             rotation: None,
             layer: self.layer,
             shade: 0.0,
             exact: None,
             anchor: self.current,
             present: None,
+            zoom: None,
         }));
     }
 }
@@ -694,6 +741,12 @@ impl IconTextures {
 
     pub fn view(&self, index: usize) -> Option<shader_pipeline::gpu::TextureBinding> {
         self.texture(index).map(GuiTexture::binding)
+    }
+
+    pub fn warm_pages(&self, indices: &[usize]) {
+        if let Some(deferred) = &self.deferred {
+            deferred.warm_pages(indices);
+        }
     }
 
     pub fn warnings(&self) -> Vec<String> {
@@ -791,6 +844,59 @@ impl IconTextures {
     pub fn page_count(&self) -> usize {
         self.deferred.as_ref().map_or(self.bound.len(), |pages| pages.page_count())
     }
+
+    pub fn resident_bytes(&self) -> u64 {
+        self.bound.iter().map(|page| texture_bytes(&page.texture)).sum()
+    }
+
+    pub fn same_pages(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.bound, &other.bound)
+    }
+
+    pub fn identity(&self) -> usize {
+        Arc::as_ptr(&self.bound).cast::<GuiTexture>() as usize
+    }
+}
+
+pub fn texture_bytes(texture: &wgpu::Texture) -> u64 {
+    let size = texture.size();
+    let format = texture.format();
+    let (block_w, block_h) = format.block_dimensions();
+    let block = u64::from(format.block_copy_size(None).unwrap_or(4));
+    (0..texture.mip_level_count())
+        .map(|level| {
+            let width = (size.width >> level).max(1).div_ceil(block_w);
+            let height = (size.height >> level).max(1).div_ceil(block_h);
+            u64::from(width) * u64::from(height) * u64::from(size.depth_or_array_layers) * block
+        })
+        .sum()
+}
+
+fn texel_bytes(format: wgpu::TextureFormat) -> u64 {
+    u64::from(format.block_copy_size(None).unwrap_or(4))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub origin: [i32; 2],
+    pub size: [u32; 2],
+    pub clip: [u32; 4],
+    pub target: [u32; 2],
+}
+
+impl Placed {
+    pub fn cut(&self, scissor: [u32; 4]) -> Option<[u32; 4]> {
+        let [sx, sy, sw, sh] = scissor.map(i64::from);
+        let left = i64::from(self.origin[0]) + sx;
+        let top = i64::from(self.origin[1]) + sy;
+        let [cx, cy, cw, ch] = self.clip.map(i64::from);
+        let [tw, th] = self.target.map(i64::from);
+        let x0 = left.max(cx).max(0);
+        let y0 = top.max(cy).max(0);
+        let x1 = (left + sw).min(cx + cw).min(tw);
+        let y1 = (top + sh).min(cy + ch).min(th);
+        (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0].map(|value| value as u32))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -822,6 +928,7 @@ struct DynamicPage {
 }
 
 pub const NO_TEXTURE: usize = usize::MAX;
+pub const SOLID_TEXTURE: usize = usize::MAX - 1;
 
 pub struct SpritePass {
     uploads: Option<shader_pipeline::gpu::Arena>,
@@ -849,6 +956,8 @@ pub struct SpritePass {
     sampler: wgpu::BindGroup,
     textures: IconTextures,
     empty: Bound,
+    solid: Bound,
+    solid_group: wgpu::BindGroup,
     lazy: Arc<LazyTextures>,
     synced: Option<u64>,
     dynamic: HashMap<usize, DynamicPage>,
@@ -876,6 +985,8 @@ pub struct SpritePass {
     recording: bool,
     window: Option<WindowKey>,
     uploaded: u64,
+    drawn_dynamic: Vec<usize>,
+    drawn_dynamic_valid: bool,
 }
 
 #[derive(Default)]
@@ -1053,6 +1164,28 @@ impl SpritePass {
             }),
             ColorSpace::Linear,
         )?;
+        let solid = upload(
+            device,
+            queue,
+            "solid sprite slot",
+            &dds::Texture::from_rgba8(content_reader_image::Rgba8Image {
+                width: 1,
+                height: 1,
+                pixels: vec![255; 4],
+            }),
+            ColorSpace::Linear,
+        )?;
+        let solid_group = shader_pipeline::gpu::stats::create_bind_group(
+            device,
+            &wgpu::BindGroupDescriptor {
+                label: Some("solid sprite slot"),
+                layout: &layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&solid.view),
+                }],
+            },
+        );
         Ok(Self {
             native: shader_pipeline::stream::Stream::gui(),
             uploads: Some(shader_pipeline::gpu::Arena::new(device)),
@@ -1079,6 +1212,8 @@ impl SpritePass {
             sampler,
             textures: textures.clone(),
             empty,
+            solid,
+            solid_group,
             lazy: Arc::clone(lazy),
             synced: None,
             dynamic: HashMap::new(),
@@ -1106,7 +1241,28 @@ impl SpritePass {
             recording: false,
             window: None,
             uploaded: 0,
+            drawn_dynamic: Vec::new(),
+            drawn_dynamic_valid: false,
         })
+    }
+
+    pub fn rebind_textures(&mut self, device: &wgpu::Device, textures: &IconTextures) {
+        self.bind_groups = vec![None; textures.page_count()];
+        self.sampler = shader_pipeline::gpu::stats::create_bind_group(
+            device,
+            &wgpu::BindGroupDescriptor {
+                label: Some("sprite sampler"),
+                layout: &self._pipelines.samplers,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Sampler(textures.screen_clamp()),
+                }],
+            },
+        );
+        self.textures = textures.clone();
+        self.unpack = Arc::clone(&textures.unpack);
+        self.retained = None;
+        self.retained_valid = false;
     }
 
     pub fn defer_builds(&mut self, defer: bool) {
@@ -1126,41 +1282,91 @@ impl SpritePass {
         effects: impl IntoIterator<Item = Arc<shader_pipeline::library::Effect>>,
     ) {
         use wgpu::PrimitiveTopology::{TriangleList, TriangleStrip};
-        let (format, layer) = (self.native_format, self.layer);
+        let mut unique = Vec::new();
+        let mut seen = HashSet::new();
         for effect in effects {
-            effect.warm();
-            for index in 0..effect.source.techniques.len() {
-                let selection = shader_pipeline::library::Selection {
-                    effect: Arc::clone(&effect),
-                    index,
-                };
+            if seen.insert(Arc::as_ptr(&effect) as usize) {
+                unique.push(effect);
+            }
+        }
+        let (format, alpha) = (self.native_format, frame_alpha(self.layer));
+        let Self {
+            native,
+            fade_stream,
+            bake_stream,
+            ..
+        } = self;
+        std::thread::scope(|scope| {
+            for effect in &unique {
+                content_reader_layers::parallel::spawn(scope, move || {
+                    effect.warm();
+                });
+            }
+        });
+        let selections: Vec<shader_pipeline::library::Selection> = unique
+            .iter()
+            .flat_map(|effect| {
+                (0..effect.source.techniques.len()).map(move |index| {
+                    shader_pipeline::library::Selection {
+                        effect: Arc::clone(effect),
+                        index,
+                    }
+                })
+            })
+            .collect();
+        std::thread::scope(|scope| {
+            let selections_ref = &selections;
+            let h_fade = content_reader_layers::parallel::spawn(scope, move || {
+                for selection in selections_ref {
+                    for (topology, default_blend) in [TriangleStrip, TriangleList]
+                        .into_iter()
+                        .flat_map(|topology| [(topology, false), (topology, true)])
+                    {
+                        fade_stream.warm(
+                            device,
+                            selection,
+                            (default_blend, Alpha::Accumulate),
+                            (BAKE_FORMAT, 1, topology),
+                        );
+                        if format != BAKE_FORMAT {
+                            fade_stream.warm(
+                                device,
+                                selection,
+                                (default_blend, Alpha::Accumulate),
+                                (format, 1, topology),
+                            );
+                        }
+                    }
+                }
+            });
+            let h_bake = content_reader_layers::parallel::spawn(scope, move || {
+                for selection in selections_ref {
+                    for default_blend in [false, true] {
+                        bake_stream.warm(
+                            device,
+                            selection,
+                            (default_blend, Alpha::Authored),
+                            (BAKE_FORMAT, 1, TriangleList),
+                        );
+                    }
+                }
+            });
+            for selection in selections_ref {
                 for (topology, default_blend) in [TriangleStrip, TriangleList]
                     .into_iter()
                     .flat_map(|topology| [(topology, false), (topology, true)])
                 {
-                    self.native.warm(
+                    native.warm(
                         device,
-                        &selection,
-                        (default_blend, layer),
+                        selection,
+                        (default_blend, alpha),
                         (format, 1, topology),
-                    );
-                    self.fade_stream.warm(
-                        device,
-                        &selection,
-                        (default_blend, true),
-                        (format, 1, topology),
-                    );
-                }
-                for default_blend in [false, true] {
-                    self.bake_stream.warm(
-                        device,
-                        &selection,
-                        (default_blend, false),
-                        (BAKE_FORMAT, 1, TriangleList),
                     );
                 }
             }
-        }
+            content_reader_layers::parallel::join(h_fade);
+            content_reader_layers::parallel::join(h_bake);
+        });
     }
 
     pub fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
@@ -1242,6 +1448,9 @@ impl SpritePass {
     }
 
     fn group(&self, texture: usize) -> Option<&wgpu::BindGroup> {
+        if texture == SOLID_TEXTURE {
+            return Some(&self.solid_group);
+        }
         self.bind_groups
             .get(texture)
             .and_then(Option::as_ref)
@@ -1249,10 +1458,15 @@ impl SpritePass {
     }
 
     fn view(&self, texture: usize) -> Option<shader_pipeline::gpu::TextureBinding> {
-        if texture == NO_TEXTURE {
+        let fixed = match texture {
+            NO_TEXTURE => Some(&self.empty),
+            SOLID_TEXTURE => Some(&self.solid),
+            _ => None,
+        };
+        if let Some(fixed) = fixed {
             return Some(shader_pipeline::gpu::TextureBinding {
-                view: self.empty.view.clone(),
-                format: self.empty.view_format,
+                view: fixed.view.clone(),
+                format: fixed.view_format,
                 array: None,
             });
         }
@@ -1288,38 +1502,6 @@ impl SpritePass {
         size: [u32; 2],
         ui_scale: f32,
     ) {
-        self.lazy.mark_drawn(
-            batch
-                .quads
-                .iter()
-                .flat_map(|quad| {
-                    let exact = quad
-                        .exact
-                        .as_ref()
-                        .map_or([None, None], |exact| [exact.second, exact.masking]);
-                    let native = quad
-                        .exact
-                        .as_ref()
-                        .and_then(|e| e.native.as_ref())
-                        .into_iter()
-                        .flat_map(|draw| {
-                            draw.textures
-                                .iter()
-                                .chain(
-                                    draw.bake
-                                        .iter()
-                                        .flat_map(|b| b.draws.iter().flat_map(|d| &d.textures)),
-                                )
-                                .filter_map(|(_, id)| *id)
-                        });
-                    std::iter::once(Some(quad.texture))
-                        .chain(exact)
-                        .flatten()
-                        .chain(native)
-                })
-                .filter(|texture| *texture >= DYNAMIC_BASE)
-                .collect::<BTreeSet<_>>(),
-        );
         self.written = 0;
         self.uploaded += 1;
         self.recording = resident::every().is_some();
@@ -1340,6 +1522,42 @@ impl SpritePass {
                 retained.matches_in_order(batch, &self.scratch.order, size, ui_scale, self.synced)
             })
         };
+        if !(same || reordered) || !self.drawn_dynamic_valid {
+            self.drawn_dynamic.clear();
+            for quad in &batch.quads {
+                if quad.texture >= DYNAMIC_BASE {
+                    self.drawn_dynamic.push(quad.texture);
+                }
+                if let Some(exact) = quad.exact.as_ref() {
+                    if let Some(id) = exact.second.filter(|&id| id >= DYNAMIC_BASE) {
+                        self.drawn_dynamic.push(id);
+                    }
+                    if let Some(id) = exact.masking.filter(|&id| id >= DYNAMIC_BASE) {
+                        self.drawn_dynamic.push(id);
+                    }
+                    if let Some(draw) = exact.native.as_ref() {
+                        for &(_, id) in &draw.textures {
+                            if let Some(id) = id.filter(|&id| id >= DYNAMIC_BASE) {
+                                self.drawn_dynamic.push(id);
+                            }
+                        }
+                        if let Some(bake) = draw.bake.as_ref() {
+                            for sub in &bake.draws {
+                                for &(_, id) in &sub.textures {
+                                    if let Some(id) = id.filter(|&id| id >= DYNAMIC_BASE) {
+                                        self.drawn_dynamic.push(id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            self.drawn_dynamic.sort_unstable();
+            self.drawn_dynamic.dedup();
+            self.drawn_dynamic_valid = true;
+        }
+        self.lazy.mark_drawn(self.drawn_dynamic.iter().copied());
         let moved = (!same && !reordered && current)
             .then(|| {
                 let _span = viewer_runtime::profiling::span("sprite_moved_windows");
@@ -1532,6 +1750,42 @@ impl SpritePass {
             sort_order(batch, &mut order);
         }
         let emit = viewer_runtime::profiling::span("sprite_emit");
+        {
+            let mut static_textures = Vec::new();
+            let mut push_static = |id: usize| {
+                if id < DYNAMIC_BASE {
+                    static_textures.push(id);
+                }
+            };
+            for quad in &batch.quads {
+                push_static(quad.texture);
+                if let Some(exact) = quad.exact.as_ref() {
+                    if let Some(id) = exact.second {
+                        push_static(id);
+                    }
+                    if let Some(id) = exact.masking {
+                        push_static(id);
+                    }
+                    if let Some(draw) = exact.native.as_ref() {
+                        for &(_, id) in &draw.textures {
+                            if let Some(id) = id {
+                                push_static(id);
+                            }
+                        }
+                        if let Some(bake) = draw.bake.as_ref() {
+                            for sub in &bake.draws {
+                                for &(_, id) in &sub.textures {
+                                    if let Some(id) = id {
+                                        push_static(id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            self.textures.warm_pages(&static_textures);
+        }
         let owners = self
             .recording
             .then(|| resident::owners(&batch.windows().collect::<Vec<_>>(), batch.quads.len()))
@@ -1658,10 +1912,20 @@ impl SpritePass {
         }
         for &index in &order[screen..] {
             self.window = owners.get(index).copied().flatten();
+            let placement = batch.quads[index].zoom.map_or_else(
+                || fade::Placement::identity(size),
+                |zoom| fade::Placement {
+                    scale: zoom.scale,
+                    pivot: zoom.pivot.map(|value| value * ui_scale),
+                    shift: zoom.shift.map(|value| value * ui_scale),
+                    size,
+                    out: size,
+                },
+            );
             self.emit(
                 (device, queue, arena),
                 (index, &batch.quads[index]),
-                fade::Placement::identity(size),
+                placement,
                 Target::Frame,
                 ui_scale,
                 (&mut frame, &mut pages),
@@ -2067,12 +2331,17 @@ impl SpritePass {
         }
     }
 
-    fn draw_runs(&self, pass: &mut wgpu::RenderPass<'_>, [width, height]: [u32; 2]) {
+    fn draw_runs(&self, pass: &mut wgpu::RenderPass<'_>, size: [u32; 2]) {
+        self.draw_runs_within(pass, size, None);
+    }
+
+    fn draw_runs_within(&self, pass: &mut wgpu::RenderPass<'_>, [width, height]: [u32; 2], placed: Option<&Placed>) {
         let mut bound = None;
         let mut previous_native = None;
         let mut scissor = None;
         for run in &self.runs {
-            let [x, y, w, h] = run.scissor.unwrap_or([0, 0, width, height]);
+            let local = run.scissor.unwrap_or([0, 0, width, height]);
+            let Some([x, y, w, h]) = placed.map_or(Some(local), |placed| placed.cut(local)) else { continue };
             if scissor != Some([x, y, w, h]) {
                 pass.set_scissor_rect(x, y, w, h);
                 scissor = Some([x, y, w, h]);
@@ -2090,7 +2359,7 @@ impl SpritePass {
             if let Pipe::Composite(page) = run.pipe {
                 if bound != Some(Pipe::Composite(0)) {
                     shader_pipeline::gpu::stats::pipeline();
-                    pass.set_pipeline(&self.fade.composite);
+                    pass.set_pipeline(if self.layer { &self.fade.layered } else { &self.fade.composite });
                     shader_pipeline::gpu::stats::state();
                     pass.set_vertex_buffer(0, self.composite_vertices.slice());
                     bound = Some(Pipe::Composite(0));
@@ -2133,12 +2402,7 @@ impl SpritePass {
         self.layer = layer;
     }
 
-    pub fn draw_layer(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
-        size: [u32; 2],
-    ) -> Result<(), String> {
+    fn layer_ready(&self) -> Result<(), String> {
         if let Some(why) = self.textures.failure() {
             return Err(why.to_owned());
         }
@@ -2148,6 +2412,85 @@ impl SpritePass {
         if self.runs.iter().any(|run| run.pipe == Pipe::Legacy) {
             return Err("a layer holds a quad without a compiled effect".into());
         }
+        Ok(())
+    }
+
+    pub fn draw_placed(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        placed: Placed,
+    ) -> Result<(), String> {
+        self.layer_ready()?;
+        if placed.size[0] == 0 || placed.size[1] == 0 {
+            return Ok(());
+        }
+        self.draw_pages(encoder);
+        let mut pass = encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("sprite layer in frame"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_viewport(
+            placed.origin[0] as f32,
+            placed.origin[1] as f32,
+            placed.size[0] as f32,
+            placed.size[1] as f32,
+            0.0,
+            1.0,
+        );
+        self.draw_runs_within(&mut pass, placed.size, Some(&placed));
+        Ok(())
+    }
+
+    pub fn held_bytes(&self) -> u64 {
+        let streams: u64 = [&self.vertices, &self.fade_vertices, &self.composite_vertices]
+            .iter()
+            .map(|stream| stream.capacity * stream.stride as u64)
+            .sum();
+        let pages: u64 = self
+            .fade
+            .pages
+            .iter()
+            .map(|page| u64::from(page.size[0]) * u64::from(page.size[1]) * texel_bytes(self.native_format))
+            .sum();
+        let bakes: u64 = self
+            .bakes
+            .iter()
+            .map(|bake| u64::from(bake.source.size[0]) * u64::from(bake.source.size[1]) * texel_bytes(BAKE_FORMAT))
+            .sum();
+        streams + pages + bakes
+    }
+
+    pub fn mirror_bytes(&self) -> u64 {
+        [&self.vertices, &self.fade_vertices, &self.composite_vertices]
+            .iter()
+            .map(|stream| stream.held.len() as u64)
+            .sum()
+    }
+
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.native_format
+    }
+
+    pub fn draw_layer(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        size: [u32; 2],
+    ) -> Result<(), String> {
+        self.layer_ready()?;
         self.draw_pages(encoder);
         let mut pass = encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("sprite layer"),
@@ -2220,7 +2563,7 @@ impl SpritePass {
                     viewport,
                     format: self.native_format,
                     clip,
-                    premultiply: self.layer,
+                    alpha: frame_alpha(self.layer),
                     layer: self.layer,
                 },
             ),
@@ -2235,7 +2578,7 @@ impl SpritePass {
                     viewport,
                     format,
                     clip,
-                    premultiply: true,
+                    alpha: Alpha::Accumulate,
                     layer: false,
                 },
             ),
@@ -2364,7 +2707,7 @@ impl SpritePass {
                     viewport: bake.size,
                     format,
                     clip: None,
-                    premultiply: false,
+                    alpha: Alpha::Authored,
                     layer: false,
                 },
             );
@@ -2547,11 +2890,15 @@ fn self_contained(draw: &super::native_shader::draw::Quad) -> bool {
 
 type View = Result<Option<shader_pipeline::gpu::TextureBinding>, String>;
 
+fn frame_alpha(layer: bool) -> Alpha {
+    if layer { Alpha::Accumulate } else { Alpha::Cover }
+}
+
 struct Output {
     viewport: [u32; 2],
     format: wgpu::TextureFormat,
     clip: Option<fade::ClipAffine>,
-    premultiply: bool,
+    alpha: Alpha,
     layer: bool,
 }
 
@@ -2586,7 +2933,7 @@ fn bind_draw(
     &Output {
         viewport,
         clip,
-        premultiply,
+        alpha,
         layer,
         ..
     }: &Output,
@@ -2625,9 +2972,7 @@ fn bind_draw(
             ));
         }
     }
-    if premultiply {
-        native.accumulate_alpha();
-    }
+    native.apply_alpha(alpha);
     let constants = buffer_zero(draw, viewport, clip);
     let known = [std::ops::Range {
         start: 0,
@@ -3039,6 +3384,148 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_placed_run_is_moved_to_the_panel_and_cut_by_the_clip_and_the_target() {
+        let placed = Placed { origin: [100, 50], size: [40, 30], clip: [110, 40, 1000, 1000], target: [130, 70] };
+        assert_eq!(placed.cut([0, 0, 40, 30]), Some([110, 50, 20, 20]), "the clip cuts the left and the target the right and bottom");
+        assert_eq!(placed.cut([5, 5, 2, 2]), None, "a run left of the clip draws nothing");
+        let off = Placed { origin: [-30, -10], size: [40, 30], clip: [0, 0, 200, 200], target: [200, 200] };
+        assert_eq!(off.cut([0, 0, 40, 30]), Some([0, 0, 10, 20]), "a panel dragged past the top left keeps only what is on the target");
+        assert_eq!(off.cut([0, 0, 20, 5]), None, "a run wholly above the target draws nothing");
+    }
+
+    const PARITY: u8 = 2;
+
+    fn over(ground: [u8; 4], layer: &[u8]) -> [u8; 4] {
+        let alpha = u32::from(layer[3]);
+        let mut out = [0, 0, 0, u8::MAX];
+        for channel in 0..3 {
+            let under = (u32::from(ground[channel]) * (255 - alpha) + 127) / 255;
+            out[channel] = (u32::from(layer[channel]) + under).min(255) as u8;
+        }
+        out
+    }
+
+    fn filled(device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2], format: wgpu::TextureFormat, ground: [u8; 4]) -> wgpu::Texture {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("placed layer ground"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let [r, g, b, a] = ground.map(|value| f64::from(value) / 255.0);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("placed layer ground"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }));
+        queue.submit([encoder.finish()]);
+        texture
+    }
+
+    fn read_rgba(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Vec<u8> {
+        let mut bytes = viewer_gpu::gpu_contract::read_texture(device, queue, texture, 4).unwrap();
+        if texture.format() == wgpu::TextureFormat::Bgra8Unorm {
+            for pixel in bytes.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_layer_drawn_into_the_frame_matches_its_bitmap_laid_over_the_same_ground() {
+        let (_serial, device, queue) = viewer_gpu::test_support::gpu::device();
+        let pages = [solid([255, 0, 0, 255]), solid([0, 255, 0, 255])];
+        let images = IconTextures::new(&device, &queue, &pages).unwrap();
+        let half = Present { pivot: [6.0, 6.0], scale: 1.0, alpha: 0.5, rank: 0 };
+        let mut batch = Batch::default();
+        batch.quads.extend([
+            shown(0, [1.0, 1.0, 7.0, 7.0], layer(10, 0, 0), Some(half)),
+            shown(1, [4.0, 4.0, 7.0, 7.0], layer(10, 0, 1), Some(Present { alpha: 0.75, rank: 1, ..half })),
+        ]);
+        let scale = 1.5;
+        let size = [18, 18];
+        let lazy = LazyTextures::new();
+        let prepared = |format: wgpu::TextureFormat| {
+            let mut pass = SpritePass::new(&device, &queue, &images, &lazy, format).unwrap();
+            pass.set_layer(true);
+            let arena = shader_pipeline::gpu::Arena::new(&device);
+            pass.upload(&device, &queue, &arena, &batch, size, scale);
+            queue.submit(pass.bake_buffers());
+            assert!(pass.native_refusals.is_empty(), "{:?}", pass.native_refusals);
+            pass
+        };
+
+        let bitmap_pass = prepared(wgpu::TextureFormat::Rgba8Unorm);
+        let clear = filled(&device, &queue, size, wgpu::TextureFormat::Rgba8Unorm, [0; 4]);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        bitmap_pass.draw_layer(&mut encoder, &clear.create_view(&Default::default()), size).unwrap();
+        queue.submit([encoder.finish()]);
+        let bitmap = read_rgba(&device, &queue, &clear);
+        assert!(bitmap.chunks_exact(4).any(|pixel| pixel[3] > 0 && pixel[3] < 255), "the layer has translucent pixels to blend");
+
+        let ground = [40, 90, 160, 255];
+        let target = [48, 40];
+        let frame = filled(&device, &queue, target, wgpu::TextureFormat::Bgra8Unorm, ground);
+        let lower = Placed { origin: [5, 7], size, clip: [0, 0, target[0], target[1]], target };
+        let upper = Placed { origin: [14, 12], size, clip: [0, 0, 26, target[1]], target };
+        let first = prepared(wgpu::TextureFormat::Bgra8Unorm);
+        let second = prepared(wgpu::TextureFormat::Bgra8Unorm);
+        let view = frame.create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        first.draw_placed(&mut encoder, &view, lower).unwrap();
+        second.draw_placed(&mut encoder, &view, upper).unwrap();
+        queue.submit([encoder.finish()]);
+        let drawn = read_rgba(&device, &queue, &frame);
+
+        let mut expected = vec![ground; (target[0] * target[1]) as usize];
+        for placed in [lower, upper] {
+            for y in 0..size[1] as i32 {
+                for x in 0..size[0] as i32 {
+                    let (tx, ty) = (placed.origin[0] + x, placed.origin[1] + y);
+                    let [cx, cy, cw, ch] = placed.clip.map(|value| value as i32);
+                    if tx < cx || ty < cy || tx >= cx + cw || ty >= cy + ch {
+                        continue;
+                    }
+                    let at = (ty * target[0] as i32 + tx) as usize;
+                    let from = ((y * size[0] as i32 + x) * 4) as usize;
+                    expected[at] = over(expected[at], &bitmap[from..from + 4]);
+                }
+            }
+        }
+        let mut changed = 0;
+        for (at, want) in expected.iter().enumerate() {
+            let got = &drawn[at * 4..at * 4 + 4];
+            changed += usize::from(*want != ground);
+            for channel in 0..3 {
+                assert!(
+                    got[channel].abs_diff(want[channel]) <= PARITY,
+                    "pixel ({}, {}): drawn {got:?}, bitmap over ground {want:?}",
+                    at % target[0] as usize,
+                    at / target[0] as usize
+                );
+            }
+        }
+        assert!(changed > 0, "the panels drew something");
+        let cut = (26 + 1, 12 + 9);
+        assert_eq!(&drawn[(cut.1 * target[0] as usize + cut.0) * 4..][..3], &ground[..3], "the clip keeps the upper panel off the ground beyond it");
+    }
+
+    #[test]
     fn sprite_pass_draws() {
         let (_serial, device, queue) = viewer_gpu::test_support::gpu::device();
         a_gui_draw_refused_before_the_stream_is_recorded(device.clone(), queue.clone());
@@ -3076,6 +3563,7 @@ mod tests {
             shade: 0.0,
             anchor: None,
             present: None,
+            zoom: None,
             exact: Some(Exact {
                 native: None,
                 corners: [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]],
@@ -3302,6 +3790,7 @@ mod tests {
             exact: None,
             anchor: None,
             present,
+            zoom: None,
         }
     }
 

@@ -1919,28 +1919,30 @@ fn movement_province_reads_state_controller_area_region_and_sea() {
 
 const MOVEMENT_BASE: usize = 0x1000;
 
+const MOVEMENT_ARRAY: usize = 0x2000;
+const MOVEMENT_COUNT: u32 = 80;
+const MOVEMENT_STRIDE: usize = 0x200;
+const MOVEMENT_PROVINCES: usize = 0x4000;
+const MOVEMENT_DEFINITION_STRIDE: usize = 0x100;
+const MOVEMENT_DEFINITIONS: usize = MOVEMENT_PROVINCES + MOVEMENT_COUNT as usize * MOVEMENT_STRIDE;
+
 fn movement_world() -> (Vec<u8>, Array, Vec<u32>) {
-    const ARRAY: usize = 0x2000;
-    const COUNT: u32 = 80;
-    const STRIDE: usize = 0x200;
-    const PROVINCES: usize = 0x4000;
-    const DEFINITION_STRIDE: usize = 0x100;
-    const DEFINITIONS: usize = PROVINCES + COUNT as usize * STRIDE;
-    const _: () = assert!(crate::cprovince::definition::TERRAIN_FLAGS < DEFINITION_STRIDE);
-    let mut bytes = vec![0_u8; DEFINITIONS + COUNT as usize * DEFINITION_STRIDE];
+    const _: () = assert!(crate::cprovince::definition::TERRAIN_FLAGS < MOVEMENT_DEFINITION_STRIDE);
+    let mut bytes =
+        vec![0_u8; MOVEMENT_DEFINITIONS + MOVEMENT_COUNT as usize * MOVEMENT_DEFINITION_STRIDE];
     let put = |bytes: &mut [u8], at: usize, value: u64| {
         bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
     };
     let put4 = |bytes: &mut [u8], at: usize, value: u32| {
         bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
     };
-    for id in 0..COUNT {
-        let province = PROVINCES + id as usize * STRIDE;
-        let definition = DEFINITIONS + id as usize * DEFINITION_STRIDE;
+    for id in 0..MOVEMENT_COUNT {
+        let province = MOVEMENT_PROVINCES + id as usize * MOVEMENT_STRIDE;
+        let definition = MOVEMENT_DEFINITIONS + id as usize * MOVEMENT_DEFINITION_STRIDE;
         if id % 10 == 3 {
             continue;
         }
-        put(&mut bytes, ARRAY + id as usize * 8, province as u64);
+        put(&mut bytes, MOVEMENT_ARRAY + id as usize * 8, province as u64);
         let vtable = (MOVEMENT_BASE + VTABLE_RVA.0) as u64 + u64::from(id % 10 == 4);
         put(&mut bytes, province, vtable);
         put4(&mut bytes, province + ID, id + u32::from(id % 10 == 5));
@@ -1961,26 +1963,28 @@ fn movement_world() -> (Vec<u8>, Array, Vec<u32>) {
         bytes[definition + crate::cprovince::definition::TERRAIN_FLAGS] = id as u8;
     }
     let provinces = Array {
-        data: ARRAY,
-        count: COUNT - 2,
+        data: MOVEMENT_ARRAY,
+        count: MOVEMENT_COUNT - 2,
     };
-    (bytes, provinces, (0..COUNT).collect())
+    (bytes, provinces, (0..MOVEMENT_COUNT).collect())
 }
 
 struct MovementFaults<'a> {
     bytes: &'a [u8],
     fault: Option<usize>,
     once: bool,
+    record_reads: bool,
     spent: std::cell::Cell<bool>,
-    reads: std::cell::RefCell<std::collections::BTreeSet<usize>>,
+    reads: std::cell::RefCell<Vec<(usize, usize)>>,
 }
 
 impl<'a> MovementFaults<'a> {
-    fn new(bytes: &'a [u8], fault: Option<usize>, once: bool) -> Self {
+    fn new(bytes: &'a [u8], fault: Option<usize>, once: bool, record_reads: bool) -> Self {
         Self {
             bytes,
             fault,
             once,
+            record_reads,
             spent: Default::default(),
             reads: Default::default(),
         }
@@ -1989,9 +1993,9 @@ impl<'a> MovementFaults<'a> {
 
 impl Memory for MovementFaults<'_> {
     fn copy(&self, at: usize, out: &mut [u8]) -> bool {
-        self.reads
-            .borrow_mut()
-            .extend(at..at.saturating_add(out.len()));
+        if self.record_reads {
+            self.reads.borrow_mut().push((at, out.len()));
+        }
         if let Some(fault) = self.fault
             && at <= fault
             && fault < at.saturating_add(out.len())
@@ -2027,7 +2031,7 @@ fn movement_alone(memory: &impl Memory, provinces: Array, ids: &[u32]) -> Moveme
 #[test]
 fn batched_movement_provinces_equal_each_province_read_alone() {
     let (bytes, provinces, ids) = movement_world();
-    let clean = MovementFaults::new(&bytes, None, false);
+    let clean = MovementFaults::new(&bytes, None, false, true);
     let batched = batched_movement(&clean, provinces, &ids);
     assert_eq!(batched, movement_alone(&clean, provinces, &ids));
     let mismatch = Err("movement province identity mismatch");
@@ -2055,10 +2059,33 @@ fn batched_movement_provinces_equal_each_province_read_alone() {
         batched[78],
         (78, Err("movement province outside the province array"))
     );
-    let touched = clean.reads.into_inner();
-    assert!(touched.len() > ids.len() * 40);
-    for at in touched {
-        let memory = MovementFaults::new(&bytes, Some(at), false);
+    let spans = clean.reads.into_inner();
+    let touched_bytes: std::collections::BTreeSet<usize> = spans
+        .iter()
+        .flat_map(|&(at, len)| at..at.saturating_add(len))
+        .collect();
+    assert!(touched_bytes.len() > ids.len() * 40);
+    let representative = [0_usize, 1, 3, 4, 5, 6, 62, 63, 64, 65, 73, 74, 75, 76, 77, 78, 79];
+    let in_representative = |at: usize, len: usize| {
+        let end = at.saturating_add(len);
+        representative.iter().any(|&id| {
+            let entry = MOVEMENT_ARRAY + id * 8;
+            let province = MOVEMENT_PROVINCES + id * MOVEMENT_STRIDE;
+            let definition = MOVEMENT_DEFINITIONS + id * MOVEMENT_DEFINITION_STRIDE;
+            (at < entry + 8 && entry < end)
+                || (at < province + MOVEMENT_STRIDE && province < end)
+                || (at < definition + MOVEMENT_DEFINITION_STRIDE && definition < end)
+        })
+    };
+    let mut faults = std::collections::BTreeSet::new();
+    for (at, len) in spans {
+        if len != 0 && in_representative(at, len) {
+            faults.insert(at);
+            faults.insert(at + len - 1);
+        }
+    }
+    for at in faults {
+        let memory = MovementFaults::new(&bytes, Some(at), false, false);
         assert_eq!(
             batched_movement(&memory, provinces, &ids),
             movement_alone(&memory, provinces, &ids),

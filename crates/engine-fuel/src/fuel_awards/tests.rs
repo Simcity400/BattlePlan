@@ -205,6 +205,61 @@ fn country_replacement_and_changed_applied_fields_refuse_only_the_root() {
     assert!(settle(&memory, 0, other, STATUS + 0x2000).is_ok());
 }
 #[test]
+fn cached_recipients_still_require_readable_unit_and_air_container_fields() {
+    use engine_native_parts::cair_base_layout as air;
+
+    let mut registry = Registry::default();
+    let handle = 1_u64 << 32;
+    let mut unit = [0_u8; engine_native::carmy_combat_inputs::NAME_GROUP_MEMBER + 8];
+    let member = [0_u8; engine_native::cname_group_member::CACHED_NAME + msvc_string::STRIDE];
+    unit[..8].copy_from_slice(&(engine_native::carmy::VTABLE_RVA.0 as u64).to_le_bytes());
+    unit[cunit::HANDLE..][..8].copy_from_slice(&handle.to_le_bytes());
+    unit[engine_native::carmy_combat_inputs::NAME_GROUP_MEMBER..]
+        .copy_from_slice(&(member.as_ptr() as u64).to_le_bytes());
+    let mut unit_hint = UnitHint {
+        cell: unit.as_ptr() as usize,
+        name_at: member.as_ptr() as usize + engine_native::cname_group_member::CACHED_NAME,
+        ..Default::default()
+    };
+    let mut base = [0_u8; air::HOST_REFERENCE + 8];
+    base[..8].copy_from_slice(&(air::VTABLE_RVA.0 as u64).to_le_bytes());
+    base[air::HANDLE..][..8].copy_from_slice(&handle.to_le_bytes());
+    let mut container = [0_u8; ccountry_air_container::COUNTRY + 4];
+    container[..8].copy_from_slice(&(ccountry_air_container::VTABLE_RVA.0 as u64).to_le_bytes());
+    container[ccountry_air_container::COUNTRY..].copy_from_slice(&1_u32.to_le_bytes());
+    let country = engine_native_memory::country_identity::Country {
+        pointer: COUNTRY,
+        canonical_slot: 1,
+        id: 1,
+    };
+    let mut air_hint = AirHint {
+        cell: base.as_ptr() as usize,
+        slot_at: container.as_ptr() as usize,
+    };
+
+    let unreadable = MemoryMap::default();
+    let unit_result = unit_with_name_hinted(
+        &unreadable,
+        0,
+        unit.as_ptr() as usize,
+        0,
+        Some(&mut registry),
+        Some(&mut unit_hint),
+    );
+    let air_result = air_held_with_hinted(
+        &unreadable,
+        0,
+        base.as_ptr() as usize,
+        container.as_ptr() as usize,
+        1,
+        Some(&country),
+        Some(&mut registry),
+        Some(&mut air_hint),
+    );
+    assert_eq!((unit_result.is_err(), air_result.is_err()), (true, true));
+}
+
+#[test]
 fn native_retained_name_supports_heap_length_without_a_chosen_limit() {
     let mut memory = MemoryMap::default();
     let army = 0x1000;

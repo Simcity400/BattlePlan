@@ -158,14 +158,20 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Catalog> {
         ("common/factions/goals/", false),
         ("common/factions/templates/", true),
     ] {
-        for path in script_files::paths(layers, folder, Some(".txt"))? {
+        let paths = script_files::paths(layers, folder, Some(".txt"))?;
+        let parsed: Vec<io::Result<_>> =
+            content_reader_layers::parallel::map(&paths, |path| {
+                let bytes = path.read(layers)?;
+                let read = if templates {
+                    faction_templates::parse(&bytes, &names)
+                } else {
+                    faction_templates::parse_goal_file(&bytes, &names)
+                };
+                Ok(read)
+            });
+        for (path, item) in paths.iter().zip(parsed) {
+            let read = item?;
             catalog.coverage.next_file();
-            let bytes = path.read(layers)?;
-            let read = if templates {
-                faction_templates::parse(&bytes, &names)
-            } else {
-                faction_templates::parse_goal_file(&bytes, &names)
-            };
             for item in &read.items {
                 let Some(fields) = item.value.items() else {
                     continue;

@@ -242,7 +242,7 @@ impl VariableSnapshot {
     }
 
     fn can_shallow_carry(&self) -> bool {
-        self.base.is_some() && self.override_count <= (self.len / 4).max(512)
+        self.base.is_some() && self.override_count <= (self.len / 2).max(2048)
     }
 
     fn slot(&self, ordinal: usize) -> Option<ScopeSlot> {
@@ -386,7 +386,12 @@ impl VariableSnapshot {
                     let j = chunk_start + offset;
                     let row = &rows[j];
                     let plan = &plans[j];
-                    if plan.carried {
+                    if let Some(read) = &plan.read {
+                        entries_len += read.scope.entries.len();
+                        bytes_len += read.scope.names.len();
+                        override_count += 1;
+                        slots.push(ScopeSlot::Override(SharedBox::clone(&read.scope)));
+                    } else if plan.carried {
                         let old_idx = plan.held? as usize;
                         let (old_scope, old_seed, old_entries, old_names) = self.get(old_idx)?;
                         if old_scope == row.scope && old_seed == row.seed {
@@ -652,12 +657,66 @@ struct Meta {
     header: [u8; HEADER],
 }
 
-#[derive(Clone, Copy, Debug)]
 struct Plan {
     held: Option<u32>,
     carried: bool,
     meta: Meta,
+    read: Option<ScopeResult>,
 }
+
+struct ScopeResult {
+    scope: SharedBox<HeldScope>,
+    same_entries: bool,
+}
+
+struct ScopeRead {
+    token: usize,
+    head: cvariables::Head,
+    scope: Scope,
+    seed: Option<u32>,
+    previous: Option<usize>,
+    captured: Option<ScopeResult>,
+}
+
+pub struct VariableShard {
+    snapshot: SharedBox<VariableSnapshot>,
+    reads: Vec<ScopeRead>,
+    rows: usize,
+}
+
+impl VariableShard {
+    pub fn capture(&mut self, memory: &impl Memory, base: usize) {
+        let _reads = crate::read_accounting::table(super::TABLES[8]);
+        for read in &mut self.reads {
+            let mut entries = Vec::new();
+            let mut names = Vec::new();
+            let previous = read.previous.and_then(|at| self.snapshot.get(at));
+            if let Some((_, _, _, old_names)) = previous {
+                let _ = allocation::advisory(|| allocation::reserve(&mut names, old_names.len()));
+            }
+            let walk = allocation::advisory(|| {
+                cvariables::walk_head_buffer(
+                    memory,
+                    base,
+                    read.head,
+                    Buffer::Growing(&mut entries),
+                    Buffer::Growing(&mut names),
+                )
+            });
+            let Outcome::Rows { len } = walk.outcome else { return };
+            entries.truncate(len);
+            names.truncate(walk.bytes_len);
+            let same_entries = previous.is_some_and(|(_, _, old_entries, old_names)| {
+                same_entries(&entries, &names, old_entries, old_names)
+            });
+            let held = HeldScope { scope: read.scope, seed: read.seed, entries, names };
+            let Ok(scope) = allocation::advisory(|| allocation::shared(held)) else { return };
+            read.captured = Some(ScopeResult { scope, same_entries });
+        }
+    }
+}
+
+pub type VariableDispatch<'a> = &'a dyn Fn(Vec<VariableShard>) -> Option<Vec<VariableShard>>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VariableDelta {
@@ -665,6 +724,7 @@ pub struct VariableDelta {
     pub since: Option<u64>,
     pub same_scopes: bool,
     pub changed: Vec<u32>,
+    pub seed_only: Vec<u32>,
 }
 
 impl VariableDelta {
@@ -673,10 +733,11 @@ impl VariableDelta {
         self.since = None;
         self.same_scopes = false;
         self.changed.clear();
+        self.seed_only.clear();
     }
 
     pub fn allocated_bytes(&self) -> usize {
-        self.changed.capacity() * size_of::<u32>()
+        (self.changed.capacity() + self.seed_only.capacity()) * size_of::<u32>()
     }
 }
 
@@ -863,12 +924,14 @@ pub struct VariableStore {
     held: Held,
     hour: Hour,
     marked: Vec<usize>,
+    marked_bloom: [u64; 8],
     witness: Witness,
     plans: Vec<Plan>,
     visits: Vec<(u32, bool)>,
     visiting: Option<(u32, bool)>,
     since: Option<u64>,
     changed: Vec<u32>,
+    seed_only: Vec<u32>,
     scratch_entries: Vec<Row>,
     scratch_names: Vec<u8>,
     pending_updates: Vec<(usize, SharedBox<HeldScope>)>,
@@ -925,9 +988,16 @@ impl VariableStore {
         self.broken = false;
         self.counts = Counts::default();
         self.marked.clear();
+        self.marked_bloom = [0; 8];
         let marked = &mut self.marked;
+        let bloom = &mut self.marked_bloom;
         let mut complete = true;
         let taken = changes.take(&mut |container| {
+            let h = container.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as usize);
+            let b1 = (h >> 55) & 511;
+            let b2 = (h >> 46) & 511;
+            bloom[b1 >> 6] |= 1u64 << (b1 & 63);
+            bloom[b2 >> 6] |= 1u64 << (b2 & 63);
             if allocation::advisory(|| allocation::reserve(marked, 1)).is_ok() {
                 marked.push(container);
             } else {
@@ -945,11 +1015,23 @@ impl VariableStore {
         };
     }
 
+    #[inline]
     fn unmarked(&self, container: usize) -> bool {
-        self.hour.marks
-            && self.hour.taken.is_some()
-            && self.hour.taken == self.held.taken
-            && self.marked.binary_search(&container).is_err()
+        if !(self.hour.marks && self.hour.taken.is_some() && self.hour.taken == self.held.taken) {
+            return false;
+        }
+        if self.marked.is_empty() {
+            return true;
+        }
+        let h = container.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as usize);
+        let b1 = (h >> 55) & 511;
+        let b2 = (h >> 46) & 511;
+        if (self.marked_bloom[b1 >> 6] & (1u64 << (b1 & 63))) == 0
+            || (self.marked_bloom[b2 >> 6] & (1u64 << (b2 & 63))) == 0
+        {
+            return true;
+        }
+        self.marked.binary_search(&container).is_err()
     }
 
     fn plan_visits(&mut self) -> bool {
@@ -984,6 +1066,7 @@ impl VariableStore {
 
     fn clear_changed(&mut self) {
         self.changed.clear();
+        self.seed_only.clear();
         self.unlisted = false;
     }
 
@@ -997,22 +1080,34 @@ impl VariableStore {
         }
     }
 
+    fn seed_change(&mut self, index: u32) {
+        if self.unlisted
+            || allocation::advisory(|| allocation::reserve(&mut self.seed_only, 1)).is_err()
+        {
+            self.unlisted = true;
+        } else {
+            self.seed_only.push(index);
+        }
+    }
+
     fn delta(&mut self, rows: &[ScopeRow], delta: &mut VariableDelta) {
         if !self.quiet {
             self.clear_changed();
             self.unlisted = self.plans.len() != rows.len();
             for index in 0..self.plans.len().min(rows.len()) {
                 let plan = &self.plans[index];
-                let kept = plan.carried
-                    && plan
+                if plan.carried
+                    && let Some((scope, seed, _, _)) = plan
                         .held
                         .and_then(|held| self.held.snapshot.get(held as usize))
-                        .is_some_and(|(scope, seed, _, _)| {
-                            scope == rows[index].scope && seed == rows[index].seed
-                        });
-                if !kept {
-                    self.change(index as u32);
+                    && scope == rows[index].scope
+                {
+                    if seed != rows[index].seed {
+                        self.seed_change(index as u32);
+                    }
+                    continue;
                 }
+                self.change(index as u32);
             }
         }
         delta.same_scopes = self.quiet
@@ -1025,10 +1120,14 @@ impl VariableStore {
                 }));
         if let Some(since) = self.since
             && !self.unlisted
-            && allocation::advisory(|| allocation::reserve(&mut delta.changed, self.changed.len()))
-                .is_ok()
+            && allocation::advisory(|| {
+                allocation::reserve(&mut delta.changed, self.changed.len())?;
+                allocation::reserve(&mut delta.seed_only, self.seed_only.len())
+            })
+            .is_ok()
         {
             delta.changed.extend_from_slice(&self.changed);
+            delta.seed_only.extend_from_slice(&self.seed_only);
             delta.since = Some(since);
         }
     }
@@ -1056,7 +1155,7 @@ impl VariableStore {
             + self.marked.capacity() * size_of::<usize>()
             + self.plans.capacity() * size_of::<Plan>()
             + self.visits.capacity() * size_of::<(u32, bool)>()
-            + self.changed.capacity() * size_of::<u32>()
+            + (self.changed.capacity() + self.seed_only.capacity()) * size_of::<u32>()
             + self.scratch_entries.capacity() * size_of::<Row>()
             + self.scratch_names.capacity()
             + self.pending_updates.capacity() * size_of::<(usize, SharedBox<HeldScope>)>();
@@ -1096,12 +1195,67 @@ fn grow<T: Default>(values: &mut Vec<T>, len: usize) -> Option<()> {
 pub struct VariableReuse<'a> {
     store: &'a mut VariableStore,
     changes: &'a dyn Changes,
+    dispatch: Option<VariableDispatch<'a>>,
+    shards: Vec<VariableShard>,
+    deferred: usize,
 }
 
 impl<'a> VariableReuse<'a> {
     pub fn begin(store: &'a mut VariableStore, changes: &'a dyn Changes) -> Self {
         store.begin(changes);
-        Self { store, changes }
+        Self { store, changes, dispatch: None, shards: Vec::new(), deferred: 0 }
+    }
+
+    pub(super) fn split(&mut self, lanes: usize, dispatch: VariableDispatch<'a>) {
+        let store = &self.store;
+        let rows: usize = store.marked.iter()
+            .filter_map(|&container| store.held.find(container))
+            .filter_map(|index| store.held.snapshot.get(index))
+            .map(|(_, _, entries, _)| entries.len())
+            .sum();
+        let count = lanes.min(store.marked.len()).min(rows.div_ceil(16_384));
+        if count > 1 {
+            self.prepare_shards(count, dispatch);
+        }
+    }
+
+    pub(super) fn prepare_shards(&mut self, count: usize, dispatch: VariableDispatch<'a>) {
+        let Some(previous) = self.store.held.snapshot.shallow_clone() else { return };
+        let Ok(snapshot) = allocation::advisory(|| allocation::shared(previous)) else { return };
+        let Ok(mut shards) = allocation::advisory(|| allocation::vec(count)) else { return };
+        shards.resize_with(count, || VariableShard {
+            snapshot: SharedBox::clone(&snapshot),
+            reads: Vec::new(),
+            rows: 0,
+        });
+        self.shards = shards;
+        self.dispatch = Some(dispatch);
+    }
+
+    pub(super) fn finish_reads(&mut self, complete: bool) -> Option<()> {
+        if !complete || self.store.broken {
+            return None;
+        }
+        if self.deferred == 0 {
+            return Some(());
+        }
+        let dispatch = self.dispatch?;
+        let mut missing = self.deferred;
+        for shard in dispatch(std::mem::take(&mut self.shards))? {
+            for read in shard.reads {
+                let captured = read.captured?;
+                let plan = self.store.plans.get_mut(read.token)?;
+                if plan.read.is_some() || plan.carried {
+                    return None;
+                }
+                self.store.counts.read += 1;
+                self.store.counts.read_rows += captured.scope.entries.len() as u64;
+                plan.read = Some(captured);
+                missing = missing.checked_sub(1)?;
+            }
+        }
+        self.deferred = 0;
+        (missing == 0).then_some(())
     }
 
     pub fn enable_shallow(&mut self) -> bool {
@@ -1132,6 +1286,8 @@ impl<'a> VariableReuse<'a> {
         }
         let result = self.publish_snapshot(memory, base);
         if result.is_none() {
+            self.shards.clear();
+            self.deferred = 0;
             self.store.restart();
         }
         result
@@ -1202,28 +1358,60 @@ impl<'a> VariableReuse<'a> {
                     if self.store.plans.len() != visit + 1 {
                         return None;
                     }
+                    if !self.shards.is_empty() && !self.store.plans[visit].carried {
+                        continue;
+                    }
                     let (_, old_seed, old_entries, old_names) = self.store.held.snapshot.get(at)?;
-                    let same = old_seed == seed
-                        && (self.store.plans[visit].carried
-                            || scratch_entries
-                                .get(..count)
-                                .zip(scratch_names.get(..walk.bytes_len))
-                                .is_some_and(|(entries, names)| {
-                                    same_entries(entries, names, old_entries, old_names)
-                                }));
+                    let entries_same = self.store.plans[visit].carried
+                        || scratch_entries
+                            .get(..count)
+                            .zip(scratch_names.get(..walk.bytes_len))
+                            .is_some_and(|(entries, names)| {
+                                same_entries(entries, names, old_entries, old_names)
+                            });
+                    let same = old_seed == seed && entries_same;
                     if !same {
-                        let entries_slice = scratch_entries.get(..count)?;
-                        let names_slice = scratch_names.get(..walk.bytes_len)?;
+                        let (entries_slice, names_slice) = if self.store.plans[visit].carried {
+                            (old_entries, old_names)
+                        } else {
+                            (
+                                scratch_entries.get(..count)?,
+                                scratch_names.get(..walk.bytes_len)?,
+                            )
+                        };
                         let next =
                             HeldScope::from_normalized(scope, seed, entries_slice, names_slice)?;
                         allocation::advisory(|| allocation::reserve(&mut pending_updates, 1))
                             .ok()?;
                         pending_updates.push((at, next));
                         self.store.renewed = true;
-                        self.store.change(index);
+                        if entries_same {
+                            self.store.seed_change(index);
+                        } else {
+                            self.store.change(index);
+                        }
                     }
                 }
                 start += batch;
+            }
+            if self.deferred != 0 {
+                self.finish_reads(true)?;
+                for visit in 0..self.store.visits.len() {
+                    let Some(read) = self.store.plans[visit].read.take() else { continue };
+                    let next = read.scope;
+                    let index = self.store.visits[visit].0;
+                    let (_, old_seed, _, _) = self.store.held.snapshot.get(index as usize)?;
+                    if !read.same_entries {
+                        self.store.change(index);
+                    } else if next.seed != old_seed {
+                        self.store.seed_change(index);
+                    } else {
+                        continue;
+                    }
+                    allocation::advisory(|| allocation::reserve(&mut pending_updates, 1)).ok()?;
+                    pending_updates.push((index as usize, next));
+                    self.store.renewed = true;
+                }
             }
             Some(())
         })();
@@ -1307,7 +1495,7 @@ impl<'a> VariableReuse<'a> {
         if complete {
             store.delta(rows, delta);
         }
-        let holds = complete && !store.broken && store.plans.len() == rows.len();
+        let holds = complete && self.deferred == 0 && !store.broken && store.plans.len() == rows.len();
         let published = if holds {
             store.held.publish_shallow(rows, &store.plans, entries, names)
         } else {
@@ -1416,14 +1604,31 @@ impl VariableCarry for VariableReuse<'_> {
     fn plan(&mut self, store: &Store) -> (usize, Option<(usize, usize)>) {
         let changes = self.changes;
         let state = &mut *self.store;
-        let registration = changes.register(store.container);
-        let certificate = registration.map(|(certificate, _)| certificate);
         let (candidate, unmarked) = match state.visiting {
             Some((index, marked)) => (Some(index as usize), !marked),
             None => (
                 state.held.find(store.container),
                 state.unmarked(store.container),
             ),
+        };
+        let fast_cert = if unmarked
+            && let Some(index) = candidate
+        {
+            let meta = &state.held.meta[index];
+            if meta.container == store.container && !meta.fresh {
+                meta.certificate
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let (certificate, fresh) = match fast_cert {
+            Some(cert) => (Some(cert), false),
+            None => match changes.register(store.container) {
+                Some((cert, fresh)) => (Some(cert), fresh),
+                None => (None, false),
+            },
         };
         let held = &state.held;
         let current = candidate.filter(|&index| {
@@ -1457,14 +1662,33 @@ impl VariableCarry for VariableReuse<'_> {
         plans.push(Plan {
             held: current.map(|index| index as u32),
             carried: false,
+            read: None,
             meta: Meta {
                 container: store.container,
                 certificate,
-                fresh: registration.is_some_and(|(_, fresh)| fresh),
+                fresh,
                 header: store.header,
             },
         });
         (token, carry)
+    }
+
+    fn defer(&mut self, token: usize, scope: Scope, seed: Option<u32>, head: cvariables::Head) -> bool {
+        if self.store.broken || !(self.store.shallow_carry || self.store.visiting.is_some()) {
+            return false;
+        }
+        let Some(shard) = self.shards.iter_mut().min_by_key(|shard| shard.rows) else { return false };
+        if allocation::advisory(|| allocation::reserve(&mut shard.reads, 1)).is_err() {
+            self.store.broken = true;
+            return false;
+        }
+        let previous = self.store.visiting.map(|(at, _)| at as usize)
+            .or_else(|| self.store.held.find(self.store.plans[token].meta.container));
+        shard.rows += previous.and_then(|at| shard.snapshot.get(at))
+            .map_or(1, |(_, _, entries, _)| entries.len().max(1));
+        shard.reads.push(ScopeRead { token, head, scope, seed, previous, captured: None });
+        self.deferred += 1;
+        true
     }
 
     fn carry(&mut self, token: usize, entries: &mut [Row], names: &mut [u8]) {

@@ -1,5 +1,5 @@
 
-use game_model::movement::unit::eta_hours;
+use game_base::movement::unit::eta_hours;
 use viewer_foundation::tooltip_text::tooltip_keys;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

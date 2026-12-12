@@ -168,7 +168,7 @@ fn merge_join_matches_point_lookups_record_for_record() {
             }
             assert_same_join(&pair, &targets, &naval);
         }
-        if let Some(previous) = previous.replace(targets.clone()) {
+        if let Some(previous) = previous.replace(targets) {
             for prepared in previous.0.provinces.values() {
                 assert_eq!(Arc::strong_count(prepared), 1);
             }
@@ -275,7 +275,7 @@ fn sparse_join_matches_the_full_walk_record_for_record() {
                     .is_some_and(|(joined, _)| Arc::ptr_eq(&joined.0, &targets.0))
             );
         }
-        if let Some(previous) = previous.replace(targets.clone()) {
+        if let Some(previous) = previous.replace(targets) {
             for prepared in previous.0.provinces.values() {
                 assert_eq!(Arc::strong_count(prepared), 1);
             }

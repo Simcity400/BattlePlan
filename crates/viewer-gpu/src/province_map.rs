@@ -3,6 +3,72 @@ use viewer_runtime::errors::invalid;
 use content_reader_map::map::MapData;
 use std::io;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BitMask {
+    bits: Vec<u8>,
+    len: usize,
+}
+
+impl BitMask {
+    pub const fn empty() -> Self {
+        Self {
+            bits: Vec::new(),
+            len: 0,
+        }
+    }
+
+    pub fn empty_ref() -> &'static Self {
+        static EMPTY: BitMask = BitMask::empty();
+        &EMPTY
+    }
+
+    pub fn from_bools(values: &[bool]) -> Self {
+        let mut bits = vec![0u8; values.len().div_ceil(8)];
+        for (i, &v) in values.iter().enumerate() {
+            if v {
+                bits[i >> 3] |= 1 << (i & 7);
+            }
+        }
+        Self {
+            bits,
+            len: values.len(),
+        }
+    }
+
+    pub fn from_packed(bits: Vec<u8>, len: usize) -> Option<Self> {
+        (bits.len() == len.div_ceil(8)).then_some(Self { bits, len })
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn get(&self, index: usize) -> Option<bool> {
+        (index < self.len).then(|| (self.bits[index >> 3] & (1 << (index & 7))) != 0)
+    }
+
+    pub fn set(&mut self, index: usize, value: bool) {
+        assert!(index < self.len);
+        if value {
+            self.bits[index >> 3] |= 1 << (index & 7);
+        } else {
+            self.bits[index >> 3] &= !(1 << (index & 7));
+        }
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bits
+    }
+
+    pub fn count_ones(&self) -> usize {
+        self.bits.iter().map(|b| b.count_ones() as usize).sum()
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ProvinceMap<'a> {
     pub width: u32,

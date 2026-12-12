@@ -49,6 +49,21 @@ struct NativeCertificates<'a> {
     countries: Option<&'a engine_native_intelligence::country_memory::Cache>,
     base: usize,
     state: usize,
+    resolved: std::cell::RefCell<Option<(usize, HashMap<u32, usize>)>>,
+}
+impl<'a> NativeCertificates<'a> {
+    fn new(
+        countries: Option<&'a engine_native_intelligence::country_memory::Cache>,
+        base: usize,
+        state: usize,
+    ) -> Self {
+        Self {
+            countries,
+            base,
+            state,
+            resolved: std::cell::RefCell::new(None),
+        }
+    }
 }
 struct CacheOnly;
 impl Memory for CacheOnly {
@@ -72,18 +87,41 @@ impl CertificatesSource for NativeCertificates<'_> {
         if receivers[1] == 0 && receivers[2] == 0 {
             return Ok(true);
         }
-        let cache = self
-            .countries
-            .ok_or("occupation country snapshot unavailable")?;
-        let memory = cache.view(&CacheOnly);
-        let countries = engine_native::ccountry::Reader::new(&memory, self.base, self.state)?;
+        let mut resolved = self.resolved.borrow_mut();
+        if resolved.is_none() {
+            let cache = self
+                .countries
+                .ok_or("occupation country snapshot unavailable")?;
+            let memory = cache.view(&CacheOnly);
+            let countries = engine_native::ccountry::Reader::new(&memory, self.base, self.state)?;
+            let reserved = countries.reserved()?.pointer;
+            let mut map = HashMap::new();
+            let _ = allocation::advisory(|| allocation::reserve_map(&mut map, 64));
+            *resolved = Some((reserved, map));
+        }
+        let (reserved, map) = resolved.as_mut().unwrap();
         for (raw, expected) in refs.into_iter().zip([receivers[1], receivers[2]]) {
-            let country = if raw == 0 || countries.link(raw)?.is_none() {
-                countries.reserved()?
+            let pointer = if raw == 0 {
+                *reserved
+            } else if let Some(&pointer) = map.get(&raw) {
+                pointer
             } else {
-                countries.resolve(raw)?
+                let cache = self
+                    .countries
+                    .ok_or("occupation country snapshot unavailable")?;
+                let memory = cache.view(&CacheOnly);
+                let countries =
+                    engine_native::ccountry::Reader::new(&memory, self.base, self.state)?;
+                let pointer = if countries.link(raw)?.is_none() {
+                    *reserved
+                } else {
+                    countries.resolve(raw)?.pointer
+                };
+                let _ = allocation::advisory(|| allocation::reserve_map(map, 1))
+                    .map(|()| map.insert(raw, pointer));
+                pointer
             };
-            if country.pointer != expected {
+            if pointer != expected {
                 return Ok(false);
             }
         }
@@ -117,7 +155,7 @@ struct Cached {
     receiver: usize,
     certificate: (u64, u64),
     total: Option<i64>,
-    nodes: Vec<game_model::modifier_breakdown::Node>,
+    nodes: Vec<game_base::modifier_breakdown::Node>,
     failure: Vec<u8>,
     _charge: Charge,
 }
@@ -126,13 +164,13 @@ impl Cached {
         receiver: usize,
         certificate: (u64, u64),
         total: Option<i64>,
-        nodes: Vec<game_model::modifier_breakdown::Node>,
+        nodes: Vec<game_base::modifier_breakdown::Node>,
         failure: Vec<u8>,
         bytes: &SharedBytes,
     ) -> Arc<Self> {
         let payload = size_of::<Self>()
             + 2 * size_of::<usize>()
-            + nodes.capacity() * size_of::<game_model::modifier_breakdown::Node>()
+            + nodes.capacity() * size_of::<game_base::modifier_breakdown::Node>()
             + nodes.iter().map(|node| node.name.capacity()).sum::<usize>()
             + failure.capacity();
         Arc::new(Self {
@@ -247,12 +285,12 @@ fn source_receivers(receivers: [usize; 9]) -> [usize; 4] {
     [receivers[1], receivers[5], receivers[4], receivers[2]]
 }
 fn clone_nodes(
-    nodes: &[game_model::modifier_breakdown::Node],
-) -> Result<Vec<game_model::modifier_breakdown::Node>, &'static str> {
+    nodes: &[game_base::modifier_breakdown::Node],
+) -> Result<Vec<game_base::modifier_breakdown::Node>, &'static str> {
     let mut copy =
         allocation::vec(nodes.len()).map_err(|_| "occupation source allocation failed")?;
     for node in nodes {
-        copy.push(game_model::modifier_breakdown::Node {
+        copy.push(game_base::modifier_breakdown::Node {
             children: node.children,
             value: node.value,
             name: allocation::copy_vec(&node.name)
@@ -292,6 +330,260 @@ impl Default for Store {
         Self::new().unwrap()
     }
 }
+pub struct OccupationShard {
+    base: usize,
+    state: usize,
+    countries: Option<allocation::SharedBox<engine_native_intelligence::country_memory::Cache>>,
+    items: Vec<(usize, cstate::Source)>,
+    sources: SourceCache,
+    results: Result<Vec<(usize, Entry)>, &'static str>,
+}
+
+impl OccupationShard {
+    pub fn capture(&mut self, memory: &impl Memory) {
+        let observers = NativeCertificates::new(self.countries.as_deref(), self.base, self.state);
+        let mut out = Vec::new();
+        if allocation::reserve(&mut out, self.items.len()).is_err() {
+            self.results = Err("occupation shard allocation failed");
+            return;
+        }
+        for &(index, source) in &self.items {
+            if observers.sequence(source.pointer).is_none() {
+                self.results = Err("occupation writer certificate unavailable");
+                return;
+            }
+            let Some(start) = observers.quiet() else {
+                self.results = Err("occupations could not be followed in the game");
+                return;
+            };
+            let captured = match self.countries.as_deref() {
+                Some(countries) => {
+                    let cached = countries.view(memory);
+                    capture(
+                        &cached,
+                        self.base,
+                        self.state,
+                        source,
+                        &mut self.sources,
+                        &observers,
+                    )
+                }
+                None => capture(
+                    memory,
+                    self.base,
+                    self.state,
+                    source,
+                    &mut self.sources,
+                    &observers,
+                ),
+            };
+            let (row, receivers, certs, country_refs) = match captured {
+                Ok(v) => v,
+                Err(reason) => {
+                    self.results = Err(reason);
+                    return;
+                }
+            };
+            match observers.countries_match(country_refs, receivers) {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.results = Err("occupation country alias snapshot changed");
+                    return;
+                }
+                Err(reason) => {
+                    self.results = Err(reason);
+                    return;
+                }
+            }
+            if observers.quiet() != Some(start) {
+                self.results = Err("occupation writer overlapped capture");
+                return;
+            }
+            out.push((
+                index,
+                Entry {
+                    source,
+                    context: (self.base, self.state),
+                    receivers,
+                    country_refs,
+                    certificates: certs,
+                    row: Some(Arc::new(row)),
+                },
+            ));
+        }
+        self.results = Ok(out);
+    }
+}
+
+impl Store {
+    pub(crate) fn acquire_parallel(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        state: usize,
+        sources: &[cstate::Source],
+        outcome: Outcome,
+        countries: Option<&allocation::SharedBox<engine_native_intelligence::country_memory::Cache>>,
+        lanes: usize,
+        run_shards: &mut dyn FnMut(
+            Vec<OccupationShard>,
+            &mut dyn FnMut(),
+        ) -> Option<Vec<OccupationShard>>,
+    ) {
+        if lanes <= 1 {
+            self.acquire(memory, base, state, sources, outcome, countries.map(|c| &**c));
+            return;
+        }
+        let observers = NativeCertificates::new(countries.map(|c| &**c), base, state);
+        let published = (self.used, self.outcome);
+        self.reset();
+        if let Outcome::Unavailable { reason } = outcome {
+            self.outcome = Outcome::Unavailable { reason };
+            self.generation = collector_projection::projection::generation();
+            return;
+        }
+        observers.demand(sources.len().saturating_mul(9));
+        let mut changed = self.invalidated;
+        if self.invalidated {
+            self.entries.clear();
+            self.sources.entries.clear();
+            self.invalidated = false;
+        }
+        let result = (|| {
+            let before = observers
+                .quiet()
+                .ok_or("occupations could not be followed in the game")?;
+            if self.quiet.is_some_and(|old| old.0 != before.0) {
+                changed = true;
+                self.sources.entries.clear();
+            }
+            if self.quiet == Some(before)
+                && self.entries.len() == sources.len()
+                && sources.iter().zip(&self.entries).all(|(source, entry)| {
+                    *source == entry.source
+                        && entry.context == (base, state)
+                        && entry.row.is_some()
+                        && observers
+                            .countries_match(entry.country_refs, entry.receivers)
+                            .unwrap_or(false)
+                })
+            {
+                if observers.quiet() != Some(before) {
+                    return Err("occupation writer overlapped capture");
+                }
+                self.used = sources.len();
+                return Ok(());
+            }
+            let previous = (self.entries.len(), self.entries.capacity());
+            let additional = sources.len().saturating_sub(self.entries.len());
+            allocation::reserve(&mut self.entries, additional)
+                .map_err(|_| "occupation hover allocation failed")?;
+            self.entries.resize_with(sources.len(), Entry::default);
+            changed |= previous != (self.entries.len(), self.entries.capacity());
+            let mut dirty = Vec::new();
+            for (index, (&source, entry)) in sources.iter().zip(&self.entries).enumerate() {
+                let held = entry.source == source
+                    && entry.context == (base, state)
+                    && entry.row.is_some()
+                    && observers.countries_match(entry.country_refs, entry.receivers)?
+                    && certificates(&observers, entry.receivers)
+                        .is_ok_and(|tokens| tokens == entry.certificates);
+                if !held {
+                    allocation::reserve(&mut dirty, 1)
+                        .map_err(|_| "occupation hover allocation failed")?;
+                    dirty.push((index, source));
+                }
+            }
+            let shard_count = lanes.clamp(1, 4).min(dirty.len() / 8);
+            if shard_count >= 2 {
+                changed = true;
+                let width = dirty.len().div_ceil(shard_count);
+                let mut shards = allocation::vec(shard_count)
+                    .map_err(|_| "occupation hover allocation failed")?;
+                for chunk in dirty.chunks(width) {
+                    let mut items = allocation::vec(chunk.len())
+                        .map_err(|_| "occupation hover allocation failed")?;
+                    items.extend_from_slice(chunk);
+                    shards.push(OccupationShard {
+                        base,
+                        state,
+                        countries: countries.map(allocation::SharedBox::clone),
+                        items,
+                        sources: SourceCache {
+                            entries: HashMap::new(),
+                            bytes: self.sources.bytes.clone(),
+                        },
+                        results: Ok(Vec::new()),
+                    });
+                }
+                let mut local = shards.remove(0);
+                let returned = run_shards(shards, &mut || {
+                    local.capture(memory);
+                });
+                let mut completed = returned.ok_or("occupation worker acquisition failed")?;
+                completed.push(local);
+                for mut shard in completed {
+                    let entries = shard.results?;
+                    for (index, entry) in entries {
+                        self.entries[index] = entry;
+                    }
+                    for (key, value) in shard.sources.entries.drain() {
+                        if allocation::reserve_map(&mut self.sources.entries, 1).is_ok() {
+                            self.sources.entries.entry(key).or_insert(value);
+                        }
+                    }
+                }
+                self.used = sources.len();
+            } else {
+                for (index, source) in dirty {
+                    changed = true;
+                    observers
+                        .sequence(source.pointer)
+                        .ok_or("occupation writer certificate unavailable")?;
+                    let start = observers
+                        .quiet()
+                        .ok_or("occupations could not be followed in the game")?;
+                    let (row, receivers, certificates, country_refs) =
+                        capture(memory, base, state, source, &mut self.sources, &observers)?;
+                    if !observers.countries_match(country_refs, receivers)? {
+                        return Err("occupation country alias snapshot changed");
+                    }
+                    if observers.quiet() != Some(start) {
+                        return Err("occupation writer overlapped capture");
+                    }
+                    let entry = &mut self.entries[index];
+                    entry.source = source;
+                    entry.context = (base, state);
+                    entry.receivers = receivers;
+                    entry.country_refs = country_refs;
+                    entry.certificates = certificates;
+                    entry.row = Some(Arc::new(row));
+                }
+                self.used = sources.len();
+            }
+            if observers.quiet() != Some(before) {
+                return Err("occupation writer overlapped capture");
+            }
+            self.quiet = Some(before);
+            Ok(())
+        })();
+        self.outcome = match result {
+            Ok(()) => outcome,
+            Err(reason) => {
+                self.used = 0;
+                self.quiet = None;
+                Outcome::Unavailable { reason }
+            }
+        };
+        if changed || (self.used, self.outcome) != published {
+            self.generation = collector_projection::projection::generation();
+        }
+        if changed {
+            self.allocated = self.measure();
+        }
+    }
+}
+
 impl Store {
     pub fn new() -> std::io::Result<Self> {
         Ok(Self {
@@ -337,11 +629,7 @@ impl Store {
             state,
             sources,
             outcome,
-            &NativeCertificates {
-                countries,
-                base,
-                state,
-            },
+            &NativeCertificates::new(countries, base, state),
         );
     }
     fn acquire_observed(
@@ -1674,7 +1962,7 @@ mod tests {
             91,
             (3, 7),
             Some(123),
-            vec![game_model::modifier_breakdown::Node {
+            vec![game_base::modifier_breakdown::Node {
                 children: 0,
                 value: 123,
                 name: b"shared country source".to_vec(),

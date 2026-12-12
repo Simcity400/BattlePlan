@@ -14,7 +14,8 @@ fn combat_close_hovers_use_first_authored_shortcut_and_keep_tooltip_parts() {
     let windows = windows(
         br#"containerWindowType={name=view
             buttonType={name=close shortcut=ESCAPE shortcut=F12
-                pdx_tooltip=MAIN pdx_tooltip_delayed=DELAYED}}"#,
+                pdx_tooltip=MAIN pdx_tooltip_delayed=DELAYED}
+            buttonType={name=bare_close shortcut=ESCAPE}}"#,
     );
     let gui = Gui {
         icons: &NoIcons,
@@ -32,7 +33,13 @@ fn combat_close_hovers_use_first_authored_shortcut_and_keep_tooltip_parts() {
         &mut refused,
     );
     assert!(refused.is_empty(), "{refused:?}");
-    assert_eq!(values.len(), 1);
+    assert_eq!(values.len(), 2);
+    let bare = &values["bare_close"];
+    assert_eq!(
+        (bare.tooltip.as_deref(), bare.tooltip_description.as_deref(), bare.tooltip_shortcut.as_deref()),
+        (None, None, Some("Shortcut: \u{13}ESCAPE")),
+        "a close the game authors no tooltip for shows only the game's own shortcut line, as the game does"
+    );
     let close = &values["CLOSE"];
     assert_eq!(close.tooltip.as_deref(), Some("Main"));
     assert_eq!(close.tooltip_description.as_deref(), Some("Body"));

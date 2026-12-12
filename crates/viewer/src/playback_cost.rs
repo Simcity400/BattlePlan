@@ -11,9 +11,10 @@ use std::{
     time::Instant,
 };
 
+#[cfg(test)]
+pub(crate) mod fixed_turn;
 pub(crate) mod flight;
 pub(crate) mod paced;
-pub(crate) mod proof;
 pub(crate) mod toggle;
 pub(crate) mod viewpoint;
 
@@ -77,7 +78,7 @@ pub(crate) fn frame_due(start: Instant, seconds: f64) -> io::Result<Instant> {
 
 pub(crate) fn dispatch(args: &[OsString]) -> Option<io::Result<()>> {
     let given = |flag: &str| args.iter().any(|arg| arg == flag);
-    if !["--playhead-proof", "--visual-toggle", "--viewpoint-switch", "--playback-cost"].iter().any(|job| given(job)) {
+    if !["--visual-toggle", "--viewpoint-switch", "--playback-cost"].iter().any(|job| given(job)) {
         return None;
     }
     let size = match given("--windowed").then(|| window_size(args)).transpose() {
@@ -85,9 +86,7 @@ pub(crate) fn dispatch(args: &[OsString]) -> Option<io::Result<()>> {
         Err(error) => return Some(Err(error)),
     };
     let owned = args.to_vec();
-    let job: Box<dyn FnOnce(Window) -> io::Result<()> + Send> = if given("--playhead-proof") {
-        Box::new(move |_| proof::run(&owned))
-    } else if given("--visual-toggle") {
+    let job: Box<dyn FnOnce(Window) -> io::Result<()> + Send> = if given("--visual-toggle") {
         Box::new(move |_| toggle::run(&owned))
     } else if given("--viewpoint-switch") {
         Box::new(move |_| viewpoint::run(&owned))
@@ -226,6 +225,15 @@ fn lock(output: &Path) -> io::Result<Locks> {
     Ok(locks)
 }
 
+fn git(args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git").args(args).output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn commit() -> Option<String> {
+    git(&["rev-parse", "HEAD"])
+}
+
 fn hash(path: &Path) -> io::Result<String> {
     let mut input = File::open(path)?;
     let before = input.metadata()?;
@@ -268,7 +276,6 @@ fn labels(snapshot: &Value) -> BTreeMap<(String, String, String), u64> {
 
 fn parse(args: &[OsString], var: impl Fn(&str) -> Option<OsString>) -> io::Result<Request> {
     if var("BATTLEPLAN_VIEWER_PROFILE")
-        .or_else(|| var("HOI4_VIEWER_PROFILE"))
         .is_some()
     {
         return Err(invalid("--playback-cost requires unprofiled playback"));
@@ -623,14 +630,15 @@ fn run(request: Request, window: Window) -> io::Result<()> {
     fs::create_dir(output)?;
     let output = fs::canonicalize(output)?;
     let _locks = lock(&output)?;
-    let mut config = dashboard_core::config::Config::load()?;
+    let user = platform::Folders::from_env();
+    let mut config = dashboard_core::config::Config::load_in(&user)?;
     if let Some(path) = &options.game_dir {
         config.game_dir = path.clone();
     }
     if let Some(path) = &options.user_dir {
         config.user_dir = path.clone();
     }
-    let mut resolve = config.resolve_options()?;
+    let mut resolve = config.resolve_options_in(&user)?;
     resolve.cache_dir = output.join("cache/content");
     fs::create_dir_all(&resolve.cache_dir)?;
     let local = output.join("cache/local");
@@ -641,10 +649,8 @@ fn run(request: Request, window: Window) -> io::Result<()> {
         Some(seed) => Some(copy_tree(Path::new(&seed), &output.join("cache"))?),
         None => None,
     };
-    unsafe {
-        std::env::set_var("LOCALAPPDATA", local);
-        std::env::set_var("APPDATA", roaming);
-    }
+    platform::enter(platform::Folders::under(&roaming, &local))?;
+    shader_pipeline::cache::persist_in(platform::process());
     let lean = schedule.lean;
     if !lean {
         cpu::enable();
@@ -657,7 +663,7 @@ fn run(request: Request, window: Window) -> io::Result<()> {
         &resolve,
         options.allow_unverified,
         &crate::document::InitialHour {
-            map_seed: false,
+
             branch: options.branch,
             hour: options.hour,
             hour_fraction: 0.0,
@@ -695,9 +701,9 @@ fn run(request: Request, window: Window) -> io::Result<()> {
     report["setup_and_teardown_seconds"] =
         json!(setup.elapsed().as_secs_f64() - report["wall_seconds"].as_f64().unwrap());
     report["recording"] = json!({"path":recording,"sha256":hash(&recording)?});
-    report["commit"] = json!(option_env!("BATTLEPLAN_PLAYBACK_COST_COMMIT"));
-    report["baseline_main_commit"] = json!(option_env!("BATTLEPLAN_PLAYBACK_COST_MAIN"));
-    report["build_dirty"] = json!(option_env!("BATTLEPLAN_PLAYBACK_COST_DIRTY").map(|v| v == "true"));
+    report["commit"] = json!(commit());
+    report["baseline_main_commit"] = json!(git(&["merge-base", "HEAD", "origin/main"]));
+    report["build_dirty"] = json!(git(&["status", "--porcelain", "--untracked-files=normal"]).map(|status| !status.is_empty()));
     let exe = std::env::current_exe()?;
     report["executable"] = json!({"path":exe,"sha256":hash(&exe)?});
     report["command"] = json!(
@@ -880,7 +886,6 @@ mod lean_tests {
             "BATTLEPLAN_EXTRA_MAPS",
             "BATTLEPLAN_HOVER_FAMILY",
             "BATTLEPLAN_VIEWER_PROFILE",
-            "HOI4_VIEWER_PROFILE",
         ] {
             let set = |given: &str| (given == name).then(|| OsString::from("1"));
             assert!(refusal(&[], set).is_some(), "{name}");

@@ -11,6 +11,8 @@ mod collections;
 pub mod description;
 mod eval;
 mod flags;
+#[cfg(test)]
+pub(crate) mod footprint_property;
 pub mod event_scopes;
 pub mod inputs;
 pub use event_scopes::EventGraphGuard;
@@ -30,7 +32,7 @@ mod tests;
 mod variables;
 pub mod world;
 
-pub use dashboard_query::surrender::SurrenderLimits;
+pub use crate::surrender::SurrenderLimits;
 pub use eval::{Combat, Evaluator, VariableSession};
 pub use operands::{Selected, Selector, compare, scope_selector, shown, trigger_boolean};
 pub use variables::{Store, Temps};
@@ -137,6 +139,7 @@ pub const RECORDED_TABLES: &[replay_data::rows::TableId] = &[
     replay_data::rows::TableId::TechSharingMembers,
     replay_data::rows::TableId::UnitLeaderTraits,
     replay_data::rows::TableId::UnitLeaders,
+    replay_data::rows::TableId::WarOverviewCountries,
     replay_data::rows::TableId::WarRelations,
 ];
 

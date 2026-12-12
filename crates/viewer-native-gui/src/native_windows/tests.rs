@@ -50,13 +50,19 @@ fn raid_tooltip_regression_inventory_loads_runtime_selected_localisation() {
         ("cosmetic_country_name", "\u{a3}country"),
         ("arbitrary_substitution", "$inline_value$"),
         ("inline_value", "\u{a3}substituted"),
+        ("assembled", "$inline_value$_suffix"),
+        ("dynamic_stem", "£$stem$|2"),
+        ("stem", "dynamic"),
+        ("literal", "££escaped"),
         ("unrelated_to_any_tooltip_key", "\u{a3}unrelated"),
     ]
     .map(|(key, value)| (key.into(), value.into()))
     .into_iter()
     .collect();
     let inventory = native_gui::Assets::from_localisation(&loc);
-    for stem in ["scripted", "project", "country", "substituted", "unrelated"] {
+    assert_eq!(inventory, native_gui::Assets::from_localisation(&loc.packed().unwrap()));
+    assert!(!inventory.sprites.contains(b"GFX_escaped".as_slice()));
+    for stem in ["scripted", "project", "country", "substituted", "substituted_suffix", "dynamic", "unrelated"] {
         for name in [format!("GFX_{stem}"), stem.into()] {
             assert!(inventory.sprites.contains(name.as_bytes()), "{name}");
         }
@@ -97,7 +103,7 @@ fn viewport_layouts_share_until_a_window_inherits_a_different_size() {
         let cache = WindowCache::new(Arc::clone(&layers));
         let wide = cache.at([threshold + 1, 483]).unwrap();
         let same = cache.at([threshold - 1, 537]).unwrap();
-        let game = native::read_layers_at(&layers, [threshold as i32 - 1, 537]).unwrap();
+        let game = native::read_layers_kept_at(&layers, [threshold as i32 - 1, 537]).unwrap();
         assert!(Arc::ptr_eq(&same.guis, &game));
         let exact = cache.at([threshold, 483]).unwrap();
         let size = |layout: &NativeWindows| layout.guis.template("resized").unwrap().window().unwrap().size;

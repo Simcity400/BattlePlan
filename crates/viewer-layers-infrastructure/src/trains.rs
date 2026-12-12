@@ -846,7 +846,7 @@ impl Layer for Trains {
             let (send, made) = landed::channel();
             let due = self.fed.due();
             std::thread::Builder::new().name("trains plan".into()).spawn(move || {
-                viewer_runtime::worker_priority::background_priority();
+                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
                 run(receive, send, due)
             })?;
             self.worker = Some((jobs, made));
@@ -934,7 +934,12 @@ impl Layer for Trains {
                 if drawn { self.plan.clone() } else { TrainPlan::default() }
             }
         };
-        self.trash.extend(gpu.scene.set_trains(Arc::clone(&gpu.content.trains), plan, continuity)?);
+        if !drawn && !gpu.content.trains.is_ready() {
+            self.drawn_stale = None;
+            return Ok(());
+        }
+        let trains = gpu.content.trains.try_load()?;
+        self.trash.extend(gpu.scene.set_trains(Arc::clone(trains), plan, continuity)?);
         self.drawn_stale = None;
         Ok(())
     }

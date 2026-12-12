@@ -317,7 +317,7 @@ impl Observer {
         let mut held = self.spilled();
         let end = self.cursor.load(Ordering::SeqCst);
         let storage_lost = self.storage_lost
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |lost| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |lost| {
                 (lost < end).then_some(u64::MAX)
             })
             .is_ok();

@@ -1,0 +1,79 @@
+use std::hash::Hash;
+use std::sync::Arc;
+
+use scene_marks::{Key, Rect};
+
+use crate::ctx::Ctx;
+use crate::out::Out;
+
+pub use widget_data::art::*;
+
+pub fn unshown(art: &Art, cx: &Ctx<'_>) -> Option<Arc<str>> {
+    if let Some(why) = art.why_missing() {
+        return Some(format!("{} ({why})", art.short).into());
+    }
+    (!cx.art.shown(&art.handle)).then(|| art.short.clone())
+}
+
+pub fn missing(art: &Art, cx: &Ctx<'_>) -> bool {
+    art.why_missing().is_some() || cx.art.sprite(&art.handle, [1, 1]).is_some_and(|sprite| cx.art.placeholder(sprite))
+}
+
+fn look<'a>(cx: &Ctx<'a>) -> crate::flag::Look<'a> {
+    crate::flag::Look { tokens: cx.tokens, styles: cx.styles, atlas: cx.art }
+}
+
+fn wanted<T: Hash + Clone>(out: &mut Out<T>, wanted: crate::flag::Wanted) {
+    if let Some((handle, size)) = wanted {
+        out.want_art(&handle, size);
+    }
+}
+
+pub fn art<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, radius: f32, cx: &Ctx<'_>) {
+    let shown = crate::flag::art_in(&mut out.b, &look(cx), key, rect, art, radius, crate::flag::Tone::FULL);
+    wanted(out, shown);
+}
+
+pub fn art_toned<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, radius: f32, tone: crate::flag::Tone, cx: &Ctx<'_>) {
+    let shown = crate::flag::art_in(&mut out.b, &look(cx), key, rect, art, radius, tone);
+    wanted(out, shown);
+}
+
+pub fn flag<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, cx: &Ctx<'_>) {
+    let shown = crate::flag::flag(&mut out.b, &look(cx), key, rect, art);
+    wanted(out, shown);
+}
+
+pub fn flag_alone<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, cx: &Ctx<'_>) {
+    art_alone(out, key, rect, art, flag_radius(cx), cx);
+}
+
+pub fn art_alone<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, radius: f32, cx: &Ctx<'_>) {
+    self::art(out, key, rect, art, radius, cx);
+    if !art.short.is_empty() && missing(art, cx) {
+        crate::frame::tag(key.child("tag"), rect, &art.short, cx, out);
+    }
+}
+
+pub fn flag_radius(cx: &Ctx<'_>) -> f32 {
+    crate::flag::radius(&cx.styles.chrome)
+}
+
+pub fn fitted(rect: Rect, art: &Art, cx: &Ctx<'_>) -> Option<Rect> {
+    let sprite = cx.art.sprite(&art.handle, pixels(rect)).filter(|&sprite| art.why_missing().is_none() && !cx.art.placeholder(sprite))?;
+    let rect = snapped(rect);
+    Some(cx.art.look(sprite).map_or(rect, |look| snapped(contained(rect, look.size))))
+}
+
+pub fn emblem<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, cx: &Ctx<'_>) {
+    let shown = crate::flag::emblem(&mut out.b, &look(cx), key, rect, art);
+    wanted(out, shown);
+}
+
+pub fn stand_in<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
+    crate::flag::not_recorded(&mut out.b, cx.tokens, cx.styles, key, rect, false);
+}
+
+pub fn not_recorded<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
+    crate::flag::not_recorded(&mut out.b, cx.tokens, cx.styles, key, rect, true);
+}

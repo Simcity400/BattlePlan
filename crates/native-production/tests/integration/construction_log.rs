@@ -1,0 +1,379 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use dataset::definitions::{Building, Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, State as StateDef, TokenOf};
+use dataset::fold::{self, Hour};
+use dataset::log::Filter;
+use dataset::log_read::{Ask, Page};
+use dataset::source::{Listings, StoreInputs};
+use dataset::testing::{Campaign, Coverage, Covering, HourPlan, Plan, RunPlan, holder, recording, snapshot};
+use dataset::{Facts, Identities, Identity, Names, Registration, State};
+use native_production::construction_log::{self as log, DATASET, LOG};
+use native_production::construction_log_view::{CONSTRUCTION_LOG, construction_table};
+use replay_data::rows::{ConstructionProjectRow as P, CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, Recorded, TableId, TagNameRow};
+use timeline::Span;
+use views::{Beside, OptionValue, Side};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Text, TextValue, Value};
+
+const KRR: u32 = 100;
+const MNN: u32 = 101;
+const PLANT: u64 = 1;
+const RAIL: u64 = 2;
+const SEEN: u64 = 3;
+const BLIND: i32 = 8;
+
+struct Places;
+
+impl DefinitionSource for Places {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> {
+        Ok(None)
+    }
+
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> {
+        Ok(None)
+    }
+
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> {
+        Ok(None)
+    }
+
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> {
+        Ok(None)
+    }
+
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> {
+        Ok(None)
+    }
+
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> {
+        Ok(None)
+    }
+
+    fn state(&self, id: u32) -> Result<Option<StateDef>, String> {
+        Ok(match id {
+            5 => Some(StateDef { name_key: Ok("zq_state_alder".to_owned()) }),
+            6 => Some(StateDef { name_key: Ok("zq_state_brisk".to_owned()) }),
+            _ => None,
+        })
+    }
+
+    fn building(&self, token: &str) -> Result<Option<Building>, String> {
+        Ok(match token {
+            "zq_plant" => Some(Building { name_key: "zq_plant_name".to_owned(), icon_frame: Some(1), special_icon: None }),
+            "zq_track" => Some(Building { name_key: "zq_track_name".to_owned(), icon_frame: None, special_icon: Some("GFX_zq_track".to_owned()) }),
+            _ => None,
+        })
+    }
+
+    fn digest(&self, hash: &mut dataset::definitions::Hasher) {
+        hash.update(b"native-production-construction-log-places-v1");
+    }
+}
+
+fn names() -> Names {
+    let mut names = Names::default();
+    names.insert("zq_plant_name", "Zeqq works");
+    names.insert("zq_track_name", "Zeqq track");
+    names.insert("zq_state_alder", "Alder Reach");
+    names.insert("zq_state_brisk", "Brisk Fold");
+    names
+}
+
+fn identities() -> Identities {
+    let mut ids = Identities::default();
+    ids.known(0, 100);
+    for (tag, name, index) in [("KRR", "Korr Republic", 0), ("MNN", "Menn Union", 1)] {
+        ids.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: Paint::Series(index), art: Some(dataset::art::flag([tag], tag)) });
+    }
+    ids
+}
+
+fn plant(h: i32) -> Option<P> {
+    let row = P { line: PLANT, kind: P::BUILDING, country: KRR, building_type: Some(11), target_state: Some(5), created_hour: Some(1), first_read: 1, factories: Recorded::Value(5), remaining: Recorded::Value(3), repair_levels: Recorded::Value(0), ..Default::default() };
+    match h {
+        1..=3 => Some(row),
+        4 | 5 => Some(P { built: 1, remaining: Recorded::Value(2), ..row }),
+        6 => Some(P { built: 3, remaining: Recorded::Value(0), end: P::FINISHED, end_known_at: Some(6), ..row }),
+        _ => None,
+    }
+}
+
+fn rail(h: i32) -> Option<P> {
+    (h >= 2).then(|| P { line: RAIL, kind: P::RAILWAY, country: MNN, building_type: Some(12), target_state: Some(5), to_state: Some(6), created_hour: Some(2), first_read: 2, earlier_unknown: true, factories: Recorded::Value(0), remaining: Recorded::Value(4), repair_levels: Recorded::Value(0), ..Default::default() })
+}
+
+fn seen(h: i32) -> Option<P> {
+    (3..=5).contains(&h).then(|| P { line: SEEN, kind: P::BUILDING, output_alone: true, first_read: 3, factories: Recorded::NotRecorded, remaining: Recorded::NotRecorded, repair_levels: Recorded::NotRecorded, ..Default::default() })
+}
+
+fn campaign() -> Campaign {
+    let recording = recording(1, |s, ordinal| {
+        let h = ordinal as i32;
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..Default::default() }, CountryAppearanceRow { country: MNN, ..Default::default() }]);
+        let literal = |token: u32, text: &str| LexicalTokenRow { token, literal: text.as_bytes().to_vec() };
+        snapshot(s, TableId::LexicalTokens, &[literal(11, "zq_plant"), literal(12, "zq_track")]);
+        if h != BLIND {
+            let rows: Vec<P> = [plant(h), rail(h), seen(h)].into_iter().flatten().collect();
+            snapshot(s, TableId::ConstructionProjects, &rows);
+        }
+    });
+    Campaign {
+        recording,
+        stretches: vec![(0, 0, 9), (0, 12, 19)],
+        span: Span::new(0, 19).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Places))), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    }
+}
+
+fn instance() -> dataset::Instance {
+    LOG.instance(LOG.defaults())
+}
+
+fn all() -> Ask {
+    Ask { offset: 0, limit: 10, filter: None }
+}
+
+fn said(cell: &Cell) -> Option<&str> {
+    match cell {
+        Cell::Text(text) => text.text().map(|t| t.as_str()),
+        _ => None,
+    }
+}
+
+fn why(cell: &Cell) -> Option<&str> {
+    match cell {
+        Cell::Text(TextValue::NotRecorded(why)) | Cell::Value(Value::NotRecorded(why) | Value::NotApplicable(why)) => Some(why.as_str()),
+        _ => None,
+    }
+}
+
+fn row<'p>(page: &'p Page, id: u64) -> &'p [Cell] {
+    &page.rows.iter().find(|r| r.occurrence.id == id).unwrap_or_else(|| panic!("project {id} is not on the page")).occurrence.cells
+}
+
+#[test]
+fn the_construction_log_logs_each_project_once_and_amends_its_levels_factories_and_status() {
+    let campaign = campaign();
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
+
+    let early = baked.page(5, all());
+    assert_eq!(early.total, 3);
+    let born: Vec<i32> = early.rows.iter().map(|r| r.occurrence.born).collect();
+    assert_eq!(born, [3, 2, 1], "newest first, each born the hour it was first seen");
+    let works = row(&early, PLANT);
+    assert_eq!(works[log::DATE], Cell::Int(1));
+    assert_eq!(said(&works[log::BUILDING]), Some("Zeqq works"), "named through the recorded building definitions");
+    assert_eq!(works[log::ART], Cell::Empty, "a building drawn from the queue's strip has no art the definitions name");
+    assert_eq!(works[log::COUNTRY], Cell::Int(0));
+    assert_eq!(said(&works[log::PLACE]), Some("Alder Reach"));
+    assert_eq!(said(&works[log::LEVELS]), Some("1 / 3 levels"));
+    assert_eq!(works[log::FACTORIES], Cell::Int(5));
+    assert_eq!(said(&works[log::STATUS]), Some(log::BUILDING_NOW));
+
+    let track = row(&early, RAIL);
+    assert_eq!(said(&track[log::PLACE]), Some("Alder Reach \u{2013} Brisk Fold"), "a railway runs between two states");
+    assert_eq!(said(&track[log::STATUS]), Some(log::WAITING), "no factories on it");
+    assert_eq!(said(&track[log::LEVELS]), Some("0+ / 4+ levels"), "earlier work is not known");
+    assert!(matches!(track[log::ART], Cell::Art(_)), "a special icon is the building's own sprite");
+
+    let alone = row(&early, SEEN);
+    assert!(why(&alone[log::COUNTRY]).is_some_and(|w| w.contains("owner")), "{:?}", alone[log::COUNTRY]);
+    assert_eq!(said(&alone[log::STATUS]), Some(log::OBSERVED));
+    assert!(why(&alone[log::BUILDING]).is_some_and(|w| w.contains("Building type")));
+
+    let done = baked.page(7, all());
+    let works = row(&done, PLANT);
+    assert_eq!(said(&works[log::STATUS]), Some(log::BUILT), "amended at its end");
+    assert_eq!(said(&works[log::LEVELS]), Some("3 / 3 levels"));
+    assert!(why(&works[log::FACTORIES]).is_some_and(|w| w.contains("No longer in queue")));
+    assert_eq!(done.total, 3, "an ended project keeps its place");
+
+    let blind = baked.page(9, all());
+    assert_eq!(blind.gaps.len(), 1);
+    assert_eq!((blind.gaps[0].first, blind.gaps[0].last), (BLIND, BLIND));
+    assert!(blind.bounded, "the count is a lower bound once an hour was dark");
+
+    let later = baked.page(13, all());
+    assert_eq!(later.total, 4, "a project open when the next stretch begins is logged again there");
+    assert_eq!(later.rows[0].occurrence.born, 12);
+
+    let mut by = |slot| baked.page(7, Ask { filter: Some(Filter::one(log::COUNTRY as u8, slot)), ..all() }).total;
+    assert_eq!((by(0), by(1), by(2)), (1, 1, 0), "the filter is the owner's slot");
+}
+
+#[test]
+fn a_project_open_at_a_load_goes_on_in_its_own_occurrence_when_the_loaded_game_keeps_its_line() {
+    let recording = dataset::testing::recording_runs(&[(0, 6), (6, 6)], |s, run, ordinal| {
+        let h = i32::try_from(ordinal).unwrap() + if run == 0 { 0 } else { 6 };
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..Default::default() }, CountryAppearanceRow { country: MNN, ..Default::default() }]);
+        let literal = |token: u32, text: &str| LexicalTokenRow { token, literal: text.as_bytes().to_vec() };
+        snapshot(s, TableId::LexicalTokens, &[literal(11, "zq_plant"), literal(12, "zq_track")]);
+        let works = P { line: PLANT, kind: P::BUILDING, country: KRR, building_type: Some(11), target_state: Some(5), created_hour: Some(1), first_read: 1, factories: Recorded::Value(5), remaining: Recorded::Value(3), repair_levels: Recorded::Value(0), ..Default::default() };
+        let rows: Vec<P> = match h {
+            0 => Vec::new(),
+            1..=5 => [Some(works), rail(h)].into_iter().flatten().collect(),
+            6..=7 => vec![P { first_read: 6, ..works }],
+            _ => vec![P { first_read: 6, built: 1, remaining: Recorded::Value(2), ..works }],
+        };
+        snapshot(s, TableId::ConstructionProjects, &rows);
+    });
+    let campaign = Campaign {
+        recording,
+        stretches: vec![(0, 0, 5), (1, 6, 11)],
+        span: Span::new(0, 11).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Places))), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    };
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
+    let page = baked.page(9, all());
+    assert_eq!(page.total, 2, "the factory the loaded game still builds under the same line is not logged again: {:?}", page.rows.iter().map(|r| (r.occurrence.born, r.occurrence.id)).collect::<Vec<_>>());
+    let works = row(&page, PLANT);
+    assert_eq!(page.rows.iter().find(|r| r.occurrence.id == PLANT).unwrap().occurrence.born, 1, "it keeps the hour it was first seen");
+    assert_eq!(said(&works[log::LEVELS]), Some("1 / 3 levels"), "and is amended by the session that loaded the game");
+    let track = row(&page, RAIL);
+    assert!(why(&track[log::STATUS]).is_some_and(|w| w.contains("not recorded")), "the railway the loaded game no longer holds ended while construction was not recorded: {:?}", track[log::STATUS]);
+}
+
+fn labels(campaign: &Campaign, hour: i32) -> State {
+    let countries = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
+    dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
+}
+
+#[test]
+fn the_construction_log_view_lists_projects_newest_first_with_their_owner_gaps_and_a_count() {
+    assert_eq!(CONSTRUCTION_LOG.hosted(), Ok(()));
+    assert_eq!((CONSTRUCTION_LOG.kind, CONSTRUCTION_LOG.view, CONSTRUCTION_LOG.title, CONSTRUCTION_LOG.group), ("construction-log", "default", "Construction Log", "Economy"));
+    let campaign = campaign();
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
+    let page = baked.page(9, all());
+    let sides = [Side::Read(Arc::new(labels(&campaign, 7)))];
+    let beside = Beside::new(CONSTRUCTION_LOG.beside(), &sides);
+    let options = CONSTRUCTION_LOG.options(Vec::new()).unwrap();
+    let model = construction_table(&options, &page, &beside, 9).unwrap();
+    let works = model.rows().position(&RowKey::from("1-1")).expect("the plant's row, keyed by its birth hour and id");
+    let text = widget_models::table::exact_text(&model, works, model.column("country").unwrap());
+    assert!(text.contains("Korr Republic"), "the owner named through world.countries: {text}");
+    assert_eq!(model.spec().gaps.len(), 1);
+    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "3 Construction Projects"), "{:?}", model.spec().end_note);
+
+    let chosen = CONSTRUCTION_LOG.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN#1"))))]).unwrap();
+    assert_eq!(views::log::country(&LOG, "country", &chosen, "country"), Some(Filter::one(log::COUNTRY as u8, 1)), "the country option is the store's filter");
+}
+
+#[test]
+fn production_construction_log_holds_the_bakes_property_and_its_pin() {
+    let campaign = campaign();
+    let registration = Registration::Stream(&DATASET);
+    dataset_fixtures::shapes::property(&campaign, registration, &instance(), 16).unwrap();
+}
+
+type Took = (i32, Vec<u8>, Vec<(i32, u64)>);
+
+fn hours_handed_over_after(plan: &Plan, covering: &Covering, stop: Option<usize>) -> Vec<Took> {
+    let facts = Facts::default();
+    let instance = instance();
+    let tables: Vec<(TableId, Vec<usize>, bool)> = DATASET
+        .inputs
+        .iter()
+        .map(|input| {
+            let mut columns: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
+            columns.sort_unstable();
+            (input.table, columns, input.keyed)
+        })
+        .collect();
+    let map: Vec<usize> = (0..tables.len()).collect();
+    let fields: Vec<Vec<usize>> = tables.iter().map(|(_, columns, _)| columns.clone()).collect();
+    let mut stream = (DATASET.open)(&instance, &facts);
+    let mut inputs: Option<StoreInputs> = None;
+    let mut before = Vec::new();
+    let mut held: Option<(Listings, Vec<_>)> = None;
+    let mut open: Option<(u32, i32)> = None;
+    let mut recorded = 0usize;
+    let mut took = Vec::new();
+    plan.write_seen_covering(covering, &mut |store, run, hour, seen| {
+        if !seen {
+            open = None;
+            return;
+        }
+        let first = open != Some((run, hour - 1));
+        open = Some((run, hour));
+        if first {
+            stream = (DATASET.open)(&instance, &facts);
+            inputs = None;
+            held = None;
+        }
+        let rebuilt = first || inputs.is_none();
+        let mut resumed = false;
+        if rebuilt {
+            let mut fresh = StoreInputs::new(store, &tables);
+            before = vec![None; tables.len()];
+            if let Some((listings, statuses)) = held.take() {
+                fresh.restore(store, &listings).unwrap();
+                before = statuses;
+                resumed = true;
+            }
+            inputs = Some(fresh);
+        }
+        let held_inputs = inputs.as_mut().expect("inputs for the hour");
+        if resumed {
+            held_inputs.resumed_hour(store).unwrap();
+        } else {
+            held_inputs.hour(store, rebuilt).unwrap();
+        }
+        let at = Hour::stored(hour, first, held_inputs.inputs(), store, &map, &before).projecting(&fields);
+        stream.hour(&if resumed { at.resuming() } else { at });
+        held_inputs.statuses(store, &mut before);
+        let mut bytes = Vec::new();
+        stream.take(&mut bytes);
+        if first {
+            bytes.clear();
+            stream.seed(&mut bytes);
+        }
+        let mut closed = Vec::new();
+        stream.closed(&mut |born, id| closed.push((born, id)));
+        took.push((hour, bytes, closed));
+        recorded += 1;
+        if stop == Some(recorded) {
+            let mut records = Vec::new();
+            assert!(stream.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "the construction log hands over its state");
+            stream = (DATASET.open)(&instance, &facts);
+            stream.import(&records).unwrap_or_else(|why| panic!("hour {hour}: {why}"));
+            held = Some((held_inputs.listings(), before.clone()));
+            inputs = None;
+        }
+    });
+    took
+}
+
+#[test]
+fn the_construction_log_taken_up_at_any_hour_keeps_untouched_projects_as_the_unbroken_log_does_after_the_lexicon_was_not_read() {
+    let read = || HourPlan::recorded(Vec::new());
+    let unread = |coverage| HourPlan::recorded(Vec::new()).covered(TableId::LexicalTokens, coverage);
+    let plan = Plan::new(vec![RunPlan::new(vec![unread(Coverage::Unavailable), unread(Coverage::Truncated), read(), read(), read(), unread(Coverage::NotRecorded), read(), read(), read(), read()])]);
+    for seed in 0..6 {
+        let covering = Covering::of([TableId::ConstructionProjects], seed);
+        let unbroken = hours_handed_over_after(&plan, &covering, None);
+        for stop in 1..unbroken.len() {
+            let resumed = hours_handed_over_after(&plan, &covering, Some(stop));
+            for (kept, continued) in unbroken.iter().zip(&resumed) {
+                assert!(kept == continued, "seed {seed}, taken up after {stop} recorded hours: the log differs at hour {}", kept.0);
+            }
+        }
+    }
+}

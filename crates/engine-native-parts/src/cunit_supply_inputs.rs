@@ -295,6 +295,7 @@ pub fn capture_selected_units(
     let mut pointers = [0usize; BATCH];
     let mut indices = [0usize; BATCH];
     let mut records = [0u8; BATCH * UNIT_BYTES];
+    let mut any_selected = false;
     for (chunk_index, chunk) in units.chunks_mut(BATCH).enumerate() {
         let first = chunk_index * BATCH;
         let mut count = 0;
@@ -309,16 +310,28 @@ pub fn capture_selected_units(
         if count == 0 {
             continue;
         }
+        any_selected = true;
         let bytes = &mut records[..count * UNIT_BYTES];
         let copied = memory.copy_records(
             RecordSources::Pointers(&pointers[..count]),
             &UNIT_LAYOUT,
             bytes,
         );
+        let all_copied = copied == count * UNIT_FIELDS.len();
         for row in 0..count {
             let unit = &mut chunk[indices[row]];
             let unit_pointer = pointers[row];
             let record = &mut bytes[row * UNIT_BYTES..(row + 1) * UNIT_BYTES];
+            if all_copied {
+                let inputs = unit_scalars(record);
+                let header = &UNIT_FIELDS[UNIT_HEADER];
+                unit.header = record
+                    [header.destination_offset..header.destination_offset + header.len]
+                    .try_into()
+                    .unwrap();
+                unit.inputs = Ok(inputs);
+                continue;
+            }
             let mut valid = [false; UNIT_FIELDS.len()];
             for (field, layout) in UNIT_FIELDS.iter().enumerate() {
                 let ordinal = row * UNIT_FIELDS.len() + field;
@@ -354,6 +367,10 @@ pub fn capture_selected_units(
                 unit.inputs = Ok(inputs);
             }
         }
+    }
+
+    if !any_selected {
+        return OriginsUse::default();
     }
 
     let mut used = OriginsUse::default();

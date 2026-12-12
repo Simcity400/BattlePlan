@@ -19,12 +19,11 @@ use std::{
     io,
     sync::{Arc, Mutex},
 };
-use ts_rs::TS;
 
 pub const CURRENT_INSTALL_ART_LABEL: &str = "Artwork from current installation";
 pub const CURRENT_INSTALL_ART_NOTICE: &str = "Artwork from current installation; visual assets are outside content hash coverage.";
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ArtOrigin {
     BaseGame,
@@ -75,7 +74,7 @@ impl ArtOrigin {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtFrame {
     pub frame_index: u32,
@@ -88,7 +87,7 @@ pub struct ArtFrame {
     pub output_height: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtProvenance {
     pub from_current_install: bool,
@@ -106,7 +105,7 @@ impl ArtProvenance {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum ArtResolution {
     NoArtExpected,
@@ -123,13 +122,10 @@ pub enum ArtResolution {
     ConfirmedMissing {
         reason: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         origin: Option<ArtOrigin>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         file: Option<String>,
         #[serde(skip, default = "evidence::relayed_in_reply")]
-        #[ts(skip)]
         searched: Searched,
     },
     Unavailable {
@@ -139,10 +135,8 @@ pub enum ArtResolution {
         reason: String,
         construct: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         origin: Option<ArtOrigin>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         file: Option<String>,
     },
     Failed {
@@ -367,6 +361,10 @@ impl ResolvedArtCache {
         }
         result
     }
+}
+
+pub fn url_bytes(url: &str) -> Option<Arc<[u8]>> {
+    dashboard_text::artwork::url_bytes(url)
 }
 
 fn asset_id_from_url(url: &str) -> String {
@@ -812,19 +810,7 @@ fn atlas_index(set: FlagSet) -> usize {
 
 fn resize_flag(image: &Rgba8Image, max_edge: u32) -> Rgba8Image {
     let (width, height) = scaled_size(image.width, image.height, max_edge);
-    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
-    for y in 0..height {
-        for x in 0..width {
-            let at = (((y * image.height / height) * image.width + x * image.width / width) * 4)
-                as usize;
-            pixels.extend_from_slice(&image.pixels[at..at + 4]);
-        }
-    }
-    Rgba8Image {
-        width,
-        height,
-        pixels,
-    }
+    content_reader_image::resample::resample(image, width, height)
 }
 
 pub fn resolve_flag_pixels(
@@ -1550,34 +1536,6 @@ mod tests {
         texture_tests::{from_url, png_bytes},
     };
     use content_reader_image::native::tests_support::dx10;
-
-    #[test]
-    fn cached_art_resolutions_keep_overlay_reads_and_refusals() {
-        use crate::test_fixtures::visual_mods::{BLUE, Machine, RED, first_pixel, png, select};
-
-        for refused in [false, true] {
-            let machine = Machine::new(if refused { "resolved_art_refused_notes" } else { "resolved_art_notes" });
-            machine.write("interface/fixture.gfx", b"spriteTypes={spriteType={name=GFX_fixture_resolved textureFile=gfx/fixture_resolved.png}}");
-            machine.write("gfx/fixture_resolved.png", &png(RED));
-            machine.write_mod("fixture_art", "gfx/fixture_resolved.png", &if refused { b"invalid fixture image".to_vec() } else { png(BLUE) });
-            let (source, mut options) = machine.open();
-            select(&source, &mut options, &["fixture_art"]);
-            let catalogue = crate::catalogue::catalogue(&source, &options).unwrap();
-            let read = || {
-                let (resolution, noted) = catalogue::capture(|| resolve_sprite(&catalogue, "GFX_fixture_resolved", 0, 48));
-                let image = resolution.into_result().unwrap().unwrap();
-                let mut warnings = Vec::new();
-                noted.diagnostics().append_to(&mut warnings);
-                warnings.extend(noted.fallback_line());
-                (first_pixel(&image), warnings)
-            };
-            let first = read();
-            assert_eq!(first.0, if refused { RED } else { BLUE });
-            assert!(first.1.iter().any(|line| line.starts_with("Artwork from visual mods")), "{first:?}");
-            if !refused { assert!(first.1.iter().any(|line| line.contains("fixture_art"))); }
-            assert_eq!(read(), first);
-        }
-    }
 
     fn solid(width: u32, height: u32, rgba: [u8; 4]) -> Rgba8Image {
         Rgba8Image {

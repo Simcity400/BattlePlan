@@ -291,13 +291,24 @@ fn reads_the_current_daily_record_of_countries_the_game_computes_it_for() {
 
 #[test]
 fn names_and_reads_indices_across_batches() {
-    let f = Fixture::new(70);
+    let mut f = Fixture::new(70);
     let (outcome, rows) = capture(&f, 140);
     assert_eq!(outcome, Outcome::Rows { len: 140 });
     for (index, row) in rows.iter().enumerate() {
         let country = if index < 70 { HUMAN } else { MANUAL };
         assert_eq!(*row, expected(country, index as u32 % 70), "{index}");
     }
+    for index in 0..70 {
+        let ty = TYPES + index * TYPE_STRIDE;
+        f.forget(ty + cequipment_type::IS_ARCHETYPE, 1);
+        f.bytes(ty + cequipment_type::IS_ARCHETYPE + 8, &[1]);
+        f.u32(ty + cequipment_type::STOCKPILE_INDEX + 8, index as u32);
+    }
+    engine_sites::with_postern_1_20_2(|| {
+        let (shifted, shifted_rows) = capture(&f, 140);
+        assert_eq!(shifted, outcome);
+        assert_eq!(shifted_rows, rows);
+    });
 }
 
 #[test]

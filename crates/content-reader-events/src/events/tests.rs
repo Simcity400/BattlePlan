@@ -1,4 +1,3 @@
-use content_reader_key_names::key_name_products::KeyNamesExt as _;
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -16,14 +15,13 @@ fn cached_event_index_and_trees_replay_their_own_reads_after_prefetch() {
             b"add_namespace=s country_event={id=s.2 title=SECOND}",
         ),
     ]);
-    let layers = ResolvedLayers::from_folders_with_coverage_policy(&[(&root, &[])], 2).unwrap();
+    let layers = ResolvedLayers::from_folders(&[(&root, &[])]).unwrap();
     let _ = layers.report_uncovered_reads();
     let read = |events: &LazyEvents| {
         content_reader_layers::content::diagnostics::observe(|| events.get(b"s.1").unwrap())
     };
     let alone = LazyEvents::new(Arc::new(layers.clone()));
     let (expected, notes) = read(&alone);
-    assert!(notes.has_uncovered());
     assert_eq!(read(&alone).1, notes);
     let shared = LazyEvents::new(Arc::new(layers));
     shared.prefetch([b"s.1".as_slice(), b"s.2"], &AtomicBool::new(false));
@@ -50,6 +48,9 @@ fn event_presentation_keeps_description_picture_and_each_option_admission_trigge
     assert_eq!(event.original_recipient_only, [Some(true)]);
     assert_eq!(event.options[0].len(), 1);
     assert!(event.options[0][0].keyword_is("custom_effect_tooltip"));
+    assert!(!event.hidden, "an event is shown unless it says hidden");
+    let hidden = parse(b"add_namespace=synthetic country_event={id=synthetic.4 hidden=yes is_triggered_only=yes}", "synthetic.txt", &KeyNames::default());
+    assert!(hidden.get(b"synthetic.4").unwrap().hidden, "hidden = yes is read");
 }
 
 #[test]

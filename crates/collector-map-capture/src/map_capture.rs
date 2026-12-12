@@ -258,7 +258,7 @@ impl ShipCensus {
             &mut self.ships.rows,
             |phase| {
                 reads.select(tables[phase]);
-                qpc() as u64
+                0
             },
             |pointer, row| {
                 models.visit_source(pointer, row);
@@ -646,6 +646,7 @@ const P_CONTROLLERS: u32 = 0x02;
 pub struct PlayersJob {
     pub log: RawLog<2>,
     pub game_state: usize,
+    unset_names: Vec<bool>,
 }
 
 impl PlayersJob {
@@ -653,12 +654,14 @@ impl PlayersJob {
         Self {
             log: RawLog::new(0, 0),
             game_state: 0,
+            unset_names: Vec::new(),
         }
     }
 
     pub fn clear(&mut self) {
         self.log.clear();
         self.game_state = 0;
+        self.unset_names.clear();
     }
 
     pub fn grow_for_next(&self) -> bool {
@@ -702,6 +705,7 @@ fn copy_player(
     pointer: usize,
     vtable: usize,
     keys: &mut Vec<i32>,
+    unset_names: &mut Vec<bool>,
 ) -> bool {
     use engine_native_politics::chuman;
     use engine_native_memory::msvc_string;
@@ -714,7 +718,7 @@ fn copy_player(
     let Some(flags_address) = pointer.checked_add(chuman::FLAGS) else {
         return false;
     };
-    let Some(strings_address) = pointer.checked_add(chuman::FIRST_STRING) else {
+    let Some(name_address) = pointer.checked_add(chuman::NAME) else {
         return false;
     };
     let Some(identity) = pspan(log, memory, Some(pointer), 8, P_PLAYERS) else {
@@ -729,7 +733,7 @@ fn copy_player(
     if pspan(log, memory, Some(flags_address), 1, P_PLAYERS).is_none() {
         return false;
     }
-    let Some(strings) = pspan(log, memory, Some(strings_address), 64, P_PLAYERS) else {
+    let Some(name) = pspan(log, memory, Some(name_address), 32, P_PLAYERS) else {
         return false;
     };
     let key = i32::from_le_bytes(log.bytes[key..key + 4].try_into().unwrap());
@@ -737,25 +741,24 @@ fn copy_player(
         return false;
     }
     keys.push(key);
-    let mut headers = [0_u8; 64];
-    headers.copy_from_slice(&log.bytes[strings..strings + 64]);
-    let mut payloads = [None; 2];
-    for (index, chunk) in headers.chunks_exact(32).enumerate() {
-        let len = u64::from_le_bytes(chunk[16..24].try_into().unwrap());
-        let capacity = u64::from_le_bytes(chunk[24..32].try_into().unwrap());
-        if len > capacity || capacity < msvc_string::INLINE_CAPACITY {
+    let mut header = [0_u8; 32];
+    header.copy_from_slice(&log.bytes[name..name + 32]);
+    let len = u64::from_le_bytes(header[16..24].try_into().unwrap());
+    let capacity = u64::from_le_bytes(header[24..32].try_into().unwrap());
+    if len > capacity || capacity < msvc_string::INLINE_CAPACITY {
+        return false;
+    }
+    let Ok(len) = usize::try_from(len) else {
+        return false;
+    };
+    let inline = capacity == msvc_string::INLINE_CAPACITY;
+    let payload = if inline {
+        if header[len] != 0 {
             return false;
         }
-        let Ok(len) = usize::try_from(len) else {
-            return false;
-        };
-        if capacity == msvc_string::INLINE_CAPACITY {
-            if chunk[len] != 0 {
-                return false;
-            }
-            continue;
-        }
-        let Some(source) = usize::try_from(u64::from_le_bytes(chunk[..8].try_into().unwrap()))
+        None
+    } else {
+        let Some(source) = usize::try_from(u64::from_le_bytes(header[..8].try_into().unwrap()))
             .ok()
             .filter(|&source| source != 0)
         else {
@@ -770,30 +773,36 @@ fn copy_player(
         if log.bytes[terminator] != 0 {
             return false;
         }
-        payloads[index] = Some((source, len));
-    }
-    for (source, len) in payloads.into_iter().flatten() {
-        if pspan(log, memory, Some(source), len, P_PLAYERS).is_none() {
-            return false;
+        Some((source, len))
+    };
+    let Ok(unset) = chuman::name_is_account(memory, pointer) else {
+        return false;
+    };
+    unset_names.push(unset);
+    if unset {
+        if inline {
+            log.bytes[name..name + msvc_string::LENGTH].fill(0);
         }
+        return true;
     }
-    true
+    payload.is_none_or(|(source, len)| pspan(log, memory, Some(source), len, P_PLAYERS).is_some())
 }
 
 fn copy_players_pass(
-    log: &mut RawLog<2>,
+    job: &mut PlayersJob,
     memory: &impl engine_native_memory::Memory,
     base: usize,
     game_state: usize,
 ) {
-    copy_player_roster(log, memory, base, game_state);
-    if !log.overflowed {
-        copy_controller_pass(log, memory, base, game_state);
+    copy_player_roster(&mut job.log, &mut job.unset_names, memory, base, game_state);
+    if !job.log.overflowed {
+        copy_controller_pass(&mut job.log, memory, base, game_state);
     }
 }
 
 fn copy_player_roster(
     log: &mut RawLog<2>,
+    unset_names: &mut Vec<bool>,
     memory: &impl engine_native_memory::Memory,
     base: usize,
     game_state: usize,
@@ -823,11 +832,14 @@ fn copy_player_roster(
     let Ok(mut keys) = engine_allocation::vec(roster.count as usize) else {
         return;
     };
+    if engine_allocation::reserve(unset_names, roster.count as usize).is_err() {
+        return;
+    }
     for index in 0..roster.count {
         let Some(address) = roster.element(index, engine_native_parts::chuman_layout::STRIDE) else {
             return;
         };
-        if !copy_player(log, memory, address, vtable, &mut keys) {
+        if !copy_player(log, memory, address, vtable, &mut keys, unset_names) {
             return;
         }
     }
@@ -876,7 +888,7 @@ pub unsafe fn copy_players_refresh(
     let started = qpc();
     job.clear();
     job.game_state = ctx.game_state;
-    copy_players_pass(&mut job.log, memory, ctx.base, ctx.game_state);
+    copy_players_pass(job, memory, ctx.base, ctx.game_state);
     PlayersCopyReport {
         raw_ok: !job.log.overflowed,
         copy_ticks: [elapsed(started), 0],
@@ -908,12 +920,13 @@ impl MapCaptured {
             }
         };
         let started = qpc();
-        let walked = chuman::walk(
+        let walked = chuman::walk_decided(
             &recorded,
             base,
             job.game_state,
             &mut self.players.rows,
             &mut self.player_names,
+            &job.unset_names,
         );
         self.players.outcome = walked.outcome;
         self.player_names_len = walked.bytes_len;
@@ -1004,7 +1017,7 @@ mod players_split_tests {
             &1_u32.to_le_bytes(),
         );
         put(&mut bytes, ROSTER + chuman::FLAGS, &[3]);
-        inline_string(&mut bytes, ROSTER + chuman::FIRST_STRING, b"ab");
+        inline_string(&mut bytes, ROSTER + chuman::PLATFORM_USER, b"ab");
         inline_string(&mut bytes, ROSTER + chuman::NAME, b"c");
         bytes
     }
@@ -1045,6 +1058,36 @@ mod players_split_tests {
     }
 
     #[test]
+    fn a_name_copied_from_the_account_is_not_set_and_leaves_no_copy_in_the_raw_log() {
+        let mut bytes = fixture();
+        inline_string(&mut bytes, ROSTER + chuman::PLATFORM_USER, b"acct");
+        inline_string(&mut bytes, ROSTER + chuman::NAME, b"acct");
+        let memory = SliceMemory {
+            base: GS,
+            bytes: &bytes,
+        };
+        let direct = direct(&memory);
+        let mut job = PlayersJob::new();
+        let report =
+        // SAFETY: This is the admitted hour's roster request and its authenticated image.
+        unsafe { copy_players_refresh(&memory, PlayersCopyContext { base: BASE, game_state: GS }, &mut job) };
+        assert!(report.raw_ok);
+        assert!(!job.log.bytes.windows(4).any(|window| window == b"acct"));
+        let mut captured =
+        // SAFETY: These are session-measured map capacities or capacities owned by an isolated
+        // fixture.
+        unsafe { MapCaptured::with_capacities(&capacities()) };
+        captured.players_raw_mode = true;
+        // SAFETY: Decode is settling the matching job into its originating frame.
+        unsafe { captured.decode_players_payload(BASE, &job, &mut [0; 2]) };
+        for walked in [&direct, &captured] {
+            assert_eq!(walked.players.outcome, Outcome::Rows { len: 1 });
+            assert_eq!(walked.players.rows[0].name_len, 0);
+            assert_eq!(walked.player_names_len, 0);
+        }
+    }
+
+    #[test]
     fn players_split_copy_matches_direct_walk() {
         let bytes = fixture();
         let memory = SliceMemory {
@@ -1063,7 +1106,7 @@ mod players_split_tests {
         assert_eq!(split.human_controllers.outcome, Outcome::Rows { len: 1 });
         assert_eq!(split.players.rows[0].id, 42);
         assert_eq!(split.human_controllers.rows[0].count, 7);
-        assert_eq!(&split.player_names[..split.player_names_len], b"abc");
+        assert_eq!(&split.player_names[..split.player_names_len], b"c");
     }
 
     #[test]
@@ -1133,7 +1176,7 @@ mod players_split_tests {
     }
 
     #[test]
-    fn players_bulk_string_pair_serves_enclosed_sub_reads() {
+    fn players_bulk_name_header_serves_enclosed_sub_reads() {
         use engine_native_memory::Memory;
         let bytes = fixture();
         let memory = SliceMemory {
@@ -1154,24 +1197,25 @@ mod players_split_tests {
         assert!(report.raw_ok);
         assert!(job.log.has_bulk);
         let recorded = collector_raw::raw::Recorded::build(&job.log).unwrap();
-        let pair = job
+        let header = job
             .log
             .spans
             .iter()
-            .find(|span| span.ok && span.bulk && span.len == 64)
-            .expect("bulk string pair");
-        let mut half = [0u8; 32];
-        assert!(recorded.copy(pair.addr, &mut half));
-        let mut expected = [0u8; 32];
-        assert!(memory.copy(pair.addr, &mut expected));
+            .find(|span| span.ok && span.bulk && span.len == 32)
+            .expect("bulk name header");
+        assert_eq!(header.addr, ROSTER + chuman::NAME);
+        let mut half = [0u8; 16];
+        assert!(recorded.copy(header.addr, &mut half));
+        let mut expected = [0u8; 16];
+        assert!(memory.copy(header.addr, &mut expected));
         assert_eq!(half, expected);
         let mut unaligned = [0u8; 7];
-        assert!(recorded.copy(pair.addr + 3, &mut unaligned));
+        assert!(recorded.copy(header.addr + 3, &mut unaligned));
         let mut expected7 = [0u8; 7];
-        assert!(memory.copy(pair.addr + 3, &mut expected7));
+        assert!(memory.copy(header.addr + 3, &mut expected7));
         assert_eq!(unaligned, expected7);
         let mut straddle = [0u8; 32];
-        assert!(!recorded.copy(pair.addr + 48, &mut straddle));
+        assert!(!recorded.copy(header.addr + 16, &mut straddle));
     }
 
     #[test]
@@ -1225,6 +1269,7 @@ mod players_split_tests {
         let mut tiny = PlayersJob {
             log: collector_raw::raw::RawLog::new(8, 8),
             game_state: 0,
+            unset_names: Vec::new(),
         };
         let report =
         // SAFETY: This is the admitted hour's roster request and its authenticated image.

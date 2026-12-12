@@ -75,19 +75,12 @@ impl ContentReads {
         name: &[u8],
         write: impl FnOnce(&mut dyn io::Write) -> io::Result<()>,
     ) -> io::Result<()> {
-        let mut buffer = Vec::new();
-        buffer
-            .try_reserve_exact(OPERAND_BUFFER_BYTES)
-            .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
-        let mut output = OperandHash {
-            hash: Sha256::new(),
-            length: 0,
-            buffer,
-        };
-        write(&mut output)?;
-        io::Write::flush(&mut output)?;
-        self.operand_digest(name, output.length, output.hash.finalize().into());
+        let (length, digest) = hash_operand_stream(write)?;
+        self.record_operand_digest(name, length, digest);
         Ok(())
+    }
+    pub fn record_operand_digest(&self, name: &[u8], length: u64, digest: [u8; 32]) {
+        self.operand_digest(name, length, digest);
     }
     fn operand_digest(&self, name: &[u8], length: u64, digest: [u8; 32]) {
         self.recorder.record_read(ContentRead {
@@ -143,12 +136,41 @@ impl ContentReads {
 }
 
 const OPERAND_BUFFER_BYTES: usize = 64 * 1024;
-struct OperandHash {
+
+pub fn hash_operand_stream(
+    write: impl FnOnce(&mut dyn io::Write) -> io::Result<()>,
+) -> io::Result<(u64, [u8; 32])> {
+    let mut output = OperandHasher::new()?;
+    write(&mut output)?;
+    output.finish()
+}
+
+pub struct OperandHasher {
     hash: Sha256,
     length: u64,
     buffer: Vec<u8>,
 }
-impl io::Write for OperandHash {
+
+impl OperandHasher {
+    pub fn new() -> io::Result<Self> {
+        let mut buffer = Vec::new();
+        buffer
+            .try_reserve_exact(OPERAND_BUFFER_BYTES)
+            .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+        Ok(Self {
+            hash: Sha256::new(),
+            length: 0,
+            buffer,
+        })
+    }
+
+    pub fn finish(mut self) -> io::Result<(u64, [u8; 32])> {
+        io::Write::flush(&mut self)?;
+        Ok((self.length, self.hash.finalize().into()))
+    }
+}
+
+impl io::Write for OperandHasher {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.length = self
             .length

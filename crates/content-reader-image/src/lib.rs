@@ -3,6 +3,7 @@ pub mod bmp;
 pub mod cursor;
 pub mod dds;
 pub mod native;
+pub mod resample;
 pub mod rgba;
 pub mod tga;
 mod bytes;

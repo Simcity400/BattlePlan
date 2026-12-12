@@ -1,4 +1,5 @@
 use super::super::{Capture, Playhead, Viewer};
+use super::harness_map::HarnessMap;
 use super::{drain, frame_ui, memory, render_state, wait_until};
 use crate::Options;
 use eframe::egui;
@@ -52,21 +53,20 @@ pub(super) fn viewer(
     config: &dashboard_core::config::Config,
     options: &Options,
     state: &eframe::egui_wgpu::RenderState,
-    service: &Arc<dashboard::Service>,
+    map: &Arc<HarnessMap>,
 ) -> io::Result<Viewer> {
     let mut viewer = Viewer::create(
         config.clone(),
         options.clone(),
         None,
         Arc::new(Mutex::new(None)),
-        None,
         Some((state.device.clone(), state.queue.clone())),
     );
     let pool = crate::worker_pool::WorkerPool::new()?;
     viewer.dropper = Some(Arc::clone(pool.dropper()));
     viewer.worker_pool = Some(Arc::clone(&pool));
     viewer.shared_pool = Some(pool);
-    viewer.harness_service = Some(Arc::clone(service));
+    viewer.harness_map = Some(Arc::clone(map));
     viewer.playing = false;
     viewer.capture = Some(Capture {
         path: PathBuf::new(),
@@ -78,7 +78,6 @@ pub(super) fn viewer(
         frames: 1,
         index: 0,
         paced: true,
-        export: None,
         video: None,
     });
     Ok(viewer)
@@ -100,12 +99,12 @@ pub(super) fn frame(
     viewer: &mut Viewer,
     ctx: &egui::Context,
     state: &eframe::egui_wgpu::RenderState,
-    service: &dashboard::Service,
+    map: &HarnessMap,
     pixels: [u32; 2],
     seconds: f64,
 ) -> io::Result<Option<Vec<Choice>>> {
-    viewer.follow_campaign_preferences(service, ctx);
-    viewer.follow_visual_checks(ctx, None);
+    viewer.follow_campaign_preferences(map, ctx);
+    viewer.follow_visual_checks(ctx);
     viewer.poll(ctx);
     viewer.follow_shown_maps(ctx, None);
     if let Some(capture) = viewer.capture.as_mut() {
@@ -189,7 +188,7 @@ fn until_correct(
     viewer: &mut Viewer,
     ctx: &egui::Context,
     state: &eframe::egui_wgpu::RenderState,
-    service: &dashboard::Service,
+    map: &HarnessMap,
     run: &Toggle,
     target: &[Choice],
     requested: Instant,
@@ -210,7 +209,7 @@ fn until_correct(
         let started = Instant::now();
         let at_ms = started.duration_since(requested).as_secs_f64() * 1e3;
         let loading_before = viewer.loading.is_some() || viewer.building_scene();
-        let drawn = frame(viewer, ctx, state, service, pixels, at_ms / 1e3)?;
+        let drawn = frame(viewer, ctx, state, map, pixels, at_ms / 1e3)?;
         let work_ms = started.elapsed().as_secs_f64() * 1e3;
         if opened.is_none() && (viewer.loading.is_some() || viewer.building_scene() || loading_before) {
             opened = Some(at_ms);
@@ -319,26 +318,23 @@ fn open(
     set: &[Choice],
     output: &Path,
     name: &str,
-) -> io::Result<(Value, Viewer, Arc<dashboard::Service>, egui::Context, String)> {
-    let service = dashboard::Service::new(Arc::new(|_| true))?;
-    service.configure_content(config, options.allow_unverified)?;
+) -> io::Result<(Value, Viewer, Arc<HarnessMap>, egui::Context, String)> {
+    let map = HarnessMap::new();
     let revision = dashboard_core::protocol::replay_revision(path)?;
-    let source = service
-        .open_map(path, Some(&revision))
-        .map_err(io::Error::other)?;
-    let key = dashboard_core::map_settings::campaign_key(&source.replay());
+    let source = map.open_map(path, &revision)?;
+    let key = dashboard_core::map_settings::campaign_key(&source.reader.recorded().campaign_id);
     save(&key, set)?;
-    service.reload_map_settings();
-    let mut viewer = viewer(config, options, state, &service)?;
+    map.settings().reload();
+    let mut viewer = viewer(config, options, state, &map)?;
     let ctx = egui::Context::default();
     ctx.set_theme(egui::Theme::Dark);
     let requested = Instant::now();
     viewer_runtime::load_record::begin(requested);
     shader_pipeline::gpu::stats::take();
     let before = Totals::now();
-    viewer.open(path.to_path_buf(), &ctx, Some(source.key().revision.clone()), None);
-    let record = until_correct(&mut viewer, &ctx, state, &service, run, set, requested, before, output, name)?;
-    Ok((record, viewer, service, ctx, key))
+    viewer.open(path.to_path_buf(), &ctx, Some(source.key.revision.clone()));
+    let record = until_correct(&mut viewer, &ctx, state, &map, run, set, requested, before, output, name)?;
+    Ok((record, viewer, map, ctx, key))
 }
 
 pub(crate) fn measure(
@@ -356,7 +352,7 @@ pub(crate) fn measure(
     options.headless_dump = false;
     let wall = Instant::now();
     let mut records = Vec::new();
-    let (record, mut viewer, service, ctx, key) =
+    let (record, mut viewer, map, ctx, key) =
         open(&config, &options, &state, &run, &path, &run.sets[0], output, "open-A")?;
     println!("open A: first correct frame at {:?} ms", record["ms"]["first_correct"]);
     records.push(record);
@@ -371,21 +367,21 @@ pub(crate) fn measure(
         shader_pipeline::gpu::stats::take();
         let before = Totals::now();
         viewer.check_visual_mods(true, &ctx);
-        let record = until_correct(&mut viewer, &ctx, &state, &service, &run, target, requested, before, output, &name)?;
+        let record = until_correct(&mut viewer, &ctx, &state, &map, &run, target, requested, before, output, &name)?;
         println!("{name}: first correct frame at {:?} ms", record["ms"]["first_correct"]);
         records.push(record);
         pairs.push((name, set));
     }
     drop(viewer);
-    drop(service);
+    drop(map);
     let mut fresh = Vec::new();
     if run.fresh && run.toggles > 0 {
-        let (record, viewer, service, _, _) =
+        let (record, viewer, map, _, _) =
             open(&config, &options, &state, &run, &path, &run.sets[1], output, "fresh-B")?;
         println!("fresh B: first correct frame at {:?} ms", record["ms"]["first_correct"]);
         fresh.push(record);
         drop(viewer);
-        drop(service);
+        drop(map);
     }
     let compare: Vec<Value> = pairs
         .iter()

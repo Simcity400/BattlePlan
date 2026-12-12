@@ -6,4 +6,4 @@ When separate runs identify the same relation by start time, bridge the gap as c
 
 The lane layout follows relation and level changes, unrecorded spans and alias changes. It uses the recorded autonomy-state content order for labels and palette colors, including modded levels. Colors past the palette share an Other category. A missing level shows as uncolored, while a known level whose localization is unavailable gets a readable fallback. The neutral overlord band uses the count on recorded intervals. Expose the same moment's list to keyboard and screen-reader users, and keep the legend for a single level since the color conveys its identity.
 
-[Subjects data](../../ui/src/widgets/subjects/subjectsData.ts) · [Widget](../../ui/src/widgets/subjects/SubjectsWidget.tsx) · [Identity tests](../../ui/src/widgets/subjects/subjectsData.test.ts)
+Widget

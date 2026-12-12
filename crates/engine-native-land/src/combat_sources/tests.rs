@@ -827,6 +827,43 @@ fn small() -> Shape {
 }
 
 #[test]
+fn postern_division_image_matches_the_shifted_combat_and_reinforcement_inputs() {
+    let mut built = world(&Shape {
+        divisions: 1,
+        transports: 0,
+        ..small()
+    });
+    let army = built.divisions[0].0;
+    let unit = built.subunits[0];
+    let w = &mut built.world;
+    let stat = w.get_u64(army + cunit::STAT_BLOCK) as usize;
+    w.u64(stat + 0x290, 99);
+    w.u64(stat + 0x298, 123);
+    w.u64(stat + 0x2a0, 456);
+    w.u64(stat + 0x2a8, 789);
+    w.u64(stat + 0x5b0, 7);
+    let categories = w.get_u64(unit + 0x508) as usize;
+    w.array(unit + 0x510, categories, 1);
+    w.u32(unit + 0x5d8, 0);
+    w.u32(unit + 0x5e0, TOKEN);
+    w.put(unit + 0x5bf, &[1]);
+    engine_sites::with_postern_1_20_2(|| {
+        let mut images = Images::default();
+        images.capture(w, &[army]).unwrap();
+        let image = images.division(w, 0, army);
+        assert_eq!(image.served(stat + 0x2a8, 8), Some(&789_u64.to_le_bytes()[..]));
+        assert_eq!(image.served(stat + 0x5b0, 8), Some(&7_u64.to_le_bytes()[..]));
+        let rows = walk_shared(w, &mut Sources::new(), &built.divisions);
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(row.context.base_speed, 123);
+        assert_eq!((row.stats.armour, row.stats.piercing, row.stats.categories), (456, 789, 7));
+        assert_eq!(row.supply[0].special, 1);
+        assert!(row.modifiers.iter().any(|term| term.scope == 5));
+        assert!(row.modifiers.iter().any(|term| term.scope == 6));
+    });
+}
+
+#[test]
 fn shared_sources_change_no_output() {
     for authenticated in [true, false] {
         let mut built = world(&small());

@@ -51,47 +51,6 @@ fn child_and_convoy_suffix_deltas_keep_independent_counts_and_signed_values() {
     input.finish().unwrap();
 }
 
-#[test]
-fn published_plan_prefix_never_invents_child_or_convoy_operands() {
-    let row = row();
-    let version = crate::rows::compatibility::EFFECT_INPUTS_FORMAT;
-    assert_eq!(
-        FormatVersion::read(version)
-            .unwrap()
-            .fields(TableId::ArmyOrderPlans),
-        20
-    );
-    let mut bytes = Vec::new();
-    row.encode_fields(&mut bytes).unwrap();
-    let expected = ArmyOrderPlanRow {
-        child_fronts: Recorded::NotRecorded,
-        invasion_transports: Recorded::NotRecorded,
-        execution: Recorded::NotRecorded,
-        ..row.clone()
-    };
-    let mut input = Decoder::new(&bytes);
-    input.format = version;
-    input.recorded_fields = 20;
-    assert_eq!(
-        ArmyOrderPlanRow::decode_fields(row.key(), &mut input).unwrap(),
-        expected
-    );
-    let prefix_len = bytes.len() - input.remaining();
-    let mut input = Decoder::new(&bytes[..prefix_len]);
-    input.format = version;
-    input.recorded_fields = 20;
-    let historical = ArmyOrderPlanRow::decode_fields(row.key(), &mut input).unwrap();
-    input.finish().unwrap();
-    let prefix = FormatVersion::read(version)
-        .unwrap()
-        .fields(TableId::ArmyOrderPlans);
-    assert_eq!(
-        historical.not_recorded_fields(),
-        TableId::ArmyOrderPlans.full_mask() & !((1 << prefix) - 1)
-    );
-    assert!(historical.encode_fields(&mut Vec::new()).is_err());
-    assert!(historical.delta(None).is_err());
-}
 
 #[test]
 fn zero_group_count_and_later_refusals_remain_distinct_from_empty_native_arrays() {

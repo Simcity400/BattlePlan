@@ -239,6 +239,33 @@ fn same_exact(a: &Exact, b: &Exact) -> bool {
         }
 }
 
+fn same_native_constants(a: &draw::Quad, b: &draw::Quad) -> bool {
+    if floats(&a.constants, &b.constants) {
+        return true;
+    }
+    if a.constants.len() != b.constants.len() || a.constants.len() < 26 {
+        return false;
+    }
+    if !floats(&a.constants[..24], &b.constants[..24]) || !floats(&a.constants[26..], &b.constants[26..]) {
+        return false;
+    }
+    let Ok(Some(selection)) = a.effect.asset.select(&a.effect.technique) else {
+        return false;
+    };
+    let Ok(program) = selection.effect.compiled(selection.index) else {
+        return false;
+    };
+    let time_same = a.constants[24].to_bits() == b.constants[24].to_bits()
+        || program.settles(0, draw::SPRITE_TIME, u32::MAX)
+            == Some(shader_pipeline::clock::Settling::NOW);
+    if !time_same {
+        return false;
+    }
+    a.constants[25].to_bits() == b.constants[25].to_bits()
+        || program.settles(0, draw::SPRITE_ANIMATION_TIME, u32::MAX)
+            == Some(shader_pipeline::clock::Settling::NOW)
+}
+
 fn same_native(a: &draw::Quad, b: &draw::Quad) -> bool {
     a.stride == b.stride
         && a.known == b.known
@@ -247,9 +274,9 @@ fn same_native(a: &draw::Quad, b: &draw::Quad) -> bool {
         && a.topology == b.topology
         && a.default_blend == b.default_blend
         && a.declaration == b.declaration
-        && floats(&a.constants, &b.constants)
         && a.effect.technique == b.effect.technique
         && (Arc::ptr_eq(&a.effect.asset, &b.effect.asset) || a.effect.asset == b.effect.asset)
+        && same_native_constants(a, b)
         && a.textures == b.textures
         && a.extra_constants.len() == b.extra_constants.len()
         && a.extra_constants
@@ -295,6 +322,7 @@ mod tests {
             exact: None,
             anchor: None,
             present: None,
+            zoom: None,
         };
         assert!(same_quad(&quad, &quad.clone()));
         let mut unrotated = quad.clone();
@@ -372,7 +400,7 @@ mod tests {
             textures: vec![(0, Some(1))],
             extra_constants: vec![(1, vec![0.; 4], std::iter::once(0..16).collect())],
             font_viewport: None,
-            topology: eframe::wgpu::PrimitiveTopology::TriangleStrip,
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
             default_blend: false,
             bake: None,
         };

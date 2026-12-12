@@ -1,0 +1,276 @@
+#[cfg(any(test, feature = "recording"))]
+use replay_columnar::leaf::Writer as Bytes;
+use replay_columnar::{envelope, leaf::Reader};
+use replay_data::{BranchId, Hour};
+use replay_recording::records::Records;
+use recording_format::{ReadAt, RecordingFile, Revision, RunId};
+use recording_writer::records;
+use std::{
+    fs::{self, File},
+    io,
+    path::Path,
+    sync::Arc,
+};
+
+pub(super) fn invalid(what: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what.into())
+}
+
+pub const SESSION_FACTS: &str = "session facts";
+
+pub const SESSION_FACTS_FORMAT: u32 = 1;
+
+const RESUME_FORMAT: u32 = 1;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Position {
+    pub(super) segment: u32,
+    pub(super) read: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunEntry {
+    pub run: RunId,
+    pub branch: BranchId,
+    pub epoch: u8,
+    pub first_hour: Hour,
+}
+
+pub fn read_records(file: &RecordingFile) -> io::Result<(Records, Vec<RunEntry>)> {
+    let mut held = Records::default();
+    let mut runs = Vec::new();
+    for chunk in records::read(file)? {
+        let mut reader = Reader::new(&chunk);
+        let length = reader.count()?;
+        held.decode_into(reader.raw(length)?)?;
+        let count = reader.count()?;
+        if count > chunk.len() {
+            return Err(invalid("The recording's records count more runs than they hold"));
+        }
+        for _ in 0..count {
+            runs.push(RunEntry {
+                run: RunId(reader.varint_u32()?),
+                branch: reader.varint()?,
+                epoch: reader.u8()?,
+                first_hour: reader.varint_u32()? as i32,
+            });
+        }
+        reader.finish()?;
+    }
+    Ok((held, runs))
+}
+
+pub(super) fn reading(path: &Path) -> io::Result<File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    }
+    options.open(path)
+}
+
+#[cfg(any(test, feature = "recording"))]
+pub(super) fn put_blob(out: &mut Bytes, bytes: &[u8]) -> io::Result<()> {
+    out.varint(bytes.len() as u64)?;
+    out.raw(bytes)
+}
+
+pub(super) fn blob(reader: &mut Reader<'_>) -> io::Result<Vec<u8>> {
+    let length = reader.count()?;
+    Ok(reader.raw(length)?.to_vec())
+}
+
+pub(super) enum Saved {
+    No,
+    This,
+    Earlier(Revision),
+}
+
+#[cfg_attr(not(any(test, feature = "recording")), expect(dead_code, reason = "a reader decodes the whole resume entry but reads only its saved revision and campaign; the live writer reads the rest"))]
+pub(super) struct ResumeState {
+    pub(super) source: Vec<u8>,
+    pub(super) capture: u32,
+    pub(super) at: Position,
+    pub(super) saved: Saved,
+    pub(super) identity: Vec<u8>,
+    pub(super) campaign: Vec<u8>,
+    pub(super) records: Vec<u8>,
+    pub(super) run: Option<RunEntry>,
+    pub(super) adapter: Vec<u8>,
+    pub(super) writers: Vec<u8>,
+}
+
+impl ResumeState {
+    #[cfg(any(test, feature = "recording"))]
+    pub(super) fn encode(&self) -> io::Result<Vec<u8>> {
+        let mut out = Bytes::new();
+        out.varint(u64::from(RESUME_FORMAT))?;
+        put_blob(&mut out, &self.source)?;
+        out.varint(u64::from(self.capture))?;
+        out.varint(u64::from(self.at.segment))?;
+        out.varint(self.at.read)?;
+        match self.saved {
+            Saved::No => out.u8(0)?,
+            Saved::This => out.u8(1)?,
+            Saved::Earlier(saved) => {
+                out.u8(2)?;
+                out.varint(saved.number)?;
+                out.varint(saved.length)?;
+                out.raw(&saved.root)?;
+            }
+        }
+        put_blob(&mut out, &self.identity)?;
+        put_blob(&mut out, &self.campaign)?;
+        put_blob(&mut out, &self.records)?;
+        match &self.run {
+            None => out.u8(0)?,
+            Some(run) => {
+                out.u8(1)?;
+                out.varint(u64::from(run.run.0))?;
+                out.varint(run.branch)?;
+                out.u8(run.epoch)?;
+                out.varint(u64::from(run.first_hour as u32))?;
+            }
+        }
+        put_blob(&mut out, &self.adapter)?;
+        put_blob(&mut out, &self.writers)?;
+        Ok(out.into_bytes())
+    }
+
+    pub(super) fn decode(raw: &[u8]) -> io::Result<ResumeState> {
+        let mut reader = Reader::new(raw);
+        let format = reader.varint_u32()?;
+        if format != RESUME_FORMAT {
+            return Err(invalid(format!("The recording's resume entry is of format {format}; this build takes up format {RESUME_FORMAT}")));
+        }
+        let source = blob(&mut reader)?;
+        let capture = reader.varint_u32()?;
+        let at = Position { segment: reader.varint_u32()?, read: reader.varint()? };
+        let saved = match reader.u8()? {
+            0 => Saved::No,
+            1 => Saved::This,
+            _ => Saved::Earlier(Revision { number: reader.varint()?, length: reader.varint()?, root: reader.raw(16)?.try_into().expect("sixteen bytes") }),
+        };
+        let identity = blob(&mut reader)?;
+        let campaign = blob(&mut reader)?;
+        let records = blob(&mut reader)?;
+        let run = match reader.u8()? {
+            0 => None,
+            _ => Some(RunEntry { run: RunId(reader.varint_u32()?), branch: reader.varint()?, epoch: reader.u8()?, first_hour: reader.varint_u32()? as i32 }),
+        };
+        let adapter = blob(&mut reader)?;
+        let writers = blob(&mut reader)?;
+        reader.finish()?;
+        Ok(ResumeState { source, capture, at, saved, identity, campaign, records, run, adapter, writers })
+    }
+
+    pub(super) fn campaign_named(&self) -> io::Result<Option<Vec<u8>>> {
+        if !self.campaign.is_empty() {
+            return Ok(Some(self.campaign.clone()));
+        }
+        if self.identity.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(envelope::Identity::read_capture(&self.identity)?.campaign))
+    }
+
+    #[cfg(any(test, feature = "recording"))]
+    pub(super) fn outside(campaign: &[u8]) -> ResumeState {
+        ResumeState {
+            source: Vec::new(),
+            capture: 0,
+            at: Position::default(),
+            saved: Saved::No,
+            identity: Vec::new(),
+            campaign: campaign.to_vec(),
+            records: Vec::new(),
+            run: None,
+            adapter: Vec::new(),
+            writers: Vec::new(),
+        }
+    }
+}
+
+pub fn saved_revision(file: &RecordingFile) -> io::Result<Option<Revision>> {
+    let Some(caller) = recording_writer::caller_state(file)? else { return Ok(None) };
+    Ok(match ResumeState::decode(&caller)?.saved {
+        Saved::No => None,
+        Saved::This => Some(file.revision()),
+        Saved::Earlier(revision) => Some(revision),
+    })
+}
+
+pub fn holds_no_revision(path: &Path) -> bool {
+    reading(path).is_ok_and(|file| matches!(RecordingFile::open(Arc::new(file)), Err(recording_format::Refused::NoRevision)))
+}
+
+pub(super) fn open_reading(path: &Path) -> io::Result<RecordingFile> {
+    let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(reading(path)?);
+    Ok(RecordingFile::open(read)?)
+}
+
+struct Prefix {
+    file: File,
+    length: u64,
+}
+
+impl ReadAt for Prefix {
+    fn len(&self) -> io::Result<u64> {
+        Ok(self.length)
+    }
+
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        if offset.checked_add(buffer.len() as u64).is_none_or(|end| end > self.length) {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "a read past the revision asked"));
+        }
+        <File as ReadAt>::read_at(&self.file, offset, buffer)
+    }
+}
+
+pub fn holds_revision(path: &Path, revision: Revision) -> io::Result<bool> {
+    Ok(prefix(reading(path)?, revision)?.is_some())
+}
+
+pub(super) fn prefix(file: File, revision: Revision) -> io::Result<Option<RecordingFile>> {
+    if file.metadata()?.len() < revision.length {
+        return Ok(None);
+    }
+    let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(Prefix { file, length: revision.length });
+    let held = RecordingFile::open(read)?;
+    Ok((held.revision() == revision).then_some(held))
+}
+
+pub struct Newest {
+    pub revision: Revision,
+    pub saved: Option<Revision>,
+    pub campaign: Option<Vec<u8>>,
+    pub damaged_roots: usize,
+}
+
+pub fn newest(path: &Path) -> io::Result<Newest> {
+    newest_in(&open_reading(path)?)
+}
+
+pub(super) fn require_intact(recording: &RecordingFile) -> Result<(), recording_format::Refused> {
+    if recording.damaged_roots() > 0 {
+        return Err(recording_format::Refused::Damaged { what: "the latest revision", detail: "failed its integrity check. Start a new file to continue recording.".into() });
+    }
+    Ok(())
+}
+
+pub fn intact_newest(path: &Path) -> io::Result<Newest> {
+    let recording = open_reading(path)?;
+    require_intact(&recording)?;
+    newest_in(&recording)
+}
+
+pub(super) fn newest_in(recording: &RecordingFile) -> io::Result<Newest> {
+    let campaign = match recording_writer::caller_state(recording)? {
+        Some(caller) => ResumeState::decode(&caller)?.campaign_named()?,
+        None => None,
+    };
+    Ok(Newest { revision: recording.revision(), saved: saved_revision(recording)?, campaign, damaged_roots: recording.damaged_roots() })
+}

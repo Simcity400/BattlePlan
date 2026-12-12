@@ -1,5 +1,5 @@
 pub use engine_reference_values::native_values::naval_modifiers::KEYS;
-pub use game_model::naval_modifier_trees::{Kind, SideSource};
+pub use game_base::naval_modifier_trees::{Kind, SideSource};
 
 use crate::{
     ModifierBreakdownNode, NavalCombatSideDetails, NavalModifierTreeRow, NavalShipModifierSource,
@@ -28,7 +28,7 @@ pub fn ship_source(
     context: &NavalShipWeaponContext,
     source: &NavalShipModifierSource,
 ) -> Option<Owner> {
-    game_model::naval_modifier_trees::ship_owner(
+    game_base::naval_modifier_trees::ship_owner(
         source.scope,
         source.index,
         source.selector,
@@ -49,7 +49,7 @@ pub fn side_source(
     opposing: &NavalCombatSideDetails,
     source: SideSource,
 ) -> Option<Owner> {
-    game_model::naval_modifier_trees::side_owner(
+    game_base::naval_modifier_trees::side_owner(
         source,
         combat,
         side.summary.countries.first().copied(),

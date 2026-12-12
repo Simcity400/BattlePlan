@@ -48,7 +48,7 @@ impl Watches {
 
     pub fn capacity_refit(&self, ship: usize) -> Notification<'_> {
         self.registry
-            .notify(ship.wrapping_add(engine_native::cship::MODULE_PREDICATE))
+            .notify(ship.wrapping_add(engine_sites::after_strength(engine_native::cship::MODULE_PREDICATE)))
     }
 
     #[cfg(any(test, feature = "test-support"))]

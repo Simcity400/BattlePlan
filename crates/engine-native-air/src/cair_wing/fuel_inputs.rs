@@ -82,7 +82,7 @@ pub fn capture(
 ) -> Inputs {
     let expected_vtable = engine_sites::at(base, air_mission::VTABLE_RVA).map(|at| at as u64);
     let (base_fuel, vtable, current_type) = match (
-        wing.checked_add(BASE_FUEL),
+        wing.checked_add(engine_sites::after_strength(BASE_FUEL)),
         wing.checked_add(MISSION),
         wing.checked_add(MISSION + air_mission::CURRENT_TYPE),
     ) {
@@ -103,7 +103,7 @@ pub fn capture(
                     },
                 )
             } else {
-                let base_fuel = field(memory, wing, BASE_FUEL);
+                let base_fuel = field(memory, wing, engine_sites::after_strength(BASE_FUEL));
                 let vtable = field(memory, wing, MISSION);
                 let current_type = if expected_vtable == vtable {
                     field(memory, wing, MISSION + air_mission::CURRENT_TYPE)
@@ -114,7 +114,7 @@ pub fn capture(
             }
         }
         _ => {
-            let base_fuel = field(memory, wing, BASE_FUEL);
+            let base_fuel = field(memory, wing, engine_sites::after_strength(BASE_FUEL));
             let vtable = field(memory, wing, MISSION);
             let current_type = if expected_vtable == vtable {
                 field(memory, wing, MISSION + air_mission::CURRENT_TYPE)

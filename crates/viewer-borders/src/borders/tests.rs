@@ -228,23 +228,25 @@ fn widened_quads_carry_the_right_rails_uv_and_winding() {
     assert_eq!(draw.index_count, 7 * 6);
     assert_eq!(draw.base_vertex, 0);
     assert_eq!(draw.chunk, 0);
-    let vertices = &mesh.chunks[0];
-    assert_eq!(vertices.len(), 16);
-    let half = 1.5 * 0.5;
-    let (_, z) = world_from_pixel(8, 0.0, 3.5);
-    for point in 0..8 {
-        let first = vertices[point * 2];
-        let second = vertices[point * 2 + 1];
-        assert_eq!(first.uv, [0, point as i16]);
-        assert_eq!(second.uv, [1, point as i16]);
-        assert!((first.position[2] - (z - half)).abs() < 1e-5, "{first:?}");
-        assert!((second.position[2] - (z + half)).abs() < 1e-5, "{second:?}");
-        assert_eq!(first.position[0], second.position[0]);
-        assert_eq!(first.position[1], WATER_HEIGHT);
-    }
-    assert_eq!(vertices[0].position[0], 0.0);
-    assert_eq!((draw.coarse_base_vertex, draw.coarse_vertex_count), (0, 4));
-    assert_eq!(mesh.coarse_chunks[0], [vertices[0], vertices[1], vertices[14], vertices[15]]);
+    mesh.with_vertices(|v| {
+        let vertices = &v.chunks[0];
+        assert_eq!(vertices.len(), 16);
+        let half = 1.5 * 0.5;
+        let (_, z) = world_from_pixel(8, 0.0, 3.5);
+        for point in 0..8 {
+            let first = vertices[point * 2];
+            let second = vertices[point * 2 + 1];
+            assert_eq!(first.uv, [0, point as i16]);
+            assert_eq!(second.uv, [1, point as i16]);
+            assert!((first.position[2] - (z - half)).abs() < 1e-5, "{first:?}");
+            assert!((second.position[2] - (z + half)).abs() < 1e-5, "{second:?}");
+            assert_eq!(first.position[0], second.position[0]);
+            assert_eq!(first.position[1], WATER_HEIGHT);
+        }
+        assert_eq!(vertices[0].position[0], 0.0);
+        assert_eq!((draw.coarse_base_vertex, draw.coarse_vertex_count), (0, 4));
+        assert_eq!(v.coarse_chunks[0], [vertices[0], vertices[1], vertices[14], vertices[15]]);
+    });
     assert_eq!(meshes.indices[..6], [0, 2, 1, 2, 3, 1]);
     assert_eq!(meshes.indices[6..12], [2, 4, 3, 4, 5, 3]);
     assert_eq!(meshes.indices.len(), 7 * 6);
@@ -274,9 +276,11 @@ fn heights_come_from_the_field_under_each_rail() {
         values: &values,
     };
     let meshes = build(&map, &always(BorderClass::Country), &dry, &heights, 1.5).unwrap();
-    let vertices = &meshes.mesh(BorderClass::Country).chunks[0];
-    assert_eq!(vertices[1].position[1], 17.0);
-    assert_eq!(vertices[0].position[1], WATER_HEIGHT);
+    meshes.mesh(BorderClass::Country).with_vertices(|v| {
+        let vertices = &v.chunks[0];
+        assert_eq!(vertices[1].position[1], 17.0);
+        assert_eq!(vertices[0].position[1], WATER_HEIGHT);
+    });
     assert_eq!(heights.height_at_world(0.0, 4.0), 19.5);
     assert_eq!(heights.height_at_world(0.0, 3.0), WATER_HEIGHT);
     assert_eq!(heights.height_at_world(-1.0, 4.0), 19.5);
@@ -376,29 +380,31 @@ fn chunking_splits_a_long_polyline_and_keeps_the_strip_continuous() {
     let meshes =
         build_with_limit(&map, &always(BorderClass::Country), &dry, &heights, 1.5, 8).unwrap();
     let mesh = meshes.mesh(BorderClass::Country);
-    assert_eq!(mesh.chunks.len(), 3);
+    assert_eq!(mesh.chunk_count(), 3);
     assert_eq!(mesh.draws.len(), 3);
-    for chunk in &mesh.chunks {
-        assert!(chunk.len() <= 8);
-    }
-    assert_eq!(mesh.draws[0].vertex_count, 8);
-    assert_eq!(mesh.draws[0].index_count, 3 * 6);
-    assert_eq!(mesh.draws[1].chunk, 1);
-    assert_eq!(mesh.draws[1].base_vertex, 0);
-    let first = mesh.chunks[0][6];
-    let second = mesh.chunks[1][0];
-    assert_eq!(first.position, second.position);
-    assert_eq!(first.uv, [0, 3]);
-    assert_eq!(second.uv, [0, 3]);
-    assert_eq!(mesh.chunks[2][0].uv, [0, 6]);
-    assert_eq!(
-        mesh.draws.iter().map(|draw| (draw.chunk, draw.coarse_base_vertex, draw.coarse_vertex_count)).collect::<Vec<_>>(),
-        [(0, 0, 4), (1, 0, 4), (2, 0, 4)]
-    );
-    assert_eq!(mesh.coarse_chunks.len(), 3);
-    assert_eq!(mesh.coarse_chunks[0][2].position, mesh.coarse_chunks[1][0].position);
-    let counters: Vec<i16> = mesh.coarse_chunks.iter().flat_map(|chunk| chunk.iter().step_by(2).map(|vertex| vertex.uv[1])).collect();
-    assert_eq!(counters, [0, 3, 3, 6, 6, 7]);
+    mesh.with_vertices(|v| {
+        for chunk in &v.chunks {
+            assert!(chunk.len() <= 8);
+        }
+        assert_eq!(mesh.draws[0].vertex_count, 8);
+        assert_eq!(mesh.draws[0].index_count, 3 * 6);
+        assert_eq!(mesh.draws[1].chunk, 1);
+        assert_eq!(mesh.draws[1].base_vertex, 0);
+        let first = v.chunks[0][6];
+        let second = v.chunks[1][0];
+        assert_eq!(first.position, second.position);
+        assert_eq!(first.uv, [0, 3]);
+        assert_eq!(second.uv, [0, 3]);
+        assert_eq!(v.chunks[2][0].uv, [0, 6]);
+        assert_eq!(
+            mesh.draws.iter().map(|draw| (draw.chunk, draw.coarse_base_vertex, draw.coarse_vertex_count)).collect::<Vec<_>>(),
+            [(0, 0, 4), (1, 0, 4), (2, 0, 4)]
+        );
+        assert_eq!(v.coarse_chunks.len(), 3);
+        assert_eq!(v.coarse_chunks[0][2].position, v.coarse_chunks[1][0].position);
+        let counters: Vec<i16> = v.coarse_chunks.iter().flat_map(|chunk| chunk.iter().step_by(2).map(|vertex| vertex.uv[1])).collect();
+        assert_eq!(counters, [0, 3, 3, 6, 6, 7]);
+    });
     assert_eq!(mesh.vertex_count(), 20);
     assert_eq!(
         meshes.indices.len(),
@@ -426,8 +432,12 @@ fn the_coarse_level_keeps_the_strip_within_the_tolerance_at_its_width() {
     let mesh = meshes.mesh(BorderClass::Country);
     assert_eq!(mesh.draws.len(), 1);
     let draw = mesh.draws[0];
-    let fine = &mesh.chunks[0];
-    let coarse = &mesh.coarse_chunks[0][draw.coarse_base_vertex as usize..][..draw.coarse_vertex_count as usize];
+    let (fine, coarse) = mesh.with_vertices(|v| {
+        (
+            v.chunks[0].clone(),
+            v.coarse_chunks[0][draw.coarse_base_vertex as usize..][..draw.coarse_vertex_count as usize].to_vec(),
+        )
+    });
     assert!(4 < coarse.len() && coarse.len() < fine.len(), "{} of {}", coarse.len(), fine.len());
     let centre = |pair: &[Vertex]| {
         [(pair[0].position[0] + pair[1].position[0]) * 0.5, (pair[0].position[2] + pair[1].position[2]) * 0.5]
@@ -459,8 +469,8 @@ fn the_coarse_level_keeps_the_strip_within_the_tolerance_at_its_width() {
         |_, _| true,
         |_, _| BorderClass::Country,
     );
-    assert_eq!(zone.triangles(true), triangles(coarse));
-    assert_eq!(zone.triangles(false), triangles(fine));
+    assert_eq!(zone.triangles(&meshes, true), triangles(&coarse));
+    assert_eq!(zone.triangles(&meshes, false), triangles(&fine));
 }
 
 #[test]

@@ -18,7 +18,9 @@ registry entry) with its mods (each installed workshop item, and the mods of --u
 BATTLEPLAN_USER_DIR, else the Paradox user folder):
 - `copy`: a file whose bytes equal a file of the game or a mod, including files on the allow list;
 - `copied-text`: prose shared with the installation, or three consecutive substantial script
-  lines shared in the same order. A single identifier or interface element name is allowed.
+  lines shared in the same order. A single identifier or interface element name is allowed, and
+  so is a short name of at most four plain words, such as a title that uses the game's own words.
+  Longer text, text with markup or placeholders, and script still count.
 - `game-value`: `KEY = number` where KEY is one of the game's or a mod's defines and the number is
   a value they give it, other than 0, 1 and -1, or a struct field `field: number` (raw or fixed5
   `/100_000`, skipping 0, 1 and -1 before and after scaling) in Rust test or test-support code
@@ -43,6 +45,7 @@ import argparse
 import bisect
 from collections import Counter
 from contextlib import closing
+from functools import cache
 import hashlib
 import importlib.util
 import os
@@ -54,7 +57,13 @@ import sys
 import time
 from pathlib import Path
 
+_TOOLS = str(Path(__file__).resolve().parent)
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+import check_support
+
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_DIGEST = check_support.script_digest(__file__)
 ALLOW_NAME = "tools/game-content.allow"
 ALLOW = ROOT / ALLOW_NAME
 APP = "394360"
@@ -80,9 +89,11 @@ FOLD_BASE64 = bytes(65 if byte in BASE64_ALPHABET else 32 for byte in range(256)
 HEAD = 256
 MIN_SEGMENT = 40
 MIN_PROSE = 20
+NAME = re.compile(r"[^\W\d_][\w'-]*(?: [^\W\d_][\w'-]*){0,3}")
 SCRIPT_MARKS = re.compile(r"[=<>{}\[\]_\\/;]")
 SPACES = re.compile(r"\s+")
 QUOTED = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
+ESCAPED_QUOTED = re.compile(r'\\"(.*?)\\"')
 COMMENT = re.compile(r"(?://|#|--)(.*)$")
 TEXT_TYPES = {".txt", ".yml", ".yaml", ".gui", ".gfx", ".lua", ".shader", ".fxh", ".fx", ".csv", ".asset", ".md", ".html",
               ".htm", ".json", ".mod", ".info", ".sfx", ".settings", ".xml", ".py", ".js", ".css", ".ini", ".fnt", ".hlsl"}
@@ -92,6 +103,11 @@ TRIVIAL_VALUES = {0.0, 1.0, -1.0}
 VANILLA_CONST = re.compile(r"\bconst\s+(VANILLA(?:_[A-Z0-9_]+)?)\b")
 BRACE = re.compile(r"[{}]")
 IMPL_HDR = re.compile(r"\s*(?:#\[[^\]]*\]\s*)*(?:unsafe\s+)?impl\b")
+WHERE_SPLIT = re.compile(r"\bwhere\b")
+ANGLE_PAIR = re.compile(r"<[^<>]*>")
+FOR_SPLIT = re.compile(r"\bfor\b")
+ARROW_MATCH = re.compile(r"\s*=>")
+FIELD_DELIM = re.compile(r"[()\[\]{}<>,]")
 TYPE_TAIL = re.compile(r"([A-Z][A-Za-z0-9_]*)$")
 STRUCT_LIT = re.compile(r"(?:^|(?P<delim>[;{}()\[\],=?*+\-!&|:]|(?<!-)>))\s*(?:(?:return|break|yield|&(?:\s*mut)?)\s+)*(?:(?:::)?(?:[A-Za-z_][A-Za-z0-9_]*::)*)([A-Z][A-Za-z0-9_]*)(?:\s*(?:::\s*)?<[^;{}]*>)?\s*$")
 FIELD_START = re.compile(r"(?:r#)?([a-z_][a-z0-9_]*)\s*:(?!:)")
@@ -154,13 +170,18 @@ def allowed(text):
     return rules, errors
 
 
+@cache
+def _glob_regex(glob):
+    pattern = "".join(".*" if part == "**" else "[^/]*" if part == "*" else re.escape(part)
+                      for part in re.split(r"(\*\*|\*)", glob))
+    return re.compile(pattern)
+
+
 def glob_match(name, glob):
     """`*` matches within one folder, `**` across folders."""
     if "*" not in glob:
         return name == glob
-    pattern = "".join(".*" if part == "**" else "[^/]*" if part == "*" else re.escape(part)
-                      for part in re.split(r"(\*\*|\*)", glob))
-    return re.fullmatch(pattern, name) is not None
+    return _glob_regex(glob).fullmatch(name) is not None
 
 
 def asset_kind(name, head):
@@ -304,25 +325,29 @@ def allow_rules(root=ROOT):
 
 
 def fold(text):
-    return SPACES.sub(" ", text.replace('\\"', '"').replace("\\\\", "\\")).strip()
+    if "\\" in text:
+        text = text.replace('\\"', '"').replace("\\\\", "\\")
+    return " ".join(text.split())
 
 
 def prose(text):
-    """Words, not script: three or more, mostly letters, without script operators or key names."""
+    """Words, not script and not a short name: three or more, mostly letters, without script
+    operators or key names, and more than a name of at most four plain words."""
     return (len(text) >= MIN_PROSE and text.count(" ") >= 2 and not SCRIPT_MARKS.search(text)
-            and sum(char.isalpha() for char in text) >= 0.6 * len(text))
+            and sum(char.isalpha() for char in text) >= 0.6 * len(text) and not NAME.fullmatch(text))
 
 
-def segments(line):
-    parts = QUOTED.findall(line)
+def segments(line, *, whole=None):
+    parts = QUOTED.findall(line) if '"' in line else []
     if '\\"' in line:
-        parts.extend(re.findall(r'\\"(.*?)\\"', line))
-    comment = COMMENT.search(line)
-    if comment:
-        parts.append(comment.group(1))
-    whole = fold(line)
-    if len(whole) >= MIN_SEGMENT:
-        parts.append(whole)
+        parts.extend(ESCAPED_QUOTED.findall(line))
+    if "/" in line or "#" in line or "--" in line:
+        comment = COMMENT.search(line)
+        if comment:
+            parts.append(comment.group(1))
+    folded_whole = fold(line) if whole is None else whole
+    if len(folded_whole) >= MIN_SEGMENT:
+        parts.append(folded_whole)
     return {part for part in map(fold, parts) if prose(part)}
 
 
@@ -334,8 +359,13 @@ def text_hashes(text):
     pairs = []
     previous = []
     for number, line in enumerate(text.splitlines(), 1):
-        pairs.extend((digest64(part.encode()), number) for part in segments(line))
+        if len(line) < MIN_PROSE:
+            previous.clear()
+            continue
         whole = fold(line)
+        if len(whole) >= MIN_PROSE:
+            for part in segments(line, whole=whole):
+                pairs.append((digest64(part.encode()), number))
         if len(whole) < MIN_SEGMENT or " " not in whole:
             previous.clear()
             continue
@@ -357,14 +387,17 @@ def define_values(text):
 
 def game_values(text, installed):
     """(line, key) of each `KEY = number` giving a define key a value the installation gives it."""
+    if "=" not in text:
+        return []
     found = []
-    for number, line in enumerate(text.split("\n"), 1):
-        if "=" not in line:
+    for match in DEFINE.finditer(text):
+        key = match.group(1)
+        values = installed.get(key)
+        if not values:
             continue
-        for match in DEFINE.finditer(line):
-            key, value = match.group(1), float(match.group(2))
-            if value not in TRIVIAL_VALUES and value in installed.get(key, ()):
-                found.append((number, key))
+        value = float(match.group(2))
+        if value not in TRIVIAL_VALUES and value in values:
+            found.append((text.count("\n", 0, match.start()) + 1, key))
     return found
 
 
@@ -592,10 +625,10 @@ def _struct_literals(code):
         if match.group() == "{":
             header = code[max(code.rfind(";", 0, pos), code.rfind("{", 0, pos), code.rfind("}", 0, pos)) + 1:pos]
             if IMPL_HDR.match(header):
-                head = re.split(r"\bwhere\b", header, maxsplit=1)[0]
-                while (s := re.sub(r"<[^<>]*>", "", head)) != head:
+                head = WHERE_SPLIT.split(header, maxsplit=1)[0]
+                while "<" in head and (s := ANGLE_PAIR.sub("", head)) != head:
                     head = s
-                tail = TYPE_TAIL.search(re.split(r"\bfor\b", head)[-1].rstrip().removesuffix("::"))
+                tail = TYPE_TAIL.search(FOR_SPLIT.split(head)[-1].rstrip().removesuffix("::"))
                 target = tail.group(1) if tail else None
                 stack.append((pos, "impl", target))
                 if target:
@@ -609,7 +642,7 @@ def _struct_literals(code):
             open_pos, kind, name = stack.pop()
             if kind == "impl" and name and impls:
                 impls.pop()
-            elif kind == "struct" and name and not re.match(r"\s*=>", code[pos + 1:]):
+            elif kind == "struct" and name and not ARROW_MATCH.match(code, pos + 1):
                 literals.append((open_pos, pos, name))
     return sorted(literals)
 
@@ -617,20 +650,30 @@ def _struct_literals(code):
 def _struct_fields(code, open_pos, close_pos):
     """Yield `(field_start, field_name, expr_start, expr_end)` for top-level fields in a struct literal."""
     pos = open_pos + 1
+    delim_search = FIELD_DELIM.search
     while pos < close_pos:
         while pos < close_pos and (code[pos].isspace() or code.startswith("#[", pos)):
             pos = PATTERNS.closing(code, pos + 1, "[", "]") if code.startswith("#[", pos) else pos + 1
         depth, angles, idx = 0, 0, pos
-        while idx < close_pos:
-            ch = code[idx]
-            if ch in "([{": depth += 1
+        scan = pos
+        while (found := delim_search(code, scan, close_pos)) is not None:
+            idx = found.start()
+            ch = found.group()
+            if ch in "([{":
+                depth += 1
             elif ch in ")]}":
-                if not depth: break
+                if not depth:
+                    break
                 depth -= 1
-            elif ch == "<" and not depth and (angles or code[pos:idx].rstrip().endswith("::")): angles += 1
-            elif ch == ">" and not depth and angles and not (idx > pos and code[idx - 1] in "-="): angles -= 1
-            elif ch == "," and not depth and not angles: break
-            idx += 1
+            elif ch == "<" and not depth and (angles or code[pos:idx].rstrip().endswith("::")):
+                angles += 1
+            elif ch == ">" and not depth and angles and not (idx > pos and code[idx - 1] in "-="):
+                angles -= 1
+            elif ch == "," and not depth and not angles:
+                break
+            scan = idx + 1
+        else:
+            idx = close_pos
         if (m := FIELD_START.match(code, pos, idx)):
             yield m.start(1), m.group(1), m.end(), idx
         pos = idx + 1
@@ -655,16 +698,9 @@ def _parse_rust_number(expr):
     return None
 
 
-def struct_game_values(name, tree, installed):
-    """(line, field, key) for each Rust test/test-support struct field whose numeric literal
-    matches an installed define (raw or fixed5 `/100_000`, skipping trivial values)."""
-    text = tree.text(name)
-    if not text:
-        return []
-    code, test = tree.code(name, False), tree.is_test_file(name)
-    test_spans = () if test else tree.spans(name, False)[0]
-    if not test and not test_spans:
-        return []
+def _extract_struct_numeric_fields(text, code, test_spans):
+    """Pure per-file extraction of numeric struct literal fields and same-file define bindings:
+    `[(line, in_test_span, field, extra_keys_list, float_value, is_int), ...]`."""
     literals, bindings, parsed_fields = _struct_literals(code), {}, []
     for open_pos, close_pos, sname in literals:
         for field_start, field, expr_start, expr_end in _struct_fields(code, open_pos, close_pos):
@@ -673,19 +709,68 @@ def struct_game_values(name, tree, installed):
                 idx = bisect.bisect_right(literals, key.start(), key=lambda item: item[0])
                 if code[key.start()] == '"' and next((literals[i][0] for i in range(idx - 1, -1, -1) if literals[i][1] > key.start()), None) == open_pos:
                     bindings.setdefault((sname, field), set()).add(key.group(1))
-    found = []
+    entries = []
     for sname, field_start, field, expr_start, expr_end in parsed_fields:
-        if not (test or PATTERNS.within(test_spans, field_start)):
-            continue
         if (parsed := _parse_rust_number(code[expr_start:expr_end].strip())) is None:
             continue
         value = float(parsed[0])
-        keys = {k for k in (field.upper(), *bindings.get((sname, field), ())) if k in installed}
-        if value in TRIVIAL_VALUES or not keys:
+        if value in TRIVIAL_VALUES:
+            continue
+        in_span = bool(test_spans and PATTERNS.within(test_spans, field_start))
+        extra = sorted(bindings.get((sname, field), ()))
+        entries.append([PATTERNS.line_of(text, field_start), in_span, field, extra, value, parsed[1]])
+    return entries
+
+
+def _match_struct_fields(entries, name, tree, installed):
+    if not entries:
+        return []
+    candidates = []
+    need_test_file = False
+    for line, in_span, field, extra, value, is_int in entries:
+        keys = [k for k in sorted({field.upper(), *extra}) if k in installed]
+        if not keys:
             continue
         scaled = round(value / 100_000.0, 5)
-        candidates = [value] + ([scaled] if parsed[1] and scaled not in TRIVIAL_VALUES else [])
-        line = PATTERNS.line_of(text, field_start)
+        nums = [value] + ([scaled] if is_int and scaled not in TRIVIAL_VALUES else [])
+        matched = [k for k in keys if any(c in installed[k] for c in nums)]
+        if matched:
+            candidates.append((line, in_span, field, matched))
+            if not in_span:
+                need_test_file = True
+    if not candidates:
+        return []
+    is_test = tree.is_test_file(name) if need_test_file else False
+    found = []
+    for line, in_span, field, matched in candidates:
+        if in_span or is_test:
+            found.extend((line, field, key) for key in matched)
+    return found
+
+
+def struct_game_values(name, tree, installed):
+    """(line, field, key) for each Rust test/test-support struct field whose numeric literal
+    matches an installed define (raw or fixed5 `/100_000`, skipping trivial values)."""
+    text = tree.text(name)
+    if not text or "{" not in text or ":" not in text:
+        return []
+    test = tree.is_test_file(name)
+    if not test and "cfg" not in text and "test" not in text:
+        return []
+    code = tree.code(name, False)
+    test_spans = () if test else tree.spans(name, False)[0]
+    if not test and not test_spans:
+        return []
+    entries = _extract_struct_numeric_fields(text, code, test_spans)
+    found = []
+    for line, in_span, field, extra, value, is_int in entries:
+        if not (test or in_span):
+            continue
+        keys = {k for k in (field.upper(), *extra) if k in installed}
+        if not keys:
+            continue
+        scaled = round(value / 100_000.0, 5)
+        candidates = [value] + ([scaled] if is_int and scaled not in TRIVIAL_VALUES else [])
         found.extend((line, field, key) for key in sorted(keys) if any(c in installed[key] for c in candidates))
     return found
 
@@ -704,35 +789,105 @@ def install_findings(index, files, rules, active, *, tree=None):
         tree = RustTree(files)
     else:
         tree.overlay(files)
-    index.db.execute("CREATE TEMP TABLE IF NOT EXISTS probe(hash INTEGER, file INTEGER, line INTEGER)")
-    index.db.execute("DELETE FROM probe")
-    names, text_found = [], []
-    for name, data in files:
+    text_items = []
+    copy_probes = []
+    for idx, (name, data) in enumerate(files):
         if data.strip():
-            for root, path in index.db.execute("SELECT root, path FROM files JOIN active ON active.id = files.root WHERE size = ? AND head = ?", (len(data), digest64(data[:HEAD]))):
-                try:
-                    same = (roots[root][1] / path).read_bytes() == data
-                except OSError:
-                    same = False
-                if same:
-                    found.append(f"{name}:1: copy equals {roots[root][0]} file {path}")
+            copy_probes.append((idx, len(data), digest64(data[:HEAD])))
         if is_binary(data):
             continue
-        decoded = data.decode("utf-8")
-        number = len(names)
-        names.append(name)
-        index.db.executemany("INSERT INTO probe VALUES (?, ?, ?)", ((h, number, line) for h, line in text_hashes(decoded)))
-        text_found += [(name, line, "game-value", f"game-value {key} has the installation's value")
-                       for line, key in game_values(decoded, installed)]
-        if name.endswith(".rs") and name in tree.texts:
-            text_found += [
-                (name, line, "game-value", f"game-value {key} has the installation's value (field {field})")
-                for line, field, key in struct_game_values(name, tree, installed)
-            ]
-    hits = index.db.execute("SELECT DISTINCT probe.file, probe.line, segments.root FROM probe JOIN segments ON segments.hash = probe.hash JOIN active ON active.id = segments.root ORDER BY 1, 2")
+        text_items.append((name, data, check_support.content_digest(data)))
+    if copy_probes:
+        index.db.execute("CREATE TEMP TABLE IF NOT EXISTS probe_file(idx INTEGER, size INTEGER, head INTEGER)")
+        index.db.execute("DELETE FROM probe_file")
+        index.db.executemany("INSERT INTO probe_file VALUES (?, ?, ?)", copy_probes)
+        for idx, root, path in index.db.execute(
+            "SELECT probe_file.idx, files.root, files.path FROM probe_file "
+            "JOIN files ON files.size = probe_file.size AND files.head = probe_file.head "
+            "JOIN active ON active.id = files.root ORDER BY probe_file.idx"
+        ):
+            name, data = files[idx]
+            try:
+                same = (roots[root][1] / path).read_bytes() == data
+            except OSError:
+                same = False
+            if same:
+                found.append(f"{name}:1: copy equals {roots[root][0]} file {path}")
+    ns_hashes = f"game_content_hashes:{SCRIPT_DIGEST}"
+    ns_struct = f"game_content_struct:{SCRIPT_DIGEST}"
+    rs_items = [(name, data, digest) for name, data, digest in text_items if name.endswith(".rs") and name in tree.texts]
+    with check_support.CheckCache(ROOT) as cache_store:
+        prev_cache = tree._disk_cache
+        tree._disk_cache = cache_store
+        try:
+            tree.prime_mod_cache(list(tree.texts.keys()))
+            cached_hashes = cache_store.get_many(ns_hashes, [d for _, _, d in text_items])
+            cached_struct = cache_store.get_many(ns_struct, [d for _, _, d in rs_items]) if rs_items else {}
+            new_hashes = {}
+            new_struct = {}
+            names, text_found = [], []
+            hash_sites = {}
+            for name, data, digest in text_items:
+                decoded = data.decode("utf-8")
+                number = len(names)
+                names.append(name)
+                if digest in cached_hashes:
+                    pairs = cached_hashes[digest]
+                elif digest in new_hashes:
+                    pairs = new_hashes[digest]
+                else:
+                    pairs = [[h, ln] for h, ln in text_hashes(decoded)]
+                    new_hashes[digest] = pairs
+                for h, line in pairs:
+                    hash_sites.setdefault(h, []).append((number, line))
+                text_found += [(name, line, "game-value", f"game-value {key} has the installation's value")
+                               for line, key in game_values(decoded, installed)]
+                if name.endswith(".rs") and name in tree.texts:
+                    if digest in cached_struct:
+                        entries = cached_struct[digest]
+                    elif digest in new_struct:
+                        entries = new_struct[digest]
+                    else:
+                        if "{" not in decoded or ":" not in decoded:
+                            entries = []
+                        else:
+                            test = tree.is_test_file(name)
+                            if not test and "cfg" not in decoded and "test" not in decoded:
+                                entries = None
+                            else:
+                                code = tree.code(name, False)
+                                spans = () if test else tree.spans(name, False)[0]
+                                if not test and not spans:
+                                    entries = None
+                                else:
+                                    full_spans = tree.spans(name, False)[0] if test else spans
+                                    entries = _extract_struct_numeric_fields(decoded, code, full_spans)
+                                    new_struct[digest] = entries
+                    if entries:
+                        text_found += [
+                            (name, line, "game-value", f"game-value {key} has the installation's value (field {field})")
+                            for line, field, key in _match_struct_fields(entries, name, tree, installed)
+                        ]
+            if new_hashes:
+                cache_store.put_many(ns_hashes, new_hashes)
+            if new_struct:
+                cache_store.put_many(ns_struct, new_struct)
+            tree.flush_mod_cache()
+        finally:
+            tree._disk_cache = prev_cache
+    index.db.execute("CREATE TEMP TABLE IF NOT EXISTS probe_hash(hash INTEGER PRIMARY KEY)")
+    index.db.execute("DELETE FROM probe_hash")
+    index.db.executemany("INSERT INTO probe_hash VALUES (?)", ((h,) for h in hash_sites))
+    hits = index.db.execute(
+        "SELECT probe_hash.hash, segments.root FROM probe_hash "
+        "JOIN segments ON segments.hash = probe_hash.hash "
+        "JOIN active ON active.id = segments.root"
+    )
     by_line = {}
-    for number, line, root in hits:
-        by_line.setdefault((names[number], line), []).append(roots[root][0])
+    for h, root in hits:
+        root_key = roots[root][0]
+        for number, line in hash_sites[h]:
+            by_line.setdefault((names[number], line), []).append(root_key)
     text_found += [(name, line, "copied-text", f"copied-text shares a run with {', '.join(sorted(set(where))[:3])}")
                    for (name, line), where in sorted(by_line.items())]
     found.extend(f"{name}:{line}: {detail}" for name, line, kind, detail in text_found if not allow_match(name, rules, kind))
@@ -741,6 +896,9 @@ def install_findings(index, files, rules, active, *, tree=None):
 
 def candidates():
     """Repository paths Git tracks or would add, existing as regular files."""
+    snapshot = check_support.load_ci_snapshot(ROOT)
+    if snapshot and "tree" in snapshot:
+        return set(snapshot["tree"])
     listed = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT, capture_output=True, check=True)
     names = {n for n in listed.stdout.decode("utf-8").split("\0") if n}
     deleted = subprocess.run(["git", "ls-files", "-z", "--deleted"], cwd=ROOT, capture_output=True, check=True)
@@ -749,6 +907,9 @@ def candidates():
 
 def changed_since(ref):
     """Paths the working tree changes or adds against its merge base with `ref`."""
+    snapshot = check_support.load_ci_snapshot(ROOT)
+    if snapshot and snapshot.get("ratchet_base") == ref and "changed_no_renames" in snapshot:
+        return set(snapshot["changed_no_renames"]) | set(snapshot.get("untracked", ()))
     git = lambda *args: subprocess.run(["git", *args], cwd=ROOT, capture_output=True, check=True).stdout
     base = git("merge-base", ref, "HEAD").decode().strip()
     names = git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", base) + git("ls-files", "-z", "--others", "--exclude-standard")

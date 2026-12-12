@@ -394,16 +394,18 @@ fn parts_start_at_the_owners_holding_each_share_and_never_split_an_owner() {
         cost: 1_000,
         ..Default::default()
     };
-    let starts = |census: &AirWingJob, parts: &[AirWingJob]| {
-        part_starts(census, parts).map(|(starts, split)| starts[..split].to_vec())
+    let within = |census: &AirWingJob, parts: &[AirWingJob], limit| {
+        part_starts_within(census, parts, limit).map(|(starts, split)| starts[..split].to_vec())
     };
+    let starts = |census: &AirWingJob, parts: &[AirWingJob]| within(census, parts, WING_PARTS);
     assert_eq!(starts(&census, &[]), Some(vec![2, 3]));
     let part = AirWingJob {
         owner_costs: vec![(4, 0), (5, 500)],
         cost: 1_000,
         ..Default::default()
     };
-    assert_eq!(starts(&census, &[part]), Some(vec![2, 3, 4, 5]));
+    assert_eq!(starts(&census, std::slice::from_ref(&part)), Some(vec![2, 3, 4, 5]));
+    assert_eq!(within(&census, &[part], 4), Some(vec![2, 4, 5]));
     census.cost = 192;
     assert_eq!(starts(&census, &[]), Some(vec![]));
     census.map_outcome = NO_WING_SOURCE;

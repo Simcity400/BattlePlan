@@ -1,4 +1,3 @@
-use recorder_metrics::metrics;
 use recorder_platform::windows;
 #[cfg(test)]
 use recorder_test_support::test_support;

@@ -72,7 +72,7 @@ pub struct Settings {
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    memory::{RecordField, RecordLayout, RecordSources},
+    memory::{PosternLayout, RecordField, RecordLayout, RecordSources, postern_fields},
     msvc_string::{self, Descriptor},
     read,
     read_slice,
@@ -347,8 +347,11 @@ const DEFINITION_FIELDS: [RecordField; 4] = [
 ];
 const DEFINITION_CATEGORY: usize = 24;
 const DEFINITION_RECORD: usize = 48;
-const DEFINITION_LAYOUT: RecordLayout<'static> =
-    RecordLayout::new(&DEFINITION_FIELDS, DEFINITION_RECORD).expect("valid definition layout");
+const DEFINITION_LAYOUT: PosternLayout = PosternLayout::new(
+    &DEFINITION_FIELDS,
+    &postern_fields(DEFINITION_FIELDS, subunit::MAXIMUM_SPEED),
+    DEFINITION_RECORD,
+);
 
 enum Database<'a> {
     Copied {
@@ -477,7 +480,7 @@ impl<'a> Definitions<'a> {
         let mut record = [0_u8; DEFINITION_RECORD];
         let completed = memory.copy_records(
             RecordSources::Pointers(&[at]),
-            &DEFINITION_LAYOUT,
+            DEFINITION_LAYOUT.current(),
             &mut record,
         );
         if completed == 0 {

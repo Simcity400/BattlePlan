@@ -10,16 +10,16 @@ pub(super) enum Lookup<'a> {
 
 impl<'a> Lookup<'a> {
     pub(super) fn new(rows: Rowset<'a, LexicalTokenRow>) -> Self {
-        match rows {
-            Rowset::Decoded(slice) if slice.is_sorted_by(|a, b| a.token < b.token) => {
-                Self::Sorted(rows)
-            }
-            Rowset::Decoded(slice) => Self::Map(
+        let slice = rows.as_slice();
+        if slice.is_sorted_by(|a, b| a.token < b.token) {
+            Self::Sorted(rows)
+        } else {
+            Self::Map(
                 slice
                     .iter()
                     .map(|row| (row.token, row.literal.as_slice()))
                     .collect(),
-            ),
+            )
         }
     }
 

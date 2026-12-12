@@ -8,7 +8,7 @@ use replay_data::rows::{CountryLinkRow, RowCodec, SunkShipsRow};
 
 const TEXTS: &[&[u8]] = &[b"not read"];
 
-const BASE: i32 = game_model::calendar::HOUR_EPOCH + 3 * 365 * 24;
+const BASE: i32 = game_base::calendar::HOUR_EPOCH + 3 * 365 * 24;
 const MONTH: i32 = 36;
 
 fn writers() -> Writers {

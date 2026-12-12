@@ -1,7 +1,7 @@
 
 use super::*;
 
-pub use game_model::strategic_action::{StrategicAction, StrategicActionFailure, StrategicRedeploymentInputs};
+pub use game_base::strategic_action::{StrategicAction, StrategicActionFailure, StrategicRedeploymentInputs};
 
 #[expect(
     clippy::too_many_arguments,
@@ -101,14 +101,18 @@ pub fn read_inputs(
         return Ok(inputs);
     }
     let roster = roster().map_err(|_| StrategicActionFailure::StateModifier)?;
-    let query = |key| {
+    let accumulator = (|| {
         authenticate(memory, base, state, crate::cstate::VTABLE_RVA)?;
-        let accumulator =
-            crate::cstate::country_modifier_accumulator(memory, game_state, state, roster)?;
-        engine_native_parts::modifier_accumulator::requested_effective_at(memory, base, accumulator, key)
-    };
-    let state_modifier = query(keys::DISABLE_STRATEGIC_REDEPLOYMENT)
-        .map_err(|_| StrategicActionFailure::StateModifier)?;
+        crate::cstate::country_modifier_accumulator(memory, game_state, state, roster)
+    })()
+    .map_err(|_| StrategicActionFailure::StateModifier)?;
+    let state_modifier = engine_native_parts::modifier_accumulator::requested_effective_at(
+        memory,
+        base,
+        accumulator,
+        keys::DISABLE_STRATEGIC_REDEPLOYMENT,
+    )
+    .map_err(|_| StrategicActionFailure::StateModifier)?;
     inputs.state_modifier = Some(state_modifier);
     if state_modifier != 0 {
         return Ok(inputs);
@@ -120,8 +124,13 @@ pub fn read_inputs(
         .map_err(|_| StrategicActionFailure::Friendly)?;
     if friendly {
         inputs.friendly_state_modifier = Some(
-            query(keys::DISABLE_STRATEGIC_REDEPLOYMENT_FOR_CONTROLLER)
-                .map_err(|_| StrategicActionFailure::FriendlyStateModifier)?,
+            engine_native_parts::modifier_accumulator::requested_effective_at(
+                memory,
+                base,
+                accumulator,
+                keys::DISABLE_STRATEGIC_REDEPLOYMENT_FOR_CONTROLLER,
+            )
+            .map_err(|_| StrategicActionFailure::FriendlyStateModifier)?,
         );
     }
     Ok(inputs)

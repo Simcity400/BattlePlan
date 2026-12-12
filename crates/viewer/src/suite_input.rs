@@ -52,14 +52,17 @@ struct QueuedCamera {
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
+struct InputNumber(#[serde(deserialize_with = "crate::json_float")] f32);
+
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct CameraLine {
     #[serde(default)]
     view: Option<String>,
     #[serde(default)]
-    center: Option<[f32; 2]>,
+    center: Option<[InputNumber; 2]>,
     #[serde(default)]
-    height: Option<f32>,
+    height: Option<InputNumber>,
     #[serde(default)]
     reset: bool,
 }
@@ -72,13 +75,13 @@ impl CameraLine {
             }
             CameraTarget::Reset
         } else {
-            let (Some(center), Some(height)) = (self.center, self.height) else {
+            let (Some(center), Some(InputNumber(height))) = (self.center, self.height) else {
                 return Err("camera placement requires finite center and positive height");
             };
-            if !center.iter().all(|value| value.is_finite()) || !height.is_finite() || height <= 0.0 {
+            if height <= 0.0 {
                 return Err("camera placement requires finite center and positive height");
             }
-            CameraTarget::Place { center, height }
+            CameraTarget::Place { center: center.map(|value| value.0), height }
         };
         Ok((self.view, target))
     }
@@ -146,9 +149,9 @@ impl CameraQueue {
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(untagged)]
 enum Line {
-    Move { r#move: [f32; 2] },
-    Wheel { wheel: f32 },
-    Button { button: String, at: [f32; 2], pressed: bool },
+    Move { r#move: [InputNumber; 2] },
+    Wheel { wheel: InputNumber },
+    Button { button: String, at: [InputNumber; 2], pressed: bool },
     Key { key: String, pressed: bool },
     Modifiers { ctrl: bool, shift: bool, alt: bool },
     Camera { camera: CameraLine },
@@ -163,11 +166,6 @@ static WAKER: Mutex<Option<egui::Context>> = Mutex::new(None);
 static ENABLED: OnceLock<bool> = OnceLock::new();
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static HELD: Mutex<egui::Modifiers> = Mutex::new(egui::Modifiers::NONE);
-
-pub(crate) fn capture_clock() -> Option<f32> {
-    static CLOCK: OnceLock<Option<f32>> = OnceLock::new();
-    *CLOCK.get_or_init(|| std::env::var("BATTLEPLAN_E2E_CAPTURE_CLOCK").or_else(|_| std::env::var("HOI4_E2E_CAPTURE_CLOCK")).ok()?.parse().ok())
-}
 
 fn wake() {
     if let Some(ctx) = WAKER.lock().unwrap_or_else(|error| error.into_inner()).clone() {
@@ -185,7 +183,7 @@ fn encode_camera_reply(result: Result<ResolvedCamera, String>) -> String {
 
 fn enabled() -> bool {
     *ENABLED.get_or_init(|| {
-        let Some(address) = std::env::var("BATTLEPLAN_E2E_INPUT").or_else(|_| std::env::var("HOI4_E2E_INPUT")).ok() else {
+        let Some(address) = std::env::var("BATTLEPLAN_E2E_INPUT").ok() else {
             return false;
         };
         let Ok(address) = address.parse::<SocketAddr>() else {
@@ -295,10 +293,11 @@ pub(crate) fn apply_camera(
     target: CameraTarget,
     viewport: [u32; 2],
     floor: Floor<'_>,
+    east: Option<f32>,
 ) -> bool {
     match target {
         CameraTarget::Reset => {
-            *camera = Camera::fit(camera.map, camera.defines, viewport);
+            *camera = Camera::opening(camera.map, camera.defines, viewport, east);
             false
         }
         CameraTarget::Place { center, height } => {
@@ -325,10 +324,10 @@ pub(crate) fn apply_camera(
 }
 
 fn event(line: Line, scale: f32, modifiers: egui::Modifiers) -> Option<egui::Event> {
-    let point = |[x, y]: [f32; 2]| egui::pos2(x / scale, y / scale);
+    let point = |[InputNumber(x), InputNumber(y)]: [InputNumber; 2]| egui::pos2(x / scale, y / scale);
     Some(match line {
         Line::Move { r#move } => egui::Event::PointerMoved(point(r#move)),
-        Line::Wheel { wheel } => egui::Event::MouseWheel {
+        Line::Wheel { wheel: InputNumber(wheel) } => egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Line,
             delta: egui::vec2(0.0, wheel),
             phase: egui::TouchPhase::Move,
@@ -362,6 +361,8 @@ mod tests {
     fn lines_become_egui_events_in_points() {
         let parse = |text: &str| event(serde_json::from_str(text).unwrap(), 2.0, egui::Modifiers::NONE);
         assert_eq!(parse(r#"{"move":[100,40]}"#), Some(egui::Event::PointerMoved(egui::pos2(50.0, 20.0))));
+        assert_eq!(parse(r#"{"move":[100.5,40.25]}"#), Some(egui::Event::PointerMoved(egui::pos2(50.25, 20.125))));
+        assert!(serde_json::from_str::<Line>(r#"{"wheel":1e999}"#).is_err());
         assert!(matches!(parse(r#"{"wheel":-3}"#),
             Some(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, .. }) if delta == egui::vec2(0.0, -3.0)));
         assert!(matches!(parse(r#"{"button":"middle","at":[10,10],"pressed":true}"#),
@@ -388,9 +389,9 @@ mod tests {
         let (reset_view, reset_target) = parse_camera(r#"{"camera":{"view":"overview-map","reset":true}}"#).unwrap();
         assert_eq!(reset_view, Some("overview-map".into()));
         assert_eq!(reset_target, CameraTarget::Reset);
-        let (campaign_view, campaign_target) = parse_camera(r#"{"camera":{"center":[3000,1200],"height":200}}"#).unwrap();
+        let (campaign_view, campaign_target) = parse_camera(r#"{"camera":{"center":[3000.5,1200],"height":200.25}}"#).unwrap();
         assert_eq!(campaign_view, None);
-        assert_eq!(campaign_target, CameraTarget::Place { center: [3000.0, 1200.0], height: 200.0 });
+        assert_eq!(campaign_target, CameraTarget::Place { center: [3000.5, 1200.0], height: 200.25 });
         assert!(parse_camera(r#"{"camera":{"view":"overview-map"}}"#).is_err());
         assert!(parse_camera(r#"{"camera":{"view":"overview-map","center":[2816,1024],"height":0}}"#).is_err());
         assert!(parse_camera(r#"{"camera":{"view":"overview-map","center":[2816,1024],"height":180,"reset":true}}"#).is_err());
@@ -447,9 +448,9 @@ mod tests {
     }
 
     #[test]
-    fn apply_camera_places_deterministically_clamps_modded_limits_and_resets_to_fit() {
+    fn apply_camera_places_deterministically_clamps_modded_limits_and_resets_to_the_opening_view() {
         let viewport = [1000, 500];
-        let mut camera = Camera::fit(MapSize::TEST, MapDefines::test(), viewport);
+        let mut camera = Camera::opening(MapSize::TEST, MapDefines::test(), viewport, None);
         let fit = camera;
         let floor = |_: f32, _: f32| 12.0;
 
@@ -458,6 +459,7 @@ mod tests {
             CameraTarget::Place { center: [2816.0, 1024.0], height: 180.0 },
             viewport,
             &floor,
+            None,
         ));
         assert_eq!(camera.center, [2816.0, 1024.0]);
         assert_eq!(camera.height, 180.0);
@@ -469,13 +471,14 @@ mod tests {
             CameraTarget::Place { center: [-10.0, 1024.0], height: 10.0 },
             viewport,
             &high_floor,
+            None,
         ));
         assert_eq!(camera.center[0], MapSize::TEST.x() - 10.0);
         assert_eq!(camera.height, 95.0);
 
         let mut modded_defines = MapDefines::test();
         modded_defines.heights = [250.0, 4000.0];
-        let mut modded = Camera::fit(MapSize::TEST, modded_defines, viewport);
+        let mut modded = Camera::opening(MapSize::TEST, modded_defines, viewport, None);
         let modded_center = modded.center;
         let modded_fit_height = modded.height;
         assert!(modded_fit_height > 250.0);
@@ -484,6 +487,7 @@ mod tests {
             CameraTarget::Place { center: modded_center, height: 180.0 },
             viewport,
             &floor,
+            None,
         ));
         assert_eq!(modded.height, 250.0);
         assert!(modded.height < modded_fit_height);
@@ -491,7 +495,7 @@ mod tests {
         let decoded: serde_json::Value = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded["height"].as_f64(), Some(250.0));
 
-        assert!(!apply_camera(&mut camera, CameraTarget::Reset, viewport, &floor));
+        assert!(!apply_camera(&mut camera, CameraTarget::Reset, viewport, &floor, None));
         assert_eq!(camera, fit);
     }
 }

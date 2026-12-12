@@ -37,7 +37,7 @@ fn identical_pixels_are_one_name() {
     let first = table.put(encode(&image(4, 4, 7)).unwrap());
     assert_eq!(first, table.put(encode(&image(4, 4, 7)).unwrap()));
     assert_ne!(first, table.put(encode(&image(4, 4, 8)).unwrap()));
-    assert_eq!(table.read().len(), 2);
+    assert_eq!(table.images.read().unwrap().entries.len(), 2);
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn restoring_keeps_only_the_images_the_text_names() {
     assert!(!fresh.restore(Vec::<Vec<u8>>::new(), &text));
     assert!(fresh.restore([other, shown.clone()], &text));
     assert_eq!(*fresh.url_bytes(&text[9..text.len() - 2]).unwrap(), *shown);
-    assert_eq!(fresh.read().len(), 1, "an image the text does not name is not kept");
+    assert_eq!(fresh.images.read().unwrap().entries.len(), 1, "an image the text does not name is not kept");
     let mut damaged = shown;
     *damaged.last_mut().unwrap() ^= 1;
     assert!(!Table::new("test:").restore([damaged], &text));
@@ -140,6 +140,27 @@ fn a_later_table_serves_the_names_an_earlier_one_kept() {
     std::fs::write(folder.join(&other), &png).unwrap();
     assert!(later.bytes(&other).is_none());
     assert!(Table::new("test:").bytes(name).is_none(), "a table without a folder keeps memory alone");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn images_cache_stays_bounded_and_reloads_from_disk() {
+    const CAP: usize = 4 << 10;
+    let folder = std::env::temp_dir().join(format!("artwork-bound-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let table = Table::kept_in_with_cap("test:", &folder, CAP);
+    let mut urls = Vec::new();
+    for i in 0u32..12 {
+        let mut payload = vec![0u8; 1 << 10];
+        payload[..4].copy_from_slice(&i.to_le_bytes());
+        urls.push(table.put(payload));
+    }
+    let cache = table.images.write().unwrap_or_else(PoisonError::into_inner);
+    assert!(cache.bytes <= CAP, "cache bytes {} exceeded cap {}", cache.bytes, CAP);
+    assert!(cache.entries.len() < urls.len(), "older images were evicted from RAM");
+    drop(cache);
+    assert!(table.url_bytes(&urls[0]).is_some(), "evicted image reloads cleanly from disk");
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

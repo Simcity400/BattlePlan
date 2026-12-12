@@ -499,7 +499,7 @@ fn publishing(mut buffer: &Buffer) -> Option<Publishing<'_>> {
     loop {
         match buffer
             .publishers
-            .fetch_update(Ordering::Acquire, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Acquire, Ordering::Relaxed, |n| {
                 n.checked_add(1).filter(|&n| n != usize::MAX)
             }) {
             Ok(_) => return Some(Publishing(buffer)),
@@ -542,6 +542,7 @@ struct BatchedRecipient {
     name: Option<(usize, usize)>,
     name_required: usize,
     name_reason: Option<&'static str>,
+    taken: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -586,6 +587,39 @@ impl PendingBatch {
         }
         self.touched.clear();
         self.touched_overflow = false;
+    }
+
+    #[inline]
+    fn try_coalesce_pointer(
+        &mut self,
+        kind: u32,
+        pointer: usize,
+        host_ptr: usize,
+        amount: i64,
+    ) -> Option<bool> {
+        let len = self.table.len();
+        if len == 0 {
+            return None;
+        }
+        let mask = len - 1;
+        let mut slot = Self::hash(kind, pointer, host_ptr) & mask;
+        loop {
+            let entry = self.table[slot];
+            if entry == 0 {
+                return None;
+            }
+            let item = &mut self.items[(entry - 1) as usize];
+            if item.kind == kind
+                && item.pointer == pointer
+                && item.host_ptr == host_ptr
+                && item.name_reason.is_none()
+                && let Some(sum) = item.amount.checked_add(amount)
+            {
+                item.amount = sum;
+                return Some(item.taken);
+            }
+            slot = (slot + 1) & mask;
+        }
     }
 
     #[expect(
@@ -692,13 +726,24 @@ impl PendingBatch {
         amount: i64,
         stored_name: Option<&native::StoredName>,
         mut name_reason: Option<&'static str>,
+        taken: bool,
         memory: &impl Memory,
     ) -> bool {
         let name_required = stored_name.map_or(0, native::StoredName::byte_len);
+        let mut stack_buf = [0_u8; 128];
         let mut copied_start = None;
         let candidate = if let Some(stored) = stored_name {
             if let Some(loaded) = stored.loaded_bytes() {
                 CandidateName::Slice(loaded)
+            } else if name_required <= 128 {
+                let dst = &mut stack_buf[..name_required];
+                match stored.copy(memory, dst) {
+                    Ok(()) => CandidateName::Slice(dst),
+                    Err(reason) => {
+                        name_reason = Some(reason);
+                        CandidateName::None
+                    }
+                }
             } else {
                 let start = self.names.len();
                 if engine_allocation::advisory(|| {
@@ -770,6 +815,7 @@ impl PendingBatch {
             name,
             name_required,
             name_reason,
+            taken,
         });
         self.total_name_bytes = self.total_name_bytes.saturating_add(name_required);
         self.max_name_len = self.max_name_len.max(name_required);
@@ -806,13 +852,52 @@ impl PendingBatch {
 }
 
 #[derive(Default)]
+struct PtrHasher(u64);
+impl std::hash::Hasher for PtrHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0 ^ (i as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+#[derive(Default)]
 struct ThreadState {
     pending: Option<Pending>,
     batch: PendingBatch,
     registry: native::Registry,
+    located_epoch: u64,
+    located_generation: u64,
+    located: std::collections::HashMap<usize, native::Located, std::hash::BuildHasherDefault<PtrHasher>>,
+    unit_hints: std::collections::HashMap<usize, native::UnitHint, std::hash::BuildHasherDefault<PtrHasher>>,
+    air_hints: std::collections::HashMap<(usize, usize), native::AirHint, std::hash::BuildHasherDefault<PtrHasher>>,
+    root_next: u64,
+    root_end: u64,
 }
 
 impl ThreadState {
+    #[inline]
+    fn next_root(&mut self) -> u64 {
+        if self.root_next >= self.root_end {
+            const CHUNK: u64 = 1024;
+            let base = ROOT.fetch_add(CHUNK, Ordering::Relaxed);
+            self.root_next = base;
+            self.root_end = base.wrapping_add(CHUNK);
+        }
+        let id = self.root_next;
+        self.root_next = id.wrapping_add(1);
+        id
+    }
+
     fn begin_distribution(&mut self, next: Pending) -> Option<Pending> {
         self.registry = native::Registry::default();
         self.pending.replace(next)
@@ -1745,20 +1830,43 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
         return;
     }
     if tag == 0 {
-        match native::start_held(&memory, base, registers.rsi, None) {
-            Ok((started, located, _)) => {
-                let next = Pending {
-                    root: ROOT.fetch_add(1, Ordering::Relaxed),
-                    epoch: LOG.epoch.load(Ordering::Acquire),
-                    started,
-                    located,
-                    stamp: stamp(),
-                    received: [0; 3],
-                    refused: false,
-                    cause: None,
+        let epoch_now = LOG.epoch.load(Ordering::Acquire);
+        let stamp_now = stamp();
+        THREAD_STATE.with(|state| {
+            let state = &mut *state.borrow_mut();
+            let generation = stamp_now.0;
+            let cached_located =
+                if state.located_epoch != epoch_now || state.located_generation != generation {
+                    state.located.clear();
+                    state.unit_hints.clear();
+                    state.air_hints.clear();
+                    state.located_epoch = epoch_now;
+                    state.located_generation = generation;
+                    None
+                } else {
+                    state.located.get(&registers.rsi).copied()
                 };
-                THREAD_STATE.with(|state| {
-                    let state = &mut *state.borrow_mut();
+            match native::start_held(&memory, base, registers.rsi, cached_located.as_ref()) {
+                Ok((started, located, _)) => {
+                    let next = Pending {
+                        root: state.next_root(),
+                        epoch: epoch_now,
+                        started,
+                        located,
+                        stamp: stamp_now,
+                        received: [0; 3],
+                        refused: false,
+                        cause: None,
+                    };
+                    if cached_located.is_none()
+                        && state.located.len() < 2048
+                        && engine_allocation::advisory(|| {
+                            engine_allocation::reserve_map(&mut state.located, 1)
+                        })
+                        .is_ok()
+                    {
+                        state.located.insert(registers.rsi, next.located);
+                    }
                     let old = state.begin_distribution(next);
                     if let Some(prev) = old {
                         flush_batch_orphans(
@@ -1775,12 +1883,9 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
                     } else {
                         state.batch.clear();
                     }
-                });
-            }
-            Err(reason) => {
-                REFUSAL.record(reason);
-                THREAD_STATE.with(|state| {
-                    let state = &mut *state.borrow_mut();
+                }
+                Err(reason) => {
+                    REFUSAL.record(reason);
                     state.registry = native::Registry::default();
                     if let Some(prev) = state.pending.take() {
                         flush_batch_orphans(
@@ -1792,10 +1897,10 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
                     } else {
                         state.batch.clear();
                     }
-                });
-                COUNTERS[0].fetch_add(1, Ordering::Relaxed);
+                    COUNTERS[0].fetch_add(1, Ordering::Relaxed);
+                }
             }
-        }
+        });
         return;
     }
     THREAD_STATE.with(|state| {
@@ -1866,19 +1971,54 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
             }
         };
         pending.received[kind as usize] = pending.received[kind as usize].wrapping_add(amount);
+        if epoch_current
+            && let Some(taken) = state.batch.try_coalesce_pointer(kind, pointer, host_ptr, amount)
+        {
+            if taken {
+                HELD.increment(if kind == 1 { 1 } else { 2 });
+            }
+            return;
+        }
         let recipient_and_name = {
             let located = held_ref(pending, epoch_current);
             if kind == 1 {
                 if let Some(located) = located {
-                    native::air_held_with(
-                        &memory,
-                        base,
-                        pointer,
-                        registers.rdx,
-                        pending.started.country,
-                        Some(&located.country),
-                        Some(&mut state.registry),
-                    )
+                    let air_key = (pointer, registers.rdx);
+                    if let Some(slot) = state.air_hints.get_mut(&air_key) {
+                        native::air_held_with_hinted(
+                            &memory,
+                            base,
+                            pointer,
+                            registers.rdx,
+                            pending.started.country,
+                            Some(&located.country),
+                            Some(&mut state.registry),
+                            Some(slot),
+                        )
+                    } else {
+                        let mut hint = native::AirHint::default();
+                        let res = native::air_held_with_hinted(
+                            &memory,
+                            base,
+                            pointer,
+                            registers.rdx,
+                            pending.started.country,
+                            Some(&located.country),
+                            Some(&mut state.registry),
+                            Some(&mut hint),
+                        );
+                        if res.is_ok()
+                            && hint.cell != 0
+                            && state.air_hints.len() < 8192
+                            && engine_allocation::advisory(|| {
+                                engine_allocation::reserve_map(&mut state.air_hints, 1)
+                            })
+                            .is_ok()
+                        {
+                            state.air_hints.insert(air_key, hint);
+                        }
+                        res
+                    }
                 } else {
                     native::air_held(
                         &memory,
@@ -1891,8 +2031,38 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
                 }
                 .map(|(recipient, taken)| (recipient, None, taken))
             } else if located.is_some() {
-                native::unit_with_name(&memory, base, pointer, kind, Some(&mut state.registry))
-                    .map(|(recipient, name, taken)| (recipient, Some(name), taken))
+                if let Some(slot) = state.unit_hints.get_mut(&pointer) {
+                    native::unit_with_name_hinted(
+                        &memory,
+                        base,
+                        pointer,
+                        kind,
+                        Some(&mut state.registry),
+                        Some(slot),
+                    )
+                } else {
+                    let mut hint = native::UnitHint::default();
+                    let res = native::unit_with_name_hinted(
+                        &memory,
+                        base,
+                        pointer,
+                        kind,
+                        Some(&mut state.registry),
+                        Some(&mut hint),
+                    );
+                    if res.is_ok()
+                        && hint.cell != 0
+                        && state.unit_hints.len() < 8192
+                        && engine_allocation::advisory(|| {
+                            engine_allocation::reserve_map(&mut state.unit_hints, 1)
+                        })
+                        .is_ok()
+                    {
+                        state.unit_hints.insert(pointer, hint);
+                    }
+                    res
+                }
+                .map(|(recipient, name, taken)| (recipient, Some(name), taken))
             } else {
                 native::unit_with_name(&memory, base, pointer, kind, None)
                     .map(|(recipient, name, taken)| (recipient, Some(name), taken))
@@ -1916,6 +2086,7 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
                     amount,
                     name.as_ref(),
                     name_reason,
+                    taken,
                     &memory,
                 );
                 if !buffered
@@ -2127,7 +2298,7 @@ fn handover_buffers(
     if spill.lost.load(Ordering::Acquire) < cursor {
         let _ = spill
             .lost
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |lost| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |lost| {
                 (lost < cursor).then_some(u64::MAX)
             });
         COUNTERS[10].fetch_add(1, Ordering::Relaxed);
@@ -2317,7 +2488,7 @@ fn handover_compact(
     if spill.lost.load(Ordering::Acquire) < cursor {
         let _ = spill
             .lost
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |lost| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |lost| {
                 (lost < cursor).then_some(u64::MAX)
             });
         COUNTERS[10].fetch_add(1, Ordering::Relaxed);

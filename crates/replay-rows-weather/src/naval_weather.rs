@@ -95,13 +95,13 @@ typed_codec!(SunkConvoyRow, 96, |row| (row.month as u32 as u128) << 64 | (row.ki
 
 impl SunkConvoyRow {
     pub fn month_of(hour: i32) -> Option<i32> {
-        let elapsed = i64::from(hour) - i64::from(game_model::calendar::HOUR_EPOCH);
+        let elapsed = i64::from(hour) - i64::from(game_base::calendar::HOUR_EPOCH);
         if elapsed < 0 {
             return None;
         }
         let mut day = (elapsed / 24) % 365;
         let mut month = 0;
-        for length in game_model::calendar::MONTH_LENGTHS {
+        for length in game_base::calendar::MONTH_LENGTHS {
             if day < i64::from(length) {
                 break;
             }
@@ -492,11 +492,7 @@ impl Value for TemperatureWitness {
         Ok(())
     }
     fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-        let witness = <u64 as Value>::decode(input)?;
-        Ok(Self(
-            (input.format >= replay_rows::rows::compatibility::PROVINCE_WITNESS_FORMAT)
-                .then_some(witness),
-        ))
+        Ok(Self(Some(<u64 as Value>::decode(input)?)))
     }
 }
 impl replay_rows::checkpoint::values::CheckpointValue for TemperatureWitness {

@@ -282,24 +282,9 @@ pub(super) fn copy_construction_string(
     required: &mut usize,
     demand_overflowed: &mut bool,
 ) {
-    let Some(header_start) = cspan(log, memory, Some(string), 32, mask) else {
+    let Some(header_start) = log.take_bulk(memory, string, 32, mask) else {
         return;
     };
-    let _ = cspan(
-        log,
-        memory,
-        string.checked_add(msvc_string::LENGTH),
-        8,
-        mask,
-    );
-    let _ = cspan(
-        log,
-        memory,
-        string.checked_add(msvc_string::CAPACITY),
-        8,
-        mask,
-    );
-    let _ = cspan(log, memory, Some(string), 8, mask);
     let mut header = [0u8; 32];
     header.copy_from_slice(&log.bytes[header_start..header_start + 32]);
     let len = match usize::try_from(u64::from_le_bytes(
@@ -932,35 +917,73 @@ fn copy_pdx_visit(
         .checked_add(1)?;
     let mut live = Vec::new();
     reserve_exact(&mut live, size as usize).ok()?;
-    for index in 0..span {
-        let addr = data.checked_add(index.saturating_mul(pdx_robin_hood_bucket::STRIDE))?;
-        let Some(b_start) = cspan(log, memory, Some(addr), 24, mask) else {
-            continue;
-        };
-        let mut bucket = [0u8; 24];
-        bucket.copy_from_slice(&log.bytes[b_start..b_start + 24]);
-        match bucket[pdx_robin_hood_bucket::DISTANCE_PLUS_ONE] {
-            pdx_robin_hood_bucket::EMPTY_DISTANCE => continue,
-            pdx_robin_hood_bucket::ITERATOR_SENTINEL_DISTANCE => return None,
-            _ => {}
+    const CHUNK_BUCKETS: usize = 2048;
+    let mut first = 0usize;
+    while first < span {
+        let count = (span - first).min(CHUNK_BUCKETS);
+        let addr = data.checked_add(first.saturating_mul(pdx_robin_hood_bucket::STRIDE))?;
+        let chunk_bytes = count.saturating_mul(pdx_robin_hood_bucket::STRIDE);
+        if let Some(chunk_start) = log.take_bulk(memory, addr, chunk_bytes, mask) {
+            for i in 0..count {
+                let off = chunk_start + i * pdx_robin_hood_bucket::STRIDE;
+                let bucket = &log.bytes[off..off + 24];
+                match bucket[pdx_robin_hood_bucket::DISTANCE_PLUS_ONE] {
+                    pdx_robin_hood_bucket::EMPTY_DISTANCE => continue,
+                    pdx_robin_hood_bucket::ITERATOR_SENTINEL_DISTANCE => return None,
+                    _ => {}
+                }
+                let key = u32::from_le_bytes(
+                    bucket[pdx_robin_hood_bucket::KEY..pdx_robin_hood_bucket::KEY + 4]
+                        .try_into()
+                        .unwrap(),
+                );
+                let value = usize::try_from(u64::from_le_bytes(
+                    bucket[pdx_robin_hood_bucket::VALUE..].try_into().unwrap(),
+                ))
+                .ok()
+                .filter(|&v| v != 0)?;
+                if live.len() == size as usize {
+                    return None;
+                }
+                live.push((key, value));
+            }
+            if log.overflowed {
+                return None;
+            }
+        } else {
+            for index in first..first + count {
+                let b_addr =
+                    data.checked_add(index.saturating_mul(pdx_robin_hood_bucket::STRIDE))?;
+                let Some(b_start) = cspan(log, memory, Some(b_addr), 24, mask) else {
+                    continue;
+                };
+                let mut bucket = [0u8; 24];
+                bucket.copy_from_slice(&log.bytes[b_start..b_start + 24]);
+                match bucket[pdx_robin_hood_bucket::DISTANCE_PLUS_ONE] {
+                    pdx_robin_hood_bucket::EMPTY_DISTANCE => continue,
+                    pdx_robin_hood_bucket::ITERATOR_SENTINEL_DISTANCE => return None,
+                    _ => {}
+                }
+                let key = u32::from_le_bytes(
+                    bucket[pdx_robin_hood_bucket::KEY..pdx_robin_hood_bucket::KEY + 4]
+                        .try_into()
+                        .unwrap(),
+                );
+                let value = usize::try_from(u64::from_le_bytes(
+                    bucket[pdx_robin_hood_bucket::VALUE..].try_into().unwrap(),
+                ))
+                .ok()
+                .filter(|&v| v != 0)?;
+                if live.len() == size as usize {
+                    return None;
+                }
+                live.push((key, value));
+                if log.overflowed {
+                    return None;
+                }
+            }
         }
-        let key = u32::from_le_bytes(
-            bucket[pdx_robin_hood_bucket::KEY..pdx_robin_hood_bucket::KEY + 4]
-                .try_into()
-                .unwrap(),
-        );
-        let value = usize::try_from(u64::from_le_bytes(
-            bucket[pdx_robin_hood_bucket::VALUE..].try_into().unwrap(),
-        ))
-        .ok()
-        .filter(|&v| v != 0)?;
-        if live.len() == size as usize {
-            return None;
-        }
-        live.push((key, value));
-        if log.overflowed {
-            return None;
-        }
+        first += count;
     }
     Some(live)
 }
@@ -1177,13 +1200,17 @@ fn copy_garrison_equipment(
             continue;
         };
         let equipment = c_pool_u64(log, at) as usize;
-        for (offset, len) in [(0, 8), (ty::TOKEN, 4), (ty::BUILD_COST_IC, 8)] {
+        for (offset, len) in [
+            (0, 8),
+            (ty::TOKEN, 4),
+            (engine_sites::after_strength(ty::BUILD_COST_IC), 8),
+        ] {
             let _ = cspan(log, memory, equipment.checked_add(offset), len, M_C_OCC);
         }
         if let Some(at) = cspan(
             log,
             memory,
-            equipment.checked_add(ty::ARCHETYPE),
+            equipment.checked_add(engine_sites::after_strength(ty::ARCHETYPE)),
             8,
             M_C_OCC,
         ) {
@@ -1192,7 +1219,7 @@ fn copy_garrison_equipment(
                 (0, 8),
                 (ty::TOKEN, 4),
                 (ty::ACTIVE, 1),
-                (ty::ARCHETYPE_ID, 4),
+                (engine_sites::after_strength(ty::ARCHETYPE_ID), 4),
             ] {
                 let _ = cspan(log, memory, archetype.checked_add(offset), len, M_C_OCC);
             }
@@ -1233,7 +1260,7 @@ fn copy_garrison_equipment(
             let _ = cspan(
                 log,
                 memory,
-                archetype.checked_add(ty::ARCHETYPE_ID),
+                archetype.checked_add(engine_sites::after_strength(ty::ARCHETYPE_ID)),
                 4,
                 M_C_OCC,
             );
@@ -1350,6 +1377,230 @@ fn copy_collaboration_walk(
     }
 }
 
+pub struct ConstructionRestPart {
+    ordinal: usize,
+    base: usize,
+    game_state: usize,
+    kind: ConstructionPartKind,
+    log: RawLog<10>,
+    group_laws_required: usize,
+    law_bytes_required: usize,
+    law_demand_overflowed: bool,
+    equipment_required: usize,
+}
+
+enum ConstructionPartKind {
+    StatesAndQueue {
+        states: Option<Array>,
+        census: Vec<ConstructionRestCountry>,
+    },
+    Occupation {
+        census: Vec<ConstructionRestCountry>,
+        slots: Option<std::sync::Arc<CountrySlots>>,
+    },
+    Collaboration {
+        census: Vec<ConstructionRestCountry>,
+        links: Option<Array>,
+    },
+}
+
+impl ConstructionRestPart {
+    pub fn capture(&mut self, memory: &impl Memory) {
+        let _reads = read_accounting::table(TABLES[2]);
+        self.log.has_bulk = true;
+        match &self.kind {
+            ConstructionPartKind::StatesAndQueue { states, census } => {
+                if let Some(states) = states {
+                    copy_states_walk(&mut self.log, memory, self.base, states);
+                    if self.log.overflowed {
+                        return;
+                    }
+                }
+                copy_construction_queue(&mut self.log, memory, self.base, self.game_state, census);
+            }
+            ConstructionPartKind::Occupation { census, slots } => {
+                copy_occupation_walk(
+                    &mut self.log,
+                    memory,
+                    self.base,
+                    census,
+                    slots.as_deref(),
+                    &mut self.group_laws_required,
+                    &mut self.law_bytes_required,
+                    &mut self.law_demand_overflowed,
+                    &mut self.equipment_required,
+                );
+            }
+            ConstructionPartKind::Collaboration { census, links } => {
+                copy_collaboration_walk(&mut self.log, memory, self.base, census, *links);
+            }
+        }
+    }
+}
+
+pub fn copy_construction_rest_parallel(
+    memory: &impl Memory,
+    ctx: ConstructionRestCopyContext,
+    job: &mut ConstructionRestJob,
+    lanes: usize,
+    mut run: impl FnMut(Vec<ConstructionRestPart>) -> Result<Vec<ConstructionRestPart>, &'static str>,
+) -> ConstructionRestCopyReport {
+    if lanes <= 1 {
+        return copy_construction_rest(memory, ctx, job);
+    }
+    let started = qpc();
+    job.clear();
+    job.log.has_bulk = true;
+    job.game_state = ctx.game_state;
+    let _reads = read_accounting::table(TABLES[2]);
+    let states = copy_header(&mut job.log, memory, ctx.game_state, cgame_state::STATES, 8);
+    let slots = copy_country_roots(&mut job.log, memory, ctx.base, ctx.game_state, &mut job.census);
+    job.settings_required = job.census.len();
+    if !job.log.overflowed {
+        let mid = job.census.len() / 2;
+        let prepared = if job.census.len() >= 8 {
+            let links = slots.as_ref().map(CountrySlots::links);
+            let shared_slots = slots.as_ref().map(|_| ());
+            let _ = shared_slots;
+            let slots_arc = slots.map(std::sync::Arc::new);
+            let built = engine_allocation::advisory(|| {
+                let mut parts = engine_allocation::vec(4).ok()?;
+                let mut c_all_1 = engine_allocation::vec(job.census.len()).ok()?;
+                c_all_1.extend_from_slice(&job.census);
+                let mut c_occ_0 = engine_allocation::vec(mid).ok()?;
+                c_occ_0.extend_from_slice(&job.census[..mid]);
+                let mut c_occ_1 = engine_allocation::vec(job.census.len() - mid).ok()?;
+                c_occ_1.extend_from_slice(&job.census[mid..]);
+                let mut c_collab = engine_allocation::vec(job.census.len()).ok()?;
+                c_collab.extend_from_slice(&job.census);
+                parts.push(ConstructionRestPart {
+                    ordinal: 0,
+                    base: ctx.base,
+                    game_state: ctx.game_state,
+                    kind: ConstructionPartKind::StatesAndQueue {
+                        states,
+                        census: c_all_1,
+                    },
+                    log: RawLog::new(1024, 65536),
+                    group_laws_required: 0,
+                    law_bytes_required: 0,
+                    law_demand_overflowed: false,
+                    equipment_required: 0,
+                });
+                parts.push(ConstructionRestPart {
+                    ordinal: 1,
+                    base: ctx.base,
+                    game_state: ctx.game_state,
+                    kind: ConstructionPartKind::Occupation {
+                        census: c_occ_0,
+                        slots: slots_arc.as_ref().map(std::sync::Arc::clone),
+                    },
+                    log: RawLog::new(1024, 65536),
+                    group_laws_required: 0,
+                    law_bytes_required: 0,
+                    law_demand_overflowed: false,
+                    equipment_required: 0,
+                });
+                parts.push(ConstructionRestPart {
+                    ordinal: 2,
+                    base: ctx.base,
+                    game_state: ctx.game_state,
+                    kind: ConstructionPartKind::Occupation {
+                        census: c_occ_1,
+                        slots: slots_arc.as_ref().map(std::sync::Arc::clone),
+                    },
+                    log: RawLog::new(1024, 65536),
+                    group_laws_required: 0,
+                    law_bytes_required: 0,
+                    law_demand_overflowed: false,
+                    equipment_required: 0,
+                });
+                parts.push(ConstructionRestPart {
+                    ordinal: 3,
+                    base: ctx.base,
+                    game_state: ctx.game_state,
+                    kind: ConstructionPartKind::Collaboration {
+                        census: c_collab,
+                        links,
+                    },
+                    log: RawLog::new(512, 32768),
+                    group_laws_required: 0,
+                    law_bytes_required: 0,
+                    law_demand_overflowed: false,
+                    equipment_required: 0,
+                });
+                Some(parts)
+            });
+            (built, slots_arc)
+        } else {
+            (None, slots.map(std::sync::Arc::new))
+        };
+        if let (Some(parts), _) = prepared
+            && let Ok(mut returned) = run(parts)
+        {
+            returned.sort_unstable_by_key(|p| p.ordinal);
+            for part in &returned {
+                job.group_laws_required = job
+                    .group_laws_required
+                    .saturating_add(part.group_laws_required);
+                job.law_bytes_required = job
+                    .law_bytes_required
+                    .saturating_add(part.law_bytes_required);
+                job.law_demand_overflowed |= part.law_demand_overflowed;
+                job.equipment_required = job
+                    .equipment_required
+                    .saturating_add(part.equipment_required);
+                if !job.log.append_log(&part.log) {
+                    break;
+                }
+            }
+        } else {
+            let slots_ref = prepared.1;
+            if let Some(states) = states {
+                copy_states_walk(&mut job.log, memory, ctx.base, &states);
+            }
+            if !job.log.overflowed {
+                copy_construction_queue(
+                    &mut job.log,
+                    memory,
+                    ctx.base,
+                    ctx.game_state,
+                    &job.census,
+                );
+            }
+            if !job.log.overflowed {
+                copy_occupation_walk(
+                    &mut job.log,
+                    memory,
+                    ctx.base,
+                    &job.census,
+                    slots_ref.as_deref(),
+                    &mut job.group_laws_required,
+                    &mut job.law_bytes_required,
+                    &mut job.law_demand_overflowed,
+                    &mut job.equipment_required,
+                );
+            }
+            if !job.log.overflowed {
+                copy_collaboration_walk(
+                    &mut job.log,
+                    memory,
+                    ctx.base,
+                    &job.census,
+                    slots_ref.as_deref().map(CountrySlots::links),
+                );
+            }
+        }
+    }
+    let mut ticks = [0; 10];
+    ticks[0] = elapsed(started);
+    ConstructionRestCopyReport {
+        raw_ok: !job.log.overflowed,
+        copy_ticks: ticks,
+        raw_bytes: job.log.raw_bytes,
+    }
+}
+
 pub fn copy_construction_rest_refresh(
     memory: &impl Memory,
     ctx: ConstructionRestCopyContext,
@@ -1365,6 +1616,7 @@ fn copy_construction_rest(
 ) -> ConstructionRestCopyReport {
     let started = qpc();
     job.clear();
+    job.log.has_bulk = true;
     job.game_state = ctx.game_state;
     copy_construction_rest_pass(memory, ctx.base, ctx.game_state, job);
     let mut ticks = [0; 10];

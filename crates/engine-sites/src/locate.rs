@@ -1,6 +1,6 @@
 use crate::fingerprint::{fingerprint, head};
 use crate::generated::{
-    CHECKS, CODE_ALTERNATIVES, DATA, EDGES, FUNCTIONS, KEYS, LAYOUT_ALTERNATIVES, MASKS, VTABLES,
+    BUILD_EVIDENCE, CHECKS, CODE_ALTERNATIVES, DATA, EDGES, FUNCTIONS, KEYS, LAYOUT_ALTERNATIVES, MASKS, VTABLES,
     WITNESSES,
 };
 use crate::image::Image;
@@ -9,6 +9,7 @@ use crate::{Code, ORIGINAL, Rva};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+#[derive(Clone)]
 pub(crate) struct Function {
     pub reference: u32,
     pub len: u32,
@@ -82,6 +83,30 @@ pub(crate) struct CodeAlternative {
     pub head: u64,
     pub hash: u64,
     pub sites: &'static [(u32, u32)],
+}
+
+pub(crate) struct BuildEvidence {
+    pub identity: [u8; 32],
+    pub functions: &'static [(usize, u64, u64, u64)],
+    pub slots: &'static [(usize, u16)],
+    pub callees: &'static [(u16, CodeAlternative)],
+}
+
+impl CodeAlternative {
+    fn locate(&self, image: &Image<'_>, pdata: &[(u32, u32)]) -> Result<(u32, u32), Reason> {
+        let mut matching = pdata.iter().copied().filter(|&(start, end)| {
+            end - start == self.len
+                && image.section_of(start) == Some(b".text")
+                && image.bytes(start, self.len as usize).is_some_and(|bytes| {
+                    head(&bytes, &[]) == self.head && fingerprint(&bytes, &[]) == self.hash
+                })
+        });
+        match (matching.next(), matching.next()) {
+            (Some(range), None) => Ok(range),
+            (Some(_), Some(_)) => Err(Reason::Ambiguous),
+            _ => Err(Reason::Changed),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -309,6 +334,7 @@ impl RvaMap {
 pub struct Located {
     base: usize,
     identity: Option<[u8; 32]>,
+    pub(crate) postern_1_20_2: bool,
     functions: Vec<Result<u32, Reason>>,
     vtables: Vec<Result<u32, Reason>>,
     data: Vec<Result<u32, Reason>>,
@@ -344,6 +370,23 @@ impl Located {
         let pdata = pdata(image);
         let ends: HashMap<u32, u32> = pdata.iter().copied().collect();
         let mut functions: Vec<Result<u32, Reason>> = vec![Err(Reason::Unreached); FUNCTIONS.len()];
+        let evidence = BUILD_EVIDENCE.iter().find(|item| Some(item.identity) == identity);
+        let mut signatures = std::borrow::Cow::Borrowed(FUNCTIONS);
+        let mut callees = HashMap::new();
+        if let Some(build) = evidence {
+            let signatures = signatures.to_mut();
+            for &(index, head, hash, tail_hash) in build.functions {
+                let f = &mut signatures[index];
+                f.head = head;
+                f.hash = hash;
+                f.masks = (0, 0);
+                f.tail_masks = (0, 0);
+                f.tail_hash = tail_hash;
+            }
+            for (index, callee) in build.callees {
+                callees.insert(*index, callee.locate(image, &pdata).map(|(start, _)| start));
+            }
+        }
 
         let mut wanted: HashMap<u32, Vec<u16>> = HashMap::new();
         for (index, f) in FUNCTIONS.iter().enumerate() {
@@ -356,7 +399,7 @@ impl Located {
             let Some(candidates) = wanted.get(&(end - begin)) else { continue };
             let Some(bytes) = image.bytes(begin, (end - begin) as usize) else { continue };
             for &index in candidates {
-                let f = &FUNCTIONS[index as usize];
+                let f = &signatures[index as usize];
                 let mask = slice(&MASKS, f.masks);
                 if head(&bytes, mask) == f.head && fingerprint(&bytes, mask) == f.hash {
                     let hit = &mut hits[index as usize];
@@ -378,8 +421,10 @@ impl Located {
         let mut vtables = rtti(image);
         let by_rtti = vtables.clone();
         for (index, v) in VTABLES.iter().enumerate() {
+            let slots = evidence.and_then(|build| build.slots.iter().find(|(i, _)| *i == index))
+                .map_or(v.slots, |&(_, count)| count);
             if let Ok(table) = vtables[index]
-                && slot_count(image, table) != u32::from(v.slots)
+                && slot_count(image, table) != u32::from(slots)
             {
                 vtables[index] = Err(Reason::Shape);
             }
@@ -411,7 +456,7 @@ impl Located {
             let mut changed = true;
             while changed {
                 changed = false;
-                for (index, f) in FUNCTIONS.iter().enumerate() {
+                for (index, f) in signatures.iter().enumerate() {
                     if functions[index].is_ok()
                         || f.edges.1 == 0
                         || functions[index] == Err(Reason::Changed)
@@ -446,7 +491,7 @@ impl Located {
             }
 
             let mut failed = false;
-            for (index, f) in FUNCTIONS.iter().enumerate() {
+            for (index, f) in signatures.iter().enumerate() {
                 let Ok(start) = functions[index] else { continue };
                 if f.root || banned[index].is_some() {
                     continue;
@@ -498,7 +543,7 @@ impl Located {
                         let stored = start.checked_add(check.field).and_then(|at| image.u32(at));
                         (stored != start.checked_add(offset)).then_some(Reason::Retargeted)
                     }
-                    Target::Function(f) => reached(functions[f as usize], operand()),
+                    Target::Function(f) => reached(callees.get(&f).copied().unwrap_or(functions[f as usize]), operand()),
                     Target::Data(d) => reached(data[d as usize], operand()),
                     Target::Vtable(v) => reached(by_rtti[v as usize], operand()),
                     Target::Inside(f, offset) => reached(
@@ -522,8 +567,9 @@ impl Located {
         if !layout_checked {
             for (index, v) in VTABLES.iter().enumerate() {
                 v.verify_layout(index as u16, &mut vtables[index], &mut layout, &functions, |table| {
-                    LAYOUT_ALTERNATIVES.iter().any(|&(vtable, alternative)| {
+                    LAYOUT_ALTERNATIVES.iter().any(|&(build, vtable, alternative)| {
                         usize::from(vtable) == index
+                            && build.is_none_or(|id| identity.as_ref() == Some(id))
                             && alternative.iter().all(|w| w.matches(image, &pdata, table))
                     })
                 });
@@ -535,18 +581,7 @@ impl Located {
             && let Some((_, alternatives)) = CODE_ALTERNATIVES.iter().find(|(build, _)| Some(*build) == identity)
         {
             for alternative in *alternatives {
-                let mut matching = pdata.iter().copied().filter(|&(start, end)| {
-                    end - start == alternative.len
-                        && image.section_of(start) == Some(b".text")
-                        && image.bytes(start, alternative.len as usize).is_some_and(|bytes| {
-                            head(&bytes, &[]) == alternative.head && fingerprint(&bytes, &[]) == alternative.hash
-                        })
-                });
-                let location = match (matching.next(), matching.next()) {
-                    (Some(range), None) => Ok(range),
-                    (Some(_), Some(_)) => Err(Reason::Ambiguous),
-                    _ => Err(Reason::Changed),
-                };
+                let location = alternative.locate(image, &pdata);
                 alternate_code.extend(alternative.sites.iter().map(|&(key, offset)| {
                     (key, location.map(|(function, end)| CodeLocation { rva: function + offset, function, end }))
                 }));
@@ -567,7 +602,7 @@ impl Located {
                     return read_original(image, location.rva, location.end);
                 }
                 let Ok(start) = functions[f as usize] else { return ([0; ORIGINAL], 0) };
-                let function = &FUNCTIONS[f as usize];
+                let function = &signatures[f as usize];
                 let offset = k.rva - function.reference;
                 let tail = image
                     .bytes(start + function.len, function.tail as usize)
@@ -592,6 +627,7 @@ impl Located {
         let mut located = Self {
             base: image.base,
             identity,
+            postern_1_20_2: identity == Some(engine_executable::build::BUILD_1_20_2.exe_sha256),
             functions,
             vtables,
             data,

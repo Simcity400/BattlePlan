@@ -15,7 +15,7 @@ use crate::{
     parser::{self, Item},
 };
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Group {
     ordered: BTreeMap<i32, Vec<u8>>,
     unordered: Vec<Vec<u8>>,
@@ -23,7 +23,7 @@ struct Group {
     prefix: Option<Vec<u8>>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Table {
     #[default]
     Army,
@@ -43,7 +43,7 @@ impl Table {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Database {
     groups: BTreeMap<Vec<u8>, (Table, Group)>,
     refused: BTreeSet<Vec<u8>>,
@@ -511,7 +511,16 @@ pub fn read_directories<N: crate::DiagnosticMessage>(
         parameters.extend_from_slice(directory.as_bytes());
     }
     let product = layers.recorded_product("division name groups", 1, &parameters, |layers| {
-        read_name_directories(layers, directories)
+        if directories == DIRECTORIES {
+            layers.cached_content(
+                "combat",
+                "division_names",
+                1,
+                |layers| read_name_directories(layers, directories),
+            )
+        } else {
+            read_name_directories(layers, directories)
+        }
     })?;
     Ok((product.0.clone(), product.1.iter().cloned().map(N::from_diagnostic).collect()))
 }

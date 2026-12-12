@@ -24,7 +24,7 @@ use engine_native::{
     cship,
     cweather_manager::{self, province_weather as sweather_per_province},
 };
-use engine_sites::Rva;
+use engine_sites::{Rva, after_strength};
 
 fn ace_hash(reference: u64) -> usize {
     reference.wrapping_mul(0x9e37_79b9) as usize
@@ -63,8 +63,9 @@ const FUEL_KEY: u32 = 0x19e;
 const ACE_KEY: u32 = engine_executable::modifier_keys::ACE_EFFECTIVENESS_FACTOR;
 const MAXIMUM_MISSIONS: usize = 18;
 const MISSION_PLANES: usize = 0x170;
-const SUBTYPE_CAPACITIES: usize = 0x600;
-const SHIP_CARRIER_CACHE: usize = 0x801;
+pub const SUBTYPE_CAPACITIES: usize = 0x600;
+#[cfg(test)]
+const SHIP_CARRIER_CACHE: usize = cship::MODULE_PREDICATE;
 const MODULE_CARRIER_FLAG: usize = 0x2d0;
 const FORECAST_COEFFICIENTS: usize = 0x350;
 const FORECAST_HOURS: usize = 24;
@@ -439,10 +440,10 @@ impl<'a, M: Memory> Reader<'a, M> {
     }
 
     fn modified_fuel(&mut self, pool: PoolInput, wing: usize) -> Value {
-        let fuel: i64 = field(self.memory, wing, cair_wing::BASE_FUEL)?;
+        let fuel: i64 = field(self.memory, wing, after_strength(cair_wing::BASE_FUEL))?;
         let reference = field(self.memory, wing, cair_wing::ACE_REFERENCE)?;
         let ace = self.ace(reference)?;
-        let raw: i32 = field(self.memory, wing, cair_wing::COUNTRY_OVERRIDE)?;
+        let raw: i32 = field(self.memory, wing, after_strength(cair_wing::COUNTRY_OVERRIDE))?;
         let country = if raw > 0 {
             self.countries.resolve(raw as u32)?
         } else {
@@ -606,12 +607,13 @@ impl<'a, M: Memory> Reader<'a, M> {
             if field::<u64>(self.memory, host, cship::HANDLE)? != reference {
                 return Err("carrier training host full reference mismatch");
             }
-            if field::<u8>(self.memory, host, cship::FORMATION_FLAGS)? & 0x80 != 0 {
+            if field::<u8>(self.memory, host, after_strength(cship::FORMATION_FLAGS))? & 0x80 != 0 {
                 3
             } else {
-                let valid: u8 = field(self.memory, host, SHIP_CARRIER_CACHE + 1)?;
+                let predicate = after_strength(cship::MODULE_PREDICATE);
+                let valid: u8 = field(self.memory, host, predicate + 1)?;
                 let special = if valid != 0 {
-                    field::<u8>(self.memory, host, SHIP_CARRIER_CACHE)?
+                    field::<u8>(self.memory, host, predicate)?
                 } else {
                     u8::from(self.host_has_carrier_module(host)?)
                 };
@@ -624,7 +626,7 @@ impl<'a, M: Memory> Reader<'a, M> {
         let flags: u64 = field(
             self.memory,
             pool.definition,
-            csub_unit_definition::AIR_FLAGS,
+            after_strength(csub_unit_definition::AIR_FLAGS),
         )?;
         if flags & (1_u64 << 33) != 0 {
             Ok(i64::from(field::<i32>(
@@ -639,7 +641,7 @@ impl<'a, M: Memory> Reader<'a, M> {
             Ok(i64::from(field::<i32>(
                 self.memory,
                 pool.definition,
-                SUBTYPE_CAPACITIES + kind * 4,
+                after_strength(SUBTYPE_CAPACITIES) + kind * 4,
             )?))
         }
     }

@@ -300,29 +300,6 @@ fn number(value: i64) -> Option<Cell<'static>> {
 
 const LAND: u8 = Total::DESTRUCTION + EquipmentDestructionCause::LandCombat as u8;
 
-#[test]
-fn equal_consecutive_drains_are_two_events_and_the_partial_startup_claims_nothing() {
-    let mut run = Run::new();
-    run.writers.set_format(EQUIPMENT_DESTRUCTION_STARTUP_FORMAT - 1);
-    let mut first = countries();
-    first.push(drained(GER, 7, 400));
-    first.push(unavailable(TableId::EquipmentDestruction, "equipment destruction first/branch interval is partial"));
-    run.step(first);
-    assert_eq!(run.total(GER, GER, LAND, Some(7)), None, "the partial startup interval claims nothing");
-    assert_eq!(run.run_cell(6), Some(Cell::Missing), "nothing counted yet");
-    assert_eq!(run.run_cell(7), Some(Cell::Missing), "historical partial startup is never withheld");
-    assert_eq!(run.run_cell(15), number(i64::from(Coverage::DRAIN_STATE_PARTIAL_INTERVAL)));
-    run.step(vec![drained(GER, 7, 5)]);
-    assert_eq!(run.total(GER, GER, LAND, Some(7)), number(5));
-    assert_eq!(run.run_cell(15), number(i64::from(Coverage::DRAIN_STATE_COMPLETE)));
-    run.step(Vec::new());
-    assert_eq!(run.total(GER, GER, LAND, Some(7)), number(10), "an unchanged drain read again is a second drain");
-    run.step(vec![gone(TableId::EquipmentDestruction, drain_key(GER, 7)), drained(ENG, 7, 3)]);
-    assert_eq!(run.total(GER, GER, LAND, Some(7)), number(10));
-    assert_eq!(run.total(ENG, ENG, LAND, Some(7)), number(3));
-    assert_eq!(run.run_cell(6), number(1), "counted from the first complete drain");
-    assert_eq!(run.drain(), "");
-}
 
 #[test]
 fn unavailable_legacy_partial_text_withholds_the_run_at_current_format() {

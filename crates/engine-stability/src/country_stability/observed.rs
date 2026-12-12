@@ -443,15 +443,14 @@ impl<M: Memory> Memory for Prepared<'_, '_, M> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
-    #[cfg(feature = "alloc-fault-injection")]
     #[derive(Default)]
     struct Quiet {
         copies: Cell<usize>,
         scattered: Cell<usize>,
     }
 
-    #[cfg(feature = "alloc-fault-injection")]
     impl Memory for Quiet {
         fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
             self.copies.set(self.copies.get() + 1);
@@ -472,7 +471,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "alloc-fault-injection")]
     #[test]
     #[ignore = "run alone: allocation hooks are process-global"]
     fn stability_full_memo_hit_under_denial_needs_no_growth() {
@@ -517,7 +515,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "alloc-fault-injection")]
     #[test]
     #[ignore = "run alone: allocation hooks are process-global"]
     fn stability_denied_growth_discards_only_the_pending_chunk() {
@@ -543,7 +540,7 @@ mod tests {
                 } else {
                     memory.local.borrow()
                 };
-                assert_eq!(memo.retained(), (64 * 8, 64));
+                assert_eq!((memo.bytes.len(), memo.spans.len()), (64 * 8, 64));
                 for (index, key) in spans().enumerate() {
                     assert_eq!(memo.spans.contains_key(&key), index < 64);
                 }

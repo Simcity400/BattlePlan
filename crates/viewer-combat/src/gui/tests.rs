@@ -1165,7 +1165,7 @@ fn a_flag_whose_art_arrives_is_drawn_at_the_same_hour() {
     bindings.values.insert("flag".into(), crate::Widget { flag: Some("GER".into()), ..Default::default() });
     let mut gui = Windows::default();
     let draw = |gui: &mut Windows| {
-        gui.draw(&windows, &resources, &bindings, 1, Selection::State(9904), [0.0; 2], false, &mut None, [1920.0, 1080.0], false, Tick { time: 0.0, dt: 0.0 }, true, true, None)
+        gui.draw(&windows, &resources, &bindings, 1, Selection::State(9904), [0.0; 2], None, false, &mut None, [1920.0, 1080.0], false, Tick { time: 0.0, dt: 0.0 }, true, true, None)
             .unwrap()
             .batch
             .quads
@@ -1226,7 +1226,7 @@ fn a_window_whose_template_is_missing_is_refused_by_name() {
     let windows = windows(br#"guiTypes={containerWindowType={name=another size={width=10 height=10}}}"#);
     let resources = fixture();
     let drawn = Windows::default()
-        .draw(&windows, &resources, &Bindings::default(), 1, Selection::State(9904), [0.0; 2], false, &mut None, [1920.0, 1080.0], false, Tick { time: 0.0, dt: 0.0 }, true, true, None)
+        .draw(&windows, &resources, &Bindings::default(), 1, Selection::State(9904), [0.0; 2], None, false, &mut None, [1920.0, 1080.0], false, Tick { time: 0.0, dt: 0.0 }, true, true, None)
         .unwrap();
     assert!(drawn.batch.quads.is_empty());
     assert!(drawn.missing().is_some_and(|why| why.contains("countrystateview")), "{:?}", drawn.missing());
@@ -1250,6 +1250,7 @@ fn a_window_takes_the_pointer_over_every_child_it_draws_beyond_its_own_size() {
             1,
             Selection::State(9904),
             [0.0; 2],
+            None,
             false,
             &mut None,
             [1920.0, 1080.0],
@@ -1271,3 +1272,161 @@ fn a_window_takes_the_pointer_over_every_child_it_draws_beyond_its_own_size() {
         assert_eq!(footprint.contains(point), inside, "{point:?}");
     }
 }
+
+#[test]
+fn a_pane_rests_inside_the_view_with_its_title_and_close_in_view_when_taller() {
+    let view = [792, 515];
+    assert_eq!(into_view([-116, 1], [567, 617], view), [116, -1], "the centred battle pane: its left side in view, its top at the top");
+    assert_eq!(into_view([-6, -140], [455, 655], view), [6, 140], "the lower-left state pane: its title in view");
+    assert_eq!(into_view([12, 81], [567, 617], [1048, 675]), [0, -23], "a pane that fits is moved only as far as it overflows");
+    assert_eq!(into_view([300, 30], [200, 200], view), [0, 0], "a pane inside the view stays");
+    assert_eq!(into_view([700, 400], [200, 200], view), [-108, -85], "past the far edges it comes back in");
+}
+
+#[test]
+fn a_window_rests_clear_of_the_place_that_opened_it_where_the_view_has_room() {
+    let view = [792, 515];
+    let state = [6, 0, 455, 515];
+    assert_eq!(clear_of(state, view, [300, 240]), 310, "the clicked state was under its own window: the window moves to its right");
+    assert_eq!(clear_of([337, 0, 455, 515], view, [500, 240]), -308, "a window at the right moves to the place's left");
+    assert_eq!(clear_of([400, 0, 455, 515], [1400, 515], [500, 240]), 116, "with room on both sides it moves the shorter way");
+    assert_eq!(clear_of(state, view, [620, 240]), 0, "a place the window does not cover keeps the game's place");
+    assert_eq!(clear_of(state, view, [300, 600]), 0, "nor one below it");
+    assert_eq!(clear_of(state, view, [440, 240]), 0, "with no room on either side the window stays where the game puts it");
+    let moved = opened_window([400.0, 300.0], Some([20.0, 20.0]));
+    assert_eq!(art(&moved)[0], 36.0, "a drawn window opened over its place rests beside it, by what it draws");
+}
+
+#[test]
+fn a_window_larger_than_the_view_is_drawn_whole_at_the_largest_scale_that_fits_down_to_the_floor() {
+    let close = |scale: Option<f32>, expected: f32| scale.is_some_and(|scale| (scale - expected).abs() < 1e-4);
+    assert_eq!(fitted_scale([400, 300], [792, 515], TextScale::default()), Some(1.0), "a window that fits keeps the map's scale");
+    assert!(close(fitted_scale([455, 655], [792, 515], TextScale::default()), 514.0 / 655.0), "the state window at 1024 by 640 is drawn whole, smaller");
+    assert!(close(fitted_scale([567, 617], [792, 515], TextScale::default()), 514.0 / 617.0), "and the battle window");
+    assert!(close(fitted_scale([1000, 300], [701, 515], TextScale::default()), 0.7), "down to the floor");
+    assert_eq!(fitted_scale([455, 655], [947, 277], TextScale::default()), None, "below it the window is not drawn in the tile");
+}
+
+#[test]
+fn a_window_grows_with_the_font_size_and_fitting_still_wins() {
+    let close = |scale: Option<f32>, expected: f32| scale.is_some_and(|scale| (scale - expected).abs() < 1e-4);
+    let [small, largest] = [TextScale(0.75), TextScale(1.25)];
+    assert_eq!(fitted_scale([400, 300], [792, 515], largest), Some(1.25), "a window with room grows with the text");
+    assert_eq!(fitted_scale([400, 300], [792, 515], small), Some(0.75), "and shrinks with it");
+    assert!(close(fitted_scale([455, 655], [1600, 900], largest), 1.25), "the state window grows whole where it fits");
+    assert!(close(fitted_scale([455, 655], [1000, 700], largest), 699.0 / 655.0), "and only as far as the view allows");
+    assert!(close(fitted_scale([455, 655], [792, 515], largest), 514.0 / 655.0), "where it does not fit at the map's scale, fitting wins");
+    assert!(close(fitted_scale([1000, 300], [701, 515], largest), 0.7), "down to the same floor of the map's scale");
+    assert_eq!(fitted_scale([455, 655], [947, 277], largest), None, "below which it is not drawn");
+}
+
+#[test]
+fn at_a_larger_font_size_the_whole_window_is_drawn_larger_and_pressed_where_it_is_drawn() {
+    let drawn = scaled_window([1920.0, 1080.0], None, TextScale(1.25));
+    assert!(!drawn.unfitted);
+    let zoom = drawn.batch.quads[0].zoom.expect("a window at a larger font size is drawn larger");
+    assert!((zoom.scale - 1.25).abs() < 1e-4, "by the font size's factor: {}", zoom.scale);
+    assert!(drawn.batch.quads.iter().all(|quad| quad.zoom == Some(zoom)), "every quad at the same scale and place");
+    let [x0, y0, x1, y1] = art(&drawn);
+    let [w0, h0] = { let [a, b, c, d] = art(&fitted_window([1920.0, 1080.0])); [c - a, d - b] };
+    assert!(((x1 - x0) - w0 * 1.25).abs() < 0.5 && ((y1 - y0) - h0 * 1.25).abs() < 0.5, "its art a quarter larger each way");
+    assert!(drawn.closes(zoom.point([104.0, 9.0])), "its close is where it is drawn");
+    let [x0, _, x1, _] = art(&fitted_window([1920.0, 1080.0]));
+    let view = ((x1 - x0) * 1.1).floor();
+    let fitted = scaled_window([view, 1080.0], None, TextScale(1.25));
+    let zoom = fitted.batch.quads[0].zoom.expect("drawn larger as far as the view allows");
+    assert!((zoom.scale - (view - 1.0) / (x1 - x0)).abs() < 1e-4, "fitting wins over the font size: {}", zoom.scale);
+}
+
+fn fitted_window(extent: [f32; 2]) -> crate::Drawn {
+    opened_window(extent, None)
+}
+
+fn opened_window(extent: [f32; 2], opener: Option<[f32; 2]>) -> crate::Drawn {
+    scaled_window(extent, opener, TextScale::default())
+}
+
+fn scaled_window(extent: [f32; 2], opener: Option<[f32; 2]>, text: TextScale) -> crate::Drawn {
+    content_reader_script::test_game::enter();
+    let windows = windows(
+        br#"guiTypes={containerWindowType={name=countrystateview size={width=100 height=50}
+            containerWindowType={name=lower position={x=10 y=48} size={width=60 height=30}
+                iconType={name=terrain_picture spriteType=GFX_even}}
+            buttonType={name=close_button position={x=-6 y=4} quadTextureSprite=GFX_even orientation=UPPER_RIGHT}}}"#,
+    );
+    let resources = fixture();
+    let mut gui = Windows::default();
+    gui.set_text(text);
+    let mut draw = || {
+        gui.draw(&windows, &resources, &Bindings::default(), 1, Selection::State(9904), [0.0; 2], opener, false, &mut None, extent, false, Tick { time: 0.0, dt: 0.0 }, true, false, None)
+            .unwrap()
+    };
+    draw();
+    draw()
+}
+
+fn art(drawn: &crate::Drawn) -> [f32; 4] {
+    drawn
+        .batch
+        .quads
+        .iter()
+        .filter_map(viewer_native_gui::sprites::Quad::art_bounds)
+        .map(|[x, y, w, h]| [x, y, x + w, y + h])
+        .fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |[a, b, c, d], [e, f, g, h]| [a.min(e), b.min(f), c.max(g), d.max(h)])
+}
+
+#[test]
+fn a_fitted_windows_close_is_pressed_where_it_is_drawn() {
+    let [x0, _, x1, _] = art(&fitted_window([1920.0, 1080.0]));
+    let view = ((x1 - x0) * 0.8).floor();
+    let scale = (view - 1.0) / (x1 - x0);
+    let drawn = fitted_window([view, 1080.0]);
+    assert!(!drawn.unfitted);
+    let zoom = drawn.batch.quads[0].zoom.expect("a window wider than the view is drawn smaller");
+    assert!((zoom.scale - scale).abs() < 1e-4, "at the largest scale that fits: {} against {scale}", zoom.scale);
+    assert!(drawn.batch.quads.iter().all(|quad| quad.zoom == Some(zoom)), "every quad at the same scale and place");
+    let [left, _, right, _] = art(&drawn);
+    assert!(left >= -0.01 && right <= view + 0.01, "the whole window's art is in the view: {left}..{right} in {view}");
+    assert!(drawn.closes(zoom.point([104.0, 9.0])), "its close is where it is drawn");
+    assert!(drawn.contains(zoom.point([40.0, 70.0])), "and so is the panel below it");
+    let whole = fitted_window([1920.0, 1080.0]);
+    assert!(whole.batch.quads.iter().all(|quad| quad.zoom.is_none()), "a window that fits is drawn as the game draws it");
+}
+
+#[test]
+fn below_the_floor_the_window_is_not_drawn_and_its_name_is_reported() {
+    let [x0, _, x1, _] = art(&fitted_window([1920.0, 1080.0]));
+    let drawn = fitted_window([((x1 - x0) * 0.6).floor(), 1080.0]);
+    assert!(drawn.unfitted, "the window does not fit at the floor");
+    assert!(drawn.batch.quads.is_empty(), "so nothing of it is drawn in the tile");
+    assert!(!drawn.contains([20.0, 20.0]) && !drawn.closes([104.0, 9.0]), "and nothing of it takes the pointer");
+    let mut bindings = Bindings::default();
+    bindings.values.insert("state_info_window/state_name".into(), crate::Widget { text: Some("Fixture State".into()), ..Default::default() });
+    assert_eq!(bindings.title().as_deref(), Some("Fixture State"), "the name the window would show");
+    assert_eq!(Bindings::default().title(), None);
+}
+
+#[test]
+fn a_window_is_measured_by_the_art_it_draws_not_by_an_empty_container() {
+    content_reader_script::test_game::enter();
+    let windows = windows(
+        br#"guiTypes={containerWindowType={name=countrystateview size={width=100 height=50}
+            containerWindowType={name=wide position={x=0 y=0} size={width=400 height=10}}
+            containerWindowType={name=lower position={x=10 y=48} size={width=60 height=30}
+                iconType={name=terrain_picture spriteType=GFX_even}}
+            buttonType={name=close_button position={x=-6 y=4} quadTextureSprite=GFX_even orientation=UPPER_RIGHT}}}"#,
+    );
+    let resources = fixture();
+    let mut gui = Windows::default();
+    let mut draw = |extent: [f32; 2], opener: Option<[f32; 2]>| {
+        gui.draw(&windows, &resources, &Bindings::default(), 1, Selection::State(9904), [0.0; 2], opener, false, &mut None, extent, false, Tick { time: 0.0, dt: 0.0 }, true, false, None)
+            .unwrap()
+    };
+    draw([200.0, 1080.0], None);
+    let drawn = draw([200.0, 1080.0], None);
+    assert!(!drawn.unfitted, "a container that draws nothing does not make the window too wide");
+    assert!(drawn.batch.quads.iter().all(|quad| quad.zoom.is_none()), "so it is drawn at the map's scale");
+    let moved = draw([400.0, 1080.0], Some([20.0, 20.0]));
+    assert_eq!(art(&moved)[0], 36.0, "and there is room beside the place that opened it");
+}
+

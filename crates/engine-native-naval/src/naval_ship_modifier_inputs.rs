@@ -8,7 +8,7 @@ use engine_native::cship::modifier_sources::{
 use engine_native::cship::modifier_sources::{add, array, auth, element, ptr, site, text};
 use engine_native_memory::{Memory, capture_text::Owned, cpdx_array::Array};
 use engine_native::cnaval_combatant::field;
-use engine_sites::Rva;
+use engine_sites::{Rva, after_strength};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ContextRow {
@@ -798,10 +798,10 @@ pub fn visit_sources<const TERMINAL: bool>(
     mut memo: Option<&mut SourceMemo>,
     emit: &mut impl FnMut(SourceRow, Option<usize>) -> Result<(), &'static str>,
 ) -> Result<ContextRow, &'static str> {
-    use engine_native::{ccountry, cship, ctask_force, cunit};
+    use engine_native::{ccountry, cequipment_variant, cship, ctask_force, cunit};
     use engine_native_parts::cnavy_leader;
     auth(memory, base, ship, cship::VTABLE_RVA)?;
-    let task = ptr(memory, ship, 0x728)?;
+    let task = ptr(memory, ship, after_strength(cship::TASK_FORCE))?;
     auth(memory, base, task, ctask_force::VTABLE_RVA)?;
     let task_ref = field(memory, task, cunit::HANDLE)?;
     let country_id = field(memory, task, cunit::ROSTER_OWNER)?;
@@ -847,18 +847,19 @@ pub fn visit_sources<const TERMINAL: bool>(
         country: country_id,
         commander,
         ship_class: field(memory, ship, 0x88)?,
-        subunit: field(memory, ship, 0x60c)?,
+        subunit: field(memory, ship, after_strength(cship::SUBUNIT_INDEX))?,
         ..Default::default()
     };
     row.weather_factor = field(memory, ship, 0x270)?;
     row.fuel = [field(memory, task, 0x4f8)?, field(memory, task, 0x500)?];
-    row.formation_flags = field(memory, ship, 0x628)?;
+    row.formation_flags = field(memory, ship, after_strength(cship::FORMATION_FLAGS))?;
     row.detection_base = field(memory, ship, 0x1b8)?;
     row.air_detection_base = field(memory, ship, 0x1e0)?;
-    for (index, offset) in [0x1e8, 0x1f8, 0x210, 0x208, 0x318].into_iter().enumerate() {
+    let weapon_offsets = [0x1e8, 0x1f8, 0x210, 0x208, after_strength(0x318)];
+    for (index, offset) in weapon_offsets.into_iter().enumerate() {
         row.weapon_bases[index] = field(memory, ship, offset)?;
     }
-    let air_base = ptr(memory, ship, 0x730)?;
+    let air_base = ptr(memory, ship, after_strength(cship::CARRIER_AIR_BASE))?;
     if air_base != 0 {
         auth(memory, base, air_base, engine_native_parts::cair_base_layout::VTABLE_RVA)?;
         row.air_base = field(memory, air_base, engine_native_parts::cair_base_layout::HANDLE)?;
@@ -877,7 +878,7 @@ pub fn visit_sources<const TERMINAL: bool>(
                 reference: field(memory, variant, 8)?,
                 weights: [
                     field(memory, entry, 8)?,
-                    field::<u64>(memory, variant, engine_native::cequipment_variant::CLASSIFIER_FLAGS)?
+                    field::<u64>(memory, variant, after_strength(cequipment_variant::CLASSIFIER_FLAGS))?
                         as i64,
                 ],
                 ..Default::default()
@@ -891,8 +892,8 @@ pub fn visit_sources<const TERMINAL: bool>(
         let root = ptr(memory, site(base, Rva(0x033d_e590))?, 0)?;
         visit_modifier(emit, 1, ptr(memory, root, 0xb0)?)?;
     }
-    visit_modifier(emit, 2, add(ship, 0x740)?)?;
-    let medals = ptr(memory, ship, 0x8f8)?;
+    visit_modifier(emit, 2, add(ship, after_strength(0x740))?)?;
+    let medals = ptr(memory, ship, after_strength(0x8f8))?;
     visit_modifier(emit, 3, add(medals, 0x1a0)?)?;
     doctrine_kept::<TERMINAL>(memory, base, task, doctrine_keys, &mut memo, emit)?;
     let location = ptr(memory, task, cunit::LOCATION)?;
@@ -1022,7 +1023,7 @@ pub fn visit_sources<const TERMINAL: bool>(
             )?),
         )?;
     }
-    let criticals = array(memory, ship, 0x918, 16)?;
+    let criticals = array(memory, ship, after_strength(0x918), 16)?;
     for index in 0..criticals.count {
         let p = element(criticals, index, 16)?;
         let definition = ptr(memory, p, 0)?;

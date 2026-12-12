@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const MAGIC: &[u8; 8] = b"H4JRNL02";
+pub const MAGIC: &[u8; 8] = b"H4JRNL01";
 
 fn check_magic(bytes: &[u8]) -> io::Result<()> {
     if bytes.starts_with(MAGIC) {
@@ -401,7 +401,7 @@ pub trait Source {
 
     fn advance(&mut self);
 
-    fn retire(&mut self) -> io::Result<()>;
+    fn retire(&mut self, keep: u32) -> io::Result<()>;
 
     fn finish(&mut self) -> io::Result<()>;
 
@@ -478,6 +478,11 @@ impl Journal {
             keeps: true,
             ..Self::open(directory, capture)
         }
+    }
+
+    pub fn unread_bytes(&self) -> io::Result<u64> {
+        let Some(file) = &self.file else { return Ok(0) };
+        Ok(file.metadata()?.len().saturating_sub(self.base + self.at as u64))
     }
 
     pub fn captures(directory: &Path) -> io::Result<Vec<u32>> {
@@ -679,11 +684,12 @@ impl Source for Journal {
         }
     }
 
-    fn retire(&mut self) -> io::Result<()> {
-        for segment in self.retired..self.segment {
+    fn retire(&mut self, keep: u32) -> io::Result<()> {
+        let below = keep.min(self.segment);
+        for segment in self.retired..below {
             self.let_go(&self.path(segment))?;
         }
-        self.retired = self.segment;
+        self.retired = self.retired.max(below);
         Ok(())
     }
 
@@ -697,26 +703,11 @@ impl Source for Journal {
     }
 
     fn producing(&mut self) -> io::Result<bool> {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
         if self.finished || self.keeps {
             return Ok(false);
         }
         self.file = None;
-        let newest = |journal: &Self| journal.held().map(|held| held.into_iter().next_back());
-        let mut found = newest(self)?;
-        while let Some((segment, path)) = found {
-            match fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&path) {
-                Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => return Ok(true),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => found = newest(self)?,
-                Err(error) => return Err(error),
-                Ok(free) => {
-                    found = newest(self)?.filter(|(now, _)| *now != segment);
-                    drop(free);
-                }
-            }
-        }
-        Ok(false)
+        producer_holds_newest(self)
     }
 
     fn damage(&mut self) -> io::Result<Option<(u32, u64)>> {
@@ -974,6 +965,17 @@ mod tests {
             writer.hour(witness, b"manifest", &[b"one", b"", b"two"]).unwrap();
         }
         writer.finish(None).unwrap();
+        let mut journal = Journal::open_read_only(&folder.0, 0);
+        journal.start(1).unwrap();
+        assert!(matches!(journal.record().unwrap(), Some(Record::Run { .. })));
+        let size = journal.unread_bytes().unwrap();
+        journal.advance();
+        assert!(journal.unread_bytes().unwrap() < size);
+        assert!(journal.unread_bytes().unwrap() > 0);
+        while journal.record().unwrap().is_some() {
+            journal.advance();
+        }
+        assert_eq!(journal.unread_bytes().unwrap(), 0);
         let mut read = Vec::new();
         for (_, _, path) in segments(&folder.0).unwrap() {
             for record in Segment::read(&path).unwrap().records(0) {
@@ -995,13 +997,13 @@ mod tests {
     fn a_segment_of_another_version_is_refused_by_name() {
         let folder = Folder::new("version");
         let older = folder.0.join("columnar.0.0.h4j");
-        std::fs::write(&older, b"H4JRNL01\x05\0\0\0\0").unwrap();
+        std::fs::write(&older, b"H4JRNL02\x05\0\0\0\0").unwrap();
         let refused = |error: io::Error| {
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             error.to_string()
         };
         let whole = refused(Segment::read(&older).err().unwrap());
-        assert!(whole.contains("version 01") && whole.contains("version 02 only"), "{whole}");
+        assert!(whole.contains("version 02") && whole.contains("version 01 only"), "{whole}");
         let growing = refused(Tail::open(&older).unwrap().records(|_| Ok(true)).unwrap_err());
         assert_eq!(growing, whole);
         let other = folder.0.join("columnar.0.1.h4j");
@@ -1010,4 +1012,29 @@ mod tests {
         std::fs::write(&other, b"H4J").unwrap();
         assert!(Segment::read(&other).is_err());
     }
+}
+
+#[cfg(not(windows))]
+fn producer_holds_newest(_journal: &Journal) -> io::Result<bool> {
+    Ok(false)
+}
+
+#[cfg(windows)]
+fn producer_holds_newest(journal: &Journal) -> io::Result<bool> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    let newest = |journal: &Journal| journal.held().map(|held| held.into_iter().next_back());
+    let mut found = newest(journal)?;
+    while let Some((segment, path)) = found {
+        match fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&path) {
+            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => found = newest(journal)?,
+            Err(error) => return Err(error),
+            Ok(free) => {
+                found = newest(journal)?.filter(|(now, _)| *now != segment);
+                drop(free);
+            }
+        }
+    }
+    Ok(false)
 }

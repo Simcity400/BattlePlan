@@ -1,73 +1,63 @@
 use super::*;
 use collector_workers::acquisition::lock_unpoisoned;
-use std::{
-    ops::{Deref, DerefMut},
-    sync::{
-        Condvar,
-        atomic::{AtomicU64, Ordering::Relaxed},
-    },
-};
+use std::ops::{Deref, DerefMut};
 
-struct Slot {
-    state: Mutex<State>,
-    returned: Condvar,
-    generation: AtomicU64,
+struct State {
+    store: Option<Held>,
+    latest: u64,
+    spares: Vec<Held>,
 }
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one static slot holds the store inline so a return never allocates"
-)]
-enum State {
-    Vacant,
-    Ready(Held),
-    Loaned,
-}
-static SLOT: Slot = Slot {
-    state: Mutex::new(State::Vacant),
-    returned: Condvar::new(),
-    generation: AtomicU64::new(0),
-};
+static SLOT: Mutex<State> = Mutex::new(State {
+    store: None,
+    latest: 0,
+    spares: Vec::new(),
+});
 
 pub(super) fn forget() {
-    let mut state = lock_unpoisoned(&SLOT.state);
-    SLOT.generation.fetch_add(1, Relaxed);
-    if let State::Ready(held) = &mut *state {
+    let mut state = lock_unpoisoned(&SLOT);
+    state.latest += 1;
+    if let Some(held) = &mut state.store {
         held.clear();
     }
+    let spares = std::mem::take(&mut state.spares);
+    drop(state);
+    drop(spares);
 }
 
 #[derive(Default)]
 pub(super) struct Loan {
     value: Held,
-    owner: Option<&'static Slot>,
+    owner: Option<&'static Mutex<State>>,
     complete: bool,
-    generation: u64,
+    id: u64,
+    #[cfg(test)]
+    pub(super) before_store: Option<fn()>,
 }
 impl Loan {
     pub(super) fn take() -> Result<Self, &'static str> {
-        let mut state = lock_unpoisoned(&SLOT.state);
-        while matches!(*state, State::Loaned) {
-            if collector_memory::terminal::failed()
-                || collector_workers::panic_failure::first().is_some()
-            {
-                return Err("unit speed preceding settlement unavailable");
-            }
-            state = SLOT
-                .returned
-                .wait_timeout(state, std::time::Duration::from_millis(10))
-                .unwrap_or_else(|p| p.into_inner())
-                .0;
+        if collector_memory::terminal::failed()
+            || collector_workers::panic_failure::first().is_some()
+        {
+            return Err("unit speed preceding settlement unavailable");
         }
-        let value = match std::mem::replace(&mut *state, State::Loaned) {
-            State::Vacant => Held::default(),
-            State::Ready(value) => value,
-            State::Loaned => unreachable!("one unit speed store loan"),
+        let (value, id) = {
+            let mut state = lock_unpoisoned(&SLOT);
+            state.latest += 1;
+            let id = state.latest;
+            let value = state
+                .store
+                .take()
+                .or_else(|| state.spares.pop())
+                .unwrap_or_default();
+            (value, id)
         };
         Ok(Self {
             value,
             owner: Some(&SLOT),
             complete: false,
-            generation: SLOT.generation.load(Relaxed),
+            id,
+            #[cfg(test)]
+            before_store: None,
         })
     }
     pub(super) fn return_complete(&mut self) {
@@ -100,13 +90,28 @@ impl DerefMut for Loan {
 impl Drop for Loan {
     fn drop(&mut self) {
         if let Some(owner) = self.owner.take() {
-            let mut state = lock_unpoisoned(&owner.state);
-            if !self.complete || self.generation != owner.generation.load(Relaxed) {
-                self.value.clear();
+            let mut value = std::mem::take(&mut self.value);
+            #[cfg(test)]
+            if let Some(before_store) = self.before_store {
+                before_store();
             }
-            assert!(matches!(*state, State::Loaned), "one unit speed store loan");
-            *state = State::Ready(std::mem::take(&mut self.value));
-            owner.returned.notify_one();
+            let mut state = lock_unpoisoned(owner);
+            if self.id == state.latest {
+                if !self.complete {
+                    value.clear();
+                }
+                state.store = Some(value);
+                let spares = std::mem::take(&mut state.spares);
+                drop(state);
+                drop(spares);
+            } else {
+                value.clear();
+                if engine_allocation::advisory(|| engine_allocation::reserve(&mut state.spares, 1))
+                    .is_ok()
+                {
+                    state.spares.push(value);
+                }
+            }
         }
     }
 }

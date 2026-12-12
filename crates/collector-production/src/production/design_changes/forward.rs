@@ -185,7 +185,7 @@ impl Forwarding {
     fn invalidate(&'static self) {
         let old = self
             .admission
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |old| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |old| {
                 Some(old.wrapping_add(2) & !1)
             })
             .unwrap();

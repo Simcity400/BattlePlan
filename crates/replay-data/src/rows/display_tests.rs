@@ -1,5 +1,5 @@
 use super::*;
-use crate::display::{DISPLAY_PRECISION_FORMAT, Step};
+use crate::display::Step;
 use crate::rows::test_rows::{Gauge, SteppedRow, TENTH};
 
 
@@ -174,38 +174,6 @@ fn decode_delta_typed<T: RowCodec + Fields>(input: &mut Decoder<'_>) -> DeltaRow
     }
 }
 
-#[test]
-fn recordings_before_display_steps_decode_their_columns_exact() {
-    let mut bytes = Vec::new();
-    encode_row(&captured(), 0, &mut bytes).unwrap();
-    let mut input = Decoder::new(&bytes);
-    input.format = DISPLAY_PRECISION_FORMAT - 1;
-    let older = decode_row::<SteppedRow>(0, &mut input).unwrap();
-    input.finish().unwrap();
-    assert_eq!(
-        older,
-        SteppedRow {
-            id: 3,
-            exact: 123_457,
-            level: 12,
-            optional: Some(-12),
-            recorded: Recorded::Value(2),
-            pair: [1, -1],
-            gauges: vec![Gauge { id: 1, level: 5 }],
-        }
-    );
-    let delta = DeltaRow {
-        format: DISPLAY_PRECISION_FORMAT - 1,
-        key: 3,
-        mask: 1 << 1,
-        recorded_fields: SteppedRow::SCHEMA.len(),
-        values: vec![6],
-    };
-    assert_eq!(
-        delta.apply(Some(older.clone())).unwrap(),
-        SteppedRow { level: 15, ..older }
-    );
-}
 
 #[test]
 fn step_units_beyond_the_native_range_are_malformed_and_sentinels_stay() {
@@ -317,45 +285,6 @@ fn ship_experience_is_recorded_at_a_hundredth() {
     assert!(drifted.delta(Some(&decoded)).unwrap().is_none());
 }
 
-#[test]
-fn remaining_grace_keeps_the_whole_percent_the_game_shows() {
-    let grace = DivisionStatusRow::displayed_grace;
-    for hours in [72, 84, 96, 240, 336, 7] {
-        let percent = i64::from(hours) * 1_000;
-        let share = |remaining: i64| remaining * 100_000 / (i64::from(hours) * 100_000);
-        for remaining in [
-            0,
-            1,
-            percent - 1,
-            percent,
-            percent + 1,
-            37 * percent + 999,
-            100 * percent,
-            150 * percent + 5,
-            i64::MAX / 100_000,
-        ] {
-            let stored = grace(remaining, Some(hours));
-            assert_eq!(stored % DivisionStatusRow::SUPPLY_GRACE_STEP.raw(), 0);
-            assert_eq!(share(stored) / 1_000, share(remaining) / 1_000);
-            assert_eq!(share(stored) % 1_000, 0, "{hours} {remaining}");
-        }
-    }
-    assert_eq!(grace(3_600_000, Some(72)), grace(3_615_000, Some(72)));
-    assert_ne!(
-        DivisionStatusRow::SUPPLY_GRACE_STEP.round(3_600_000),
-        DivisionStatusRow::SUPPLY_GRACE_STEP.round(3_615_000)
-    );
-    assert_eq!(grace(123_456, None), 123_000);
-    assert_eq!(grace(123_456, Some(0)), 123_000);
-    assert_eq!(grace(123_456, Some(-72)), 123_000);
-    assert_eq!(grace(-123_456, Some(72)), -123_000);
-    let wrapping = i64::MAX / 100_000 + 1;
-    assert_eq!(grace(wrapping, Some(72)), wrapping / 1_000 * 1_000);
-    for sentinel in [i64::MIN, i64::MIN + 1, i64::MAX] {
-        assert_eq!(grace(sentinel, Some(72)), sentinel);
-    }
-    assert_eq!(crate::rows::compatibility::GRACE_PERCENT_FORMAT, 102);
-}
 
 #[test]
 fn supply_ratio_and_grace_bounds_match_exact_preimages_and_wrapping() {

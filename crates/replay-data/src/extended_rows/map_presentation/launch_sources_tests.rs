@@ -1,5 +1,4 @@
 use super::*;
-use crate::format::FormatVersion;
 
 fn ordered_sources() -> ReservedLaunchSources {
     ReservedLaunchSources {
@@ -176,87 +175,6 @@ fn reserved_launch_delta_clears_and_reintroduces_only_its_suffix_with_three_byte
     }
 }
 
-#[test]
-fn reserved_launch_historical_snapshots_and_insert_deltas_leave_named_gap() {
-    let table = TableId::ReservedCountryNaming;
-    let field = table
-        .last_change()
-        .appended
-        .iter()
-        .find(|field| field.name == "launch_sources")
-        .expect("launch sources has a compatibility entry");
-    assert_eq!(field.index, 17);
-    let format = FormatVersion::read(field.introduced - 1).unwrap();
-    let fields = format.fields(table);
-    assert!(fields <= field.index);
-    let row = ReservedCountryNamingRow {
-        tag: vec![0xff, 0, b'R'],
-        built: 7,
-        country_array: Some(vec![0, 7, 0, 7]).into(),
-        owned_state_count: Some(i32::MIN).into(),
-        launch_sources: Some(ReservedLaunchSources {
-            naval_bases: LaunchNavalBases::NativeNull,
-            ..ordered_sources()
-        })
-        .into(),
-        ..Default::default()
-    };
-    let mut bytes = Vec::new();
-    row.encode_fields(&mut bytes).unwrap();
-    let mut input = Decoder::new(&bytes);
-    for kind in &ReservedCountryNamingRow::SCHEMA[..fields] {
-        kind.decode(&mut input).unwrap();
-    }
-    let prefix = &bytes[..bytes.len() - input.remaining()];
-    let mut input = Decoder::new(prefix);
-    input.format = format.version();
-    input.recorded_fields = fields;
-    let historical = ReservedCountryNamingRow::decode_fields(0, &mut input).unwrap();
-    input.finish().unwrap();
-    assert_eq!(historical.tag, row.tag);
-    assert_eq!(historical.country_array, row.country_array);
-    assert_eq!(historical.owned_state_count, row.owned_state_count);
-    assert_eq!(historical.launch_sources, Recorded::NotRecorded);
-    assert_eq!(historical.recorded_fields_bytes().unwrap(), prefix.len());
-    assert_eq!(
-        historical.not_recorded_fields(),
-        full_mask(ReservedCountryNamingRow::SCHEMA.len()) ^ full_mask(fields)
-    );
-    assert!(
-        historical
-            .launch_sources
-            .require("launch sources of reserved country naming")
-            .unwrap_err()
-            .contains("not recorded")
-    );
-    assert!(historical.encode_fields(&mut Vec::new()).is_err());
-    assert!(historical.delta(None).is_err());
-    assert!(
-        format
-            .field_gaps(table)
-            .any(|reason| reason.contains("launch_sources not recorded"))
-    );
-
-    let insert = row.delta(None).unwrap().unwrap();
-    let mut input = Decoder::new(&insert.values);
-    for kind in &ReservedCountryNamingRow::SCHEMA[..fields] {
-        kind.decode_change(&mut input).unwrap();
-    }
-    let prefix = &insert.values[..insert.values.len() - input.remaining()];
-    let mut bytes = Vec::new();
-    table.encode_key(0, 0, &mut bytes).unwrap();
-    bytes.extend_from_slice(&full_mask(fields).to_le_bytes()[..fields.div_ceil(8)]);
-    bytes.extend_from_slice(prefix);
-    let mut input = Decoder::new(&bytes);
-    input.format = format.version();
-    let delta = decode_delta(table, 0, &mut input).unwrap();
-    input.finish().unwrap();
-    assert_eq!(
-        delta.apply::<ReservedCountryNamingRow>(None).unwrap(),
-        historical
-    );
-    assert!(encode_delta(table, &delta, 0, &mut Vec::new()).is_err());
-}
 
 #[test]
 fn reserved_launch_packet_option_tags_counts_and_framing_are_strict() {

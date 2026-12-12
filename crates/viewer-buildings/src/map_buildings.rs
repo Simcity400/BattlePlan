@@ -106,18 +106,18 @@ impl Defines {
     }
 }
 
-use viewer_gpu::province_map::{ProvinceMap, pixel};
+use viewer_gpu::province_map::{BitMask, ProvinceMap, pixel};
 
 pub struct CityTerrain<'a> {
     pub width: u32,
     pub height: u32,
-    pub spawn_city: &'a [bool],
+    pub spawn_city: &'a BitMask,
 }
 
 impl CityTerrain<'_> {
     pub fn at(&self, x: f32, z: f32) -> bool {
         pixel(self.width, self.height, x, z)
-            .and_then(|index| self.spawn_city.get(index).copied())
+            .and_then(|index| self.spawn_city.get(index))
             .unwrap_or(false)
     }
 }
@@ -1255,7 +1255,7 @@ impl MapBuildingAssets {
         frame: &DecodedFrame,
         vision: &Arc<Vision>,
         city: &CityTerrain<'_>,
-        bank: &Arc<Vec<bool>>,
+        bank: &Arc<BitMask>,
         base: Option<&BuildingsBase>,
         spans: &mut viewer_runtime::profiling::BuilderSpans,
     ) -> io::Result<(PreparedBuildings, MapBuildingSummary, BuildingsBase)> {
@@ -1274,7 +1274,7 @@ impl MapBuildingAssets {
         input: replay_frame::frame::HourInput<'_>,
         vision: &Arc<Vision>,
         city: &CityTerrain<'_>,
-        bank: &Arc<Vec<bool>>,
+        bank: &Arc<BitMask>,
         base: Option<&BuildingsBase>,
         spans: &mut viewer_runtime::profiling::BuilderSpans,
     ) -> io::Result<(PreparedBuildings, MapBuildingSummary, BuildingsBase)> {
@@ -1286,7 +1286,7 @@ impl MapBuildingAssets {
         input: replay_frame::frame::HourInput<'_>,
         vision: &Arc<Vision>,
         city: &CityTerrain<'_>,
-        bank: Option<&Arc<Vec<bool>>>,
+        bank: Option<&Arc<BitMask>>,
         base: Option<&BuildingsBase>,
         spans: &mut viewer_runtime::profiling::BuilderSpans,
     ) -> io::Result<(PreparedBuildings, MapBuildingSummary, BuildingsBase)> {

@@ -22,7 +22,7 @@ pub fn category_names(mask: u64) -> Result<Vec<&'static str>, u64> {
     }
 }
 
-pub const STAT_COUNT: usize = 78;
+pub use engine_executable::native_values::equipment_variant::{MAX_STAT_COUNT, STAT_COUNT};
 
 pub fn stat_metadata() -> &'static [(&'static str, &'static str, bool)] {
     use engine_executable::executable_tables::{auxiliary_part, required};
@@ -31,6 +31,10 @@ pub fn stat_metadata() -> &'static [(&'static str, &'static str, bool)] {
 }
 
 pub fn stat_index(keyword: &[u8]) -> Option<usize> {
+    unit_bonus_stat_index(keyword).filter(|&index| index < STAT_COUNT)
+}
+
+pub fn unit_bonus_stat_index(keyword: &[u8]) -> Option<usize> {
     stat_metadata()
         .iter()
         .position(|(name, _, _)| name.as_bytes() == keyword)

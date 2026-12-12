@@ -722,7 +722,7 @@ impl Writer for ConstructionProjects {
     }
 
     fn version(&self) -> u32 {
-        2
+        1
     }
 
     fn tables(&self) -> &'static [Output] {

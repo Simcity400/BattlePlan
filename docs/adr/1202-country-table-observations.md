@@ -8,4 +8,4 @@ Factory counts use the game's three recalculated groups, including mod buildings
 
 An exile row identifies its native country and host at the supplying hour. Country choices can match either one. Unknown hosts or membership produce diagnostics. Paint numerical cells and report the hour they actually answer. Update the country filter when group membership changes and load every compared name for a name sort, while keeping flag reads limited to mounted rows.
 
-[Game score](../../ui/src/widgets/game-score/GameScoreWidget.tsx) · [Generals](../../ui/src/widgets/generals/GeneralsWidget.tsx) · [Career](../../ui/src/widgets/general-career/CareerView.tsx) · [Factory group counts](../../ui/src/widgets/factories/factoriesData.ts) · [Experience](../../ui/src/widgets/experience/experienceData.ts) · [Exiles](../../ui/src/widgets/governments-in-exile/GovernmentsInExileWidget.tsx)
+Game score · Generals · Career · Experience · Exiles

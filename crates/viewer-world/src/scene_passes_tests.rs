@@ -1,5 +1,5 @@
 use super::*;
-use eframe::wgpu::{self, util::DeviceExt};
+use wgpu::{self, util::DeviceExt};
 use std::sync::Arc;
 #[cfg(test)]
 use viewer_runtime::test_support::TEST_HANG_GUARD;

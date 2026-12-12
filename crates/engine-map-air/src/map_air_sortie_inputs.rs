@@ -8,7 +8,7 @@ pub mod patrol;
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    memory::{RecordField, RecordLayout, RecordSources},
+    memory::{PosternLayout, RecordField, RecordLayout, RecordSources, postern_fields},
     read,
     read_slice,
     walk::Buffer,
@@ -92,7 +92,7 @@ fn normalization(
         .ok()
         .and_then(|index| cair_wing::mission_stat_record(memory, wing, index).ok());
     let night_stat = record
-        .and_then(|record| record.checked_add(cair_wing::NIGHT_OPERATIONS_STAT * 8))
+        .and_then(|record| record.checked_add(engine_sites::native_stat_index(cair_wing::NIGHT_OPERATIONS_STAT) * 8))
         .and_then(|at| read(memory, at));
     let detection = if spotting {
         record
@@ -417,8 +417,11 @@ const DEFINITION_FIELDS: [RecordField; 2] = [
         len: 8,
     },
 ];
-const DEFINITION_LAYOUT: RecordLayout<'static> =
-    RecordLayout::new(&DEFINITION_FIELDS, 16).expect("valid definition layout");
+const DEFINITION_LAYOUT: PosternLayout = PosternLayout::new(
+    &DEFINITION_FIELDS,
+    &postern_fields(DEFINITION_FIELDS, csub_unit_definition::MAXIMUM_SPEED),
+    16,
+);
 
 pub fn definition_air_flags_gathered(
     memory: &impl Memory,
@@ -454,7 +457,7 @@ fn gather_definitions(
     let mut records = [0_u8; DEFINITION_BATCH * 16];
     let read = memory.copy_records(
         RecordSources::Pointers(&definitions[..read]),
-        &DEFINITION_LAYOUT,
+        DEFINITION_LAYOUT.current(),
         &mut records[..read * 16],
     ) / DEFINITION_FIELDS.len();
     let (Ok(real), Ok(null)) = (
@@ -481,7 +484,7 @@ pub fn definition_air_flags(
     let definition = pointer(memory, pool, engine_native_parts::cair_wing_pool::DEFINITION)?;
     match field::<u64>(memory, definition, 0)? {
         real if real == vtable(base, csub_unit_definition::VTABLE_RVA)? => {
-            field(memory, definition, csub_unit_definition::AIR_FLAGS)
+            field(memory, definition, engine_sites::after_strength(csub_unit_definition::AIR_FLAGS))
         }
         null if null == vtable(base, csub_unit_definition::NULL_VTABLE_RVA)? => Ok(0),
         _ => Err("air wing pool definition identity mismatch"),

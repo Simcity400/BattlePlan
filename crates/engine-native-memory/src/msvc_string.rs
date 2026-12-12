@@ -395,6 +395,27 @@ impl Descriptor {
         Ok(())
     }
 
+    pub fn same_text(&self, other: &Self, memory: &impl Memory) -> Result<bool, &'static str> {
+        if self.len != other.len {
+            return Ok(false);
+        }
+        let (mut mine, mut theirs) = ([0_u8; 64], [0_u8; 64]);
+        let mut compared = Ok(true);
+        let mut at = 0;
+        while at < self.len && compared == Ok(true) {
+            let count = (self.len - at).min(mine.len());
+            compared = self
+                .copy_chunk(memory, at, &mut mine[..count])
+                .and_then(|()| other.copy_chunk(memory, at, &mut theirs[..count]))
+                .map(|()| mine[..count] == theirs[..count]);
+            at += count;
+        }
+        mine.fill(0);
+        theirs.fill(0);
+        std::hint::black_box((&mine, &theirs));
+        compared
+    }
+
     pub fn copy(&self, memory: &impl Memory, output: &mut [u8]) -> Result<(), &'static str> {
         let output = output
             .get_mut(..self.len)

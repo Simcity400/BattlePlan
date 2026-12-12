@@ -51,6 +51,23 @@ static WRITER_TICKS: AtomicU64 = AtomicU64::new(0);
 static INTERVAL_TICKS: AtomicU64 = AtomicU64::new(0);
 static LAST_HOUR_TICKS: AtomicU64 = AtomicU64::new(0);
 static MAX_HOUR_TICKS: AtomicU64 = AtomicU64::new(0);
+
+#[must_use]
+pub struct BuildingChange {
+    pub territory: Option<crate::territory_changes::Marks<'static>>,
+    pub rail: Option<crate::dirty_set::Dirty<'static>>,
+    pub raid: Option<crate::dirty_set::Dirty<'static>>,
+    pub status: crate::watch_registry::Notification<'static>,
+}
+
+static DAMAGE_CHANGE: OnceLock<fn(usize) -> BuildingChange> = OnceLock::new();
+
+pub fn watch_damage(notify: fn(usize) -> BuildingChange) -> Result<(), &'static str> {
+    DAMAGE_CHANGE
+        .set(notify)
+        .map_err(|_| "building damage changes already registered")
+}
+
 #[derive(Default)]
 #[repr(C)]
 struct Observation {
@@ -59,8 +76,10 @@ struct Observation {
     game: usize,
     output: usize,
     valid: bool,
+    change: Option<BuildingChange>,
 }
-const _: () = assert!(std::mem::size_of::<Observation>() <= 0xa0);
+const OBSERVATION_OFFSET: usize = 0x90;
+const STACK: usize = (OBSERVATION_OFFSET + size_of::<Observation>()).next_multiple_of(16) + 8;
 pub fn active() -> usize {
     LEDGER.active.load(Ordering::SeqCst)
 }
@@ -184,13 +203,13 @@ fn drain_admitted() -> Result<(), &'static str> {
 }
 core::arch::global_asm!(
     ".text", ".globl building_damage_entry", ".seh_proc building_damage_entry",
-    "building_damage_entry:", "sub rsp, 0x138", ".seh_stackalloc 0x138", ".seh_endprologue",
+    "building_damage_entry:", "sub rsp, {stack}", ".seh_stackalloc {stack}", ".seh_endprologue",
     "mov [rsp + 0x40], rcx", "mov [rsp + 0x48], rdx",
     "mov [rsp + 0x50], r8", "mov [rsp + 0x58], r9",
-    "mov rax, [rsp + 0x160]", "mov [rsp + 0x60], rax", "mov [rsp + 0x20], rax",
-    "mov rax, [rsp + 0x168]", "mov [rsp + 0x68], rax", "mov [rsp + 0x28], rax",
-    "mov rax, [rsp + 0x138]", "mov [rsp + 0x70], rax", "mov [rsp + 0x30], rax",
-    "lea rax, [rsp + 0x90]", "mov [rsp + 0x38], rax",
+    "mov rax, [rsp + {stack} + 0x28]", "mov [rsp + 0x60], rax", "mov [rsp + 0x20], rax",
+    "mov rax, [rsp + {stack} + 0x30]", "mov [rsp + 0x68], rax", "mov [rsp + 0x28], rax",
+    "mov rax, [rsp + {stack}]", "mov [rsp + 0x70], rax", "mov [rsp + 0x30], rax",
+    "lea rax, [rsp + {observation}]", "mov [rsp + 0x38], rax",
     "call {before}", "mov [rsp + 0x78], rax",
     "mov rcx, [rsp + 0x40]", "mov rdx, [rsp + 0x48]",
     "mov r8, [rsp + 0x50]", "mov r9, [rsp + 0x58]",
@@ -200,8 +219,9 @@ core::arch::global_asm!(
     "call qword ptr [rip + {original}]",
     ".globl building_damage_native_return", "building_damage_native_return:",
     "mov [rsp + 0x80], rax",
-    "mov rcx, [rsp + 0x78]", "lea rdx, [rsp + 0x90]", "mov r8, [rsp + 0x80]", "call {after}",
-    "mov rax, [rsp + 0x80]", "add rsp, 0x138", "ret", ".seh_endproc",
+    "mov rcx, [rsp + 0x78]", "lea rdx, [rsp + {observation}]", "mov r8, [rsp + 0x80]", "call {after}",
+    "mov rax, [rsp + 0x80]", "add rsp, {stack}", "ret", ".seh_endproc",
+    stack = const STACK, observation = const OBSERVATION_OFFSET,
     before = sym before, after = sym after, original = sym ORIGINAL,
 );
 unsafe extern "system" {
@@ -228,6 +248,7 @@ unsafe extern "system" fn before(
     unsafe {
         observation.write(Observation {
             output,
+            change: DAMAGE_CHANGE.get().map(|notify| notify(building)),
             ..Default::default()
         });
     }
@@ -285,11 +306,12 @@ unsafe extern "system" fn before(
     writer_cost(started);
     token
 }
-unsafe extern "system" fn after(token: usize, observation: *const Observation, returned: usize) {
+unsafe extern "system" fn after(token: usize, observation: *mut Observation, returned: usize) {
     let _timing = crate::hook_timing::enter_return(crate::hook_timing::Family::BuildingBombing);
     let started = qpc();
+    let observation = unsafe { &mut *observation };
+    drop(observation.change.take());
     if token != 0 {
-        let observation = unsafe { &*observation };
         let mut applied = None;
         let result = (|| {
             if !observation.valid {

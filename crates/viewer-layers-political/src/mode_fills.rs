@@ -34,6 +34,7 @@ pub struct Fill {
     pub zone: Retained<Zone>,
     pub classes: ClassPlan,
     pub highlighted: ZonePlan,
+    pub quiet: Option<(map_display_data::landscape::Quiet, String)>,
 }
 
 impl Fill {
@@ -149,6 +150,12 @@ pub fn lines(fills: &ModeFills) -> Vec<String> {
         Some(Err(why)) => vec![format!("map mode fill: {why}")],
         None => vec![format!("map mode fill: loading, no picture of map mode {} at the head yet", fills.build().asked().0.token())],
     }
+}
+
+pub fn quiet(fills: &ModeFills) -> Option<(MapMode, map_display_data::landscape::Quiet, String, replay_data::Hour)> {
+    let built = fills.product().filter(|_| fills.drawn() && viewer_layer_core::layers::Layer::mode_ready(fills))?;
+    let fill = built.product.as_ref().ok()?;
+    fill.quiet.clone().map(|(quiet, name)| (fill.mode.clone(), quiet, name, built.hour))
 }
 
 pub fn picture(fills: &ModeFills) -> Option<(Arc<Regions>, Retained<Zone>, replay_data::Hour)> {

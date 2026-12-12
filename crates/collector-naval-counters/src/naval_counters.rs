@@ -323,6 +323,8 @@ pub struct Captured {
     owned_pending: bool,
     fleet_regions: std::collections::BTreeMap<u64, HeldFleetRegions>,
     fleet_region_bytes: usize,
+    last_fleet_regions_quiet: Option<(u64, u64)>,
+    skipped_fleet_regions: Vec<(usize, u64, engine_native_memory::cpdx_array::Array)>,
     task_forces: CaptureRows<ctask_force::CounterRow>,
     fleets: CaptureRows<cfleet::CounterRow>,
     rosters: Arena<u64>,
@@ -340,6 +342,7 @@ pub struct Captured {
     censuses: CensusStore,
     region_ids: ctask_force::WorldIds,
     locations: ctask_force::WorldHold<(u32, usize)>,
+    terrains: ctask_force::WorldTerrainCache,
     fleet_leaders: ctask_force::FleetLeaders,
 }
 
@@ -433,6 +436,8 @@ impl Captured {
             fleets: CaptureRows::new(capacity.fleets),
             fleet_regions: Default::default(),
             fleet_region_bytes: 0,
+            last_fleet_regions_quiet: None,
+            skipped_fleet_regions: Vec::new(),
             rosters: Arena::new(capacity.rosters),
             motion: CaptureRows::new(capacity.motion),
             paths: Arena::new(capacity.paths),
@@ -450,6 +455,7 @@ impl Captured {
             port_answers: Arena::new(capacity.port_answers),
             region_ids: Default::default(),
             locations: Default::default(),
+            terrains: Default::default(),
             fleet_leaders: Default::default(),
         }
     }
@@ -457,8 +463,10 @@ impl Captured {
         self.censuses.forget();
         self.fleet_regions.clear();
         self.fleet_region_bytes = 0;
+        self.last_fleet_regions_quiet = None;
         self.region_ids.forget();
         self.locations.forget();
+        self.terrains.forget();
         self.fleet_leaders.forget();
     }
 
@@ -509,6 +517,7 @@ impl Captured {
             + self.censuses.allocated_bytes()
             + self.region_ids.allocated_bytes()
             + self.locations.allocated_bytes()
+            + self.terrains.allocated_bytes()
             + self.fleet_leaders.allocated_bytes()
     }
     pub fn grow(&mut self, capacity: &mut Capacities) {
@@ -617,11 +626,12 @@ impl Captured {
         let begin = qpc();
         self.region_ids.begin(holds.world);
         self.locations.begin(holds.world);
+        self.terrains.begin(holds.world);
         self.fleet_leaders.begin();
         self.combats.clear();
         let tasks = engine_native::cship::SwitchedObject::new(memory, ctask_force::TASK_FIELDS);
         let memory = &tasks;
-        let (mut visited, mut missions_ticks, mut motion_ticks) = (0_u64, 0_u64, 0_u64);
+        let (mut visited, missions_ticks, motion_ticks) = (0_u64, 0_u64, 0_u64);
         self.censuses.prepare();
         let mut motion = ctask_force::MapMotionCollector::new(
             memory,
@@ -638,6 +648,7 @@ impl Captured {
             log: &mut self.censuses.log,
         })
         .with_world_locations(&mut self.locations)
+        .with_world_terrains(&mut self.terrains)
         .with_fleet_leaders(
             &mut self.fleet_leaders,
             holds.fleets,
@@ -675,7 +686,11 @@ impl Captured {
                 &mut self.port_answers.first,
             )
         });
-        let captured = cfleet::walk_counter_inputs_with_port_and_fleet_observed(
+        let regions_quiet_before = collector_observers::fleet_region_changes::quiet();
+        let regions_fast_quiet =
+            regions_quiet_before.is_some() && regions_quiet_before == self.last_fleet_regions_quiet;
+        self.skipped_fleet_regions.clear();
+        let captured = cfleet::walk_counter_inputs_with_port_fleet_and_page_observed(
             memory,
             base,
             state,
@@ -688,25 +703,40 @@ impl Captured {
                 port.as_mut(),
             ),
             (
+                |page: &[usize]| task_gather_enabled() && tasks.select_batch(page),
                 |pointer: usize| {
                     if task_gather_enabled() {
                         tasks.select(pointer);
                     }
                 },
                 |pointer: usize, id: u64| {
-                    let started = qpc();
                     visited += 1;
                     missions.visit(pointer, id);
-                    missions_ticks += qpc().saturating_sub(started).max(0) as u64;
                 },
             ),
             |pointer, id, _original| {
-                let started = qpc();
                 motion.visit(pointer, id);
-                motion_ticks += qpc().saturating_sub(started).max(0) as u64;
             },
-            |pointer, _id| collector_observers::fleet_region_changes::sequence(pointer),
+            |pointer| {
+                if regions_fast_quiet {
+                    None
+                } else {
+                    Some(collector_observers::fleet_region_changes::sequence(pointer))
+                }
+            },
             |pointer, id, header, before_header| {
+                let before_header = match before_header {
+                    None => {
+                        self.skipped_fleet_regions.push((pointer, id, header));
+                        if self.fleet_regions.get(&id).is_some_and(|held| {
+                            held.pointer == pointer && held.certificate.is_some()
+                        }) {
+                            return;
+                        }
+                        collector_observers::fleet_region_changes::sequence(pointer)
+                    }
+                    Some(before_header) => before_header,
+                };
                 if let Some((previous, next)) = observe_fleet_regions(
                     &mut self.fleet_regions,
                     pointer,
@@ -722,6 +752,28 @@ impl Captured {
                 }
             },
         );
+        let regions_quiet_after = collector_observers::fleet_region_changes::quiet();
+        if regions_quiet_before.is_some() && regions_quiet_after == regions_quiet_before {
+            self.last_fleet_regions_quiet = regions_quiet_after;
+        } else {
+            self.last_fleet_regions_quiet = None;
+            for &(pointer, id, header) in &self.skipped_fleet_regions {
+                let before_header = collector_observers::fleet_region_changes::sequence(pointer);
+                if let Some((previous, next)) = observe_fleet_regions(
+                    &mut self.fleet_regions,
+                    pointer,
+                    id,
+                    before_header,
+                    || collector_observers::fleet_region_changes::sequence(pointer),
+                    || cfleet::read_mission_regions(memory, base, header),
+                ) {
+                    self.fleet_region_bytes = self
+                        .fleet_region_bytes
+                        .saturating_sub(previous)
+                        .saturating_add(next);
+                }
+            }
+        }
 
         let port = port
             .map(ctask_force::port_mission::Collector::finish)
@@ -800,6 +852,7 @@ impl Captured {
         if !matches!(self.fleets.outcome, Outcome::Rows { .. }) {
             self.fleet_regions.clear();
             self.fleet_region_bytes = 0;
+            self.last_fleet_regions_quiet = None;
         }
         if self.fleet_regions.len() > self.fleets.outcome.len().saturating_mul(2) {
             let live: std::collections::BTreeSet<_> = self.fleets.rows[..self.fleets.outcome.len()]

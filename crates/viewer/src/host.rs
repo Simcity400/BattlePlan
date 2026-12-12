@@ -2,8 +2,7 @@
 pub(crate) mod driver;
 mod window;
 
-use crate::{Options, app, embedded};
-use dashboard_core::protocol::{NativeCommand, NativeEvent};
+use crate::{Options, embed};
 use eframe::wgpu;
 use job_priority::SpawnCarried as _;
 use std::{
@@ -15,22 +14,13 @@ use std::{
     thread,
 };
 
-pub use embedded::{install_export_follow, install_follow};
-pub use window::{Inputs, WM_TAKE_FOCUS, Window};
+pub use window::{Inputs, Window};
 
 pub fn log_map_frames(prefix: &std::path::Path) {
     crate::perf_log::log_to(prefix);
 }
 
-pub const MAP_WINDOW_TITLE: &str = "BattlePlan map";
-
-pub fn create_window(parent: usize) -> io::Result<(Window, Inputs)> {
-    Window::create(Some(parent), [1, 1], MAP_WINDOW_TITLE)
-}
-
-const STACK_BYTES: usize = 64 << 20;
-
-pub type Events = Arc<dyn Fn(NativeEvent) + Send + Sync>;
+pub(crate) const STACK_BYTES: usize = 64 << 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ending {
@@ -149,202 +139,6 @@ pub(crate) fn run<T: Send + 'static>(
     ended.recv().map_err(|_| io::Error::other("The map’s thread ended without saying how"))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Role {
-    Main,
-    PopOut,
-}
-
-impl Role {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Main => "main",
-            Self::PopOut => "popout",
-        }
-    }
-}
-
-#[derive(Clone)]
-pub struct LaunchOptions(Options);
-
-impl LaunchOptions {
-    pub fn parse(args: impl Iterator<Item = OsString>) -> io::Result<Self> {
-        let options = Options::parse(args)?;
-        if options.compare.is_some() || options.headless_dump || options.window_dump {
-            return Err(io::Error::other(
-                "Desktop embedding requires the interactive viewer, without dump or compare options",
-            ));
-        }
-        Ok(Self(options))
-    }
-
-    pub fn recording(&self) -> Option<&std::path::Path> {
-        self.0.replay.as_deref()
-    }
-
-    pub fn apply_folders(&mut self, config: &dashboard_core::config::Config) {
-        if !config.game_dir.as_os_str().is_empty() {
-            self.0.game_dir = Some(config.game_dir.clone());
-        }
-        if !config.user_dir.as_os_str().is_empty() {
-            self.0.user_dir = Some(config.user_dir.clone());
-        }
-    }
-}
-
-pub struct Launch {
-    pub options: LaunchOptions,
-    pub window: Window,
-    pub inputs: Inputs,
-    pub events: Events,
-    pub role: Role,
-    pub service: Arc<dashboard::Service>,
-}
-
-pub const STOPPED: &str = "The map stopped before the export finished";
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-pub struct Saved {
-    pub message: String,
-    pub warning: Option<String>,
-}
-
-pub type Answer = Result<Saved, String>;
-
-pub struct Reply(Option<Box<dyn FnOnce(Answer) + Send>>);
-
-impl Reply {
-    pub fn new(answer: impl FnOnce(Answer) + Send + 'static) -> Self {
-        Self(Some(Box::new(answer)))
-    }
-
-    fn send(mut self, answer: Answer) {
-        if let Some(reply) = self.0.take() {
-            reply(answer);
-        }
-    }
-}
-
-impl Drop for Reply {
-    fn drop(&mut self) {
-        if let Some(reply) = self.0.take() {
-            reply(Err(STOPPED.to_owned()));
-        }
-    }
-}
-
-pub struct ExportJob {
-    reply: Reply,
-    pub path: String,
-    pub view_id: Option<String>,
-    pub receipt: replay_settings::exit::Receipt<'static>,
-}
-
-impl ExportJob {
-    pub fn new(path: String, view_id: Option<String>, receipt: replay_settings::exit::Receipt<'static>, reply: Reply) -> Self {
-        Self { reply, path, view_id, receipt }
-    }
-
-    pub fn answer(self, answer: Answer) {
-        let Self { reply, receipt, .. } = self;
-        reply.send(answer);
-        drop(receipt);
-    }
-}
-
-pub type SnapshotAnswer = Result<crate::video_export::MapExportSnapshot, String>;
-
-pub struct SnapshotReply(Option<Box<dyn FnOnce(SnapshotAnswer) + Send>>);
-
-impl SnapshotReply {
-    pub fn new(answer: impl FnOnce(SnapshotAnswer) + Send + 'static) -> Self {
-        Self(Some(Box::new(answer)))
-    }
-
-    fn send(mut self, answer: SnapshotAnswer) {
-        if let Some(reply) = self.0.take() {
-            reply(answer);
-        }
-    }
-}
-
-impl Drop for SnapshotReply {
-    fn drop(&mut self) {
-        if let Some(reply) = self.0.take() {
-            reply(Err(STOPPED.to_owned()));
-        }
-    }
-}
-
-pub struct SnapshotJob {
-    reply: SnapshotReply,
-    pub view_id: Option<String>,
-}
-
-impl SnapshotJob {
-    pub fn new(view_id: Option<String>, reply: SnapshotReply) -> Self {
-        Self { reply, view_id }
-    }
-
-    pub fn answer(self, answer: SnapshotAnswer) {
-        self.reply.send(answer);
-    }
-}
-
-pub enum Command {
-    Native(NativeCommand),
-    Export(ExportJob),
-    Snapshot(SnapshotJob),
-    Holes(Holes),
-    PopoutOpen(bool),
-}
-
-pub struct Holes {
-    pub rects: Vec<dashboard_core::protocol::ViewBounds>,
-    pub applied: Box<dyn FnOnce() + Send>,
-}
-
-impl From<NativeCommand> for Command {
-    fn from(native: NativeCommand) -> Self {
-        Self::Native(native)
-    }
-}
-
-pub struct Map {
-    commands: mpsc::Sender<Command>,
-}
-
-impl Map {
-    pub fn start(launch: Launch, ended: impl FnOnce(Ending) + Send + 'static) -> io::Result<Self> {
-        let (commands, received) = mpsc::channel();
-        let name = format!("map ({})", launch.role.name());
-        let window = launch.window.clone();
-        spawn(&name, move |lost| embedded_map(launch, received, lost), move |result| {
-            window.destroy();
-            ended(result.err().unwrap_or(Ending::Closed));
-        })?;
-        Ok(Self { commands })
-    }
-
-    pub fn send(&self, command: impl Into<Command>) -> bool {
-        self.commands.send(command.into()).is_ok()
-    }
-
-    pub fn send_export(&self, job: ExportJob) -> Result<(), ExportJob> {
-        self.commands.send(Command::Export(job)).map_err(|refused| match refused.0 {
-            Command::Export(job) => job,
-            _ => unreachable!("an export was sent"),
-        })
-    }
-
-    pub fn send_snapshot(&self, job: SnapshotJob) -> Result<(), SnapshotJob> {
-        self.commands.send(Command::Snapshot(job)).map_err(|refused| match refused.0 {
-            Command::Snapshot(job) => job,
-            _ => unreachable!("a snapshot was sent"),
-        })
-    }
-}
-
 pub fn window_dump(args: impl Iterator<Item = OsString>) -> io::Result<()> {
     let options = Options::parse(args)?;
     if !options.window_dump || options.out.is_none() || options.replay.is_none() {
@@ -368,150 +162,80 @@ pub(crate) fn dump_window(
     options: Options,
     config_error: Option<String>,
 ) -> io::Result<()> {
-    let (window, inputs) = Window::create(None, options.size, "BattlePlan")?;
-    if crate::background_window(std::env::var_os("BATTLEPLAN_VIEWER_PROFILE_BACKGROUND").or_else(|| std::env::var_os("HOI4_VIEWER_PROFILE_BACKGROUND")).as_deref()) {
-        window.send_to_back();
-    }
-    let (sent, ended) = mpsc::sync_channel(1);
-    let closing = window.clone();
-    #[expect(clippy::redundant_clone, reason = "this thread keeps its own handle, and with it the window's input link, alive while it pumps the window's messages")]
-    let drawn = window.clone();
-    spawn(
-        "map (window dump)",
-        move |lost| {
-            viewer_runtime::worker_priority::frame_priority();
-            let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-            let reported = Arc::clone(&failure);
-            driver::run(&drawn, inputs, lost, move |ctx, state| {
-                let _generation = content_reader_layers::content::Generation::enter();
-                Ok(app::Viewer::new(ctx, Some(state), config, options, config_error, reported, None))
-            })?;
-            match failure.lock().unwrap_or_else(|error| error.into_inner()).take() {
-                Some(error) => Err(error),
-                None => Ok(()),
-            }
-        },
-        move |result| {
-            closing.destroy();
-            let _ = sent.send(result);
-        },
-    )?;
-    window::pump();
-    ended
-        .recv()
-        .map_err(|_| io::Error::other("The map’s thread ended without saying how"))?
-        .map_err(Ending::into_error)
+    let background = crate::background_window(std::env::var_os("BATTLEPLAN_VIEWER_PROFILE_BACKGROUND").as_deref());
+    let size = options.size;
+    windowed("BattlePlan", size, background, "map (window dump)", move |window, inputs, lost| {
+        let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let setup = embed::Setup::from_parts(config, options, config_error);
+        driver::run(window, inputs, lost, setup, Arc::clone(&failure), None)?;
+        match failure.lock().unwrap_or_else(|error| error.into_inner()).take() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    })
+}
+
+pub(crate) fn interactive(
+    config: dashboard_core::config::Config,
+    options: Options,
+    config_error: Option<String>,
+) -> io::Result<()> {
+    let size = options.size;
+    windowed("BattlePlan map", size, false, "map (standalone)", move |window, inputs, lost| {
+        let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let setup = embed::Setup::from_parts(config, options, config_error);
+        driver::run(window, inputs, lost, setup, Arc::clone(&failure), Some(driver::Transport::default()))?;
+        match failure.lock().unwrap_or_else(|error| error.into_inner()).take() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    })
 }
 
 pub(crate) fn paced_window(
     size: [u32; 2],
     job: impl FnOnce(&Window, Inputs) -> io::Result<()> + Send + 'static,
 ) -> io::Result<()> {
-    let (window, inputs) = Window::create(None, size, "BattlePlan map (paced)")?;
+    windowed("BattlePlan map (paced)", size, false, "map (harness)", move |window, inputs, _lost| {
+        job(window, inputs).map_err(|error| error.to_string())
+    })
+}
+
+fn windowed(
+    title: &str,
+    size: [u32; 2],
+    background: bool,
+    name: &'static str,
+    job: impl FnOnce(&Window, Inputs, &Lost) -> Result<(), String> + Send + 'static,
+) -> io::Result<()> {
     let (sent, ended) = mpsc::sync_channel(1);
-    let closing = window.clone();
-    #[expect(clippy::redundant_clone, reason = "this thread keeps its own handle, and with it the window's input link, alive while it pumps the window's messages")]
-    let drawn = window.clone();
-    spawn(
-        "map (harness)",
-        move |_lost| {
-            viewer_runtime::worker_priority::frame_priority();
-            job(&drawn, inputs).map_err(|error| error.to_string())
-        },
-        move |result| {
-            closing.destroy();
-            let _ = sent.send(result);
-        },
-    )?;
-    window::pump();
+    window::run(title, size, background, move |window, inputs| {
+        let closing = window.clone();
+        let refused = sent.clone();
+        let spawned = spawn(
+            name,
+            move |lost| {
+                viewer_runtime::worker_priority::frame_priority();
+                job(&window, inputs, lost)
+            },
+            move |result| {
+                closing.destroy();
+                let _ = sent.send(result);
+            },
+        );
+        if let Err(error) = spawned {
+            let _ = refused.send(Err(Ending::Failed(format!("The map’s thread didn’t start: {error}"))));
+        }
+    })?;
     ended
         .recv()
         .map_err(|_| io::Error::other("The map’s thread ended without saying how"))?
         .map_err(Ending::into_error)
 }
 
-fn embedded_map(
-    launch: Launch,
-    commands: mpsc::Receiver<Command>,
-    lost: &Lost,
-) -> Result<(), String> {
-    let Launch { options: LaunchOptions(options), window, inputs, events, role, service } = launch;
-    crate::perf_log::enter(role.name());
-    viewer_runtime::worker_priority::frame_priority();
-    let mut config = dashboard_core::config::Config::default();
-    if let Some(path) = &options.game_dir {
-        config.game_dir = path.clone();
-    }
-    if let Some(path) = &options.user_dir {
-        config.user_dir = path.clone();
-    }
-    let parent = embedded::Parent::new(window.clone(), commands, events, service);
-    driver::run(&window, inputs, lost, move |ctx, state| {
-        let _generation = content_reader_layers::content::Generation::enter();
-        let embedding = parent.attach(ctx).map_err(|error| format!("Couldn’t show the map in its window: {error}"))?;
-        let failure = Arc::new(Mutex::new(None));
-        Ok(app::Viewer::new(ctx, Some(state), config, options, None, failure, Some(embedding)))
-    })
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-
-    #[test]
-    fn launch_folders_override_only_nonempty_settings() {
-        let mut launch = LaunchOptions::parse(
-            ["launch.battleplan", "--game-dir", "cli-game", "--user-dir", "cli-user"]
-                .into_iter().map(OsString::from),
-        ).unwrap();
-        launch.apply_folders(&dashboard_core::config::Config {
-            game_dir: "settings-game".into(),
-            ..Default::default()
-        });
-        assert_eq!(launch.recording(), Some(std::path::Path::new("launch.battleplan")));
-        assert_eq!(launch.0.game_dir.as_deref(), Some(std::path::Path::new("settings-game")));
-        assert_eq!(launch.0.user_dir.as_deref(), Some(std::path::Path::new("cli-user")));
-    }
-
-    pub(crate) type Answers = Arc<Mutex<Vec<Answer>>>;
-
-    pub(crate) fn job_under(exit: &'static replay_settings::exit::Exit, path: &str) -> (ExportJob, Answers) {
-        let answers = Answers::default();
-        let heard = Arc::clone(&answers);
-        let receipt = exit.admit(replay_settings::exit::What::Export).unwrap();
-        (ExportJob::new(path.into(), None, receipt, Reply::new(move |answer| heard.lock().unwrap().push(answer))), answers)
-    }
-
-    pub(crate) fn job(path: &str) -> (ExportJob, Answers) {
-        job_under(Box::leak(Box::new(replay_settings::exit::Exit::new())), path)
-    }
-
-    pub(crate) fn taken(answers: &Answers) -> Vec<Result<String, String>> {
-        taken_saved(answers).into_iter().map(|answer| answer.map(|saved| saved.message)).collect()
-    }
-
-    pub(crate) fn taken_saved(answers: &Answers) -> Vec<Answer> {
-        std::mem::take(&mut *answers.lock().unwrap())
-    }
-
-    #[test]
-    fn an_export_job_answers_once_and_settles_its_reply_before_it_lets_its_receipt_go() {
-        let exit: &'static replay_settings::exit::Exit = Box::leak(Box::new(replay_settings::exit::Exit::new()));
-        let answers = Answers::default();
-        let heard = Arc::clone(&answers);
-        let job = ExportJob::new("map.png".into(), None, exit.admit(replay_settings::exit::What::Export).unwrap(), Reply::new(move |answer| {
-            assert_eq!(exit.count(replay_settings::exit::What::Export), 1, "the reply is settled while the receipt still holds the exit");
-            heard.lock().unwrap().push(answer);
-        }));
-        job.answer(Ok(Saved { message: "Saved map.png".into(), warning: None }));
-        assert_eq!(taken(&answers), [Ok("Saved map.png".to_owned())]);
-        assert_eq!(exit.count(replay_settings::exit::What::Export), 0);
-        let (dropped, answers) = job_under(exit, "lost.png");
-        drop(dropped);
-        assert_eq!(taken(&answers), [Err(STOPPED.to_owned())], "a job the map drops unanswered still answers, by name");
-        assert_eq!(exit.count(replay_settings::exit::What::Export), 0);
-    }
-
 
     #[test]
     fn a_panic_in_the_map_ends_it_by_name_and_where_and_the_next_map_starts() {

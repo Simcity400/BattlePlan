@@ -1,6 +1,6 @@
 use super::{Report, complete, country_context, invalid, required_country_tag};
 use content_reader_save::Save;
-use replay::{campaign::Replay, campaign::SeekResult};
+use replay::{campaign::SeekResult, campaign::recorded::Recorded as Recording};
 use replay_data::{
     rows::CountryRow, rows::DivisionDeletionDisposition, rows::EquipmentDestructionCause,
     rows::EquipmentDestructionCoverage, rows::Recorded, rows::RowCodec, rows::TableId,
@@ -215,7 +215,7 @@ impl DivisionHistory {
     }
 }
 
-fn division_history(replay: &Replay, frame: &DecodedFrame) -> io::Result<DivisionHistory> {
+fn division_history(replay: &Recording, frame: &DecodedFrame) -> io::Result<DivisionHistory> {
     let selected = [TableId::Divisions, TableId::DivisionEquipmentDeletions];
     let mut history = DivisionHistory::default();
     let mut next_hour = replay
@@ -229,10 +229,10 @@ fn division_history(replay: &Replay, frame: &DecodedFrame) -> io::Result<Divisio
         .iter()
         .filter(|block| block.branch == frame.branch && block.first_hour < frame.hour)
     {
-        replay.visit_blocks(
+        replay.visit(
             &[block],
             &selected,
-            |_, _, hour_frame| {
+            |_, hour_frame| {
             if hour_frame.hour >= frame.hour {
                 return Ok(false);
             }
@@ -256,7 +256,7 @@ fn division_history(replay: &Replay, frame: &DecodedFrame) -> io::Result<Divisio
 }
 
 pub fn compare_deletion_history(
-    replay: &Replay,
+    replay: &Recording,
     frame: &DecodedFrame,
     saved: &Save,
     report: &mut Report,

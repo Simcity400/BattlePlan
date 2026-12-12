@@ -443,3 +443,47 @@ fn deferred_watch_arming_forces_sweep_and_catches_pre_scope_changes() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_disk_cached_product_rebuilt_in_its_generation_keeps_its_content_and_a_changed_file_is_still_refused() {
+    let root = std::env::temp_dir().join(format!("cached-product-generation-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let content = root.join("content");
+    let cache = root.join("cache");
+    fs::create_dir_all(content.join("interface")).unwrap();
+    fs::write(content.join("interface/cached.gfx"), b"cached").unwrap();
+    fs::write(content.join("interface/plain.gfx"), b"plain").unwrap();
+    let layers = {
+        let _generation = Generation::enter();
+        ResolvedLayers::from_folders(&[(&content, &[])]).unwrap()
+    };
+    layers.set_cache_dir(&cache);
+    let builds = std::sync::atomic::AtomicUsize::new(0);
+    let cached = |layers: &ResolvedLayers| {
+        layers.retained_product("synthetic cached roster", 1, &[], |layers| {
+            layers.cached_content("synthetic", "roster", 1, |layers| {
+                builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(layers.read("interface/cached.gfx")?.to_vec())
+            })
+        })
+    };
+    let held = cached(&layers).unwrap();
+    crate::disk_cache::flush_async();
+    layers.release_caches();
+    drop(held);
+    assert_eq!(*cached(&layers).unwrap(), b"cached");
+    assert_eq!(builds.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(layers.generation_is_current());
+
+    let plain = |layers: &ResolvedLayers| {
+        layers.retained_product("synthetic plain roster", 1, &[], |layers| {
+            Ok(layers.read("interface/plain.gfx")?.to_vec())
+        })
+    };
+    let held = plain(&layers).unwrap();
+    layers.release_caches();
+    drop(held);
+    fs::write(content.join("interface/plain.gfx"), b"changed").unwrap();
+    assert!(plain(&layers).is_err());
+    fs::remove_dir_all(root).unwrap();
+}

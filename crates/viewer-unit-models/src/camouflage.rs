@@ -113,7 +113,7 @@ impl Content {
                 let maximum = status
                     .acclimatization_maximum
                     .ok_or_else(|| invalid("division acclimatization is unavailable this hour"))?;
-                Ok(game_model::acclimatization::camouflage(
+                Ok(game_base::acclimatization::camouflage(
                     status
                         .acclimatization
                         .iter()
@@ -522,7 +522,7 @@ mod tests {
                     for (categories, province) in [((1, 2), 1), ((2, 1), 2), ((2, 2), 3)] {
                         let entries = [(categories.0, first), (categories.1, second)];
                         let old = status(&entries, maximum);
-                        let current = recorded(game_model::acclimatization::camouflage(
+                        let current = recorded(game_base::acclimatization::camouflage(
                             entries,
                             maximum,
                             content.show_at,

@@ -22,6 +22,9 @@ use collector_timing::hook_timing;
 pub mod daily_intel;
 pub mod flag_changes;
 mod hook_errors;
+#[cfg(all(debug_assertions, windows, target_env = "msvc", target_arch = "x86_64"))]
+#[doc(hidden)]
+pub mod instances;
 pub mod intel;
 pub mod network_auxiliary;
 mod operative_effects;

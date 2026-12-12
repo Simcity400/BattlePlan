@@ -167,13 +167,16 @@ impl Part {
         let scope = (context.base, context.game_state, part, identities.is_some());
         let stamp = census.map(engine_native::ccharacter::manager::PortraitCensus::stamp);
         let same_census = identities.is_none_or(|rows| {
-            let first = rows.len() * part / PARTS;
-            let last = rows.len() * (part + 1) / PARTS;
             (stamp.is_some() && self.matched == stamp)
-                || self.cache.matches_census(&rows[first..last])
+                || self.cache.matches_census_strided(rows, part, PARTS)
         });
         let quiet_since =
             |previous: Certificate| previous.watched && Some(previous.revision) == before;
+        let quiet_unchanged = before.is_some()
+            && identities.is_some()
+            && self
+                .certified
+                .is_some_and(|previous| previous.scope == scope && quiet_since(previous));
         let certified = before.is_some()
             && same_census
             && self.certified.is_some_and(|previous| {
@@ -224,7 +227,7 @@ impl Part {
             self.plan.begin(memory, false);
         }
         let observation = cfg!(feature = "portrait_changes").then_some((&mut self.cache, observer));
-        let acquired = engine_native_politics::character_portraits::walk_portraits(
+        let mut acquired = engine_native_politics::character_portraits::walk_portraits(
             &self.plan.view(memory),
             context.base,
             context.game_state,
@@ -235,8 +238,18 @@ impl Part {
                 parts: PARTS,
                 observation,
                 census,
+                quiet_unchanged: cfg!(feature = "portrait_changes") && quiet_unchanged,
             },
         );
+        if cfg!(feature = "portrait_changes")
+            && quiet_unchanged
+            && before != observer.quiet_revision()
+        {
+            acquired.outcome = Outcome::Unavailable {
+                reason: "character portrait mutated during acquisition",
+            };
+            self.cache.invalidate();
+        }
         if cfg!(feature = "portrait_changes") {
             crate::portrait_changes::record(self.cache.counts);
         }
@@ -667,7 +680,7 @@ mod owned_tests {
                     calls: RefCell::new(vec![]),
                     fault: None,
                 };
-                part.capture_observed(&source, context, 1, Some(&census), &observer);
+                part.capture_observed(&source, context, 0, Some(&census), &observer);
                 assert_eq!(part.rows.outcome, Outcome::Rows { len: 1 });
                 assert_eq!(part.arena.first[0].is_set, version);
                 match pass {
@@ -687,7 +700,7 @@ mod owned_tests {
             calls: RefCell::new(vec![]),
             fault: Some(header),
         };
-        part.capture_observed(&source, context, 1, Some(&census), &observer);
+        part.capture_observed(&source, context, 0, Some(&census), &observer);
         assert!(matches!(part.rows.outcome, Outcome::Unavailable { .. }));
         assert_eq!(
             *source.calls.borrow(),

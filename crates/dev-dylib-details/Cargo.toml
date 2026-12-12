@@ -1,0 +1,26 @@
+[package]
+name = "dev-dylib-details"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["dylib"]
+doctest = false
+
+[features]
+link = [
+    "dev-dylib-catalogue/link",
+    "dep:app-details",
+    "dep:dashboard-engine",
+]
+
+[dependencies]
+dev-dylib-catalogue = { path = "../dev-dylib-catalogue", optional = true }
+app-details = { workspace = true, optional = true }
+dashboard-engine = { workspace = true, optional = true }
+
+[lints]
+workspace = true

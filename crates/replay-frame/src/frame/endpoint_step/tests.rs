@@ -1058,7 +1058,7 @@ fn endpoint_not_recorded_modes_survive_roots_steps_and_native_continuation() {
             ]))
             .into();
         for table in TableId::ALL {
-            if table.last_change().present(FORMAT_VERSION) && !crate::scope::records(mode, table) {
+            if !table.retired() && !crate::scope::records(mode, table) {
                 input.tables[table.index()] = TableView::NotRecorded { mode }.into();
                 input.metrics.table_ns[table.index()] = 0;
             }

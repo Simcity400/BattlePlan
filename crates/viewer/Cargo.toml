@@ -1,6 +1,5 @@
 [package]
 name = "viewer"
-default-run = "viewer"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+platform.workspace = true
 content-reader-defines.workspace = true
 content-reader-equipment-graphics.workspace = true
 content-reader-gui.workspace = true
@@ -23,6 +23,7 @@ replay.workspace = true
 replay-settings.workspace = true
 replay-files.workspace = true
 replay-recording.workspace = true
+recording.workspace = true
 viewer-counter-kit.workspace = true
 viewer-engagements.workspace = true
 viewer-foundation.workspace = true
@@ -32,10 +33,7 @@ viewer-runtime.workspace = true
 viewer-unit-reads.workspace = true
 dashboard-core.workspace = true
 dashboard-text.workspace = true
-dashboard-intelligence.workspace = true
 dashboard-effects.workspace = true
-dashboard-land.workspace = true
-dashboard-politics.workspace = true
 viewer-aircraft.workspace = true
 viewer-borders.workspace = true
 viewer-buildings.workspace = true
@@ -50,8 +48,11 @@ viewer-unit-history.workspace = true
 viewer-unit-models.workspace = true
 viewer-weather-effects.workspace = true
 viewer-world.workspace = true
+viewer-corpus.workspace = true
+viewer-game-windows.workspace = true
 viewer-playback.workspace = true
 viewer-layer-core.workspace = true
+playback-clock.workspace = true
 viewer-layers-counters.workspace = true
 viewer-layers-forces.workspace = true
 viewer-layers-political.workspace = true
@@ -67,6 +68,7 @@ map-snow.workspace = true
 replay-columnar.workspace = true
 playhead = { path = "../playhead" }
 engine-executable.workspace = true
+game-base.workspace = true
 content-reader-abilities.workspace = true
 content-reader-country-names.workspace = true
 content-reader-division-names.workspace = true
@@ -89,6 +91,8 @@ viewer-counters.workspace = true
 viewer-raids = { path = "../viewer-raids" }
 viewer-combat = { path = "../viewer-combat" }
 shader-pipeline = { path = "../shader-pipeline" }
+scene-style.workspace = true
+chrome-controls.workspace = true
 content-reader-sound.workspace = true
 eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "default_fonts"] }
 bytemuck = { workspace = true, features = ["derive"] }
@@ -97,13 +101,13 @@ png.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
-dashboard.workspace = true
-dashboard-query.workspace = true
-dashboard-follow = { path = "../dashboard-follow" }
 video-export.workspace = true
 engine-heap.workspace = true
-raw-window-handle = "0.6"
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+egui-winit = { version = "0.36.2", default-features = false, features = ["clipboard", "x11", "wayland"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 content-reader-layers = { workspace = true, features = ["test-support"] }
@@ -115,6 +119,8 @@ viewer-engagements = { workspace = true, features = ["test-support"] }
 viewer-foundation = { workspace = true, features = ["test-support"] }
 viewer-gpu = { workspace = true, features = ["test-support"] }
 viewer-native-gui = { workspace = true, features = ["test-support"] }
+viewer-chrome.workspace = true
+viewer-tooltip.workspace = true
 viewer-runtime = { workspace = true, features = ["test-support"] }
 viewer-unit-reads = { workspace = true, features = ["test-support"] }
 recorder-derive.workspace = true
@@ -138,12 +144,18 @@ content-reader-state-categories = { workspace = true, features = ["test-support"
 content-reader-states = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
 shader-pipeline = { path = "../shader-pipeline", features = ["test-support"] }
-viewer-counter-products = { path = "../viewer-counter-products", features = ["test-support"] }
+viewer-counter-products = { path = "../viewer-counter-products" }
 viewer-world = { workspace = true, features = ["test-support"] }
 viewer-counters = { workspace = true, features = ["test-support"] }
 viewer-raids = { path = "../viewer-raids", features = ["test-support"] }
 viewer-combat = { path = "../viewer-combat", features = ["test-support"] }
 uuid = { workspace = true, features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.36.2", default-features = false, features = ["wayland", "x11"] }
 
 [lints]
 workspace = true
@@ -151,35 +163,53 @@ workspace = true
 # Generated by tools/check-feature-unification.py --fix (do not edit): the features
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
-[target.'cfg(all())'.dev-dependencies]
+[target.'cfg(all(windows))'.dev-dependencies]
 content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-naval-combat-defines = { workspace = true, features = ["test-support"] }
-content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
-dashboard = { workspace = true, features = ["export-types"] }
-dashboard-air = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-politics = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-research = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-wars = { workspace = true, features = ["export-types", "test-support"] }
+dataset = { workspace = true, features = ["test-support"] }
+egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
+engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
-recorder-derive = { workspace = true, features = ["test-support"] }
-replay = { workspace = true, features = ["default", "recording", "test-support"] }
+recorder-derive-framework = { workspace = true, features = ["test-support"] }
+replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
+replay-files = { workspace = true, features = ["recording"] }
 replay-identity = { workspace = true, features = ["test-support"] }
-replay-tools = { workspace = true, features = ["default", "journal"] }
 test-unify = { workspace = true }
-unify-bitflags-2 = { workspace = true }
-unify-dpi = { workspace = true }
-unify-indexmap = { workspace = true }
+unify-getrandom = { workspace = true }
 unify-once_cell = { workspace = true }
-unify-tracing = { workspace = true }
-unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
-unify-windows-sys-0-52 = { workspace = true }
-unify-windows-sys-0-59 = { workspace = true }
+unify-windows-sys = { package = "windows-sys", version = "0.52.0", default-features = false, features = ["Win32", "Win32_Devices", "Win32_Devices_HumanInterfaceDevice", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media", "Win32_Security", "Win32_System", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_Input_Touch", "Win32_UI_Shell", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging", "default"] }
+viewer-scene-base = { workspace = true, features = ["test-support"] }
+widget-models = { workspace = true, features = ["test-support"] }
+winit = { version = "0.30.13", default-features = false, features = ["ahash", "bytemuck", "memmap2", "percent-encoding", "rwh_06", "sctk", "sctk-adwaita", "wayland", "wayland-backend", "wayland-client", "wayland-csd-adwaita-notitle", "wayland-dlopen", "wayland-protocols", "wayland-protocols-plasma", "x11", "x11-dl", "x11rb"] }
+
+[target.'cfg(all(target_os = "linux"))'.dev-dependencies]
+content-reader-gui = { workspace = true, features = ["test-support"] }
+content-reader-map = { workspace = true, features = ["test-support"] }
+content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
+content-reader-naval-combat-defines = { workspace = true, features = ["test-support"] }
+content-reader-politics = { workspace = true, features = ["test-support"] }
+content-reader-sound = { workspace = true, features = ["test-support"] }
+dataset = { workspace = true, features = ["test-support"] }
+egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
+engagement-fold = { workspace = true, features = ["test-support"] }
+engine-native-land = { workspace = true, features = ["test-support"] }
+recorder-derive-framework = { workspace = true, features = ["test-support"] }
+replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
+replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
+replay-files = { workspace = true, features = ["recording"] }
+replay-identity = { workspace = true, features = ["test-support"] }
+test-unify = { workspace = true }
+unify-getrandom = { workspace = true }
+unify-tracing = { workspace = true }
+unify-x11rb = { workspace = true }
 uuid = { version = "1.26.0", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
 viewer-scene-base = { workspace = true, features = ["test-support"] }
+widget-models = { workspace = true, features = ["test-support"] }
+windows-sys = { version = "0.61.2", default-features = false, features = ["Wdk", "Wdk_System", "Wdk_System_SystemInformation", "Wdk_System_Threading", "Win32", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Com", "Win32_System_Console", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "default"] }
+winit = { version = "0.30.13", default-features = false, features = ["ahash", "bytemuck", "memmap2", "percent-encoding", "rwh_06", "sctk", "sctk-adwaita", "wayland", "wayland-backend", "wayland-client", "wayland-csd-adwaita-notitle", "wayland-dlopen", "wayland-protocols", "wayland-protocols-plasma", "x11", "x11-dl", "x11rb"] }

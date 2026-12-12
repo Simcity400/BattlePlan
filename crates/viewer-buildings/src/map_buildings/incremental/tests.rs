@@ -210,12 +210,18 @@ fn assets() -> MapBuildingAssets {
 }
 
 fn terrain(cities: bool) -> CityTerrain<'static> {
-    static CITIES: [bool; 64] = [true; 64];
-    static NONE: [bool; 64] = [false; 64];
+    static CITIES: std::sync::OnceLock<viewer_gpu::province_map::BitMask> =
+        std::sync::OnceLock::new();
+    static NONE: std::sync::OnceLock<viewer_gpu::province_map::BitMask> =
+        std::sync::OnceLock::new();
     CityTerrain {
         width: 16,
         height: 4,
-        spawn_city: if cities { &CITIES } else { &NONE },
+        spawn_city: if cities {
+            CITIES.get_or_init(|| viewer_gpu::province_map::BitMask::from_bools(&[true; 64]))
+        } else {
+            NONE.get_or_init(|| viewer_gpu::province_map::BitMask::from_bools(&[false; 64]))
+        },
     }
 }
 
@@ -756,19 +762,19 @@ fn a_changed_define_builds_in_full() {
 #[test]
 fn cached_plan_inputs_match_expected_sites_and_changes() {
     let assets = assets();
-    static COLUMN: [bool; 64] = {
+    let column = {
         let mut flags = [false; 64];
         let mut at = 10;
         while at < 64 {
             flags[at] = true;
             at += 16;
         }
-        flags
+        viewer_gpu::province_map::BitMask::from_bools(&flags)
     };
     let city = CityTerrain {
         width: 16,
         height: 4,
-        spawn_city: &COLUMN,
+        spawn_city: &column,
     };
     assert_eq!(*assets.city_bits(&city), vec![true, false]);
     assert_eq!(*assets.city_bits(&terrain(false)), vec![false, false]);
@@ -1196,7 +1202,7 @@ fn immutable_city_bank_reuses_hub_operands_and_rejects_replaced_bank() {
     let hour = Hour::first();
     let frame = hour.frame();
     let vision = hour.vision(&frame);
-    let mut pixels = Arc::new(vec![false; 64]);
+    let mut pixels = Arc::new(viewer_gpu::province_map::BitMask::from_bools(&[false; 64]));
     let city = CityTerrain {
         width: 16,
         height: 4,
@@ -1218,7 +1224,7 @@ fn immutable_city_bank_reuses_hub_operands_and_rejects_replaced_bank() {
     let same = CityBank::new(&city, &pixels).unwrap();
     assert!(first.ptr_eq(base.city_for(&same, assets.id).unwrap()));
     assert!(base.city_for(&same, assets.id.wrapping_add(1)).is_none());
-    Arc::make_mut(&mut pixels)[0] = true;
+    Arc::make_mut(&mut pixels).set(0, true);
     let replaced = CityTerrain {
         width: 16,
         height: 4,

@@ -69,6 +69,7 @@ fn naval_convoy_chevrons_and_condition_bars_own_the_member_hover() {
             1,
             super::super::Selection::Naval(7),
             [0.; 2],
+            None,
             false,
             &mut None,
             [300., 200.],

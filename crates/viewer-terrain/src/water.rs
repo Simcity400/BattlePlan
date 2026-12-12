@@ -1,5 +1,5 @@
 use viewer_gpu::gpu_contract::{SeaBed, Targets};
-use eframe::wgpu;
+use wgpu;
 use std::{cell::RefCell, io, sync::Arc};
 use viewer_gpu::gpu_contract::DEPTH_FORMAT;
 

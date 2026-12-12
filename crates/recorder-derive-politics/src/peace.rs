@@ -334,10 +334,18 @@ impl Peace {
         }
         let table = hour.table(TableId::Provinces);
         let mut totals: HashMap<u32, i64> = HashMap::new();
+        let mut unread = HashSet::new();
         for slot in table.rows() {
-            let (Some(state), Some(points)) = (table.number(PROVINCE[0], slot), table.number(PROVINCE[1], slot)) else { return None };
-            *totals.entry(state as u32).or_insert(0) += points;
+            match (table.number(PROVINCE[0], slot), table.number(PROVINCE[1], slot)) {
+                (Some(state), Some(points)) => *totals.entry(state as u32).or_insert(0) += points,
+                (Some(state), None) => {
+                    unread.insert(state as u32);
+                }
+                (None, Some(0)) => {}
+                (None, _) => return None,
+            }
         }
+        totals.retain(|state, _| !unread.contains(state));
         Some(totals)
     }
 
@@ -577,7 +585,7 @@ impl Writer for Peace {
     }
 
     fn version(&self) -> u32 {
-        2
+        1
     }
 
     fn tables(&self) -> &'static [Output] {

@@ -1,6 +1,26 @@
 use engine_sites::{Image, Located, OwnedImage};
 use std::cell::Cell;
 
+#[test]
+fn a_new_strength_factor_keeps_the_old_recorded_stat_ids() {
+    use engine_sites::{native_stat_index, stat_count, stat_index, with_postern_1_20_2};
+
+    assert_eq!(stat_count(), 78);
+    assert_eq!(native_stat_index(62), 62);
+    with_postern_1_20_2(|| {
+        assert_eq!(stat_count(), 79);
+        assert_eq!(stat_index(61), 61, "maximum strength");
+        assert_eq!(stat_index(62), 78, "maximum strength factor");
+        assert_eq!(stat_index(63), 62, "maximum speed");
+        assert_eq!(stat_index(78), 77, "build cost");
+        for id in 0..stat_count() {
+            assert_eq!(stat_index(native_stat_index(id)), id);
+        }
+        assert_eq!(stat_index(79), 79, "an invalid selector stays out of range");
+    });
+    assert_eq!(stat_index(62), 62);
+}
+
 const BASE: usize = 0x1000_0000;
 const PDATA: usize = 0x1000;
 

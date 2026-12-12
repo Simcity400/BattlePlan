@@ -335,14 +335,20 @@ fn conversion_preserves_native_precision_full_keys_and_raw_control_bytes() {
         .unwrap();
     let scratch = crate::projection::ProjectionScratch::default();
     let mut projection = Projection::new(&encoder, 1, 1, false, &scratch);
+    fn complete_rows(input: &TableInput) -> &replay_data::rows::TableRows {
+        match input {
+            TableInput::Sampled(TableView::Complete(rows)) => rows,
+            TableInput::SharedComplete(rows) => rows.as_ref(),
+            other => panic!("expected complete table input, got {other:?}"),
+        }
+    }
     let original_inputs = captured.table_inputs(None);
     let inputs = captured.table_inputs(Some(&mut projection));
     for index in [2, 7, 8, 9, 10] {
-        assert_eq!(inputs[index], original_inputs[index]);
-        assert!(matches!(
-            inputs[index],
-            TableInput::Sampled(TableView::Complete(_))
-        ));
+        assert_eq!(
+            complete_rows(&inputs[index]),
+            complete_rows(&original_inputs[index])
+        );
     }
     captured.division_equipment.rows[0].template ^= 1;
     captured.groups.rows[0].priority ^= 1;
@@ -352,12 +358,14 @@ fn conversion_preserves_native_precision_full_keys_and_raw_control_bytes() {
     let inputs = captured.table_inputs(Some(&mut projection));
     let converted = captured.table_inputs(None);
     for index in [2, 7, 8, 9, 10] {
-        assert_eq!(inputs[index], converted[index]);
-        assert_ne!(inputs[index], original_inputs[index]);
-        assert!(matches!(
-            inputs[index],
-            TableInput::Sampled(TableView::Complete(_))
-        ));
+        assert_eq!(
+            complete_rows(&inputs[index]),
+            complete_rows(&converted[index])
+        );
+        assert_ne!(
+            complete_rows(&inputs[index]),
+            complete_rows(&original_inputs[index])
+        );
     }
 }
 
@@ -981,6 +989,20 @@ fn production_rest_split_copy_stages_line_maximums_defines_and_efficiencies() {
         (line.max_factories, line.efficiency_raw),
         (150, (40..52).sum::<i64>() * 32_768 / 12)
     );
+    engine_sites::with_postern_1_20_2(|| {
+        let mut updated = bytes.clone();
+        for (object, insert, end) in [
+            (kit::VARIANT, cequipment_variant::MAXIMUM_SPEED_STAT, 0x500),
+            (kit::EQUIPMENT_TYPE, engine_native_parts::cequipment_type::STATS_BASE + 62 * 8, 0x628),
+        ] {
+            let start = at(object + insert);
+            updated.copy_within(start..at(object + end), start + 8);
+            updated[start..start + 8].fill(0);
+        }
+        let (outcome, line) = row(&updated);
+        assert_eq!(outcome, Outcome::Rows { len: 1 });
+        assert_eq!(line.max_factories, 150);
+    });
     let flag = at(kit::EQUIPMENT_TYPE + engine_native_parts::cequipment_type::MAX_MIL_FACTORIES + 4);
     bytes[flag] = 0;
     let (_, line) = row(&bytes);

@@ -106,10 +106,7 @@ fn players(
     let Some(names) = names.get(..names_len) else {
         return unavailable("player bytes lie outside the captured byte arena").into();
     };
-    if rows.iter().any(|row| {
-        range(names, row.user_start, row.user_len).is_none()
-            || range(names, row.name_start, row.name_len).is_none()
-    }) {
+    if rows.iter().any(|row| range(names, row.name_start, row.name_len).is_none()) {
         return unavailable("player bytes lie outside the captured byte arena").into();
     }
     project_table::<tables::Players, _>(
@@ -122,7 +119,6 @@ fn players(
                 && replay_data::rows::Recorded::Value(row.ordinal) == previous.ordinal
                 && row.country == previous.country
                 && row.flags == previous.flags
-                && names[row.user_start..row.user_start + row.user_len] == previous.user
                 && names[row.name_start..row.name_start + row.name_len] == previous.name
         },
         |row| PlayerRow {
@@ -130,9 +126,7 @@ fn players(
             id: row.id,
             country: row.country,
             flags: row.flags,
-            user: engine_allocation::owned_vec(engine_allocation::copy_vec(
-                &names[row.user_start..row.user_start + row.user_len],
-            )),
+            user: Default::default(),
             name: engine_allocation::owned_vec(engine_allocation::copy_vec(
                 &names[row.name_start..row.name_start + row.name_len],
             )),
@@ -722,7 +716,7 @@ mod tests {
         let scratch = ProjectionScratch::default();
         for hour in 0..3 {
             if hour == 2 {
-                captured.player_names[0] ^= 1;
+                captured.player_names[1] ^= 1;
                 captured.orders.geometry[0] ^= 1;
                 captured.air_wings.rows[0].strategic_bombing_raw = Some(0);
                 captured.naval.ships.rows[0].acquired_manpower = None;
@@ -779,10 +773,8 @@ mod tests {
                 id: i32::MIN,
                 country: u32::MAX,
                 flags: 0xa5,
-                user_start: 0,
-                user_len: 2,
-                name_start: 2,
-                name_len: 1,
+                name_start: 1,
+                name_len: 2,
             }],
         );
         captured.player_names = vec![0, 0xff, 0xfe, 0x42];
@@ -950,8 +942,8 @@ mod tests {
                 id: i32::MIN,
                 country: u32::MAX,
                 flags: 0xa5,
-                user: vec![0, 0xff],
-                name: vec![0xfe],
+                user: Default::default(),
+                name: vec![0xff, 0xfe],
             }]),
             TableRows::HumanControllers(vec![HumanControllerRow {
                 country: u32::MAX,

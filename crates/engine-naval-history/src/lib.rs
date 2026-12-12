@@ -1,7 +1,6 @@
 
 use engine_executable::modifier_keys;
 use engine_allocation as allocation;
-use engine_native::cweather_manager::{self, region_weather as sweather_per_region};
 #[cfg(test)]
 use engine_stability::cmodifier;
 

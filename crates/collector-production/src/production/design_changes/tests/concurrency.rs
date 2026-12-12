@@ -992,7 +992,7 @@ unsafe fn forwarded_move(writer: Writer, pointer: usize, phase: Phase) {
         (_, Phase::Unwound) => 5,
     };
     FORWARDED_MOVE
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |old| {
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |old| {
             Some(old * 10 + event)
         })
         .unwrap();

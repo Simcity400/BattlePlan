@@ -24,10 +24,10 @@ fn province_geometry_keeps_integer_centroids_and_directed_borders() {
     assert_eq!(geometry.centroid(1), Some([0.0, 0.0]));
     assert_eq!(geometry.centroid(2), Some([2.0, 0.0]));
     assert_eq!(geometry.provinces(), 2);
-    let towards_two = &geometry.borders[&(1, 2)];
+    let towards_two = geometry.borders.get(&(1, 2)).unwrap();
     assert!(towards_two.iter().all(|p| p[0] == 1 || p[0] == 0));
     assert!(
-        geometry.borders[&(2, 1)]
+        geometry.borders.get(&(2, 1)).unwrap()
             .iter()
             .all(|p| p[0] == 2 || p[0] == 3)
     );

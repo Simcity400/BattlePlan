@@ -10,14 +10,14 @@ use content_reader_layers::ResolvedLayers;
 use content_reader_parser::{fields::invalid, parser};
 use crate::movement::{bitmap::NativeBitmap, records::engine_number};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProvinceKind {
     Land,
     Sea,
     Lake,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProvinceDefinition {
     pub id: u32,
     pub rgb: [u8; 3],
@@ -25,7 +25,7 @@ pub struct ProvinceDefinition {
     pub continent: u8,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CountryColors {
     pub use_overlord_color: BTreeMap<Vec<u8>, bool>,
 }

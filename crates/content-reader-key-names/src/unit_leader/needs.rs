@@ -14,12 +14,14 @@ pub struct SubUnitNeeds {
 
 impl SubUnitNeeds {
     pub fn read(layers: &ResolvedLayers, database: &Database) -> io::Result<Self> {
-        let mut documents = Vec::new();
-        for path in sub_unit_files(layers)? {
-            let shown = path.text();
-            let document = parser::parse(&path.read(layers)?).map_err(|error| invalid(format!("{shown}: {error}")))?;
-            documents.push((shown.into_owned(), document));
-        }
+        let paths = sub_unit_files(layers)?;
+        let parsed: Vec<io::Result<_>> = content_reader_layers::parallel::map(&paths, |path| {
+            let shown = path.text().into_owned();
+            let document = parser::parse(&path.read(layers)?)
+                .map_err(|error| invalid(format!("{shown}: {error}")))?;
+            Ok((shown, document))
+        });
+        let documents = parsed.into_iter().collect::<io::Result<Vec<_>>>()?;
         Self::from_documents(&documents, |name| archetype(database, name))
     }
 

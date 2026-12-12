@@ -9,7 +9,7 @@ pub const EQUIPMENT_LOSSES: usize = 0x70;
 
 use engine_native_memory::memory::{RecordField, RecordLayout, RecordSources};
 use engine_native_memory::{Memory, cpdx_array::Array};
-use engine_native::cequipment_variant::{self, pool as cequipment_variant_pool};
+use engine_native::cequipment_variant::pool as cequipment_variant_pool;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]

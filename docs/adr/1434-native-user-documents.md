@@ -1,0 +1,26 @@
+# 1434. Native user documents read only their current version
+
+The desktop app keeps three user documents in its config folder: settings (`settings.json`), pages and layouts (`pages.json`) and campaign notes (`campaign-notes.json`). Each is a JSON envelope, `{"version": N, "document": …}`, that `app-state` writes at its current version; every one started at version 1. A reader accepts its current version and the older versions its document lists as converting (`Document::CONVERTS`), and any other file is refused by name: the app starts on defaults, shows that the saved document couldn't be restored and why, and keeps the file on disk until the user changes something. There are no field aliases and no older-shape readers. A document that changes shape bumps its version, and files from before the bump are refused. A document may instead convert an older version on reading (`Document::converted`, on the file's JSON before it is read): the pages document is version 2 because a widget's place became a share of the page instead of one of 12 columns, and a version 1 file is read with each column as a twelfth of the page (ADR 1438), so a saved layout opens as it looked.
+
+Campaign notes share presentation choices across recordings of one campaign. A chosen history parent belongs to one recording because run numbers start over in a new file. Its key pairs the child run with a digest of the first capture cursor’s session, source and capture number. The source includes the recorder’s nonce, so a fresh file in the same game process has its own key. Appending hours, renaming the file and refreshing analytics preserve that cursor. With no cursor, choices apply only to the same revision. The app restores only offered parents and reports choices it cannot match, including earlier keys with no recording identity.
+
+None of these documents shipped. The four public releases (`v0.1.1-nightly.20261123.4113` through `.20261128.5145`) predate `app-state` entirely, so every earlier settings, pages and campaign-notes version was written only by unreleased builds.
+
+What those four releases did write stays where it is, and the desktop reads only what it can read in its released form:
+
+- **Recorder settings** (`recorder/settings.json`). The first read of the shared `folders.json` imports its save folder, earlier save folders and Paradox user folder once (ADR 0802).
+- **`updates.json`**, the shared update channel (ADR 0801).
+- **`content.json`**, which seeds game and user folder detection.
+- **`map-settings.json`**, which only the standalone viewer reads. The desktop app keeps map choices in its own settings.
+
+The released dashboard was a WebView page. Its pages, saved layouts, appearance, campaign settings, sidebar state, per-recording choices and backdrop images live in that page's browser profile (localStorage and IndexedDB under `EBWebView`). The desktop app does not import them, for three reasons:
+
+- Those releases were pre-production nightlies.
+- Their recordings were made by development builds, and released builds refuse them by name (ADR 1418), so their pages would point at recordings that no longer open.
+- Reading a browser profile's LevelDB and IndexedDB stores would bring back the WebView machinery the native app replaced.
+
+The installer leaves the profile folder on disk untouched, as it does all user data, and nothing in BattlePlan reads or deletes it. Its saved time windows (offsets relative to a recording or track) therefore have no importer, and an export range is only ever a source or axis window.
+
+The first production release notes say: *Pages, layouts and appearance from the November nightlies aren't carried over; set them up again in the new app.*
+
+[Documents](../../crates/app-state/src/document.rs) · [Restore and notice](../../crates/app-state/src/notice.rs) · [Shared folders](../../crates/replay-settings/src/shared_folders.rs) · [Migration check](../../packaging/windows/disposable-migration-check.ps1)

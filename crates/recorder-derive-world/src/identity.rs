@@ -6,7 +6,10 @@ use replay_columnar::{
     store::{TableView, Value as Held},
 };
 use replay_data::rows::{TableId, TagHolderRow};
-use std::{collections::HashMap, io};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io,
+};
 
 fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
@@ -48,7 +51,7 @@ struct Open {
 #[derive(Default)]
 pub struct TagHolders {
     numbers: HashMap<Box<[u8]>, u32>,
-    held: HashMap<u32, Open>,
+    held: HashMap<(u32, u32), Open>,
     unknown: Option<(u32, u32, i32)>,
     epochs: u32,
     named: Vec<(u32, u32)>,
@@ -69,7 +72,7 @@ fn u32_cell(table: &TableView<'_>, column: usize, slot: u32) -> Option<u32> {
 }
 
 impl TagHolders {
-    fn holders(&mut self, hour: &Hour<'_>, countries: &TableView<'_>, links: &TableView<'_>) -> io::Result<HashMap<u32, Holder>> {
+    fn holders(&mut self, hour: &Hour<'_>, countries: &TableView<'_>, links: &TableView<'_>) -> io::Result<BTreeMap<(u32, u32), Holder>> {
         let mut by_id: Vec<(u32, u32, u32)> = Vec::with_capacity(countries.live().count());
         for slot in countries.rows() {
             let Some(id) = countries.key(slot).map(|key| key as u32) else { continue };
@@ -79,7 +82,7 @@ impl TagHolders {
             by_id.push((id, canonical, tag));
         }
         by_id.sort_unstable();
-        let mut holders: HashMap<u32, Holder> = HashMap::new();
+        let mut holders: BTreeMap<(u32, u32), Holder> = BTreeMap::new();
         for (id, canonical, tag) in by_id {
             let bytes = hour.text(tag).ok_or_else(|| invalid("A country names a tag its run never added"))?;
             let next = self.numbers.len() as u32;
@@ -91,7 +94,7 @@ impl TagHolders {
                 .slot(u128::from(id))
                 .and_then(|slot| u32_cell(links, LINK_SLOT, slot))
                 .is_some_and(|slot| slot == canonical);
-            let holder = holders.entry(number).or_insert(Holder { tag, found: None });
+            let holder = holders.entry((number, canonical)).or_insert(Holder { tag, found: None });
             if holder.found.is_none() && resolved {
                 *holder = Holder {
                     tag,
@@ -119,7 +122,7 @@ impl Writer for TagHolders {
     }
 
     fn version(&self) -> u32 {
-        2
+        1
     }
 
     fn tables(&self) -> &'static [Output] {
@@ -142,7 +145,7 @@ impl Writer for TagHolders {
         let (countries, links) = (hour.complete(TableId::Countries), hour.complete(TableId::CountryLinks));
         if !countries || !links {
             if self.unknown.is_none() {
-                for (number, open) in self.held.drain() {
+                for ((number, _), open) in self.held.drain() {
                     Self::close(number, open, out);
                 }
                 let at = match (countries, links) {
@@ -172,23 +175,22 @@ impl Writer for TagHolders {
         for (number, tag) in self.named.drain(..) {
             out.set(TableId::TagNames, u128::from(number), vec![Value::Bytes(tag)]);
         }
-        let gone: Vec<u32> = self.held.keys().copied().filter(|number| !holders.contains_key(number)).collect();
-        for number in gone {
-            let open = self.held.remove(&number).expect("held");
-            Self::close(number, open, out);
+        let mut gone: Vec<(u32, u32)> = self.held.keys().copied().filter(|held| !holders.contains_key(held)).collect();
+        gone.sort_unstable();
+        for held in gone {
+            let open = self.held.remove(&held).expect("held");
+            Self::close(held.0, open, out);
         }
-        let mut holders: Vec<(u32, Holder)> = holders.into_iter().collect();
-        holders.sort_unstable_by_key(|&(number, _)| number);
-        for (number, holder) in holders {
-            if let Some(&open) = self.held.get(&number) {
+        for (held, holder) in holders {
+            if let Some(&open) = self.held.get(&held) {
                 if open.holder == holder {
                     continue;
                 }
-                Self::close(number, open, out);
+                Self::close(held.0, open, out);
             }
             let epoch = self.epoch()?;
-            out.set(TableId::TagHolders, key(number, epoch, holder.found), vec![Value::Bytes(holder.tag)]);
-            self.held.insert(number, Open { epoch, holder, first: hour.hour });
+            out.set(TableId::TagHolders, key(held.0, epoch, holder.found), vec![Value::Bytes(holder.tag)]);
+            self.held.insert(held, Open { epoch, holder, first: hour.hour });
         }
         self.whole = true;
         Ok(())
@@ -202,11 +204,12 @@ impl Writer for TagHolders {
             blob.varint(bytes.len() as u64)?;
             blob.raw(bytes)?;
         }
-        let mut held: Vec<(&u32, &Open)> = self.held.iter().collect();
-        held.sort_unstable_by_key(|(number, _)| **number);
+        let mut held: Vec<(&(u32, u32), &Open)> = self.held.iter().collect();
+        held.sort_unstable_by_key(|(held, _)| **held);
         blob.varint(held.len() as u64)?;
-        for (number, open) in held {
-            blob.varint(u64::from(*number))?;
+        for (&(number, slot), open) in held {
+            blob.varint(u64::from(number))?;
+            blob.varint(u64::from(slot))?;
             blob.varint(u64::from(open.epoch))?;
             blob.varint(u64::from(open.holder.tag))?;
             blob.varint(u64::from(open.first as u32))?;
@@ -249,6 +252,7 @@ impl Writer for TagHolders {
         }
         for _ in 0..count {
             let number = reader.varint_u32()?;
+            let slot = reader.varint_u32()?;
             let epoch = reader.varint_u32()?;
             let tag = reader.varint_u32()?;
             let first = reader.varint_u32()? as i32;
@@ -256,7 +260,7 @@ impl Writer for TagHolders {
                 0 => None,
                 _ => Some((reader.varint_u32()?, reader.varint_u32()?)),
             };
-            self.held.insert(number, Open { epoch, holder: Holder { tag, found }, first });
+            self.held.insert((number, slot), Open { epoch, holder: Holder { tag, found }, first });
         }
         self.unknown = match reader.u8()? {
             0 => None,

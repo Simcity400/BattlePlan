@@ -407,20 +407,27 @@ fn write_details(record: &TerminalWitness) {
     }
 }
 
-pub struct Scope(Option<Phase>);
+pub struct Scope(Option<Option<Phase>>);
 impl Drop for Scope {
     #[inline]
     fn drop(&mut self) {
-        PHASE.set(self.0);
-        #[cfg(any(test, feature = "test-support"))]
-        crate::test_support::phase_enter(self.0.unwrap_or(Phase::Unphased) as u8);
+        if let Some(previous) = self.0 {
+            PHASE.set(previous);
+            #[cfg(any(test, feature = "test-support"))]
+            crate::test_support::phase_enter(previous.unwrap_or(Phase::Unphased) as u8);
+        }
     }
 }
 #[inline]
 pub fn enter(phase: Phase) -> Scope {
+    let previous = PHASE.get();
+    if previous == Some(phase) {
+        return Scope(None);
+    }
     #[cfg(any(test, feature = "test-support"))]
     crate::test_support::phase_enter(phase as u8);
-    Scope(PHASE.replace(Some(phase)))
+    PHASE.set(Some(phase));
+    Scope(Some(previous))
 }
 pub fn set_context(context: Context) {
     CONTEXT.set(context);
@@ -998,7 +1005,6 @@ pub fn io(error: io::Error) -> io::Error {
     observe(&error);
     error
 }
-#[cfg(feature = "alloc-fault-injection")]
 mod injection {
     use super::*;
     static PHASES: AtomicU32 = AtomicU32::new(0);
@@ -1051,36 +1057,29 @@ mod injection {
 }
 #[inline]
 pub fn should_fail() -> bool {
-    #[cfg(feature = "alloc-fault-injection")]
     {
         injection::should_fail()
     }
-    #[cfg(not(feature = "alloc-fault-injection"))]
-    {
-        false
-    }
 }
-#[cfg(all(any(test, feature = "test-support"), feature = "alloc-fault-injection"))]
+#[cfg(any(test, feature = "test-support"))]
 pub fn inject(phase: Phase, ordinal: u64) {
     injection::configure(&[phase], ordinal, 0);
 }
-#[cfg(all(any(test, feature = "test-support"), feature = "alloc-fault-injection"))]
+#[cfg(any(test, feature = "test-support"))]
 pub fn inject_any(phases: &[Phase], ordinal: u64) {
     injection::configure(phases, ordinal, 0);
 }
-#[cfg(feature = "alloc-fault-injection")]
 pub fn inject_after(phase: Phase, ordinal: u64, after_hours: u64) {
     injection::configure(&[phase], ordinal, after_hours);
 }
-#[cfg(feature = "alloc-fault-injection")]
 pub fn committed_hour() {
     injection::committed_hour();
 }
-#[cfg(all(any(test, feature = "test-support"), feature = "alloc-fault-injection"))]
+#[cfg(any(test, feature = "test-support"))]
 pub fn allocation_count() -> u64 {
     injection::count()
 }
-#[cfg(all(any(test, feature = "test-support"), feature = "alloc-fault-injection"))]
+#[cfg(any(test, feature = "test-support"))]
 pub fn observe_counted(observer: Option<fn()>) {
     injection::observe(observer);
 }
@@ -1496,7 +1495,6 @@ mod tests {
         engine_allocation::set_hooks(None, None);
     }
 
-    #[cfg(feature = "alloc-fault-injection")]
     #[test]
     fn an_injected_phase_counts_only_threads_that_entered_it() {
         static OBSERVED: AtomicUsize = AtomicUsize::new(0);

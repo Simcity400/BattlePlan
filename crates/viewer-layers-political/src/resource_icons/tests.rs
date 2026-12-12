@@ -1,7 +1,7 @@
 
 use super::{ResourceIcons, Source, drawn};
 use crate::left_to_layers::LeftToLayers;
-use viewer_layer_core::{layers::{Inputs, Layer, View}, playhead_host::{MapSide, open, shared_maps_tests::Reads, units::Units}};
+use viewer_layer_core::{layers::{Layer, View}, playhead_host::{MapSide, open, shared_maps_tests::Reads, units::Units}};
 use content_reader_localisation::localisation::Localisation;
 use playhead::{
     Settings, Timeline,

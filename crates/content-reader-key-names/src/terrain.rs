@@ -517,7 +517,7 @@ pub fn definition_paths(
 }
 
 pub fn read_definitions(layers: &ResolvedLayers) -> io::Result<TerrainDefinitions> {
-    layers.recorded_product("terrain database", 1, &[], read_terrain_definitions)
+    layers.retained_product("terrain database", 1, &[], read_terrain_definitions)
         .map(|definitions| definitions.as_ref().clone())
 }
 
@@ -568,7 +568,7 @@ impl DefaultMap {
 }
 
 pub fn read_default_map(layers: &ResolvedLayers) -> io::Result<DefaultMap> {
-    layers.recorded_product("default map", 1, &[], |layers| {
+    layers.retained_product("default map", 1, &[], |layers| {
         parse_default_map(&layers.read("map/default.map")?)
             .map_err(|error| invalid(format!("map/default.map: {error}")))
     }).map(|map| map.as_ref().clone())

@@ -806,7 +806,7 @@ impl FrameCompressor {
 
 struct Compression {
     jobs: Option<mpsc::Sender<Work>>,
-    done: mpsc::Receiver<io::Result<Done>>,
+    done: std::sync::Mutex<mpsc::Receiver<io::Result<Done>>>,
     thread: Option<std::thread::JoinHandle<()>>,
     queued: VecDeque<usize>,
     context: Arc<std::sync::atomic::AtomicUsize>,
@@ -850,7 +850,7 @@ impl Compression {
                 }
             }
         })?;
-        Ok(Self { jobs: Some(jobs), done, thread: Some(thread), queued: VecDeque::new(), context })
+        Ok(Self { jobs: Some(jobs), done: std::sync::Mutex::new(done), thread: Some(thread), queued: VecDeque::new(), context })
     }
 
     fn queued(&self) -> usize {
@@ -960,7 +960,7 @@ pub struct Encoder {
     previous_total: usize,
     pub written: Written,
     pub held: Held,
-    decompressor: engine_allocation::zstd::Decompressor,
+    decompressor: std::sync::Mutex<engine_allocation::zstd::Decompressor>,
     moves: Vec<(usize, Vec<Option<u32>>)>,
     timed: bool,
     pub timings: Timings,
@@ -985,7 +985,7 @@ impl Encoder {
             previous_total: 0,
             written: Written::default(),
             held: Held::default(),
-            decompressor: engine_allocation::zstd::Decompressor::new(&UNIT_ZSTD)?,
+            decompressor: std::sync::Mutex::new(engine_allocation::zstd::Decompressor::new(&UNIT_ZSTD)?),
             moves: Vec::new(),
             timed: false,
             timings: Timings::default(),
@@ -1624,6 +1624,8 @@ impl Encoder {
         }
         let mut bytes = Vec::with_capacity(frame.raw as usize);
         self.decompressor
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .decompress_append(&stored, &mut bytes)
             .map_err(|error| invalid(format!("A whole restore's chunk does not decompress: {}", error.name())))?;
         self.written.read_back += stored.len() as u64;
@@ -1691,14 +1693,14 @@ impl Encoder {
             let must = all && !self.compression.queued.is_empty() || self.compression.queued() > self.settings.queue;
             let done = if must {
                 let started = std::time::Instant::now();
-                let done = match self.compression.done.recv() {
+                let done = match self.compression.done.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).recv() {
                     Ok(done) => done,
                     Err(_) => return Err(invalid("The unit's compression thread stopped")),
                 };
                 self.timings.waiting += started.elapsed();
                 done
             } else {
-                match self.compression.done.try_recv() {
+                match self.compression.done.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).try_recv() {
                     Ok(done) => done,
                     Err(_) => return Ok(()),
                 }

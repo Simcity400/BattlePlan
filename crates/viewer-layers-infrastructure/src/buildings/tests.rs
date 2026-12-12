@@ -14,7 +14,7 @@ const FOGGED: i32 = 52;
 
 struct Stub {
     assets: MapBuildingAssets,
-    city: Vec<bool>,
+    city: viewer_gpu::province_map::BitMask,
 }
 
 impl Catalogue for Stub {
@@ -69,7 +69,7 @@ pub(super) fn catalogue() -> Arc<dyn Catalogue> {
     ];
     let entities = ["infrastructure", "industrial_complex", "bunker", "supply_node"].into_iter().enumerate().map(|(mesh, name)| ((name.to_owned(), 0), mesh)).collect();
     let assets = MapBuildingAssets::stub(&types, defines, slots, entities, vec![(at(100, "floating_harbor", 6.0, 9), 1)], Some(4));
-    Arc::new(Stub { assets, city: vec![false] })
+    Arc::new(Stub { assets, city: viewer_gpu::province_map::BitMask::from_bools(&[false]) })
 }
 
 fn vision(fogged: bool) -> Arc<Vision> {

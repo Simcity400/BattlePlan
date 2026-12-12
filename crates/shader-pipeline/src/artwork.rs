@@ -43,7 +43,27 @@ struct Renderer {
     texture_clock: u64,
 }
 
-static RENDERER: OnceLock<Result<Mutex<Renderer>, String>> = OnceLock::new();
+static RENDERER: Mutex<Option<Renderer>> = Mutex::new(None);
+static SHARED_DEVICE: Mutex<Option<(wgpu::Device, wgpu::Queue)>> = Mutex::new(None);
+
+pub fn share_device(device: wgpu::Device, queue: wgpu::Queue) {
+    *SHARED_DEVICE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some((device, queue));
+    let old = RENDERER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take();
+    drop(old);
+}
+
+pub fn release_caches() {
+    let old = RENDERER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take();
+    drop(old);
+}
 
 static DRAW_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -173,15 +193,32 @@ pub fn prepare_sprite(layers: &ResolvedLayers, effect: &[u8], decode: Decode) ->
     Ok(())
 }
 
-fn renderer() -> Result<&'static Mutex<Renderer>, String> {
-    RENDERER
-        .get_or_init(|| Renderer::new().map(Mutex::new))
-        .as_ref()
-        .map_err(Clone::clone)
+struct RendererGuard(MutexGuard<'static, Option<Renderer>>);
+
+impl std::ops::Deref for RendererGuard {
+    type Target = Renderer;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("renderer initialized")
+    }
 }
 
-fn renderer_for(layers: &ResolvedLayers) -> Result<MutexGuard<'static, Renderer>, String> {
-    let mut renderer = renderer()?.lock().unwrap_or_else(|e| e.into_inner());
+impl std::ops::DerefMut for RendererGuard {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_mut().expect("renderer initialized")
+    }
+}
+
+fn renderer() -> Result<RendererGuard, String> {
+    let mut guard = RENDERER.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = Some(Renderer::new()?);
+    }
+    Ok(RendererGuard(guard))
+}
+
+fn renderer_for(layers: &ResolvedLayers) -> Result<RendererGuard, String> {
+    let mut renderer = renderer()?;
     if layers.derived::<Inputs>().retried.set(()).is_ok() {
         renderer.retry_failures();
     }
@@ -308,7 +345,28 @@ fn texture_key(image: &dds::Texture) -> [u8; 32] {
 }
 
 impl Renderer {
+    fn from_device(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        Self {
+            arena: gpu::Arena::with_chunk(&device, 64 << 10),
+            device,
+            queue,
+            cache: Arc::new(cache::Cache::default()),
+            effects: BTreeMap::new(),
+            stream: stream::Stream::default(),
+            textures: BTreeMap::new(),
+            texture_bytes: 0,
+            texture_clock: 0,
+        }
+    }
+
     fn new() -> Result<Self, String> {
+        if let Some((device, queue)) = SHARED_DEVICE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+        {
+            return Ok(Self::from_device(device, queue));
+        }
         let lifecycle = crate::gpu::device_lifecycle();
         let instance = crate::gpu::instance();
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
@@ -332,17 +390,7 @@ impl Renderer {
         }))
         .map_err(|error| format!("Could not create the graphics device for dashboard artwork: {error}"))?;
         drop(lifecycle);
-        Ok(Self {
-            arena: gpu::Arena::new(&device),
-            device,
-            queue,
-            cache: Arc::new(cache::Cache::default()),
-            effects: BTreeMap::new(),
-            stream: stream::Stream::default(),
-            textures: BTreeMap::new(),
-            texture_bytes: 0,
-            texture_clock: 0,
-        })
+        Ok(Self::from_device(device, queue))
     }
 
     fn retry_failures(&mut self) {
@@ -377,7 +425,7 @@ impl Renderer {
                 (Some(blend), mask)
                     if blend.color == SOURCE_OVER && mask.contains(wgpu::ColorWrites::COLOR) =>
                 {
-                    self.stream.accumulate_alpha()
+                    self.stream.apply_alpha(stream::Alpha::Accumulate)
                 }
                 (blend, mask) => {
                     return Err(format!(
@@ -834,7 +882,7 @@ Effect Up { VertexShader=V PixelShader=P }
         let first = render(&layers, draw([2, 3]), Decode::default()).unwrap();
         assert_eq!(first.pixels, [64, 128, 192, 255].repeat(6));
         let (compiled, retained) = {
-            let renderer = renderer().unwrap().lock().unwrap();
+            let renderer = renderer().unwrap();
             (
                 renderer.cache.diagnostics().compiled,
                 renderer.texture_bytes,
@@ -850,15 +898,13 @@ Effect Up { VertexShader=V PixelShader=P }
         assert_eq!(
             renderer()
                 .unwrap()
-                .lock()
-                .unwrap()
                 .cache
                 .diagnostics()
                 .compiled,
             compiled
         );
         {
-            let renderer = renderer().unwrap().lock().unwrap();
+            let renderer = renderer().unwrap();
             assert_eq!(renderer.texture_bytes, retained);
             assert!(renderer.textures.contains_key(&texture_key(&image)));
             assert_eq!(renderer.stream.cache.retained_texture_bind_groups(), 0);
@@ -870,8 +916,6 @@ Effect Up { VertexShader=V PixelShader=P }
         assert!(refusal.contains("native constant buffer"), "{refusal}");
         assert_eq!(
             renderer()
-                .unwrap()
-                .lock()
                 .unwrap()
                 .stream
                 .cache

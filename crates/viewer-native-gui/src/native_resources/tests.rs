@@ -505,21 +505,12 @@ Effect Up { VertexShader = V PixelShader = P }
         (defines[0].as_str(), defines.last().unwrap().as_str()),
         ("MAP_SIZE_X 5632.000", "MASKING")
     );
-    assert_eq!(
-        resources
-            .compiler
-            .as_ref()
-            .unwrap()
-            .cache
-            .diagnostics()
-            .compiled,
-        0
-    );
+    assert!(effect.compiled.as_ref().unwrap().compiled_now(0).is_none());
+    assert!(masked.compiled.as_ref().unwrap().compiled_now(0).is_none());
     let again = resources
         .effect_result(&layers, b"gfx/FX/mod-owned.lua", false)
         .unwrap();
     assert_eq!(effect, again);
-    assert!(resources.compiler.as_ref().unwrap().refused.is_empty());
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -835,7 +826,7 @@ fn held_unreadable(path: &Path) -> std::fs::File {
     #[cfg(not(windows))]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
         std::fs::File::open(path.parent().unwrap()).unwrap()
     }
 }

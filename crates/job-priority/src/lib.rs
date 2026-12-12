@@ -190,7 +190,11 @@ impl Processors {
                 group: affinity.Group,
             })
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            linux::affinity(0).map(|mask| Self { mask, group: 0 })
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         None
     }
 
@@ -199,7 +203,11 @@ impl Processors {
         unsafe {
             windows_sys::Win32::System::Threading::GetActiveProcessorGroupCount() == 1
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            linux::one_group()
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         false
     }
 
@@ -214,7 +222,11 @@ impl Processors {
                     group: 0,
                 })
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            linux::affinity(std::process::id() as libc::pid_t).map(|mask| Self { mask, group: 0 })
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         None
     }
 
@@ -244,6 +256,8 @@ impl Processors {
             };
             SetThreadGroupAffinity(GetCurrentThread(), &raw const affinity, std::ptr::null_mut());
         }
+        #[cfg(target_os = "linux")]
+        linux::enter(self.mask);
     }
 
     fn confine(processors: Option<Self>) {
@@ -337,11 +351,99 @@ fn cores(group: u16) -> Vec<usize> {
         }
         cores
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        if group == 0 { linux::cores() } else { Vec::new() }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = group;
         Vec::new()
     }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    const WORD: usize = usize::BITS as usize;
+
+    pub(super) fn one_group() -> bool {
+        std::fs::read_to_string("/sys/devices/system/cpu/possible")
+            .ok()
+            .and_then(|list| super::cpu_list(&list))
+            .is_some()
+    }
+
+    pub(super) fn affinity(pid: libc::pid_t) -> Option<usize> {
+        // SAFETY: an all-zero cpu_set_t is the empty set.
+        let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+        // SAFETY: set is writable with the size given.
+        if unsafe { libc::sched_getaffinity(pid, size_of::<libc::cpu_set_t>(), &raw mut set) } != 0 {
+            return None;
+        }
+        let mut mask = 0usize;
+        for cpu in 0..libc::CPU_SETSIZE as usize {
+            // SAFETY: cpu is below CPU_SETSIZE.
+            if unsafe { libc::CPU_ISSET(cpu, &set) } {
+                if cpu >= WORD {
+                    return None;
+                }
+                mask |= 1 << cpu;
+            }
+        }
+        (mask != 0).then_some(mask)
+    }
+
+    pub(super) fn enter(mask: usize) {
+        // SAFETY: an all-zero cpu_set_t is the empty set.
+        let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+        for cpu in (0..WORD).filter(|cpu| mask & (1 << cpu) != 0) {
+            // SAFETY: cpu is below usize::BITS, which is below CPU_SETSIZE.
+            unsafe { libc::CPU_SET(cpu, &mut set) };
+        }
+        // SAFETY: set is a valid cpu_set_t of the size given; pid 0 is the calling thread.
+        unsafe { libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), &raw const set) };
+    }
+
+    pub(super) fn cores() -> Vec<usize> {
+        let Ok(entries) = std::fs::read_dir("/sys/devices/system/cpu") else {
+            return Vec::new();
+        };
+        let mut cores: Vec<usize> = entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.strip_prefix("cpu").is_some_and(|n| n.parse::<usize>().is_ok())))
+            .filter_map(|entry| {
+                let topology = entry.path().join("topology");
+                std::fs::read_to_string(topology.join("core_cpus_list"))
+                    .or_else(|_| std::fs::read_to_string(topology.join("thread_siblings_list")))
+                    .ok()
+            })
+            .filter_map(|list| super::cpu_list(&list))
+            .collect();
+        cores.sort_unstable();
+        cores.dedup();
+        cores
+    }
+}
+
+#[cfg_attr(not(any(test, target_os = "linux")), expect(dead_code, reason = "only Linux reads CPU lists"))]
+fn cpu_list(list: &str) -> Option<usize> {
+    let mut mask = 0usize;
+    for part in list.trim().split(',').filter(|part| !part.is_empty()) {
+        let (first, last) = match part.split_once('-') {
+            Some((first, last)) => (first.parse::<u32>().ok()?, last.parse::<u32>().ok()?),
+            None => {
+                let only = part.parse::<u32>().ok()?;
+                (only, only)
+            }
+        };
+        if first > last || last >= usize::BITS {
+            return None;
+        }
+        for cpu in first..=last {
+            mask |= 1 << cpu;
+        }
+    }
+    (mask != 0).then_some(mask)
 }
 
 pub fn background_thread() {
@@ -351,6 +453,25 @@ pub fn background_thread() {
 
 pub fn foreground_thread() {
     let _ = worker(false);
+}
+
+static PACKING_FOREGROUND: AtomicBool = AtomicBool::new(false);
+static PACKING_PROMOTED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_packing_foreground(foreground: bool) {
+    PACKING_FOREGROUND.store(foreground, Ordering::Release);
+}
+
+pub fn is_packing_foreground() -> bool {
+    PACKING_FOREGROUND.load(Ordering::Acquire)
+}
+
+pub fn set_packing_promoted(promoted: bool) {
+    PACKING_PROMOTED.store(promoted, Ordering::Release);
+}
+
+pub fn is_packing_promoted() -> bool {
+    PACKING_PROMOTED.load(Ordering::Acquire)
 }
 
 pub fn is_background_thread() -> bool {
@@ -364,15 +485,15 @@ pub fn worker(background: bool) -> std::io::Result<()> {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::Threading::{
-            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
-            THREAD_MODE_BACKGROUND_END,
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+            THREAD_PRIORITY_NORMAL,
         };
-        let mode = if background {
-            THREAD_MODE_BACKGROUND_BEGIN
+        let priority = if background {
+            THREAD_PRIORITY_BELOW_NORMAL
         } else {
-            THREAD_MODE_BACKGROUND_END
+            THREAD_PRIORITY_NORMAL
         };
-        if SetThreadPriority(GetCurrentThread(), mode) == 0 {
+        if SetThreadPriority(GetCurrentThread(), priority) == 0 {
             return Err(std::io::Error::last_os_error());
         }
     }
@@ -380,13 +501,43 @@ pub fn worker(background: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+pub fn usable_processors() -> usize {
+    if let Some(process) = Processors::process() {
+        let count = process.mask.count_ones() as usize;
+        if count > 0 {
+            return count;
+        }
+    }
+    std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+}
+
+pub fn frame_thread() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+        };
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+}
+
+pub fn lowest_thread() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST,
+        };
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    }
+}
+
 fn enter_background_mode() {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::Threading::{
-            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
         };
-        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
 }
 
@@ -695,6 +846,16 @@ mod tests {
     }
 
     #[test]
+    fn cpu_lists_read_as_masks_and_refuse_what_one_word_cannot_hold() {
+        assert_eq!(cpu_list("0-3,8\n"), Some(0b1_0000_1111));
+        assert_eq!(cpu_list("5"), Some(0b10_0000));
+        assert_eq!(cpu_list("0-63"), Some(usize::MAX));
+        assert_eq!(cpu_list("0-64"), None);
+        assert_eq!(cpu_list("3-1"), None);
+        assert_eq!(cpu_list(""), None);
+    }
+
+    #[test]
     fn half_the_cores_are_the_upper_half_whole() {
         assert_eq!(upper_half(vec![0b11, 0b1100, 0b11_0000]), Some(0b11_0000));
         assert_eq!(
@@ -706,7 +867,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn half_the_processors_never_splits_a_core() {
         let all = Processors::current().unwrap();
         if let Some(half) = all.half() {
@@ -718,7 +879,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn confined_work_and_its_threads_run_on_half_the_processors() {
         std::thread::spawn(|| {
             let all = Processors::current().unwrap();
@@ -764,10 +925,33 @@ mod tests {
         .unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn confined_thread(then: impl FnOnce()) {
         let caller = confined(Caller::current);
         caller.enter();
         then();
+    }
+
+    #[test]
+    fn usable_processors_and_thread_priority_order_are_valid() {
+        assert!(usable_processors() >= 1);
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+            let current = || unsafe { GetThreadPriority(GetCurrentThread()) };
+            let (frame, normal, background, lowest) = std::thread::spawn(move || {
+                let normal = current();
+                frame_thread();
+                let frame = current();
+                background_thread();
+                let background = current();
+                lowest_thread();
+                let lowest = current();
+                (frame, normal, background, lowest)
+            })
+            .join()
+            .unwrap();
+            assert!(lowest < background && background < normal && normal < frame);
+        }
     }
 }

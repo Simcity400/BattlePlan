@@ -1,16 +1,25 @@
 
 mod pages;
+#[cfg(windows)]
 mod windows_heap;
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests;
 
 use std::alloc::{GlobalAlloc, Layout};
+use std::cell::Cell;
 use std::ffi::{c_int, c_long, c_void};
 use libmimalloc_sys as _;
 
+thread_local! {
+    static CURRENT_HEAP: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
+}
+
 pub struct Heap;
+#[cfg(windows)]
 pub struct SegmentHeap;
+#[cfg(not(windows))]
+pub use Heap as SegmentHeap;
 
 // SAFETY: a block goes back the way it came, which its layout alone decides.
 unsafe impl GlobalAlloc for Heap {
@@ -20,8 +29,14 @@ unsafe impl GlobalAlloc for Heap {
             // SAFETY: the nonzero layout fits the page backend's size and alignment.
             unsafe { pages::alloc(layout.size(), false) }
         } else {
-            // SAFETY: the caller supplied a valid nonzero layout to allocate.
-            unsafe { mi_malloc_aligned(layout.size(), layout.align()).cast() }
+            let heap = CURRENT_HEAP.with(Cell::get);
+            if heap.is_null() {
+                // SAFETY: the caller supplied a valid nonzero layout to allocate.
+                unsafe { mi_malloc_aligned(layout.size(), layout.align()).cast() }
+            } else {
+                // SAFETY: heap is a live mi_heap_t from Arena::enter and layout is nonzero.
+                unsafe { mi_heap_malloc_aligned(heap, layout.size(), layout.align()).cast() }
+            }
         }
     }
 
@@ -31,8 +46,14 @@ unsafe impl GlobalAlloc for Heap {
             // SAFETY: the nonzero layout fits the page backend's size and alignment.
             unsafe { pages::alloc(layout.size(), true) }
         } else {
-            // SAFETY: the caller supplied a valid nonzero layout to allocate.
-            unsafe { mi_zalloc_aligned(layout.size(), layout.align()).cast() }
+            let heap = CURRENT_HEAP.with(Cell::get);
+            if heap.is_null() {
+                // SAFETY: the caller supplied a valid nonzero layout to allocate.
+                unsafe { mi_zalloc_aligned(layout.size(), layout.align()).cast() }
+            } else {
+                // SAFETY: heap is a live mi_heap_t from Arena::enter and layout is nonzero.
+                unsafe { mi_heap_zalloc_aligned(heap, layout.size(), layout.align()).cast() }
+            }
         }
     }
 
@@ -74,6 +95,7 @@ unsafe impl GlobalAlloc for Heap {
 }
 
 // SAFETY: the layout and the process's fixed private heap select the same backend at allocation and free.
+#[cfg(windows)]
 unsafe impl GlobalAlloc for SegmentHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         match windows_heap::for_layout(layout) {
@@ -134,24 +156,37 @@ unsafe fn move_block(
     moved
 }
 
-const PURGE_DELAY_MS: c_long = 10;
+const PURGE_DELAY_MS: c_long = 0;
 
 const ARENA_EAGER_COMMIT: c_int = 4;
 const PURGE_DECOMMITS: c_int = 5;
 const PURGE_DELAY: c_int = 15;
 const ARENA_RESERVE: c_int = 23;
 const ARENA_PURGE_MULT: c_int = 24;
+const GENERIC_COLLECT: c_int = 34;
 const PAGE_RECLAIM_ON_FREE: c_int = 35;
 const PAGE_FULL_RETAIN: c_int = 36;
 const PAGE_COMMIT_ON_DEMAND: c_int = 40;
+const PAGE_CROSS_THREAD_MAX_RECLAIM: c_int = 42;
+const ALLOW_THP: c_int = 43;
+const MINIMAL_PURGE_SIZE: c_int = 44;
 
-const SET: [(c_int, c_long); 3] = [
+const SET: [(c_int, c_long); 12] = [
     (PURGE_DELAY, PURGE_DELAY_MS),
     (ARENA_PURGE_MULT, 1),
+    (PURGE_DECOMMITS, 1),
     (PAGE_COMMIT_ON_DEMAND, 1),
+    (PAGE_FULL_RETAIN, 0),
+    (PAGE_RECLAIM_ON_FREE, 1),
+    (ARENA_EAGER_COMMIT, 0),
+    (ARENA_RESERVE, 16 * 1024),
+    (GENERIC_COLLECT, 1000),
+    (PAGE_CROSS_THREAD_MAX_RECLAIM, 4),
+    (ALLOW_THP, 0),
+    (MINIMAL_PURGE_SIZE, 64),
 ];
 
-const RETENTION: [(&str, c_int); 8] = [
+const RETENTION: [(&str, c_int); 12] = [
     ("purge_delay", PURGE_DELAY),
     ("arena_purge_mult", ARENA_PURGE_MULT),
     ("purge_decommits", PURGE_DECOMMITS),
@@ -160,6 +195,10 @@ const RETENTION: [(&str, c_int); 8] = [
     ("page_reclaim_on_free", PAGE_RECLAIM_ON_FREE),
     ("arena_eager_commit", ARENA_EAGER_COMMIT),
     ("arena_reserve_kib", ARENA_RESERVE),
+    ("generic_collect", GENERIC_COLLECT),
+    ("page_cross_thread_max_reclaim", PAGE_CROSS_THREAD_MAX_RECLAIM),
+    ("allow_thp", ALLOW_THP),
+    ("minimal_purge_size", MINIMAL_PURGE_SIZE),
 ];
 
 const STATS_WORDS: usize = 546;
@@ -169,6 +208,11 @@ const COMMITTED: usize = 10;
 unsafe extern "C" {
     fn mi_malloc_aligned(size: usize, alignment: usize) -> *mut c_void;
     fn mi_zalloc_aligned(size: usize, alignment: usize) -> *mut c_void;
+    fn mi_heap_new() -> *mut c_void;
+    fn mi_heap_delete(heap: *mut c_void);
+    fn mi_heap_collect(heap: *mut c_void, force: bool);
+    fn mi_heap_malloc_aligned(heap: *mut c_void, size: usize, alignment: usize) -> *mut c_void;
+    fn mi_heap_zalloc_aligned(heap: *mut c_void, size: usize, alignment: usize) -> *mut c_void;
     fn mi_usable_size(pointer: *const c_void) -> usize;
     fn mi_free(pointer: *mut c_void);
     fn mi_option_set(option: c_int, value: c_long);
@@ -179,12 +223,54 @@ unsafe extern "C" {
     fn mi_good_size(size: usize) -> usize;
 }
 
+fn arena_create() -> *mut () {
+    // SAFETY: mi_heap_new takes no arguments and returns an owned mi_heap_t or null.
+    unsafe { mi_heap_new() }.cast()
+}
+
+fn arena_enter(ptr: *mut ()) -> *mut () {
+    CURRENT_HEAP.with(|cell| cell.replace(ptr.cast())).cast()
+}
+
+fn arena_leave(prev: *mut ()) {
+    CURRENT_HEAP.with(|cell| cell.set(prev.cast()));
+}
+
+fn arena_collect(ptr: *mut ()) {
+    if !ptr.is_null() {
+        // SAFETY: ptr is a live mi_heap_t owned by Arena.
+        unsafe { mi_heap_collect(ptr.cast(), true) };
+    }
+    pages::release_all();
+}
+
+fn arena_delete(ptr: *mut ()) {
+    if !ptr.is_null() {
+        // SAFETY: ptr is a live mi_heap_t owned by Arena being dropped with no active guards.
+        unsafe {
+            mi_heap_collect(ptr.cast(), true);
+            mi_heap_delete(ptr.cast());
+        }
+        pages::release_all();
+    }
+}
+
+static ARENA_OPS: engine_allocation::ArenaOps = engine_allocation::ArenaOps {
+    create: arena_create,
+    enter: arena_enter,
+    leave: arena_leave,
+    collect: arena_collect,
+    delete: arena_delete,
+};
+
 pub fn return_freed_memory_promptly() {
     for (option, value) in SET {
         // SAFETY: SET carries option IDs and values for the pinned mimalloc version.
         unsafe { mi_option_set(option, value) };
     }
-    engine_allocation::set_collect(Some(return_freed));
+    engine_allocation::set_collect(Some(collect_gentle));
+    engine_allocation::set_collect_now(Some(return_freed));
+    engine_allocation::set_arena_ops(Some(&ARENA_OPS));
 }
 
 pub fn retention() -> (i32, Vec<(&'static str, i64)>) {
@@ -200,15 +286,41 @@ pub fn retention() -> (i32, Vec<(&'static str, i64)>) {
     (version, options)
 }
 
-pub fn committed() -> Option<usize> {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeapStats {
+    pub mimalloc_committed: usize,
+    pub pages_committed: usize,
+    pub pages_kept: usize,
+    pub windows_heap_committed: usize,
+}
+
+impl HeapStats {
+    pub fn total_committed(self) -> usize {
+        self.mimalloc_committed + self.pages_committed + self.windows_heap_committed
+    }
+}
+
+pub fn stats() -> Option<HeapStats> {
     let mut stats = [0u64; STATS_WORDS];
     stats[0] = (STATS_WORDS * 8) as u64;
     stats[1] = STATS_VERSION;
     // SAFETY: stats supplies the size and version of the pinned mimalloc stats structure.
     let read = unsafe { mi_stats_get(stats.as_mut_ptr()) };
-    read.then_some(stats[COMMITTED] as usize + pages::committed())
-        .zip(windows_heap::committed())
-        .map(|(mimalloc_and_pages, windows)| mimalloc_and_pages + windows)
+    #[cfg(windows)]
+    let windows_heap_committed = windows_heap::committed().unwrap_or(0);
+    #[cfg(not(windows))]
+    let windows_heap_committed = 0;
+    read.then_some(stats[COMMITTED] as usize)
+        .map(|mimalloc_committed| HeapStats {
+            mimalloc_committed,
+            pages_committed: pages::committed(),
+            pages_kept: pages::kept_bytes(),
+            windows_heap_committed,
+        })
+}
+
+pub fn committed() -> Option<usize> {
+    stats().map(HeapStats::total_committed)
 }
 
 pub fn large_blocks() -> (u64, u64, u64) {
@@ -223,10 +335,28 @@ pub fn size_class(size: usize) -> usize {
     unsafe { mi_good_size(size) }
 }
 
+pub fn collect_gentle() {
+    // SAFETY: mimalloc allows non-forced per-thread collection on the current thread.
+    unsafe { mi_collect(false) };
+    pages::release_expired();
+}
+
 pub fn return_freed() {
     // SAFETY: mimalloc allows its collection routine to be called on the current thread.
     unsafe { mi_collect(true) };
-    pages::release_expired();
+    pages::release_all();
+    #[cfg(windows)]
+    windows_heap::compact();
+}
+
+pub fn collect_periodic() {
+    engine_allocation::collect();
+}
+
+pub fn purge_all() {
+    // SAFETY: mimalloc allows its collection routine to be called on the current thread.
+    unsafe { mi_collect(true) };
+    pages::release_all();
 }
 
 pub struct ReturnFreed;

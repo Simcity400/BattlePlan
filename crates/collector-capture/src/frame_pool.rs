@@ -17,17 +17,17 @@ use std::{
 
 pub const STEADY: usize = BUFFERS;
 
-pub const AHEAD: usize = 1;
+pub const AHEAD: usize = 2;
 
-pub const MAX_LIVE_FRAMES: usize = 8;
+pub const MAX_LIVE_FRAMES: usize = 32;
 
-pub const MAX_LIVE_BYTES: u64 = 1536 * 1024 * 1024;
+pub const MAX_LIVE_BYTES: u64 = 4096 * 1024 * 1024;
 
-const SURPLUS_CAP: usize = STEADY + 2;
+const SURPLUS_CAP: usize = STEADY + 4;
 
-const SURPLUS_STREAK: u32 = 48;
+pub(crate) const SURPLUS_STREAK: u32 = 1200;
 
-const STEADY_IDLE_STREAK: u32 = 4;
+pub(crate) const STEADY_IDLE_STREAK: u32 = 120;
 
 const STEADY_PARK_STREAK: u32 = 720;
 
@@ -166,6 +166,9 @@ pub struct FramePool {
     spool_stalled: AtomicBool,
     dropped_stalled: AtomicU64,
     dropped_limit: AtomicU64,
+    returned_wait: AtomicU32,
+    #[cfg(test)]
+    wait_started: Option<std::sync::mpsc::Sender<()>>,
     decode: Fifo,
     ready: Fifo,
 }
@@ -225,6 +228,9 @@ impl FramePool {
             spool_stalled: AtomicBool::new(false),
             dropped_stalled: AtomicU64::new(0),
             dropped_limit: AtomicU64::new(0),
+            returned_wait: AtomicU32::new(0),
+            #[cfg(test)]
+            wait_started: None,
             decode: Fifo::new(DECODE),
             ready: Fifo::new(READY),
         }
@@ -284,7 +290,7 @@ impl FramePool {
         max_bytes: u64,
     ) -> Option<GrowthClaim<'_>> {
         self.claims
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |claims| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |claims| {
                 let bytes_ok = claims < STEADY || self.live_bytes() < max_bytes;
                 (claims < max_frames && bytes_ok).then(|| claims + 1)
             })
@@ -321,7 +327,7 @@ impl FramePool {
     pub unsafe fn pop(&self) -> Option<usize> {
         let previous = self
             .free
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |free| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |free| {
                 free.checked_sub(1)
             })
             .ok()?;
@@ -361,7 +367,7 @@ impl FramePool {
         }
         if self
             .free
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |free| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |free| {
                 (free > keep).then(|| free - 1)
             })
             .is_err()
@@ -430,6 +436,69 @@ impl FramePool {
         self.take(oldest, keep).then_some(oldest)
     }
 
+    fn notify_waiters(&self) {
+        self.returned_wait.fetch_add(1, Ordering::Release);
+        #[cfg(windows)]
+        // SAFETY: `returned_wait` is a live `AtomicU32` owned by `self`.
+        unsafe {
+            windows_sys::Win32::System::Threading::WakeByAddressAll(
+                std::ptr::from_ref(&self.returned_wait).cast(),
+            );
+        }
+    }
+
+    pub(crate) fn has_pipeline_work(&self) -> bool {
+        if self.decode.len.load(Ordering::Acquire) > 0 || self.ready.len.load(Ordering::Acquire) > 0 {
+            return true;
+        }
+        for slot in self.slots() {
+            if slot.frame.load(Ordering::Acquire).is_null() {
+                continue;
+            }
+            let word = slot.stage.load(Ordering::Relaxed);
+            let stage = STAGES[(word >> STAGE_SHIFT) as usize % STAGES.len()];
+            if stage != FrameStage::Callback {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn wait_for_free(&self, max_wait: std::time::Duration) -> bool {
+        #[cfg(test)]
+        if let Some(wait_started) = &self.wait_started {
+            let _ = wait_started.send(());
+        }
+        let deadline = std::time::Instant::now() + max_wait;
+        loop {
+            let observed = self.returned_wait.load(Ordering::Acquire);
+            if self.len() > 0 {
+                return true;
+            }
+            if self.spool_stalled() {
+                return false;
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return self.len() > 0;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let slice_ms = remaining.as_millis().clamp(1, 10) as u32;
+            #[cfg(windows)]
+            // SAFETY: `returned_wait` and `observed` are valid 4-byte aligned locations for the call.
+            unsafe {
+                windows_sys::Win32::System::Threading::WaitOnAddress(
+                    std::ptr::from_ref(&self.returned_wait).cast(),
+                    std::ptr::from_ref(&observed).cast(),
+                    size_of::<u32>(),
+                    slice_ms,
+                );
+            }
+            #[cfg(not(windows))]
+            std::thread::sleep(std::time::Duration::from_millis(u64::from(slice_ms.min(2))));
+        }
+    }
+
     pub(crate) fn restore(&self, index: usize) -> Result<(), usize> {
         if index >= self.made()
             || self.slot(index).frame.load(Ordering::Acquire).is_null()
@@ -442,6 +511,7 @@ impl FramePool {
             return Err(index);
         }
         self.free.fetch_add(1, Ordering::AcqRel);
+        self.notify_waiters();
         Ok(())
     }
 
@@ -492,15 +562,6 @@ impl FramePool {
         self.install_slot(index, frame, 0);
     }
 
-    pub(crate) fn install_claimed(
-        &self,
-        index: usize,
-        frame: Box<Captured>,
-        claim: GrowthClaim<'_>,
-    ) {
-        self.install_claimed_with_credit(index, frame, claim, 0);
-    }
-
     pub(crate) fn install_claimed_with_credit(
         &self,
         index: usize,
@@ -530,6 +591,9 @@ impl FramePool {
 
     pub(crate) fn set_spool_stalled(&self, stalled: bool) {
         self.spool_stalled.store(stalled, Ordering::Release);
+        if stalled {
+            self.notify_waiters();
+        }
     }
 
     pub fn spool_stalled(&self) -> bool {
@@ -579,13 +643,18 @@ impl FramePool {
         self.surplus_after(SURPLUS_STREAK)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn ripen_surplus(&self) {
+        self.surplus_streak.store(SURPLUS_STREAK - 1, Ordering::Relaxed);
+    }
+
     fn surplus_after(&self, threshold: u32) -> bool {
         let live = self.live();
         if live <= STEADY || self.len() < AHEAD {
             self.surplus_streak.store(0, Ordering::Relaxed);
             return false;
         }
-        if self.len() >= STEADY || live > SURPLUS_CAP || self.live_bytes() > MAX_LIVE_BYTES {
+        if live > SURPLUS_CAP || self.live_bytes() > MAX_LIVE_BYTES {
             self.surplus_streak.store(0, Ordering::Relaxed);
             return true;
         }
@@ -613,6 +682,7 @@ impl FramePool {
         self.claims.fetch_sub(1, Ordering::AcqRel);
         self.freed.fetch_add(1, Ordering::Relaxed);
         slot.state.store(VACANT, Ordering::Release);
+        self.notify_waiters();
         // SAFETY: the frame was installed from a Box and its holder gives it up here.
         unsafe { Box::from_raw(frame) }
     }

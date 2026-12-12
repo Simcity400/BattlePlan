@@ -286,10 +286,18 @@ impl Captured {
         self.prune_observed = false;
     }
     pub fn allocated_bytes(&self) -> usize {
-        self.rows.allocated_bytes()
+        self.retained.allocated_bytes()
+            + self.rows.allocated_bytes()
             + self.lend_lease.allocated_bytes()
             + self.memo.allocated_bytes()
             + self.drained.capacity() * size_of::<native::Row>()
+    }
+    pub fn release_transient(&mut self) {
+        self.retained.release_transient();
+        const DRAINED_CAP: usize = 4_096;
+        if self.drained.capacity() > DRAINED_CAP {
+            self.drained = Vec::new();
+        }
     }
     pub fn grow(&mut self, capacity: &mut Capacities) {
         self.rows.grow(&mut capacity.rows);
@@ -552,9 +560,12 @@ impl Captured {
             ),
         ]
     }
-    pub fn table_inputs(&self) -> [replay_frame::frame::TableInput; N] {
+    pub fn table_inputs(
+        &self,
+        projection: Option<&mut collector_projection::projection::Projection<'_>>,
+    ) -> [replay_frame::frame::TableInput; N] {
         let mut ordinary = self.ordinary_tables().into_iter();
-        let mut retained = self.retained.inputs().into_iter();
+        let mut retained = self.retained.inputs(projection).into_iter();
         std::array::from_fn(|i| {
             if i < 3 {
                 replay_frame::frame::TableInput::Sampled(ordinary.next().unwrap())

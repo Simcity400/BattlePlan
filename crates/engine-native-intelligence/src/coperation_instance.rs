@@ -1,9 +1,9 @@
 
-use engine_sites::Rva;
+use engine_sites::{Rva, after_strength};
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_native_memory::msvc_string::Literal;
 use engine_native::{
-    cequipment_variant::pool as cequipment_variant_pool,
+    cequipment_variant::{self, pool as cequipment_variant_pool},
     cprovince,
     crelation::subject::Name,
 };
@@ -162,7 +162,7 @@ impl Instance {
             } else {
                 authenticate_type(memory, base, equipment)?;
                 let archetype = equipment
-                    .checked_add(cequipment_type::ARCHETYPE)
+                    .checked_add(after_strength(cequipment_type::ARCHETYPE))
                     .and_then(|address| read::<u64>(memory, address))
                     .and_then(|pointer| usize::try_from(pointer).ok())
                     .ok_or("operation requirement archetype unreadable")?;
@@ -192,14 +192,14 @@ impl Instance {
             let entry = engine_native_parts::equipment_entry::read(memory, base, address, ordinal)?;
             let equipment = entry
                 .variant_pointer
-                .checked_add(engine_native::cequipment_variant::DEFINITION)
+                .checked_add(after_strength(cequipment_variant::DEFINITION))
                 .and_then(|address| read::<u64>(memory, address))
                 .and_then(|pointer| usize::try_from(pointer).ok())
                 .filter(|&pointer| pointer != 0)
                 .ok_or("operation equipment variant definition unreadable or null")?;
             authenticate_type(memory, base, equipment)?;
             let archetype = equipment
-                .checked_add(cequipment_type::ARCHETYPE)
+                .checked_add(after_strength(cequipment_type::ARCHETYPE))
                 .and_then(|address| read::<u64>(memory, address))
                 .and_then(|pointer| usize::try_from(pointer).ok())
                 .ok_or("operation equipment archetype unreadable")?;

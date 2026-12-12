@@ -1,5 +1,6 @@
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_native_parts::cequipment_type as ty;
+use engine_sites::after_strength;
 use engine_native::cequipment_variant::pool as pool;
 use crate::{garrison_equipment_pool, required_equipment_row};
 
@@ -60,10 +61,10 @@ impl<'a> Arena<'a> {
             let entry = pair(memory, requirements, ordinal)?;
             let equipment = entry.0;
             authenticate(memory, base, equipment)?;
-            let archetype = field::<u64>(memory, equipment, ty::ARCHETYPE)? as usize;
+            let archetype = field::<u64>(memory, equipment, after_strength(ty::ARCHETYPE))? as usize;
             authenticate(memory, base, archetype)?;
             let active = field::<u8>(memory, archetype, ty::ACTIVE)?;
-            let target = field::<i32>(memory, archetype, ty::ARCHETYPE_ID)?;
+            let target = field::<i32>(memory, archetype, after_strength(ty::ARCHETYPE_ID))?;
             let mut allocated = 0;
             for index in 0..allocations.count {
                 let address = allocations
@@ -94,7 +95,7 @@ impl<'a> Arena<'a> {
                 required_raw: entry.1,
                 required_lookup_raw: required,
                 allocated_raw: allocated,
-                weight_raw: field(memory, equipment, ty::BUILD_COST_IC)?,
+                weight_raw: field(memory, equipment, after_strength(ty::BUILD_COST_IC))?,
             };
         }
         self.len += count;

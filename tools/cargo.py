@@ -1,0 +1,354 @@
+"""Schedule a Cargo command across this repository's local worktrees."""
+import importlib.util
+import json
+import os
+from contextlib import contextmanager, ExitStack
+from functools import cache
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+
+from build_state import git_directory, hold_lock, write_json
+
+
+@contextmanager
+def gate(root):
+    while (lock := hold_lock(root / "gate")) is None:
+        time.sleep(0.05)
+    with lock:
+        yield
+
+
+def settings(root):
+    try:
+        return json.loads((root / "settings.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"cap": 4, "boat": False}
+
+
+def live(root, prefix):
+    numbers = []
+    for path in root.glob(prefix + "-*"):
+        if os.name == "nt":
+            try:
+                path.unlink()
+            except PermissionError as error:
+                if error.winerror != 32:
+                    raise
+                numbers.append(int(path.name.split("-")[1]))
+            continue
+        probe = hold_lock(path)
+        if probe is None:
+            numbers.append(int(path.name.split("-")[1]))
+        else:
+            probe.close()
+            path.unlink()
+    return numbers
+
+
+@contextmanager
+def admission(root, can_spill, heavy=False):
+    """Yield the open local slot(s), or None when the overflow can use Boat."""
+    slot = heavy_slot = ticket = None
+    wait_prefix = "hwait" if heavy else "wait"
+    with ExitStack() as leases:
+        while True:
+            with gate(root):
+                config = settings(root)
+                waiting = live(root, wait_prefix)
+                active = live(root, "slot")
+                heavy_active = live(root, "heavy") if heavy else []
+                heavy_cap = min(2, max(1, config["cap"] // 2))
+                ahead = len(waiting) if ticket is None else sum(n < ticket for n in waiting)
+                if len(active) < config["cap"] and ahead == 0 and (not heavy or len(heavy_active) < heavy_cap):
+                    number = max(active, default=0) + 1
+                    slot = leases.enter_context(hold_lock(root / f"slot-{number}"))
+                    if heavy:
+                        heavy_number = max(heavy_active, default=0) + 1
+                        heavy_slot = leases.enter_context(hold_lock(root / f"heavy-{heavy_number}"))
+                    break
+                if config["boat"] and (len(active) + ahead >= config["cap"] or (heavy and len(heavy_active) + ahead >= heavy_cap)) and can_spill():
+                    break
+                if ticket is None:
+                    ticket = max(waiting, default=0) + 1
+                    waiter = leases.enter_context(hold_lock(root / f"{wait_prefix}-{ticket}"))
+                    print(f"Waiting for a local Cargo slot behind {ahead} queued command(s).",
+                          file=sys.stderr, flush=True)
+            time.sleep(0.2)
+        if ticket is not None:
+            waiter.close()
+        yield (slot, heavy_slot) if heavy_slot is not None else slot
+
+
+def spillable(args, root, portable):
+    if not args or args[0] not in {"clippy", "test", "build"}:
+        return False
+    if any(arg.split("=")[0] in {"--out", "--size", "--script", "--help", "-h"} for arg in args):
+        return False
+    if args[0] == "test" and (not portable or os.name != "nt"):
+        return False
+    if args[0] == "build":
+        if os.name != "nt":
+            return False
+        if not portable and not any(arg in {"--bin", "--bins"} or arg.startswith("--bin=") for arg in args):
+            return False
+        if any(arg in {"--example", "--examples", "--test", "--tests", "--bench", "--benches", "--all-targets"}
+               or arg.startswith(("--example=", "--test=", "--bench=")) for arg in args):
+            return False
+    if not portable and "--" in args:
+        return False
+    if any(key.startswith(("CARGO_TARGET_", "CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_FEATURE_"))
+           or key in {"RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTUP_TOOLCHAIN", "BATTLEPLAN_VERSION",
+                      "CC", "CXX", "CFLAGS", "CXXFLAGS", "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"}
+           for key in os.environ):
+        return False
+    import boat
+    try:
+        boat.arguments(args, root)
+    except (boat.Refused, SystemExit):
+        return False
+    return True
+
+
+HEAVY_PROFILES = frozenset({"release", "release-lto", "dev-app"})
+DEV_APP_PATIENCE = 60
+BOAT_DID_NOT_BUILD = frozenset({2, 75})
+
+
+def profile(args):
+    """The Cargo profile a command builds with (before `--`)."""
+    flags = args[:args.index("--")] if "--" in args else args
+    chosen = "dev"
+    for index, arg in enumerate(flags):
+        if arg in {"--release", "-r"}:
+            chosen = "release"
+        elif arg.startswith("--profile="):
+            chosen = arg.split("=", 1)[1]
+        elif arg == "--profile" and index + 1 < len(flags):
+            chosen = flags[index + 1]
+    return chosen
+
+
+def profile_folder(args):
+    """The folder under `target` where Cargo leaves a build's binaries, and where an overflowed build's come back to."""
+    chosen = profile(args)
+    return {"dev": "debug", "test": "debug", "bench": "release"}.get(chosen, chosen)
+
+
+def is_heavy_build(args):
+    """Whether a Cargo command builds an optimized or dev-app binary profile (before `--`)."""
+    return profile(args) in HEAVY_PROFILES
+
+
+def local_env(args, environ=None):
+    """Lower mbx scheduler priority on heavy builds so dev checks and tests keep a fast lane."""
+    base = os.environ if environ is None else environ
+    if not is_heavy_build(args) or "MBX_SCHEDULER_PRIORITY" in base:
+        return None
+    return {**base, "MBX_SCHEDULER_PRIORITY": "low"}
+
+
+def run_local(args, slot):
+    """Cargo inherits the slot so it still counts if the scheduling process is terminated."""
+    program = shutil.which("cargo")
+    if program is None:
+        raise FileNotFoundError("cargo is not on PATH")
+    env = local_env(args)
+    if slot is None:
+        return subprocess.call([program, *args], env=env)
+    slots = slot if isinstance(slot, tuple) else (slot,)
+    if os.name == "nt":
+        import msvcrt
+        handles = [msvcrt.get_osfhandle(item.fileno()) for item in slots]
+        for handle in handles:
+            os.set_handle_inheritable(handle, True)
+        try:
+            startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": handles})
+            return subprocess.call([program, *args], env=env, startupinfo=startup)
+        finally:
+            for handle in handles:
+                os.set_handle_inheritable(handle, False)
+    return subprocess.call([program, *args], env=env, pass_fds=tuple(item.fileno() for item in slots))
+
+
+def changed_crates(checkout, base=None):
+    """Workspace package names touched in the working tree (or since `base`, or `HEAD~1` if clean)."""
+    def run_git(*git_args):
+        done = subprocess.run(["git", *git_args], cwd=checkout, capture_output=True, text=True, encoding="utf-8", check=False)
+        return done.stdout if done.returncode == 0 else ""
+
+    def zsplit(text):
+        return [item for item in text.split("\0") if item]
+
+    if base is not None:
+        merge_base = run_git("merge-base", "HEAD", base).strip() or base
+        paths = set(zsplit(run_git("diff", "--name-only", "-z", merge_base)))
+        paths |= set(zsplit(run_git("ls-files", "-o", "--exclude-standard", "-z")))
+    else:
+        paths = set(zsplit(run_git("diff", "--name-only", "-z", "HEAD")))
+        paths |= set(zsplit(run_git("ls-files", "-o", "--exclude-standard", "-z")))
+        if not any(path.startswith("crates/") for path in paths):
+            paths |= set(zsplit(run_git("diff", "--name-only", "-z", "HEAD~1", "HEAD")))
+
+    crates = set()
+    for rel in paths:
+        parts = rel.replace("\\", "/").split("/")
+        if len(parts) < 3 or parts[0] != "crates":
+            continue
+        manifest = checkout / "crates" / parts[1] / "Cargo.toml"
+        if not manifest.is_file():
+            continue
+        name = tomllib.loads(manifest.read_text(encoding="utf-8")).get("package", {}).get("name")
+        if name:
+            crates.add(name)
+    return sorted(crates)
+
+
+def expand_changed_clippy(args, checkout):
+    """Expand `clippy --changed [--base REF]` into `-p <crate> ... --all-targets --no-deps`."""
+    if not args or args[0] != "clippy":
+        return args
+    split = args.index("--") if "--" in args else len(args)
+    flags, tail = args[1:split], args[split:]
+    if "--changed" not in flags:
+        return args
+    base, rest = None, []
+    index = 0
+    while index < len(flags):
+        flag = flags[index]
+        if flag == "--changed":
+            index += 1
+        elif flag.startswith("--base="):
+            base = flag.split("=", 1)[1]
+            index += 1
+        elif flag == "--base" and index + 1 < len(flags):
+            base = flags[index + 1]
+            index += 2
+        else:
+            rest.append(flag)
+            index += 1
+    packages = changed_crates(checkout, base=base)
+    if not packages:
+        return None
+    expanded = ["clippy"]
+    for package in packages:
+        expanded.extend(["-p", package])
+    if "--all-targets" not in rest:
+        rest.append("--all-targets")
+    if "--no-deps" not in rest:
+        rest.append("--no-deps")
+    return [*expanded, *rest, *tail]
+
+
+def installed_path(root):
+    return root / "cargo.py"
+
+
+def load_installed(root):
+    """Load the machine-wide installed scheduler in `root` when present and distinct from this file."""
+    if os.environ.get("BATTLEPLAN_CARGO_LOCAL"):
+        return None
+    target = installed_path(root)
+    if not target.is_file():
+        return None
+    try:
+        if target.resolve() == Path(__file__).resolve():
+            return None
+    except OSError:
+        return None
+    spec = importlib.util.spec_from_file_location("cargo_installed", target)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def install_global(root):
+    """Copy this scheduler atomically into the shared git-common-dir slot folder so every worktree uses it."""
+    target = installed_path(root)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source = Path(__file__).read_bytes()
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix="cargo-", suffix=".tmp", delete=False) as staged:
+        temp = Path(staged.name)
+        staged.write(source)
+    try:
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
+    return target
+
+
+def main(args):
+    root = git_directory("--git-common-dir") / "cargo-slots"
+    if args[:1] == ["config"]:
+        with gate(root):
+            config = settings(root)
+            if args[1:] == ["install"]:
+                target = install_global(root)
+                print(f"Installed global Cargo scheduler at {target}")
+                return 0
+            if args[1:] == ["uninstall"]:
+                target = installed_path(root)
+                target.unlink(missing_ok=True)
+                print(f"Removed global Cargo scheduler at {target}")
+                return 0
+            if args[1:2] == ["cap"] and len(args) == 3 and args[2].isdecimal() and int(args[2]) > 0:
+                config["cap"] = int(args[2])
+            elif args[1:] in (["boat", "on"], ["boat", "off"]):
+                config["boat"] = args[2] == "on"
+            elif len(args) != 1:
+                sys.exit("usage: cargo.py config [cap COUNT | boat on|off | install | uninstall]")
+            if len(args) != 1:
+                write_json(root / "settings.json", config)
+            print(f"Local Cargo cap {config['cap']}, Boat {'on' if config['boat'] else 'off'}")
+        return 0
+    installed = load_installed(root)
+    if installed is not None:
+        return installed.main(args)
+    local_only = args[:1] == ["--local"]
+    portable = args[:1] == ["--portable"]
+    if local_only or portable:
+        args = args[1:]
+    if not args:
+        sys.exit("usage: cargo.py [--local | --portable] <cargo arguments> | config")
+    if args[0] == "clippy" and "--changed" in (args[:args.index("--")] if "--" in args else args):
+        expanded = expand_changed_clippy(args, git_directory("--show-toplevel"))
+        if expanded is None:
+            print("No changed crates to check with clippy.", file=sys.stderr, flush=True)
+            return 0
+        args = expanded
+
+    heavy = is_heavy_build(args)
+    patience = DEV_APP_PATIENCE if profile(args) == "dev-app" else 0
+    asked = time.monotonic()
+    boat_may_build = not local_only and args[0] in {"clippy", "test", "build"}
+
+    @cache
+    def eligible():
+        checkout = git_directory("--show-toplevel")
+        return Path.cwd().resolve() == checkout.resolve() and spillable(args, checkout, portable)
+
+    def can_spill():
+        return boat_may_build and time.monotonic() - asked >= patience and eligible()
+
+    while True:
+        with admission(root, can_spill, heavy=heavy) as slot:
+            if slot is not None:
+                return run_local(args, slot)
+        command = [sys.executable, str(git_directory("--show-toplevel") / "tools" / "boat.py"), *args]
+        if args[0] == "build":
+            command.extend(["--out", str(Path.cwd() / "target" / profile_folder(args))])
+        code = subprocess.call(command)
+        if code not in BOAT_DID_NOT_BUILD:
+            return code
+        print("Boat did not take the command; waiting for a local Cargo slot.", file=sys.stderr, flush=True)
+        boat_may_build = False
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

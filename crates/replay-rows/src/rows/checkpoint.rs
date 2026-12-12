@@ -62,6 +62,15 @@ native!(
     RetiredU32List,
 );
 
+impl Native for RetiredAccount {
+    fn encode(&self, _output: &mut Vec<u8>) -> io::Result<()> {
+        Ok(())
+    }
+    fn decode(_kind: Kind, _input: &mut Decoder<'_>) -> io::Result<Self> {
+        Ok(Self::default())
+    }
+}
+
 impl<T: Native> Native for Recorded<T> {
     fn encode(&self, output: &mut Vec<u8>) -> io::Result<()> {
         Value::encode(&matches!(self, Self::Value(_)), output)?;

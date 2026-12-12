@@ -33,7 +33,7 @@ pub fn read(
         return Err("equipment archetype vtable mismatch");
     }
     let id_address = archetype_pointer
-        .checked_add(cequipment_type::ARCHETYPE_ID)
+        .checked_add(engine_sites::after_strength(cequipment_type::ARCHETYPE_ID))
         .ok_or("equipment archetype id address overflow")?;
     let archetype_id =
         read_memory::<i32>(memory, id_address).ok_or("equipment archetype id unreadable")?;

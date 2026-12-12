@@ -10,10 +10,10 @@ use iced_x86::{
 use sha2::{Digest, Sha256};
 
 use super::{
-    TABLES_BUILD_1_20_1,
     keywords::KeywordTables,
     leak_string,
     pe::{Anchor, Hashed, PeImage},
+    verified_1_20,
 };
 use crate::build::ExecutableIdentity;
 
@@ -96,22 +96,29 @@ const CONTEXT_EFFECTS: [Anchor; 2] = [
 
 pub const UNMATCHED_IDENTITY: u64 = 1 << 63;
 
-const READER_ALIASES_1_20_1: &[(u64, u64)] = &[
+const READER_ALIASES_1_20: &[(u64, u64)] = &[
+    (0x069e_6173_54fc_a662, 0xc01e_c718_f322_8de3),
     (0x0ef7_a0e6_c531_1eab, 0x22cc_3c18_5549_789a),
+    (0x197b_bf30_0fe8_88a1, 0x2cb9_f370_0081_90b7),
     (0x3430_0805_ae66_6ae2, 0x4a85_a147_bfdd_d18e),
     (0x479a_a0b1_765c_8df6, 0x65a2_bf57_4c12_bd05),
     (0x633c_175a_b835_14fd, 0xc3a8_7886_8db8_90bf),
     (0x74c7_629b_145c_6e45, 0xea7c_2f5e_fd51_af60),
     (0x752c_c185_bf22_3c48, 0x9e9b_428d_555a_9ee6),
+    (0x753c_2367_94e4_072a, 0xb645_8d80_6660_97ff),
     (0x863c_4b1a_470a_f8b8, 0xa0e5_970d_8732_a9c4),
     (0x98cd_ad59_cb91_f0cd, 0xff4d_45ba_9888_43af),
+    (0x9a36_75a0_cecc_a0ea, 0x9778_d336_c6cc_9585),
     (0x9f16_0f69_6c7f_f380, 0xb645_8d80_6660_97ff),
     (0xad62_23be_ea45_b1f2, 0x9778_d336_c6cc_9585),
     (0xbe7e_2e65_3d0c_044d, 0x4859_6db7_7a65_7146),
     (0xcdee_c962_cde8_0d39, 0x2348_a27c_7e03_15c9),
     (0xcf8c_3230_7af1_1c85, 0x2cb9_f370_0081_90b7),
+    (0xd0ce_aaaa_57bb_0840, 0x22cc_3c18_5549_789a),
     (0xd9e8_09bb_3ee0_9801, 0x93b0_1519_4494_70dc),
     (0xdb29_9927_6b03_a028, 0x1c65_3606_7979_52a4),
+    (0xe193_724b_5bae_0295, 0x2348_a27c_7e03_15c9),
+    (0xfb93_0b64_8d6d_1b7c, 0x1c65_3606_7979_52a4),
 ];
 const WAR_PARTICIPATION_READER: u64 = 0x47c4_5ccd_73f9_190f;
 const WAR_PARTICIPATION_CLASS: u64 = 0x7972_427e_2578_8ea3;
@@ -203,8 +210,8 @@ impl RegistryTables {
         keywords: &KeywordTables,
         identity: &ExecutableIdentity,
     ) -> io::Result<Self> {
-        let build_1_20_1 = TABLES_BUILD_1_20_1.matches(identity);
-        keywords.verify_registry_ids(build_1_20_1)?;
+        let build_1_20 = verified_1_20(identity);
+        keywords.verify_registry_ids(build_1_20)?;
         let raw = Raw::decode(image, keywords)?;
         let mut code = Fingerprints::new(image);
         for (table, vtable, expected) in [
@@ -213,7 +220,7 @@ impl RegistryTables {
         ] {
             if code.layout(vtable)? != expected {
                 return Err(invalid(format!(
-                    "{table}: the base class's virtual functions differ from the recognised build, so its reader slots are unconfirmed"
+                    "{table}: the base class's virtual functions differ from the reference build, so its reader slots are unconfirmed"
                 )));
             }
         }
@@ -221,7 +228,7 @@ impl RegistryTables {
             code,
             ambiguous: &raw.ambiguous,
             unmatched: BTreeMap::new(),
-            build_1_20_1,
+            build_1_20,
         };
         for (class, reader) in raw
             .reader_classes
@@ -237,7 +244,7 @@ impl RegistryTables {
                 && pinned::SCOPE_MASKS[index].1 != row.mask
             {
                 return Err(invalid(format!(
-                    "trigger classes: keyword {}: scope mask {:#x} differs from the recognised build's {:#x}, whose scope bits readers assume",
+                    "trigger classes: keyword {}: scope mask {:#x} differs from the reference build's {:#x}, whose scope bits readers assume",
                     row.token,
                     row.mask,
                     pinned::SCOPE_MASKS[index].1
@@ -1608,14 +1615,14 @@ struct Identities<'a> {
     code: Fingerprints<'a>,
     ambiguous: &'a BTreeSet<u64>,
     unmatched: BTreeMap<u64, u64>,
-    build_1_20_1: bool,
+    build_1_20: bool,
 }
 
 impl Identities<'_> {
     fn function(&mut self, class: &str, slot: u32, rva: u32) -> u64 {
         let fingerprint = self.code.fingerprint(rva, true);
         let matched = fingerprint.and_then(|mut fingerprint| {
-            if self.build_1_20_1 {
+            if self.build_1_20 {
                 if slot == TRIGGER_VALUE_READER
                     && fingerprint == WAR_PARTICIPATION_READER
                     && name_hash(class) == WAR_PARTICIPATION_CLASS
@@ -1623,10 +1630,10 @@ impl Identities<'_> {
                 {
                     return Some(WAR_PARTICIPATION_READER);
                 }
-                if let Ok(index) = READER_ALIASES_1_20_1
+                if let Ok(index) = READER_ALIASES_1_20
                     .binary_search_by_key(&fingerprint, |&(actual, _)| actual)
                 {
-                    fingerprint = READER_ALIASES_1_20_1[index].1;
+                    fingerprint = READER_ALIASES_1_20[index].1;
                 }
             }
             let first = pinned::FUNCTIONS.partition_point(|&(found, _)| found < fingerprint);
@@ -2192,7 +2199,7 @@ mod tests {
     fn changed_readers_match_reference_identities_only_on_the_verified_build() {
         let image = PeImage::parse(fixture_bytes()).unwrap();
         let mut code = Fingerprints::new(&image);
-        let (updated, reference) = READER_ALIASES_1_20_1[0];
+        let (updated, reference) = (0x0ef7_a0e6_c531_1eab, 0x22cc_3c18_5549_789a);
         code.memo.insert((CODE_START, true), Some(reference));
         code.memo.insert((FACTORY_START, true), Some(updated));
         code.memo.insert((CONSTRUCTOR_START, true), Some(WAR_PARTICIPATION_READER));
@@ -2200,7 +2207,7 @@ mod tests {
             code,
             ambiguous: &BTreeSet::new(),
             unmatched: BTreeMap::new(),
-            build_1_20_1: false,
+            build_1_20: false,
         };
         let class = "SyntheticTrigger";
         let slot = TRIGGER_VALUE_READER;
@@ -2208,11 +2215,13 @@ mod tests {
         assert_eq!(original & UNMATCHED_IDENTITY, 0);
         assert_ne!(identities.function(class, slot, FACTORY_START) & UNMATCHED_IDENTITY, 0);
 
-        identities.build_1_20_1 = true;
+        identities.build_1_20 = true;
         identities.unmatched.clear();
         assert_eq!(identities.function(class, slot, FACTORY_START), original);
         assert!(identities.unmatched.is_empty());
         assert_ne!(identities.function(class, slot, CONSTRUCTOR_START) & UNMATCHED_IDENTITY, 0);
+        identities.code.memo.insert((FACTORY_START, true), Some(0xd0ce_aaaa_57bb_0840));
+        assert_eq!(identities.function(class, slot, FACTORY_START), original);
     }
 
     #[test]

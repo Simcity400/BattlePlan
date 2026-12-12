@@ -364,8 +364,67 @@ impl TypeAtlas {
         sprites: &SpriteSet,
         decode: Decode,
     ) -> io::Result<(Self, TypeAtlasRecipe, Vec<String>)> {
-        let (atlas, recipe, _decoded, warnings) = Self::prepare(layers, sprites, decode)?;
-        Ok((atlas, recipe, warnings))
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("counter_type_atlas/v1");
+        hasher.update_fixed(&layers.context_digest());
+        hasher.update_fixed(&layers.art_stack_key());
+        hasher.update_u8(u8::from(decode.force_pow2_textures));
+        hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
+        let key = hasher.finish();
+        type CachedAtlas = (
+            [u32; 2],
+            u32,
+            [u32; 2],
+            Vec<(String, [u32; 2])>,
+            Vec<([f32; 4], [f32; 2])>,
+            BTreeMap<(String, u32), u32>,
+            BTreeMap<String, ([u32; 2], [i32; 2])>,
+            BTreeSet<String>,
+            Vec<String>,
+        );
+        let (size, columns, sheet_size, sheets, cells, index, source_dimensions, declared, warnings): CachedAtlas =
+            layers.cached_serde(
+                "counters",
+                "type_atlas",
+                1,
+                key,
+                |traced| {
+                    let (atlas, recipe, _decoded, warnings) =
+                        Self::prepare(&Arc::new(traced.clone()), sprites, decode)?;
+                    Ok((
+                        recipe.size,
+                        recipe.columns,
+                        recipe.sheet_size,
+                        recipe.sheets,
+                        atlas.cells,
+                        atlas.index,
+                        atlas.source_dimensions,
+                        atlas.declared,
+                        warnings,
+                    ))
+                },
+            )?;
+        let recorded = layers.without_overlays().map(Arc::new);
+        Ok((
+            Self {
+                texture: 0,
+                size,
+                cells,
+                index,
+                source_dimensions,
+                declared,
+            },
+            TypeAtlasRecipe {
+                layers: Arc::clone(layers),
+                recorded,
+                decode,
+                size,
+                columns,
+                sheet_size,
+                sheets,
+            },
+            warnings,
+        ))
     }
 
     #[expect(clippy::type_complexity, reason = "internal preparation returns the atlas metadata, deferred recipe, decoded map, and warnings")]

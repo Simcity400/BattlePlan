@@ -1,22 +1,20 @@
-use super::{Entry, MapSide, Opening};
 #[cfg(test)]
-use super::{OPENING, open, views::tests::{hourly_steps, record}};
+use super::{Entry, MapSide, OPENING, Opening, open, views::tests::{hourly_steps, record}};
 use crate::layers::{Carried, Settling, Inputs, Layer, View};
 use crate::playhead_host::mirror::Mirrors;
 use playhead::Step;
-use replay_data::{Hour, rows::TableId};
+use replay_data::rows::TableId;
 #[cfg(test)]
-use replay_data::scope::CaptureMode;
+use replay_data::{Hour, scope::CaptureMode};
 use std::{
     io,
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
-        mpsc::Sender,
     },
 };
 #[cfg(test)]
-use std::{sync::{Mutex, mpsc}, time::Duration};
+use std::{sync::{Mutex, mpsc::{self, Sender}}, time::Duration};
 
 pub struct Reads {
     tables: Vec<TableId>,
@@ -75,10 +73,12 @@ impl Layer for Reads {
     }
 }
 
+#[cfg(test)]
 struct Probe {
     dropped: Option<Sender<Option<String>>>,
 }
 
+#[cfg(test)]
 impl Layer for Probe {
     fn name(&self) -> &'static str {
         "probe"
@@ -112,6 +112,7 @@ impl Layer for Probe {
     }
 }
 
+#[cfg(test)]
 impl Drop for Probe {
     fn drop(&mut self) {
         if let Some(dropped) = &self.dropped {
@@ -120,6 +121,7 @@ impl Drop for Probe {
     }
 }
 
+#[cfg(test)]
 fn both(first: &mut MapSide, second: &mut MapSide, hour: i32, seen: &mut Vec<String>) {
     first.catch_up(hour).unwrap();
     note("first", first, hour, seen);
@@ -134,6 +136,7 @@ fn both(first: &mut MapSide, second: &mut MapSide, hour: i32, seen: &mut Vec<Str
     panic!("the second map did not reach hour {hour} ({seen:?})");
 }
 
+#[cfg(test)]
 fn note(name: &str, side: &MapSide, hour: i32, seen: &mut Vec<String>) {
     let frame = side.last_frame();
     if frame.exact || frame.resets > 0 {
@@ -141,10 +144,12 @@ fn note(name: &str, side: &MapSide, hour: i32, seen: &mut Vec<String>) {
     }
 }
 
+#[cfg(test)]
 fn play(entry: &Entry, first: &mut MapSide, second: Option<&mut MapSide>, seen: &mut Vec<String>, done: impl FnMut(&MapSide, Option<&MapSide>) -> bool, each: impl FnMut()) {
     play_to(entry, first, second, seen, Hour::MAX, done, each);
 }
 
+#[cfg(test)]
 fn play_to(entry: &Entry, first: &mut MapSide, mut second: Option<&mut MapSide>, seen: &mut Vec<String>, cap: Hour, mut done: impl FnMut(&MapSide, Option<&MapSide>) -> bool, mut each: impl FnMut()) {
     for _ in 0..50_000_000u64 {
         let composing = first.composing() || second.as_deref().is_some_and(MapSide::composing);
@@ -172,6 +177,7 @@ fn play_to(entry: &Entry, first: &mut MapSide, mut second: Option<&mut MapSide>,
     panic!("the maps did not get there with the head at most {cap}: first at {:?}, second at {:?}, newest {:?}, preparing {}, {counters:?}; {seen:?}", first.applied(), second.as_deref().map(MapSide::applied), entry.playhead().newest(), report.preparing);
 }
 
+#[cfg(test)]
 fn arrived(opening: &Opening) -> std::io::Result<MapSide> {
     for _ in 0..50_000_000u64 {
         if let Some(made) = opening.poll() {

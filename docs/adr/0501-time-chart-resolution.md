@@ -1,5 +1,0 @@
-# Resolve time chart interaction against the frame shown
-
-Time charts render through the time-chart family, separating layout, painting, and hit testing from React renders. Changing branch or extent resets zoom, and the branch start anchors persisted axis offsets. Draw dates from the recording calendar, with the hour as a fallback when a calendar date is unavailable. Held runs preserve exact steps and leave recording gaps open. [Time-chart painter](../../ui/src/families/time-chart/painter.ts) · [Time-chart layout](../../ui/src/families/time-chart/layout.ts) · [Shared drawing](../../ui/src/charts/draw.ts)
-
-Use the same resolved hit for hover, pick, and context menu. Following cuts hits and requests at the playhead, unless whole-campaign playback explicitly exposes later hours. Request summaries on whole hours using the measured plot width and playback cutoff, keeping a compatible prior summary at its own hours until the next arrives. [Time-chart hit test](../../ui/src/families/time-chart/hitTest.ts) · [Chart summaries](../../ui/src/charts/chartSummary.ts) · [Jump actions](../../ui/src/charts/jump.ts)

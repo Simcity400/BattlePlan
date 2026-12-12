@@ -3,7 +3,7 @@ use crate::{
     watch_registry::{Notification, WatchRegistry},
 };
 use engine_mutations::air_wing_equipment_mutations::{
-    ATTACHMENT_COVERAGE, MAP_MUTATIONS, MISSION, MUTATIONS, TRAINING_STOP, pools,
+    ATTACHMENT_COVERAGE, MAP_MUTATIONS, MISSION, MUTATIONS, RAID_REFERENCE, TRAINING_STOP, pools,
 };
 use engine_native_memory::Memory;
 use std::{
@@ -21,6 +21,7 @@ static WINGS: AtomicUsize = AtomicUsize::new(0);
 
 pub struct Watches {
     registry: WatchRegistry,
+    map_registry: WatchRegistry,
     calls: [AtomicU64; SITES],
     kills: AtomicU64,
     hooks: AtomicBool,
@@ -37,6 +38,7 @@ impl Watches {
     pub const fn new() -> Self {
         Self {
             registry: WatchRegistry::new(),
+            map_registry: WatchRegistry::new(),
             calls: [const { AtomicU64::new(0) }; SITES],
             kills: AtomicU64::new(0),
             hooks: AtomicBool::new(false),
@@ -56,9 +58,9 @@ impl Watches {
     }
 
     fn refresh(&self) {
-        self.registry.set_enabled(
-            self.hooks.load(Ordering::SeqCst) && self.kills_observed.load(Ordering::SeqCst),
-        );
+        let enabled = self.hooks.load(Ordering::SeqCst) && self.kills_observed.load(Ordering::SeqCst);
+        self.registry.set_enabled(enabled);
+        self.map_registry.set_enabled(enabled);
     }
 
     fn set_hooks(&self, enabled: bool) {
@@ -76,6 +78,8 @@ impl Watches {
         let watches = Self::new();
         watches.registry.offer(pools);
         watches.registry.boundary(false);
+        watches.map_registry.offer(pools);
+        watches.map_registry.boundary(false);
         watches.set_hooks(true);
         watches.set_kills_observed(kills_observed);
         watches
@@ -94,6 +98,7 @@ impl Watches {
     #[cfg(any(test, feature = "test-support"))]
     pub fn boundary(&self, invalidate: bool) {
         self.registry.boundary(invalidate);
+        self.map_registry.boundary(invalidate);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -107,6 +112,9 @@ pub trait Changes: Sync {
     fn sequence_at(&self, pool: usize, _held_slot: usize) -> Option<((u64, u64), usize)> {
         self.sequence(pool).map(|certificate| (certificate, usize::MAX))
     }
+    fn quiet(&self) -> Option<(u64, u64)> {
+        None
+    }
 }
 
 impl Changes for Watches {
@@ -115,6 +123,9 @@ impl Changes for Watches {
     }
     fn sequence_at(&self, pool: usize, held_slot: usize) -> Option<((u64, u64), usize)> {
         self.registry.sequence_at(pool, held_slot)
+    }
+    fn quiet(&self) -> Option<(u64, u64)> {
+        self.registry.quiet()
     }
 }
 
@@ -126,20 +137,23 @@ impl Changes for Observer {
     fn sequence_at(&self, pool: usize, held_slot: usize) -> Option<((u64, u64), usize)> {
         WATCHES.sequence_at(pool, held_slot)
     }
+    fn quiet(&self) -> Option<(u64, u64)> {
+        WATCHES.quiet()
+    }
 }
 
 pub fn map_sequence(address: usize) -> Option<(u64, u64)> {
-    WATCHES.registry.sequence(address)
+    WATCHES.map_registry.sequence(address)
 }
 pub fn map_sequence_at(address: usize, held_slot: usize) -> Option<((u64, u64), usize)> {
-    WATCHES.registry.sequence_at(address, held_slot)
+    WATCHES.map_registry.sequence_at(address, held_slot)
 }
 pub fn map_quiet() -> Option<(u64, u64)> {
-    WATCHES.registry.quiet()
+    WATCHES.map_registry.quiet()
 }
 
 pub fn active() -> usize {
-    WATCHES.registry.active() + crate::wing_preferences::active()
+    WATCHES.registry.active() + WATCHES.map_registry.active() + crate::wing_preferences::active()
 }
 
 pub fn kill_airplanes(wing: usize) -> Option<Notification<'static>> {
@@ -156,17 +170,20 @@ pub fn boundary(invalidate: bool) {
         crate::wing_preferences::invalidate();
     }
     WATCHES.registry.boundary(invalidate);
+    WATCHES.map_registry.boundary(invalidate);
 }
 
 pub fn presize() {
     let wings = WINGS.load(Ordering::Relaxed);
     if wings != 0 {
-        WATCHES.registry.offer(wings.saturating_mul(6));
+        WATCHES.registry.offer(wings.saturating_mul(2));
+        WATCHES.map_registry.offer(wings.saturating_mul(5));
     }
 }
 
 pub fn collect() {
     WATCHES.registry.collect();
+    WATCHES.map_registry.collect();
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -314,7 +331,10 @@ impl Drop for Hooks {
         // SAFETY: like each Hook's relay, the watch tables are dropped only
         // once the hooks were never enabled, or were removed and drained
         // after the last capture.
-        unsafe { WATCHES.registry.release() };
+        unsafe {
+            WATCHES.registry.release();
+            WATCHES.map_registry.release();
+        };
     }
 }
 
@@ -326,15 +346,15 @@ fn notify(site: usize, first: usize, second: usize) -> [Option<Notification<'sta
     [
         Some(WATCHES.notify(pool, site)),
         (other != 0).then(|| WATCHES.notify(other, site)),
-        (site == 6).then(|| WATCHES.registry.notify(first.wrapping_add(TRAINING_STOP))),
+        (site == 6).then(|| WATCHES.map_registry.notify(first.wrapping_add(TRAINING_STOP))),
         (site == 6).then(|| {
             WATCHES
-                .registry
-                .notify(first.wrapping_add(ATTACHMENT_COVERAGE))
+                .map_registry
+                .notify(first.wrapping_add(engine_sites::after_strength(ATTACHMENT_COVERAGE)))
         }),
         (site == 6).then(|| {
-            WATCHES.registry.notify(
-                first.wrapping_add(engine_mutations::air_wing_equipment_mutations::RAID_REFERENCE),
+            WATCHES.map_registry.notify(
+                first.wrapping_add(engine_sites::after_strength(RAID_REFERENCE)),
             )
         }),
     ]
@@ -402,7 +422,7 @@ macro_rules! map_writer {
         ) -> usize {
             let timing = crate::hook_timing::enter(crate::hook_timing::Family::WingChanges);
             let key: fn(usize, usize) -> usize = $key;
-            let _notification = WATCHES.registry.notify(key(first, third));
+            let _notification = WATCHES.map_registry.notify(key(first, third));
             let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
                 unsafe { std::mem::transmute(MAP_ORIGINAL[$index].load(Ordering::Acquire)) };
             timing.original(|| unsafe { original(first, second, third, fourth) })
@@ -413,9 +433,9 @@ map_writer!(training_stop, 0, |mission, _| mission
     .wrapping_sub(MISSION)
     .wrapping_add(TRAINING_STOP));
 map_writer!(attachment_coverage, 1, |_, wing| wing
-    .wrapping_add(ATTACHMENT_COVERAGE));
+    .wrapping_add(engine_sites::after_strength(ATTACHMENT_COVERAGE)));
 map_writer!(raid_reference, 2, |wing, _| wing.wrapping_add(
-    engine_mutations::air_wing_equipment_mutations::RAID_REFERENCE
+    engine_sites::after_strength(RAID_REFERENCE)
 ));
 map_writer!(raid_lifetime, 3, |raid, _| raid.wrapping_add(
     engine_mutations::air_wing_equipment_mutations::RAID_LIFETIME_KEY

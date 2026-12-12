@@ -16,7 +16,7 @@ use replay_columnar::{
 };
 use replay_data::{
     Hour,
-    rows::{ClockRow, DivisionRow, Field, List, Opaque, RowCodec, SimulationFeatureRow, TableId},
+    rows::{ClockRow, DivisionRow, Field, List, Opaque, RowCodec, SimulationFeatureRow, TableId, WingEquipmentRow},
     scope::CaptureMode,
 };
 use replay_frame::frame::DecodedFrame;
@@ -113,13 +113,14 @@ fn record(name: &str, hours: u32) -> Units {
     store.begin_run(0);
     for at in 0..hours {
         store.begin_hour(at as i32, if at == 0 { &STRINGS[..] } else { &[] }).unwrap();
-        for table in [TableId::Divisions, TableId::Clock, TableId::SimulationFeatures] {
+        for table in [TableId::Divisions, TableId::Clock, TableId::SimulationFeatures, TableId::WingEquipment] {
             store.status(table.index(), Status::Complete, true, Some(at as i32), true).unwrap();
         }
         if at == 0 {
             put(&mut store, TableId::Divisions, 0, &DivisionRow { id: 1, ..Default::default() });
             put(&mut store, TableId::Clock, 0, &ClockRow { speed: SPEED, ..Default::default() });
             put(&mut store, TableId::SimulationFeatures, 0, &SimulationFeatureRow::default());
+            put(&mut store, TableId::WingEquipment, 0, &WingEquipmentRow { wing: 1, ordinal: 0, variant: 7, amount_raw: 100_000 });
         }
         store.end_hour(&mut memory).unwrap();
         if at % BLOCK == BLOCK - 1 {
@@ -241,7 +242,7 @@ fn a_click_on_an_hour_never_read_is_answered_over_that_hours_rows_once_they_arri
 fn the_click_reader_makes_no_family_the_view_cannot_click() {
     use super::{Clickable, click_tables, hidden_families};
     let hidden = hidden_families(Clickable::GROUND.shown);
-    assert!(hidden.contains(&TableId::DivisionStatus) && hidden.contains(&TableId::AirWings) && hidden.contains(&TableId::NavalMissionLedgers));
+    assert!(hidden.contains(&TableId::DivisionStatus) && hidden.contains(&TableId::AirMissionInputs) && hidden.contains(&TableId::NavalMissionLedgers));
     let every = Clickable { shown: viewer_counters::counters::Shown::EVERY, air: true, divisions: true, raids: true };
     let mut learning = HeadRows::default();
     learning.clickable(every);
@@ -276,12 +277,12 @@ fn the_click_reader_makes_no_family_the_view_cannot_click() {
 fn a_click_reading_a_hidden_familys_table_is_answered_and_the_table_goes_with_the_view() {
     use super::{Clickable, hidden_families};
     let raids = Clickable { raids: true, ..Clickable::GROUND };
-    assert!(hidden_families(raids.shown).contains(&TableId::ModifierDefinitions));
+    assert!(hidden_families(raids.shown).contains(&TableId::WingEquipment));
     let (mut fed, views) = opened("hidden family");
     let head = Some(&views);
     let mut head_rows = HeadRows::default();
     head_rows.clickable(raids);
-    let read = |frame: &DecodedFrame| frame.complete::<replay_data::rows::tables::ModifierDefinitions>().map(|rows| rows.len()).ok();
+    let read = |frame: &DecodedFrame| frame.complete::<replay_data::rows::tables::WingEquipment>().ok()?.first().map(|row| row.variant);
     head_rows.click_at(Some((RECORDING.branch, 1)));
     let mut answered = head_rows.clicks(head, None, read);
     for hour in 2..38 {
@@ -293,12 +294,12 @@ fn a_click_reading_a_hidden_familys_table_is_answered_and_the_table_goes_with_th
         head_rows.click_at(Some((RECORDING.branch, hour)));
         answered = head_rows.clicks(head, None, read);
     }
-    assert!(answered.is_some(), "the click is answered once the table it read is held");
-    assert!(held(&fed).contains(&TableId::ModifierDefinitions), "held while the view stands");
+    assert_eq!(answered, Some(Some(7)), "a raid target can read the wing's variant with base icons hidden");
+    assert!(held(&fed).contains(&TableId::WingEquipment), "held while the view stands");
     head_rows.clickable(Clickable::GROUND);
     head_rows.end_frame(head);
     step(&mut fed, 39);
-    assert!(!held(&fed).contains(&TableId::ModifierDefinitions), "let go once the view's families change");
+    assert!(!held(&fed).contains(&TableId::WingEquipment), "let go once the view's families change");
 }
 
 #[test]

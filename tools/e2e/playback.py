@@ -1,20 +1,17 @@
-"""The acceptance suite's playback phase: the map headless on the viewer's paced harness and proof tool, judged
-against the bars of "completely smooth", and the dashboard judged from a desktop app's perf log.
+"""The acceptance suite's playback phase: the map headless on the viewer's paced harness, judged
+against the bars of "completely smooth".
 
     python tools/e2e/playback.py map --viewer <viewer.exe> --recording <file> --from-hour H --hours N --out <dir>
         [--speed 1440] [--refresh-hz 60] [--seeks 10] [--cores 0x55] [--repeat 1]
-        [--only floor,layers,layers-seeks,proof] [--repeat-roles layers]
+        [--only floor,layers,layers-seeks] [--repeat-roles layers]
         [--oversized-recording <file> [--oversized-factor K]]
     python tools/e2e/playback.py harness --viewer <viewer.exe> --out <run dir> [--cores 0x55]
         [--minutes 30] [--stop-after S] [--label NAME] -- <viewer arguments, without --out>
-    python tools/e2e/playback.py dashboard --perf-log <file> --out <dir> [--refresh-hz 60] [--page NAME]
-        [--playing-seconds S] [--seeks N]
 
-`harness` runs one `viewer --playback-cost` or `--playhead-proof` with its process handle taken at spawn, pinned to
+`harness` runs one `viewer --playback-cost` with its process handle taken at spawn, pinned to
 `--cores`, its peak memory sampled, the machine's load recorded before and after, its exit code kept, and stops only
 that process (on `--minutes`, or deliberately after `--stop-after` seconds); then it says WHOLE or PARTIAL.
-`map` runs the phase's set of harness runs into <dir> and writes <dir>/verdicts.md. `dashboard` judges a perf log
-(BATTLEPLAN_PERF_LOG) into <dir>/dashboard.md. The viewer loads the pinned shader compiler, dxcompiler.dll and dxil.dll, from
+`map` runs the phase's set of harness runs into <dir> and writes <dir>/verdicts.md. The viewer loads the pinned shader compiler, dxcompiler.dll and dxil.dll, from
 beside itself; while the folder BATTLEPLAN_TIMING_LOCK names exists, a run waits for it (up to ten minutes, then goes on and says so); a run starts only
 with 8 GB of physical memory free, and is partial when the machine ran under 2 GB free during it (paging). Exits 0 when
 every judged bar passed, 1 when any failed or a run was partial, 2 when the phase could not run.
@@ -41,7 +38,7 @@ MEMORY_TO_START = 8 << 30
 FLOOR_FRAMES = 600
 FLOOR_PAN = 8
 SEEK_FRAMES = 15
-ROLES = ("floor", "layers", "layers-seeks", "proof")
+ROLES = ("floor", "layers", "layers-seeks")
 DEFAULT_ROLES = "floor,layers,layers-seeks"
 
 k = machine.kernel32()
@@ -58,7 +55,7 @@ def wait_for_memory():
 
 def machine_load(seconds=2.0):
     idle, total, busy = machine.cpu_load(seconds, k, api=psapi, strict=False)
-    lock = os.environ.get("BATTLEPLAN_TIMING_LOCK", os.environ.get("HOI4_TIMING_LOCK"))
+    lock = os.environ.get("BATTLEPLAN_TIMING_LOCK")
     return {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cpu_percent": round(100.0 * (total - idle) / max(1, total), 1),
             "busy": [{**entry, "cpu": round(entry["cpu"], 1)} for entry in busy[:8] if entry["cpu"] >= 0.5],
             "lock": bool(lock) and Path(lock).is_dir(), "free_memory_mb": round(machine.memory_status(k).available / 2 ** 20)}
@@ -66,7 +63,7 @@ def machine_load(seconds=2.0):
 
 def wait_for_lock():
     """Seconds waited for the timing lock to go, and whether it was still there when the wait ended."""
-    lock = os.environ.get("BATTLEPLAN_TIMING_LOCK", os.environ.get("HOI4_TIMING_LOCK"))
+    lock = os.environ.get("BATTLEPLAN_TIMING_LOCK")
     began = time.monotonic()
     while lock and Path(lock).is_dir() and time.monotonic() - began < LOCK_WAIT_SECONDS:
         time.sleep(5)
@@ -135,8 +132,7 @@ def harness_run(viewer, arguments, folder, *, cores=0, minutes=30, stop_after=No
     environment["BATTLEPLAN_CAPTURES"] = str(folder)
     environment["BATTLEPLAN_CACHE"] = str(folder / "recorder-cache")
     check_shader_compiler(viewer)
-    environment.pop("BATTLEPLAN_PERF_LOG", None)
-    kind = "proof" if "--playhead-proof" in arguments else "paced" if "--paced" in arguments else "step"
+    kind = "paced" if "--paced" in arguments else "step"
     command = [str(viewer), *arguments, "--out", str(folder / "harness")]
     waited = held = 0.0
     while True:
@@ -175,8 +171,6 @@ def phase_runs(args, recording, page):
     else:
         missing.append({"page": page, "run": "layers-seeks", "bar": "seek: sought hour on screen",
                         "why": f"the span plays {frames:.0f} frames; the harness seeks at least {SEEK_FRAMES} apart"})
-    runs.append(("proof", ["--playhead-proof", str(recording), "--timing", "--seeks", str(args.seeks),
-                           "--speed", str(args.speed), "--hours", str(args.hours)]))
     wanted = set((args.only or DEFAULT_ROLES).split(","))
     return [run for run in runs if run[0] in wanted], missing
 
@@ -232,7 +226,7 @@ def parse(argv):
     phase.add_argument("--oversized-factor")
     phase.add_argument("--minutes", type=float, default=30)
     phase.add_argument("--out", required=True)
-    one = commands.add_parser("harness", help="one viewer harness or proof run, pinned and checked whole")
+    one = commands.add_parser("harness", help="one viewer harness run, pinned and checked whole")
     one.add_argument("--viewer", required=True)
     one.add_argument("--out", required=True, help="a new folder for the run")
     one.add_argument("--cores", default="0x55")
@@ -240,13 +234,6 @@ def parse(argv):
     one.add_argument("--stop-after", type=float, help="stop the run after this many seconds (its verdict is then partial)")
     one.add_argument("--label")
     one.add_argument("arguments", nargs=argparse.REMAINDER)
-    board = commands.add_parser("dashboard", help="judge a desktop app's perf log")
-    board.add_argument("--perf-log", required=True)
-    board.add_argument("--out", required=True)
-    board.add_argument("--refresh-hz")
-    board.add_argument("--page")
-    board.add_argument("--playing-seconds")
-    board.add_argument("--seeks")
     args = parser.parse_args(argv)
     if args.command == "map":
         for name in ("from_hour", "hours", "repeat", "seeks"):
@@ -264,16 +251,12 @@ def main(argv):
     try:
         if args.command == "map":
             return map_phase(args)
-        if args.command == "harness":
-            folder = Path(args.out).resolve()
-            record = harness_run(args.viewer, args.arguments, folder, cores=int(args.cores, 0) if args.cores else 0,
-                                 minutes=args.minutes, stop_after=args.stop_after, label=args.label)
-            print(f"{record['label']}: exit {record['exit']}{' (' + record['stopped'] + ')' if record['stopped'] else ''}, pid {record['pid']}, "
-                  f"{record['seconds']} s, peak {record['peak']['working_set_mb']} MB, CPU {record['load']['before']['cpu_percent']}% -> {record['load']['after']['cpu_percent']}%")
-            return node("verify", folder)
-        extra = [value for name in ("refresh_hz", "page", "playing_seconds", "seeks") if getattr(args, name) is not None
-                 for value in (f"--{name.replace('_', '-')}", getattr(args, name))]
-        return node("dashboard", "--perf-log", Path(args.perf_log).resolve(), "--out", Path(args.out).resolve(), *extra)
+        folder = Path(args.out).resolve()
+        record = harness_run(args.viewer, args.arguments, folder, cores=int(args.cores, 0) if args.cores else 0,
+                             minutes=args.minutes, stop_after=args.stop_after, label=args.label)
+        print(f"{record['label']}: exit {record['exit']}{' (' + record['stopped'] + ')' if record['stopped'] else ''}, pid {record['pid']}, "
+              f"{record['seconds']} s, peak {record['peak']['working_set_mb']} MB, CPU {record['load']['before']['cpu_percent']}% -> {record['load']['after']['cpu_percent']}%")
+        return node("verify", folder)
     except Exception as error:
         print(f"The playback phase could not run: {error}", file=sys.stderr)
         return 2

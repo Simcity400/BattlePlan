@@ -10,7 +10,7 @@ use content_reader_layers::ResolveOptions;
 #[cfg(test)]
 use content_reader_save::Decimal;
 use content_reader_save::{self as save, Save};
-use replay::{campaign::Replay, campaign::SeekResult};
+use replay::{campaign::SeekResult, campaign::recorded::Recorded as Recording};
 #[cfg(test)]
 use replay_data::rows::TableRows;
 use replay_data::{
@@ -38,7 +38,7 @@ use recorder_oracle_counters::counters;
 mod country_emissions;
 use recorder_oracle_economy::economy;
 use recorder_oracle_equipment_destruction::equipment_destruction;
-use recorder_oracle_event_feed::{event_feed, map_events};
+use recorder_oracle_event_feed::{choice_links, event_feed, map_events};
 use recorder_oracle_faction_theatres::faction_theatres;
 use recorder_oracle_factories::factories;
 use recorder_oracle_fog::fog;
@@ -102,7 +102,7 @@ use self::report::recorded_table_counts;
 
 use self::report::{Report, is_load_hour, last_read_hours};
 
-pub const USAGE: &str = "recorder oracle <campaign.battleplan> <save.hoi4> [--hour n] [--branch id] [--game-dir <directory>] [--user-dir <directory>] [--recounted-country <tag>]\n  Supply a recounted country only for a controlled save taken after its control weights were rebuilt and before any further control or victory-point change.";
+pub const USAGE: &str = "battleplan-cli dev oracle <campaign.battleplan> <save.hoi4> [--hour n] [--branch id] [--game-dir <directory>] [--user-dir <directory>] [--recounted-country <tag>]\n  Supply a recounted country only for a controlled save taken after its control weights were rebuilt and before any further control or victory-point change.";
 
 pub fn command(args: Vec<OsString>) -> io::Result<()> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
@@ -147,7 +147,7 @@ pub fn command(args: Vec<OsString>) -> io::Result<()> {
     }
     let save_document = save::SaveDocument::read(&fs::read(&save_path)?)?;
     let hour = matching_hour(save_document.date().engine_hour()?, requested_hour)?;
-    let replay = Replay::open(fs::read(&replay_path)?)?;
+    let replay = Recording::open_path(&replay_path)?;
     if save_document.campaign_id() != replay.campaign_id.as_slice() {
         return Err(invalid("save campaign id differs from the replay"));
     }
@@ -374,6 +374,9 @@ pub fn command(args: Vec<OsString>) -> io::Result<()> {
     report.attempt_table(TableId::EventFeedHistory, |report| {
         event_feed::compare(&replay, &frame, &save_document, report)
     });
+    report.attempt_table(TableId::FeedEvents, |report| {
+        choice_links::compare(&replay, &frame, report)
+    });
     report.attempt_table(TableId::MapEvents, |report| {
         map_events::compare(&replay, &frame, report)
     });
@@ -446,7 +449,7 @@ fn same_version(saved: &[u8], recorded: &str) -> bool {
 }
 
 fn select_frame(
-    replay: &Replay,
+    replay: &Recording,
     hour: Hour,
     explicit: Option<BranchId>,
 ) -> io::Result<Box<DecodedFrame>> {
@@ -828,7 +831,7 @@ fn compare_extended(
         game_score::wings(frame, save, report)
     });
     report.attempt_table(TableId::GameScoreMultipliers, |report| {
-        game_score::multipliers(frame, report)
+        game_score::multipliers(frame, defines.clone(), report)
     });
     report.attempt("war overview operands", |report| {
         wars::compare(
@@ -930,6 +933,15 @@ fn compare_extended(
             report,
         )
     });
+    report.attempt_table(TableId::SubunitDesigns, |report| {
+        military::compare_subunit_designs(
+            frame,
+            save,
+            required_context("country links", &countries)?,
+            required_context("lexical tokens", &tokens)?,
+            report,
+        )
+    });
     report.attempt_table(TableId::DivisionTemplates, |report| {
         compare_division_templates(
             frame,
@@ -968,6 +980,14 @@ fn compare_extended(
             save,
             &required_context("country links", &countries)?.links,
             required_context("lexical dictionary", &tokens)?,
+            report,
+        )
+    });
+    report.attempt("production ProductionLineConversions", |report| {
+        production::compare_conversions(
+            frame,
+            &save.production,
+            required_context("verified equipment", &equipment)?,
             report,
         )
     });
@@ -1589,13 +1609,11 @@ fn validation_refusal_is_incomplete_even_when_publication_was_deferred() {
     );
 }
 
-fn recorded_facts(replay: &Replay) -> Result<content_reader_layers::content::facts::Pack, String> {
-    let at = replay
-        .fact_packs
-        .len()
-        .checked_sub(1)
-        .ok_or_else(|| "the recording carries no game facts".to_owned())?;
-    let bytes = replay.facts(at).map_err(|error| error.to_string())?;
+fn recorded_facts(replay: &Recording) -> Result<content_reader_layers::content::facts::Pack, String> {
+    let bytes = replay
+        .facts()
+        .ok_or_else(|| "the recording carries no game facts".to_owned())?
+        .to_vec();
     let length = bytes.len() as u64;
     content_reader_layers::content::facts::Pack::open(std::sync::Arc::new(bytes), 0, length)
         .map_err(|error| error.to_string())

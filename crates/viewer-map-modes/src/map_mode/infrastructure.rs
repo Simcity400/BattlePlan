@@ -10,6 +10,12 @@ use dashboard_text::table_access::TokenNames;
 
 pub(super) const NO_MAXIMUM: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
+pub const TABLES: &[replay_data::rows::TableId] = &[
+    replay_data::rows::TableId::Provinces,
+    replay_data::rows::TableId::States,
+    replay_data::rows::TableId::LexicalTokens,
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Content {
     building: Result<Building, String>,

@@ -1,0 +1,152 @@
+use std::collections::BTreeSet;
+
+use dataset::rows::reason;
+use dataset::stream_replay::HistoryReplay;
+use views::common::COUNTRY;
+use views::series::Labels;
+use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Program, Slice, Stepping, View};
+use widget_data::date::format_day;
+use widget_data::model::Valid;
+use widget_data::{Direction, Fixed, Format, Text, TextValue, Value};
+use widget_models::table::{TableBuilder, TableModel, Who};
+
+use crate::active_research_view::FOLDERS_OPTION;
+use crate::history::{TECHNOLOGIES, lane_slot_index, run_tech_id, spot, Spot};
+use crate::research_view::{CHOOSE, COMPLETED, IN_PROGRESS, Journal, NO_HOLDERS, NOT_HISTORY, clip_run_to_stints, day, first_observed, live_slots_for, replay_gains, resolve_viewer, tech_folders_map};
+
+pub const RESEARCHING: &str = "Researching";
+pub const NOT_EXACT: &str = "The recording saw this research start or finish only between readings, so its days are not known exactly.";
+const NO_OUTCOME: &str = "The recording holds no outcome for this research.";
+const EMPTY: &str = "No Research Yet";
+const OPTIONS: &[OptionSpec] = &[COUNTRY, FOLDERS_OPTION];
+
+struct Researched {
+    key: String,
+    tech: u64,
+    slot: u32,
+    started: i32,
+    completed: Option<i32>,
+    days: Value,
+}
+
+fn whole(n: i32) -> Value {
+    Value::known(Fixed::integer(i128::from(n)))
+}
+
+fn said(words: String) -> TextValue {
+    Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason(NO_OUTCOME)), TextValue::Known)
+}
+
+pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    if !matches!(slice.window.base, Base::History { .. }) {
+        return Err(views::not_recorded(NOT_HISTORY));
+    }
+    let (tag, labels, country) = resolve_viewer(options, beside)?;
+    let chosen_folders = if options.rows(FOLDERS_OPTION.name).is_empty() { None } else { Some(views::choices::any(options, beside, &FOLDERS_OPTION)?) };
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
+    let first = slice.window.first;
+    let hour = hour.min(slice.through).max(first);
+    let stints: Vec<(u32, i32, i32)> = tenancy.stints(country, first, hour).into_iter().filter_map(|(slot, a, z)| Some((u32::try_from(slot).ok()?, a, z))).collect();
+    let mut stint_slots: Vec<u32> = stints.iter().map(|&(slot, ..)| slot).collect();
+    stint_slots.sort_unstable();
+    stint_slots.dedup();
+    let mut replay = HistoryReplay::default();
+    let mut gaps = Vec::new();
+    slice.window.gains(None, hour, |g| replay_gains(&mut replay, g, None, hour, &mut gaps, &stint_slots));
+    let mut journal = Journal::default();
+    let mut assignments = Vec::new();
+    for run in crate::research_view::across_loads(replay.shown(first).runs) {
+        journal.note(&run);
+        if matches!(spot(run.key), Spot::Run { .. }) {
+            assignments.push(run);
+        }
+    }
+    let folders = tech_folders_map(beside);
+    let mut researched: Vec<Researched> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for run in assignments {
+        let clipped = clip_run_to_stints(&run, &stints, hour);
+        let (Some(head), Some(tail)) = (clipped.first(), clipped.last()) else { continue };
+        let status = journal.status(run.id);
+        let tech = run_tech_id(run.id);
+        if !matches!(status, COMPLETED | IN_PROGRESS) || !seen.insert(run.id) {
+            continue;
+        }
+        if let Some(picks) = &chosen_folders
+            && !folders.get(&tech).is_some_and(|f| picks.holds(&f.key))
+        {
+            continue;
+        }
+        let started = journal.origin(run.id).map_or(head.start, |(origin, _)| first_observed(origin).max(first));
+        let (completed, days) = match status {
+            COMPLETED => {
+                let by = journal.endings.get(&run.id).map_or(tail.end.unwrap_or(hour), |ended| ended.by);
+                (Some(by), journal.took(run.id).map_or_else(|| Value::NotRecorded(reason(NOT_EXACT)), whole))
+            }
+            _ => (None, whole(day(hour) - day(started))),
+        };
+        researched.push(Researched { key: format!("{}#{}", run.key, run.id), tech, slot: lane_slot_index(run.lane), started, completed, days });
+    }
+    let (_, live_progress) = live_slots_for(beside, &tag);
+    let tech_labels = Labels::from(beside, &TECHNOLOGIES);
+    let mut b = TableBuilder::new(hour);
+    let who = b.who("technology", "Technology").pinned().id();
+    let slot = b.figure("slot", "Slot", Format::Integer).priority(2).id();
+    let started = b.date("started", "Started").priority(1).id();
+    let order = b.figure("sort:completed", "Completed", Format::Integer).hidden().keep().unsortable().id();
+    let completed = b.text("completed", "Completed").sort_by(order).id();
+    let days = b.figure("days", "Days", Format::Integer).priority(3).id();
+    b.sort(completed, Direction::Descending);
+    b.noun("Technology", "Technologies");
+    let done = researched.iter().filter(|r| r.completed.is_some()).count();
+    b.end_note(&format!("{done} Researched \u{b7} {} In Progress", researched.len() - done));
+    b.foot_unit(&format!("Since {}", format_day(first)));
+    if researched.is_empty() {
+        b.empty(EMPTY, None);
+    }
+    for r in researched {
+        let (name, paint, art) = tech_labels.who(r.tech);
+        let mut named = Who::new(name);
+        if let Some(art) = art {
+            named = named.art(art);
+        }
+        if let Some(folder) = folders.get(&r.tech).and_then(|f| f.name.clone()) {
+            named = named.sub(folder);
+        }
+        if let Some(paint) = paint.filter(|p| !matches!(p, widget_data::model::Paint::Role(_))) {
+            named = named.paint(paint);
+        }
+        let progress = live_progress.get(&r.slot).filter(|_| r.completed.is_none());
+        let shown = said(r.completed.map_or_else(|| RESEARCHING.to_owned(), format_day));
+        let row = b.row(&r.key)
+            .who(who, named)
+            .value(slot, whole(i32::try_from(r.slot).unwrap_or(i32::MAX).saturating_add(1)))
+            .date(started, whole(r.started))
+            .value(order, whole(r.completed.unwrap_or(i32::MAX)));
+        let row = match progress {
+            Some(progress) => row.text_note(completed, shown, progress),
+            None => row.text(completed, shown),
+        };
+        row.value(days, r.days)
+            .seek(r.started);
+    }
+    b.build().map_err(views::not_built)
+}
+
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TableModel>, _gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
+    *model = project(options, slice, beside, hour)?;
+    Ok(())
+}
+
+pub static TECHNOLOGIES_VIEW: View = View {
+    kind: "research",
+    view: "technologies",
+    title: "Research History",
+    group: "Research",
+    label: "Technologies",
+    family: Family::Table,
+    reads: crate::research_view::READS,
+    options: OPTIONS,
+    choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
+    program: Program::HistoryTable(Stepping { project, step, trailing: |_| None }),
+};

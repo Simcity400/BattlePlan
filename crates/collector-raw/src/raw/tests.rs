@@ -135,7 +135,7 @@ fn growth_prepares_scattered_and_record_storage_before_native_reads() {
 fn immutable_view_positions(reader: &Recorded<'_>) -> (Vec<usize>, usize, usize) {
     (
         reader
-            .index
+            .index()
             .slots
             .iter()
             .map(|slot| slot.get() as usize)
@@ -1353,7 +1353,7 @@ fn exact_length_mask_includes_failures_and_preserves_exact_over_bulk() {
     );
     let recorded = Recorded::build(&log).unwrap();
     for len in [12, 13, 128] {
-        assert!(recorded.index.may_have_exact_length(len));
+        assert!(recorded.index().may_have_exact_length(len));
     }
     let mut observations = std::collections::BTreeMap::new();
     for query in [
@@ -1368,7 +1368,7 @@ fn exact_length_mask_includes_failures_and_preserves_exact_over_bulk() {
         assert_recorded_query(&log, &recorded, &mut observations, query);
     }
     assert_eq!(
-        recorded.index.cursor(&log.spans, 0x1008, 12).unwrap().get(),
+        recorded.index().cursor(&log.spans, 0x1008, 12).unwrap().get(),
         3
     );
 }
@@ -1438,9 +1438,9 @@ fn exact_length_mask_bulk_subranges_leave_repeated_cursors_independent() {
     let first = Recorded::build(&log).unwrap();
     let second = Recorded::build(&log).unwrap();
     for recorded in [&first, &second] {
-        assert!(!recorded.index.may_have_exact_length(12));
+        assert!(!recorded.index().may_have_exact_length(12));
         assert_eq!(
-            recorded.index.cursor(&log.spans, 0x1000, 64).unwrap().get(),
+            recorded.index().cursor(&log.spans, 0x1000, 64).unwrap().get(),
             0
         );
         let mut observations = std::collections::BTreeMap::new();
@@ -1451,7 +1451,7 @@ fn exact_length_mask_bulk_subranges_leave_repeated_cursors_independent() {
                 assert_recorded_query(&log, recorded, &mut observations, (address, 12));
                 assert_eq!(recorded.next_exact.get(), next_exact);
                 assert_eq!(
-                    recorded.index.cursor(&log.spans, 0x1000, 64).unwrap().get(),
+                    recorded.index().cursor(&log.spans, 0x1000, 64).unwrap().get(),
                     expected_cursor
                 );
             }
@@ -1461,7 +1461,7 @@ fn exact_length_mask_bulk_subranges_leave_repeated_cursors_independent() {
     drop(second);
     let rebuilt = Recorded::build(&log).unwrap();
     assert_eq!(
-        rebuilt.index.cursor(&log.spans, 0x1000, 64).unwrap().get(),
+        rebuilt.index().cursor(&log.spans, 0x1000, 64).unwrap().get(),
         0
     );
     let mut observations = std::collections::BTreeMap::new();
@@ -1483,7 +1483,7 @@ fn unique_exact_hint_matches_linear_reads_in_sequential_and_arbitrary_order() {
     let mut log = RawLog::<1>::default();
     set_index_fixture(&mut log, &reads);
     let recorded = Recorded::build(&log).unwrap();
-    assert!(recorded.index.next.iter().all(|&next| next == u32::MAX));
+    assert!(recorded.index().next.iter().all(|&next| next == u32::MAX));
     let mut observations = std::collections::BTreeMap::new();
     for (index, &(address, len, _, _)) in reads.iter().enumerate() {
         assert_recorded_query(&log, &recorded, &mut observations, (address, len));
@@ -1516,7 +1516,7 @@ fn unique_exact_hint_never_skips_an_earlier_duplicate_observation() {
     );
     let recorded = Recorded::build(&log).unwrap();
     assert_eq!(
-        recorded.index.next,
+        recorded.index().next,
         [2, u32::MAX, 4, u32::MAX, 4, u32::MAX]
     );
     let mut observations = std::collections::BTreeMap::new();
@@ -1711,16 +1711,16 @@ fn compact_index_collisions_wrap_and_keep_each_observation_stream() {
     );
     for _ in 0..3 {
         let recorded = Recorded::build(&log).unwrap();
-        assert_eq!(recorded.index.slots.len(), 8);
-        assert_eq!(recorded.index.distinct, 4);
+        assert_eq!(recorded.index().slots.len(), 8);
+        assert_eq!(recorded.index().distinct, 4);
         for (index, &address) in addresses[..4].iter().enumerate() {
             assert_eq!(
-                recorded.index.slot(&log.spans, address, 4),
+                recorded.index().slot(&log.spans, address, 4),
                 Some((7 + index) & 7)
             );
         }
-        assert_eq!(recorded.index.slot(&log.spans, addresses[4], 4), Some(3));
-        assert!(recorded.index.cursor(&log.spans, addresses[4], 4).is_none());
+        assert_eq!(recorded.index().slot(&log.spans, addresses[4], 4), Some(3));
+        assert!(recorded.index().cursor(&log.spans, addresses[4], 4).is_none());
         let mut observations = std::collections::BTreeMap::new();
         for _ in 0..4 {
             for &address in addresses.iter().rev() {
@@ -1751,17 +1751,17 @@ fn compact_index_resolves_early_duplicate_roots_after_all_rehashes() {
     for _ in 0..3 {
         assert_index_fixture(&log);
         let recorded = Recorded::build(&log).unwrap();
-        assert_eq!(recorded.index.slots.len(), 256);
-        assert_eq!(recorded.index.distinct, 72);
-        let first_slot = recorded.index.slot(&log.spans, first, 4).unwrap();
-        let second_slot = recorded.index.slot(&log.spans, second, 4).unwrap();
+        assert_eq!(recorded.index().slots.len(), 256);
+        assert_eq!(recorded.index().distinct, 72);
+        let first_slot = recorded.index().slot(&log.spans, first, 4).unwrap();
+        let second_slot = recorded.index().slot(&log.spans, second, 4).unwrap();
         assert_ne!(first_slot, RecordedIndex::hash(first, 4) & 7);
         assert_eq!(
-            recorded.index.repeated,
+            recorded.index().repeated,
             [(first_slot as u32, 0), (second_slot as u32, 1)]
         );
-        assert_eq!(recorded.index.slots[first_slot].get(), 0);
-        assert_eq!(recorded.index.slots[second_slot].get(), 1);
+        assert_eq!(recorded.index().slots[first_slot].get(), 0);
+        assert_eq!(recorded.index().slots[second_slot].get(), 1);
     }
 }
 
@@ -1786,8 +1786,8 @@ fn compact_index_shrink_clears_exhausted_cursors_before_using_new_spans() {
     );
     {
         let recorded = Recorded::build(&log).unwrap();
-        assert_eq!(recorded.index.slots.capacity(), capacity);
-        assert_eq!(recorded.index.distinct, 1);
+        assert_eq!(recorded.index().slots.capacity(), capacity);
+        assert_eq!(recorded.index().distinct, 1);
         let mut observations = std::collections::BTreeMap::new();
         for query in [
             (0x1000, 4),
@@ -1802,22 +1802,22 @@ fn compact_index_shrink_clears_exhausted_cursors_before_using_new_spans() {
     set_index_fixture(&mut log, &[]);
     {
         let recorded = Recorded::build(&log).unwrap();
-        assert_eq!(recorded.index.slots.capacity(), capacity);
-        assert_eq!(recorded.index.distinct, 0);
+        assert_eq!(recorded.index().slots.capacity(), capacity);
+        assert_eq!(recorded.index().distinct, 0);
         assert!(
             recorded
-                .index
+                .index()
                 .slots
                 .iter()
                 .all(|slot| slot.get() == u32::MAX)
         );
-        assert!(recorded.index.repeated.is_empty());
+        assert!(recorded.index().repeated.is_empty());
         assert!(!recorded.copy(0x1000, &mut [0; 4]));
     }
     set_index_fixture(&mut log, &[(0x1000, 8, Some(211), true)]);
     assert_index_fixture(&log);
     let recorded = Recorded::build(&log).unwrap();
-    assert_eq!(recorded.index.slots.capacity(), capacity);
+    assert_eq!(recorded.index().slots.capacity(), capacity);
     let mut bytes = [0; 4];
     assert!(recorded.copy(0x1002, &mut bytes));
     assert_eq!(bytes, [211; 4]);
@@ -2302,7 +2302,7 @@ fn bulk_cache_keeps_nested_winners_parent_fallback_and_exact_faults() {
                 None
             } else {
                 recorded
-                    .index
+                    .index()
                     .bulk
                     .iter()
                     .rev()

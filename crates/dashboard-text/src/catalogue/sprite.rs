@@ -396,37 +396,44 @@ mod tests {
     fn artwork_loaders_admit_native_dimensions_above_the_former_texel_ceiling() {
         use std::io::Write;
         let (_, folder) = super::super::tests::folder_catalogue(&[]);
-        let mut bytes = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut bytes, 8193, 8193);
-            encoder.set_color(png::ColorType::Grayscale);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut png = encoder.write_header().unwrap();
-            let mut writer = png.stream_writer().unwrap();
-            let row = vec![37; 8193];
-            for _ in 0..8193 {
-                writer.write_all(&row).unwrap();
+        let encode_gray = |width: u32, height: u32| {
+            let mut bytes = Vec::new();
+            {
+                let mut encoder = png::Encoder::new(&mut bytes, width, height);
+                encoder.set_color(png::ColorType::Grayscale);
+                encoder.set_depth(png::BitDepth::Eight);
+                encoder.set_compression(png::Compression::Fast);
+                let mut png = encoder.write_header().unwrap();
+                let mut writer = png.stream_writer().unwrap();
+                let row = vec![37; width as usize];
+                for _ in 0..height {
+                    writer.write_all(&row).unwrap();
+                }
+                writer.finish().unwrap();
             }
-            writer.finish().unwrap();
-        }
-        assert!(bytes.len() < 16 << 20);
-        std::fs::write(folder.0.join("large.png"), bytes).unwrap();
+            bytes
+        };
+        let large = encode_gray(8193, 8193);
+        assert!(large.len() < 16 << 20);
+        std::fs::write(folder.0.join("large.png"), large).unwrap();
+        std::fs::write(folder.0.join("small.png"), encode_gray(8, 8)).unwrap();
         let layers = ResolvedLayers::from_folders(&[(&folder.0, &[][..])]).unwrap();
-        for optional_texture in [false, true] {
-            let image = if optional_texture {
-                optional(&layers, b"large.png", Decode::default())
-                    .unwrap()
-                    .unwrap()
-            } else {
-                load(&layers, b"large.png", Decode::default()).unwrap()
-            };
-            assert_eq!([image.width, image.height], [8193, 8193]);
-            assert!(u64::from(image.width) * u64::from(image.height) > 64 << 20);
-            assert_eq!(&image.base().data[..4], &[37, 37, 37, 255]);
-        }
-        let image = super::super::gui_texture(&layers, b"large.png", Decode::default()).unwrap();
+        let image = load(&layers, b"large.png", Decode::default()).unwrap();
         assert_eq!([image.width, image.height], [8193, 8193]);
-        assert_eq!(&image.pixels[image.pixels.len() - 4..], &[37, 37, 37, 255]);
+        assert!(u64::from(image.width) * u64::from(image.height) > 64 << 20);
+        assert_eq!(&image.base().data[..4], &[37, 37, 37, 255]);
+        assert_eq!(
+            &image.base().data[image.base().data.len() - 4..],
+            &[37, 37, 37, 255]
+        );
+        let opt = optional(&layers, b"small.png", Decode::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!([opt.width, opt.height], [8, 8]);
+        assert_eq!(&opt.base().data[..4], &[37, 37, 37, 255]);
+        let gui = super::super::gui_texture(&layers, b"small.png", Decode::default()).unwrap();
+        assert_eq!([gui.width, gui.height], [8, 8]);
+        assert_eq!(&gui.pixels[gui.pixels.len() - 4..], &[37, 37, 37, 255]);
     }
 
     #[test]

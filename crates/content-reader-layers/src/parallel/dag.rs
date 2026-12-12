@@ -72,17 +72,18 @@ impl<'a> Dag<'a> {
         }
         let value = Arc::new(OnceLock::new());
         let output = Arc::clone(&value);
+        let remaining = dependencies.len();
         self.nodes.push(Node {
             work: Some(Box::new(super::carried(move || {
                 assert!(output.set(work()).is_ok(), "a task executes once");
             }))),
-            remaining: dependencies.len(),
+            remaining,
             consumers: Vec::new(),
         });
         Task { id, value }
     }
 
-    pub fn run(self) {
+    pub fn run(self) -> io::Result<()> {
         struct State<'a> {
             nodes: Vec<Node<'a>>,
             ready: VecDeque<usize>,
@@ -90,28 +91,21 @@ impl<'a> Dag<'a> {
             failed: bool,
         }
         let count = self.nodes.len();
-        let ready = self
-            .nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(id, node)| (node.remaining == 0).then_some(id))
-            .collect();
-        let state = Mutex::new(State {
-            nodes: self.nodes,
-            ready,
-            remaining: count,
-            failed: false,
-        });
+        if count == 0 {
+            return Ok(());
+        }
+        let ready: VecDeque<usize> = self.nodes.iter().enumerate().filter(|(_, node)| node.remaining == 0).map(|(id, _)| id).collect();
+        let state = Mutex::new(State { nodes: self.nodes, ready, remaining: count, failed: false });
         let changed = Condvar::new();
         let workers = std::thread::available_parallelism()
             .map_or(1, |count| count.get())
             .min(count);
-        super::map(&vec![(); workers], |_| {
+        super::map_with_limit(&vec![(); workers], workers, |_| {
             loop {
                 let (id, work) = {
                     let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
                     loop {
-                        if state.failed || state.remaining == 0 {
+                        if state.failed || state.remaining == 0 || crate::stop::requested() {
                             return;
                         }
                         if let Some(id) = state.ready.pop_front() {
@@ -145,5 +139,11 @@ impl<'a> Dag<'a> {
                 changed.notify_all();
             }
         });
+        let state = state.into_inner().unwrap_or_else(|error| error.into_inner());
+        if state.remaining == 0 {
+            Ok(())
+        } else {
+            Err(crate::stop::stopped())
+        }
     }
 }

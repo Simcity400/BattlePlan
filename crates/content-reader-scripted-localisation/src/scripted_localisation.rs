@@ -1,6 +1,10 @@
-use content_reader_key_names::key_name_products::KeyNamesExt as _;
+use content_reader_key_names::key_name_products::{KeyNameProducts, KeyNamesExt as _};
 
-use std::{collections::BTreeMap, io};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io,
+    sync::{Arc, RwLock},
+};
 
 use content_reader_script::{
     native::{self, Kind, Misread, Shape},
@@ -33,13 +37,15 @@ struct File {
 
 struct Parsed {
     items: Vec<Item>,
+    item_spans: Vec<(usize, usize)>,
+    has_variables: bool,
     known: usize,
     misreads: Vec<Misread>,
     unknown: Option<Misread>,
 }
 
 fn read_file(input: &[u8], names: &KeyNames) -> File {
-    let parsed = parse(input, names);
+    let parsed = parse_with(input, names, false);
     let items = &parsed.items[..parsed.known];
     let bodies = Bodies::new(items);
     File {
@@ -52,7 +58,32 @@ fn read_file(input: &[u8], names: &KeyNames) -> File {
     }
 }
 
-fn parse(input: &[u8], names: &KeyNames) -> Parsed {
+enum IndexedFile {
+    Lazy {
+        spans: Vec<(Vec<u8>, usize, usize)>,
+    },
+    Eager(File),
+}
+
+fn index_file(input: &[u8], names: &KeyNames) -> IndexedFile {
+    let parsed = parse_with(input, names, true);
+    if !parsed.misreads.is_empty()
+        || parsed.unknown.is_some()
+        || parsed.has_variables
+        || parsed.item_spans.len() != parsed.items.len()
+        || parsed.item_spans.iter().any(|&(start, end)| start > end || end > input.len())
+    {
+        return IndexedFile::Eager(read_file(input, names));
+    }
+    let spans = parsed.items[..parsed.known]
+        .iter()
+        .zip(&parsed.item_spans[..parsed.known])
+        .map(|(item, &(start, end))| (name(item), start, end))
+        .collect();
+    IndexedFile::Lazy { spans }
+}
+
+fn parse_with(input: &[u8], names: &KeyNames, discard_triggers: bool) -> Parsed {
     let mut entries = 0;
     let mut holds = false;
     let mut untraced: Option<(usize, Misread)> = None;
@@ -67,27 +98,42 @@ fn parse(input: &[u8], names: &KeyNames) -> Parsed {
                 entries += 1;
                 Shape::Object(Node::Localization)
             }
-            Node::Localization => match field.keyword().as_deref() {
-                Some(b"name") => Shape::One,
-                Some(b"text") => {
+            Node::Localization => {
+                if field.keyword_is("name") {
+                    Shape::One
+                } else if field.keyword_is("text") {
                     holds = false;
                     Shape::Object(Node::Text)
+                } else {
+                    Shape::Skip
                 }
-                _ => Shape::Skip,
-            },
-            Node::Text => match field.keyword().as_deref() {
-                Some(b"localization_key" | b"random_list") if holds => Shape::Skip,
-                Some(b"localization_key") => {
-                    holds = true;
-                    Shape::One
+            }
+            Node::Text => {
+                if field.keyword_is("localization_key") {
+                    if holds {
+                        Shape::Skip
+                    } else {
+                        holds = true;
+                        Shape::One
+                    }
+                } else if field.keyword_is("random_list") {
+                    if holds {
+                        Shape::Skip
+                    } else {
+                        holds = true;
+                        Shape::Object(Node::RandomList)
+                    }
+                } else if field.keyword_is("trigger") {
+                    let target = Node::Trigger(content_reader_script::trigger_grammar::Node::Trigger);
+                    if discard_triggers {
+                        Shape::DiscardBody(target)
+                    } else {
+                        Shape::Body(target)
+                    }
+                } else {
+                    Shape::Skip
                 }
-                Some(b"random_list") => {
-                    holds = true;
-                    Shape::Object(Node::RandomList)
-                }
-                Some(b"trigger") => Shape::Body(Node::Trigger(content_reader_script::trigger_grammar::Node::Trigger)),
-                _ => Shape::Skip,
-            },
+            }
             Node::RandomList
                 if field.key.kind == Kind::Bare && parser::number_token(&field.key.text, false) =>
             {
@@ -95,25 +141,35 @@ fn parse(input: &[u8], names: &KeyNames) -> Parsed {
             }
             Node::RandomList if field.keyword_is("seed") => Shape::One,
             Node::RandomList => Shape::Skip,
-            Node::Member => match field.keyword().as_deref() {
-                Some(b"localization_key") if field.opens() => {
-                    untraced.get_or_insert_with(|| {
-                    (
-                        entries - 1,
-                        Misread {
-                            kind: crate::DiagnosticKind::Unsettled,
-                            count: None,
-                            line: field.key.line,
-                            what: "a random list member's `localization_key` block, whose bound localisation reader is unsupported".into(),
-                        },
-                    )
-                });
-                    Shape::SkipIfOpen
+            Node::Member => {
+                if field.keyword_is("localization_key") {
+                    if field.opens() {
+                        untraced.get_or_insert_with(|| {
+                            (
+                                entries - 1,
+                                Misread {
+                                    kind: crate::DiagnosticKind::Unsettled,
+                                    count: None,
+                                    line: field.key.line,
+                                    what: "a random list member's `localization_key` block, whose bound localisation reader is unsupported".into(),
+                                },
+                            )
+                        });
+                        Shape::SkipIfOpen
+                    } else {
+                        Shape::One
+                    }
+                } else if field.keyword_is("modifier") {
+                    let target = Node::Trigger(content_reader_script::trigger_grammar::Node::Modifier);
+                    if discard_triggers {
+                        Shape::DiscardBody(target)
+                    } else {
+                        Shape::Body(target)
+                    }
+                } else {
+                    Shape::Skip
                 }
-                Some(b"localization_key") => Shape::One,
-                Some(b"modifier") => Shape::Body(Node::Trigger(content_reader_script::trigger_grammar::Node::Modifier)),
-                _ => Shape::Skip,
-            },
+            }
             Node::Trigger(node) => shaper.shape(node, field).map(Node::Trigger),
         },
     );
@@ -135,6 +191,8 @@ fn parse(input: &[u8], names: &KeyNames) -> Parsed {
     };
     Parsed {
         items: read.items,
+        item_spans: read.item_spans,
+        has_variables: read.has_variables,
         known,
         misreads,
         unknown,
@@ -272,13 +330,216 @@ impl Names {
 }
 
 pub fn names(layers: &ResolvedLayers) -> io::Result<Names> {
-    let files = script_files::paths(layers, "common/scripted_localisation/", Some(".txt"))?
-        .into_iter()
-        .map(|path| Ok((path.read(layers)?, path.to_string())))
-        .collect::<io::Result<Vec<_>>>()?;
-    Ok(read_files(&files, &*layers.key_names()?))
+    let paths = script_files::paths(layers, "common/scripted_localisation/", Some(".txt"))?;
+    let key_names = layers.key_names()?;
+    let raw: Vec<io::Result<(usize, content_reader_layers::content::Bytes, String)>> =
+        content_reader_layers::parallel::map(
+            &(0..paths.len()).collect::<Vec<_>>(),
+            |&index| {
+                let path = &paths[index];
+                Ok((index, path.read(layers)?, path.to_string()))
+            },
+        );
+    let mut loaded: Vec<(usize, content_reader_layers::content::Bytes, String)> =
+        raw.into_iter().collect::<io::Result<_>>()?;
+    loaded.sort_unstable_by(|a, b| b.1.len().cmp(&a.1.len()));
+    let parsed: Vec<(usize, File, String)> =
+        content_reader_layers::parallel::map(&loaded, |(index, bytes, path)| {
+            (*index, read_file(bytes, &key_names), path.clone())
+        });
+    let mut ordered: Vec<Option<(File, String)>> = Vec::with_capacity(paths.len());
+    ordered.resize_with(paths.len(), || None);
+    for (index, file, path) in parsed {
+        ordered[index] = Some((file, path));
+    }
+    let mut names = Names::default();
+    for (index, item) in ordered.into_iter().enumerate() {
+        let (file, path) = item.expect("every scripted localisation file is parsed");
+        names.warnings.extend(file.misreads.iter().map(|misread| {
+            (
+                misread.kind,
+                format!("Scripted localisation in {path}: {misread}."),
+            )
+        }));
+        if let Some(unknown) = &file.unknown {
+            let unknown = format!("{path} is unknown from {unknown}");
+            names.warnings.push((
+                crate::DiagnosticKind::Unsettled,
+                format!(
+                    "Scripted localisation in {unknown}; a name defined in the rest of it is unknown."
+                ),
+            ));
+            names.unknown.push(unknown);
+            names.unknown_in.push(index);
+        }
+        for (name, entry) in file.entries {
+            names.defined_in.insert(name.clone(), index);
+            names.entries.insert(name, entry);
+        }
+    }
+    Ok(names)
 }
 
+#[derive(Clone)]
+enum LazySource {
+    Bytes(content_reader_layers::content::Bytes),
+    Path(script_files::ScriptPath),
+}
+
+#[derive(Default)]
+pub struct LazyNames {
+    pub unknown: Vec<String>,
+    pub warnings: Vec<crate::Diagnostic>,
+    defined_in: BTreeMap<Vec<u8>, usize>,
+    unknown_in: Vec<usize>,
+    eager: BTreeMap<Vec<u8>, Arc<Entry>>,
+    spans: BTreeMap<Vec<u8>, (usize, usize, usize)>,
+    sources: Vec<Option<LazySource>>,
+    layers: Option<ResolvedLayers>,
+    key_names: Option<Arc<KeyNameProducts>>,
+    tables: Option<content_reader_script::ExecutableTables>,
+    cache: RwLock<HashMap<Vec<u8>, Arc<Entry>>>,
+}
+
+impl LazyNames {
+    pub fn uncertain(&self, name: &[u8]) -> Option<String> {
+        let defined = self.defined_in.get(name).copied();
+        let unknown: Vec<&str> = self
+            .unknown
+            .iter()
+            .zip(&self.unknown_in)
+            .filter(|&(_, &file)| defined.is_none_or(|defined| file >= defined))
+            .map(|(unknown, _)| unknown.as_str())
+            .collect();
+        (!unknown.is_empty()).then(|| unknown.join("; "))
+    }
+
+    pub fn contains_key(&self, name: &[u8]) -> bool {
+        self.defined_in.contains_key(name)
+    }
+
+    pub fn get(&self, name: &[u8]) -> Option<Arc<Entry>> {
+        if let Some(entry) = self.eager.get(name) {
+            return Some(Arc::clone(entry));
+        }
+        if let Some(entry) = self.cache.read().ok().and_then(|c| c.get(name).cloned()) {
+            return Some(entry);
+        }
+        let &(file_idx, start, end) = self.spans.get(name)?;
+        let source = self.sources.get(file_idx)?.as_ref()?;
+        let (bytes, release_layers) = match source {
+            LazySource::Bytes(bytes) => (bytes.clone(), false),
+            LazySource::Path(path) => {
+                let layers = self.layers.as_ref()?;
+                (path.read(layers).ok()?, true)
+            }
+        };
+        let slice = bytes.get(start..end)?;
+        let key_names = self.key_names.as_ref()?;
+        let parsed = content_reader_script::scope_tables(self.tables.clone(), || {
+            read_file(slice, key_names)
+        });
+        drop(bytes);
+        if release_layers
+            && let Some(layers) = self.layers.as_ref()
+            && !layers.is_loading()
+        {
+            layers.release_caches();
+        }
+        let entry = parsed
+            .entries
+            .into_iter()
+            .rev()
+            .find(|(n, _)| n.as_slice() == name)
+            .map(|(_, e)| Arc::new(e))?;
+        if let Ok(mut cache) = self.cache.write() {
+            cache.insert(name.to_vec(), Arc::clone(&entry));
+        }
+        Some(entry)
+    }
+}
+
+pub fn lazy_names(layers: &ResolvedLayers) -> io::Result<LazyNames> {
+    let paths = script_files::paths(layers, "common/scripted_localisation/", Some(".txt"))?;
+    let key_names = layers.key_names()?;
+    let raw: Vec<io::Result<(usize, content_reader_layers::content::Bytes, String)>> =
+        content_reader_layers::parallel::map(
+            &(0..paths.len()).collect::<Vec<_>>(),
+            |&index| {
+                let path = &paths[index];
+                Ok((index, path.read(layers)?, path.to_string()))
+            },
+        );
+    let mut loaded: Vec<(usize, content_reader_layers::content::Bytes, String)> =
+        raw.into_iter().collect::<io::Result<_>>()?;
+    loaded.sort_unstable_by(|a, b| b.1.len().cmp(&a.1.len()));
+    let carried = layers.all_carried();
+    let indexed: Vec<(usize, IndexedFile, Option<content_reader_layers::content::Bytes>, String)> =
+        content_reader_layers::parallel::map(&loaded, |(index, bytes, path)| {
+            let file = index_file(bytes, &key_names);
+            let kept = (!carried && matches!(file, IndexedFile::Lazy { .. })).then(|| bytes.clone());
+            (*index, file, kept, path.clone())
+        });
+    drop(loaded);
+    let mut ordered: Vec<Option<(IndexedFile, Option<content_reader_layers::content::Bytes>, String)>> =
+        Vec::with_capacity(paths.len());
+    ordered.resize_with(paths.len(), || None);
+    for (index, file, kept, path) in indexed {
+        ordered[index] = Some((file, kept, path));
+    }
+    let mut names = LazyNames {
+        key_names: Some(key_names),
+        tables: content_reader_script::current_tables(),
+        sources: vec![None; paths.len()],
+        layers: carried.then(|| layers.clone()),
+        ..LazyNames::default()
+    };
+    for (index, (item, script_path)) in ordered.into_iter().zip(paths).enumerate() {
+        let (file, kept, path) = item.expect("every scripted localisation file is indexed");
+        match file {
+            IndexedFile::Lazy { spans } => {
+                if !spans.is_empty() {
+                    names.sources[index] = Some(match kept {
+                        Some(bytes) => LazySource::Bytes(bytes),
+                        None => LazySource::Path(script_path),
+                    });
+                }
+                for (name, start, end) in spans {
+                    names.eager.remove(&name);
+                    names.defined_in.insert(name.clone(), index);
+                    names.spans.insert(name, (index, start, end));
+                }
+            }
+            IndexedFile::Eager(file) => {
+                names.warnings.extend(file.misreads.iter().map(|misread| {
+                    (
+                        misread.kind,
+                        format!("Scripted localisation in {path}: {misread}."),
+                    )
+                }));
+                if let Some(unknown) = &file.unknown {
+                    let unknown = format!("{path} is unknown from {unknown}");
+                    names.warnings.push((
+                        crate::DiagnosticKind::Unsettled,
+                        format!(
+                            "Scripted localisation in {unknown}; a name defined in the rest of it is unknown."
+                        ),
+                    ));
+                    names.unknown.push(unknown);
+                    names.unknown_in.push(index);
+                }
+                for (name, entry) in file.entries {
+                    names.spans.remove(&name);
+                    names.defined_in.insert(name.clone(), index);
+                    names.eager.insert(name, Arc::new(entry));
+                }
+            }
+        }
+    }
+    Ok(names)
+}
+
+#[cfg(test)]
 fn read_files<B: AsRef<[u8]>>(files: &[(B, String)], key_names: &KeyNames) -> Names {
     let mut names = Names::default();
     for (index, (bytes, path)) in files.iter().enumerate() {
@@ -395,7 +656,7 @@ mod tests {
         let mut compared = 0;
         let mut shapes = std::collections::BTreeSet::new();
         for (_, text) in files {
-            let parsed = parse(text.as_bytes(), &KeyNames::default());
+            let parsed = parse_with(text.as_bytes(), &KeyNames::default(), false);
             let items = &parsed.items[..parsed.known];
             let bodies = Bodies::new(items);
             fn blocks<'a>(items: &'a [Item], found: &mut Vec<&'a [Item]>) {
@@ -582,5 +843,73 @@ mod tests {
         let names = read(&[("common/scripted_localisation/mod.txt", "a = { name = Open ")]);
         assert_eq!(listed(&names), ["Open"]);
         assert!(names.warnings.is_empty(), "{:?}", names.warnings);
+    }
+
+    #[test]
+    fn lazy_names_matches_eager_names_including_vars_overwrites_and_uncertain() {
+        content_reader_script::test_game::enter();
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "bp_lazy_sloc_test_{}_{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sloc = dir.join("common/scripted_localisation");
+        std::fs::create_dir_all(&sloc).unwrap();
+        std::fs::write(
+            sloc.join("01_clean.txt"),
+            r#"
+            defined_text = { name = Alpha text = { trigger = { always = yes } localization_key = A_KEY } }
+            defined_text = { name = Overwritten text = { trigger = { NOT = { tag = GER } } localization_key = OLD_KEY } }
+            defined_text = { name = DupInFile text = { localization_key = FIRST } }
+            defined_text = { name = DupInFile text = { trigger = { always = yes } localization_key = SECOND } }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            sloc.join("02_vars.txt"),
+            r#"
+            @chosen = VAR_KEY
+            defined_text = { name = WithVar text = { trigger = { always = yes } localization_key = @chosen } }
+            defined_text = { name = Overwritten text = { localization_key = FROM_VARS } }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            sloc.join("03_unsettled.txt"),
+            "defined_text = { name = Early text = { localization_key = E } } \
+             defined_text = { name = Broken text = { random_list = { 1 = { localization_key = { key = K } } } } }",
+        )
+        .unwrap();
+        std::fs::write(
+            sloc.join("04_settler.txt"),
+            "defined_text = { name = Overwritten text = { trigger = { always = yes } localization_key = FINAL_KEY } }",
+        )
+        .unwrap();
+        std::fs::write(
+            sloc.join("05_eof_seed.txt"),
+            "defined_text = { name = EofSeed text = { random_list = { seed = X ",
+        )
+        .unwrap();
+        let layers = ResolvedLayers::from_folders(&[(&dir, &[][..])]).unwrap();
+        let eager = names(&layers).unwrap();
+        let lazy = Arc::new(lazy_names(&layers).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(lazy.unknown, eager.unknown);
+        assert_eq!(lazy.warnings, eager.warnings);
+        let lazy_bg = Arc::clone(&lazy);
+        let from_other_thread = std::thread::spawn(move || lazy_bg.get(b"Alpha")).join().unwrap();
+        assert_eq!(from_other_thread.as_deref(), eager.entries.get(b"Alpha".as_slice()));
+        for (key, expected) in &eager.entries {
+            assert!(lazy.contains_key(key), "missing key {:?}", String::from_utf8_lossy(key));
+            let got = lazy.get(key).expect("entry materialized");
+            assert_eq!(&*got, expected, "mismatch for {:?}", String::from_utf8_lossy(key));
+            assert_eq!(lazy.uncertain(key), eager.uncertain(key));
+        }
+        assert!(!lazy.contains_key(b"Missing"));
+        assert!(lazy.get(b"Missing").is_none());
+        assert_eq!(lazy.uncertain(b"Missing"), eager.uncertain(b"Missing"));
+        assert_eq!(lazy.uncertain(b"Overwritten"), None);
     }
 }

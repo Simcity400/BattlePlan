@@ -1,5 +1,5 @@
 
-use super::{DecodedFrame, DecodedSource, Metrics, OperandStatus, TableView};
+use super::{DecodedFrame, DecodedSource, Metrics, OperandStatus, TableView, view_reads};
 use crate::{
     BranchId, Hour,
     rows::{RowCodec, TableId, TableSchema},
@@ -8,6 +8,59 @@ use std::{borrow::Cow, io};
 
 pub enum Rowset<'a, R> {
     Decoded(&'a [R]),
+    Recorded(&'a [R], Reading),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Reading {
+    table: TableId,
+    fields: u64,
+    low: u128,
+    high: u128,
+}
+
+impl Reading {
+    fn new(table: TableId, fields: u64) -> Self {
+        Self {
+            table,
+            fields: fields & table.full_mask(),
+            low: 0,
+            high: u128::MAX,
+        }
+    }
+
+    fn rows(self) -> Option<(u128, u128)> {
+        (self.low != 0 || self.high != u128::MAX).then_some((self.low, self.high))
+    }
+
+    fn all(self, fields: u64) {
+        if view_reads::recording_rows() {
+            view_reads::row_read(view_reads::RowRead {
+                table: self.table,
+                fields: fields & self.table.full_mask(),
+                rows: self.rows(),
+                named: None,
+            });
+        }
+    }
+
+    fn key(self, key: u128, fields: u64) {
+        if view_reads::recording_rows() {
+            view_reads::row_read(view_reads::RowRead {
+                table: self.table,
+                fields: fields & self.table.full_mask(),
+                rows: Some((key, key)),
+                named: None,
+            });
+        }
+    }
+
+    fn column(column: usize) -> u64 {
+        u32::try_from(column)
+            .ok()
+            .and_then(|column| 1_u64.checked_shl(column))
+            .unwrap_or(0)
+    }
 }
 
 impl<R> Clone for Rowset<'_, R> {
@@ -19,13 +72,56 @@ impl<R> Clone for Rowset<'_, R> {
 impl<R> Copy for Rowset<'_, R> {}
 
 impl<'a, R: RowCodec> Rowset<'a, R> {
+    pub(crate) fn recorded<T: TableSchema<Row = R>>(rows: &'a [R], fields: u64) -> Self {
+        Self::Recorded(rows, Reading::new(T::ID, fields))
+    }
+
     fn rows(&self) -> &'a [R] {
         match *self {
-            Self::Decoded(rows) => rows,
+            Self::Decoded(rows) | Self::Recorded(rows, _) => rows,
         }
     }
 
+    fn reading(&self) -> Option<Reading> {
+        match *self {
+            Self::Decoded(_) => None,
+            Self::Recorded(_, reading) => Some(reading),
+        }
+    }
+
+    fn read_all(&self, fields: impl FnOnce(Reading) -> u64) {
+        if let Some(reading) = self.reading() {
+            reading.all(fields(reading));
+        }
+    }
+
+    fn read_key(&self, key: u128, fields: impl FnOnce(Reading) -> u64) {
+        if let Some(reading) = self.reading() {
+            reading.key(key, fields(reading));
+        }
+    }
+
+    fn with_rows(self, rows: &'a [R], low: u128, high: u128) -> Self {
+        match self {
+            Self::Decoded(_) => Self::Decoded(rows),
+            Self::Recorded(_, reading) => Self::Recorded(
+                rows,
+                Reading {
+                    low: reading.low.max(low),
+                    high: reading.high.min(high),
+                    ..reading
+                },
+            ),
+        }
+    }
+
+    pub fn as_slice(&self) -> &'a [R] {
+        self.read_all(|reading| reading.fields);
+        self.rows()
+    }
+
     pub fn len(&self) -> usize {
+        self.read_all(|_| 0);
         self.rows().len()
     }
 
@@ -37,33 +133,47 @@ impl<'a, R: RowCodec> Rowset<'a, R> {
         let rows = self.rows();
         let start = rows.partition_point(|row| row.key() < low);
         let end = rows.partition_point(|row| row.key() <= high);
-        Self::Decoded(&rows[start..end.max(start)])
+        self.with_rows(&rows[start..end.max(start)], low, high)
     }
 
     pub fn text(&self, key: u128, field: fn(&R) -> &[u8], column: usize) -> io::Result<Option<&'a [u8]>> {
+        self.read_key(key, |_| Reading::column(column));
         let rows = self.rows();
         super::undeclared::column_read(rows.as_ptr() as usize, column);
         Ok(rows.binary_search_by_key(&key, RowCodec::key).ok().map(|at| field(&rows[at])))
     }
 
-    pub fn with_mask(self, _mask: u64) -> Self {
-        self
+    pub fn with_mask(self, mask: u64) -> Self {
+        match self {
+            Self::Decoded(rows) => Self::Decoded(rows),
+            Self::Recorded(rows, reading) => Self::Recorded(
+                rows,
+                Reading {
+                    fields: mask & reading.table.full_mask(),
+                    ..reading
+                },
+            ),
+        }
     }
 
     pub fn iter(&self) -> RowsetIter<'a, R> {
+        self.read_all(|reading| reading.fields);
         RowsetIter(self.rows().iter())
     }
 
     pub fn keys(&self) -> impl Iterator<Item = u128> + use<'a, R> {
+        self.read_all(|_| 0);
         self.rows().iter().map(RowCodec::key)
     }
 
     pub fn get(&self, key: u128) -> io::Result<Option<Cow<'a, R>>> {
+        self.read_key(key, |reading| reading.fields);
         let rows = self.rows();
         Ok(rows.binary_search_by_key(&key, RowCodec::key).ok().map(|at| Cow::Borrowed(&rows[at])))
     }
 
     pub fn texts(&self, field: fn(&R) -> &[u8], column: usize) -> impl Iterator<Item = io::Result<&'a [u8]>> + use<'a, R> {
+        self.read_all(|_| Reading::column(column));
         let rows = self.rows();
         super::undeclared::column_read(rows.as_ptr() as usize, column);
         rows.iter().map(move |row| Ok(field(row)))
@@ -74,18 +184,17 @@ impl<'a, R: RowCodec> Rowset<'a, R> {
         'a: 'k,
         R: 'k,
     {
+        self.read_all(|reading| reading.fields);
         Box::new(self.rows().iter().filter(move |row| keep(row.key())).map(|row| Ok(Cow::Borrowed(row))))
     }
 
     pub fn range(&self, keys: std::ops::RangeInclusive<u128>) -> RowsetIter<'a, R> {
         let (low, high) = (*keys.start(), *keys.end());
-        let rows = self.rows();
-        let first = rows.partition_point(|row| row.key() < low);
-        let end = first + rows[first..].partition_point(|row| row.key() <= high);
-        RowsetIter(rows[first..end].iter())
+        self.span(low, high).iter()
     }
 
     pub fn contains(&self, key: u128) -> bool {
+        self.read_key(key, |_| 0);
         self.rows().binary_search_by_key(&key, RowCodec::key).is_ok()
     }
 }
@@ -115,26 +224,31 @@ impl<R: RowCodec> ExactSizeIterator for RowsetIter<'_, R> {}
 
 impl<'a, R: RowCodec> Rowset<'a, R> {
     pub fn u32s(&self, key: u128, field: fn(&R) -> &[u32], column: usize) -> io::Result<Option<&'a [u32]>> {
+        self.read_key(key, |_| Reading::column(column));
         let rows = self.rows();
         super::undeclared::column_read(rows.as_ptr() as usize, column);
         Ok(rows.binary_search_by_key(&key, RowCodec::key).ok().map(|at| field(&rows[at])))
     }
 
     pub fn u64s(&self, key: u128, field: fn(&R) -> &[u64], column: usize) -> io::Result<Option<&'a [u64]>> {
+        self.read_key(key, |_| Reading::column(column));
         let rows = self.rows();
         super::undeclared::column_read(rows.as_ptr() as usize, column);
         Ok(rows.binary_search_by_key(&key, RowCodec::key).ok().map(|at| field(&rows[at])))
     }
 
     pub fn within(self, at: std::ops::Range<usize>) -> Self {
-        Self::Decoded(&self.rows()[at])
+        let rows = &self.rows()[at];
+        self.with_rows(rows, 0, u128::MAX)
     }
 
     pub fn with_text(self, field: fn(&R) -> &[u8], column: usize) -> impl Iterator<Item = io::Result<(Cow<'a, R>, &'a [u8])>> + use<'a, R> {
-        self.iter().zip(self.texts(field, column)).map(|(row, text)| Ok((row?, text?)))
+        self.iter().zip(self.texts(field, column))
+            .map(|(row, text)| Ok((row?, text?)))
     }
 
     pub fn nth(&self, at: usize) -> io::Result<Option<Cow<'a, R>>> {
+        self.read_all(|reading| reading.fields);
         Ok(self.rows().get(at).map(Cow::Borrowed))
     }
 
@@ -142,10 +256,11 @@ impl<'a, R: RowCodec> Rowset<'a, R> {
     where
         R: Clone,
     {
-        Ok(Cow::Borrowed(self.span(low, high).rows()))
+        Ok(Cow::Borrowed(self.span(low, high).as_slice()))
     }
 
     pub fn position_of(&self, key: u128) -> Option<usize> {
+        self.read_all(|_| 0);
         self.rows().binary_search_by_key(&key, RowCodec::key).ok()
     }
 }
@@ -217,7 +332,7 @@ impl<'a> HourFrame<'a> {
     }
 
     pub fn complete<T: TableSchema>(self, mask: u64) -> io::Result<Rowset<'a, T::Row>> {
-        self.frame().decoded_frame().complete_fields::<T>(mask).map(Rowset::Decoded)
+        self.frame().decoded_frame().complete_rows::<T>(mask)
     }
 }
 
@@ -275,7 +390,9 @@ impl Tables for DecodedFrame {
     }
 
     fn table_status(&self, table: TableId) -> OperandStatus<'_> {
-        super::undeclared::status(|| OperandStatus::for_table(&self.tables[table.index()], table))
+        view_reads::status_read(table, || {
+            super::undeclared::status(|| OperandStatus::for_table(&self.tables[table.index()], table))
+        })
     }
 
     fn table_sampled_at(&self, table: TableId) -> Option<Hour> {
@@ -283,21 +400,22 @@ impl Tables for DecodedFrame {
     }
 
     fn rows<T: TableSchema>(&self, mask: u64) -> Option<Rowset<'_, T::Row>> {
-        match super::undeclared::reading(mask, || &*self.tables[T::ID.index()]) {
+        let view = view_reads::status_read(T::ID, || super::undeclared::reading(mask, || &*self.tables[T::ID.index()]));
+        match view {
             TableView::Complete(rows) | TableView::Truncated { rows, .. } => {
                 let rows = rows.rows::<T>()?;
                 if let Some(held) = self.tables[T::ID.index()].fields() {
                     let range = rows.as_ptr_range();
                     super::undeclared::held_rows(range.start as usize..range.end as usize, T::ID, held);
                 }
-                Some(Rowset::Decoded(rows))
+                Some(Rowset::recorded::<T>(rows, mask))
             }
             TableView::Unavailable { .. } | TableView::NotRecorded { .. } => None,
         }
     }
 
     fn complete_rows<T: TableSchema>(&self, mask: u64) -> io::Result<Rowset<'_, T::Row>> {
-        self.complete_fields::<T>(mask).map(Rowset::Decoded)
+        view_reads::status_read(T::ID, || self.complete_fields::<T>(mask)).map(|rows| Rowset::recorded::<T>(rows, mask))
     }
 }
 

@@ -9,7 +9,7 @@ use engine_mutations::{
 use engine_native_memory::Memory;
 use std::{
     ops::Range,
-    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
 const SITES: usize = MUTATIONS.len();
@@ -17,6 +17,40 @@ static WATCHES: Watches = Watches::new();
 static ORIGINAL: [AtomicUsize; SITES] = [const { AtomicUsize::new(0) }; SITES];
 static READS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 static COUNTRIES: AtomicUsize = AtomicUsize::new(0);
+static EQUIPMENT_ENABLED: AtomicBool = AtomicBool::new(false);
+static EQUIPMENT_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+static EQUIPMENT_EPOCH: AtomicU64 = AtomicU64::new(1);
+static EQUIPMENT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct EquipmentGuard;
+impl EquipmentGuard {
+    fn enter() -> Self {
+        EQUIPMENT_ACTIVE.fetch_add(1, Ordering::SeqCst);
+        EQUIPMENT_SEQ.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for EquipmentGuard {
+    fn drop(&mut self) {
+        EQUIPMENT_SEQ.fetch_add(1, Ordering::SeqCst);
+        EQUIPMENT_ACTIVE.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub fn equipment_content_quiet() -> Option<(u64, u64)> {
+    if !EQUIPMENT_ENABLED.load(Ordering::Acquire) {
+        return None;
+    }
+    let seq = EQUIPMENT_SEQ.load(Ordering::SeqCst);
+    if EQUIPMENT_ACTIVE.load(Ordering::SeqCst) != 0 {
+        return None;
+    }
+    let epoch = EQUIPMENT_EPOCH.load(Ordering::SeqCst);
+    if !EQUIPMENT_ENABLED.load(Ordering::Acquire) || EQUIPMENT_SEQ.load(Ordering::SeqCst) != seq {
+        return None;
+    }
+    Some((epoch, seq))
+}
 
 pub struct Watches {
     registry: WatchRegistry,
@@ -97,6 +131,9 @@ pub fn active() -> usize {
 
 pub fn boundary(invalidate: bool) {
     WATCHES.registry.boundary(invalidate);
+    if invalidate {
+        EQUIPMENT_EPOCH.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 pub fn prepare(countries: usize) {
@@ -178,6 +215,8 @@ impl Hooks {
     }
     pub fn set_enabled(&mut self, enabled: bool) -> Result<bool, &'static str> {
         if !enabled {
+            EQUIPMENT_ENABLED.store(false, Ordering::SeqCst);
+            EQUIPMENT_EPOCH.fetch_add(1, Ordering::SeqCst);
             WATCHES.registry.set_enabled(false);
             collector_certificates::content_changes::enabled(
                 collector_certificates::content_changes::Writer::Equipment,
@@ -189,12 +228,15 @@ impl Hooks {
         {
             return Ok(false);
         }
-        WATCHES
-            .registry
-            .set_enabled(enabled && !self.hooks.is_empty());
+        let active = enabled && !self.hooks.is_empty();
+        if active {
+            EQUIPMENT_EPOCH.fetch_add(1, Ordering::SeqCst);
+        }
+        EQUIPMENT_ENABLED.store(active, Ordering::SeqCst);
+        WATCHES.registry.set_enabled(active);
         collector_certificates::content_changes::enabled(
             collector_certificates::content_changes::Writer::Equipment,
-            enabled && !self.hooks.is_empty(),
+            active,
         );
         Ok(true)
     }
@@ -233,6 +275,7 @@ macro_rules! callback {
                 unsafe { std::mem::transmute(ORIGINAL[$site].load(Ordering::Acquire)) };
             timing.original(|| unsafe {
                 if $site == 5 {
+                    let _equipment = EquipmentGuard::enter();
                     collector_certificates::content_changes::invoke(
                         collector_certificates::content_changes::Writer::Equipment,
                         [first, second, third, fourth],
@@ -272,6 +315,11 @@ callback!(clear_local_subunits, 2);
 callback!(initialize_default_subunits, 3);
 callback!(find_or_create_subunit_definition, 4);
 callback!(reload_equipment_content, 5);
+
+#[cfg(test)]
+pub(crate) fn enable_equipment_for_tests() {
+    EQUIPMENT_ENABLED.store(true, Ordering::SeqCst);
+}
 
 #[cfg(test)]
 mod tests {

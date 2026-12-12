@@ -79,7 +79,7 @@ pub struct Quad {
     pub textures: Vec<(u32, Option<usize>)>,
     pub extra_constants: Vec<(u32, Vec<f32>, Vec<std::ops::Range<u32>>)>,
     pub font_viewport: Option<[i32; 2]>,
-    pub topology: eframe::wgpu::PrimitiveTopology,
+    pub topology: wgpu::PrimitiveTopology,
     pub default_blend: bool,
     pub bake: Option<Arc<Bake>>,
 }
@@ -182,7 +182,7 @@ pub fn line_chart(
                 textures: Vec::new(),
                 extra_constants: Vec::new(),
                 font_viewport: None,
-                topology: eframe::wgpu::PrimitiveTopology::TriangleList,
+                topology: wgpu::PrimitiveTopology::TriangleList,
                 default_blend: false,
                 bake: None,
             })),
@@ -201,6 +201,7 @@ pub fn line_chart(
         }),
         anchor: None,
         present: None,
+        zoom: None,
     });
     Ok(())
 }
@@ -472,6 +473,7 @@ fn emit_inner(
             }),
             anchor: None,
             present: None,
+            zoom: None,
         });
     };
     let points =
@@ -895,7 +897,7 @@ fn bake_draws(
                     .flat_map(|&c| records[record(c)])
                     .copied()
                     .collect();
-                draw.topology = eframe::wgpu::PrimitiveTopology::TriangleList;
+                draw.topology = wgpu::PrimitiveTopology::TriangleList;
             }
             draw.constants[13] = -(bake.size[1] as f32);
             for vertex in draw.vertices.chunks_exact_mut(draw.stride) {
@@ -1020,10 +1022,10 @@ fn append_vertices(
     coordinates: [[f32; 2]; 4],
     colors: Option<([f32; 4], u32)>,
     order: Order,
-) -> eframe::wgpu::PrimitiveTopology {
+) -> wgpu::PrimitiveTopology {
     let (corners, topology): (&[usize], _) = match &order {
-        Order::Strip(corners) => (corners, eframe::wgpu::PrimitiveTopology::TriangleStrip),
-        Order::List(corners) => (corners, eframe::wgpu::PrimitiveTopology::TriangleList),
+        Order::Strip(corners) => (corners, wgpu::PrimitiveTopology::TriangleStrip),
+        Order::List(corners) => (corners, wgpu::PrimitiveTopology::TriangleList),
     };
     for &i in corners {
         vertices.extend_from_slice(bytemuck::cast_slice(&positions[i]));

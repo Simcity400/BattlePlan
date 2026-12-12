@@ -40,7 +40,7 @@ pub fn delta_rows(
     output: &[u8],
     written: &[(usize, usize)],
 ) -> io::Result<Vec<DeltaRow>> {
-    let fields = table.last_change().fields(table, format);
+    let fields = table.field_count();
     let width = fields.div_ceil(8);
     let mut rows = allocation::vec(written.len())?;
     let mut previous_key = 0;
@@ -166,7 +166,7 @@ mod tests {
         let format = FormatVersion::CURRENT.version();
         let mut input = Decoder::new(body);
         input.format = format;
-        input.recorded_fields = table.last_change().fields(table, format);
+        input.recorded_fields = table.field_count();
         let mut previous = 0;
         let rows = (0..input.u32().unwrap())
             .map(|_| {

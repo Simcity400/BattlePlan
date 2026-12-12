@@ -14,6 +14,8 @@ pub struct PreparedDivision {
     pub selection: Option<crate::panel_sources::Selection>,
     pub(super) acquired: [bool; 4],
     pub(super) history: Option<crate::division_history::Certificates>,
+    pub(super) history_clean: bool,
+    pub(super) staged_history: Option<Box<crate::division_history::StagedHistory>>,
 }
 
 impl PreparedDivision {
@@ -36,9 +38,10 @@ pub struct PreparationPart {
     maxima: Vec<Option<Result<DivisionMaxima, &'static str>>>,
     maxima_pointers: Vec<usize>,
     maxima_reads: Vec<Result<DivisionMaxima, &'static str>>,
-    history_latest_rows: Vec<usize>,
+    history_latest_rows: Vec<(usize, Option<u32>, bool)>,
     history_latest_pointers: Vec<usize>,
     history_latest_reads: Vec<Result<u32, &'static str>>,
+    history_ship_text: Vec<u8>,
 }
 impl Default for PreparationPart {
     fn default() -> Self {
@@ -56,12 +59,19 @@ impl Default for PreparationPart {
             history_latest_rows: Vec::new(),
             history_latest_pointers: Vec::new(),
             history_latest_reads: Vec::new(),
+            history_ship_text: Vec::new(),
         }
     }
 }
 impl PreparationPart {
     pub fn allocated_bytes(&self) -> usize {
         self.rows.capacity() * std::mem::size_of::<PreparedDivision>()
+            + self
+                .rows
+                .iter()
+                .filter_map(|row| row.staged_history.as_deref())
+                .map(crate::division_history::StagedHistory::allocated_bytes)
+                .sum::<usize>()
             + self.supply.capacity()
                 * std::mem::size_of::<Option<Arc<crate::supply_inputs::Sample>>>()
             + self.supply_order.allocated_bytes()
@@ -76,10 +86,11 @@ impl PreparationPart {
             + self.maxima_pointers.capacity() * std::mem::size_of::<usize>()
             + self.maxima_reads.capacity()
                 * std::mem::size_of::<Result<DivisionMaxima, &'static str>>()
-            + self.history_latest_rows.capacity() * std::mem::size_of::<usize>()
+            + self.history_latest_rows.capacity() * std::mem::size_of::<(usize, Option<u32>, bool)>()
             + self.history_latest_pointers.capacity() * std::mem::size_of::<usize>()
             + self.history_latest_reads.capacity()
                 * std::mem::size_of::<Result<u32, &'static str>>()
+            + self.history_ship_text.capacity()
     }
     pub fn get(&self, index: usize) -> Option<&PreparedDivision> {
         self.rows.get(index.checked_sub(self.range.start)?)
@@ -187,6 +198,7 @@ impl PreparationPart {
         let Some(store) = store else {
             return;
         };
+        let total_divisions = seeds.len();
         let Some(seeds) = seeds.get(self.range.clone()) else {
             return;
         };
@@ -200,18 +212,82 @@ impl PreparationPart {
                 engine_allocation::reserve(&mut self.supply, seeds.len())
             })
             .is_ok();
-        let read_dirty = self.range.start == 0;
-        let source_reads = self.sources.begin_part(seeds.len(), read_dirty);
+        let read_dirty = !seeds.is_empty();
+        let source_reads = self.sources.begin_sharded(
+            seeds.len(),
+            read_dirty,
+            (self.range.start, self.range.end, total_divisions),
+        );
         let countries = source_reads
             .then(|| engine_native::ccountry::Reader::new(memory, base, state).ok())
             .flatten();
         self.source_ready = source_reads && countries.is_some();
         let vtables = crate::division_experience::Vtables::resolve(base);
-        for (index, seed) in seeds.iter().enumerate() {
-            let index = self.range.start + index;
+        let history_vtables = engine_native_land::unit_history::SeedVtables::resolve(base);
+        let mut oc_ptrs = [0_usize; 64];
+        let mut oc_vals: [(Result<i64, &'static str>, Result<i32, &'static str>); 64] =
+            [(Ok(0), Ok(0)); 64];
+        let mut oc_slots = [u8::MAX; 64];
+        let observations_ref = store.observations.is_taken().then_some(&store.observations);
+        let mut oc_chunk_start = usize::MAX;
+        for (local_index, seed) in seeds.iter().enumerate() {
+            let index = self.range.start + local_index;
+            let chunk_start = local_index & !63;
+            let chunk_off = local_index & 63;
+            if chunk_start != oc_chunk_start {
+                oc_chunk_start = chunk_start;
+                let chunk_end = (chunk_start + 64).min(seeds.len());
+                let mut count = 0_usize;
+                for i in 0..(chunk_end - chunk_start) {
+                    oc_slots[i] = u8::MAX;
+                    let s = &seeds[chunk_start + i];
+                    let needs = store.officer.is_empty()
+                        || store.career.is_empty()
+                        || match observations_ref {
+                            None => true,
+                            Some(obs) => {
+                                let officer_rx = s
+                                    .pointer
+                                    .checked_add(engine_native_land::unit_history::OFFICER);
+                                obs.history.epoch().is_none()
+                                    || (obs.history.touched_len() != 0
+                                        && (officer_rx.is_some_and(|rx| obs.history.touched(rx))
+                                            || obs.history.touched(s.pointer)))
+                            }
+                        };
+                    if needs {
+                        oc_slots[i] = count as u8;
+                        oc_ptrs[count] = s.pointer;
+                        count += 1;
+                    }
+                }
+                if count > 0 {
+                    engine_native_land::unit_history::batch_officer_and_career(
+                        memory,
+                        base,
+                        &oc_ptrs[..count],
+                        &mut oc_vals[..count],
+                    );
+                }
+            }
+            let prefetched_oc = (oc_slots[chunk_off] != u8::MAX)
+                .then(|| oc_vals[oc_slots[chunk_off] as usize]);
+            let slot_hint = store
+                .progression
+                .prefetch_slot(index, seed.division, &mut self.orders[1])
+                .or_else(|| {
+                    store
+                        .experience
+                        .prefetch_slot(index, seed.division, &mut self.orders[0])
+                });
             if supply_ready {
-                self.supply
-                    .push(store.daily_supply(base, index, seed, &mut self.supply_order));
+                self.supply.push(store.daily_supply_hint(
+                    vtables,
+                    index,
+                    seed,
+                    &mut self.supply_order,
+                    slot_hint,
+                ));
             }
             let selection = self.source_ready.then(|| {
                 self.sources.capture(
@@ -228,32 +304,38 @@ impl PreparationPart {
                 .pointer
                 .checked_add(engine_native_land::unit_history::OFFICER);
             let experience_quiet = observations.and_then(|observations| {
-                store.experience.prefetch_quiet(
+                store.experience.prefetch_quiet_hint(
                     index,
                     seed,
                     seed.pointer,
                     &observations.experience,
                     &mut self.orders[0],
+                    slot_hint,
                 )
             });
             let progression_quiet = observations.and_then(|observations| {
-                store.progression.prefetch_quiet(
+                store.progression.prefetch_quiet_hint(
                     index,
                     seed,
                     seed.pointer,
                     &observations.progression,
                     &mut self.orders[1],
+                    slot_hint,
                 )
             });
-            let officer_quiet = observations.zip(officer_receiver).and_then(|(observations, receiver)| {
-                store.officer.prefetch_quiet(
-                    index,
-                    seed,
-                    receiver,
-                    &observations.history,
-                    &mut self.orders[2],
-                )
-            });
+            let officer_quiet =
+                observations
+                    .zip(officer_receiver)
+                    .and_then(|(observations, receiver)| {
+                        store.officer.prefetch_quiet_hint(
+                            index,
+                            seed,
+                            receiver,
+                            &observations.history,
+                            &mut self.orders[2],
+                            slot_hint,
+                        )
+                    });
             let experience_certificate = match experience_quiet {
                 Some((certificate, _)) => Some(certificate),
                 None => changes.experience_range_sequence(seed.pointer),
@@ -272,12 +354,13 @@ impl PreparationPart {
             let career_quiet = experience_certificate
                 .and(observations)
                 .and_then(|observations| {
-                    store.career.prefetch_quiet(
+                    store.career.prefetch_quiet_hint(
                         index,
                         seed,
                         seed.pointer,
                         &observations.history,
                         &mut self.orders[3],
+                        slot_hint,
                     )
                 });
             let career_certificate = match career_quiet {
@@ -288,83 +371,122 @@ impl PreparationPart {
             let career_acquired = career_certificate.is_some();
             let experience = match experience_quiet {
                 Some((_, value)) => Some(Ok(value)),
-                None => store.experience.prefetch_value_with_vtables(
+                None => store.experience.prefetch_value_with_vtables_hint(
                     vtables,
                     index,
                     seed,
                     experience_certificate,
                     &mut self.orders[0],
-                    || {
-                        engine_native_memory::read::<i64>(
+                    slot_hint,
+                    || match seed.experience {
+                        Some(value) => Ok(value),
+                        None => engine_native_memory::read::<i64>(
                             memory,
                             seed.pointer
                                 .checked_add(engine_native::carmy::EXPERIENCE)
                                 .ok_or("division experience address overflow")?,
                         )
-                        .ok_or("division experience unreadable")
+                        .ok_or("division experience unreadable"),
                     },
                 ),
             };
             let progression = match progression_quiet {
                 Some((_, value)) => Some(Ok(value)),
-                None => store.progression.prefetch_value_with_vtables(
+                None => store.progression.prefetch_value_with_vtables_hint(
                     vtables,
                     index,
                     seed,
                     progression_certificate,
                     &mut self.orders[1],
+                    slot_hint,
                     || engine_native::carmy::pending_template(memory, base, seed.pointer),
                 ),
             };
             let officer = match officer_quiet {
                 Some((_, value)) => Some(Ok(value)),
-                None => store.officer.prefetch_value_with_vtables(
+                None => store.officer.prefetch_value_with_vtables_hint(
                     vtables,
                     index,
                     seed,
                     officer_certificate,
                     &mut self.orders[2],
-                    || engine_native_land::unit_history::officer_experience(memory, base, seed.pointer),
+                    slot_hint,
+                    || match prefetched_oc {
+                        Some((value, _)) => value,
+                        None => engine_native_land::unit_history::officer_experience(
+                            memory,
+                            base,
+                            seed.pointer,
+                        ),
+                    },
                 ),
             };
             let career = match career_quiet {
                 Some((_, value)) => Some(Ok(value)),
-                None => store.career.prefetch_value_with_vtables(
+                None => store.career.prefetch_value_with_vtables_hint(
                     vtables,
                     index,
                     seed,
                     career_certificate,
                     &mut self.orders[3],
-                    || engine_native_land::unit_history::career_counter(memory, seed.pointer),
+                    slot_hint,
+                    || match prefetched_oc {
+                        Some((_, value)) => value,
+                        None => engine_native_land::unit_history::career_counter(
+                            memory,
+                            seed.pointer,
+                        ),
+                    },
                 ),
             };
-            let history = observations
-                .and_then(|observations| {
-                    store.history.prefetch_quiet(
-                        index,
-                        seed,
-                        &observations.history,
-                        &mut self.orders[4],
-                    )
-                })
-                .or_else(|| {
-                    store
-                        .history
-                        .prefetch_certificates(index, seed, &mut self.orders[4])
-                });
-            let history = history.map(|(certs, latest)| {
-                if let Some(address) = latest
-                    && engine_allocation::advisory(|| {
+            let quiet_history = observations.and_then(|observations| {
+                store.history.prefetch_quiet_checked(
+                    index,
+                    seed,
+                    history_vtables,
+                    &observations.history,
+                    &observations.edits,
+                    &mut self.orders[4],
+                )
+            });
+            let (history, history_clean) = match quiet_history {
+                Some((certs, Some((address, expected)), clean_base)) => {
+                    if engine_allocation::advisory(|| {
                         engine_allocation::reserve(&mut self.history_latest_rows, 1)?;
                         engine_allocation::reserve(&mut self.history_latest_pointers, 1)
                     })
                     .is_ok()
-                {
-                    self.history_latest_rows.push(self.rows.len());
-                    self.history_latest_pointers.push(address);
+                    {
+                        self.history_latest_rows
+                            .push((self.rows.len(), Some(expected), clean_base));
+                        self.history_latest_pointers.push(address);
+                    }
+                    (Some(certs), false)
                 }
-                certs
-            });
+                Some((certs, None, clean_base)) => (Some(certs), clean_base),
+                None => {
+                    let history = store
+                        .history
+                        .prefetch_certificates(index, seed, &mut self.orders[4])
+                        .map(|(certs, latest)| {
+                            if let Some(address) = latest
+                                && engine_allocation::advisory(|| {
+                                    engine_allocation::reserve(&mut self.history_latest_rows, 1)?;
+                                    engine_allocation::reserve(
+                                        &mut self.history_latest_pointers,
+                                        1,
+                                    )
+                                })
+                                .is_ok()
+                            {
+                                self.history_latest_rows.push((self.rows.len(), None, false));
+                                self.history_latest_pointers.push(address);
+                            }
+                            certs
+                        });
+                    (history, false)
+                }
+            };
             self.rows.push(PreparedDivision {
                 experience_certificate,
                 progression_certificate,
@@ -382,6 +504,8 @@ impl PreparationPart {
                     career_acquired,
                 ],
                 history,
+                history_clean,
+                staged_history: None,
             });
         }
         if !self.history_latest_pointers.is_empty()
@@ -402,7 +526,7 @@ impl PreparationPart {
                 &self.history_latest_pointers,
                 &mut self.history_latest_reads,
             );
-            for ((&row, &address), &count) in self
+            for ((&(row, expected, clean_base), &address), &count) in self
                 .history_latest_rows
                 .iter()
                 .zip(&self.history_latest_pointers)
@@ -411,6 +535,33 @@ impl PreparationPart {
                 if let Some(history) = &mut self.rows[row].history {
                     history.set_latest_provinces(address, count);
                 }
+                if clean_base && expected.is_some_and(|exp| count == Ok(exp)) {
+                    self.rows[row].history_clean = true;
+                }
+            }
+        }
+        if store.observations.is_taken() {
+            self.orders[4].clear();
+            let _reads = collector_memory::read_accounting::table(
+                replay_data::rows::TableId::DivisionHistory,
+            );
+            for (offset, seed) in seeds.iter().enumerate() {
+                if self.rows[offset].history_clean {
+                    continue;
+                }
+                let prepared = self.rows[offset].history;
+                self.rows[offset].staged_history = store.history.stage_prepared_with_vtables(
+                    memory,
+                    base,
+                    history_vtables,
+                    self.range.start + offset,
+                    seed,
+                    prepared,
+                    &store.observations.history,
+                    &store.observations.edits,
+                    &mut self.orders[4],
+                    &mut self.history_ship_text,
+                );
             }
         }
         if self.source_ready && read_dirty {

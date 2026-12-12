@@ -39,12 +39,17 @@ struct Active {
 #[derive(Clone, Default)]
 pub struct Presentation {
     placements: Vec<Placement>,
+    bucket_placements: Vec<Vec<usize>>,
+    always_placements: Vec<usize>,
+    active_flags: Vec<bool>,
     kinds: Vec<Kind>,
     bounds: Vec<[[f32; 3]; 2]>,
     active: Vec<Active>,
     counters: Vec<i32>,
     last: Option<f32>,
     epoch: u32,
+    revision: u64,
+    last_pushed: Option<(u64, bool, bool)>,
 }
 
 impl FrameAssets {
@@ -52,6 +57,21 @@ impl FrameAssets {
         layers: &ResolvedLayers,
         decode: Decode,
         facts: dashboard_text::triggers::ContentFacts<'_>,
+        warnings: &mut Vec<String>,
+    ) -> io::Result<Self> {
+        let default = content_reader_key_names::terrain::read_default_map(layers)?;
+        let heights = content_reader_map::terrain_images::read_indexed_image(
+            layers,
+            &format!("map/{}", default.heightmap),
+        )?;
+        Self::load_with_heightmap(layers, decode, facts, &heights, warnings)
+    }
+
+    pub fn load_with_heightmap(
+        layers: &ResolvedLayers,
+        decode: Decode,
+        facts: dashboard_text::triggers::ContentFacts<'_>,
+        heights: &IndexedImage,
         warnings: &mut Vec<String>,
     ) -> io::Result<Self> {
         let types = ambient::read(layers)?;
@@ -65,10 +85,6 @@ impl FrameAssets {
                 .iter()
                 .map(|e| format!("Map frame descriptor unavailable: {e}")),
         );
-        let default = content_reader_key_names::terrain::read_default_map(layers)?;
-        let heights = content_reader_map::terrain_images::read_indexed_image(
-            layers, &format!("map/{}", default.heightmap),
-        )?;
         let bounds = buckets([heights.width, heights.height]);
         let mut presentation = Presentation {
             bounds,
@@ -265,41 +281,96 @@ impl Presentation {
         self.advance(time, &visible)
     }
 
+    pub fn update_if_changed(
+        &mut self,
+        camera: Camera,
+        size: [u32; 2],
+        time: f32,
+        map_table: bool,
+        has_impacts: bool,
+    ) -> Option<Vec<(usize, ModelInstance)>> {
+        let admission = Admission::new(camera, size);
+        let visible: Vec<_> = self
+            .bounds
+            .iter()
+            .map(|b| admission.admits_box(*b))
+            .collect();
+        self.advance_state(time, &visible);
+        let state = (self.revision, map_table, has_impacts);
+        if !has_impacts && self.last_pushed == Some(state) {
+            return None;
+        }
+        self.last_pushed = Some(state);
+        Some(self.collect_active())
+    }
+
+    fn ensure_buckets(&mut self) {
+        if self.active_flags.len() == self.placements.len() && self.bucket_placements.len() == self.bounds.len() {
+            return;
+        }
+        self.bucket_placements = vec![Vec::new(); self.bounds.len()];
+        self.always_placements.clear();
+        self.active_flags = vec![false; self.placements.len()];
+        for (index, p) in self.placements.iter().enumerate() {
+            match p.bucket {
+                Some(b) if b < self.bucket_placements.len() => self.bucket_placements[b].push(index),
+                _ => self.always_placements.push(index),
+            }
+        }
+        for a in &self.active {
+            if a.placement < self.active_flags.len() {
+                self.active_flags[a.placement] = true;
+            }
+        }
+    }
+
     fn advance(&mut self, time: f32, visible: &[bool]) -> Vec<(usize, ModelInstance)> {
+        self.advance_state(time, visible);
+        self.collect_active()
+    }
+
+    fn advance_state(&mut self, time: f32, visible: &[bool]) {
+        self.ensure_buckets();
+        let mut changed = false;
         if self.last.is_some_and(|last| time < last) {
+            if !self.active.is_empty() {
+                changed = true;
+            }
             self.active.clear();
+            self.active_flags.fill(false);
             self.counters.fill(0);
             self.epoch = 0;
             self.last = None;
         }
         self.last = Some(time);
-        for bucket in (0..self.bounds.len())
-            .map(Some)
-            .chain(std::iter::once(None))
-        {
-            if bucket.is_some_and(|i| !visible[i]) {
-                continue;
-            }
-            for (index, placement) in self
-                .placements
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| p.bucket == bucket)
-            {
+        for bucket in 0..=self.bounds.len() {
+            let indices = if bucket < self.bounds.len() {
+                if !visible[bucket] {
+                    continue;
+                }
+                &self.bucket_placements[bucket]
+            } else {
+                &self.always_placements
+            };
+            for &index in indices {
+                if self.active_flags[index] {
+                    continue;
+                }
+                let placement = &self.placements[index];
                 let kind = &self.kinds[placement.kind];
-                if self.active.iter().any(|a| a.placement == index)
-                    || (kind.max_visible > 0 && self.counters[placement.kind] > kind.max_visible)
-                {
+                if kind.max_visible > 0 && self.counters[placement.kind] > kind.max_visible {
                     continue;
                 }
                 self.counters[placement.kind] = (self.counters[placement.kind] - 1).max(0);
                 self.epoch = self.epoch.wrapping_add(1);
+                self.active_flags[index] = true;
                 self.active.push(Active {
                     placement: index,
                     remaining: kind.duration,
                     epoch: self.epoch,
                     last: None,
                 });
+                changed = true;
             }
         }
         let mut i = 0;
@@ -311,12 +382,20 @@ impl Presentation {
             a.last = Some(time);
             if self.kinds[self.placements[a.placement].kind].duration > 0. && a.remaining <= 0. {
                 let removed = self.active.swap_remove(i);
+                self.active_flags[removed.placement] = false;
                 self.counters[self.placements[removed.placement].kind] =
                     self.counters[self.placements[removed.placement].kind].wrapping_add(1);
+                changed = true;
             } else {
                 i += 1;
             }
         }
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    fn collect_active(&self) -> Vec<(usize, ModelInstance)> {
         self.active
             .iter()
             .map(|a| {

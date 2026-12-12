@@ -37,7 +37,7 @@ pub fn balance(
         }
     }
     report.compared("PowerBalanceModifierBreakdowns", rows.len());
-    report.limitation("the cached balance modifier trees are runtime-only: playback derives them from the ordered static modifier names the save writes, and `recorder derived` compares that derivation with native witness trees", "PowerBalanceModifierBreakdowns");
+    report.limitation("the cached balance modifier trees are runtime-only: playback derives them from the ordered static modifier names the save writes, and `battleplan-cli dev derived` compares that derivation with native witness trees", "PowerBalanceModifierBreakdowns");
     Ok(())
 }
 

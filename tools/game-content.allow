@@ -1,7 +1,6 @@
 .github/dependabot.yml our GitHub configuration
 .github/actionlint.yaml our GitHub configuration
 .github/workflows/ci.yml our CI workflows
-.github/workflows/measuring-shell.yml our CI workflows
 .github/workflows/release-candidate.yml our CI workflows
 .github/workflows/release.yml our CI workflows
 .github/workflows/rust-cache.yml our CI workflows
@@ -14,21 +13,23 @@ crates/content-reader-layers/src/content/testdata/zipcrypto_deflated.zip archive
 crates/content-reader-layers/src/content/testdata/zipcrypto_mixed.zip archives we wrote whose members hold made-up bytes, for the encrypted-archive tests (#136)
 crates/content-reader-layers/src/content/testdata/zipcrypto_stored.zip archives we wrote whose members hold made-up bytes, for the encrypted-archive tests (#136)
 crates/content-reader-sound/src/fixtures/synthetic-tone.ogg a sine tone we generated for the music reader test (#156)
-crates/dashboard-follow/fixtures/series_slot_tag_525.bin our follow protocol's answers over the synthetic recording (#281)
-crates/dashboard-follow/fixtures/series_slot_tag_800.bin our follow protocol's answers over the synthetic recording (#281)
-crates/desktop/icons/icon.ico the desktop app's icons, drawn for BattlePlan (#9)
-crates/desktop/icons/icon.png the desktop app's icons, drawn for BattlePlan (#9)
-crates/desktop/icons/icon.svg the desktop app's icons, drawn for BattlePlan (#9)
-crates/desktop/icons/nightly.ico the desktop app's icons, drawn for BattlePlan (#9)
-crates/desktop/icons/nightly.png the desktop app's icons, drawn for BattlePlan (#9)
-crates/desktop/icons/nightly.svg the desktop app's icons, drawn for BattlePlan (#9)
+packaging/windows/assets/icon.svg the desktop app's icons, drawn for BattlePlan (#9)
 crates/recorder-app/icons/icon.ico the recorder tray app's icons, drawn for BattlePlan
-crates/recorder-app/icons/icon.png the recorder tray app's icons, drawn for BattlePlan
 crates/recorder-app/icons/icon.svg the recorder tray app's icons, drawn for BattlePlan
-ui/public/favicon.svg the UI's icon, drawn for BattlePlan (#9)
+packaging/windows/assets/icon.ico the Windows desktop app and installer icon, drawn for BattlePlan (#9)
+packaging/windows/assets/nightly.ico the Windows Nightly desktop app and installer icon, drawn for BattlePlan (#9)
+packaging/linux/battleplan.png the desktop app's icon, drawn for BattlePlan, copied from the old bundle (#9)
 vendor/eframe/data/icon.png the eframe crate's own icon, vendored with its MIT licence
 LICENSE copied-text our MIT licence; mods ship the same standard text
-crates/engine-dlc/src/dlc_feature_state.rs copied-text DLC names the reader matches against the installed DLC files: identifiers, allowed (owner, 26 Nov)
+crates/engine-dlc-features/src/dlc_feature_state.rs copied-text DLC names the reader matches against the installed DLC files: identifiers, allowed (owner, 26 Nov)
 LICENSES/*.txt copied-text notices for our dependencies use the same standard licences as upstream projects
 vendor/eframe/LICENSE-* copied-text upstream eframe licences shared with other open source projects
-vendor/tao/LICENSE copied-text upstream tao licence shared with other open source projects
+vendor/cc/LICENSE-* copied-text upstream cc licences shared with other open source projects
+crates/app-harness/goldens/*.png offscreen pictures our scene renderer drew from synthetic marks, the golden images of its tests
+crates/app-shell/goldens/*.png offscreen pictures the headless native app drew from the synthetic recording, the golden images of its look test
+crates/scene-text/fonts/Inter-*.ttf the Inter variable font (SIL OFL 1.1): the subsets the UI already ships through @fontsource-variable/inter 5.3.0, converted from woff2, and Inter-symbols.ttf, cut from InterVariable.ttf in the official Inter 4.1 release at optical size 14 with the weight axis kept, holding the nine non-ASCII characters the widgets print and the at-most sign that mirrors the at-least sign
+crates/scene-text/fonts/LICENSE-Inter.txt copied-text the Inter font's SIL Open Font License, the standard text every OFL font ships
+crates/scene-text/fonts/theme/*.ttf the theme fonts (SIL OFL 1.1): Fraunces, Source Serif 4, IBM Plex Mono, IBM Plex Sans Condensed, Space Grotesk, Space Mono and Manrope from their official releases, subset to Latin
+crates/scene-text/fonts/theme/LICENSE-*.txt copied-text the theme fonts' SIL Open Font Licenses, the standard text every OFL font ships
+packaging/linux/appimage/AppImage-type2-runtime-LICENSE.txt copied-text the AppImage Type 2 runtime's MIT licence and static-library notice, standard upstream licence text
+crates/recorder-app/fixtures/tray-icons/*.png the recorder tray icon in every state, drawn for BattlePlan by the signed-off icon generator, the expected pictures of its pixel test

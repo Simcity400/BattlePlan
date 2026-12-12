@@ -21,7 +21,14 @@ pub enum Keyword {
 
 impl Keyword {
     pub fn named(text: &[u8]) -> Option<Self> {
-        match text.to_ascii_lowercase().as_slice() {
+        if text.len() > 16 {
+            return None;
+        }
+        let mut buf = [0_u8; 16];
+        for (dst, &src) in buf.iter_mut().zip(text) {
+            *dst = src.to_ascii_lowercase();
+        }
+        match &buf[..text.len()] {
             b"root" => Some(Self::Root),
             b"this" => Some(Self::This),
             b"prev" => Some(Self::Prev),

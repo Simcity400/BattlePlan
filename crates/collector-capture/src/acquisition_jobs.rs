@@ -63,6 +63,7 @@ pub(crate) struct WorldPart<J, C> {
     pub payload: J,
 }
 pub(crate) struct WorldRequest {
+    pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub construction: Option<
         WorldPart<construction::ConstructionRestJob, construction::ConstructionRestCopyContext>,
@@ -78,6 +79,14 @@ pub(crate) struct WorldReport {
 }
 pub(crate) type EconomyRequest =
     RawRequest<economy::EconomyRestJob, economy::EconomyRestCopyContext>;
+pub(crate) struct FuelDemandRequest {
+    pub workers: variant_workers::Dispatch,
+    pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    pub base: usize,
+    pub game_state: usize,
+    pub hour: i32,
+    pub demand: collector_economy::fuel_demand::Captured,
+}
 pub(crate) struct GovernanceRequest {
     pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
@@ -92,6 +101,7 @@ pub(crate) struct GovernanceRequest {
     pub(crate) buildings_lent: bool,
 }
 pub(crate) struct BuildingsPart {
+    workers: variant_workers::Dispatch,
     countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     context: governance::CaptureContext,
     buildings: construction::Buildings,
@@ -101,13 +111,43 @@ pub(crate) struct BuildingsPart {
 impl BuildingsPart {
     fn capture(&mut self, memory: &impl engine_native_memory::Memory) {
         let cached = self.countries.roster_view(memory);
-        self.ticks = self.buildings.capture_carried(
+        let workers = &self.workers;
+        let countries = &self.countries;
+        let base = self.context.base;
+        let lanes = workers.lanes();
+        self.ticks = self.buildings.capture_carried_parallel(
             &cached,
-            self.context.base,
+            base,
             self.context.game_state,
             self.context.hour,
             self.context.force_full,
             self.store.as_deref_mut(),
+            lanes,
+            &mut |shards, local| {
+                let mut parts =
+                    engine_allocation::advisory(|| engine_allocation::vec(shards.len())).ok()?;
+                let mut out =
+                    engine_allocation::advisory(|| engine_allocation::vec(shards.len())).ok()?;
+                for part in shards {
+                    parts.push(variant_workers::Work::BuildingRefreshShard {
+                        part,
+                        countries: engine_allocation::SharedBox::clone(countries),
+                    });
+                }
+                let completed = workers.beside_many(
+                    parts,
+                    memory,
+                    base,
+                    collector_workers::hour_stages::Part::GovernanceBuildingsWait,
+                    local,
+                )?;
+                for item in completed {
+                    if let variant_workers::Work::BuildingRefreshShard { part, .. } = item {
+                        out.push(part);
+                    }
+                }
+                Some(out)
+            },
         );
     }
 }
@@ -125,6 +165,7 @@ impl GovernanceRequest {
     pub(crate) fn take_buildings(&mut self) -> Box<BuildingsPart> {
         self.buildings_lent = true;
         Box::new(BuildingsPart {
+            workers: Default::default(),
             countries: engine_allocation::SharedBox::clone(&self.countries),
             context: self.context,
             buildings: std::mem::replace(&mut self.buildings, construction::Buildings::vacant()),
@@ -182,19 +223,26 @@ impl VariantsRequest {
         [0; production::N]
     }
 }
-fn variant_read_plan(hour: i32, force_full: bool, recovery: bool) -> (bool, bool) {
+fn variant_read_plan(
+    hour: i32,
+    force_full: bool,
+    recovery: bool,
+    certified: bool,
+) -> (bool, bool) {
     (
         force_full
             || recovery
-            || replay_data::cadence::should_walk(
-                replay_data::rows::TableId::VariantDefinitions,
-                hour,
-                false,
-            ),
+            || (!certified
+                && replay_data::cadence::should_walk(
+                    replay_data::rows::TableId::VariantDefinitions,
+                    hour,
+                    false,
+                )),
         force_full,
     )
 }
 pub(crate) struct ResearchRequest {
+    pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: governance::CaptureContext,
     pub(crate) part: governance::ResearchPart,
@@ -205,6 +253,7 @@ pub(crate) struct ResearchReport {
     pub ticks: [u64; 3],
 }
 pub(crate) struct IntelResidualRequest {
+    pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: intel::CaptureContext,
     pub captured: intel::Captured,
@@ -238,18 +287,55 @@ impl IntelResidualRequest {
     }
 }
 pub(crate) struct ScriptVariablesRequest {
+    pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: intel::CaptureContext,
     pub(crate) part: intel::VariablePart,
     pub store: Option<Box<intel::VariableStore>>,
 }
 pub(crate) struct SupplyTrainsRequest {
+    pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: supply_trains::CaptureContext,
     pub(crate) part: usize,
     pub nodes: supply_trains::Part,
+    pub nodes_aux: Option<supply_trains::Part>,
     pub trains: Option<supply_trains::Trains>,
     pub slice: Option<supply_trains::Slice>,
+}
+pub(crate) struct SupplyTrainsNodesAuxPart {
+    countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    context: supply_trains::CaptureContext,
+    part: usize,
+    parts: usize,
+    nodes: supply_trains::Part,
+    selection: engine_allocation::SharedBox<collector_certificates::slicing::SliceSelection>,
+    ticks: u64,
+}
+impl SupplyTrainsNodesAuxPart {
+    fn capture(&mut self, memory: &impl engine_native_memory::Memory) {
+        let cached = self.countries.roster_view(memory);
+        let contains: &dyn Fn(u32) -> bool = &|country| self.selection.contains(country);
+        let select = (!self.selection.force_full).then_some(contains);
+        self.ticks =
+            self.nodes
+                .capture_strided(&cached, self.context, self.part, self.parts, select);
+    }
+}
+pub(crate) struct SupplyTrainsTrainsPart {
+    countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    context: supply_trains::CaptureContext,
+    trains: supply_trains::Trains,
+    selection: engine_allocation::SharedBox<collector_certificates::slicing::SliceSelection>,
+    ticks: u64,
+}
+impl SupplyTrainsTrainsPart {
+    fn capture(&mut self, memory: &impl engine_native_memory::Memory) {
+        let cached = self.countries.roster_view(memory);
+        let contains: &dyn Fn(u32) -> bool = &|country| self.selection.contains(country);
+        let select = (!self.selection.force_full).then_some(contains);
+        self.ticks = self.trains.capture(&cached, self.context, select);
+    }
 }
 pub(crate) struct CharacterPortraitsRequest {
     pub context: character_portraits::CaptureContext,
@@ -298,6 +384,7 @@ impl OrdinaryPartRequest {
     }
 }
 pub(crate) struct SlowRequest {
+    pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
     pub game_state: usize,
@@ -366,6 +453,7 @@ pub(crate) struct ProductionDailyRequest {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ProductionDailyReport;
 pub(crate) struct IndustrialOrganisationsRequest {
+    pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
     pub game_state: usize,
@@ -469,7 +557,32 @@ impl NaviesBeginPart {
             .capture(&cached, base, self.game_state, self.hour);
     }
 }
+pub(crate) struct OrdinaryMapAuxPart {
+    countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    game_state: usize,
+    aux: crate::extended::OrdinaryMapAux,
+}
+impl OrdinaryMapAuxPart {
+    fn capture(&mut self, memory: &impl engine_native_memory::Memory, base: usize) {
+        let cached = self.countries.roster_view(memory);
+        self.aux.capture(&cached, base, self.game_state);
+    }
+}
+pub(crate) struct OrdinaryMapExtraPart {
+    countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    game_state: usize,
+    hour: i32,
+    extra: crate::extended::OrdinaryMapExtra,
+}
+impl OrdinaryMapExtraPart {
+    fn capture(&mut self, memory: &impl engine_native_memory::Memory, base: usize) {
+        let cached = self.countries.roster_view(memory);
+        self.extra
+            .capture(&cached, base, self.game_state, self.hour);
+    }
+}
 pub(crate) struct RaidStateRequest {
+    pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
     pub game_state: usize,
@@ -740,6 +853,7 @@ pub(crate) struct GatedProjectsRequest {
     pub force_full: bool,
     pub captured: projects::Captured,
     pub(crate) fingerprints: Box<collector_certificates::slicing::SliceFingerprints>,
+    pub(crate) project_runtime: Option<Box<projects::ProjectRuntimeStore>>,
     pub countries: Option<engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>>,
     pub recorded: bool,
     pub ticks: [u64; projects::N],
@@ -773,6 +887,7 @@ impl GatedRequest {
                 .project_fingerprints
                 .take()
                 .expect("projects store present"),
+            project_runtime: None,
             countries: self.countries.clone(),
             recorded: self.packs.projects_recorded,
             ticks: [0; projects::N],
@@ -862,20 +977,38 @@ impl GatedProjectsRequest {
             let mut acquire = |parts| {
                 workers.projects(parts, memory, base, game_state, countries.clone())
             };
-            self.ticks = self.captured.acquire_selected_partitioned(
-                memory,
-                roster,
-                base,
-                game_state,
-                hour,
-                force_full,
-                &mut self.fingerprints,
-                changes,
-                projects::ProjectDispatch {
-                    lanes: workers.lanes(),
-                    acquire: &mut acquire,
-                },
-            );
+            self.ticks = if let Some(shared_runtime) = self.project_runtime.as_deref_mut() {
+                self.captured.acquire_selected_partitioned_shared(
+                    memory,
+                    roster,
+                    base,
+                    game_state,
+                    hour,
+                    force_full,
+                    &mut self.fingerprints,
+                    shared_runtime,
+                    changes,
+                    projects::ProjectDispatch {
+                        lanes: workers.lanes(),
+                        acquire: &mut acquire,
+                    },
+                )
+            } else {
+                self.captured.acquire_selected_partitioned(
+                    memory,
+                    roster,
+                    base,
+                    game_state,
+                    hour,
+                    force_full,
+                    &mut self.fingerprints,
+                    changes,
+                    projects::ProjectDispatch {
+                        lanes: workers.lanes(),
+                        acquire: &mut acquire,
+                    },
+                )
+            };
             if let Some(mut rest) = local_rest.take() {
                 rest.capture(roster, base);
                 let rest = self.captured.restore_rest(rest);
@@ -929,6 +1062,7 @@ pub(crate) struct PresentationRequest {
 impl PresentationRequest {
     pub(crate) fn take_movement(&mut self) -> PresentationMovementRequest {
         PresentationMovementRequest {
+            workers: Default::default(),
             countries: engine_allocation::SharedBox::clone(&self.countries),
             context: self.context,
             inputs: self.inputs.clone(),
@@ -1000,6 +1134,7 @@ impl PresentationSpeedTermsRequest {
 }
 
 pub(crate) struct PresentationMovementRequest {
+    pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: division_presentation::CaptureContext,
     pub inputs:
@@ -1015,15 +1150,30 @@ pub(crate) struct IntelRequest {
     pub(crate) input_failure: Option<&'static str>,
 }
 pub(crate) struct CharactersRequest {
+    pub workers: variant_workers::Dispatch,
     pub(crate) final_inputs: Option<Arc<FinalInputsDispatch>>,
     pub context: characters::CharactersCopyContext,
     pub payload: characters::CharactersJob,
     pub roles: characters::Roles<engine_allocation::SharedBox<characters::census::RoleCensus>>,
 }
-pub(crate) type RelationsRequest = RawRequest<intel::RelationsJob, intel::RelationsCopyContext>;
+pub(crate) struct StatesRequest {
+    pub workers: variant_workers::Dispatch,
+    pub request: acquisition_states::Request,
+}
+pub(crate) struct RelationsRequest {
+    pub workers: variant_workers::Dispatch,
+    pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    pub context: intel::RelationsCopyContext,
+    pub payload: intel::RelationsJob,
+}
 pub(crate) type AirWingRequest = RawRequest<air::AirWingJob, air::AirWingCopyContext>;
 pub(crate) type AirStatsRequest = RawRequest<air::AirStatsJob, air::AirStatsCopyContext>;
-pub(crate) type AirBasesRequest = RawRequest<air::AirBasesJob, air::AirBasesCopyContext>;
+pub(crate) struct AirBasesRequest {
+    pub workers: variant_workers::Dispatch,
+    pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    pub context: air::AirBasesCopyContext,
+    pub payload: air::AirBasesJob,
+}
 pub(crate) type NavalRequest = RawRequest<naval_history::NavalJob, naval_history::NavalCopyContext>;
 pub(crate) type SupremacyRequest =
     RawRequest<naval_history::SupremacyJob, naval_history::SupremacyCopyContext>;
@@ -1039,6 +1189,16 @@ pub(crate) type WeatherRequest = RawRequest<weather::WeatherJob, weather::Weathe
 pub(crate) type RadarRequest = RawRequest<fog::RadarJob, fog::RadarCopyContext>;
 pub(crate) type DivisionsRequest =
     RawRequest<sampling::DivisionsJob, sampling::DivisionsCopyContext>;
+
+pub(crate) struct DivisionDetailsRequest {
+    pub workers: variant_workers::Dispatch,
+    pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    pub base: usize,
+    pub sources: std::sync::Arc<[engine_native::cequipment_variant::pool::DivisionSource]>,
+    pub outcome: engine_native_memory::walk::Outcome,
+    pub capacities: [usize; 5],
+    pub details: crate::division_detail::OwnedDetails,
+}
 
 pub(crate) struct DivisionPartRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
@@ -1077,8 +1237,10 @@ pub(crate) enum Job {
     DivisionInputs(DivisionsRequest),
     DivisionInputParts(DivisionPartRequest),
     Divisions(DivisionsRequest),
+    DivisionDetails(DivisionDetailsRequest),
     World(WorldRequest),
     Economy(EconomyRequest),
+    FuelDemand(FuelDemandRequest),
     Governance(GovernanceRequest),
     Buildings(Box<BuildingsPart>),
     Variants(VariantsRequest),
@@ -1135,7 +1297,7 @@ pub(crate) enum Job {
     Factions(acquisition_factions::Request),
     Countries(CountriesRequest),
     Wars(acquisition_wars::Request),
-    States(acquisition_states::Request),
+    States(StatesRequest),
     Templates(TemplatesRequest),
 }
 #[derive(Clone, Copy)]
@@ -1167,8 +1329,10 @@ pub(crate) enum Report {
     DivisionInputs(bool),
     DivisionInputParts(u64),
     Divisions(sampling::DivisionsCopyReport),
+    DivisionDetails([u64; 5]),
     World(WorldReport),
     Economy(economy::EconomyRestCopyReport),
+    FuelDemand(u64),
     Governance(GovernanceReport),
     Buildings(u64),
     Variants([u64; production::N]),
@@ -1244,9 +1408,17 @@ impl Job {
     pub fn priority(&self) -> u8 {
         let cold_tail = match self {
             Self::Governance(request) => {
-                request.context.force_full || !request.captured.technology_certified()
+                request.context.force_full
+                    || request.context.hour.rem_euclid(24) == 0
+                    || !request.captured.technology_certified()
             }
-            Self::GatedProjects(request) => request.force_full && request.recorded,
+            Self::GatedProjects(request) => {
+                (request.force_full || request.hour.rem_euclid(24) == 0) && request.recorded
+            }
+            Self::ScriptVariables(request) => request.context.hour.rem_euclid(24) == 0,
+            Self::Characters(request) => request.payload.part <= 2,
+            Self::CharacterInputs(_) => true,
+            Self::Variants(request) => !request.context.force_full,
             _ => false,
         };
         if cold_tail { 0 } else { self.role().priority() }
@@ -1277,10 +1449,11 @@ impl Job {
             Self::MapCombats(..) => Role::MapCombats,
             Self::ObserverBoundary(..) | Self::EventFeedSeal(..) => Role::ObserverBoundary,
             Self::DivisionInputs(..) => Role::DivisionInputs,
-            Self::Divisions(..) => Role::Divisions,
+            Self::Divisions(..) | Self::DivisionDetails(..) => Role::Divisions,
             Self::DivisionInputParts(..) => Role::DivisionInputParts,
             Self::World(..) => Role::World,
             Self::Economy(..) => Role::Economy,
+            Self::FuelDemand(..) => Role::FuelDemand,
             Self::Governance(..) => Role::Governance,
             Self::Buildings(..) => Role::Buildings,
             Self::Variants(..) => Role::Variants,
@@ -1476,21 +1649,46 @@ pub(crate) fn run_world(
     production_memory: &impl engine_native_memory::Memory,
 ) -> WorldReport {
     let started = collector_primitives::clock::qpc();
+    let workers = &request.workers;
+    let countries = &request.countries;
+    let lanes = workers.lanes();
     let production = request
         .production
         .as_mut()
         .map_or_else(Default::default, |part| {
-            production::copy_production_rest_refresh(
-                production_memory,
-                part.context,
-                &mut part.payload,
-            )
+            if lanes > 1 {
+                let base = part.context.base;
+                production::copy_production_rest_parallel(
+                    production_memory,
+                    part.context,
+                    &mut part.payload,
+                    lanes,
+                    |chunks| workers.production_rest(chunks, production_memory, base),
+                )
+            } else {
+                production::copy_production_rest_refresh(
+                    production_memory,
+                    part.context,
+                    &mut part.payload,
+                )
+            }
         });
     let construction = request
         .construction
         .as_mut()
         .map_or_else(Default::default, |part| {
-            construction::copy_construction_rest_refresh(memory, part.context, &mut part.payload)
+            if lanes > 1 {
+                let base = part.context.base;
+                construction::copy_construction_rest_parallel(
+                    memory,
+                    part.context,
+                    &mut part.payload,
+                    lanes,
+                    |parts| workers.construction_rest(parts, memory, base, countries),
+                )
+            } else {
+                construction::copy_construction_rest_refresh(memory, part.context, &mut part.payload)
+            }
         });
     WorldReport {
         construction,
@@ -1525,7 +1723,10 @@ fn run_economy_shared(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn run_for_test(job: &mut Job, memory: &impl engine_native_memory::Memory) -> Report {
+pub(crate) fn run_for_test(
+    job: &mut Job,
+    memory: &engine_native_memory::test_memory::TestMemory<'_>,
+) -> Report {
     if let Job::ObserverBoundary(request) = job {
         return Report::ObserverBoundary(request.capture());
     }
@@ -1541,18 +1742,185 @@ fn run_with_memory(
     let role = job.role();
     let _reads = collector_memory::read_accounting::table(role.read_anchor());
     let report = match job {
-        Job::Characters(request) => Report::Characters(characters::copy_characters(
-            memory,
-            request.context,
-            &mut request.payload,
-            request.roles.as_deref(),
-        )),
+        Job::Characters(request) => {
+            if request.payload.part == 2 {
+                let workers = &request.workers;
+                let base = request.context.base;
+                let lanes = workers.lanes();
+                Report::Characters(characters::copy_characters_parallel(
+                    memory,
+                    request.context,
+                    &mut request.payload,
+                    &request.roles,
+                    lanes,
+                    &mut |mut shards, local| {
+                        let prepared = engine_allocation::advisory(|| {
+                            let parts = engine_allocation::vec(shards.len())?;
+                            let out = engine_allocation::vec(shards.len().saturating_add(1))?;
+                            let mut slots = engine_allocation::vec(shards.len())?;
+                            for _ in 0..shards.len() {
+                                slots.push(engine_allocation::boxed_uninit()?);
+                            }
+                            Ok::<_, std::io::Error>((parts, out, slots))
+                        });
+                        let Ok((mut parts, mut out, slots)) = prepared else {
+                            local();
+                            for shard in &mut shards {
+                                shard.capture(memory);
+                            }
+                            return Some(shards);
+                        };
+                        for (part, slot) in shards.into_iter().zip(slots) {
+                            parts.push(variant_workers::Work::AdvisorDefShard(Box::write(
+                                slot, part,
+                            )));
+                        }
+                        let completed = workers.beside_many(
+                            parts,
+                            memory,
+                            base,
+                            collector_workers::hour_stages::Part::FanoutWait,
+                            local,
+                        )?;
+                        for item in completed {
+                            if let variant_workers::Work::AdvisorDefShard(part) = item {
+                                out.push(*part);
+                            }
+                        }
+                        Some(out)
+                    },
+                    &mut |mut shards, local| {
+                        let prepared = engine_allocation::advisory(|| {
+                            let parts = engine_allocation::vec(shards.len())?;
+                            let out = engine_allocation::vec(shards.len().saturating_add(1))?;
+                            let mut slots = engine_allocation::vec(shards.len())?;
+                            for _ in 0..shards.len() {
+                                slots.push(engine_allocation::boxed_uninit()?);
+                            }
+                            Ok::<_, std::io::Error>((parts, out, slots))
+                        });
+                        let Ok((mut parts, mut out, slots)) = prepared else {
+                            local();
+                            for shard in &mut shards {
+                                shard.capture(memory);
+                            }
+                            return Some(shards);
+                        };
+                        for (part, slot) in shards.into_iter().zip(slots) {
+                            parts.push(variant_workers::Work::AdvisorModShard(Box::write(
+                                slot, part,
+                            )));
+                        }
+                        let completed = workers.beside_many(
+                            parts,
+                            memory,
+                            base,
+                            collector_workers::hour_stages::Part::FanoutWait,
+                            local,
+                        )?;
+                        for item in completed {
+                            if let variant_workers::Work::AdvisorModShard(part) = item {
+                                out.push(*part);
+                            }
+                        }
+                        Some(out)
+                    },
+                ))
+            } else if request.payload.part == 0 {
+                let workers = &request.workers;
+                let base = request.context.base;
+                let lanes = workers.lanes();
+                Report::Characters(characters::copy_characters_part0_parallel(
+                    memory,
+                    request.context,
+                    &mut request.payload,
+                    request.roles.as_deref(),
+                    lanes,
+                    &mut |mut shards, local| {
+                        let prepared = engine_allocation::advisory(|| {
+                            let parts = engine_allocation::vec(shards.len())?;
+                            let out = engine_allocation::vec(shards.len())?;
+                            Ok::<_, std::io::Error>((parts, out))
+                        });
+                        let Ok((mut parts, mut out)) = prepared else {
+                            local();
+                            for shard in &mut shards {
+                                shard.capture(memory);
+                            }
+                            return Some(shards);
+                        };
+                        for part in shards {
+                            parts.push(variant_workers::Work::RoleCensusShard(part));
+                        }
+                        let completed = workers.beside_many(
+                            parts,
+                            memory,
+                            base,
+                            collector_workers::hour_stages::Part::FanoutWait,
+                            local,
+                        )?;
+                        for item in completed {
+                            if let variant_workers::Work::RoleCensusShard(part) = item {
+                                out.push(part);
+                            }
+                        }
+                        Some(out)
+                    },
+                ))
+            } else {
+                Report::Characters(characters::copy_characters(
+                    memory,
+                    request.context,
+                    &mut request.payload,
+                    request.roles.as_deref(),
+                ))
+            }
+        }
         Job::Relations(request) => {
             let cached = request.countries.view(memory);
-            Report::Relations(intel::copy_relations_refresh(
+            let workers = &request.workers;
+            let countries = &request.countries;
+            let base = request.context.base;
+            let lanes = workers.lanes();
+            Report::Relations(intel::copy_relations_parallel(
                 &cached,
                 request.context,
                 &mut request.payload,
+                lanes,
+                |mut shards, local| {
+                    let prepared = engine_allocation::advisory(|| {
+                        let parts = engine_allocation::vec(shards.len())?;
+                        let out = engine_allocation::vec(shards.len())?;
+                        Ok::<_, std::io::Error>((parts, out))
+                    });
+                    let Ok((mut parts, mut out)) = prepared else {
+                        local();
+                        for shard in &mut shards {
+                            shard.capture(&cached);
+                        }
+                        return Some(shards);
+                    };
+                    for part in shards {
+                        parts.push(variant_workers::Work::RelationsShard {
+                            part,
+                            countries: engine_allocation::SharedBox::clone(countries),
+                        });
+                    }
+                    let completed = workers.beside_many(
+                        parts,
+                        memory,
+                        base,
+                        collector_workers::hour_stages::Part::FanoutWait,
+                        local,
+                    )?;
+                    for work in completed {
+                        let variant_workers::Work::RelationsShard { part, .. } = work else {
+                            return None;
+                        };
+                        out.push(part);
+                    }
+                    Some(out)
+                },
             ))
         }
         Job::AirWing(request) => {
@@ -1570,10 +1938,53 @@ fn run_with_memory(
         )),
         Job::AirBases(request) => {
             let cached = request.countries.view(memory);
-            Report::AirBases(air::copy_air_bases_refresh(
+            let workers = &request.workers;
+            let countries = &request.countries;
+            let base = request.context.base;
+            let lanes = workers.lanes();
+            Report::AirBases(air::copy_air_bases_parallel(
                 &cached,
                 request.context,
                 &mut request.payload,
+                lanes,
+                |mut shards, local| {
+                    let prepared = engine_allocation::advisory(|| {
+                        let parts = engine_allocation::vec(shards.len())?;
+                        let out = engine_allocation::vec(shards.len())?;
+                        let mut slots = engine_allocation::vec(shards.len())?;
+                        for _ in 0..shards.len() {
+                            slots.push(engine_allocation::boxed_uninit()?);
+                        }
+                        Ok::<_, std::io::Error>((parts, out, slots))
+                    });
+                    let Ok((mut parts, mut out, slots)) = prepared else {
+                        local();
+                        for shard in &mut shards {
+                            shard.capture(&cached);
+                        }
+                        return Some(shards);
+                    };
+                    for (part, slot) in shards.into_iter().zip(slots) {
+                        parts.push(variant_workers::Work::AirBasesShard {
+                            part: Box::write(slot, part),
+                            countries: engine_allocation::SharedBox::clone(countries),
+                        });
+                    }
+                    let completed = workers.beside_many(
+                        parts,
+                        memory,
+                        base,
+                        collector_workers::hour_stages::Part::FanoutWait,
+                        local,
+                    )?;
+                    for work in completed {
+                        let variant_workers::Work::AirBasesShard { part, .. } = work else {
+                            return None;
+                        };
+                        out.push(*part);
+                    }
+                    Some(out)
+                },
             ))
         }
         Job::Naval(request) => {
@@ -1685,15 +2096,82 @@ fn run_with_memory(
         }
         Job::Divisions(request) => {
             let cached = request.countries.view(memory);
-            Report::Divisions(sampling::copy_divisions_core_refresh(
+            Report::Divisions(sampling::copy_divisions_core_without_details(
                 &cached,
                 request.context,
                 &mut request.payload,
             ))
         }
+        Job::DivisionDetails(request) => {
+            let cached = request.countries.view(memory);
+            if request.details.prepare_parallel(&request.sources, request.outcome, request.capacities).is_err() {
+                return Report::DivisionDetails([0; 5]);
+            }
+            let mut eq_part = request
+                .details
+                .take_equipment(request.base, Arc::clone(&request.sources));
+            let mut upgrade_ticks = 0u64;
+            let eq_ticks = if let Ok(slot) =
+                engine_allocation::advisory(engine_allocation::boxed_uninit)
+            {
+                let returned = request.workers.beside(
+                    variant_workers::Work::DivisionEquipment {
+                        part: Box::write(slot, eq_part),
+                        countries: engine_allocation::SharedBox::clone(&request.countries),
+                    },
+                    memory,
+                    request.base,
+                    collector_workers::hour_stages::Part::FanoutWait,
+                    &mut || {
+                        upgrade_ticks = request.details.capture_upgrades_only(
+                            &cached,
+                            request.base,
+                            &request.sources,
+                        );
+                    },
+                );
+                match returned {
+                    Some(variant_workers::Work::DivisionEquipment { part, .. }) => {
+                        request.details.restore_equipment(Some(*part))
+                    }
+                    _ => request.details.restore_equipment(None),
+                }
+            } else {
+                eq_part.capture(&cached);
+                upgrade_ticks = request.details.capture_upgrades_only(
+                    &cached,
+                    request.base,
+                    &request.sources,
+                );
+                request.details.restore_equipment(Some(eq_part))
+            };
+            Report::DivisionDetails([eq_ticks, upgrade_ticks, 0, 0, 0])
+        }
 
         Job::World(request) => Report::World(run_world_shared(request, memory)),
         Job::Economy(request) => Report::Economy(run_economy_shared(request, memory)),
+        Job::FuelDemand(request) => {
+            let cached = request.countries.roster_view(memory);
+            let begin = collector_primitives::clock::qpc();
+            let lanes = request.workers.lanes();
+            let workers = &request.workers;
+            let countries = &request.countries;
+            let base = request.base;
+            let game_state = request.game_state;
+            request.demand.capture_partitioned(
+                &cached,
+                base,
+                game_state,
+                request.hour,
+                lanes,
+                |parts| workers.fuel_demand(parts, memory, base, game_state, countries),
+            );
+            Report::FuelDemand(
+                collector_primitives::clock::qpc()
+                    .saturating_sub(begin)
+                    .max(0) as u64,
+            )
+        }
         Job::Governance(request) => {
             let context = request.context;
             let cached = request.countries.roster_view(memory);
@@ -1711,6 +2189,8 @@ fn run_with_memory(
             };
             let workers = &request.workers;
             let mut acquire = |parts| workers.technologies(parts, &cached, context.base);
+            let mut acquire_focus = |parts| workers.focuses(parts, &cached, context.base);
+            let mut acquire_delayed = |parts| workers.delayed_census(parts, &cached, context.base);
             let governance = request.captured.acquire_owned_partitioned(
                 &cached,
                 context,
@@ -1721,6 +2201,8 @@ fn run_with_memory(
                 governance::TechnologyDispatch {
                     lanes: workers.lanes(),
                     acquire: &mut acquire,
+                    acquire_focus: Some(&mut acquire_focus),
+                    acquire_delayed: Some(&mut acquire_delayed),
                 },
             );
             Report::Governance(GovernanceReport {
@@ -1760,6 +2242,7 @@ fn run_with_memory(
                 context.hour,
                 context.force_full,
                 production::design_changes::needs_full(),
+                production::design_changes::census_certified(&request.changes),
             );
             if acquire_roster {
                 request
@@ -1807,21 +2290,234 @@ fn run_with_memory(
         }
         Job::Research(request) => {
             let cached = request.countries.roster_view(memory);
+            let lanes = request.workers.lanes();
+            let workers = &request.workers;
+            let countries = &request.countries;
+            let base = request.context.base;
             Report::Research(ResearchReport {
-                ticks: request
-                    .part
-                    .capture(&cached, request.context, &mut request.fingerprints),
+                ticks: request.part.capture_partitioned(
+                    &cached,
+                    request.context,
+                    &mut request.fingerprints,
+                    lanes,
+                    &mut |parts| workers.research(parts, memory, base, countries),
+                ),
             })
         }
         Job::IntelResidual(request) => {
             let context = request.context;
             let cached = request.countries.view(memory);
-            let mut report = request.captured.capture_residual(
-                &cached,
-                context,
-                request.flags.as_deref_mut(),
-                None,
-            );
+            let parallel = request.workers.lanes() > 1;
+            let script_flags = if parallel {
+                request
+                    .captured
+                    .take_script_flags(context, request.flags.take())
+            } else {
+                None
+            };
+            let mut report = if parallel
+                && let Some(country_intel) = request.captured.take_country_intel(context)
+            {
+                let mut report = intel::CaptureReport::default();
+                let shards_opt = country_intel.make_shards(&cached, request.workers.lanes());
+                let shard_count = shards_opt.as_ref().map_or(0, Vec::len);
+                let work_cap = shard_count.max(1) + usize::from(script_flags.is_some());
+                let prepared = engine_allocation::advisory(|| {
+                    let work: Vec<variant_workers::Work> = engine_allocation::vec(work_cap)?;
+                    let ci_shards = engine_allocation::vec(shard_count)?;
+                    let ci_slot = if shards_opt.is_none() {
+                        Some(engine_allocation::boxed_uninit()?)
+                    } else {
+                        None
+                    };
+                    let flags_slot = if script_flags.is_some() {
+                        Some(engine_allocation::boxed_uninit()?)
+                    } else {
+                        None
+                    };
+                    Ok::<_, std::io::Error>((work, ci_shards, ci_slot, flags_slot))
+                });
+                if let Ok((mut work, mut ci_shards, ci_slot, flags_slot)) = prepared {
+                    let mut country_intel_held = None;
+                    if let Some(shards) = shards_opt {
+                        for part in shards {
+                            work.push(variant_workers::Work::CountryIntelShard {
+                                part,
+                                countries: engine_allocation::SharedBox::clone(&request.countries),
+                            });
+                        }
+                        country_intel_held = Some(country_intel);
+                    } else {
+                        work.push(variant_workers::Work::CountryIntel {
+                            part: Box::write(ci_slot.unwrap(), country_intel),
+                            countries: engine_allocation::SharedBox::clone(&request.countries),
+                        });
+                    }
+                    let mut had_flags = false;
+                    if let Some(flags_part) = script_flags {
+                        work.push(variant_workers::Work::ScriptFlags {
+                            part: Box::write(flags_slot.unwrap(), flags_part),
+                            countries: engine_allocation::SharedBox::clone(&request.countries),
+                        });
+                        had_flags = true;
+                    }
+                    let returned = request.workers.beside_many(
+                        work,
+                        memory,
+                        context.base,
+                        collector_workers::hour_stages::Part::IntelResidualWait,
+                        &mut || {
+                            report = request.captured.capture_residual(
+                                &cached,
+                                context,
+                                if had_flags {
+                                    None
+                                } else {
+                                    request.flags.as_deref_mut()
+                                },
+                                None,
+                            );
+                        },
+                    );
+                    let mut ci_whole = None;
+                    let mut flags_done = None;
+                    let all_ok = returned.is_some();
+                    if let Some(done) = returned {
+                        for item in done {
+                            match item {
+                                variant_workers::Work::CountryIntelShard { part, .. } => {
+                                    ci_shards.push(part);
+                                }
+                                variant_workers::Work::CountryIntel { part, .. } => {
+                                    ci_whole = Some(*part);
+                                }
+                                variant_workers::Work::ScriptFlags { part, .. } => {
+                                    flags_done = Some(*part);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    if had_flags {
+                        let (store, ticks) = request.captured.restore_script_flags(flags_done);
+                        request.flags = store;
+                        report.ticks[7] = report.ticks[7].saturating_add(ticks);
+                    }
+                    let ci_ticks = if let Some(mut country_intel) = country_intel_held.take() {
+                        if all_ok {
+                            country_intel.finish_shards(&cached, ci_shards);
+                            request.captured.restore_country_intel(Some(country_intel))
+                        } else {
+                            request.captured.restore_country_intel(None)
+                        }
+                    } else {
+                        request.captured.restore_country_intel(ci_whole)
+                    };
+                    report.ticks[15] = report.ticks[15].saturating_add(ci_ticks);
+                } else {
+                    let had_flags = script_flags.is_some();
+                    report = request.captured.capture_residual(
+                        &cached,
+                        context,
+                        if had_flags {
+                            None
+                        } else {
+                            request.flags.as_deref_mut()
+                        },
+                        None,
+                    );
+                    if let Some(mut flags_part) = script_flags {
+                        flags_part.capture(&cached);
+                        let (store, ticks) =
+                            request.captured.restore_script_flags(Some(flags_part));
+                        request.flags = store;
+                        report.ticks[7] = report.ticks[7].saturating_add(ticks);
+                    }
+                    let mut ci = country_intel;
+                    ci.capture(&cached);
+                    let ci_ticks = request.captured.restore_country_intel(Some(ci));
+                    report.ticks[15] = report.ticks[15].saturating_add(ci_ticks);
+                }
+                if let Some(mut net_aux) = request.captured.take_network_aux(context) {
+                    let mut source_ticks = 0u64;
+                    let aux_ticks = if let Ok(slot) =
+                        engine_allocation::advisory(engine_allocation::boxed_uninit)
+                    {
+                        let returned_aux = request.workers.beside(
+                            variant_workers::Work::NetworkAux {
+                                part: Box::write(slot, net_aux),
+                                countries: engine_allocation::SharedBox::clone(&request.countries),
+                            },
+                            memory,
+                            context.base,
+                            collector_workers::hour_stages::Part::IntelResidualWait,
+                            &mut || {
+                                source_ticks =
+                                    request.captured.capture_source_changes_only(&cached, context);
+                            },
+                        );
+                        match returned_aux {
+                            Some(variant_workers::Work::NetworkAux { part, .. }) => {
+                                request.captured.restore_network_aux(Some(*part))
+                            }
+                            _ => request.captured.restore_network_aux(None),
+                        }
+                    } else {
+                        net_aux.capture(&cached);
+                        source_ticks =
+                            request.captured.capture_source_changes_only(&cached, context);
+                        request.captured.restore_network_aux(Some(net_aux))
+                    };
+                    report.ticks[23] = report.ticks[23].saturating_add(source_ticks);
+                    report.ticks[25] = report.ticks[25].saturating_add(aux_ticks);
+                } else {
+                    let source_ticks =
+                        request.captured.capture_source_changes_only(&cached, context);
+                    report.ticks[23] = report.ticks[23].saturating_add(source_ticks);
+                }
+                report
+            } else if let Some(mut flags_part) = script_flags {
+                let mut report = intel::CaptureReport::default();
+                let flags_done = if let Ok(slot) =
+                    engine_allocation::advisory(engine_allocation::boxed_uninit)
+                {
+                    let returned = request.workers.beside(
+                        variant_workers::Work::ScriptFlags {
+                            part: Box::write(slot, flags_part),
+                            countries: engine_allocation::SharedBox::clone(&request.countries),
+                        },
+                        memory,
+                        context.base,
+                        collector_workers::hour_stages::Part::IntelResidualWait,
+                        &mut || {
+                            report = request
+                                .captured
+                                .capture_residual(&cached, context, None, None);
+                        },
+                    );
+                    match returned {
+                        Some(variant_workers::Work::ScriptFlags { part, .. }) => Some(*part),
+                        _ => None,
+                    }
+                } else {
+                    report = request
+                        .captured
+                        .capture_residual(&cached, context, None, None);
+                    flags_part.capture(&cached);
+                    Some(flags_part)
+                };
+                let (store, ticks) = request.captured.restore_script_flags(flags_done);
+                request.flags = store;
+                report.ticks[7] = report.ticks[7].saturating_add(ticks);
+                report
+            } else {
+                request.captured.capture_residual(
+                    &cached,
+                    context,
+                    request.flags.as_deref_mut(),
+                    None,
+                )
+            };
             if !request.aux_lent {
                 let mut aux = request.captured.take_residual_aux(context);
                 aux.capture(&cached);
@@ -1843,22 +2539,193 @@ fn run_with_memory(
         }
         Job::ScriptVariables(request) => {
             let cached = request.countries.view(memory);
+            let workers = &request.workers;
+            let dispatch = |parts| workers.variables(parts, memory, request.context.base);
             Report::ScriptVariables(request.part.capture(
                 &cached,
                 request.context,
                 request.store.as_deref_mut(),
+                Some((workers.lanes(), &dispatch)),
             ))
         }
         Job::SupplyTrains(request) => {
             let cached = request.countries.roster_view(memory);
-            Report::SupplyTrains(supply_trains::capture_job(
-                &cached,
-                request.context,
-                request.part,
-                &mut request.nodes,
-                request.trains.as_mut(),
-                request.slice.as_mut(),
-            ))
+            if request.nodes_aux.is_some() && request.trains.is_some() {
+                let started = collector_primitives::clock::qpc();
+                let mut selection = match request.slice.as_mut() {
+                    Some(slice) => {
+                        let _reads =
+                            collector_memory::read_accounting::table(replay_data::rows::TableId::SupplyNodes);
+                        supply_trains::select_countries(
+                            &cached,
+                            request.context,
+                            &mut slice.selection,
+                            slice.fingerprints.as_deref_mut(),
+                        );
+                        std::mem::take(&mut slice.selection)
+                    }
+                    None => {
+                        let mut whole = collector_certificates::slicing::SliceSelection::new();
+                        whole.reset(request.context.hour, true);
+                        whole
+                    }
+                };
+                let scan = collector_primitives::clock::qpc()
+                    .saturating_sub(started)
+                    .max(0) as u64;
+                let fanout = selection.force_full || selection.read_owners().count() >= 2;
+                let prepared_fanout = if fanout {
+                    engine_allocation::advisory(|| {
+                        let aux_slot = engine_allocation::boxed_uninit()?;
+                        let trains_slot = engine_allocation::boxed_uninit()?;
+                        let shared = engine_allocation::shared(
+                            collector_certificates::slicing::SliceSelection::new(),
+                        )?;
+                        Ok::<_, std::io::Error>((aux_slot, trains_slot, shared))
+                    })
+                    .ok()
+                } else {
+                    None
+                };
+                let (primary_ticks, aux_ticks, trains_ticks) =
+                    if let Some((aux_slot, trains_slot, mut shared_selection)) = prepared_fanout {
+                        if let Some(slot) = engine_allocation::SharedBox::get_mut(&mut shared_selection)
+                        {
+                            *slot = std::mem::take(&mut selection);
+                        }
+                        let nodes_aux = request.nodes_aux.take().unwrap();
+                        let trains = request.trains.take().unwrap();
+                        let aux_part = SupplyTrainsNodesAuxPart {
+                            countries: engine_allocation::SharedBox::clone(&request.countries),
+                            context: request.context,
+                            part: 1,
+                            parts: supply_trains::NODE_PARTS,
+                            nodes: nodes_aux,
+                            selection: engine_allocation::SharedBox::clone(&shared_selection),
+                            ticks: 0,
+                        };
+                        let trains_part = SupplyTrainsTrainsPart {
+                            countries: engine_allocation::SharedBox::clone(&request.countries),
+                            context: request.context,
+                            trains,
+                            selection: engine_allocation::SharedBox::clone(&shared_selection),
+                            ticks: 0,
+                        };
+                        let mut primary_ticks = 0u64;
+                        let (ret_aux, ret_trains) = request.workers.beside_pair(
+                            variant_workers::Work::SupplyTrainsNodesAux(Box::write(
+                                aux_slot, aux_part,
+                            )),
+                            variant_workers::Work::SupplyTrainsTrains(Box::write(
+                                trains_slot,
+                                trains_part,
+                            )),
+                            memory,
+                            request.context.base,
+                            collector_workers::hour_stages::Part::FanoutWait,
+                            &mut || {
+                                let cached = request.countries.roster_view(memory);
+                                let contains: &dyn Fn(u32) -> bool =
+                                    &|country| shared_selection.contains(country);
+                                let select = (!shared_selection.force_full).then_some(contains);
+                                primary_ticks = request.nodes.capture_strided(
+                                    &cached,
+                                    request.context,
+                                    0,
+                                    supply_trains::NODE_PARTS,
+                                    select,
+                                );
+                            },
+                        );
+                        let aux_ticks = if let Some(
+                            variant_workers::Work::SupplyTrainsNodesAux(part),
+                        ) = ret_aux
+                        {
+                            request.nodes_aux = Some(part.nodes);
+                            part.ticks
+                        } else {
+                            let mut fallback = supply_trains::Part::vacant();
+                            let contains: &dyn Fn(u32) -> bool =
+                                &|country| shared_selection.contains(country);
+                            let select = (!shared_selection.force_full).then_some(contains);
+                            let t = fallback.capture_strided(
+                                &cached,
+                                request.context,
+                                1,
+                                supply_trains::NODE_PARTS,
+                                select,
+                            );
+                            request.nodes_aux = Some(fallback);
+                            t
+                        };
+                        let trains_ticks = if let Some(
+                            variant_workers::Work::SupplyTrainsTrains(part),
+                        ) = ret_trains
+                        {
+                            request.trains = Some(part.trains);
+                            part.ticks
+                        } else {
+                            let mut fallback = supply_trains::Trains::vacant();
+                            let contains: &dyn Fn(u32) -> bool =
+                                &|country| shared_selection.contains(country);
+                            let select = (!shared_selection.force_full).then_some(contains);
+                            let t = fallback.capture(&cached, request.context, select);
+                            request.trains = Some(fallback);
+                            t
+                        };
+                        if let Some(slot) = engine_allocation::SharedBox::get_mut(&mut shared_selection)
+                        {
+                            selection = std::mem::take(slot);
+                        }
+                        (primary_ticks, aux_ticks, trains_ticks)
+                    } else {
+                        let contains: &dyn Fn(u32) -> bool = &|country| selection.contains(country);
+                        let select = (!selection.force_full).then_some(contains);
+                        let primary_ticks = request.nodes.capture_strided(
+                            &cached,
+                            request.context,
+                            0,
+                            supply_trains::NODE_PARTS,
+                            select,
+                        );
+                        let aux_ticks = request
+                            .nodes_aux
+                            .as_mut()
+                            .unwrap()
+                            .capture_strided(
+                                &cached,
+                                request.context,
+                                1,
+                                supply_trains::NODE_PARTS,
+                                select,
+                            );
+                        let trains_ticks =
+                            request
+                                .trains
+                                .as_mut()
+                                .unwrap()
+                                .capture(&cached, request.context, select);
+                        (primary_ticks, aux_ticks, trains_ticks)
+                    };
+                if let Some(slice) = request.slice.as_mut() {
+                    slice.selection = selection;
+                }
+                Report::SupplyTrains(supply_trains::CaptureReport {
+                    ticks: [
+                        scan.saturating_add(primary_ticks).saturating_add(aux_ticks),
+                        trains_ticks,
+                    ],
+                })
+            } else {
+                Report::SupplyTrains(supply_trains::capture_job(
+                    &cached,
+                    request.context,
+                    request.part,
+                    &mut request.nodes,
+                    request.trains.as_mut(),
+                    request.slice.as_mut(),
+                ))
+            }
         }
         Job::CharacterPortraits(request) => {
             Report::CharacterPortraits(character_portraits::CaptureReport {
@@ -1949,6 +2816,69 @@ fn run_with_memory(
                         packs.fail_navies("physical navy acquisition stopped before reading");
                     }
                 }
+            } else if let crate::extended::OrdinaryPart::Map(packs) = part {
+                let base = *base;
+                let game_state = *game_state;
+                let hour = *hour;
+                let aux = packs.take_aux();
+                let extra = packs.take_extra();
+                let countries = &*countries;
+                let workers = &*workers;
+                let mut aux_part = OrdinaryMapAuxPart {
+                    countries: engine_allocation::SharedBox::clone(countries),
+                    game_state,
+                    aux,
+                };
+                let mut extra_part = OrdinaryMapExtraPart {
+                    countries: engine_allocation::SharedBox::clone(countries),
+                    game_state,
+                    hour,
+                    extra,
+                };
+                let slots = engine_allocation::advisory(|| {
+                    Ok::<_, std::io::Error>((
+                        engine_allocation::boxed_uninit()?,
+                        engine_allocation::boxed_uninit()?,
+                    ))
+                });
+                if let Ok((aux_slot, extra_slot)) = slots {
+                    let (ret_aux, ret_extra) = workers.beside_pair(
+                        variant_workers::Work::OrdinaryMapAux(Box::write(aux_slot, aux_part)),
+                        variant_workers::Work::OrdinaryMapExtra(Box::write(
+                            extra_slot, extra_part,
+                        )),
+                        memory,
+                        base,
+                        collector_workers::hour_stages::Part::FanoutWait,
+                        &mut || {
+                            let cached = countries.roster_view(memory);
+                            packs.capture_primary(&cached, base, game_state);
+                        },
+                    );
+                    if let Some(variant_workers::Work::OrdinaryMapAux(worker_part)) = ret_aux {
+                        packs.restore_aux(worker_part.aux);
+                    } else {
+                        let cached = countries.roster_view(memory);
+                        let mut fallback = packs.take_aux();
+                        fallback.capture(&cached, base, game_state);
+                        packs.restore_aux(fallback);
+                    }
+                    if let Some(variant_workers::Work::OrdinaryMapExtra(worker_part)) = ret_extra {
+                        packs.restore_extra(worker_part.extra);
+                    } else {
+                        let cached = countries.roster_view(memory);
+                        let mut fallback = packs.take_extra();
+                        fallback.capture(&cached, base, game_state, hour);
+                        packs.restore_extra(fallback);
+                    }
+                } else {
+                    let cached = countries.roster_view(memory);
+                    packs.capture_primary(&cached, base, game_state);
+                    aux_part.capture(memory, base);
+                    extra_part.capture(memory, base);
+                    packs.restore_aux(aux_part.aux);
+                    packs.restore_extra(extra_part.extra);
+                }
             } else {
                 let cached = countries.roster_view(memory);
                 part.capture(&cached, *base, *game_state, *hour, *fresh_modifier_guard);
@@ -1956,14 +2886,97 @@ fn run_with_memory(
             Report::OrdinaryPart(OrdinaryReport)
         }
         Job::Slow(request) => {
+            static LAST_SLOW_US: AtomicU64 = AtomicU64::new(0);
+            let started = std::time::Instant::now();
             let cached = request.countries.roster_view(memory);
-            request.packs.capture(
-                &cached,
-                request.base,
-                request.game_state,
-                request.hour,
-                request.force_full,
-                &mut request.stores,
+            let lanes = request.workers.lanes();
+            let slot = request.hour.rem_euclid(24);
+            let fanout = lanes > 1
+                && (request.force_full
+                    || matches!(slot, 0 | 6 | 13 | 14 | 18 | 22)
+                    || LAST_SLOW_US.load(Ordering::Relaxed) >= 1_200);
+            let prepared_slow = if fanout {
+                engine_allocation::advisory(|| {
+                    let parts = engine_allocation::vec(3)?;
+                    let slot_a = engine_allocation::boxed_uninit()?;
+                    let slot_b = engine_allocation::boxed_uninit()?;
+                    let slot_c = engine_allocation::boxed_uninit()?;
+                    Ok::<_, std::io::Error>((parts, slot_a, slot_b, slot_c))
+                })
+                .ok()
+            } else {
+                None
+            };
+            if let Some((mut parts, slot_a, slot_b, slot_c)) = prepared_slow {
+                let (lane_a, lane_b, lane_c) = request.packs.take_lanes(
+                    &mut request.stores,
+                    request.game_state,
+                    request.hour,
+                    request.force_full,
+                );
+                parts.push(variant_workers::Work::SlowLaneA {
+                    part: Box::write(slot_a, lane_a),
+                    countries: engine_allocation::SharedBox::clone(&request.countries),
+                });
+                parts.push(variant_workers::Work::SlowLaneB {
+                    part: Box::write(slot_b, lane_b),
+                    countries: engine_allocation::SharedBox::clone(&request.countries),
+                });
+                parts.push(variant_workers::Work::SlowLaneC {
+                    part: Box::write(slot_c, lane_c),
+                    countries: engine_allocation::SharedBox::clone(&request.countries),
+                });
+                let returned = request.workers.beside_many(
+                    parts,
+                    memory,
+                    request.base,
+                    collector_workers::hour_stages::Part::FanoutWait,
+                    &mut || {
+                        request.packs.capture_local_lane(
+                            &cached,
+                            request.base,
+                            request.game_state,
+                            request.hour,
+                            request.force_full,
+                            &mut request.stores,
+                        );
+                    },
+                );
+                if let Some(completed) = returned {
+                    for work in completed {
+                        match work {
+                            variant_workers::Work::SlowLaneA { part, .. } => {
+                                request.packs.merge_lane_a(*part);
+                            }
+                            variant_workers::Work::SlowLaneB { part, .. } => {
+                                request.packs.merge_lane_b(*part);
+                            }
+                            variant_workers::Work::SlowLaneC { part, .. } => {
+                                request.packs.merge_lane_c(*part, &mut request.stores);
+                            }
+                            _ => {}
+                        }
+                    }
+                } else {
+                    request.packs.fail(
+                        request.hour,
+                        request.force_full,
+                        "slow worker lane failed",
+                    );
+                }
+            } else {
+                request.packs.capture(
+                    &cached,
+                    request.base,
+                    request.game_state,
+                    request.hour,
+                    request.force_full,
+                    &mut request.stores,
+                );
+            }
+            LAST_SLOW_US.store(
+                started.elapsed().as_micros().min(u64::MAX as u128) as u64,
+                Ordering::Relaxed,
             );
             Report::Slow(SlowReport)
         }
@@ -1992,12 +3005,18 @@ fn run_with_memory(
             let _allocation_phase =
                 collector_memory::terminal::enter(collector_memory::terminal::Phase::Extended);
             let cached = request.countries.roster_view(memory);
-            let ticks = request.captured.capture(
+            let workers = &request.workers;
+            let countries = &request.countries;
+            let base = request.base;
+            let lanes = workers.lanes();
+            let ticks = request.captured.capture_parallel(
                 &cached,
-                request.base,
+                base,
                 request.game_state,
                 request.hour,
                 request.force_full,
+                lanes,
+                &mut |parts| workers.industrial_organisations(parts, memory, base, countries),
             );
             Report::IndustrialOrganisations(IndustrialOrganisationsReport { ticks })
         }
@@ -2102,17 +3121,107 @@ fn run_with_memory(
                 request.force_full,
             );
             let cached = request.countries.roster_view(memory);
-            let resource_ticks = request.packs.resource_map.capture_deferred(
-                &cached,
-                base,
-                game_state,
-                hour,
-                force_full,
-                Some(crate::extended::resource_map::Stores {
-                    routes: &mut request.routes_store,
-                    changes: &collector_observers::raid_changes::Observer,
-                }),
-            );
+            let resource_ticks = if request.workers.lanes() > 1 {
+                let mut ticks = [0u64; crate::extended::resource_map::N];
+                let mut temp_weights =
+                    request
+                        .packs
+                        .resource_map
+                        .take_temp_weights(base, game_state, hour, force_full);
+                if let Ok(slot) = engine_allocation::advisory(engine_allocation::boxed_uninit) {
+                    let ret_tw = request.workers.beside(
+                        variant_workers::Work::RaidTempWeights {
+                            part: Box::write(slot, temp_weights),
+                            countries: engine_allocation::SharedBox::clone(&request.countries),
+                        },
+                        memory,
+                        base,
+                        collector_workers::hour_stages::Part::FanoutWait,
+                        &mut || {
+                            ticks[0] = request.packs.resource_map.capture_origins_only(
+                                &cached, base, game_state, hour, force_full, true,
+                            );
+                        },
+                    );
+                    if let Some(variant_workers::Work::RaidTempWeights { part, .. }) = ret_tw {
+                        let (t3, t7) = request.packs.resource_map.restore_temp_weights(*part);
+                        ticks[3] = t3;
+                        ticks[7] = t7;
+                    } else {
+                        request
+                            .packs
+                            .resource_map
+                            .fail_temp_weights("parallel temp/weights worker unavailable");
+                    }
+                } else {
+                    temp_weights.capture(&cached);
+                    ticks[0] = request.packs.resource_map.capture_origins_only(
+                        &cached, base, game_state, hour, force_full, true,
+                    );
+                    let (t3, t7) = request.packs.resource_map.restore_temp_weights(temp_weights);
+                    ticks[3] = t3;
+                    ticks[7] = t7;
+                }
+                let census = request.packs.resource_map.prepare_census();
+                let mut regional = request.packs.resource_map.take_regional(base, game_state);
+                if let Ok(slot) = engine_allocation::advisory(engine_allocation::boxed_uninit) {
+                    let ret_reg = request.workers.beside(
+                        variant_workers::Work::RaidRegional {
+                            part: Box::write(slot, regional),
+                            countries: engine_allocation::SharedBox::clone(&request.countries),
+                        },
+                        memory,
+                        base,
+                        collector_workers::hour_stages::Part::FanoutWait,
+                        &mut || {
+                            ticks[5] = request.packs.resource_map.capture_routes_only(
+                                &cached,
+                                base,
+                                game_state,
+                                Some(crate::extended::resource_map::Stores {
+                                    routes: &mut request.routes_store,
+                                    changes: &collector_observers::raid_changes::Observer,
+                                }),
+                                census,
+                            );
+                        },
+                    );
+                    if let Some(variant_workers::Work::RaidRegional { part, .. }) = ret_reg {
+                        ticks[6] = request.packs.resource_map.restore_regional(*part);
+                    } else {
+                        request
+                            .packs
+                            .resource_map
+                            .fail_regional("parallel regional convoy worker unavailable");
+                    }
+                } else {
+                    regional.capture(&cached);
+                    ticks[5] = request.packs.resource_map.capture_routes_only(
+                        &cached,
+                        base,
+                        game_state,
+                        Some(crate::extended::resource_map::Stores {
+                            routes: &mut request.routes_store,
+                            changes: &collector_observers::raid_changes::Observer,
+                        }),
+                        census,
+                    );
+                    ticks[6] = request.packs.resource_map.restore_regional(regional);
+                }
+                ticks
+            } else {
+                request.packs.resource_map.capture_deferred(
+                    &cached,
+                    base,
+                    game_state,
+                    hour,
+                    force_full,
+                    Some(crate::extended::resource_map::Stores {
+                        routes: &mut request.routes_store,
+                        changes: &collector_observers::raid_changes::Observer,
+                    }),
+                )
+            };
             request.resource_ticks = resource_ticks;
             if !request.inputs_lent {
                 let state_ticks = request.packs.raid_state_inputs.capture_sliced(
@@ -2380,7 +3489,41 @@ fn run_with_memory(
         Job::Countries(request) => Report::Countries(request.run(memory)),
         Job::Templates(request) => Report::Templates(request.run(memory)),
         Job::Wars(request) => Report::Wars(request.run(memory)),
-        Job::States(request) => Report::States(request.run(memory)),
+        Job::States(job) => {
+            let workers = &job.workers;
+            let base = job.request.census.base;
+            let lanes = workers.lanes();
+            Report::States(job.request.run_parallel(
+                memory,
+                lanes,
+                &mut |shards, local| {
+                    let mut parts =
+                        engine_allocation::advisory(|| engine_allocation::vec(shards.len()))
+                            .ok()?;
+                    let mut out =
+                        engine_allocation::advisory(|| engine_allocation::vec(shards.len()))
+                            .ok()?;
+                    for part in shards {
+                        let boxed =
+                            engine_allocation::advisory(|| engine_allocation::boxed(part)).ok()?;
+                        parts.push(variant_workers::Work::OccupationShard(boxed));
+                    }
+                    let completed = workers.beside_many(
+                        parts,
+                        memory,
+                        base,
+                        collector_workers::hour_stages::Part::FanoutWait,
+                        local,
+                    )?;
+                    for item in completed {
+                        if let variant_workers::Work::OccupationShard(part) = item {
+                            out.push(*part);
+                        }
+                    }
+                    Some(out)
+                },
+            ))
+        }
         Job::PresentationPrepare(request) | Job::PresentationSettle(request) => {
             let cached = request.countries.roster_view(memory);
             let inputs = request.inputs.as_deref();
@@ -2513,16 +3656,71 @@ fn run_with_memory(
             ))
         }
         Job::PresentationMovement(request) => {
-            let cached = request.countries.roster_view(memory);
-            let inputs = request.inputs.as_deref();
-            let context = request.context;
-            Report::PresentationMovement(request.pass.capture(
+            let PresentationMovementRequest {
+                workers,
+                countries,
+                context,
+                inputs,
+                pass,
+            } = request;
+            let workers = &*workers;
+            let countries = &*countries;
+            let cached = countries.roster_view(memory);
+            let inputs_ref = inputs.as_deref();
+            let context = *context;
+            let mut runner = |mut land: division_presentation::MovementLandWork,
+                              mut dig_in: division_presentation::MovementDigInWork,
+                              run: &mut dyn FnMut()| {
+                let slots = engine_allocation::advisory(|| {
+                    Ok::<_, std::io::Error>((
+                        engine_allocation::boxed_uninit()?,
+                        engine_allocation::boxed_uninit()?,
+                    ))
+                });
+                if let Ok((land_slot, dig_slot)) = slots {
+                    let (out0, out1) = workers.beside_pair(
+                        variant_workers::Work::MovementLand {
+                            part: Box::write(land_slot, land),
+                            countries: engine_allocation::SharedBox::clone(countries),
+                            inputs: inputs.clone(),
+                        },
+                        variant_workers::Work::MovementDigIn {
+                            part: Box::write(dig_slot, dig_in),
+                            countries: engine_allocation::SharedBox::clone(countries),
+                            inputs: inputs.clone(),
+                        },
+                        memory,
+                        context.base,
+                        collector_workers::hour_stages::Part::FanoutWait,
+                        run,
+                    );
+                    (
+                        match out0 {
+                            Some(variant_workers::Work::MovementLand { part, .. }) => Some(*part),
+                            _ => None,
+                        },
+                        match out1 {
+                            Some(variant_workers::Work::MovementDigIn { part, .. }) => Some(*part),
+                            _ => None,
+                        },
+                    )
+                } else {
+                    let rows = inputs_ref.map_or(&[][..], |inputs| inputs.seeds());
+                    let land_len = land.outcome.len().min(rows.len());
+                    land.capture(&cached, context.base, &rows[..land_len]);
+                    let dig_len = dig_in.len.min(rows.len());
+                    dig_in.capture(&cached, context.base, &rows[..dig_len]);
+                    run();
+                    (Some(land), Some(dig_in))
+                }
+            };
+            Report::PresentationMovement(pass.capture_with_parallel(
                 &cached,
                 context.base,
                 context.game_state,
                 production::Sources {
-                    rows: inputs.map_or(&[], |inputs| inputs.seeds()),
-                    outcome: inputs.map_or(
+                    rows: inputs_ref.map_or(&[], |inputs| inputs.seeds()),
+                    outcome: inputs_ref.map_or(
                         engine_native_memory::walk::Outcome::Unavailable {
                             reason: "acquisition source not supplied",
                         },
@@ -2530,6 +3728,7 @@ fn run_with_memory(
                     ),
                 },
                 Some(context.hour),
+                Some(&mut runner),
             ))
         }
         Job::Intel(request) => {
@@ -2572,15 +3771,29 @@ const fn jobs_per_hour(role: Role) -> usize {
     use Role::*;
     match role {
         Variants => 2 * collector_workers::acquisition::MAX_WORKERS,
-        Governance | GatedProjects | Templates | Stability => {
+        Governance | GatedProjects | Templates | Stability | IndustrialOrganisations => {
             collector_workers::acquisition::MAX_WORKERS
         }
+        FuelDemand => 8,
+        World => 8,
+        IntelResidual => 6,
+        AirBases => 6,
+        Research => 8,
+        Relations => 6,
+        Slow => 4,
+        Buildings => 4,
+        States => 4,
+        AdvisorRoles => 5,
+        RaidState => 2,
+        Divisions => 3,
+        PresentationMovement => 3,
+        OrdinaryMap => 3,
         AirWing => air::WING_PARTS,
         AirRelations => collector_air_relations::air_relations::PARTS,
         AirHistories => collector_air_histories::air_histories::PARTS,
         ShipModelDetails => ship_models::MAX_PARTS,
         CharacterPortraits => character_portraits::PARTS,
-        SupplyTrains => supply_trains::PARTS,
+        SupplyTrains => supply_trains::NODE_PARTS + 1,
         DivisionInputParts => collector_divisions::division_census::MAX_PARTS - 1,
         PresentationStatus | PresentationPreparation => division_presentation::MAX_STATUS_PARTS,
         PresentationPrepare | PresentationSettle => 1,
@@ -2613,7 +3826,22 @@ pub struct Pool {
     final_inputs: Arc<FinalInputsDispatch>,
     ship_details: Arc<ShipDetailsDispatch>,
 }
-const VARIANT_LANES: u8 = 1;
+const VARIANT_LANES: u8 = 0;
+
+fn behind_division_status() -> u8 {
+    [
+        Role::Variants,
+        Role::PresentationPrepare,
+        Role::PresentationPreparation,
+        Role::PresentationSettle,
+        Role::PresentationStatus,
+        Role::Presentation,
+    ]
+    .map(Role::priority)
+    .into_iter()
+    .max()
+    .map_or(0, |last| last.saturating_add(1))
+}
 
 impl Pool {
     #[cfg(any(test, feature = "test-support"))]
@@ -2704,25 +3932,46 @@ impl Pool {
         wake: bool,
     ) -> Result<Ticket, collector_workers::acquisition::SubmitError> {
         match request.as_mut() {
-            Some(Job::Variants(request)) => request.workers.arm_at(self, VARIANT_LANES),
-            Some(Job::Governance(request)) => request.workers.arm(self),
-            Some(Job::GatedProjects(request)) => request.workers.arm(self),
-            Some(Job::Stability(request)) => request
-                .workers
-                .arm_at(self, Role::Stability.priority()),
-            Some(Job::Templates(request)) => request
-                .workers
-                .arm_at(self, Role::Templates.priority()),
+            Some(Job::Variants(request)) => request.workers.arm_at(self, behind_division_status()),
+            Some(Job::Governance(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::GatedProjects(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::Stability(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::Templates(request)) => request.workers.arm_at(self, VARIANT_LANES),
             Some(Job::OrdinaryPart(request))
                 if matches!(request.part, crate::extended::OrdinaryPart::Navies(_)) =>
             {
-                request
-                    .workers
-                    .arm_at(self, Role::OrdinaryNavies.priority())
+                request.workers.arm_at(self, VARIANT_LANES)
             }
-            Some(Job::PresentationSpeedTerms(request)) => request
-                .workers
-                .arm_at(self, Role::PresentationSpeedTerms.priority()),
+            Some(Job::OrdinaryPart(request))
+                if matches!(request.part, crate::extended::OrdinaryPart::Map(_)) =>
+            {
+                request.workers.arm_at(self, VARIANT_LANES)
+            }
+            Some(Job::PresentationSpeedTerms(request)) => {
+                request.workers.arm_at(self, VARIANT_LANES)
+            }
+            Some(Job::PresentationMovement(request)) => {
+                request.workers.arm_at(self, VARIANT_LANES)
+            }
+            Some(Job::IndustrialOrganisations(request)) => {
+                request.workers.arm_at(self, VARIANT_LANES)
+            }
+            Some(Job::SupplyTrains(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::FuelDemand(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::World(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::IntelResidual(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::ScriptVariables(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::RaidState(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::DivisionDetails(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::Research(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::Relations(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::AirBases(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::Slow(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::Buildings(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::States(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::Characters(request)) if request.payload.part == 2 => {
+                request.workers.arm_at(self, VARIANT_LANES)
+            }
             _ => {}
         }
         let role = request.as_ref().map(Job::role);
@@ -2814,7 +4063,7 @@ impl Pool {
     /// Only the owner of the live acquisition schedule may switch its worker policy for the current
     /// capture placement.
     pub(crate) unsafe fn beside_pace(&self, regulars: usize, game: Option<u32>) {
-        self.executor.beside_pace(regulars, game);
+        self.executor.beside_pace_confined(regulars, game);
     }
     pub fn allocated_bytes(&self) -> usize {
         self.executor
@@ -3130,7 +4379,8 @@ mod tests {
         self, Capture,
         fixtures::{ReadTrace, copies},
     };
-    use engine_native_memory::memory::{CountedMemory, ReadCounts};
+    use engine_native_memory::memory::ReadCounts;
+    use engine_native_memory::test_memory::TestMemory;
     use replay_data::rows::TableId;
 
     fn accounted_read(owner: TableId, len: usize) {
@@ -3194,6 +4444,7 @@ mod tests {
 
     fn world_request() -> WorldRequest {
         let mut request = WorldRequest {
+            workers: Default::default(),
             countries: empty_country_snapshot(),
             construction: Some(WorldPart {
                 context: construction::ConstructionRestCopyContext {
@@ -3235,10 +4486,11 @@ mod tests {
             crate::extended::Captured::with_capacities(&crate::extended::Capacities::default());
         let countries = empty_country_snapshot();
         let bytes = empty_memory();
-        let memory = CountedMemory::new(engine_native_memory::memory::SliceMemory {
+        let source = engine_native_memory::memory::SliceMemory {
             base: 0,
             bytes: &bytes,
-        });
+        };
+        let memory = TestMemory::counted(&source);
         let mut job = Job::Stability(captured.take_stability_request(
             &countries,
             0,
@@ -3296,10 +4548,11 @@ mod tests {
             crate::extended::Captured::with_capacities(&crate::extended::Capacities::default());
         let countries = empty_country_snapshot();
         let bytes = empty_memory();
-        let memory = CountedMemory::new(engine_native_memory::memory::SliceMemory {
+        let source = engine_native_memory::memory::SliceMemory {
             base: 0,
             bytes: &bytes,
-        });
+        };
+        let memory = TestMemory::counted(&source);
         let mut mio = Job::IndustrialOrganisations(
             captured.take_industrial_organisations_request(&countries, 0, 0x1000, 8, false),
         );
@@ -3353,10 +4606,11 @@ mod tests {
             crate::extended::Captured::with_capacities(&crate::extended::Capacities::default());
         let countries = empty_country_snapshot();
         let bytes = empty_memory();
-        let memory = CountedMemory::new(engine_native_memory::memory::SliceMemory {
+        let source = engine_native_memory::memory::SliceMemory {
             base: 0,
             bytes: &bytes,
-        });
+        };
+        let memory = TestMemory::counted(&source);
         let mut job =
             Job::WarOverview(captured.take_war_overview_request(&countries, 0, 0x1000, 1, true));
         assert_eq!(job.role(), Role::WarOverview);
@@ -3378,7 +4632,7 @@ mod tests {
 
     fn run_counted(
         job: &mut Job,
-        memory: &impl engine_native_memory::Memory,
+        memory: &TestMemory<'_>,
     ) -> (Report, read_accounting::TableCounts) {
         let reads = Capture::new();
         let report = run_for_test(job, memory);
@@ -3407,8 +4661,10 @@ mod tests {
         let bytes = kit::fixture();
         let run = |cells| {
             let countries = snapshot_at(&kit::memory(&bytes), cells, kit::BASE, kit::GAME_STATE);
-            let memory = CountedMemory::new(kit::memory(&bytes));
-            let mut job = Job::AirBases(RawRequest {
+            let source = kit::memory(&bytes);
+            let memory = TestMemory::counted(&source);
+            let mut job = Job::AirBases(AirBasesRequest {
+                workers: variant_workers::Dispatch::default(),
                 countries,
                 context: AirBasesCopyContext {
                     base: kit::BASE,
@@ -3524,7 +4780,7 @@ mod tests {
                     None,
                 );
                 let mut job = Job::ScoresRails(request);
-                let (_, reads) = run_counted(&mut job, &CountedMemory::new(source()));
+                let (_, reads) = run_counted(&mut job, &TestMemory::counted(&source()));
                 let Job::ScoresRails(request) = job else {
                     unreachable!()
                 };
@@ -3555,10 +4811,11 @@ mod tests {
         assert_eq!(Role::Economy.read_anchor(), TableId::ProvinceSupply);
         assert_eq!(Role::World.read_anchor(), TableId::ProvinceSupply);
         let bytes = empty_memory();
-        let memory = CountedMemory::new(engine_native_memory::memory::SliceMemory {
+        let source = engine_native_memory::memory::SliceMemory {
             base: 0,
             bytes: &bytes,
-        });
+        };
+        let memory = TestMemory::counted(&source);
         let calibration = SharedCalibration::default();
         let mut economy = Job::Economy(economy_request());
         assert_eq!(economy.role(), Role::Economy);
@@ -3684,11 +4941,12 @@ mod tests {
                     &[kit::VIEWERS][..],
                     &[kit::DIVISION + cunit::HANDLE, kit::VIEWERS][..],
                 ] {
-                    let source = CountedMemory::new(Traced {
+                    let traced = Traced {
                         source: kit::memory(&bytes),
                         reads: &reads,
                         faults,
-                    });
+                    };
+                    let source = TestMemory::counted(&traced);
                     let mut previous = fog::IntelJob::new();
                     let capture = Capture::new();
                     let expected = fog::copy_intel_refresh_with_divisions(
@@ -3863,10 +5121,11 @@ mod tests {
         for workers in [0, 1] {
             let bytes = empty_memory();
             let mut direct = economy_request();
-            let memory = CountedMemory::new(engine_native_memory::memory::SliceMemory {
+            let source = engine_native_memory::memory::SliceMemory {
                 base: 0,
                 bytes: &bytes,
-            });
+            };
+            let memory = TestMemory::counted(&source);
             let reads = Capture::new();
             // SAFETY: Isolated unit test with synthetic memory and no live market hooks.
             let expected = unsafe {
@@ -3888,7 +5147,7 @@ mod tests {
                         runner_trace.record((), || {
                             run_economy_shared(
                                 request,
-                                &CountedMemory::new(engine_native_memory::memory::SliceMemory {
+                                &TestMemory::counted(&engine_native_memory::memory::SliceMemory {
                                     base: 0,
                                     bytes: &bytes,
                                 }),
@@ -3934,7 +5193,7 @@ mod tests {
                         runner_trace.record((), || {
                             run_world_shared(
                                 request,
-                                &CountedMemory::new(engine_native_memory::memory::SliceMemory {
+                                &TestMemory::counted(&engine_native_memory::memory::SliceMemory {
                                     base: 0,
                                     bytes: &bytes,
                                 }),
@@ -3993,6 +5252,7 @@ mod tests {
         let mut batch = Batch::new(&pool);
         let mut world = Some(Job::World(world_request()));
         let mut characters = Some(Job::Characters(CharactersRequest {
+            workers: Default::default(),
             final_inputs: None,
             context: CharactersCopyContext {
                 force_full: false,
@@ -4073,10 +5333,11 @@ mod tests {
                         };
                         let key = request.payload.rows.as_ptr() as usize;
                         runner_trace.record(key, || {
-                            let memory = CountedMemory::new(engine_native_memory::memory::SliceMemory {
+                            let source = engine_native_memory::memory::SliceMemory {
                                 base: memory_base,
                                 bytes: &bytes,
-                            });
+                            };
+                            let memory = TestMemory::counted(&source);
                             run_for_test(job, &memory)
                         })
                     },
@@ -4161,7 +5422,8 @@ mod tests {
             unsafe { Pool::start(workers, WORKER_ONLY_JOBS + 1) }.unwrap();
             let make = || {
                 let selection = SliceSelection::for_test(5, false, &[7]).with_census(&[7]);
-                Job::Relations(RawRequest {
+                Job::Relations(RelationsRequest {
+                    workers: variant_workers::Dispatch::default(),
                     countries: empty_country_snapshot(),
                     context: intel::RelationsCopyContext {
                         base: 0,
@@ -4367,7 +5629,7 @@ mod tests {
                 inputs.cloned(),
             ));
             assert_eq!(job.role(), Role::DivisionModelInputs);
-            let Report::DivisionModelInputs(_) = run_for_test(&mut job, &memory) else {
+            let Report::DivisionModelInputs(_) = run_for_test(&mut job, &TestMemory::new(&memory)) else {
                 unreachable!("model witness report type");
             };
             let Job::DivisionModelInputs(request) = job else {

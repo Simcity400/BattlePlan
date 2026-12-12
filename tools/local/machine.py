@@ -18,7 +18,7 @@ import scratch
 GAME_LOCK = Path(tempfile.gettempdir()) / "claude" / "hoi4_game.lock"
 STALE_LOCK_SECONDS = 90 * 60
 CREATE_SUSPENDED = 0x4
-WATCHED = ("replay-desktop.exe", "hoi4.exe", "recorder.exe", "viewer.exe")
+WATCHED = ("battleplan.exe", "battleplan-recorder.exe", "hoi4.exe", "battleplan-cli.exe", "viewer.exe")
 
 
 def checked(value):

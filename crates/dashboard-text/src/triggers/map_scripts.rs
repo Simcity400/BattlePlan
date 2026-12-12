@@ -629,6 +629,26 @@ impl Evaluator<'_, '_> {
         })()
     }
 
+    pub(super) fn capitulated(&self, slot: u32) -> Result<bool, Failure> {
+        const CAPITULATED: u64 = mask::<replay_data::rows::CapitulationRow>(&["capitulated"]);
+        let world = self.world();
+        let raw = world.raw_country(slot).ok_or("Countries lacks the capitulation scope country")?;
+        let row = recorded_row::<tables::Capitulation>(world.tables(), CAPITULATED, raw.into())?.ok_or_else(|| {
+            Failure::input(tables::Capitulation::ID, "capitulated", Some(Store::Country(slot)), "capitulation not recorded for the country")
+        })?;
+        Ok(row.capitulated != 0)
+    }
+
+    pub(super) fn major(&self, slot: u32) -> Result<u8, Failure> {
+        const MAJOR: u64 = mask::<replay_data::rows::WarOverviewCountryRow>(&["major"]);
+        let world = self.world();
+        let raw = world.raw_country(slot).ok_or("Countries lacks the major scope country")?;
+        let row = recorded_row::<tables::WarOverviewCountries>(world.tables(), MAJOR, raw.into())?.ok_or_else(|| {
+            Failure::input(tables::WarOverviewCountries::ID, "major", Some(Store::Country(slot)), "whether the country is a major is recorded only while it is at war")
+        })?;
+        Ok(row.major)
+    }
+
     pub(super) fn surrender_progress(&self, slot: u32) -> Result<i64, Failure> {
         use replay_data::rows::{CapitulationRow, CountryGameScoreInputRow};
         let world = self.world();
@@ -666,7 +686,7 @@ impl Evaluator<'_, '_> {
                     )
                 })?;
         let limits = world.surrender_limits.map_err(Failure::from)?;
-        dashboard_query::surrender::progress(&inputs, &territory, limits)
+        crate::surrender::progress(&inputs, &territory, limits)
             .map(|progress| progress.0)
             .map_err(|error| {
                 Failure::input(error.table, error.field, Some(Store::Country(slot)), error.message)
@@ -853,6 +873,8 @@ impl Evaluator<'_, '_> {
             };
             if slot == 0 {
                 Vec::new()
+            } else if name.ends_with("_enemy_country") {
+                world.enemies(slot)?
             } else {
                 self.country_neighbors(slot)?
             }
@@ -900,7 +922,6 @@ fn recorded<'a, T: replay_data::rows::TableSchema>(
     frame: HourFrame<'a>,
     mask: u64,
 ) -> Result<Vec<Cow<'a, T::Row>>, Failure> {
-    super::inputs::table(frame, T::ID);
     super::world::table::<T>(frame, mask)?
         .iter()
         .map(|row| row.map_err(|why| super::refusal::input_error(T::ID, why)))
@@ -912,7 +933,6 @@ fn recorded_row<'a, T: replay_data::rows::TableSchema>(
     mask: u64,
     key: u128,
 ) -> Result<Option<Cow<'a, T::Row>>, Failure> {
-    super::inputs::table(frame, T::ID);
     super::world::table::<T>(frame, mask)?
         .get(key)
         .map_err(|why| super::refusal::input_error(T::ID, why))

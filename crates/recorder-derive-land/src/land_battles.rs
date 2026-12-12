@@ -291,7 +291,10 @@ impl LandBattles {
             }
         }
         let changes = hour.changes(TableId::LandCombats);
-        let rosters: HashSet<u32> = changes.written.iter().filter(|(_, column)| COMBAT[2..].contains(&usize::from(*column))).map(|&(slot, _)| slot).chain(changes.inserted.iter().copied()).collect();
+        let mut rosters: HashSet<u32> = changes.inserted.iter().copied().collect();
+        for &column in &COMBAT[2..] {
+            rosters.extend(changes.written_col(column).iter().copied());
+        }
         let mut visit = hour.written_rows(TableId::LandCombats, Columns::These(&COMBAT));
         visit.extend(self.finalized.drain(..).filter_map(|combat| combats.slot(u128::from(combat))));
         visit.sort_unstable();
@@ -438,7 +441,7 @@ impl Writer for LandBattles {
     }
 
     fn version(&self) -> u32 {
-        3
+        1
     }
 
     fn tables(&self) -> &'static [Output] {

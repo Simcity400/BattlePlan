@@ -18,25 +18,15 @@ fn key() -> Key {
 
 fn plan() -> FactionHighlight {
     FactionHighlight::new(
-        &BorderMeshes {
-            meshes: BorderClass::ALL
+        &BorderMeshes::from_parts(
+            BorderClass::ALL
                 .iter()
-                .map(|&class| BorderMesh {
-                    class,
-                    chunks: vec![],
-                    coarse_chunks: vec![],
-                    draws: vec![],
-                })
+                .map(|&class| BorderMesh::from_parts(class, vec![], vec![], vec![]))
                 .collect(),
-            hidden: BorderMesh {
-                class: BorderClass::Province,
-                chunks: vec![],
-                coarse_chunks: vec![],
-                draws: vec![],
-            },
-            indices: vec![],
-            one_pixel_provinces: vec![],
-        },
+            BorderMesh::from_parts(BorderClass::Province, vec![], vec![], vec![]),
+            vec![],
+            vec![],
+        ),
         &Regions {
             country_of: vec![].into(),
             owner_of: vec![].into(),

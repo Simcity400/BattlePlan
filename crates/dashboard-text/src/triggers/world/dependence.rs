@@ -45,6 +45,10 @@ fn folds() -> TableRead {
     TableRead::fields(TableId::LexicalTokens, &["literal"])
 }
 
+fn spelled(name: &[u8]) -> TableRead {
+    TableRead::named(TableId::LexicalTokens, "literal", name)
+}
+
 fn prefixed(read: TableRead, prefix: u128, shift: u32) -> TableRead {
     let first = prefix << shift;
     read.rows(first, first | ((1_u128 << shift) - 1))
@@ -234,7 +238,7 @@ impl Query {
                 links(),
             ],
             &Query::Token(token) => vec![folds().row(token.into())],
-            Query::TokenOf(_) => vec![folds()],
+            Query::TokenOf(name) => vec![spelled(name)],
             &Query::Faction(slot) => faction(slot),
             &Query::SameFaction(a, b) => [faction(a), faction(b)].concat(),
             Query::AtWar(..) => wars().to_vec(),
@@ -262,8 +266,8 @@ impl Query {
                 TableRead::fields(T::ResearchTechnologies, &["classifier"]).owned_by(slot, 32),
                 links(),
             ],
-            Query::CompletedProject(..) => vec![
-                folds(),
+            Query::CompletedProject(_, name) => vec![
+                spelled(name),
                 TableRead::fields(T::Projects, &["definition_id", "completed"]),
                 links(),
             ],
@@ -281,11 +285,11 @@ impl Query {
             Query::HasElections(_) => {
                 vec![TableRead::fields(T::Politics, &["has_elections"]), links()]
             }
-            &Query::Flag(kind, id, _) => vec![
-                folds(),
+            Query::Flag(kind, id, name) => vec![
+                spelled(name),
                 prefixed(
-                    TableRead::fields(T::ScriptFlags, &["value", "set_hour"]),
-                    u128::from(kind) << 32 | u128::from(id),
+                    TableRead::fields(T::ScriptFlags, &["value", "set_hour", "remaining_days"]),
+                    u128::from(*kind) << 32 | u128::from(*id),
                     32,
                 ),
             ],

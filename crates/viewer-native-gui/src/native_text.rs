@@ -1,6 +1,8 @@
 
 use std::collections::BTreeMap;
 
+use scene_marks::Unrecorded;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Glyph {
     pub ch: char,
@@ -18,6 +20,7 @@ pub trait Glyphs {
 
     fn glyph(&self, ch: char) -> Option<Glyph> {
         self.own(ch)
+            .or_else(|| matches!(ch, '\u{2014}' | '\u{2013}').then(|| self.own('-')).flatten())
             .or_else(|| (u32::from(ch) > 0x1F).then(|| self.own('?')).flatten())
     }
 }
@@ -105,6 +108,35 @@ pub enum Special {
     Icon(String),
     Currency,
     Number(String),
+    Unrecorded(Unrecorded),
+}
+
+pub const PILL_PLATE_ALPHA: f32 = 0.2;
+pub const PILL_INK_ALPHA: f32 = 0.6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PillBox {
+    pub pad: i32,
+    pub advance: i32,
+}
+
+pub fn pill_box(glyphs: &dyn Glyphs, kind: Unrecorded) -> PillBox {
+    let pad = glyphs.glyph(' ').map_or(0, |glyph| glyph.advance) / 2;
+    let mut word = 0;
+    let mut previous: Option<char> = None;
+    for ch in kind.word().chars() {
+        if let Some(glyph) = glyphs.glyph(ch) {
+            word += previous.map_or(0, |previous| glyphs.kerning(previous, ch)) + glyph.advance;
+            previous = Some(glyph.ch);
+        }
+    }
+    PillBox { pad, advance: word + 2 * pad }
+}
+
+fn pill_ending(text: &[char], at: usize) -> Option<(usize, Unrecorded)> {
+    let start = text[..=at].iter().rposition(|ch| *ch == '\u{2039}')?;
+    let (kind, length) = Unrecorded::starting_chars(&text[start..=at])?;
+    (length == at - start + 1).then_some((start, kind))
 }
 
 pub fn special(text: &[char]) -> Option<(usize, Special)> {
@@ -138,7 +170,13 @@ pub fn special(text: &[char]) -> Option<(usize, Special)> {
 
 type KeyResolver<'a> = dyn Fn(&[char]) -> Option<usize> + 'a;
 
-fn sequence(text: &[char], resolved_key: Option<&KeyResolver<'_>>) -> Option<(usize, Special)> {
+fn sequence(text: &[char], specials: bool, resolved_key: Option<&KeyResolver<'_>>) -> Option<(usize, Special)> {
+    if let Some((kind, length)) = Unrecorded::starting_chars(text) {
+        return Some((length, Special::Unrecorded(kind)));
+    }
+    if !specials {
+        return None;
+    }
     if let Some(resolved_key) = resolved_key
         && text.first() == Some(&RESOLVED_FLAG)
     {
@@ -199,11 +237,13 @@ pub fn find_icon(name: &str, sprite: &dyn Fn(&[u8]) -> Option<IconSprite>) -> Op
 }
 
 fn special_advance(
+    glyphs: &dyn Glyphs,
     special: &Special,
     sprite: &dyn Fn(&[u8]) -> Option<IconSprite>,
     icons_add_height: bool,
 ) -> Result<(i32, Option<i32>), String> {
     Ok(match special {
+        Special::Unrecorded(kind) => (pill_box(glyphs, *kind).advance, None),
         Special::Color(_) => (0, None),
         Special::Flag(_) => (12, None),
         Special::Icon(name) if name.is_empty() => (0, icons_add_height.then_some(0)),
@@ -387,10 +427,8 @@ fn layout(
     let mut index = 0;
     while index < text.len() && layout.widths.len() < 255 {
         let ch = text[index];
-        if limits.special
-            && let Some((length, special)) = sequence(&text[index..], resolved_key)
-        {
-            let (advance, height) = special_advance(&special, sprite, limits.icons_add_height)?;
+        if let Some((length, special)) = sequence(&text[index..], limits.special, resolved_key) {
+            let (advance, height) = special_advance(glyphs, &special, sprite, limits.icons_add_height)?;
             if layout.width <= layout.line_x.wrapping_add(advance) && !layout.overflow() {
                 break;
             }
@@ -481,8 +519,13 @@ fn ellipsis(glyphs: &dyn Glyphs, out: &mut Vec<char>, room: i32) {
     let mut room = room;
     let mut need = 3 * (dot_advance + 1) - glyphs.kerning('.', '.');
     let mut replaced = 0;
-    while replaced < 3 && room < need {
+    while replaced < 3 && room < need && out.len() > replaced {
         let at = out.len() - 1 - replaced;
+        if let Some((start, kind)) = pill_ending(out, at) {
+            room += pill_box(glyphs, kind).advance;
+            out.drain(start..=at);
+            continue;
+        }
         room += glyphs.glyph(out[at]).map_or(0, |glyph| glyph.advance) - dot_advance;
         need -= dot_advance;
         out[at] = '.';
@@ -514,6 +557,11 @@ pub enum Piece {
         tag: String,
         at: [i32; 2],
         resolved: bool,
+    },
+    Plate {
+        at: [i32; 2],
+        size: [i32; 2],
+        color: [f32; 4],
     },
 }
 
@@ -574,14 +622,39 @@ pub fn draw(
             index += 1;
             continue;
         }
-        if special
-            && let Some((length, sequence)) = sequence(
-                &text[index..],
-                laid.resolved_flags
-                    .then_some(&resolved_key as &dyn Fn(&[char]) -> Option<usize>),
-            )
-        {
+        if let Some((length, sequence)) = sequence(
+            &text[index..],
+            special,
+            laid.resolved_flags
+                .then_some(&resolved_key as &dyn Fn(&[char]) -> Option<usize>),
+        ) {
             match &sequence {
+                Special::Unrecorded(kind) => {
+                    let pill = pill_box(glyphs, *kind);
+                    let shift = line_height / 2 - height(line) / 2;
+                    let quiet = |alpha: f32| [color[0], color[1], color[2], color[3] * alpha];
+                    pieces.push(Piece::Plate {
+                        at: [pen, top - shift],
+                        size: [pill.advance, line_height],
+                        color: quiet(PILL_PLATE_ALPHA),
+                    });
+                    let mut x = pen + pill.pad;
+                    let mut before: Option<char> = None;
+                    for ch in kind.word().chars() {
+                        let Some(glyph) = glyphs.glyph(ch) else { continue };
+                        x += before.map_or(0, |before| glyphs.kerning(before, glyph.ch));
+                        if glyph.height >= 1 {
+                            pieces.push(Piece::Glyph {
+                                ch: glyph.ch,
+                                at: [x + glyph.xoffset, top + glyph.yoffset - shift],
+                                color: quiet(PILL_INK_ALPHA),
+                            });
+                        }
+                        x += glyph.advance;
+                        before = Some(glyph.ch);
+                    }
+                    pen += pill.advance;
+                }
                 Special::Color(Some('!')) if stack.len() > 1 => {
                     color = stack[stack.len() - 2];
                     stack.pop();

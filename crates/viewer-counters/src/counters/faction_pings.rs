@@ -289,12 +289,17 @@ impl PreparedPins {
         report: &mut CounterReport,
     ) {
         use viewer_native_gui::{icon_windows::{Owner, Plan}, native_resources::Context};
+        let viewport = gui_resources_viewport(inputs.viewport, inputs.ui_scale);
+        if self.placed.is_empty() && view.stand_empty(FACTION_PING_WINDOW, inputs.windows, viewport)
+        {
+            return;
+        }
         let flags = viewer_counter_kit::gui_windows::window_flags(inputs, countries);
         let resources = viewer_counter_kit::gui_windows::gui_assets(inputs, flags.as_ref());
         let context = Context {
             resources: &resources,
             windows: inputs.windows,
-            viewport: gui_resources_viewport(inputs.viewport, inputs.ui_scale),
+            viewport,
             time: Some(time),
         };
         let reached = {

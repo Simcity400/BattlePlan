@@ -2,7 +2,8 @@ use crate::{
     hook::Hook,
     watch_registry::{Notification, WatchRegistry},
 };
-use engine_mutations::{building_mutations::MUTATIONS, building_mutations::Receiver};
+use collector_observers::building_bombing::{self, BuildingChange};
+use engine_mutations::building_mutations::{DAMAGE_STEP, MUTATIONS, Receiver, sites};
 use engine_native_memory::Memory;
 use std::{
     ops::Range,
@@ -127,23 +128,20 @@ fn status_of(receiver: Receiver, first: usize) -> Option<usize> {
     }
 }
 
-#[must_use]
-struct Forwarded(
-    #[expect(dead_code, reason = "held only so its drop releases the territory marks")]
-    Option<crate::territory_changes::Marks<'static>>,
-    #[expect(dead_code, reason = "held only so its drop releases the dirty set")]
-    Option<crate::dirty_set::Dirty<'static>>,
-    #[expect(dead_code, reason = "held only so its drop releases the dirty set")]
-    Option<crate::dirty_set::Dirty<'static>>,
-);
-
-fn forward(receiver: Receiver, first: usize) -> Forwarded {
+fn changed(site: usize, first: usize) -> BuildingChange {
+    let status = WATCHES.notify_site(site, first);
+    let receiver = MUTATIONS[site].1;
     if receiver == Receiver::Structure {
         crate::territory_changes::poison();
         crate::rail_changes::poison();
         crate::raid_changes::poison();
         collector_observers::air_base_carry_changes::poison();
-        return Forwarded(None, None, None);
+        return BuildingChange {
+            status,
+            territory: None,
+            rail: None,
+            raid: None,
+        };
     }
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let location = status_of(receiver, first)
@@ -153,17 +151,19 @@ fn forward(receiver: Receiver, first: usize) -> Forwarded {
         Some(bytes) => {
             let flags = u32::from_le_bytes(bytes[..4].try_into().unwrap());
             let location = u32::from_le_bytes(bytes[4..].try_into().unwrap());
-            Forwarded(
-                Some(crate::territory_changes::building_changed(flags, location)),
-                crate::rail_changes::building_changed(flags, location),
-                crate::raid_changes::building_changed(flags, location),
-            )
+            BuildingChange {
+                status,
+                territory: Some(crate::territory_changes::building_changed(flags, location)),
+                rail: crate::rail_changes::building_changed(flags, location),
+                raid: crate::raid_changes::building_changed(flags, location),
+            }
         }
-        None => Forwarded(
-            Some(crate::territory_changes::building_unnamed()),
-            Some(crate::rail_changes::building_unnamed()),
-            Some(crate::raid_changes::building_unnamed()),
-        ),
+        None => BuildingChange {
+            status,
+            territory: Some(crate::territory_changes::building_unnamed()),
+            rail: Some(crate::rail_changes::building_unnamed()),
+            raid: Some(crate::raid_changes::building_unnamed()),
+        },
     }
 }
 
@@ -232,9 +232,7 @@ impl Hooks {
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
         if cfg!(feature = "building_changes")
-            && MUTATIONS
-                .iter()
-                .all(|(site, _)| crate::located(base, site.rva).is_ok())
+            && sites().all(|(_, site)| crate::located(base, site.rva).is_ok())
         {
             let callbacks: [usize; SITES] = [
                 set_level as *const () as usize,
@@ -246,13 +244,16 @@ impl Hooks {
                 clear_building_status as *const () as usize,
                 enter_nudge_mode as *const () as usize,
             ];
-            for (index, (site, _)) in MUTATIONS.iter().enumerate() {
+            for (index, site) in sites() {
                 let code = engine_sites::hook(base, site.rva)?;
                 let hook =
                     unsafe { Hook::new(code.address, callbacks[index], code.sentinel::<16>()?) }
                         .map_err(|_| "native hook construction failed")?;
                 ORIGINAL[index].store(hook.trampoline(), Ordering::Release);
                 hooks.push(hook);
+            }
+            if engine_sites::postern_1_20_2() {
+                building_bombing::watch_damage(|building| changed(DAMAGE_STEP, building))?;
             }
         }
         if hooks.is_empty() {
@@ -282,21 +283,18 @@ impl Hooks {
         {
             return Ok(false);
         }
-        WATCHES
-            .registry
-            .set_enabled(enabled && !self.hooks.is_empty());
+        let active = enabled && !self.hooks.is_empty();
+        WATCHES.registry.set_enabled(active);
         collector_observers::nuclear_strikes::forwarder(
             replay_data::rows::NuclearStrikePart::Buildings,
-            enabled && !self.hooks.is_empty(),
+            active,
         );
-        collector_observers::world_input_changes::fog_forwarder(
-            enabled && self.hooks.len() == SITES,
-        );
-        crate::rail_changes::forwarder(enabled && !self.hooks.is_empty());
-        crate::raid_changes::forwarder(enabled && !self.hooks.is_empty());
+        collector_observers::world_input_changes::fog_forwarder(active);
+        crate::rail_changes::forwarder(active);
+        crate::raid_changes::forwarder(active);
         collector_observers::air_base_carry_changes::forwarder(
             collector_observers::air_base_carry_changes::Forwarder::Building,
-            enabled && self.hooks.len() == SITES,
+            active,
         );
         Ok(true)
     }
@@ -318,9 +316,8 @@ macro_rules! callback {
     ($name:ident, $site:expr, ($first:ident $(, $arg:ident)*)) => {
         unsafe extern "system" fn $name($first: usize $(, $arg: usize)*) -> usize {
             let timing = crate::hook_timing::enter(crate::hook_timing::Family::BuildingChanges);
-            let _notification = WATCHES.notify_site($site, $first);
+            let _change = changed($site, $first);
             let _fog = ($site == 7).then(collector_observers::world_input_changes::fog_nudge_entered);
-            let _forwarded = forward(MUTATIONS[$site].1, $first);
             let original: unsafe extern "system" fn($first: usize $(, $arg: usize)*) -> usize =
                 unsafe { std::mem::transmute(ORIGINAL[$site].load(Ordering::Acquire)) };
             timing.original(|| unsafe { original($first $(, $arg)*) })
@@ -330,7 +327,7 @@ macro_rules! callback {
 callback!(set_level, 0, (building, level, notify));
 callback!(
     apply_damage_step,
-    1,
+    DAMAGE_STEP,
     (building, out, amount, first, cause, second)
 );
 callback!(advance_repair, 2, (building, out, progress, flag));
@@ -342,8 +339,7 @@ unsafe extern "system" fn destroy_healthy_levels(
     source: usize,
 ) -> usize {
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::BuildingChanges);
-    let _notification = WATCHES.notify_site(3, building);
-    let _forwarded = forward(MUTATIONS[3].1, building);
+    let _change = changed(3, building);
     let _nuclear = collector_observers::nuclear_strikes::building(building, source);
     let original: unsafe extern "system" fn(usize, usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(ORIGINAL[3].load(Ordering::Acquire)) };

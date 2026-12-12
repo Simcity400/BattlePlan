@@ -96,7 +96,7 @@ fn has_unobserved_result(report: &Report, event: u64, result: u64) {
     }));
 }
 
-fn replay_of(frames: &[DecodedFrame]) -> Replay {
+fn replay_of(frames: &[DecodedFrame]) -> Recording {
     let mut records = vec![Record::SessionStart(SessionStart {
         id: 1,
         process_id: 1,
@@ -157,7 +157,7 @@ fn replay_of(frames: &[DecodedFrame]) -> Replay {
             }]));
         records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
     }
-    Replay::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap()
+    Recording::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap()
 }
 
 #[test]

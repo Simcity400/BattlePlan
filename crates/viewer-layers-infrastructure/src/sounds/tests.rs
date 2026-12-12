@@ -320,6 +320,32 @@ fn fed(side: &MapSide) -> &super::SoundsFed {
 const LAST: replay_data::Hour = 23;
 
 #[test]
+fn deferred_audio_settles_at_the_same_hour_without_a_view_change() {
+    for result in [Some(audio(true)), Some(audio(false)), None] {
+        let audible = result.as_ref().is_some_and(|audio| audio.battle.is_some());
+        let slot = Arc::new(std::sync::OnceLock::new());
+        let sounds = Sounds::new(None).with_deferred_audio(Arc::clone(&slot));
+        let entry = open(units(record(24, campaign), "deferred audio"), quick()).unwrap();
+        let mut side = MapSide::new(entry, vec![Box::new(super::SoundsFed::new(sounds))], View::default()).unwrap();
+        side.anchor(0, false, 1.0, true);
+        side.catch_up(0).unwrap();
+        assert!(fed(&side).battles().is_none());
+
+        assert!(slot.set(result).is_ok());
+        assert!(side.inputs_changed());
+        side.catch_up(0).unwrap();
+        assert!(!side.inputs_changed());
+        let battles = fed(&side).battles();
+        assert_eq!(battles.is_some(), audible);
+        if let Some(battles) = battles {
+            assert_eq!(battles.battles[0].key, 77);
+            assert_eq!(battles.battles[0].sub_units["name 0"], 12);
+        }
+        assert!(side.exact_for_request(0));
+    }
+}
+
+#[test]
 fn on_their_worker_the_battles_equal_composed_at_each_hour() {
     let entry = open(units(record(24, campaign), "sounds fed"), quick()).unwrap();
     let mut side = MapSide::new(Arc::clone(&entry), vec![Box::new(super::SoundsFed::new(Sounds::new(Some(audio(true)))))], View::default()).unwrap();

@@ -86,6 +86,51 @@ impl ReadHours {
         selection: &collector_certificates::slicing::SliceSelection,
         hour: i32,
     ) -> io::Result<()> {
+        if !selection.force_full {
+            let previous = &mut self.0[table.index()];
+            let sorted = owners.windows(2).all(|pair| pair[0] < pair[1]);
+            let kept = sorted
+                && previous.iter().all(|&(o, _)| {
+                    selection.live(o)
+                        && (!selection.contains(o)
+                            || owners.binary_search(&o).is_ok()
+                            || selection.reads(o))
+                });
+            if kept {
+                let mut can_update_in_place = true;
+                for &o in owners {
+                    if selection.contains(o)
+                        && previous.binary_search_by_key(&o, |e| e.0).is_err()
+                    {
+                        can_update_in_place = false;
+                        break;
+                    }
+                }
+                if can_update_in_place {
+                    for o in selection.read_owners() {
+                        if previous.binary_search_by_key(&o, |e| e.0).is_err() {
+                            can_update_in_place = false;
+                            break;
+                        }
+                    }
+                }
+                if can_update_in_place {
+                    for &o in owners {
+                        if selection.contains(o)
+                            && let Ok(idx) = previous.binary_search_by_key(&o, |e| e.0)
+                        {
+                            previous[idx].1 = hour;
+                        }
+                    }
+                    for o in selection.read_owners() {
+                        if let Ok(idx) = previous.binary_search_by_key(&o, |e| e.0) {
+                            previous[idx].1 = hour;
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+        }
         let mut ordered;
         let owners = if owners.windows(2).any(|pair| pair[0] >= pair[1]) {
             ordered = engine_allocation::vec(owners.len())?;
@@ -177,22 +222,28 @@ impl ReadHours {
             && token.allows_row_updates()
             && baseline.len() == count
         {
-            let mut changed = 0;
-            let same_keys = rows().zip(baseline).all(|(row, previous)| {
-                changed += usize::from(row.sample_hour != previous.sample_hour);
-                row.table == previous.table && row.owner == previous.owner
-            });
-            if same_keys {
-                if changed == 0 {
-                    return Ok(TableInput::ComparedEqual(token));
+            let mut same_keys = true;
+            let mut indices = Vec::new();
+            let mut current = Vec::new();
+            for (index, (row, previous)) in rows().zip(baseline).enumerate() {
+                if row.table != previous.table || row.owner != previous.owner {
+                    same_keys = false;
+                    break;
                 }
-                let mut indices = engine_allocation::vec(changed)?;
-                let mut current = engine_allocation::vec(changed)?;
-                for (index, (row, previous)) in rows().zip(baseline).enumerate() {
-                    if row.sample_hour != previous.sample_hour {
-                        indices.push(index);
-                        current.push(row);
+                if row.sample_hour != previous.sample_hour {
+                    if indices.len() == indices.capacity() {
+                        engine_allocation::reserve(&mut indices, 1)?;
                     }
+                    if current.len() == current.capacity() {
+                        engine_allocation::reserve(&mut current, 1)?;
+                    }
+                    indices.push(index);
+                    current.push(row);
+                }
+            }
+            if same_keys {
+                if indices.is_empty() {
+                    return Ok(TableInput::ComparedEqual(token));
                 }
                 return Ok(TableInput::ComparedChanges {
                     token,
@@ -409,6 +460,17 @@ fn baseline_retention(
             | TableId::CharacterRoleTraits
             | TableId::StateResistance
             | TableId::Projects
+            | TableId::CombatLogGroups
+            | TableId::CombatLogMonths
+            | TableId::CombatLogManpower
+            | TableId::CombatLogTemplates
+            | TableId::CombatLogReferences
+            | TableId::CombatLogBattles
+            | TableId::CombatLogEnemyEquipment
+            | TableId::CombatLogBattleSides
+            | TableId::CombatLogBattleEquipment
+            | TableId::CombatLogBattleModifiers
+            | TableId::CombatLogBattleCountries
     ) {
         return BaselineRetention::Meta;
     }
@@ -602,6 +664,7 @@ struct Campaign<B: SegmentBackend = FileBackend, S: Schedule = Unrestricted> {
     intel_shadow: IntelShadow,
     projection_scratch: ProjectionScratch,
     lexical_conversion: LexicalConversionStats,
+    last_daily_retry: Option<(BranchId, TableId, usize)>,
     history_lease: Option<File>,
     columnar: crate::columnar::Columnar,
 }
@@ -672,6 +735,7 @@ impl<S: Schedule> Campaign<FileBackend, S> {
             intel_shadow: IntelShadow::default(),
             projection_scratch: ProjectionScratch::default(),
             lexical_conversion: LexicalConversionStats::default(),
+            last_daily_retry: None,
             history_lease: history_file,
             columnar,
         })
@@ -691,6 +755,7 @@ impl<B: SegmentBackend, S: Schedule> Campaign<B, S> {
         self.sliced_cache.clear();
         self.sliced_owners.fill(None);
         self.sliced_reads.clear();
+        self.last_daily_retry = None;
         self.sliced_branch = None;
         self.country_intel_sample = None;
         self.country_intel_hour = None;
@@ -823,14 +888,15 @@ impl<B: SegmentBackend, S: Schedule> Campaign<B, S> {
             let live = |owner| selection.live(owner);
             match input {
                 TableInput::SliceUpdate { token, .. }
-                    if token.is_untracked()
-                        && self.owner_sliced(table)
-                        && !selection.force_full =>
+                    if token.is_untracked() && self.owner_sliced(table) =>
                 {
                     if let Some(fresh_owners) = masked_owners(table)? {
                         self.sliced_reads
                             .merge(table, &fresh_owners, selection, hour)?;
-                        if let Some(previous_owners) = self.sliced_owners[table.index()].as_deref()
+                        if selection.force_full {
+                            self.sliced_owners[table.index()] = Some(fresh_owners);
+                        } else if let Some(previous_owners) =
+                            self.sliced_owners[table.index()].as_deref()
                         {
                             let mut next = engine_allocation::vec(
                                 previous_owners.len().saturating_add(fresh_owners.len()),
@@ -1219,6 +1285,7 @@ impl<B: SegmentBackend, S: Schedule> Campaign<B, S> {
                     );
                     continue;
                 }
+                let restarting = !self.spool.is_open();
                 if !cache_staggered {
                     if let Some(cached) = self.staggered_cache.get(&table) {
                         *input = cached.input()?;
@@ -1232,10 +1299,17 @@ impl<B: SegmentBackend, S: Schedule> Campaign<B, S> {
                                 "staggered cache empty on new branch; full refresh required",
                             )?,
                         });
+                    } else if let Some(rows) =
+                        self.encoder
+                            .keyframe_carry(table, source.branch, source.hour, restarting)
+                    {
+                        *input = TableInput::SharedComplete(match self.encoder.shared_baseline(table) {
+                            Some(shared) => Arc::clone(shared),
+                            None => Arc::new(rows.try_clone()?),
+                        });
                     }
                     continue;
                 }
-                let restarting = !self.spool.is_open();
                 let cached = self.staggered_cache.get(&table);
                 if self
                     .encoder
@@ -1708,7 +1782,6 @@ impl<B: SegmentBackend, S: Schedule> Campaign<B, S> {
             self.commit_baseline(prepared)?;
             self.columnar.complete(branch, hour);
             self.tracker.record_hour(branch, hour)?;
-            #[cfg(feature = "alloc-fault-injection")]
             collector_memory::terminal::committed_hour();
         }
         let _span = span.switch(collector_workers::spool_phases::Phase::Commit);
@@ -1877,6 +1950,19 @@ impl<B: SegmentBackend, S: Schedule> Campaign<B, S> {
         }
         Ok(())
     }
+
+    fn daily_retry_stalled(&self, branch: BranchId, table: TableId, input: &TableInput) -> bool {
+        let Some((prev_branch, prev_table, prev_len)) = self.last_daily_retry else {
+            return false;
+        };
+        if prev_branch != branch || prev_table != table {
+            return false;
+        }
+        matches!(
+            input,
+            TableInput::Sampled(TableView::Truncated { rows, .. }) if rows.len() <= prev_len
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1887,9 +1973,20 @@ fn needs_retry(tables: &[TableInput; TABLE_COUNT]) -> bool {
 pub(crate) const RETRY_SLICED: u16 = u16::MAX;
 pub(crate) const RETRY_VALIDATION: u16 = u16::MAX - 1;
 
+#[cfg(test)]
 fn retry_table(tables: &[TableInput; TABLE_COUNT]) -> Option<TableId> {
+    retry_table_with(tables, |_, _| false)
+}
+
+fn retry_table_with(
+    tables: &[TableInput; TABLE_COUNT],
+    suppress: impl Fn(TableId, &TableInput) -> bool,
+) -> Option<TableId> {
     TableId::ALL.into_iter().find(|&table| {
         let input = &tables[table.index()];
+        if suppress(table, input) {
+            return false;
+        }
         match replay_data::cadence::cadence(table) {
             replay_data::cadence::Cadence::Static => !matches!(
                 input,
@@ -2019,7 +2116,9 @@ pub struct PreparedFrame {
     operation_publication:
         Option<collector_operation_outcomes::extended::operation_outcomes::Publication>,
     map_event_publication: Option<collector_capture::extended::map_events::Publication>,
-    event_feed_publication: Option<collector_observers::event_feed_history::Prepared>,
+    event_feed_publication: Option<collector_observers::event_feed_history::PublicationReceipt>,
+    #[cfg(test)]
+    test_deferred_payload: Vec<u8>,
 }
 
 impl PreparedFrame {
@@ -2103,15 +2202,15 @@ impl CapturedStatistics {
     }
 }
 
-struct PublicationReceipt(Option<collector_observers::event_feed_history::Prepared>);
+struct PublicationReceipt(Option<collector_observers::event_feed_history::PublicationReceipt>);
 impl Drop for PublicationReceipt {
     fn drop(&mut self) {
-        if let Some(publication) = &self.0 {
+        if let Some(publication) = self.0 {
             // SAFETY: Dropping an uncommitted spool receipt discards its publication once.
             unsafe {
                 collector_observers::event_feed_observer::discarded(
                     publication.publication(),
-                    publication.row().generation,
+                    publication.generation(),
                 );
             }
         }
@@ -2135,6 +2234,8 @@ struct QueuedFrame {
     viewed: Option<ViewedFlag>,
     line_output_receipt: collector_output::line_tables::Receipt,
     construction_ic_receipt: collector_output::construction_tables::Receipt,
+    #[cfg(test)]
+    test_deferred_payload: Vec<u8>,
 }
 
 fn pending_storage(context: &[PendingBranch], capacity: usize) -> usize {
@@ -2152,6 +2253,16 @@ fn pending_storage(context: &[PendingBranch], capacity: usize) -> usize {
             .sum::<usize>()
 }
 impl QueuedFrame {
+    #[cfg(test)]
+    fn test_payload_bytes(&self) -> usize {
+        self.test_deferred_payload.capacity()
+    }
+
+    #[cfg(not(test))]
+    fn test_payload_bytes(&self) -> usize {
+        0
+    }
+
     fn storage_bytes(&self) -> usize {
         size_of::<Self>()
             + self.id.capacity()
@@ -2165,17 +2276,13 @@ impl QueuedFrame {
                 .map_event_publication
                 .as_ref()
                 .map_or(0, |publication| publication.allocated_bytes())
-            + self
-                .event_feed_publication
-                .0
-                .as_ref()
-                .map_or(0, |publication| publication.allocated_bytes())
             + self.viewed.as_ref().map_or(0, |viewed| {
                 viewed.tag.capacity()
                     + viewed.cosmetic.capacity()
                     + viewed.original.as_ref().map_or(0, String::capacity)
                     + viewed.group.capacity()
             })
+            + self.test_payload_bytes()
     }
 }
 
@@ -2241,7 +2348,9 @@ impl<S: Schedule> Drop for Processor<S> {
                     && let Some(publication) = frame.event_feed_publication.0.take()
                 {
                     // SAFETY: Originating spool resolves a writer-confirmed publication receipt.
-                    let _ = unsafe { collector_observers::event_feed_observer::accepted(&publication) };
+                    let _ = unsafe {
+                        collector_observers::event_feed_observer::accepted_receipt(publication)
+                    };
                 }
             }
         }
@@ -2830,6 +2939,21 @@ impl<S: Schedule> Processor<S> {
                         .untracked_slice_token(table, branch, clock.hour, force)
                         .is_some()
             };
+            let can_mask_projects = campaign.owner_sliced(TableId::Projects)
+                && campaign.sliced_branch == Some(branch)
+                && campaign.sliced_cache.get(&TableId::Projects).is_none()
+                && campaign.sliced_owners[TableId::Projects.index()].is_some()
+                && campaign
+                    .columnar
+                    .has_complete(TableId::Projects, branch, clock.hour)
+                && captured
+                    .extended
+                    .slice_selection(TableId::Projects)
+                    .is_some()
+                && campaign
+                    .encoder
+                    .untracked_slice_token(TableId::Projects, branch, clock.hour, force)
+                    .is_some();
             let has_research_carried = captured.extended.research_carried_owners().is_some();
             let has_technology_carried = captured.extended.technology_carried_owners().is_some();
             collector_projection::projection::SlicedSkip {
@@ -2839,7 +2963,7 @@ impl<S: Schedule> Processor<S> {
                     && can_skip_carried(TableId::ResearchModifiers),
                 technologies_carried: has_technology_carried
                     && can_skip_carried(TableId::ResearchTechnologies),
-                projects_masked: can_skip_carried(TableId::Projects),
+                projects_masked: can_mask_projects,
             }
         };
         let mut characters = CharacterConversion::new(
@@ -2928,14 +3052,18 @@ impl<S: Schedule> Processor<S> {
             },
         )?;
         campaign.assemble_line_output(&mut source, captured);
-        let event_feed_publication = captured.extended.event_feed().prepare_pack()?;
-        if let Some(publication) = &event_feed_publication {
-            let mut rows = engine_allocation::vec(1)?;
-            rows.push(replay_data::rows::RowCodec::try_clone(publication.row())?);
-            source.tables[TableId::EventFeedHistory.index()] = TableInput::Sampled(
-                TableView::Complete(replay_data::rows::TableRows::EventFeedHistory(rows)),
-            );
-        }
+        let event_feed_publication =
+            if let Some(publication) = captured.extended.event_feed().prepare_pack()? {
+                let (row, receipt) = publication.into_parts();
+                let mut rows = engine_allocation::vec(1)?;
+                rows.push(row);
+                source.tables[TableId::EventFeedHistory.index()] = TableInput::Sampled(
+                    TableView::Complete(replay_data::rows::TableRows::EventFeedHistory(rows)),
+                );
+                Some(receipt)
+            } else {
+                None
+            };
         let operation_publication =
         // SAFETY: The spool assembles its own frame's interval while the originating observer is
         // live.
@@ -2976,7 +3104,23 @@ impl<S: Schedule> Processor<S> {
             captured.extended.fuel_awards(),
             &mut source.tables,
         )?;
-        let retry = retry_table(&source.tables);
+        let retry = retry_table_with(&source.tables, |table, input| {
+            captured.extended.intel_retry_blocked(table)
+                || campaign.daily_retry_stalled(branch, table, input)
+        });
+        campaign.last_daily_retry = retry.and_then(|table| {
+            matches!(
+                replay_data::cadence::cadence(table),
+                replay_data::cadence::Cadence::Daily(_)
+            )
+            .then(|| match &source.tables[table.index()] {
+                TableInput::Sampled(TableView::Truncated { rows, .. }) => {
+                    Some((branch, table, rows.len()))
+                }
+                _ => None,
+            })
+            .flatten()
+        });
         if let Some(table) = retry {
             // SAFETY: The sole spool publishes the retry cause for its own frame.
             unsafe { retry_cause() }.store(
@@ -3029,6 +3173,8 @@ impl<S: Schedule> Processor<S> {
             operation_publication,
             map_event_publication,
             event_feed_publication,
+            #[cfg(test)]
+            test_deferred_payload: Vec::new(),
         })
     }
 
@@ -3047,13 +3193,13 @@ impl<S: Schedule> Processor<S> {
         let _details = replay_data::codec::error_details_scope();
         let _phase = collector_memory::terminal::enter(collector_memory::terminal::Phase::Spool);
         if collector_memory::terminal::failed() {
-            if let Some(publication) = &prepared.event_feed_publication {
+            if let Some(publication) = prepared.event_feed_publication {
                 // SAFETY: Originating spool discards an uncommitted publication on terminal OOM.
                 unsafe {
                     collector_observers::event_feed_observer::discarded(
-                    publication.publication(),
-                    publication.row().generation,
-                );
+                        publication.publication(),
+                        publication.generation(),
+                    );
                 }
             }
             return Err(io::ErrorKind::OutOfMemory.into());
@@ -3072,6 +3218,8 @@ impl<S: Schedule> Processor<S> {
             operation_publication,
             map_event_publication,
             event_feed_publication,
+            #[cfg(test)]
+            test_deferred_payload,
         } = prepared;
         let event_feed_publication = PublicationReceipt(event_feed_publication);
         self.unpublished_families |= unpublished_families;
@@ -3165,6 +3313,8 @@ impl<S: Schedule> Processor<S> {
             viewed: work.viewed.take(),
             line_output_receipt: work.line_output_receipt,
             construction_ic_receipt: work.construction_ic_receipt,
+            #[cfg(test)]
+            test_deferred_payload,
         })?;
         let receipt_bytes = frame.storage_bytes();
         let write_bytes = work
@@ -3251,7 +3401,7 @@ impl<S: Schedule> Processor<S> {
         } = *frame;
         if let Some(publication) = event_feed_publication.0.take() {
             // SAFETY: Originating spool resolves a writer-confirmed event-feed publication receipt.
-            unsafe { collector_observers::event_feed_observer::accepted(&publication)? };
+            unsafe { collector_observers::event_feed_observer::accepted_receipt(publication)? };
         }
         if let Some(publication) = operation_publication {
             // SAFETY: The originating spool has the writer receipt and still owns the observers.
@@ -3266,7 +3416,6 @@ impl<S: Schedule> Processor<S> {
         campaign.construction_ic.written(construction_ic_receipt);
         campaign.tracker.record_hour(branch, clock.hour)?;
         campaign.columnar.complete(branch, clock.hour);
-        #[cfg(feature = "alloc-fault-injection")]
         collector_memory::terminal::committed_hour();
         let stats = &mut self.stats;
         stats.hours += 1;
@@ -4435,10 +4584,15 @@ fn decoded_with_helper_steps(
     // SAFETY: This worker records phases on the counters assigned to its spool role.
     unsafe { collector_workers::spool_phases::SPOOL
         .span(collector_workers::spool_phases::Phase::ConvertCore) };
+    let mut rounded = [false; TABLE_COUNT];
     let tables = if let Some(reason) = failure {
         unavailable_tables(reason)
     } else {
-        let mut tables = unavailable_tables(NOT_ACQUIRED);
+        let mut tables = std::array::from_fn(|_| {
+            TableInput::Sampled(TableView::Unavailable {
+                reason: String::new(),
+            })
+        });
         match conversion.helper {
             None => {
                 let started = std::time::Instant::now();
@@ -4472,6 +4626,7 @@ fn decoded_with_helper_steps(
                     conversion,
                     split,
                     &mut tables,
+                    &mut rounded,
                     &mut costs,
                     (span, helper_steps),
                 );
@@ -4481,23 +4636,41 @@ fn decoded_with_helper_steps(
             .state_inputs
             .occupation
             .input(conversion.projection.as_deref_mut());
+        rounded[TableId::StateResistance.index()] = false;
         for (table, value) in collector_factions::faction_companions::TABLES
             .into_iter()
             .zip(captured.faction_companions.inputs())
         {
             tables[table.index()] = value;
+            rounded[table.index()] = false;
         }
         for (table, value) in collector_factions::faction_goals::TABLES
             .into_iter()
             .zip(captured.faction_goals.inputs())
         {
             tables[table.index()] = value;
+            rounded[table.index()] = false;
         }
         captured
             .map
             .naval
             .management
             .insert(collector_naval_management::forces::TABLES, &mut tables);
+        for table in collector_naval_management::forces::TABLES {
+            rounded[table.index()] = false;
+        }
+        for (index, slot) in tables.iter_mut().enumerate() {
+            if matches!(
+                slot,
+                TableInput::Sampled(TableView::Unavailable { reason }) if reason.is_empty()
+            ) {
+                *slot = TableInput::Sampled(match retired_reason(TableId::ALL[index]) {
+                    Some(retired) => unavailable(retired),
+                    None => unavailable(NOT_ACQUIRED),
+                });
+                rounded[index] = true;
+            }
+        }
         tables
     };
     let mut input = FrameInput {
@@ -4506,7 +4679,11 @@ fn decoded_with_helper_steps(
         tables,
         metrics,
     };
-    input.round_to_display();
+    for (index, table) in input.tables.iter_mut().enumerate() {
+        if !rounded[index] {
+            table.round_to_display();
+        }
+    }
     (input, costs)
 }
 
@@ -4704,6 +4881,7 @@ fn convert_with_helper(
     conversion: &mut SpoolConversion<'_, '_>,
     split: HelperSplit<'_>,
     tables: &mut [TableInput; TABLE_COUNT],
+    rounded: &mut [bool; TABLE_COUNT],
     costs: &mut collector_capture::pack_conversion::HourCosts,
     (span, helper_steps): (
         collector_workers::spool_phases::Span<'static>,
@@ -4789,7 +4967,7 @@ fn convert_with_helper(
         let span =
         // SAFETY: This worker records phases on the counters assigned to its spool role.
         unsafe { helper_steps.span(Phase::ConvertCore) };
-        let map = (index == 0).then(|| crate::map_spool::table_inputs(map, projection.as_mut()));
+        let mut map = (index == 0).then(|| crate::map_spool::table_inputs(map, projection.as_mut()));
         let span = span.switch(Phase::ConvertPacks);
         // SAFETY: This conversion belongs to the joined spool round and uses its shared queue.
         unsafe {
@@ -4802,6 +4980,14 @@ fn convert_with_helper(
                 &mut costs,
             )
         };
+        if let Some(map) = map.as_mut() {
+            for value in map.iter_mut() {
+                value.round_to_display();
+            }
+        }
+        for value in packs.iter_mut().flatten() {
+            value.round_to_display();
+        }
         costs.thread(started);
         span.finish();
         take_in(&converted, map, &mut packs, Some(&costs));
@@ -4834,6 +5020,9 @@ fn convert_with_helper(
                 costs,
             )
         };
+        for value in packs.iter_mut().flatten() {
+            value.round_to_display();
+        }
         costs.thread(started);
         take_in(&converted, None, &mut packs, None);
         span.switch(Phase::HelperWait)
@@ -4848,13 +5037,16 @@ fn convert_with_helper(
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(map) = map {
-        for (destination, value) in tables[TableId::Players.index()..].iter_mut().zip(map) {
+        let start = TableId::Players.index();
+        for (offset, (destination, value)) in tables[start..].iter_mut().zip(map).enumerate() {
             *destination = value;
+            rounded[start + offset] = true;
         }
     }
-    for (destination, value) in tables.iter_mut().zip(packs) {
+    for (index, (destination, value)) in tables.iter_mut().zip(packs).enumerate() {
         if let Some(value) = value {
             *destination = value;
+            rounded[index] = true;
         }
     }
     costs.merge(&helper_costs);
@@ -4912,15 +5104,7 @@ fn unavailable_tables(reason: &'static str) -> [TableInput; TABLE_COUNT] {
 
 fn retired_reason(table: TableId) -> Option<&'static str> {
     static REASONS: std::sync::OnceLock<[Option<String>; TABLE_COUNT]> = std::sync::OnceLock::new();
-    REASONS.get_or_init(|| {
-        let current = replay_data::format::FormatVersion::CURRENT.version();
-        std::array::from_fn(|index| {
-            let table = TableId::ALL[index];
-            (!table.last_change().present(current))
-                .then(|| replay_data::format::FormatVersion::CURRENT.table_refusal(table))
-                .flatten()
-        })
-    })[table.index()]
+    REASONS.get_or_init(|| std::array::from_fn(|index| TableId::ALL[index].retired_refusal()))[table.index()]
     .as_deref()
 }
 
@@ -5082,7 +5266,7 @@ pub(crate) fn session() -> SessionStart {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use replay::{campaign::Replay, campaign::SeekResult};
+    use replay::{campaign::SeekResult, campaign::fixtures::Written, campaign::recorded::Recorded as Recording};
     use replay_data::{rows::Recorded, rows::TableId};
     use replay_frame::frame::DecodedFrame;
 
@@ -5276,6 +5460,7 @@ mod tests {
                             from_qpc: 100,
                             to_qpc: 200,
                             complete: true,
+                            speed: Some(0),
                         }],
                         ..Default::default()
                     },
@@ -5335,7 +5520,7 @@ mod tests {
                     )
                 })
                 .collect();
-            let replay = replay::campaign::Replay::from_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
+            let replay = replay::campaign::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
             let row_path = directory.join("paused.battleplan");
             replay.write_atomic(&row_path).unwrap();
             let history = replay.into_history().unwrap();
@@ -5356,7 +5541,7 @@ mod tests {
             assert_eq!(resumed.current_branch(), Some(command_branch));
             drop((prepared, resumed, lease));
             for path in [row_path] {
-                let recording = replay::campaign::commands::open_path(&path).unwrap();
+                let recording = replay::campaign::recorded::Recorded::open_path(&path).unwrap();
                 let commands: Vec<_> = recording
                     .controls
                     .iter()
@@ -5424,11 +5609,11 @@ mod tests {
                 )
             })
             .collect();
-        let replay = replay::campaign::Replay::from_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
+        let replay = replay::campaign::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
         let row_path = directory.join("reactivated.battleplan");
         replay.write_atomic(&row_path).unwrap();
         for path in [row_path] {
-            let recording = replay::campaign::commands::open_path(&path).unwrap();
+            let recording = replay::campaign::recorded::Recorded::open_path(&path).unwrap();
             assert_eq!(recording.branches.len(), 1);
             let packets: Vec<_> = recording
                 .controls
@@ -5511,6 +5696,7 @@ mod tests {
                 from_qpc: 100,
                 to_qpc: 200,
                 complete: true,
+                speed: Some(0),
             }],
             ..Default::default()
         };
@@ -5564,10 +5750,10 @@ mod tests {
                 )
             })
             .collect();
-        let replay = replay::campaign::Replay::from_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
+        let replay = replay::campaign::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
         let row_path = directory.join("submit-retry.battleplan");
         replay.write_atomic(&row_path).unwrap();
-        let recording = replay::campaign::commands::open_path(&row_path).unwrap();
+        let recording = replay::campaign::recorded::Recorded::open_path(&row_path).unwrap();
         let ordinals: Vec<_> = recording
             .controls
             .iter()
@@ -5625,6 +5811,7 @@ mod tests {
                             from_qpc: 100,
                             to_qpc: 200,
                             complete: true,
+                            speed: Some(0),
                         }],
                         ..Default::default()
                     },
@@ -5671,7 +5858,7 @@ mod tests {
                     )
                 })
                 .collect();
-            let row = Replay::from_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
+            let row = replay::campaign::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
             assert_eq!(row.branches.len(), 2);
             assert_eq!(
                 row.recorded_hours(current).unwrap().len(),
@@ -5813,7 +6000,7 @@ mod tests {
             summary(&records(&after)),
             ["session", "branch", "hour 30", "detach"]
         );
-        let replay = replay::campaign::Replay::from_recovered(
+        let replay = replay::campaign::fixtures::written_recovered(
             recorder_derive::writers(),
             ID.to_vec(),
             &[
@@ -5843,12 +6030,11 @@ mod tests {
     }
 
     fn recorded_frames(path: &Path) -> Vec<(u64, i32)> {
-        let replay = replay::campaign::Replay::open(fs::read(path).unwrap()).unwrap();
-        replay
+        let recorded = Recording::open_path(path).unwrap();
+        recorded
             .index
             .iter()
-            .flat_map(|block| replay.read_block(block).unwrap())
-            .map(|frame| (frame.branch, frame.hour))
+            .flat_map(|span| (span.first_hour..=span.last_hour).map(move |hour| (span.branch, hour)))
             .collect()
     }
 
@@ -5928,7 +6114,7 @@ mod tests {
                 (second, 21)
             ]
         );
-        let replay = replay::campaign::Replay::open(fs::read(&recording).unwrap()).unwrap();
+        let replay = Recording::open_path(&recording).unwrap();
         assert_eq!(
             replay
                 .sessions
@@ -6204,7 +6390,7 @@ mod tests {
                     let decoded = decoder.apply(&frame).unwrap();
                     frames += 1;
                     for table in TableId::ALL {
-                        let present = table.last_change().present(replay_data::FORMAT_VERSION);
+                        let present = !table.retired();
                         let held = scope::records(mode, table) && super::spooled(table);
                         let view = &*decoded.tables[table.index()];
                         assert_eq!(
@@ -6443,7 +6629,7 @@ mod tests {
                 let mut omitted_slice_reads = 0;
                 for (hour, (full, map)) in full.iter().zip(&map).enumerate() {
                     for table in TableId::ALL {
-                        if !table.last_change().present(replay_data::FORMAT_VERSION) {
+                        if table.retired() {
                             continue;
                         }
                         let index = table.index();
@@ -6719,6 +6905,8 @@ mod tests {
             operation_publication: None,
             map_event_publication: None,
             event_feed_publication: None,
+            #[cfg(test)]
+            test_deferred_payload: Vec::new(),
         }
     }
 
@@ -6785,6 +6973,37 @@ mod tests {
         assert!(!
             // SAFETY: This is the isolated fixture's recovery flag.
             unsafe { shared.force_next() }.load(std::sync::atomic::Ordering::Acquire));
+        let mut tables = TableId::ALL
+            .map(|table| TableInput::Sampled(TableView::Complete(TableRows::empty(table))));
+        tables[TableId::OperativeMemberships.index()] = TableInput::Sampled(TableView::Truncated {
+            rows: TableRows::empty(TableId::OperativeMemberships),
+            missing: 1,
+        });
+        assert_eq!(
+            retry_table_with(&tables, |table, _| table == TableId::OperativeMemberships),
+            None
+        );
+        let (mut campaign, _) = campaign();
+        let branch: BranchId = 1;
+        campaign.last_daily_retry = Some((branch, TableId::OperativeMemberships, 0));
+        assert_eq!(
+            retry_table_with(&tables, |table, input| {
+                campaign.daily_retry_stalled(branch, table, input)
+            }),
+            None
+        );
+        tables[TableId::OperativeMemberships.index()] = TableInput::Sampled(TableView::Truncated {
+            rows: TableRows::OperativeMemberships(vec![
+                replay_data::rows::OperativeMembershipRow::default(),
+            ]),
+            missing: 1,
+        });
+        assert_eq!(
+            retry_table_with(&tables, |table, input| {
+                campaign.daily_retry_stalled(branch, table, input)
+            }),
+            Some(TableId::OperativeMemberships)
+        );
     }
 
     #[test]
@@ -7406,6 +7625,7 @@ mod tests {
                 intel_shadow: IntelShadow::default(),
                 projection_scratch: ProjectionScratch::default(),
                 lexical_conversion: LexicalConversionStats::default(),
+                last_daily_retry: None,
                 history_lease: None,
                 columnar: crate::columnar::Columnar::off(),
             },
@@ -7474,7 +7694,7 @@ mod tests {
             .iter()
             .map(|(&index, bytes)| (index, recover_prefix(bytes)))
             .collect();
-        let replay = Replay::from_recovered(recorder_derive::writers(), ID.to_vec(), &recovered).unwrap();
+        let replay = replay::campaign::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &recovered).unwrap();
         assert_eq!(replay.recorded_hours(first).unwrap(), vec![10, 11]);
         assert!(matches!(
             replay.seek(first, 11).unwrap(),
@@ -7537,7 +7757,7 @@ mod tests {
             .iter()
             .map(|(&index, bytes)| (index, recover_prefix(bytes)))
             .collect();
-        let replay = Replay::from_recovered(recorder_derive::writers(), ID.to_vec(), &recovered).unwrap();
+        let replay = replay::campaign::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &recovered).unwrap();
         assert_eq!(replay.recorded_hours(first).unwrap(), vec![10, 11, 12]);
         assert_eq!(replay.recorded_hours(reloaded).unwrap(), vec![11]);
         assert_eq!(
@@ -7601,24 +7821,24 @@ mod tests {
             .iter()
             .map(|(&index, bytes)| (index, recover_prefix(bytes)))
             .collect();
-        let replay = Replay::from_recovered(recorder_derive::writers(), ID.to_vec(), &recovered).unwrap();
+        let replay = replay::campaign::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &recovered).unwrap();
         assert_eq!(replay.recorded_hours(branch).unwrap(), vec![10]);
         assert!(replay.gaps.is_empty());
         assert!(replay.controls.iter().any(|record| matches!(record,
             ControlRecord::GapSummary { dropped_frames: 3, reason, .. } if reason.contains("hour range are unknown"))));
     }
 
-    fn recovered(store: &Rc<RefCell<Store>>) -> Replay {
+    fn recovered(store: &Rc<RefCell<Store>>) -> Written {
         let recovered: Vec<_> = store
             .borrow()
             .segments
             .iter()
             .map(|(&index, bytes)| (index, recover_prefix(bytes)))
             .collect();
-        Replay::from_recovered(recorder_derive::writers(), ID.to_vec(), &recovered).unwrap()
+        replay::campaign::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &recovered).unwrap()
     }
 
-    fn event_losses(replay: &Replay) -> Vec<(BranchId, i32, i32)> {
+    fn event_losses(replay: &Recording) -> Vec<(BranchId, i32, i32)> {
         replay
             .controls
             .iter()
@@ -8493,10 +8713,14 @@ mod tests {
                     .collect::<Vec<_>>(),
             )
         };
+        let hours: Vec<i32> = (0..=25).chain(718..=745).collect();
         let mut expected = BTreeMap::new();
         let mut held: BTreeMap<u32, (i64, i32)> = BTreeMap::new();
         let mut allocation = None;
-        for hour in 0..=745 {
+        for (step, &hour) in hours.iter().enumerate() {
+            if hour == 718 {
+                campaign.gap(1, 26, 717, "skip".into()).unwrap();
+            }
             let branch = campaign.observe(None, hour, Some(1)).unwrap();
             let full = hour == 0;
             let fresh = slice(hour, full);
@@ -8509,9 +8733,10 @@ mod tests {
                 &mut input,
                 SliceSelection::for_test(hour, full, &[])
             ));
+            let consecutive = step > 0 && hours[step - 1] + 1 == hour;
             assert_eq!(
                 matches!(merged(&input), TableInput::SliceUpdate { .. }),
-                hour != 0 && hour != 720,
+                consecutive && hour != 720,
                 "hour {hour}"
             );
             let want = research_rows(
@@ -8537,11 +8762,11 @@ mod tests {
                 .unwrap();
             assert!(Arc::ptr_eq(cached, shared), "hour {hour}");
             let current = Arc::as_ptr(cached);
-            if hour != 0 && hour != 720 {
+            if consecutive && hour != 720 {
                 assert_eq!(allocation, Some(current), "hour {hour}");
             }
             allocation = Some(current);
-            assert_eq!(campaign.retired.len(), hour as usize + 1);
+            assert_eq!(campaign.retired.len(), step + 1);
         }
         campaign.spool.finish_segment().unwrap();
         let frames: Vec<_> = store
@@ -8554,7 +8779,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(frames.len(), 746);
+        assert_eq!(frames.len(), hours.len());
         let mut decoder = FrameDecoder::new();
         let mut keyframes = Vec::new();
         for frame in &frames {
@@ -8573,9 +8798,11 @@ mod tests {
             };
             for row in reads {
                 let slot = replay_data::cadence::slice_of(row.owner) as i32;
-                let expected_read = (0..=decoded.hour)
+                let expected_read = hours
+                    .iter()
+                    .copied()
                     .rev()
-                    .find(|hour| hour % 24 == slot)
+                    .find(|&hour| hour <= decoded.hour && hour % 24 == slot)
                     .unwrap_or(0);
                 assert_eq!(row.sample_hour, expected_read, "owner {}", row.owner);
             }
@@ -8601,7 +8828,7 @@ mod tests {
                     .count()
             })
             .collect();
-        assert_eq!(counts, [720, 26]);
+        assert_eq!(counts, [28, 26]);
     }
 
     fn frames_of(store: &Rc<RefCell<Store>>) -> Vec<replay_frame::frame::Frame> {
@@ -9070,6 +9297,7 @@ mod tests {
                     spending: None,
                     exact: true,
                     purpose: replay_data::rows::OutputPurpose::New,
+                    conversion: None,
                 };
                 ticks
             ];
@@ -9230,6 +9458,7 @@ mod tests {
                     spending: None,
                     exact: true,
                     purpose: replay_data::rows::OutputPurpose::New,
+                    conversion: None,
                 };
                 ticks
             ];
@@ -9835,7 +10064,10 @@ mod tests {
         let (mut campaign, _) = campaign();
         let table = DAILY;
         let keyframe = replay_frame::KEYFRAME_INTERVAL as i32;
-        for hour in 0..=keyframe + 1 {
+        for hour in [0, 1, keyframe, keyframe + 1] {
+            if hour == keyframe {
+                campaign.gap(1, 2, keyframe - 1, "skip".into()).unwrap();
+            }
             let branch = campaign.observe(None, hour, Some(1)).unwrap();
             let mut input: FrameInput = staggered_frame(branch, hour, hour > 1).into();
             if hour == 0 {
@@ -10100,7 +10332,7 @@ mod tests {
             let mut hourly = staggered_frame(branch, hour, false);
             *hourly.tables[DAILY.index()] = TableView::Complete(daily_rows(hour as u8));
             let hourly_frame = hourly_encoder.encode(hourly.clone(), false).unwrap();
-            let hourly_decoded = hourly_decoder.apply(&hourly_frame).unwrap().clone();
+            let hourly_decoded = hourly_decoder.apply(&hourly_frame).unwrap();
             let mut staggered = hourly;
             for table in TableId::ALL {
                 let index = table.index();
@@ -10115,7 +10347,7 @@ mod tests {
             }
             campaign.apply_staggered_cache(&mut staggered);
             let staggered_frame = staggered_encoder.encode(staggered.clone(), false).unwrap();
-            let staggered_decoded = staggered_decoder.apply(&staggered_frame).unwrap().clone();
+            let staggered_decoded = staggered_decoder.apply(&staggered_frame).unwrap();
             for table in TableId::ALL {
                 let index = table.index();
                 assert_eq!(
@@ -10345,7 +10577,7 @@ mod tests {
     }
 
     #[test]
-    fn skipped_non_spooled_daily_table_preserves_failure_reason_and_truncated_rows() {
+    fn recorder_oracle_skipped_daily_tables_keep_failures_partial_rows_and_projected_designs() {
         struct TempDir(PathBuf);
         impl Drop for TempDir {
             fn drop(&mut self) {
@@ -10515,13 +10747,54 @@ mod tests {
         campaign
             .write(hour9, 1009, Some(1), 0, &mut WorkSample::default())
             .unwrap();
+
+        let keyframe = replay_frame::KEYFRAME_INTERVAL as i32;
+        let last = keyframe + 2;
+        for hour in 10..=last {
+            let branch = campaign.observe(None, hour, Some(1)).unwrap();
+            let mut input: FrameInput = staggered_frame(branch, hour, true).into();
+            campaign.apply_staggered_inputs(&mut input);
+            assert_eq!(input.metrics.table_ns[TableId::VariantDefinitions.index()], 0);
+            campaign
+                .write(
+                    input,
+                    1000 + i64::from(hour),
+                    Some(1),
+                    0,
+                    &mut WorkSample::default(),
+                )
+                .unwrap();
+            campaign.retired.clear();
+            let projected = campaign
+                .encoder
+                .observed_baseline::<tables::VariantDefinitions>(branch, hour + 1);
+            assert!(
+                matches!(projected, Some([row]) if row.id == 1 && row.equipment_token == 3),
+                "hour {hour}: the next design change needs the updated definitions to project onto"
+            );
+        }
+        let hour = keyframe * 2;
+        campaign
+            .gap(branch, last + 1, hour - 1, "fixture queue gap".into())
+            .unwrap();
+        let branch = campaign.observe(None, hour, Some(1)).unwrap();
+        let mut input: FrameInput = staggered_frame(branch, hour, true).into();
+        campaign.apply_staggered_inputs(&mut input);
+        assert!(
+            matches!(
+                &input.tables[TableId::VariantDefinitions.index()],
+                TableInput::Sampled(TableView::Unavailable { reason })
+                    if reason.contains("full refresh required")
+            ),
+            "a design change during the gap would be missing from the previous definitions"
+        );
         campaign.columnar.finish();
     }
 
     #[test]
     fn sparse_carried_research_updates_preserve_columnar_rows_and_slice_reads() {
         use collector_certificates::slicing::SliceSelection;
-        use replay_data::rows::{ResearchAppliedBonusRow, ResearchTechnologyRow, RowCodec};
+        use replay_data::rows::{ResearchAppliedBonusRow, ResearchTechnologyRow};
         struct TempDir(PathBuf);
         impl Drop for TempDir {
             fn drop(&mut self) {

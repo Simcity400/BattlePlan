@@ -574,33 +574,6 @@ fn a_withheld_child_shows_again_when_a_later_write_sets_it() {
     assert_eq!(title(&framed, icon), None);
 }
 
-fn drawn(kinds: &[EntryKind]) -> (Vec<IntelHit>, usize, IntelReport) {
-    let mut resources = gui::fixture();
-    resources.add_sprite("wide", [68, 48], 1);
-    resources.physical = Some([2048, 1152]);
-    let windows = gui::windows(GUI);
-    let context = Context {
-        resources: &resources,
-        windows: &windows,
-        viewport: [2048, 1152],
-        time: Some(0.0),
-    };
-    let assets = IntelAssets::test(defines(), Vec::new(), Vec::new(), 0);
-    let prepared = PreparedIntel::test_placed(state(kinds), &[[400.0, 300.0]]);
-    let mut hits = Vec::new();
-    let mut report = IntelReport::default();
-    let count = prepared.draw(
-        &assets,
-        &context,
-        30,
-        &mut IntelView::default(),
-        &mut Batch::default(),
-        &mut hits,
-        &mut report,
-    );
-    (hits, count, report)
-}
-
 fn title(hits: &[IntelHit], point: [f32; 2]) -> Option<String> {
     hit_at(hits, point).map(|hit| hit.tooltip.title.clone())
 }

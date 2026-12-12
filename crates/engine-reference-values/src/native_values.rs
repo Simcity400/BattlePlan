@@ -2,6 +2,8 @@
 pub mod equipment_variant {
     pub const REFERENCE_TYPE: u32 = 70;
     pub const STAT_COUNT: usize = 78;
+    pub const MAX_STAT_COUNT: usize = 79;
+    pub const MAX_STRENGTH_FACTOR_NATIVE: usize = 62;
 }
 
 pub mod orders_group {

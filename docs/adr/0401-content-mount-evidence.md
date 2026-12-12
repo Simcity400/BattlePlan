@@ -6,4 +6,4 @@ The cached mount array records successful PhysicsFS mounts, highest priority fir
 
 Compare expected and observed mounts position by position. Equal Windows notation requires no file access. Different spellings can still name one directory by the volume and file identity, including short names, junctions and substituted drives. Preserve the root marker distinguishing a drive's root from its relative current directory. An unopenable path with different notation cannot establish a match. An empty expected list cannot establish even the vanilla root. The requested-mod match separately compares the final two descriptor components case-sensitively, following the native separator handling. The native map count bounds malformed cycles and preserves real population demand.
 
-[Roster and mounts](../../crates/engine-dlc/src/cdlc_manager.rs) · [DLC feature state](../../crates/engine-dlc/src/dlc_feature_state.rs)
+[Roster and mounts](../../crates/engine-dlc/src/cdlc_manager.rs) · [DLC feature state](../../crates/engine-dlc-features/src/dlc_feature_state.rs)

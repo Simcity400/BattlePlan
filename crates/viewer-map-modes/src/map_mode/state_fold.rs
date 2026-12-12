@@ -112,7 +112,7 @@ impl SelectedStates {
         compliance: bool,
         bank: Option<&Weak<MapData>>,
         warnings: &mut Vec<String>,
-    ) -> io::Result<Option<Paint>> {
+    ) -> io::Result<Option<(Paint, bool)>> {
         let mode = if compliance {
             "compliance"
         } else {
@@ -189,6 +189,7 @@ impl SelectedStates {
         if !missing.is_empty() {
             warnings.push(format!("The {mode} map mode leaves {} controlled states unfilled without a StateResistance row", missing.len()));
         }
+        let occupies_none = !styles.keys().any(|key| key.checked_sub(1).and_then(|state| rows.values.get(&u128::from(state))).is_some_and(|row| row.country as i32 > 0));
         warnings.push(format!(
             "The {mode} map mode shows the recording's sampled StateResistance values"
         ));
@@ -202,7 +203,7 @@ impl SelectedStates {
                 missing,
             });
         }
-        Ok(Some(styles))
+        Ok(Some((styles, occupies_none)))
     }
     pub(super) fn operatives(
         &mut self,
@@ -210,7 +211,7 @@ impl SelectedStates {
         selected: u32,
         bank: Option<&Weak<MapData>>,
         warnings: &mut Vec<String>,
-    ) -> io::Result<Option<Paint>> {
+    ) -> io::Result<Option<(Paint, bool)>> {
         let source = match complete::<tables::IntelNetworks>(inputs.frame, "operatives") {
             Ok(rows) => rows,
             Err(why) => {
@@ -351,6 +352,7 @@ impl SelectedStates {
         if unknown != 0 {
             warnings.push(format!("The operatives map mode leaves {unknown} network states unfilled that are not recorded states"));
         }
+        let no_networks = !rows.values.iter().any(|(_, row)| row.strength > 0 && controllers.slot(row.owner) == Some(selected));
         if let Some(bank) = bank {
             self.networks = Some(Networks {
                 binding: Binding::new(inputs, bank.clone()),
@@ -365,6 +367,6 @@ impl SelectedStates {
                 unknown,
             });
         }
-        Ok(Some(styles))
+        Ok(Some((styles, no_networks)))
     }
 }

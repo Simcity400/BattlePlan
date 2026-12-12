@@ -586,33 +586,18 @@ fn a_first_hour(store: &mut Store, hour: i32, appends: &[&[u8]]) {
 
 #[test]
 fn a_run_s_first_hour_keeps_no_log_and_reads_as_the_same_hour_logged() {
-    use crate::summary::{Builder, Column, Facet, Shape, Source, aggregate};
     let hour = 1_000_003;
     let appends: [&[u8]; 3] = [b"zero", b"one", b"two"];
-    let shapes = [
-        Shape::Values(vec![Column { source: Source::Cell(1), aggregates: aggregate::ALL, rank: 0 }, Column { source: Source::Cell(2), aggregates: aggregate::FALLS, rank: 0 }]),
-        Shape::Log(vec![Facet::Column(0)]),
-    ];
-    let pieces = |store: &mut Store, apply: &mut dyn FnMut(&mut Store)| -> Vec<Vec<u8>> {
-        let view = store.view(0);
-        let mut builders: Vec<Builder> = shapes.iter().map(|shape| Builder::open(shape, &view, view.status(), view.view(), hour)).collect();
-        apply(store);
-        for builder in &mut builders {
-            let view = store.view(0);
-            builder.hour(hour, &view, &store.log().tables[0], view.status(), view.view());
-        }
-        builders.into_iter().map(|builder| builder.finish(hour + 1).unwrap().unwrap().assemble(3).unwrap()).collect()
-    };
     let schema = vec![KINDS.to_vec(); 3];
     let mut first = Store::new(schema.clone(), vec![false; 3]);
     first.begin_run(hour);
-    let first_pieces = pieces(&mut first, &mut |store| a_first_hour(store, hour, &appends));
+    a_first_hour(&mut first, hour, &appends);
     for (table, log) in first.log().tables.iter().enumerate() {
         assert!(
-            log.inserted.capacity() == 0 && log.deleted.capacity() == 0 && log.written.capacity() == 0 && log.touched.capacity() == 0 && log.born_written.capacity() == 0,
+            log.inserted.capacity() == 0 && log.deleted.capacity() == 0 && log.written_capacity() == 0 && log.touched.capacity() == 0 && log.born_written.capacity() == 0,
             "table {table}: a run's first hour logs nothing per row or cell; it holds {} inserted, {} written, {} written of rows born",
             log.inserted.len(),
-            log.written.len(),
+            log.written_len(),
             log.born_written.len()
         );
     }
@@ -621,7 +606,7 @@ fn a_run_s_first_hour_keeps_no_log_and_reads_as_the_same_hour_logged() {
     logged.begin_run(hour - 1);
     logged.begin_hour(hour - 1, &appends).unwrap();
     logged.end_hour(&mut crate::unit::Discard).unwrap();
-    let logged_pieces = pieces(&mut logged, &mut |store| a_first_hour(store, hour, &[]));
+    a_first_hour(&mut logged, hour, &[]);
     logged.end_hour(&mut crate::unit::Discard).unwrap();
     for table in 0..3 {
         let (one, other) = (first.table_state(table).unwrap(), logged.table_state(table).unwrap());
@@ -639,36 +624,6 @@ fn a_run_s_first_hour_keeps_no_log_and_reads_as_the_same_hour_logged() {
     assert_eq!(first.table_state(2).unwrap().rows().collect::<Vec<_>>(), vec![0, 5]);
     assert_eq!(first.unwritten(), logged.unwritten());
     assert_eq!(first.unwritten()[0], 1);
-    assert_eq!(first_pieces, logged_pieces);
-}
-
-#[test]
-fn a_log_summary_of_a_run_s_first_hour_counts_the_rows_live_at_its_end() {
-    use crate::summary::{Builder, Facet, Piece, Shape};
-    let hour = 2_000_011;
-    let shape = Shape::Log(vec![Facet::Column(0)]);
-    let mut store = Store::new(vec![KINDS.to_vec()], vec![false]);
-    store.begin_run(hour);
-    let view = store.view(0);
-    let mut builder = Builder::open(&shape, &view, view.status(), view.view(), hour);
-    store.begin_hour(hour, &[b"zero", b"one", b"two"]).unwrap();
-    store.status(0, Status::Complete, true, Some(hour), true).unwrap();
-    let mut changes = store.table(0).unwrap();
-    for slot in 0..5_u32 {
-        changes.insert_at(slot, u128::from(slot) + 1).unwrap();
-        for (column, cell) in cells(u64::from(slot)).into_iter().enumerate() {
-            changes.write(slot, column, cell).unwrap();
-        }
-    }
-    changes.delete(3).unwrap();
-    store.settle();
-    let view = store.view(0);
-    builder.hour(hour, &view, &store.log().tables[0], view.status(), view.view());
-    let piece = builder.finish(hour + 1).unwrap().unwrap().assemble(3).unwrap();
-    let read = Piece::read(&piece).unwrap();
-    let frame = read.column(0).unwrap();
-    let total: u64 = (0..read.keys.len()).map(|at| frame.counts(&read, at).unwrap().iter().sum::<u64>()).sum();
-    assert_eq!(total, 4, "the four rows live at the hour's end");
 }
 
 #[test]
@@ -780,16 +735,12 @@ fn a_log_holds_a_count_and_its_live_span_alone() {
 }
 
 #[test]
-fn an_hour_s_appended_rows_are_the_log_s_view_and_summary() {
-    use crate::summary::{Builder, Facet, Piece, Shape};
+fn an_hour_s_appended_rows_are_the_log_s_view() {
     let hour = 4_000_037;
     let mut store = with_log();
     store.begin_hour(hour - 1, &[]).unwrap();
     store.table(1).unwrap().append(1, &cells(0).map(Some)).unwrap();
     store.end_hour(&mut crate::unit::Discard).unwrap();
-    let shape = Shape::Log(vec![Facet::Column(0)]);
-    let view = store.view(1);
-    let mut builder = Builder::open(&shape, &view, view.status(), view.view(), hour);
     store.begin_hour(hour, &[]).unwrap();
     store.status(1, Status::Truncated { missing: 2 }, true, Some(hour), true).unwrap();
     let mut changes = store.table(1).unwrap();
@@ -818,12 +769,6 @@ fn an_hour_s_appended_rows_are_the_log_s_view_and_summary() {
     }
     let log = &store.log().tables[1];
     assert_eq!((log.appended, log.appended_from, log.forgotten.as_slice()), (4, 1, &[0..1, 3..4][..]));
-    builder.hour(hour, &view, log, view.status(), view.view());
-    let piece = builder.finish(hour + 1).unwrap().unwrap().assemble(3).unwrap();
-    let read = Piece::read(&piece).unwrap();
-    let frame = read.column(0).unwrap();
-    let total: u64 = (0..read.keys.len()).map(|at| frame.counts(&read, at).unwrap().iter().sum::<u64>()).sum();
-    assert_eq!(total, 4, "the hour's four appended rows");
     let listed = store.table_state(1).unwrap().listed().unwrap();
     assert_eq!(listed.ones().collect::<Vec<_>>(), vec![1, 2, 4]);
     store.end_hour(&mut crate::unit::Discard).unwrap();
@@ -1034,6 +979,25 @@ fn texts_sharing_a_digest_each_reuse_their_own_id_across_a_trim() {
     assert_eq!(strings.intern(b"first").unwrap(), 2);
     assert_eq!(strings.intern(b"first").unwrap(), 2);
     assert_eq!(strings.next(), 3);
+
+    let shared = Arc::new(SharedTexts::from_bytes([b"first".as_slice(), b"second", b"first"].into_iter()).unwrap());
+    let mut reader = store();
+    for local in [b"local", b"other"] {
+        reader.begin_run_with_shared_texts(0, shared.clone());
+        assert_eq!(reader.intern(b"second").unwrap(), 1);
+        assert_eq!(reader.intern(local).unwrap(), 2);
+        assert_eq!(reader.strings().copied(), 1);
+        assert_eq!(reader.strings().get(2), Some(local.as_slice()));
+        assert_eq!(reader.strings().get(0), Some(b"first".as_slice()));
+        assert_eq!(reader.strings().iter().collect::<Vec<_>>(), [(0, b"first".as_slice()), (1, b"second".as_slice()), (2, local.as_slice())]);
+        reader.strings.retain(&Flags::default());
+        assert_eq!(reader.intern(local).unwrap(), 3);
+        assert_eq!(reader.intern(b"first").unwrap(), 0);
+        assert_eq!(reader.strings().get(2), None);
+    }
+    reader.begin_run(1);
+    assert_eq!(reader.intern(b"other").unwrap(), 0);
+    assert_eq!(reader.strings().get(0), Some(b"other".as_slice()));
     COLLIDING.set(false);
 }
 
@@ -1124,4 +1088,32 @@ fn put_rows_rejects_duplicate_live_keys_by_name() {
     assert_eq!(unindexed.find(0x88), Some(2));
     assert_eq!(unindexed.slot(0x88), Some(2));
     unindexed.try_index_keys().unwrap();
+}
+
+#[test]
+fn given_compacts_out_of_order_and_round_trips() {
+    let mut given = Given::default();
+    for i in 0..10_000u128 {
+        given.add((i << 32) | 7);
+    }
+    for i in (0..5_000u128).rev() {
+        given.add((i << 32) | 8);
+    }
+    for i in 0..10_000u128 {
+        assert!(given.holds((i << 32) | 7));
+        assert_eq!(given.holds((i << 32) | 8), i < 5_000);
+        assert!(!given.holds((i << 32) | 9));
+    }
+    let mut encoded = Vec::new();
+    given.encode(&mut encoded);
+    assert!(encoded.len() < 40_000, "compact given should be far smaller than 320 KB raw, got {}", encoded.len());
+    let mut at = 0;
+    let decoded = Given::decode(&encoded, &mut at).expect("decode given");
+    assert_eq!(at, encoded.len());
+    assert_eq!(decoded, given);
+    for i in [0u128, 4_999, 5_000, 9_999] {
+        assert!(decoded.holds((i << 32) | 7));
+        assert_eq!(decoded.holds((i << 32) | 8), i < 5_000);
+        assert!(!decoded.holds((i << 32) | 9));
+    }
 }

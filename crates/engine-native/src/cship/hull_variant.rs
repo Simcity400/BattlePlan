@@ -1,5 +1,5 @@
 
-use engine_sites::Rva;
+use engine_sites::{Rva, after_strength};
 use super::{ModelMemo, SelectedModelVariant};
 use engine_native_memory::{Memory, cpdx_array::Array, memory::Raw, read};
 use engine_native_parts::{cequipment_database, cequipment_type};
@@ -142,17 +142,17 @@ fn acquire(
         return None;
     }
     let token = scalar::<[u8; 4]>(memory, source.pointer, cequipment_variant::EQUIPMENT_TOKEN)?;
-    let definition = scalar::<u64>(memory, source.pointer, cequipment_variant::DEFINITION)?;
+    let definition = scalar::<u64>(memory, source.pointer, after_strength(cequipment_variant::DEFINITION))?;
     if token != source.token || usize::try_from(definition).ok()? != source.definition {
         return None;
     }
     Some(HullVariantInputs {
         definition_index: definition_index(memory, base, source),
         module_count: scalar(memory, source.pointer, MODULE_COUNT),
-        upgrade_level_sum: scalar(memory, source.pointer, UPGRADE_LEVEL_SUM),
-        module_priority_sum: scalar(memory, source.pointer, MODULE_PRIORITY_SUM),
-        version: scalar(memory, source.pointer, cequipment_variant::VERSION),
-        organisation_marker: scalar(memory, source.pointer, ORGANISATION_MARKER),
+        upgrade_level_sum: scalar(memory, source.pointer, after_strength(UPGRADE_LEVEL_SUM)),
+        module_priority_sum: scalar(memory, source.pointer, after_strength(MODULE_PRIORITY_SUM)),
+        version: scalar(memory, source.pointer, after_strength(cequipment_variant::VERSION)),
+        organisation_marker: scalar(memory, source.pointer, after_strength(ORGANISATION_MARKER)),
     })
 }
 
@@ -172,10 +172,10 @@ fn definition_index(
         {
             return None;
         }
-        return scalar::<i32>(memory, source.definition, DEFINITION_INDEX)
+        return scalar::<i32>(memory, source.definition, after_strength(DEFINITION_INDEX))
             .filter(|index| *index == -1);
     }
-    let index: i32 = scalar(memory, source.definition, DEFINITION_INDEX)?;
+    let index: i32 = scalar(memory, source.definition, after_strength(DEFINITION_INDEX))?;
     let slot = u32::try_from(index).ok().filter(|index| *index != 0)?;
     let global = engine_sites::at(base, cequipment_database::SINGLETON_RVA)?;
     let database = usize::try_from(read::<u64>(memory, global)?).ok()?;

@@ -31,6 +31,11 @@ They do not locate code keys or verify other layouts. LAYOUT_BUILDS also checks 
 builds whose full relocation is still pending.
 An optional `code` object maps reference keys to their verified instruction positions in that
 build. Each position must lie in a uniquely fingerprinted unwind range for the exact executable.
+For a build with changed fields, `functions` maps reference function starts to verified functions
+with the same length and instruction positions. They retain all operand checks. `callees` maps
+other changed functions only for checking calls to their entry points, never their interiors.
+`slots` lists verified tables whose virtual slot count changed. These records, and the additional
+layout witnesses for that build, require the exact executable digest.
 Builds in engine_sites::LAYOUT_CHECKED are checked with their layouts checked as well. To change the
 reference: relocate the old one while it is still the reference, put the new one first in BUILDS,
 move each key to its position there (its sites/<build>.json), and generate; published names move
@@ -452,13 +457,26 @@ def layout_callee_matches(image, start, callee):
             and image.fingerprint_at(target, length, ()) == callee["hash"])
 
 
-def locate(image, spec, layout_checked=True):
+def locate(image, spec, layout_checked=True, identity=None):
     """(function starts, vtables, data) as {index: rva or reason}, and the layout verdict.
 
     Mirrors engine-sites: located parts whose own checks fail are excluded as evidence and
     everything is recomputed until no check fails.
     """
     functions, vtables, data = spec["functions"], spec["vtables"], spec["data"]
+    builds = spec.get("build_evidence", ())
+    scoped = {entry["build"] for entry in builds}
+    profile = next((entry for entry in builds if identity and entry["identity"] == identity.hex()), {})
+    slots = dict(profile.get("slots", ()))
+    callees = {}
+    if profile:
+        functions = functions.copy()
+        for index, signature, value, tail_hash in profile["functions"]:
+            functions[index] = dict(functions[index], mask=[], head=signature, hash=value,
+                                    tail_mask=[], tail_hash=tail_hash)
+        for index, length, _, value in profile["callees"]:
+            hits = image.matches(length, (), value)
+            callees[index] = hits[0] if len(hits) == 1 else "unverified callee"
     roots = {}
     for i, f in enumerate(functions):
         if f["unique"]:
@@ -471,7 +489,7 @@ def locate(image, spec, layout_checked=True):
         vt[i] = hits[0] if len(hits) == 1 else ("changed" if not hits else "ambiguous")
     by_rtti = dict(vt)
     for i, v in enumerate(vtables):
-        if isinstance(vt[i], int) and image.slot_count(vt[i]) != v["slots"]:
+        if isinstance(vt[i], int) and image.slot_count(vt[i]) != slots.get(i, v["slots"]):
             vt[i] = "vtable shape"
     banned = {}
     while True:
@@ -529,8 +547,10 @@ def locate(image, spec, layout_checked=True):
                 continue
             if kind == "inside":
                 target = fn[index] + c["offset"] if isinstance(fn[index], int) else fn[index]
+            elif kind == "function":
+                target = callees.get(index, fn[index])
             else:
-                target = (fn if kind == "function" else dt if kind == "data" else by_rtti)[index]
+                target = (dt if kind == "data" else by_rtti)[index]
             if not isinstance(target, int):
                 newly[f] = "an operand reaches a withheld function or global"
             elif fn[f] + c["end"] + image.i32(fn[f] + c["field"]) != target:
@@ -542,6 +562,8 @@ def locate(image, spec, layout_checked=True):
     if not layout_checked:
         alternatives = collections.defaultdict(list)
         for alternative in spec.get("layout_alternatives", ()):
+            if alternative.get("build") in scoped and alternative["build"] != profile.get("build"):
+                continue
             alternatives[alternative["vtable"]].append(alternative["witnesses"])
         for i, v in enumerate(vtables):
             witnesses = v["witnesses"]
@@ -572,7 +594,7 @@ def apply_code_alternatives(image, spec, reference, identity):
 
 def resolve_keys(image, spec, layout_checked=True, identity=None):
     """{key rva: live rva or reason}."""
-    fn, vt, dt, layout = locate(image, spec, layout_checked)
+    fn, vt, dt, layout = locate(image, spec, layout_checked, identity)
     out = {}
     for k in spec["keys"]:
         kind, i = k["kind"], k["index"]
@@ -1164,9 +1186,30 @@ def emit(spec, version):
                     % (v["name"], v["offset"], v["slots"], w0, len(v["witnesses"]), "true" if v["veto"] else "false"))
     w.append("pub(crate) static VTABLES: &[Vtable] = &[")
     w += rows + ["];", ""]
-    w.append("pub(crate) static LAYOUT_ALTERNATIVES: &[(u16, &[LayoutWitness])] = &[")
+    builds = spec.get("build_evidence", ())
+    names = {item["build"]: "BUILD_" + item["build"].upper() for item in builds}
+    for item in builds:
+        digest = ", ".join("0x%02x" % b for b in bytes.fromhex(item["identity"]))
+        w.append("const %s: [u8; 32] = [%s];" % (names[item["build"]], digest))
+    w.append("pub(crate) static BUILD_EVIDENCE: &[crate::locate::BuildEvidence] = &[")
+    for item in builds:
+        w.append("    crate::locate::BuildEvidence {")
+        w.append("        identity: %s," % names[item["build"]])
+        w.append("        slots: &[%s]," % ", ".join("(%d, %d)" % tuple(row) for row in item["slots"]))
+        w.append("        functions: &[")
+        for index, signature, value, tail in item["functions"]:
+            w.append("            (%d, %#018x, %#018x, %#018x)," % (index, signature, value, tail))
+        w.append("        ],")
+        w.append("        callees: &[")
+        for index, length, signature, value in item["callees"]:
+            w.append("            (%d, CodeAlternative { len: %d, head: %#018x, hash: %#018x, sites: &[] })," %
+                     (index, length, signature, value))
+        w.extend(["        ],", "    },"])
+    w += ["];", ""]
+    w.append("pub(crate) static LAYOUT_ALTERNATIVES: &[(Option<&[u8; 32]>, u16, &[LayoutWitness])] = &[")
     for alternative in spec.get("layout_alternatives", ()):
-        w.append("    (%d, &[" % alternative["vtable"])
+        name = names.get(alternative["build"])
+        w.append("    (%s, %d, &[" % ("Some(&%s)" % name if name else "None", alternative["vtable"]))
         for witness in alternative["witnesses"]:
             slot = witness.get("slot")
             slot = "None" if slot is None else "Some(%d)" % slot
@@ -1225,8 +1268,11 @@ def emit(spec, version):
 
 
 BUILDS = {"c184": "1.19.5.0", "0bdb": "1.19.4.2", "f584": "1.19.4.1"}
-LAYOUT_BUILDS = {"724a": "1.20.1.0"}
+LAYOUT_BUILDS = {"724a": "1.20.1.0", "1ca0": "1.20.2.0"}
 EXPECTED_WITHHELD = {
+    "1ca0": {
+        0x1163d70: ("building_mutations::apply_damage_step", "inlined into building_damage_sites::APPLY_DAMAGE_RVA"),
+    },
     "f584": {
         0xc4a420: ("template_mutations::requisition_hq_from_army", "its code really changed in 1.19.4.2"),
         0x19c9a20: ("template_mutations::add_hq_manpower", "reached only through requisition_hq_from_army"),
@@ -1238,12 +1284,11 @@ EXPECTED_WITHHELD = {
     },
 }
 EXPECTED_RELOCATION_GAPS = {}
-EXPECTED_SHORT_WINDOWS = {
-    "724a": {
+POSTERN_SHORT_WINDOWS = {
         0x188d90: "production_modifiers::capture_buffer",
         0x1b74a0: "modifier_definition::ELIGIBILITY_FLAGS_GETTER_RVA",
-    },
 }
+EXPECTED_SHORT_WINDOWS = {"724a": POSTERN_SHORT_WINDOWS, "1ca0": POSTERN_SHORT_WINDOWS}
 PINNED = os.path.join(os.path.dirname(DATA), "..", "pinned")
 
 
@@ -1272,6 +1317,50 @@ def site_record(build):
 def addresses(build):
     """{reference rva: rva in build} recorded for a non-reference build."""
     return {int(k, 16): v for k, v in site_record(build).items() if k.startswith("0x")}
+
+
+def build_evidence(spec, images, identities):
+    """Verify the complete functions and table shapes specific to one executable."""
+    indices = {f["start"]: i for i, f in enumerate(spec["functions"])}
+    tables = {(v["name"], v["offset"]): i for i, v in enumerate(spec["vtables"])}
+    for build, image in images.items():
+        pins = site_record(build)
+        if not any(pins.get(kind) for kind in ("functions", "callees", "slots")):
+            continue
+        item = {"build": build, "identity": identities[build].hex(), "functions": [], "callees": [], "slots": []}
+        for kind in ("functions", "callees"):
+            for key, start in sorted(pins.get(kind, {}).items()):
+                index = indices.get(int(key, 16))
+                if index is None or image.section(start) != ".text":
+                    raise SystemExit(f"{build}: invalid {kind} entry for {key}")
+                f = spec["functions"][index]
+                length = image.ends[start] - start if start in image.ends else f["len"]
+                if kind == "functions":
+                    if length != f["len"] or f["pdata"] != (start in image.ends):
+                        raise SystemExit(f"{build}: {key} must preserve its unwind range")
+                    _, edges, instructions = image.analyse(start, length)
+                    if any(start + k["rva"] - f["start"] not in instructions for k in spec["keys"]
+                           if k["kind"] == "code" and k["index"] == index):
+                        raise SystemExit(f"{build}: a key in {key} no longer names an instruction")
+                    if [(a, b, kind) for a, b, kind, _ in edges] != [(a, b, kind) for a, b, kind, _ in f["edges"]]:
+                        raise SystemExit(f"{build}: {key} must preserve operand positions")
+                elif start not in image.ends:
+                    raise SystemExit(f"{build}: callee {key} needs unwind data")
+                value = image.fingerprint_at(start, length, ())
+                if (f["unique"] or kind == "callees") and image.matches(length, (), value) != [start]:
+                    raise SystemExit(f"{build}: {key} requires a unique exact function")
+                signature = head(image.img[start:start + length], ())
+                if kind == "functions":
+                    tail = image.fingerprint_at(start + length, f["tail"], ()) if f["tail"] else 0
+                    item[kind].append([index, signature, value, tail])
+                else:
+                    item[kind].append([index, length, signature, value])
+        for table in pins.get("slots", ()):
+            key = image.vtable_key(table)
+            if key not in tables or image.rtti().get(key) != [table]:
+                raise SystemExit(f"{build}: expected a unique vtable at {table:#x}")
+            item["slots"].append([tables[key], image.slot_count(table)])
+        yield item
 
 
 def code_alternatives(spec, images, identities):
@@ -1345,7 +1434,13 @@ def layout_alternatives(spec, image, build):
                                  and image.img[start + field - 1] == 0xe8), None)
                 if call_end is None:
                     raise SystemExit("%s: no direct call in the layout evidence for %s" % (build, name))
-                bounds = image.bounds(callee)
+                if "length" in function:
+                    end = callee + function["length"]
+                    if end not in image.ends or image.img[end - 1] != 0xc3:
+                        raise SystemExit(f"{build}: {name} leaf must return immediately before the next function")
+                    bounds = callee, end
+                else:
+                    bounds = image.bounds(callee)
                 if (bounds is None or bounds[0] != callee or image.range_of(callee) is not None
                         or image.section(callee) != ".text" or image.section(bounds[1] - 1) != ".text"):
                     raise SystemExit("%s: layout evidence for %s needs a complete leaf constructor" % (build, name))
@@ -1369,7 +1464,9 @@ def verify_layout_alternatives(spec, evidence, images):
     names = {k["index"]: k["name"] for k in spec["keys"] if k["kind"] == "vtable"}
     for build, group in evidence.items():
         image = images[build]
-        _, tables, _, veto = locate(image, spec, layout_checked=False)
+        identity = next((bytes.fromhex(item["identity"]) for item in spec.get("build_evidence", ())
+                         if item["build"] == build), None)
+        _, tables, _, veto = locate(image, spec, layout_checked=False, identity=identity)
         verified = 0
         for entry in group:
             index = entry["vtable"]
@@ -1401,12 +1498,15 @@ def report(image, spec, recorded, layout_checked, identity=None):
                 wrong.append("%s: locates %#x, expected %#x" % (k["name"], g, exp))
         else:
             reasons["withheld %s: %s" % (k["kind"], g)] += 1
-    fn, _, _, _ = locate(image, spec, layout_checked)
+    fn, _, _, _ = locate(image, spec, layout_checked, identity)
     alternatives = apply_code_alternatives(image, spec, {}, identity)
+    tails = {i: tail for item in spec.get("build_evidence", ()) if identity and item["identity"] == identity.hex()
+             for i, _, _, tail in item["functions"]}
     for i, f in enumerate(spec["functions"]):
         if f.get("tail") and isinstance(fn[i], int):
             end = fn[i] + f["len"]
-            if fingerprint(image.img[end:end + f["tail"]], f["tail_mask"]) != f["tail_hash"]:
+            mask = () if i in tails else f["tail_mask"]
+            if fingerprint(image.img[end:end + f["tail"]], mask) != tails.get(i, f["tail_hash"]):
                 short_windows.update(k["rva"] for k in spec["keys"]
                                      if k["kind"] == "code" and k["index"] == i
                                      and not isinstance(alternatives.get(k["rva"]), int)
@@ -1533,7 +1633,7 @@ def main(argv):
         os.makedirs(os.path.join(DATA, "sites"), exist_ok=True)
         record = {"%#x" % k: v for k, v in got.items() if isinstance(v, int)}
         previous = site_record(a.build)
-        for key in ("layouts", "code"):
+        for key in ("layouts", "code", "slots", "functions", "callees"):
             if evidence := previous.get(key):
                 record[key] = evidence
         replace_files([(os.path.join(DATA, "sites", a.build + ".json"), json.dumps(record, indent=0))])
@@ -1550,6 +1650,7 @@ def main(argv):
         evidence = {b: list(layout_alternatives(spec, image, b)) for b, image in layout_images.items()}
         spec["layout_alternatives"] = [entry for group in evidence.values() for entry in group]
         spec["code_alternatives"] = list(code_alternatives(spec, images, identities))
+        spec["build_evidence"] = list(build_evidence(spec, images, identities))
         for line in problems:
             print("problem:", line)
         print("%d keys, %d functions, %d vtables, %d globals; %d problems" % (
@@ -1580,6 +1681,8 @@ def main(argv):
         evidence = {b: list(layout_alternatives(spec, image, b)) for b, image in layout_images.items()}
         if spec.get("code_alternatives", []) != list(code_alternatives(spec, images, identities)):
             raise SystemExit("recorded alternate code differs from the spec; run tools/sites.py generate")
+        if spec.get("build_evidence", []) != list(build_evidence(spec, images, identities)):
+            raise SystemExit("recorded build evidence differs from the spec; run tools/sites.py generate")
         failed = verify(spec, images, reference, written=True)
         alternative_failed = verify_layout_alternatives(spec, evidence, layout_images)
         raise SystemExit(1 if failed or alternative_failed else 0)

@@ -112,6 +112,9 @@ fn fixture() -> Fixture {
                 ("STAT_ARMY_COMBAT_WIDTH", "Width"),
                 ("STAT_ARMY_COMBAT_WIDTH_DIFF", " $VALUE|2$"),
                 ("STAT_SYNTHETIC_DEFENSE", "Defense"),
+                ("STAT_COMMON_MAX_STRENGTH_FACTOR", "HP factor"),
+                ("STAT_COMMON_MAX_STRENGTH_FACTOR_MOD_VALUE", " $VALUE|0%$"),
+                ("STAT_SYNTHETIC_RELIABILITY", "Reliability"),
                 ("STAT_SYNTHETIC_SOFT_ATTACK_MOD_VALUE", " custom $VALUE|2$"),
                 ("STAT_MODIFIER_VALUE", " value $VALUE|2$"),
                 ("STAT_ADJUSTER_MOVEMENT", "Move"),
@@ -240,6 +243,21 @@ fn unit_bonus_preserves_rosters_stat_and_terrain_order_and_nato_frame() {
     catalogue.localisation = fixture.catalogue.localisation.clone();
     fixture.catalogue = catalogue;
     let names = bonus_names();
+    let extended = content_reader_script::test_game::with_strength_factor(game::executable()).build();
+    engine_executable::executable_tables::scope(Some(extended), || {
+        let out = render(
+            &fixture,
+            "fixture_unit_stat_bonus={syn_unit={reliability=0.2 max_strength_factor=0.15 battalion_mult={category=syn_category max_strength_factor=3 defense=0.5}}}",
+            C(1),
+            Content { key_names: Some(&names), ..Default::default() },
+            &[],
+        );
+        assert!(out.refusals.is_empty(), "{:?}", out.refusals);
+        assert_eq!(
+            out.text,
+            "\u{13}GFX_syn_unit_icon_small|1 Perspective unit\n   HP factor 15%\n   Reliability value 0.20\nSupport Perspective category\n    Mult Defense 0.50\n"
+        );
+    });
     let body = "fixture_unit_stat_bonus={name=ignored syn_category={soft_attack=8 combat_width=99 night={attack=99}} syn_unit={soft_attack=2 defense=3 soft_attack=bad combat_width=-0.5 night={defence=3 attack=2 movement=1 attack=bad} alpha={attack=5} zeta={attack=4}} syn_category={defense=9} missing_unit={soft_attack=99}}";
     for nato in [false, true] {
         let out = render_with_nato(

@@ -9,7 +9,7 @@ use std::{
 use replay_identity::Identity;
 
 use super::{
-    CoveragePolicy, DescriptorHash, Descriptors, HASH_CACHE, HashCache, HashStats, LayerRole,
+    CoveragePolicy, DescriptorHash, Descriptors, GameExecutable, HASH_CACHE, HashCache, HashStats, LayerRole,
     LayerSource, ResolveOptions, ResolvedLayer, ResolvedLayers, builtin_layer, descriptor_layer,
     find_descriptors, generation, layer_hash, mod_id, normalize_relative, portable_descriptor,
     publish_hash_cache, replace_path, sort_descriptors, text_path,
@@ -44,22 +44,24 @@ pub fn candidate(
     cache.cancelled = cancelled;
     let mut stats = HashStats::default();
     let result = (|| {
-        let executable = game_dir.join("hoi4.exe");
-        let executable = (executable.is_file()
-            && cache.file(&executable, &mut stats)? == identity.exe_hash)
-            .then_some(executable);
+        let executable = match GameExecutable::find(&game_dir) {
+            Some(GameExecutable::Windows(executable)) => {
+                (cache.file(&executable, &mut stats)? == identity.exe_hash).then_some(executable)
+            }
+            Some(GameExecutable::Native(_)) | None => None,
+        };
         let game = match game_layers(&game_dir, coverage, &mut cache, &mut stats) {
             Ok((below, above, hash)) if hash == identity.vanilla_hash => Ok((below, above)),
             Ok(_) => Err("its base game differs from the recorded one".to_owned()),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
             Err(error) => Err(error.to_string()),
         };
-        let descriptors = Descriptors::installed(Some(&game_dir), user_dir.as_deref());
+        let descriptors = Descriptors::installed(Some(&game_dir), user_dir.as_deref(), true);
         let mut dlc = Vec::new();
         for recorded in &identity.dlc {
             let layer = match descriptors.dlc.get(&recorded.id).map(Vec::as_slice) {
                 Some([path]) => {
-                    descriptor_layer(recorded.id.clone(), path.clone(), &game_dir, false, coverage)
+                    descriptor_layer(recorded.id.clone(), path.clone(), &game_dir, false, None, coverage)
                         .and_then(|(mut layer, _)| {
                             layer.inventory()?;
                             let hash = layer.hash(&mut cache, &mut stats)?;
@@ -86,6 +88,7 @@ pub fn candidate(
                                 path.to_path_buf(),
                                 user_dir,
                                 true,
+                                super::visual::workshop_root(&game_dir).as_deref(),
                                 coverage,
                             )?
                         } else {
@@ -106,9 +109,7 @@ pub fn candidate(
                                 Some(path) => Some(generation::metadata(path)?),
                                 None => None,
                             };
-                            let portable = (coverage.portable_mod_descriptor())
-                                .then(|| portable_descriptor(&document, &replace_paths))
-                                .transpose()?;
+                            let portable = Some(portable_descriptor(&document, &replace_paths)?);
                             let layer = ResolvedLayer {
                                 content_digest: [0; 32],
                                 inventory_witnesses: Default::default(),
@@ -135,13 +136,13 @@ pub fn candidate(
                             (layer, document)
                         };
                         if let Some(path) = descriptor_path
-                            && mod_id(&document, path)? != recorded.id
+                            && !super::same_mod_id(&mod_id(&document, path)?, &recorded.id)
                         {
                             let workshop_match = path
                                 .parent()
                                 .and_then(Path::file_name)
                                 .and_then(|name| name.to_str())
-                                == Some(recorded.id.as_str());
+                                .is_some_and(|name| super::same_mod_id(name, &recorded.id));
                             if !workshop_match {
                                 return Err(super::invalid("its descriptor names another mod"));
                             }

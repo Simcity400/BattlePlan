@@ -183,3 +183,41 @@ fn a_recorded_resource_must_match_its_declaration() {
     let refused = Hour::new(&frame, &content).err().unwrap();
     assert!(refused.contains("declaration 1"), "{refused}");
 }
+
+#[test]
+fn hour_declares_every_table_it_reads_and_discovers_all_of_them_in_one_round() {
+    use replay_data::rows::TableId;
+    use replay_frame::frame::{DecodedFrame, discovering, not_declared};
+
+    let content = content();
+    let full = frame();
+    let undeclared = DecodedFrame {
+        branch: full.branch,
+        hour: full.hour,
+        tables: std::array::from_fn(|at| not_declared(TableId::ALL[at])),
+        metrics: Default::default(),
+    };
+    let (result, missed) = discovering(|| Hour::new(&undeclared, &content));
+    assert!(result.is_err());
+    for &table in Hour::TABLES {
+        assert!(
+            missed.contains(&table),
+            "single-round discovery missed {table:?}: {missed:?}"
+        );
+    }
+
+    let mut scoped = undeclared;
+    for &table in Hour::TABLES {
+        scoped.tables[table.index()] = full.tables[table.index()].clone();
+    }
+    let ((), missed) = discovering(|| {
+        let hour = Hour::new(&scoped, &content).unwrap();
+        let _ = hour.controlled(MIXED).unwrap();
+        let _ = hour.amounts(MIXED, 0).unwrap();
+        let _ = hour.amounts(MIXED, 1).unwrap();
+    });
+    assert!(
+        missed.is_empty(),
+        "Hour::TABLES omitted tables read by Hour: {missed:?}"
+    );
+}

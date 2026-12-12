@@ -14,19 +14,19 @@ impl Ground for crate::document::Content {
     }
 
     fn transport_scale(&self) -> f32 {
-        self.unit_models.gates.transport_scale
+        self.unit_model_gates.transport_scale
     }
 
     fn bounds(&self) -> &BTreeMap<u32, [f32; 4]> {
-        &self.unit_models.bounds
+        &self.counters.bounds
     }
 
     fn units_cutoff(&self) -> f32 {
-        self.unit_models.gates.units
+        self.unit_model_gates.units
     }
 
     fn ships_cutoff(&self) -> f32 {
-        self.unit_models.gates.ships
+        self.unit_model_gates.ships
     }
 
     fn unit_models(&self) -> Option<&viewer_unit_models::unit_models::UnitModelAssets> {

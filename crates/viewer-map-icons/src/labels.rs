@@ -102,6 +102,7 @@ use viewer_native_gui::native_windows::CAPITAL_WINDOW;
 use viewer_native_gui::native_windows::VICTORY_POINT_WINDOW;
 
 const ICON: &str = "icon";
+const LABEL_ALIGNMENT: u8 = 0x0A;
 const TEXT: &str = "text";
 const TEXT_PART: &str = ".text";
 
@@ -395,12 +396,14 @@ pub struct LabelView {
     shown_dirty: Vec<bool>,
     projected: LabelReport,
     drawn: Batch,
-    report: LabelReport,
+    report: Arc<LabelReport>,
     texts: [BTreeMap<SlotId, String>; 2],
     written: [HashMap<u32, Written>; 2],
     painted: [viewer_native_gui::icon_windows::Painted<u32, [IconAnchor; 2]>; 2],
     labels: HashMap<u32, usize>,
     owners: Vec<viewer_native_gui::icon_windows::Owner>,
+    pointed: Option<u32>,
+    named: std::collections::HashSet<u32>,
 }
 
 #[derive(Debug)]
@@ -416,6 +419,10 @@ impl LabelView {
     }
 
     pub fn report(&self) -> &LabelReport {
+        &self.report
+    }
+
+    pub fn report_arc(&self) -> &Arc<LabelReport> {
         &self.report
     }
 
@@ -446,14 +453,112 @@ impl LabelView {
     }
 }
 
+const CROWDING_GAP: f32 = 2.0;
+const CROWDING_CELL: f32 = 128.0;
+
+fn uncrowded(boxes: &[Option<[f32; 4]>], dots: &[Option<[f32; 4]>], order: &[usize], shown_before: &dyn Fn(usize) -> bool) -> Vec<bool> {
+    type Cells = HashMap<(i32, i32), Vec<(usize, [f32; 4])>>;
+    let span = |low: f32, high: f32| (low / CROWDING_CELL).floor() as i32..=(high / CROWDING_CELL).floor() as i32;
+    let put = |cells: &mut Cells, at: usize, [x0, y0, x1, y1]: [f32; 4]| {
+        for cx in span(x0, x1) {
+            for cy in span(y0, y1) {
+                cells.entry((cx, cy)).or_default().push((at, [x0, y0, x1, y1]));
+            }
+        }
+    };
+    let hits = |cells: &Cells, at: usize, grown: [f32; 4]| {
+        span(grown[0], grown[2]).any(|cx| {
+            span(grown[1], grown[3]).any(|cy| {
+                cells.get(&(cx, cy)).is_some_and(|kept| {
+                    kept.iter().any(|&(owner, other)| owner != at && grown[0] < other[2] && other[0] < grown[2] && grown[1] < other[3] && other[1] < grown[3])
+                })
+            })
+        })
+    };
+    let mut taken = Cells::new();
+    let mut shown = vec![true; boxes.len()];
+    for &at in order {
+        if let Some([x0, y0, x1, y1]) = boxes[at] {
+            let gap = if shown_before(at) { -CROWDING_GAP } else { CROWDING_GAP };
+            if hits(&taken, at, [x0 - gap, y0 - gap, x1 + gap, y1 + gap]) {
+                shown[at] = false;
+            } else {
+                put(&mut taken, at, [x0, y0, x1, y1]);
+            }
+        }
+        if let Some(dot) = dots[at] {
+            put(&mut taken, at, dot);
+        }
+    }
+    shown
+}
+
 impl PreparedLabels {
     pub fn draw(
         &self,
         context: &Context<'_, impl native_gui::Resources + native_gui::Sheets>,
         schedule: &Schedule,
+        pointed: Option<u32>,
         view: &mut LabelView,
     ) {
-        self.draw_scheduled(context, &self.dirty(schedule), view);
+        self.draw_scheduled(context, &self.dirty(schedule), pointed, view);
+    }
+
+    fn uncrowded_names(
+        &self,
+        context: &Context<'_, impl native_gui::Resources + native_gui::Sheets>,
+        pointed: Option<u32>,
+        view: &LabelView,
+    ) -> Vec<Option<Arc<str>>> {
+        let geometry = [VICTORY_POINT_WINDOW, CAPITAL_WINDOW].map(|name| {
+            let root = context.windows.gui_type(name.as_bytes())?;
+            let size = native_gui::container_frame(root, Some(context.viewport)).ok()?.size;
+            let text = root.find(native::Kind::TextBox, TEXT.as_bytes())?.text_box()?;
+            let font = context.resources.font(&text.font)?;
+            let icon = root.find(native::Kind::Icon, ICON.as_bytes())?.icon()?;
+            let mark = context.resources.sprite(&icon.sprite).map(|sprite| {
+                let frames = sprite.frames.max(1);
+                let [width, height] = if sprite.vertical { [sprite.texture[0], sprite.texture[1] / frames] } else { [sprite.texture[0] / frames, sprite.texture[1]] };
+                [icon.position[0], icon.position[1], icon.position[0] + width as f32 * icon.scale, icon.position[1] + height as f32 * icon.scale]
+            });
+            Some((size, text, font, mark))
+        });
+        let placed = |label: &Label| {
+            let (size, ..) = geometry[usize::from(label.capital)].as_ref()?;
+            Some(viewer_native_gui::icon_windows::point(label.screen, *size, LABEL_ALIGNMENT).map(|value| value as f32))
+        };
+        let dots: Vec<Option<[f32; 4]>> = self
+            .placed
+            .iter()
+            .map(|label| {
+                let [x, y] = placed(label)?;
+                let [x0, y0, x1, y1] = geometry[usize::from(label.capital)].as_ref()?.3?;
+                Some([x + x0, y + y0, x + x1, y + y1])
+            })
+            .collect();
+        let boxes: Vec<Option<[f32; 4]>> = self
+            .placed
+            .iter()
+            .map(|label| {
+                let name = label.text.as_deref()?;
+                let (_, text, font, _) = geometry[usize::from(label.capital)].as_ref()?;
+                let glyphs: Vec<_> = name.chars().filter_map(|ch| font.glyphs.glyphs.get(&u32::from(ch))).collect();
+                let advance: i32 = glyphs.iter().map(|glyph| glyph.xadvance).sum();
+                let inked = glyphs.iter().filter(|glyph| glyph.height > 0);
+                let top = inked.clone().map(|glyph| glyph.yoffset).min()?;
+                let bottom = inked.map(|glyph| glyph.yoffset + glyph.height).max()?;
+                let [x, y] = placed(label)?;
+                let [left, down] = [x + text.position[0] as f32, y + text.position[1] as f32];
+                Some([left, down + top as f32, left + (advance as f32).min(text.max_width as f32), down + bottom as f32])
+            })
+            .collect();
+        let mut order: Vec<usize> = (0..self.placed.len()).collect();
+        order.sort_by_key(|&at| {
+            let label = &self.placed[at];
+            (Some(label.province) != pointed, std::cmp::Reverse(label.priority), (label.frame - 1).div_euclid(FRAMES_PER_SHAPE as i32), label.province)
+        });
+        let shown = uncrowded(&boxes, &dots, &order, &|at| view.named.contains(&self.placed[at].province));
+        self.placed.iter().zip(shown).map(|(label, shown)| label.text.clone().filter(|_| shown)).collect()
     }
 
     pub fn cleaning(&self, schedule: &Schedule) -> bool {
@@ -461,6 +566,9 @@ impl PreparedLabels {
     }
 
     pub fn dirty(&self, schedule: &Schedule) -> Vec<bool> {
+        if schedule.all_dirty() {
+            return vec![true; self.placed.len()];
+        }
         self.placed
             .iter()
             .map(|label| schedule.dirty(label.province))
@@ -471,17 +579,21 @@ impl PreparedLabels {
         &self,
         context: &Context<'_, impl native_gui::Resources + native_gui::Sheets>,
         dirty: &[bool],
+        pointed: Option<u32>,
         view: &mut LabelView,
     ) {
         assert_eq!(dirty.len(), self.placed.len());
         use viewer_native_gui::icon_windows::{Owner, Plan};
-        if self.nothing_due(context, dirty, view) {
+        if view.pointed == pointed && self.nothing_due(context, dirty, view) {
             viewer_runtime::redraws::note("labels.nothing_due", 1);
             for (pool, name) in view.pools.iter_mut().zip([VICTORY_POINT_WINDOW, CAPITAL_WINDOW]) {
                 pool.stood_still(name);
             }
             return;
         }
+        let names = self.uncrowded_names(context, pointed, view);
+        view.pointed = pointed;
+        view.named = self.placed.iter().zip(&names).filter(|(_, name)| name.is_some()).map(|(label, _)| label.province).collect();
         view.drawn.clear();
         let mut report = self.report.clone();
         view.labels.clear();
@@ -527,7 +639,7 @@ impl PreparedLabels {
                     } else {
                         MapIconPool::Capital
                     },
-                    alignment: 0x0A,
+                    alignment: LABEL_ALIGNMENT,
                     owners: &view.owners,
                 },
                 Box::new(|instance, root| {
@@ -544,9 +656,10 @@ impl PreparedLabels {
                         .as_ref()
                         .map_err(Clone::clone)?;
                     let label = &self.placed[labels[&owner]];
+                    let name = &names[labels[&owner]];
                     held.borrow_mut().remove(&owner);
                     instance.set_frame(root, icon, label.frame)?;
-                    let text = label.text.as_deref().unwrap_or_default();
+                    let text = name.as_deref().unwrap_or_default();
                     if view.texts[index].get(&slot).map_or("", String::as_str) != text {
                         if text.is_empty() {
                             instance.hide(root, control)?;
@@ -563,7 +676,7 @@ impl PreparedLabels {
                         Written {
                             slot,
                             frame: label.frame,
-                            text: label.text.clone(),
+                            text: name.clone(),
                         },
                     );
                     Ok(())
@@ -573,7 +686,7 @@ impl PreparedLabels {
                     held.borrow().get(owner).is_some_and(|written| {
                         written.slot == slot
                             && written.frame == label.frame
-                            && written.text == label.text
+                            && written.text == names[labels[owner]]
                     })
                 },
                 &mut report.refused_gui,
@@ -587,7 +700,7 @@ impl PreparedLabels {
             }
         }
         if view.pools[0].quiet() {
-            view.report = report;
+            view.report = Arc::new(report);
             return;
         }
         let labels = &view.labels;
@@ -636,7 +749,7 @@ impl PreparedLabels {
         view.shown_dirty.clear();
         view.shown_dirty.extend_from_slice(dirty);
         view.projected.clone_from(&self.report);
-        view.report = report;
+        view.report = Arc::new(report);
     }
 
     fn nothing_due(
@@ -690,6 +803,27 @@ pub(crate) mod tests {
     use viewer_native_gui::native_resources;
 
     use viewer_foundation::test_support::localisation::loaded;
+
+    #[test]
+    fn crowded_names_keep_the_first_in_order_and_hold_their_place_over_a_small_move() {
+        let boxes = [Some([0.0, 0.0, 60.0, 20.0]), Some([50.0, 5.0, 110.0, 25.0]), Some([200.0, 0.0, 260.0, 20.0]), None];
+        let no_dots = [None; 4];
+        assert_eq!(uncrowded(&boxes, &no_dots, &[0, 1, 2, 3], &|_| false), [true, false, true, true], "the later of two overlapping names is not drawn");
+        assert_eq!(uncrowded(&boxes, &no_dots, &[1, 0, 2, 3], &|_| false), [false, true, true, true], "the order decides, not the position");
+        let names = [Some([0.0, 0.0, 30.0, 20.0]), Some([50.0, 0.0, 110.0, 20.0])];
+        let dots = [Some([-26.0, 0.0, -2.0, 20.0]), Some([20.0, 0.0, 46.0, 20.0])];
+        assert_eq!(uncrowded(&names, &dots, &[1, 0], &|_| false), [false, true], "a name under the dot of a place taken before it is not drawn, and its own dot never hides it");
+        assert_eq!(uncrowded(&names, &dots, &[0, 1], &|_| false), [true, true], "a place taken later never hides an earlier name");
+        let touching = [Some([0.0, 0.0, 60.0, 20.0]), Some([61.0, 0.0, 120.0, 20.0])];
+        assert_eq!(uncrowded(&touching, &[None; 2], &[0, 1], &|_| false), [true, false], "a hidden name needs clear room before it comes back");
+        assert_eq!(uncrowded(&touching, &[None; 2], &[0, 1], &|at| at == 1), [true, true], "a shown name stays while the two only touch");
+        let grazing = [Some([0.0, 0.0, 60.0, 20.0]), Some([59.0, 0.0, 120.0, 20.0])];
+        assert_eq!(uncrowded(&grazing, &[None; 2], &[0, 1], &|at| at == 1), [true, true], "a shown name stays through a pixel of overlap");
+        let many: Vec<_> = (0..2000).map(|at| Some([at as f32 * 7.0, 0.0, at as f32 * 7.0 + 40.0, 20.0])).collect();
+        let order: Vec<usize> = (0..many.len()).collect();
+        let shown = uncrowded(&many, &vec![None; many.len()], &order, &|_| false);
+        assert_eq!(shown.iter().filter(|&&on| on).count(), 334, "every sixth name of a dense row, each with clear room");
+    }
 
     #[test]
     fn one_hour_s_labels_are_placed_for_each_camera_and_report_only_that_camera_s_refusals() {
@@ -963,7 +1097,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let mut view = LabelView::default();
-        labels.draw(&context, &Schedule::default(), &mut view);
+        labels.draw(&context, &Schedule::default(), None, &mut view);
         let report = view.report().clone();
         assert_eq!(report.icons, 2, "{:?}", report.refused_gui);
         assert_eq!(view.drawn().quads.len(), 2);
@@ -991,9 +1125,9 @@ pub(crate) mod tests {
         workers.run(2, &|index| {
             let mut view = LabelView::default();
             if index == 0 {
-                labels.draw(&context, &Schedule::default(), &mut view);
+                labels.draw(&context, &Schedule::default(), None, &mut view);
             } else {
-                labels.draw_scheduled(&context, &dirty, &mut view);
+                labels.draw_scheduled(&context, &dirty, None, &mut view);
             }
             *outputs[index].lock().unwrap() =
                 Some((view.drawn().clone(), view.report().clone()));
@@ -1061,10 +1195,10 @@ pub(crate) mod tests {
         for (at, (berlin, dirty, unkept)) in frames.into_iter().enumerate() {
             let labels = hour(berlin);
             let dirty = [false, false, false, dirty];
-            labels.draw_scheduled(&context, &dirty, &mut view);
+            labels.draw_scheduled(&context, &dirty, None, &mut view);
             assert_eq!(view.pools.each_ref().map(PoolView::unkept), unkept, "frame {at}");
             let mut fresh = LabelView::default();
-            labels.draw_scheduled(&context, &dirty, &mut fresh);
+            labels.draw_scheduled(&context, &dirty, None, &mut fresh);
             assert_eq!(view.report(), fresh.report(), "frame {at}");
             assert_eq!(
                 format!("{:?}", view.drawn().quads),
@@ -1074,10 +1208,10 @@ pub(crate) mod tests {
         }
         let labels = hour("Potsdam");
         let dirty = [false; 4];
-        labels.draw_scheduled(&context, &dirty, &mut view);
+        labels.draw_scheduled(&context, &dirty, None, &mut view);
         assert!(labels.nothing_due(&context, &dirty, &view), "nothing is due");
         let mut fresh = LabelView::default();
-        labels.draw_scheduled(&context, &dirty, &mut fresh);
+        labels.draw_scheduled(&context, &dirty, None, &mut fresh);
         assert_eq!(view.report(), fresh.report());
         assert_eq!(
             format!("{:?}", view.drawn().quads),
@@ -1122,7 +1256,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let mut view = LabelView::default();
-        labels.draw(&context, &Schedule::default(), &mut view);
+        labels.draw(&context, &Schedule::default(), None, &mut view);
         let report = view.report().clone();
         assert_eq!(
             (report.icons, report.texts),
@@ -1188,7 +1322,7 @@ pub(crate) mod tests {
         let mut frames = DumpFrames::default();
         let mut presentations = 0;
         loop {
-            labels.draw(&context, &Schedule::default(), &mut view);
+            labels.draw(&context, &Schedule::default(), None, &mut view);
             presentations += 1;
             if !frames.next(&view.retries()) {
                 break;
@@ -1231,7 +1365,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let mut view = LabelView::default();
-        labels.draw(&context, &Schedule::default(), &mut view);
+        labels.draw(&context, &Schedule::default(), None, &mut view);
         let report = view.report();
         assert_eq!(
             report.refused_gui["victory_point_mapicon is not drawn: no GUI template is registered"],

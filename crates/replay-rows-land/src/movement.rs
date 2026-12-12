@@ -223,8 +223,7 @@ pub struct TrainInventoryRow {
 }
 typed_codec!(TrainInventoryRow, 32, |row| row.country as u128,
  |key| Self { country: key as u32, ..Default::default() },
- { 0 => (node_count): U32, 1 => (allocations): Opaque, 2 => (controller_access): Opaque, 3 => (allocated_trucks): OptionalI32, 4 => (required_trucks_raw): OptionalI64, 5 => (required_trains): OptionalI32 }, |_row| Ok(()),
- |field, format| field == 4 && format < replay_rows::rows::compatibility::VARIANT_STAT_WITNESS_FORMAT);
+ { 0 => (node_count): U32, 1 => (allocations): Opaque, 2 => (controller_access): Opaque, 3 => (allocated_trucks): OptionalI32, 4 => (required_trucks_raw): OptionalI64, 5 => (required_trains): OptionalI32 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -762,18 +761,7 @@ impl DivisionSupplyFooter {
         })
     }
 
-    fn historical(&self) -> io::Result<Option<UnitSupplyInputs>> {
-        if historical_stamp().is_none() {
-            return Ok(None);
-        }
-        Value::try_clone(self).map(|footer| Some(footer.into()))
-    }
 }
-
-const _: () = assert!(
-    replay_rows::display::stepped_format(replay_rows::rows::compatibility::SUPPLY_SHORTFALL_FORMAT),
-    "the shortfall layout stores whole display steps"
-);
 
 impl Value for DivisionSupplyFooter {
     fn heap_bytes(&self) -> usize {
@@ -822,17 +810,10 @@ impl Value for DivisionSupplyFooter {
         })
     }
     fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
-        match self.historical()? {
-            Some(inputs) => inputs.encode_reserved(output),
-            None => self.encode_shortfalls(output),
-        }
+        self.encode_shortfalls(output)
     }
     fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-        if input.format >= replay_rows::rows::compatibility::SUPPLY_SHORTFALL_FORMAT {
-            Self::from_stored(StoredFooter::decode(input)?)
-        } else {
-            UnitSupplyInputs::decode(input).map(Self::from)
-        }
+        Self::from_stored(StoredFooter::decode(input)?)
     }
 }
 impl OpaqueValue for DivisionSupplyFooter {

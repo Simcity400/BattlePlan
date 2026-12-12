@@ -1,3 +1,1 @@
-
-pub mod assignment;
-pub mod compose;
+pub use game_base::air_superiority::{assignment, compose};

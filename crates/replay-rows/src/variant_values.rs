@@ -1,11 +1,11 @@
 use crate::value::value_struct;
 
-pub use game_model::equipment::{
+pub use game_base::equipment::{
     VariantBonusSource, VariantMissionStats, VariantModuleMissionExclusion, VariantNamedBonus,
     VariantStatEntry,
 };
-pub type VariantDesignState = game_model::equipment::VariantDesignState<u64>;
-type NativeVariantDesignState = game_model::equipment::VariantDesignState;
+pub type VariantDesignState = game_base::equipment::VariantDesignState<u64>;
+type NativeVariantDesignState = game_base::equipment::VariantDesignState;
 value_struct!(VariantStatEntry {
     index: u32,
     value: i64
@@ -27,7 +27,7 @@ macro_rules! design_value {
     terrain_attrition: Vec<i64>, niches: Vec<u32>, build_cost: i64,
     build_resources: Vec<VariantStatEntry>, design_team: u64, design_team_serialized: bool, design_team_traits: i32,
     design_team_bonus: Vec<VariantStatEntry>, named_bonuses: Vec<u32>,
-    bonus_sources: $sources, named_sources: $sources, mission_stats: Vec<VariantMissionStats>, unresolved_stats: Vec<VariantStatEntry>
+    bonus_sources: $sources, named_sources: $sources, mission_stats: Vec<VariantMissionStats>, stat_cache: Vec<VariantStatEntry>
     }); };
 }
 design_value!(VariantDesignState, Vec<u64>);

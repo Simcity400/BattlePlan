@@ -1,0 +1,31 @@
+# 0708. Observation and country identity
+
+How collector observations and the oracle key countries, references and save counters by raw or canonical identity.
+
+## Distinguish acquired identities from presentation and save fields
+
+The callback journal keys country observations by the exact signed raw operand. Nonzero operands use the live tags and zero uses the reserved database. Arithmetic lookup does not depend on reading the display spelling. Keep original attempted outcomes even when a family cannot publish its rows. A policy-limited string can be completed by another permitted reader. A native fault is final. Reserve journal storage before the original attempt. If storage refuses, mark publication accordingly and still make the original attempt once. Native pointers and controls stay in callback-owned state.
+
+The save counter reader follows the serializer's identities. The unsigned current reference ID is sourced from the reference registry even though the loader writes that token to a different game-state field. Other counters keep the save's signed representation, including RNG wrap. The unit-ID high-water mark is shared. `present` follows serializer order, which is distinct from declaration order. A failed scalar leaves only that counter absent.
+
+The reference registry compares ID before type while authenticating the cached hash. Distances store the probe distance plus one, with a separate terminal marker. The anchor selector is a presentation layout. Its layout alone cannot certify hourly lifetime.
+
+A detected transport operand uses the original selected and authenticated stat pointer. Each scalar has one independent attempt. A field-local fault cannot erase the other values or cause a fallback default. The detection-only path does not demand visibility. A wing's current mission and enabled mask are distinct. Only the native absence sentinel selects fallback mission stats. An acquired number does not extend the carrier or region lifetime.
+
+The headquarters deployment reader borrows an already authenticated, same-pass group census and counter prefix. An unresolved target retains its raw reference. Writer operand vectors keep their capacity across acquisitions. Immutable replay payloads only need replacing when the acquired operands differ.
+
+Division career entries preserve occurrence order, including repeats. Any pointer borrowed to take an embedded record remains local to that acquisition. The latest entry's province list can grow without an observed writer when a same-kind event follows it. Earlier entries change under the observed edit and inheritance writers. The native label of the saved casualty counter says kills, while damage increments casualties. Keep the saved counter's meaning.
+
+[Country journal](../../crates/engine-native-memory/src/raw_country_observations.rs) · [Save counters](../../crates/engine-native-memory/src/save_allocation_counters.rs) · [Transport inputs](../../crates/engine-native-air/src/transport_spotting_graph.rs) · [Headquarters context](../../crates/engine-native-land/src/template_hq_context.rs) · [Unit history](../../crates/engine-native-land/src/unit_history.rs)
+
+## Authenticate country identity before comparing relations and factions
+
+Resolve a saved tag’s canonical slot through the prevalidated tag map. This avoids repeatedly scanning the links while preserving their admission rules. Relation slices select countries by their own raw IDs. Compare current owners including rowless owners whose current slice certifies an empty read. Earlier read hours are reported only for owners with recorded provenance. Saved opinion sums omit exactly zero, self-pairs are ordinary, and duplicate resolved pairs fail. Typed relation vectors join by writer ordinal and recorded token spelling. Dated relations compare both raw flag projections and their dates.
+
+The saved intel vector uses native index order. The recording omits an in-range row only if all four raw lanes are zero. A position beyond the native vector is absent. Compare the reserved actual owner independently through its exact sample and country emission certificates. Whole original occurrences are authenticated in physical order and authenticated repeated payloads each get their own checks. Aliasing canonical slot zero or matching its tag does not authenticate a separate saved emission. A failed positive-tag link does not conceal reserved rows. Receiver matrix associations have no independent save evidence.
+
+Faction membership may name the reserved country even when its ordinary country block is omitted. Require its authenticated tag only for a reached zero reference. Each template’s presence can be compared independently of lexical spelling. Faction names follow the stored-length gate. Color projection uses each floating-point component at the writer’s precision, multiplies by 255 and truncates with the native invalid-value sentinel. An opaque alpha is omitted. The color-override flag compares separately. Faction accounts can follow retained goal history or current membership. Faction companion stores have their own empty gate, separate from nullable scope pointers. An absent historical goal token has no occurrence. Extracted pools keep writer order, while the unsaved refresh totals need matched screen evidence.
+
+Saved relation objects witness directed access and attachment slots. Map each kind’s direction and count a relation repeated under both endpoints once. Co-belligerent state rebuilds at load, and current association and owner coverage are independently witnessed. The access-mode save accepts only signed-positive bytes and the recording retains every nonzero raw byte. Reject duplicates and unsupported saved forms, and retain a limitation for omitted high-bit bytes. The saved playing or fallback observer tag proves the selected identity, not each stored input. Ace rosters and wing-side references jointly witness the association and separately compare the saved alive flag.
+
+[Relation comparisons](../../crates/recorder-oracle-relations/src/relations.rs) · [Reserved intel](../../crates/recorder-oracle-relations/src/relations/reserved_intel.rs) · [Visibility comparisons](../../crates/recorder-oracle-visibility/src/visibility.rs)

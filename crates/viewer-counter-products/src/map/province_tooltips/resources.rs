@@ -1,5 +1,5 @@
 
-use super::{Context, line};
+use super::{Context, line, refuse_or_reading};
 use content_reader_localisation::{localisation::Argument as Arg, localisation::Localisation};
 use viewer_runtime::resource_origins::{self, Hour, whole};
 use viewer_foundation::tooltip_text::Tooltip;
@@ -155,7 +155,7 @@ impl Context<'_> {
                     line(out, name, 0, text);
                 }
             }
-            Err(why) => out.refuse("resources map mode hover", why),
+            Err(why) => refuse_or_reading(out, "resources map mode hover", 0, why),
         }
     }
 }

@@ -33,12 +33,12 @@ pub struct Standings {
 
 fn checking() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("BATTLEPLAN_VIEWER_CHECK_STEP").or_else(|| std::env::var_os("HOI4_VIEWER_CHECK_STEP")).is_some())
+    *ON.get_or_init(|| std::env::var_os("BATTLEPLAN_VIEWER_CHECK_STEP").is_some())
 }
 
 fn checking_rates() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("BATTLEPLAN_VIEWER_CHECK_RATES").or_else(|| std::env::var_os("HOI4_VIEWER_CHECK_RATES")).is_some())
+    *ON.get_or_init(|| std::env::var_os("BATTLEPLAN_VIEWER_CHECK_RATES").is_some())
 }
 
 impl Standings {

@@ -1,11 +1,12 @@
-
+use std::{io, path::Path};
+#[cfg(windows)]
 use std::{
     ffi::c_void,
     fs::{File, OpenOptions},
-    io,
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
-    path::{Component, Path, Prefix},
+    path::{Component, Prefix},
 };
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::GENERIC_WRITE,
     Storage::FileSystem::{
@@ -16,6 +17,7 @@ use windows_sys::Win32::{
     },
 };
 
+#[cfg(windows)]
 const RENAME_REPLACE_POSIX: u32 = 0x1 | 0x2;
 
 pub fn temporary_beside(path: &Path, purpose: &str) -> std::path::PathBuf {
@@ -43,19 +45,35 @@ pub fn unsaved_path(folder: &Path, campaign: &str) -> std::path::PathBuf {
 pub fn create_unsaved_folder(folder: &Path) -> io::Result<std::path::PathBuf> {
     let unsaved = unsaved_folder(folder);
     std::fs::create_dir_all(&unsaved)?;
-    let wide = wide(&unsaved)?;
-    if unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_HIDDEN) } == 0 {
-        return Err(io::Error::last_os_error());
+    #[cfg(windows)]
+    {
+        let wide = wide(&unsaved)?;
+        // SAFETY: a NUL-terminated path to the folder just made.
+        if unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_HIDDEN) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
     }
     Ok(unsaved)
 }
 
+#[cfg(windows)]
 pub fn posix_delete(path: &Path) -> io::Result<()> {
+    delete_with(path, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, || Ok(()))
+}
+
+#[cfg(windows)]
+pub fn discard_recording(path: &Path, verify: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    delete_with(path, FILE_SHARE_READ, verify)
+}
+
+#[cfg(windows)]
+fn delete_with(path: &Path, share: u32, verify: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     let directory = publication_directory(&std::path::absolute(path)?)?;
     let file = OpenOptions::new()
         .access_mode(DELETE)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .share_mode(share)
         .open(path)?;
+    verify()?;
     let info = FILE_DISPOSITION_INFO_EX { Flags: 0x1 | 0x2 };
     if unsafe {
         SetFileInformationByHandle(
@@ -72,12 +90,14 @@ pub fn posix_delete(path: &Path) -> io::Result<()> {
     directory.sync_all()
 }
 
+#[cfg(windows)]
 pub fn posix_replace(source: &File, target: &[u16]) -> io::Result<bool> {
     posix_replace_with(target, |info, size| {
         rename_by_handle(source, FileRenameInfoEx, info, size)
     })
 }
 
+#[cfg(windows)]
 fn rename_by_handle(
     source: &File,
     class: windows_sys::Win32::Storage::FileSystem::FILE_INFO_BY_HANDLE_CLASS,
@@ -91,6 +111,7 @@ fn rename_by_handle(
     }
 }
 
+#[cfg(windows)]
 pub(crate) fn posix_replace_with(
     target: &[u16],
     rename: impl FnOnce(*const c_void, u32) -> io::Result<()>,
@@ -121,12 +142,14 @@ pub(crate) fn posix_replace_with(
     }
 }
 
+#[cfg(windows)]
 #[derive(Debug)]
 pub enum ReplaceError {
     Unrenamed(io::Error),
     Unflushed(io::Error),
 }
 
+#[cfg(windows)]
 impl From<ReplaceError> for io::Error {
     fn from(error: ReplaceError) -> Self {
         match error {
@@ -135,6 +158,7 @@ impl From<ReplaceError> for io::Error {
     }
 }
 
+#[cfg(windows)]
 impl std::fmt::Display for ReplaceError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -145,10 +169,12 @@ impl std::fmt::Display for ReplaceError {
     }
 }
 
+#[cfg(windows)]
 pub fn replace_file(source: &Path, destination: &Path) -> Result<(), ReplaceError> {
     replace_file_with(source, destination, posix_replace, || Ok(()))
 }
 
+#[cfg(windows)]
 pub(crate) fn replace_file_with(
     source: &Path,
     destination: &Path,
@@ -174,6 +200,7 @@ pub(crate) fn replace_file_with(
     directory.sync_all().map_err(unflushed)
 }
 
+#[cfg(windows)]
 pub fn replace_held(source: &File, destination: &Path, held: File) -> Result<(), ReplaceError> {
     let unrenamed = ReplaceError::Unrenamed;
     let destination = std::path::absolute(destination).map_err(unrenamed)?;
@@ -190,6 +217,7 @@ pub fn replace_held(source: &File, destination: &Path, held: File) -> Result<(),
     directory.sync_all().map_err(unflushed)
 }
 
+#[cfg(windows)]
 pub fn sync_file(destination: &Path) -> io::Result<()> {
     let destination = std::path::absolute(destination)?;
     let directory = publication_directory(&destination)?;
@@ -201,15 +229,80 @@ pub fn sync_file(destination: &Path) -> io::Result<()> {
     directory.sync_all()
 }
 
-pub fn rename_new(source: &Path, target: &Path) -> io::Result<()> {
+#[cfg(windows)]
+pub fn rename_new(source: &Path, target: &Path) -> io::Result<Option<io::Error>> {
     let (from, to) = (wide(source)?, wide(target)?);
+    // SAFETY: both paths are NUL-terminated.
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
         Err(io::Error::last_os_error())
     } else {
-        Ok(())
+        Ok(None)
     }
 }
 
+#[cfg(target_os = "linux")]
+pub fn rename_new(source: &Path, target: &Path) -> io::Result<Option<io::Error>> {
+    rename_in_folders(source, target, libc::RENAME_NOREPLACE)
+}
+
+#[cfg(target_os = "linux")]
+pub fn rename_replacing(source: &Path, target: &Path) -> io::Result<Option<io::Error>> {
+    rename_in_folders(source, target, 0)
+}
+
+#[cfg(target_os = "linux")]
+pub fn replace_in_folder(path: &Path, stage: &std::ffi::OsStr, write: impl FnOnce(&std::fs::File) -> io::Result<()>) -> io::Result<Option<io::Error>> {
+    use std::{ffi::CString, fs::File, os::{fd::{AsRawFd, FromRawFd}, unix::ffi::OsStrExt}};
+    let text = |name: &std::ffi::OsStr| CString::new(name.as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"));
+    let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{} names no file", path.display())))?;
+    let (name, stage) = (text(name)?, text(stage)?);
+    let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let directory = File::open(folder)?;
+    let at = directory.as_raw_fd();
+    // SAFETY: `at` is a folder held open for this call and `stage` is NUL-terminated.
+    let opened = unsafe { libc::openat(at, stage.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC, 0o666) };
+    if opened < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a descriptor this call just opened, which nothing else owns.
+    let file = unsafe { File::from_raw_fd(opened) };
+    let written = write(&file).and_then(|()| file.sync_all());
+    drop(file);
+    // SAFETY: as the open above: the same folder and NUL-terminated names.
+    let renamed = written.and_then(|()| match unsafe { libc::renameat(at, stage.as_ptr(), at, name.as_ptr()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    });
+    if let Err(error) = renamed {
+        // SAFETY: as the open above; only the stage this call made is removed.
+        unsafe { libc::unlinkat(at, stage.as_ptr(), 0) };
+        return Err(error);
+    }
+    Ok(directory.sync_all().err())
+}
+
+#[cfg(target_os = "linux")]
+fn rename_in_folders(source: &Path, target: &Path, flags: libc::c_uint) -> io::Result<Option<io::Error>> {
+    use std::{ffi::CString, fs::File, os::{fd::AsRawFd, unix::ffi::OsStrExt}};
+    let split = |path: &Path| -> io::Result<(std::path::PathBuf, CString)> {
+        let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{} names no file", path.display())))?;
+        let name = CString::new(name.as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+        let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        Ok((folder.to_owned(), name))
+    };
+    let ((from_folder, from), (to_folder, to)) = (split(source)?, split(target)?);
+    let to_directory = File::open(&to_folder)?;
+    let from_directory = if from_folder == to_folder { None } else { Some(File::open(&from_folder)?) };
+    let from_fd = from_directory.as_ref().unwrap_or(&to_directory).as_raw_fd();
+    // SAFETY: both descriptors are folders held open across the call, and both names are NUL-terminated.
+    if unsafe { libc::renameat2(from_fd, from.as_ptr(), to_directory.as_raw_fd(), to.as_ptr(), flags) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let synced: Vec<io::Result<()>> = [Some(&to_directory), from_directory.as_ref()].into_iter().flatten().map(File::sync_all).collect();
+    Ok(synced.into_iter().find_map(Result::err))
+}
+
+#[cfg(windows)]
 fn publication_directory(destination: &Path) -> io::Result<File> {
     let parent = destination.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "missing publication directory")
@@ -221,6 +314,7 @@ fn publication_directory(destination: &Path) -> io::Result<File> {
         .open(parent)
 }
 
+#[cfg(windows)]
 fn wide(path: &Path) -> io::Result<Vec<u16>> {
     let path = std::path::absolute(path)?;
     let (prefix, skip) = match path.components().next() {
@@ -250,6 +344,7 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
+#[cfg(windows)]
 fn classic_replace(source: &Path, destination: &Path) -> io::Result<()> {
     let source = wide(source)?;
     let destination = wide(destination)?;
@@ -267,7 +362,7 @@ fn classic_replace(source: &Path, destination: &Path) -> io::Result<()> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
@@ -307,5 +402,27 @@ mod tests {
             wide(Path::new(&invalid)).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_rename_reports_where_the_file_is_when_its_folder_cannot_be_synced() {
+        let folder = std::env::temp_dir().join(format!("battleplan-rename-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let (from, to) = (folder.join("staged.tmp"), folder.join("published.battleplan"));
+        std::fs::write(&from, b"recording").unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let renamed = rename_new(&from, &to);
+        let (moved, left) = (to.exists(), from.exists());
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(renamed.is_ok(), moved, "{renamed:?}");
+        assert_eq!(renamed.is_err(), left, "{renamed:?}");
     }
 }

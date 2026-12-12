@@ -588,7 +588,7 @@ fn icons_with(memory: &Fixture, database: usize, locals: usize) -> (IconAll, Ico
 
 #[test]
 fn a_database_larger_than_its_slots_is_read_live_and_asks_for_room() {
-    let memory = model_fixture();
+    let mut memory = model_fixture();
     let ((copied, copied_bytes, copied_counts, copied_variants), copied_row) =
         icons_with(&memory, 8, 8);
     assert_eq!(copied.outcome, Outcome::Rows { len: 1 });
@@ -608,6 +608,16 @@ fn a_database_larger_than_its_slots_is_read_live_and_asks_for_room() {
         assert_eq!(walk.required_database, 2);
         assert!(walk.required_locals >= 4);
     }
+    for at in [0x7000, 0x7800] {
+        let first = at + subunit::DATABASE_INDEX;
+        memory.0.copy_within(first..at + subunit::CATEGORY + subunit::CATEGORY_LEN, first + 8);
+        memory.word(first, 0);
+    }
+    engine_sites::with_postern_1_20_2(|| {
+        let ((_, _, counts, _), row) = icons_with(&memory, 8, 8);
+        assert_eq!(row, copied_row);
+        assert_eq!(counts, copied_counts);
+    });
 }
 
 #[test]

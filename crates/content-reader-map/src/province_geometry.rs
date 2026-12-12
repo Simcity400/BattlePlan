@@ -14,7 +14,7 @@ pub mod land_areas;
 
 pub type Bounds = [i32; 4];
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProvinceGeometry {
     pub width: i32,
     pub height: i32,

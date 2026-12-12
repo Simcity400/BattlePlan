@@ -1,0 +1,29 @@
+# 0402. Intelligence networks and agency
+
+Intelligence networks, source pools, agency operations and propaganda as the collector reads them.
+
+## Keep intelligence membership and independent payloads distinct
+
+The intelligence readers use authenticated country roots and keep raw references even when aliases are resolved for validation. Collaboration requires reciprocal incoming and outgoing membership. A complete collaboration walk also rejects dangling incoming links and duplicate resolved targets. Network membership comes from native vectors and can change by swap removal. The reader rejects duplicate targets by canonical country slot and preserves a null operative slot as absence. A missing or unreadable slot is a failed read. The operative manager may be absent when its DLC is disabled.
+
+Each graph vertex is checked against the state ID in the row it indexes. The graph's signed selector can leave a state without a selected subnetwork while the row retains its own strength and daily gain. A local quiet byte and a subnetwork's own quiet byte are separate operands. A selector outside the local list reads as unquiet. Selected subnetwork terms retain strength, gain factor and target independently, together with the operative and counterintelligence contributions. The state row retains its signed gains from both operatives and adjacencies. Auxiliary occurrences reuse known state operands and record only independent values, keyed by kind, subnetwork and ordinal. Wider reference words retain their original bit pattern.
+
+Signed national coverage counts, worth, strength sums and cached maximum are separate saved operands. Capture collects those summaries once per actual network, including a network with no vertices. The worker holds authenticated summary payloads between writes, and a failed refresh revokes stale values without withholding good state rows. A membership failure publishes no new values and leaves independently proved payload certificates alone. Worker pointers and ordinals used to establish acquisition identity stay out of the recording.
+
+Independent source pools start from native headers with their caller supplying the authenticated country and dirty source. A bounded copy window limits one read without setting a cap on the pool. Preserve ordered duplicate keys, signed keys and retained zero entries. Positional omissions inside a known extent are exact zeros. A keyed setter updates an existing entry to zero but only inserts a new entry if it has a nonzero lane. Pending additions admit positive lanes and use native wrapping arithmetic. The daily pass clears pending data, decays retained values with truncation toward zero, and removes sources in reverse ordinal order by swapping the last entry into the removed slot. Those observed operations allow the worker to advance a carried result without rereading the entire pool.
+
+[Network census](../../crates/engine-intelligence/src/ccountry_intel_network.rs) · [Collaboration](../../crates/engine-intelligence/src/ccountry_collaboration_status.rs) · [Auxiliary occurrences](../../crates/engine-intelligence/src/network_auxiliary.rs) · [Source pools](../../crates/engine-intelligence/src/intel_sources.rs)
+
+## Preserve agency observations at their native scope and order
+
+The agency client buffer covers only the clock's viewing country. Its publication counter rejects a changing read, and the operation buckets follow native visit order from completed operations through offers. An unresolved state reference differs from a resolved operation with no state. The speed modifier key is resolved when an offer needs it and may be held by the caller. A failure in optional duration or a positive state index outside storage leaves the other observations available.
+
+The country operation-manager walk checks the owner backlink and each instance because the root vtable is unavailable. It reads retained descriptions and operation parts with each country pass. Off-thread sizing uses the same occurrence walk and measures omitted rows without treating the result as a validated live payload. Native membership and retention of the instance can change when an operation reaches completion.
+
+Operation-token maps census the entire native slot range, including empty slots, and stop before the separate end sentinel. Static empty storage contributes no required slot reads. Slots must pass their occupancy and key validation, with signed vector counts and capacity checked before copying. A token is a lexer ordinal. Empty vectors, raw country aliases, repeated tokens and order remain observable. When a target's vector cannot fit, the entire row is counted as omitted.
+
+Strategic-operative objects are keyed by their country slot, with an independently retained raw owner reference. The saved control-trade and diplomatic-pressure maps belong to the target country and key entries by the influencing country. Control-trade values and mission or operation activity keep signed fixed5. Pressure keeps separate signed fixed15 acceptance and tension. Save order and live map extent are preserved. A wrong probe distance or unresolved key withholds the census.
+
+Propaganda history uses the native logical ring and its two saved fixed15 channels. A spare slot distinguishes its endpoints, and capacity comes from the live header even with mods. A daily append supplies the new last value, with previous entries carried from the proved history. Unused capacity and unsaved channels do not become recording inputs.
+
+[Agency buffers](../../crates/engine-intelligence/src/agency_operation_buffers.rs) · [Operation manager](../../crates/engine-intelligence/src/ccountry_operation_manager.rs) · [Operation tokens](../../crates/engine-intelligence/src/ccountry_operation_token_manager.rs) · [Strategic operatives](../../crates/engine-intelligence/src/strategic_operatives.rs) · [Propaganda history](../../crates/engine-intelligence/src/propaganda_history.rs)

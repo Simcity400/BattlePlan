@@ -15,7 +15,7 @@ pub mod cryptology;
 pub mod division_history;
 pub mod faction_names;
 pub mod flag_choices;
-pub mod idea_names;
+pub use content_reader_politics::idea_names;
 pub mod identity;
 pub mod metadata;
 pub mod occupation_law;
@@ -37,6 +37,8 @@ pub mod variant_names;
 pub use dashboard_core::invalid;
 #[cfg(test)]
 pub(crate) use dashboard_core::test_fixtures;
-pub(crate) use dashboard_core::{dto::*, map_settings, transport};
+pub(crate) use dashboard_core::transport;
 
 pub mod stability;
+
+mod surrender;

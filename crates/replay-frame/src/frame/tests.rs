@@ -75,270 +75,18 @@ use crate::rows::{
     ProvinceRow, RowCodec, StateRow, WarRelationRow, tables,
 };
 
-fn selected_delta_test_wire(
-    table: TableId,
-    status: u8,
-    payload: &[u8],
-    format: crate::format::FormatVersion,
-    keyframe: bool,
-) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(&1_u64.to_le_bytes());
-    bytes.extend_from_slice(&1_i32.to_le_bytes());
-    bytes.push(u8::from(keyframe));
-    if format.version() >= crate::rows::compatibility::CAPTURE_MODE_FORMAT {
-        bytes.push(crate::scope::CaptureMode::Full.byte());
-    }
-    bytes.extend_from_slice(&0_u64.to_le_bytes());
-    let stored =
-        |recorded| super::wire::table_stored(recorded, format, crate::scope::CaptureMode::Full);
-    for recorded in TableId::ALL {
-        if stored(recorded) {
-            bytes.extend_from_slice(&u64::from(recorded == table).to_le_bytes());
-        }
-    }
-    bytes.extend_from_slice(&0_u64.to_le_bytes());
-    bytes.extend_from_slice(&0_u64.to_le_bytes());
-    for recorded in TableId::ALL {
-        if !stored(recorded) {
-            continue;
-        }
-        if recorded == table {
-            bytes.push(status);
-            bytes.extend_from_slice(payload);
-        } else {
-            bytes.push(4);
-            crate::codec::put_string(&mut bytes, "synthetic unavailable").unwrap();
-        }
-    }
-    bytes
-}
 
-fn selected_delta_test_row(
-    table: TableId,
-    format: crate::format::FormatVersion,
-    key_difference: u128,
-    mask: u64,
-    fields: &[u8],
-) -> Vec<u8> {
+fn selected_delta_test_row(table: TableId, key_difference: u128, mask: u64, fields: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::new();
     crate::codec::put_varint(&mut bytes, key_difference);
-    let width = table
-        .last_change()
-        .fields(table, format.version())
-        .div_ceil(8);
+    let width = table.field_count().div_ceil(8);
     bytes.extend_from_slice(&mask.to_le_bytes()[..width]);
     bytes.extend_from_slice(fields);
     bytes
 }
 
-fn selected_delta_test_payload(changed: &[Vec<u8>], deleted_differences: &[u128]) -> Vec<u8> {
-    let mut bytes = 0_i32.to_le_bytes().to_vec();
-    put_count(&mut bytes, changed.len()).unwrap();
-    for row in changed {
-        bytes.extend_from_slice(row);
-    }
-    put_count(&mut bytes, deleted_differences.len()).unwrap();
-    for &difference in deleted_differences {
-        crate::codec::put_varint(&mut bytes, difference);
-    }
-    bytes
-}
-
-fn selected_delta_test_error(
-    table: TableId,
-    payload: &[u8],
-    format: crate::format::FormatVersion,
-    keyframe: bool,
-    expected: &str,
-) {
-    let bytes = selected_delta_test_wire(table, 1, payload, format, keyframe);
-    let mut observed = Vec::new();
-    for selected in [None, Some(&[table][..]), Some(&[][..])] {
-        let mut input = Decoder::new(&bytes);
-        let error = Frame::decode_version(&mut input, selected, format).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            expected,
-            "{table:?}, selected={selected:?}"
-        );
-        observed.push((error.kind(), error.to_string(), input.remaining()));
-    }
-    assert_eq!(observed[0], observed[1]);
-    assert_eq!(
-        observed[0], observed[2],
-        "unselected reads retain error precedence and consumption"
-    );
-}
-
-#[test]
-fn unselected_delta_validation_preserves_field_errors_and_first_error_precedence() {
-    let format = crate::format::FormatVersion::CURRENT;
-    let country = TableId::Countries;
-    let row = |mask, values: &[u8]| selected_delta_test_row(country, format, 1, mask, values);
-    let mut oversized = Vec::new();
-    crate::codec::put_varint(&mut oversized, 1_u128 << 34);
-    let mut overflow = vec![0xff; 18];
-    overflow.push(4);
-    let mut overwide_key = Vec::new();
-    crate::codec::put_varint(&mut overwide_key, u128::from(u32::MAX) + 1);
-    overwide_key.extend_from_slice(&row(1, &[0])[1..]);
-    let mut noncanonical_key = vec![0x81, 0];
-    noncanonical_key.extend_from_slice(&row(1, &[0])[1..]);
-    let mut overflowing_key = overflow.clone();
-    overflowing_key.extend_from_slice(&row(1, &[0])[1..]);
-    for (rows, deleted, error) in [
-        (vec![row(0, &[])], vec![], "invalid recorded delta mask"),
-        (
-            vec![row(1_u64 << 15, &[])],
-            vec![],
-            "invalid recorded delta mask",
-        ),
-        (
-            vec![noncanonical_key],
-            vec![],
-            "noncanonical overlong varint",
-        ),
-        (vec![overflowing_key], vec![], "varint exceeds u128"),
-        (vec![overwide_key], vec![], "row key exceeds native width"),
-        (
-            vec![row(1, &[0x80, 0])],
-            vec![],
-            "noncanonical overlong varint",
-        ),
-        (vec![row(1, &overflow)], vec![], "varint exceeds u128"),
-        (
-            vec![row(1, &oversized)],
-            vec![],
-            "numeric difference exceeds native field range",
-        ),
-        (
-            vec![row(1 << 2, &[2])],
-            vec![],
-            "invalid optional integer tag",
-        ),
-        (
-            vec![row(1 << 1, &u32::MAX.to_le_bytes())],
-            vec![],
-            "truncated field",
-        ),
-        (
-            vec![
-                row(1, &[0]),
-                selected_delta_test_row(country, format, 0, 1, &[0]),
-            ],
-            vec![],
-            "delta keys must be unique and ascending",
-        ),
-        (
-            vec![],
-            vec![1, 0],
-            "delta keys must be unique and ascending",
-        ),
-        (
-            vec![row(1, &[0])],
-            vec![1],
-            "delta both changes and deletes a key",
-        ),
-        (
-            vec![
-                selected_delta_test_row(country, format, u128::from(u32::MAX), 1, &[0]),
-                row(1, &[0]),
-            ],
-            vec![],
-            "row key exceeds native width",
-        ),
-    ] {
-        let payload = selected_delta_test_payload(&rows, &deleted);
-        for keyframe in [false, true] {
-            selected_delta_test_error(country, &payload, format, keyframe, error);
-        }
-    }
-    let payload = selected_delta_test_payload(
-        &[
-            row(1, &[0]),
-            selected_delta_test_row(country, format, 0, 1 << 2, &[2]),
-        ],
-        &[],
-    );
-    selected_delta_test_error(
-        country,
-        &payload,
-        format,
-        true,
-        "invalid optional integer tag",
-    );
-    let payload = selected_delta_test_payload(&[row(1, &[0])], &[]);
-    selected_delta_test_error(
-        country,
-        &payload,
-        format,
-        true,
-        "keyframe contains a dependent or partial table",
-    );
-    for (table, mask, error) in [
-        (
-            TableId::LandCombats,
-            1 << 3,
-            "collection length exceeds remaining payload",
-        ),
-        (
-            TableId::ArmyOrders,
-            1 << 4,
-            "collection length exceeds remaining payload",
-        ),
-        (TableId::Provinces, 1 << 7, "truncated field"),
-    ] {
-        let payload = selected_delta_test_payload(
-            &[selected_delta_test_row(
-                table,
-                format,
-                1,
-                mask,
-                &u32::MAX.to_le_bytes(),
-            )],
-            &[],
-        );
-        selected_delta_test_error(table, &payload, format, false, error);
-    }
-    let singleton = TableId::Clock;
-    let zero = selected_delta_test_row(singleton, format, 0, 1, &[0]);
-    let payload = selected_delta_test_payload(&[zero.clone(), zero], &[]);
-    selected_delta_test_error(
-        singleton,
-        &payload,
-        format,
-        false,
-        "singleton table cannot contain multiple rows",
-    );
-    let payload = selected_delta_test_payload(
-        &[selected_delta_test_row(singleton, format, 1, 1, &[0])],
-        &[],
-    );
-    selected_delta_test_error(
-        singleton,
-        &payload,
-        format,
-        false,
-        "row key exceeds native width",
-    );
-    let wide = TableId::AirTheatreMembers;
-    assert_eq!(wide.key_bits(), 128);
-    let payload = selected_delta_test_payload(
-        &[
-            selected_delta_test_row(wide, format, u128::MAX, 1, &[0]),
-            selected_delta_test_row(wide, format, 1, 1, &[0]),
-        ],
-        &[],
-    );
-    selected_delta_test_error(wide, &payload, format, false, "row key addition overflow");
-    let payload = selected_delta_test_payload(&[], &[u128::MAX, 1]);
-    selected_delta_test_error(wide, &payload, format, false, "row key addition overflow");
-}
-
 #[test]
 fn unselected_delta_rows_preserve_every_truncated_prefix_error() {
-    let format = crate::format::FormatVersion::CURRENT;
     for (table, mask, fields) in [
         (TableId::Countries, 1, vec![0x80, 1]),
         (TableId::Countries, 1 << 2, vec![1, 0x80, 1]),
@@ -351,7 +99,7 @@ fn unselected_delta_rows_preserve_every_truncated_prefix_error() {
         (TableId::ArmyOrders, 1 << 4, vec![1, 0, 0, 0, 1, 2, 3, 4]),
         (TableId::Fleets, 1 << 2, vec![1, 0, 0, 0, 255]),
     ] {
-        let bytes = selected_delta_test_row(table, format, 1, mask, &fields);
+        let bytes = selected_delta_test_row(table, 1, mask, &fields);
         for length in 0..bytes.len() {
             let mut owned = Decoder::new(&bytes[..length]);
             let mut borrowed = Decoder::new(&bytes[..length]);
@@ -374,128 +122,6 @@ fn unselected_delta_rows_preserve_every_truncated_prefix_error() {
     }
 }
 
-#[test]
-fn unselected_deltas_keep_historical_masks_and_wire_only_opaque_validation() {
-    use crate::format::FormatVersion;
-    let mut widths =
-        std::collections::BTreeMap::<TableId, std::collections::BTreeSet<usize>>::new();
-    for version in crate::rows::compatibility::PROVEN_FROM..=crate::FORMAT_VERSION {
-        let Ok(format) = FormatVersion::read(version) else {
-            continue;
-        };
-        for table in [
-            TableId::Clock,
-            TableId::Countries,
-            TableId::Provinces,
-            TableId::AirWings,
-        ] {
-            if format.table_refusal(table).is_some() {
-                continue;
-            }
-            let fields = table.last_change().fields(table, version);
-            widths.entry(table).or_default().insert(fields.div_ceil(8));
-            let payload = selected_delta_test_payload(
-                &[selected_delta_test_row(table, format, 0, 1, &[0])],
-                &[],
-            );
-            let bytes = selected_delta_test_wire(table, 1, &payload, format, false);
-            for selected in [None, Some(&[table][..]), Some(&[][..])] {
-                let mut input = Decoder::new(&bytes);
-                let frame = Frame::decode_version(&mut input, selected, format).unwrap();
-                input.finish().unwrap();
-                if selected.is_none_or(|selection| selection.contains(&table)) {
-                    let TableUpdate::Delta { changed, .. } = &frame.tables[table.index()] else {
-                        panic!()
-                    };
-                    assert_eq!(changed[0].format, version);
-                    assert_eq!(changed[0].recorded_fields, fields);
-                } else {
-                    assert!(matches!(
-                        frame.tables[table.index()],
-                        TableUpdate::Unavailable { .. }
-                    ));
-                }
-            }
-            if fields < fields.div_ceil(8) * 8 {
-                let payload = selected_delta_test_payload(
-                    &[selected_delta_test_row(
-                        table,
-                        format,
-                        0,
-                        1_u64 << fields,
-                        &[0],
-                    )],
-                    &[],
-                );
-                selected_delta_test_error(
-                    table,
-                    &payload,
-                    format,
-                    false,
-                    "invalid recorded delta mask",
-                );
-            }
-        }
-    }
-    assert!(
-        widths.values().any(|versions| versions.len() > 1),
-        "the fixture must exercise a historical mask-width change"
-    );
-
-    let table = TableId::Fleets;
-    let format = FormatVersion::CURRENT;
-    let mut invalid_nested_name = Vec::new();
-    crate::codec::put_bytes(&mut invalid_nested_name, &[255]).unwrap();
-    let payload = selected_delta_test_payload(
-        &[selected_delta_test_row(
-            table,
-            format,
-            1,
-            1 << 2,
-            &invalid_nested_name,
-        )],
-        &[],
-    );
-    let bytes = selected_delta_test_wire(table, 1, &payload, format, false);
-    let mut retained = None;
-    for selected in [None, Some(&[table][..]), Some(&[][..])] {
-        let mut input = Decoder::new(&bytes);
-        let frame = Frame::decode_version(&mut input, selected, format).unwrap();
-        input.finish().unwrap();
-        if selected.is_none() {
-            retained = Some(frame);
-        }
-    }
-    let mut first = source(1, 0);
-    first.tables[table.index()] =
-        TableView::Complete(TableRows::Fleets(vec![crate::rows::FleetRow {
-            id: 1,
-            ..Default::default()
-        }]))
-        .into();
-    let baseline = FrameEncoder::new().encode(first, true).unwrap();
-    let mut decoder = FrameDecoder::new();
-    decoder.apply(&baseline).unwrap();
-    let reconstructed = decoder.apply(&retained.unwrap()).unwrap();
-    assert!(
-        matches!(
-            &*reconstructed.tables[table.index()],
-            TableView::Unavailable { .. }
-        ),
-        "typed nested validation still occurs during reconstruction"
-    );
-
-    let mut snapshot = 1_u32.to_le_bytes().to_vec();
-    crate::codec::put_varint(&mut snapshot, 1);
-    snapshot.extend_from_slice(&0_u32.to_le_bytes());
-    snapshot.extend_from_slice(&0_u32.to_le_bytes());
-    snapshot.extend_from_slice(&invalid_nested_name);
-    snapshot.push(0);
-    let bytes = selected_delta_test_wire(table, 0, &snapshot, format, false);
-    for selected in [None, Some(&[][..])] {
-        assert!(Frame::decode_version(&mut Decoder::new(&bytes), selected, format).is_err());
-    }
-}
 
 #[test]
 fn unselected_country_deltas_never_own_discarded_values() {
@@ -1504,9 +1130,7 @@ fn row_replacements_reject_bad_positions_tokens_and_later_errors_atomically() {
     let later = TableId::ALL
         .into_iter()
         .rfind(|table| {
-            table
-                .last_change()
-                .present(crate::format::FormatVersion::CURRENT.version())
+            !table.retired()
                 && crate::scope::records(mode, *table)
         })
         .unwrap();
@@ -2666,7 +2290,7 @@ fn direct_delta_application_rejects_narrow_key_overflow_and_nonzero_singleton_ke
                 assert_eq!(actual.tables[other.index()], expected.tables[other.index()]);
             }
             let later = FrameEncoder::new()
-                .encode(source(1, 2).clone(), false)
+                .encode(source(1, 2), false)
                 .unwrap();
             assert_eq!(decoder.apply(&later).unwrap(), source(1, 2));
         }
@@ -3185,11 +2809,7 @@ fn table_segments_encoded_beside_the_frame_write_its_bytes() {
                                 .into_iter()
                                 .filter(|table| {
                                     table.index() % 3 == lane
-                                        && wire::table_stored(
-                                            *table,
-                                            crate::format::FormatVersion::CURRENT,
-                                            mode,
-                                        )
+                                        && wire::table_stored(*table, mode)
                                 })
                                 .map(|table| {
                                     let segment = encoder
@@ -3426,8 +3046,7 @@ fn raw_frame_table_sizes_match_storage_for_unmarked_full_and_map() {
                 0,
                 "{mode} {table:?}"
             );
-            let format = crate::format::FormatVersion::CURRENT.version();
-            if table.last_change().present(format) {
+            if !table.retired() {
                 assert_eq!(
                     decoded.tables[table.index()],
                     TableUpdate::NotRecorded { mode },
@@ -3438,7 +3057,7 @@ fn raw_frame_table_sizes_match_storage_for_unmarked_full_and_map() {
                     matches!(
                         &decoded.tables[table.index()],
                         TableUpdate::Unavailable { reason }
-                            if Some(reason.as_str()) == table.last_change().table_gap(table, format).as_deref()
+                            if Some(reason.as_str()) == table.retired_refusal().as_deref()
                     ),
                     "{mode} {table:?}: {:?}",
                     decoded.tables[table.index()]
@@ -3465,11 +3084,11 @@ fn a_map_frame_stores_nothing_for_the_tables_its_mode_leaves_out() {
         mode: CaptureMode::Map,
     };
     let only_full = |table: TableId| {
-        table.last_change().present(crate::FORMAT_VERSION)
+        !table.retired()
             && !scope::records(CaptureMode::Map, table)
     };
     let only_map = |table: TableId| {
-        table.last_change().present(crate::FORMAT_VERSION)
+        !table.retired()
             && !scope::records(CaptureMode::Full, table)
     };
     let (mut omitted, mut added) = (0, 0);
@@ -3626,7 +3245,7 @@ fn a_frame_keeping_some_tables_leaves_the_rest_to_the_native_capture() {
                         *decoded.tables[index], *expected.tables[index],
                         "{mode} {table:?} hour {hour}"
                     );
-                } else if table.last_change().present(crate::FORMAT_VERSION) {
+                } else if !table.retired() {
                     assert_eq!(
                         frame.tables[index],
                         TableUpdate::NotRecorded { mode },

@@ -2,7 +2,7 @@ use crate::event_feed_rows::tests::row;
 use crate::event_feed_rows::*;
 
 #[test]
-fn registered_history_snapshot_delta_and_older_format_keep_coverage() {
+fn registered_history_snapshot_and_delta_keep_coverage() {
     use crate::{
         frame::{DecodedFrame, FrameDecoder, FrameEncoder, Metrics, TableView},
         rows::{TableId, TableRows, tables},
@@ -38,7 +38,4 @@ fn registered_history_snapshot_delta_and_older_format_keep_coverage() {
             &[observed]
         );
     }
-    let older = crate::format::FormatVersion::read(99).unwrap();
-    assert!(older.table_refusal(TableId::EventFeedHistory).is_some());
-    assert!(older.table_refusal(TableId::Countries).is_none());
 }

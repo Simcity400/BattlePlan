@@ -11,7 +11,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
+    time::Duration,
 };
 use viewer_gpu::frame::DayNight;
 use viewer_runtime::presentation::{Continuity, UnitRestart};
@@ -169,10 +169,9 @@ fn a_playing_visual_reload_waits_for_the_first_bounded_picture_and_artwork() {
     map(&mut viewer).anchor(2, true, 1.0, true);
     frames_at(map(&mut viewer), 2, |side| !side.composing() && side.applied() == Some(2));
     whole_at(&mut viewer, 2);
-    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+    let mut playback = viewer_playback::playback::Playback::reading(viewer_playback::on_reader::fixture()).unwrap();
     assert!(!viewer.finish_first_picture(&mut playback, false, true), "the first bounded picture needs its Buildings installation");
     assert!(!viewer.shown_whole);
-    assert_eq!(viewer.hold_seek_head(Head::Clock), Head::Clock);
     assert!(map(&mut viewer).entry().playhead().playing());
 
     installed.store(true, Ordering::Release);
@@ -209,7 +208,7 @@ fn showing_a_playing_campaign_again_waits_for_the_new_buildings_installation() {
     installed.store(true, Ordering::Release);
     shown(map(&mut viewer), 2);
     whole_at(&mut viewer, 2);
-    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+    let mut playback = viewer_playback::playback::Playback::reading(viewer_playback::on_reader::fixture()).unwrap();
     viewer.complete_first_picture(&mut playback);
     assert!(viewer.shown_whole);
 
@@ -275,7 +274,7 @@ fn a_recorded_country_change_withholds_the_previous_campaign_texture() {
     let epoch = map(&mut viewer).entry().playhead().epoch();
     let texture = Some(eframe::egui::TextureId::User(7));
     viewer.scene_target.texture = texture;
-    viewer.scene_target.generation = 9;
+    viewer.scene_target.bound = Some(9);
     viewer.remember_map_request();
     assert_eq!(viewer.kept_map_texture(Some(9)), texture);
 
@@ -309,7 +308,7 @@ fn a_waiting_overlay_never_repaints_a_campaign_texture_for_another_request() {
         let generation = Some(9);
         let texture = Some(eframe::egui::TextureId::User(7));
         viewer.scene_target.texture = texture;
-        viewer.scene_target.generation = 9;
+        viewer.scene_target.bound = Some(9);
         if !dashboard {
             map(&mut viewer).anchor(2, true, 1.0, true);
             shown(map(&mut viewer), 2);
@@ -347,49 +346,13 @@ fn empty_buildings() -> viewer_layers_infrastructure::buildings::Buildings {
 
     impl Catalogue for EmptyMap {
         fn assets(&self) -> &MapBuildingAssets { &self.0 }
-        fn city(&self) -> CityTerrain<'_> { CityTerrain { width: 0, height: 0, spawn_city: &[] } }
+        fn city(&self) -> CityTerrain<'_> { CityTerrain { width: 0, height: 0, spawn_city: viewer_gpu::province_map::BitMask::empty_ref() } }
         fn sprawl_cutoff(&self) -> f32 { 200.0 }
     }
 
     let defines = Defines { shrink_distance: 180.0, destroyed: 6_000_000, recovered: 8_000_000, damaged: 80_000, max_levels: 10, popup_speed: 5.0 };
     let assets = MapBuildingAssets::stub(&Default::default(), defines, vec![], vec![], vec![], None);
     Buildings::new(Arc::new(EmptyMap(assets)))
-}
-
-#[test]
-fn a_pending_embedded_seek_is_acknowledged_on_the_first_picture() {
-    use crate::playhead_host::{Head, OrdersPolicy};
-    use viewer_layers_infrastructure::buildings::BuildingsFed;
-
-    let units = record("first campaign picture after a seek", LAST as u32 + 1, |at, store| {
-        store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
-    });
-    let entry = open(units, hourly_steps()).unwrap();
-    let mut view = View::default();
-    (view.graphics.buildings, view.graphics.city_sprawl) = (false, false);
-    let mut side = MapSide::with_orders_policy(entry, vec![
-        Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
-        Box::new(BuildingsFed::for_first_picture(empty_buildings(), OrdersPolicy::MayLag)),
-    ], view.clone(), OrdersPolicy::MayLag).unwrap();
-    side.set_branch(BRANCH);
-    let mut viewer = viewer(side, 4);
-    viewer.graphics = view.graphics;
-    viewer.embedded_seek_picture = Some(super::SeekPicture {
-        target: at(4), id: Some(9), resume: None, since: viewer.last_step, expired: false,
-    });
-    map(&mut viewer).anchor(4, false, 0.0, true);
-    shown(map(&mut viewer), 4);
-    whole_at(&mut viewer, 4);
-    assert!(!viewer.embedded_seek_drawn(false));
-
-    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
-    assert!(viewer.finish_first_picture(&mut playback, false, true));
-    drawn(&mut viewer);
-    viewer.drawn_at = Some(1.0);
-    assert!(viewer.embedded_seek_drawn(true), "reporting this draw must acknowledge the pending seek");
-
-    map(&mut viewer).ask(view, Head::Still(4), None, None);
-    map(&mut viewer).wait_window(|side| side.has_lagging_buildings()).unwrap();
 }
 
 #[test]
@@ -421,7 +384,7 @@ fn a_paused_zoom_after_first_presentation_waits_for_buildings_when_the_window_is
     shown(map(&mut viewer), 4);
     whole_at(&mut viewer, 4);
     drawn(&mut viewer);
-    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+    let mut playback = viewer_playback::playback::Playback::reading(viewer_playback::on_reader::fixture()).unwrap();
     assert!(viewer.finish_first_picture(&mut playback, false, true));
     assert!(viewer.presentation_ready(at(4), false));
 
@@ -443,69 +406,6 @@ fn a_paused_zoom_after_first_presentation_waits_for_buildings_when_the_window_is
 }
 
 #[test]
-fn the_first_scripts_picture_can_acknowledge_a_seek_but_later_requests_need_their_own_raids() {
-    use crate::playhead_host::{Head, OrdersPolicy};
-    use viewer_layers_political::scripts::{Held, Scripts};
-
-    let units = record("first campaign Scripts picture", LAST as u32 + 1, |at, store| {
-        store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
-    });
-    let assets = Arc::new(viewer_raids::map::raids::test_support::unnamed_assets());
-    let triggers = Arc::new(assets.trigger_content.clone());
-    let policy = OrdersPolicy::MayLag;
-    let scripts = Scripts::with(Held::new(assets, triggers, None, None), Vec::new()).for_first_picture(policy);
-    let mut view = View { sound: false, ..View::default() };
-    view.graphics.raid_icons = false;
-    let mut side = MapSide::with_orders_policy(open(units, hourly_steps()).unwrap(), vec![
-        Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
-        Box::new(scripts),
-    ], view.clone(), policy).unwrap();
-    side.set_branch(BRANCH);
-    let mut viewer = viewer(side, 4);
-    viewer.graphics = view.graphics;
-    viewer.audio_focus = false;
-    viewer.playing = false;
-    viewer.embedded_seek_picture = Some(super::SeekPicture {
-        target: at(4), id: Some(9), resume: None, since: viewer.last_step, expired: false,
-    });
-    map(&mut viewer).anchor(4, false, 0.0, true);
-    let stepped = |side: &mut viewer_playback::side::SideThread| {
-        side.ask(view.clone(), Head::Stepped(4), None, None);
-        let mut window = side.stepped_window(4).unwrap();
-        window.take(Default::default());
-    };
-    stepped(map(&mut viewer));
-    whole_at(&mut viewer, 4);
-    assert!(!viewer.embedded_seek_drawn(false));
-
-    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
-    viewer.graphics.raid_icons = true;
-    assert!(!viewer.finish_first_picture(&mut playback, false, true));
-    viewer.graphics.raid_icons = false;
-    assert!(viewer.finish_first_picture(&mut playback, false, true));
-    drawn(&mut viewer);
-    viewer.drawn_at = Some(1.0);
-    assert!(viewer.embedded_seek_drawn(true));
-    viewer.begin_map_frame();
-    assert!(viewer.scripts_owed(), "the repeated hour still has the bounded startup snapshot");
-    assert!(!super::playback_cost::stepped_frame_ready(&viewer));
-    map(&mut viewer).with_side_mut(|side| assert!(side.first_picture_shown()));
-    stepped(map(&mut viewer));
-    viewer.begin_map_frame();
-    assert!(!viewer.scripts_owed());
-    assert!(super::playback_cost::stepped_frame_ready(&viewer));
-    viewer.scene_target.texture = Some(eframe::egui::TextureId::User(7));
-    viewer.remember_map_request();
-    assert_eq!(viewer.kept_map_texture(Some(0)), viewer.scene_target.texture);
-
-    viewer.graphics.raid_icons = true;
-    assert!(viewer.scripts_owed());
-    assert!(!viewer.presentation_ready(at(4), false));
-    assert!(!viewer.embedded_seek_drawn(true));
-    assert_eq!(viewer.kept_map_texture(Some(0)), None);
-}
-
-#[test]
 fn saved_frames_with_raid_icons_hidden_finish_without_waiting_for_the_pending_placeholder() {
     let pending = viewer_raids::map::raids::RaidReport { pending: true, ..Default::default() };
     assert!(super::saved_raid_waiting(&pending, false).is_none());
@@ -513,9 +413,8 @@ fn saved_frames_with_raid_icons_hidden_finish_without_waiting_for_the_pending_pl
 }
 
 fn viewer(side: MapSide, hour: Hour) -> Viewer {
-    let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None, None);
+    let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None);
     viewer.playhead = Some(at(hour));
-    viewer.rendered_sequence = 1;
     viewer.playhead_opened = true;
     let mut side = viewer_playback::side::SideThread::new(side, Arc::new(|| {})).unwrap();
     side.driven(|_| ());
@@ -538,75 +437,264 @@ fn drawn(viewer: &mut Viewer) {
     viewer.rendered = viewer.layers_on_screen().map(|(branch, hour)| Playhead { branch, hour, fraction: 0.0 });
 }
 
-fn target(hour: Hour, playing: bool) -> dashboard_core::protocol::DashboardMapView {
-    let bounds = dashboard_core::protocol::ViewBounds { x: 0, y: 0, width: 256, height: 144 };
-    dashboard_core::protocol::DashboardMapView {
-        options: Default::default(),
-        id: "spine".into(),
-        source_id: "spine".into(),
-        path: "spine".into(),
-        revision: "spine".into(),
-        branch_id: BRANCH.to_string(),
-        playing,
-        hours_per_second: 1.0,
-        hour,
-        fraction: 0.,
-        sequence: 1,
-        seek_sequence: Some(1),
-        composed_at: 0.0,
-        clock_id: "page-1".into(),
-        bounds,
-        clip: bounds,
-        visible: true,
-        focus_province: None,
-        battle: None,
+#[derive(Clone, Copy, Debug)]
+enum Do {
+    Sample(playback_clock::Sample),
+    Settle(Hour),
+    Ahead(Hour),
+    Make,
+    Place,
+    Spinner,
+    Installed,
+    Rebuilt,
+}
+
+struct Row {
+    act: Do,
+    seen: Option<(Option<(f64, bool)>, Option<&'static str>, Option<(Hour, bool)>)>,
+}
+
+fn sample(position: f64, playing: bool, hours_per_second: f64, generation: u64) -> Do {
+    Do::Sample(playback_clock::Sample { branch: BRANCH, position, playing, hours_per_second, generation })
+}
+
+fn elsewhere(branch: BranchId, act: Do) -> Do {
+    match act {
+        Do::Sample(sample) => Do::Sample(playback_clock::Sample { branch, ..sample }),
+        other => other,
     }
 }
 
-#[test]
-fn the_window_is_ready_at_the_hosts_first_picture_and_loads_after_a_seek() {
-    let (side, gate) = side("spine first picture");
-    let mut viewer = viewer(side, 2);
-    viewer.dashboard_map = true;
-    let mut playback =
-        viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture())
-            .unwrap();
-    playback.seek(1, 105).unwrap();
-    drop(playback.release_source());
-    let bootstrap = playback.frame().unwrap().tables[TableId::Clock.index()].identity();
+fn go(act: Do) -> Row {
+    Row { act, seen: None }
+}
 
-    viewer.complete_first_picture(&mut playback);
-    assert!(bootstrap.is_alive(), "the opened map has no replacement picture yet");
-    assert!(!viewer.picture_ready(), "no picture before the host's first");
-    assert_eq!(viewer.layers_on_screen(), None);
-    assert!(viewer.map_state(&target(2, false)).loading);
-    map(&mut viewer).anchor(2, false, 0.0, true);
-    shown(map(&mut viewer), 2);
-    assert!(viewer.picture_ready(), "the host's first picture is the window's");
-    drawn(&mut viewer);
-    assert!(viewer.map_state(&target(2, false)).loading, "no overlay is laid out yet");
-    viewer.complete_first_picture(&mut playback);
-    assert!(bootstrap.is_alive(), "the first picture still needs its overlay");
-    whole_at(&mut viewer, 2);
-    let state = viewer.map_state(&target(2, false));
-    assert_eq!((state.loading, state.hour, state.branch_id.as_deref()), (false, Some(2), Some("1")), "{state:?}");
-    viewer.perspective.country = viewer_foundation::perspective::Country::Tag("FRA".into());
-    assert!(viewer.load_complete(false, true), "on the frame of the country change the previously asked picture can finish loading");
-    viewer.complete_first_picture(&mut playback);
-    assert!(!bootstrap.is_alive(), "the first complete picture releases the bootstrap before the same frame's country ask");
-    gate.store(false, Ordering::Release);
-    viewer.anchor_playback(at(8), false, 0.0, true, None, Instant::now(), LAST);
-    frames_at(map(&mut viewer), 8, |side| !side.composing() && side.applied() == Some(8));
-    drawn(&mut viewer);
-    let state = viewer.map_state(&target(8, false));
-    assert_eq!((state.loading, state.hour), (true, Some(2)), "the seek's hour is applied, but the held layer still shows hour 2: {state:?}");
-    gate.store(true, Ordering::Release);
-    shown(map(&mut viewer), 8);
-    drawn(&mut viewer);
-    assert!(viewer.map_state(&target(8, false)).loading, "the overlay is laid out over hour 2's rows");
-    whole_at(&mut viewer, 8);
-    let state = viewer.map_state(&target(8, false));
-    assert_eq!((state.loading, state.hour), (false, Some(8)), "{state:?}");
+fn see(act: Do, head: Option<(f64, bool)>, refused: Option<&'static str>, shown: Option<(Hour, bool)>) -> Row {
+    Row { act, seen: Some((head, refused, shown)) }
+}
+
+const FRAMES: usize = 10_000;
+
+fn by_its_clock(side: &mut viewer_playback::side::SideThread, wanted: Hour) {
+    use viewer_layer_core::test_support::recorded::reads_landed;
+    let now = super::tests::origin();
+    side.with_side_mut(|side| {
+        for _ in 0..FRAMES {
+            let hour = side.entry().playhead().head(now);
+            reads_landed(side);
+            let before = side.entry().playhead().step_state();
+            let frame = if side.composing() { side.frame_waiting(hour) } else { side.frame_synced(hour) }.unwrap();
+            let epoch = side.entry().playhead().epoch();
+            if hour == wanted && !side.composing() && side.on_screen().is_some_and(|on| on.drawn == Some(wanted) && on.epoch == epoch) {
+                return;
+            }
+            if side.composing() || frame.steps > 0 || frame.swapped.is_some() || frame.superseded || frame.exact {
+                continue;
+            }
+            let more = side.wait_step_after(before, hour).unwrap();
+            assert!(more, "the reader's clock stands at hour {hour} without showing hour {wanted}");
+        }
+        panic!("the reader did not show hour {wanted} by its own clock in {FRAMES} frames");
+    });
+    side.driven(|_| ());
+}
+
+fn shows(side: &mut viewer_playback::side::SideThread, hour: Hour, what: &str) {
+    use viewer_layer_core::test_support::recorded::reads_landed;
+    side.with_side_mut(|side| {
+        for _ in 0..FRAMES {
+            reads_landed(side);
+            let before = side.entry().playhead().step_state();
+            let frame = if side.composing() { side.frame_waiting(hour) } else { side.frame_synced(hour) }.unwrap();
+            if !side.composing() && side.last_frame().drawn == Some(hour) {
+                return;
+            }
+            if side.composing() || frame.steps > 0 || frame.swapped.is_some() || frame.superseded || frame.exact {
+                continue;
+            }
+            assert!(side.wait_step_after(before, hour).unwrap(), "{what}: the reader has no step left and does not show hour {hour}");
+        }
+        panic!("{what}: hour {hour} was not shown in {FRAMES} frames");
+    });
+    side.driven(|_| ());
+}
+
+fn act(viewer: &mut Viewer, act: Do) -> Result<(), String> {
+    match act {
+        Do::Sample(sample) => viewer.follow_sample(sample),
+        Do::Settle(hour) => by_its_clock(map(viewer), hour),
+        Do::Ahead(hour) => frames_at(map(viewer), hour, |side| !side.composing() && side.last_frame().drawn == Some(hour)),
+        Do::Make => viewer.stamp_picture(),
+        Do::Place => {
+            viewer.placed = None;
+            viewer.place_picture();
+        }
+        Do::Spinner => viewer.placed = None,
+        Do::Installed => {
+            viewer.extents.insert(BRANCH, Some(playback_clock::Extent { first: 0, last: LAST }));
+            viewer.installed();
+        }
+        Do::Rebuilt => {
+            let sought = viewer.hosted.as_ref().and_then(|hosted| hosted.generations.last()).map(|&(epoch, _)| epoch);
+            let now = map(viewer).entry().playhead().epoch();
+            if sought.is_none_or(|sought| now <= sought) {
+                return Err(format!("no exact rebuild after the seek: epoch {now}, sought {sought:?}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn hosted(name: &str) -> Viewer {
+    let (side, _) = side(name);
+    let mut viewer = viewer(side, 2);
+    viewer.private_playhead = true;
+    viewer.extents.insert(BRANCH, Some(playback_clock::Extent { first: 0, last: LAST }));
+    viewer.extents.insert(4, None);
+    viewer
+}
+
+#[test]
+fn an_embedded_map_keeps_one_clock_for_its_head_its_reader_and_its_picture() {
+    const SLOW: f64 = 0.001;
+    let cases: Vec<(&str, Vec<Row>)> = vec![
+        ("B. a resume plays from the paused hour", vec![
+            go(sample(2.0, false, 1.0, 1)), go(Do::Settle(2)), go(Do::Make),
+            see(Do::Place, Some((2.0, false)), None, Some((2, false))),
+            see(sample(2.0, true, SLOW, 1), Some((2.0, true)), None, Some((2, false))),
+        ]),
+        ("C. a refusal stops the head, and the clock it had is followed again", vec![
+            see(sample(2.0, true, 1.0, 1), Some((2.0, true)), None, None),
+            see(elsewhere(4, sample(3.0, true, 1.0, 1)), Some((2.0, false)), Some("Branch 4 is not in this recording"), None),
+            see(sample(3.0, true, 1.0, 1), Some((3.0, true)), None, None),
+        ]),
+        ("D. a seek to the hour already shown ends when its own picture is placed", vec![
+            go(sample(2.0, false, 1.0, 1)), go(Do::Settle(2)), go(Do::Make),
+            see(Do::Place, Some((2.0, false)), None, Some((2, false))),
+            go(sample(2.0, false, 1.0, 2)), go(Do::Make),
+            see(Do::Place, Some((2.0, false)), None, Some((2, true))),
+            go(Do::Settle(2)), go(Do::Make),
+            see(Do::Place, Some((2.0, false)), None, Some((2, false))),
+        ]),
+        ("E. of two seeks outstanding only the latest one's picture is fresh", vec![
+            go(sample(2.0, false, 1.0, 1)), go(Do::Settle(2)), go(Do::Make), go(Do::Place),
+            go(sample(5.0, false, 1.0, 2)),
+            go(sample(8.0, false, 1.0, 3)), go(Do::Make),
+            see(Do::Place, Some((8.0, false)), None, Some((2, true))),
+            go(Do::Settle(8)), go(Do::Make),
+            see(Do::Place, Some((8.0, false)), None, Some((8, false))),
+        ]),
+        ("H. the first sample ever is where the map starts", vec![
+            see(sample(3.0, true, SLOW, 1), Some((3.0, true)), None, None),
+            go(Do::Settle(3)), go(Do::Make),
+            see(Do::Place, Some((3.0, true)), None, Some((3, false))),
+        ]),
+        ("I. while refused, a sample of a new generation is followed", vec![
+            go(sample(4.0, false, 1.0, 1)), go(Do::Settle(4)), go(Do::Make), go(Do::Place),
+            see(sample(20.0, false, 1.0, 1), Some((4.0, false)), Some("Position 20 is outside branch 1 (0..11)"), Some((4, false))),
+            see(sample(9.0, false, 1.0, 2), Some((9.0, false)), None, Some((4, true))),
+            go(Do::Settle(9)), go(Do::Make),
+            see(Do::Place, Some((9.0, false)), None, Some((9, false))),
+        ]),
+        ("J. a clock played to the end of its branch has its last hour composed", vec![
+            go(sample(10.0, true, 2.0, 1)),
+            see(sample(11.0, false, 2.0, 1), Some((11.0, false)), None, None),
+            go(Do::Settle(11)), go(Do::Make),
+            see(Do::Place, Some((11.0, false)), None, Some((11, false))),
+        ]),
+        ("a refusal during an outstanding seek leaves no old hour behind", vec![
+            go(sample(2.0, true, 1.0, 1)),
+            go(sample(5.0, true, 1.0, 1)), go(Do::Make),
+            see(elsewhere(4, sample(5.0, true, 1.0, 1)), Some((5.0, false)), Some("Branch 4 is not in this recording"), None),
+            go(sample(5.0, true, SLOW, 1)), go(Do::Settle(5)), go(Do::Make),
+            see(Do::Place, Some((5.0, true)), None, Some((5, false))),
+        ]),
+        ("a pause at a fraction after an exact rebuild shows its hour", vec![
+            go(sample(4.5, true, SLOW, 1)), go(Do::Ahead(5)),
+            go(sample(4.75, false, SLOW, 1)), go(Do::Settle(4)), go(Do::Rebuilt), go(Do::Make),
+            see(Do::Place, Some((4.75, false)), None, Some((4, false))),
+        ]),
+        ("two seeks to hour 8: the first one's picture is stale under the second", vec![
+            go(sample(8.0, false, 1.0, 1)), go(Do::Settle(8)),
+            go(sample(8.0, false, 1.0, 2)), go(Do::Make),
+            see(Do::Place, Some((8.0, false)), None, Some((8, true))),
+            go(Do::Settle(8)), go(Do::Make),
+            see(Do::Place, Some((8.0, false)), None, Some((8, false))),
+        ]),
+        ("a retained picture keeps its stamp and a spinner frame has none", vec![
+            go(sample(4.0, false, 1.0, 1)), go(Do::Settle(4)), go(Do::Make),
+            see(Do::Place, Some((4.0, false)), None, Some((4, false))),
+            see(Do::Place, Some((4.0, false)), None, Some((4, false))),
+            see(Do::Spinner, Some((4.0, false)), None, None),
+        ]),
+        ("the frame a recording finishes loading on takes that frame's sample", vec![
+            see(Do::Spinner, Some((2.0, false)), None, None),
+            see(Do::Installed, Some((7.25, false)), None, None),
+        ]),
+        ("samples the map cannot follow are refused by name", vec![
+            see(sample(3.0, false, 1.0, 1), Some((3.0, false)), None, None),
+            see(sample(f64::NAN, false, 1.0, 1), Some((3.0, false)), Some("Position NaN is not a finite hour"), None),
+            see(sample(3.0, true, 0.0, 1), Some((3.0, false)), Some("Speed 0 hours a second cannot be followed"), None),
+            see(sample(3.0, false, f64::INFINITY, 1), Some((3.0, false)), Some("Speed inf hours a second cannot be followed"), None),
+            see(sample(11.5, false, 1.0, 1), Some((3.0, false)), Some("Position 11.5 is outside branch 1 (0..11)"), None),
+            see(sample(11.0, true, 1.0, 1), Some((3.0, false)), Some("Position 11 is the end of branch 1 (0..11) and cannot play"), None),
+        ]),
+    ];
+    let mut wrong = Vec::new();
+    for (name, rows) in cases {
+        let mut viewer = hosted(name);
+        if name.starts_with("the frame a recording finishes loading") {
+            viewer.extents.clear();
+            viewer.follow_sample(playback_clock::Sample { branch: BRANCH, position: 7.25, playing: false, hours_per_second: 1.0, generation: 1 });
+        }
+        for (at, row) in rows.into_iter().enumerate() {
+            if let Err(why) = act(&mut viewer, row.act) {
+                wrong.push(format!("{name}, row {at}: {why}"));
+            }
+            let Some((head, refused, shown)) = row.seen else { continue };
+            let seen = (
+                viewer.head().map(|head| (f64::from(head.hour) + head.fraction, viewer.playing())),
+                viewer.clock_refused().map(str::to_owned),
+                viewer.shown().map(|(branch, hour, stale)| {
+                    assert_eq!(branch, BRANCH);
+                    (hour, stale)
+                }),
+            );
+            let wanted = (head, refused.map(str::to_owned), shown);
+            if seen != wanted {
+                wrong.push(format!("{name}, row {at} {:?}: (head, refused, shown) {seen:?}, wanted {wanted:?}", row.act));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn two_maps_given_the_same_samples_are_at_the_same_head_on_every_frame() {
+    let (mut one, mut two) = (hosted("one clock, first map"), hosted("one clock, second map"));
+    let mut clock = playback_clock::Clock::new(2.0).unwrap();
+    clock.open(BRANCH, playback_clock::Extent { first: 0, last: LAST }, 1.0).unwrap();
+    let steps: [&dyn Fn(&mut playback_clock::Clock); 9] = [
+        &|clock| clock.play(),
+        &|clock| clock.advance(0.75),
+        &|clock| clock.advance(0.5),
+        &|clock| clock.pause(),
+        &|clock| clock.advance(3.0),
+        &|clock| clock.set_speed(0.5).unwrap(),
+        &|clock| clock.play(),
+        &|clock| clock.advance(1.5),
+        &|clock| clock.advance(60.0),
+    ];
+    for (at, step) in steps.iter().enumerate() {
+        step(&mut clock);
+        let sample = clock.sample().expect("an open clock");
+        one.follow_sample(sample);
+        two.follow_sample(sample);
+        let head = |viewer: &Viewer| viewer.head().map(|head| (head.branch, f64::from(head.hour) + head.fraction, viewer.playing(), viewer.speed));
+        let wanted = Some((sample.branch, sample.position, sample.playing, sample.hours_per_second));
+        assert_eq!((head(&one), head(&two)), (wanted, wanted), "step {at}");
+    }
+    assert_eq!(clock.sample().map(|sample| (sample.position, sample.playing)), Some((11.0, false)));
 }
 
 #[test]
@@ -626,7 +714,7 @@ fn a_paused_campaign_picture_waits_when_orders_finish_first() {
     map(&mut viewer).anchor(2, false, 0.0, true);
     shown(map(&mut viewer), 2);
     gate.store(false, Ordering::Release);
-    viewer.anchor_playback(at(3), false, 0.0, false, None, viewer.last_step, LAST);
+    viewer.anchor_playback(at(3), false, 0.0, false, Duration::ZERO, viewer.last_step, LAST);
     frames_at(map(&mut viewer), 3, |side| side.on_screen().is_some_and(|on| !on.composing && on.lagging_layers_at == Some(3)));
     assert_eq!(viewer.layers_on_screen(), Some((BRANCH, 2)));
     assert!(viewer.picture_ready(), "the previous picture is still on hand");
@@ -634,76 +722,6 @@ fn a_paused_campaign_picture_waits_when_orders_finish_first() {
     gate.store(true, Ordering::Release);
     shown(map(&mut viewer), 3);
     assert!(!viewer.orders_owed(), "both the map and Orders now show the paused hour");
-}
-
-#[test]
-fn a_visual_reload_carries_a_playing_seek_until_its_replacement_draws() {
-    use crate::playhead_host::Head;
-
-    let (side, _) = campaign_side("campaign before reloading visuals");
-    let mut viewer = viewer(side, 2);
-    let ctx = eframe::egui::Context::default();
-    let path = std::env::current_dir().unwrap().canonicalize().unwrap().join("campaign.battleplan");
-    let revision = "reload revision";
-    let source = dashboard_base::Source::from_replay(
-        dashboard_base::SourceKey { source_id: "reload".into(), revision: revision.into() },
-        path.clone(),
-        Arc::new(viewer_playback::playback::tests::fixture()),
-        &AtomicBool::new(false),
-    ).unwrap();
-    viewer.options.replay = Some(path);
-    viewer.revision = Some(revision.into());
-    let target = at(4);
-    let resume = Playhead { fraction: 0.5, ..at(7) };
-    let playback = dashboard_core::protocol::MapPlayback {
-        playing: true,
-        seek_sequence: 1,
-        fraction: resume.fraction,
-        hours_per_second: 1.0,
-        composed_at: 0.0,
-        clock_id: "reload clock".into(),
-    };
-    viewer.anchor_playback(target, false, 1.0, true, None, viewer.last_step, LAST);
-    viewer.embedded_seek_picture = Some(super::SeekPicture {
-        target, id: Some(9), resume: Some((resume, playback)), since: viewer.last_step, expired: false,
-    });
-    viewer.reload_campaign_map(Arc::new(source), &ctx);
-    assert!(viewer.awaiting_folders, "the failed reload still has its old side");
-    assert_eq!(viewer.hold_seek_head(Head::Clock), Head::Still(target.hour), "the reload keeps the original seek");
-    let draw_seek = |viewer: &mut Viewer| {
-        shown(map(viewer), target.hour);
-        whole_at(viewer, target.hour);
-        drawn(viewer);
-        viewer.drawn_at = Some(1.0);
-        viewer.shown_whole = true;
-    };
-    draw_seek(&mut viewer);
-    assert!(viewer.drawn_stamp().is_some(), "the old side has an exact picture");
-    assert!(!viewer.embedded_seek_drawn(true), "the old side cannot acknowledge the carried seek");
-    assert_eq!(viewer.embedded_seek_picture.as_ref().and_then(|seek| seek.id), Some(9));
-
-    viewer.begin_open(std::sync::mpsc::channel().1);
-    assert!(viewer.playhead_map.is_none(), "the replacement open retires the old side");
-    viewer.loading = None;
-    viewer.awaiting_folders = false;
-    viewer.shown_whole = false;
-    let held = viewer.held_view.take().expect("the replacement keeps the paused clock").clock;
-    viewer.playhead = held.playhead;
-    viewer.clock_anchor = held.anchor;
-    viewer.playing = held.playing;
-    let (replacement, _) = campaign_side("campaign after reloading visuals");
-    replacement.entry().anchor(target.hour, false, 1.0, true);
-    viewer.side_opened(viewer_playback::side::SideThread::new(replacement, Arc::new(|| {})).unwrap());
-
-    assert_eq!(viewer.hold_seek_head(Head::Clock), Head::Still(target.hour), "the replacement owes the original seek");
-    assert!(!viewer.playing && !viewer.embedded_seek_drawn(false));
-    assert!(!viewer.embedded_seek_drawn(true), "the replacement has yet to draw the sought picture");
-    draw_seek(&mut viewer);
-    assert!(viewer.embedded_seek_drawn(true));
-    assert_eq!(viewer.embedded_seek_picture.as_ref().and_then(|seek| seek.id), Some(9));
-    viewer.finish_embedded_seek(Some(LAST), &ctx);
-    assert!(viewer.embedded_seek_picture.is_none() && viewer.playing);
-    assert_eq!(viewer.clock_anchor, Some((resume, true, 1.0)));
 }
 
 #[test]
@@ -755,56 +773,6 @@ fn a_dashboard_export_rejects_the_previous_viewing_countrys_plan() {
 }
 
 #[test]
-fn the_embedded_seek_is_acknowledged_only_after_the_exact_picture_is_drawn() {
-    let (side, gate) = campaign_side("embedded seek stamp");
-    let mut viewer = viewer(side, 2);
-    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
-    map(&mut viewer).anchor(2, false, 0.0, true);
-    shown(map(&mut viewer), 2);
-    drawn(&mut viewer);
-    whole_at(&mut viewer, 2);
-    viewer.drawn_at = Some(1.0);
-    assert_eq!(viewer.drawn_stamp(), None);
-    viewer.complete_first_picture(&mut playback);
-    assert_eq!(viewer.drawn_stamp(), Some((BRANCH, 2, 1.0)));
-
-    gate.store(false, Ordering::Release);
-    viewer.anchor_playback(at(8), false, 0.0, true, None, viewer.last_step, LAST);
-    frames_at(map(&mut viewer), 8, |side| !side.composing() && side.applied() == Some(8));
-    assert_eq!(viewer.layers_on_screen(), Some((BRANCH, 2)));
-    viewer.rendered = viewer.playhead;
-    viewer.drawn_at = Some(2.0);
-    assert!(!viewer.presentation_ready(at(8), false));
-    assert_eq!(viewer.drawn_stamp(), None, "the layers still owe the sought picture");
-    gate.store(true, Ordering::Release);
-    shown(map(&mut viewer), 8);
-    whole_at(&mut viewer, 8);
-    drawn(&mut viewer);
-    viewer.overlay_generation = Some(1);
-    assert_eq!(viewer.drawn_stamp(), None, "an overlay from another request cannot acknowledge the seek");
-    viewer.overlay_generation = None;
-    assert_eq!(viewer.drawn_stamp(), Some((BRANCH, 8, 2.0)));
-}
-
-#[test]
-fn a_playing_dashboard_request_at_the_last_hour_accepts_the_previous_hours_picture() {
-    let (side, _) = side("playing at end");
-    let mut viewer = viewer(side, LAST - 1);
-    map(&mut viewer).anchor(LAST - 1, false, 0.0, true);
-    shown(map(&mut viewer), LAST - 1);
-    drawn(&mut viewer);
-    whole_at(&mut viewer, LAST - 1);
-    viewer.playing = true;
-    viewer.speed = 1.0;
-    viewer.tick_playhead(1.0, LAST);
-    assert_eq!(viewer.playhead, Some(at(LAST)));
-    assert!(!viewer.playing);
-    assert!(viewer.presentation_ready(at(LAST), true));
-    assert!(!viewer.presentation_ready(at(LAST), false));
-    assert!(!viewer.map_state(&target(LAST, true)).loading);
-}
-
-#[test]
 fn the_map_target_keeps_its_readiness_policy_without_an_orders_product() {
     use crate::playhead_host::Head;
 
@@ -816,7 +784,7 @@ fn the_map_target_keeps_its_readiness_policy_without_an_orders_product() {
         };
         let mut viewer = viewer(side, 2);
         viewer.dashboard_map = dashboard;
-        let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+        let mut playback = viewer_playback::playback::Playback::reading(viewer_playback::on_reader::fixture()).unwrap();
         map(&mut viewer).anchor(2, false, 0.0, true);
         shown(map(&mut viewer), 2);
         whole_at(&mut viewer, 2);
@@ -841,78 +809,6 @@ fn the_map_target_keeps_its_readiness_policy_without_an_orders_product() {
 }
 
 #[test]
-fn a_same_hour_seek_waits_for_the_draw_with_the_new_allied_plans_setting() {
-    use crate::playhead_host::Head;
-
-    let (side, _) = campaign_side("same hour with new allied plans");
-    let mut viewer = viewer(side, 2);
-    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
-    map(&mut viewer).anchor(2, false, 0.0, true);
-    shown(map(&mut viewer), 2);
-    whole_at(&mut viewer, 2);
-    drawn(&mut viewer);
-    viewer.drawn_at = Some(1.0);
-    viewer.complete_first_picture(&mut playback);
-    let mut requested = View::default();
-    requested.graphics.show_allied_plans = !requested.graphics.show_allied_plans;
-    viewer.graphics.show_allied_plans = requested.graphics.show_allied_plans;
-    viewer.embedded_seek_picture = Some(super::SeekPicture { target: at(2), id: Some(1), resume: None, since: viewer.last_step, expired: false });
-    assert_eq!(viewer.hold_seek_head(Head::Clock), Head::Still(2));
-    assert!(!viewer.embedded_seek_drawn(false), "a report before this draw cannot acknowledge the seek");
-
-    map(&mut viewer).ask(requested.clone(), Head::Paced(2), None, None);
-    assert!(!viewer.embedded_seek_drawn(true), "the previous orders setting still owes a draw");
-    map(&mut viewer).with_side_mut(|side| side.set_view(requested).unwrap());
-    shown(map(&mut viewer), 2);
-    assert!(viewer.embedded_seek_drawn(true));
-}
-
-#[test]
-fn resuming_a_late_seek_starts_the_viewer_and_side_at_the_same_hour() {
-    use crate::page_clock::ClockSample;
-    use viewer_runtime::presentation::Target;
-
-    let (side, _) = campaign_side("seek resumes both clocks");
-    let mut viewer = viewer(side, 2);
-    let now = viewer.last_step;
-    let composed = ClockSample { origin: "first-page", composed_at: 0.0 };
-    viewer.anchor_playback(at(2), false, 4.0, true, Some(composed), now, LAST);
-    shown(map(&mut viewer), 2);
-    viewer.map_animation_target = Some(Target { branch: BRANCH, hour: 2, seek_sequence: Some(1) });
-    let later = Target { branch: BRANCH, hour: 3, seek_sequence: Some(1) };
-    assert!(!viewer.host_seeks(later, Some("first-page")));
-    assert!(viewer.host_seeks(later, Some("next-page")));
-
-    let resumed = now + std::time::Duration::from_millis(500);
-    viewer.resume_after_seek(at(2), 4.0, composed, resumed, LAST);
-    assert_eq!(viewer.playhead, Some(at(4)));
-    assert_eq!(map(&mut viewer).head(resumed), 4);
-
-    let joined = now + std::time::Duration::from_millis(625);
-    viewer.resume_after_seek(at(2), 4.0, composed, joined, LAST);
-    assert_eq!(viewer.playhead, Some(Playhead { fraction: 0.5, ..at(4) }));
-
-    let ended = now + std::time::Duration::from_secs(3);
-    viewer.resume_after_seek(at(2), 4.0, composed, ended, LAST);
-    assert_eq!(viewer.playhead, Some(at(LAST)));
-    assert_eq!(map(&mut viewer).head(ended), LAST);
-    assert!(!viewer.playing);
-}
-
-#[test]
-fn the_hour_on_screen_is_the_hosts_drawn_hour() {
-    let (side, _gate) = side("spine hour on screen");
-    let mut viewer = viewer(side, 8);
-    viewer.rendered = Some(at(2));
-    map(&mut viewer).anchor(8, false, 0.0, true);
-    shown(map(&mut viewer), 8);
-    assert_eq!(viewer.layers_on_screen(), Some((BRANCH, 8)));
-    whole_at(&mut viewer, 8);
-    let state = viewer.map_state(&target(8, false));
-    assert_eq!((state.loading, state.hour), (false, Some(8)), "{state:?}");
-}
-
-#[test]
 fn a_branch_change_lets_the_reader_go_and_opens_one_on_the_clocks_branch() {
     let (side, _gate) = side("spine branch");
     let entry = Arc::downgrade(side.entry());
@@ -921,7 +817,7 @@ fn a_branch_change_lets_the_reader_go_and_opens_one_on_the_clocks_branch() {
     shown(map(&mut viewer), 2);
     viewer.head_rows.end_frame(viewer.playhead_map.as_ref().map(|side| side.views()));
     let other = Playhead { branch: BRANCH + 1, hour: 5, fraction: 0.0 };
-    viewer.anchor_playback(other, false, 0.0, true, None, Instant::now(), LAST);
+    viewer.anchor_playback(other, false, 0.0, true, Duration::ZERO, super::tests::origin(), LAST);
     assert!(viewer.playhead_map.is_none(), "the reader of branch {BRANCH} is let go");
     assert!(entry.upgrade().is_none(), "the map's click reader releases the closed playhead");
     assert!(!viewer.playhead_opened, "the next frame opens a reader at the clock");
@@ -937,26 +833,6 @@ fn a_reader_not_made_over_the_maps_content_is_let_go_and_opens_again_over_it() {
     viewer.follow_content(std::ptr::NonNull::dangling().as_ptr());
     assert!(viewer.playhead_map.is_none(), "the reader made over other content is let go");
     assert!(!viewer.playhead_opened, "the next frame opens a reader over the map's content");
-}
-
-#[test]
-fn picture_whole_requires_mode_and_overlay_mode_to_match() {
-    use viewer_map_modes::map_mode::{MapMode, Stock};
-    let (side, _gate) = side("spine mode match");
-    let mut viewer = viewer(side, 2);
-    map(&mut viewer).anchor(2, false, 0.0, true);
-    shown(map(&mut viewer), 2);
-    drawn(&mut viewer);
-    whole_at(&mut viewer, 2);
-    assert!(!viewer.map_state(&target(2, false)).loading, "political mode matches");
-
-    viewer.map_mode = MapMode::Stock(Stock::Supply);
-    assert!(viewer.map_state(&target(2, false)).loading, "mode switch before layers settle is loading");
-    map(&mut viewer).driven(|side| side.set_view(View { map_mode: MapMode::Stock(Stock::Supply), ..View::default() })).unwrap();
-    shown(map(&mut viewer), 2);
-    assert!(viewer.map_state(&target(2, false)).loading, "layers switched to supply, but overlay still holds political");
-    whole_at(&mut viewer, 2);
-    assert!(!viewer.map_state(&target(2, false)).loading, "overlay matches supply mode: ready");
 }
 
 #[test]
@@ -980,7 +856,7 @@ fn the_load_ends_only_once_the_picture_asked_for_is_whole() {
     map(&mut viewer).anchor(2, false, 0.0, true);
     shown(map(&mut viewer), 2);
     gate.store(false, Ordering::Release);
-    viewer.anchor_playback(at(8), false, 0.0, true, None, Instant::now(), LAST);
+    viewer.anchor_playback(at(8), false, 0.0, true, Duration::ZERO, super::tests::origin(), LAST);
     frames_at(map(&mut viewer), 8, |side| !side.composing() && side.applied() == Some(8));
     drawn(&mut viewer);
     whole_at(&mut viewer, 8);
@@ -1017,13 +893,14 @@ fn the_windows_histories_follow_todays_continuity_over_the_hosts_pictures() {
     assert!(viewer.audio_reset);
     assert_eq!(viewer.follow_continuity(&gaps), None, "the same picture presents nothing new");
     running(&mut viewer, 2);
-    viewer.anchor_playback(at(4), false, 0.0, false, None, Instant::now(), LAST);
+    let now = super::tests::origin();
+    viewer.anchor_playback(at(4), false, 0.0, false, Duration::ZERO, now, LAST);
     shown(map(&mut viewer), 4);
     assert_eq!(viewer.follow_continuity(&gaps), Some((Continuity::Continue, UnitRestart::Keep)), "forward on the branch");
     assert!(!viewer.audio_reset);
     assert!(!day_night_reset(&mut viewer, 4));
     running(&mut viewer, 4);
-    viewer.anchor_playback(at(3), false, 0.0, true, None, Instant::now(), LAST);
+    viewer.anchor_playback(at(3), false, 0.0, true, Duration::ZERO, now, LAST);
     shown(map(&mut viewer), 3);
     assert_eq!(viewer.follow_continuity(&gaps), Some((Continuity::Reset, UnitRestart::All)), "the picture composed for the window's seek");
     assert!(viewer.audio_reset);
@@ -1106,42 +983,128 @@ fn overlay_continuity_matches_destination_across_lagging_layers_and_rejects_stal
     );
 }
 
+
+struct HeldCompose {
+    armed: Arc<AtomicBool>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Layer for HeldCompose {
+    fn name(&self) -> &'static str { "held" }
+    fn inputs(&mut self, _view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> { inputs.table(TableId::Countries, true) }
+    fn compose(&mut self, _mirrors: &Mirrors) -> io::Result<()> {
+        if self.armed.load(Ordering::Acquire) {
+            let _ = self.release.lock().unwrap().recv();
+        }
+        Ok(())
+    }
+    fn apply(&mut self, _step: &Step, _mirrors: &Mirrors) {}
+    fn settle(&mut self, _mirrors: &Mirrors, _settling: Settling) -> io::Result<()> { Ok(()) }
+    fn carried(&self) -> Carried { Carried::default() }
+    fn held(&self) -> usize { 0 }
+    fn any(&self) -> &dyn std::any::Any { self }
+}
+
 #[test]
-fn a_new_playing_origin_seeks_the_attached_map_side_to_the_new_hour() {
-    let (side, _) = side("spine origin switch");
+fn a_picture_composed_before_a_seek_is_stamped_with_the_generation_it_was_made_for() {
+    let units = record("a picture made before a seek", LAST as u32 + 1, |at, store| {
+        store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+    });
+    let armed = Arc::new(AtomicBool::new(false));
+    let (release, gate) = std::sync::mpsc::channel();
+    let layers: Vec<Box<dyn Layer>> = vec![
+        Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
+        Box::new(HeldCompose { armed: Arc::clone(&armed), release: Mutex::new(gate) }),
+    ];
+    let mut side = MapSide::with_products(open(units, hourly_steps()).unwrap(), layers, View::default()).unwrap();
+    side.set_branch(BRANCH);
     let mut viewer = viewer(side, 2);
-    let now = viewer.last_step;
-    let sample = |origin, composed_at| {
-        Some(crate::page_clock::ClockSample {
-            origin,
-            composed_at,
-        })
+    viewer.private_playhead = true;
+    viewer.extents.insert(BRANCH, Some(playback_clock::Extent { first: 0, last: LAST }));
+    for step in [sample(2.0, false, 1.0, 1), Do::Settle(2), Do::Make, Do::Place] {
+        act(&mut viewer, step).unwrap();
+    }
+    assert_eq!(viewer.shown(), Some((BRANCH, 2, false)));
+    armed.store(true, Ordering::Release);
+    act(&mut viewer, sample(8.0, true, 0.001, 2)).unwrap();
+    frames_at(map(&mut viewer), 8, |side| side.composing());
+    act(&mut viewer, Do::Make).unwrap();
+    act(&mut viewer, Do::Place).unwrap();
+    let during = viewer.shown();
+    armed.store(false, Ordering::Release);
+    release.send(()).unwrap();
+    assert_eq!(during, Some((BRANCH, 2, true)), "hour 2 was composed for generation 1, before the seek to 8");
+    for step in [Do::Settle(8), Do::Make, Do::Place] {
+        act(&mut viewer, step).unwrap();
+    }
+    assert_eq!(viewer.shown(), Some((BRANCH, 8, false)));
+}
+
+#[test]
+fn an_opener_for_a_branch_no_longer_followed_lets_the_followed_branch_open() {
+    let mut viewer = hosted("an opener for another branch");
+    viewer.extents.insert(BRANCH + 1, Some(playback_clock::Extent { first: 0, last: LAST }));
+    act(&mut viewer, sample(2.0, false, 1.0, 1)).unwrap();
+    drop(viewer.playhead_map.take());
+    viewer.playhead_opened = true;
+    viewer.playhead_refused = Some("The reader of branch 1 could not open".into());
+    act(&mut viewer, elsewhere(BRANCH + 1, sample(3.0, false, 1.0, 2))).unwrap();
+    assert_eq!((viewer.playhead_opened, viewer.playhead_refused.clone()), (false, None), "the next frame opens a reader on branch {}", BRANCH + 1);
+}
+
+#[test]
+fn a_hosted_map_has_no_head_until_it_follows_a_sample() {
+    let mut viewer = hosted("refused from the first sample");
+    act(&mut viewer, elsewhere(4, sample(3.0, false, 1.0, 1))).unwrap();
+    assert_eq!((viewer.head(), viewer.clock_refused()), (None, Some("Branch 4 is not in this recording")));
+}
+
+fn composed(viewer: &mut Viewer) -> Hour {
+    let at = viewer.wanted_head(true);
+    let playhead = map(viewer).entry().playhead();
+    let now = super::tests::origin();
+    viewer_playback::side::composed_head(at, || playhead.head(now), |asked| playhead.head_from(asked, Duration::from_millis(100))).0
+}
+
+fn gated_hosted(name: &str) -> (Viewer, Arc<AtomicBool>) {
+    let (side, gate) = side(name);
+    let mut viewer = viewer(side, 2);
+    viewer.private_playhead = true;
+    viewer.extents.insert(BRANCH, Some(playback_clock::Extent { first: 0, last: LAST }));
+    (viewer, gate)
+}
+
+#[test]
+fn two_maps_given_one_sample_place_the_hour_of_that_sample() {
+    let (mut one, _) = gated_hosted("one sample, first picture");
+    let (mut two, gate) = gated_hosted("one sample, second picture");
+    let placed = |viewer: &mut Viewer| {
+        act(viewer, Do::Make).unwrap();
+        act(viewer, Do::Place).unwrap();
+        viewer.shown()
     };
-    viewer.anchor_playback(
-        at(2),
-        true,
-        1_440.0,
-        true,
-        sample("page-A", 10_000.0),
-        now,
-        LAST,
-    );
-    shown(map(&mut viewer), 2);
-    let before_epoch = map(&mut viewer).entry().playhead().epoch();
-    viewer.anchor_playback(
-        at(9),
-        true,
-        1_440.0,
-        false,
-        sample("page-B", 9_500.0),
-        now + std::time::Duration::from_millis(500),
-        LAST,
-    );
-    assert_eq!(viewer.playhead, Some(at(9)));
-    assert!(
-        map(&mut viewer).entry().playhead().epoch() > before_epoch,
-        "a new playing page origin must issue a seek to the attached map side"
-    );
-    shown(map(&mut viewer), 9);
-    assert_eq!(map(&mut viewer).applied(), Some(9));
+    for (viewer, name) in [(&mut one, "the first map"), (&mut two, "the second map")] {
+        act(viewer, sample(3.0, false, 1.0, 1)).unwrap();
+        let hour = composed(viewer);
+        assert_eq!(hour, 3, "{name} composes the paused sample's hour");
+        shows(map(viewer), hour, name);
+    }
+    assert_eq!((placed(&mut one), placed(&mut two)), (Some((BRANCH, 3, false)), Some((BRANCH, 3, false))), "idle on one sample, one picture");
+    gate.store(false, Ordering::Release);
+    for viewer in [&mut one, &mut two] {
+        act(viewer, sample(6.0, true, 0.001, 1)).unwrap();
+    }
+    assert_eq!((composed(&mut one), composed(&mut two)), (6, 6), "both compose the playing sample's hour");
+    shows(map(&mut one), 6, "the first map");
+    map(&mut two).with_side_mut(|side| side.frame_synced(6).map(drop)).unwrap();
+    map(&mut two).driven(|_| ());
+    assert_eq!((placed(&mut one), placed(&mut two)), (Some((BRANCH, 6, false)), Some((BRANCH, 3, false))), "the map still working names the older hour it placed");
+    gate.store(true, Ordering::Release);
+    shows(map(&mut two), 6, "the second map, released");
+    assert_eq!(placed(&mut two), Some((BRANCH, 6, false)));
+
+    act(&mut one, sample(8.0, true, 1_000.0, 1)).unwrap();
+    assert_eq!(composed(&mut one), 8, "a fast clock's map composes the sample's hour, not the reader's read-ahead");
+    shows(map(&mut one), 8, "the first map at a fast clock");
+    assert_eq!(placed(&mut one), Some((BRANCH, 8, false)));
 }

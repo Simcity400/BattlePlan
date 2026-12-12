@@ -37,7 +37,7 @@ pub fn compare(
 ) -> io::Result<()> {
     completion_event_limitation(report);
     let mut completed = report.attempt("IntelligenceAgencies", |report| {
-        compare_agencies(frame, save, countries, report)
+        compare_agencies(frame, save, countries, tokens, report)
     });
     completed &= report.attempt("AgencyUpgradeLevels", |report| {
         compare_agency_upgrade_levels(frame, save, countries, tokens, report)
@@ -979,7 +979,7 @@ fn compare_operative_missions(
     let mut matched = 0;
     for ((id, owner), entries) in saved_active {
         let label = format!("{}.operative.{id}", text(&owner));
-        let Some(actual) = recorded.remove(&(id, owner.clone())) else {
+        let Some(actual) = recorded.remove(&(id, owner)) else {
             report.difference(&label, "absent", "active roster entry");
             continue;
         };
@@ -1842,6 +1842,7 @@ fn compare_agencies(
     frame: &DecodedFrame,
     save: &saved::Pack,
     countries: &BTreeMap<u32, &CountryRow>,
+    tokens: &TokenNames<'_>,
     report: &mut Report,
 ) -> io::Result<()> {
     let mut seen = BTreeSet::new();
@@ -1907,6 +1908,7 @@ fn compare_agencies(
             actual.admission_ceiling,
             expected.admission_ceiling,
         );
+        compare_upgrade_in_progress(frame, actual, expected, tokens, &subject, report);
     }
     for (tag, expected) in report.canonical_countries(&save.countries) {
         if expected.agency.is_some() && !seen.contains(tag.as_slice()) {
@@ -1920,6 +1922,54 @@ fn compare_agencies(
     report.compared("IntelligenceAgencies", matched);
     report.limitation("agency max_operative_count names the opaque dword; comparison does not establish its gameplay meaning", "IntelligenceAgencies.unknown_f0");
     Ok(())
+}
+
+fn compare_upgrade_in_progress(
+    frame: &DecodedFrame,
+    actual: &replay_data::rows::IntelligenceAgencyRow,
+    expected: &saved::Agency,
+    tokens: &TokenNames<'_>,
+    subject: &str,
+    report: &mut Report,
+) {
+    use replay_data::rows::Recorded;
+    const AUTHENTICATED: u8 = 0;
+    const NO_UPGRADE: u8 = 1;
+    let label = format!("{subject}.upgrade");
+    let Recorded::Value(status) = actual.upgrade_identity_status else {
+        report.limitation("the recording predates the upgrade-in-progress reading", label);
+        return;
+    };
+    let Some(key) = &expected.upgrade else {
+        equal(report, &label, status, NO_UPGRADE);
+        return;
+    };
+    if status != AUTHENTICATED {
+        report.difference(label, format!("identity status {status}"), String::from_utf8_lossy(key));
+        return;
+    }
+    match actual.upgrade_token {
+        Recorded::Value(Some(token)) => match self::token(tokens, token) {
+            Some(spelled) => equal(report, &label, spelled, key.as_slice()),
+            None => report.limitation(missing_token_reason(frame), label.clone()),
+        },
+        _ => report.difference(label.clone(), "no token", String::from_utf8_lossy(key)),
+    }
+    let held = expected
+        .upgrades
+        .iter()
+        .find(|level| level.token.eq_ignore_ascii_case(key))
+        .map_or(0, |level| level.level);
+    let next = Recorded::Value(Some(held.saturating_add(1)));
+    equal(report, &format!("{subject}.upgrade_level"), actual.upgrade_level, next);
+    report.limitation(
+        "the agency_upgrade_time modifier the upgrade's cost needs is runtime-only; the save does not serialize it",
+        format!("{subject}.upgrade_time_modifier"),
+    );
+    report.limitation(
+        "the civilian_factory_use modifier, the projects' available civilian factories and the faction's sharing slots the upgrade's daily rate needs are runtime-only; the save does not serialize them",
+        format!("{subject}.upgrade_daily_rate"),
+    );
 }
 
 fn compare_agency_upgrade_levels(
@@ -4278,6 +4328,7 @@ mod tests {
             created: 1,
             unknown_f0: u32::MAX,
             admission_ceiling: -2,
+            upgrade_identity_status: 1.into(),
             ..Default::default()
         };
         let table = TableId::IntelligenceAgencies;
@@ -4286,6 +4337,7 @@ mod tests {
             &frame(table, TableRows::IntelligenceAgencies(vec![actual.clone()])),
             &pack,
             &links,
+            &BTreeMap::new(),
             &mut report,
         )
         .unwrap();
@@ -4296,6 +4348,7 @@ mod tests {
             &frame(table, TableRows::IntelligenceAgencies(vec![actual.clone()])),
             &pack,
             &links,
+            &BTreeMap::new(),
             &mut prefix_report,
         )
         .unwrap();
@@ -4320,6 +4373,7 @@ mod tests {
             &frame(table, TableRows::IntelligenceAgencies(vec![actual])),
             &pack,
             &links,
+            &BTreeMap::new(),
             &mut report,
         )
         .unwrap();
@@ -4328,16 +4382,56 @@ mod tests {
         *unavailable.tables[table.index()] = TableView::Unavailable {
             reason: "source read failed".into(),
         };
-        assert!(compare_agencies(&unavailable, &pack, &links, &mut Report::default()).is_err());
+        assert!(compare_agencies(&unavailable, &pack, &links, &BTreeMap::new(), &mut Report::default()).is_err());
         let mut report = Report::default();
         compare_agencies(
             &frame(table, TableRows::empty(table)),
             &pack,
             &links,
+            &BTreeMap::new(),
             &mut report,
         )
         .unwrap();
         assert_eq!(report.differences.len(), 1);
+    }
+
+    #[test]
+    fn agency_oracle_compares_the_upgrade_in_progress_and_its_next_level_with_the_save() {
+        use replay_data::rows::Recorded;
+        let pack = parsed(b"countries={GER={intelligence_agency={name=Bureau is_created=yes defense=1 max_operative_count=1 usable_operative_slots=1 upgrade_progress=12.5 upgrade=upgrade_cyber_elite upgrades={ upgrade_offensive_cyber_operations=3 upgrade_cyber_elite=2 }}} FRA={intelligence_agency={name=Idle is_created=yes defense=1 max_operative_count=1 usable_operative_slots=1}}}");
+        let germany = germany();
+        let mut france = germany.clone();
+        france.tag = b"FRA".to_vec();
+        let links = BTreeMap::from([(101, &germany), (102, &france)]);
+        let tokens = BTreeMap::from([(900, b"upgrade_cyber_elite".as_slice()), (901, b"upgrade_offensive_cyber_operations".as_slice())]);
+        let agency = |country: u32, name: &[u8], token: Option<u32>, level: Option<i32>, status: u8| replay_data::rows::IntelligenceAgencyRow {
+            country,
+            name: name.to_vec(),
+            created: 1,
+            defense_raw: 100_000,
+            unknown_f0: 1,
+            admission_ceiling: 1,
+            upgrade_progress_raw: if country == 101 { 1_250_000 } else { 0 },
+            upgrade_token: token.into(),
+            upgrade_level: level.into(),
+            upgrade_identity_status: status.into(),
+            ..Default::default()
+        };
+        let compare = |rows: Vec<replay_data::rows::IntelligenceAgencyRow>| {
+            let mut report = Report::default();
+            compare_agencies(&frame(TableId::IntelligenceAgencies, TableRows::IntelligenceAgencies(rows)), &pack, &links, &tokens, &mut report).unwrap();
+            report
+        };
+        let matching = compare(vec![agency(101, b"Bureau", Some(900), Some(3), 0), agency(102, b"Idle", None, None, 1)]);
+        assert!(matching.differences.is_empty(), "{:?}", matching.differences);
+        assert!(matching.limitations.values().flatten().any(|field| field.ends_with(".upgrade_time_modifier")), "the modifier is named as unsaved");        let wrong = compare(vec![agency(101, b"Bureau", Some(901), Some(2), 0), agency(102, b"Idle", Some(900), Some(1), 0)]);
+        let fields: Vec<&str> = wrong.differences.iter().filter_map(|line| line.split_once(':').map(|(field, _)| field)).collect();
+        assert_eq!(fields, ["GER.intelligence_agency.upgrade", "GER.intelligence_agency.upgrade_level", "FRA.intelligence_agency.upgrade"], "{:?}", wrong.differences);
+        let mut older = agency(101, b"Bureau", None, None, 0);
+        older.upgrade_identity_status = Recorded::NotRecorded;
+        let older = compare(vec![older, agency(102, b"Idle", None, None, 1)]);
+        assert!(older.differences.is_empty(), "{:?}", older.differences);
+        assert!(older.limitations.iter().any(|(why, fields)| why.contains("predates") && fields.iter().any(|field| field.starts_with("GER"))));
     }
 
     fn acquired_upgrade_frame(rows: Vec<replay_data::rows::AgencyUpgradeLevelRow>) -> DecodedFrame {
@@ -4656,7 +4750,7 @@ mod tests {
             )
             .is_err()
         );
-        assert_eq!(report.differences.len(), 3, "{:?}", report.differences);
+        assert_eq!(report.differences.len(), 4, "{:?}", report.differences);
         assert!(
             report
                 .differences

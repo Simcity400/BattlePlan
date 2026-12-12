@@ -92,7 +92,7 @@ pub(super) fn retention_required() -> bool {
 }
 fn acquire(count: &AtomicUsize) -> bool {
     count
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
             value.checked_add(1)
         })
         .is_ok()

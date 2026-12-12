@@ -1075,6 +1075,10 @@ sample_struct!(UnitBonusGrant {
     display_as_percentage: u8,
     stats: Vec<UnitBonusStat>
 });
+sample_struct!(ArchetypeWeight {
+    archetype_token: u32,
+    weight_raw: i64
+});
 sample_struct!(UnitBonusTarget {
     category: bool,
     token: u32,
@@ -1083,6 +1087,33 @@ sample_struct!(UnitBonusTarget {
     grants: Vec<UnitBonusGrant>
 });
 fixture!(CountryUnitBonusRow, |key| {country: (key >> 32) as u32, ordinal: key as u32}, {source_kind: u8, source_id: u32, source_number: i32, label: Vec<u8>, targets: Vec<UnitBonusTarget>});
+impl Fixture for SubunitDesignRow {
+    fn fixture(key: u128, tick: usize) -> Self {
+        let stats = engine_reference_values::native_values::equipment_variant::STAT_COUNT;
+        let mut battalion_mults = Vec::<UnitBonusGrant>::sample(tick);
+        for stat in battalion_mults.iter_mut().flat_map(|grant| &mut grant.stats) {
+            stat.selector = stat.selector.min(stats as u32 - 1);
+        }
+        Self {
+            scope: (key >> 32) as u32,
+            token: key as u32,
+            design: SubunitDesign {
+                stats: (0..stats).map(|index| i64::sample(tick + index)).collect(),
+                transport: u32::sample(tick),
+                fuel_factor: i64::sample(tick),
+                combat_width: i64::sample(tick + 1),
+                group: u32::sample(tick + 1),
+                types: u64::sample(tick),
+                affects_speed: u8::sample(tick),
+                requirements: Vec::sample(tick),
+                essentials: Vec::sample(tick + 1),
+                categories: Vec::sample(tick),
+                battalion_mults,
+                fill_weights: Vec::sample(tick + 1),
+            },
+        }
+    }
+}
 fixture!(VariantModuleRow, |key| {variant: (key >> 32) as u64, source_ordinal: key as u32}, {slot: u32, definition_token: u32, definition_active: u8});
 impl Sample for VariantDesignState {
     fn sample(tick: usize) -> Self {
@@ -1323,7 +1354,7 @@ impl Sample for FuelDemandRead {
     }
 }
 fixture!(CountryFuelConsumerRow, |key| {country: (key >> 32) as u32, index: key as u32}, {priority: i32, requested_raw: i64, received_raw: i64});
-fixture!(CountryFactoriesRow, |key| {country: key as u32}, {military_levels: i32, military_total_raw: i64, military_controlled_raw: i64, military_owned_raw: i64, military_damaged_raw: i64, military_used: i32, military_unavailable: i32, military_from_subjects: i32, military_to_overlord: i32, military_from_others: i32, military_to_others: i32, naval_levels: i32, naval_total_raw: i64, naval_controlled_raw: i64, naval_owned_raw: i64, naval_damaged_raw: i64, naval_used: i32, naval_unavailable: i32, naval_from_subjects: i32, naval_to_overlord: i32, naval_from_others: i32, naval_to_others: i32, civilian_levels: i32, civilian_total_raw: i64, civilian_controlled_raw: i64, civilian_owned_raw: i64, civilian_damaged_raw: i64, civilian_used: i32, civilian_unavailable: i32, civilian_from_subjects: i32, civilian_to_overlord: i32, civilian_from_others: i32, civilian_to_others: i32, civilian_license_exports: i32, civilian_trade_exports: i32, consumer_goods: i32, special_projects: i32, license_imports: i32, trade_imports: i32, contract_payments: i32});
+fixture!(CountryFactoriesRow, |key| {country: key as u32}, {military_levels: i32, military_total_raw: i64, military_controlled_raw: i64, military_owned_raw: i64, military_damaged_raw: i64, military_used: i32, military_unavailable: i32, military_from_subjects: i32, military_to_overlord: i32, military_from_others: i32, military_to_others: i32, naval_levels: i32, naval_total_raw: i64, naval_controlled_raw: i64, naval_owned_raw: i64, naval_damaged_raw: i64, naval_used: i32, naval_unavailable: i32, naval_from_subjects: i32, naval_to_overlord: i32, naval_from_others: i32, naval_to_others: i32, civilian_levels: i32, civilian_total_raw: i64, civilian_controlled_raw: i64, civilian_owned_raw: i64, civilian_damaged_raw: i64, civilian_used: i32, civilian_unavailable: i32, civilian_from_subjects: i32, civilian_to_overlord: i32, civilian_from_others: i32, civilian_to_others: i32, civilian_license_exports: i32, civilian_trade_exports: i32, consumer_goods: i32, special_projects: i32, license_imports: i32, trade_imports: i32, contract_payments: i32, sinks: CivilianFactorySinks});
 fixture!(ResourceDefinitionRow, |key| {id: key as u32}, {token: u32, active: u8, factory_cost: i64});
 fixture!(CountryResourceRow, |key| {country: (key >> 32) as u32, resource: key as u32}, {produced: i64, adjustment: i64, imported: i64, used: i64, special_total: i64, production_demand: i64, to_export: i64, base_export: i64, exported: i64});
 fixture!(ResourceExchangeRow, |key| {id: key as u64}, {exporter: u32, importer: u32, resource: u32, import_ordinal: u32, export_ordinal: u32, convoys_assigned: i32, convoys_required: i32, efficiency_a: i64, efficiency_b: i64, delivered: i64, required_factories: i32, assigned_factories: i32, no_trade_influence: u8, no_resources: u8});
@@ -1436,7 +1467,7 @@ fixture!(ActiveAbilityRow, |key| {country: (key >> 32) as u32, ordinal: key as u
 fixture!(CapitulationRow, |key| {country: key as u32}, {capitulated: u8, capitulated_hour: i32, last_surrender_hour: RetiredI32, faction_join_hour: RetiredI32, legitimacy_raw: RetiredI64, exile_army_leaders: RetiredI32, war_goal_recipients: Recorded<Option<Vec<u32>>>, cached_held_core_weight: Recorded<Option<i32>>, cached_total_core_weight: Recorded<Option<i32>>, cached_held_territory_weight: Recorded<Option<i32>>, cached_total_territory_weight: Recorded<Option<i32>>, surrender_limit_modifier: Recorded<Option<i64>>, forced_surrender_limit_modifier: Recorded<Option<i64>>, max_surrender_limit_offset: Recorded<Option<i64>>, selected_collaboration: Recorded<Option<i64>>});
 fixture!(SubjectRow, |key| {overlord: (key >> 32) as u32, subject: key as u32}, {start_hour: i32, end_hour: i32, cancel: u8, autonomy_ratio: i64, state: Vec<u8>});
 fixture!(AutonomyRow, |key| {subject: key as u32}, {score: i64, lower_score: i64, upper_score: i64, last_modified_bits: u32, state: Vec<u8>, previous: Option<Vec<u8>>, next: Option<Vec<u8>>});
-fixture!(IntelligenceAgencyRow, |key| {country: key as u32}, {upgrade_progress_raw: i64, defense_raw: i64, active_count: i32, admission_ceiling: i32, unknown_f0: u32, name: Vec<u8>, created: u8});
+fixture!(IntelligenceAgencyRow, |key| {country: key as u32}, {upgrade_progress_raw: i64, defense_raw: i64, active_count: i32, admission_ceiling: i32, unknown_f0: u32, name: Vec<u8>, created: u8, upgrade_token: Recorded<Option<u32>>, upgrade_branch_token: Recorded<Option<u32>>, upgrade_level: Recorded<Option<i32>>, upgrade_identity_status: Recorded<u8>, upgrade_time_modifier_raw: Recorded<Option<i64>>, upgrade_factory_use_raw: Recorded<Option<i64>>, upgrade_factories_available: Recorded<Option<i32>>, upgrade_shared_slots: Recorded<Option<i32>>});
 fixture!(OperativeMembershipRow, |key| {id: (key >> 40) as u64, roster_country: (key >> 8) as u32, roster_kind: key as u8}, {owner_country: u32, legacy_description_length: u8, assignment: u32, experience_raw: i64, skill: Option<i32>, capturer_country: u32, captured_hour: i32, action_variant: Option<u32>, ordinal: Recorded<u32>, target_country: Recorded<Option<u32>>, operation: Recorded<Option<u64>>, name: Recorded<Vec<u8>>, cooldown_kind: Recorded<Option<u32>>, cooldown_start_hour: Recorded<Option<i32>>, cooldown_end_hour: Recorded<Option<i32>>});
 sample_struct!(OperativeEffectModifier { key: u32, value: i64, sources: Option<[std::sync::Arc<Vec<ModifierBreakdownNode>>; 3]> });
 sample_struct!(OperativeEffect { owned_states: i32, network_gain_scale: i32, trade_opinion: Option<i64>, modifiers: Vec<OperativeEffectModifier> });
@@ -2147,7 +2178,7 @@ impl Fixture for IndustrialOrganisationDetailsRow {
                     value_raw: i64::sample(tick),
                 }],
             },
-            flags: vec![game_model::script_flag::Row {
+            flags: vec![game_base::script_flag::Row {
                 token: u32::sample(tick),
                 set_hour: i32::sample(tick),
                 value: i16::sample(tick),
@@ -2208,6 +2239,18 @@ impl Fixture for ProductionLineOutputRow {
             spent_raw: Recorded::<Option<i64>>::sample(tick),
             instant_raw: Recorded::<RetiredOptionalI64>::sample(tick),
             purpose: Recorded::Value((tick % 4) as u8),
+        }
+    }
+}
+impl Fixture for ProductionLineConversionRow {
+    fn fixture(key: u128, tick: usize) -> Self {
+        let state = (tick % 4) as u8;
+        Self {
+            line: (key >> 32) as u64,
+            ordinal: key as u32,
+            source: if state == 0 { u64::sample(tick) | 1 } else { 0 },
+            state,
+            latest_hour: i32::sample(tick),
         }
     }
 }
@@ -3762,6 +3805,9 @@ pub fn sample_extended_table(table: TableId, tick: usize) -> Option<TableRows> {
         TableId::ProductionLineOutput => {
             TableRows::ProductionLineOutput(rows::<ProductionLineOutputRow>(tick))
         }
+        TableId::ProductionLineConversions => {
+            TableRows::ProductionLineConversions(rows::<ProductionLineConversionRow>(tick))
+        }
         TableId::CombatLogEquipment => {
             TableRows::CombatLogEquipment(rows::<CombatLogEquipmentRow>(tick))
         }
@@ -4315,6 +4361,7 @@ pub fn sample_extended_table(table: TableId, tick: usize) -> Option<TableRows> {
         TableId::CountryLocalSubunits => {
             TableRows::CountryLocalSubunits(rows::<CountryLocalSubunitRow>(tick))
         }
+        TableId::SubunitDesigns => TableRows::SubunitDesigns(rows::<SubunitDesignRow>(tick)),
         TableId::AvailableEquipmentVariants => {
             TableRows::AvailableEquipmentVariants(rows::<AvailableEquipmentVariantRow>(tick))
         }
@@ -4770,18 +4817,8 @@ fn supply_vertex_rows_round_trip_beside_nodes_and_delta_only_their_edge() {
 #[test]
 fn equipment_spending_keeps_old_delivery_prefix_and_independent_optional_suffixes() {
     let table = crate::rows::TableId::ProductionLineOutput;
-    assert_eq!(
-        table
-            .last_change()
-            .fields(table, crate::rows::compatibility::WIDGET_CAPTURE_FORMAT - 1),
-        9
-    );
-    assert!(
-        crate::format::FormatVersion::CURRENT
-            .field_gaps(table)
-            .next()
-            .is_none()
-    );
+    assert_eq!(table.field_count(), ProductionLineOutputRow::SCHEMA.len());
+    assert!(table.field_count() > 9);
     let row = ProductionLineOutputRow {
         line: 7,
         country: 5001,
@@ -4828,84 +4865,7 @@ fn equipment_spending_keeps_old_delivery_prefix_and_independent_optional_suffixe
     }
 }
 
-#[test]
-fn output_purpose_appends_after_spending_and_unrecorded_reads_unknown() {
-    let table = crate::rows::TableId::ProductionLineOutput;
-    let format = crate::rows::compatibility::CONVERSION_PURPOSE_FORMAT;
-    assert_eq!(table.last_change().fields(table, format - 1), 11);
-    assert_eq!(table.last_change().fields(table, format), 12);
-    assert!(table.last_change().table_gap(table, format - 1).is_none());
-    let row = ProductionLineOutputRow {
-        line: 7,
-        units: 3,
-        spent_raw: Recorded::Value(Some(-5)),
-        purpose: Recorded::Value(OutputPurpose::Converted.raw()),
-        ..Default::default()
-    };
-    let mut bytes = Vec::new();
-    row.encode_fields(&mut bytes).unwrap();
-    let mut input = Decoder::new(&bytes);
-    for kind in &ProductionLineOutputRow::SCHEMA[..11] {
-        kind.decode(&mut input).unwrap();
-    }
-    let prefix = bytes.len() - input.remaining();
-    let mut input = Decoder::new(&bytes[..prefix]);
-    input.recorded_fields = 11;
-    let old = ProductionLineOutputRow::decode_fields(row.key(), &mut input).unwrap();
-    input.finish().unwrap();
-    assert_eq!((old.units, old.spent_raw), (3, Recorded::Value(Some(-5))));
-    assert_eq!(old.purpose(), OutputPurpose::Unknown);
-    for purpose in [
-        OutputPurpose::Unknown,
-        OutputPurpose::New,
-        OutputPurpose::Converted,
-        OutputPurpose::Refit,
-    ] {
-        assert_eq!(OutputPurpose::from_raw(purpose.raw()), Some(purpose));
-        let row = ProductionLineOutputRow {
-            purpose: Recorded::Value(purpose.raw()),
-            ..row.clone()
-        };
-        round_trip(&row);
-        assert_eq!(row.purpose(), purpose);
-    }
-    assert_eq!(
-        ProductionLineOutputRow::default().purpose(),
-        OutputPurpose::Unknown
-    );
-    let invalid = ProductionLineOutputRow {
-        purpose: Recorded::Value(4),
-        ..row
-    };
-    assert!(invalid.try_clone().is_err());
-}
 
-#[test]
-fn line_conversion_control_appends_and_older_lines_leave_it_unrecorded() {
-    let table = crate::rows::TableId::ProductionLineModifiers;
-    let format = crate::rows::compatibility::CONVERSION_PURPOSE_FORMAT;
-    assert_eq!(table.last_change().fields(table, format - 1), 15);
-    assert_eq!(table.last_change().fields(table, format), 16);
-    assert!(table.last_change().table_gap(table, format - 1).is_none());
-    let row = ProductionLineModifiersRow {
-        line: 7,
-        converting: Recorded::Value(true),
-        ..Default::default()
-    };
-    round_trip(&row);
-    let mut bytes = Vec::new();
-    row.encode_fields(&mut bytes).unwrap();
-    let mut input = Decoder::new(&bytes);
-    for kind in &ProductionLineModifiersRow::SCHEMA[..15] {
-        kind.decode(&mut input).unwrap();
-    }
-    let prefix = bytes.len() - input.remaining();
-    let mut input = Decoder::new(&bytes[..prefix]);
-    input.recorded_fields = 15;
-    let old = ProductionLineModifiersRow::decode_fields(row.key(), &mut input).unwrap();
-    input.finish().unwrap();
-    assert_eq!(old.converting, Recorded::NotRecorded);
-}
 
 #[test]
 fn construction_completion_appends_without_changing_old_output_prefixes() {
@@ -4925,17 +4885,12 @@ fn construction_completion_appends_without_changing_old_output_prefixes() {
         kind.decode(&mut input).unwrap();
     }
     let length = prefix.len() - input.remaining();
-    for format in [98, 99] {
-        let mut input = Decoder::new(&prefix[..length]);
-        input.format = format;
-        input.recorded_fields = FormatVersion::read(format)
-            .unwrap()
-            .fields(TableId::ConstructionLineOutput);
-        let old = ConstructionLineOutputRow::decode_fields(7, &mut input).unwrap();
-        input.finish().unwrap();
-        assert_eq!(old.completion, Recorded::NotRecorded);
-        assert_eq!((old.construction_raw, old.repair_raw), (-1, i64::MIN));
-    }
+    let mut input = Decoder::new(&prefix[..length]);
+    input.recorded_fields = 13;
+    let old = ConstructionLineOutputRow::decode_fields(7, &mut input).unwrap();
+    input.finish().unwrap();
+    assert_eq!(old.completion, Recorded::NotRecorded);
+    assert_eq!((old.construction_raw, old.repair_raw), (-1, i64::MIN));
     for (railway, cancelled) in [(false, false), (true, false), (true, true)] {
         row.railway = railway;
         let next = ConstructionLineOutputRow {
@@ -4952,111 +4907,7 @@ fn construction_completion_appends_without_changing_old_output_prefixes() {
     }
 }
 
-#[test]
-fn construction_output_owner_and_targets_round_trip_and_preserve_older_absence() {
-    let format = crate::rows::compatibility::CONSTRUCTION_OUTPUT_OWNER_FORMAT;
-    for railway in [false, true] {
-        let row = ConstructionLineOutputRow {
-            line: 59,
-            railway,
-            country: Recorded::Value(Some(1507)),
-            building_type: Recorded::Value((!railway).then_some(17001)),
-            target_flags: Recorded::Value((!railway).then_some(5)),
-            target_location: Recorded::Value((!railway).then_some(120003)),
-            target_state: Recorded::Value((!railway).then_some(9001)),
-            target_country: Recorded::Value((!railway).then_some(0)),
-            route_first: Recorded::Value(railway.then_some(120003)),
-            route_last: Recorded::Value(railway.then_some(120009)),
-            ..Default::default()
-        };
-        round_trip(&row);
-        let mut bytes = Vec::new();
-        row.encode_fields(&mut bytes).unwrap();
-        let mut input = Decoder::new(&bytes);
-        for kind in &ConstructionLineOutputRow::SCHEMA[..15] {
-            kind.decode(&mut input).unwrap();
-        }
-        let length = bytes.len() - input.remaining();
-        let mut input = Decoder::new(&bytes[..length]);
-        input.format = format - 1;
-        input.recorded_fields = FormatVersion::read(input.format)
-            .unwrap()
-            .fields(TableId::ConstructionLineOutput);
-        let historical = ConstructionLineOutputRow::decode_fields(row.key(), &mut input).unwrap();
-        input.finish().unwrap();
-        for field in [
-            historical.country,
-            historical.building_type,
-            historical.target_flags,
-            historical.target_location,
-            historical.target_state,
-            historical.target_country,
-            historical.route_first,
-            historical.route_last,
-        ] {
-            assert_eq!(field, Recorded::NotRecorded);
-        }
-    }
-    let previous = FormatVersion::read(format - 1).unwrap();
-    assert_eq!(previous.fields(TableId::ConstructionLineOutput), 15);
-    assert_eq!(
-        previous.field_gaps(TableId::ConstructionLineOutput).count(),
-        8
-    );
-    assert_eq!(
-        FormatVersion::CURRENT.fields(TableId::ConstructionLineOutput),
-        23
-    );
-}
 
-#[test]
-fn oracle_witness_suffixes_preserve_the_readable_historical_prefixes() {
-    let construction = ConstructionLineOutputRow {
-        line: 7,
-        count_reset: Recorded::Value(2),
-        ..Default::default()
-    };
-    let naval = NavalBaseRow {
-        province: 7,
-        countries: vec![5, 8, 5],
-        country_tags: Recorded::Value(Some(vec![b"A".to_vec(), b"B".to_vec(), b"A".to_vec()])),
-        ..Default::default()
-    };
-    round_trip(&construction);
-    round_trip(&naval);
-    let mut bytes = Vec::new();
-    construction.encode_fields(&mut bytes).unwrap();
-    let mut input = Decoder::new(&bytes);
-    for kind in &ConstructionLineOutputRow::SCHEMA[..14] {
-        kind.decode(&mut input).unwrap();
-    }
-    let prefix = bytes.len() - input.remaining();
-    let mut input = Decoder::new(&bytes[..prefix]);
-    input.format = crate::rows::compatibility::POLITICAL_FORMAT - 1;
-    input.recorded_fields = FormatVersion::read(input.format)
-        .unwrap()
-        .fields(TableId::ConstructionLineOutput);
-    let historical = ConstructionLineOutputRow::decode_fields(7, &mut input).unwrap();
-    input.finish().unwrap();
-    assert_eq!(historical.completion, construction.completion);
-    assert_eq!(historical.count_reset, Recorded::NotRecorded);
-    bytes.clear();
-    naval.encode_fields(&mut bytes).unwrap();
-    let mut input = Decoder::new(&bytes);
-    for kind in &NavalBaseRow::SCHEMA[..5] {
-        kind.decode(&mut input).unwrap();
-    }
-    let prefix = bytes.len() - input.remaining();
-    let mut input = Decoder::new(&bytes[..prefix]);
-    input.format = crate::rows::compatibility::POLITICAL_FORMAT - 1;
-    input.recorded_fields = FormatVersion::read(input.format)
-        .unwrap()
-        .fields(TableId::NavalBases);
-    let historical = NavalBaseRow::decode_fields(7, &mut input).unwrap();
-    input.finish().unwrap();
-    assert_eq!(historical.countries, naval.countries);
-    assert_eq!(historical.country_tags, Recorded::NotRecorded);
-}
 
 #[test]
 fn naval_base_country_lists_keep_every_entry_in_native_order() {
@@ -5942,47 +5793,6 @@ fn structured_fields_reject_hostile_inner_counts_tags_and_suffixes() {
     }
 }
 
-#[test]
-fn ace_presentation_suffix_keeps_previous_roster_bytes_and_explicit_absence() {
-    let row = AirAceRow {
-        id: u64::MAX,
-        name: vec![0xff, 0, b'N'],
-        surname: b"S".to_vec(),
-        presentation: Recorded::Value(Some(AirAcePresentation {
-            gender: 7,
-            pool_index: -3,
-            definition: Some(b"mod_type".to_vec()),
-            portrait: Some(AirAcePortraitInputs {
-                cached: Some(b"mod_sprite".to_vec()),
-                ..Default::default()
-            }),
-        })),
-        ..Default::default()
-    };
-    let table = TableId::AirAces;
-    let previous =
-        crate::format::FormatVersion::read(crate::rows::compatibility::GAME_SCORE_FORMAT - 1)
-            .unwrap();
-    assert!(previous.table_refusal(table).is_none());
-    assert_eq!(previous.fields(table), 11);
-    let bytes = TableRows::AirAces(vec![row.clone()]).fixture_prefix(previous.fields(table));
-    let mut input = Decoder::new(&bytes);
-    input.format = previous.version();
-    input.recorded_fields = previous.fields(table);
-    let decoded = decode_row::<AirAceRow>(0, &mut input).unwrap();
-    input.finish().unwrap();
-    assert_eq!(decoded.name, row.name);
-    assert_eq!(decoded.surname, row.surname);
-    assert_eq!(decoded.id, row.id);
-    assert_eq!(decoded.presentation, Recorded::NotRecorded);
-    assert_ne!(decoded.presentation, Recorded::Value(None));
-    assert_eq!(
-        TableRows::AirAces(vec![decoded])
-            .field_gaps()
-            .collect::<Vec<_>>(),
-        [("presentation", 1)]
-    );
-}
 
 #[test]
 fn division_status_and_panel_stats_keep_separate_masks_with_movement_headroom() {
@@ -6033,100 +5843,6 @@ fn division_status_and_panel_stats_keep_separate_masks_with_movement_headroom() 
     assert_eq!(restored, [row]);
 }
 
-#[test]
-fn land_side_inputs_append_at_display_precision_and_older_recordings_lack_them() {
-    let side = LandCombatSideInputs {
-        anti_air_attack: 123_456_789,
-        prevented_damage: [1_234_567, 99_999],
-        skill_progress: 456_789,
-        skill_modifiers: Some([-12_345, 67_891]),
-        description_token: b"GENERAL_DESC".to_vec(),
-        timed_traits: vec![LandCombatCommanderTimedTrait {
-            token_id: 7,
-            definition_ordinal: 3,
-            remaining_days: 0,
-        }],
-        learning_traits: Some(vec![LandCombatLearningProgress {
-            token_id: 9,
-            definition_ordinal: 4,
-            progress: 5_999,
-            token: b"trait_engineer".to_vec(),
-        }]),
-    };
-    let mut row = LandCombatDetailsRow {
-        combat: 9,
-        side_inputs: Recorded::Value([side, LandCombatSideInputs::default()]),
-        ..Default::default()
-    };
-    RowCodec::round_to_display(&mut row);
-    let Recorded::Value([stepped, empty]) = &row.side_inputs else {
-        unreachable!();
-    };
-    assert_eq!(stepped.anti_air_attack, 123_456_789);
-    assert_eq!(stepped.prevented_damage, [1_200_000, 0]);
-    assert_eq!(stepped.skill_progress, 456_000);
-    assert_eq!(stepped.skill_modifiers, Some([-12_345, 67_891]));
-    assert_eq!(stepped.learning_traits.as_ref().unwrap()[0].progress, 5_000);
-    assert_eq!(empty.skill_progress, LandCombatSideInputs::NO_PROGRESS);
-    round_trip(&row);
-    let mut unread = row.clone();
-    if let Recorded::Value([side, _]) = &mut unread.side_inputs {
-        side.skill_progress = LandCombatSideInputs::UNREAD_PROGRESS;
-        side.skill_modifiers = None;
-        side.learning_traits = None;
-    }
-    RowCodec::round_to_display(&mut unread);
-    let Recorded::Value([side, _]) = &unread.side_inputs else {
-        unreachable!();
-    };
-    assert_eq!(side.skill_progress, LandCombatSideInputs::UNREAD_PROGRESS);
-    assert_ne!(unread, row);
-    round_trip(&unread);
-    let mut drifted = row.clone();
-    if let Recorded::Value([side, _]) = &mut drifted.side_inputs {
-        side.prevented_damage[0] += 99_999;
-        side.skill_progress += 999;
-    }
-    RowCodec::round_to_display(&mut drifted);
-    assert_eq!(drifted, row);
-    assert_eq!(row.cas_inputs(0), Some((123_456_789, [1_200_000, 0])));
-    assert_eq!(row.cas_inputs(1), Some((0, [0, 0])));
-    assert_eq!(
-        LandCombatDetailsRow::default().cas_inputs(0),
-        Some((0, [0, 0]))
-    );
-    let neither = LandCombatDetailsRow {
-        side_inputs: Recorded::NotRecorded,
-        ..Default::default()
-    };
-    assert_eq!(neither.cas_inputs(0), None);
-    let table = TableId::LandCombatDetails;
-    let previous =
-        crate::format::FormatVersion::read(crate::rows::compatibility::POLITICAL_FORMAT).unwrap();
-    assert!(previous.table_refusal(table).is_none());
-    assert_eq!(previous.fields(table), 10);
-    let mut older = row.clone();
-    older.sides[1].anti_air_attack = RetiredKept::older_value(-5);
-    older.sides[1].prevented_damage = RetiredKept::older_value([1_234_567, 1]);
-    let bytes = crate::rows::with_historical_stamp(0, || {
-        TableRows::LandCombatDetails(vec![older]).fixture_prefix(previous.fields(table))
-    });
-    let mut input = Decoder::new(&bytes);
-    input.format = previous.version();
-    input.recorded_fields = previous.fields(table);
-    let decoded = decode_row::<LandCombatDetailsRow>(0, &mut input).unwrap();
-    input.finish().unwrap();
-    assert_eq!(decoded.side_inputs, Recorded::NotRecorded);
-    assert_eq!(decoded.cas_inputs(0), Some((0, [0, 0])));
-    assert_eq!(decoded.cas_inputs(1), Some((-5, [1_234_567, 1])));
-    assert_eq!(
-        TableRows::LandCombatDetails(vec![decoded])
-            .field_gaps()
-            .collect::<Vec<_>>(),
-        [("side_inputs", 1)]
-    );
-    assert_eq!(crate::format::FormatVersion::CURRENT.fields(table), 11);
-}
 
 #[test]
 fn land_combat_members_store_their_division_values_once() {
@@ -6429,6 +6145,7 @@ fn every_extended_table_round_trips_extremes_nested_records_and_deltas() {
     check_table::<IndustrialOrganisationPoliciesRow>(TableId::IndustrialOrganisationPolicies);
     check_table::<IndustrialOrganisationDetailsRow>(TableId::IndustrialOrganisationDetails);
     check_table::<ProductionLineOutputRow>(TableId::ProductionLineOutput);
+    check_table::<ProductionLineConversionRow>(TableId::ProductionLineConversions);
     check_table::<ConstructionLineOutputRow>(TableId::ConstructionLineOutput);
     check_table::<CombatLogEquipmentRow>(TableId::CombatLogEquipment);
     check_table::<CombatLogStateRow>(TableId::CombatLogState);
@@ -6572,6 +6289,7 @@ fn every_extended_table_round_trips_extremes_nested_records_and_deltas() {
     check_table::<SliceReadRow>(TableId::SliceReads);
     check_table::<FactionTheatreRow>(TableId::FactionTheatres);
     check_table::<CountryLocalSubunitRow>(TableId::CountryLocalSubunits);
+    check_table::<SubunitDesignRow>(TableId::SubunitDesigns);
     check_table::<AvailableEquipmentVariantRow>(TableId::AvailableEquipmentVariants);
     check_table::<CountryUnitBonusRow>(TableId::CountryUnitBonuses);
     check_table::<DivisionEquipmentRow>(TableId::NewDivisionEquipment);
@@ -7962,277 +7680,7 @@ fn ship_naval_power_is_an_independent_raw_optional_delta() {
     assert_eq!(delta.apply(Some(old)).unwrap(), next);
 }
 
-#[test]
-fn experience_suffixes_keep_retired_bearing_prefixes_readable() {
-    fn check<T: RowCodec + Fields + std::fmt::Debug + PartialEq>(table: TableId, row: T) {
-        use crate::{codec::Decoder, format::FormatVersion};
-        for version in [91, 97, 99, 102, 103] {
-            let format = FormatVersion::read(version).unwrap();
-            assert!(format.table_refusal(table).is_none());
-            let fields = format.fields(table);
-            let mut encoded = Vec::new();
-            row.encode_fields(&mut encoded).unwrap();
-            let mut scan = Decoder::new(&encoded);
-            for kind in &T::SCHEMA[..fields] {
-                kind.decode(&mut scan).unwrap();
-            }
-            let prefix = &encoded[..encoded.len() - scan.remaining()];
-            let mut input = Decoder::new(prefix);
-            input.format = version;
-            input.recorded_fields = fields;
-            let decoded = T::decode_fields(row.key(), &mut input).unwrap();
-            input.finish().unwrap();
-            let missing = table
-                .last_change()
-                .appended
-                .iter()
-                .filter(|field| field.introduced > version)
-                .fold(0, |mask, field| mask | (1 << field.index));
-            assert_eq!(
-                decoded.not_recorded_fields(),
-                missing,
-                "{table:?} at {version}"
-            );
-            let mut delta = row.delta(None).unwrap().unwrap();
-            let mut scan = Decoder::new(&delta.values);
-            for kind in &T::SCHEMA[..fields] {
-                kind.decode_change(&mut scan).unwrap();
-            }
-            delta.values.truncate(delta.values.len() - scan.remaining());
-            delta.format = version;
-            delta.recorded_fields = fields;
-            delta.mask = (1 << fields) - 1;
-            assert_eq!(
-                delta.apply::<T>(None).unwrap(),
-                decoded,
-                "{table:?} at {version}"
-            );
-            assert!(decoded.encode_fields(&mut Vec::new()).is_err());
-        }
-    }
-    for version in [91, 97, 99, 102, 103] {
-        let format = crate::format::FormatVersion::read(version).unwrap();
-        assert_eq!(
-            format.table_refusal(TableId::DivisionStatus).unwrap(),
-            format!(
-                "DivisionStatus layout or meaning changed at format {}; this recording is format {version}",
-                crate::rows::compatibility::STORED_ONCE_FORMAT
-            )
-        );
-    }
-    check(
-        TableId::CountryCounterInputs,
-        CountryCounterInputRow {
-            country: 7,
-            movement_modifiers: Recorded::Value(Some(CountryMovementModifiers {
-                army_speed_factor: Some(-13),
-                ..Default::default()
-            })),
-            combat_width_factor: Some(29).into(),
-            ..Default::default()
-        },
-    );
-}
 
-#[test]
-fn appended_operands_read_as_not_recorded_in_older_recordings() {
-    fn older<T: RowCodec + Fields + Debug + PartialEq>(table: TableId, row: T, version: u16) -> T {
-        use crate::{codec::Decoder, format::FormatVersion};
-        let fields = FormatVersion::read(version).unwrap().fields(table);
-        assert!(fields < T::SCHEMA.len(), "{table:?} at {version}");
-        let mut encoded = Vec::new();
-        row.encode_fields(&mut encoded).unwrap();
-        let mut scan = Decoder::new(&encoded);
-        for kind in &T::SCHEMA[..fields] {
-            kind.decode(&mut scan).unwrap();
-        }
-        let mut input = Decoder::new(&encoded[..encoded.len() - scan.remaining()]);
-        input.format = version;
-        input.recorded_fields = fields;
-        let decoded = T::decode_fields(row.key(), &mut input).unwrap();
-        input.finish().unwrap();
-        let mut delta = row.delta(None).unwrap().unwrap();
-        let mut scan = Decoder::new(&delta.values);
-        for kind in &T::SCHEMA[..fields] {
-            kind.decode_change(&mut scan).unwrap();
-        }
-        delta.values.truncate(delta.values.len() - scan.remaining());
-        delta.format = version;
-        delta.recorded_fields = fields;
-        delta.mask = (1 << fields) - 1;
-        assert_eq!(
-            delta.apply::<T>(None).unwrap(),
-            decoded,
-            "{table:?} at {version}"
-        );
-        decoded
-    }
-    let policies = older(
-        TableId::IndustrialOrganisationPolicies,
-        IndustrialOrganisationPoliciesRow {
-            country: 4,
-            policies: Vec::new(),
-            cost_modifier_raw: Some(-20_000).into(),
-        },
-        crate::rows::compatibility::MIO_POLICY_COST_FORMAT - 1,
-    );
-    assert_eq!(policies.cost_modifier_raw, Recorded::NotRecorded);
-    let before = crate::rows::compatibility::CAPTURE_ADDITIONS_FORMAT - 1;
-    let origin = older(
-        TableId::ResourceOrigins,
-        ResourceOriginRow {
-            state: 7,
-            country: 3,
-            convoys_required: 4,
-            convoys_base: 5.into(),
-            ..Default::default()
-        },
-        before,
-    );
-    assert_eq!(origin.convoys_required, 4);
-    assert_eq!(origin.convoys_base, Recorded::NotRecorded);
-    let client = older(
-        TableId::ConvoyClients,
-        ConvoyClientRow {
-            handle: 9,
-            convoys_required: 2,
-            efficiency_a: 80_000.into(),
-            efficiency_b: 95_000.into(),
-            convoys_base: 3.into(),
-            ..Default::default()
-        },
-        before,
-    );
-    assert_eq!(client.convoys_required, 2);
-    assert_eq!(
-        [client.efficiency_a, client.efficiency_b],
-        [Recorded::NotRecorded, Recorded::NotRecorded]
-    );
-    assert_eq!(client.convoys_base, Recorded::NotRecorded);
-    let history = older(
-        TableId::IndustrialOrganisationHistory,
-        IndustrialOrganisationHistoryRow {
-            organisation: 3,
-            variant: 9,
-            units: 11,
-            design_hour: Some(-123).into(),
-        },
-        crate::rows::compatibility::INDUSTRIAL_ORGANISATION_DETAILS_FORMAT - 1,
-    );
-    assert_eq!(history.units, 11);
-    assert_eq!(history.design_hour, Recorded::NotRecorded);
-    let theatre = older(
-        TableId::FactionTheatres,
-        FactionTheatreRow {
-            faction: (2 << 32) | 88,
-            ordinal: 1,
-            icon: b"GFX_allies".to_vec(),
-            regions: vec![29, u32::MAX],
-            country_count: 2,
-            hidden_for: vec![7],
-            name: b"Western Front".to_vec().into(),
-            owner: Recorded::Value(11),
-            commander: Some((844 << 32) | 4713).into(),
-            countries: vec![11, 12].into(),
-        },
-        crate::rows::compatibility::CAPTURE_ADDITIONS_FORMAT - 1,
-    );
-    assert_eq!(
-        (theatre.icon.as_slice(), theatre.country_count, theatre.hidden_for.as_slice()),
-        (&b"GFX_allies"[..], 2, &[7][..])
-    );
-    assert_eq!(theatre.name, Recorded::NotRecorded);
-    assert_eq!(theatre.owner, Recorded::NotRecorded);
-    assert_eq!(theatre.commander, Recorded::NotRecorded);
-    assert_eq!(theatre.countries, Recorded::NotRecorded);
-    let before = crate::rows::compatibility::CAPTURE_ADDITIONS_FORMAT - 1;
-    let division = older(
-        TableId::Divisions,
-        DivisionRow {
-            id: 0x0000_0005_0000_0029,
-            province: 12,
-            theatre: Some(0x0000_0011_0000_0043).into(),
-            ..Default::default()
-        },
-        before,
-    );
-    assert_eq!(division.province, 12);
-    assert_eq!(division.theatre, Recorded::NotRecorded);
-    let movement = older(
-        TableId::DivisionMovement,
-        DivisionMovementRow {
-            queued_actions: Some(2).into(),
-            ..DivisionMovementRow::fixture(41, 1)
-        },
-        before,
-    );
-    assert_eq!(movement.queued_actions, Recorded::NotRecorded);
-    let gun = older(
-        TableId::RailwayGunCounterInputs,
-        RailwayGunCounterInputRow {
-            theatre: Some(0).into(),
-            queued_actions: Some(1).into(),
-            ..RailwayGunCounterInputRow::fixture(43, 2)
-        },
-        before,
-    );
-    assert_eq!(gun.theatre, Recorded::NotRecorded);
-    assert_eq!(gun.queued_actions, Recorded::NotRecorded);
-    let state = older(
-        TableId::States,
-        StateRow {
-            id: 9,
-            owner: 7,
-            marked_owners: Some(vec![3, 5]).into(),
-            ..Default::default()
-        },
-        before,
-    );
-    assert_eq!(state.owner, 7);
-    assert_eq!(state.marked_owners, Recorded::NotRecorded);
-    let weather = older(
-        TableId::WeatherProvinces,
-        WeatherProvinceRow {
-            static_modifiers: Recorded::Value(Some(ProvinceStaticModifiers {
-                entries: vec![ProvinceStaticModifier {
-                    name: b"the_great_wall".to_vec(),
-                    days: -1,
-                }],
-            })),
-            ..WeatherProvinceRow::fixture(5, 3)
-        },
-        crate::rows::compatibility::CAPTURE_ADDITIONS_FORMAT - 1,
-    );
-    assert_eq!(weather.static_modifiers, Recorded::NotRecorded);
-    assert_eq!(
-        weather.modifiers,
-        WeatherProvinceRow::fixture(5, 3).modifiers
-    );
-    let region = older(
-        TableId::WeatherRegions,
-        WeatherRegionRow {
-            id: 41,
-            snow: 1,
-            custom_sea: Some(vec![1, 0, -1]).into(),
-            ..Default::default()
-        },
-        crate::rows::compatibility::CAPTURE_ADDITIONS_FORMAT - 1,
-    );
-    assert_eq!((region.id, region.snow), (41, 1));
-    assert_eq!(region.custom_sea, Recorded::NotRecorded);
-    let rail = older(
-        TableId::RailCooldowns,
-        RailCooldownRow {
-            province: 812,
-            cooldown_ticks: 24,
-            building_bound: Some(true).into(),
-            ..Default::default()
-        },
-        crate::rows::compatibility::CAPTURE_ADDITIONS_FORMAT - 1,
-    );
-    assert_eq!(rail.cooldown_ticks, 24);
-    assert_eq!(rail.building_bound, Recorded::NotRecorded);
-}
 
 #[test]
 fn combat_log_observer_numeric_columns_round_trip_rows_deltas_and_prepared_checkpoints() {
@@ -8307,6 +7755,20 @@ impl Sample for AirHistoryWindow {
             capacity: 4,
             current: (tick % 4) as u32,
             wrapped: tick > 3,
+        }
+    }
+}
+
+impl Sample for CivilianFactorySinks {
+    fn sample(tick: usize) -> Self {
+        let failed = tick % 4 == 3;
+        Self {
+            projects: if failed { Vec::new() } else { std::sync::Arc::<Vec<ModifierBreakdownNode>>::sample(tick).to_vec() },
+            projects_failure: if failed { b"national project sources unreadable".to_vec() } else { Vec::new() },
+            construction: (0..tick % 3)
+                .map(|index| ConstructionFactoryUse { kind: ((tick + index) % 3) as u8, building_type: u32::sample(tick + index), repairing: (tick + index).is_multiple_of(2), factories: i32::MAX - index as i32 })
+                .collect(),
+            construction_failure: Vec::new(),
         }
     }
 }

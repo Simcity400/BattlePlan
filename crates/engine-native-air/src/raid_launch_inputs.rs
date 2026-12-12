@@ -174,7 +174,7 @@ pub fn essentials(
                 let archetype = pointer(
                     memory,
                     equipment,
-                    cequipment_type::ARCHETYPE,
+                    engine_sites::after_strength(cequipment_type::ARCHETYPE),
                     "essential archetype unreadable",
                 )?;
                 if let Some(held) = out.iter_mut().find(|held| held.archetype == archetype) {

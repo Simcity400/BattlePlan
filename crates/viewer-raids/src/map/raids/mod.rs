@@ -258,9 +258,47 @@ impl RaidAssets {
         defines: &content_reader_defines::defines::Defines,
         map: &MapData,
     ) -> io::Result<Self> {
+        Self::load_content_with_products_and_regions(products, layers, defines, map, None)
+    }
+
+    pub fn load_content_with_products_and_regions(
+        products: Option<&map_content::loader::Loader>,
+        layers: &ResolvedLayers,
+        defines: &content_reader_defines::defines::Defines,
+        map: &MapData,
+        shared_regions: Option<&BTreeMap<u32, content_reader_regions::regions::StrategicRegion>>,
+    ) -> io::Result<Self> {
         let product = map_content::loader::TriggerLoader::new(layers, products);
         let mut warnings = Vec::new();
-        let catalog = content_reader_raids::raids::read(layers)?;
+        let (catalog, buildings, tag_aliases, equipment, equipment_groups, leader_roles, (states_owned, _), (graph, geometry)) =
+            std::thread::scope(|scope| -> io::Result<_> {
+                let h_catalog = content_reader_layers::parallel::spawn(scope, || {
+                    content_reader_raids::raids::read(layers)
+                });
+                let h_buildings = content_reader_layers::parallel::spawn(scope, || product.buildings());
+                let h_aliases = content_reader_layers::parallel::spawn(scope, || product.tag_aliases());
+                let h_equip = content_reader_layers::parallel::spawn(scope, || {
+                    content_reader_key_names::equipment::Database::shared(layers)
+                });
+                let h_groups = content_reader_layers::parallel::spawn(scope, || {
+                    content_reader_key_names::equipment::Groups::load(layers)
+                });
+                let h_roles = content_reader_layers::parallel::spawn(scope, || product.leader_roles());
+                let h_states = content_reader_layers::parallel::spawn(scope, || {
+                    product.states(defines, map)
+                });
+                let graph_geo = product.graph()?;
+                Ok((
+                    content_reader_layers::parallel::join(h_catalog)?,
+                    content_reader_layers::parallel::join(h_buildings)?,
+                    content_reader_layers::parallel::join(h_aliases)?,
+                    content_reader_layers::parallel::join(h_equip)?,
+                    content_reader_layers::parallel::join(h_groups)?,
+                    content_reader_layers::parallel::join(h_roles),
+                    content_reader_layers::parallel::join(h_states)?,
+                    graph_geo,
+                ))
+            })?;
         if !catalog.refused.is_empty() {
             warnings.push((content_reader_parser::DiagnosticKind::Refused, format!(
                 "Raid types declared more than once cannot be used; targets they may be offered against are withheld: {}.",
@@ -278,16 +316,12 @@ impl RaidAssets {
                 format!("Raid content read as the game reads it: {misread}"),
             )
         }));
-        let buildings = product.buildings()?;
-        let tag_aliases = product.tag_aliases()?;
         warnings.extend(tag_aliases.unknown.iter().map(|reason| {
             (
                 content_reader_parser::DiagnosticKind::Unsettled,
                 format!("Raids: tag aliases: {reason}."),
             )
         }));
-        let equipment = content_reader_key_names::equipment::Database::shared(layers)?;
-        let equipment_groups = content_reader_key_names::equipment::Groups::load(layers)?;
         let equipment_lost = match (&equipment.lost, &equipment_groups.lost) {
             (Some(lost), _) => Some(format!(
                 "the equipment database cannot be followed past {lost}"
@@ -331,25 +365,45 @@ impl RaidAssets {
             wanted.insert(base);
         }
         let glyphs = wanted;
-        let leader_roles = product.leader_roles();
         if let Err(error) = &leader_roles {
             warnings.push((content_reader_parser::DiagnosticKind::Refused, format!(
                 "Character templates cannot be read ({error}); unit leaders whose visibility has a condition are undecided."
             )));
         }
-        let (states, _) = product.states(defines, map)?;
-        let states = states.definitions();
-        let (graph, geometry) = product.graph()?;
+        let states = states_owned.definitions();
         if let Err(error) = &graph {
             warnings.push((content_reader_parser::DiagnosticKind::Refused, format!(
                 "The province graph cannot be built ({error}); naval and building raid sources cannot be ranged."
             )));
         }
-        let paths = graph.map(paths::PathSearch::new);
-        let moves = paths
-            .as_ref()
-            .map(|paths| content_reader_unit_path::unit_path::MoveGraph::new(paths.graph(), &geometry))
-            .map_err(Clone::clone);
+        let (state_provinces, impassable) = map_content::loader::state_content(states);
+        let (paths, moves, neighbor_states, sites, tooltip) =
+            std::thread::scope(|inner| -> io::Result<_> {
+                let buildings_ref = &buildings;
+                let h_sites = content_reader_layers::parallel::spawn(inner, move || {
+                    sites(layers, map, states, buildings_ref)
+                });
+                let h_tooltip = content_reader_layers::parallel::spawn(inner, move || {
+                    tooltips::content::Content::read(defines, states, layers)
+                });
+                let paths = graph.map(paths::PathSearch::new);
+                let moves = paths
+                    .as_ref()
+                    .map(|paths| {
+                        content_reader_unit_path::unit_path::MoveGraph::new(
+                            paths.graph(),
+                            &geometry,
+                        )
+                    })
+                    .map_err(Clone::clone);
+                let neighbor_states = product.neighbor_states(
+                    paths.as_ref().map(|paths| paths.graph()),
+                    &state_provinces,
+                );
+                let sites = content_reader_layers::parallel::join(h_sites)?;
+                let tooltip = content_reader_layers::parallel::join(h_tooltip);
+                Ok((paths, moves, neighbor_states, sites, tooltip))
+            })?;
         if let Ok(moves) = &moves {
             for rule in moves.rules() {
                 if let Some(reason) = &rule.unsupported {
@@ -360,20 +414,23 @@ impl RaidAssets {
                 }
             }
         }
-        let (state_provinces, impassable) = map_content::loader::state_content(states);
-        let neighbor_states =
-            product.neighbor_states(paths.as_ref().map(|paths| paths.graph()), &state_provinces);
         if let Err(error) = &neighbor_states {
             warnings.push((content_reader_parser::DiagnosticKind::Refused, format!(
                 "State neighbours cannot be derived ({error}); any_neighbor_state and all_neighbor_state are unknown."
             )));
         }
         let mut regions = BTreeMap::new();
-        let database = content_reader_regions::regions::read(layers)?.regions;
-        let region_provinces: BTreeMap<_, _> = database
-            .into_iter()
-            .map(|(id, region)| (id, region.provinces))
-            .collect();
+        let region_provinces: BTreeMap<_, _> = match shared_regions {
+            Some(database) => database
+                .iter()
+                .map(|(&id, region)| (id, region.provinces.clone()))
+                .collect(),
+            None => content_reader_regions::regions::read(layers)?
+                .regions
+                .into_iter()
+                .map(|(id, region)| (id, region.provinces))
+                .collect(),
+        };
         let day_night = replay_data::day_night::Defines::read(
             |group, name| defines.int32(group, name),
             |group, name| defines.fixed5(group, name),
@@ -414,7 +471,6 @@ impl RaidAssets {
             .int32("NNavy", "COMBAT_MIN_DURATION")
             .map_err(|error| error.to_string());
         let avoid_enemy = defines.boolean("NRaids", "ARMY_TRANSFER_AVOID_ENEMY")?;
-        let sites = sites(layers, map, states, &buildings)?;
         let refused_sites = buildings.types.iter().find_map(|(name, kind)| {
                 kind.raid_refused.as_ref().map(|reason| {
                     format!(
@@ -424,13 +480,13 @@ impl RaidAssets {
             });
         let continents = product.continents();
         let tag_aliases = Arc::new(tag_aliases);
-        let tooltip = tooltips::content::Content::read(defines, states, layers);
         let surrender_limits = dashboard_text::triggers::SurrenderLimits::read(defines);
         let invasion_prepare_days = product.invasion_prepare_days(defines);
         let script_constants = product.constants();
         let defines = RaidDefines::read(defines)?;
         let trigger_content = map_content::loader::assemble_trigger_content(
             tag_aliases,
+            product.country_tags(),
             leader_roles,
             buildings,
             state_provinces,
@@ -645,40 +701,61 @@ fn sites(
     states: &BTreeMap<u32, content_reader_states::states::StateDefinition>,
     buildings: &Buildings,
 ) -> io::Result<BTreeMap<(u32, Site), Vec<u32>>> {
-    let mut out: BTreeMap<(u32, Site), Vec<u32>> = BTreeMap::new();
-    for slot in content_reader_map::positions::read_buildings(layers)? {
-        let Some(province) = province_at(map, slot.x, slot.z) else {
-            continue;
-        };
-        let admitted = map
-            .definitions
-            .get(&province)
-            .is_some_and(|definition| definition.kind == ProvinceKind::Land)
-            && states
-                .get(&slot.state)
-                .is_some_and(|state| state.provinces.contains(&province));
-        if !admitted {
-            continue;
-        }
-        let candidates: Vec<&BuildingType> = buildings.slot_candidates(&slot.kind).collect();
-        for (site, has) in [
-            (
-                Site::Rocket,
-                candidates
-                    .iter()
-                    .any(|kind| kind.rocket_launch_capacity > 0),
-            ),
-            (
-                Site::Gun,
-                candidates.iter().any(|kind| kind.gun_emplacement),
-            ),
-            (Site::AirBase, candidates.iter().any(|kind| kind.air_base)),
-            (Site::Radar, candidates.iter().any(|kind| kind.radar)),
-        ] {
-            if has {
-                out.entry((slot.state, site)).or_default().push(province);
+    let raw: Vec<(u32, u8, Vec<u32>)> = layers.cached_content(
+        "raids",
+        "sites",
+        1,
+        |layers| {
+            let mut out: BTreeMap<(u32, u8), Vec<u32>> = BTreeMap::new();
+            for slot in content_reader_map::positions::read_buildings(layers)? {
+                let Some(province) = province_at(map, slot.x, slot.z) else {
+                    continue;
+                };
+                let admitted = map
+                    .definitions
+                    .get(&province)
+                    .is_some_and(|definition| definition.kind == ProvinceKind::Land)
+                    && states
+                        .get(&slot.state)
+                        .is_some_and(|state| state.provinces.contains(&province));
+                if !admitted {
+                    continue;
+                }
+                let candidates: Vec<&BuildingType> = buildings.slot_candidates(&slot.kind).collect();
+                for (site, has) in [
+                    (
+                        2u8,
+                        candidates
+                            .iter()
+                            .any(|kind| kind.rocket_launch_capacity > 0),
+                    ),
+                    (
+                        3u8,
+                        candidates.iter().any(|kind| kind.gun_emplacement),
+                    ),
+                    (1u8, candidates.iter().any(|kind| kind.air_base)),
+                    (0u8, candidates.iter().any(|kind| kind.radar)),
+                ] {
+                    if has {
+                        out.entry((slot.state, site)).or_default().push(province);
+                    }
+                }
             }
-        }
+            Ok(out
+                .into_iter()
+                .map(|((state, site), provinces)| (state, site, provinces))
+                .collect())
+        },
+    )?;
+    let mut out = BTreeMap::new();
+    for (state, code, provinces) in raw {
+        let site = match code {
+            0 => Site::Radar,
+            1 => Site::AirBase,
+            2 => Site::Rocket,
+            _ => Site::Gun,
+        };
+        out.insert((state, site), provinces);
     }
     Ok(out)
 }
@@ -860,6 +937,10 @@ impl RaidIcons {
                 ..Self::default()
             }),
         }
+    }
+
+    pub fn none_under_way(&self) -> bool {
+        self.built_for.is_some() && self.icons.is_empty() && self.report.warnings().is_empty()
     }
 
     pub fn drawable_at(

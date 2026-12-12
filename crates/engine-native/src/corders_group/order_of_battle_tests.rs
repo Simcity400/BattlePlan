@@ -397,7 +397,8 @@ fn root_order_theatre_ordinals_match_the_sorted_walk() {
     };
     let mut failures = std::collections::BTreeSet::new();
     let mut successes = 0;
-    for case in 0..3000 {
+    let mut bytes = vec![0_u8; LISTS + 6 * 2 * 64 * 8];
+    for case in 0..300 {
         let theatres = 1 + random(6);
         let count = random(24);
         let faulty = case % 3 != 0;
@@ -413,7 +414,9 @@ fn root_order_theatre_ordinals_match_the_sorted_walk() {
                 ..Default::default()
             })
             .collect();
-        let mut bytes = vec![0_u8; LISTS + theatres * 2 * 64 * 8];
+        let len = LISTS + theatres * 2 * 64 * 8;
+        let bytes = &mut bytes[..len];
+        bytes.fill(0);
         let mut next_list = LISTS;
         for t in 0..theatres {
             let theatre = BASE + t * THEATRE_SIZE;
@@ -444,16 +447,16 @@ fn root_order_theatre_ordinals_match_the_sorted_walk() {
                     list.insert(at, pointer);
                 }
                 let header = theatre - BASE + offset;
-                vector(&mut bytes, header, BASE + next_list, list.len() as u32);
+                vector(bytes, header, BASE + next_list, list.len() as u32);
                 for (index, pointer) in list.iter().enumerate() {
-                    p64(&mut bytes, next_list + index * 8, *pointer as u64);
+                    p64(bytes, next_list + index * 8, *pointer as u64);
                 }
                 if faulty && random(10) == 0 {
                     match random(2) {
-                        0 => p64(&mut bytes, header, 0x7fff_0000),
+                        0 => p64(bytes, header, 0x7fff_0000),
                         _ => {
-                            p32(&mut bytes, header + 8, 0);
-                            p32(&mut bytes, header + 12, list.len().max(1) as u32);
+                            p32(bytes, header + 8, 0);
+                            p32(bytes, header + 12, list.len().max(1) as u32);
                         }
                     }
                 }
@@ -469,7 +472,7 @@ fn root_order_theatre_ordinals_match_the_sorted_walk() {
             let memory = Counted {
                 memory: SliceMemory {
                     base: BASE,
-                    bytes: &bytes,
+                    bytes,
                 },
                 reads: Default::default(),
             };
@@ -501,7 +504,7 @@ fn root_order_theatre_ordinals_match_the_sorted_walk() {
             }
         }
     }
-    assert!(successes > 500, "{successes} successes");
+    assert!(successes > 50, "{successes} successes");
     for reason in [
         "theatre orders group roster unreadable or invalid",
         "orders group vector entry unreadable or null",

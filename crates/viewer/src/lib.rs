@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use std::time::Instant;
 use viewer_gpu::camera::MapSize;
 use viewer_gpu::camera::Placement;
@@ -16,34 +18,27 @@ use viewer_combat as combat;
 mod combat_integration_tests;
 mod compare;
 mod controls;
-mod corpus;
+use viewer_corpus as corpus;
 #[cfg(test)]
 mod counter_integration_tests;
-mod battle_view;
-mod dashboard_maps;
 use viewer_playback::document;
-mod dump_head;
 use viewer_runtime::errors::invalid;
-mod embedded;
+pub mod battle;
+pub mod embed;
+#[cfg(test)]
 use viewer_playback::engaged_index;
-pub mod game_windows;
+pub use viewer_game_windows as game_windows;
 pub mod host;
+pub mod keys;
 mod map;
 use viewer_playback::map_views;
-pub mod page_clock;
 use viewer_playback::perf_log;
-#[cfg(test)]
-use viewer_playback::playback;
 mod playback_cost;
 mod playhead_host {
     pub use viewer_layer_core::playhead_host::*;
-    pub use viewer_playback::map_open::{MapSide, Opening, open_document};
+    pub use viewer_playback::map_open::{MapSide, Opening, open_document, open_document_with_view};
     pub mod views {
         pub use viewer_layer_core::playhead_host::views::*;
-        pub mod combat;
-        pub mod proof;
-        pub mod roster;
-        pub mod window;
         #[cfg(test)]
         pub mod tests {
             pub use viewer_layer_core::playhead_host::views::tests::*;
@@ -63,25 +58,27 @@ use viewer_playback::worker_pool;
 
 use dashboard_core::config::Config;
 
-fn battle_title_source(document: &viewer_playback::document::Document) -> Option<combat::BattleTitleSource> {
-    use viewer_engagements::combat_selection::Selection;
-    let source = document.playback.source()?;
-    let load = dashboard_core::config::LoadContext { content: source.admit(dashboard_base::source::Work::Recorded) };
-    let source = Arc::downgrade(source);
-    Some(Arc::new(move |branch, hour, selection| {
-        let source = source.upgrade().ok_or("Recording was closed")?;
-        let Some(names) = dashboard::products::battle_names::ahead(&source, branch, &load).map_err(|error| error.to_string())? else { return Ok(None) };
-        match selection {
-            Selection::Naval(id) => names.naval(id, hour),
-            Selection::NavalResult(id) => names.get(&format!("result:{id}")),
-            _ => None,
-        }.ok_or("Battle identity not recorded")?.as_ref().map(|title| Some(title.to_string())).map_err(|reason| reason.to_string())
-    }))
+fn json_float<'de, D: serde::Deserializer<'de>>(input: D) -> Result<f32, D::Error> {
+    use serde::Deserialize;
+
+    let number = serde_json::Number::deserialize(input)?;
+    let value = f32::deserialize(number).map_err(serde::de::Error::custom)?;
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom("Expected a finite number"))
+    }
 }
 
 #[cfg(test)]
 #[global_allocator]
 static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
+
+#[cfg(test)]
+fn install_test_painters() {
+    viewer_chrome::install();
+    viewer_tooltip::install();
+}
 
 use viewer_gpu::{camera::Camera, frame::DayNight};
 use replay_data::{BranchId, Hour};
@@ -95,8 +92,9 @@ use std::{
 use viewer_map_text::name_pass::{LayerFade, StrategicNames};
 use viewer_world::scene::{Overlay, Request};
 
-const USAGE: &str = "viewer is the development harness and tooling around BattlePlan's map; the desktop
-app (replay-desktop.exe) shows maps itself. It runs:
+const USAGE: &str = "viewer is BattlePlan's map on its own and the development harness and tooling around it. It runs:
+viewer <replay.battleplan>, the map in its own window; Ctrl+Space plays and pauses,
+         Ctrl+PageUp and Ctrl+PageDown double and halve the speed
 viewer --playback-cost <replay> --from-hour H --hours N --speed max --out <directory>
          with --paced S, --flight <x,z[,height]> flies the camera: tilted, east, a turn, a climb
          with --paced S, --walk <x,z,heading[,scale]> walks the viewing country's infantry, with
@@ -1145,10 +1143,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("{USAGE}\n{}", corpus::USAGE);
         return Ok(());
     }
-    if let Some(result) = corpus::dispatch(&args) {
+    if let Some(result) = playback_cost::dispatch(&args) {
         return Ok(result?);
     }
-    if let Some(result) = playback_cost::dispatch(&args) {
+    shader_pipeline::cache::persist_in(platform::process());
+    if let Some(result) = corpus::dispatch(&args) {
         return Ok(result?);
     }
     if let Some(result) = video_export::dispatch(&args) {
@@ -1159,9 +1158,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         run_compare(&options, paths)?;
         return Ok(());
     }
-    if !options.headless_dump && !options.window_dump {
+    if !options.headless_dump && !options.window_dump && options.replay.is_none() {
         return Err(invalid(
-            "BattlePlan (replay-desktop.exe) shows maps itself. The viewer runs --dump, --window-dump, --compare, --mod-corpus and --mod-corpus-diff; see --help.",
+            "The viewer opens a recording in its own window, or runs --dump, --window-dump, --compare, --mod-corpus and --mod-corpus-diff; see --help.",
         )
         .into());
     }
@@ -1175,9 +1174,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(path) = &options.user_dir {
         config.user_dir = path.clone();
     }
+    if !options.headless_dump && !options.window_dump {
+        host::interactive(config, options, config_error)?;
+        return Ok(());
+    }
     if let (Some(output), true) = (&options.out, options.headless_dump) {
-        if let Some(error) = config_error {
-            return Err(invalid(format!("Content preferences: {error}")).into());
+        if let Some(error) = dump_preferences_error(config_error.as_deref(), options.game_dir.is_some(), options.user_dir.is_some()) {
+            return Err(invalid(error).into());
         }
         render::probe_dump_device()?;
         let graphics =
@@ -1190,7 +1193,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             &config.resolve_options()?,
             options.allow_unverified,
             &document::InitialHour {
-                map_seed: false,
+
                 branch: options.branch,
                 hour: options.hour,
                 hour_fraction: options.hour_fraction,
@@ -1201,26 +1204,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         engine_executable::executable_tables::enter(document.content.tables);
         document.icons.lazy.set_background(false);
         let _art = viewer_native_gui::native_resources::SynchronousWindowArt::enter();
-        let dump_head = Some(dump_head::open(&document)?);
-        if let Some(head) = &dump_head {
-            let (branch, hour) = (document.playback.branch(), document.playback.hour());
-            drop(document.playback.present(branch, hour, viewer_playback::map_source::Current::Frame(head.frame())));
-            for line in head.lines() {
-                eprintln!("{line}");
-            }
-        }
-        let session = document.playback.session();
-        if let Some(session) = document
-            .playback
-            .replay()
-            .sessions
-            .iter()
-            .find(|candidate| candidate.id == session)
+        let on = document.playback.recording();
+        let hour = document.playback.hour();
+        if let Some(stretch) = on.line(document.playback.branch()).and_then(|line| line.stretches.iter().find(|stretch| stretch.first <= hour && hour <= stretch.last))
+            && let Some(span) = on.recorded().index.iter().find(|span| span.run == stretch.run)
+            && let Some(branch) = on.recorded().branches.iter().find(|branch| branch.id == span.branch)
+            && let Some(session) = on.recorded().sessions.iter().find(|session| session.id == branch.session)
         {
-            println!(
-                "Sample boundary: {} (session {})",
-                session.sample_boundary, session.id
-            );
+            println!("Sample boundary: {} (session {})", session.sample_boundary, session.id);
         }
         if let Resolution::Absent(tag) = document.vision(&options.perspective)?.resolution() {
             return Err(Box::new(io::Error::new(
@@ -1253,10 +1244,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let layers = hour
             .political_product(&options.map_mode, &options.perspective, None, None)?
             .layers;
-        let layers = match &dump_head {
-            Some(head) => head.political(&options.map_mode, &options.perspective, layers)?,
-            None => layers,
-        };
         let mut omitted = options.layers;
         omitted.borders |= options.debug_borders;
         omitted.gradient |= options.debug_borders;
@@ -1265,17 +1252,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let snow_mud = std::sync::Arc::new(document.snow_mud()?);
         let (map_building_field, building_summary) =
             document.map_building_field(&options.perspective)?;
+        let aircraft_assets = document.aircraft.try_load()?;
         let aircraft_plan = document.aircraft_plan(&options.perspective)?;
-        for line in aircraft_plan.report(&document.aircraft) {
+        for line in aircraft_plan.report(aircraft_assets) {
             println!("{line}");
         }
+        let train_assets = document.trains.try_load()?;
         let mut train_plan = document.train_plan(&options.perspective)?;
         println!(
             "Supply trains (recorded simulation; unrecorded presentation phase): {} routes, {} mesh objects at time 0, seed 0x54524149",
             train_plan.route_count(),
-            train_plan.field(&document.trains, 0.0).instances.len()
+            train_plan.field(train_assets, 0.0).instances.len()
         );
-        for line in train_plan.diagnostics(&document.trains) {
+        for line in train_plan.diagnostics(train_assets) {
             println!("{line}");
         }
         let show_allied = options
@@ -1305,7 +1294,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(placement.on(map_size, defines))
         };
         let camera = match options.camera {
-            None => Camera::fit(map_size, defines, options.size),
+            None => {
+                let east = document.frame().ok().and_then(|frame| crate::app::opening::followed_east(&document, frame, &options.perspective));
+                Camera::opening(map_size, defines, options.size, east)
+            }
             Some(placement) => place(placement)?,
         };
         let building_cameras = options
@@ -1387,7 +1379,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }));
             let content = Arc::clone(&document.content);
             window.set_navy_sources_of(Arc::new(move |frame, ours, region| content.naval_dominance_sources(frame, ours, region)));
-            window.set_battle_title_source(battle_title_source(&document));
             let rosters = document.playback.roster_sampler();
             let mut gui_elapsed = 0.0_f64;
             let drawn = loop {
@@ -1460,10 +1451,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .join(", ")
             );
         }
-        let nuclear_impacts = match &dump_head {
-            Some(head) => head.impacts()?,
-            None => document.nuclear_impacts()?,
-        };
+        let nuclear_impacts = document.nuclear_impacts()?;
         let map_text = document
             .hour()?
             .map_text(&*document.vision(&options.perspective)?);
@@ -1510,26 +1498,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 intel_map: &intel_map,
                 frame_assets: &document.frame_assets,
                 nuclear_impacts: &nuclear_impacts,
-                sprawl: &document.sprawl,
-                map_buildings: &document.map_buildings,
+                sprawl: document.sprawl.try_load()?,
+                map_buildings: document.map_buildings.try_load()?,
                 map_building_field: &map_building_field,
                 building_cameras: &building_cameras,
-                rail_assets: &document.rail_assets,
+                rail_assets: document.rail_assets.try_load()?,
                 rail_mesh: &rail_mesh,
-                aircraft: &document.aircraft,
+                aircraft: aircraft_assets,
                 aircraft_plan: &aircraft_plan,
-                trains: &document.trains,
+                trains: train_assets,
                 train_plan: &train_plan,
-                bridges: &document.bridges,
+                bridges: document.bridges.try_load()?,
                 unit_models: &document.unit_models,
                 unit_model_field: &unit_model_field,
                 order_assets: &document.orders,
                 order_field: &order_field,
-                weather_assets: document.weather_effects.clone(),
+                weather_assets: Arc::clone(document.weather_effects.try_load()?),
                 weather_field: document.hour()?.weather_field()?,
-                tree_assets: &document.tree_assets,
-                tree_geometry: &document.tree_geometry,
-                tree_field: &document.tree_field,
+                tree_assets: &document.trees.try_load()?.assets,
+                tree_geometry: &document.trees.try_load()?.geometry,
+                tree_field: &document.trees.try_load()?.field,
                 visibility,
             },
             &document.icons,
@@ -1846,8 +1834,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             document.river_trace.sources,
             document.river_trace.junctions_used,
             document.river_trace.junctions,
-            document.river_mesh.vertices.len(),
-            document.river_mesh.indices.len(),
+            document.river_mesh.vertex_count(),
+            document.river_mesh.index_count(),
             document.river_trace.too_small.len(),
             document.river_trace.circular.len(),
             document.river_trace.unreachable,
@@ -1868,21 +1856,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(grading) = &report.grading {
             println!("Grading: {grading}");
         }
+        let trees = document.trees.try_load()?;
         println!(
             "Trees: {} instances in {} buckets over {} kinds, {} canopy vertices;              fade {:.4} at height {:.3}; {} instances drawn in {} draw calls;              generated in {:.0} ms",
-            document.tree_field.instances.len(),
-            document.tree_field.buckets.len(),
-            document.tree_assets.meshes.len(),
-            document.tree_geometry.vertices.len(),
+            trees.field.instances.len(),
+            trees.field.buckets.len(),
+            trees.assets.meshes.len(),
+            trees.geometry.vertices.len(),
             viewer_terrain::trees::tree_fade(&camera.defines, camera.height),
             camera.height,
             report.tree_instances,
             report.tree_draw_calls,
             document.tree_build.as_secs_f64() * 1000.0
         );
-        for (palette, tree) in &document.tree_assets.meshes {
-            let instances: u32 = document
-                .tree_field
+        for (palette, tree) in &trees.assets.meshes {
+            let instances: u32 = trees
+                .field
                 .buckets
                 .iter()
                 .filter(|bucket| bucket.palette == *palette)
@@ -1975,7 +1964,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 unit.scale
             );
         }
-        let summary = document.sprawl.plan_summary;
+        let summary = document.sprawl.try_load()?.plan_summary;
         println!(
             "City sprawl: {} urban pixels, {} samples, {} houses over {} entities and {} meshes;              drawn at height {:.3}: {}; {} drawn; generated in {:.0} ms",
             summary.urban_pixels,
@@ -2081,7 +2070,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!(
             "Railway bridges: {} placed on river adjacencies, {} meshes",
             rail_mesh.bridges.len(),
-            document.bridges.library.meshes.len()
+            document.bridges.try_load()?.library.meshes.len()
         );
         println!(
             "Snow and mud: {}; {}x{} grid rasterised in {:.0} ms",
@@ -2195,19 +2184,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         for warning in counter_report.warnings() {
             println!("{warning}");
         }
-        let started = Instant::now();
-        let check = engaged_index::check_recorded_bytes(document.playback.replay());
-        let lines = check.lines();
-        if lines.is_empty() {
-            println!("Naval engaged check: the recording holds no hour to fold.");
-        }
-        for line in lines {
-            println!("{line}");
-        }
-        println!(
-            "Naval engaged check folded the recording in {:.2} s.",
-            started.elapsed().as_secs_f64()
-        );
         let pings = &counter_report.faction_ping_limits;
         println!(
             "Faction-theatre pins: {} drawn; {} theatres refused for a shared first region, {} without a region position, {} unresolved hidden-for links{}",
@@ -2301,6 +2277,16 @@ pub(crate) fn background_window(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|value| value == "1")
 }
 
+fn dump_preferences_error(error: Option<&str>, game_given: bool, user_given: bool) -> Option<String> {
+    let error = error?;
+    match (game_given, user_given) {
+        (true, true) => None,
+        (true, false) => Some(format!("Content preferences: {error}; the Paradox user folder still comes from them, so give --user-dir")),
+        (false, true) => Some(format!("Content preferences: {error}; the game folder still comes from them, so give --game-dir")),
+        (false, false) => Some(format!("Content preferences: {error}")),
+    }
+}
+
 pub fn cli() -> std::process::ExitCode {
     engine_heap::return_freed_memory_promptly();
     viewer_runtime::parallel::name_shared_pool();
@@ -2321,6 +2307,18 @@ pub fn cli() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_preferences_stop_a_dump_only_for_a_folder_still_taken_from_them() {
+        let broken = Some("content.json: the saved folder captures is not a full path");
+        assert_eq!(dump_preferences_error(None, false, false), None);
+        assert_eq!(dump_preferences_error(broken, true, true), None, "both folders given on the command line");
+        let user = dump_preferences_error(broken, true, false).expect("the user folder still comes from the preferences");
+        assert!(user.contains("not a full path") && user.contains("user folder") && user.contains("--user-dir"), "{user}");
+        let game = dump_preferences_error(broken, false, true).expect("the game folder still comes from the preferences");
+        assert!(game.contains("game folder") && game.contains("--game-dir"), "{game}");
+        assert!(dump_preferences_error(broken, false, false).is_some_and(|both| both.contains("not a full path")));
+    }
 
     fn parse(args: &[&str]) -> io::Result<Options> {
         Options::parse(args.iter().map(OsString::from))

@@ -24,7 +24,7 @@ impl<'a> ExactIndex<'a> {
         self.required_slots
     }
 
-    fn reset(&mut self) {
+    pub(super) fn reset(&mut self) {
         self.slots.fill(usize::MAX);
         self.used = 0;
         self.required_slots = 0;
@@ -67,8 +67,13 @@ impl<'a> ExactIndex<'a> {
         }
         let mut hash = (address as u64 ^ u64::from(len)).wrapping_mul(0xd6e8_feb8_6659_fd93);
         hash ^= hash >> 32;
-        let mut slot = hash as usize % self.slots.len();
-        for _ in 0..self.slots.len() {
+        let cap = self.slots.len();
+        let mut slot = if cap.is_power_of_two() {
+            hash as usize & (cap - 1)
+        } else {
+            hash as usize % cap
+        };
+        for _ in 0..cap {
             let index = self.slots[slot];
             if index == usize::MAX {
                 return Ok((slot, None));
@@ -78,7 +83,7 @@ impl<'a> ExactIndex<'a> {
                 return Ok((slot, Some(index)));
             }
             slot += 1;
-            if slot == self.slots.len() {
+            if slot == cap {
                 slot = 0;
             }
         }
@@ -159,6 +164,87 @@ pub(super) fn seed_census(
             return Err("carrier census source span invalid");
         }
         index.insert(slot, span_index);
+    }
+    Ok(())
+}
+
+pub(super) fn merge_log(
+    dst: &mut RawLog<2>,
+    src: &RawLog<2>,
+    index: &mut ExactIndex<'_>,
+) -> Result<(), &'static str> {
+    if src.overflowed {
+        return Err("carrier shard log overflowed");
+    }
+    index.require(dst.spans.len() + src.spans.len(), &dst.spans)?;
+    for (slot, fault) in dst.fault.iter_mut().zip(src.fault) {
+        *slot |= fault;
+    }
+    let prev_raw = dst.raw_bytes;
+    for span in &src.spans {
+        if span.len == 0 {
+            continue;
+        }
+        let bytes = if span.ok {
+            let start = span.start as usize;
+            let end = start
+                .checked_add(span.len as usize)
+                .ok_or("carrier shard byte range invalid")?;
+            Some(
+                src.bytes
+                    .get(start..end)
+                    .ok_or("carrier shard byte range invalid")?,
+            )
+        } else {
+            None
+        };
+        let (slot, previous) = index.lookup(&dst.spans, span.addr, span.len)?;
+        if let Some(previous_index) = previous {
+            let previous = &dst.spans[previous_index];
+            if !previous.ok && !span.ok {
+                dst.spans[previous_index].mask |= span.mask;
+                continue;
+            }
+            if !previous.ok || !span.ok {
+                return Err("carrier shard repeated failed observation");
+            }
+            let start = previous.start as usize;
+            let end = start
+                .checked_add(previous.len as usize)
+                .ok_or("carrier shard byte range invalid")?;
+            if dst.bytes.get(start..end) != bytes {
+                return Err("carrier shard repeated observation changed");
+            }
+            dst.spans[previous_index].mask |= span.mask;
+            continue;
+        }
+        let span_index = dst.spans.len();
+        let mask = span.mask;
+        let copied = match bytes {
+            Some(bytes) if span.bulk => dst.take_bulk(
+                &SliceMemory {
+                    base: span.addr,
+                    bytes,
+                },
+                span.addr,
+                bytes.len(),
+                mask,
+            ),
+            _ => dst.record(span.addr, span.len as usize, bytes, mask),
+        };
+        if dst.overflowed {
+            return Err("carrier shard merge capacity");
+        }
+        if span.ok && copied.is_none() {
+            return Err("carrier shard source span invalid");
+        }
+        if dst.spans.len() != span_index + 1 {
+            return Err("carrier shard source span invalid");
+        }
+        index.insert(slot, span_index);
+    }
+    for (slot, added) in prev_raw.into_iter().zip(src.raw_bytes).enumerate() {
+        dst.raw_bytes[slot] = added.0.saturating_add(added.1);
     }
     Ok(())
 }
@@ -250,7 +336,7 @@ impl<M: Memory> Memory for CaptureMemory<'_, '_, M> {
             return false;
         };
         let mut index = self.index.borrow_mut();
-        let Ok((_, exact)) = index.lookup(&log.spans, address, len) else {
+        let Ok((mut slot, exact)) = index.lookup(&log.spans, address, len) else {
             return false;
         };
         let valid = address != 0
@@ -274,12 +360,16 @@ impl<M: Memory> Memory for CaptureMemory<'_, '_, M> {
             return copied;
         }
         let next_keys = index.used.saturating_add(1);
+        let prev_cap = index.slots.len();
         if log.overflowed || index.require(next_keys, &log.spans).is_err() {
             return false;
         }
-        let Ok((slot, None)) = index.lookup(&log.spans, address, len) else {
-            return false;
-        };
+        if index.slots.len() != prev_cap {
+            let Ok((new_slot, None)) = index.lookup(&log.spans, address, len) else {
+                return false;
+            };
+            slot = new_slot;
+        }
         let span_index = log.spans.len();
         let copied = log.take(self.live, address, destination.len(), self.mask.get());
         if log.spans.len() == span_index + 1 {

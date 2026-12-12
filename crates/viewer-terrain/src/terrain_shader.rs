@@ -1,4 +1,4 @@
-use eframe::wgpu::{self, util::DeviceExt};
+use wgpu::{self, util::DeviceExt};
 use content_reader_layers::ResolvedLayers;
 use content_reader_gui::pdxshader::{DepthStencilState, RasterizerState, program::Stage};
 use content_reader_image::native::Decode;
@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::{
     collections::BTreeMap,
     io,
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 use viewer_gpu::gpu_contract::DEPTH_FORMAT;
 use viewer_gpu::pass_key::{Keyed, PassKey};
@@ -125,7 +125,30 @@ pub(super) fn heights_into(
     out: &mut Vec<[i16; 2]>,
 ) {
     out.clear();
-    out.extend(positions.iter().map(|&position| vertex_heights(position, bytes, map, patch)));
+    let max_x = patch.origin[0].saturating_add((SIDE + 1).saturating_mul(patch.step));
+    let max_z = patch.origin[1].saturating_add((SIDE + 1).saturating_mul(patch.step));
+    if max_x < map[0] && max_z < map[1] {
+        let map_w = map[0] as usize;
+        let map_h1 = (map[1] - 1) as usize;
+        let ox = patch.origin[0] as usize;
+        let oz = patch.origin[1] as usize;
+        let step = patch.step as usize;
+        out.extend(positions.iter().map(|&[x, z, edge, direction]| {
+            let wx = ox + x as usize * step;
+            let wz = oz + z as usize * step;
+            let first = i16::from(bytes[(map_h1 - wz) * map_w + wx]) * 10;
+            let alternate = if edge == 0 {
+                first
+            } else {
+                let ax = wx + usize::from(direction == 0) * step;
+                let az = wz + usize::from(direction == 1) * step;
+                i16::from(bytes[(map_h1 - az) * map_w + ax]) * 10
+            };
+            [first, alternate]
+        }));
+    } else {
+        out.extend(positions.iter().map(|&position| vertex_heights(position, bytes, map, patch)));
+    }
 }
 
 pub(super) fn vertex_heights(
@@ -239,11 +262,14 @@ impl Mode {
 }
 const PATCH_BYTES: usize = ((SIDE + 1) * (SIDE + 1)) as usize * size_of::<[i16; 2]>();
 struct Geometry {
-    slab: usize,
-    offset: u64,
-    coast: Option<(usize, u64)>,
     indices: wgpu::Buffer,
     count: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PatchSlot {
+    index: usize,
+    capped: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,32 +297,49 @@ type BlockRim = Option<(Arc<[u8]>, Option<Arc<[u8]>>)>;
 struct Cut {
     cover: Cover,
     views: Vec<(u32, Arc<[Drawn]>)>,
+    patches: BTreeMap<Patch, PatchSlot>,
+    patch_stream: Option<wgpu::Buffer>,
     rims: Vec<Rim>,
     stream: Option<wgpu::Buffer>,
 }
 
-fn kept_view(before: &Cut, offset: u32, drawn: &[Drawn], slots: &[Rim], stream: &Option<wgpu::Buffer>) -> Option<Arc<[Drawn]>> {
+fn kept_view(
+    before: &Cut,
+    offset: u32,
+    drawn: &[Drawn],
+    patches: &BTreeMap<Patch, PatchSlot>,
+    patch_stream: &Option<wgpu::Buffer>,
+    slots: &[Rim],
+    stream: &Option<wgpu::Buffer>,
+) -> Option<Arc<[Drawn]>> {
     let (_, was) = before.views.iter().find(|(view, _)| *view == offset)?;
-    let same_rims = drawn.iter().all(|block| match block.heights {
+    let same_heights = drawn.iter().all(|block| match block.heights {
         Heights::Rim(slot) => {
             before.stream == *stream
                 && before.rims.get(slot).zip(slots.get(slot)).is_some_and(|(was, now)| Arc::ptr_eq(&was.heights, &now.heights))
         }
-        Heights::Sampled | Heights::Coast => true,
+        Heights::Sampled | Heights::Coast => {
+            before.patch_stream == *patch_stream
+                && before.patches.get(&block.patch) == patches.get(&block.patch)
+        }
     });
-    (**was == *drawn && same_rims).then(|| Arc::clone(was))
+    (**was == *drawn && same_heights).then(|| Arc::clone(was))
 }
 
 fn cells(map: [u32; 2], patch: Patch) -> [u32; 2] {
     std::array::from_fn(|axis| ((map[axis] - patch.origin[axis]) / patch.step).min(SIDE))
 }
 
-fn stream(geometry: &BTreeMap<Patch, Geometry>, rim_slab: usize, drawn: &Drawn) -> (usize, u64) {
-    let made = &geometry[&drawn.patch];
+fn stream(cut: &Cut, patch_slab: Option<usize>, rim_slab: Option<usize>, drawn: &Drawn) -> (usize, u64) {
     match drawn.heights {
-        Heights::Coast => made.coast.unwrap_or((made.slab, made.offset)),
-        Heights::Rim(index) => (rim_slab, (index * PATCH_BYTES) as u64),
-        Heights::Sampled => (made.slab, made.offset),
+        Heights::Sampled | Heights::Coast => (
+            patch_slab.expect("a block draws patch heights the cut did not make"),
+            (cut.patches[&drawn.patch].index * PATCH_BYTES) as u64,
+        ),
+        Heights::Rim(index) => (
+            rim_slab.expect("a block draws rim heights the cut did not make"),
+            (index * PATCH_BYTES) as u64,
+        ),
     }
 }
 
@@ -317,58 +360,13 @@ fn every_patch(map: [u32; 2]) -> impl Iterator<Item = Patch> {
 fn widest_step(map: [u32; 2]) -> u32 {
     map[0].max(map[1]).div_ceil(SIDE).next_power_of_two().max(256)
 }
-const FILL_GROUP: usize = 64;
-fn fill_slabs(
-    slabs: &[wgpu::Buffer],
-    patches: &[Patch],
-    bytes: &[u8],
-    map: [u32; 2],
-    workers: &Workers,
-) -> io::Result<()> {
-    let mut views = slabs
-        .iter()
-        .map(|slab| slab.slice(..).get_mapped_range_mut())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| refuse(format!("terrain heights could not be written: {error}")))?;
-    let mut pairs = patches.iter().copied().zip(
-        views
-            .iter_mut()
-            .flat_map(|view| view.slice(..).into_chunks::<PATCH_BYTES>().0),
-    );
-    let mut groups = Vec::new();
-    loop {
-        let group: Vec<_> = pairs.by_ref().take(FILL_GROUP).collect();
-        if group.is_empty() {
-            break;
-        }
-        groups.push(Mutex::new(group));
-    }
-    let positions = positions();
-    workers.run(groups.len(), &|index| {
-        let group = std::mem::take(&mut *groups[index].lock().unwrap_or_else(|e| e.into_inner()));
-        let mut patch_heights = Vec::with_capacity(positions.len());
-        for (patch, out) in group {
-            heights_into(&positions, bytes, map, patch, &mut patch_heights);
-            wgpu::WriteOnly::<[u8]>::from(out)
-                .copy_from_slice(bytemuck::cast_slice(&patch_heights));
-        }
-    });
-    Ok(())
-}
 struct Coasts {
     from: Arc<Effect>,
     coast: Result<super::terrain_coast::Coast, String>,
-    heights: Vec<(Patch, Vec<[i16; 2]>)>,
 }
 
 impl Coasts {
-    fn new(
-        effect: &Arc<Effect>,
-        patches: &[Patch],
-        bytes: &[u8],
-        map: [u32; 2],
-        workers: &Workers,
-    ) -> Self {
+    fn new(effect: &Arc<Effect>, bytes: &[u8], map: [u32; 2]) -> Self {
         let coast = water_height(effect).map(|water| {
             super::terrain_coast::Coast::new(
                 bytes,
@@ -378,20 +376,9 @@ impl Coasts {
                 widest_step(map),
             )
         });
-        let mut heights: Vec<_> = coast.as_ref().map_or_else(
-            |_| Vec::new(),
-            |coast| {
-                coastal_heights(coast, patches, bytes, map, workers)
-                    .into_iter()
-                    .map(|(index, heights)| (patches[index], heights))
-                    .collect()
-            },
-        );
-        heights.sort_unstable_by_key(|(patch, _)| *patch);
         Self {
             from: Arc::clone(effect),
             coast,
-            heights,
         }
     }
 
@@ -399,65 +386,126 @@ impl Coasts {
         Arc::ptr_eq(&self.from, effect)
     }
 
-    fn capped(&self, patch: Patch) -> Option<&[[i16; 2]]> {
-        let at = self.heights.binary_search_by_key(&patch, |(held, _)| *held).ok()?;
-        Some(&self.heights[at].1)
+    fn capped(
+        &self,
+        positions: &[[i16; 4]],
+        bytes: &[u8],
+        map: [u32; 2],
+        patch: Patch,
+    ) -> Option<Vec<[i16; 2]>> {
+        if patch.step < 2 {
+            return None;
+        }
+        let coast = self.coast.as_ref().ok()?;
+        let mut out = Vec::with_capacity(positions.len());
+        heights_into(positions, bytes, map, patch, &mut out);
+        coast.cap(positions, patch.origin, patch.step, &mut out).then_some(out)
     }
 }
 
-fn coastal_heights(
-    coast: &super::terrain_coast::Coast,
-    patches: &[Patch],
-    bytes: &[u8],
-    map: [u32; 2],
-    workers: &Workers,
-) -> Vec<(usize, Vec<[i16; 2]>)> {
-    let positions = positions();
-    let found: Vec<Mutex<Vec<(usize, Vec<[i16; 2]>)>>> = (0..patches.len().div_ceil(FILL_GROUP))
-        .map(|_| Mutex::new(Vec::new()))
-        .collect();
-    workers.run(found.len(), &|group| {
-        let mut out = Vec::new();
-        for index in group * FILL_GROUP..((group + 1) * FILL_GROUP).min(patches.len()) {
-            let patch = patches[index];
-            if patch.step < 2 {
-                continue;
-            }
-            let mut heights = Vec::with_capacity(positions.len());
-            heights_into(&positions, bytes, map, patch, &mut heights);
-            if coast.cap(&positions, patch.origin, patch.step, &mut heights) {
-                out.push((index, heights));
-            }
-        }
-        *found[group].lock().unwrap_or_else(|e| e.into_inner()) = out;
-    });
-    found
-        .into_iter()
-        .flat_map(|group| group.into_inner().unwrap_or_else(|e| e.into_inner()))
-        .collect()
+struct BuiltPipelineParts {
+    pipeline: Arc<gpu::Pipeline>,
+    texel_reads: Option<String>,
+    clock: viewer_scene_base::shader_constants::RegionClock,
+    program: viewer_scene_base::shader_scene::Program,
 }
 
-fn coast_slabs(
+fn build_pipeline_parts(
     device: &wgpu::Device,
-    coasts: &Coasts,
-    per_slab: usize,
-    slabs: &mut Vec<wgpu::Buffer>,
-) -> BTreeMap<Patch, (usize, u64)> {
-    let mut at = BTreeMap::new();
-    for chunk in coasts.heights.chunks(per_slab) {
-        let slab = slabs.len();
-        let mut contents = Vec::with_capacity(chunk.len() * PATCH_BYTES);
-        for (place, (patch, heights)) in chunk.iter().enumerate() {
-            at.insert(*patch, (slab, (place * PATCH_BYTES) as u64));
-            contents.extend_from_slice(bytemuck::cast_slice(heights));
+    effect: &Arc<Effect>,
+    samples: u32,
+    mode: Mode,
+) -> io::Result<BuiltPipelineParts> {
+    let technique = mode.technique();
+    let selection = effect
+        .select(technique)
+        .map_err(refuse)?
+        .ok_or_else(|| refuse(format!("{technique} absent; retained program unavailable")))?;
+    let compiled = effect.compiled(selection.index).map_err(refuse)?;
+    let texel_reads = (mode != Mode::Receiver)
+        .then(|| viewer_scene_base::shadow::texel_reads(&compiled, SHADOW_SLOT, technique))
+        .flatten();
+    let mut state = gpu::State::authored(
+        &effect.source,
+        &effect.source.techniques[selection.index],
+    )
+    .map_err(refuse)?;
+    state
+        .samplers
+        .retain(|key, _| (0..16).any(|slot| *key == binding(slot, Stage::Pixel)));
+    let (format, depth, pass_samples) = match mode {
+        Mode::Receiver => (
+            viewer_scene_base::shadow::BUFFER_FORMAT,
+            viewer_scene_base::shadow_blur::DEPTH_FORMAT,
+            1,
+        ),
+        Mode::Underwater => (REFRACTION_FORMAT, DEPTH_FORMAT, 1),
+        Mode::Lit(_) => (SCENE_FORMAT, DEPTH_FORMAT, samples),
+    };
+    let mut pass = gpu::Pass::packed(&compiled, &state, format, pass_samples);
+    let mut attributes: [Vec<wgpu::VertexAttribute>; 2] = Default::default();
+    for input in &compiled.vertex.inputs {
+        let (slot, format, width) = match input.semantic.as_str() {
+            "POSITION" | "POSITION0" => (0, wgpu::VertexFormat::Sint16x4, 4),
+            "TEXCOORD" | "TEXCOORD0" => (1, wgpu::VertexFormat::Sint16x2, 2),
+            _ => {
+                return Err(refuse(format!(
+                    "native terrain streams cannot supply {input:?}"
+                )));
+            }
+        };
+        if input.kind != ScalarKind::Sint || input.components > width {
+            return Err(refuse(format!(
+                "native terrain streams cannot supply {input:?}"
+            )));
         }
-        slabs.push(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("native terrain coast heights"),
-            contents: &contents,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
-        }));
+        attributes[slot].push(wgpu::VertexAttribute {
+            format,
+            offset: 0,
+            shader_location: input.location,
+        });
     }
-    at
+    pass.vertices = attributes
+        .into_iter()
+        .zip([8, 4])
+        .map(|(attributes, stride)| gpu::VertexLayout {
+            stride,
+            step: wgpu::VertexStepMode::Vertex,
+            attributes,
+        })
+        .collect();
+    let raster = RasterizerState {
+        front_ccw: true,
+        ..Default::default()
+    };
+    pass.instanced = (1 << binding(1, Stage::Vertex)) | (1 << binding(1, Stage::Pixel));
+    pass.stream = Some(1);
+    pass.primitive = gpu::primitive(&raster, wgpu::PrimitiveTopology::TriangleList).0;
+    pass.depth_stencil =
+        Some(gpu::depth_stencil(&DepthStencilState::default(), &raster, depth).0);
+    let pipeline = gpu::Cache::default()
+        .get_pass(device, &selection, &state, &pass)
+        .map_err(refuse)?;
+    if !pipeline.reads_per_instance() {
+        return Err(refuse(
+            "this terrain program cannot read its patches per instance",
+        ));
+    }
+    viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
+    let clock = viewer_scene_base::shader_constants::RegionClock::new(&compiled, 15);
+    let program = viewer_scene_base::shader_scene::Program::new(
+        &selection,
+        &pass.vertices,
+        &state,
+        &raster,
+        &DepthStencilState::default(),
+    );
+    Ok(BuiltPipelineParts {
+        pipeline,
+        texel_reads,
+        clock,
+        program,
+    })
 }
 
 fn water_height(effect: &Effect) -> Result<f32, String> {
@@ -476,18 +524,16 @@ pub const SHADOW_SLOT: u32 = 12;
 
 pub struct Terrain {
     pub effect: Arc<Effect>,
+    queue: wgpu::Queue,
     pipelines: BTreeMap<Mode, Result<Arc<gpu::Pipeline>, String>>,
     programs: BTreeMap<Mode, viewer_scene_base::shader_scene::Program>,
     texel_reads: BTreeMap<Mode, String>,
     clocks: BTreeMap<Mode, viewer_scene_base::shader_constants::RegionClock>,
     positions: wgpu::Buffer,
+    positions_cpu: Vec<[i16; 4]>,
     bytes: content_reader_image::Bytes,
     map: [u32; 2],
-    slabs: Vec<wgpu::Buffer>,
-    sampled_slabs: usize,
-    per_slab: usize,
     coasts: Coasts,
-    workers: Workers,
     geometry: BTreeMap<Patch, Geometry>,
     retained_heights: Vec<(u32, Patch, bool, Arc<[u8]>)>,
     cut: Option<Cut>,
@@ -610,11 +656,26 @@ pub struct Prepared {
 impl Terrain {
     pub fn new(
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         effect: &Arc<Effect>,
         bytes: &content_reader_image::Bytes,
         map: [u32; 2],
         samples: u32,
         workers: &Workers,
+    ) -> io::Result<Self> {
+        Self::new_warmed(device, queue, effect, bytes, map, samples, workers, &[])
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "constructs terrain buffers and warms requested pipelines in parallel")]
+    pub fn new_warmed(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        effect: &Arc<Effect>,
+        bytes: &content_reader_image::Bytes,
+        map: [u32; 2],
+        samples: u32,
+        _workers: &Workers,
+        warm_modes: &[Mode],
     ) -> io::Result<Self> {
         if map.contains(&0)
             || map.iter().any(|n| !n.is_multiple_of(SIDE))
@@ -624,9 +685,10 @@ impl Terrain {
                 "height bitmap must match nonzero map dimensions divisible by64",
             ));
         }
+        let positions_cpu = positions();
         let positions = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("native terrain positions"),
-            contents: bytemuck::cast_slice(&positions()),
+            contents: bytemuck::cast_slice(&positions_cpu),
             usage: wgpu::BufferUsages::VERTEX,
         });
         let patches: Vec<Patch> = every_patch(map).collect();
@@ -634,33 +696,34 @@ impl Terrain {
             .limits()
             .max_buffer_size
             .min(u64::from(device.limits().max_storage_buffer_binding_size));
-        let per_slab = (largest / PATCH_BYTES as u64) as usize;
-        if per_slab == 0 {
+        if largest / PATCH_BYTES as u64 == 0 {
             return Err(refuse(format!(
                 "the device's largest buffer cannot hold one {PATCH_BYTES}-byte terrain patch"
             )));
         }
-        let mut slabs: Vec<wgpu::Buffer> = patches
-            .chunks(per_slab)
-            .map(|chunk| {
-                device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("native terrain heights"),
-                    size: (chunk.len() * PATCH_BYTES) as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
-                    mapped_at_creation: true,
+        let (coasts, warmed) = std::thread::scope(|scope| {
+            let h_coasts = content_reader_layers::parallel::spawn(scope, || {
+                Coasts::new(effect, bytes, map)
+            });
+            let h_modes: Vec<_> = warm_modes
+                .iter()
+                .copied()
+                .map(|mode| {
+                    content_reader_layers::parallel::spawn(scope, move || {
+                        (mode, build_pipeline_parts(device, effect, samples, mode))
+                    })
                 })
-            })
-            .collect();
-        fill_slabs(&slabs, &patches, bytes, map, workers)?;
-        for slab in &slabs {
-            slab.unmap();
-        }
-        let sampled_slabs = slabs.len();
-        let coasts = Coasts::new(effect, &patches, bytes, map, workers);
-        let coast_at = coast_slabs(device, &coasts, per_slab, &mut slabs);
+                .collect();
+            let coasts = content_reader_layers::parallel::join(h_coasts);
+            let warmed: Vec<_> = h_modes
+                .into_iter()
+                .map(content_reader_layers::parallel::join)
+                .collect();
+            (coasts, warmed)
+        });
         let mut shapes = BTreeMap::<[u32; 2], (wgpu::Buffer, u32)>::new();
         let mut geometry = BTreeMap::new();
-        for (index, &patch) in patches.iter().enumerate() {
+        for &patch in &patches {
             let cells = cells(map, patch);
             let (indices, count) = shapes
                 .entry(cells)
@@ -674,31 +737,40 @@ impl Terrain {
                     (buffer, indices.len() as u32)
                 })
                 .clone();
-            geometry.insert(
-                patch,
-                Geometry {
-                    slab: index / per_slab,
-                    offset: ((index % per_slab) * PATCH_BYTES) as u64,
-                    coast: coast_at.get(&patch).copied(),
-                    indices,
-                    count,
-                },
-            );
+            geometry.insert(patch, Geometry { indices, count });
         }
-        Ok(Self {
+        let mut pipelines = BTreeMap::new();
+        let mut programs = BTreeMap::new();
+        let mut texel_reads = BTreeMap::new();
+        let mut clocks = BTreeMap::new();
+        let mut needs_fallback = false;
+        for (mode, built) in warmed {
+            match built {
+                Ok(parts) => {
+                    if let Some(reads) = parts.texel_reads {
+                        texel_reads.insert(mode, reads);
+                    }
+                    clocks.insert(mode, parts.clock);
+                    programs.insert(mode, parts.program);
+                    pipelines.insert(mode, Ok(parts.pipeline));
+                }
+                Err(_) => {
+                    needs_fallback = true;
+                }
+            }
+        }
+        let mut terrain = Self {
             effect: effect.clone(),
-            pipelines: BTreeMap::new(),
-            programs: BTreeMap::new(),
-            texel_reads: BTreeMap::new(),
-            clocks: BTreeMap::new(),
+            queue: queue.clone(),
+            pipelines,
+            programs,
+            texel_reads,
+            clocks,
             positions,
+            positions_cpu,
             bytes: bytes.clone(),
             map,
-            slabs,
-            sampled_slabs,
-            per_slab,
             coasts,
-            workers: workers.clone(),
             geometry,
             retained_heights: Vec::new(),
             cut: None,
@@ -710,7 +782,11 @@ impl Terrain {
             samples,
             retained: Vec::new(),
             kept: BTreeMap::new(),
-        })
+        };
+        if needs_fallback {
+            terrain.warm(device, warm_modes);
+        }
+        Ok(terrain)
     }
     pub fn warm(&mut self, device: &wgpu::Device, modes: &[Mode]) {
         let effect = Arc::clone(&self.effect);
@@ -751,100 +827,13 @@ impl Terrain {
         device: &wgpu::Device,
         mode: Mode,
     ) -> io::Result<Arc<gpu::Pipeline>> {
-        let technique = mode.technique();
-        let selection = self
-            .effect
-            .select(technique)
-            .map_err(refuse)?
-            .ok_or_else(|| refuse(format!("{technique} absent; retained program unavailable")))?;
-        let compiled = self.effect.compiled(selection.index).map_err(refuse)?;
-        if mode != Mode::Receiver
-            && let Some(reads) = viewer_scene_base::shadow::texel_reads(&compiled, SHADOW_SLOT, technique)
-        {
+        let parts = build_pipeline_parts(device, &self.effect, self.samples, mode)?;
+        if let Some(reads) = parts.texel_reads {
             self.texel_reads.insert(mode, reads);
         }
-        let mut state = gpu::State::authored(
-            &self.effect.source,
-            &self.effect.source.techniques[selection.index],
-        )
-        .map_err(refuse)?;
-        state
-            .samplers
-            .retain(|key, _| (0..16).any(|slot| *key == binding(slot, Stage::Pixel)));
-        let (format, depth, samples) = match mode {
-            Mode::Receiver => (
-                viewer_scene_base::shadow::BUFFER_FORMAT,
-                viewer_scene_base::shadow_blur::DEPTH_FORMAT,
-                1,
-            ),
-            Mode::Underwater => (REFRACTION_FORMAT, DEPTH_FORMAT, 1),
-            Mode::Lit(_) => (SCENE_FORMAT, DEPTH_FORMAT, self.samples),
-        };
-        let mut pass = gpu::Pass::packed(&compiled, &state, format, samples);
-        let mut attributes: [Vec<wgpu::VertexAttribute>; 2] = Default::default();
-        for input in &compiled.vertex.inputs {
-            let (slot, format, width) = match input.semantic.as_str() {
-                "POSITION" | "POSITION0" => (0, wgpu::VertexFormat::Sint16x4, 4),
-                "TEXCOORD" | "TEXCOORD0" => (1, wgpu::VertexFormat::Sint16x2, 2),
-                _ => {
-                    return Err(refuse(format!(
-                        "native terrain streams cannot supply {input:?}"
-                    )));
-                }
-            };
-            if input.kind != ScalarKind::Sint || input.components > width {
-                return Err(refuse(format!(
-                    "native terrain streams cannot supply {input:?}"
-                )));
-            }
-            attributes[slot].push(wgpu::VertexAttribute {
-                format,
-                offset: 0,
-                shader_location: input.location,
-            });
-        }
-        pass.vertices = attributes
-            .into_iter()
-            .zip([8, 4])
-            .map(|(attributes, stride)| gpu::VertexLayout {
-                stride,
-                step: wgpu::VertexStepMode::Vertex,
-                attributes,
-            })
-            .collect();
-        let raster = RasterizerState {
-            front_ccw: true,
-            ..Default::default()
-        };
-        pass.instanced = (1 << binding(1, Stage::Vertex)) | (1 << binding(1, Stage::Pixel));
-        pass.stream = Some(1);
-        pass.primitive = gpu::primitive(&raster, wgpu::PrimitiveTopology::TriangleList).0;
-        pass.depth_stencil =
-            Some(gpu::depth_stencil(&DepthStencilState::default(), &raster, depth).0);
-        let pipeline = gpu::Cache::default()
-            .get_pass(device, &selection, &state, &pass)
-            .map_err(refuse)?;
-        if !pipeline.reads_per_instance() {
-            return Err(refuse(
-                "this terrain program cannot read its patches per instance",
-            ));
-        }
-        viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
-        self.clocks.insert(
-            mode,
-            viewer_scene_base::shader_constants::RegionClock::new(&compiled, 15),
-        );
-        self.programs.insert(
-            mode,
-            viewer_scene_base::shader_scene::Program::new(
-                &selection,
-                &pass.vertices,
-                &state,
-                &raster,
-                &DepthStencilState::default(),
-            ),
-        );
-        Ok(pipeline)
+        self.clocks.insert(mode, parts.clock);
+        self.programs.insert(mode, parts.program);
+        Ok(parts.pipeline)
     }
     pub fn texel_reads(&self, mode: Mode) -> Option<&str> {
         self.pipelines
@@ -875,17 +864,11 @@ impl Terrain {
         self.coasts.coast.as_ref().err().map(String::as_str)
     }
 
-    fn follow_effect(&mut self, device: &wgpu::Device) {
+    fn follow_effect(&mut self) {
         if self.coasts.follows(&self.effect) {
             return;
         }
-        let patches: Vec<Patch> = self.geometry.keys().copied().collect();
-        self.coasts = Coasts::new(&self.effect, &patches, &self.bytes, self.map, &self.workers);
-        self.slabs.truncate(self.sampled_slabs);
-        let at = coast_slabs(device, &self.coasts, self.per_slab, &mut self.slabs);
-        for (patch, made) in &mut self.geometry {
-            made.coast = at.get(patch).copied();
-        }
+        self.coasts = Coasts::new(&self.effect, &self.bytes, self.map);
         self.cut = None;
         self.rim_cache.clear();
         self.last_rims = None;
@@ -895,13 +878,75 @@ impl Terrain {
     }
 
     fn cut(&mut self, device: &wgpu::Device, arena: Option<&gpu::Arena>, cover: &Cover) -> io::Result<&Cut> {
-        self.follow_effect(device);
+        self.follow_effect();
         if self.cut.as_ref().is_none_or(|cut| cut.cover != *cover) {
             let before = self.cut.take();
             let made = self.cut_cover(device, arena, cover, before.as_ref())?;
             self.cut = Some(made);
         }
         Ok(self.cut.as_ref().expect("the cover was cut above"))
+    }
+
+    fn place_patches(
+        &self,
+        device: &wgpu::Device,
+        arena: Option<&gpu::Arena>,
+        needed: &[Patch],
+        before: Option<&Cut>,
+    ) -> io::Result<(BTreeMap<Patch, PatchSlot>, Option<wgpu::Buffer>)> {
+        if needed.is_empty() {
+            return Ok((BTreeMap::new(), None));
+        }
+        let limits = device.limits();
+        let largest = limits.max_buffer_size.min(u64::from(limits.max_storage_buffer_binding_size));
+        let max_slots = (largest / PATCH_BYTES as u64) as usize;
+        if needed.len() > max_slots {
+            return Err(refuse(format!(
+                "the cover needs {} terrain patches, exceeding the device's {max_slots}-patch buffer limit",
+                needed.len()
+            )));
+        }
+
+        let capacity = needed.len().next_power_of_two().min(max_slots);
+        let size = (capacity * PATCH_BYTES) as u64;
+        let mut slots = BTreeMap::new();
+        let mut occupied = vec![false; capacity];
+        let stream = match before.and_then(|cut| cut.patch_stream.as_ref().map(|buffer| (cut, buffer))) {
+            Some((cut, buffer)) if buffer.size() == size => {
+                for patch in needed {
+                    if let Some(&slot) = cut.patches.get(patch) {
+                        occupied[slot.index] = true;
+                        slots.insert(*patch, slot);
+                    }
+                }
+                buffer.clone()
+            }
+            _ => device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("native terrain heights"),
+                size,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        };
+        let mut free = occupied.iter().enumerate().filter_map(|(index, used)| (!used).then_some(index));
+        let mut heights = Vec::new();
+        for &patch in needed {
+            let std::collections::btree_map::Entry::Vacant(entry) = slots.entry(patch) else { continue };
+            let index = free.next().expect("the stream fits the visible patches");
+            heights_into(&self.positions_cpu, &self.bytes, self.map, patch, &mut heights);
+            let capped = patch.step >= 2
+                && self.coasts.coast.as_ref().is_ok_and(|coast| {
+                    coast.cap(&self.positions_cpu, patch.origin, patch.step, &mut heights)
+                });
+            entry.insert(PatchSlot { index, capped });
+            let data = bytemuck::cast_slice(&heights);
+            let offset = (index * PATCH_BYTES) as u64;
+            match arena {
+                Some(arena) => arena.write(&stream, offset, data),
+                None => self.queue.write_buffer(&stream, offset, data),
+            }
+        }
+        Ok((slots, Some(stream)))
     }
 
     fn cut_cover(
@@ -936,6 +981,18 @@ impl Terrain {
             }
             cut.push((offset, blocks));
         }
+        let mut unique_patches: Vec<Patch> = cut
+            .iter()
+            .flat_map(|(_, blocks)| {
+                blocks.iter().map(|block| Patch {
+                    origin: block.origin,
+                    step: block.step,
+                })
+            })
+            .collect();
+        unique_patches.sort_unstable();
+        unique_patches.dedup();
+        let (cut_patches, patch_stream) = self.place_patches(device, arena, &unique_patches, before)?;
         let columns = i64::from(self.map[0] / SIDE);
         let copy = |offset: f32| (offset / self.map[0] as f32).round() as i64;
         let steps = self.coasts.coast.is_ok().then(|| {
@@ -953,7 +1010,6 @@ impl Terrain {
                 .collect();
             super::terrain_coast::Steps::new(&held, self.map.map(|side| side / SIDE))
         });
-        let positions = positions();
         let mut cache = BTreeMap::new();
         let last = self.last_rims.take();
         let mut block_rims = BTreeMap::new();
@@ -966,7 +1022,8 @@ impl Terrain {
                     origin: block.origin,
                     step: block.step,
                 };
-                let own = if self.geometry[&patch].coast.is_some() {
+                let is_capped = cut_patches[&patch].capped;
+                let own = if is_capped {
                     Heights::Coast
                 } else {
                     Heights::Sampled
@@ -991,18 +1048,30 @@ impl Terrain {
                             let held = self.rim_cache.remove(&key);
                             let made = match held.or_else(|| cache.get(&key).cloned()) {
                                 Some(made) => made,
-                                None => coast
-                                    .rim(
-                                        steps,
-                                        &positions,
-                                        &self.bytes,
-                                        self.map,
-                                        patch,
-                                        cells,
-                                        copy(offset),
-                                        self.coasts.capped(patch),
-                                    )
-                                    .map(|rimmed| Arc::<[u8]>::from(bytemuck::cast_slice(&rimmed))),
+                                None => {
+                                    let capped = is_capped
+                                        .then(|| {
+                                            self.coasts.capped(
+                                                &self.positions_cpu,
+                                                &self.bytes,
+                                                self.map,
+                                                patch,
+                                            )
+                                        })
+                                        .flatten();
+                                    coast
+                                        .rim(
+                                            steps,
+                                            &self.positions_cpu,
+                                            &self.bytes,
+                                            self.map,
+                                            patch,
+                                            cells,
+                                            copy(offset),
+                                            capped.as_deref(),
+                                        )
+                                        .map(|rimmed| Arc::<[u8]>::from(bytemuck::cast_slice(&rimmed)))
+                                }
                             };
                             Some((key.1, made))
                         }
@@ -1040,13 +1109,25 @@ impl Terrain {
                         *index = slots[*index];
                     }
                 }
-                let kept = before.and_then(|before| kept_view(before, offset, &drawn, &self.rim_slots, &stream));
+                let kept = before.and_then(|before| {
+                    kept_view(
+                        before,
+                        offset,
+                        &drawn,
+                        &cut_patches,
+                        &patch_stream,
+                        &self.rim_slots,
+                        &stream,
+                    )
+                });
                 (offset, kept.unwrap_or_else(|| Arc::from(drawn)))
             })
             .collect();
         Ok(Cut {
             cover: cover.clone(),
             views,
+            patches: cut_patches,
+            patch_stream,
             rims: self.rim_slots.clone(),
             stream,
         })
@@ -1142,11 +1223,19 @@ impl Terrain {
     ) -> io::Result<Vec<(wgpu::Buffer, Vec<Stand>)>> {
         self.cut(device, None, cover)?;
         let cut = self.cut.as_ref().expect("the cover was cut above");
-        let rim_slab = self.slabs.len();
+        let mut slabs = Vec::with_capacity(2);
+        let patch_slab = cut.patch_stream.as_ref().map(|buffer| {
+            slabs.push(buffer.clone());
+            slabs.len() - 1
+        });
+        let rim_slab = cut.stream.as_ref().map(|buffer| {
+            slabs.push(buffer.clone());
+            slabs.len() - 1
+        });
         let mut streams: Vec<(usize, Vec<Stand>)> = Vec::new();
         let blocks = cut.views.iter().find(|(view, _)| *view == offset.to_bits());
         for drawn in blocks.map_or(&[][..], |(_, blocks)| blocks) {
-            let (slab, at) = stream(&self.geometry, rim_slab, drawn);
+            let (slab, at) = stream(cut, patch_slab, rim_slab, drawn);
             let stand = Stand {
                 origin: drawn.patch.origin,
                 step: drawn.patch.step,
@@ -1159,19 +1248,10 @@ impl Terrain {
                 None => streams.push((slab, vec![stand])),
             }
         }
-        streams
+        Ok(streams
             .into_iter()
-            .map(|(slab, stands)| {
-                let buffer = match self.slabs.get(slab) {
-                    Some(buffer) => buffer,
-                    None => cut
-                        .stream
-                        .as_ref()
-                        .ok_or_else(|| refuse("a block draws rim heights the cut did not make"))?,
-                };
-                Ok((buffer.clone(), stands))
-            })
-            .collect()
+            .map(|(slab, stands)| (slabs[slab].clone(), stands))
+            .collect())
     }
 
     pub fn prepare(
@@ -1290,9 +1370,16 @@ impl Terrain {
         {
             Some(at) => at,
             None => {
-                let rim_slab = self.slabs.len();
-                let mut slabs = self.slabs.clone();
-                slabs.extend(self.cut.as_ref().and_then(|cut| cut.stream.clone()));
+                let cut = self.cut.as_ref().expect("the cover was cut above");
+                let mut slabs = Vec::with_capacity(2);
+                let patch_slab = cut.patch_stream.as_ref().map(|buffer| {
+                    slabs.push(buffer.clone());
+                    slabs.len() - 1
+                });
+                let rim_slab = cut.stream.as_ref().map(|buffer| {
+                    slabs.push(buffer.clone());
+                    slabs.len() - 1
+                });
                 let geometry = &self.geometry;
                 let replaced = self.retained.iter().position(|kept| {
                     kept.built.mode == mode && kept.prepared < frame && Arc::ptr_eq(&kept.pipeline, pipeline)
@@ -1306,7 +1393,7 @@ impl Terrain {
                     &textures,
                     &slabs,
                     geometry,
-                    &|drawn| stream(geometry, rim_slab, drawn),
+                    &|drawn| stream(cut, patch_slab, rim_slab, drawn),
                     replaced.map(|at| &self.retained[at]),
                 )?;
                 match replaced {
@@ -1360,9 +1447,14 @@ impl Terrain {
                 let heights = match kept {
                     Some(heights) => heights,
                     None => {
-                        let capped = self.coasts.capped(patch).filter(|_| coast);
+                        let capped = coast
+                            .then(|| {
+                                self.coasts
+                                    .capped(&self.positions_cpu, &self.bytes, self.map, patch)
+                            })
+                            .flatten();
                         let made: Arc<[u8]> = match capped {
-                            Some(capped) => bytemuck::cast_slice(capped).into(),
+                            Some(capped) => bytemuck::cast_slice(&capped).into(),
                             None => bytemuck::cast_slice(&heights(&self.bytes, self.map, patch)).into(),
                         };
                         self.retained_heights.retain(|(v, ..)| *v != view);
@@ -2146,21 +2238,31 @@ mod tests {
         let near: Arc<[Drawn]> = Arc::from([block(0, Heights::Rim(0)), block(2, Heights::Sampled)]);
         let far: Arc<[Drawn]> = Arc::from([block(4, Heights::Coast)]);
         let slots = vec![rim(7), rim(9)];
+        let patches = BTreeMap::from([
+            (near[1].patch, PatchSlot { index: 0, capped: false }),
+            (far[0].patch, PatchSlot { index: 1, capped: true }),
+        ]);
         let before = Cut {
             cover: Cover::Blocks(Vec::new()),
             views: vec![(0, Arc::clone(&near)), (1, Arc::clone(&far))],
+            patches: patches.clone(),
+            patch_stream: None,
             rims: slots.clone(),
             stream: None,
         };
-        let kept = kept_view(&before, 0, &near, &slots, &None).expect("the same blocks and rims");
+        let kept = kept_view(&before, 0, &near, &patches, &None, &slots, &None).expect("the same blocks and rims");
         assert!(Arc::ptr_eq(&kept, &near));
-        assert!(Arc::ptr_eq(&kept_view(&before, 1, &far, &slots, &None).unwrap(), &far));
+        assert!(Arc::ptr_eq(&kept_view(&before, 1, &far, &patches, &None, &slots, &None).unwrap(), &far));
         let moved = [block(0, Heights::Rim(0)), block(2, Heights::Coast)];
-        assert!(kept_view(&before, 0, &moved, &slots, &None).is_none(), "a changed block");
+        assert!(kept_view(&before, 0, &moved, &patches, &None, &slots, &None).is_none(), "a changed block");
         let refilled = vec![rim(7), slots[1].clone()];
-        assert!(kept_view(&before, 0, &near, &refilled, &None).is_none(), "another rim in the slot");
-        assert!(kept_view(&before, 1, &far, &refilled, &None).is_some(), "a view without rims ignores them");
-        assert!(kept_view(&before, 2, &far, &slots, &None).is_none(), "a view the cut before had not");
+        assert!(kept_view(&before, 0, &near, &patches, &None, &refilled, &None).is_none(), "another rim in the slot");
+        assert!(kept_view(&before, 1, &far, &patches, &None, &refilled, &None).is_some(), "a view without rims ignores them");
+        assert!(kept_view(&before, 2, &far, &patches, &None, &slots, &None).is_none(), "a view the cut before had not");
+        let mut shifted = patches;
+        shifted.get_mut(&near[1].patch).unwrap().index = 2;
+        assert!(kept_view(&before, 0, &near, &shifted, &None, &slots, &None).is_none(), "a patch moved to another slot");
+        assert!(kept_view(&before, 1, &far, &shifted, &None, &slots, &None).is_some(), "unchanged patch slot keeps its list");
     }
 
     #[test]
@@ -2219,10 +2321,10 @@ mod tests {
             vec![Ok(Arc::new(Compiled { vertex, pixel }))],
         );
         let map = [512, 256];
-        let (_serial, device, _queue) = viewer_gpu::test_support::gpu::device();
+        let (_serial, device, queue) = viewer_gpu::test_support::gpu::device();
         let arena = gpu::Arena::new(&device);
         let bytes = content_reader_image::Bytes::from(vec![200u8; (map[0] * map[1]) as usize]);
-        let mut terrain = Terrain::new(&device, &effect, &bytes, map, 1, &Workers::default()).unwrap();
+        let mut terrain = Terrain::new(&device, &queue, &effect, &bytes, map, 1, &Workers::default()).unwrap();
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
@@ -2301,23 +2403,23 @@ mod tests {
             row[40..].fill(200);
         }
         let patches: Vec<Patch> = every_patch(map).collect();
-        let workers = Workers::default();
+        let positions = positions();
         let lowest = |coasts: &Coasts| {
             assert!(coasts.coast.is_ok(), "{:?}", coasts.coast.as_ref().err());
-            let capped: Vec<i16> = coasts
-                .heights
+            let capped: Vec<i16> = patches
                 .iter()
-                .flat_map(|(_, heights)| heights.iter().flatten().copied())
+                .filter_map(|&patch| coasts.capped(&positions, &bytes, map, patch))
+                .flat_map(|heights| heights.into_iter().flatten())
                 .filter(|&height| height != 100 && height != 2000)
                 .collect();
             assert!(!capped.is_empty());
             capped
         };
-        let coasts = Coasts::new(&modded, &patches, &bytes, map, &workers);
+        let coasts = Coasts::new(&modded, &bytes, map);
         assert!(lowest(&coasts).iter().all(|&height| height == 190), "under the mod's 2.0");
         let drawn = modded.fall_back("its terrain cannot be drawn here").unwrap();
         assert!(coasts.follows(&modded) && !coasts.follows(&drawn));
-        let coasts = Coasts::new(&drawn, &patches, &bytes, map, &workers);
+        let coasts = Coasts::new(&drawn, &bytes, map);
         assert!(coasts.follows(&drawn));
         assert!(lowest(&coasts).iter().all(|&height| height == 940), "under the recorded 9.5");
     }

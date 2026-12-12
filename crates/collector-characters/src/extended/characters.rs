@@ -50,7 +50,7 @@ use engine_native_parts::{
 use engine_native_politics::{ccountry_leader, character_leader_node};
 use replay_data::{
     BranchId, rows::ActiveAbilityRow, rows::AdvisorRoleRow, rows::CharacterRow,
-    rows::CountryLeaderRoleRow, rows::RowCodec, rows::TableId, rows::TableRows, rows::TableSchema,
+    rows::CountryLeaderRoleRow, rows::TableId, rows::TableRows, rows::TableSchema,
     rows::UnitLeaderRow, rows::UnitLeaderTraitRow, rows::tables,
 };
 use replay_frame::{frame::TableInput, frame::TableView};
@@ -176,6 +176,7 @@ pub struct Captured {
 struct Held {
     characters: Option<quiet::RowsKey>,
     units: Option<((u64, u64), ReadResult)>,
+    units_daily: bool,
     traits: Option<((u64, u64), ReadResult)>,
     advisors: Option<(u64, ReadResult)>,
 }
@@ -212,14 +213,20 @@ impl Captured {
     }
 
     pub fn prepare_hour(&mut self, hour: i32, force_full: bool) {
-        if force_full
-            || replay_data::cadence::Cadence::Daily(replay_data::cadence::COMMANDER_PROGRESS_SLOT)
-                .is_refresh(hour)
-        {
+        if force_full {
             daily_experience::STORE
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .forget();
+        } else if replay_data::cadence::Cadence::Daily(
+            replay_data::cadence::COMMANDER_PROGRESS_SLOT,
+        )
+        .is_refresh(hour)
+        {
+            daily_experience::STORE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear_daily();
         }
     }
 
@@ -696,16 +703,7 @@ impl Captured {
             projection,
             self.units.rows.outcome,
             rows,
-            |row| {
-                RowCodec::key(&UnitLeaderRow {
-                    reference_type: row.native.reference_type,
-                    id: row.native.id,
-                    character_type: row.native.character_type,
-                    character_id: row.native.character_id,
-                    owner: row.native.owner,
-                    ..Default::default()
-                })
-            },
+            |row| (row.native.id as u128) << 32 | row.native.reference_type as u128,
             |row, previous| leader_equal(row, bytes, previous),
             |row| leader_row(row, bytes),
         )
@@ -1429,6 +1427,7 @@ fn walk_family<M: Memory>(
         owned_traits,
         templates,
         None,
+        None,
     )
 }
 
@@ -1440,6 +1439,7 @@ fn walk_family_carrying<M: Memory>(
     owned_traits: Option<&TraitCapture>,
     templates: Option<&TemplateCache>,
     carry: Option<&carry::Carry>,
+    unit_carry: Option<&leader_carry::UnitCarry>,
 ) -> [ReadResult; N] {
     let required = family.required();
     let mut trait_cursor = 0;
@@ -1470,6 +1470,7 @@ fn walk_family_carrying<M: Memory>(
                 templates,
                 Carried {
                     characters: carry,
+                    units: unit_carry,
                     ..Carried::default()
                 },
                 &mut trait_cursor,
@@ -2046,12 +2047,10 @@ pub fn copy_characters(
     });
     if let Some(held) = daily.as_mut() {
         held.begin((ctx.base, ctx.game_state), ctx.force_full, ctx.active[5]);
-        if job.experience.generation != held.generation || job.daily_training != Some(ctx.active[5])
-        {
+        if ctx.force_full || job.experience.reset_generation != held.reset_generation {
             job.unit_carry.forget();
             job.log.invalidate_read_plan();
         }
-        job.daily_training = Some(ctx.active[5]);
         job.experience.forget();
         std::mem::swap(&mut job.experience, &mut **held);
     }
@@ -2063,6 +2062,7 @@ pub fn copy_characters(
         job.experience.finish(report.raw_ok && !job.log.fault[3]);
         std::mem::swap(&mut job.experience, &mut **held);
         job.experience.generation = held.generation;
+        job.experience.reset_generation = held.reset_generation;
     }
     job.update_census_charge();
     job.appended_charge
@@ -2071,6 +2071,146 @@ pub fn copy_characters(
             ..Default::default()
         });
     report
+}
+
+pub use advisors::{AdvisorDefShard, AdvisorModShard};
+pub use census::RoleCensusShard;
+
+pub fn copy_characters_part0_parallel(
+    memory: &impl Memory,
+    ctx: CharactersCopyContext,
+    job: &mut CharactersJob,
+    roles: Roles<&census::RoleCensus>,
+    lanes: usize,
+    run_shards: &mut dyn FnMut(
+        Vec<RoleCensusShard>,
+        &mut dyn FnMut(),
+    ) -> Option<Vec<RoleCensusShard>>,
+) -> CharactersCopyReport {
+    if lanes <= 1 || job.part != 0 || !roster_part(ctx.active) {
+        return copy_characters(memory, ctx, job, roles);
+    }
+    let mut daily = ctx.active[3].then(|| {
+        daily_experience::STORE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    });
+    if let Some(held) = daily.as_mut() {
+        held.begin((ctx.base, ctx.game_state), ctx.force_full, ctx.active[5]);
+        if ctx.force_full || job.experience.reset_generation != held.reset_generation {
+            job.unit_carry.forget();
+            job.log.invalidate_read_plan();
+        }
+        job.experience.forget();
+        std::mem::swap(&mut job.experience, &mut **held);
+    }
+    let started = qpc();
+    let roster_token = job.roster.token();
+    quiet::capture_parallel(
+        memory,
+        ctx,
+        job,
+        matches!(roles, Roles::Gather),
+        roster_token,
+        lanes,
+        run_shards,
+    );
+    if !job.leader_cached
+        && let Some(cache) = job.leader_cache.as_mut()
+    {
+        cache.forget();
+    }
+    let plan_failed = job.requires_no_retry();
+    let mut copy_ticks = [0; N];
+    copy_ticks[anchor(ctx.active)] = elapsed(started);
+    let report = CharactersCopyReport {
+        raw_ok: !job.overflowed() && !plan_failed,
+        plan_failed,
+        copy_ticks,
+    };
+    if let Some(held) = daily.as_mut() {
+        if job.log.planned_capture_succeeded() {
+            job.experience.observe_prepared(&job.log);
+        }
+        job.experience.finish(report.raw_ok && !job.log.fault[3]);
+        std::mem::swap(&mut job.experience, &mut **held);
+        job.experience.generation = held.generation;
+        job.experience.reset_generation = held.reset_generation;
+    }
+    job.update_census_charge();
+    job.appended_charge
+        .set(collector_primitives::raw_memory::Capacity {
+            auxiliary_vectors: collector_primitives::raw_memory::vector_bytes(&job.appended_roles),
+            ..Default::default()
+        });
+    report
+}
+
+pub fn copy_characters_parallel(
+    memory: &impl Memory,
+    ctx: CharactersCopyContext,
+    job: &mut CharactersJob,
+    roles: &Roles<engine_allocation::SharedBox<census::RoleCensus>>,
+    lanes: usize,
+    run_def_shards: &mut dyn FnMut(
+        Vec<AdvisorDefShard>,
+        &mut dyn FnMut(),
+    ) -> Option<Vec<AdvisorDefShard>>,
+    run_mod_shards: &mut dyn FnMut(
+        Vec<AdvisorModShard>,
+        &mut dyn FnMut(),
+    ) -> Option<Vec<AdvisorModShard>>,
+) -> CharactersCopyReport {
+    if lanes <= 1 || job.advisor_cache.is_none() {
+        return copy_characters(memory, ctx, job, roles.as_deref());
+    }
+    if !ctx.active.iter().any(|&active| active) {
+        job.clear();
+        return CharactersCopyReport {
+            raw_ok: true,
+            ..Default::default()
+        };
+    }
+    let started = qpc();
+    let roles_arc = match roles {
+        Roles::Borrow(census) => Some(census),
+        _ => None,
+    };
+    let loaned = roles_arc.and_then(|census| census.admitted(ctx.base, ctx.game_state));
+    job.clear();
+    job.active = ctx.active;
+    job.game_state = ctx.game_state;
+    let cache = job.advisor_cache.as_mut().unwrap();
+    cache.capture_parallel(
+        memory,
+        ctx,
+        &crate::advisor_changes::Observer,
+        loaned,
+        roles_arc,
+        lanes,
+        run_def_shards,
+        run_mod_shards,
+    );
+    crate::advisor_changes::record(cache.counts);
+    if !job.leader_cached
+        && let Some(cache) = job.leader_cache.as_mut()
+    {
+        cache.forget();
+    }
+    let plan_failed = job.requires_no_retry();
+    let mut copy_ticks = [0; N];
+    copy_ticks[anchor(ctx.active)] = elapsed(started);
+    job.update_census_charge();
+    job.appended_charge
+        .set(collector_primitives::raw_memory::Capacity {
+            auxiliary_vectors: collector_primitives::raw_memory::vector_bytes(&job.appended_roles),
+            ..Default::default()
+        });
+    CharactersCopyReport {
+        raw_ok: !job.overflowed() && !plan_failed,
+        plan_failed,
+        copy_ticks,
+    }
 }
 
 fn copy_characters_inner(
@@ -2180,6 +2320,7 @@ impl Captured {
         }
         if active[3] {
             self.held.units = None;
+            self.held.units_daily = false;
         }
         if active[4] {
             self.held.traits = None;
@@ -2196,9 +2337,10 @@ impl Captured {
         }
         if active[3] {
             self.units.primary(results[3]);
-            if active[5] && !training_unchanged {
+            if active[5] {
+                let _ = training_unchanged;
                 self.training_outcome = self.training_outcome();
-            } else if !active[5] {
+            } else {
                 self.training_outcome = Outcome::Unavailable {
                     reason: replay_data::cadence::SKIPPED_REASON,
                 };
@@ -2288,7 +2430,7 @@ impl Captured {
     }
 
     pub fn remember_templates(&mut self, job: &mut CharactersJob) {
-        job.unit_carry.rebuild(
+        job.unit_carry.rebuild_with(
             self.units.rows.outcome,
             &self.units.rows.rows,
             self.units
@@ -2296,6 +2438,7 @@ impl Captured {
                 .first
                 .get(..self.units.bytes.len)
                 .unwrap_or(&[]),
+            job.active[5],
             |rest| rest.first().map(|row| (1, row.native.id)),
         );
         if job.active[4] {
@@ -2331,6 +2474,8 @@ impl Captured {
                         },
                     )
                 });
+            self.held.units_daily =
+                self.held.units.is_some() && job.unit_carry.all_daily_complete();
         }
         let mut vectors = job.traits.vectors.iter();
         job.trait_carry.rebuild(
@@ -2543,24 +2688,6 @@ impl Captured {
         } else {
             None
         };
-        let recorded = collector_raw::raw::Recorded::build(&job.log);
-        let held_units = self
-            .held
-            .units
-            .filter(|_| {
-                job.roster.quiet
-                    && job.unit_carry.certified()
-                    && decoded[..5] == [false, false, false, true, false]
-            })
-            .filter(|&(key, _)| {
-                job.unit_carry.table_key(quiet::census_generation(job)) == Some(key)
-            })
-            .filter(|_| {
-                recorded
-                    .as_ref()
-                    .is_ok_and(|recorded| quiet::fresh_leaders_unchanged(recorded, base, job))
-            })
-            .map(|(_, result)| result);
         let held_traits = self
             .held
             .traits
@@ -2571,6 +2698,30 @@ impl Captured {
             })
             .filter(|&(key, _)| job.trait_carry.table_key(job.census_generation) == Some(key))
             .filter(|_| fresh_traits_unchanged(job))
+            .map(|(_, result)| result);
+        let recorded = held_traits
+            .is_none()
+            .then(|| collector_raw::raw::Recorded::build(&job.log));
+        let held_units = self
+            .held
+            .units
+            .filter(|_| {
+                held_traits.is_none()
+                    && job.roster.quiet
+                    && job.unit_carry.certified()
+                    && decoded[..5] == [false, false, false, true, false]
+                    && (!job.active[5]
+                        || (self.held.units_daily && job.unit_carry.all_daily_complete()))
+            })
+            .filter(|&(key, _)| {
+                job.unit_carry.table_key(quiet::census_generation(job)) == Some(key)
+            })
+            .filter(|_| {
+                recorded
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .is_some_and(|recorded| quiet::fresh_leaders_unchanged(recorded, base, job))
+            })
             .map(|(_, result)| result);
         let mut family = self.family().select(decoded);
         if let Some(reason) = payload_failures[0].filter(|_| decoded[0]) {
@@ -2597,7 +2748,7 @@ impl Captured {
             results[4] = traits;
             results
         } else {
-            match &recorded {
+            match recorded.as_ref().expect("recorded built when traits not held") {
                 Err(reason) => {
                     family.fail(*reason);
                     family.results()
@@ -2623,6 +2774,7 @@ impl Captured {
                     Some(&job.traits),
                     Some(&job.templates),
                     job.carry.active.then_some(&job.carry),
+                    job.unit_carry.certified().then_some(&job.unit_carry),
                 ),
             }
         };

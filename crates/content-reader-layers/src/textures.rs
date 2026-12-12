@@ -204,6 +204,7 @@ fn decode_texture_within<B: AsRef<[u8]> + std::ops::Deref<Target = [u8]> + Into<
                 bytes: bytes.len(),
             }));
         }
+        Generation::release_source(&bytes);
         let decode_now = || match max_texels {
             Some(max_texels) => {
                 native::decode_texture_image_within(name, &bytes, decode, max_texels)

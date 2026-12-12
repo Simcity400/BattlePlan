@@ -179,6 +179,7 @@ mod tests {
             exact: None,
             anchor: Some(IconAnchor { world, cutoff: f32::INFINITY, family: IconFamily::Columns, moves }),
             present: None,
+            zoom: None,
         }
     }
 

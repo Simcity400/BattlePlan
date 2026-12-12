@@ -1,4 +1,4 @@
-use eframe::wgpu::naga;
+use wgpu::naga;
 
 pub fn validate(name: &str, source: &str) {
     let module = naga::front::wgsl::parse_str(source)

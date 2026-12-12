@@ -39,8 +39,7 @@ pub fn read_map_images(
 pub fn read_indexed_image(layers: &ResolvedLayers, path: &str) -> io::Result<IndexedImage> {
     layers
         .recorded_product("palette bitmap decoding", 1, path.as_bytes(), |layers| {
-            bmp::decode_indexed(&layers.read(path)?)
-                .map_err(|error| invalid(format!("{path}: {error}")))
+            read_indexed_image_transient(layers, path)
         })
         .map(|image| image.as_ref().clone())
 }
@@ -49,7 +48,9 @@ pub fn read_indexed_image_transient(
     layers: &ResolvedLayers,
     path: &str,
 ) -> io::Result<IndexedImage> {
-    bmp::decode_indexed(&layers.read(path)?).map_err(|error| invalid(format!("{path}: {error}")))
+    let bytes = layers.read(path)?;
+    content_reader_layers::content::Generation::release_source(&bytes);
+    bmp::decode_indexed(&bytes).map_err(|error| invalid(format!("{path}: {error}")))
 }
 
 pub fn read_world_normal(layers: &ResolvedLayers, decode: Decode) -> io::Result<Rgba8Image> {

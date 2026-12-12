@@ -377,7 +377,7 @@ impl SliceSelection {
         fingerprint: Option<u64>,
         drifts: bool,
     ) {
-        if !drifts && !self.settled.insert(owner) {
+        if !drifts && !self.marked.contains(owner) && !self.settled.insert(owner) {
             self.out_of_range += 1;
             self.force_full = true;
             return;
@@ -519,8 +519,15 @@ impl SliceSelection {
             .as_slice()
             .iter()
             .copied()
-            .filter(|&owner| self.contains(owner))
-            .filter(|&owner| !self.tracked || self.walked.contains(owner))
+            .filter(|&owner| self.walked_slice(owner))
+    }
+
+    pub fn reads(&self, owner: u32) -> bool {
+        self.seen.contains(owner) && self.walked_slice(owner)
+    }
+
+    fn walked_slice(&self, owner: u32) -> bool {
+        self.contains(owner) && (!self.tracked || self.walked.contains(owner))
     }
 
     pub fn invalidate(&self, fingerprints: &mut SliceFingerprints) {
@@ -786,9 +793,8 @@ pub fn select_changed(
     });
     marked.sort_unstable();
     marked.dedup();
-    for index in 0..changed.marked.len() {
-        let owner = changed.marked[index];
-        selection.select(owner);
+    for &owner in &changed.marked {
+        selection.mark(owner);
     }
     changed.certified = !overflow
         && epoch.is_some()
@@ -1121,6 +1127,22 @@ mod tests {
         assert!(next.contains(2) && next.contains(29) && !next.contains(1) && !next.contains(3));
         let quiet = changed_hour(&mut store, &mut changed, 6, &owners, &[], Some(7), 1);
         assert!(!quiet.force_full && (1..=3).all(|owner| !quiet.contains(owner)));
+        let mut daily = SliceSelection::new();
+        daily.reset_daily(24, false);
+        select_changed(
+            &mut daily,
+            &mut store,
+            &mut changed,
+            |visit| {
+                visit(2);
+                Some(7)
+            },
+            1,
+        );
+        for owner in owners {
+            daily.scan_lazily(&mut store, owner, || false);
+        }
+        assert_eq!(daily.read_owners().collect::<Vec<_>>(), [2]);
         for (epoch, context) in [(Some(8), 1), (None, 1), (Some(7), 2)] {
             let mut store = SliceFingerprints::new();
             changed_hour(&mut store, &mut changed, 5, &owners, &[], Some(7), 1);

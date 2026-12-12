@@ -186,7 +186,7 @@ impl Drop for CellWrite<'_> {
         let _ = self
             .cell
             .state
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |state| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |state| {
                 Some(if state & WRITERS == 1 {
                     (state & !(WRITERS | CONTENDED | CERTIFIED)).wrapping_add(CELL_EPOCH)
                 } else {
@@ -307,8 +307,8 @@ impl Storage {
 }
 
 fn bound() -> [Option<&'static Storage>; 2] {
-    let current = unsafe { LOG.load(Ordering::SeqCst).as_ref() };
-    let pending = unsafe { PENDING.load(Ordering::SeqCst).as_ref() };
+    let current = unsafe { LOG.load(Ordering::Acquire).as_ref() };
+    let pending = unsafe { PENDING.load(Ordering::Acquire).as_ref() };
     let pending =
         pending.filter(|pending| !current.is_some_and(|current| ptr::eq(*pending, current)));
     [current, pending]
@@ -460,7 +460,7 @@ impl Drop for HistoryChange<'_> {
 unsafe fn history_change(history: usize, target: usize) {
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::LogisticsBalance);
     let _guard = Guard::enter();
-    let mut changes = if ENABLED.load(Ordering::SeqCst) {
+    let mut changes = if ENABLED.load(Ordering::Acquire) {
         let mut counted = true;
         bound().map(|storage| {
             let owner = storage?.owner(history)?;
@@ -595,7 +595,7 @@ unsafe fn write(record: usize, balance: i64, archetype: u32, stack: usize, offse
     let base = BASE.load(Ordering::Acquire);
     let memory = unsafe { LiveMemory::new() };
     let mut bindings = match ENABLED
-        .load(Ordering::SeqCst)
+        .load(Ordering::Acquire)
         .then(bound)
         .filter(|storages| storages.iter().any(Option::is_some))
     {

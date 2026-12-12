@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub struct CaptureAdmission {
     closed: AtomicBool,
+    opened: AtomicBool,
     active: AtomicUsize,
 }
 
@@ -10,6 +11,7 @@ impl CaptureAdmission {
     pub const fn new() -> Self {
         Self {
             closed: AtomicBool::new(false),
+            opened: AtomicBool::new(true),
             active: AtomicUsize::new(0),
         }
     }
@@ -17,6 +19,7 @@ impl CaptureAdmission {
     const fn closed() -> Self {
         Self {
             closed: AtomicBool::new(true),
+            opened: AtomicBool::new(false),
             active: AtomicUsize::new(0),
         }
     }
@@ -26,6 +29,11 @@ impl CaptureAdmission {
     /// before the first admitted hour.
     pub unsafe fn open(&self) {
         self.closed.store(false, Ordering::SeqCst);
+        self.opened.store(true, Ordering::SeqCst);
+    }
+
+    pub fn has_opened(&self) -> bool {
+        self.opened.load(Ordering::Acquire)
     }
 
     /// # Safety
@@ -66,4 +74,24 @@ pub(crate) fn admit_hourly_capture() -> Option<CaptureLease<'static>> {
     // SAFETY: This is the admitted callback's live gate entry, paired with its native tick or
     // hourly exit.
     unsafe { HOURLY_ADMISSION.enter() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admission_tracks_first_open_separately_from_detach_close() {
+        let admission = CaptureAdmission::closed();
+        assert!(!admission.has_opened());
+        assert!(unsafe { admission.enter() }.is_none());
+        // SAFETY: Test-local CaptureAdmission owned by this test.
+        unsafe { admission.open() };
+        assert!(admission.has_opened());
+        assert!(unsafe { admission.enter() }.is_some());
+        // SAFETY: Test-local CaptureAdmission owned by this test.
+        unsafe { admission.close() };
+        assert!(admission.has_opened());
+        assert!(unsafe { admission.enter() }.is_none());
+    }
 }

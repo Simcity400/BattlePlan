@@ -1,0 +1,27 @@
+# 0906. Recording measurement tools
+
+Offline tools that compare recording content across storage and reader changes, and that measure encoder and reader costs.
+
+## Compare recording content across storage and reader changes
+
+The journal mode of `change-digest` computes the per-hour changes and final state of each block directly from the journal and columnar store.
+
+`journal-encode` creates a fixture with the recorder's live writer without launching the game. Read the original journal only. It can generate a multiplied world, pre-roll before measurement, publish a restricted hour span, stop after a block commit and exercise resume on the same output. An output names how its journal was read, and a resume that reads it otherwise is refused by name. A multiplied or pre-rolled output is read from its start, so it is not resumed. The source path goes through the compatible journal generator even at factor one, where it carries every run of the journal. Multiplication and a start take a journal of one run. Facts, when supplied, must belong to that exact journal content. A continued output uses the facts it already has. The live smoke feature retains the input journal so the result can be compared after publishing. Optional instrumentation labels peak allocations and counts decode operations by dense registry position, with an extra slot for work outside a table.
+
+[Change digests](../../crates/recorder-replay/src/bin/change-digest.rs) · [Journal fixture writer](../../crates/recorder-replay/src/bin/journal-encode.rs)
+
+## Measure encoding against the recorder's actual writer
+
+The offline journal encoder uses the live writer and its normal branch and revision boundaries. Its host admits every branch and saves every revision for measurement. It can pace input to an observed game rate after a chosen hour. Its crash simulation works at a commit boundary so the published revision can be compared with the next run's resume point.
+
+The encoder can read the kept journal in its normal session layout and locate its session facts file. A recorder-format facts file must name the same content identity, and its pack is supplied verbatim. A standalone pack may be used when the option does not require a session file.
+
+Global system peak counters cannot be reset for individual phases, so labelled builds sample working set and commit every 50 ms and retain each phase's sampled maxima. The phase report includes the labelled peak, its hour and contributing labels. Revision reports account for retained store, key index, summary ladders/builders, derived writer state and encoder peaks. Timing subtracts the measured cost of the clock reads from append timing.
+
+Allocation scopes label writer parts only in a memory-label build. A table's summary measurement distinguishes its on-disk ladder references, its current builder and the builder's sampled peak in the previous block. Builder peaks are sampled daily and at block close. The report measures derived-writer resume blobs separately from store, encoder and other retained parts.
+
+The measurement source can scale individual tables on read. Copy `j` of a table with factor `K` uses slot `s * K + j` and reserves the key's top byte for `j`. Copied cells still refer to the original entities. Independent journal readers delay copies by `168 * j` hours to avoid synchronized changes. A table with any incomplete status is copied in phase because its copies cannot represent separate statuses. The first stream provides the clock, records and string dictionary. A fill applies to the copy's own live slots, excluding its exceptions. An unscaled source without preroll can pass through an hour when it carries no derived section.
+
+Preroll replays preceding sections in a separate process, applies the next hour, and makes a synthetic first hour containing full inserts, carrying each non-derived table's sampled hour into its manifest, preserving truncated sections when every live row was read (including empty truncated tables), and refusing by name a truncated preroll boundary that holds unread live rows. The measured process reads the result one table at a time without holding the earlier replay. A kept journal can include now-retired table positions. The adapter restores their positions while decoding, discards their metadata, and refuses a section of a removed table by name. Later tables read as not recorded, and current derived writers own every derived table by membership even when recorded tables follow them. Shifting recorded table IDs across retired tables requires a recognized schema digest. An unrecognized kept-journal digest evaluates candidate table counts up to the current schema across both current and retired-table layouts using symmetric word-aligned column masks so drifted schemas do not bias layout selection, refuses the journal by name when no unshifted current layout survives or surviving candidates read any manifest differently, and validates non-derived tables against their exact column counts once one interpretation is established. Resume is limited to a source that is passed through whole, since scaled or synthetic playback carries additional state across hours.
+
+[Encoder reporting](../../crates/replay/src/campaign/encode_report.rs) · [Encoder CLI](../../crates/recorder-replay/src/bin/journal-encode.rs) · [Scaled input](../../crates/replay-journal/src/multiplied.rs)

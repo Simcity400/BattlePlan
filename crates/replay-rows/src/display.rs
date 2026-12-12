@@ -1,6 +1,5 @@
 
 use crate::codec::invalid_static as invalid;
-pub use crate::rows::compatibility::DISPLAY_PRECISION_FORMAT;
 use std::io;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,10 +174,6 @@ impl Step {
         }
         text
     }
-}
-
-pub const fn stepped_format(format: u16) -> bool {
-    format >= DISPLAY_PRECISION_FORMAT
 }
 
 #[cfg(test)]

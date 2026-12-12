@@ -6,14 +6,14 @@ use content_reader_script::equipment_stats::{RELIABILITY_STAT, CARRIER_SIZE_STAT
 pub type Amount = Result<i64, String>;
 pub type ResourcePool = Vec<(Vec<u8>, Amount)>;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum UpgradeCurrency {
     #[default]
     Land,
     Naval,
     Air,
 }
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UpgradeDesign {
     pub currency: UpgradeCurrency,
     pub linear: Option<[Amount; 2]>,
@@ -72,7 +72,7 @@ impl UpgradeDesign {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UpgradeXpRules {
     pub base: [i32; 3],
     pub ramp: [i32; 3],
@@ -169,7 +169,7 @@ pub fn module_save_xp(
     cost.wrapping_mul(100_000 - template_discount.clamp(0, 100_000)) / 100_000
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModuleDesign {
     pub category: Vec<u8>,
     pub gui_category: Vec<u8>,
@@ -189,7 +189,7 @@ pub struct ModuleDesign {
     pub manpower: Option<Amount>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModuleConversion {
     pub module: Vec<u8>,
     pub category: Vec<u8>,
@@ -348,7 +348,7 @@ impl ModuleDesign {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModuleXpRules {
     pub add: i64,
     pub replace: i64,
@@ -402,13 +402,13 @@ impl ModuleXpRules {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StatValue {
     pub index: usize,
     pub value: i64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StatGroup {
     pub add: Vec<StatValue>,
     pub average: Vec<StatValue>,
@@ -510,6 +510,18 @@ impl StatComponents {
         index: usize,
         value: i64,
     ) -> Result<(), &'static str> {
+        if index == STAT_COUNT
+            && engine_executable::executable_tables::current()
+                .and_then(|tables| tables.auxiliary.as_ref().ok())
+                .and_then(|auxiliary| auxiliary.stat_metadata.as_ref().ok())
+                .is_some_and(|metadata| metadata.len() > index)
+        {
+            return if value == 0 {
+                Ok(())
+            } else {
+                Err("max_strength_factor is valid only on sub-unit bonuses")
+            };
+        }
         let target = self
             .values
             .get_mut(index)

@@ -1657,9 +1657,10 @@ pub fn draw_text(
         child.align,
         Some(child.max_width),
         child.truncate,
+        color,
     );
     if !glyphs.is_empty() {
-        batch.text(&glyphs, color);
+        batch.text(&glyphs);
     }
 }
 
@@ -1772,15 +1773,31 @@ impl Countries {
     }
 
     pub fn warm_flags(&self, assets: &CounterArt) {
-        let keys: BTreeSet<String> = self
-            .tags_map()
-            .keys()
-            .filter_map(|&slot| self.flag_keys(slot))
-            .flatten()
-            .collect();
+        let keys = self.all_flag_keys();
         for flags in [&assets.flags, &assets.medium_flags, &assets.large_flags] {
             flags.warm(keys.iter().map(String::as_str));
         }
+    }
+
+    pub fn warm_small_flags(&self, assets: &CounterArt) {
+        self.warm_flag_set(&assets.flags);
+    }
+
+    pub fn warm_flag_set(&self, flags: &LazyFlags) {
+        let keys = self.all_flag_keys();
+        flags.warm(keys.iter().map(String::as_str));
+    }
+
+    pub fn small_flag_keys(&self) -> Vec<String> {
+        self.all_flag_keys().into_iter().collect()
+    }
+
+    fn all_flag_keys(&self) -> BTreeSet<String> {
+        self.tags_map()
+            .keys()
+            .filter_map(|&slot| self.flag_keys(slot))
+            .flatten()
+            .collect()
     }
 
     pub fn flag_now(&self, flags: &LazyFlags, slot: u32) -> Option<(usize, [f32; 4])> {

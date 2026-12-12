@@ -400,7 +400,7 @@ fn publishing(mut log: &Log) -> Option<Publishing<'_>> {
     loop {
         match log
             .publishers
-            .fetch_update(Ordering::Acquire, Ordering::Relaxed, |count| {
+            .try_update(Ordering::Acquire, Ordering::Relaxed, |count| {
                 count.checked_add(1).filter(|&count| count != usize::MAX)
             }) {
             Ok(_) => return Some(Publishing(log)),
@@ -702,7 +702,7 @@ fn append_shared(
         return;
     }
     (event.description_error, event.description_len) = (0, length);
-    let Ok(sequence) = EVENT_SEQUENCE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+    let Ok(sequence) = EVENT_SEQUENCE.try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
         last.checked_add(1)
     }) else {
         failed();
@@ -773,7 +773,7 @@ fn append_to_lane(log: &Log, lane: &Lane, observation: native::Observation, memo
     }
     (event.description_error, event.description_len) = (0, length);
     let index = cursor as usize & (lane.records.len() - 1);
-    let Ok(sequence) = EVENT_SEQUENCE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+    let Ok(sequence) = EVENT_SEQUENCE.try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
         last.checked_add(1)
     }) else {
         failed();

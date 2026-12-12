@@ -239,6 +239,7 @@ fn trait_blocks_keep_authored_entries_adjusters_and_sub_units() {
     content_reader_script::test_game::enter();
     let effects = effects(
         r#"type = corps_commander
+                trait_type = PERSONALITY_TRAIT
                 enable_ability = force_attack
                 attack_skill = 2
                 @speed = 0.25
@@ -263,6 +264,7 @@ fn trait_blocks_keep_authored_entries_adjusters_and_sub_units() {
                 mystery = yes"#,
     );
     assert_eq!(effects.name, "t");
+    assert_eq!(effects.trait_type.as_deref(), Some("personality_trait"));
     assert_eq!(effects.skills, [2, 0, 0, 0, 0, 0]);
     assert_eq!(
         entries(&effects.blocks[0]),

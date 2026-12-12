@@ -18,8 +18,8 @@ if ($errors.Count) { throw $errors[0] }
 foreach ($definition in $driverAst.FindAll({param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
     $node.Name -in @(
-        'Get-PinnedGameBuild',
-        'Get-SubstDriveNames', 'Resolve-LaunchUserDirectory', 'Write-LaunchSelection', 'Copy-ShaderCompiler',
+        'Get-GameBuildDefinition', 'Resolve-GameBuild', 'Get-RecordingFormat', 'Assert-PublishedRecording', 'Assert-RecordingInspection',
+        'Get-SubstDriveNames', 'Resolve-LaunchUserDirectory', 'Write-LaunchSelection', 'Copy-ShaderCompiler', 'Get-PinnedShaderCompilerProduct', 'Test-PinnedShaderCompiler',
         'Invoke-WithFocusRetry', 'Invoke-SequentialFocusInput', 'Get-UiRegionBox',
         'Test-UiPatchMatch', 'Resolve-UiDialogProbe', 'Resolve-SmokeUiProbes', 'Test-UiDialogState',
         'Reset-UiToCleanMap', 'Invoke-ObservedUiStep', 'Invoke-BoundedUiSequence',
@@ -33,10 +33,38 @@ $buildLiteral = 'pub const PINNED_BUILD: Build = Build { version: "1.0.0", exe_s
 $otherBuild = 'pub const OTHER: Build = Build { version: "2.0.0", exe_size: 3_000, exe_sha256: [0x34] };'
 $buildAlias = "pub const PINNED_BUILD: Build = REFERENCE;`r`n$otherBuild`r`n" + $buildLiteral.Replace('PINNED_BUILD', 'REFERENCE')
 foreach ($source in @($buildLiteral, $buildAlias)) {
-    $build = Get-PinnedGameBuild $source
-    if ($build.Groups[1].Value -ne '1.0.0' -or $build.Groups[2].Value -ne '2_000' -or $build.Groups[3].Value -ne '0x12') {
+    $build = Get-GameBuildDefinition $source 'PINNED_BUILD'
+    if ($build.Version -ne '1.0.0' -or $build.Size -ne 2000 -or $build.Sha256 -ne '12') {
         throw 'The smoke driver did not resolve the pinned game build declaration.'
     }
+}
+
+function New-BuildDeclaration([string]$Name, [string]$Version, [byte[]]$Bytes) {
+    $digest = [Security.Cryptography.SHA256]::Create().ComputeHash($Bytes)
+    $hash = ($digest | ForEach-Object { '0x{0:x2}' -f $_ }) -join ', '
+    "pub const ${Name}: Build = Build { version: `"$Version`", exe_size: $($Bytes.Length), exe_sha256: [$hash] };"
+}
+$reference = New-BuildDeclaration 'PINNED_BUILD' '1.0.0' @(1)
+$current = New-BuildDeclaration 'NEW_BUILD' '2.0.0' @(2, 3)
+$source = "pub const CURRENT_BUILD: Build = NEW_BUILD;`r`n$reference`r`n$current"
+foreach ($bytes in @([byte[]]@(1), [byte[]]@(2, 3))) {
+    $build = Resolve-GameBuild $source $bytes
+    if (-not $build.Recognised -or $build.Warning) { throw 'The smoke driver warned about an exact supported build.' }
+}
+$changed = Resolve-GameBuild $source @(2, 4)
+$wrongSize = Resolve-GameBuild ($source.Replace('exe_size: 2,', 'exe_size: 3,')) @(2, 3)
+foreach ($build in @($changed, $wrongSize)) {
+    if ($build.Recognised -or $build.Warning -notlike '*made for version 2.0.0*') { throw 'An unknown build needs a warning naming the current release.' }
+}
+
+$recordingFormat = Get-RecordingFormat ([IO.File]::ReadAllText((Join-Path (Split-Path -Parent (Split-Path -Parent $Driver)) 'crates\recording-format\src\header.rs')))
+if ($recordingFormat -lt 1) { throw 'The smoke driver did not read the published recording format.' }
+$inspected = "replay=x format=1 bytes=2`r`nheader game=1`r`ncontent_verified=true sessions=1 branches=1 runs=3`r`nsession=1"
+Assert-RecordingInspection $inspected
+foreach ($refused in @('content_verified=true sessions=1 branches=1 blocks=3', 'content_verified=true sessions=1 branches=1 runs=0', 'content_verified=false sessions=1 branches=1 runs=3')) {
+    $accepted = $true
+    try { Assert-RecordingInspection $refused } catch { $accepted = $false }
+    if ($accepted) { throw "The smoke driver accepted the inspection '$refused'." }
 }
 
 try { $ScratchRoot = Resolve-LaunchUserDirectory $ScratchRoot }
@@ -150,6 +178,22 @@ function Assert-SmokeRestore([byte[]]$before, [string]$mode = 'normal') {
 }
 
 try {
+    $published = Join-Path $root 'published.battleplan'
+    [IO.File]::WriteAllBytes($published, [byte[]]([Text.Encoding]::ASCII.GetBytes('BPRECORD') + [BitConverter]::GetBytes([uint32]$recordingFormat) + @(0, 0, 0, 0)))
+    Assert-PublishedRecording $published $recordingFormat
+    $olderHeaders = [ordered]@{
+        'H4RP container' = [byte[]]([Text.Encoding]::ASCII.GetBytes('H4RP') + [BitConverter]::GetBytes([uint16]$recordingFormat) + @(0, 0, 0, 0, 0, 0))
+        'development H4COLUMN format' = [byte[]]([Text.Encoding]::ASCII.GetBytes('H4COLUMN') + [BitConverter]::GetBytes([uint32]$recordingFormat))
+        'truncated header' = [byte[]][Text.Encoding]::ASCII.GetBytes('BPRECORD')
+    }
+    foreach ($name in $olderHeaders.Keys) {
+        [IO.File]::WriteAllBytes($published, $olderHeaders[$name])
+        $accepted = $true
+        try { Assert-PublishedRecording $published $recordingFormat } catch { $accepted = $false }
+        if ($accepted) { throw "The smoke driver accepted a $name as the published recording." }
+    }
+    $script:Passed++; Write-Host 'PASS published recording header, format source and inspection identity'
+
     Assert-Launch 'missing selection is created with exact bytes'
     $bad = [ordered]@{
         'empty selection' = [byte[]]@()
@@ -223,6 +267,17 @@ try {
     }
     if (Test-Path -LiteralPath (Join-Path $staged 'shader-tools')) { throw 'The staged viewer took a shader-tools folder.' }
     $script:Passed++; Write-Host 'PASS the staged viewer takes the shader compiler along'
+    $dxcPin = [regex]::Match([IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'crates\shader-pipeline\src\lib.rs')),'pub const DXC_VERSION: &str = "([^"]+)";').Groups[1].Value
+    if (-not (Test-PinnedShaderCompiler '1.9.0.5402 (0d3ee6b55-dirty)' $dxcPin)) { throw "The pinned DXC build was refused against $dxcPin." }
+    foreach ($other in @('1.9.0.5403 (0d3ee6b55-dirty)', '1.9.7.1 (0d3ee6b55-other)', '1.9.0.5402 (0d3ee6b55)')) {
+        if (Test-PinnedShaderCompiler $other $dxcPin) { throw "Another DXC build was taken for the pinned one: $other" }
+    }
+    foreach ($pin in @('1.9 0d3', '1.9 0d3ee6b', '1.9 0d3ee6b55', '1 0d3ee6b5', '1.90 0d3ee6b5', '1.9.0 0d3ee6b5')) {
+        $threw = $false
+        try { $null = Test-PinnedShaderCompiler '1.9.0.5402 (0d3ee6b55-dirty)' $pin } catch { $threw = $true }
+        if (-not $threw) { throw "The driver's pinned build was taken as DXC_VERSION $pin." }
+    }
+    $script:Passed++; Write-Host 'PASS only the complete pinned shader compiler version is taken'
     . (Join-Path (Split-Path -Parent $Driver) 'game-clock.ps1')
     $withheld = '{"paused":"command_inputs::IDLER_RVA withheld: unresolved"}' | ConvertFrom-Json
     $bare = ConvertTo-GameClock ('{"game_state":4096,"hour":1936,"play_time":77,"seed":-5,"speed":3,"tick_busy":0,"play_session_started_at":1778888888}' | ConvertFrom-Json) $withheld
@@ -454,7 +509,7 @@ throw "Unexpected action received by driver: $Action"
     if (-not $badPatchErr -or $badPatchErr -notlike '*calibrated pause-menu reference image*' -or (Test-Path -LiteralPath $badPatchLock)) {
         throw "Invalid UI patch stranded shared game lock or failed unexpectedly: err=$badPatchErr lockExists=$(Test-Path -LiteralPath $badPatchLock)"
     }
-    if ($fixtureState.QueriedProcesses -notcontains 'hoi4' -or $fixtureState.QueriedProcesses -notcontains 'recorder' -or $fixtureState.QueriedProcesses -contains 'the') {
+    if ($fixtureState.QueriedProcesses -notcontains 'hoi4' -or $fixtureState.QueriedProcesses -notcontains 'battleplan-cli' -or $fixtureState.QueriedProcesses -contains 'the') {
         throw "Smoke preflight queried wrong process names: $($fixtureState.QueriedProcesses -join ',')"
     }
 

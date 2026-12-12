@@ -39,6 +39,18 @@ impl Entities {
         self.rows.as_ref()?.find(name.as_bytes())
     }
 
+    pub(super) fn raw_bytes(&self) -> Option<&[u8]> {
+        self.rows.as_ref().map(Table::raw_bytes)
+    }
+
+    pub(super) fn from_raw_bytes(bytes: Option<Vec<u8>>) -> Option<Self> {
+        let Some(bytes) = bytes else {
+            return Some(Self { rows: None });
+        };
+        let (rows, end) = Table::read(&Arc::new(bytes), 0).ok()?;
+        (end == rows.raw_bytes().len()).then_some(Self { rows: Some(rows) })
+    }
+
     pub(super) fn job(&self) -> Job<'_> {
         Job { entities: self, bodies: OnceLock::new() }
     }

@@ -240,7 +240,12 @@ impl<'a> Hour<'a> {
         if changes.whole {
             return self.table(table).rows().next().is_some();
         }
-        !changes.inserted.is_empty() || !changes.deleted.is_empty() || changes.written.iter().any(|(_, column)| columns.holds(usize::from(*column)))
+        !changes.inserted.is_empty()
+            || !changes.deleted.is_empty()
+            || match columns {
+                Columns::Every => changes.has_written(),
+                Columns::These(cols) => cols.iter().any(|&col| changes.has_written_col(col)),
+            }
     }
 
     pub fn changed(&self, table: TableId) -> bool {
@@ -248,7 +253,7 @@ impl<'a> Hour<'a> {
         if changes.whole {
             return self.table(table).rows().next().is_some();
         }
-        !changes.inserted.is_empty() || !changes.deleted.is_empty() || !changes.written.is_empty()
+        !changes.inserted.is_empty() || !changes.deleted.is_empty() || changes.has_written()
     }
 
     pub fn written_rows(&self, table: TableId, columns: Columns) -> Vec<u32> {
@@ -256,8 +261,18 @@ impl<'a> Hour<'a> {
         if changes.whole {
             return self.table(table).rows().collect();
         }
-        let mut slots: Vec<u32> = changes.written.iter().filter(|(_, column)| columns.holds(usize::from(*column))).map(|&(slot, _)| slot).collect();
-        slots.dedup();
+        let mut slots: Vec<u32> = Vec::new();
+        let mut matched = 0usize;
+        for (column, col_slots) in changes.written_columns() {
+            if columns.holds(usize::from(column)) {
+                slots.extend_from_slice(col_slots);
+                matched += 1;
+            }
+        }
+        if matched > 1 {
+            slots.sort_unstable();
+            slots.dedup();
+        }
         slots.extend_from_slice(&changes.inserted);
         slots
     }
@@ -724,9 +739,6 @@ impl<'a> Rows<'a> {
 pub trait Writer: Send {
     fn name(&self) -> &'static str;
     fn version(&self) -> u32;
-    fn accepts_version(&self, version: u32) -> bool {
-        version == self.version()
-    }
     fn tables(&self) -> &'static [Output];
     fn reads(&self) -> &'static [Read];
     fn hourly(&self) -> bool {
@@ -760,6 +772,9 @@ pub struct Writers {
     held: Owner,
     given: Vec<Vec<Given>>,
     format: u16,
+    cached_keyed: Vec<usize>,
+    cached_dropped: Vec<usize>,
+    cached_deleted: Vec<usize>,
 }
 
 fn owner(writer: &dyn Writer) -> Owner {
@@ -794,6 +809,9 @@ impl Writers {
             held: labels::owner("store"),
             given,
             format: replay_data::FORMAT_VERSION,
+            cached_keyed: Vec::new(),
+            cached_dropped: Vec::new(),
+            cached_deleted: Vec::new(),
         }
     }
 
@@ -917,6 +935,9 @@ impl Writers {
         self.ran.push(false);
         self.spent.push(0);
         self.checked = false;
+        self.cached_keyed.clear();
+        self.cached_dropped.clear();
+        self.cached_deleted.clear();
     }
 
     pub fn keyed(&self) -> Vec<usize> {
@@ -953,6 +974,9 @@ impl Writers {
         self.ran.iter_mut().for_each(|ran| *ran = false);
         self.names = Names::default();
         self.checked = false;
+        self.cached_keyed.clear();
+        self.cached_dropped.clear();
+        self.cached_deleted.clear();
     }
 
     fn string(&mut self, store: &mut Store, text: &[u8]) -> io::Result<u32> {
@@ -965,14 +989,20 @@ impl Writers {
     pub fn hour(&mut self, branch: u64, hour: i32, first: bool, store: &mut Store) -> io::Result<()> {
         if !self.checked {
             self.check(store.logs())?;
+            self.cached_keyed = self.keyed();
+            self.cached_dropped = self.watched(Watch::Dropped);
+            self.cached_deleted = self.watched(Watch::Deleted);
             self.checked = true;
-        }
-        {
             let _label = self.store_label();
-            for table in self.keyed() {
+            for &table in &self.cached_keyed {
                 store.index(table);
             }
-            self.keep(store);
+            for &table in &self.cached_dropped {
+                store.keep_previous(table);
+            }
+            for &table in &self.cached_deleted {
+                store.keep_dropped(table);
+            }
         }
         for at in 0..self.writers.len() {
             let clock = std::time::Instant::now();
@@ -1006,6 +1036,9 @@ impl Writers {
             let mut appended = Vec::new();
             let idle = self.ran[at] && !first && !due(&*self.writers[at], store, hour);
             if blocked.is_none() && !idle {
+                for read in reads {
+                    store.thaw(read.table.index());
+                }
                 let declared = self.writers[at].strings();
                 let mut strings = Vec::with_capacity(declared.len());
                 for text in declared {
@@ -1131,7 +1164,7 @@ impl Writers {
                     }
                 }
             }
-            {
+            if !idle || blocked.is_some() {
                 let _label = self.store_label();
                 store.settle();
             }
@@ -1252,7 +1285,7 @@ impl Writers {
             writer.start();
             let fresh = fresh_given(&**writer);
             (self.withheld[at], self.ran[at], self.given[at]) = match saved.remove(writer.name()) {
-                Some((version, ran, withheld, blob, given)) if writer.accepts_version(version) && given.len() == fresh.len() => {
+                Some((version, ran, withheld, blob, given)) if version == writer.version() && given.len() == fresh.len() => {
                     writer.load(blob)?;
                     (withheld, ran && version == writer.version(), given)
                 }
@@ -1301,7 +1334,13 @@ fn moved(store: &Store, read: &Read, hour: i32) -> bool {
             Watch::Appended => false,
             Watch::EveryRead => store.view(read.table.index()).sampled_at() == Some(hour),
             Watch::Changed | Watch::Dropped | Watch::Deleted => {
-                changes.whole || !changes.inserted.is_empty() || !changes.deleted.is_empty() || changes.written.iter().any(|(_, column)| read.columns.holds(usize::from(*column)))
+                changes.whole
+                    || !changes.inserted.is_empty()
+                    || !changes.deleted.is_empty()
+                    || match read.columns {
+                        Columns::Every => changes.has_written(),
+                        Columns::These(cols) => cols.iter().any(|&col| changes.has_written_col(col)),
+                    }
             }
         }
 }
@@ -1314,7 +1353,7 @@ fn landed(store: &Store, table: usize) -> bool {
         || !changes.forgotten.is_empty()
         || !changes.inserted.is_empty()
         || !changes.deleted.is_empty()
-        || !changes.written.is_empty()
+        || changes.has_written()
 }
 
 const OTHER_VERSION: &str = "another version of the recorder worked this out, and this version cannot take up its saved work";

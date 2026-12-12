@@ -1,1 +1,1 @@
-pub use game_model::fixed5::*;
+pub use game_base::fixed5::*;

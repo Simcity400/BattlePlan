@@ -171,7 +171,7 @@ impl IntelDefines {
 
 pub struct IntelAssets {
     pub defines: Result<IntelDefines, String>,
-    pub scripted: Option<Arc<Result<dashboard_text::scripted_text::ScriptedContent, String>>>,
+    pub scripted: Option<Arc<dashboard_text::scripted_text::LazyScripted>>,
     operations: Result<content_reader_military::intelligence::Intelligence, String>,
     phases: Result<content_reader_military::intelligence::OperationPhases, String>,
     nationality: Result<i64, String>,

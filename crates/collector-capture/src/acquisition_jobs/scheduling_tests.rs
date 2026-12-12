@@ -1,6 +1,7 @@
 use super::*;
 use collector_observers::country_input_changes::{Changes, Table};
 use engine_native_memory::{Memory, walk::Outcome};
+use engine_native_memory::test_memory::TestMemory;
 use std::sync::{Condvar, atomic::AtomicUsize, mpsc};
 
 struct Unreadable;
@@ -44,14 +45,14 @@ fn gated(hour: i32, full: bool, raw: bool, mode: replay_data::scope::CaptureMode
 }
 fn old_gated(request: &mut GatedRequest, marks: &Marks) {
     request.packs.fog.capture(
-        &Unreadable,
+        &TestMemory::new(&Unreadable),
         request.base,
         request.game_state,
         request.hour,
         request.force_full,
     );
     request.packs.construction.capture(
-        &Unreadable,
+        &TestMemory::new(&Unreadable),
         request.base,
         request.game_state,
         request.hour,
@@ -59,8 +60,8 @@ fn old_gated(request: &mut GatedRequest, marks: &Marks) {
     );
     if request.packs.projects_recorded {
         request.packs.projects.capture_selected(
-            &Unreadable,
-            &Unreadable,
+            &TestMemory::new(&Unreadable),
+            &TestMemory::new(&Unreadable),
             request.base,
             request.game_state,
             request.hour,
@@ -97,10 +98,10 @@ fn split_gated_matches_serial_tables_raw_admission_and_single_mark_consumption()
                 let mut projects = split.take_projects();
                 assert!(split.countries.is_some());
                 assert!(projects.countries.is_some());
-                projects.capture(&Unreadable, &Unreadable, &marks);
+                projects.capture(&TestMemory::new(&Unreadable), &TestMemory::new(&Unreadable), &marks);
                 split
                     .packs
-                    .capture(&Unreadable, split.base, split.game_state, hour, full);
+                    .capture(&TestMemory::new(&Unreadable), split.base, split.game_state, hour, full);
                 split.restore_projects(projects);
                 assert_eq!(
                     split.packs.projects.tables(),
@@ -137,8 +138,8 @@ fn either_split_gated_failure_keeps_the_combined_failure() {
             None,
         );
         let mut projects = request.take_projects();
-        projects.capture(&Unreadable, &Unreadable, &Marks::default());
-        request.packs.capture(&Unreadable, 11, 0x1000, 24, false);
+        projects.capture(&TestMemory::new(&Unreadable), &TestMemory::new(&Unreadable), &Marks::default());
+        request.packs.capture(&TestMemory::new(&Unreadable), 11, 0x1000, 24, false);
         request.restore_projects(projects);
         frame.restore_gated_request(request, rest_ok && projects_ok);
         let actual = frame.outcomes();
@@ -203,10 +204,10 @@ fn projects_run_while_division_inputs_fog_and_construction_are_held() {
                 Job::Gated(_) => {
                     started.send(role).unwrap();
                     rest.wait();
-                    run_for_test(job, &Unreadable)
+                    run_for_test(job, &TestMemory::new(&Unreadable))
                 }
                 Job::GatedProjects(request) => {
-                    request.capture(&Unreadable, &Unreadable, &Marks::default());
+                    request.capture(&TestMemory::new(&Unreadable), &TestMemory::new(&Unreadable), &Marks::default());
                     started.send(role).unwrap();
                     Report::GatedProjects(())
                 }

@@ -169,13 +169,15 @@ pub struct StabilityParts {
     next: u32,
     held: HashMap<u32, Held>,
     lines: inputs::Lines,
+    naming_gen: u64,
 }
 
 #[derive(Default)]
 struct Held {
-    handles: [Vec<u32>; 2],
+    handles: [Vec<(u32, Option<i64>)>; 2],
     lined: bool,
     named: bool,
+    named_gen: u64,
 }
 
 impl StabilityParts {
@@ -188,10 +190,12 @@ impl StabilityParts {
             self.handles.insert(source, handle);
         }
         self.held.clear();
-        for key in parts.rows().filter_map(|slot| parts.key(slot)) {
+        self.naming_gen = self.naming_gen.wrapping_add(1);
+        for slot in parts.rows() {
+            let Some(key) = parts.key(slot) else { continue };
             let measure = usize::from((key >> 32) as u8);
-            let held = self.held.entry((key >> 40) as u32).or_insert_with(|| Held { named: true, ..Held::default() });
-            held.handles.get_mut(measure).ok_or_else(|| invalid("A StabilityParts row's measure is past war support"))?.push(key as u32);
+            let held = self.held.entry((key >> 40) as u32).or_insert_with(|| Held { named: true, named_gen: 0, ..Held::default() });
+            held.handles.get_mut(measure).ok_or_else(|| invalid("A StabilityParts row's measure is past war support"))?.push((key as u32, parts.number(0, slot)));
         }
         self.lines.rebuild(hour);
         self.rebuild = false;
@@ -251,7 +255,7 @@ impl StabilityParts {
         let (Some(read), Some(row)) = (read, row) else {
             if let Some(held) = self.held.remove(&id) {
                 for (measure, handles) in MEASURES.into_iter().zip(held.handles) {
-                    for handle in handles {
+                    for (handle, _) in handles {
                         out.delete(TableId::StabilityParts, part_key(id, measure, handle));
                     }
                 }
@@ -262,34 +266,39 @@ impl StabilityParts {
         let lines = if lined { self.lines.of(hour, id)? } else { Vec::new() };
         let named = lines.iter().any(|line| matches!(line.kind, CountryStabilityLineRow::ADVISOR | CountryStabilityLineRow::COUNTRY_LEADER));
         let mut character = |character| inputs::character(hour, character);
-        let set = |out: &mut Rows<'_>, key: u128, value: Value| out.set(TableId::StabilityParts, key, vec![value]);
-        let mut now: [Vec<u32>; 2] = Default::default();
-        for (measure, handles) in MEASURES.into_iter().zip(&mut now) {
+        let prev = self.held.remove(&id);
+        let mut now: [Vec<(u32, Option<i64>)>; 2] = Default::default();
+        for (mi, (measure, handles)) in MEASURES.into_iter().zip(&mut now).enumerate() {
+            let before = prev.as_ref().map(|h| h.handles[mi].as_slice()).unwrap_or(&[]);
             match lined.then(|| parts(&row, measure, &lines, &mut character)).flatten() {
                 Some(parts) => {
                     for (source, value) in parts {
                         let handle = self.handle(source, out)?;
-                        set(out, part_key(id, measure, handle), Value::I64(value));
-                        handles.push(handle);
+                        if !before.iter().any(|&(h, v)| h == handle && v == Some(value)) {
+                            out.set(TableId::StabilityParts, part_key(id, measure, handle), vec![Value::I64(value)]);
+                        }
+                        handles.push((handle, Some(value)));
                     }
                 }
                 None => {
                     let handle = self.handle(Source::plain(StabilityPartKeyRow::TOTAL, b""), out)?;
-                    set(out, part_key(id, measure, handle), Value::Unrecorded);
-                    handles.push(handle);
+                    if !before.iter().any(|&(h, v)| h == handle && v.is_none()) {
+                        out.set(TableId::StabilityParts, part_key(id, measure, handle), vec![Value::Unrecorded]);
+                    }
+                    handles.push((handle, None));
                 }
             }
         }
-        if let Some(held) = self.held.get(&id) {
+        if let Some(held) = prev {
             for ((measure, before), after) in MEASURES.into_iter().zip(&held.handles).zip(&now) {
-                for &handle in before {
-                    if !after.contains(&handle) {
+                for &(handle, _) in before {
+                    if !after.iter().any(|&(h, _)| h == handle) {
                         out.delete(TableId::StabilityParts, part_key(id, measure, handle));
                     }
                 }
             }
         }
-        self.held.insert(id, Held { handles: now, lined, named });
+        self.held.insert(id, Held { handles: now, lined, named, named_gen: self.naming_gen });
         Ok(())
     }
 
@@ -298,7 +307,7 @@ impl StabilityParts {
     }
 
     fn reread_alike(&self, hour: &Hour<'_>, id: u32) -> bool {
-        let Some(held) = self.held.get(&id).filter(|held| !held.named) else { return false };
+        let Some(held) = self.held.get(&id).filter(|held| !held.named || held.named_gen == self.naming_gen) else { return false };
         let read = inputs::inputs_read(hour, id).filter(|_| inputs::live(hour, id));
         read.is_some_and(|read| Self::lined(hour, id, read) == held.lined)
     }
@@ -332,6 +341,13 @@ impl Writer for StabilityParts {
             inputs::every_input(hour, &mut dirty);
             dirty.extend(self.held.keys().copied());
         } else {
+            let char_ch = hour.changes(TableId::Characters);
+            let tok_ch = hour.changes(TableId::LexicalTokens);
+            if char_ch.whole || !char_ch.inserted.is_empty() || !char_ch.deleted.is_empty() || char_ch.has_written()
+                || tok_ch.whole || !tok_ch.inserted.is_empty() || !tok_ch.deleted.is_empty() || tok_ch.has_written()
+            {
+                self.naming_gen = self.naming_gen.wrapping_add(1);
+            }
             self.lines.follow(hour, &mut dirty);
             inputs::touched_inputs(hour, &mut dirty);
             inputs::touched_countries(hour, &mut dirty);

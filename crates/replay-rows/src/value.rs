@@ -540,23 +540,6 @@ impl<T: Value, const N: usize> Value for [T; N] {
     }
 }
 
-pub fn decode_appended<T: Value>(
-    record: crate::rows::compatibility::NestedRecord,
-    name: &str,
-    input: &mut Decoder<'_>,
-) -> io::Result<T> {
-    let field = record
-        .appended()
-        .iter()
-        .find(|field| field.name == name)
-        .ok_or_else(|| invalid("uncatalogued nested field"))?;
-    if input.format < field.introduced {
-        T::not_recorded()
-    } else {
-        T::decode(input)
-    }
-}
-
 #[macro_export]
 #[doc(hidden)]
 macro_rules! display_step {
@@ -600,9 +583,9 @@ pub fn encode_field<T: Value>(
     }
 }
 
-pub fn from_stored<T: Value>(value: T, step: Option<Step>, format: u16) -> io::Result<T> {
+pub fn from_stored<T: Value>(value: T, step: Option<Step>) -> io::Result<T> {
     match step {
-        Some(step) if crate::display::stepped_format(format) => value.from_units(step),
+        Some(step) => value.from_units(step),
         _ => Ok(value),
     }
 }
@@ -659,14 +642,11 @@ macro_rules! value_struct {
                 Ok(Self {
                     $($field: {
                         let value = <$field_ty as $crate::value::Value>::decode(input)?;
-                        $crate::value::from_stored(value, $crate::value::display_step!($($step)?), input.format)?
+                        $crate::value::from_stored(value, $crate::value::display_step!($($step)?))?
                     },)*
                     $($($appended: {
-                        let value = $crate::value::decode_appended::<$appended_ty>(
-                            $crate::rows::compatibility::NestedRecord::$record,
-                            concat!(stringify!($record), ".", stringify!($appended)), input,
-                        )?;
-                        $crate::value::from_stored(value, $crate::value::display_step!($($appended_step)?), input.format)?
+                        let value = <$appended_ty as $crate::value::Value>::decode(input)?;
+                        $crate::value::from_stored(value, $crate::value::display_step!($($appended_step)?))?
                     },)*)?
                 })
             }

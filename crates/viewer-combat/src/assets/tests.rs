@@ -129,6 +129,10 @@ fn combat_shortcut_assets_request_the_first_keycap_without_localisation() {
     assert!(!assets.sprites.contains(b"GFX_F12".as_slice()));
 }
 
+pub(crate) fn synthetic_flags(assets: &Assets) -> &Arc<LazyFlags> {
+    &assets.flags
+}
+
 pub(crate) fn synthetic_assets(
     name: &str,
     children: &str,

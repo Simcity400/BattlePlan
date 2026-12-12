@@ -443,7 +443,7 @@ impl TerritoryFold {
                 missing_tags = if count <= 1 {
                     missing_tags.removed(&tag)?
                 } else {
-                    missing_tags.inserted(tag.clone(), count - 1)?
+                    missing_tags.inserted(tag, count - 1)?
                 };
                 missing_by_slot = missing_by_slot.removed(&slot)?;
             }

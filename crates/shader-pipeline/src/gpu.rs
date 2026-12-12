@@ -951,8 +951,64 @@ enum NotMade {
     Building,
 }
 
+fn compiled_digest(compiled: &Compiled) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for stage in [&compiled.vertex, &compiled.pixel] {
+        hash.update((stage.wgsl.len() as u64).to_le_bytes());
+        hash.update(stage.wgsl.as_bytes());
+        hash.update([u8::from(stage.independent_draws)]);
+        hash.update((stage.buffers.len() as u64).to_le_bytes());
+        for buf in &stage.buffers {
+            hash.update(buf.binding.to_le_bytes());
+            hash.update(buf.size.to_le_bytes());
+            hash.update((buf.reads.len() as u64).to_le_bytes());
+            for range in &buf.reads {
+                hash.update(range.start.to_le_bytes());
+                hash.update(range.end.to_le_bytes());
+            }
+        }
+        hash.update((stage.textures.len() as u64).to_le_bytes());
+        for &(binding, kind) in &stage.textures {
+            hash.update(binding.to_le_bytes());
+            hash.update([kind as u8]);
+        }
+        hash.update((stage.samplers.len() as u64).to_le_bytes());
+        for &s in &stage.samplers {
+            hash.update(s.to_le_bytes());
+        }
+        hash.update((stage.sampling_pairs.len() as u64).to_le_bytes());
+        for &(t, s) in &stage.sampling_pairs {
+            hash.update(t.to_le_bytes());
+            hash.update(s.to_le_bytes());
+        }
+        hash.update((stage.inputs.len() as u64).to_le_bytes());
+        for input in &stage.inputs {
+            hash.update(input.location.to_le_bytes());
+            hash.update((input.semantic.len() as u64).to_le_bytes());
+            hash.update(input.semantic.as_bytes());
+            hash.update([input.kind as u8]);
+            hash.update(input.components.to_le_bytes());
+        }
+        hash.update((stage.clock.direct.len() as u64).to_le_bytes());
+        for &(a, b, c) in &stage.clock.direct {
+            hash.update(a.to_le_bytes());
+            hash.update(b.to_le_bytes());
+            hash.update(c.to_le_bytes());
+        }
+        hash.update((stage.clock.bounded.len() as u64).to_le_bytes());
+        for bound in &stage.clock.bounded {
+            hash.update(bound.constant.to_bits().to_le_bytes());
+            hash.update(bound.reach.to_bits().to_le_bytes());
+            hash.update(bound.peak.to_bits().to_le_bytes());
+        }
+    }
+    hash.finalize().into()
+}
+
 struct Source {
-    compiled: Compiled,
+    compiled_digest: [u8; 32],
+    compiled: Mutex<Option<Compiled>>,
     samplers: Vec<(u32, [u32; 10])>,
     vertices: Vec<VertexLayout>,
     topology: wgpu::PrimitiveTopology,
@@ -981,6 +1037,135 @@ struct DeviceSources {
 
 static SOURCES: Mutex<Vec<DeviceSources>> = Mutex::new(Vec::new());
 
+pub fn prune_caches() {
+    let mut retired_cores = Retired(Vec::new());
+    {
+        let mut devices = DEVICE_CORES.lock();
+        retired_cores.0.extend(devices.extract_if(.., |entry| {
+            entry.cores.retain(|_, cores| {
+                cores.retain(|(_, core, _)| core.strong_count() != 0);
+                !cores.is_empty()
+            });
+            entry.cores.shrink_to_fit();
+            entry.cores.is_empty() && entry.building.is_empty()
+        }));
+        devices.shrink_to_fit();
+    }
+    drop(retired_cores);
+    let mut retired_sources = Retired(Vec::new());
+    {
+        let mut devices = SOURCES.lock().unwrap_or_else(|error| error.into_inner());
+        retired_sources.0.extend(devices.extract_if(.., |entry| {
+            entry.sources.retain(|source| source.strong_count() != 0);
+            entry.sources.shrink_to_fit();
+            entry.sources.is_empty()
+        }));
+        devices.shrink_to_fit();
+    }
+    drop(retired_sources);
+}
+
+static PIPELINE_CACHE_IDENTITY: Mutex<Option<String>> = Mutex::new(None);
+
+struct DevicePipelineCache {
+    device: wgpu::Device,
+    cache: wgpu::PipelineCache,
+    key: content_reader_layers::disk_cache::Digest,
+    path: std::path::PathBuf,
+    dirty: std::sync::atomic::AtomicBool,
+}
+
+static PIPELINE_CACHES: Mutex<Vec<Arc<DevicePipelineCache>>> = Mutex::new(Vec::new());
+
+pub fn set_pipeline_cache_identity(identity: String) {
+    *PIPELINE_CACHE_IDENTITY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(identity);
+}
+
+fn pipeline_cache_for(device: &wgpu::Device) -> Option<Arc<DevicePipelineCache>> {
+    if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+        return None;
+    }
+    let mut caches = PIPELINE_CACHES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = caches.iter().find(|entry| entry.device == *device) {
+        return Some(Arc::clone(existing));
+    }
+    let dir = crate::cache::persisted_cache_dir()?;
+    let identity = PIPELINE_CACHE_IDENTITY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()?;
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("wgpu_pipeline_cache/v1");
+    hasher.update_str(&identity);
+    let key = hasher.finish();
+    let path = content_reader_layers::disk_cache::entry_path(&dir.join("viewer"), "shaders", "pipeline");
+    let initial = content_reader_layers::disk_cache::read_verified(&path, 1, key);
+    let dirty = initial.is_none();
+    // SAFETY: wgpu validates or ignores driver cache data via fallback: true, and read_verified checked the adapter identity and blake3 checksum.
+    let cache = unsafe {
+        device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+            label: Some("shader-pipeline wgpu cache"),
+            data: initial.as_deref(),
+            fallback: true,
+        })
+    };
+    let entry = Arc::new(DevicePipelineCache {
+        device: device.clone(),
+        cache,
+        key,
+        path,
+        dirty: std::sync::atomic::AtomicBool::new(dirty),
+    });
+    caches.push(Arc::clone(&entry));
+    Some(entry)
+}
+
+pub fn flush_pipeline_cache() {
+    let entries: Vec<Arc<DevicePipelineCache>> = PIPELINE_CACHES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    for entry in entries {
+        if !entry.dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            continue;
+        }
+        if let Some(data) = entry.cache.get_data()
+            && !data.is_empty()
+        {
+            let frame = content_reader_layers::disk_cache::encode_frame(1, entry.key, &data);
+            content_reader_layers::disk_cache::write_async(entry.path.clone(), frame);
+        }
+    }
+}
+
+pub fn drop_device(device: &wgpu::Device) {
+    let retired_cache: Vec<_> = {
+        let mut caches = PIPELINE_CACHES.lock().unwrap_or_else(|e| e.into_inner());
+        caches.extract_if(.., |entry| entry.device == *device).collect()
+    };
+    drop(retired_cache);
+    let mut retired_cores = Retired(Vec::new());
+    {
+        let mut devices = DEVICE_CORES.lock();
+        retired_cores
+            .0
+            .extend(devices.extract_if(.., |entry| entry.device == *device));
+        devices.shrink_to_fit();
+    }
+    drop(retired_cores);
+    let mut retired_sources = Retired(Vec::new());
+    {
+        let mut devices = SOURCES.lock().unwrap_or_else(|error| error.into_inner());
+        retired_sources
+            .0
+            .extend(devices.extract_if(.., |entry| entry.device == *device));
+        devices.shrink_to_fit();
+    }
+    drop(retired_sources);
+}
+
 impl Source {
     fn get(
         device: &wgpu::Device,
@@ -991,6 +1176,7 @@ impl Source {
         gui: bool,
     ) -> Arc<Self> {
         let samplers: Vec<_> = read_samplers(state, Some(compiled)).collect();
+        let digest = compiled_digest(compiled);
         let mut retired = Retired(Vec::new());
         let mut devices = SOURCES.lock().unwrap_or_else(|error| error.into_inner());
         retired.0.extend(devices.extract_if(.., |entry| {
@@ -1028,7 +1214,7 @@ impl Source {
                             )))
                     && source.vertices == pass.vertices
                     && source.samplers == samplers
-                    && source.compiled == *compiled
+                    && source.compiled_digest == digest
             })
         {
             return source;
@@ -1039,7 +1225,8 @@ impl Source {
             shared
         });
         let source = Arc::new(Self {
-            compiled: compiled.clone(),
+            compiled_digest: digest,
+            compiled: Mutex::new(Some(compiled.clone())),
             samplers,
             vertices: pass.vertices.clone(),
             topology: pass.primitive.topology,
@@ -1066,28 +1253,35 @@ impl Source {
         self.prepared
             .get_or_init(|| {
                 scoped(device, || {
-                    let mut translated = self.compiled.clone();
+                    let compiled = self
+                        .compiled
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take()
+                        .ok_or_else(|| "shader source already consumed".to_string())?;
+                    let mut translated = compiled.clone();
                     translated.vertex.wgsl = super::sampling::lower(
-                        &self.compiled.vertex.wgsl,
+                        &compiled.vertex.wgsl,
                         &state.samplers,
-                        &self.compiled.vertex.textures,
+                        &compiled.vertex.textures,
                         self.unfilterable,
                     )?;
                     translated.pixel.wgsl = super::sampling::lower(
-                        &self.compiled.pixel.wgsl,
+                        &compiled.pixel.wgsl,
                         &state.samplers,
-                        &self.compiled.pixel.textures,
+                        &compiled.pixel.textures,
                         self.unfilterable,
                     )?;
+                    drop(compiled);
                     if let Some(color_location) = self.vertex_color_tint {
                         batch_shader::vertex_color_tint(&mut translated, color_location)?;
                     }
-                    let batch = if self.gui {
-                        batch::Program::translate(device, &translated, pass, label)?.map(Arc::new)
+                    let mut batch = if self.gui {
+                        batch::Program::translate(device, &translated, pass, label)?
                     } else {
                         None
                     };
-                    let instanced = ((self.instanced != 0 || pass.stream.is_some())
+                    let mut instanced = ((self.instanced != 0 || pass.stream.is_some())
                         && batch.is_none())
                     .then(|| batch::instanced(device, &translated, pass, label))
                     .flatten();
@@ -1098,22 +1292,32 @@ impl Source {
                             source: wgpu::ShaderSource::Wgsl(source.into()),
                         })
                     };
+                    let vertex = module(match (&batch, &instanced) {
+                        (Some(batch), _) => &batch.shader.vertex,
+                        (None, Some(instanced)) => &instanced.vertex,
+                        (None, None) => &translated.vertex.wgsl,
+                    });
+                    let pixel = module(match (&batch, &instanced) {
+                        (Some(batch), _) => &batch.shader.pixel,
+                        (None, Some(instanced)) => instanced
+                            .pixel
+                            .as_deref()
+                            .unwrap_or(&translated.pixel.wgsl),
+                        (None, None) => &translated.pixel.wgsl,
+                    });
+                    if let Some(batch) = &mut batch {
+                        batch.shader.vertex = String::new();
+                        batch.shader.pixel = String::new();
+                    }
+                    if let Some(instanced) = &mut instanced {
+                        instanced.vertex = String::new();
+                        instanced.pixel = None;
+                    }
                     Ok(Modules {
-                        vertex: module(match (&batch, &instanced) {
-                            (Some(batch), _) => &batch.shader.vertex,
-                            (None, Some(instanced)) => &instanced.vertex,
-                            (None, None) => &translated.vertex.wgsl,
-                        }),
-                        pixel: module(match (&batch, &instanced) {
-                            (Some(batch), _) => &batch.shader.pixel,
-                            (None, Some(instanced)) => instanced
-                                .pixel
-                                .as_deref()
-                                .unwrap_or(&translated.pixel.wgsl),
-                            (None, None) => &translated.pixel.wgsl,
-                        }),
-                        batch,
-                        instanced,
+                        vertex,
+                        pixel,
+                        batch: batch.map(Arc::new),
+                        instanced: instanced.map(Arc::new),
                     })
                 })
                 .and_then(|result| result)
@@ -1457,21 +1661,24 @@ impl Cache {
             && device
                 .features()
                 .contains(wgpu::Features::FLOAT32_FILTERABLE)
-            && self.sources.iter().any(|source| {
-                source.topology == topology
-                    && source.vertices == pass.vertices
-                    && source.compiled == *compiled
-                    && source
-                        .samplers
-                        .iter()
-                        .copied()
-                        .eq(read_samplers(state, Some(&compiled)))
-                    && source.prepared.get().is_some_and(|modules| {
-                        modules
-                            .as_ref()
-                            .is_ok_and(|modules| modules.batch.is_some())
-                    })
-            })
+            && {
+                let digest = compiled_digest(&compiled);
+                self.sources.iter().any(|source| {
+                    source.topology == topology
+                        && source.vertices == pass.vertices
+                        && source.compiled_digest == digest
+                        && source
+                            .samplers
+                            .iter()
+                            .copied()
+                            .eq(read_samplers(state, Some(&compiled)))
+                        && source.prepared.get().is_some_and(|modules| {
+                            modules
+                                .as_ref()
+                                .is_ok_and(|modules| modules.batch.is_some())
+                        })
+                })
+            }
         {
             pass.primitive.topology = wgpu::PrimitiveTopology::TriangleList;
             pass.primitive.strip_index_format = None;
@@ -2126,6 +2333,7 @@ impl Core {
                 })
             })
             .collect();
+        let pipeline_cache = pipeline_cache_for(device);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(&format!("{effect}:{}", technique.name)),
             layout: Some(&pipeline_layout),
@@ -2145,8 +2353,11 @@ impl Core {
                 targets: &pass.targets,
             }),
             multiview_mask: None,
-            cache: None,
+            cache: pipeline_cache.as_ref().map(|entry| &entry.cache),
         });
+        if let Some(entry) = &pipeline_cache {
+            entry.dirty.store(true, std::sync::atomic::Ordering::Release);
+        }
         let null_cube = if textures.iter().any(|(_, kind)| *kind == super::TextureKind::Cube) {
             let mut held = source.null_cube.lock().unwrap_or_else(|error| error.into_inner());
             if held.is_none() {
@@ -2716,32 +2927,95 @@ impl<T> Drop for Retired<T> {
     }
 }
 
-fn instance_defaults() -> wgpu::InstanceDescriptor {
-    let backends = if cfg!(windows) {
-        wgpu::Backends::DX12 | wgpu::Backends::VULKAN
-    } else {
-        wgpu::Backends::default()
-    };
-    wgpu::InstanceDescriptor {
-        backends,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+pub fn backend_overridden() -> bool {
+    std::env::var_os("WGPU_BACKEND").is_some_and(|value| !value.is_empty())
+}
+
+pub fn vulkan_then_dx12<T>(
+    mut probe: impl FnMut(wgpu::Backends) -> Result<T, String>,
+    software: impl Fn(&T) -> bool,
+) -> Result<T, String> {
+    match probe(wgpu::Backends::VULKAN) {
+        Ok(found) if !software(&found) => Ok(found),
+        vulkan => match probe(wgpu::Backends::DX12) {
+            Ok(dx12) => Ok(dx12),
+            Err(dx12) => vulkan.map_err(|vulkan| format!("Vulkan: {vulkan}; DirectX 12: {dx12}")),
+        },
     }
 }
 
-pub fn instance() -> wgpu::Instance {
-    static INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
+fn default_instance() -> wgpu::Instance {
+    if !cfg!(windows) || backend_overridden() {
+        return instance_for(wgpu::Backends::default());
+    }
+    let probe = |backends: wgpu::Backends| {
+        let instance = instance_for(backends);
+        let adapters = pollster::block_on(instance.enumerate_adapters(backends));
+        if adapters.is_empty() {
+            return Err("no adapter".to_owned());
+        }
+        let software = adapters
+            .iter()
+            .all(|adapter| adapter.get_info().device_type == wgpu::DeviceType::Cpu);
+        Ok((instance, software))
+    };
+    vulkan_then_dx12(probe, |(_, software)| *software)
+        .map_or_else(|_| instance_for(wgpu::Backends::VULKAN | wgpu::Backends::DX12), |(instance, _)| instance)
+}
+
+pub fn instance_for(backends: wgpu::Backends) -> wgpu::Instance {
+    let descriptor = wgpu::InstanceDescriptor {
+        backends,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    };
+    wgpu::Instance::new(descriptor.with_env())
+}
+
+pub fn share_instance(instance: wgpu::Instance) -> Option<wgpu::Instance> {
     INSTANCE
-        .get_or_init(|| wgpu::Instance::new(instance_defaults().with_env()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .replace(instance)
+}
+
+static INSTANCE: Mutex<Option<wgpu::Instance>> = Mutex::new(None);
+
+pub fn instance() -> wgpu::Instance {
+    INSTANCE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(default_instance)
         .clone()
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod instance_tests {
+    use super::vulkan_then_dx12;
+    use wgpu::Backends;
+
+    fn choose(vulkan: Result<bool, &str>, dx12: Result<bool, &str>) -> (Result<(Backends, bool), String>, Vec<Backends>) {
+        let mut probed = Vec::new();
+        let chosen = vulkan_then_dx12(
+            |backends| {
+                probed.push(backends);
+                let found = if backends == Backends::VULKAN { vulkan } else { dx12 };
+                found.map(|software| (backends, software)).map_err(str::to_owned)
+            },
+            |&(_, software)| software,
+        );
+        (chosen, probed)
+    }
+
     #[test]
-    fn windows_defaults_request_directx_and_vulkan() {
+    fn hardware_vulkan_never_creates_dx12_and_anything_less_falls_back_to_it() {
+        assert_eq!(choose(Ok(false), Ok(false)), (Ok((Backends::VULKAN, false)), vec![Backends::VULKAN]));
+        let both = vec![Backends::VULKAN, Backends::DX12];
+        assert_eq!(choose(Err("none"), Ok(true)), (Ok((Backends::DX12, true)), both.clone()));
+        assert_eq!(choose(Ok(true), Ok(true)), (Ok((Backends::DX12, true)), both.clone()));
+        assert_eq!(choose(Ok(true), Err("none")), (Ok((Backends::VULKAN, true)), both.clone()));
         assert_eq!(
-            super::instance_defaults().backends,
-            wgpu::Backends::DX12 | wgpu::Backends::VULKAN,
+            choose(Err("no driver"), Err("no device")),
+            (Err("Vulkan: no driver; DirectX 12: no device".to_owned()), both),
         );
     }
 }

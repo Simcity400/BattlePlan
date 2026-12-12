@@ -79,7 +79,7 @@ fn demand_inner(
                     add(&mut rows, 5, wings.count as usize)?;
                     for index in 0..wings.count {
                         let wing = pointer(memory, wings, index)?;
-                        name(memory, at(wing, cair_wing::NAME)?, &mut rows)?;
+                        name(memory, at(wing, engine_sites::after_strength(cair_wing::NAME))?, &mut rows)?;
                         let region = field::<u64>(
                             memory,
                             wing,
@@ -106,18 +106,6 @@ fn demand_inner(
     regions.sort_unstable();
     regions.dedup();
     rows[7] = regions.len();
-    for region in regions {
-        let count = field::<i32>(memory, region, engine_native_parts::cstrategic_region::PROVINCES_COUNT)?;
-        if count > 0 {
-            add(
-                &mut rows,
-                6,
-                (count as usize)
-                    .checked_mul(24)
-                    .ok_or("fuel demand weather sizing overflow")?,
-            )?;
-        }
-    }
     let group_count = match corders_group::count_roots(memory, base) {
         Outcome::Rows { len } => len,
         Outcome::Truncated { len, unread_rows } => len

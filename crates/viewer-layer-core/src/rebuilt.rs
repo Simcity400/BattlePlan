@@ -1,8 +1,7 @@
 
 use crate::layers::{Published, Retirement};
 use crate::playhead_host::{
-    Entry,
-    views::{Need, Recording},
+    views::{Need, Recording, RowsFrom},
     timeline::{self, Mark},
     views,
 };
@@ -145,7 +144,7 @@ fn add(sums: &mut Vec<(&'static str, u64)>, name: &'static str, value: u64) {
 
 struct State<P> {
     name: &'static str,
-    source: Option<(Arc<Entry>, Recording)>,
+    source: Option<(RowsFrom, Recording)>,
     seen: Option<Seen>,
     generation: u64,
     open: bool,
@@ -243,20 +242,21 @@ impl<P: Send + Sync + 'static> Rebuilt<P> {
         Ok(Self { shared, worker: Some(worker), name, maker, timed })
     }
 
-    pub fn set_source(&self, entry: Arc<Entry>, recording: Recording, seen: Seen) -> io::Result<()> {
-        self.attach(entry, recording)?;
+    pub fn set_source(&self, from: impl Into<RowsFrom>, recording: Recording, seen: Seen) -> io::Result<()> {
+        self.attach(from, recording)?;
         self.set_seen(seen);
         Ok(())
     }
 
-    pub fn attach(&self, entry: Arc<Entry>, recording: Recording) -> io::Result<()> {
+    pub fn attach(&self, from: impl Into<RowsFrom>, recording: Recording) -> io::Result<()> {
+        let from = from.into();
         let mut state = self.shared.lock();
-        if state.source.as_ref().is_some_and(|(held, _)| Arc::ptr_eq(held, &entry)) {
+        if state.source.as_ref().is_some_and(|(held, _)| held.same(&from)) {
             return Ok(());
         }
-        let absent = absent(&entry, &state.tables);
+        let absent = absent_from(&from, &state.tables);
         state.refused.set_if_changed((!absent.is_empty()).then(|| refusal(&format!("the {} layer", self.name), &absent)));
-        state.source = Some((entry, recording));
+        state.source = Some((from, recording));
         Ok(())
     }
 
@@ -318,7 +318,7 @@ impl<P: Send + Sync + 'static> Rebuilt<P> {
         }
         let additional: Vec<_> = tables.into_iter().filter(|table| {
             !state.tables.contains(table)
-                && state.source.as_ref().is_some_and(|(entry, _)| crate::playhead_host::details::held_at_all(entry, *table))
+                && state.source.as_ref().is_some_and(|(from, _)| from.holds(*table))
         }).collect();
         state.tables.extend(additional);
         state.tables.sort_unstable_by_key(|table| table.index());
@@ -458,8 +458,8 @@ impl<P> Drop for Rebuilt<P> {
     }
 }
 
-pub fn absent(entry: &Entry, tables: &[TableId]) -> Vec<TableId> {
-    tables.iter().copied().filter(|&table| !crate::playhead_host::details::held_at_all(entry, table)).collect()
+pub fn absent_from(from: &RowsFrom, tables: &[TableId]) -> Vec<TableId> {
+    tables.iter().copied().filter(|&table| !from.holds(table)).collect()
 }
 
 pub fn refusal(what: &str, absent: &[TableId]) -> String {
@@ -467,9 +467,7 @@ pub fn refusal(what: &str, absent: &[TableId]) -> String {
     format!("The recording holds no {}, which {what} reads", names.join(", "))
 }
 
-pub fn panicked(payload: &(dyn std::any::Any + Send)) -> String {
-    payload.downcast_ref::<&str>().map(|text| (*text).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_else(|| "a panic with no message".to_owned())
-}
+pub use viewer_runtime::errors::panicked;
 
 fn attempt<B: Build, T>(build: &B, run: impl FnOnce() -> io::Result<T>) -> Result<T, String> {
     let ran = std::panic::catch_unwind(AssertUnwindSafe(|| engine_executable::executable_tables::scope(build.tables(), run)));
@@ -634,7 +632,7 @@ fn work<B: Build>(shared: &Shared<B::Product>, build: &B, rules: &Rules) {
         timeline::mark(rules.maker, Mark::BuildEnded);
         let mut state = shared.lock();
         if !missed.is_empty() {
-            let absent = state.source.as_ref().map_or_else(Vec::new, |(entry, _)| absent(entry, &missed));
+            let absent = state.source.as_ref().map_or_else(Vec::new, |(from, _)| absent_from(from, &missed));
             if !absent.is_empty() {
                 state.refused.set_if_changed(Some(refusal(&format!("the {} layer", rules.name), &absent)));
                 shared.notify_product(&state);
@@ -704,8 +702,8 @@ impl<B: Build> Whole<B> {
         self
     }
 
-    pub fn in_window(mut self, entry: Arc<Entry>, recording: Recording) -> io::Result<Self> {
-        self.rebuilt.attach(entry, recording)?;
+    pub fn in_window(mut self, from: impl Into<RowsFrom>, recording: Recording) -> io::Result<Self> {
+        self.rebuilt.attach(from, recording)?;
         self.window = Some(Window::default());
         Ok(self)
     }

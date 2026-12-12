@@ -1,11 +1,10 @@
-
 use super::engaged;
 use viewer_foundation::{perspective::{SharingUnknown, Vision}, tables::rows};
 use replay_data::{rows::LandCombatSideRow, rows::TableId, rows::tables};
-use replay_frame::frame::{DecodedFrame, Tables};
+use replay_frame::frame::DecodedFrame;
 use std::{collections::BTreeMap, io};
 
-pub const FIXED: i64 = 100_000;
+pub use game_base::land_combat_progress::{SCALE as FIXED, land_progress};
 
 pub struct Progresses(BTreeMap<u64, Result<i64, u64>>);
 
@@ -16,21 +15,11 @@ impl Progresses {
             .iter()
             .map(|row| (row.id, row.organisation))
             .collect();
-        let sum = |members: &[u64]| {
-            members.iter().try_fold(0_i64, |total, id| {
-                Ok(total.wrapping_add(*organisation.get(id).ok_or(*id)?))
-            })
-        };
         Ok(Self(
             rows::<tables::LandCombats>(frame)?
                 .rows()
                 .iter()
-                .map(|combat| {
-                    let progress = sum(&combat.attackers).and_then(|attacker| {
-                        Ok(attacker_progress(attacker, sum(&combat.defenders)?))
-                    });
-                    (combat.id, progress)
-                })
+                .map(|combat| (combat.id, land_progress(&combat.attackers, &combat.defenders, |id| organisation.get(&id).copied())))
                 .collect(),
         ))
     }
@@ -42,17 +31,6 @@ impl Progresses {
     pub fn unrecorded(&self, combat: u64) -> Option<u64> {
         self.0.get(&combat)?.err()
     }
-}
-
-pub fn attacker_progress(attacker: i64, defender: i64) -> i64 {
-    let total = attacker.wrapping_add(defender);
-    if total < 1 {
-        return FIXED / 2;
-    }
-    if (attacker as u64).wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd {
-        return FIXED;
-    }
-    (attacker.wrapping_mul(FIXED) / total).clamp(0, FIXED)
 }
 
 pub fn undefended(cause: SharingUnknown) -> &'static str {
@@ -112,51 +90,7 @@ impl engaged::Sides for LandSides {
     }
 }
 
-pub fn land_sides<F: Tables + ?Sized>(frame: &F) -> io::Result<engaged::HourSides> {
-    let sides = sides(frame)?;
-    let combats = viewer_foundation::fold_tables::available::<tables::LandCombats, F>(frame)?;
-    let mut out = engaged::HourSides {
-        sides: BTreeMap::new(),
-        complete: combats.is_complete(),
-        removal: engaged::Removal::BothSidesUnlessRoundRetreat,
-    };
-    for combat in combats.rows() {
-        let sets = sides.get(&combat.id);
-        for (side, units, lists) in [
-            (
-                0,
-                &combat.attackers,
-                sets.map(|s| (s.attacker_primary.clone(), s.attacker_secondary.clone())),
-            ),
-            (
-                1,
-                &combat.defenders,
-                sets.map(|s| (s.defender_primary.clone(), s.defender_secondary.clone())),
-            ),
-        ] {
-            let mut units = units.clone();
-            units.sort_unstable();
-            out.sides.insert(
-                (combat.id, side),
-                engaged::Side {
-                    units: Some(units),
-                    added: engaged::Added::NoTrigger,
-                    unit_lists: lists.clone(),
-                    lists,
-                },
-            );
-        }
-    }
-    Ok(out)
-}
-
-pub fn sides<F: Tables + ?Sized>(frame: &F) -> io::Result<BTreeMap<u64, &LandCombatSideRow>> {
-    Ok(viewer_foundation::fold_tables::available::<tables::LandCombatSides, F>(frame)?
-        .rows()
-        .iter()
-        .map(|row| (row.combat, row))
-        .collect())
-}
+pub use engagement_fold::sides::{land_side_rows as sides, land_sides};
 
 #[cfg(test)]
 mod tests {
@@ -195,18 +129,6 @@ mod tests {
                 ..Default::default()
             }]));
         frame
-    }
-
-    #[test]
-    fn progress_sums_every_member_and_a_missing_one_is_unknown() {
-        let full = frame(vec![(1, 1), (2, 2), (3, 6)]);
-        assert_eq!(Progresses::read(&full).unwrap().attacker(62), Some(33_333));
-        let short = frame(vec![(1, 1), (3, 6)]);
-        assert_eq!(Progresses::read(&short).unwrap().attacker(62), None);
-        assert_eq!(Progresses::read(&short).unwrap().unrecorded(62), Some(2));
-        let defender = frame(vec![(1, 1), (2, 2)]);
-        assert_eq!(Progresses::read(&defender).unwrap().unrecorded(62), Some(3));
-        assert_eq!(Progresses::read(&full).unwrap().unrecorded(62), None);
     }
 
     #[test]
@@ -269,21 +191,5 @@ mod tests {
             }
         );
         assert_eq!(sample.sides[&(62, 1)].lists, Some((vec![], vec![9])));
-    }
-
-    #[test]
-    fn progress_keeps_native_wrapping_arithmetic() {
-        for (attacker, defender, expected) in [
-            (0, 0, 50_000),
-            (1, 2, 33_333),
-            (2, 1, 66_666),
-            (-1, 10, 0),
-            (10, -1, 100_000),
-            (i64::MAX, 0, 100_000),
-            (i64::MAX, 1, 50_000),
-            (i64::MAX / 2, 1, 0),
-        ] {
-            assert_eq!(attacker_progress(attacker, defender), expected);
-        }
     }
 }

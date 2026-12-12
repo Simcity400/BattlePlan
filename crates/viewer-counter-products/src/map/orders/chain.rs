@@ -14,7 +14,7 @@ pub struct Pair {
 }
 
 pub struct ChainWorld<'a> {
-    pub borders: &'a BTreeMap<(u32, u32), Vec<[i32; 2]>>,
+    pub borders: &'a viewer_gpu::province_geometry::BorderPixels,
     pub border_target: &'a dyn Fn(u32, u32) -> Option<u32>,
     pub raster: Option<&'a Raster<'a>>,
 }
@@ -102,8 +102,11 @@ pub fn build(pairs: &[Pair], world: &ChainWorld<'_>, params: ChainParams) -> Opt
         if raw.is_empty() {
             continue;
         }
-        let first = raw[0];
-        let last = raw[raw.len() - 1];
+        let first = [i32::from(raw[0][0]), i32::from(raw[0][1])];
+        let last = [
+            i32::from(raw[raw.len() - 1][0]),
+            i32::from(raw[raw.len() - 1][1]),
+        ];
         let mut reverse = false;
         if !out.is_empty()
             && let Some((start, end)) = previous_ends
@@ -123,9 +126,9 @@ pub fn build(pairs: &[Pair], world: &ChainWorld<'_>, params: ChainParams) -> Opt
             }
         }
         let ordered: Vec<[i32; 2]> = if reverse {
-            raw.iter().rev().copied().collect()
+            raw.iter().rev().map(|&[x, z]| [i32::from(x), i32::from(z)]).collect()
         } else {
-            raw.clone()
+            raw.iter().map(|&[x, z]| [i32::from(x), i32::from(z)]).collect()
         };
         previous_ends = Some((ordered[0], ordered[ordered.len() - 1]));
         let mut kept = Vec::with_capacity(ordered.len());
@@ -287,7 +290,7 @@ mod tests {
 
     #[test]
     fn integer_chains_keep_scan_ties_and_reject_disconnected_islands() {
-        let borders = BTreeMap::from([((1, 2), vec![[0, 0], [1, 0], [9, 0], [2, 0]])]);
+        let borders = viewer_gpu::province_geometry::BorderPixels::from_map(BTreeMap::from([((1, 2), vec![[0, 0], [1, 0], [9, 0], [2, 0]])]));
         let border_target = |_: u32, target: u32| Some(target);
         let world = ChainWorld {
             borders: &borders,
@@ -309,12 +312,12 @@ mod tests {
 
     #[test]
     fn redirected_pairs_use_each_sources_pixels_and_missing_neighbours_contribute_none() {
-        let borders = BTreeMap::from([
+        let borders = viewer_gpu::province_geometry::BorderPixels::from_map(BTreeMap::from([
             ((1, 2), vec![[9, 9]]),
             ((1, 3), vec![[0, 1], [1, 1]]),
             ((2, 3), vec![[2, 3], [3, 3]]),
             ((3, 4), vec![[5, 5], [6, 5]]),
-        ]);
+        ]));
         let border_target = |source: u32, target: u32| match (source, target) {
             (1, 2) | (2, 1) => Some(3),
             _ => None,
@@ -349,10 +352,10 @@ mod tests {
 
     #[test]
     fn the_first_join_orients_the_chain_and_later_chains_follow() {
-        let borders = BTreeMap::from([
+        let borders = viewer_gpu::province_geometry::BorderPixels::from_map(BTreeMap::from([
             ((1, 2), vec![[0, 0], [1, 0]]),
             ((2, 3), vec![[2, 0], [1, 0]]),
-        ]);
+        ]));
         let border_target = |_: u32, target: u32| Some(target);
         let world = ChainWorld {
             borders: &borders,
@@ -423,7 +426,7 @@ mod tests {
             controllers,
             links: &links,
         };
-        let borders = BTreeMap::from([((1, 3), vec![[0, 1], [1, 1]])]);
+        let borders = viewer_gpu::province_geometry::BorderPixels::from_map(BTreeMap::from([((1, 3), vec![[0, 1], [1, 1]])]));
         let border_target = |_: u32, _: u32| Some(3);
         let world = ChainWorld {
             borders: &borders,
@@ -461,7 +464,7 @@ mod tests {
             controllers,
             links: &links,
         };
-        let borders = BTreeMap::from([((1, 2), vec![[0, 1], [1, 1], [2, 1]])]);
+        let borders = viewer_gpu::province_geometry::BorderPixels::from_map(BTreeMap::from([((1, 2), vec![[0, 1], [1, 1], [2, 1]])]));
         let border_target = |_: u32, target: u32| Some(target);
         let world = ChainWorld {
             borders: &borders,

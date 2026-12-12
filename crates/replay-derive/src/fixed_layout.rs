@@ -489,8 +489,16 @@ pub const ORGANISATION_POLICY_COST: Family = Family {
     tables: &[TableId::IndustrialOrganisationPolicies],
 };
 
+pub const CIVILIAN_FACTORY_USE: Family = Family {
+    name: "civilian factory use",
+    keys: &[keys::CIVILIAN_FACTORY_USE],
+    tokens: &[],
+    tables: &[TableId::CountryFactories],
+};
+
 pub const FAMILIES: &[Family] = &[
     PRODUCTION_MODIFIERS,
+    CIVILIAN_FACTORY_USE,
     DESIGN_ORGANISATION_CHANGE,
     ORGANISATION_POLICY_COST,
     MOVEMENT,

@@ -598,8 +598,12 @@ fn operatives_colour_the_selected_countrys_network_states_its_targets_control() 
         [0.4, 0.9, 0.3, 1.0]
     );
     assert_eq!(network_color(&defines, 0, false), [0.1, 0.1, 0.5, 0.2]);
-    let german = run(&frame, Some(0)).draw.unwrap().layer.unwrap();
+    assert_eq!(fill.quiet, None, "a country with networks paints them");
+    let german = run(&frame, Some(0));
+    assert_eq!(german.quiet, None, "a country with a network paints it");
+    let german = german.draw.unwrap().layer.unwrap();
     assert_eq!(german.styles.keys().copied().collect::<Vec<_>>(), [3]);
+    assert_eq!(run(&frame, Some(2)).quiet, Some(Quiet::Networks { country: 2 }), "a country that holds no network has nothing for the mode to paint, and the recording says so");
     let refused = run(&frame, None);
     assert_eq!(
         refused.draw.unwrap().channels,
@@ -611,6 +615,8 @@ fn operatives_colour_the_selected_countrys_network_states_its_targets_control() 
         reason: "not recorded".into(),
     }
     .into();
+    let refused = run(&unavailable, Some(2));
+    assert_eq!(refused.quiet, None, "networks not recorded never read as no networks");
     let refused = run(&unavailable, Some(1));
     assert_eq!(
         refused.draw.unwrap().channels,
@@ -622,6 +628,35 @@ fn operatives_colour_the_selected_countrys_network_states_its_targets_control() 
             .iter()
             .any(|why| why.contains("IntelNetworks"))
     );
+}
+
+#[test]
+fn resistance_and_compliance_say_when_the_viewing_country_occupies_no_states() {
+    use replay_data::rows::StateResistanceRow;
+    let mut frame = frame();
+    frame.tables[TableId::States.index()] = TableView::Complete(TableRows::States(
+        [(1, 100), (2, 200), (3, 200)]
+            .into_iter()
+            .map(|(id, controller)| StateRow { id, controller, ..Default::default() })
+            .collect(),
+    ))
+    .into();
+    let resistance = |rows: Vec<StateResistanceRow>| TableView::Complete(TableRows::StateResistance(rows)).into();
+    let row = |state, country| StateResistanceRow { state, country, level: 40_000, compliance: 20_000, ..Default::default() };
+    let content = content(MapModes::default());
+    let run = |frame: &DecodedFrame, stock, selected| {
+        checked_fill(&MapMode::Stock(stock), &Inputs { content: &content, map: &map(), frame, selected, world: None, colour: None }).unwrap().quiet
+    };
+    frame.tables[TableId::StateResistance.index()] = resistance(vec![row(1, 0), row(2, 300), row(3, 0)]);
+    for stock in [Stock::Resistance, Stock::Compliance] {
+        assert_eq!(run(&frame, stock, Some(0)), Some(Quiet::Occupies { country: 0 }), "{stock:?}: a country whose states are all its own has nothing for the mode to paint");
+        assert_eq!(run(&frame, stock, Some(1)), None, "{stock:?}: a country holding an occupied state paints it");
+    }
+    frame.tables[TableId::StateResistance.index()] = resistance(vec![row(2, 300)]);
+    assert_eq!(run(&frame, Stock::Resistance, Some(0)), Some(Quiet::Occupies { country: 0 }), "a state with no occupation row in a table read whole is not occupied, as the recorder's occupation totals read it");
+    assert_eq!(run(&frame, Stock::Resistance, Some(1)), None);
+    frame.tables[TableId::StateResistance.index()] = TableView::Unavailable { reason: "not recorded".into() }.into();
+    assert_eq!(run(&frame, Stock::Resistance, Some(0)), None, "occupation not recorded never reads as none");
 }
 
 #[test]
@@ -680,6 +715,17 @@ fn each_mode_chooses_whose_names_the_map_writes_far_and_near() {
     assert_eq!(far(MapMode::Stock(Stock::Resistance)), NameLayer::Countries);
     assert_eq!(far(MapMode::Stock(Stock::Players)), NameLayer::Players);
     assert_eq!(far(MapMode::Scripted("players".into())), NameLayer::Players);
+    let mut players = frame();
+    assert_eq!(player_labels(&players).unwrap().groups[&1].1.as_deref(), Ok("Player 1 (name not set)"));
+    players.tables[TableId::Players.index()] = TableView::Complete(TableRows::Players(vec![
+        PlayerRow { id: 7, country: 100, name: b"Vexil".to_vec(), ..Default::default() },
+        PlayerRow { id: 3, country: 200, name: b"  ".to_vec(), ..Default::default() },
+        PlayerRow { id: 9, country: 300, name: vec![0xff], ..Default::default() },
+    ])).into();
+    let labels = player_labels(&players).unwrap();
+    assert_eq!(labels.groups[&0].1.as_deref(), Ok("Vexil"));
+    assert_eq!(labels.groups[&1].1.as_deref(), Ok("Player 3 (name not set)"));
+    assert_eq!(labels.groups[&2].1.as_deref(), Ok("Player 9 (name unreadable)"));
     for stock in [Stock::StrategicAir, Stock::StrategicNavy] {
         assert_eq!(far(MapMode::Stock(stock)), NameLayer::StrategicRegions);
     }
@@ -2515,13 +2561,30 @@ fn a_map_recording_offers_only_the_modes_whose_tables_it_records() {
     ];
     assert_eq!(offered, expected.into_iter().collect());
     let refusal = Stock::Diplomacy.unavailable_in(CaptureMode::Map).unwrap();
-    assert!(
-        refusal.starts_with("Not in this recording: a map recording leaves out"),
-        "{refusal}"
-    );
+    let named = refusal.trim_start_matches("\u{11}RNot in this recording: ").trim_end_matches("\u{11}!");
+    assert!(!named.is_empty() && named.split(", ").all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase() || c == ' ')), "parts are named in words, not as debug identifiers: {refusal}");
+    for stock in Stock::ALL {
+        for mode in [CaptureMode::Map, CaptureMode::Full] {
+            if let Some(line) = stock.unavailable_in(mode) {
+                assert!(!line.contains('\n') && !line.contains('[') && !line.contains("leaves out") && line.len() < 120, "{stock:?}: {line}");
+                assert_red_game_text(&line, &format!("{stock:?}"));
+            }
+        }
+    }
     let scripted = MapMode::Scripted("synthetic".into());
     assert!(scripted.unavailable_in(CaptureMode::Full).is_none());
-    assert!(scripted.unavailable_in(CaptureMode::Map).is_some());
+    let line = scripted.unavailable_in(CaptureMode::Map).unwrap();
+    assert_red_game_text(&line, "scripted");
+    assert_eq!(content_reader_localisation::localisation::plain_text(&line).as_deref(), Ok("Not in this recording: the data its scripts read"));
+}
+
+fn assert_red_game_text(line: &str, what: &str) {
+    use content_reader_localisation::localisation::{Piece, pieces};
+    let parts = pieces(line);
+    assert!(
+        matches!(parts.as_slice(), [Piece::Colour('R'), Piece::Text(text), Piece::Colour('!')] if text.starts_with("Not in this recording: ") && !text.contains('§')),
+        "{what}: {line:?} is not one red span of stored game text: {parts:?}"
+    );
 }
 
 #[test]

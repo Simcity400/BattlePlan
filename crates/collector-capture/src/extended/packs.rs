@@ -365,6 +365,7 @@ impl Captured {
         packs.ticks = [0; TABLE_COUNT];
         packs.capture_mode = self.capture_mode;
         crate::acquisition_jobs::SlowRequest {
+            workers: crate::acquisition_jobs::variant_workers::Dispatch::default(),
             countries: engine_allocation::SharedBox::clone(countries),
             base,
             game_state: state,
@@ -491,6 +492,7 @@ impl Captured {
             industrial_organisations::Captured::vacant(),
         );
         crate::acquisition_jobs::IndustrialOrganisationsRequest {
+            workers: Default::default(),
             countries: engine_allocation::SharedBox::clone(countries),
             base,
             game_state: state,
@@ -737,6 +739,7 @@ impl Captured {
         self.swap_raid_state(&mut packs);
         packs.ticks = [0; TABLE_COUNT];
         crate::acquisition_jobs::RaidStateRequest {
+            workers: Default::default(),
             countries: engine_allocation::SharedBox::clone(countries),
             base,
             game_state: state,
@@ -1318,6 +1321,153 @@ pub(crate) struct OrdinaryMapPacks {
     pub(crate) battle_sounds: battle_sounds::Captured,
     ticks: [u64; TABLE_COUNT],
     failure: Option<&'static str>,
+}
+
+pub(crate) struct OrdinaryMapAux {
+    group_counters: group_counters::Captured,
+    battle_sounds: battle_sounds::Captured,
+    ticks: [u64; TABLE_COUNT],
+}
+
+impl OrdinaryMapAux {
+    pub(crate) fn capture(&mut self, memory: &impl Memory, base: usize, game_state: usize) {
+        let _allocation_phase =
+            collector_memory::terminal::enter(collector_memory::terminal::Phase::Extended);
+        self.ticks = [0; TABLE_COUNT];
+        scatter(
+            &group_counters::TABLES,
+            // SAFETY: Admitted hourly capture records HQ-group demand for the active session.
+            unsafe { self.group_counters.acquire(memory, base, game_state) },
+            &mut self.ticks,
+        );
+        scatter(
+            &battle_sounds::TABLES,
+            self.battle_sounds.capture(memory, base, game_state),
+            &mut self.ticks,
+        );
+    }
+}
+
+pub(crate) struct OrdinaryMapExtra {
+    railway_guns: railway_guns::Captured,
+    map_facilities: map_facilities::Captured,
+    saved_event_targets: saved_event_targets::Captured,
+    game_score: game_score::Captured,
+    ticks: [u64; TABLE_COUNT],
+}
+
+impl OrdinaryMapExtra {
+    pub(crate) fn capture(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        game_state: usize,
+        hour: i32,
+    ) {
+        let _allocation_phase =
+            collector_memory::terminal::enter(collector_memory::terminal::Phase::Extended);
+        self.ticks = [0; TABLE_COUNT];
+        scatter(
+            &railway_guns::TABLES,
+            self.railway_guns
+                .acquire_with_hour(memory, base, game_state, hour),
+            &mut self.ticks,
+        );
+        scatter(
+            &map_facilities::TABLES,
+            self.map_facilities.capture(memory, base, game_state),
+            &mut self.ticks,
+        );
+        scatter(
+            &saved_event_targets::TABLES,
+            self.saved_event_targets.capture(memory, base, game_state),
+            &mut self.ticks,
+        );
+        scatter(
+            &game_score::TABLES,
+            self.game_score.capture(memory, base, game_state),
+            &mut self.ticks,
+        );
+    }
+}
+
+impl OrdinaryMapPacks {
+    pub(crate) fn take_aux(&mut self) -> OrdinaryMapAux {
+        OrdinaryMapAux {
+            group_counters: std::mem::replace(
+                &mut self.group_counters,
+                group_counters::Captured::vacant(),
+            ),
+            battle_sounds: std::mem::replace(
+                &mut self.battle_sounds,
+                battle_sounds::Captured::vacant(),
+            ),
+            ticks: [0; TABLE_COUNT],
+        }
+    }
+
+    pub(crate) fn take_extra(&mut self) -> OrdinaryMapExtra {
+        OrdinaryMapExtra {
+            railway_guns: std::mem::replace(
+                &mut self.railway_guns,
+                railway_guns::Captured::vacant(),
+            ),
+            map_facilities: std::mem::replace(
+                &mut self.map_facilities,
+                map_facilities::Captured::vacant(),
+            ),
+            saved_event_targets: std::mem::replace(
+                &mut self.saved_event_targets,
+                saved_event_targets::Captured::vacant(),
+            ),
+            game_score: std::mem::replace(&mut self.game_score, game_score::Captured::vacant()),
+            ticks: [0; TABLE_COUNT],
+        }
+    }
+
+    pub(crate) fn capture_primary(&mut self, memory: &impl Memory, base: usize, game_state: usize) {
+        let _allocation_phase =
+            collector_memory::terminal::enter(collector_memory::terminal::Phase::Extended);
+        self.ticks = [0; TABLE_COUNT];
+        self.failure = None;
+        scatter(
+            &naval_bases::TABLES,
+            // SAFETY: Admitted naval-base capture reads the live image and settles or
+            // discards its owned management loan before frame reuse or detach.
+            unsafe {
+                self.naval_bases.acquire(
+                    memory,
+                    base,
+                    game_state,
+                    collector_workers::panic_failure::owned_failed,
+                )
+            },
+            &mut self.ticks,
+        );
+        scatter(
+            &active_abilities::TABLES,
+            self.active_abilities.capture(memory, base, game_state),
+            &mut self.ticks,
+        );
+    }
+
+    pub(crate) fn restore_aux(&mut self, aux: OrdinaryMapAux) {
+        self.group_counters = aux.group_counters;
+        self.battle_sounds = aux.battle_sounds;
+        for (dst, src) in self.ticks.iter_mut().zip(aux.ticks) {
+            *dst = dst.saturating_add(src);
+        }
+    }
+
+    pub(crate) fn restore_extra(&mut self, extra: OrdinaryMapExtra) {
+        self.railway_guns = extra.railway_guns;
+        self.map_facilities = extra.map_facilities;
+        self.saved_event_targets = extra.saved_event_targets;
+        self.game_score = extra.game_score;
+        for (dst, src) in self.ticks.iter_mut().zip(extra.ticks) {
+            *dst = dst.saturating_add(src);
+        }
+    }
 }
 
 pub(crate) struct OrdinaryTaskForcePacks {
@@ -2127,7 +2277,7 @@ impl RaidLaunchPacks {
 }
 
 impl SlowPacks {
-    pub(super) fn fail(&mut self, hour: i32, force_full: bool, reason: &'static str) {
+    pub(crate) fn fail(&mut self, hour: i32, force_full: bool, reason: &'static str) {
         self.peace_bids.fail_capture(hour, force_full, reason);
         self.map_names.fail_capture(hour, force_full, reason);
         self.visibility.fail_capture(hour, force_full, reason);
@@ -2264,6 +2414,7 @@ impl SlowPacks {
                 game_state,
                 hour,
                 force_full,
+                self.capture_mode,
                 stores.local_subunits.as_deref_mut(),
             ),
             &mut ticks,
@@ -2293,6 +2444,311 @@ impl SlowPacks {
             );
         }
         self.ticks = ticks;
+    }
+}
+
+pub(crate) struct SlowLaneA {
+    pub logistics: logistics::Captured,
+    pub country_factories: country_factories::Captured,
+    pub state_building_inputs: state_building_inputs::Captured,
+    pub capture_mode: replay_data::scope::CaptureMode,
+    pub game_state: usize,
+    pub hour: i32,
+    pub force_full: bool,
+    pub ticks: [u64; TABLE_COUNT],
+}
+
+impl SlowLaneA {
+    pub fn capture(&mut self, memory: &impl Memory, base: usize) {
+        let _allocation_phase =
+            collector_memory::terminal::enter(collector_memory::terminal::Phase::Extended);
+        let mut ticks = [0; TABLE_COUNT];
+        let recorded = |tables: &[TableId]| {
+            collector_extended_support::outcomes::records_any(self.capture_mode, tables)
+        };
+        macro_rules! staggered {
+            ($($pack:ident),+ $(,)?) => {$(
+                if recorded(&$pack::TABLES) {
+                    scatter(
+                        &$pack::TABLES,
+                        self.$pack.capture(memory, base, self.game_state, self.hour, self.force_full),
+                        &mut ticks,
+                    );
+                } else {
+                    self.$pack.fail_capture(self.hour, self.force_full, collector_extended_support::outcomes::NOT_RECORDED);
+                }
+            )+};
+        }
+        staggered!(logistics, country_factories, state_building_inputs);
+        self.ticks = ticks;
+    }
+}
+
+pub(crate) struct SlowLaneB {
+    pub peace_bids: peace_bids::Captured,
+    pub map_names: map_names::Captured,
+    pub faction_theatres: faction_theatres::Captured,
+    pub combat_log: combat_log::Captured,
+    pub capture_mode: replay_data::scope::CaptureMode,
+    pub game_state: usize,
+    pub hour: i32,
+    pub force_full: bool,
+    pub ticks: [u64; TABLE_COUNT],
+}
+
+impl SlowLaneB {
+    pub fn capture(&mut self, memory: &impl Memory, base: usize) {
+        let _allocation_phase =
+            collector_memory::terminal::enter(collector_memory::terminal::Phase::Extended);
+        let mut ticks = [0; TABLE_COUNT];
+        let recorded = |tables: &[TableId]| {
+            collector_extended_support::outcomes::records_any(self.capture_mode, tables)
+        };
+        macro_rules! staggered {
+            ($($pack:ident),+ $(,)?) => {$(
+                if recorded(&$pack::TABLES) {
+                    scatter(
+                        &$pack::TABLES,
+                        self.$pack.capture(memory, base, self.game_state, self.hour, self.force_full),
+                        &mut ticks,
+                    );
+                } else {
+                    self.$pack.fail_capture(self.hour, self.force_full, collector_extended_support::outcomes::NOT_RECORDED);
+                }
+            )+};
+        }
+        staggered!(peace_bids, map_names, faction_theatres);
+        scatter(
+            &combat_log::TABLES,
+            // SAFETY: Admitted hourly capture owns this hour's combat-log lane while attached.
+            unsafe {
+                self.combat_log
+                    .capture(memory, base, self.game_state, self.hour, self.force_full)
+            },
+            &mut ticks,
+        );
+        self.ticks = ticks;
+    }
+}
+
+pub(crate) struct SlowLaneC {
+    pub modifier_definitions: modifier_definitions::Captured,
+    pub country_tactic_unlocks: country_tactic_unlocks::Captured,
+    pub model_inputs: model_inputs::Captured,
+    pub doctrines: Option<
+        engine_allocation::SharedBox<std::sync::Mutex<collector_slow_tables::doctrines::Store>>,
+    >,
+    pub local_subunits: Option<Box<model_inputs::LocalStore>>,
+    pub doctrine_bytes: Option<u64>,
+    pub capture_mode: replay_data::scope::CaptureMode,
+    pub game_state: usize,
+    pub hour: i32,
+    pub force_full: bool,
+    pub ticks: [u64; TABLE_COUNT],
+}
+
+impl SlowLaneC {
+    pub fn capture(&mut self, memory: &impl Memory, base: usize) {
+        let _allocation_phase =
+            collector_memory::terminal::enter(collector_memory::terminal::Phase::Extended);
+        let mut ticks = [0; TABLE_COUNT];
+        let recorded = |tables: &[TableId]| {
+            collector_extended_support::outcomes::records_any(self.capture_mode, tables)
+        };
+        if recorded(&modifier_definitions::TABLES) {
+            scatter(
+                &modifier_definitions::TABLES,
+                self.modifier_definitions.capture(
+                    memory,
+                    base,
+                    self.game_state,
+                    self.hour,
+                    self.force_full,
+                ),
+                &mut ticks,
+            );
+        } else {
+            self.modifier_definitions.fail_capture(
+                self.hour,
+                self.force_full,
+                collector_extended_support::outcomes::NOT_RECORDED,
+            );
+        }
+        scatter(
+            &country_tactic_unlocks::TABLES,
+            self.country_tactic_unlocks.capture_carried(
+                memory,
+                base,
+                self.game_state,
+                self.hour,
+                self.force_full,
+                self.doctrines
+                    .as_deref()
+                    .filter(|_| recorded(&collector_slow_tables::doctrines::TABLES)),
+            ),
+            &mut ticks,
+        );
+        self.doctrine_bytes = self
+            .country_tactic_unlocks
+            .doctrine_store_bytes()
+            .map(|bytes| bytes as u64);
+        scatter(
+            &model_inputs::TABLES,
+            self.model_inputs.capture_carried(
+                memory,
+                base,
+                self.game_state,
+                self.hour,
+                self.force_full,
+                self.capture_mode,
+                self.local_subunits.as_deref_mut(),
+            ),
+            &mut ticks,
+        );
+        self.ticks = ticks;
+    }
+}
+
+impl SlowPacks {
+    pub(crate) fn take_lanes(
+        &mut self,
+        stores: &mut SlowStores,
+        game_state: usize,
+        hour: i32,
+        force_full: bool,
+    ) -> (SlowLaneA, SlowLaneB, SlowLaneC) {
+        let lane_a = SlowLaneA {
+            logistics: std::mem::replace(&mut self.logistics, logistics::Captured::vacant()),
+            country_factories: std::mem::replace(
+                &mut self.country_factories,
+                country_factories::Captured::vacant(),
+            ),
+            state_building_inputs: std::mem::replace(
+                &mut self.state_building_inputs,
+                state_building_inputs::Captured::vacant(),
+            ),
+            capture_mode: self.capture_mode,
+            game_state,
+            hour,
+            force_full,
+            ticks: [0; TABLE_COUNT],
+        };
+        let lane_b = SlowLaneB {
+            peace_bids: std::mem::replace(&mut self.peace_bids, peace_bids::Captured::vacant()),
+            map_names: std::mem::replace(&mut self.map_names, map_names::Captured::vacant()),
+            faction_theatres: std::mem::replace(
+                &mut self.faction_theatres,
+                faction_theatres::Captured::vacant(),
+            ),
+            combat_log: std::mem::replace(&mut self.combat_log, combat_log::Captured::vacant()),
+            capture_mode: self.capture_mode,
+            game_state,
+            hour,
+            force_full,
+            ticks: [0; TABLE_COUNT],
+        };
+        let lane_c = SlowLaneC {
+            modifier_definitions: std::mem::replace(
+                &mut self.modifier_definitions,
+                modifier_definitions::Captured::vacant(),
+            ),
+            country_tactic_unlocks: std::mem::replace(
+                &mut self.country_tactic_unlocks,
+                country_tactic_unlocks::Captured::vacant(),
+            ),
+            model_inputs: std::mem::replace(
+                &mut self.model_inputs,
+                model_inputs::Captured::vacant(),
+            ),
+            doctrines: stores.doctrines.take(),
+            local_subunits: stores.local_subunits.take(),
+            doctrine_bytes: None,
+            capture_mode: self.capture_mode,
+            game_state,
+            hour,
+            force_full,
+            ticks: [0; TABLE_COUNT],
+        };
+        (lane_a, lane_b, lane_c)
+    }
+
+    pub(crate) fn capture_local_lane(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        game_state: usize,
+        hour: i32,
+        force_full: bool,
+        stores: &mut SlowStores,
+    ) {
+        let _allocation_phase =
+            collector_memory::terminal::enter(collector_memory::terminal::Phase::Extended);
+        let mut ticks = [0; TABLE_COUNT];
+        scatter(
+            &super::visibility::TABLES,
+            self.visibility
+                .capture(memory, base, game_state, hour, force_full),
+            &mut ticks,
+        );
+        let recorded = |tables: &[TableId]| {
+            collector_extended_support::outcomes::records_any(self.capture_mode, tables)
+        };
+        if recorded(&hired_advisors::TABLES) {
+            scatter(
+                &hired_advisors::TABLES,
+                // SAFETY: Admitted hourly capture updates advisor-pool demand for the active session.
+                unsafe {
+                    self.hired_advisors.capture_carried(
+                        memory,
+                        base,
+                        game_state,
+                        hour,
+                        force_full,
+                        stores.advisors.as_deref_mut(),
+                        stores.available.as_deref_mut(),
+                    )
+                },
+                &mut ticks,
+            );
+        } else {
+            self.hired_advisors.fail_capture(
+                hour,
+                force_full,
+                collector_extended_support::outcomes::NOT_RECORDED,
+            );
+        }
+        self.ticks = ticks;
+    }
+
+    pub(crate) fn merge_lane_a(&mut self, lane: SlowLaneA) {
+        self.logistics = lane.logistics;
+        self.country_factories = lane.country_factories;
+        self.state_building_inputs = lane.state_building_inputs;
+        for (dst, src) in self.ticks.iter_mut().zip(lane.ticks) {
+            *dst = dst.saturating_add(src);
+        }
+    }
+
+    pub(crate) fn merge_lane_b(&mut self, lane: SlowLaneB) {
+        self.peace_bids = lane.peace_bids;
+        self.map_names = lane.map_names;
+        self.faction_theatres = lane.faction_theatres;
+        self.combat_log = lane.combat_log;
+        for (dst, src) in self.ticks.iter_mut().zip(lane.ticks) {
+            *dst = dst.saturating_add(src);
+        }
+    }
+
+    pub(crate) fn merge_lane_c(&mut self, lane: SlowLaneC, stores: &mut SlowStores) {
+        self.modifier_definitions = lane.modifier_definitions;
+        self.country_tactic_unlocks = lane.country_tactic_unlocks;
+        self.model_inputs = lane.model_inputs;
+        stores.doctrines = lane.doctrines;
+        stores.local_subunits = lane.local_subunits;
+        stores.doctrine_bytes = lane.doctrine_bytes;
+        for (dst, src) in self.ticks.iter_mut().zip(lane.ticks) {
+            *dst = dst.saturating_add(src);
+        }
     }
 }
 

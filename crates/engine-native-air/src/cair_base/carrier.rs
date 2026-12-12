@@ -145,21 +145,64 @@ pub(super) fn pool_metadata<M: Memory>(
         members,
         wings_start,
     } = observed;
-    if field::<u64>(memory, pool, cair_wing_pool::AIR_BASE_REFERENCE)? != registration.base {
+    let mut base_ref = [0_u8; 8];
+    let mut owner_raw = [0_u8; 8];
+    let mut def_raw = [0_u8; 8];
+    let pool_addrs = [
+        pool.checked_add(cair_wing_pool::AIR_BASE_REFERENCE)
+            .ok_or("carrier air-base field address overflow")?,
+        pool.checked_add(cair_wing_pool::OWNER)
+            .ok_or("carrier air-base field address overflow")?,
+        pool.checked_add(cair_wing_pool::DEFINITION)
+            .ok_or("carrier air-base field address overflow")?,
+    ];
+    let pool_copied = memory.copy_scattered(pool_addrs, &mut [&mut base_ref, &mut owner_raw, &mut def_raw]);
+    if pool_copied == 0 {
+        return Err("carrier air-base field unreadable");
+    }
+    if u64::from_le_bytes(base_ref) != registration.base {
         return Err("carrier registered pool belongs to another base");
     }
-    let owner = pointer(memory, pool, cair_wing_pool::OWNER)?;
-    if field::<u64>(memory, owner, 0)?
+    if pool_copied < 2 {
+        return Err("carrier air-base field unreadable");
+    }
+    let owner = usize::try_from(u64::from_le_bytes(owner_raw))
+        .ok()
+        .filter(|&value| value != 0)
+        .ok_or("carrier air-base pointer invalid")?;
+    let mut owner_vtable = [0_u8; 8];
+    let mut owner_country_raw = [0_u8; 4];
+    let owner_country_addr = owner
+        .checked_add(cstrategic_air::COUNTRY)
+        .ok_or("carrier air-base field address overflow")?;
+    let owner_copied = memory.copy_scattered(
+        [owner, owner_country_addr],
+        &mut [&mut owner_vtable, &mut owner_country_raw],
+    );
+    if owner_copied == 0 {
+        return Err("carrier air-base field unreadable");
+    }
+    if u64::from_le_bytes(owner_vtable)
         != engine_sites::at(image, cstrategic_air::VTABLE_RVA)
             .ok_or("carrier module address overflow")? as u64
     {
         return Err("carrier registered pool owner identity mismatch");
     }
-    let owner_country = field(memory, owner, cstrategic_air::COUNTRY)?;
+    if owner_copied < 2 {
+        return Err("carrier air-base field unreadable");
+    }
+    let owner_country = u32::from_le_bytes(owner_country_raw);
     if country_slot(countries, resolved, owner_country)? != registration.slot {
         return Err("carrier registered pool country differs from its container");
     }
-    let definition = pool_definition(memory, image, pool, database)?;
+    if pool_copied < 3 {
+        return Err("carrier air-base field unreadable");
+    }
+    let def_pointer = usize::try_from(u64::from_le_bytes(def_raw))
+        .ok()
+        .filter(|&value| value != 0)
+        .ok_or("carrier air-base pointer invalid")?;
+    let definition = pool_definition_ptr(memory, image, def_pointer, database)?;
     wings_start
         .checked_add(members.count as usize)
         .ok_or("carrier pool wing boundary overflow")?;
@@ -174,22 +217,23 @@ pub(super) fn pool_metadata<M: Memory>(
     })
 }
 
-fn pool_definition(
+fn pool_definition_ptr(
     memory: &impl Memory,
     image: usize,
-    pool: usize,
+    pointer: usize,
     database: &mut Option<Result<definition::Database, &'static str>>,
 ) -> Result<DefinitionIdentity, &'static str> {
-    let pointer = pointer(memory, pool, cair_wing_pool::DEFINITION)?;
     let (subunit_token, real) = definition_header(memory, image, pointer)?;
     let database = *database.get_or_insert_with(|| definition::Database::read(memory, image));
     let database = database?;
     let subunit_index = if real {
-        let index = field(memory, pointer, definition::DATABASE_INDEX)?;
+        let index = field(memory, pointer, engine_sites::after_strength(definition::DATABASE_INDEX))?;
         let global = database.entry(memory, index)?;
-        let (token, global_real) = definition_header(memory, image, global)?;
-        if !global_real || token != subunit_token {
-            return Err("carrier pool definition differs from its content database entry");
+        if global != pointer {
+            let (token, global_real) = definition_header(memory, image, global)?;
+            if !global_real || token != subunit_token {
+                return Err("carrier pool definition differs from its content database entry");
+            }
         }
         index as u32
     } else {
@@ -284,13 +328,6 @@ fn field<T: engine_native_memory::memory::Raw>(
         .filter(|_| pointer != 0)
         .and_then(|address| read(memory, address))
         .ok_or("carrier inventory field unreadable or address overflow")
-}
-
-fn pointer(memory: &impl Memory, object: usize, offset: usize) -> Result<usize, &'static str> {
-    usize::try_from(field::<u64>(memory, object, offset)?)
-        .ok()
-        .filter(|pointer| *pointer != 0)
-        .ok_or("carrier inventory pointer invalid or null")
 }
 
 #[cfg(test)]

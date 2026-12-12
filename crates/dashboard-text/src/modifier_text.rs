@@ -1,12 +1,7 @@
-use content_reader_parser::fixed5::{fixed5_percent, fixed5_to_string};
+use game_base::modifiers::{Shown, Tone, shown};
 use replay_data::{rows::ModifierBreakdownNode, rows::ModifierDefinitionRow, rows::check_tree};
 
-pub const PERCENT_TIMES_HUNDRED: u32 = 1 << 0;
-pub const POSITIVE_IS_GOOD: u32 = 1 << 1;
-pub const NEUTRAL: u32 = 1 << 2;
-pub const NO_PLUS: u32 = 1 << 3;
-pub const BOOLEAN: u32 = 1 << 5;
-pub const PERCENT: u32 = 1 << 7;
+pub use game_base::modifiers::{BOOLEAN, NEUTRAL, NO_PLUS, PERCENT, PERCENT_TIMES_HUNDRED, POSITIVE_IS_GOOD};
 
 pub fn value_text(
     row: &ModifierDefinitionRow,
@@ -16,37 +11,14 @@ pub fn value_text(
     invert: bool,
     mut localise: impl FnMut(&[u8], bool) -> Result<String, String>,
 ) -> Result<String, String> {
-    let flags = row.flags;
-    let mut number = String::new();
-    if flags & BOOLEAN == 0 {
-        if value > 0 && (plus || flags & NO_PLUS == 0) {
-            number.push('+');
-        }
-        let precision = precision.min(row.precision);
-        number.push_str(&if flags & PERCENT_TIMES_HUNDRED != 0 {
-            fixed5_percent(value, precision, true)
-        } else if flags & PERCENT != 0 {
-            fixed5_percent(value, precision, false)
-        } else {
-            fixed5_to_string(value, precision)
-        });
-    } else {
-        number.push_str(&localise(if value == 0 { b"NO" } else { b"YES" }, true)?);
-    }
-    let colour = if flags & NEUTRAL != 0 {
-        'Y'
-    } else if (flags & POSITIVE_IS_GOOD != 0) != invert {
-        match value.signum() {
-            1 => 'G',
-            -1 => 'R',
-            _ => 'Y',
-        }
-    } else {
-        match value.signum() {
-            1 => 'R',
-            -1 => 'G',
-            _ => 'Y',
-        }
+    let (number, tone) = match shown(row.flags, row.precision, precision, value, plus, invert) {
+        Shown::Number { text, tone } => (text, tone),
+        Shown::YesNo { yes, tone } => (localise(if yes { b"YES" } else { b"NO" }, true)?, tone),
+    };
+    let colour = match tone {
+        Tone::Good => 'G',
+        Tone::Bad => 'R',
+        Tone::Neutral => 'Y',
     };
     let mut result = format!("\u{11}{colour}{number}\u{11}!");
     if !row.postfix_key.is_empty() {

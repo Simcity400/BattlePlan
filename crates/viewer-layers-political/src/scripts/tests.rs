@@ -250,7 +250,7 @@ impl Fixture {
     }
 
     fn content(&self) -> Held {
-        Held { raids: Arc::clone(&self.raids), triggers: Arc::clone(&self.triggers), audio: Some(Arc::clone(&self.audio)), tables: Some(self.tables) }
+        Held { raids: Arc::clone(&self.raids), triggers: Arc::clone(&self.triggers), audio: Some(Arc::clone(&self.audio)), deferred_audio: None, tables: Some(self.tables) }
     }
 
     fn scripts(&self, needs: &[Need]) -> Scripts {
@@ -445,9 +445,41 @@ fn scripts_readiness_expires_on_view_schema_and_seek_but_keeps_camera_changes() 
     scripts.first_picture_shown(&view);
     live_reply(&mut fixture, &mut scripts);
     assert!(scripts.made_at(hour));
-    fixture.views.entry().playhead().seek(hour);
+    fixture.views.entry().expect("the playhead's views").playhead().seek(hour);
     assert!(!scripts.made_at(hour));
     assert!(scripts.raids(RECORDING.branch, ours).is_none());
+}
+
+#[test]
+fn deferred_audio_refreshes_music_at_the_paused_hour() {
+    for available in [true, false] {
+        let mut fixture = Fixture::new("deferred music");
+        let ours = super::ours(&self::fixture(), &perspective::Choice::default()).unwrap();
+        let needs: Vec<_> = read_by(&fixture, ours).into_iter().map(Need::every).collect();
+        let mut scripts = fixture.scripts(&needs).for_first_picture(OrdersPolicy::MayLag);
+        let slot = Arc::new(std::sync::OnceLock::new());
+        scripts.content.audio = None;
+        scripts.content.deferred_audio = Some(Arc::clone(&slot));
+        let mut view = View::default();
+        view.graphics.counters = false;
+        scripts.shown = (false, true);
+        scripts.ensure_open();
+        scripts.ask_rows();
+        fixture.posted();
+        asked(&mut scripts, Settling::Whole).unwrap();
+        assert!(scripts.music_at().is_none());
+        assert!(scripts.made_at(fixture.hour));
+
+        scripts.first_picture_shown(&view);
+        assert!(slot.set(available.then(|| Arc::clone(&fixture.audio))).is_ok());
+        assert!(scripts.inputs_changed());
+        let mut inputs = viewer_layer_core::layers::Inputs::new(fixture.views.entry().unwrap().kinds(), super::NAME);
+        scripts.inputs(&view, &mut inputs).unwrap();
+        assert!(!scripts.inputs_changed());
+        asked(&mut scripts, Settling::Whole).unwrap();
+        assert!(scripts.made_at(fixture.hour));
+        assert_eq!(scripts.music_at().map(|(at, _)| at), available.then_some(fixture.hour));
+    }
 }
 
 #[test]
@@ -510,11 +542,10 @@ fn a_bounded_scripts_worker_can_hold_a_publication_until_the_first_campaign_pict
         scripts.ensure_open();
         scripts.ask_rows();
         fixture.posted();
-        scripts.offer(true);
-        let done = scripts.open.as_ref().unwrap().done.recv().unwrap();
-        scripts.take(done);
+        asked(&mut scripts, Settling::Whole).unwrap();
         let first = fixture.hour;
         assert!(scripts.made_at(first));
+        assert_eq!(scripts.stats().evaluations.values().sum::<u64>(), 1, "with nothing to show, the first picture is one whole evaluation");
 
         let (send, done) = viewer_runtime::landed::channel();
         let (jobs, receive) = mpsc::channel();
@@ -649,7 +680,7 @@ fn the_bounded_campaign_worker_replies_again_when_the_requested_music_changes() 
 
     let mut view = View { sound: false, ..View::default() };
     (view.graphics.counters, view.graphics.raid_icons) = (true, true);
-    let mut inputs = Inputs::new(fixture.views.entry().kinds(), super::NAME);
+    let mut inputs = Inputs::new(fixture.views.entry().expect("the playhead's views").kinds(), super::NAME);
     scripts.inputs(&view, &mut inputs).unwrap();
     assert!(!scripts.made_at(hour));
     assert!(!scripts.lags_while_playing());

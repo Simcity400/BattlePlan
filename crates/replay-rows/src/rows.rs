@@ -101,6 +101,9 @@ pub trait RowCodec: Default + Clone + Eq {
     fn decode_fields(key: u128, input: &mut Decoder<'_>) -> io::Result<Self>;
     fn apply_delta(delta: &DeltaRow, previous: Option<Self>) -> io::Result<Self>;
     fn has_display_steps(&self) -> bool;
+    fn has_recorded_fields(&self) -> bool {
+        true
+    }
     fn round_to_display(&mut self);
 }
 
@@ -112,7 +115,6 @@ pub trait Fields {
 }
 
 
-pub mod compatibility;
 
 #[path = "rows/checkpoint.rs"]
 pub mod checkpoint;
@@ -213,7 +215,6 @@ pub fn validate_typed<T: RowCodec>(rows: &[T]) -> io::Result<()> {
     for row in rows {
         #[cfg(any(test, feature = "test-support"))]
         VALIDATED_ROWS.with(|count| count.set(count.get() + 1));
-        measurement::count(Counter::ValidatedRows, 1);
         let key = row.key();
         check_native_key(key, T::KEY_BITS)?;
         row.check_key_fields()?;
@@ -224,6 +225,7 @@ pub fn validate_typed<T: RowCodec>(rows: &[T]) -> io::Result<()> {
         }
         previous = Some(key);
     }
+    measurement::count(Counter::ValidatedRows, rows.len());
     Ok(())
 }
 pub fn encode_typed<T: RowCodec>(rows: &[T], output: &mut Vec<u8>) -> io::Result<()> {
@@ -450,75 +452,11 @@ pub fn apply_typed<T: RowCodec>(
 }
 
 pub fn apply_typed_at<T: RowCodec>(
-    mut previous: Vec<T>,
+    previous: Vec<T>,
     changed: &[DeltaRow],
     deleted: &[u128],
 ) -> io::Result<(Vec<T>, Option<Vec<usize>>)> {
-    let mut at = allocation::vec(changed.len())?;
-    let mut from = 0;
-    for delta in changed {
-        let found = locate(&previous, from, delta.key);
-        from = found.unwrap_or_else(|position| position);
-        at.push(found);
-    }
-    let mut gone = allocation::vec(deleted.len())?;
-    let mut from = 0;
-    for &key in deleted {
-        let Ok(position) = locate(&previous, from, key) else {
-            let len = previous.len();
-            return merge_typed(previous, len, changed, deleted, Ok, None).map(|rows| (rows, None));
-        };
-        from = position + 1;
-        gone.push(position);
-    }
-    let inserted = at.iter().filter(|found| found.is_err()).count();
-    if inserted == 0 && gone.is_empty() {
-        let mut positions = allocation::vec(at.len())?;
-        for (delta, found) in changed.iter().zip(at) {
-            let position = found.unwrap_or_else(|_| unreachable!("no row is inserted"));
-            let row = std::mem::take(&mut previous[position]);
-            previous[position] = delta.apply(Some(row))?;
-            positions.push(position);
-        }
-        return Ok((previous, Some(positions)));
-    }
-    if inserted + gone.len() > IN_PLACE_EDITS {
-        return merge_runs(previous, changed, &at, &gone)
-            .map(|(rows, positions)| (rows, Some(positions)));
-    }
-    let mut rows_in = allocation::vec(inserted)?;
-    for (delta, found) in changed.iter().zip(&at) {
-        match *found {
-            Ok(position) => {
-                let row = std::mem::take(&mut previous[position]);
-                previous[position] = delta.apply(Some(row))?;
-            }
-            Err(position) => rows_in.push((position, delta.apply::<T>(None)?)),
-        }
-    }
-    for &position in gone.iter().rev() {
-        measurement::count(Counter::ShiftedRows, previous.len() - position - 1);
-        previous.remove(position);
-    }
-    allocation::reserve(&mut previous, rows_in.len())?;
-    let mut removed = gone.iter().peekable();
-    let mut removed_before = 0;
-    for (earlier, (position, row)) in rows_in.into_iter().enumerate() {
-        while removed.next_if(|&&gone| gone < position).is_some() {
-            removed_before += 1;
-        }
-        let position = position - removed_before + earlier;
-        measurement::count(Counter::ShiftedRows, previous.len() - position);
-        previous.insert(position, row);
-    }
-    let mut positions = allocation::vec(changed.len())?;
-    let mut from = 0;
-    for delta in changed {
-        let position = locate(&previous, from, delta.key).unwrap_or_else(|position| position);
-        from = position;
-        positions.push(position);
-    }
-    Ok((previous, Some(positions)))
+    edit::run(previous, Vec::new(), &[], None, edit::Job::Apply { changed, deleted })
 }
 
 const IN_PLACE_EDITS: usize = 2;
@@ -534,57 +472,6 @@ fn locate<T: RowCodec>(rows: &[T], from: usize, key: u128) -> Result<usize, usiz
     match rest[low..high].binary_search_by_key(&key, T::key) {
         Ok(position) => Ok(from + low + position),
         Err(position) => Err(from + low + position),
-    }
-}
-
-fn merge_runs<T: RowCodec>(
-    previous: Vec<T>,
-    changed: &[DeltaRow],
-    at: &[Result<usize, usize>],
-    gone: &[usize],
-) -> io::Result<(Vec<T>, Vec<usize>)> {
-    let mut rows = allocation::vec(allocation::add(previous.len(), changed.len())?)?;
-    let mut positions = allocation::vec(changed.len())?;
-    measurement::count(Counter::MergedRows, previous.len());
-    let mut source = Runs {
-        rows: previous.into_iter(),
-        next: 0,
-    };
-    let mut gone = gone.iter().copied().peekable();
-    for (delta, found) in changed.iter().zip(at) {
-        let place = found.unwrap_or_else(|position| position);
-        while let Some(position) = gone.next_if(|&position| position < place) {
-            source.move_to(&mut rows, position);
-            source.take();
-        }
-        source.move_to(&mut rows, place);
-        positions.push(rows.len());
-        match found {
-            Ok(_) => rows.push(delta.apply(Some(source.take()))?),
-            Err(_) => rows.push(delta.apply::<T>(None)?),
-        }
-    }
-    for position in gone {
-        source.move_to(&mut rows, position);
-        source.take();
-    }
-    rows.extend(source.rows);
-    Ok((rows, positions))
-}
-
-struct Runs<T> {
-    rows: std::vec::IntoIter<T>,
-    next: usize,
-}
-
-impl<T> Runs<T> {
-    fn move_to(&mut self, out: &mut Vec<T>, end: usize) {
-        out.extend(self.rows.by_ref().take(end - self.next));
-        self.next = end;
-    }
-    fn take(&mut self) -> T {
-        self.next += 1;
-        self.rows.next().expect("a located row is present")
     }
 }
 
@@ -626,14 +513,12 @@ pub fn apply_typed_shared<T: RowCodec>(
     changed: &[DeltaRow],
     deleted: &[u128],
 ) -> io::Result<Vec<T>> {
-    merge_typed(
-        previous,
-        previous.len(),
+    let job = edit::Job::Merge {
         changed,
         deleted,
-        RowCodec::try_clone,
-        None,
-    )
+        at: None,
+    };
+    edit::run(Vec::new(), Vec::new(), previous, Some(false), job).map(|(rows, _)| rows)
 }
 
 pub fn apply_typed_shared_validated<T: RowCodec>(
@@ -642,14 +527,12 @@ pub fn apply_typed_shared_validated<T: RowCodec>(
     deleted: &[u128],
 ) -> io::Result<Vec<T>> {
     let mut at = allocation::vec(changed.len())?;
-    let rows = merge_typed(
-        previous,
-        previous.len(),
+    let job = edit::Job::Merge {
         changed,
         deleted,
-        RowCodec::try_clone_validated,
-        Some(&mut at),
-    )?;
+        at: Some(&mut at),
+    };
+    let (rows, _) = edit::run(Vec::new(), Vec::new(), previous, Some(true), job)?;
     validate_typed_at(&rows, &at)?;
     Ok(rows)
 }
@@ -748,78 +631,11 @@ pub fn changes_typed<T: RowCodec>(rows: &[T], previous: &[T]) -> io::Result<(Vec
 
 #[inline(never)]
 pub fn apply_changes_typed<T: RowCodec>(
-    mut rows: Vec<T>,
+    rows: Vec<T>,
     changed: Vec<T>,
     deleted: &[u128],
 ) -> io::Result<Vec<T>> {
-    let ascending = |mut keys: std::slice::Iter<'_, u128>| {
-        let mut last = keys.next();
-        keys.all(|key| last.replace(key).is_some_and(|last| last < key))
-    };
-    let keys = allocation::collect_vec(changed.iter().map(RowCodec::key))?;
-    if !ascending(keys.iter()) || !ascending(deleted.iter()) {
-        return merge_changes(rows, changed, deleted);
-    }
-    let mut places = allocation::vec(keys.len())?;
-    let mut from = 0;
-    for &key in &keys {
-        let at = locate(&rows, from, key);
-        from = match at {
-            Ok(position) => position + 1,
-            Err(position) => position,
-        };
-        places.push(at);
-    }
-    let mut gone = allocation::vec(deleted.len())?;
-    from = 0;
-    for &key in deleted {
-        let position =
-            locate(&rows, from, key).map_err(|_| invalid("row changes delete an absent key"))?;
-        gone.push(position);
-        from = position + 1;
-    }
-    let mut set = places.iter().filter_map(|at| at.ok()).peekable();
-    gone.retain(|&position| {
-        while set.next_if(|&at| at < position).is_some() {}
-        set.peek() != Some(&position)
-    });
-    let mut inserted = allocation::vec(places.iter().filter(|at| at.is_err()).count())?;
-    let mut removed = gone.iter().peekable();
-    let mut before = 0;
-    for (at, row) in places.into_iter().zip(changed) {
-        match at {
-            Ok(position) => rows[position] = row,
-            Err(position) => {
-                while removed.next_if(|&&gone| gone < position).is_some() {
-                    before += 1;
-                }
-                inserted.push((position - before, row));
-            }
-        }
-    }
-    if !gone.is_empty() {
-        let (mut index, mut removed) = (0, gone.iter().peekable());
-        rows.retain(|_| {
-            let kept = removed.next_if(|&&gone| gone == index).is_none();
-            index += 1;
-            kept
-        });
-    }
-    if !inserted.is_empty() {
-        let (mut read, holes) = (rows.len(), inserted.len());
-        allocation::resize_default(&mut rows, allocation::add(read, holes)?)?;
-        let mut write = rows.len();
-        for (position, row) in inserted.into_iter().rev() {
-            while read > position {
-                read -= 1;
-                write -= 1;
-                rows.swap(read, write);
-            }
-            write -= 1;
-            rows[write] = row;
-        }
-    }
-    Ok(rows)
+    edit::run(rows, changed, &[], None, edit::Job::Changes { deleted }).map(|(rows, _)| rows)
 }
 
 pub fn merge_changes<T: RowCodec>(
@@ -827,33 +643,14 @@ pub fn merge_changes<T: RowCodec>(
     changed: Vec<T>,
     deleted: &[u128],
 ) -> io::Result<Vec<T>> {
-    let mut out = allocation::vec(allocation::add(rows.len(), changed.len())?)?;
-    let mut changed = changed.into_iter().peekable();
-    let mut deleted = deleted.iter().peekable();
-    for row in rows {
-        let key = row.key();
-        while let Some(change) = changed.next_if(|change| change.key() < key) {
-            out.push(change);
-        }
-        if deleted.peek().is_some_and(|deleted| **deleted < key) {
-            return Err(invalid("row changes delete an absent key"));
-        }
-        if deleted.next_if(|deleted| **deleted == key).is_some() {
-            continue;
-        }
-        out.push(changed.next_if(|change| change.key() == key).unwrap_or(row));
-    }
-    out.extend(changed);
-    if deleted.next().is_some() {
-        return Err(invalid("row changes delete an absent key"));
-    }
-    Ok(out)
+    edit::run(rows, changed, &[], None, edit::Job::MergeChanges { deleted }).map(|(rows, _)| rows)
 }
 
 #[doc(hidden)]
 pub trait NativeValue: Sized {
     const HAS_STEPS: bool = false;
     const RESTORED: bool = false;
+    const CAN_BE_NOT_RECORDED: bool = false;
     fn restored_tombstone(&self) -> bool {
         false
     }
@@ -882,6 +679,7 @@ impl<T: NativeValue> NativeValue for Recorded<T> {
         }
     }
     const HAS_STEPS: bool = T::HAS_STEPS;
+    const CAN_BE_NOT_RECORDED: bool = true;
     fn restored_tombstone(&self) -> bool {
         T::RESTORED && matches!(self, Self::NotRecorded)
     }
@@ -926,9 +724,8 @@ impl<T: NativeValue> NativeValue for Recorded<T> {
     }
     fn from_field(field: Field<'_>) -> io::Result<Self> {
         if T::RESTORED
-            && let Field::Opaque(Opaque::Encoded(bytes, format)) = &field
+            && let Field::Opaque(Opaque::Encoded(bytes, _)) = &field
             && bytes.is_empty()
-            && *format >= compatibility::RETIRED_INPUTS_FORMAT
         {
             return Ok(Self::NotRecorded);
         }
@@ -953,9 +750,12 @@ pub fn read_stepped_field<T: NativeValue>(
 ) -> io::Result<T> {
     let value: T = read_field(index, kind, input)?;
     match step {
-        Some(step) if crate::display::stepped_format(input.format) => value.from_units(step),
+        Some(step) => value.from_units(step),
         _ => Ok(value),
     }
+}
+pub fn native_can_be_not_recorded<T: NativeValue>(_value: &T) -> bool {
+    T::CAN_BE_NOT_RECORDED
 }
 pub fn round_native_field<T: NativeValue>(value: &mut T, step: Option<Step>) {
     match step {
@@ -1082,7 +882,7 @@ pub fn apply_stepped_value<T: NativeValue>(
     input: &mut Decoder<'_>,
 ) -> io::Result<()> {
     match step {
-        Some(step) if crate::display::stepped_format(input.format) => {
+        Some(step) => {
             let mut units = target.to_units(step)?;
             apply_value(&mut units, kind, input)?;
             *target = units.from_units(step)?;
@@ -1262,6 +1062,39 @@ macro_rules! typed_codec {
     };
     ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| $initial:expr,
      { $($index:literal => ($($field:tt)+) : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident, $mask:ident| $check:expr, |$wf:ident, $wfmt:ident| $withhold:expr) => {
+        $crate::typed_codec!(
+            $ty,
+            $bits,
+            |$row| $key,
+            |$key_name| $initial,
+            { $($index => ($($field)+): $kind $(@ $step)?),+ },
+            |$checked, $mask| $check,
+            |$wf, $wfmt| $withhold,
+            settle |_settled| ()
+        );
+    };
+    ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| $initial:expr,
+     { $($index:literal => ($($field:tt)+) : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident| $check:expr, settle |$settled:ident| $settle:expr) => {
+        $crate::typed_codec!(
+            $ty,
+            $bits,
+            |$row| $key,
+            |$key_name| $initial,
+            { $($index => ($($field)+): $kind $(@ $step)?),+ },
+            |$checked, mask| {
+                let all = $crate::rows::full_mask(Self::SCHEMA.len());
+                if mask & all == all {
+                    $check
+                } else {
+                    Ok(())
+                }
+            },
+            |_withheld_field, _withheld_format| false,
+            settle |$settled| $settle
+        );
+    };
+    ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| $initial:expr,
+     { $($index:literal => ($($field:tt)+) : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident, $mask:ident| $check:expr, |$wf:ident, $wfmt:ident| $withhold:expr, settle |$settled:ident| $settle:expr) => {
         $crate::row!($ty, |$key_name| $initial, { $(($($field)+): $kind),+ });
         #[cfg(any(test, feature = "test-support"))]
         impl $crate::checkpoint::endpoint::sparse::SparseReference for $ty {
@@ -1302,6 +1135,9 @@ macro_rules! typed_codec {
             fn key(&self) -> u128 { self.key() }
             fn has_display_steps(&self) -> bool {
                 [$(native_has_steps(&self.$($field)+, $crate::display_step!($($step)?))),+].contains(&true)
+            }
+            fn has_recorded_fields(&self) -> bool {
+                [$(native_can_be_not_recorded(&self.$($field)+)),+].contains(&true)
             }
             fn round_to_display(&mut self) {
                 $(round_native_field(&mut self.$($field)+, $crate::display_step!($($step)?));)+
@@ -1433,6 +1269,7 @@ macro_rules! typed_codec {
                 } else {
                     read_stepped_field($index, Kind::$kind, $crate::display_step!($($step)?), input)?
                 };)+
+                { let $settled = &mut row; $settle; }
                 Ok(row)
             }
             fn patch_from_wire<'a>(&mut self, mask: u64, wire: &mut dyn FnMut(usize) -> io::Result<Field<'a>>) -> io::Result<bool> {
@@ -1440,6 +1277,7 @@ macro_rules! typed_codec {
                 $(if mask & (1_u64 << $index) != 0 {
                     self.$($field)+ = from_wire_field(wire($index)?, $crate::display_step!($($step)?)).map_err($crate::rows::column_error(key, stringify!($($field)+)))?;
                 })+
+                { let $settled = &mut *self; $settle; }
                 self.check_key_fields()?;
                 Ok(true)
             }
@@ -1452,6 +1290,7 @@ macro_rules! typed_codec {
                 $(if mask & (1_u64 << $index) != 0 {
                     row.$($field)+ = from_wire_field(wire($index)?, $crate::display_step!($($step)?)).map_err($crate::rows::column_error(key, stringify!($($field)+)))?;
                 })+
+                { let $settled = &mut row; $settle; }
                 row.check_selected_fields(mask)?;
                 Ok(row)
             }
@@ -1460,6 +1299,7 @@ macro_rules! typed_codec {
                 let $key_name = key;
                 let mut row = $initial;
                 $(row.$($field)+ = from_wire_field(wire($index)?, $crate::display_step!($($step)?)).map_err($crate::rows::column_error(key, stringify!($($field)+)))?;)+
+                { let $settled = &mut row; $settle; }
                 row.check_key_fields()?;
                 Ok(row)
             }
@@ -1499,6 +1339,7 @@ macro_rules! typed_codec {
                     }
                 })+
                 input.finish()?;
+                { let $settled = &mut row; $settle; }
                 Ok(row)
             }
         }
@@ -1508,6 +1349,12 @@ macro_rules! typed_codec {
 #[macro_export]
 #[doc(hidden)]
 macro_rules! row_codec {
+    ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| { $($key_field:ident : $key_value:expr),* $(,)? },
+     { $($index:literal => $field:ident : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident| $check:expr, settle |$settled:ident| $settle:expr) => {
+        $crate::typed_codec!($ty, $bits, |$row| $key,
+            |$key_name| Self { $($key_field: $key_value,)* $($field: Default::default(),)+ },
+            { $($index => ($field): $kind $(@ $step)?),+ }, |$checked| $check, settle |$settled| $settle);
+    };
     ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| { $($key_field:ident : $key_value:expr),* $(,)? },
      { $($index:literal => $field:ident : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident| $check:expr) => {
         $crate::typed_codec!($ty, $bits, |$row| $key,
@@ -2059,8 +1906,8 @@ native_list!(u64, 8);
 #[path = "rows/retired.rs"]
 mod retired;
 pub use retired::{
-    Retired, RetiredBool, RetiredI32, RetiredI64, RetiredKept, RetiredNested, RetiredOptionalI64,
-    RetiredU8, RetiredU32, RetiredU32List, RetiredU64,
+    Retired, RetiredAccount, RetiredBool, RetiredI32, RetiredI64, RetiredKept, RetiredNested,
+    RetiredOptionalI64, RetiredU8, RetiredU32, RetiredU32List, RetiredU64,
 };
 #[path = "extended_rows.rs"]
 mod extended_rows;
@@ -2103,8 +1950,15 @@ pub use air_history_channels::*;
 mod shared_rows;
 pub use shared_rows::*;
 
+#[cfg(any(test, feature = "capture", feature = "test-support"))]
+pub mod capture;
 pub mod ops;
 pub use ops::{RowOps, TableRow};
+pub(crate) mod edit;
+#[cfg(test)]
+mod reference;
+#[cfg(test)]
+mod edit_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]

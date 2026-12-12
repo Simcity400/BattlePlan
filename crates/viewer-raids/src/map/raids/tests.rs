@@ -600,6 +600,12 @@ fn only_the_hours_own_raid_icons_are_drawn() {
         assert!(other.report.warnings()[0].contains("still being built"));
     }
     assert!(RaidIcons::carried(Arc::default(), 1, 40, 7).report.pending);
+    assert!(!icons.none_under_way(), "an hour with a raid icon has a raid to show");
+    let quiet = RaidIcons { built_for: Some((1, 40, 7)), ..RaidIcons::default() };
+    assert!(quiet.none_under_way(), "an hour read whole with no raid icon has none under way");
+    assert!(!RaidIcons::carried(Arc::new(quiet), 1, 41, 7).none_under_way(), "icons still being built for this hour claim nothing");
+    let withheld = RaidIcons { built_for: Some((1, 40, 7)), report: RaidReport { withheld: 1, ..RaidReport::default() }, ..RaidIcons::default() };
+    assert!(!withheld.none_under_way(), "a raid withheld from the icons is not none");
 }
 
 #[test]
@@ -1139,6 +1145,11 @@ fn the_map_mode_decides_whether_and_how_far_raid_icons_show() {
     assert_eq!(drawn_in(raids, cutoff + 0.01, viewport, 1.0).0, 0);
     assert_eq!(drawn_in(raids, 9.99, viewport, 1.0).0, 0);
     assert_eq!(drawn(cutoff, viewport, 1.0).0, 0);
+    let span = super::windows::reach(&MapDefines::test(), raids).unwrap();
+    for height in [9.99, 10.0, cutoff, cutoff + 0.01] {
+        assert_eq!(span.contains(&height), drawn_in(raids, height, viewport, 1.0).0 > 0, "the reach the picker reads is the one the icons are drawn by, at {height}");
+    }
+    assert!(super::windows::reach(&MapDefines::test(), None).is_none());
     let outside = drawn(500.01, viewport, 1.0);
     for height in [10.0, 300.0, 500.0] {
         let hidden = drawn_in(None, height, viewport, 1.0);

@@ -3,8 +3,10 @@ use crate::{
     hook::Hook,
     hook_timing::CallCounters,
 };
-use engine_mutations::raid_mutations::{DAILY_CAPACITIES, MUTATIONS, ORIGIN_ROUTE_SITE, Receiver};
-use engine_native_memory::Memory;
+use engine_mutations::raid_mutations::{
+    self, DAILY_CAPACITIES, MUTATIONS, ORIGIN_ROUTE_SITE, Receiver,
+};
+use engine_native_memory::{Memory, cpdx_array::Array, memory::LiveMemory, read};
 use std::{
     cell::Cell,
     ops::Range,
@@ -26,7 +28,6 @@ static DAILY_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static DAILY_FLIGHTS: collector_primitives::asymmetric::FlightGate =
     collector_primitives::asymmetric::FlightGate::new(0);
 std::thread_local! {
-    static CERTIFIED_PASS: Cell<bool> = const { Cell::new(false) };
     static REFRESHING_ORIGIN: Cell<Option<usize>> = const { Cell::new(None) };
 }
 static BASE: AtomicUsize = AtomicUsize::new(0);
@@ -47,6 +48,7 @@ pub struct Watches {
     countries: DirtySet,
     sites: DirtySet,
     routes: DirtySet,
+    sites_version: AtomicU64,
     origin_flights: collector_primitives::asymmetric::FlightGate,
     calls: CallCounters<SITES>,
     origin_calls: CallCounters<1>,
@@ -80,6 +82,7 @@ impl Watches {
             countries: DirtySet::new(),
             sites: DirtySet::new(),
             routes: DirtySet::new(),
+            sites_version: AtomicU64::new(1),
             origin_flights: collector_primitives::asymmetric::FlightGate::new(0),
             calls: CallCounters::new(),
             origin_calls: CallCounters::new(),
@@ -114,8 +117,16 @@ impl Watches {
         match target {
             Target::State(id) => Some(self.mark(&self.states, id)),
             Target::Country(id) => Some(self.mark(&self.countries, id)),
-            Target::Site(id) => Some(self.mark(&self.sites, id)),
-            Target::EverySite => Some(self.sites.notify_every()),
+            Target::Site(id) => {
+                let guard = self.mark(&self.sites, id);
+                self.sites_version.fetch_add(1, Ordering::SeqCst);
+                Some(guard)
+            }
+            Target::EverySite => {
+                let guard = self.sites.notify_every();
+                self.sites_version.fetch_add(1, Ordering::SeqCst);
+                Some(guard)
+            }
             Target::Route(id) => Some(self.mark(&self.routes, id)),
             Target::EveryRoute => Some(self.routes.notify_every()),
             Target::Nothing => None,
@@ -191,6 +202,7 @@ impl Watches {
             .set_enabled(hooks && self.forwarder.load(Ordering::SeqCst));
         self.countries.set_enabled(hooks);
         self.sites.set_enabled(hooks);
+        self.sites_version.fetch_add(1, Ordering::SeqCst);
         self.routes.set_enabled(hooks);
     }
 
@@ -272,18 +284,26 @@ impl Changes for Observer {
 
 #[inline(always)]
 fn target(receiver: Receiver, first: usize, second: usize, third: usize) -> Target {
-    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+    let memory = unsafe { LiveMemory::new() };
+    target_in(&memory, receiver, first, second, third)
+}
+
+fn target_in(
+    memory: &impl Memory,
+    receiver: Receiver,
+    first: usize,
+    second: usize,
+    third: usize,
+) -> Target {
     match receiver {
-        Receiver::CountryResources => Target::Country(
-            engine_mutations::raid_mutations::country(&memory, first).map(|raw| raw as usize),
-        ),
+        Receiver::CountryResources => {
+            Target::Country(raid_mutations::country(memory, first).map(|raw| raw as usize))
+        }
         Receiver::StrategicAir | Receiver::CountryTag | Receiver::PoolCapacity => {
-            match engine_mutations::raid_mutations::site_country(
-                &memory, receiver, first, second, third,
-            ) {
+            match raid_mutations::site_country(memory, receiver, first, second, third) {
                 Ok(Some(raw)) => Target::Site(Some(raw as usize)),
                 Ok(None) => Target::Nothing,
-                Err(engine_mutations::raid_mutations::Unreadable) => Target::Site(None),
+                Err(raid_mutations::Unreadable) => Target::Site(None),
             }
         }
         Receiver::EveryCountry => Target::EverySite,
@@ -299,18 +319,17 @@ fn target(receiver: Receiver, first: usize, second: usize, third: usize) -> Targ
             } else {
                 (receiver, first)
             };
-            match engine_mutations::raid_mutations::route_country(&memory, receiver, first, second)
-            {
+            match raid_mutations::route_country(memory, receiver, first, second) {
                 Ok(Some(raw)) => Target::Route(Some(raw as usize)),
                 Ok(None) => Target::Nothing,
-                Err(engine_mutations::raid_mutations::Unreadable) => Target::Route(None),
+                Err(raid_mutations::Unreadable) => Target::Route(None),
             }
         }
         Receiver::EveryRoute => Target::EveryRoute,
-        _ => match engine_mutations::raid_mutations::state(&memory, receiver, first, third) {
+        _ => match raid_mutations::state(memory, receiver, first, third) {
             Ok(Some(id)) => Target::State(Some(id as usize)),
             Ok(None) => Target::Nothing,
-            Err(engine_mutations::raid_mutations::Unreadable) => Target::State(None),
+            Err(raid_mutations::Unreadable) => Target::State(None),
         },
     }
 }
@@ -346,9 +365,27 @@ pub fn active() -> usize {
 }
 
 pub fn boundary(invalidate: bool) {
+    if invalidate {
+        WATCHES.sites_version.fetch_add(1, Ordering::SeqCst);
+    }
     for set in WATCHES.sets() {
         set.boundary(invalidate);
     }
+}
+
+pub fn sites_quiet() -> Option<u64> {
+    let version = WATCHES.sites_version.load(Ordering::SeqCst);
+    if !WATCHES.hooks.load(Ordering::SeqCst)
+        || WATCHES.sites.poisoned()
+        || WATCHES.sites.active() != 0
+        || DAILY_FLIGHTS.active() != 0
+    {
+        return None;
+    }
+    if WATCHES.sites_version.load(Ordering::SeqCst) != version {
+        return None;
+    }
+    Some(version)
 }
 
 pub fn poison() {
@@ -631,12 +668,12 @@ unsafe extern "system" fn refresh_origin_trade_route(
     fourth: usize,
 ) -> usize {
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::RaidChanges);
-    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(ORIGINAL[ORIGIN_ROUTE_SITE].load(Ordering::Acquire)) };
+    let memory = unsafe { LiveMemory::new() };
     WATCHES.refresh_origin(
         first,
-        || engine_mutations::raid_mutations::origin_route_kind(&memory, first),
+        || raid_mutations::origin_route_kind(&memory, first),
         || target(Receiver::OriginRoute, first, second, third),
         || timing.original(|| unsafe { original(first, second, third, fourth) }),
     )
@@ -650,23 +687,50 @@ unsafe extern "system" fn set_country_pool_capacity(
 ) -> usize {
     let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(ORIGINAL[CAPACITY_SITE].load(Ordering::Acquire)) };
-    if CERTIFIED_PASS.get() {
+    let memory = unsafe { LiveMemory::new() };
+    if let Some(links) = DAILY_LINKS.get() {
+        DAILY_SEEN.set(DAILY_SEEN.get().wrapping_add(1));
+        let raw = read::<u32>(&memory, third);
+        let held = raw.and_then(|raw| {
+            let header = first.checked_add(engine_native_air::cair_base::COUNTRY_CONTAINERS)?;
+            let containers = Array::read(&memory, header, 8)?;
+            raid_mutations::pool_capacity_in(&memory, containers, Some(links), raw)
+        });
+        if held == Some(second as i64) {
+            DAILY_UNCHANGED.set(DAILY_UNCHANGED.get().wrapping_add(1));
+            return unsafe { original(first, second, third, fourth) };
+        }
+        let _mark = match raw.filter(|&r| r != 0) {
+            Some(r) => WATCHES.sites.notify(r as usize),
+            None => {
+                WATCHES.unnamed.fetch_add(1, Ordering::Relaxed);
+                WATCHES.sites.notify_every()
+            }
+        };
+        WATCHES.sites_version.fetch_add(1, Ordering::SeqCst);
+        let _carry = crate::air_base_carry_changes::capacity_written(first);
         return unsafe { original(first, second, third, fourth) };
     }
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::RaidChanges);
-    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
-    let held = engine_mutations::raid_mutations::pool_capacity(
-        &memory,
-        BASE.load(Ordering::Relaxed),
-        first,
-        third,
-    );
+    let held = raid_mutations::pool_capacity(&memory, BASE.load(Ordering::Relaxed), first, third);
     let changed = held != Some(second as i64);
     let _mark = WATCHES.capacity(CAPACITY_SITE, changed, || {
         target(MUTATIONS[CAPACITY_SITE].1, first, second, third)
     });
     let _carry = changed.then(|| crate::air_base_carry_changes::capacity_written(first));
     timing.original(|| unsafe { original(first, second, third, fourth) })
+}
+
+#[inline]
+fn daily_links(memory: &impl Memory, base: usize) -> Option<Array> {
+    let singleton = engine_sites::at(base, engine_native::cgame_state::SINGLETON_RVA)?;
+    let state = usize::try_from(read::<u64>(memory, singleton)?).ok()?;
+    if state == 0 {
+        return None;
+    }
+    let header = state.checked_add(engine_native::cgame_state::COUNTRY_LINKS)?;
+    let links = Array::read(memory, header, 4)?;
+    (links.count != 0).then_some(links)
 }
 
 unsafe extern "system" fn daily_refresh_base_capacities(
@@ -677,44 +741,54 @@ unsafe extern "system" fn daily_refresh_base_capacities(
 ) -> usize {
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::RaidChanges);
     let _daily = DAILY_FLIGHTS.enter(false);
-    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
-    let unchanged = collector_extended_support::hourly::ticking()
-        .then(|| {
-            engine_mutations::raid_mutations::daily_unchanged(
-                &memory,
-                BASE.load(Ordering::Relaxed),
-                first,
-                second,
-            )
-        })
+    let memory = unsafe { LiveMemory::new() };
+    let links = collector_extended_support::hourly::any_ticking()
+        .then(|| daily_links(&memory, BASE.load(Ordering::Relaxed)))
         .flatten();
-    WATCHES.stats.increment(if unchanged.is_none() {
+    let _fast = links.map(DailyFastPass::enter);
+    WATCHES.stats.increment(if links.is_none() {
         STAT_DAILY_PER_CALL
     } else {
         STAT_DAILY_CERTIFIED
     });
-    let _pass = unchanged.map(|stores| {
-        WATCHES.stats.add(STAT_UNCHANGED_CAPACITIES, stores);
-        CertifiedPass::enter()
-    });
     let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(DAILY_ORIGINAL.load(Ordering::Acquire)) };
-    let result = timing.original(|| unsafe { original(first, second, third, fourth) });
-    if let Some(stores) = unchanged {
-        WATCHES.stats.add(STAT_UNTIMED_CAPACITIES, stores);
-    }
-    result
+    timing.original(|| unsafe { original(first, second, third, fourth) })
 }
 
-struct CertifiedPass(bool);
-impl CertifiedPass {
-    fn enter() -> Self {
-        Self(CERTIFIED_PASS.replace(true))
+thread_local! {
+    static DAILY_LINKS: Cell<Option<Array>> = const { Cell::new(None) };
+    static DAILY_SEEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static DAILY_UNCHANGED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+struct DailyFastPass {
+    prev_links: Option<Array>,
+    prev_seen: u64,
+    prev_unchanged: u64,
+}
+
+impl DailyFastPass {
+    fn enter(links: Array) -> Self {
+        Self {
+            prev_links: DAILY_LINKS.replace(Some(links)),
+            prev_seen: DAILY_SEEN.replace(0),
+            prev_unchanged: DAILY_UNCHANGED.replace(0),
+        }
     }
 }
-impl Drop for CertifiedPass {
+
+impl Drop for DailyFastPass {
     fn drop(&mut self) {
-        CERTIFIED_PASS.set(self.0);
+        let seen = DAILY_SEEN.replace(self.prev_seen);
+        let unchanged = DAILY_UNCHANGED.replace(self.prev_unchanged);
+        DAILY_LINKS.set(self.prev_links);
+        if unchanged != 0 {
+            WATCHES.stats.add(STAT_UNCHANGED_CAPACITIES, unchanged);
+        }
+        if seen != 0 {
+            WATCHES.stats.add(STAT_UNTIMED_CAPACITIES, seen);
+        }
     }
 }
 
@@ -770,6 +844,14 @@ mod tests {
         assert_eq!(
             target(Receiver::Origin, origin.as_ptr() as usize, 0, 0),
             Target::State(Some(42))
+        );
+        let origin_only = engine_native_memory::memory::SliceMemory {
+            base: origin.as_ptr() as usize,
+            bytes: &origin,
+        };
+        assert_eq!(
+            target_in(&origin_only, Receiver::Origin, origin_only.base, 0, 0),
+            Target::State(None)
         );
         origin[engine_resources::cresource_origin::STATE..][..8]
             .copy_from_slice(&0_u64.to_le_bytes());
@@ -1293,16 +1375,24 @@ mod tests {
 
     #[test]
     fn a_certified_pass_is_thread_local_and_restores_nested_scopes() {
-        assert!(!CERTIFIED_PASS.get());
-        let outer = CertifiedPass::enter();
+        assert!(DAILY_LINKS.get().is_none());
+        let outer_links = Array {
+            data: 0x1000,
+            count: 4,
+        };
+        let inner_links = Array {
+            data: 0x2000,
+            count: 8,
+        };
+        let outer = DailyFastPass::enter(outer_links);
         {
-            let _nested = CertifiedPass::enter();
-            assert!(CERTIFIED_PASS.get());
+            let _nested = DailyFastPass::enter(inner_links);
+            assert_eq!(DAILY_LINKS.get(), Some(inner_links));
         }
-        assert!(CERTIFIED_PASS.get());
-        assert!(!std::thread::spawn(|| CERTIFIED_PASS.get()).join().unwrap());
+        assert_eq!(DAILY_LINKS.get(), Some(outer_links));
+        assert!(std::thread::spawn(|| DAILY_LINKS.get().is_none()).join().unwrap());
         drop(outer);
-        assert!(!CERTIFIED_PASS.get());
+        assert!(DAILY_LINKS.get().is_none());
     }
 
     #[test]
@@ -1330,6 +1420,12 @@ mod tests {
         let timed_before = timed();
         let untimed_before = WATCHES.stats.total(STAT_UNTIMED_CAPACITIES);
         let world = DailyWorld::new();
+        let singleton_only = engine_native_memory::memory::SliceMemory {
+            base: world.at(0),
+            bytes: &world.memory[0].to_le_bytes(),
+        };
+        let module = world.at(0) - engine_native::cgame_state::SINGLETON_RVA.0;
+        assert_eq!(daily_links(&singleton_only, module), None);
         collector_extended_support::hourly::in_tick(|| world.pass());
         assert_eq!(counts(), ([certified + 1, per_call], unchanged + 4));
         assert_eq!(timed(), timed_before + 1);
@@ -1342,7 +1438,7 @@ mod tests {
         marked.clear();
         assert_eq!(sites(&mut marked), epoch);
         assert!(marked.is_empty());
-        assert!(!CERTIFIED_PASS.get());
+        assert!(DAILY_LINKS.get().is_none());
 
         world.pass();
         assert_eq!(counts(), ([certified + 1, per_call + 1], unchanged + 8));
@@ -1357,11 +1453,11 @@ mod tests {
         let mut world = DailyWorld::new();
         world.word(DailyWorld::entries(1) + 16 + 8, 120_000);
         collector_extended_support::hourly::in_tick(|| world.pass());
-        assert_eq!(counts(), ([certified + 1, per_call + 2], unchanged + 8 + 3));
-        assert_eq!(timed(), timed_before + 11);
+        assert_eq!(counts(), ([certified + 2, per_call + 1], unchanged + 8 + 3));
+        assert_eq!(timed(), timed_before + 7);
         assert_eq!(
             WATCHES.stats.total(STAT_UNTIMED_CAPACITIES),
-            untimed_before + 4
+            untimed_before + 8
         );
         assert_eq!(FLIGHTS_SEEN.load(Ordering::SeqCst), 1);
         assert_eq!(active(), 0);

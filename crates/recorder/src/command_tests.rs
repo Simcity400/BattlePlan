@@ -1,4 +1,4 @@
-use crate::test_support::replay;
+use crate::test_support::written;
 use replay_capture_spool::spool::Record;
 use replay_data::rows::TableId;
 use replay_frame::frame::TableUpdate;
@@ -10,7 +10,7 @@ fn exact_metrics_cli_routes_both_forms_and_refuses_recorded_failure() {
     let path = directory.join("synthetic.battleplan");
     fs::write(
         &path,
-        replay(crate::test_support::allocation_records()).bytes(),
+        written(crate::test_support::allocation_records()).bytes(),
     )
     .unwrap();
     let args = vec![path.into_os_string(), "9".into(), "2".into(), "4".into()];
@@ -26,30 +26,10 @@ fn exact_metrics_cli_routes_both_forms_and_refuses_recorded_failure() {
             };
         }
     }
-    fs::write(Path::new(&args[0]), replay(failed).bytes()).unwrap();
+    fs::write(Path::new(&args[0]), written(failed).bytes()).unwrap();
     assert!(
         crate::recording::command(args)
             .unwrap_err()
             .contains("recorded failures")
     );
-}
-
-#[test]
-fn recompress_routes_through_the_cli() {
-    let directory = std::env::temp_dir().join(format!("recorder-recompress-cli-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&directory);
-    fs::create_dir_all(&directory).unwrap();
-    let path = directory.join("synthetic.battleplan");
-    fs::write(&path, replay_journal::fixtures::restored(recorder_derive::writers(), 7, &[(1, 100, 1)])).unwrap();
-    let run = |level: &[&str]| {
-        let mut args = vec!["recompress".into(), path.clone().into_os_string()];
-        args.extend(level.iter().map(Into::into));
-        crate::recording::command(args)
-    };
-    run(&["--level", "19"]).unwrap();
-    assert_eq!(replay_files::recompress::level_of(&path).unwrap(), Some(19));
-    run(&["--level=19"]).unwrap();
-    assert!(run(&["--level", "high"]).is_err());
-    assert!(run(&[]).is_err());
-    fs::remove_dir_all(&directory).unwrap();
 }

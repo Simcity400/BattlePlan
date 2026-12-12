@@ -82,7 +82,272 @@ pub type Decode = fn(&str, &[u8]) -> Result<SpriteType, String>;
 #[derive(Clone)]
 enum Declared {
     Read(Arc<[SpriteType]>),
+    Compact(Compact),
     Kept(Kept),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CompactEntry {
+    name_off: u32,
+    name_len: u32,
+    tex_off: u32,
+    tex_len: u32,
+    frames: u32,
+    source: u16,
+    load_type: u8,
+    flags: u8,
+    special: u32,
+}
+
+const DECODE_CHUNK: usize = 256;
+
+struct CompactInner {
+    text: Box<[u8]>,
+    sources: Box<[Arc<str>]>,
+    entries: Box<[CompactEntry]>,
+    special: Box<[SpriteType]>,
+    decoded: Box<[OnceLock<Box<[OnceLock<Box<SpriteType>>]>>]>,
+}
+
+#[derive(Clone)]
+struct Compact(Arc<CompactInner>);
+
+static SHARED_COMPACT: std::sync::Mutex<Vec<std::sync::Weak<CompactInner>>> = std::sync::Mutex::new(Vec::new());
+
+const FLAG_LAZY_LOAD: u8 = 1 << 0;
+const FLAG_TRANSPARENCE_CHECK: u8 = 1 << 1;
+const FLAG_TRANSPARENCE_CHECK_SET: u8 = 1 << 2;
+const FLAG_ALWAYS_TRANSPARENT: u8 = 1 << 3;
+const FLAG_CAN_BE_LOWRES: u8 = 1 << 4;
+const FLAG_GENERATE_MIP_MAPS: u8 = 1 << 5;
+const FLAG_DEFAULT_EFFECT: u8 = 1 << 6;
+
+fn is_compact_plain(sprite: &SpriteType) -> Option<u8> {
+    let SpriteKind::Plain(plain) = &sprite.facts.kind else {
+        return None;
+    };
+    if !sprite.facts.refusals.is_empty()
+        || sprite.facts.name != sprite.name.as_bytes()
+        || !plain.animations.is_empty()
+        || plain.default_animation_time.to_bits() != 1.0f32.to_bits()
+        || !plain.click_sound.is_empty()
+        || plain.frame_direction != 0
+        || plain.frame_step[0].to_bits() != 0.0f32.to_bits()
+        || plain.frame_step[1].to_bits() != 0.0f32.to_bits()
+        || plain.flip_u
+        || plain.texture_id != -1
+        || !plain.masking_texture.is_empty()
+        || plain.dx_offset[0].to_bits() != (-0.5f32).to_bits()
+        || plain.dx_offset[1].to_bits() != 0.5f32.to_bits()
+        || plain.anchor[0].to_bits() != 0.0f32.to_bits()
+        || plain.anchor[1].to_bits() != 0.0f32.to_bits()
+        || plain.stretch.to_bits() != 1.0f32.to_bits()
+        || plain.v_scale.to_bits() != 1.0f32.to_bits()
+    {
+        return None;
+    }
+    let default_effect = if plain.effect_file == sprites::DEFAULT_EFFECT {
+        true
+    } else if plain.effect_file.is_empty() {
+        false
+    } else {
+        return None;
+    };
+    let expected_raw_tex: &[u8] = sprite.texture.as_deref().map_or(b"", str::as_bytes);
+    if plain.texture != expected_raw_tex || u32::try_from(plain.frames).ok() != Some(sprite.frames) {
+        return None;
+    }
+    let mut flags = 0u8;
+    if plain.legacy_lazy_load {
+        flags |= FLAG_LAZY_LOAD;
+    }
+    if plain.transparence_check {
+        flags |= FLAG_TRANSPARENCE_CHECK;
+    }
+    if plain.transparence_check_set {
+        flags |= FLAG_TRANSPARENCE_CHECK_SET;
+    }
+    if plain.always_transparent {
+        flags |= FLAG_ALWAYS_TRANSPARENT;
+    }
+    if plain.can_be_lowres {
+        flags |= FLAG_CAN_BE_LOWRES;
+    }
+    if plain.generate_mip_maps {
+        flags |= FLAG_GENERATE_MIP_MAPS;
+    }
+    if default_effect {
+        flags |= FLAG_DEFAULT_EFFECT;
+    }
+    Some(flags)
+}
+
+impl Compact {
+    fn from_sorted(sprites: BTreeMap<String, SpriteType>) -> Declared {
+        let mut text = Vec::new();
+        let mut sources: Vec<Arc<str>> = Vec::new();
+        let mut source_index: BTreeMap<Arc<str>, u16> = BTreeMap::new();
+        let mut entries = Vec::with_capacity(sprites.len());
+        let mut special = Vec::new();
+        for (_, sprite) in sprites {
+            let Some(name_off) = u32::try_from(text.len()).ok() else {
+                return Declared::Read(Arc::default());
+            };
+            let Some(name_len) = u32::try_from(sprite.name.len()).ok() else {
+                return Declared::Read(Arc::default());
+            };
+            text.extend_from_slice(sprite.name.as_bytes());
+            let source = match source_index.get(&sprite.source_file) {
+                Some(&idx) => idx,
+                None => match u16::try_from(sources.len()) {
+                    Ok(idx) => {
+                        sources.push(Arc::clone(&sprite.source_file));
+                        source_index.insert(Arc::clone(&sprite.source_file), idx);
+                        idx
+                    }
+                    Err(_) => {
+                        let special_idx = special.len() as u32;
+                        special.push(sprite);
+                        entries.push(CompactEntry {
+                            name_off,
+                            name_len,
+                            tex_off: 0,
+                            tex_len: u32::MAX,
+                            frames: 0,
+                            source: 0,
+                            load_type: 0,
+                            flags: 0,
+                            special: special_idx,
+                        });
+                        continue;
+                    }
+                },
+            };
+            if let Some(flags) = is_compact_plain(&sprite)
+                && let Ok(tex_off) = u32::try_from(text.len())
+            {
+                let tex_len = match &sprite.texture {
+                    Some(tex) => {
+                        text.extend_from_slice(tex.as_bytes());
+                        tex.len() as u32
+                    }
+                    None => u32::MAX,
+                };
+                entries.push(CompactEntry {
+                    name_off,
+                    name_len,
+                    tex_off,
+                    tex_len,
+                    frames: sprite.frames,
+                    source,
+                    load_type: sprite.facts.load_type,
+                    flags,
+                    special: u32::MAX,
+                });
+            } else {
+                let special_idx = special.len() as u32;
+                special.push(sprite);
+                entries.push(CompactEntry {
+                    name_off,
+                    name_len,
+                    tex_off: 0,
+                    tex_len: u32::MAX,
+                    frames: 0,
+                    source,
+                    load_type: 0,
+                    flags: 0,
+                    special: special_idx,
+                });
+            }
+        }
+        let chunks = entries.len().div_ceil(DECODE_CHUNK);
+        let decoded: Box<[OnceLock<Box<[OnceLock<Box<SpriteType>>]>>]> = (0..chunks).map(|_| OnceLock::new()).collect();
+        let text = text.into_boxed_slice();
+        let sources = sources.into_boxed_slice();
+        let entries = entries.into_boxed_slice();
+        let special = special.into_boxed_slice();
+        let mut shared = SHARED_COMPACT.lock().unwrap_or_else(|e| e.into_inner());
+        shared.retain(|w| w.strong_count() > 0);
+        for weak in shared.iter() {
+            if let Some(existing) = weak.upgrade()
+                && existing.text == text
+                && existing.entries == entries
+                && existing.sources == sources
+                && existing.special == special
+            {
+                return Declared::Compact(Compact(existing));
+            }
+        }
+        let inner = Arc::new(CompactInner { text, sources, entries, special, decoded });
+        shared.push(Arc::downgrade(&inner));
+        Declared::Compact(Compact(inner))
+    }
+
+    fn name_bytes(&self, index: usize) -> &[u8] {
+        let e = self.0.entries[index];
+        let start = e.name_off as usize;
+        &self.0.text[start..start + e.name_len as usize]
+    }
+
+    fn find(&self, name: &str) -> Option<usize> {
+        self.0
+            .entries
+            .binary_search_by(|e| {
+                let start = e.name_off as usize;
+                self.0.text[start..start + e.name_len as usize].cmp(name.as_bytes())
+            })
+            .ok()
+    }
+
+    fn get_index(&self, index: usize) -> &SpriteType {
+        let e = self.0.entries[index];
+        if e.special != u32::MAX {
+            return &self.0.special[e.special as usize];
+        }
+        let chunk_idx = index / DECODE_CHUNK;
+        let local = index % DECODE_CHUNK;
+        let chunk_len = (self.0.entries.len() - chunk_idx * DECODE_CHUNK).min(DECODE_CHUNK);
+        let chunk = self.0.decoded[chunk_idx].get_or_init(|| (0..chunk_len).map(|_| OnceLock::new()).collect());
+        chunk[local].get_or_init(|| {
+            let name_bytes = self.name_bytes(index);
+            let name = String::from_utf8_lossy(name_bytes).into_owned();
+            let (texture, raw_tex) = if e.tex_len == u32::MAX {
+                (None, Vec::new())
+            } else {
+                let start = e.tex_off as usize;
+                let slice = &self.0.text[start..start + e.tex_len as usize];
+                (Some(String::from_utf8_lossy(slice).into_owned()), slice.to_vec())
+            };
+            let plain = sprites::Plain {
+                texture: raw_tex,
+                frames: e.frames as i32,
+                effect_file: if e.flags & FLAG_DEFAULT_EFFECT != 0 {
+                    sprites::DEFAULT_EFFECT.to_vec()
+                } else {
+                    Vec::new()
+                },
+                legacy_lazy_load: e.flags & FLAG_LAZY_LOAD != 0,
+                transparence_check: e.flags & FLAG_TRANSPARENCE_CHECK != 0,
+                transparence_check_set: e.flags & FLAG_TRANSPARENCE_CHECK_SET != 0,
+                always_transparent: e.flags & FLAG_ALWAYS_TRANSPARENT != 0,
+                can_be_lowres: e.flags & FLAG_CAN_BE_LOWRES != 0,
+                generate_mip_maps: e.flags & FLAG_GENERATE_MIP_MAPS != 0,
+                ..sprites::Plain::default()
+            };
+            Box::new(SpriteType {
+                name,
+                texture,
+                frames: e.frames,
+                source_file: Arc::clone(&self.0.sources[e.source as usize]),
+                facts: SpriteFacts {
+                    name: name_bytes.to_vec(),
+                    load_type: e.load_type,
+                    kind: SpriteKind::Plain(plain),
+                    refusals: Vec::new(),
+                },
+            })
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -170,6 +435,7 @@ impl Declared {
     fn len(&self) -> usize {
         match self {
             Self::Read(sprites) => sprites.len(),
+            Self::Compact(compact) => compact.0.entries.len(),
             Self::Kept(kept) => kept.table.len(),
         }
     }
@@ -177,6 +443,7 @@ impl Declared {
     fn contains(&self, name: &str) -> bool {
         match self {
             Self::Read(sprites) => find_sprite(sprites, name).is_some(),
+            Self::Compact(compact) => compact.find(name).is_some(),
             Self::Kept(kept) => kept.table.find(name.as_bytes()).is_some(),
         }
     }
@@ -184,6 +451,7 @@ impl Declared {
     fn get(&self, name: &str) -> Option<Result<&SpriteType, String>> {
         match self {
             Self::Read(sprites) => find_sprite(sprites, name).map(Ok),
+            Self::Compact(compact) => compact.find(name).map(|idx| Ok(compact.get_index(idx))),
             Self::Kept(kept) => Some(kept.decoded(kept.table.find(name.as_bytes())?)),
         }
     }
@@ -191,6 +459,12 @@ impl Declared {
     fn iter(&self) -> Box<dyn Iterator<Item = (&String, &SpriteType)> + '_> {
         match self {
             Self::Read(sprites) => Box::new(sprites.iter().map(|sprite| (&sprite.name, sprite))),
+            Self::Compact(compact) => Box::new(
+                (0..compact.0.entries.len()).map(move |index| {
+                    let sprite = compact.get_index(index);
+                    (&sprite.name, sprite)
+                }),
+            ),
             Self::Kept(kept) => Box::new(
                 (0..kept.table.len())
                     .filter_map(move |index| kept.decoded(index).ok())
@@ -241,7 +515,7 @@ impl SpriteSet {
             }
         }
         Self {
-            sprites: Declared::Read(sprites.into_values().collect()),
+            sprites: Compact::from_sorted(sprites),
             refused_names,
             refused,
         }
@@ -517,4 +791,24 @@ mod tests {
         assert!(set.refused[0].starts_with("interface/a.gfx: sprite \"GFX_bad\" is refused"));
     }
 
+    #[test]
+    fn compact_sprite_set_deduplicates_identical_loads() {
+        content_reader_script::test_game::enter();
+        let files = [(
+            "interface/shared.gfx",
+            br#"spriteTypes = {
+                spriteType = { name = "GFX_alpha" texturefile = "gfx/a.dds" noOfFrames = 2 }
+                spriteType = { name = "GFX_beta" texturefile = "gfx/b.dds" } }"# as &[u8],
+        )];
+        let first = set(&files);
+        let second = set(&files);
+        match (&first.sprites, &second.sprites) {
+            (Declared::Compact(a), Declared::Compact(b)) => {
+                assert!(Arc::ptr_eq(&a.0, &b.0), "identical compact sprite sets share one backing store");
+            }
+            _ => panic!("expected compact sprite set representation"),
+        }
+        assert_eq!(first.lookup("GFX_alpha").unwrap().frames, 2);
+        assert_eq!(second.lookup("GFX_beta").unwrap().texture.as_deref(), Some("gfx/b.dds"));
+    }
 }

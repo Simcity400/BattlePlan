@@ -302,11 +302,7 @@ impl Writer for SupplyHealth {
     }
 
     fn version(&self) -> u32 {
-        2
-    }
-
-    fn accepts_version(&self, version: u32) -> bool {
-        matches!(version, 1 | 2)
+        1
     }
 
     fn tables(&self) -> &'static [Output] {

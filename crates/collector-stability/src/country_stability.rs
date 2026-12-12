@@ -643,16 +643,38 @@ impl Captured {
             .iter()
             .filter(|(_, fp)| fp.is_none())
             .count();
-        if let Some(dispatch) = dispatch
-            .filter(|d| d.lanes > 1 && (full_walks >= 4 || self.selected_countries.len() >= 32))
-        {
+        if let Some(dispatch) = dispatch.filter(|d| d.lanes > 1 && full_walks >= 2) {
             let context = engine_allocation::shared(context)
                 .map_err(|_| "stability context allocation failed")?;
-            let count = dispatch.lanes.min(self.selected_countries.len() / 2);
-            let width = self.selected_countries.len().div_ceil(count);
+            let count = dispatch.lanes.min(full_walks).min(6);
+            let target_full = full_walks.div_ceil(count);
             let prepared = engine_allocation::advisory(|| {
                 let mut parts = engine_allocation::vec(count).ok()?;
-                for (ordinal, chunk) in self.selected_countries.chunks(width).enumerate() {
+                let mut start = 0;
+                let total = self.selected_countries.len();
+                for ordinal in 0..count {
+                    if start >= total {
+                        break;
+                    }
+                    let end = if ordinal + 1 == count {
+                        total
+                    } else {
+                        let mut full_in_chunk = 0;
+                        let mut i = start;
+                        while i < total {
+                            if self.selected_countries[i].1.is_none() {
+                                full_in_chunk += 1;
+                                if full_in_chunk >= target_full {
+                                    i += 1;
+                                    break;
+                                }
+                            }
+                            i += 1;
+                        }
+                        i
+                    };
+                    let chunk = &self.selected_countries[start..end];
+                    start = end;
                     let mut part = self
                         .parts
                         .pop()

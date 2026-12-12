@@ -1,29 +1,30 @@
+pub mod frame_plan;
+
 use crate::AUDIO_SAMPLE_RATE;
 use serde::{Deserialize, Serialize};
 use std::io;
+use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum StretchJoin {
-    Start,
-    Load,
-    Break,
+pub enum GapKind {
+    Recording,
+    Outside,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RecordedStretch {
+pub struct Span {
     pub first: i32,
     pub last: i32,
-    pub join: StretchJoin,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UnheldGap {
+pub struct Gap {
     pub first: i32,
     pub last: i32,
-    pub reason: String,
+    pub kind: GapKind,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -37,13 +38,13 @@ pub struct ScheduleRequest {
     pub cut_card_seconds: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CutNotice {
     pub from_hour: i32,
     pub to_hour: i32,
     pub omitted_hours: u32,
-    pub reason: String,
+    pub kind: GapKind,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,7 +59,7 @@ pub enum FrameKind {
         hour: i32,
         gap_first: i32,
         gap_last: i32,
-        reason: String,
+        kind: GapKind,
         crossed_gap: Option<CutNotice>,
     },
     SkipCutCard(CutNotice),
@@ -91,6 +92,8 @@ pub struct ScheduleSummary {
     pub total_frames: u64,
     pub output_seconds: f64,
     pub cadence: CadenceInfo,
+    #[serde(skip)]
+    stretches: Arc<[Span]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,8 +109,7 @@ pub struct FrameSchedule {
     pub skip_gaps: bool,
     pub cut_frames: u32,
     pub summary: ScheduleSummary,
-    stretches: Vec<RecordedStretch>,
-    gaps: Vec<UnheldGap>,
+    gaps: Vec<Gap>,
     single_fraction: Option<f64>,
 }
 
@@ -120,17 +122,17 @@ impl FrameSchedule {
         if let Some(frac) = self.single_fraction {
             return Some((self.summary.from_hour, frac));
         }
-        if self.stretches.is_empty() {
+        if self.summary.stretches.is_empty() {
             return None;
         }
         if self.skip_gaps {
-            return Some((self.stretches[0].first, 0.0));
+            return Some((self.summary.stretches[0].first, 0.0));
         }
         let step_hours = self.hours_per_second / f64::from(self.fps.max(1));
         let from = self.summary.from_hour;
         let to = self.summary.to_hour;
         let total_steps = steps_in_span(from, to, step_hours).ok()?;
-        for stretch in &self.stretches {
+        for stretch in self.summary.stretches.iter() {
             let start_delta = (f64::from(stretch.first) - f64::from(from)).max(0.0);
             let mut k = if start_delta == 0.0 {
                 0u64
@@ -156,7 +158,7 @@ impl FrameSchedule {
         } else {
             from
         };
-        if last_step_hour < to && stretch_at(&self.stretches, to).is_some() {
+        if last_step_hour < to && stretch_at(&self.summary.stretches, to).is_some() {
             return Some((to, 0.0));
         }
         None
@@ -183,6 +185,7 @@ impl FrameSchedule {
             total_frames: 1,
             output_seconds: 1.0 / f64::from(safe_fps),
             cadence: cadence_info(safe_hps, safe_fps),
+            stretches: Arc::from([Span { first: hour, last: hour }]),
         };
         Self {
             fps: safe_fps,
@@ -190,18 +193,14 @@ impl FrameSchedule {
             skip_gaps: false,
             cut_frames: 0,
             summary,
-            stretches: vec![RecordedStretch {
-                first: hour,
-                last: hour,
-                join: StretchJoin::Start,
-            }],
+
             gaps: Vec::new(),
             single_fraction: Some(clamped_frac),
         }
     }
 
-    pub fn first_recorded_covered(&self, covered: &[RecordedStretch]) -> Option<(i32, f64)> {
-        if self.stretches.is_empty() || covered.is_empty() {
+    pub fn first_recorded_covered(&self, covered: &[Span]) -> Option<(i32, f64)> {
+        if self.summary.stretches.is_empty() || covered.is_empty() {
             return None;
         }
         if let Some(frac) = self.single_fraction {
@@ -213,7 +212,7 @@ impl FrameSchedule {
         }
         let step_hours = self.hours_per_second / f64::from(self.fps.max(1));
         if self.skip_gaps {
-            for stretch in &self.stretches {
+            for stretch in self.summary.stretches.iter() {
                 let total_steps = steps_in_span(stretch.first, stretch.last, step_hours).ok()?;
                 for cov in covered {
                     let lo = stretch.first.max(cov.first);
@@ -258,7 +257,7 @@ impl FrameSchedule {
         let from = self.summary.from_hour;
         let to = self.summary.to_hour;
         let total_steps = steps_in_span(from, to, step_hours).ok()?;
-        for stretch in &self.stretches {
+        for stretch in self.summary.stretches.iter() {
             for cov in covered {
                 let lo = stretch.first.max(cov.first);
                 let hi = stretch.last.min(cov.last);
@@ -317,16 +316,15 @@ impl FrameSchedule {
         };
         if self.skip_gaps {
             let mut base_index: u64 = 0;
-            for (idx, stretch) in self.stretches.iter().enumerate() {
+            for (idx, stretch) in self.summary.stretches.iter().enumerate() {
                 if idx > 0 {
-                    let prev = &self.stretches[idx - 1];
+                    let prev = &self.summary.stretches[idx - 1];
                     let gap_first = i64::from(prev.last) + 1;
                     let gap_last = i64::from(stretch.first) - 1;
                     if gap_first <= gap_last && target > prev.last && target < stretch.first {
                         if self.cut_frames > 0 {
                             let omitted =
                                 (gap_last - gap_first + 1).clamp(0, i64::from(u32::MAX)) as u32;
-                            let reason = gap_reason_at(&self.gaps, gap_first as i32);
                             return PreviewFrame {
                                 frame: mk_frame(
                                     base_index,
@@ -334,7 +332,7 @@ impl FrameSchedule {
                                         from_hour: prev.last,
                                         to_hour: stretch.first,
                                         omitted_hours: omitted,
-                                        reason,
+                                        kind: gap_at(&self.gaps, gap_first as i32).kind,
                                     }),
                                 ),
                                 seed_frames: Vec::new(),
@@ -358,7 +356,7 @@ impl FrameSchedule {
                     }
                 }
                 let span_total = span_frame_count(stretch.first, stretch.last, step_hours).unwrap_or(1);
-                if target <= stretch.last || idx + 1 == self.stretches.len() {
+                if target <= stretch.last || idx + 1 == self.summary.stretches.len() {
                     let eff_target = target.clamp(stretch.first, stretch.last);
                     let (local, whole, fraction) =
                         select_span_sample(stretch.first, stretch.last, eff_target, step_hours);
@@ -374,7 +372,7 @@ impl FrameSchedule {
                             local,
                             whole,
                             step_hours,
-                            &self.stretches,
+                            &self.summary.stretches,
                             self.fps,
                             self.hours_per_second,
                             include_rank_markers,
@@ -417,11 +415,11 @@ impl FrameSchedule {
         } else {
             None
         };
-        if stretch_at(&self.stretches, whole).is_some() {
+        if stretch_at(&self.summary.stretches, whole).is_some() {
             let cut_banner = prev_whole
                 .and_then(|prev| traversed_gap_notice(&self.gaps, prev, whole, &[]));
             let reset_continuity = prev_whole
-                .is_none_or(|prev| has_discontinuity(&self.stretches, prev, whole));
+                .is_none_or(|prev| has_discontinuity(&self.summary.stretches, prev, whole));
             let seed_frames = if reset_continuity {
                 Vec::new()
             } else {
@@ -432,7 +430,7 @@ impl FrameSchedule {
                     local,
                     whole,
                     step_hours,
-                    &self.stretches,
+                    &self.summary.stretches,
                     self.fps,
                     self.hours_per_second,
                     include_rank_markers,
@@ -451,17 +449,17 @@ impl FrameSchedule {
                 seed_frames,
             }
         } else {
-            let (gap_first, gap_last, reason) = gap_bounds_at(&self.gaps, whole, from, to);
+            let gap = gap_at(&self.gaps, whole);
             let crossed_gap = prev_whole
-                .and_then(|prev| traversed_gap_notice(&self.gaps, prev, whole, &[gap_first]));
+                .and_then(|prev| traversed_gap_notice(&self.gaps, prev, whole, &[gap.first]));
             PreviewFrame {
                 frame: mk_frame(
                     local,
                     FrameKind::GapCard {
                         hour: whole,
-                        gap_first,
-                        gap_last,
-                        reason,
+                        gap_first: gap.first,
+                        gap_last: gap.last,
+                        kind: gap.kind,
                         crossed_gap,
                     },
                 ),
@@ -482,7 +480,7 @@ impl FrameSchedule {
         let mut next = self.clone();
         next.summary.from_hour = next.summary.from_hour.saturating_add(axis_offset);
         next.summary.to_hour = next.summary.to_hour.saturating_add(axis_offset);
-        for stretch in &mut next.stretches {
+        for stretch in Arc::make_mut(&mut next.summary.stretches) {
             stretch.first = stretch.first.saturating_add(axis_offset);
             stretch.last = stretch.last.saturating_add(axis_offset);
         }
@@ -491,6 +489,71 @@ impl FrameSchedule {
             gap.last = gap.last.saturating_add(axis_offset);
         }
         next
+    }
+
+    pub(crate) fn frame_index_for_position(&self, hour: i32, fraction: f64) -> u64 {
+        if self.single_fraction.is_some() {
+            return 0;
+        }
+        let step_hours = self.hours_per_second / f64::from(self.fps.max(1));
+        let target_pos = f64::from(hour) + fraction.clamp(0.0, 1.0 - f64::EPSILON);
+        let select_pos = |first: i32, last: i32| -> u64 {
+            let clamped = target_pos.clamp(f64::from(first), f64::from(last));
+            let span = f64::from(last) - f64::from(first);
+            if span <= 0.0 || step_hours <= 0.0 {
+                return 0;
+            }
+            let total = span_frame_count(first, last, step_hours).unwrap_or(1);
+            let k_floor = ((clamped - f64::from(first)) / step_hours)
+                .floor()
+                .clamp(0.0, total.saturating_sub(1) as f64) as u64;
+            let eval_pos = |k: u64| -> f64 {
+                let (w, f) = eval_span_step(first, last, k, step_hours);
+                f64::from(w) + f
+            };
+            let mut best_k = k_floor;
+            let mut best_diff = (eval_pos(k_floor) - clamped).abs();
+            for cand in [
+                k_floor.saturating_sub(1),
+                (k_floor + 1).min(total.saturating_sub(1)),
+            ] {
+                let diff = (eval_pos(cand) - clamped).abs();
+                if diff < best_diff - 1e-12
+                    || ((diff - best_diff).abs() <= 1e-12 && cand < best_k)
+                {
+                    best_k = cand;
+                    best_diff = diff;
+                }
+            }
+            best_k
+        };
+        if self.skip_gaps {
+            let mut base_index = 0u64;
+            for (idx, stretch) in self.summary.stretches.iter().enumerate() {
+                if idx > 0 {
+                    let prev = &self.summary.stretches[idx - 1];
+                    let gap_first = i64::from(prev.last) + 1;
+                    let gap_last = i64::from(stretch.first) - 1;
+                    if gap_first <= gap_last
+                        && target_pos > f64::from(prev.last)
+                        && target_pos < f64::from(stretch.first)
+                    {
+                        return base_index;
+                    }
+                    if gap_first <= gap_last {
+                        base_index = base_index.saturating_add(u64::from(self.cut_frames));
+                    }
+                }
+                let span_total =
+                    span_frame_count(stretch.first, stretch.last, step_hours).unwrap_or(1);
+                if target_pos <= f64::from(stretch.last) || idx + 1 == self.summary.stretches.len() {
+                    return base_index.saturating_add(select_pos(stretch.first, stretch.last));
+                }
+                base_index = base_index.saturating_add(span_total);
+            }
+            return 0;
+        }
+        select_pos(self.summary.from_hour, self.summary.to_hour)
     }
 
     #[cfg(test)]
@@ -570,10 +633,10 @@ fn initial_phase(schedule: &FrameSchedule, step_hours: f64) -> CursorPhase {
             hour: schedule.summary.from_hour,
             fraction,
         }
-    } else if schedule.stretches.is_empty() {
+    } else if schedule.summary.stretches.is_empty() {
         CursorPhase::Done
     } else if schedule.skip_gaps {
-        let first = &schedule.stretches[0];
+        let first = &schedule.summary.stretches[0];
         let stretch_count = steps_in_span(first.first, first.last, step_hours).unwrap_or(1);
         CursorPhase::Skip {
             stretch_idx: 0,
@@ -624,11 +687,11 @@ fn emit_linear_sample(
 ) -> FrameKind {
     let prior_sample = *prev_sampled_hour;
     *prev_sampled_hour = Some(whole);
-    if stretch_at(&schedule.stretches, whole).is_some() {
+    if stretch_at(&schedule.summary.stretches, whole).is_some() {
         let cut_banner = prior_sample
             .and_then(|prev| traversed_gap_notice(&schedule.gaps, prev, whole, disclosed_gaps));
         let traversed_join = prev_recorded_hour
-            .is_none_or(|prev| has_discontinuity(&schedule.stretches, prev, whole));
+            .is_none_or(|prev| has_discontinuity(&schedule.summary.stretches, prev, whole));
         *prev_recorded_hour = Some(whole);
         disclosed_gaps.clear();
         FrameKind::Recorded {
@@ -638,12 +701,7 @@ fn emit_linear_sample(
             cut_banner,
         }
     } else {
-        let (gap_first, gap_last, reason) = gap_bounds_at(
-            &schedule.gaps,
-            whole,
-            schedule.summary.from_hour,
-            schedule.summary.to_hour,
-        );
+        let Gap { first: gap_first, last: gap_last, kind } = *gap_at(&schedule.gaps, whole);
         let crossed_gap = prior_sample
             .and_then(|prev| traversed_gap_notice(&schedule.gaps, prev, gap_first, disclosed_gaps));
         if crossed_gap.is_some()
@@ -662,7 +720,7 @@ fn emit_linear_sample(
             hour: whole,
             gap_first,
             gap_last,
-            reason,
+            kind,
             crossed_gap,
         }
     }
@@ -709,7 +767,7 @@ fn advance_cursor(
                     }
                     return Some(make_frame(frame_index, schedule.fps, FrameKind::SkipCutCard(notice)));
                 }
-                let Some(stretch) = schedule.stretches.get(*stretch_idx) else {
+                let Some(stretch) = schedule.summary.stretches.get(*stretch_idx) else {
                     *phase = CursorPhase::Done;
                     return None;
                 };
@@ -748,7 +806,7 @@ fn advance_cursor(
                 }
                 let prev_last = stretch.last;
                 *stretch_idx += 1;
-                let Some(next_stretch) = schedule.stretches.get(*stretch_idx) else {
+                let Some(next_stretch) = schedule.summary.stretches.get(*stretch_idx) else {
                     *phase = CursorPhase::Done;
                     return None;
                 };
@@ -761,12 +819,11 @@ fn advance_cursor(
                 let gap_last = i64::from(next_stretch.first) - 1;
                 if gap_first <= gap_last && schedule.cut_frames > 0 {
                     let omitted = (gap_last - gap_first + 1).min(i64::from(u32::MAX)) as u32;
-                    let reason = gap_reason_at(&schedule.gaps, gap_first as i32);
                     *pending_cut = Some(CutNotice {
                         from_hour: prev_last,
                         to_hour: next_stretch.first,
                         omitted_hours: omitted,
-                        reason,
+                        kind: gap_at(&schedule.gaps, gap_first as i32).kind,
                     });
                     *cut_remaining = schedule.cut_frames;
                 }
@@ -856,6 +913,53 @@ impl Iterator for FrameCursor<'_> {
     }
 }
 
+impl ScheduleSummary {
+    pub fn speed_for_frames(&self, frames: u64, fps: u32, skip_gaps: bool, cut_card_seconds: f64) -> Option<f64> {
+        let full = [Span { first: self.from_hour, last: self.to_hour }];
+        let (spans, cards) = if skip_gaps {
+            let cut = cut_card_frames(cut_card_seconds, fps).ok()?;
+            (&*self.stretches, u64::from(cut).checked_mul(self.gap_count as u64)?)
+        } else {
+            (full.as_slice(), 0)
+        };
+        let playing = frames.checked_sub(cards)?;
+        let intervals = playing.checked_sub(spans.len() as u64)?;
+        let hours = spans.iter().map(|span| f64::from(span.last) - f64::from(span.first));
+        let moving = hours.clone().filter(|&length| length > 0.0).count();
+        if moving == 0 || intervals < moving as u64 || fps == 0 {
+            return None;
+        }
+        let fps = f64::from(fps);
+        let mut slow = hours.clone().sum::<f64>() * fps / intervals as f64;
+        let mut fast = hours.fold(0.0, f64::max) * fps;
+        let count = |speed: f64| {
+            spans.iter().try_fold(0u64, |total, span| {
+                total.checked_add(span_frame_count(span.first, span.last, speed / fps).ok()?)
+            })
+        };
+        let mut slower_frames = count(slow)?;
+        if slower_frames <= playing {
+            return Some(slow);
+        }
+        let mut faster_frames = count(fast)?;
+        while faster_frames < playing {
+            let speed = slow.midpoint(fast);
+            if speed == slow || speed == fast {
+                break;
+            }
+            let scheduled = count(speed)?;
+            if scheduled > playing {
+                slow = speed;
+                slower_frames = scheduled;
+            } else {
+                fast = speed;
+                faster_frames = scheduled;
+            }
+        }
+        Some(if slower_frames.abs_diff(playing) < faster_frames.abs_diff(playing) { slow } else { fast })
+    }
+}
+
 fn steps_in_span(first: i32, last: i32, step_hours: f64) -> io::Result<u64> {
     let span = i64::from(last) - i64::from(first);
     if span <= 0 {
@@ -885,10 +989,11 @@ fn span_frame_count(first: i32, last: i32, step_hours: f64) -> io::Result<u64> {
 }
 
 pub fn audio_frames_for_index(frame_index: u64, fps: u32) -> usize {
-    let fps = u64::from(fps.max(1));
-    let rate = u64::from(AUDIO_SAMPLE_RATE);
-    let prev = frame_index.saturating_mul(rate) / fps;
-    let next = frame_index.saturating_add(1).saturating_mul(rate) / fps;
+    let fps = u128::from(fps.max(1));
+    let rate = u128::from(AUDIO_SAMPLE_RATE);
+    let idx = u128::from(frame_index);
+    let prev = (idx * rate) / fps;
+    let next = ((idx + 1) * rate) / fps;
     (next - prev) as usize
 }
 
@@ -921,121 +1026,97 @@ pub fn cadence_info(hours_per_second: f64, fps: u32) -> CadenceInfo {
     }
 }
 
-pub fn merge_recorded_tracks(tracks: &[Vec<RecordedStretch>]) -> Vec<RecordedStretch> {
-    let mut intervals: Vec<(i32, i32)> = Vec::new();
-    let mut load_starts = std::collections::BTreeSet::new();
-    for track in tracks {
-        for s in track {
-            if s.first > s.last {
-                continue;
-            }
-            intervals.push((s.first, s.last));
-            if s.join == StretchJoin::Load {
-                load_starts.insert(s.first);
-            }
-        }
-    }
-    intervals.sort_unstable_by_key(|&(first, last)| (first, last));
-    let mut spans: Vec<(i32, i32)> = Vec::new();
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub first: i32,
+    pub last: i32,
+    pub joined: bool,
+}
+
+fn union(mut intervals: Vec<(i32, i32)>) -> Vec<(i32, i32)> {
+    intervals.sort_unstable();
+    let mut merged: Vec<(i32, i32)> = Vec::with_capacity(intervals.len());
     for (first, last) in intervals {
-        if let Some(prev) = spans.last_mut()
+        if let Some(prev) = merged.last_mut()
             && i64::from(first) <= i64::from(prev.1) + 1
         {
-            if last > prev.1 {
-                prev.1 = last;
-            }
+            prev.1 = prev.1.max(last);
             continue;
         }
-        spans.push((first, last));
-    }
-    let mut merged: Vec<RecordedStretch> = Vec::new();
-    for (span_first, span_last) in spans {
-        let mut cursor = span_first;
-        let mut join = if merged.is_empty() {
-            StretchJoin::Start
-        } else if load_starts.contains(&span_first) {
-            StretchJoin::Load
-        } else {
-            StretchJoin::Break
-        };
-        for &cut in load_starts.range((
-            std::ops::Bound::Excluded(span_first),
-            std::ops::Bound::Included(span_last),
-        )) {
-            if cut > cursor {
-                merged.push(RecordedStretch {
-                    first: cursor,
-                    last: cut - 1,
-                    join,
-                });
-                cursor = cut;
-                join = StretchJoin::Load;
-            }
-        }
-        merged.push(RecordedStretch {
-            first: cursor,
-            last: span_last,
-            join,
-        });
+        merged.push((first, last));
     }
     merged
 }
 
-pub fn merge_unheld_gaps(
-    merged_stretches: &[RecordedStretch],
-    tracks_unheld: &[Vec<UnheldGap>],
-    from_hour: i32,
-    to_hour: i32,
-) -> Vec<UnheldGap> {
-    let lo = from_hour.min(to_hour);
-    let hi = from_hour.max(to_hour);
-    let reason_for = |first: i32, last: i32| -> String {
-        tracks_unheld
+pub fn cover(lines: &[Vec<Piece>], from_hour: i32, to_hour: i32) -> (Vec<Span>, Vec<Gap>) {
+    let pieces = || lines.iter().flatten().filter(|piece| piece.first <= piece.last);
+    let cuts: std::collections::BTreeSet<i32> =
+        pieces().filter(|piece| piece.joined).map(|piece| piece.first).collect();
+    let mut spans = Vec::new();
+    for (first, last) in union(pieces().map(|piece| (piece.first, piece.last)).collect()) {
+        let mut cursor = first;
+        for &cut in cuts.range((std::ops::Bound::Excluded(first), std::ops::Bound::Included(last))) {
+            spans.push(Span { first: cursor, last: cut - 1 });
+            cursor = cut;
+        }
+        spans.push(Span { first: cursor, last });
+    }
+    let extents = union(
+        lines
             .iter()
-            .flat_map(|gaps| gaps.iter())
-            .find(|g| g.first <= last && g.last >= first)
-            .map_or_else(
-                || "Not recorded: this play happened while the recorder wasn't watching".to_owned(),
-                |g| g.reason.clone(),
-            )
+            .filter_map(|line| Some((line.first()?.first, line.last()?.last)))
+            .collect(),
+    );
+    let mut gaps = Vec::new();
+    let mut hole = |first: i64, last: i64| {
+        let mut cursor = first;
+        for &(lo, hi) in &extents {
+            let (lo, hi) = (i64::from(lo).max(cursor), i64::from(hi).min(last));
+            if lo > hi {
+                continue;
+            }
+            if cursor < lo {
+                gaps.push(Gap { first: cursor as i32, last: (lo - 1) as i32, kind: GapKind::Outside });
+            }
+            gaps.push(Gap { first: lo as i32, last: hi as i32, kind: GapKind::Recording });
+            cursor = hi + 1;
+        }
+        if cursor <= last {
+            gaps.push(Gap { first: cursor as i32, last: last as i32, kind: GapKind::Outside });
+        }
     };
-    let mut out = Vec::new();
-    let mut cursor = i64::from(lo);
-    let end = i64::from(hi);
-    for stretch in merged_stretches {
-        let s_first = i64::from(stretch.first).max(i64::from(lo));
-        let s_last = i64::from(stretch.last).min(end);
-        if s_first > s_last {
+    let mut cursor = i64::from(from_hour.min(to_hour));
+    let end = i64::from(from_hour.max(to_hour));
+    for span in &spans {
+        let (first, last) = (i64::from(span.first).max(cursor), i64::from(span.last).min(end));
+        if first > last {
             continue;
         }
-        if cursor < s_first {
-            let first = cursor as i32;
-            let last = (s_first - 1) as i32;
-            out.push(UnheldGap {
-                first,
-                last,
-                reason: reason_for(first, last),
-            });
+        if cursor < first {
+            hole(cursor, first - 1);
         }
-        if s_last + 1 > cursor {
-            cursor = s_last + 1;
-        }
+        cursor = last + 1;
     }
     if cursor <= end {
-        let first = cursor as i32;
-        let last = end as i32;
-        out.push(UnheldGap {
-            first,
-            last,
-            reason: reason_for(first, last),
-        });
+        hole(cursor, end);
     }
-    out
+    (spans, gaps)
+}
+
+fn cut_card_frames(seconds: f64, fps: u32) -> io::Result<u32> {
+    if seconds == 0.0 {
+        return Ok(0);
+    }
+    let frames = (seconds * f64::from(fps)).round().max(1.0);
+    if !frames.is_finite() || frames > f64::from(u32::MAX) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Export cut card frame count overflowed"));
+    }
+    Ok(frames as u32)
 }
 
 pub fn build_schedule(
-    stretches: &[RecordedStretch],
-    unheld: &[UnheldGap],
+    spans: &[Span],
+    gaps: &[Gap],
     request: &ScheduleRequest,
 ) -> io::Result<FrameSchedule> {
     if request.from_hour > request.to_hour {
@@ -1056,14 +1137,19 @@ pub fn build_schedule(
             "Export speed must be a finite positive number of hours per second",
         ));
     }
-    let clipped_stretches: Vec<RecordedStretch> = stretches
+    if !request.cut_card_seconds.is_finite() || request.cut_card_seconds < 0.0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Export cut card duration must be a finite nonnegative number of seconds",
+        ));
+    }
+    let clip = |first: i32, last: i32| {
+        (last >= request.from_hour && first <= request.to_hour)
+            .then(|| (first.max(request.from_hour), last.min(request.to_hour)))
+    };
+    let clipped_stretches: Vec<Span> = spans
         .iter()
-        .filter(|s| s.last >= request.from_hour && s.first <= request.to_hour)
-        .map(|s| RecordedStretch {
-            first: s.first.max(request.from_hour),
-            last: s.last.min(request.to_hour),
-            join: s.join,
-        })
+        .filter_map(|s| clip(s.first, s.last).map(|(first, last)| Span { first, last }))
         .collect();
     if clipped_stretches.is_empty() {
         return Err(io::Error::new(
@@ -1071,29 +1157,21 @@ pub fn build_schedule(
             "The selected time range holds no recorded hours to export",
         ));
     }
+    let clipped_gaps: Vec<Gap> = gaps
+        .iter()
+        .filter_map(|g| clip(g.first, g.last).map(|(first, last)| Gap { first, last, kind: g.kind }))
+        .collect();
+    check_partition(&clipped_stretches, &clipped_gaps, request.from_hour, request.to_hour)?;
     let recorded_hours: u64 = clipped_stretches
         .iter()
         .map(|s| (i64::from(s.last) - i64::from(s.first) + 1) as u64)
         .sum();
     let total_span_hours = (i64::from(request.to_hour) - i64::from(request.from_hour) + 1) as u64;
     let missing_hours = total_span_hours.saturating_sub(recorded_hours);
-    let clipped_gaps: Vec<UnheldGap> = unheld
-        .iter()
-        .filter(|g| g.last >= request.from_hour && g.first <= request.to_hour)
-        .map(|g| UnheldGap {
-            first: g.first.max(request.from_hour),
-            last: g.last.min(request.to_hour),
-            reason: g.reason.clone(),
-        })
-        .collect();
 
     let fps_f = f64::from(request.fps);
     let step_hours = request.hours_per_second / fps_f;
-    let cut_frames = if request.cut_card_seconds.is_finite() && request.cut_card_seconds > 0.0 {
-        (request.cut_card_seconds * fps_f).round().max(1.0) as u32
-    } else {
-        0
-    };
+    let cut_frames = cut_card_frames(request.cut_card_seconds, request.fps)?;
 
     let mut gap_count = 0usize;
     let total_frames: u64 = if request.skip_gaps {
@@ -1136,6 +1214,7 @@ pub fn build_schedule(
         total_frames,
         output_seconds: total_frames as f64 / fps_f,
         cadence: cadence_info(request.hours_per_second, request.fps),
+        stretches: clipped_stretches.into(),
     };
     Ok(FrameSchedule {
         fps: request.fps,
@@ -1143,10 +1222,36 @@ pub fn build_schedule(
         skip_gaps: request.skip_gaps,
         cut_frames,
         summary,
-        stretches: clipped_stretches,
         gaps: clipped_gaps,
         single_fraction: None,
     })
+}
+
+fn check_partition(spans: &[Span], gaps: &[Gap], from: i32, to: i32) -> io::Result<()> {
+    let mut pieces: Vec<(i32, i32)> = spans
+        .iter()
+        .map(|s| (s.first, s.last))
+        .chain(gaps.iter().map(|g| (g.first, g.last)))
+        .collect();
+    pieces.sort_unstable();
+    let mut next = i64::from(from);
+    for (first, last) in pieces {
+        if first > last || i64::from(first) != next {
+            let (lo, hi) = if i64::from(first) > next { (next, i64::from(first) - 1) } else { (i64::from(first), i64::from(last)) };
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Hours {lo}..={hi} of the export are neither recorded nor a gap of the recording, or are both"),
+            ));
+        }
+        next = i64::from(last) + 1;
+    }
+    if next <= i64::from(to) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Hours {next}..={to} of the export are neither recorded nor a gap of the recording"),
+        ));
+    }
+    Ok(())
 }
 
 fn eval_span_step(first: i32, last: i32, local_idx: u64, step_hours: f64) -> (i32, f64) {
@@ -1215,7 +1320,7 @@ fn build_ease_seeds(
     selected_local: u64,
     selected_hour: i32,
     step_hours: f64,
-    stretches: &[RecordedStretch],
+    stretches: &[Span],
     fps: u32,
     hours_per_second: f64,
     include_rank_markers: bool,
@@ -1272,12 +1377,12 @@ fn build_ease_seeds(
     seeds
 }
 
-fn stretch_at(stretches: &[RecordedStretch], hour: i32) -> Option<&RecordedStretch> {
+fn stretch_at(stretches: &[Span], hour: i32) -> Option<&Span> {
     let idx = stretches.partition_point(|s| s.last < hour);
     stretches.get(idx).filter(|s| s.first <= hour)
 }
 
-fn has_discontinuity(stretches: &[RecordedStretch], prev: i32, next: i32) -> bool {
+fn has_discontinuity(stretches: &[Span], prev: i32, next: i32) -> bool {
     if next < prev {
         return true;
     }
@@ -1291,13 +1396,13 @@ fn has_discontinuity(stretches: &[RecordedStretch], prev: i32, next: i32) -> boo
 }
 
 fn traversed_gap_notice(
-    gaps: &[UnheldGap],
+    gaps: &[Gap],
     prev: i32,
     next: i32,
     disclosed_gaps: &[i32],
 ) -> Option<CutNotice> {
-    let mut first_gap: Option<&UnheldGap> = None;
-    let mut last_gap: Option<&UnheldGap> = None;
+    let mut first_gap: Option<&Gap> = None;
+    let mut last_gap: Option<&Gap> = None;
     let mut omitted: u64 = 0;
     for gap in gaps {
         if gap.first > prev && gap.last < next && !disclosed_gaps.contains(&gap.first) {
@@ -1314,44 +1419,29 @@ fn traversed_gap_notice(
         from_hour: first.first.saturating_sub(1),
         to_hour: last.last.saturating_add(1),
         omitted_hours: omitted.min(u64::from(u32::MAX)) as u32,
-        reason: first.reason.clone(),
+        kind: first.kind,
     })
 }
 
-fn gap_reason_at(gaps: &[UnheldGap], hour: i32) -> String {
-    gaps.iter()
-        .find(|g| g.first <= hour && hour <= g.last)
-        .map_or_else(
-            || "Not recorded: this play happened while the recorder wasn't watching".to_owned(),
-            |g| g.reason.clone(),
-        )
-}
-
-fn gap_bounds_at(gaps: &[UnheldGap], hour: i32, from: i32, to: i32) -> (i32, i32, String) {
-    gaps.iter()
-        .find(|g| g.first <= hour && hour <= g.last)
-        .map_or_else(
-            || (from, to, "Not recorded".to_owned()),
-            |g| (g.first, g.last, g.reason.clone()),
-        )
+fn gap_at(gaps: &[Gap], hour: i32) -> &Gap {
+    let idx = gaps.partition_point(|g| g.last < hour);
+    gaps.get(idx)
+        .filter(|g| g.first <= hour)
+        .expect("build_schedule checked that every unrecorded hour of the range is a gap")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_stretches() -> (Vec<RecordedStretch>, Vec<UnheldGap>) {
+    fn sample_stretches() -> (Vec<Span>, Vec<Gap>) {
         (
             vec![
-                RecordedStretch { first: 100, last: 199, join: StretchJoin::Start },
-                RecordedStretch { first: 200, last: 249, join: StretchJoin::Load },
-                RecordedStretch { first: 300, last: 399, join: StretchJoin::Break },
+                Span { first: 100, last: 199 },
+                Span { first: 200, last: 249 },
+                Span { first: 300, last: 399 },
             ],
-            vec![UnheldGap {
-                first: 250,
-                last: 299,
-                reason: "Recorder stopped".into(),
-            }],
+            vec![Gap { first: 250, last: 299, kind: GapKind::Recording }],
         )
     }
 
@@ -1403,10 +1493,10 @@ mod tests {
     #[test]
     fn high_speed_linear_mode_detects_short_traversed_gap_and_resets_continuity() {
         let stretches = vec![
-            RecordedStretch { first: 100, last: 149, join: StretchJoin::Start },
-            RecordedStretch { first: 155, last: 300, join: StretchJoin::Break },
+            Span { first: 100, last: 149 },
+            Span { first: 155, last: 300 },
         ];
-        let gaps = vec![UnheldGap { first: 150, last: 154, reason: "Short gap".into() }];
+        let gaps = vec![Gap { first: 150, last: 154, kind: GapKind::Recording }];
         let schedule = build_schedule(
             &stretches,
             &gaps,
@@ -1432,10 +1522,10 @@ mod tests {
     #[test]
     fn endpoint_and_multi_gap_steps_report_all_omitted_hours_without_upfront_allocation() {
         let stretches = vec![
-            RecordedStretch { first: 100, last: 110, join: StretchJoin::Start },
-            RecordedStretch { first: 115, last: 115, join: StretchJoin::Break },
+            Span { first: 100, last: 110 },
+            Span { first: 115, last: 115 },
         ];
-        let gaps = vec![UnheldGap { first: 111, last: 114, reason: "Tail gap".into() }];
+        let gaps = vec![Gap { first: 111, last: 114, kind: GapKind::Recording }];
         let schedule = build_schedule(
             &stretches,
             &gaps,
@@ -1458,7 +1548,7 @@ mod tests {
         ));
 
         let huge = build_schedule(
-            &[RecordedStretch { first: 0, last: 60_000, join: StretchJoin::Start }],
+            &[Span { first: 0, last: 60_000 }],
             &[],
             &ScheduleRequest {
                 from_hour: 0,
@@ -1472,28 +1562,23 @@ mod tests {
         .unwrap();
         assert_eq!(huge.summary.total_frames, 36_000_001);
 
-        let merged = merge_recorded_tracks(&[vec![
-            RecordedStretch { first: 100, last: 199, join: StretchJoin::Start },
-            RecordedStretch { first: 200, last: 249, join: StretchJoin::Load },
-        ]]);
+        let (merged, _) = cover(
+            &[vec![
+                Piece { first: 100, last: 199, joined: false },
+                Piece { first: 200, last: 249, joined: true },
+            ]],
+            100,
+            249,
+        );
         assert_eq!(merged.len(), 2);
-        assert_eq!(merged[1].join, StretchJoin::Load);
+        assert_eq!(merged[1], Span { first: 200, last: 249 });
 
         let track_a = vec![
-            RecordedStretch { first: 0, last: 50, join: StretchJoin::Start },
-            RecordedStretch { first: 100, last: 200, join: StretchJoin::Break },
+            Piece { first: 0, last: 50, joined: false },
+            Piece { first: 100, last: 200, joined: false },
         ];
-        let track_b = vec![RecordedStretch { first: 40, last: 120, join: StretchJoin::Start }];
-        let union = merge_recorded_tracks(&[track_a, track_b]);
-        let union_gaps = merge_unheld_gaps(
-            &union,
-            &[
-                vec![UnheldGap { first: 51, last: 99, reason: "track A gap".into() }],
-                vec![],
-            ],
-            0,
-            200,
-        );
+        let track_b = vec![Piece { first: 40, last: 120, joined: false }];
+        let (union, union_gaps) = cover(&[track_a, track_b], 0, 200);
         assert_eq!(union.len(), 1);
         assert!(union_gaps.is_empty());
     }
@@ -1535,13 +1620,13 @@ mod tests {
     #[test]
     fn linear_sampling_discloses_crossed_gap_even_when_intermediate_sample_hits_later_gap() {
         let stretches = vec![
-            RecordedStretch { first: 100, last: 101, join: StretchJoin::Start },
-            RecordedStretch { first: 104, last: 108, join: StretchJoin::Break },
-            RecordedStretch { first: 112, last: 120, join: StretchJoin::Break },
+            Span { first: 100, last: 101 },
+            Span { first: 104, last: 108 },
+            Span { first: 112, last: 120 },
         ];
         let gaps = vec![
-            UnheldGap { first: 102, last: 103, reason: "first gap".into() },
-            UnheldGap { first: 109, last: 111, reason: "second gap".into() },
+            Gap { first: 102, last: 103, kind: GapKind::Recording },
+            Gap { first: 109, last: 111, kind: GapKind::Recording },
         ];
         let schedule = build_schedule(
             &stretches,
@@ -1592,12 +1677,12 @@ mod tests {
 
         let leading_gap = build_schedule(
             &[
-                RecordedStretch { first: 102, last: 103, join: StretchJoin::Start },
-                RecordedStretch { first: 106, last: 110, join: StretchJoin::Break },
+                Span { first: 102, last: 103 },
+                Span { first: 106, last: 110 },
             ],
             &[
-                UnheldGap { first: 100, last: 101, reason: "leading gap".into() },
-                UnheldGap { first: 104, last: 105, reason: "mid gap".into() },
+                Gap { first: 100, last: 101, kind: GapKind::Outside },
+                Gap { first: 104, last: 105, kind: GapKind::Recording },
             ],
             &ScheduleRequest {
                 from_hour: 100,
@@ -1625,8 +1710,8 @@ mod tests {
     #[test]
     fn first_recorded_skips_huge_leading_gap_directly() {
         let schedule = build_schedule(
-            &[RecordedStretch { first: 10_000, last: 10_010, join: StretchJoin::Start }],
-            &[UnheldGap { first: 0, last: 9_999, reason: "leading gap".into() }],
+            &[Span { first: 10_000, last: 10_010 }],
+            &[Gap { first: 0, last: 9_999, kind: GapKind::Outside }],
             &ScheduleRequest {
                 from_hour: 0,
                 to_hour: 10_010,
@@ -1650,17 +1735,16 @@ mod tests {
     }
 
     #[test]
-    fn merge_recorded_tracks_preserves_load_boundary_across_overlapping_track() {
+    fn cover_preserves_join_boundary_across_overlapping_track() {
         let track_a = vec![
-            RecordedStretch { first: 0, last: 99, join: StretchJoin::Start },
-            RecordedStretch { first: 100, last: 200, join: StretchJoin::Load },
+            Piece { first: 0, last: 99, joined: false },
+            Piece { first: 100, last: 200, joined: true },
         ];
-        let track_b = vec![RecordedStretch { first: 0, last: 200, join: StretchJoin::Start }];
-        let merged = merge_recorded_tracks(&[track_a, track_b]);
+        let track_b = vec![Piece { first: 0, last: 200, joined: false }];
+        let (merged, gaps) = cover(&[track_a, track_b], 0, 200);
         assert_eq!(merged.len(), 2);
-        assert_eq!(merged[0], RecordedStretch { first: 0, last: 99, join: StretchJoin::Start });
-        assert_eq!(merged[1], RecordedStretch { first: 100, last: 200, join: StretchJoin::Load });
-        let gaps = merge_unheld_gaps(&merged, &[], 0, 200);
+        assert_eq!(merged[0], Span { first: 0, last: 99 });
+        assert_eq!(merged[1], Span { first: 100, last: 200 });
         assert!(gaps.is_empty());
         let schedule = build_schedule(
             &merged,
@@ -1684,20 +1768,11 @@ mod tests {
     }
 
     #[test]
-    fn merge_unheld_gaps_computes_leading_and_trailing_end_gaps() {
-        let merged = vec![RecordedStretch { first: 10, last: 90, join: StretchJoin::Start }];
-        let gaps = merge_unheld_gaps(
-            &merged,
-            &[vec![
-                UnheldGap { first: 0, last: 9, reason: "before start".into() },
-                UnheldGap { first: 91, last: 100, reason: "after end".into() },
-            ]],
-            0,
-            100,
-        );
+    fn cover_computes_leading_and_trailing_end_gaps() {
+        let (_, gaps) = cover(&[vec![Piece { first: 10, last: 90, joined: false }]], 0, 100);
         assert_eq!(gaps.len(), 2);
-        assert_eq!((gaps[0].first, gaps[0].last, gaps[0].reason.as_str()), (0, 9, "before start"));
-        assert_eq!((gaps[1].first, gaps[1].last, gaps[1].reason.as_str()), (91, 100, "after end"));
+        assert_eq!((gaps[0].first, gaps[0].last, gaps[0].kind), (0, 9, GapKind::Outside));
+        assert_eq!((gaps[1].first, gaps[1].last, gaps[1].kind), (91, 100, GapKind::Outside));
     }
 
     #[test]
@@ -1729,10 +1804,10 @@ mod tests {
 
         let frac_gap = build_schedule(
             &[
-                RecordedStretch { first: 0, last: 0, join: StretchJoin::Start },
-                RecordedStretch { first: 2, last: 5, join: StretchJoin::Break },
+                Span { first: 0, last: 0 },
+                Span { first: 2, last: 5 },
             ],
-            &[UnheldGap { first: 1, last: 1, reason: "hour 1 missing".into() }],
+            &[Gap { first: 1, last: 1, kind: GapKind::Recording }],
             &ScheduleRequest {
                 from_hour: 0,
                 to_hour: 5,
@@ -1751,7 +1826,7 @@ mod tests {
         ));
 
         let frac_rec = build_schedule(
-            &[RecordedStretch { first: 0, last: 5, join: StretchJoin::Start }],
+            &[Span { first: 0, last: 5 }],
             &[],
             &ScheduleRequest {
                 from_hour: 0,
@@ -1816,7 +1891,7 @@ mod tests {
     #[test]
     fn first_recorded_covered_finds_first_scheduled_position_inside_map_coverage() {
         let page_schedule = build_schedule(
-            &[RecordedStretch { first: 50, last: 200, join: StretchJoin::Start }],
+            &[Span { first: 50, last: 200 }],
             &[],
             &ScheduleRequest {
                 from_hour: 50,
@@ -1829,8 +1904,8 @@ mod tests {
         )
         .unwrap();
         let map_stretches = vec![
-            RecordedStretch { first: 0, last: 10, join: StretchJoin::Start },
-            RecordedStretch { first: 100, last: 200, join: StretchJoin::Break },
+            Span { first: 0, last: 10 },
+            Span { first: 100, last: 200 },
         ];
         let first = page_schedule.first_recorded_covered(&map_stretches).unwrap();
         assert_eq!(first.0, 100);
@@ -1841,10 +1916,10 @@ mod tests {
     fn preview_frame_handles_float_rounding_and_multi_step_glide_seeding() {
         let rounding_schedule = build_schedule(
             &[
-                RecordedStretch { first: 0, last: 62, join: StretchJoin::Start },
-                RecordedStretch { first: 64, last: 70, join: StretchJoin::Break },
+                Span { first: 0, last: 62 },
+                Span { first: 64, last: 70 },
             ],
-            &[UnheldGap { first: 63, last: 63, reason: "hour 63 missing".into() }],
+            &[Gap { first: 63, last: 63, kind: GapKind::Recording }],
             &ScheduleRequest {
                 from_hour: 0,
                 to_hour: 70,
@@ -1861,7 +1936,7 @@ mod tests {
         assert_eq!(preview.frame.kind, cursor_frames[91].kind);
 
         let fast_glide = build_schedule(
-            &[RecordedStretch { first: 0, last: 10, join: StretchJoin::Start }],
+            &[Span { first: 0, last: 10 }],
             &[],
             &ScheduleRequest {
                 from_hour: 0,
@@ -1886,7 +1961,7 @@ mod tests {
         ));
 
         let rank_schedule = build_schedule(
-            &[RecordedStretch { first: 0, last: 100, join: StretchJoin::Start }],
+            &[Span { first: 0, last: 100 }],
             &[],
             &ScheduleRequest {
                 from_hour: 0,
@@ -1913,8 +1988,8 @@ mod tests {
 
         let rank_with_cut = build_schedule(
             &[
-                RecordedStretch { first: 0, last: 29, join: StretchJoin::Start },
-                RecordedStretch { first: 30, last: 100, join: StretchJoin::Load },
+                Span { first: 0, last: 29 },
+                Span { first: 30, last: 100 },
             ],
             &[],
             &ScheduleRequest {
@@ -1929,5 +2004,130 @@ mod tests {
         .unwrap();
         let cut_preview = rank_with_cut.preview_frame_with_history(48, true);
         assert_eq!(first_seed_hour(&cut_preview), Some(30));
+    }
+
+    #[test]
+    fn a_load_whose_first_sample_is_the_loaded_hour_resets_there() {
+        let stretches = vec![Span { first: 10, last: 11 }, Span { first: 12, last: 14 }];
+        let linear = build_schedule(
+            &stretches,
+            &[],
+            &ScheduleRequest {
+                from_hour: 10,
+                to_hour: 14,
+                fps: 30,
+                hours_per_second: 30.0,
+                skip_gaps: false,
+                cut_card_seconds: 0.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(linear.summary.recorded_hours, 5);
+        assert_eq!(linear.summary.total_frames, 5);
+        let frames = linear.collect_frames();
+        assert_eq!(frames.len(), 5);
+        assert!(matches!(
+            frames[2].kind,
+            FrameKind::Recorded { hour: 12, reset_continuity: true, .. }
+        ));
+        assert!(matches!(
+            frames[3].kind,
+            FrameKind::Recorded { hour: 13, reset_continuity: false, .. }
+        ));
+
+        let skip = build_schedule(
+            &stretches,
+            &[],
+            &ScheduleRequest {
+                from_hour: 10,
+                to_hour: 14,
+                fps: 30,
+                hours_per_second: 30.0,
+                skip_gaps: true,
+                cut_card_seconds: 0.25,
+            },
+        )
+        .unwrap();
+        assert_eq!(skip.summary.recorded_hours, 5);
+        assert_eq!(skip.summary.total_frames, 5);
+        let skip_frames = skip.collect_frames();
+        assert_eq!(skip_frames.len(), 5);
+        assert!(matches!(
+            skip_frames[2].kind,
+            FrameKind::Recorded { hour: 12, reset_continuity: true, .. }
+        ));
+    }
+
+    #[test]
+    fn build_schedule_rejects_invalid_cut_card_durations() {
+        let stretches = vec![Span { first: 10, last: 12 }];
+        for bad in [-0.25, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e12] {
+            let err = build_schedule(
+                &stretches,
+                &[],
+                &ScheduleRequest {
+                    from_hour: 10,
+                    to_hour: 12,
+                    fps: 30,
+                    hours_per_second: 30.0,
+                    skip_gaps: true,
+                    cut_card_seconds: bad,
+                },
+            );
+            assert!(err.is_err(), "expected error for cut_card_seconds={bad}");
+        }
+    }
+
+    #[test]
+    fn an_unrecorded_hour_that_is_no_gap_of_the_recording_is_refused() {
+        let request = ScheduleRequest {
+            from_hour: 10,
+            to_hour: 15,
+            fps: 30,
+            hours_per_second: 30.0,
+            skip_gaps: false,
+            cut_card_seconds: 0.0,
+        };
+        let spans = [Span { first: 10, last: 12 }, Span { first: 14, last: 15 }];
+        let err = build_schedule(&spans, &[], &request).unwrap_err();
+        assert!(err.to_string().contains("13..=13"), "{err}");
+        let both = [Gap { first: 12, last: 13, kind: GapKind::Recording }];
+        assert!(build_schedule(&spans, &both, &request).is_err());
+        let gap = [Gap { first: 13, last: 13, kind: GapKind::Recording }];
+        let frames = build_schedule(&spans, &gap, &request).unwrap().collect_frames();
+        assert_eq!(frames.len(), 6);
+        assert_eq!(
+            frames[3].kind,
+            FrameKind::GapCard { hour: 13, gap_first: 13, gap_last: 13, kind: GapKind::Recording, crossed_gap: None }
+        );
+    }
+
+    #[test]
+    fn cover_of_disjoint_lines_types_the_hours_no_line_reaches_as_outside() {
+        let (spans, gaps) = cover(
+            &[
+                vec![Piece { first: 0, last: 10, joined: false }, Piece { first: 20, last: 30, joined: false }],
+                vec![Piece { first: 50, last: 60, joined: false }],
+            ],
+            0,
+            60,
+        );
+        assert_eq!(spans, vec![Span { first: 0, last: 10 }, Span { first: 20, last: 30 }, Span { first: 50, last: 60 }]);
+        assert_eq!(
+            gaps,
+            vec![
+                Gap { first: 11, last: 19, kind: GapKind::Recording },
+                Gap { first: 31, last: 49, kind: GapKind::Outside },
+            ]
+        );
+    }
+
+    #[test]
+    fn audio_frames_wide_intermediate_avoids_u64_overflow() {
+        let high_base = (u64::MAX / u64::from(AUDIO_SAMPLE_RATE)) + 1000;
+        let total30: usize = (0..30).map(|offset| audio_frames_for_index(high_base + offset, 30)).sum();
+        assert_eq!(total30, 44_100);
+        let total60: usize = (0..60).map(|offset| audio_frames_for_index(high_base + offset, 60)).sum();
+        assert_eq!(total60, 44_100);
     }
 }

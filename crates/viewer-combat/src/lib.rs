@@ -31,13 +31,14 @@ use viewer_foundation::perspective::cached_vision;
 use viewer_native_gui::sprites::gui_layer;
 use viewer_foundation::visibility::FogContent;
 use viewer_foundation::visibility::Relations;
-use viewer_native_gui::tooltip_painter::HoverState;
-use viewer_native_gui::tooltip_painter::TooltipDefines;
-use viewer_native_gui::tooltip_painter::{Explicit, TooltipPosition};
+use viewer_native_gui::tooltip_state::HoverState;
+use viewer_native_gui::tooltip_state::TooltipDefines;
+use viewer_native_gui::tooltip_state::{Explicit, TooltipPosition};
 mod air_menu;
 mod assets;
 pub(crate) mod availability;
 mod battle_name;
+pub use battle_name::NavalBattleNames;
 pub(crate) mod binding;
 mod border_marker;
 mod commander_tooltips;
@@ -48,6 +49,7 @@ pub(crate) mod details;
 mod division_icons;
 mod division_tooltips;
 pub mod find_view;
+pub mod focus;
 mod fixed;
 mod gui;
 mod gui_resources;
@@ -77,6 +79,7 @@ pub(crate) mod naval_terrain;
 mod naval_trees;
 mod naval_variants;
 pub mod picker;
+pub mod stack;
 mod presentation;
 mod state_view;
 mod tactics;
@@ -88,6 +91,7 @@ pub use division_tooltips::division_panel;
 
 pub use assets::Assets;
 pub use assets::CombatContent;
+pub use assets::PreloadedCombat;
 use binding::Bindings;
 use std::{collections::BTreeMap, io, sync::Arc};
 #[cfg(test)]
@@ -194,6 +198,39 @@ fn keep_list_order(next: &mut [(u64, Values)], shown: &[(u64, Values)]) {
     next.sort_by_key(|(unit, _)| rank[unit]);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextScale(pub f32);
+
+impl Default for TextScale {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
+pub struct TooltipView {
+    pub position: TooltipPosition,
+    pub extent: [f32; 2],
+    pub zoom: Option<viewer_native_gui::sprites::Zoom>,
+}
+
+impl TextScale {
+    pub fn tooltip(self, position: TooltipPosition, extent: [f32; 2]) -> TooltipView {
+        let Self(scale) = self;
+        let at = |point: [f32; 2]| point.map(|value| value / scale);
+        TooltipView {
+            position: TooltipPosition {
+                point: at(position.point),
+                anchor: position.anchor.map(|anchor| match anchor {
+                    Explicit::NavalWindow(rect) => Explicit::NavalWindow(rect.map(|value| value / scale)),
+                    Explicit::At { at: point, below } => Explicit::At { at: at(point), below },
+                }),
+            },
+            extent: at(extent),
+            zoom: (scale != 1.0).then_some(viewer_native_gui::sprites::Zoom { pivot: [0.0; 2], scale, shift: [0.0; 2] }),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Window {
     air: air_menu::State,
@@ -205,6 +242,7 @@ pub struct Window {
     strict: bool,
     pub selection: Option<Selection>,
     pub offset: [f32; 2],
+    opener: Option<[f32; 2]>,
     air_offset: [f32; 2],
     pub dragging: bool,
     pub tactics_open: bool,
@@ -386,6 +424,10 @@ impl Window {
         self.playing = playing;
     }
 
+    pub fn set_text(&mut self, text: TextScale) {
+        self.gui.set_text(text);
+    }
+
     pub fn set_strict(&mut self, strict: bool) {
         self.strict = strict;
     }
@@ -476,9 +518,18 @@ impl Window {
         self.showing().then(|| self.gui.highlighted()).flatten()
     }
 
+    pub fn title(&self) -> Option<String> {
+        self.cached.as_ref()?.contents.as_ref()?.1.title()
+    }
+
     pub fn gui_active(&self) -> bool {
         self.showing() && self.gui.active()
     }
+    pub fn open_at(&mut self, selection: Selection, opener: Option<[f32; 2]>) {
+        self.open(selection);
+        self.opener = opener;
+    }
+
     pub fn open(&mut self, selection: Selection) {
         if matches!(self.selection, Some(Selection::AirRegion(_))) {
             self.air_offset = self.offset;
@@ -555,9 +606,16 @@ impl Window {
         self.dirty();
     }
 
+    pub fn press(&mut self, drawn: &Drawn, key: &str) -> bool {
+        let Some(target) = drawn.targets().into_iter().find(|target| target.key == key) else {
+            return false;
+        };
+        self.click(drawn, &target.path, target.rect)
+    }
+
     pub fn click(&mut self, drawn: &Drawn, path: &str, rect: [f32; 4]) -> bool {
         if matches!(self.selection, Some(Selection::AirRegion(_)))
-            && let Some((_, action)) = drawn.air_controls.iter().find(|(at, _)| at == path)
+            && let Some((_, action, _)) = drawn.air_controls.iter().find(|(at, _, _)| at == path)
         {
             self.air.click(action);
             self.dirty();
@@ -907,6 +965,7 @@ impl Window {
             cached.generation,
             selection,
             self.offset,
+            self.opener,
             self.tactics_open,
             &mut self.tactics_position,
             extent,
@@ -1117,7 +1176,6 @@ impl Asking {
         let mut fresh = read(&self.request(branch, hour, frame, engaged))?;
         if let Read::Refresh { bindings, .. } = &mut fresh.read {
             let key = match self.family.selection {
-                Selection::Naval(_) => "header_container/naval_battle_title",
                 Selection::NavalResult(_) => "name",
                 _ => return Ok(fresh),
             };
@@ -1137,10 +1195,10 @@ fn bind_title(bindings: &mut Bindings, key: &'static str, at: &Scope, source: Op
     let title = source.ok_or_else(|| "Battle name source unavailable".into())
         .and_then(|source| source(at.branch, at.hour, at.selection)).unwrap_or_else(|reason| {
             bindings.refuse(reason);
-            Some("Battle name not recorded".into())
+            Some("\u{2014}".into())
         });
     bindings.pending_title = title.is_none().then_some(key);
-    bindings.bind(key, binding::TEXT, Ok(title.unwrap_or_else(|| "Loading battle titles…".into())));
+    bindings.bind(key, binding::TEXT, Ok(title.unwrap_or_else(|| "\u{2026}".into())));
 }
 
 #[derive(Debug)]
@@ -1318,7 +1376,7 @@ impl std::fmt::Debug for Read {
 
 #[derive(Clone, Default)]
 pub struct Drawn {
-    air_controls: Vec<(String, air_menu::Action)>,
+    air_controls: Vec<(String, air_menu::Action, [f32; 4])>,
     pub batch: Batch,
     pub refused: BTreeMap<String, usize>,
     pub rect: [f32; 4],
@@ -1334,8 +1392,73 @@ pub struct Drawn {
     tactics_rect: Option<[f32; 4]>,
     pub sounds: Vec<viewer_native_gui::native_gui::pointer::Played>,
     pub clicks: Vec<(String, [f32; 4], usize)>,
+    pub unfitted: bool,
 }
 impl Drawn {
+    pub(crate) fn zoom(&mut self, zoom: viewer_native_gui::sprites::Zoom) {
+        let rect = |rect: &mut [f32; 4]| *rect = zoom.rect(*rect);
+        rect(&mut self.rect);
+        self.areas.iter_mut().for_each(rect);
+        for held in [&mut self.close, &mut self.dismiss, &mut self.result_details_button, &mut self.tactics_button].into_iter().flatten() {
+            rect(held);
+        }
+        self.lists.iter_mut().for_each(|(held, _)| rect(held));
+        self.scroll_buttons.iter_mut().for_each(|(held, _, _)| rect(held));
+        self.air_controls.iter_mut().for_each(|(_, _, held)| rect(held));
+        self.clicks.iter_mut().for_each(|(_, held, _)| rect(held));
+        for hit in &mut self.tooltips {
+            rect(&mut hit.rect);
+            if let TooltipAnchor::At { x, y, below } = hit.anchor {
+                let [x, y] = zoom.point([x as f32, y as f32]);
+                hit.anchor = TooltipAnchor::At { x: x.round() as i32, y: y.round() as i32, below };
+            }
+        }
+        for quad in &mut self.batch.quads {
+            quad.zoom = Some(zoom);
+        }
+    }
+
+    pub fn targets(&self) -> Vec<focus::WindowTarget> {
+        let target = |key: String, path: &str, rect: [f32; 4], name: String| focus::WindowTarget { key, path: path.to_owned(), rect, name };
+        let mut first: Vec<focus::WindowTarget> = [
+            (self.close, focus::CLOSE, "Close"),
+            (self.dismiss, "dismiss", "Dismiss"),
+            (self.tactics_close, "tactics-close", "Close Tactics"),
+        ]
+        .into_iter()
+        .filter_map(|(rect, key, name)| Some(target(key.to_owned(), "", rect?, name.to_owned())))
+        .collect();
+        let mut rest: Vec<focus::WindowTarget> = [(self.tactics_button, "tactics", "Tactics"), (self.result_details_button, "details", "Details")]
+            .into_iter()
+            .filter_map(|(rect, key, name)| Some(target(key.to_owned(), "", rect?, name.to_owned())))
+            .collect();
+        rest.extend(self.air_controls.iter().map(|(path, action, rect)| {
+            let name = match action {
+                air_menu::Action::Details => "Details".to_owned(),
+                air_menu::Action::Enemy(false) => "Our Missions".to_owned(),
+                air_menu::Action::Enemy(true) => "Enemy Missions".to_owned(),
+                air_menu::Action::Mission(index) => format!("Mission {}", index + 1),
+                air_menu::Action::Range(0) => "Days".to_owned(),
+                air_menu::Action::Range(1) => "Months".to_owned(),
+                air_menu::Action::Range(_) => "Years".to_owned(),
+                air_menu::Action::Channel(index) => format!("Channel {}", index + 1),
+            };
+            target(format!("air:{path}"), path, *rect, name)
+        }));
+        rest.extend(self.scroll_buttons.iter().map(|(rect, scroll, direction)| {
+            let name = match (scroll.vertical, *direction > 0) {
+                (true, true) => "Scroll Down",
+                (true, false) => "Scroll Up",
+                (false, true) => "Scroll Right",
+                (false, false) => "Scroll Left",
+            };
+            target(format!("scroll:{}:{}:{}:{direction}", scroll.popup, scroll.path, scroll.vertical), &scroll.path, *rect, name.to_owned())
+        }));
+        rest.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]).then(a.rect[0].total_cmp(&b.rect[0])));
+        first.append(&mut rest);
+        first
+    }
+
     pub fn missing(&self) -> Option<String> {
         if !self.batch.quads.is_empty() {
             return None;
@@ -1398,6 +1521,10 @@ impl Footprint {
     pub fn contains(&self, point: [f32; 2]) -> bool {
         self.0.iter().any(|rect| contains(*rect, point))
     }
+
+    pub fn any(&self, test: impl Fn([f32; 4]) -> bool) -> bool {
+        self.0.iter().any(|&rect| test(rect))
+    }
 }
 
 impl Drawn {
@@ -1408,6 +1535,9 @@ impl Drawn {
         contains(self.rect, point)
             || self.areas.iter().any(|rect| contains(*rect, point))
             || self.in_popup(point)
+    }
+    pub fn drawn_at(&self, point: [f32; 2]) -> bool {
+        self.batch.quads.iter().any(|quad| contains(quad.screen_bounds(), point))
     }
     pub fn footprint(&self) -> Footprint {
         Footprint(std::iter::once(self.rect).chain(self.areas.iter().copied()).chain(self.tactics_rect).collect())
@@ -1463,6 +1593,7 @@ pub struct Widget {
     pub entry_template: Option<String>,
     pub entry_templates: BTreeMap<usize, String>,
     pub entries: Vec<Values>,
+    pub trait_row: Option<i32>,
 }
 pub type Values = BTreeMap<String, Widget>;
 pub(crate) const INLINE_FLAG: char = RESOLVED_FLAG;
@@ -1474,6 +1605,27 @@ pub fn window_layer(quads: usize) -> u64 {
 mod capture_scope_tests;
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_grown_tooltip_is_laid_out_in_the_view_divided_by_the_factor_and_stays_inside_it_when_drawn() {
+        use super::{Explicit, TextScale, TooltipPosition};
+        let size = [180.0, 60.0];
+        for extent in [[1688.0, 956.0], [1048.0, 676.0], [947.0, 277.0]] {
+            let [w, h] = extent;
+            let pointers = [[2.0, h / 2.0], [w - 2.0, h / 2.0], [w / 2.0, 2.0], [w / 2.0, h - 2.0], [2.0, 2.0], [w - 2.0, h - 2.0], [w / 2.0, h / 2.0]];
+            for scale in [0.75, 1.0, 1.25] {
+                for point in pointers {
+                    for anchor in [None, Some(Explicit::At { at: point, below: false }), Some(Explicit::At { at: point, below: true })] {
+                        let view = TextScale(scale).tooltip(TooltipPosition { point, anchor }, extent);
+                        assert_eq!(view.zoom.map_or(1.0, |zoom| zoom.scale), scale, "drawn at the factor");
+                        let at = view.position.placed(size, view.extent, [0; 4], 0.0);
+                        let [x, y, bw, bh] = view.zoom.map_or([at[0], at[1], size[0], size[1]], |zoom| zoom.rect([at[0], at[1], size[0], size[1]]));
+                        assert!(x >= 0.0 && y >= 0.0 && x + bw <= w + 1e-3 && y + bh <= h + 1e-3, "at {scale} in {extent:?} with the pointer at {point:?} ({anchor:?}) the box {:?} leaves the view", [x, y, bw, bh]);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_window_updates_only_while_its_combat_is_engaged() {
         use std::collections::BTreeMap;
@@ -1605,12 +1757,18 @@ mod tests {
         let at = scope(1, 105, 3);
         super::bind_title(&mut bindings, key, &at, Some(&source));
         assert_eq!(bindings.pending_title, Some(key));
-        assert_eq!(bindings.values[key].text.as_deref(), Some("Loading battle titles…"));
+        assert_eq!(bindings.values[key].text.as_deref(), Some("\u{2026}"));
         assert!(bindings.refused().is_empty());
         ready.store(true, std::sync::atomic::Ordering::Relaxed);
         super::bind_title(&mut bindings, key, &at, Some(&source));
         assert_eq!(bindings.pending_title, None);
         assert_eq!(bindings.values[key].text.as_deref(), Some("First Battle of Coral Reach"));
+
+        let refused: super::BattleTitleSource = Arc::new(|_, _, _| Err("the battle's name was not recorded".into()));
+        let mut bindings = super::Bindings::default();
+        super::bind_title(&mut bindings, key, &at, Some(&refused));
+        assert_eq!(bindings.values[key].text.as_deref(), Some("\u{2014}"), "a missing name is a dash in the title");
+        assert_eq!(bindings.refused().len(), 1, "its reason stays in the refusals");
     }
 
     #[test]
@@ -1965,49 +2123,23 @@ mod tests {
         assert_eq!(shown_hour(&mut window, Some(eight), 8), Some(8), "then the read of the hour on screen");
     }
 
-    fn roster_recording() -> Arc<replay::campaign::Replay> {
-        use replay_capture_spool::spool::Record;
-        use replay_data::identity::{CaptureMode, Identity, Roster, SampleBoundary, SessionStart, Verification};
-        use replay_data::rows::{AirDailyRosterRow, CampaignRow, CountryLinkRow, TableId, TableRows};
-        use replay_frame::branches::{BranchReason, BranchStart, Parentage};
-        use replay_frame::frame::{DecodedFrame, FrameEncoder, Metrics, TableView};
-        let identity = Identity {
-            game_version: "synthetic".into(),
-            exe_hash: [1; 32],
-            exe_size: 1,
-            vanilla_hash: [2; 32],
-            dlc: Vec::new(),
-            mods: Vec::new(),
-            coverage_policy: 1,
-            language: "l_english".into(),
-            recorder_version: "test".into(),
-            collector_hash: [3; 32],
-            verification: Verification::Verified { launcher: Roster::default(), memory: Roster::default() },
-        };
-        let mut records = vec![
-            Record::SessionStart(SessionStart { id: 1, process_id: 1, process_start_time: 1, qpc_frequency: 10_000_000, sample_boundary: SampleBoundary::EndOfHour, capture_mode: CaptureMode::Full, identity }),
-            Record::BranchStart(BranchStart { id: 1, session: 1, loaded_hour: Some(19), first_hour: 20, parent: Parentage::Unknown, reason: BranchReason::SessionStart }),
-        ];
-        let mut encoder = FrameEncoder::new();
-        for hour in 20..=50 {
-            let mut tables: [TableView; TableId::ALL.len()] = std::array::from_fn(|_| TableView::Unavailable { reason: "outside the roster fixture".into() });
-            for rows in [
-                TableRows::Campaign(vec![CampaignRow { id: b"campaign".to_vec() }]),
-                TableRows::CountryLinks(vec![CountryLinkRow { id: 7, canonical_slot: 5 }]),
-                TableRows::AirDailyRoster(vec![AirDailyRosterRow { country: 7, eligible: true }]),
-            ] {
-                let index = rows.table().index();
-                tables[index] = TableView::Complete(rows);
+    fn roster_samples() -> Arc<Sampler> {
+        use viewer_counter_products::map::province_tooltips::air_region::{Roster, SampleSource, Span};
+        struct Samples;
+        impl SampleSource for Samples {
+            fn first_hour(&self, _: u64, _: i32) -> Option<i32> { Some(20) }
+            fn span(&self, _: u64, hour: i32, _: &dyn Fn() -> bool) -> Result<Span, String> {
+                let rows = [replay_data::rows::AirDailyRosterRow { country: 7, eligible: true }];
+                let links = [replay_data::rows::CountryLinkRow { id: 7, canonical_slot: 5 }];
+                Ok(Span { first: hour, last: hour, samples: vec![(hour, Roster::of(&rows, &links))] })
             }
-            let frame = DecodedFrame { branch: 1, hour, tables: tables.map(Into::into), metrics: Metrics::default() };
-            records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
         }
-        Arc::new(replay::campaign::Replay::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap())
+        Arc::new(Sampler::new(Box::new(Samples)))
     }
 
     #[test]
     fn an_air_read_takes_the_daily_pass_of_its_own_hour_not_the_hour_it_was_asked_at() {
-        let rosters = Arc::new(Sampler::today(roster_recording(), None));
+        let rosters = roster_samples();
         let mut window = Window::default();
         window.open(Selection::AirRegion(3));
         let asked = window.air_asking(&rosters);

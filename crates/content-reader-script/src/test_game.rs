@@ -281,6 +281,16 @@ pub fn executable() -> Executable {
         })
 }
 
+pub fn with_strength_factor(game: Executable) -> Executable {
+    game.auxiliary(|tables| {
+        tables.stat_metadata.as_mut().unwrap().push((
+            "max_strength_factor",
+            "STAT_COMMON_MAX_STRENGTH_FACTOR",
+            true,
+        ));
+    })
+}
+
 pub fn tables() -> Tables {
     static TABLES: OnceLock<Tables> = OnceLock::new();
     *TABLES.get_or_init(|| executable().build())

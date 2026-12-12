@@ -47,7 +47,7 @@ pub fn selected_family(
     if engine_sites::which(base, vtable as usize, &forms).is_none() {
         return Err("air loss definition form unsupported");
     }
-    let flags = field::<u64>(memory, definition, csub_unit_definition::AIR_FLAGS)?;
+    let flags = field::<u64>(memory, definition, engine_sites::after_strength(csub_unit_definition::AIR_FLAGS))?;
     Ok(family_base(flags, enemy))
 }
 
@@ -345,7 +345,7 @@ pub fn gather(
     let copied = memory.copy_scattered(
         [
             definition,
-            definition.checked_add(csub_unit_definition::AIR_FLAGS)?,
+            definition.checked_add(engine_sites::after_strength(csub_unit_definition::AIR_FLAGS))?,
             history,
             history.checked_add(cloop_history::SELF_REFERENCE)?,
             history.checked_add(cloop_history::FIELD_COUNT)?,

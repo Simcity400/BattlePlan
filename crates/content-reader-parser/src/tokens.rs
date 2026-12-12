@@ -1,7 +1,7 @@
 
 use crate::parser::c_string;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Token {
     Rejected,
     Name(Vec<u8>),

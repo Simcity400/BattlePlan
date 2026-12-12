@@ -19,7 +19,7 @@ use crate::{
     tokens::{self, Token},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MisreadCause {
     InvalidImpassable,
     OffMapProvince,
@@ -28,7 +28,7 @@ pub enum MisreadCause {
     NonBlockBuildings,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Diagnostic {
     pub kind: crate::DiagnosticKind,
     pub message: String,
@@ -51,13 +51,13 @@ impl From<crate::Diagnostic> for Diagnostic {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BuildingLevel {
     pub level: i32,
     pub conditional: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StateDefinition {
     pub id: u32,
     pub name_key: Result<String, String>,
@@ -582,7 +582,7 @@ fn read_resources(bytes: &[u8], path: &str, resources: &mut Resources) {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct States {
     definitions: Arc<BTreeMap<u32, StateDefinition>>,
     sources: Arc<BTreeMap<u32, script_files::ScriptPath>>,
@@ -629,7 +629,18 @@ pub fn read_with_diagnostics(
     let counted = province_count(provinces);
     let parameters = [maximum.to_le_bytes(), counted.to_le_bytes()].concat();
     layers.recorded_product("state templates", 1, &parameters, |layers| {
-        read_templates(layers, maximum, counted)
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("states/v1");
+        hasher.update_fixed(&layers.context_digest());
+        hasher.update_bytes(&parameters);
+        let key = hasher.finish();
+        layers.cached_serde(
+            "states",
+            "templates",
+            1,
+            key,
+            |layers| read_templates(layers, maximum, counted),
+        )
     }).map(|value| value.as_ref().clone())
 }
 

@@ -14,7 +14,7 @@ pub(crate) mod checkpoint;
 mod columns;
 pub use columns::{Unsayable, cells_rows, cells_rows_of, cells_view, check_table_field, field, rows_of_fields, stored_frame, table_field, value_field};
 mod tables;
-pub use tables::{HourFrame, Rowset, RowsetIter, Tables};
+pub use tables::{HourFrame, Reading, Rowset, RowsetIter, Tables};
 mod decoder;
 mod hour_input;
 pub use hour_input::{ChangeDiscontinuity, HourChanges, HourInput, TableChanges};
@@ -475,22 +475,133 @@ impl std::ops::Deref for SharedView {
 pub mod view_reads {
     use super::{SharedView, ViewIdentity};
     use crate::rows::TableId;
-    use std::cell::{Cell, RefCell};
+    use std::{
+        cell::{Cell, RefCell},
+        thread::LocalKey,
+    };
 
     thread_local! {
         pub(super) static RECORDING: Cell<bool> = const { Cell::new(false) };
         static READS: RefCell<Vec<ViewIdentity>> = const { RefCell::new(Vec::new()) };
+        static WHOLE: RefCell<Vec<ViewIdentity>> = const { RefCell::new(Vec::new()) };
+        static ROWS: RefCell<Vec<RowRead>> = const { RefCell::new(Vec::new()) };
+        static TYPED: Cell<bool> = const { Cell::new(false) };
+        static ROWS_WANTED: Cell<u32> = const { Cell::new(0) };
         static SAMPLES: RefCell<Option<Vec<ViewIdentity>>> = const { RefCell::new(None) };
         static WALKED: RefCell<Vec<TableId>> = const { RefCell::new(Vec::new()) };
     }
 
-    pub(super) fn note(view: &SharedView) {
-        READS.with(|reads| {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct RowRead {
+        pub table: TableId,
+        pub fields: u64,
+        pub rows: Option<(u128, u128)>,
+        pub named: Option<u64>,
+    }
+
+    impl RowRead {
+        pub const NO_ROWS: (u128, u128) = (1, 0);
+
+        pub fn status(table: TableId) -> Self {
+            Self {
+                table,
+                fields: 0,
+                rows: Some(Self::NO_ROWS),
+                named: None,
+            }
+        }
+    }
+
+    #[derive(Clone, Debug, Default)]
+    pub struct Reads {
+        pub views: Vec<ViewIdentity>,
+        pub whole: Vec<ViewIdentity>,
+        pub rows: Vec<RowRead>,
+        pub walked: Vec<TableId>,
+    }
+
+    impl Reads {
+        fn take() -> Self {
+            Self {
+                views: READS.take(),
+                whole: WHOLE.take(),
+                rows: ROWS.take(),
+                walked: WALKED.take(),
+            }
+        }
+
+        fn put(self) {
+            READS.set(self.views);
+            WHOLE.set(self.whole);
+            ROWS.set(self.rows);
+            WALKED.set(self.walked);
+        }
+
+        fn merge(&mut self, other: &Self) {
+            for view in &other.views {
+                if !self.views.iter().any(|read| read.same(view)) {
+                    self.views.push(view.clone());
+                }
+            }
+            for view in &other.whole {
+                if !self.whole.iter().any(|read| read.same(view)) {
+                    self.whole.push(view.clone());
+                }
+            }
+            self.rows.extend_from_slice(&other.rows);
+            for &table in &other.walked {
+                if !self.walked.contains(&table) {
+                    self.walked.push(table);
+                }
+            }
+        }
+    }
+
+    fn push_view(list: &'static LocalKey<RefCell<Vec<ViewIdentity>>>, view: &SharedView) {
+        list.with(|reads| {
             let mut reads = reads.borrow_mut();
             if !reads.iter().any(|read| read.is(view)) {
                 reads.push(view.identity());
             }
         });
+    }
+
+    pub(super) fn note(view: &SharedView) {
+        push_view(&READS, view);
+        if !TYPED.with(Cell::get) {
+            push_view(&WHOLE, view);
+        }
+    }
+
+    pub(crate) fn typed<T>(read: impl FnOnce() -> T) -> T {
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                TYPED.with(|typed| typed.set(self.0));
+            }
+        }
+        let _restore = Restore(TYPED.with(|typed| typed.replace(true)));
+        read()
+    }
+
+    pub fn recording_rows() -> bool {
+        RECORDING.with(Cell::get) && ROWS_WANTED.with(Cell::get) > 0
+    }
+
+    pub fn row_read(read: RowRead) {
+        if recording_rows() {
+            ROWS.with(|rows| {
+                let mut rows = rows.borrow_mut();
+                if rows.last() != Some(&read) {
+                    rows.push(read);
+                }
+            });
+        }
+    }
+
+    pub(crate) fn status_read<T>(table: TableId, read: impl FnOnce() -> T) -> T {
+        row_read(RowRead::status(table));
+        typed(read)
     }
 
     pub(super) fn note_sample(view: &SharedView) {
@@ -542,32 +653,49 @@ pub mod view_reads {
         }
     }
 
+    pub fn record_reads<T>(compute: impl FnOnce() -> T) -> (T, Reads) {
+        struct Wanted;
+        impl Drop for Wanted {
+            fn drop(&mut self) {
+                ROWS_WANTED.with(|wanted| wanted.set(wanted.get() - 1));
+            }
+        }
+        ROWS_WANTED.with(|wanted| wanted.set(wanted.get() + 1));
+        let _wanted = Wanted;
+        record_views(compute)
+    }
+
+    fn record_views<T>(compute: impl FnOnce() -> T) -> (T, Reads) {
+        struct Restore(Option<Reads>, bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                RECORDING.with(|recording| recording.set(self.1));
+                if let Some(outer) = self.0.take() {
+                    outer.put();
+                }
+            }
+        }
+        let outer = Reads::take();
+        let was = RECORDING.with(|recording| recording.replace(true));
+        let mut restore = Restore(Some(outer), was);
+        let value = compute();
+        let mut inner = Reads::take();
+        inner.rows.sort_unstable();
+        inner.rows.dedup();
+        let mut outer = restore.0.take().unwrap_or_default();
+        if was {
+            outer.merge(&inner);
+        }
+        outer.put();
+        drop(restore);
+        (value, inner)
+    }
+
     pub fn record_walked<T>(
         compute: impl FnOnce() -> T,
     ) -> (T, Vec<ViewIdentity>, Vec<TableId>) {
-        let outer = WALKED.with(|walked| std::mem::take(&mut *walked.borrow_mut()));
-        struct Restore(Option<Vec<TableId>>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                if let Some(outer) = self.0.take() {
-                    WALKED.with(|walked| *walked.borrow_mut() = outer);
-                }
-            }
-        }
-        let mut restore = Restore(Some(outer));
-        let was = recording();
-        let (value, views) = record_views(compute);
-        let inner = WALKED.with(|walked| std::mem::take(&mut *walked.borrow_mut()));
-        let mut outer = restore.0.take().unwrap_or_default();
-        if was {
-            for &table in &inner {
-                if !outer.contains(&table) {
-                    outer.push(table);
-                }
-            }
-        }
-        WALKED.with(|walked| *walked.borrow_mut() = outer);
-        (value, views, inner)
+        let (value, reads) = record_views(compute);
+        (value, reads.views, reads.walked)
     }
 
     pub fn unrecorded<T>(compute: impl FnOnce() -> T) -> T {
@@ -600,37 +728,18 @@ pub mod view_reads {
         });
     }
 
-    pub fn record<T>(compute: impl FnOnce() -> T) -> (T, Vec<ViewIdentity>) {
-        let (value, views, _) = record_walked(compute);
-        (value, views)
+    pub fn credit_reads(reads: &Reads) {
+        if !recording() {
+            return;
+        }
+        let mut held = Reads::take();
+        held.merge(reads);
+        held.put();
     }
 
-    fn record_views<T>(compute: impl FnOnce() -> T) -> (T, Vec<ViewIdentity>) {
-        let outer = READS.with(|reads| std::mem::take(&mut *reads.borrow_mut()));
-        let was = RECORDING.with(|recording| recording.replace(true));
-        struct Restore(Option<Vec<ViewIdentity>>, bool);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                RECORDING.with(|recording| recording.set(self.1));
-                if let Some(outer) = self.0.take() {
-                    READS.with(|reads| *reads.borrow_mut() = outer);
-                }
-            }
-        }
-        let mut restore = Restore(Some(outer), was);
-        let value = compute();
-        let inner = READS.with(|reads| std::mem::take(&mut *reads.borrow_mut()));
-        let mut outer = restore.0.take().unwrap_or_default();
-        if was {
-            for view in &inner {
-                if !outer.iter().any(|read| read.same(view)) {
-                    outer.push(view.clone());
-                }
-            }
-        }
-        READS.with(|reads| *reads.borrow_mut() = outer);
-        drop(restore);
-        (value, inner)
+    pub fn record<T>(compute: impl FnOnce() -> T) -> (T, Vec<ViewIdentity>) {
+        let (value, reads) = record_views(compute);
+        (value, reads.views)
     }
 
     #[cfg(test)]
@@ -698,6 +807,48 @@ pub mod view_reads {
             assert_eq!(read.len(), 2);
             assert!(!recording());
             assert_eq!(held(), 0);
+        }
+
+        #[test]
+        fn a_typed_rowset_records_the_rows_and_fields_its_consumer_reads() {
+            use crate::frame::{DecodedFrame, HourFrame, Metrics, Tables};
+            use crate::rows::{CountryRow, TableRows, column, mask, tables};
+            let slot = mask::<CountryRow>(&["canonical_slot"]);
+            let tag = column::<CountryRow>("tag");
+            let mut frame = DecodedFrame {
+                branch: 1,
+                hour: 5,
+                tables: std::array::from_fn(|at| SharedView::from(TableView::Complete(TableRows::empty(TableId::ALL[at])))),
+                metrics: Metrics::default(),
+            };
+            frame.tables[TableId::Countries.index()] = SharedView::from(TableView::Complete(TableRows::Countries(
+                [3, 7, 9].map(|id| CountryRow { id, canonical_slot: id, ..Default::default() }).to_vec(),
+            )));
+            let status = RowRead::status(TableId::Countries);
+            let read = |fields, rows| RowRead { table: TableId::Countries, fields, rows, named: None };
+            let ((), reads) = record_reads(|| {
+                let rows = HourFrame::from(&frame).complete::<tables::Countries>(slot).unwrap();
+                let _ = rows.get(7);
+                let _ = rows.get(8);
+                let _ = rows.text(9, |row| &row.tag, tag);
+                let _ = rows.span(4, 8).iter().count();
+            });
+            assert!(reads.whole.is_empty(), "a typed read is not a read of the whole view");
+            assert_eq!(reads.rows, [status, read(slot, Some((4, 8))), read(slot, Some((7, 7))), read(slot, Some((8, 8))), read(1 << tag, Some((9, 9)))]);
+            let ((), unread) = record_reads(|| {
+                let rows = frame.complete_rows::<tables::Countries>(slot).unwrap();
+                unrecorded(|| rows.iter().count());
+            });
+            assert_eq!(unread.rows, [status], "a rowset read where nothing is recorded names nothing");
+            let ((), whole) = record_reads(|| {
+                let _ = frame.complete::<tables::Countries>().unwrap().len();
+            });
+            assert_eq!(whole.whole.len(), 1, "a raw slice is a read of the whole view");
+            let ((), plain) = record(|| {
+                let _ = frame.complete_rows::<tables::Countries>(slot).unwrap().get(7);
+            });
+            assert_eq!(plain.len(), 1);
+            assert_eq!(ROWS.with(|rows| rows.borrow().len()), 0, "a recording that wants no rows collects none");
         }
     }
 }
@@ -1046,9 +1197,7 @@ impl Frame {
 }
 
 fn recorded_here(table: TableId) -> bool {
-    table
-        .last_change()
-        .present(crate::format::FormatVersion::CURRENT.version())
+    !table.retired()
 }
 
 fn capture_mode(not_recorded: impl Fn(usize) -> Option<CaptureMode>) -> io::Result<CaptureMode> {
@@ -1157,14 +1306,8 @@ fn validate_delta_keys(
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn current_absence(table: TableId) -> Option<TableView> {
-    let format = crate::format::FormatVersion::CURRENT.version();
-    let change = table.last_change();
-    if !change.present(format) {
-        return Some(TableView::Unavailable {
-            reason: change
-                .table_gap(table, format)
-                .expect("absent table has a catalogued gap"),
-        });
+    if let Some(reason) = table.retired_refusal() {
+        return Some(TableView::Unavailable { reason });
     }
     (!scope::records(CaptureMode::Full, table)).then_some(TableView::NotRecorded {
         mode: CaptureMode::Full,

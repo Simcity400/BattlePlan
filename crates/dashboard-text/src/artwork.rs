@@ -6,7 +6,7 @@ use std::{
     fmt, fs, io,
     path::{Path, PathBuf},
     sync::{
-        Arc, LazyLock, OnceLock, PoisonError, RwLock, RwLockReadGuard,
+        Arc, LazyLock, OnceLock, PoisonError, RwLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -53,12 +53,7 @@ pub fn prepare_desktop() -> io::Result<()> {
 }
 
 pub fn local_folder() -> io::Result<PathBuf> {
-    Ok(PathBuf::from(
-        std::env::var_os("LOCALAPPDATA")
-            .ok_or_else(|| io::Error::other("LOCALAPPDATA is not set"))?,
-    )
-    .join("BattlePlan")
-    .join("artwork"))
+    Ok(platform::cache_dir()?.join("artwork"))
 }
 
 pub fn base() -> &'static str {
@@ -133,9 +128,56 @@ impl fmt::Display for Name {
     }
 }
 
+const MAX_CACHED_BYTES: usize = 6 << 20;
+
+struct CachedImages {
+    tick: u64,
+    bytes: usize,
+    max_bytes: usize,
+    entries: HashMap<Name, (u64, Arc<[u8]>)>,
+}
+
+impl Default for CachedImages {
+    fn default() -> Self {
+        Self {
+            tick: 0,
+            bytes: 0,
+            max_bytes: MAX_CACHED_BYTES,
+            entries: HashMap::new(),
+        }
+    }
+}
+
+impl CachedImages {
+    fn get(&mut self, name: &Name) -> Option<Arc<[u8]>> {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        let entry = self.entries.get_mut(name)?;
+        entry.0 = tick;
+        Some(Arc::clone(&entry.1))
+    }
+
+    fn insert(&mut self, name: Name, png: Arc<[u8]>) -> Arc<[u8]> {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        let size = png.len();
+        if let Some(old) = self.entries.insert(name, (tick, Arc::clone(&png))) {
+            self.bytes = self.bytes.saturating_sub(old.1.len());
+        }
+        self.bytes = self.bytes.saturating_add(size);
+        while self.entries.len() > 1 && self.bytes > self.max_bytes {
+            let Some(oldest) = self.entries.iter().filter(|(k, _)| **k != name).min_by_key(|(_, (used, _))| *used).map(|(k, _)| *k) else { break };
+            if let Some((_, evicted)) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(evicted.len());
+            }
+        }
+        png
+    }
+}
+
 pub struct Table {
     base: String,
-    images: RwLock<HashMap<Name, Arc<[u8]>>>,
+    images: RwLock<CachedImages>,
     folder: Option<PathBuf>,
 }
 
@@ -157,6 +199,18 @@ impl Table {
         }
     }
 
+    #[cfg(test)]
+    fn kept_in_with_cap(base: &str, folder: &Path, max_bytes: usize) -> Self {
+        Self {
+            base: base.to_owned(),
+            images: RwLock::new(CachedImages {
+                max_bytes,
+                ..CachedImages::default()
+            }),
+            folder: Some(folder.to_owned()),
+        }
+    }
+
     pub fn shared() -> &'static Self {
         match SHARED.get_or_init(|| Shared::Configured(Self::new(UNCONFIGURED))) {
             Shared::Desktop(table) => table,
@@ -171,7 +225,7 @@ impl Table {
     }
 
     fn keep(&self, name: Name, png: Vec<u8>) {
-        if self.read().contains_key(&name) {
+        if self.images.read().unwrap_or_else(PoisonError::into_inner).entries.contains_key(&name) {
             return;
         }
         if let Some(folder) = &self.folder {
@@ -187,32 +241,25 @@ impl Table {
                 }
             }
         }
-        self.images
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(name)
-            .or_insert_with(|| png.into());
+        let mut cache = self.images.write().unwrap_or_else(PoisonError::into_inner);
+        if !cache.entries.contains_key(&name) {
+            cache.insert(name, png.into());
+        }
     }
 
     fn get(&self, name: &Name) -> Option<Arc<[u8]>> {
-        if let Some(png) = self.read().get(name) {
-            return Some(Arc::clone(png));
+        {
+            let mut cache = self.images.write().unwrap_or_else(PoisonError::into_inner);
+            if let Some(png) = cache.get(name) {
+                return Some(png);
+            }
         }
         let png = fs::read(self.folder.as_ref()?.join(name.to_string())).ok()?;
         if Name::of(&png) != *name {
             return None;
         }
-        Some(Arc::clone(
-            self.images
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(*name)
-                .or_insert_with(|| png.into()),
-        ))
-    }
-
-    fn read(&self) -> RwLockReadGuard<'_, HashMap<Name, Arc<[u8]>>> {
-        self.images.read().unwrap_or_else(PoisonError::into_inner)
+        let mut cache = self.images.write().unwrap_or_else(PoisonError::into_inner);
+        Some(cache.insert(*name, png.into()))
     }
 
     pub fn bytes(&self, name: &str) -> Option<Arc<[u8]>> {

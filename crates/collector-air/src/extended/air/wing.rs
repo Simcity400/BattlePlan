@@ -5,6 +5,15 @@ pub const WING_PACK_N: usize = 2;
 pub const WING_PARTS: usize = collector_workers::acquisition::MAX_WORKERS;
 const PART_COST: u64 = 192;
 
+#[derive(Default)]
+pub struct PendingHeapNames(pub Vec<cair_wing::PendingHeapName>);
+
+impl std::fmt::Debug for PendingHeapNames {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("PendingHeapNames").field(&self.0.len()).finish()
+    }
+}
+
 #[derive(Debug)]
 pub struct AirWingJob {
     pub names: Vec<u8>,
@@ -55,6 +64,7 @@ pub struct AirWingJob {
     pub owner_costs: Vec<(u32, u32)>,
     pub cost: u32,
     pub map_pointers: Vec<usize>,
+    pub pending_heap_names: PendingHeapNames,
 }
 
 #[derive(Clone, Copy)]
@@ -138,6 +148,7 @@ impl Default for AirWingJob {
             owner_costs: Vec::new(),
             cost: 0,
             map_pointers: Vec::new(),
+            pending_heap_names: PendingHeapNames::default(),
         }
     }
 }
@@ -508,7 +519,7 @@ fn walk_air_part(job: &mut AirWingJob, memory: &impl Memory, ctx: AirWingCopyCon
     };
     let mut source_len = 0;
     let mut membership_len = 0;
-    let mut membership_ticks = 0;
+    let membership_ticks = 0;
     let mut cumulative_required = 0;
     let cost = std::cell::Cell::new(0_u32);
     let slots = job.slots.clone();
@@ -518,11 +529,14 @@ fn walk_air_part(job: &mut AirWingJob, memory: &impl Memory, ctx: AirWingCopyCon
     let score = std::cell::RefCell::new(&mut job.game_score);
     let mut map_len = 0;
     let mut fuel_references = engine_native_parts::creference_registry::ScopedResolver::new(ctx.base);
+    let mut variant_memo = super::VariantMemo::new();
     let map_rows = engine_native_memory::walk::Buffer::Growing(&mut job.map_rows);
     let sources = engine_native_memory::walk::Buffer::Growing(&mut job.sources);
     let raid_token = collector_observers::wing_changes::map_quiet();
     let crew_token = collector_observers::crew_changes::quiet();
     let pref_token = collector_observers::wing_preferences::quiet_token();
+    let mut pending_heap_names = std::mem::take(&mut job.pending_heap_names.0);
+    pending_heap_names.clear();
     let walked = cair_wing::walk_shared_game_score_buffers_with_owners(
         &source,
         ctx.base,
@@ -549,13 +563,15 @@ fn walk_air_part(job: &mut AirWingJob, memory: &impl Memory, ctx: AirWingCopyCon
                 }
                 map_len += 1;
                 row.name = {
-                    match cair_wing::capture_name_growing(
+                    match cair_wing::queue_name_growing(
                         &source,
                         pointer,
                         admitted.name_header,
+                        map_len - 1,
                         &mut job.names,
                         &mut job.names_len,
                         &mut job.names_required,
+                        &mut pending_heap_names,
                     ) {
                         Ok(span) => Some(span),
                         Err(failure) => {
@@ -570,9 +586,14 @@ fn walk_air_part(job: &mut AirWingJob, memory: &impl Memory, ctx: AirWingCopyCon
 
                 let _transport_reads = read_accounting::table(TableId::AirWings);
                 source.mask.set(4);
-                let started = qpc();
-                let raid_pointer = transport.capture(&source, pointer, pool, row);
-                job.transport_ticks += elapsed(started);
+                let raid_pointer = transport.capture_prefetched(
+                    &source,
+                    pointer,
+                    pool,
+                    admitted.pool_definition,
+                    admitted.raid_reference_raw,
+                    row,
+                );
                 source.mask.set(1);
                 row.replacement_setting = if pref_token.is_some() {
                     admitted.replacement_setting.or_else(|| {
@@ -603,6 +624,7 @@ fn walk_air_part(job: &mut AirWingJob, memory: &impl Memory, ctx: AirWingCopyCon
                     ctx.base,
                     pointer,
                     row,
+                    admitted.raid_reference_raw,
                     raid_pointer,
                     raid_token,
                 ));
@@ -625,6 +647,7 @@ fn walk_air_part(job: &mut AirWingJob, memory: &impl Memory, ctx: AirWingCopyCon
                     output,
                     equipment.len(),
                     reuse.as_mut(),
+                    &mut variant_memo,
                 );
                 equipment_required = equipment_required.saturating_add(required);
                 equipment = append(equipment, next);
@@ -679,8 +702,7 @@ fn walk_air_part(job: &mut AirWingJob, memory: &impl Memory, ctx: AirWingCopyCon
                         error: None,
                     },
                     None => {
-                        let started = qpc();
-                        let read = match engine_native_air::cair_wing::read_wing_membership(
+                        match engine_native_air::cair_wing::read_wing_membership(
                             &source, pointer, row,
                         ) {
                             Ok(value) => WingMembershipRead { value, error: None },
@@ -688,9 +710,7 @@ fn walk_air_part(job: &mut AirWingJob, memory: &impl Memory, ctx: AirWingCopyCon
                                 error: Some(reason),
                                 ..Default::default()
                             },
-                        };
-                        membership_ticks += elapsed(started);
-                        read
+                        }
                     }
                 };
                 membership_len += 1;
@@ -702,11 +722,7 @@ fn walk_air_part(job: &mut AirWingJob, memory: &impl Memory, ctx: AirWingCopyCon
         |pointer, row| {
             let _reads = read_accounting::table(TableId::AirWingGameScoreStats);
             source.mask.set(0);
-            let started = qpc();
             score.borrow_mut().wing(&source, pointer, row);
-            let mut ticks = score_ticks.get();
-            ticks[1] = ticks[1].saturating_add(elapsed(started));
-            score_ticks.set(ticks);
             source.mask.set(3);
         },
         |slot, entry| {
@@ -721,15 +737,27 @@ fn walk_air_part(job: &mut AirWingJob, memory: &impl Memory, ctx: AirWingCopyCon
             }
             let _reads = read_accounting::table(TableId::CountryGameScoreInputs);
             source.mask.set(0);
-            let started = qpc();
             score.borrow_mut().owner(&source, ctx.base, slot, entry);
-            let mut ticks = score_ticks.get();
-            ticks[0] = ticks[0].saturating_add(elapsed(started));
-            score_ticks.set(ticks);
             source.mask.set(3);
         },
     );
+    score.borrow_mut().flush_sites_cache();
     job.map_flags.finish();
+    if !pending_heap_names.is_empty() {
+        let _name_reads = read_accounting::table(TableId::AirWings);
+        source.mask.set(1);
+        cair_wing::resolve_pending_names(
+            &source,
+            &pending_heap_names,
+            &mut job.names,
+            &mut job.map_rows,
+            &mut job.name_failures,
+            &mut job.name_failure_reasons,
+        );
+        source.mask.set(3);
+    }
+    pending_heap_names.clear();
+    job.pending_heap_names.0 = pending_heap_names;
     if crew_token.is_some() && collector_observers::crew_changes::quiet() != crew_token {
         let len = walked.shared.map.len().min(job.map_rows.len());
         let aligned = job.map_pointers.len() == map_len && job.map_pointers.len() >= len;
@@ -781,8 +809,51 @@ fn walk_air_part(job: &mut AirWingJob, memory: &impl Memory, ctx: AirWingCopyCon
 }
 
 impl AirWingJob {
+    pub fn join_identities(&mut self, parts: &[AirWingJob]) -> Result<(), &'static str> {
+        let mut ended = self.census.ended;
+        let mut map_outcome = self.census.shared.map;
+        let mut sources_outcome = self.census.shared.sources;
+        for part in parts {
+            if ended {
+                break;
+            }
+            if !matches!(map_outcome, Outcome::Unavailable { .. })
+                && !matches!(self.identity_outcome, Outcome::Unavailable { .. })
+            {
+                join(
+                    &mut self.identities,
+                    self.identity_outcome.len(),
+                    &part.identities[..part.identity_outcome.len()],
+                    |&identity| identity,
+                )?;
+                self.identity_outcome = append(self.identity_outcome, part.identity_outcome);
+            }
+            map_outcome = append(map_outcome, part.census.shared.map);
+            sources_outcome = append(sources_outcome, part.census.shared.sources);
+            ended = part.census.ended;
+        }
+        if !matches!(sources_outcome, Outcome::Rows { .. })
+            && self.identity_outcome != IDENTITIES_UNALLOCATED
+        {
+            self.identity_outcome = sources_outcome;
+        }
+        Ok(())
+    }
+
+    pub fn join_parts_after_identities(
+        &mut self,
+        parts: &mut [AirWingJob],
+    ) -> Result<(), &'static str> {
+        let joined = parts.iter().try_for_each(|part| self.absorb(part, false));
+        if joined.is_ok() {
+            self.finish_census(parts);
+        }
+        self.update_capacity_charge();
+        joined
+    }
+
     pub fn join_parts(&mut self, parts: &mut [AirWingJob]) -> Result<(), &'static str> {
-        let joined = parts.iter().try_for_each(|part| self.absorb(part));
+        let joined = parts.iter().try_for_each(|part| self.absorb(part, true));
         if joined.is_ok() {
             self.finish_census(parts);
         }
@@ -839,12 +910,12 @@ impl AirWingJob {
             };
     }
 
-    fn absorb(&mut self, part: &AirWingJob) -> Result<(), &'static str> {
+    fn absorb(&mut self, part: &AirWingJob, include_identities: bool) -> Result<(), &'static str> {
         if self.census.ended {
             return Ok(());
         }
         if !matches!(self.census.shared.map, Outcome::Unavailable { .. }) {
-            self.absorb_census(part)?;
+            self.absorb_census(part, include_identities)?;
         }
         if self.game_score_enabled {
             self.game_score
@@ -864,7 +935,11 @@ impl AirWingJob {
         Ok(())
     }
 
-    fn absorb_census(&mut self, part: &AirWingJob) -> Result<(), &'static str> {
+    fn absorb_census(
+        &mut self,
+        part: &AirWingJob,
+        include_identities: bool,
+    ) -> Result<(), &'static str> {
         let names = self.names_len;
         join(
             &mut self.names,
@@ -894,7 +969,7 @@ impl AirWingJob {
             &part.map_rows[..part.census.shared.map.len()],
             rebase,
         )?;
-        if !matches!(self.identity_outcome, Outcome::Unavailable { .. }) {
+        if include_identities && !matches!(self.identity_outcome, Outcome::Unavailable { .. }) {
             join(
                 &mut self.identities,
                 self.identity_outcome.len(),
@@ -1050,12 +1125,23 @@ pub fn part_starts(
     census: &AirWingJob,
     parts: &[AirWingJob],
 ) -> Option<([u32; WING_PARTS - 1], usize)> {
+    let limit = collector_workers::acquisition::usable_cpus()
+        .saturating_sub(3)
+        .clamp(4, WING_PARTS);
+    part_starts_within(census, parts, limit)
+}
+
+fn part_starts_within(
+    census: &AirWingJob,
+    parts: &[AirWingJob],
+    limit: usize,
+) -> Option<([u32; WING_PARTS - 1], usize)> {
     if !matches!(census.map_outcome, Outcome::Rows { .. }) {
         return None;
     }
     let jobs = || std::iter::once(census).chain(parts);
     let total: u64 = jobs().map(|job| u64::from(job.cost)).sum();
-    let count = total.div_ceil(PART_COST).clamp(1, WING_PARTS as u64);
+    let count = total.div_ceil(PART_COST).clamp(1, limit as u64);
     let mut starts = [0; WING_PARTS - 1];
     let mut filled = 0;
     let mut start = |slot: u32| -> bool {
@@ -1175,6 +1261,35 @@ pub fn decode_air_payload(
         captured.equipment.rows[..equipment].clone_from_slice(&job.equipment[..equipment]);
         if job.cumulative_active {
             captured.cumulative.rows[..cumulative].copy_from_slice(&job.cumulative[..cumulative]);
+        }
+        captured.equipment.outcome = job.equipment_outcome;
+        captured.cumulative.outcome = job.cumulative_outcome;
+    }
+    decode_ticks[0] += elapsed(started);
+}
+
+pub fn decode_air_payload_owned(
+    captured: &mut Captured,
+    job: &mut AirWingJob,
+    decode_ticks: &mut [u64; WING_PACK_N],
+) {
+    let started = qpc();
+    captured.active[2] = job.cumulative_active;
+    let equipment = job.equipment_outcome.len();
+    let cumulative = job.cumulative_outcome.len();
+    let fits = job.equipment.len() >= equipment
+        && (!job.cumulative_active || job.cumulative.len() >= cumulative);
+    if !job.acquired || !fits {
+        captured.equipment.outcome = NO_WING_SOURCE;
+        captured.cumulative.outcome = if job.cumulative_active {
+            NO_WING_SOURCE
+        } else {
+            SKIPPED
+        };
+    } else {
+        std::mem::swap(&mut captured.equipment.rows, &mut job.equipment);
+        if job.cumulative_active {
+            std::mem::swap(&mut captured.cumulative.rows, &mut job.cumulative);
         }
         captured.equipment.outcome = job.equipment_outcome;
         captured.cumulative.outcome = job.cumulative_outcome;

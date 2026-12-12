@@ -50,6 +50,11 @@ fn property_handler(property: &NumericProperty) -> Result<PropertyHandler, Strin
     })
 }
 
+pub(super) fn property(name: &str) -> Result<bool, String> {
+    let numeric = engine_executable::executable_tables::numeric().map_err(|error| error.to_string())?;
+    Ok(numeric.exact(name).map(property_handler).transpose()?.is_some_and(|handler| handler != PropertyHandler::Callback))
+}
+
 fn registered_property(tables: &NumericTables, name: &str) -> Result<bool, String> {
     tables
         .exact(name)
@@ -67,17 +72,21 @@ pub(super) fn admit<'a>(
     if let Some((_, suffix)) = operand.rsplit_once('.') {
         let numeric =
             engine_executable::executable_tables::numeric().map_err(|error| error.to_string())?;
+        let names = text
+            .content
+            .names()
+            .map_err(|why| format!("{suffix}: {why}"))?;
         if registered_property(numeric, suffix)?
-            || text.content.names.entries.contains_key(suffix.as_bytes())
+            || names.contains_key(suffix.as_bytes())
         {
             return Err(format!(
                 "{suffix}: numeric localisation's property dispatch is not reproduced"
             ));
         }
-        if !text.content.names.unknown.is_empty() {
+        if !names.unknown.is_empty() {
             return Err(format!(
                 "{suffix}: whether numeric localisation selects a scripted property is unknown: {}",
-                text.content.names.unknown.join("; ")
+                names.unknown.join("; ")
             ));
         }
     }

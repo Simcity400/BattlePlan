@@ -1,4 +1,3 @@
-use content_reader_mesh::mesh::MeshProducts as _;
 use crate::test_support::{MESHES_GFX, PLANE_ASSET, library_with_one_mesh, triangle_mesh, visual_stack};
 use crate::*;
 use std::collections::BTreeSet;
@@ -1558,7 +1557,7 @@ fn visual_fallback_and_refusal_identities_survive_opposite_demand_orders() {
         }
         assert!(library.slot("refused").is_none());
         assert!(library.failed["refused"].contains("absent"));
-        let observed = (identities, library.failed.clone());
+        let observed = (identities, library.failed);
         if let Some(expected) = &reference {
             assert_eq!(&observed, expected);
         } else {

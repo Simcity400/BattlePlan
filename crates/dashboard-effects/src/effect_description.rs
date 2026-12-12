@@ -210,8 +210,6 @@ pub struct CachedContent {
     buildings: Option<content_reader_key_names::buildings::Buildings>,
     resources: Option<Vec<content_reader_key_names::resources::Resource>>,
     max_railway_level: Option<i32>,
-    raids:
-        content_reader_layers::content::diagnostics::Once<Result<content_reader_raids::raids::Catalog, String>>,
     equipment: Option<Arc<content_reader_key_names::equipment::Database>>,
     autonomy_states: Option<content_reader_politics::autonomy::AutonomyStates>,
     state_categories: Option<content_reader_state_categories::state_categories::Database>,
@@ -451,7 +449,6 @@ impl CachedContent {
             buildings,
             resources,
             max_railway_level,
-            raids: content_reader_layers::content::diagnostics::Once::new(),
             equipment,
             autonomy_states,
             state_categories,

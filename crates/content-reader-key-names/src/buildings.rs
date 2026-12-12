@@ -13,7 +13,7 @@ use content_reader_script::{modifiers, native::{self, Shape}};
 pub const ENTITY_PREFIX: &str = "building_";
 pub const DESTROYED_SUFFIX: &str = "_destroyed";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BuildingType {
     pub name: String,
     pub show_on_map: Option<i32>,
@@ -96,7 +96,7 @@ impl BuildingType {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SpawnPoint {
     pub name: String,
     pub max: i32,
@@ -105,7 +105,7 @@ pub struct SpawnPoint {
     pub is_port: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Buildings {
     pub types: BTreeMap<String, BuildingType>,
     pub spawn_points: BTreeMap<String, SpawnPoint>,
@@ -117,7 +117,7 @@ pub struct Buildings {
     pub ambiguous_factory_types: BTreeSet<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FactoryFlags {
     pub military_production: i32,
     pub naval_production: i32,

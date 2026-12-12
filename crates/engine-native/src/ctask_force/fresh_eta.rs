@@ -6,7 +6,8 @@ use engine_native_memory::{
         FieldBatch,
         Raw,
         RecordField,
-        RecordLayout,
+        PosternLayout,
+        postern_fields,
         gather_records_once,
         scalar_from_bytes,
     },
@@ -48,6 +49,33 @@ const RISK_KEYS: [u32; 5] = [
 ];
 const TERM_COUNT: usize = 3 + RISK_KEYS.len();
 const VALUE_COUNT: usize = KEYS.len() + RISK_KEYS.len();
+const SORTED_ENTRIES: [(u32, usize); VALUE_COUNT] = {
+    let mut entries = [(0_u32, 0_usize); VALUE_COUNT];
+    let mut i = 0;
+    while i < VALUE_COUNT {
+        let key = if i < KEYS.len() {
+            KEYS[i]
+        } else {
+            RISK_KEYS[i - KEYS.len()]
+        };
+        entries[i] = (key, i);
+        i += 1;
+    }
+    let mut a = 0;
+    while a < VALUE_COUNT {
+        let mut b = a + 1;
+        while b < VALUE_COUNT {
+            if entries[b].0 < entries[a].0 {
+                let tmp = entries[a];
+                entries[a] = entries[b];
+                entries[b] = tmp;
+            }
+            b += 1;
+        }
+        a += 1;
+    }
+    entries
+};
 pub const CENSUS_KEYS: usize = VALUE_COUNT;
 
 pub type Certificate = (u64, u64);
@@ -183,6 +211,34 @@ struct RiskSources {
     detached_activity: Result<i32, &'static str>,
 }
 
+#[derive(Default)]
+struct FastHash(u64);
+impl std::hash::Hasher for FastHash {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0 ^ (i as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0 ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.0 = (self.0 ^ (i as u32 as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+type FastMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<FastHash>>;
+
 pub(super) struct Reader<'a, M: Memory> {
     memory: &'a M,
     base: usize,
@@ -190,11 +246,13 @@ pub(super) struct Reader<'a, M: Memory> {
     countries: Option<Result<ccountry::Reader<'a, M>, &'static str>>,
     weather: Option<Result<cweather_manager::Reader<'a, M>, &'static str>>,
     ocean: Option<usize>,
-    censuses: Recent<(usize, [u32; VALUE_COUNT]), [Value; VALUE_COUNT], 32>,
-    terrain_classes: Recent<(usize, u32), (usize, usize), 16>,
-    locations: Recent<usize, (u32, usize), 16>,
+    censuses: FastMap<(usize, [u32; VALUE_COUNT]), [Value; VALUE_COUNT]>,
+    terrain_classes: Recent<(usize, u32), (usize, usize), 64>,
+    locations: Recent<usize, (u32, usize), 64>,
+    weather_records: FastMap<i32, usize>,
     world_locations: Option<&'a mut ctask_force::WorldHold<(u32, usize)>>,
-    fleets: Recent<usize, Option<usize>, 16>,
+    world_terrains: Option<&'a mut ctask_force::WorldTerrainCache>,
+    fleets: Recent<usize, Option<usize>, 64>,
     fleet_leaders: Option<(
         &'a mut ctask_force::FleetLeaders,
         ctask_force::Certify,
@@ -256,8 +314,24 @@ const ROSTER_SHIP: [(usize, usize); 4] = [
 
 const ROSTER_STRIDE: usize = 28;
 const ROSTER_RECORD_FIELDS: [RecordField; 4] = engine_native_memory::memory::packed_fields(ROSTER_SHIP);
-const ROSTER_RECORD: RecordLayout<'static> =
-    RecordLayout::new(&ROSTER_RECORD_FIELDS, ROSTER_STRIDE).expect("roster ship record");
+const ROSTER_RECORD: PosternLayout = PosternLayout::new(
+    &ROSTER_RECORD_FIELDS,
+    &postern_fields(ROSTER_RECORD_FIELDS, cship::MAXIMUM_SPEED),
+    ROSTER_STRIDE,
+);
+const ROSTER_ETA_SHIP: [(usize, usize); 3] = [
+    (0, 8),
+    (cship::TASK_FORCE, 8),
+    (cship::CLASS_DATABASE_ID, 4),
+];
+const ROSTER_ETA_STRIDE: usize = 20;
+const ROSTER_ETA_RECORD_FIELDS: [RecordField; 3] =
+    engine_native_memory::memory::packed_fields(ROSTER_ETA_SHIP);
+const ROSTER_ETA_RECORD: PosternLayout = PosternLayout::new(
+    &ROSTER_ETA_RECORD_FIELDS,
+    &postern_fields(ROSTER_ETA_RECORD_FIELDS, cship::MAXIMUM_SPEED),
+    ROSTER_ETA_STRIDE,
+);
 const ROSTER_OFFSETS: [usize; 4] = [0, 8, 16, 20];
 
 enum RosterFields<'a> {
@@ -272,12 +346,14 @@ struct RosterShip<'a> {
 
 impl<'a> RosterShip<'a> {
     fn gather(memory: &impl Memory, ship: usize) -> Self {
-        let addresses =
-            ROSTER_SHIP.map(|(offset, _)| ship.checked_add(offset).filter(|_| ship != 0));
+        let layout = ROSTER_RECORD.current().fields();
+        let addresses: [_; 4] = std::array::from_fn(|i| {
+            ship.checked_add(layout[i].source_offset).filter(|_| ship != 0)
+        });
         let fields = addresses.iter().all(Option::is_some).then(|| {
             FieldBatch::gather(
                 memory,
-                std::array::from_fn(|index| (addresses[index].unwrap(), ROSTER_SHIP[index].1)),
+                std::array::from_fn(|index| (addresses[index].unwrap(), layout[index].len)),
             )
         });
         Self {
@@ -298,7 +374,9 @@ impl<'a> RosterShip<'a> {
             RosterFields::Gathered(Some(fields)) => fields
                 .get(memory, index)
                 .ok_or("fresh task-force operand unreadable"),
-            RosterFields::Gathered(None) => field(memory, self.ship, ROSTER_SHIP[index].0),
+            RosterFields::Gathered(None) => {
+                field(memory, self.ship, ROSTER_RECORD.current().fields()[index].source_offset)
+            }
             RosterFields::Record(bytes) => {
                 let first = ROSTER_OFFSETS[index];
                 scalar_from_bytes(&bytes[first..first + std::mem::size_of::<T>()])
@@ -347,10 +425,12 @@ impl<'a, M: Memory> Reader<'a, M> {
             countries: None,
             weather: None,
             ocean: None,
-            censuses: Recent::default(),
+            censuses: FastMap::default(),
             terrain_classes: Recent::default(),
             locations: Recent::default(),
+            weather_records: FastMap::default(),
             world_locations: None,
+            world_terrains: None,
             fleets: Recent::default(),
             fleet_leaders: None,
             definitions: [None; VALUE_COUNT + 1],
@@ -393,6 +473,14 @@ impl<'a, M: Memory> Reader<'a, M> {
         held: &'a mut ctask_force::WorldHold<(u32, usize)>,
     ) -> Self {
         self.world_locations = Some(held);
+        self
+    }
+
+    pub(super) fn with_world_terrains(
+        mut self,
+        held: &'a mut ctask_force::WorldTerrainCache,
+    ) -> Self {
+        self.world_terrains = Some(held);
         self
     }
 
@@ -479,7 +567,19 @@ impl<'a, M: Memory> Reader<'a, M> {
             return Ok(0);
         }
         if self.definitions[index].is_none() {
-            self.definitions[index] = Some(self.definition(index));
+            if let Some(held) = self
+                .world_terrains
+                .as_deref()
+                .and_then(|cache| cache.get_definition(index))
+            {
+                self.definitions[index] = Some(Ok(held));
+            } else {
+                let def = self.definition(index);
+                if let (Ok(ok), Some(cache)) = (def, self.world_terrains.as_deref_mut()) {
+                    cache.hold_definition(index, ok);
+                }
+                self.definitions[index] = Some(def);
+            }
         }
         let definition = self.definitions[index].expect("definition observation installed");
         definition.map(|definition| definition.effective(value.raw))
@@ -559,8 +659,9 @@ impl<'a, M: Memory> Reader<'a, M> {
         receiver: Option<usize>,
     ) -> Result<[Value; VALUE_COUNT], &'static str> {
         let mut requests = [(0_u32, 0_usize); VALUE_COUNT];
+        let mut sorted_keys = [0; VALUE_COUNT];
         let mut len = 0;
-        for index in 0..VALUE_COUNT {
+        for &(key, index) in &SORTED_ENTRIES {
             let requested = if index >= KEYS.len() {
                 risk && (index == KEYS.len() || self.full_risk)
             } else if index == 0 {
@@ -573,21 +674,12 @@ impl<'a, M: Memory> Reader<'a, M> {
                 country && eta
             };
             if requested {
-                let key = if index < KEYS.len() {
-                    KEYS[index]
-                } else {
-                    RISK_KEYS[index - KEYS.len()]
-                };
                 requests[len] = (key, index);
+                sorted_keys[len] = key;
                 len += 1;
             }
         }
-        requests[..len].sort_unstable_by_key(|&(key, _)| key);
-        let mut sorted_keys = [0; VALUE_COUNT];
-        for (key, &(value, _)) in sorted_keys.iter_mut().zip(&requests[..len]) {
-            *key = value;
-        }
-        let sorted = match self.censuses.get(&(address, sorted_keys)) {
+        let sorted = match self.censuses.get(&(address, sorted_keys)).copied() {
             Some(sorted) => sorted,
             None => {
                 let certificate = match (receiver, self.certified.as_ref()) {
@@ -631,7 +723,13 @@ impl<'a, M: Memory> Reader<'a, M> {
                         certificate,
                     });
                 }
-                self.censuses.insert((address, sorted_keys), sorted);
+                if engine_allocation::advisory(|| {
+                    engine_allocation::reserve_map(&mut self.censuses, 1)
+                })
+                .is_ok()
+                {
+                    self.censuses.insert((address, sorted_keys), sorted);
+                }
                 sorted
             }
         };
@@ -685,6 +783,118 @@ impl<'a, M: Memory> Reader<'a, M> {
         Ok(self.effective_terms(values, eta, risk))
     }
 
+    fn terms_local(&mut self, address: usize, eta: bool, risk: bool) -> Result<Terms, &'static str> {
+        let header = read::<[u8; 16]>(self.memory, address)
+            .ok_or("modifier accumulator header unreadable or invalid")?;
+        let array = Array::from_header(header, engine_native_parts::modifier_entry::STRIDE)
+            .ok_or("modifier accumulator header unreadable or invalid")?;
+        if array.count == 0 {
+            return Ok(self.effective_terms([Value::default(); VALUE_COUNT], eta, risk));
+        }
+        let mut requests = [(0_u32, 0_usize); VALUE_COUNT];
+        let mut sorted_keys = [0; VALUE_COUNT];
+        let mut len = 0;
+        for &(key, index) in &SORTED_ENTRIES {
+            let requested = if index >= KEYS.len() {
+                risk && (index == KEYS.len() || self.full_risk)
+            } else if index == 0 {
+                eta || (risk && self.full_risk)
+            } else {
+                index < 3 && eta
+            };
+            if requested {
+                requests[len] = (key, index);
+                sorted_keys[len] = key;
+                len += 1;
+            }
+        }
+        let mut sorted = [Value::default(); VALUE_COUNT];
+        accumulator::lookup_many_in(self.memory, array, &sorted_keys[..len], &mut sorted[..len])?;
+        let mut output = [Value::default(); VALUE_COUNT];
+        for (&(_, index), value) in requests[..len].iter().zip(sorted) {
+            output[index] = value;
+        }
+        Ok(self.effective_terms(output, eta, risk))
+    }
+
+    fn terms_static(
+        &mut self,
+        address: usize,
+        eta: bool,
+        risk: bool,
+    ) -> Result<Terms, &'static str> {
+        let mut requests = [(0_u32, 0_usize); VALUE_COUNT];
+        let mut sorted_keys = [0; VALUE_COUNT];
+        let mut len = 0;
+        for &(key, index) in &SORTED_ENTRIES {
+            let requested = if index >= KEYS.len() {
+                risk && (index == KEYS.len() || self.full_risk)
+            } else if index == 0 {
+                eta || (risk && self.full_risk)
+            } else {
+                index < 3 && eta
+            };
+            if requested {
+                requests[len] = (key, index);
+                sorted_keys[len] = key;
+                len += 1;
+            }
+        }
+        let sorted = match self.censuses.get(&(address, sorted_keys)).copied() {
+            Some(sorted) => sorted,
+            None => {
+                let held = self
+                    .world_terrains
+                    .as_deref()
+                    .and_then(|cache| cache.get_values((address, sorted_keys)));
+                let sorted = match held {
+                    Some(values) => values,
+                    None => {
+                        let mut sorted = [Value::default(); VALUE_COUNT];
+                        accumulator::lookup_many_at(
+                            self.memory,
+                            address,
+                            &sorted_keys[..len],
+                            &mut sorted[..len],
+                        )?;
+                        if let Some(cache) = self.world_terrains.as_deref_mut() {
+                            cache.hold_values((address, sorted_keys), sorted);
+                        }
+                        sorted
+                    }
+                };
+                if engine_allocation::advisory(|| {
+                    engine_allocation::reserve_map(&mut self.censuses, 1)
+                })
+                .is_ok()
+                {
+                    self.censuses.insert((address, sorted_keys), sorted);
+                }
+                sorted
+            }
+        };
+        let mut output = [Value::default(); VALUE_COUNT];
+        for (&(_, index), value) in requests[..len].iter().zip(sorted) {
+            output[index] = value;
+        }
+        Ok(self.effective_terms(output, eta, risk))
+    }
+
+    fn terrain_speed_value(&mut self, speed_source: usize) -> Result<i64, &'static str> {
+        if let Some(value) = self
+            .world_terrains
+            .as_deref()
+            .and_then(|cache| cache.get_speed(speed_source))
+        {
+            return Ok(value);
+        }
+        let value = field::<i64>(self.memory, speed_source, 0x20)?;
+        if let Some(cache) = self.world_terrains.as_deref_mut() {
+            cache.hold_speed(speed_source, value);
+        }
+        Ok(value)
+    }
+
     fn terrain_class(
         &mut self,
         terrain: usize,
@@ -694,8 +904,19 @@ impl<'a, M: Memory> Reader<'a, M> {
         if let Some(found) = self.terrain_classes.get(&key) {
             return Ok(found);
         }
+        if let Some(found) = self
+            .world_terrains
+            .as_deref()
+            .and_then(|cache| cache.get_class(key))
+        {
+            self.terrain_classes.insert(key, found);
+            return Ok(found);
+        }
         let found = naval::terrain_class(self.memory, terrain, class)?;
         self.terrain_classes.insert(key, found);
+        if let Some(cache) = self.world_terrains.as_deref_mut() {
+            cache.hold_class(key, found);
+        }
         Ok(found)
     }
 
@@ -829,19 +1050,31 @@ impl<'a, M: Memory> Reader<'a, M> {
                             return Err("risk original mixed terrain speed pending");
                         }
                         let (_, source) = self.terrain_class(terrain, class as u32)?;
-                        field(self.memory, source, 0x20)
+                        self.terrain_speed_value(source)
                     });
                 }
                 let mut terrain_terms = [Ok(0); TERM_COUNT];
                 let acquired = self.terrain_terms(task, terrain, &mut terrain_terms, eta, risk);
                 sum(&mut total, terrain_terms);
                 acquired?;
-                let weather = self.weather.get_or_insert_with(|| {
-                    cweather_manager::Reader::new(self.memory, self.base, self.state)
-                });
-                let record = match weather {
-                    Ok(weather) => weather.movement_record(id as i32, true)?,
-                    Err(reason) => return Err(*reason),
+                let record = if let Some(&record) = self.weather_records.get(&(id as i32)) {
+                    record
+                } else {
+                    let weather = self.weather.get_or_insert_with(|| {
+                        cweather_manager::Reader::new(self.memory, self.base, self.state)
+                    });
+                    let record = match weather {
+                        Ok(weather) => weather.movement_record(id as i32, true)?,
+                        Err(reason) => return Err(*reason),
+                    };
+                    if engine_allocation::advisory(|| {
+                        engine_allocation::reserve_map(&mut self.weather_records, 1)
+                    })
+                    .is_ok()
+                    {
+                        self.weather_records.insert(id as i32, record);
+                    }
+                    record
                 };
                 if record != 0 {
                     let mut weather = self.terms(
@@ -861,7 +1094,7 @@ impl<'a, M: Memory> Reader<'a, M> {
                 }
                 sum(
                     &mut total,
-                    self.terms(add(task, mission::LOCAL_MODIFIERS)?, eta, risk)?,
+                    self.terms_local(add(task, mission::LOCAL_MODIFIERS)?, eta, risk)?,
                 );
             }
             let fleet = field::<u64>(self.memory, task, ctask_force::FLEET)? as usize;
@@ -940,11 +1173,12 @@ impl<'a, M: Memory> Reader<'a, M> {
             let (source, speed_source) = reader.terrain_class(terrain, class)?;
             if mixed {
                 speed = speed.and_then(|sum| {
-                    field::<i64>(reader.memory, speed_source, 0x20)
+                    reader
+                        .terrain_speed_value(speed_source)
                         .map(|value| sum.wrapping_add(i64::from(count).wrapping_mul(value)))
                 });
             }
-            let terms = reader.terms(add(source, 0x10)?, eta, risk)?;
+            let terms = reader.terms_static(add(source, 0x10)?, eta, risk)?;
             sum(
                 total,
                 terms.map(|value| value.map(|value| i64::from(count).wrapping_mul(value))),
@@ -979,6 +1213,11 @@ impl<'a, M: Memory> Reader<'a, M> {
         let walked = {
             let mut bytes = [0; ROSTER_STRIDE * engine_native_memory::cpdx_array::POINTER_PAGE];
             let mut complete = [false; engine_native_memory::cpdx_array::POINTER_PAGE];
+            let (layout, stride) = if risk {
+                (ROSTER_RECORD.current(), ROSTER_STRIDE)
+            } else {
+                (ROSTER_ETA_RECORD.current(), ROSTER_ETA_STRIDE)
+            };
             engine_native_memory::cpdx_array::pointer_pages(
                 memory,
                 ships,
@@ -987,8 +1226,8 @@ impl<'a, M: Memory> Reader<'a, M> {
                     gather_records_once(
                         memory,
                         page,
-                        &ROSTER_RECORD,
-                        &mut bytes,
+                        layout,
+                        &mut bytes[..page.len() * stride],
                         &mut complete,
                         engine_native_memory::batch_fallback::Batch::FreshEtaGathers,
                     );
@@ -996,7 +1235,7 @@ impl<'a, M: Memory> Reader<'a, M> {
                         let ship = if complete[index] {
                             RosterShip::record(
                                 pointer,
-                                &bytes[index * ROSTER_STRIDE..(index + 1) * ROSTER_STRIDE],
+                                &bytes[index * stride..(index + 1) * stride],
                             )
                         } else {
                             RosterShip::gather(memory, pointer)

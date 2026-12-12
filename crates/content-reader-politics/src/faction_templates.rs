@@ -2,7 +2,8 @@ use content_reader_key_names::key_name_products::KeyNamesExt as _;
 
 use content_reader_layers::{ResolvedLayers, script_files};
 use content_reader_parser::{coverage::Coverage, parser::Item, tokens::Token};
-use content_reader_script::{effect_keys, localization_binding::BoundLocalization, key_names::KeyNames, modifiers, native::{self, Shape}};
+use content_reader_localisation::localisation::{Argument, Localisation};
+use content_reader_script::{effect_keys, localization_binding::{BoundLocalization, BoundNode, BoundValue, FormattedLocalization}, key_names::KeyNames, modifiers, native::{self, Shape}};
 use std::{collections::BTreeMap, io, sync::Arc};
 
 #[derive(Debug, Default)]
@@ -190,6 +191,121 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Catalog> {
         }
     }
     Ok(result)
+}
+
+enum BoundArgument {
+    Text(String),
+    Token(i32),
+}
+
+fn formatted(
+    value: &FormattedLocalization,
+    arguments: &[(&str, Argument<'_>)],
+    localisation: &Localisation,
+    token_of: &mut impl FnMut(&[u8]) -> Result<Option<u32>, String>,
+) -> Result<BoundArgument, String> {
+    match value {
+        FormattedLocalization::Key(key) => localisation
+            .localise_with(key, arguments)
+            .map(BoundArgument::Text)
+            .map_err(|why| why.to_string()),
+        FormattedLocalization::Token(token) => token_of(token)?
+            .map(|token| BoundArgument::Token(token as i32))
+            .ok_or_else(|| {
+                format!(
+                    "faction bound localisation token {} is absent from lexical tokens",
+                    String::from_utf8_lossy(token)
+                )
+            }),
+        FormattedLocalization::Formatter { formatter, .. } => Err(format!(
+            "faction bound localisation formatter {} requires core registry callback",
+            String::from_utf8_lossy(formatter)
+        )),
+    }
+}
+
+pub fn bound_name(
+    bound: &BoundLocalization,
+    localisation: &Localisation,
+    mut token_of: impl FnMut(&[u8]) -> Result<Option<u32>, String>,
+) -> Result<String, String> {
+    enum Work<'a> {
+        Node(usize),
+        Value(&'a FormattedLocalization),
+        CheckName(&'a [u8]),
+        Finish(&'a BoundNode),
+    }
+    let mut work = vec![Work::Node(0)];
+    let mut values = Vec::new();
+    while let Some(next) = work.pop() {
+        match next {
+            Work::Node(index) => {
+                let node = bound
+                    .nodes
+                    .get(index)
+                    .ok_or("faction bound localisation node is absent")?;
+                work.push(Work::Finish(node));
+                for argument in node.arguments.iter().rev() {
+                    work.push(Work::CheckName(&argument.name));
+                    work.push(match &argument.value {
+                        BoundValue::Localization(value) => Work::Value(value),
+                        BoundValue::Node(child) => {
+                            if *child <= index {
+                                return Err(
+                                    "faction bound localisation child is not a later preorder node"
+                                        .into(),
+                                );
+                            }
+                            Work::Node(*child)
+                        }
+                    });
+                }
+            }
+            Work::Value(value) => values.push(formatted(value, &[], localisation, &mut token_of)?),
+            Work::CheckName(name) => {
+                std::str::from_utf8(name)
+                    .map_err(|_| "faction bound argument name is not UTF-8")?;
+            }
+            Work::Finish(node) => {
+                let first = values
+                    .len()
+                    .checked_sub(node.arguments.len())
+                    .ok_or("faction bound localisation lacks argument values")?;
+                let inputs: Vec<_> = values.drain(first..).collect();
+                let arguments = node
+                    .arguments
+                    .iter()
+                    .zip(&inputs)
+                    .map(|(argument, value)| {
+                        let name = std::str::from_utf8(&argument.name)
+                            .map_err(|_| "faction bound argument name is not UTF-8")?;
+                        Ok((
+                            name,
+                            match value {
+                                BoundArgument::Text(text) => Argument::Text(text),
+                                BoundArgument::Token(token) => Argument::Int32(*token),
+                            },
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                values.push(formatted(
+                    &node.key,
+                    &arguments,
+                    localisation,
+                    &mut token_of,
+                )?);
+            }
+        }
+    }
+    match values
+        .pop()
+        .ok_or("faction bound localisation node is absent")?
+    {
+        BoundArgument::Text(text) => Ok(text),
+        BoundArgument::Token(_) => {
+            Err("faction bound root returns a token integer, not the string variant".into())
+        }
+    }
 }
 
 #[cfg(test)]

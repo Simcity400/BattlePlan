@@ -194,6 +194,29 @@ class Layouts(unittest.TestCase):
 
 
 class CodeAlternatives(unittest.TestCase):
+    def test_a_relocated_caller_checks_the_new_callee_without_reusing_its_old_layout(self):
+        identity = bytes(range(32))
+        spec = {
+            "functions": [{"start": 12, "unique": True, "len": 24, "mask": [4], "hash": 1, "from": []},
+                          {"start": 80, "unique": True, "len": 16, "mask": [], "hash": 2, "from": []}],
+            "vtables": [], "data": [],
+            "checks": [{"function": 0, "kind": "function", "index": 1, "field": 4, "end": 8}],
+            "keys": [{"rva": 12, "index": 0, "kind": "code"}, {"rva": 80, "index": 1, "kind": "code"}],
+            "build_evidence": [{"identity": identity.hex(), "build": "hotfix", "slots": [],
+                                "functions": [[0, 33, 34, 0]], "callees": [[1, 28, 45, 46]]}],
+        }
+        hits = {(24, 34): [100], (28, 46): [200]}
+        image = SimpleNamespace(matches=lambda length, mask, value: hits.get((length, value), []) if not mask else [],
+                                rtti=lambda: {}, i32=lambda _: 92)
+        def resolve(build=identity):
+            return sites.resolve_keys(image, spec, False, build)
+        self.assertEqual(resolve(), {12: 100, 80: "changed"})
+        self.assertEqual(resolve(bytes(32))[12], "changed")
+        hits[28, 46] = [200, 240]
+        self.assertNotIsInstance(resolve()[12], int)
+        hits[28, 46] = [240]
+        self.assertNotIsInstance(resolve()[12], int)
+
     def test_alternate_code_requires_its_build_and_a_unique_exact_function(self):
         identity = bytes(range(32))
         pins = {"code_alternatives": [{
